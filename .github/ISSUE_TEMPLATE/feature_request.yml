@@ -1,0 +1,26 @@
+name: Feature Request
+description: Suggest an improvement or new capability for PurePT
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What would you like PurePT to do?
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Why is this useful for Private Tracker workflows?
+      description: Describe the use case (e.g. seeding management, multi-server control, tracker diagnostics).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives / Notes
+      description: Any Transmission RPC fields or UI ideas to consider.
+    validations:
+      required: false

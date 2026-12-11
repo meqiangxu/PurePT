@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a crash, RPC connection issue, or UI bug in PurePT
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue with **PurePT**! Please fill out the details below so we can reproduce it.
+  - type: input
+    id: macos-version
+    attributes:
+      label: macOS Version
+      description: e.g. macOS 15.2 (Apple Silicon M3)
+      placeholder: macOS 15.x
+    validations:
+      required: true
+  - type: input
+    id: transmission-version
+    attributes:
+      label: transmission-daemon Version & Setup
+      description: Local Homebrew daemon or remote NAS/Linux server
+      placeholder: transmission-daemon 4.0.6 (Local 127.0.0.1:9091)
+    validations:
+      required: true
+  - type: dropdown
+    id: pt-safe-mode
+    attributes:
+      label: PT Safe Mode Status
+      options:
+        - Enabled (PT Safe green shield)
+        - Warning shown (DHT/PEX/LPD enabled)
+        - Disabled in Settings
+        - Disconnected / Unknown
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and any error banner or console output.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open PurePT...
+        2. Drop a .torrent file / click...
+        3. See error...
+    validations:
+      required: false
