@@ -170,6 +170,7 @@ struct TorrentListView: View {
         ForEach(appState.filteredTorrents) { torrent in
           TorrentRowView(
             torrent: torrent,
+            hitAndRunEvaluation: appState.hitAndRunEvaluation(for: torrent),
             isSelected: appState.selectedTorrentID == torrent.id,
             onToggleStartPause: {
               Task { await appState.toggleStartPause(for: torrent) }
@@ -257,7 +258,7 @@ struct TorrentListView: View {
     Divider()
 
     Button(role: .destructive) {
-      appState.torrentPendingRemoval = torrent
+      appState.requestRemoveTorrent(torrent)
     } label: {
       Label("Remove Torrent...", systemImage: "trash")
     }

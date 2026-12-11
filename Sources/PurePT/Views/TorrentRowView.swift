@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TorrentRowView: View {
   let torrent: Torrent
+  let hitAndRunEvaluation: HitAndRunEvaluation
   let isSelected: Bool
   let onToggleStartPause: () -> Void
   let onReannounce: () -> Void
@@ -33,6 +34,10 @@ struct TorrentRowView: View {
         }
 
         Spacer(minLength: 8)
+
+        if hitAndRunEvaluation.isProtected {
+          hitAndRunPill
+        }
 
         ratioPill
 
@@ -97,6 +102,23 @@ struct TorrentRowView: View {
           }
           .font(.system(size: 11.5).monospacedDigit())
           .foregroundStyle(.secondary)
+        }
+
+        if torrent.status.isSeedingGroup || (torrent.isCompleted && torrent.secondsSeeding > 0) {
+          HStack(spacing: 3) {
+            Image(
+              systemName: hitAndRunEvaluation.status == .satisfied
+                ? "checkmark.circle.fill" : "clock"
+            )
+            .font(.system(size: 9.5))
+            .foregroundStyle(
+              hitAndRunEvaluation.status == .satisfied ? Color.green : Color.secondary
+            )
+            Text(Formatters.duration(torrent.secondsSeeding))
+          }
+          .font(.system(size: 11.5).monospacedDigit())
+          .foregroundStyle(.secondary)
+          .help("Seeded \(Formatters.hoursDuration(torrent.secondsSeeding))")
         }
 
         Spacer(minLength: 6)
@@ -188,6 +210,25 @@ struct TorrentRowView: View {
     .font(.system(size: 11.5).monospacedDigit())
     .foregroundStyle(.secondary)
     .lineLimit(1)
+  }
+
+  private var hitAndRunPill: some View {
+    let tint: Color = torrent.status.isPaused ? .red : .orange
+    let symbol = torrent.status.isPaused ? "exclamationmark.triangle.fill" : "hourglass"
+
+    return HStack(spacing: 3.5) {
+      Image(systemName: symbol)
+        .font(.system(size: 9.5, weight: .semibold))
+      Text(hitAndRunEvaluation.compactBadgeLabel)
+        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+        .lineLimit(1)
+    }
+    .foregroundStyle(tint)
+    .padding(.horizontal, 6.5)
+    .padding(.vertical, 2)
+    .background(Capsule().fill(tint.opacity(0.14)))
+    .overlay(Capsule().strokeBorder(tint.opacity(0.28), lineWidth: 0.5))
+    .help(hitAndRunEvaluation.tooltipText)
   }
 
   private var ratioPill: some View {

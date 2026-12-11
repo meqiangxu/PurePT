@@ -72,6 +72,14 @@ actor TransmissionRPCClient {
     "peersConnected",
     "peersSendingToUs",
     "peersGettingFromUs",
+    "secondsSeeding",
+    "secondsDownloading",
+    "doneDate",
+    "activityDate",
+    "seedRatioLimit",
+    "seedRatioMode",
+    "seedIdleLimit",
+    "seedIdleMode",
   ]
 
   private var profile: ServerProfile
@@ -248,6 +256,21 @@ actor TransmissionRPCClient {
       ids: [torrentID],
       filesWanted: wanted ? fileIndices : nil,
       filesUnwanted: wanted ? nil : fileIndices
+    )
+    _ = try await send(method: "torrent-set", arguments: args, responseType: EmptyResponse.self)
+  }
+
+  func setTorrentSeedingLimits(ids: [Int], update: TorrentSeedingLimitsUpdate) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+    }
+    guard update.hasAnyUpdate else { return }
+    let args = TorrentSetSeedingLimitsArguments(
+      ids: ids,
+      seedRatioMode: update.seedRatioMode?.rawValue,
+      seedRatioLimit: update.seedRatioLimit,
+      seedIdleMode: update.seedIdleMode?.rawValue,
+      seedIdleLimit: update.seedIdleLimit
     )
     _ = try await send(method: "torrent-set", arguments: args, responseType: EmptyResponse.self)
   }
@@ -459,6 +482,25 @@ private struct TorrentSetFilesArguments: Encodable {
     case filesWanted = "files-wanted"
     case filesUnwanted = "files-unwanted"
   }
+}
+
+struct TorrentSeedingLimitsUpdate: Equatable, Sendable {
+  var seedRatioMode: SeedLimitMode?
+  var seedRatioLimit: Double?
+  var seedIdleMode: SeedLimitMode?
+  var seedIdleLimit: Int?
+
+  var hasAnyUpdate: Bool {
+    seedRatioMode != nil || seedRatioLimit != nil || seedIdleMode != nil || seedIdleLimit != nil
+  }
+}
+
+private struct TorrentSetSeedingLimitsArguments: Encodable {
+  let ids: [Int]
+  let seedRatioMode: Int?
+  let seedRatioLimit: Double?
+  let seedIdleMode: Int?
+  let seedIdleLimit: Int?
 }
 
 private struct TorrentAddArguments: Encodable {

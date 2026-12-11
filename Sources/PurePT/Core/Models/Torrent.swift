@@ -43,6 +43,28 @@ enum TorrentStatus: Int, Codable, Hashable, Sendable {
   var isSeedingGroup: Bool { self == .seed || self == .seedWait }
 }
 
+enum SeedLimitMode: Int, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+  case global = 0
+  case single = 1
+  case unlimited = 2
+
+  var id: Int { rawValue }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    let raw = try container.decode(Int.self)
+    self = SeedLimitMode(rawValue: raw) ?? .global
+  }
+
+  var label: String {
+    switch self {
+    case .global: return "Global"
+    case .single: return "Custom"
+    case .unlimited: return "Unlimited"
+    }
+  }
+}
+
 struct TrackerStat: Codable, Identifiable, Hashable, Sendable {
   let id: Int
   let announce: String
@@ -301,6 +323,16 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
   let peersGettingFromUs: Int
   let peers: [TorrentPeer]
 
+  // Seeding duration, completion timestamps, and daemon stop-seeding targets
+  let secondsSeeding: Int64
+  let secondsDownloading: Int64
+  let doneDate: TimeInterval
+  let activityDate: TimeInterval
+  let seedRatioLimit: Double
+  let seedRatioMode: SeedLimitMode
+  let seedIdleLimit: Int
+  let seedIdleMode: SeedLimitMode
+
   enum CodingKeys: String, CodingKey {
     case id, name, status, percentDone, totalSize, leftUntilDone
     case rateDownload, rateUpload, uploadRatio, uploadedEver, downloadedEver
@@ -308,6 +340,8 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     case trackerStats, files, fileStats
     case hashString, isPrivate, sizeWhenDone, recheckProgress
     case peersConnected, peersSendingToUs, peersGettingFromUs, peers
+    case secondsSeeding, secondsDownloading, doneDate, activityDate
+    case seedRatioLimit, seedRatioMode, seedIdleLimit, seedIdleMode
   }
 
   init(
@@ -337,7 +371,15 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     peersConnected: Int = 0,
     peersSendingToUs: Int = 0,
     peersGettingFromUs: Int = 0,
-    peers: [TorrentPeer] = []
+    peers: [TorrentPeer] = [],
+    secondsSeeding: Int64 = 0,
+    secondsDownloading: Int64 = 0,
+    doneDate: TimeInterval = 0,
+    activityDate: TimeInterval = 0,
+    seedRatioLimit: Double = 2.0,
+    seedRatioMode: SeedLimitMode = .global,
+    seedIdleLimit: Int = 30,
+    seedIdleMode: SeedLimitMode = .global
   ) {
     self.id = id
     self.name = name
@@ -366,6 +408,14 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     self.peersSendingToUs = peersSendingToUs
     self.peersGettingFromUs = peersGettingFromUs
     self.peers = peers
+    self.secondsSeeding = secondsSeeding
+    self.secondsDownloading = secondsDownloading
+    self.doneDate = doneDate
+    self.activityDate = activityDate
+    self.seedRatioLimit = seedRatioLimit
+    self.seedRatioMode = seedRatioMode
+    self.seedIdleLimit = seedIdleLimit
+    self.seedIdleMode = seedIdleMode
   }
 
   init(from decoder: Decoder) throws {
@@ -397,6 +447,14 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     peersSendingToUs = try c.decodeIfPresent(Int.self, forKey: .peersSendingToUs) ?? 0
     peersGettingFromUs = try c.decodeIfPresent(Int.self, forKey: .peersGettingFromUs) ?? 0
     peers = try c.decodeIfPresent([TorrentPeer].self, forKey: .peers) ?? []
+    secondsSeeding = try c.decodeIfPresent(Int64.self, forKey: .secondsSeeding) ?? 0
+    secondsDownloading = try c.decodeIfPresent(Int64.self, forKey: .secondsDownloading) ?? 0
+    doneDate = try c.decodeIfPresent(TimeInterval.self, forKey: .doneDate) ?? 0
+    activityDate = try c.decodeIfPresent(TimeInterval.self, forKey: .activityDate) ?? 0
+    seedRatioLimit = try c.decodeIfPresent(Double.self, forKey: .seedRatioLimit) ?? 2.0
+    seedRatioMode = try c.decodeIfPresent(SeedLimitMode.self, forKey: .seedRatioMode) ?? .global
+    seedIdleLimit = try c.decodeIfPresent(Int.self, forKey: .seedIdleLimit) ?? 30
+    seedIdleMode = try c.decodeIfPresent(SeedLimitMode.self, forKey: .seedIdleMode) ?? .global
   }
 
   var trimmedErrorString: String {
@@ -457,6 +515,96 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
   var primaryTrackerHost: String? {
     guard let host = trackerStats.first?.displayHost, !host.isEmpty else { return nil }
     return host
+  }
+
+  var allTrackerHosts: [String] {
+    var seen = Set<String>()
+    var hosts: [String] = []
+    for stat in trackerStats {
+      let fromAnnounce = TrackerHitAndRunOverride.normalizeHost(stat.announce)
+      let candidate =
+        !fromAnnounce.isEmpty ? fromAnnounce : TrackerHitAndRunOverride.normalizeHost(stat.host)
+      if !candidate.isEmpty, seen.insert(candidate).inserted {
+        hosts.append(candidate)
+      }
+    }
+    return hosts
+  }
+
+  var isCompleted: Bool {
+    guard leftUntilDone == 0 else { return false }
+    if doneDate > 0 || status.isSeedingGroup {
+      return true
+    }
+    return percentDone >= 0.9999 && effectiveTotalBytes > 0
+  }
+
+  func effectiveSeedRatioTarget(session: SessionConfig?) -> Double? {
+    switch seedRatioMode {
+    case .unlimited:
+      return nil
+    case .single:
+      return seedRatioLimit >= 0 ? seedRatioLimit : nil
+    case .global:
+      guard let session, session.seedRatioLimited, session.seedRatioLimit >= 0 else {
+        return nil
+      }
+      return session.seedRatioLimit
+    }
+  }
+
+  func effectiveSeedIdleMinutes(session: SessionConfig?) -> Int? {
+    switch seedIdleMode {
+    case .unlimited:
+      return nil
+    case .single:
+      return seedIdleLimit > 0 ? seedIdleLimit : nil
+    case .global:
+      guard let session, session.idleSeedingLimitEnabled, session.idleSeedingLimit > 0 else {
+        return nil
+      }
+      return session.idleSeedingLimit
+    }
+  }
+
+  func withPeers(_ newPeers: [TorrentPeer]) -> Torrent {
+    Torrent(
+      id: id,
+      name: name,
+      status: status,
+      percentDone: percentDone,
+      totalSize: totalSize,
+      leftUntilDone: leftUntilDone,
+      rateDownload: rateDownload,
+      rateUpload: rateUpload,
+      uploadRatio: uploadRatio,
+      uploadedEver: uploadedEver,
+      downloadedEver: downloadedEver,
+      eta: eta,
+      error: error,
+      errorString: errorString,
+      downloadDir: downloadDir,
+      addedDate: addedDate,
+      trackerStats: trackerStats,
+      files: files,
+      fileStats: fileStats,
+      hashString: hashString,
+      isPrivate: isPrivate,
+      sizeWhenDone: sizeWhenDone,
+      recheckProgress: recheckProgress,
+      peersConnected: peersConnected,
+      peersSendingToUs: peersSendingToUs,
+      peersGettingFromUs: peersGettingFromUs,
+      peers: newPeers,
+      secondsSeeding: secondsSeeding,
+      secondsDownloading: secondsDownloading,
+      doneDate: doneDate,
+      activityDate: activityDate,
+      seedRatioLimit: seedRatioLimit,
+      seedRatioMode: seedRatioMode,
+      seedIdleLimit: seedIdleLimit,
+      seedIdleMode: seedIdleMode
+    )
   }
 
   var fileEntries: [TorrentFileEntry] {

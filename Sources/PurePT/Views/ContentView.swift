@@ -91,6 +91,7 @@ struct ContentView: View {
     .sheet(item: $state.torrentPendingRemoval) { torrent in
       RemoveTorrentConfirmationSheet(
         torrent: torrent,
+        evaluation: appState.hitAndRunEvaluation(for: torrent),
         deleteLocalData: $deleteLocalDataOnConfirm,
         onCancel: {
           deleteLocalDataOnConfirm = false
@@ -103,13 +104,40 @@ struct ContentView: View {
         }
       )
     }
+    .sheet(item: $state.pendingPauseConfirmation) { pending in
+      PauseHitAndRunConfirmationSheet(
+        pending: pending,
+        evaluationProvider: { torrent in
+          appState.hitAndRunEvaluation(for: torrent)
+        },
+        onCancel: {
+          appState.pendingPauseConfirmation = nil
+        },
+        onPauseAnyway: {
+          appState.pendingPauseConfirmation = nil
+          switch pending {
+          case .single(let torrent):
+            Task {
+              await appState.toggleStartPause(for: torrent, bypassHitAndRunConfirmation: true)
+            }
+          case .all:
+            Task { await appState.pauseAllTorrents(bypassHitAndRunConfirmation: true) }
+          }
+        },
+        onPauseNonProtectedOnly: {
+          appState.pendingPauseConfirmation = nil
+          Task { await appState.pauseNonProtectedTorrents() }
+        }
+      )
+    }
     .onKeyPress(.space) {
       if NSApp.keyWindow?.firstResponder is NSTextView {
         return .ignored
       }
       guard appState.selectedTorrent != nil,
         !appState.isAddTorrentSheetPresented,
-        appState.torrentPendingRemoval == nil
+        appState.torrentPendingRemoval == nil,
+        appState.pendingPauseConfirmation == nil
       else {
         return .ignored
       }
@@ -205,6 +233,7 @@ struct ContentView: View {
 
 private struct RemoveTorrentConfirmationSheet: View {
   let torrent: Torrent
+  let evaluation: HitAndRunEvaluation
   @Binding var deleteLocalData: Bool
   let onCancel: () -> Void
   let onConfirm: (Bool) -> Void
@@ -212,9 +241,12 @@ private struct RemoveTorrentConfirmationSheet: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 10) {
-        Image(systemName: "trash.circle.fill")
-          .font(.system(size: 28))
-          .foregroundStyle(.red)
+        Image(
+          systemName: evaluation.requiresRemovalWarning
+            ? "exclamationmark.shield.fill" : "trash.circle.fill"
+        )
+        .font(.system(size: 28))
+        .foregroundStyle(headerIconTint)
         VStack(alignment: .leading, spacing: 2) {
           Text("Remove Torrent?")
             .font(.headline)
@@ -225,11 +257,33 @@ private struct RemoveTorrentConfirmationSheet: View {
         }
       }
 
+      if evaluation.requiresRemovalWarning {
+        hitAndRunAlertBanner
+      } else if evaluation.status == .satisfied {
+        HStack(spacing: 7) {
+          Image(systemName: "checkmark.shield.fill")
+            .foregroundStyle(.green)
+          Text(
+            "H&R target satisfied · Seeded \(Formatters.hoursDuration(torrent.secondsSeeding)) · "
+              + "Ratio \(Formatters.ratio(torrent.uploadRatio))"
+          )
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(.secondary)
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.green.opacity(0.1)))
+        .overlay(
+          RoundedRectangle(cornerRadius: 8)
+            .strokeBorder(Color.green.opacity(0.28), lineWidth: 0.75)
+        )
+      }
+
       Toggle(isOn: $deleteLocalData) {
         VStack(alignment: .leading, spacing: 2) {
           Text("Also delete downloaded local files")
             .font(.callout.weight(.medium))
-          Text("Warning: Deleting seeding data on private trackers may trigger H&R rules.")
+          Text(deleteDataCaption)
             .font(.caption)
             .foregroundStyle(deleteLocalData ? Color.red : Color.secondary)
         }
@@ -240,15 +294,189 @@ private struct RemoveTorrentConfirmationSheet: View {
         Spacer()
         Button("Cancel", role: .cancel, action: onCancel)
           .keyboardShortcut(.cancelAction)
-        Button(deleteLocalData ? "Remove & Delete Data" : "Remove from List", role: .destructive) {
-          onConfirm(deleteLocalData)
+        if evaluation.requiresRemovalWarning {
+          removeActionButton
+        } else {
+          removeActionButton
+            .keyboardShortcut(.defaultAction)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(.red)
-        .keyboardShortcut(.defaultAction)
       }
     }
     .padding(20)
-    .frame(width: 420)
+    .frame(width: 450)
+  }
+
+  private var removeActionButton: some View {
+    Button(deleteLocalData ? "Remove & Delete Data" : "Remove from List", role: .destructive) {
+      onConfirm(deleteLocalData)
+    }
+    .buttonStyle(.borderedProminent)
+    .tint(removeButtonTint)
+  }
+
+  private var removeButtonTint: Color {
+    if evaluation.requiresRemovalWarning && !deleteLocalData {
+      return .orange
+    }
+    return .red
+  }
+
+  private var headerIconTint: Color {
+    if deleteLocalData { return .red }
+    if evaluation.requiresRemovalWarning { return .orange }
+    return .red
+  }
+
+  private var deleteDataCaption: String {
+    if evaluation.requiresRemovalWarning {
+      return deleteLocalData
+        ? "Deleting local files permanently prevents resuming seeding to clear this H&R rule."
+        : "Keep local files on disk if you plan to re-add and finish seeding later."
+    }
+    return "Permanently deletes downloaded files from the daemon's storage path."
+  }
+
+  private var hitAndRunAlertBanner: some View {
+    let isCritical = deleteLocalData
+    let tint: Color = isCritical ? .red : .orange
+    let title: String = {
+      if isCritical {
+        return "Critical H&R Risk — Local Files Will Be Deleted"
+      }
+      if evaluation.status == .pendingCompletion {
+        return "Incomplete Torrent Under H&R Policy"
+      }
+      return "Hit & Run (H&R) Target Not Met"
+    }()
+
+    return VStack(alignment: .leading, spacing: 5) {
+      HStack(spacing: 6) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .foregroundStyle(tint)
+        Text(title)
+          .font(.callout.weight(.semibold))
+          .foregroundStyle(tint)
+      }
+
+      Text(evaluation.detailedRemainingDescription)
+        .font(.caption)
+        .foregroundStyle(.primary)
+        .fixedSize(horizontal: false, vertical: true)
+
+      Text(
+        "Seeded \(Formatters.hoursDuration(torrent.secondsSeeding)) · "
+          + "Ratio \(Formatters.ratio(torrent.uploadRatio)) · \(evaluation.ruleSourceLabel)"
+      )
+      .font(.caption2.monospacedDigit())
+      .foregroundStyle(.secondary)
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 9).fill(tint.opacity(0.12)))
+    .overlay(
+      RoundedRectangle(cornerRadius: 9)
+        .strokeBorder(tint.opacity(0.4), lineWidth: 0.9)
+    )
+  }
+}
+
+private struct PauseHitAndRunConfirmationSheet: View {
+  let pending: PendingPauseConfirmation
+  let evaluationProvider: (Torrent) -> HitAndRunEvaluation
+  let onCancel: () -> Void
+  let onPauseAnyway: () -> Void
+  let onPauseNonProtectedOnly: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 10) {
+        Image(systemName: "pause.circle.fill")
+          .font(.system(size: 28))
+          .foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title)
+            .font(.headline)
+          Text(subtitle)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+        }
+      }
+
+      VStack(alignment: .leading, spacing: 5) {
+        HStack(spacing: 6) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange)
+          Text("H&R Guardrail Active")
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(.orange)
+        }
+        Text(detailMessage)
+          .font(.caption)
+          .foregroundStyle(.primary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(RoundedRectangle(cornerRadius: 9).fill(Color.orange.opacity(0.12)))
+      .overlay(
+        RoundedRectangle(cornerRadius: 9)
+          .strokeBorder(Color.orange.opacity(0.38), lineWidth: 0.9)
+      )
+
+      HStack(spacing: 8) {
+        Spacer()
+        Button("Cancel", role: .cancel, action: onCancel)
+          .keyboardShortcut(.cancelAction)
+
+        if case .all = pending {
+          Button("Pause Non-H&R Only", action: onPauseNonProtectedOnly)
+            .buttonStyle(.bordered)
+        }
+
+        Button(confirmButtonTitle, action: onPauseAnyway)
+          .buttonStyle(.borderedProminent)
+          .tint(.orange)
+          .keyboardShortcut(.defaultAction)
+      }
+    }
+    .padding(20)
+    .frame(width: 440)
+  }
+
+  private var title: String {
+    switch pending {
+    case .single: return "Pause H&R-Protected Torrent?"
+    case .all: return "Pause All Torrents?"
+    }
+  }
+
+  private var subtitle: String {
+    switch pending {
+    case .single(let torrent):
+      return torrent.name
+    case .all(let count):
+      let noun = count == 1 ? "torrent" : "torrents"
+      return "\(count) active H&R-protected \(noun) will stop accumulating seeding time."
+    }
+  }
+
+  private var detailMessage: String {
+    switch pending {
+    case .single(let torrent):
+      let eval = evaluationProvider(torrent)
+      return "Pausing stops seeding time accrual. \(eval.detailedRemainingDescription)"
+    case .all(let count):
+      let noun = count == 1 ? "torrent has" : "torrents have"
+      return "\(count) running \(noun) not yet met configured H&R requirements. You can pause "
+        + "only non-H&R torrents to keep required seeds active."
+    }
+  }
+
+  private var confirmButtonTitle: String {
+    switch pending {
+    case .single: return "Pause Anyway"
+    case .all: return "Pause All Anyway"
+    }
   }
 }

@@ -103,6 +103,10 @@ struct SessionConfig: Codable, Hashable, Sendable {
   let speedLimitUpEnabled: Bool
   let speedLimitUp: Int
   let altSpeedEnabled: Bool
+  let seedRatioLimit: Double
+  let seedRatioLimited: Bool
+  let idleSeedingLimit: Int
+  let idleSeedingLimitEnabled: Bool
 
   enum CodingKeys: String, CodingKey {
     case version
@@ -117,6 +121,17 @@ struct SessionConfig: Codable, Hashable, Sendable {
     case speedLimitUpEnabled = "speed-limit-up-enabled"
     case speedLimitUp = "speed-limit-up"
     case altSpeedEnabled = "alt-speed-enabled"
+    case seedRatioLimit
+    case seedRatioLimited
+    case idleSeedingLimit = "idle-seeding-limit"
+    case idleSeedingLimitEnabled = "idle-seeding-limit-enabled"
+  }
+
+  private enum SnakeFallbackKeys: String, CodingKey {
+    case seedRatioLimit = "seed_ratio_limit"
+    case seedRatioLimited = "seed_ratio_limited"
+    case idleSeedingLimit = "idle_seeding_limit"
+    case idleSeedingLimitEnabled = "idle_seeding_limit_enabled"
   }
 
   init(
@@ -131,7 +146,11 @@ struct SessionConfig: Codable, Hashable, Sendable {
     speedLimitDown: Int = 0,
     speedLimitUpEnabled: Bool = false,
     speedLimitUp: Int = 0,
-    altSpeedEnabled: Bool = false
+    altSpeedEnabled: Bool = false,
+    seedRatioLimit: Double = 2.0,
+    seedRatioLimited: Bool = false,
+    idleSeedingLimit: Int = 30,
+    idleSeedingLimitEnabled: Bool = false
   ) {
     self.version = version
     self.rpcVersion = rpcVersion
@@ -145,10 +164,15 @@ struct SessionConfig: Codable, Hashable, Sendable {
     self.speedLimitUpEnabled = speedLimitUpEnabled
     self.speedLimitUp = speedLimitUp
     self.altSpeedEnabled = altSpeedEnabled
+    self.seedRatioLimit = seedRatioLimit
+    self.seedRatioLimited = seedRatioLimited
+    self.idleSeedingLimit = idleSeedingLimit
+    self.idleSeedingLimitEnabled = idleSeedingLimitEnabled
   }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
+    let snake = try decoder.container(keyedBy: SnakeFallbackKeys.self)
     version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
     rpcVersion = try c.decodeIfPresent(Int.self, forKey: .rpcVersion) ?? 0
     downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? ""
@@ -162,6 +186,22 @@ struct SessionConfig: Codable, Hashable, Sendable {
     speedLimitUpEnabled = try c.decodeIfPresent(Bool.self, forKey: .speedLimitUpEnabled) ?? false
     speedLimitUp = try c.decodeIfPresent(Int.self, forKey: .speedLimitUp) ?? 0
     altSpeedEnabled = try c.decodeIfPresent(Bool.self, forKey: .altSpeedEnabled) ?? false
+    seedRatioLimit =
+      try c.decodeIfPresent(Double.self, forKey: .seedRatioLimit)
+      ?? snake.decodeIfPresent(Double.self, forKey: .seedRatioLimit)
+      ?? 2.0
+    seedRatioLimited =
+      try c.decodeIfPresent(Bool.self, forKey: .seedRatioLimited)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .seedRatioLimited)
+      ?? false
+    idleSeedingLimit =
+      try c.decodeIfPresent(Int.self, forKey: .idleSeedingLimit)
+      ?? snake.decodeIfPresent(Int.self, forKey: .idleSeedingLimit)
+      ?? 30
+    idleSeedingLimitEnabled =
+      try c.decodeIfPresent(Bool.self, forKey: .idleSeedingLimitEnabled)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .idleSeedingLimitEnabled)
+      ?? false
   }
 
   var isPTSafe: Bool {
