@@ -103,6 +103,10 @@ struct SessionConfig: Codable, Hashable, Sendable {
   let speedLimitUpEnabled: Bool
   let speedLimitUp: Int
   let altSpeedEnabled: Bool
+  let seedRatioLimit: Double
+  let seedRatioLimited: Bool
+  let idleSeedingLimit: Int
+  let idleSeedingLimitEnabled: Bool
 
   enum CodingKeys: String, CodingKey {
     case version
@@ -117,6 +121,33 @@ struct SessionConfig: Codable, Hashable, Sendable {
     case speedLimitUpEnabled = "speed-limit-up-enabled"
     case speedLimitUp = "speed-limit-up"
     case altSpeedEnabled = "alt-speed-enabled"
+    case seedRatioLimit
+    case seedRatioLimited
+    case idleSeedingLimit = "idle-seeding-limit"
+    case idleSeedingLimitEnabled = "idle-seeding-limit-enabled"
+  }
+
+  private enum DecodeKeys: String, CodingKey {
+    case version
+    case rpcVersion = "rpc-version"
+    case downloadDir = "download-dir"
+    case dhtEnabled = "dht-enabled"
+    case pexEnabled = "pex-enabled"
+    case lpdEnabled = "lpd-enabled"
+    case peerPort = "peer-port"
+    case speedLimitDownEnabled = "speed-limit-down-enabled"
+    case speedLimitDown = "speed-limit-down"
+    case speedLimitUpEnabled = "speed-limit-up-enabled"
+    case speedLimitUp = "speed-limit-up"
+    case altSpeedEnabled = "alt-speed-enabled"
+    case seedRatioLimit
+    case seedRatioLimitSnake = "seed_ratio_limit"
+    case seedRatioLimited
+    case seedRatioLimitedSnake = "seed_ratio_limited"
+    case idleSeedingLimit = "idle-seeding-limit"
+    case idleSeedingLimitSnake = "idle_seeding_limit"
+    case idleSeedingLimitEnabled = "idle-seeding-limit-enabled"
+    case idleSeedingLimitEnabledSnake = "idle_seeding_limit_enabled"
   }
 
   init(
@@ -131,7 +162,11 @@ struct SessionConfig: Codable, Hashable, Sendable {
     speedLimitDown: Int = 0,
     speedLimitUpEnabled: Bool = false,
     speedLimitUp: Int = 0,
-    altSpeedEnabled: Bool = false
+    altSpeedEnabled: Bool = false,
+    seedRatioLimit: Double = 2.0,
+    seedRatioLimited: Bool = false,
+    idleSeedingLimit: Int = 30,
+    idleSeedingLimitEnabled: Bool = false
   ) {
     self.version = version
     self.rpcVersion = rpcVersion
@@ -145,10 +180,14 @@ struct SessionConfig: Codable, Hashable, Sendable {
     self.speedLimitUpEnabled = speedLimitUpEnabled
     self.speedLimitUp = speedLimitUp
     self.altSpeedEnabled = altSpeedEnabled
+    self.seedRatioLimit = seedRatioLimit
+    self.seedRatioLimited = seedRatioLimited
+    self.idleSeedingLimit = idleSeedingLimit
+    self.idleSeedingLimitEnabled = idleSeedingLimitEnabled
   }
 
   init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let c = try decoder.container(keyedBy: DecodeKeys.self)
     version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
     rpcVersion = try c.decodeIfPresent(Int.self, forKey: .rpcVersion) ?? 0
     downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? ""
@@ -162,6 +201,22 @@ struct SessionConfig: Codable, Hashable, Sendable {
     speedLimitUpEnabled = try c.decodeIfPresent(Bool.self, forKey: .speedLimitUpEnabled) ?? false
     speedLimitUp = try c.decodeIfPresent(Int.self, forKey: .speedLimitUp) ?? 0
     altSpeedEnabled = try c.decodeIfPresent(Bool.self, forKey: .altSpeedEnabled) ?? false
+    seedRatioLimit =
+      try c.decodeIfPresent(Double.self, forKey: .seedRatioLimit)
+      ?? c.decodeIfPresent(Double.self, forKey: .seedRatioLimitSnake)
+      ?? 2.0
+    seedRatioLimited =
+      try c.decodeIfPresent(Bool.self, forKey: .seedRatioLimited)
+      ?? c.decodeIfPresent(Bool.self, forKey: .seedRatioLimitedSnake)
+      ?? false
+    idleSeedingLimit =
+      try c.decodeIfPresent(Int.self, forKey: .idleSeedingLimit)
+      ?? c.decodeIfPresent(Int.self, forKey: .idleSeedingLimitSnake)
+      ?? 30
+    idleSeedingLimitEnabled =
+      try c.decodeIfPresent(Bool.self, forKey: .idleSeedingLimitEnabled)
+      ?? c.decodeIfPresent(Bool.self, forKey: .idleSeedingLimitEnabledSnake)
+      ?? false
   }
 
   var isPTSafe: Bool {

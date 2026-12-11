@@ -49,6 +49,7 @@ struct SidebarView: View {
   private func filterRow(for filter: TorrentFilter) -> some View {
     let count = appState.count(for: filter)
     let isErrorHighlight = filter == .errors && count > 0
+    let isHitAndRunHighlight = filter == .hitAndRun && count > 0
 
     return HStack(spacing: 8) {
       Image(systemName: filter.symbolName)
@@ -68,9 +69,17 @@ struct SidebarView: View {
           .padding(.vertical, 1.5)
           .background(
             Capsule()
-              .fill(isErrorHighlight ? Color.red.opacity(0.9) : Color.primary.opacity(0.08))
+              .fill(
+                isErrorHighlight
+                  ? Color.red.opacity(0.9)
+                  : (isHitAndRunHighlight
+                    ? Color.orange.opacity(0.18) : Color.primary.opacity(0.08))
+              )
           )
-          .foregroundStyle(isErrorHighlight ? Color.white : Color.secondary)
+          .foregroundStyle(
+            isErrorHighlight
+              ? Color.white : (isHitAndRunHighlight ? Color.orange : Color.secondary)
+          )
       }
     }
     .padding(.vertical, 1)
@@ -82,6 +91,7 @@ struct SidebarView: View {
     case .active: return count > 0 ? .purple : .secondary
     case .downloading: return count > 0 ? .blue : .secondary
     case .seeding: return count > 0 ? .green : .secondary
+    case .hitAndRun: return count > 0 ? .orange : .secondary
     case .paused: return .secondary
     case .errors: return count > 0 ? .red : .secondary
     }

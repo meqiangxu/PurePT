@@ -78,6 +78,46 @@ enum Formatters {
     return "\(secs)s"
   }
 
+  static func duration(_ seconds: Int64) -> String {
+    if seconds <= 0 { return "0m" }
+    if seconds < 60 { return "\(seconds)s" }
+
+    let days = seconds / 86_400
+    let hours = (seconds % 86_400) / 3_600
+    let minutes = (seconds % 3_600) / 60
+
+    if days > 0 {
+      return hours > 0 ? "\(days)d \(hours)h" : "\(days)d"
+    }
+    if hours > 0 {
+      return minutes > 0 ? "\(hours)h \(minutes)m" : "\(hours)h"
+    }
+    return "\(minutes)m"
+  }
+
+  static func hoursDuration(_ seconds: Int64) -> String {
+    if seconds <= 0 { return "0m" }
+    if seconds < 60 { return "\(seconds)s" }
+
+    let totalHours = seconds / 3_600
+    let minutes = (seconds % 3_600) / 60
+
+    if totalHours >= 1_000 {
+      return duration(seconds)
+    }
+    if totalHours > 0 {
+      return minutes > 0 ? "\(totalHours)h \(minutes)m" : "\(totalHours)h"
+    }
+    return "\(minutes)m"
+  }
+
+  static func targetHours(_ hours: Double) -> String {
+    if hours.rounded() == hours {
+      return "\(Int(hours))h"
+    }
+    return String(format: "%.1fh", hours)
+  }
+
   static func absoluteDate(_ timestamp: TimeInterval) -> String {
     guard timestamp > 0 else { return "—" }
     let date = Date(timeIntervalSince1970: timestamp)

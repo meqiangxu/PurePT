@@ -8,6 +8,7 @@ enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
   case active = "Active"
   case downloading = "Downloading"
   case seeding = "Seeding"
+  case hitAndRun = "H&R Protected"
   case paused = "Paused"
   case errors = "Errors"
 
@@ -19,12 +20,13 @@ enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
     case .active: return "bolt.fill"
     case .downloading: return "arrow.down.circle"
     case .seeding: return "arrow.up.circle"
+    case .hitAndRun: return "clock.badge.exclamationmark"
     case .paused: return "pause.circle"
     case .errors: return "exclamationmark.triangle"
     }
   }
 
-  func matches(_ torrent: Torrent) -> Bool {
+  func matches(_ torrent: Torrent, policy: HitAndRunPolicy = HitAndRunPolicy()) -> Bool {
     switch self {
     case .all:
       return true
@@ -34,6 +36,8 @@ enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
       return torrent.status.isDownloadingGroup
     case .seeding:
       return torrent.status.isSeedingGroup
+    case .hitAndRun:
+      return policy.evaluate(for: torrent).isProtected
     case .paused:
       return torrent.status.isPaused
     case .errors:
@@ -45,6 +49,7 @@ enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
 enum TorrentSortOption: String, CaseIterable, Identifiable, Hashable, Sendable {
   case addedDate = "Added Date"
   case name = "Name"
+  case seedingTime = "Seeding Time"
   case uploadSpeed = "Upload Speed"
   case downloadSpeed = "Download Speed"
   case ratio = "Share Ratio"
@@ -55,7 +60,19 @@ enum TorrentSortOption: String, CaseIterable, Identifiable, Hashable, Sendable {
   var defaultAscending: Bool {
     switch self {
     case .name: return true
-    case .addedDate, .uploadSpeed, .downloadSpeed, .ratio, .size: return false
+    case .addedDate, .seedingTime, .uploadSpeed, .downloadSpeed, .ratio, .size: return false
+    }
+  }
+}
+
+enum PendingPauseConfirmation: Identifiable, Equatable, Sendable {
+  case single(Torrent)
+  case all(protectedCount: Int)
+
+  var id: String {
+    switch self {
+    case .single(let torrent): return "single-\(torrent.id)"
+    case .all(let count): return "all-\(count)"
     }
   }
 }
@@ -148,6 +165,10 @@ final class AppState {
     }
   }
 
+  var hitAndRunPolicy: HitAndRunPolicy {
+    didSet { persistHitAndRunPolicy() }
+  }
+
   // MARK: - Live Daemon State
   var connectionState: ConnectionState = .connecting
   var torrents: [Torrent] = []
@@ -187,6 +208,7 @@ final class AppState {
   var pendingTorrentFileURL: URL?
   var pendingMagnetURL: String?
   var torrentPendingRemoval: Torrent?
+  var pendingPauseConfirmation: PendingPauseConfirmation?
   var actionNotice: ActionNotice?
   var isAppActive: Bool = true
 
@@ -210,6 +232,7 @@ final class AppState {
     static let pausePollingInBackground = "PurePT.pausePollingInBackground"
     static let ptSafeModeEnabled = "PurePT.ptSafeModeEnabled"
     static let confirmBeforeDelete = "PurePT.confirmBeforeDelete"
+    static let hitAndRunPolicy = "PurePT.hitAndRunPolicy"
   }
 
   init(
@@ -248,6 +271,7 @@ final class AppState {
       userDefaults.object(forKey: Keys.ptSafeModeEnabled) as? Bool ?? true
     self.confirmBeforeDelete =
       userDefaults.object(forKey: Keys.confirmBeforeDelete) as? Bool ?? true
+    self.hitAndRunPolicy = Self.loadHitAndRunPolicy(from: userDefaults)
 
     let activeProfile =
       loadedProfiles.first(where: { $0.id == resolvedProfileID }) ?? loadedProfiles[0]
@@ -274,7 +298,7 @@ final class AppState {
     let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
 
     let filtered = torrents.filter { torrent in
-      guard selectedFilter.matches(torrent) else { return false }
+      guard selectedFilter.matches(torrent, policy: hitAndRunPolicy) else { return false }
       guard !query.isEmpty else { return true }
       if torrent.name.localizedCaseInsensitiveContains(query) { return true }
       if torrent.downloadDir.localizedCaseInsensitiveContains(query) { return true }
@@ -292,6 +316,8 @@ final class AppState {
         comparison = compareValues(lhs.addedDate, rhs.addedDate)
       case .name:
         comparison = lhs.name.localizedStandardCompare(rhs.name)
+      case .seedingTime:
+        comparison = compareValues(lhs.secondsSeeding, rhs.secondsSeeding)
       case .uploadSpeed:
         comparison = compareValues(lhs.rateUpload, rhs.rateUpload)
       case .downloadSpeed:
@@ -316,35 +342,7 @@ final class AppState {
       return nil
     }
     if !selectedTorrentPeers.isEmpty && base.peers.isEmpty {
-      return Torrent(
-        id: base.id,
-        name: base.name,
-        status: base.status,
-        percentDone: base.percentDone,
-        totalSize: base.totalSize,
-        leftUntilDone: base.leftUntilDone,
-        rateDownload: base.rateDownload,
-        rateUpload: base.rateUpload,
-        uploadRatio: base.uploadRatio,
-        uploadedEver: base.uploadedEver,
-        downloadedEver: base.downloadedEver,
-        eta: base.eta,
-        error: base.error,
-        errorString: base.errorString,
-        downloadDir: base.downloadDir,
-        addedDate: base.addedDate,
-        trackerStats: base.trackerStats,
-        files: base.files,
-        fileStats: base.fileStats,
-        hashString: base.hashString,
-        isPrivate: base.isPrivate,
-        sizeWhenDone: base.sizeWhenDone,
-        recheckProgress: base.recheckProgress,
-        peersConnected: base.peersConnected,
-        peersSendingToUs: base.peersSendingToUs,
-        peersGettingFromUs: base.peersGettingFromUs,
-        peers: selectedTorrentPeers
-      )
+      return base.withPeers(selectedTorrentPeers)
     }
     return base
   }
@@ -363,6 +361,50 @@ final class AppState {
 
   var activeCount: Int {
     torrents.reduce(0) { $0 + ($1.isActive ? 1 : 0) }
+  }
+
+  var protectedTorrentCount: Int {
+    torrents.reduce(0) { $0 + (hitAndRunEvaluation(for: $1).isProtected ? 1 : 0) }
+  }
+
+  var knownTrackerHosts: [String] {
+    var seen = Set<String>()
+    for torrent in torrents {
+      for host in torrent.allTrackerHosts {
+        seen.insert(host)
+      }
+    }
+    for override in hitAndRunPolicy.trackerOverrides {
+      let host = TrackerHitAndRunOverride.normalizeHost(override.trackerHost)
+      if !host.isEmpty {
+        seen.insert(host)
+      }
+    }
+    return seen.sorted()
+  }
+
+  func hitAndRunEvaluation(for torrent: Torrent) -> HitAndRunEvaluation {
+    hitAndRunPolicy.evaluate(for: torrent)
+  }
+
+  func upsertTrackerOverride(_ override: TrackerHitAndRunOverride) {
+    let normalized = TrackerHitAndRunOverride.normalizeHost(override.trackerHost)
+    guard !normalized.isEmpty else { return }
+    var updatedOverride = override
+    updatedOverride.trackerHost = normalized
+
+    if let index = hitAndRunPolicy.trackerOverrides.firstIndex(where: {
+      $0.id == updatedOverride.id
+        || TrackerHitAndRunOverride.normalizeHost($0.trackerHost) == normalized
+    }) {
+      hitAndRunPolicy.trackerOverrides[index] = updatedOverride
+    } else {
+      hitAndRunPolicy.trackerOverrides.append(updatedOverride)
+    }
+  }
+
+  func removeTrackerOverride(id: UUID) {
+    hitAndRunPolicy.trackerOverrides.removeAll { $0.id == id }
   }
 
   var isPTSafe: Bool? {
@@ -395,7 +437,8 @@ final class AppState {
   func count(for filter: TorrentFilter) -> Int {
     switch filter {
     case .all: return torrents.count
-    default: return torrents.reduce(0) { $0 + (filter.matches($1) ? 1 : 0) }
+    default:
+      return torrents.reduce(0) { $0 + (filter.matches($1, policy: hitAndRunPolicy) ? 1 : 0) }
     }
   }
 
@@ -746,14 +789,31 @@ final class AppState {
 
   // MARK: - Torrent Actions
 
-  func toggleStartPause(for torrent: Torrent) async {
+  func toggleStartPause(for torrent: Torrent, bypassHitAndRunConfirmation: Bool = false) async {
+    let evaluation = hitAndRunEvaluation(for: torrent)
+    if !torrent.status.isPaused,
+      evaluation.isProtected,
+      hitAndRunPolicy.confirmBeforePausingProtected,
+      !bypassHitAndRunConfirmation
+    {
+      pendingPauseConfirmation = .single(torrent)
+      return
+    }
+
     do {
       if torrent.status.isPaused {
         try await client.startTorrents(ids: [torrent.id])
         showNotice("Resumed \(torrent.name)", style: .info)
       } else {
         try await client.stopTorrents(ids: [torrent.id])
-        showNotice("Paused \(torrent.name)", style: .info)
+        if evaluation.isProtected {
+          showNotice(
+            "Paused \(torrent.name) · H&R needs \(evaluation.shortRemainingSummary)",
+            style: .warning
+          )
+        } else {
+          showNotice("Paused \(torrent.name)", style: .info)
+        }
       }
       await refresh(forceSessionFetch: false)
     } catch {
@@ -776,13 +836,72 @@ final class AppState {
     }
   }
 
-  func pauseAllTorrents() async {
+  func pauseAllTorrents(bypassHitAndRunConfirmation: Bool = false) async {
+    let protectedRunningCount = torrents.reduce(0) { partial, torrent in
+      guard !torrent.status.isPaused else { return partial }
+      return partial + (hitAndRunEvaluation(for: torrent).isProtected ? 1 : 0)
+    }
+
+    if protectedRunningCount > 0,
+      hitAndRunPolicy.confirmBeforePausingProtected,
+      !bypassHitAndRunConfirmation
+    {
+      pendingPauseConfirmation = .all(protectedCount: protectedRunningCount)
+      return
+    }
+
     do {
       try await client.stopTorrents(ids: nil)
-      showNotice("Paused all torrents", style: .info)
+      if protectedRunningCount > 0 {
+        let noun = protectedRunningCount == 1 ? "torrent" : "torrents"
+        showNotice(
+          "Paused all torrents · \(protectedRunningCount) H&R-protected \(noun) below target",
+          style: .warning
+        )
+      } else {
+        showNotice("Paused all torrents", style: .info)
+      }
       await refresh(forceSessionFetch: false)
     } catch {
       showNotice("Failed to pause all: \(error.localizedDescription)", style: .error)
+    }
+  }
+
+  func pauseNonProtectedTorrents() async {
+    let nonProtectedIDs =
+      torrents
+      .filter { !$0.status.isPaused && !hitAndRunEvaluation(for: $0).isProtected }
+      .map(\.id)
+
+    guard !nonProtectedIDs.isEmpty else {
+      showNotice("All active torrents are H&R protected", style: .info)
+      return
+    }
+
+    do {
+      try await client.stopTorrents(ids: nonProtectedIDs)
+      let noun = nonProtectedIDs.count == 1 ? "torrent" : "torrents"
+      showNotice("Paused \(nonProtectedIDs.count) non-H&R \(noun)", style: .success)
+      await refresh(forceSessionFetch: false)
+    } catch {
+      showNotice("Failed to pause torrents: \(error.localizedDescription)", style: .error)
+    }
+  }
+
+  func updateTorrentSeedingLimits(for torrent: Torrent, update: TorrentSeedingLimitsUpdate) async {
+    do {
+      try await client.setTorrentSeedingLimits(ids: [torrent.id], update: update)
+      await refresh(forceSessionFetch: false)
+      if let refreshed = torrents.first(where: { $0.id == torrent.id }) {
+        let eval = hitAndRunEvaluation(for: refreshed)
+        if let conflict = eval.daemonLimitConflictWarning(for: refreshed, session: sessionConfig) {
+          showNotice("Limits updated · Warning: \(conflict)", style: .warning)
+          return
+        }
+      }
+      showNotice("Updated seeding limits for \(torrent.name)", style: .success)
+    } catch {
+      showNotice("Could not update seeding limits: \(error.localizedDescription)", style: .error)
     }
   }
 
@@ -807,7 +926,8 @@ final class AppState {
   }
 
   func requestRemoveTorrent(_ torrent: Torrent) {
-    if confirmBeforeDelete {
+    let evaluation = hitAndRunEvaluation(for: torrent)
+    if confirmBeforeDelete || evaluation.requiresRemovalWarning {
       torrentPendingRemoval = torrent
     } else {
       Task { await removeTorrent(torrent, deleteLocalData: false) }
@@ -945,6 +1065,21 @@ final class AppState {
   private func persistProfiles() {
     if let data = try? JSONEncoder().encode(profiles) {
       userDefaults.set(data, forKey: Keys.profiles)
+    }
+  }
+
+  private static func loadHitAndRunPolicy(from userDefaults: UserDefaults) -> HitAndRunPolicy {
+    guard let data = userDefaults.data(forKey: Keys.hitAndRunPolicy),
+      let decoded = try? JSONDecoder().decode(HitAndRunPolicy.self, from: data)
+    else {
+      return HitAndRunPolicy()
+    }
+    return decoded
+  }
+
+  private func persistHitAndRunPolicy() {
+    if let data = try? JSONEncoder().encode(hitAndRunPolicy) {
+      userDefaults.set(data, forKey: Keys.hitAndRunPolicy)
     }
   }
 

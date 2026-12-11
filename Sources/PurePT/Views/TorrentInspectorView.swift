@@ -17,11 +17,24 @@ struct TorrentInspectorView: View {
     let path: String
   }
 
+  private struct InspectorLimitSyncKey: Equatable {
+    let torrentID: Int
+    let seedRatioMode: SeedLimitMode
+    let seedRatioLimit: Double
+    let seedIdleMode: SeedLimitMode
+    let seedIdleLimit: Int
+  }
+
   @Environment(AppState.self) private var appState
   @State private var selectedTab: InspectorTab = .overview
   @State private var savePathFreeSpace: FreeSpaceResult?
   @State private var loadedFreeSpaceQueryPath: String?
   @State private var isLoadingFreeSpace: Bool = false
+  @State private var draftRatioMode: SeedLimitMode = .global
+  @State private var draftRatioLimitText: String = "2.00"
+  @State private var draftIdleMode: SeedLimitMode = .global
+  @State private var draftIdleLimitText: String = "30"
+  @State private var isSavingSeedingLimits: Bool = false
 
   var body: some View {
     if let torrent = appState.selectedTorrent {
@@ -59,6 +72,9 @@ struct TorrentInspectorView: View {
       .background(Color(nsColor: .windowBackgroundColor))
       .task(id: freeSpaceKey(for: torrent)) {
         await loadFreeSpace(for: torrent)
+      }
+      .task(id: limitSyncKey(for: torrent)) {
+        syncLimitDrafts(from: torrent)
       }
     } else {
       VStack(spacing: 10) {
@@ -200,7 +216,19 @@ struct TorrentInspectorView: View {
           value: "\(torrent.peersConnected) "
             + "(↓\(torrent.peersSendingToUs) ↑\(torrent.peersGettingFromUs))"
         )
+        metricTile(
+          title: "Seeding Time",
+          value: (torrent.secondsSeeding > 0 || torrent.isCompleted)
+            ? Formatters.hoursDuration(torrent.secondsSeeding) : "—"
+        )
+        metricTile(
+          title: "Download Time",
+          value: torrent.secondsDownloading > 0
+            ? Formatters.duration(torrent.secondsDownloading) : "—"
+        )
       }
+
+      hitAndRunAndTargetsCard(for: torrent)
 
       // Save path card
       VStack(alignment: .leading, spacing: 6) {
@@ -253,15 +281,22 @@ struct TorrentInspectorView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
 
-      // Added & Hash metadata
+      // Added, Completed, Activity & Hash metadata
       VStack(alignment: .leading, spacing: 6) {
         infoRow(label: "Added", value: Formatters.absoluteDate(torrent.addedDate))
+        if torrent.doneDate > 0 {
+          infoRow(label: "Completed", value: Formatters.absoluteDate(torrent.doneDate))
+        }
+        if torrent.activityDate > 0 {
+          infoRow(label: "Activity", value: Formatters.relativeDate(torrent.activityDate))
+            .help(Formatters.absoluteDate(torrent.activityDate))
+        }
         if !torrent.hashString.isEmpty {
           HStack(alignment: .top) {
             Text("Hash")
               .font(.caption)
               .foregroundStyle(.secondary)
-              .frame(width: 58, alignment: .leading)
+              .frame(width: 68, alignment: .leading)
             Text(torrent.hashString)
               .font(.system(size: 11, design: .monospaced))
               .textSelection(.enabled)
@@ -546,11 +581,356 @@ struct TorrentInspectorView: View {
       Text(label)
         .font(.caption)
         .foregroundStyle(.secondary)
-        .frame(width: 58, alignment: .leading)
+        .frame(width: 68, alignment: .leading)
       Text(value)
         .font(.caption.monospacedDigit())
       Spacer()
     }
+  }
+
+  private func hitAndRunAndTargetsCard(for torrent: Torrent) -> some View {
+    let evaluation = appState.hitAndRunEvaluation(for: torrent)
+    let conflictWarning = evaluation.daemonLimitConflictWarning(
+      for: torrent, session: appState.sessionConfig
+    )
+
+    return VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 6) {
+        Text("H&R Guardrail & Seeding Limits")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+        Spacer()
+        hitAndRunStatusPill(for: evaluation, isPaused: torrent.status.isPaused)
+      }
+
+      if let rule = evaluation.appliedRule, evaluation.status != .notApplicable {
+        VStack(alignment: .leading, spacing: 6) {
+          HStack {
+            Text(evaluation.ruleSourceLabel)
+              .font(.caption2.weight(.medium))
+              .foregroundStyle(.secondary)
+            Spacer()
+            Text(rule.summaryLabel)
+              .font(.caption2.weight(.semibold).monospacedDigit())
+              .foregroundStyle(.primary)
+          }
+
+          ProgressView(value: evaluation.progress)
+            .tint(hitAndRunTint(for: evaluation, isPaused: torrent.status.isPaused))
+
+          HStack(spacing: 10) {
+            if let reqSec = evaluation.requiredSeedSeconds {
+              HStack(spacing: 4) {
+                Image(systemName: evaluation.isDurationMet ? "checkmark.circle.fill" : "clock")
+                  .font(.system(size: 10))
+                  .foregroundStyle(evaluation.isDurationMet ? Color.green : Color.secondary)
+                Text(
+                  "\(Formatters.hoursDuration(evaluation.secondsSeeding)) / "
+                    + "\(Formatters.hoursDuration(reqSec))"
+                )
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+              }
+            }
+
+            if let reqRatio = evaluation.requiredRatio {
+              HStack(spacing: 4) {
+                Image(
+                  systemName: evaluation.isRatioMet
+                    ? "checkmark.circle.fill" : "chart.line.uptrend.xyaxis"
+                )
+                .font(.system(size: 10))
+                .foregroundStyle(evaluation.isRatioMet ? Color.green : Color.secondary)
+                Text(
+                  "R \(Formatters.ratio(evaluation.currentRatio)) / \(Formatters.ratio(reqRatio))"
+                )
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+              }
+            }
+          }
+
+          if evaluation.status == .protected || evaluation.status == .pendingCompletion {
+            Text(evaluation.detailedRemainingDescription)
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }
+
+      Divider()
+
+      // Editable Transmission ratio stop limit
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 8) {
+          Text("Ratio Stop")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(width: 64, alignment: .leading)
+
+          Picker("Ratio Stop Mode", selection: $draftRatioMode) {
+            ForEach(SeedLimitMode.allCases) { mode in
+              Text(mode.label).tag(mode)
+            }
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+          .controlSize(.small)
+          .disabled(isSavingSeedingLimits)
+          .onChange(of: draftRatioMode) { _, newMode in
+            guard newMode != torrent.seedRatioMode else { return }
+            let customRatio =
+              parsePositiveDouble(draftRatioLimitText) ?? max(torrent.seedRatioLimit, 1.0)
+            Task {
+              await saveLimits(
+                for: torrent,
+                update: TorrentSeedingLimitsUpdate(
+                  seedRatioMode: newMode,
+                  seedRatioLimit: newMode == .single ? customRatio : nil
+                )
+              )
+            }
+          }
+        }
+
+        if draftRatioMode == .global {
+          Text(globalRatioSummary)
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.tertiary)
+            .padding(.leading, 72)
+        } else if draftRatioMode == .single {
+          HStack(spacing: 6) {
+            TextField("Ratio", text: $draftRatioLimitText)
+              .textFieldStyle(.roundedBorder)
+              .font(.caption.monospacedDigit())
+              .frame(width: 72)
+            Text("target ratio")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+            Spacer()
+            Button("Apply") {
+              guard let value = parseNonNegativeDouble(draftRatioLimitText) else { return }
+              Task {
+                await saveLimits(
+                  for: torrent,
+                  update: TorrentSeedingLimitsUpdate(
+                    seedRatioMode: .single,
+                    seedRatioLimit: value
+                  )
+                )
+              }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(isSavingSeedingLimits || parseNonNegativeDouble(draftRatioLimitText) == nil)
+          }
+          .padding(.leading, 72)
+        }
+      }
+
+      // Editable Transmission idle stop limit
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 8) {
+          Text("Idle Stop")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(width: 64, alignment: .leading)
+
+          Picker("Idle Stop Mode", selection: $draftIdleMode) {
+            ForEach(SeedLimitMode.allCases) { mode in
+              Text(mode.label).tag(mode)
+            }
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+          .controlSize(.small)
+          .disabled(isSavingSeedingLimits)
+          .onChange(of: draftIdleMode) { _, newMode in
+            guard newMode != torrent.seedIdleMode else { return }
+            let customMinutes =
+              parsePositiveInt(draftIdleLimitText) ?? max(torrent.seedIdleLimit, 30)
+            Task {
+              await saveLimits(
+                for: torrent,
+                update: TorrentSeedingLimitsUpdate(
+                  seedIdleMode: newMode,
+                  seedIdleLimit: newMode == .single ? customMinutes : nil
+                )
+              )
+            }
+          }
+        }
+
+        if draftIdleMode == .global {
+          Text(globalIdleSummary)
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.tertiary)
+            .padding(.leading, 72)
+        } else if draftIdleMode == .single {
+          HStack(spacing: 6) {
+            TextField("Minutes", text: $draftIdleLimitText)
+              .textFieldStyle(.roundedBorder)
+              .font(.caption.monospacedDigit())
+              .frame(width: 72)
+            Text("min idle")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+            Spacer()
+            Button("Apply") {
+              guard let minutes = parsePositiveInt(draftIdleLimitText) else { return }
+              Task {
+                await saveLimits(
+                  for: torrent,
+                  update: TorrentSeedingLimitsUpdate(
+                    seedIdleMode: .single,
+                    seedIdleLimit: minutes
+                  )
+                )
+              }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(isSavingSeedingLimits || parsePositiveInt(draftIdleLimitText) == nil)
+          }
+          .padding(.leading, 72)
+        }
+      }
+
+      if let conflictWarning {
+        VStack(alignment: .leading, spacing: 6) {
+          HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .font(.caption)
+              .foregroundStyle(.orange)
+            Text(conflictWarning)
+              .font(.caption2)
+              .foregroundStyle(.orange)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+
+          Button("Set Seeding Limits to Unlimited") {
+            Task {
+              await saveLimits(
+                for: torrent,
+                update: TorrentSeedingLimitsUpdate(
+                  seedRatioMode: .unlimited,
+                  seedIdleMode: .unlimited
+                )
+              )
+            }
+          }
+          .buttonStyle(.bordered)
+          .tint(.orange)
+          .controlSize(.mini)
+          .disabled(isSavingSeedingLimits)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.orange.opacity(0.11)))
+        .overlay(
+          RoundedRectangle(cornerRadius: 7)
+            .strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.75)
+        )
+      }
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+  }
+
+  private func hitAndRunStatusPill(for evaluation: HitAndRunEvaluation, isPaused: Bool) -> some View
+  {
+    let label: String
+    switch evaluation.status {
+    case .notApplicable: label = "No H&R Rule"
+    case .pendingCompletion: label = "Downloading"
+    case .protected: label = isPaused ? "H&R Paused" : "H&R Protected"
+    case .satisfied: label = "H&R Cleared"
+    }
+    let tint = hitAndRunTint(for: evaluation, isPaused: isPaused)
+
+    return Text(label)
+      .font(.caption2.weight(.semibold))
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2)
+      .background(Capsule().fill(tint.opacity(0.14)))
+      .foregroundStyle(tint)
+  }
+
+  private func hitAndRunTint(for evaluation: HitAndRunEvaluation, isPaused: Bool) -> Color {
+    switch evaluation.status {
+    case .notApplicable: return .secondary
+    case .pendingCompletion: return .blue
+    case .protected: return isPaused ? .red : .orange
+    case .satisfied: return .green
+    }
+  }
+
+  private var globalRatioSummary: String {
+    guard let config = appState.sessionConfig else {
+      return "Follows daemon global ratio setting"
+    }
+    if config.seedRatioLimited {
+      return "Daemon global: Stop seeding at ratio \(Formatters.ratio(config.seedRatioLimit))"
+    }
+    return "Daemon global: Unlimited"
+  }
+
+  private var globalIdleSummary: String {
+    guard let config = appState.sessionConfig else {
+      return "Follows daemon global idle setting"
+    }
+    if config.idleSeedingLimitEnabled {
+      return "Daemon global: Stop after \(config.idleSeedingLimit) min idle"
+    }
+    return "Daemon global: Unlimited"
+  }
+
+  private func limitSyncKey(for torrent: Torrent) -> InspectorLimitSyncKey {
+    InspectorLimitSyncKey(
+      torrentID: torrent.id,
+      seedRatioMode: torrent.seedRatioMode,
+      seedRatioLimit: torrent.seedRatioLimit,
+      seedIdleMode: torrent.seedIdleMode,
+      seedIdleLimit: torrent.seedIdleLimit
+    )
+  }
+
+  private func syncLimitDrafts(from torrent: Torrent) {
+    draftRatioMode = torrent.seedRatioMode
+    draftRatioLimitText = String(format: "%.2f", max(0, torrent.seedRatioLimit))
+    draftIdleMode = torrent.seedIdleMode
+    draftIdleLimitText = "\(max(1, torrent.seedIdleLimit))"
+  }
+
+  private func saveLimits(for torrent: Torrent, update: TorrentSeedingLimitsUpdate) async {
+    isSavingSeedingLimits = true
+    defer {
+      isSavingSeedingLimits = false
+      if let current = appState.selectedTorrent {
+        syncLimitDrafts(from: current)
+      }
+    }
+    await appState.updateTorrentSeedingLimits(for: torrent, update: update)
+  }
+
+  private func parsePositiveDouble(_ text: String) -> Double? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let value = Double(trimmed), value.isFinite, value > 0 else { return nil }
+    return value
+  }
+
+  private func parseNonNegativeDouble(_ text: String) -> Double? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let value = Double(trimmed), value.isFinite, value >= 0 else { return nil }
+    return value
+  }
+
+  private func parsePositiveInt(_ text: String) -> Int? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let value = Int(trimmed), value > 0 else { return nil }
+    return value
   }
 
   private func trackerStatusBadge(_ tracker: TrackerStat) -> some View {

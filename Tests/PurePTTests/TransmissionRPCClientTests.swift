@@ -580,4 +580,169 @@ struct TransmissionRPCClientTests {
     #expect(unknownSpace.hasSufficientSpace(for: 85_000_000_000))
     #expect(unknownSpace.shortfallBytes(for: 85_000_000_000) == 0)
   }
+
+  @Test("torrent-get requests and decodes seeding duration, dates, and seeding limit fields")
+  func testTorrentGetSeedingTelemetryAndLimits() async throws {
+    let torrentJSON = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "torrents": [
+            {
+              "id": 11,
+              "name": "Linux.Distro.4K.Remux",
+              "status": 6,
+              "percentDone": 1.0,
+              "totalSize": 42949672960,
+              "leftUntilDone": 0,
+              "rateDownload": 0,
+              "rateUpload": 500000,
+              "uploadRatio": 0.45,
+              "uploadedEver": 19327352832,
+              "downloadedEver": 42949672960,
+              "eta": -1,
+              "error": 0,
+              "errorString": "",
+              "downloadDir": "/Volumes/PT/Media",
+              "addedDate": 1733000000,
+              "isPrivate": true,
+              "secondsSeeding": 90000,
+              "secondsDownloading": 1800,
+              "doneDate": 1733002000,
+              "activityDate": 1733092000,
+              "seedRatioLimit": 1.5,
+              "seedRatioMode": 1,
+              "seedIdleLimit": 45,
+              "seedIdleMode": 2
+            }
+          ]
+        }
+      }
+      """.utf8
+    )
+
+    let transport = MockRPCTransport { request, _ in
+      let body =
+        try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+      let args = body?["arguments"] as? [String: Any]
+      let fields = args?["fields"] as? [String] ?? []
+      let expected = [
+        "secondsSeeding",
+        "secondsDownloading",
+        "doneDate",
+        "activityDate",
+        "seedRatioLimit",
+        "seedRatioMode",
+        "seedIdleLimit",
+        "seedIdleMode",
+      ]
+      for field in expected {
+        #expect(fields.contains(field))
+      }
+      return (torrentJSON, try Self.makeHTTPResponse(statusCode: 200))
+    }
+
+    let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
+    let torrents = try await client.getTorrents()
+    let torrent = try #require(torrents.first)
+
+    #expect(torrent.secondsSeeding == 90_000)
+    #expect(torrent.secondsDownloading == 1_800)
+    #expect(torrent.doneDate == 1_733_002_000)
+    #expect(torrent.activityDate == 1_733_092_000)
+    #expect(torrent.seedRatioLimit == 1.5)
+    #expect(torrent.seedRatioMode == .single)
+    #expect(torrent.seedIdleLimit == 45)
+    #expect(torrent.seedIdleMode == .unlimited)
+  }
+
+  @Test("session-get decodes global ratio and idle seeding limits in classic and snake_case keys")
+  func testSessionGetDecodesSeedingLimits() async throws {
+    let payloads = [
+      Data(
+        """
+        {
+          "result": "success",
+          "arguments": {
+            "version": "4.0.6",
+            "rpc-version": 17,
+            "seedRatioLimit": 2.5,
+            "seedRatioLimited": true,
+            "idle-seeding-limit": 60,
+            "idle-seeding-limit-enabled": true
+          }
+        }
+        """.utf8
+      ),
+      Data(
+        """
+        {
+          "result": "success",
+          "arguments": {
+            "version": "4.1.0",
+            "rpc-version": 18,
+            "seed_ratio_limit": 1.25,
+            "seed_ratio_limited": false,
+            "idle_seeding_limit": 120,
+            "idle_seeding_limit_enabled": true
+          }
+        }
+        """.utf8
+      ),
+    ]
+
+    let transport = MockRPCTransport { _, callIndex in
+      (payloads[callIndex], try Self.makeHTTPResponse(statusCode: 200))
+    }
+    let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
+
+    let classic = try await client.getSession()
+    #expect(classic.seedRatioLimit == 2.5)
+    #expect(classic.seedRatioLimited)
+    #expect(classic.idleSeedingLimit == 60)
+    #expect(classic.idleSeedingLimitEnabled)
+
+    let snake = try await client.getSession()
+    #expect(snake.seedRatioLimit == 1.25)
+    #expect(!snake.seedRatioLimited)
+    #expect(snake.idleSeedingLimit == 120)
+    #expect(snake.idleSeedingLimitEnabled)
+  }
+
+  @Test("setTorrentSeedingLimits sends expected torrent-set payload and validates ids")
+  func testSetTorrentSeedingLimitsPayload() async throws {
+    let okJSON = Data(#"{"result":"success","arguments":{}}"#.utf8)
+    let transport = MockRPCTransport { _, _ in
+      (okJSON, try Self.makeHTTPResponse(statusCode: 200))
+    }
+    let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
+
+    try await client.setTorrentSeedingLimits(
+      ids: [42],
+      update: TorrentSeedingLimitsUpdate(
+        seedRatioMode: .single,
+        seedRatioLimit: 1.75,
+        seedIdleMode: .unlimited,
+        seedIdleLimit: nil
+      )
+    )
+
+    let req = try #require(transport.requests.first)
+    let body = try JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as? [String: Any]
+    #expect(body?["method"] as? String == "torrent-set")
+    let args = body?["arguments"] as? [String: Any]
+    #expect(args?["ids"] as? [Int] == [42])
+    #expect(args?["seedRatioMode"] as? Int == 1)
+    #expect(args?["seedRatioLimit"] as? Double == 1.75)
+    #expect(args?["seedIdleMode"] as? Int == 2)
+    #expect(args?["seedIdleLimit"] == nil)
+
+    await #expect(throws: TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")) {
+      try await client.setTorrentSeedingLimits(
+        ids: [],
+        update: TorrentSeedingLimitsUpdate(seedRatioMode: .unlimited)
+      )
+    }
+  }
 }

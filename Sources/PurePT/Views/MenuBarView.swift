@@ -70,6 +70,9 @@ struct MenuBarView: View {
         HStack(spacing: 12) {
           statItem(label: "Active", value: "\(appState.activeCount)")
           statItem(label: "Total", value: "\(appState.torrents.count)")
+          if appState.protectedTorrentCount > 0 {
+            statItem(label: "H&R", value: "\(appState.protectedTorrentCount)", tint: .orange)
+          }
           if appState.errorCount > 0 {
             statItem(label: "Errors", value: "\(appState.errorCount)", tint: .red)
           }
@@ -80,7 +83,12 @@ struct MenuBarView: View {
         // Quick Pause All / Resume All
         HStack(spacing: 8) {
           Button {
-            Task { await appState.pauseAllTorrents() }
+            Task {
+              await appState.pauseAllTorrents()
+              if appState.pendingPauseConfirmation != nil {
+                openMainWindow()
+              }
+            }
           } label: {
             Label("Pause All", systemImage: "pause.fill")
               .frame(maxWidth: .infinity)

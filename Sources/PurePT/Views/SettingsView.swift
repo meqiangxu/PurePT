@@ -23,7 +23,7 @@ struct SettingsView: View {
           Label("General", systemImage: "gearshape")
         }
     }
-    .frame(width: 660, height: 520)
+    .frame(width: 660, height: 580)
   }
 }
 
@@ -266,6 +266,21 @@ private struct ServersSettingsTab: View {
 private struct PTSafetySettingsTab: View {
   @Environment(AppState.self) private var appState
 
+  @State private var customHoursText: String = "72"
+  @State private var customRatioText: String = "1.00"
+  @State private var isUsingCustomHours: Bool = false
+  @State private var isUsingCustomRatio: Bool = false
+
+  @State private var editingOverrideID: UUID?
+  @State private var overrideHostText: String = ""
+  @State private var overrideEnabled: Bool = true
+  @State private var overrideHoursChoice: Double = 120
+  @State private var overrideRatioChoice: Double = 1.0
+  @State private var overrideConditionMode: HitAndRunRule.ConditionMode = .either
+
+  private let hourPresets: [Double] = [0, 24, 48, 72, 96, 120, 168, 336]
+  private let ratioPresets: [Double] = [0, 0.5, 1.0, 1.5, 2.0]
+
   var body: some View {
     @Bindable var state = appState
 
@@ -285,6 +300,215 @@ private struct PTSafetySettingsTab: View {
         }
       } header: {
         Text("Compliance Protection")
+      }
+
+      Section {
+        Toggle(isOn: $state.hitAndRunPolicy.defaultRule.isEnabled) {
+          VStack(alignment: .leading, spacing: 3) {
+            Text("H&R Seeding Guardrails (Recommended)")
+              .font(.headline)
+            Text(
+              "Track per-torrent seeding time and warn before pausing or removing torrents "
+                + "that have not yet cleared minimum seeding or share-ratio rules."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          }
+        }
+
+        if appState.hitAndRunPolicy.defaultRule.isEnabled {
+          Picker("Minimum Seeding Duration", selection: defaultHoursSelectionBinding) {
+            ForEach(hourPresets, id: \.self) { hours in
+              Text(hoursPresetLabel(hours)).tag(hours)
+            }
+            Text("Custom...").tag(-1.0)
+          }
+
+          if isUsingCustomHours {
+            HStack(spacing: 8) {
+              Text("Custom Hours")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+              Spacer()
+              TextField("Hours", text: $customHoursText)
+                .textFieldStyle(.roundedBorder)
+                .font(.caption.monospacedDigit())
+                .frame(width: 80)
+                .onSubmit { applyCustomDefaultHours() }
+              Button("Apply") {
+                applyCustomDefaultHours()
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+              .disabled(parsePositiveDouble(customHoursText) == nil)
+            }
+          }
+
+          Picker("Target Share Ratio", selection: defaultRatioSelectionBinding) {
+            ForEach(ratioPresets, id: \.self) { ratio in
+              Text(ratioPresetLabel(ratio)).tag(ratio)
+            }
+            Text("Custom...").tag(-1.0)
+          }
+
+          if isUsingCustomRatio {
+            HStack(spacing: 8) {
+              Text("Custom Ratio")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+              Spacer()
+              TextField("Ratio", text: $customRatioText)
+                .textFieldStyle(.roundedBorder)
+                .font(.caption.monospacedDigit())
+                .frame(width: 80)
+                .onSubmit { applyCustomDefaultRatio() }
+              Button("Apply") {
+                applyCustomDefaultRatio()
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+              .disabled(parsePositiveDouble(customRatioText) == nil)
+            }
+          }
+
+          if appState.hitAndRunPolicy.defaultRule.hasBothTargets {
+            Picker("Clearance Rule", selection: $state.hitAndRunPolicy.defaultRule.conditionMode) {
+              ForEach(HitAndRunRule.ConditionMode.allCases) { mode in
+                Text(mode.pickerLabel).tag(mode)
+              }
+            }
+          }
+
+          Toggle(
+            "Apply default rule only to private torrents (private=1)",
+            isOn: $state.hitAndRunPolicy.privateTorrentsOnly
+          )
+
+          Toggle(isOn: $state.hitAndRunPolicy.confirmBeforePausingProtected) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Confirm before pausing H&R-protected torrents")
+              Text(
+                "When off, pausing an H&R-protected torrent proceeds immediately with an "
+                  + "amber warning toast."
+              )
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            }
+          }
+        }
+      } header: {
+        Text("Hit & Run (H&R) Guardrails")
+      }
+
+      Section("Per-Tracker H&R Overrides") {
+        if appState.hitAndRunPolicy.trackerOverrides.isEmpty {
+          Text(
+            "No tracker overrides yet. Add a tracker host below to enforce stricter hours "
+              + "(e.g. 120h / 168h) or exempt a no-H&R tracker."
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        } else {
+          ForEach(appState.hitAndRunPolicy.trackerOverrides) { item in
+            HStack(spacing: 8) {
+              VStack(alignment: .leading, spacing: 1) {
+                Text(item.trackerHost)
+                  .font(.system(size: 12, weight: .medium, design: .monospaced))
+                Text(item.rule.summaryLabel)
+                  .font(.caption2)
+                  .foregroundStyle(item.rule.isEnabled ? .orange : .secondary)
+              }
+
+              Spacer()
+
+              Button("Edit") {
+                loadOverrideIntoEditor(item)
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.mini)
+
+              Button {
+                if editingOverrideID == item.id {
+                  resetOverrideEditor()
+                }
+                appState.removeTrackerOverride(id: item.id)
+              } label: {
+                Image(systemName: "xmark.circle.fill")
+                  .foregroundStyle(.secondary)
+              }
+              .buttonStyle(.plain)
+              .help("Remove tracker override")
+            }
+          }
+        }
+
+        VStack(alignment: .leading, spacing: 8) {
+          HStack(spacing: 6) {
+            TextField("tracker.example.com", text: $overrideHostText)
+              .textFieldStyle(.roundedBorder)
+              .font(.system(size: 12, design: .monospaced))
+
+            if !appState.knownTrackerHosts.isEmpty {
+              Menu("Pick Host") {
+                ForEach(appState.knownTrackerHosts, id: \.self) { host in
+                  Button(host) {
+                    overrideHostText = host
+                  }
+                }
+              }
+              .controlSize(.small)
+            }
+          }
+
+          Toggle("Enforce H&R rule for this tracker (uncheck to exempt)", isOn: $overrideEnabled)
+            .font(.caption)
+
+          if overrideEnabled {
+            HStack(spacing: 10) {
+              Picker("Duration", selection: $overrideHoursChoice) {
+                ForEach(hourPresets, id: \.self) { hours in
+                  Text(hoursPresetLabel(hours, markDefault: false)).tag(hours)
+                }
+              }
+              .controlSize(.small)
+
+              Picker("Ratio", selection: $overrideRatioChoice) {
+                ForEach(ratioPresets, id: \.self) { ratio in
+                  Text(ratioPresetLabel(ratio, markDefault: false)).tag(ratio)
+                }
+              }
+              .controlSize(.small)
+            }
+
+            if overrideHoursChoice > 0 && overrideRatioChoice > 0 {
+              Picker("Condition", selection: $overrideConditionMode) {
+                ForEach(HitAndRunRule.ConditionMode.allCases) { mode in
+                  Text(mode.shortLabel).tag(mode)
+                }
+              }
+              .pickerStyle(.segmented)
+              .controlSize(.small)
+            }
+          }
+
+          HStack {
+            Spacer()
+            if editingOverrideID != nil {
+              Button("Cancel") {
+                resetOverrideEditor()
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+            }
+            Button(editingOverrideID == nil ? "Add Override" : "Save Override") {
+              saveTrackerOverride()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(TrackerHitAndRunOverride.normalizeHost(overrideHostText).isEmpty)
+          }
+        }
+        .padding(.vertical, 4)
       }
 
       Section("Live Daemon Status (\(appState.selectedProfile.name))") {
@@ -368,6 +592,142 @@ private struct PTSafetySettingsTab: View {
       }
     }
     .formStyle(.grouped)
+    .onAppear {
+      syncDefaultCustomFields()
+    }
+  }
+
+  private var defaultHoursSelectionBinding: Binding<Double> {
+    Binding(
+      get: {
+        if isUsingCustomHours { return -1.0 }
+        let current = appState.hitAndRunPolicy.defaultRule.minimumSeedHours ?? 0
+        return hourPresets.contains(current) ? current : -1.0
+      },
+      set: { newValue in
+        if newValue < 0 {
+          isUsingCustomHours = true
+          let current = appState.hitAndRunPolicy.defaultRule.minimumSeedHours ?? 72
+          customHoursText =
+            current.rounded() == current ? "\(Int(current))" : String(format: "%.1f", current)
+        } else {
+          isUsingCustomHours = false
+          appState.hitAndRunPolicy.defaultRule.minimumSeedHours = newValue > 0 ? newValue : nil
+        }
+      }
+    )
+  }
+
+  private var defaultRatioSelectionBinding: Binding<Double> {
+    Binding(
+      get: {
+        if isUsingCustomRatio { return -1.0 }
+        let current = appState.hitAndRunPolicy.defaultRule.targetRatio ?? 0
+        return ratioPresets.contains(where: { abs($0 - current) < 0.001 }) ? current : -1.0
+      },
+      set: { newValue in
+        if newValue < 0 {
+          isUsingCustomRatio = true
+          let current = appState.hitAndRunPolicy.defaultRule.targetRatio ?? 1.0
+          customRatioText = String(format: "%.2f", current)
+        } else {
+          isUsingCustomRatio = false
+          appState.hitAndRunPolicy.defaultRule.targetRatio = newValue > 0 ? newValue : nil
+        }
+      }
+    )
+  }
+
+  private func syncDefaultCustomFields() {
+    let hours = appState.hitAndRunPolicy.defaultRule.minimumSeedHours ?? 0
+    isUsingCustomHours = !hourPresets.contains(hours)
+    if hours > 0 {
+      customHoursText = hours.rounded() == hours ? "\(Int(hours))" : String(format: "%.1f", hours)
+    }
+
+    let ratio = appState.hitAndRunPolicy.defaultRule.targetRatio ?? 0
+    isUsingCustomRatio = !ratioPresets.contains(where: { abs($0 - ratio) < 0.001 })
+    if ratio > 0 {
+      customRatioText = String(format: "%.2f", ratio)
+    }
+  }
+
+  private func applyCustomDefaultHours() {
+    guard let value = parsePositiveDouble(customHoursText) else { return }
+    appState.hitAndRunPolicy.defaultRule.minimumSeedHours = value
+    isUsingCustomHours = !hourPresets.contains(value)
+  }
+
+  private func applyCustomDefaultRatio() {
+    guard let value = parsePositiveDouble(customRatioText) else { return }
+    appState.hitAndRunPolicy.defaultRule.targetRatio = value
+    isUsingCustomRatio = !ratioPresets.contains(where: { abs($0 - value) < 0.001 })
+  }
+
+  private func loadOverrideIntoEditor(_ item: TrackerHitAndRunOverride) {
+    editingOverrideID = item.id
+    overrideHostText = item.trackerHost
+    overrideEnabled = item.rule.isEnabled
+    let hours = item.rule.minimumSeedHours ?? 0
+    overrideHoursChoice = hourPresets.contains(hours) ? hours : 72
+    let ratio = item.rule.targetRatio ?? 0
+    overrideRatioChoice =
+      ratioPresets.first(where: { abs($0 - ratio) < 0.001 }) ?? 1.0
+    overrideConditionMode = item.rule.conditionMode
+  }
+
+  private func saveTrackerOverride() {
+    let normalized = TrackerHitAndRunOverride.normalizeHost(overrideHostText)
+    guard !normalized.isEmpty else { return }
+    let rule = HitAndRunRule(
+      isEnabled: overrideEnabled,
+      minimumSeedHours: overrideEnabled && overrideHoursChoice > 0 ? overrideHoursChoice : nil,
+      targetRatio: overrideEnabled && overrideRatioChoice > 0 ? overrideRatioChoice : nil,
+      conditionMode: overrideConditionMode
+    )
+    let override = TrackerHitAndRunOverride(
+      id: editingOverrideID ?? UUID(),
+      trackerHost: normalized,
+      rule: rule
+    )
+    appState.upsertTrackerOverride(override)
+    resetOverrideEditor()
+  }
+
+  private func resetOverrideEditor() {
+    editingOverrideID = nil
+    overrideHostText = ""
+    overrideEnabled = true
+    overrideHoursChoice = 120
+    overrideRatioChoice = 1.0
+    overrideConditionMode = .either
+  }
+
+  private func hoursPresetLabel(_ hours: Double, markDefault: Bool = true) -> String {
+    if hours <= 0 { return "Off" }
+    let base: String
+    switch Int(hours) {
+    case 72: base = markDefault ? "72 hours (Default)" : "72 hours (3d)"
+    case 120: base = "120 hours (5d)"
+    case 168: base = "168 hours (7d)"
+    case 336: base = "336 hours (14d)"
+    default: base = "\(Int(hours)) hours"
+    }
+    return base
+  }
+
+  private func ratioPresetLabel(_ ratio: Double, markDefault: Bool = true) -> String {
+    if ratio <= 0 { return "Off" }
+    if abs(ratio - 1.0) < 0.001 {
+      return markDefault ? "1.00 (Default)" : "1.00"
+    }
+    return Formatters.ratio(ratio)
+  }
+
+  private func parsePositiveDouble(_ text: String) -> Double? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let value = Double(trimmed), value.isFinite, value > 0 else { return nil }
+    return value
   }
 
   private func protocolRow(title: String, enabled: Bool) -> some View {
