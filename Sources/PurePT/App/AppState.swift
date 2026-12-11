@@ -26,7 +26,7 @@ enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
     }
   }
 
-  func matches(_ torrent: Torrent, policy: HitAndRunPolicy = HitAndRunPolicy()) -> Bool {
+  func matches(_ torrent: Torrent, policy: HitAndRunPolicy) -> Bool {
     switch self {
     case .all:
       return true
@@ -72,7 +72,7 @@ enum PendingPauseConfirmation: Identifiable, Equatable, Sendable {
   var id: String {
     switch self {
     case .single(let torrent): return "single-\(torrent.id)"
-    case .all(let count): return "all-\(count)"
+    case .all: return "all"
     }
   }
 }
@@ -166,12 +166,17 @@ final class AppState {
   }
 
   var hitAndRunPolicy: HitAndRunPolicy {
-    didSet { persistHitAndRunPolicy() }
+    didSet {
+      persistHitAndRunPolicy()
+      rebuildHitAndRunEvaluations()
+    }
   }
 
   // MARK: - Live Daemon State
   var connectionState: ConnectionState = .connecting
-  var torrents: [Torrent] = []
+  var torrents: [Torrent] = [] {
+    didSet { rebuildHitAndRunEvaluations() }
+  }
   var sessionStats: SessionStats?
   var sessionConfig: SessionConfig?
   var portReachability: PortReachability = .unknown
@@ -223,6 +228,8 @@ final class AppState {
   private var portTestGeneration: Int = 0
   private var lastTestedPeerPort: Int?
   private var nonTestingPortReachability: PortReachability = .unknown
+  private var hitAndRunEvaluationsByID: [Int: HitAndRunEvaluation] = [:]
+  private var cachedProtectedTorrentCount: Int = 0
   private var activeObservers: [NSObjectProtocol] = []
 
   private enum Keys {
@@ -298,7 +305,13 @@ final class AppState {
     let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
 
     let filtered = torrents.filter { torrent in
-      guard selectedFilter.matches(torrent, policy: hitAndRunPolicy) else { return false }
+      let matchesFilter: Bool
+      if selectedFilter == .hitAndRun {
+        matchesFilter = hitAndRunEvaluation(for: torrent).isProtected
+      } else {
+        matchesFilter = selectedFilter.matches(torrent, policy: hitAndRunPolicy)
+      }
+      guard matchesFilter else { return false }
       guard !query.isEmpty else { return true }
       if torrent.name.localizedCaseInsensitiveContains(query) { return true }
       if torrent.downloadDir.localizedCaseInsensitiveContains(query) { return true }
@@ -364,27 +377,30 @@ final class AppState {
   }
 
   var protectedTorrentCount: Int {
-    torrents.reduce(0) { $0 + (hitAndRunEvaluation(for: $1).isProtected ? 1 : 0) }
+    cachedProtectedTorrentCount
   }
 
   var knownTrackerHosts: [String] {
     var seen = Set<String>()
     for torrent in torrents {
-      for host in torrent.allTrackerHosts {
+      for host in torrent.allTrackerHosts where !host.isEmpty {
         seen.insert(host)
       }
     }
-    for override in hitAndRunPolicy.trackerOverrides {
-      let host = TrackerHitAndRunOverride.normalizeHost(override.trackerHost)
-      if !host.isEmpty {
-        seen.insert(host)
-      }
+    for override in hitAndRunPolicy.trackerOverrides where !override.trackerHost.isEmpty {
+      seen.insert(override.trackerHost)
     }
     return seen.sorted()
   }
 
   func hitAndRunEvaluation(for torrent: Torrent) -> HitAndRunEvaluation {
-    hitAndRunPolicy.evaluate(for: torrent)
+    if let cached = hitAndRunEvaluationsByID[torrent.id],
+      cached.secondsSeeding == max(0, torrent.secondsSeeding),
+      cached.currentRatio.bitPattern == torrent.uploadRatio.bitPattern
+    {
+      return cached
+    }
+    return hitAndRunPolicy.evaluate(for: torrent)
   }
 
   func upsertTrackerOverride(_ override: TrackerHitAndRunOverride) {
@@ -393,14 +409,19 @@ final class AppState {
     var updatedOverride = override
     updatedOverride.trackerHost = normalized
 
-    if let index = hitAndRunPolicy.trackerOverrides.firstIndex(where: {
-      $0.id == updatedOverride.id
-        || TrackerHitAndRunOverride.normalizeHost($0.trackerHost) == normalized
-    }) {
-      hitAndRunPolicy.trackerOverrides[index] = updatedOverride
-    } else {
-      hitAndRunPolicy.trackerOverrides.append(updatedOverride)
-    }
+    var list = hitAndRunPolicy.trackerOverrides
+    let rawInsertIndex =
+      list.firstIndex(where: { $0.id == updatedOverride.id })
+      ?? list.firstIndex(where: { $0.trackerHost == normalized })
+      ?? list.endIndex
+    let removedBeforeInsert =
+      list.prefix(rawInsertIndex)
+      .filter { $0.id == updatedOverride.id || $0.trackerHost == normalized }
+      .count
+    list.removeAll { $0.id == updatedOverride.id || $0.trackerHost == normalized }
+    let targetIndex = min(max(0, rawInsertIndex - removedBeforeInsert), list.endIndex)
+    list.insert(updatedOverride, at: targetIndex)
+    hitAndRunPolicy.trackerOverrides = list
   }
 
   func removeTrackerOverride(id: UUID) {
@@ -436,7 +457,10 @@ final class AppState {
 
   func count(for filter: TorrentFilter) -> Int {
     switch filter {
-    case .all: return torrents.count
+    case .all:
+      return torrents.count
+    case .hitAndRun:
+      return cachedProtectedTorrentCount
     default:
       return torrents.reduce(0) { $0 + (filter.matches($1, policy: hitAndRunPolicy) ? 1 : 0) }
     }
@@ -1081,6 +1105,21 @@ final class AppState {
     if let data = try? JSONEncoder().encode(hitAndRunPolicy) {
       userDefaults.set(data, forKey: Keys.hitAndRunPolicy)
     }
+  }
+
+  private func rebuildHitAndRunEvaluations() {
+    var evaluations: [Int: HitAndRunEvaluation] = [:]
+    evaluations.reserveCapacity(torrents.count)
+    var protectedCount = 0
+    for torrent in torrents {
+      let evaluation = hitAndRunPolicy.evaluate(for: torrent)
+      evaluations[torrent.id] = evaluation
+      if evaluation.isProtected {
+        protectedCount += 1
+      }
+    }
+    hitAndRunEvaluationsByID = evaluations
+    cachedProtectedTorrentCount = protectedCount
   }
 
   private func installApplicationLifecycleObservers() {

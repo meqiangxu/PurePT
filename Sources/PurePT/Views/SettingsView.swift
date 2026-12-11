@@ -264,7 +264,13 @@ private struct ServersSettingsTab: View {
 // MARK: - PT Safety Tab
 
 private struct PTSafetySettingsTab: View {
+  private enum CustomRuleField: Hashable {
+    case hours
+    case ratio
+  }
+
   @Environment(AppState.self) private var appState
+  @FocusState private var focusedCustomField: CustomRuleField?
 
   @State private var customHoursText: String = "72"
   @State private var customRatioText: String = "1.00"
@@ -303,20 +309,20 @@ private struct PTSafetySettingsTab: View {
       }
 
       Section {
-        Toggle(isOn: $state.hitAndRunPolicy.defaultRule.isEnabled) {
+        Toggle(isOn: $state.hitAndRunPolicy.isEnabled) {
           VStack(alignment: .leading, spacing: 3) {
             Text("H&R Seeding Guardrails (Recommended)")
               .font(.headline)
             Text(
-              "Track per-torrent seeding time and warn before pausing or removing torrents "
-                + "that have not yet cleared minimum seeding or share-ratio rules."
+              "Master switch for tracking per-torrent seeding time and warning before pausing "
+                + "or removing torrents under default or per-tracker H&R rules."
             )
             .font(.caption)
             .foregroundStyle(.secondary)
           }
         }
 
-        if appState.hitAndRunPolicy.defaultRule.isEnabled {
+        if appState.hitAndRunPolicy.isEnabled {
           Picker("Minimum Seeding Duration", selection: defaultHoursSelectionBinding) {
             ForEach(hourPresets, id: \.self) { hours in
               Text(hoursPresetLabel(hours)).tag(hours)
@@ -326,7 +332,7 @@ private struct PTSafetySettingsTab: View {
 
           if isUsingCustomHours {
             HStack(spacing: 8) {
-              Text("Custom Hours")
+              Text("Custom Hours (max 87,600)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
               Spacer()
@@ -334,13 +340,14 @@ private struct PTSafetySettingsTab: View {
                 .textFieldStyle(.roundedBorder)
                 .font(.caption.monospacedDigit())
                 .frame(width: 80)
+                .focused($focusedCustomField, equals: .hours)
                 .onSubmit { applyCustomDefaultHours() }
               Button("Apply") {
                 applyCustomDefaultHours()
               }
               .buttonStyle(.bordered)
               .controlSize(.small)
-              .disabled(parsePositiveDouble(customHoursText) == nil)
+              .disabled(parseValidHours(customHoursText) == nil)
             }
           }
 
@@ -353,7 +360,7 @@ private struct PTSafetySettingsTab: View {
 
           if isUsingCustomRatio {
             HStack(spacing: 8) {
-              Text("Custom Ratio")
+              Text("Custom Ratio (max 10,000)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
               Spacer()
@@ -361,13 +368,14 @@ private struct PTSafetySettingsTab: View {
                 .textFieldStyle(.roundedBorder)
                 .font(.caption.monospacedDigit())
                 .frame(width: 80)
+                .focused($focusedCustomField, equals: .ratio)
                 .onSubmit { applyCustomDefaultRatio() }
               Button("Apply") {
                 applyCustomDefaultRatio()
               }
               .buttonStyle(.bordered)
               .controlSize(.small)
-              .disabled(parsePositiveDouble(customRatioText) == nil)
+              .disabled(parseValidRatio(customRatioText) == nil)
             }
           }
 
@@ -379,10 +387,14 @@ private struct PTSafetySettingsTab: View {
             }
           }
 
-          Toggle(
-            "Apply default rule only to private torrents (private=1)",
-            isOn: $state.hitAndRunPolicy.privateTorrentsOnly
-          )
+          Toggle(isOn: $state.hitAndRunPolicy.privateTorrentsOnly) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Apply default rule only to private torrents (private=1)")
+              Text("Explicit per-tracker host overrides below always apply to matching trackers.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          }
 
           Toggle(isOn: $state.hitAndRunPolicy.confirmBeforePausingProtected) {
             VStack(alignment: .leading, spacing: 2) {
@@ -400,115 +412,117 @@ private struct PTSafetySettingsTab: View {
         Text("Hit & Run (H&R) Guardrails")
       }
 
-      Section("Per-Tracker H&R Overrides") {
-        if appState.hitAndRunPolicy.trackerOverrides.isEmpty {
-          Text(
-            "No tracker overrides yet. Add a tracker host below to enforce stricter hours "
-              + "(e.g. 120h / 168h) or exempt a no-H&R tracker."
-          )
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        } else {
-          ForEach(appState.hitAndRunPolicy.trackerOverrides) { item in
-            HStack(spacing: 8) {
-              VStack(alignment: .leading, spacing: 1) {
-                Text(item.trackerHost)
-                  .font(.system(size: 12, weight: .medium, design: .monospaced))
-                Text(item.rule.summaryLabel)
-                  .font(.caption2)
-                  .foregroundStyle(item.rule.isEnabled ? .orange : .secondary)
-              }
-
-              Spacer()
-
-              Button("Edit") {
-                loadOverrideIntoEditor(item)
-              }
-              .buttonStyle(.bordered)
-              .controlSize(.mini)
-
-              Button {
-                if editingOverrideID == item.id {
-                  resetOverrideEditor()
+      if appState.hitAndRunPolicy.isEnabled {
+        Section("Per-Tracker H&R Overrides") {
+          if appState.hitAndRunPolicy.trackerOverrides.isEmpty {
+            Text(
+              "No tracker overrides yet. Add a tracker host below to enforce stricter hours "
+                + "(e.g. 120h / 168h) or exempt a no-H&R tracker."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          } else {
+            ForEach(appState.hitAndRunPolicy.trackerOverrides) { item in
+              HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                  Text(item.trackerHost)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                  Text(item.rule.summaryLabel)
+                    .font(.caption2)
+                    .foregroundStyle(item.rule.isEnabled ? .orange : .secondary)
                 }
-                appState.removeTrackerOverride(id: item.id)
-              } label: {
-                Image(systemName: "xmark.circle.fill")
-                  .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Button("Edit") {
+                  loadOverrideIntoEditor(item)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Button {
+                  if editingOverrideID == item.id {
+                    resetOverrideEditor()
+                  }
+                  appState.removeTrackerOverride(id: item.id)
+                } label: {
+                  Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Remove tracker override")
               }
-              .buttonStyle(.plain)
-              .help("Remove tracker override")
             }
           }
-        }
 
-        VStack(alignment: .leading, spacing: 8) {
-          HStack(spacing: 6) {
-            TextField("tracker.example.com", text: $overrideHostText)
-              .textFieldStyle(.roundedBorder)
-              .font(.system(size: 12, design: .monospaced))
+          VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+              TextField("tracker.example.com", text: $overrideHostText)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12, design: .monospaced))
 
-            if !appState.knownTrackerHosts.isEmpty {
-              Menu("Pick Host") {
-                ForEach(appState.knownTrackerHosts, id: \.self) { host in
-                  Button(host) {
-                    overrideHostText = host
+              if !appState.knownTrackerHosts.isEmpty {
+                Menu("Pick Host") {
+                  ForEach(appState.knownTrackerHosts, id: \.self) { host in
+                    Button(host) {
+                      overrideHostText = host
+                    }
                   }
                 }
+                .controlSize(.small)
               }
+            }
+
+            Toggle("Enforce H&R rule for this tracker (uncheck to exempt)", isOn: $overrideEnabled)
+              .font(.caption)
+
+            if overrideEnabled {
+              HStack(spacing: 10) {
+                Picker("Duration", selection: $overrideHoursChoice) {
+                  ForEach(hourPresets, id: \.self) { hours in
+                    Text(hoursPresetLabel(hours, markDefault: false)).tag(hours)
+                  }
+                }
+                .controlSize(.small)
+
+                Picker("Ratio", selection: $overrideRatioChoice) {
+                  ForEach(ratioPresets, id: \.self) { ratio in
+                    Text(ratioPresetLabel(ratio, markDefault: false)).tag(ratio)
+                  }
+                }
+                .controlSize(.small)
+              }
+
+              if overrideHoursChoice > 0 && overrideRatioChoice > 0 {
+                Picker("Condition", selection: $overrideConditionMode) {
+                  ForEach(HitAndRunRule.ConditionMode.allCases) { mode in
+                    Text(mode.shortLabel).tag(mode)
+                  }
+                }
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+              }
+            }
+
+            HStack {
+              Spacer()
+              if editingOverrideID != nil {
+                Button("Cancel") {
+                  resetOverrideEditor()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+              }
+              Button(editingOverrideID == nil ? "Add Override" : "Save Override") {
+                saveTrackerOverride()
+              }
+              .buttonStyle(.borderedProminent)
               .controlSize(.small)
+              .disabled(TrackerHitAndRunOverride.normalizeHost(overrideHostText).isEmpty)
             }
           }
-
-          Toggle("Enforce H&R rule for this tracker (uncheck to exempt)", isOn: $overrideEnabled)
-            .font(.caption)
-
-          if overrideEnabled {
-            HStack(spacing: 10) {
-              Picker("Duration", selection: $overrideHoursChoice) {
-                ForEach(hourPresets, id: \.self) { hours in
-                  Text(hoursPresetLabel(hours, markDefault: false)).tag(hours)
-                }
-              }
-              .controlSize(.small)
-
-              Picker("Ratio", selection: $overrideRatioChoice) {
-                ForEach(ratioPresets, id: \.self) { ratio in
-                  Text(ratioPresetLabel(ratio, markDefault: false)).tag(ratio)
-                }
-              }
-              .controlSize(.small)
-            }
-
-            if overrideHoursChoice > 0 && overrideRatioChoice > 0 {
-              Picker("Condition", selection: $overrideConditionMode) {
-                ForEach(HitAndRunRule.ConditionMode.allCases) { mode in
-                  Text(mode.shortLabel).tag(mode)
-                }
-              }
-              .pickerStyle(.segmented)
-              .controlSize(.small)
-            }
-          }
-
-          HStack {
-            Spacer()
-            if editingOverrideID != nil {
-              Button("Cancel") {
-                resetOverrideEditor()
-              }
-              .buttonStyle(.bordered)
-              .controlSize(.small)
-            }
-            Button(editingOverrideID == nil ? "Add Override" : "Save Override") {
-              saveTrackerOverride()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(TrackerHitAndRunOverride.normalizeHost(overrideHostText).isEmpty)
-          }
+          .padding(.vertical, 4)
         }
-        .padding(.vertical, 4)
       }
 
       Section("Live Daemon Status (\(appState.selectedProfile.name))") {
@@ -595,6 +609,21 @@ private struct PTSafetySettingsTab: View {
     .onAppear {
       syncDefaultCustomFields()
     }
+    .onChange(of: focusedCustomField) { previousField, _ in
+      if previousField == .hours {
+        applyCustomDefaultHours()
+      } else if previousField == .ratio {
+        applyCustomDefaultRatio()
+      }
+    }
+    .onDisappear {
+      if isUsingCustomHours {
+        applyCustomDefaultHours()
+      }
+      if isUsingCustomRatio {
+        applyCustomDefaultRatio()
+      }
+    }
   }
 
   private var defaultHoursSelectionBinding: Binding<Double> {
@@ -608,8 +637,7 @@ private struct PTSafetySettingsTab: View {
         if newValue < 0 {
           isUsingCustomHours = true
           let current = appState.hitAndRunPolicy.defaultRule.minimumSeedHours ?? 72
-          customHoursText =
-            current.rounded() == current ? "\(Int(current))" : String(format: "%.1f", current)
+          customHoursText = formatHoursInput(current)
         } else {
           isUsingCustomHours = false
           appState.hitAndRunPolicy.defaultRule.minimumSeedHours = newValue > 0 ? newValue : nil
@@ -642,7 +670,7 @@ private struct PTSafetySettingsTab: View {
     let hours = appState.hitAndRunPolicy.defaultRule.minimumSeedHours ?? 0
     isUsingCustomHours = !hourPresets.contains(hours)
     if hours > 0 {
-      customHoursText = hours.rounded() == hours ? "\(Int(hours))" : String(format: "%.1f", hours)
+      customHoursText = formatHoursInput(hours)
     }
 
     let ratio = appState.hitAndRunPolicy.defaultRule.targetRatio ?? 0
@@ -653,14 +681,16 @@ private struct PTSafetySettingsTab: View {
   }
 
   private func applyCustomDefaultHours() {
-    guard let value = parsePositiveDouble(customHoursText) else { return }
+    guard let value = parseValidHours(customHoursText) else { return }
     appState.hitAndRunPolicy.defaultRule.minimumSeedHours = value
+    appState.hitAndRunPolicy.defaultRule.isEnabled = true
     isUsingCustomHours = !hourPresets.contains(value)
   }
 
   private func applyCustomDefaultRatio() {
-    guard let value = parsePositiveDouble(customRatioText) else { return }
+    guard let value = parseValidRatio(customRatioText) else { return }
     appState.hitAndRunPolicy.defaultRule.targetRatio = value
+    appState.hitAndRunPolicy.defaultRule.isEnabled = true
     isUsingCustomRatio = !ratioPresets.contains(where: { abs($0 - value) < 0.001 })
   }
 
@@ -705,15 +735,13 @@ private struct PTSafetySettingsTab: View {
 
   private func hoursPresetLabel(_ hours: Double, markDefault: Bool = true) -> String {
     if hours <= 0 { return "Off" }
-    let base: String
-    switch Int(hours) {
-    case 72: base = markDefault ? "72 hours (Default)" : "72 hours (3d)"
-    case 120: base = "120 hours (5d)"
-    case 168: base = "168 hours (7d)"
-    case 336: base = "336 hours (14d)"
-    default: base = "\(Int(hours)) hours"
+    if abs(hours - 72) < 0.001 {
+      return markDefault ? "72 hours (Default)" : "72 hours (3d)"
     }
-    return base
+    if abs(hours - 120) < 0.001 { return "120 hours (5d)" }
+    if abs(hours - 168) < 0.001 { return "168 hours (7d)" }
+    if abs(hours - 336) < 0.001 { return "336 hours (14d)" }
+    return "\(formatHoursInput(hours)) hours"
   }
 
   private func ratioPresetLabel(_ ratio: Double, markDefault: Bool = true) -> String {
@@ -724,9 +752,35 @@ private struct PTSafetySettingsTab: View {
     return Formatters.ratio(ratio)
   }
 
-  private func parsePositiveDouble(_ text: String) -> Double? {
+  private func formatHoursInput(_ hours: Double) -> String {
+    let clamped = min(max(hours, 0), HitAndRunRule.maxSeedHours)
+    if clamped.rounded() == clamped {
+      return String(format: "%.0f", clamped)
+    }
+    return String(format: "%.1f", clamped)
+  }
+
+  private func parseValidHours(_ text: String) -> Double? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let value = Double(trimmed), value.isFinite, value > 0 else { return nil }
+    guard let value = Double(trimmed),
+      value.isFinite,
+      value > 0,
+      value <= HitAndRunRule.maxSeedHours
+    else {
+      return nil
+    }
+    return value
+  }
+
+  private func parseValidRatio(_ text: String) -> Double? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let value = Double(trimmed),
+      value.isFinite,
+      value > 0,
+      value <= HitAndRunRule.maxTargetRatio
+    else {
+      return nil
+    }
     return value
   }
 

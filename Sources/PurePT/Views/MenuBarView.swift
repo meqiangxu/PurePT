@@ -67,11 +67,12 @@ struct MenuBarView: View {
           )
         }
 
+        let protectedCount = appState.protectedTorrentCount
         HStack(spacing: 12) {
           statItem(label: "Active", value: "\(appState.activeCount)")
           statItem(label: "Total", value: "\(appState.torrents.count)")
-          if appState.protectedTorrentCount > 0 {
-            statItem(label: "H&R", value: "\(appState.protectedTorrentCount)", tint: .orange)
+          if protectedCount > 0 {
+            statItem(label: "H&R", value: "\(protectedCount)", tint: .orange)
           }
           if appState.errorCount > 0 {
             statItem(label: "Errors", value: "\(appState.errorCount)", tint: .red)
@@ -104,6 +105,10 @@ struct MenuBarView: View {
           }
           .buttonStyle(.bordered)
           .controlSize(.small)
+        }
+
+        if let notice = appState.actionNotice {
+          menuBarNoticeRow(notice)
         }
       } else {
         VStack(alignment: .leading, spacing: 8) {
@@ -218,6 +223,40 @@ struct MenuBarView: View {
         .font(.caption.weight(.semibold).monospacedDigit())
         .foregroundStyle(tint)
     }
+  }
+
+  private func menuBarNoticeRow(_ notice: ActionNotice) -> some View {
+    let icon: String
+    let tint: Color
+    switch notice.style {
+    case .info:
+      icon = "info.circle.fill"
+      tint = .blue
+    case .success:
+      icon = "checkmark.circle.fill"
+      tint = .green
+    case .warning:
+      icon = "exclamationmark.triangle.fill"
+      tint = .orange
+    case .error:
+      icon = "xmark.octagon.fill"
+      tint = .red
+    }
+
+    return HStack(alignment: .top, spacing: 6) {
+      Image(systemName: icon)
+        .font(.system(size: 10.5))
+        .foregroundStyle(tint)
+      Text(notice.message)
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(.primary)
+        .lineLimit(3)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(8)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 7).fill(tint.opacity(0.12)))
+    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(tint.opacity(0.3), lineWidth: 0.5))
   }
 
   private func menuActionButton(

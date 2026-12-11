@@ -52,13 +52,16 @@ struct PurePTApp: App {
       }
 
       CommandMenu("Torrent") {
+        let isModalSheetActive =
+          appState.pendingPauseConfirmation != nil || appState.torrentPendingRemoval != nil
+
         Button(
           appState.selectedTorrent?.status.isPaused == true ? "Resume Selected" : "Pause Selected"
         ) {
           Task { await appState.toggleStartPauseSelected() }
         }
         .keyboardShortcut("p", modifiers: .command)
-        .disabled(appState.selectedTorrent == nil)
+        .disabled(appState.selectedTorrent == nil || isModalSheetActive)
 
         Button("Reannounce to Tracker") {
           if let selected = appState.selectedTorrent {
@@ -82,19 +85,19 @@ struct PurePTApp: App {
           }
         }
         .keyboardShortcut(.delete, modifiers: .command)
-        .disabled(appState.selectedTorrent == nil)
+        .disabled(appState.selectedTorrent == nil || isModalSheetActive)
 
         Divider()
 
         Button("Resume All") {
           Task { await appState.startAllTorrents() }
         }
-        .disabled(!appState.connectionState.isConnected)
+        .disabled(!appState.connectionState.isConnected || isModalSheetActive)
 
         Button("Pause All") {
           Task { await appState.pauseAllTorrents() }
         }
-        .disabled(!appState.connectionState.isConnected)
+        .disabled(!appState.connectionState.isConnected || isModalSheetActive)
 
         Divider()
 

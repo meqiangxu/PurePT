@@ -294,16 +294,31 @@ private struct RemoveTorrentConfirmationSheet: View {
         Spacer()
         Button("Cancel", role: .cancel, action: onCancel)
           .keyboardShortcut(.cancelAction)
-        Button(deleteLocalData ? "Remove & Delete Data" : "Remove from List", role: .destructive) {
-          onConfirm(deleteLocalData)
+        if evaluation.requiresRemovalWarning {
+          removeActionButton
+        } else {
+          removeActionButton
+            .keyboardShortcut(.defaultAction)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(deleteLocalData || evaluation.isProtected ? .red : .accentColor)
-        .keyboardShortcut(.defaultAction)
       }
     }
     .padding(20)
     .frame(width: 450)
+  }
+
+  private var removeActionButton: some View {
+    Button(deleteLocalData ? "Remove & Delete Data" : "Remove from List", role: .destructive) {
+      onConfirm(deleteLocalData)
+    }
+    .buttonStyle(.borderedProminent)
+    .tint(removeButtonTint)
+  }
+
+  private var removeButtonTint: Color {
+    if evaluation.requiresRemovalWarning && !deleteLocalData {
+      return .orange
+    }
+    return .red
   }
 
   private var headerIconTint: Color {

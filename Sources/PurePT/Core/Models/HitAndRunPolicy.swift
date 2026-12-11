@@ -1,6 +1,11 @@
 import Foundation
 
 struct HitAndRunRule: Codable, Equatable, Hashable, Sendable {
+  /// Upper bound for custom seeding duration (10 years in hours) to prevent integer overflow.
+  static let maxSeedHours: Double = 24 * 365 * 10
+  /// Upper bound for custom share ratio targets.
+  static let maxTargetRatio: Double = 10_000
+
   enum ConditionMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case either
     case both
@@ -30,9 +35,30 @@ struct HitAndRunRule: Codable, Equatable, Hashable, Sendable {
   }
 
   var isEnabled: Bool
-  var minimumSeedHours: Double?
-  var targetRatio: Double?
+  var minimumSeedHours: Double? {
+    didSet {
+      let sanitized = Self.sanitizeHours(minimumSeedHours)
+      if minimumSeedHours != sanitized {
+        minimumSeedHours = sanitized
+      }
+    }
+  }
+  var targetRatio: Double? {
+    didSet {
+      let sanitized = Self.sanitizeRatio(targetRatio)
+      if targetRatio != sanitized {
+        targetRatio = sanitized
+      }
+    }
+  }
   var conditionMode: ConditionMode
+
+  enum CodingKeys: String, CodingKey {
+    case isEnabled
+    case minimumSeedHours
+    case targetRatio
+    case conditionMode
+  }
 
   static let defaultPTRule = HitAndRunRule(
     isEnabled: true,
@@ -48,19 +74,38 @@ struct HitAndRunRule: Codable, Equatable, Hashable, Sendable {
     conditionMode: ConditionMode = .either
   ) {
     self.isEnabled = isEnabled
-    self.minimumSeedHours = minimumSeedHours
-    self.targetRatio = targetRatio
+    self.minimumSeedHours = Self.sanitizeHours(minimumSeedHours)
+    self.targetRatio = Self.sanitizeRatio(targetRatio)
     self.conditionMode = conditionMode
   }
 
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+    let rawHours = try c.decodeIfPresent(Double.self, forKey: .minimumSeedHours)
+    minimumSeedHours = Self.sanitizeHours(rawHours)
+    let rawRatio = try c.decodeIfPresent(Double.self, forKey: .targetRatio)
+    targetRatio = Self.sanitizeRatio(rawRatio)
+    conditionMode = try c.decodeIfPresent(ConditionMode.self, forKey: .conditionMode) ?? .either
+  }
+
+  static func sanitizeHours(_ value: Double?) -> Double? {
+    guard let value, value.isFinite, value > 0 else { return nil }
+    return min(value, maxSeedHours)
+  }
+
+  static func sanitizeRatio(_ value: Double?) -> Double? {
+    guard let value, value.isFinite, value > 0 else { return nil }
+    return min(value, maxTargetRatio)
+  }
+
   var effectiveMinimumSeedSeconds: Int64? {
-    guard let minimumSeedHours, minimumSeedHours > 0 else { return nil }
-    return Int64((minimumSeedHours * 3_600).rounded())
+    guard let hours = Self.sanitizeHours(minimumSeedHours) else { return nil }
+    return Int64((hours * 3_600).rounded())
   }
 
   var effectiveTargetRatio: Double? {
-    guard let targetRatio, targetRatio > 0 else { return nil }
-    return targetRatio
+    Self.sanitizeRatio(targetRatio)
   }
 
   var hasActiveTargets: Bool {
@@ -74,7 +119,7 @@ struct HitAndRunRule: Codable, Equatable, Hashable, Sendable {
   var summaryLabel: String {
     guard isEnabled else { return "Exempt (Off)" }
     var parts: [String] = []
-    if let hours = minimumSeedHours, hours > 0 {
+    if let hours = Self.sanitizeHours(minimumSeedHours) {
       parts.append(Formatters.targetHours(hours))
     }
     if let ratio = effectiveTargetRatio {
@@ -87,8 +132,21 @@ struct HitAndRunRule: Codable, Equatable, Hashable, Sendable {
 
 struct TrackerHitAndRunOverride: Codable, Identifiable, Equatable, Hashable, Sendable {
   let id: UUID
-  var trackerHost: String
+  var trackerHost: String {
+    didSet {
+      let normalized = Self.normalizeHost(trackerHost)
+      if trackerHost != normalized {
+        trackerHost = normalized
+      }
+    }
+  }
   var rule: HitAndRunRule
+
+  enum CodingKeys: String, CodingKey {
+    case id
+    case trackerHost
+    case rule
+  }
 
   init(id: UUID = UUID(), trackerHost: String, rule: HitAndRunRule) {
     self.id = id
@@ -96,25 +154,119 @@ struct TrackerHitAndRunOverride: Codable, Identifiable, Equatable, Hashable, Sen
     self.rule = rule
   }
 
-  static func normalizeHost(_ raw: String) -> String {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard !trimmed.isEmpty else { return "" }
-
-    if let url = URL(string: trimmed), let host = url.host, !host.isEmpty {
-      return stripWildcardAndDots(host)
-    }
-    if let url = URL(string: "https://\(trimmed)"), let host = url.host, !host.isEmpty {
-      return stripWildcardAndDots(host)
-    }
-    return stripWildcardAndDots(trimmed)
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+    let rawHost = try c.decodeIfPresent(String.self, forKey: .trackerHost) ?? ""
+    trackerHost = Self.normalizeHost(rawHost)
+    rule = try c.decodeIfPresent(HitAndRunRule.self, forKey: .rule) ?? .defaultPTRule
   }
 
-  private static func stripWildcardAndDots(_ host: String) -> String {
-    var result = host.lowercased()
-    if result.hasPrefix("*.") {
-      result = String(result.dropFirst(2))
+  /// Normalizes a tracker domain, IP literal, or full announce URL into a clean host without
+  /// scheme, credentials, port, path, or query parameters (preventing passkey leaks).
+  static func normalizeHost(_ raw: String) -> String {
+    var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !candidate.isEmpty else { return "" }
+
+    if let schemeRange = candidate.range(of: "://") {
+      candidate = String(candidate[schemeRange.upperBound...])
     }
-    return result.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    if let boundary = candidate.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+      candidate = String(candidate[..<boundary])
+    }
+    if let atIndex = candidate.lastIndex(of: "@") {
+      candidate = String(candidate[candidate.index(after: atIndex)...])
+    }
+    if candidate.hasPrefix("*.") {
+      candidate = String(candidate.dropFirst(2))
+    }
+
+    // Bracketed IPv6 literal, optionally followed by :port (e.g. [2001:db8::1]:8443)
+    if candidate.hasPrefix("[") {
+      guard let closing = candidate.firstIndex(of: "]") else { return "" }
+      let ipv6 = String(candidate[candidate.index(after: candidate.startIndex)..<closing])
+      let remainder = String(candidate[candidate.index(after: closing)...])
+      if !remainder.isEmpty {
+        guard remainder.hasPrefix(":"), isValidPort(String(remainder.dropFirst())) else {
+          return ""
+        }
+      }
+      return isValidIPv6Literal(ipv6) ? ipv6 : ""
+    }
+
+    // Raw unbracketed IPv6 literal (2+ colons)
+    let colonCount = candidate.reduce(0) { $0 + ($1 == ":" ? 1 : 0) }
+    if colonCount >= 2 {
+      return isValidIPv6Literal(candidate) ? candidate : ""
+    }
+
+    // Hostname or IPv4, optionally followed by :port
+    if let colonIndex = candidate.firstIndex(of: ":") {
+      let portPart = String(candidate[candidate.index(after: colonIndex)...])
+      guard isValidPort(portPart) else { return "" }
+      candidate = String(candidate[..<colonIndex])
+    }
+
+    candidate = candidate.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    guard isValidDNSOrIPv4Host(candidate) else { return "" }
+    return candidate
+  }
+
+  static func isIPLiteral(_ host: String) -> Bool {
+    guard !host.isEmpty else { return false }
+    if host.contains(":") { return true }
+    let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+    guard !labels.isEmpty else { return false }
+    return labels.allSatisfy { label in
+      !label.isEmpty && label.allSatisfy(\.isASCIIWholeNumber)
+    }
+  }
+
+  private static func isValidPort(_ text: String) -> Bool {
+    guard !text.isEmpty, text.allSatisfy(\.isASCIIWholeNumber), let port = Int(text) else {
+      return false
+    }
+    return (1...65_535).contains(port)
+  }
+
+  private static func isValidIPv6Literal(_ text: String) -> Bool {
+    guard text.contains(":"), !text.isEmpty else { return false }
+    return text.unicodeScalars.allSatisfy { scalar in
+      switch scalar.value {
+      case 0x30...0x39, 0x61...0x66, 0x3A, 0x2E:  // 0-9, a-f, ':', '.'
+        return true
+      default:
+        return false
+      }
+    }
+  }
+
+  private static func isValidDNSOrIPv4Host(_ host: String) -> Bool {
+    guard !host.isEmpty else { return false }
+    let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+    guard !labels.isEmpty else { return false }
+    for label in labels {
+      guard !label.isEmpty, label.first != "-", label.last != "-" else {
+        return false
+      }
+      let validChars = label.unicodeScalars.allSatisfy { scalar in
+        switch scalar.value {
+        case 0x30...0x39, 0x61...0x7A, 0x2D:  // 0-9, a-z, '-'
+          return true
+        default:
+          return false
+        }
+      }
+      if !validChars { return false }
+    }
+    return true
+  }
+}
+
+extension Character {
+  fileprivate var isASCIIWholeNumber: Bool {
+    guard let ascii = asciiValue else { return false }
+    return ascii >= 0x30 && ascii <= 0x39
   }
 }
 
@@ -129,6 +281,7 @@ struct HitAndRunEvaluation: Equatable, Hashable, Sendable {
   let status: HitAndRunStatus
   let appliedRule: HitAndRunRule?
   let matchedTrackerHost: String?
+  let hasDownloadedData: Bool
   let secondsSeeding: Int64
   let requiredSeedSeconds: Int64?
   let remainingSeedSeconds: Int64
@@ -144,6 +297,7 @@ struct HitAndRunEvaluation: Equatable, Hashable, Sendable {
       status: .notApplicable,
       appliedRule: nil,
       matchedTrackerHost: nil,
+      hasDownloadedData: torrent.downloadedEver > 0 || torrent.completedBytes > 0,
       secondsSeeding: max(0, torrent.secondsSeeding),
       requiredSeedSeconds: nil,
       remainingSeedSeconds: 0,
@@ -159,7 +313,7 @@ struct HitAndRunEvaluation: Equatable, Hashable, Sendable {
   var isProtected: Bool { status == .protected }
 
   var requiresRemovalWarning: Bool {
-    status == .protected || status == .pendingCompletion
+    status == .protected || (status == .pendingCompletion && hasDownloadedData)
   }
 
   var ruleSourceLabel: String {
@@ -189,7 +343,15 @@ struct HitAndRunEvaluation: Equatable, Hashable, Sendable {
   }
 
   var compactBadgeLabel: String {
-    if requiredSeedSeconds != nil && !isDurationMet {
+    let needsDuration = requiredSeedSeconds != nil && !isDurationMet
+    let needsRatio = requiredRatio != nil && !isRatioMet
+
+    if needsDuration && needsRatio, let requiredRatio, let rule = appliedRule {
+      let sep = rule.conditionMode == .either ? "or" : "&"
+      return "H&R · \(Formatters.hoursDuration(remainingSeedSeconds)) "
+        + "\(sep) R \(Formatters.ratio(requiredRatio))"
+    }
+    if needsDuration {
       return "H&R · \(Formatters.hoursDuration(remainingSeedSeconds)) left"
     }
     if let requiredRatio, !isRatioMet {
@@ -270,14 +432,18 @@ struct HitAndRunEvaluation: Equatable, Hashable, Sendable {
       }
     }
 
-    if let effectiveIdle = torrent.effectiveSeedIdleMinutes(session: session),
-      requiredSeedSeconds != nil,
-      !isDurationMet
-    {
-      warnings.append(
-        "Idle stop limit (\(effectiveIdle)m) may auto-pause seeding during quiet periods before "
-          + "H&R seeding time is complete."
-      )
+    if let effectiveIdle = torrent.effectiveSeedIdleMinutes(session: session) {
+      if requiredSeedSeconds != nil && !isDurationMet {
+        warnings.append(
+          "Idle stop limit (\(effectiveIdle)m) may auto-pause seeding during quiet periods before "
+            + "H&R seeding time is complete."
+        )
+      } else if requiredRatio != nil && !isRatioMet {
+        warnings.append(
+          "Idle stop limit (\(effectiveIdle)m) may auto-pause seeding during quiet periods before "
+            + "the H&R target ratio is reached."
+        )
+      }
     }
 
     guard !warnings.isEmpty else { return nil }
@@ -286,12 +452,15 @@ struct HitAndRunEvaluation: Equatable, Hashable, Sendable {
 }
 
 struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
+  /// Master switch enabling or disabling all H&R guardrails (including per-tracker overrides).
+  var isEnabled: Bool
   var defaultRule: HitAndRunRule
   var privateTorrentsOnly: Bool
   var confirmBeforePausingProtected: Bool
   var trackerOverrides: [TrackerHitAndRunOverride]
 
   enum CodingKeys: String, CodingKey {
+    case isEnabled
     case defaultRule
     case privateTorrentsOnly
     case confirmBeforePausingProtected
@@ -299,11 +468,13 @@ struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
   }
 
   init(
+    isEnabled: Bool = true,
     defaultRule: HitAndRunRule = .defaultPTRule,
     privateTorrentsOnly: Bool = true,
     confirmBeforePausingProtected: Bool = false,
     trackerOverrides: [TrackerHitAndRunOverride] = []
   ) {
+    self.isEnabled = isEnabled
     self.defaultRule = defaultRule
     self.privateTorrentsOnly = privateTorrentsOnly
     self.confirmBeforePausingProtected = confirmBeforePausingProtected
@@ -312,6 +483,7 @@ struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
+    isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
     defaultRule =
       try c.decodeIfPresent(HitAndRunRule.self, forKey: .defaultRule) ?? .defaultPTRule
     privateTorrentsOnly = try c.decodeIfPresent(Bool.self, forKey: .privateTorrentsOnly) ?? true
@@ -322,26 +494,27 @@ struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
   }
 
   func matchedOverride(for hosts: [String]) -> TrackerHitAndRunOverride? {
-    let normalizedHosts = hosts.map { TrackerHitAndRunOverride.normalizeHost($0) }
-      .filter { !$0.isEmpty }
-    guard !normalizedHosts.isEmpty else { return nil }
+    guard !hosts.isEmpty, !trackerOverrides.isEmpty else { return nil }
 
-    let validOverrides = trackerOverrides.filter {
-      !TrackerHitAndRunOverride.normalizeHost($0.trackerHost).isEmpty
-    }
+    let validOverrides = trackerOverrides.filter { !$0.trackerHost.isEmpty }
+    guard !validOverrides.isEmpty else { return nil }
 
-    for host in normalizedHosts {
-      if let exact = validOverrides.first(where: {
-        TrackerHitAndRunOverride.normalizeHost($0.trackerHost) == host
-      }) {
+    for host in hosts {
+      if let exact = validOverrides.first(where: { $0.trackerHost == host }) {
         return exact
       }
     }
 
     var bestSuffixMatch: (override: TrackerHitAndRunOverride, length: Int)?
-    for host in normalizedHosts {
+    for host in hosts where !TrackerHitAndRunOverride.isIPLiteral(host) {
       for item in validOverrides {
-        let overrideHost = TrackerHitAndRunOverride.normalizeHost(item.trackerHost)
+        let overrideHost = item.trackerHost
+        // Require multi-label non-IP domain (e.g. "example.org") to prevent TLD or IP suffix hits.
+        guard overrideHost.contains("."),
+          !TrackerHitAndRunOverride.isIPLiteral(overrideHost)
+        else {
+          continue
+        }
         if host.hasSuffix(".\(overrideHost)") {
           if bestSuffixMatch == nil || overrideHost.count > (bestSuffixMatch?.length ?? 0) {
             bestSuffixMatch = (item, overrideHost.count)
@@ -353,6 +526,10 @@ struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
   }
 
   func evaluate(for torrent: Torrent) -> HitAndRunEvaluation {
+    guard isEnabled else {
+      return .notApplicable(for: torrent)
+    }
+
     let resolvedRule: HitAndRunRule
     let matchedHost: String?
 
@@ -361,7 +538,7 @@ struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
         return .notApplicable(for: torrent)
       }
       resolvedRule = override.rule
-      matchedHost = TrackerHitAndRunOverride.normalizeHost(override.trackerHost)
+      matchedHost = override.trackerHost
     } else {
       if privateTorrentsOnly && !torrent.isPrivate {
         return .notApplicable(for: torrent)
@@ -448,10 +625,13 @@ struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
       status = .protected
     }
 
+    let hasDownloaded = torrent.downloadedEver > 0 || torrent.completedBytes > 0
+
     return HitAndRunEvaluation(
       status: status,
       appliedRule: resolvedRule,
       matchedTrackerHost: matchedHost,
+      hasDownloadedData: hasDownloaded,
       secondsSeeding: seededSeconds,
       requiredSeedSeconds: requiredSeconds,
       remainingSeedSeconds: remainingSeconds,

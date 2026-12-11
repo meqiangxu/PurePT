@@ -681,7 +681,7 @@ struct TorrentInspectorView: View {
           .onChange(of: draftRatioMode) { _, newMode in
             guard newMode != torrent.seedRatioMode else { return }
             let customRatio =
-              parsePositiveDouble(draftRatioLimitText) ?? max(torrent.seedRatioLimit, 1.0)
+              parseNonNegativeDouble(draftRatioLimitText) ?? max(0, torrent.seedRatioLimit)
             Task {
               await saveLimits(
                 for: torrent,
@@ -913,12 +913,6 @@ struct TorrentInspectorView: View {
       }
     }
     await appState.updateTorrentSeedingLimits(for: torrent, update: update)
-  }
-
-  private func parsePositiveDouble(_ text: String) -> Double? {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let value = Double(trimmed), value.isFinite, value > 0 else { return nil }
-    return value
   }
 
   private func parseNonNegativeDouble(_ text: String) -> Double? {

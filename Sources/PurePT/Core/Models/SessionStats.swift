@@ -127,27 +127,11 @@ struct SessionConfig: Codable, Hashable, Sendable {
     case idleSeedingLimitEnabled = "idle-seeding-limit-enabled"
   }
 
-  private enum DecodeKeys: String, CodingKey {
-    case version
-    case rpcVersion = "rpc-version"
-    case downloadDir = "download-dir"
-    case dhtEnabled = "dht-enabled"
-    case pexEnabled = "pex-enabled"
-    case lpdEnabled = "lpd-enabled"
-    case peerPort = "peer-port"
-    case speedLimitDownEnabled = "speed-limit-down-enabled"
-    case speedLimitDown = "speed-limit-down"
-    case speedLimitUpEnabled = "speed-limit-up-enabled"
-    case speedLimitUp = "speed-limit-up"
-    case altSpeedEnabled = "alt-speed-enabled"
-    case seedRatioLimit
-    case seedRatioLimitSnake = "seed_ratio_limit"
-    case seedRatioLimited
-    case seedRatioLimitedSnake = "seed_ratio_limited"
-    case idleSeedingLimit = "idle-seeding-limit"
-    case idleSeedingLimitSnake = "idle_seeding_limit"
-    case idleSeedingLimitEnabled = "idle-seeding-limit-enabled"
-    case idleSeedingLimitEnabledSnake = "idle_seeding_limit_enabled"
+  private enum SnakeFallbackKeys: String, CodingKey {
+    case seedRatioLimit = "seed_ratio_limit"
+    case seedRatioLimited = "seed_ratio_limited"
+    case idleSeedingLimit = "idle_seeding_limit"
+    case idleSeedingLimitEnabled = "idle_seeding_limit_enabled"
   }
 
   init(
@@ -187,7 +171,8 @@ struct SessionConfig: Codable, Hashable, Sendable {
   }
 
   init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: DecodeKeys.self)
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let snake = try decoder.container(keyedBy: SnakeFallbackKeys.self)
     version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
     rpcVersion = try c.decodeIfPresent(Int.self, forKey: .rpcVersion) ?? 0
     downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? ""
@@ -203,19 +188,19 @@ struct SessionConfig: Codable, Hashable, Sendable {
     altSpeedEnabled = try c.decodeIfPresent(Bool.self, forKey: .altSpeedEnabled) ?? false
     seedRatioLimit =
       try c.decodeIfPresent(Double.self, forKey: .seedRatioLimit)
-      ?? c.decodeIfPresent(Double.self, forKey: .seedRatioLimitSnake)
+      ?? snake.decodeIfPresent(Double.self, forKey: .seedRatioLimit)
       ?? 2.0
     seedRatioLimited =
       try c.decodeIfPresent(Bool.self, forKey: .seedRatioLimited)
-      ?? c.decodeIfPresent(Bool.self, forKey: .seedRatioLimitedSnake)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .seedRatioLimited)
       ?? false
     idleSeedingLimit =
       try c.decodeIfPresent(Int.self, forKey: .idleSeedingLimit)
-      ?? c.decodeIfPresent(Int.self, forKey: .idleSeedingLimitSnake)
+      ?? snake.decodeIfPresent(Int.self, forKey: .idleSeedingLimit)
       ?? 30
     idleSeedingLimitEnabled =
       try c.decodeIfPresent(Bool.self, forKey: .idleSeedingLimitEnabled)
-      ?? c.decodeIfPresent(Bool.self, forKey: .idleSeedingLimitEnabledSnake)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .idleSeedingLimitEnabled)
       ?? false
   }
 

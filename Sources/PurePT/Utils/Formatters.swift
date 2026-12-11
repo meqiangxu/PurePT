@@ -112,10 +112,12 @@ enum Formatters {
   }
 
   static func targetHours(_ hours: Double) -> String {
-    if hours.rounded() == hours {
-      return "\(Int(hours))h"
+    guard hours.isFinite, hours > 0 else { return "0h" }
+    let clamped = min(hours, HitAndRunRule.maxSeedHours)
+    if clamped.rounded() == clamped {
+      return String(format: "%.0fh", clamped)
     }
-    return String(format: "%.1fh", hours)
+    return String(format: "%.1fh", clamped)
   }
 
   static func absoluteDate(_ timestamp: TimeInterval) -> String {

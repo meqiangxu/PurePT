@@ -521,19 +521,22 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     var seen = Set<String>()
     var hosts: [String] = []
     for stat in trackerStats {
-      let normalized = stat.displayHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      if !normalized.isEmpty, seen.insert(normalized).inserted {
-        hosts.append(normalized)
+      let fromAnnounce = TrackerHitAndRunOverride.normalizeHost(stat.announce)
+      let candidate =
+        !fromAnnounce.isEmpty ? fromAnnounce : TrackerHitAndRunOverride.normalizeHost(stat.host)
+      if !candidate.isEmpty, seen.insert(candidate).inserted {
+        hosts.append(candidate)
       }
     }
     return hosts
   }
 
   var isCompleted: Bool {
+    guard leftUntilDone == 0 else { return false }
     if doneDate > 0 || status.isSeedingGroup {
       return true
     }
-    return percentDone >= 0.9999 && leftUntilDone == 0 && effectiveTotalBytes > 0
+    return percentDone >= 0.9999 && effectiveTotalBytes > 0
   }
 
   func effectiveSeedRatioTarget(session: SessionConfig?) -> Double? {

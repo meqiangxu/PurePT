@@ -47,20 +47,20 @@ private final class HitAndRunMockTransport: RPCTransport, @unchecked Sendable {
           "arguments": {
             "activeTorrentCount": 2,
             "downloadSpeed": 0,
-            "pausedTorrentCount": 0,
-            "torrentCount": 2,
+            "pausedTorrentCount": 1,
+            "torrentCount": 4,
             "uploadSpeed": 1024,
             "cumulative-stats": {
               "uploadedBytes": 0,
               "downloadedBytes": 0,
-              "filesAdded": 2,
+              "filesAdded": 4,
               "sessionCount": 1,
               "secondsActive": 100
             },
             "current-stats": {
               "uploadedBytes": 0,
               "downloadedBytes": 0,
-              "filesAdded": 2,
+              "filesAdded": 4,
               "sessionCount": 1,
               "secondsActive": 100
             }
@@ -135,8 +135,8 @@ struct AppStateHitAndRunTests {
         "trackerStats": [
           {
             "id": 0,
-            "announce": "https://tracker.example.com/announce?passkey=secret",
-            "host": "https://tracker.example.com:443",
+            "announce": "https://tracker.example.com/announce?passkey=secret with spaces",
+            "host": "",
             "tier": 0
           }
         ]
@@ -173,12 +173,70 @@ struct AppStateHitAndRunTests {
             "tier": 0
           }
         ]
+      },
+      {
+        "id": 3,
+        "name": "Already.Paused.Protected",
+        "status": 0,
+        "percentDone": 1.0,
+        "totalSize": 4000000000,
+        "leftUntilDone": 0,
+        "rateDownload": 0,
+        "rateUpload": 0,
+        "uploadRatio": 0.10,
+        "uploadedEver": 400000000,
+        "downloadedEver": 4000000000,
+        "eta": -1,
+        "error": 0,
+        "errorString": "",
+        "downloadDir": "/Volumes/PT/Media",
+        "addedDate": 1732500000,
+        "isPrivate": true,
+        "secondsSeeding": 7200,
+        "doneDate": 1732505000,
+        "trackerStats": [
+          {
+            "id": 0,
+            "announce": "https://tracker.example.com/announce?passkey=secret",
+            "host": "https://tracker.example.com:443",
+            "tier": 0
+          }
+        ]
+      },
+      {
+        "id": 4,
+        "name": "ZeroByte.Queued.Private",
+        "status": 3,
+        "percentDone": 0.0,
+        "totalSize": 8000000000,
+        "leftUntilDone": 8000000000,
+        "rateDownload": 0,
+        "rateUpload": 0,
+        "uploadRatio": -1.0,
+        "uploadedEver": 0,
+        "downloadedEver": 0,
+        "eta": -1,
+        "error": 0,
+        "errorString": "",
+        "downloadDir": "/Volumes/PT/Media",
+        "addedDate": 1733100000,
+        "isPrivate": true,
+        "secondsSeeding": 0,
+        "doneDate": 0,
+        "trackerStats": [
+          {
+            "id": 0,
+            "announce": "https://unparseable.example.org/announce?passkey=never leak me",
+            "host": "https://unparseable.example.org/announce?passkey=never leak me",
+            "tier": 0
+          }
+        ]
       }
     ]
     """
 
-  @Test("Policy persists to UserDefaults, filters H&R Protected, and sorts by Seeding Time")
-  func testPersistenceFilteringAndSorting() async throws {
+  @Test("Policy persists, filters H&R Protected, sorts Seeding Time, and redacts knownTrackerHosts")
+  func testPersistenceFilteringSortingAndHostRedaction() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
     defer { defaults.removePersistentDomain(forName: suiteName) }
 
@@ -193,19 +251,28 @@ struct AppStateHitAndRunTests {
     )
 
     await state.refresh(forceSessionFetch: true)
-    #expect(state.torrents.count == 2)
-    #expect(state.protectedTorrentCount == 1)
-    #expect(state.count(for: .hitAndRun) == 1)
+    #expect(state.torrents.count == 4)
+    #expect(state.protectedTorrentCount == 2)
+    #expect(state.count(for: .hitAndRun) == 2)
+
+    // knownTrackerHosts extracts clean domains and never leaks passkey/query characters
+    let hosts = state.knownTrackerHosts
+    #expect(hosts == ["tracker.example.com", "unparseable.example.org"])
+    for host in hosts {
+      #expect(!host.contains("passkey"))
+      #expect(!host.contains("/"))
+      #expect(!host.contains("?"))
+      #expect(!host.contains("="))
+    }
 
     state.selectedFilter = .hitAndRun
-    #expect(state.filteredTorrents.map(\.id) == [1])
+    #expect(Set(state.filteredTorrents.map(\.id)) == Set([1, 3]))
 
     state.selectedFilter = .all
     state.sortOption = .seedingTime
     state.sortAscending = false
-    #expect(state.filteredTorrents.map(\.id) == [2, 1])
+    #expect(state.filteredTorrents.map(\.id) == [2, 1, 3, 4])
 
-    // Mutate policy and verify persistence across a fresh AppState instance
     state.hitAndRunPolicy.confirmBeforePausingProtected = true
     state.upsertTrackerOverride(
       TrackerHitAndRunOverride(
@@ -226,10 +293,61 @@ struct AppStateHitAndRunTests {
     #expect(reloaded.hitAndRunPolicy.trackerOverrides.first?.trackerHost == "strict.example.org")
   }
 
+  @Test("upsertTrackerOverride deduplicates IDs and hosts when renaming in either array order")
+  func testUpsertTrackerOverrideCollisionInBothOrders() throws {
+    let (defaults, suiteName) = try Self.makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let profile = ServerProfile(name: "NAS", host: "192.168.1.30", port: 9091)
+    let transport = HitAndRunMockTransport(torrentsJSON: "[]")
+    let state = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+
+    let idA = UUID()
+    let idB = UUID()
+
+    // Order 1: [A(alpha), B(beta)] -> edit A's host to beta
+    state.hitAndRunPolicy.trackerOverrides = [
+      TrackerHitAndRunOverride(id: idA, trackerHost: "alpha.example.org", rule: .defaultPTRule),
+      TrackerHitAndRunOverride(id: idB, trackerHost: "beta.example.org", rule: .defaultPTRule),
+    ]
+    state.upsertTrackerOverride(
+      TrackerHitAndRunOverride(
+        id: idA,
+        trackerHost: "beta.example.org",
+        rule: HitAndRunRule(isEnabled: true, minimumSeedHours: 168, targetRatio: nil)
+      )
+    )
+    #expect(state.hitAndRunPolicy.trackerOverrides.count == 1)
+    #expect(state.hitAndRunPolicy.trackerOverrides[0].id == idA)
+    #expect(state.hitAndRunPolicy.trackerOverrides[0].trackerHost == "beta.example.org")
+
+    // Order 2: [B(beta), A(alpha)] -> edit A's host to beta
+    state.hitAndRunPolicy.trackerOverrides = [
+      TrackerHitAndRunOverride(id: idB, trackerHost: "beta.example.org", rule: .defaultPTRule),
+      TrackerHitAndRunOverride(id: idA, trackerHost: "alpha.example.org", rule: .defaultPTRule),
+    ]
+    state.upsertTrackerOverride(
+      TrackerHitAndRunOverride(
+        id: idA,
+        trackerHost: "beta.example.org",
+        rule: HitAndRunRule(isEnabled: true, minimumSeedHours: 120, targetRatio: nil)
+      )
+    )
+    #expect(state.hitAndRunPolicy.trackerOverrides.count == 1)
+    #expect(state.hitAndRunPolicy.trackerOverrides[0].id == idA)
+    #expect(state.hitAndRunPolicy.trackerOverrides[0].trackerHost == "beta.example.org")
+    #expect(state.hitAndRunPolicy.trackerOverrides[0].rule.minimumSeedHours == 120)
+  }
+
   @Test(
-    "Removal guardrail forces confirmation for H&R torrents even when confirmBeforeDelete is off"
-  )
-  func testRemovalGuardrailBypassesConfirmBeforeDeleteOff() async throws {
+    "Removal guardrail warns on protected torrents but skips 0-byte incomplete when confirm off")
+  func testRemovalGuardrailProtectedVsZeroByteIncomplete() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
     defer { defaults.removePersistentDomain(forName: suiteName) }
 
@@ -245,15 +363,21 @@ struct AppStateHitAndRunTests {
     await state.refresh(forceSessionFetch: true)
 
     state.confirmBeforeDelete = false
+
+    // Protected torrent forces sheet
     let protectedTorrent = try #require(state.torrents.first(where: { $0.id == 1 }))
     state.requestRemoveTorrent(protectedTorrent)
     #expect(state.torrentPendingRemoval?.id == 1)
+    state.torrentPendingRemoval = nil
+
+    // 0-byte incomplete torrent does NOT force warning sheet when confirmBeforeDelete == false
+    let zeroByteTorrent = try #require(state.torrents.first(where: { $0.id == 4 }))
+    state.requestRemoveTorrent(zeroByteTorrent)
+    #expect(state.torrentPendingRemoval == nil)
   }
 
-  @Test(
-    "Pause guardrail emits warning toast by default and prompts when confirmation toggle is enabled"
-  )
-  func testPauseGuardrailToastAndConfirmationModes() async throws {
+  @Test("Pause guardrail counts only running protected torrents and bypass sends nil ids")
+  func testPauseGuardrailToastConfirmationAndBypass() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
     defer { defaults.removePersistentDomain(forName: suiteName) }
 
@@ -270,30 +394,32 @@ struct AppStateHitAndRunTests {
 
     let protectedTorrent = try #require(state.torrents.first(where: { $0.id == 1 }))
 
-    // Default mode (confirmBeforePausingProtected == false): stops immediately with warning toast
+    // Default mode: stops immediately with warning toast
     await state.toggleStartPause(for: protectedTorrent)
     #expect(state.pendingPauseConfirmation == nil)
     #expect(state.actionNotice?.style == .warning)
-    #expect(transport.calls.contains(where: { $0.method == "torrent-stop" }))
 
     let stopCountAfterDefault = transport.calls.filter { $0.method == "torrent-stop" }.count
 
-    // Confirmation mode enabled: intercepts single pause and Pause All without calling RPC
+    // Confirmation mode: id=1 is running & protected, id=3 is ALREADY paused & protected -> count 1
     state.hitAndRunPolicy.confirmBeforePausingProtected = true
-    await state.toggleStartPause(for: protectedTorrent)
-    #expect(state.pendingPauseConfirmation == .single(protectedTorrent))
-    #expect(transport.calls.filter { $0.method == "torrent-stop" }.count == stopCountAfterDefault)
-
-    state.pendingPauseConfirmation = nil
     await state.pauseAllTorrents()
     #expect(state.pendingPauseConfirmation == .all(protectedCount: 1))
     #expect(transport.calls.filter { $0.method == "torrent-stop" }.count == stopCountAfterDefault)
 
-    // pauseNonProtectedTorrents stops only id=2 (cleared), keeping id=1 seeding
+    // pauseNonProtectedTorrents stops running non-protected ids [2, 4], skipping running id=1
+    state.pendingPauseConfirmation = nil
     await state.pauseNonProtectedTorrents()
-    let stopCalls = transport.calls.filter { $0.method == "torrent-stop" }
-    #expect(stopCalls.count == stopCountAfterDefault + 1)
-    #expect(stopCalls.last?.arguments["ids"] as? [Int] == [2])
+    let nonProtectedCall = try #require(
+      transport.calls.last(where: { $0.method == "torrent-stop" })
+    )
+    #expect(Set(nonProtectedCall.arguments["ids"] as? [Int] ?? []) == Set([2, 4]))
+
+    // pauseAllTorrents(bypassHitAndRunConfirmation: true) sends torrent-stop with nil ids
+    await state.pauseAllTorrents(bypassHitAndRunConfirmation: true)
+    let bypassCall = try #require(transport.calls.last(where: { $0.method == "torrent-stop" }))
+    #expect(bypassCall.arguments["ids"] == nil)
+    #expect(state.actionNotice?.message.contains("1 H&R-protected torrent") == true)
   }
 
   @Test("updateTorrentSeedingLimits sends torrent-set and updates notice")

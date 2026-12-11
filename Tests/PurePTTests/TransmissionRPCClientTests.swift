@@ -436,15 +436,16 @@ struct TransmissionRPCClientTests {
       addedDate: 200
     )
 
-    #expect(TorrentFilter.all.matches(seedingWithError))
-    #expect(TorrentFilter.active.matches(seedingWithError))
-    #expect(TorrentFilter.seeding.matches(seedingWithError))
-    #expect(TorrentFilter.errors.matches(seedingWithError))
-    #expect(!TorrentFilter.downloading.matches(seedingWithError))
+    let policy = HitAndRunPolicy()
+    #expect(TorrentFilter.all.matches(seedingWithError, policy: policy))
+    #expect(TorrentFilter.active.matches(seedingWithError, policy: policy))
+    #expect(TorrentFilter.seeding.matches(seedingWithError, policy: policy))
+    #expect(TorrentFilter.errors.matches(seedingWithError, policy: policy))
+    #expect(!TorrentFilter.downloading.matches(seedingWithError, policy: policy))
 
-    #expect(TorrentFilter.paused.matches(pausedClean))
-    #expect(!TorrentFilter.active.matches(pausedClean))
-    #expect(!TorrentFilter.errors.matches(pausedClean))
+    #expect(TorrentFilter.paused.matches(pausedClean, policy: policy))
+    #expect(!TorrentFilter.active.matches(pausedClean, policy: policy))
+    #expect(!TorrentFilter.errors.matches(pausedClean, policy: policy))
   }
 
   @Test("port-test sends expected payload and parses open, closed, and malformed responses")
