@@ -23,7 +23,7 @@ struct SettingsView: View {
           Label("General", systemImage: "gearshape")
         }
     }
-    .frame(width: 660, height: 470)
+    .frame(width: 660, height: 520)
   }
 }
 
@@ -321,6 +321,47 @@ private struct PTSafetySettingsTab: View {
           }
         } else {
           Text("Connect to a Transmission daemon to inspect live DHT/PEX/LPD settings.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
+
+      Section("Peer Port & Connectability") {
+        if let config = appState.sessionConfig {
+          HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+              Text("Listening Port (peer-port)")
+              Text(
+                "Forward TCP/UDP port \(config.peerPort) on your router so private trackers mark "
+                  + "your client as Connectable: Yes."
+              )
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            PortStatusBadge(
+              reachability: appState.portReachability,
+              peerPort: config.peerPort,
+              lastTestedAt: appState.lastPortTestedAt
+            )
+
+            Button("Test Port") {
+              Task { await appState.testPortReachability() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(appState.portReachability.isTesting)
+          }
+
+          if case .failed(let reason) = appState.portReachability {
+            Text("Port check error: \(reason)")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        } else {
+          Text("Connect to a Transmission daemon to test incoming peer-port reachability.")
             .font(.caption)
             .foregroundStyle(.secondary)
         }

@@ -162,10 +162,37 @@ struct SidebarView: View {
       }
 
       ptSafetyIndicator
+
+      if appState.connectionState.isConnected {
+        sidebarPortRow
+      }
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 10)
     .background(.ultraThinMaterial)
+  }
+
+  private var sidebarPortRow: some View {
+    HStack(spacing: 6) {
+      PortStatusBadge(
+        reachability: appState.portReachability,
+        peerPort: appState.sessionConfig?.peerPort,
+        lastTestedAt: appState.lastPortTestedAt
+      )
+
+      Spacer(minLength: 4)
+
+      Button {
+        Task { await appState.testPortReachability() }
+      } label: {
+        Image(systemName: "arrow.clockwise")
+          .font(.system(size: 10.5, weight: .medium))
+          .foregroundStyle(.secondary)
+      }
+      .buttonStyle(.plain)
+      .disabled(appState.portReachability.isTesting)
+      .help("Test incoming peer-port reachability")
+    }
   }
 
   @ViewBuilder
@@ -311,10 +338,43 @@ struct SidebarView: View {
           .tint(.orange)
           .controlSize(.small)
         }
+
+        Divider()
+
+        VStack(alignment: .leading, spacing: 6) {
+          HStack {
+            Text("Incoming Peer Port")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.secondary)
+            Spacer()
+            Button("Test Port") {
+              Task { await appState.testPortReachability() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(appState.portReachability.isTesting)
+          }
+
+          PortStatusBadge(
+            reachability: appState.portReachability,
+            peerPort: config.peerPort,
+            lastTestedAt: appState.lastPortTestedAt
+          )
+
+          if appState.portReachability == .closed {
+            Text(
+              "Forward TCP/UDP port \(config.peerPort) on your router (or check for double-NAT / "
+                + "CGNAT) so private trackers report Connectable: Yes."
+            )
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          }
+        }
       }
     }
     .padding(14)
-    .frame(width: 280)
+    .frame(width: 295)
   }
 
   private func safetyFlagRow(name: String, isEnabled: Bool) -> some View {

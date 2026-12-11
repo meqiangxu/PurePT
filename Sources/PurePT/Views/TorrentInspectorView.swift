@@ -11,8 +11,17 @@ struct TorrentInspectorView: View {
     var id: String { rawValue }
   }
 
+  private struct InspectorFreeSpaceKey: Equatable {
+    let profileID: UUID
+    let isConnected: Bool
+    let path: String
+  }
+
   @Environment(AppState.self) private var appState
   @State private var selectedTab: InspectorTab = .overview
+  @State private var savePathFreeSpace: FreeSpaceResult?
+  @State private var loadedFreeSpaceQueryPath: String?
+  @State private var isLoadingFreeSpace: Bool = false
 
   var body: some View {
     if let torrent = appState.selectedTorrent {
@@ -48,6 +57,9 @@ struct TorrentInspectorView: View {
         }
       }
       .background(Color(nsColor: .windowBackgroundColor))
+      .task(id: freeSpaceKey(for: torrent)) {
+        await loadFreeSpace(for: torrent)
+      }
     } else {
       VStack(spacing: 10) {
         Image(systemName: "sidebar.right")
@@ -197,6 +209,10 @@ struct TorrentInspectorView: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
           Spacer()
+          if isLoadingFreeSpace && savePathFreeSpace == nil {
+            ProgressView()
+              .controlSize(.mini)
+          }
           Button {
             copyToPasteboard(torrent.downloadDir)
           } label: {
@@ -228,6 +244,10 @@ struct TorrentInspectorView: View {
           .font(.system(size: 11.5, design: .monospaced))
           .textSelection(.enabled)
           .foregroundStyle(.primary)
+
+        if let space = savePathFreeSpace {
+          savePathFreeSpaceRow(space: space, torrent: torrent)
+        }
       }
       .padding(10)
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -568,5 +588,85 @@ struct TorrentInspectorView: View {
   private func copyToPasteboard(_ text: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
+  }
+
+  @ViewBuilder
+  private func savePathFreeSpaceRow(space: FreeSpaceResult, torrent: Torrent) -> some View {
+    let remaining = torrent.leftUntilDone
+    let isLowSpace = remaining > 0 && !space.hasSufficientSpace(for: remaining)
+    let summaryText: String = {
+      if let total = space.totalSize {
+        return "\(Formatters.bytes(space.sizeBytes)) available of \(Formatters.bytes(total))"
+      }
+      return "\(Formatters.bytes(space.sizeBytes)) available"
+    }()
+
+    VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: 5) {
+        Image(systemName: isLowSpace ? "exclamationmark.triangle.fill" : "internaldrive")
+          .font(.system(size: 10))
+        Text(summaryText)
+          .font(.caption.weight(.medium).monospacedDigit())
+      }
+      .foregroundStyle(isLowSpace ? Color.orange : Color.secondary)
+
+      if isLowSpace {
+        let shortfall = space.shortfallBytes(for: remaining)
+        Text("\(Formatters.bytes(shortfall)) short for remaining download")
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.orange)
+      }
+    }
+  }
+
+  private func freeSpaceKey(for torrent: Torrent) -> InspectorFreeSpaceKey {
+    InspectorFreeSpaceKey(
+      profileID: appState.selectedProfileID,
+      isConnected: appState.connectionState.isConnected,
+      path: torrent.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    )
+  }
+
+  private func loadFreeSpace(for torrent: Torrent) async {
+    let trimmedPath = torrent.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard appState.connectionState.isConnected, !trimmedPath.isEmpty else {
+      savePathFreeSpace = nil
+      loadedFreeSpaceQueryPath = nil
+      isLoadingFreeSpace = false
+      return
+    }
+
+    if loadedFreeSpaceQueryPath != trimmedPath {
+      savePathFreeSpace = nil
+      loadedFreeSpaceQueryPath = nil
+    }
+    isLoadingFreeSpace = savePathFreeSpace == nil
+
+    await fetchFreeSpaceSnapshot(for: trimmedPath)
+
+    while !Task.isCancelled {
+      try? await Task.sleep(nanoseconds: 15_000_000_000)
+      guard !Task.isCancelled, appState.connectionState.isConnected else { return }
+      let hasActiveDownload =
+        (appState.selectedTorrent?.leftUntilDone ?? 0) > 0 || appState.totalDownloadSpeed > 0
+      if hasActiveDownload {
+        await fetchFreeSpaceSnapshot(for: trimmedPath)
+      }
+    }
+  }
+
+  private func fetchFreeSpaceSnapshot(for trimmedPath: String) async {
+    do {
+      let result = try await appState.getFreeSpace(path: trimmedPath)
+      guard !Task.isCancelled else { return }
+      savePathFreeSpace = result.hasKnownFreeSpace ? result : nil
+      loadedFreeSpaceQueryPath = result.hasKnownFreeSpace ? trimmedPath : nil
+      isLoadingFreeSpace = false
+    } catch {
+      guard !Task.isCancelled else { return }
+      savePathFreeSpace = nil
+      loadedFreeSpaceQueryPath = nil
+      isLoadingFreeSpace = false
+    }
   }
 }

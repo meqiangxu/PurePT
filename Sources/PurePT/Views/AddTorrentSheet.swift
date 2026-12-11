@@ -10,6 +10,19 @@ struct AddTorrentSheet: View {
     var id: String { rawValue }
   }
 
+  private enum FreeSpaceProbeState: Equatable {
+    case idle
+    case checking
+    case loaded(FreeSpaceResult)
+    case unavailable(String)
+  }
+
+  private struct FreeSpaceQueryKey: Equatable {
+    let profileID: UUID
+    let isConnected: Bool
+    let path: String
+  }
+
   @Environment(AppState.self) private var appState
   @Environment(\.dismiss) private var dismiss
 
@@ -21,6 +34,8 @@ struct AddTorrentSheet: View {
   @State private var isSubmitting: Bool = false
   @State private var isDropTargeted: Bool = false
   @State private var errorMessage: String?
+  @State private var freeSpaceState: FreeSpaceProbeState = .idle
+  @State private var hasCompletedInitialSpaceProbe: Bool = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
@@ -59,6 +74,37 @@ struct AddTorrentSheet: View {
 
       Toggle("Add in paused state (verify settings before announcing)", isOn: $startPaused)
         .font(.callout)
+
+      if let warning = insufficientSpaceWarning {
+        HStack(alignment: .top, spacing: 8) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange)
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Insufficient Disk Space on Target Path")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.orange)
+            Text(
+              "This torrent requires \(Formatters.bytes(warning.required)), but only "
+                + "\(Formatters.bytes(warning.available)) is available "
+                + "(\(Formatters.bytes(warning.shortfall)) short). You can still add it paused "
+                + "or for cross-seeding."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          }
+          Spacer()
+        }
+        .padding(10)
+        .background(
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Color.orange.opacity(0.11))
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(Color.orange.opacity(0.3), lineWidth: 0.75)
+        )
+      }
 
       if let errorMessage {
         HStack(spacing: 8) {
@@ -101,6 +147,9 @@ struct AddTorrentSheet: View {
     .frame(width: 520)
     .onAppear {
       initializeFromPendingState()
+    }
+    .task(id: freeSpaceQueryKey) {
+      await queryFreeSpace(for: freeSpaceQueryKey)
     }
     .onChange(of: appState.pendingTorrentFileURL) { _, newURL in
       if let newURL {
@@ -252,11 +301,15 @@ struct AddTorrentSheet: View {
 
   private var downloadDirSection: some View {
     VStack(alignment: .leading, spacing: 8) {
-      HStack {
+      HStack(spacing: 8) {
         Text("Download Directory")
           .font(.caption.weight(.semibold))
           .foregroundStyle(.secondary)
+
         Spacer()
+
+        freeSpaceBadge
+
         let trimmed = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty && !appState.downloadDirPresetsForActiveServer.contains(trimmed) {
           Button {
@@ -327,6 +380,113 @@ struct AddTorrentSheet: View {
       return parsedMetadata != nil
     case .magnetOrURL:
       return !magnetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+  }
+
+  private var effectiveDownloadDir: String {
+    let trimmed = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty {
+      return trimmed
+    }
+    return appState.sessionConfig?.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+      ?? ""
+  }
+
+  private var freeSpaceQueryKey: FreeSpaceQueryKey {
+    FreeSpaceQueryKey(
+      profileID: appState.selectedProfileID,
+      isConnected: appState.connectionState.isConnected,
+      path: effectiveDownloadDir
+    )
+  }
+
+  private var insufficientSpaceWarning: (required: Int64, available: Int64, shortfall: Int64)? {
+    guard mode == .torrentFile,
+      let meta = parsedMetadata,
+      meta.totalSize > 0,
+      case .loaded(let space) = freeSpaceState,
+      !space.hasSufficientSpace(for: meta.totalSize)
+    else {
+      return nil
+    }
+    return (
+      required: meta.totalSize,
+      available: space.sizeBytes,
+      shortfall: space.shortfallBytes(for: meta.totalSize)
+    )
+  }
+
+  @ViewBuilder
+  private var freeSpaceBadge: some View {
+    switch freeSpaceState {
+    case .idle:
+      EmptyView()
+    case .checking:
+      HStack(spacing: 4) {
+        ProgressView()
+          .controlSize(.mini)
+        Text("Checking space…")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+      }
+    case .loaded(let space):
+      let isInsufficient = insufficientSpaceWarning != nil
+      HStack(spacing: 4) {
+        Image(systemName: isInsufficient ? "exclamationmark.triangle.fill" : "internaldrive")
+          .font(.system(size: 10))
+        Text("\(Formatters.bytes(space.sizeBytes)) available")
+          .font(.caption.weight(.medium).monospacedDigit())
+      }
+      .foregroundStyle(isInsufficient ? Color.orange : Color.secondary)
+      .help(freeSpaceTooltip(for: space))
+    case .unavailable(let detail):
+      HStack(spacing: 4) {
+        Image(systemName: "internaldrive")
+          .font(.system(size: 10))
+        Text("Space unknown")
+          .font(.caption2)
+      }
+      .foregroundStyle(.tertiary)
+      .help("Could not query free disk space for \(effectiveDownloadDir): \(detail)")
+    }
+  }
+
+  private func freeSpaceTooltip(for space: FreeSpaceResult) -> String {
+    if let total = space.totalSize {
+      return
+        "\(Formatters.bytes(space.sizeBytes)) free of \(Formatters.bytes(total)) on \(space.path)"
+    }
+    return "\(Formatters.bytes(space.sizeBytes)) available on \(space.path)"
+  }
+
+  private func queryFreeSpace(for key: FreeSpaceQueryKey) async {
+    guard key.isConnected, !key.path.isEmpty else {
+      freeSpaceState = .idle
+      return
+    }
+
+    let shouldDebounce = hasCompletedInitialSpaceProbe
+    hasCompletedInitialSpaceProbe = true
+
+    if shouldDebounce {
+      try? await Task.sleep(nanoseconds: 300_000_000)
+      guard !Task.isCancelled else { return }
+    }
+
+    freeSpaceState = .checking
+
+    do {
+      let result = try await appState.getFreeSpace(path: key.path)
+      guard !Task.isCancelled else { return }
+      if result.hasKnownFreeSpace {
+        freeSpaceState = .loaded(result)
+      } else {
+        freeSpaceState = .unavailable("Daemon reported unknown free space for \(key.path).")
+      }
+    } catch {
+      guard !Task.isCancelled else { return }
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      freeSpaceState = .unavailable(detail)
     }
   }
 
