@@ -1,0 +1,330 @@
+import SwiftUI
+
+struct SidebarView: View {
+  @Environment(AppState.self) private var appState
+  @Environment(\.openSettings) private var openSettings
+  @State private var showingPTSafetyPopover = false
+
+  var body: some View {
+    @Bindable var state = appState
+
+    VStack(spacing: 0) {
+      List(selection: $state.selectedFilter) {
+        Section("Torrents") {
+          ForEach(TorrentFilter.allCases) { filter in
+            filterRow(for: filter)
+              .tag(filter)
+          }
+        }
+
+        Section {
+          ForEach(appState.profiles) { profile in
+            serverRow(for: profile)
+          }
+        } header: {
+          HStack {
+            Text("Servers")
+            Spacer()
+            Button {
+              openSettings()
+            } label: {
+              Image(systemName: "plus")
+                .font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Manage servers in Settings")
+          }
+        }
+      }
+      .listStyle(.sidebar)
+
+      Divider()
+
+      sidebarFooter
+    }
+    .navigationSplitViewColumnWidth(min: 205, ideal: 230, max: 270)
+  }
+
+  private func filterRow(for filter: TorrentFilter) -> some View {
+    let count = appState.count(for: filter)
+    let isErrorHighlight = filter == .errors && count > 0
+
+    return HStack(spacing: 8) {
+      Image(systemName: filter.symbolName)
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(iconColor(for: filter, count: count))
+        .frame(width: 18)
+
+      Text(filter.rawValue)
+        .font(.system(size: 13, weight: .medium))
+
+      Spacer()
+
+      if count > 0 || filter == .all {
+        Text("\(count)")
+          .font(.system(size: 11, weight: .semibold).monospacedDigit())
+          .padding(.horizontal, 6)
+          .padding(.vertical, 1.5)
+          .background(
+            Capsule()
+              .fill(isErrorHighlight ? Color.red.opacity(0.9) : Color.primary.opacity(0.08))
+          )
+          .foregroundStyle(isErrorHighlight ? Color.white : Color.secondary)
+      }
+    }
+    .padding(.vertical, 1)
+  }
+
+  private func iconColor(for filter: TorrentFilter, count: Int) -> Color {
+    switch filter {
+    case .all: return .secondary
+    case .active: return count > 0 ? .purple : .secondary
+    case .downloading: return count > 0 ? .blue : .secondary
+    case .seeding: return count > 0 ? .green : .secondary
+    case .paused: return .secondary
+    case .errors: return count > 0 ? .red : .secondary
+    }
+  }
+
+  private func serverRow(for profile: ServerProfile) -> some View {
+    let isSelected = profile.id == appState.selectedProfileID
+    return Button {
+      appState.selectProfile(profile.id)
+    } label: {
+      HStack(spacing: 8) {
+        Circle()
+          .fill(statusDotColor(isSelected: isSelected))
+          .frame(width: 8, height: 8)
+
+        VStack(alignment: .leading, spacing: 1) {
+          Text(profile.name)
+            .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+            .foregroundStyle(isSelected ? .primary : .secondary)
+            .lineLimit(1)
+
+          Text(profile.displayAddress)
+            .font(.system(size: 10.5).monospacedDigit())
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+        }
+
+        Spacer()
+
+        if isSelected {
+          Image(systemName: "checkmark")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(Color.accentColor)
+        }
+      }
+      .padding(.vertical, 3)
+      .padding(.horizontal, 4)
+      .background(
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+          .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
+
+  private func statusDotColor(isSelected: Bool) -> Color {
+    guard isSelected else { return Color.secondary.opacity(0.35) }
+    switch appState.connectionState {
+    case .connected: return .green
+    case .connecting: return .orange
+    case .disconnected: return .red
+    }
+  }
+
+  private var sidebarFooter: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 10) {
+        HStack(spacing: 3) {
+          Image(systemName: "arrow.up")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.green)
+          Text(Formatters.compactSpeed(appState.totalUploadSpeed))
+            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(appState.totalUploadSpeed > 0 ? .primary : .secondary)
+        }
+
+        Spacer()
+
+        HStack(spacing: 3) {
+          Image(systemName: "arrow.down")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.blue)
+          Text(Formatters.compactSpeed(appState.totalDownloadSpeed))
+            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(appState.totalDownloadSpeed > 0 ? .primary : .secondary)
+        }
+      }
+
+      ptSafetyIndicator
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 10)
+    .background(.ultraThinMaterial)
+  }
+
+  @ViewBuilder
+  private var ptSafetyIndicator: some View {
+    if let safe = appState.isPTSafe {
+      if safe {
+        Button {
+          showingPTSafetyPopover.toggle()
+        } label: {
+          HStack(spacing: 6) {
+            Image(systemName: "checkmark.shield.fill")
+              .font(.system(size: 12))
+              .foregroundStyle(.green)
+            Text("PT Safe")
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(.green)
+            Spacer()
+            Text("DHT · PEX · LPD Off")
+              .font(.system(size: 10))
+              .foregroundStyle(.secondary)
+          }
+          .padding(.horizontal, 8)
+          .padding(.vertical, 5)
+          .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+              .fill(Color.green.opacity(0.11))
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+              .strokeBorder(Color.green.opacity(0.25), lineWidth: 0.5)
+          )
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showingPTSafetyPopover, arrowEdge: .top) {
+          ptSafetyPopoverContent
+        }
+      } else {
+        HStack(spacing: 6) {
+          Button {
+            showingPTSafetyPopover.toggle()
+          } label: {
+            HStack(spacing: 5) {
+              Image(systemName: "exclamationmark.shield.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
+              Text("PT Warning: \(appState.unsafeProtocols.joined(separator: "/"))")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.orange)
+                .lineLimit(1)
+            }
+          }
+          .buttonStyle(.plain)
+          .popover(isPresented: $showingPTSafetyPopover, arrowEdge: .top) {
+            ptSafetyPopoverContent
+          }
+
+          Spacer(minLength: 4)
+
+          Button("Lock") {
+            Task { await appState.enforcePTSafeModeNow() }
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(.orange)
+          .controlSize(.mini)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+          RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(Color.orange.opacity(0.13))
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.75)
+        )
+      }
+    } else {
+      HStack(spacing: 6) {
+        Image(
+          systemName: appState.connectionState == .connecting
+            ? "shield.lefthalf.filled" : "shield.slash"
+        )
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
+        Text(
+          appState.connectionState == .connecting ? "Checking PT Safety..." : "Daemon Disconnected"
+        )
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(.secondary)
+        Spacer()
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 5)
+      .background(
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+          .fill(Color.primary.opacity(0.05))
+      )
+    }
+  }
+
+  private var ptSafetyPopoverContent: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 6) {
+        Image(
+          systemName: (appState.isPTSafe == true)
+            ? "checkmark.shield.fill" : "exclamationmark.shield.fill"
+        )
+        .foregroundStyle((appState.isPTSafe == true) ? .green : .orange)
+        Text("Private Tracker Safety Guard")
+          .font(.headline)
+      }
+
+      Text(
+        "Private trackers require DHT, PEX, and LPD disabled to protect passkeys and prevent "
+          + "tracker bans."
+      )
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+
+      if let config = appState.sessionConfig {
+        VStack(alignment: .leading, spacing: 5) {
+          safetyFlagRow(name: "DHT (Distributed Hash Table)", isEnabled: config.dhtEnabled)
+          safetyFlagRow(name: "PEX (Peer Exchange)", isEnabled: config.pexEnabled)
+          safetyFlagRow(name: "LPD (Local Peer Discovery)", isEnabled: config.lpdEnabled)
+        }
+        .padding(.vertical, 2)
+
+        if !config.version.isEmpty {
+          Text("Transmission \(config.version) · RPC v\(config.rpcVersion)")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.tertiary)
+        }
+
+        if !config.isPTSafe {
+          Button {
+            Task { await appState.enforcePTSafeModeNow() }
+          } label: {
+            Label("Disable DHT, PEX & LPD Now", systemImage: "lock.shield")
+              .frame(maxWidth: .infinity)
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(.orange)
+          .controlSize(.small)
+        }
+      }
+    }
+    .padding(14)
+    .frame(width: 280)
+  }
+
+  private func safetyFlagRow(name: String, isEnabled: Bool) -> some View {
+    HStack {
+      Text(name)
+        .font(.caption)
+      Spacer()
+      Text(isEnabled ? "Enabled" : "Disabled")
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(isEnabled ? .orange : .green)
+    }
+  }
+}

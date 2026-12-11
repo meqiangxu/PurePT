@@ -1,0 +1,449 @@
+import Foundation
+import Testing
+
+@testable import PurePT
+
+private final class MockRPCTransport: RPCTransport, @unchecked Sendable {
+  typealias Handler = @Sendable (URLRequest, Int) throws -> (Data, HTTPURLResponse)
+
+  private let lock = NSLock()
+  private var recordedRequests: [URLRequest] = []
+  private let handler: Handler
+
+  init(handler: @escaping Handler) {
+    self.handler = handler
+  }
+
+  var requests: [URLRequest] {
+    lock.withLock { recordedRequests }
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    let callIndex: Int = lock.withLock {
+      let idx = recordedRequests.count
+      recordedRequests.append(request)
+      return idx
+    }
+    return try handler(request, callIndex)
+  }
+}
+
+@Suite("Transmission RPC Client Tests")
+struct TransmissionRPCClientTests {
+  private static func makeHTTPResponse(
+    statusCode: Int,
+    headers: [String: String] = [:]
+  ) throws -> HTTPURLResponse {
+    let url = try #require(URL(string: "http://127.0.0.1:9091/transmission/rpc"))
+    return try #require(
+      HTTPURLResponse(
+        url: url,
+        statusCode: statusCode,
+        httpVersion: "HTTP/1.1",
+        headerFields: headers
+      )
+    )
+  }
+
+  @Test("409 Session-ID handshake retries and caches token")
+  func test409SessionHandshakeAndCaching() async throws {
+    let sessionToken = "purept-session-token-42"
+    let statsJSON = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "activeTorrentCount": 3,
+          "downloadSpeed": 5242880,
+          "pausedTorrentCount": 1,
+          "torrentCount": 4,
+          "uploadSpeed": 1572864,
+          "cumulative-stats": {
+            "uploadedBytes": 10737418240,
+            "downloadedBytes": 5368709120,
+            "filesAdded": 12,
+            "sessionCount": 5,
+            "secondsActive": 86400
+          },
+          "current-stats": {
+            "uploadedBytes": 1073741824,
+            "downloadedBytes": 536870912,
+            "filesAdded": 2,
+            "sessionCount": 1,
+            "secondsActive": 3600
+          }
+        }
+      }
+      """.utf8
+    )
+
+    let transport = MockRPCTransport { request, callIndex in
+      if callIndex == 0 {
+        #expect(request.value(forHTTPHeaderField: "X-Transmission-Session-Id") == nil)
+        return (
+          Data(),
+          try Self.makeHTTPResponse(
+            statusCode: 409,
+            headers: ["X-Transmission-Session-Id": sessionToken]
+          )
+        )
+      }
+      #expect(request.value(forHTTPHeaderField: "X-Transmission-Session-Id") == sessionToken)
+      return (statsJSON, try Self.makeHTTPResponse(statusCode: 200))
+    }
+
+    let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
+
+    let stats1 = try await client.getSessionStats()
+    #expect(stats1.activeTorrentCount == 3)
+    #expect(stats1.downloadSpeed == 5_242_880)
+    #expect(stats1.uploadSpeed == 1_572_864)
+    #expect(stats1.cumulativeStats.uploadedBytes == 10_737_418_240)
+    let cachedToken = await client.currentSessionID
+    #expect(cachedToken == sessionToken)
+    #expect(transport.requests.count == 2)
+
+    let stats2 = try await client.getSessionStats()
+    #expect(stats2.torrentCount == 4)
+    #expect(transport.requests.count == 3)
+  }
+
+  @Test("HTTP Basic Auth header is sent when configured")
+  func testBasicAuthHeaderSentWhenConfigured() async throws {
+    let sessionJSON = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "version": "4.0.6",
+          "rpc-version": 17,
+          "download-dir": "/Volumes/PT/Downloads",
+          "dht-enabled": false,
+          "pex-enabled": false,
+          "lpd-enabled": false,
+          "peer-port": 51413
+        }
+      }
+      """.utf8
+    )
+
+    let profile = ServerProfile(
+      name: "Remote Mac mini",
+      host: "192.168.1.50",
+      port: 9091,
+      username: "purept",
+      password: "secret"
+    )
+
+    let transport = MockRPCTransport { request, _ in
+      let expectedAuth = "Basic " + Data("purept:secret".utf8).base64EncodedString()
+      #expect(request.value(forHTTPHeaderField: "Authorization") == expectedAuth)
+      return (sessionJSON, try Self.makeHTTPResponse(statusCode: 200))
+    }
+
+    let client = TransmissionRPCClient(profile: profile, transport: transport)
+    let config = try await client.getSession()
+    #expect(config.version == "4.0.6")
+    #expect(config.downloadDir == "/Volumes/PT/Downloads")
+    #expect(config.isPTSafe)
+    #expect(config.unsafeProtocols.isEmpty)
+  }
+
+  @Test("torrent-get parses tracker errors, redacted passkeys, and files")
+  func testTorrentGetParsingWithTrackerErrorAndFiles() async throws {
+    let torrentJSON = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "torrents": [
+            {
+              "id": 7,
+              "name": "Ubuntu.24.04.LTS.ISO",
+              "status": 6,
+              "percentDone": 1.0,
+              "totalSize": 6123456789,
+              "leftUntilDone": 0,
+              "rateDownload": 0,
+              "rateUpload": 2450000,
+              "uploadRatio": 2.35,
+              "uploadedEver": 14390123454,
+              "downloadedEver": 6123456789,
+              "eta": -1,
+              "error": 2,
+              "errorString": "超过连接数限制！您只可同时从一处下载",
+              "downloadDir": "/Users/demo/Downloads",
+              "addedDate": 1733300000,
+              "isPrivate": true,
+              "hashString": "abcdef1234567890",
+              "trackerStats": [
+                {
+                  "id": 0,
+                  "announce": "https://tracker.example.com/announce.php?passkey=supersecret123",
+                  "scrape": "https://tracker.example.com/scrape.php",
+                  "host": "https://tracker.example.com:443",
+                  "tier": 0,
+                  "lastAnnounceSucceeded": false,
+                  "lastAnnounceResult": "超过连接数限制！您只可同时从一处下载",
+                  "lastAnnounceTime": 1733301000,
+                  "lastAnnouncePeerCount": 0,
+                  "nextAnnounceTime": 1733302800,
+                  "seederCount": 42,
+                  "leecherCount": 3,
+                  "downloadCount": 120,
+                  "hasAnnounced": true,
+                  "announceState": 1
+                }
+              ],
+              "files": [
+                {
+                  "name": "ubuntu-24.04.iso",
+                  "length": 6123456789,
+                  "bytesCompleted": 6123456789
+                }
+              ],
+              "fileStats": [
+                {
+                  "bytesCompleted": 6123456789,
+                  "wanted": true,
+                  "priority": 0
+                }
+              ]
+            }
+          ]
+        }
+      }
+      """.utf8
+    )
+
+    let transport = MockRPCTransport { request, _ in
+      let body =
+        try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+      #expect(body?["method"] as? String == "torrent-get")
+      return (torrentJSON, try Self.makeHTTPResponse(statusCode: 200))
+    }
+
+    let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
+    let torrents = try await client.getTorrents()
+
+    #expect(torrents.count == 1)
+    let torrent = try #require(torrents.first)
+    #expect(torrent.id == 7)
+    #expect(torrent.status == .seed)
+    #expect(torrent.hasError)
+    #expect(torrent.displayErrorMessage == "超过连接数限制！您只可同时从一处下载")
+    #expect(torrent.primaryTrackerHost == "tracker.example.com")
+    #expect(
+      torrent.trackerStats.first?.redactedAnnounceURL
+        == "https://tracker.example.com/announce.php?passkey=REDACTED")
+    #expect(torrent.fileEntries.count == 1)
+    #expect(torrent.fileEntries.first?.progress == 1.0)
+    #expect(torrent.isPrivate)
+  }
+
+  @Test("PT Safe Mode sends session-set disabling DHT, PEX, and LPD")
+  func testEnforcePTSafeModePayload() async throws {
+    let okJSON = Data(#"{"result":"success","arguments":{}}"#.utf8)
+
+    let transport = MockRPCTransport { request, _ in
+      let body =
+        try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+      #expect(body?["method"] as? String == "session-set")
+      let args = body?["arguments"] as? [String: Any]
+      #expect(args?["dht-enabled"] as? Bool == false)
+      #expect(args?["pex-enabled"] as? Bool == false)
+      #expect(args?["lpd-enabled"] as? Bool == false)
+      return (okJSON, try Self.makeHTTPResponse(statusCode: 200))
+    }
+
+    let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
+    try await client.enforcePTSafeMode()
+    #expect(transport.requests.count == 1)
+  }
+
+  @Test("torrent-add handles duplicates and HTTP 401 unauthorized")
+  func testTorrentAddDuplicateAndUnauthorizedErrors() async throws {
+    let duplicateJSON = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "torrent-duplicate": {
+            "id": 99,
+            "name": "Existing.Release.mkv",
+            "hashString": "deadbeef"
+          }
+        }
+      }
+      """.utf8
+    )
+
+    let dupTransport = MockRPCTransport { _, _ in
+      (duplicateJSON, try Self.makeHTTPResponse(statusCode: 200))
+    }
+    let dupClient = TransmissionRPCClient(profile: .defaultLocal, transport: dupTransport)
+    let result = try await dupClient.addTorrent(
+      filenameOrMagnet: "magnet:?xt=urn:btih:deadbeef", downloadDir: "/tmp", paused: true)
+    #expect(result.isDuplicate)
+    #expect(result.id == 99)
+
+    let unauthTransport = MockRPCTransport { _, _ in
+      (Data(), try Self.makeHTTPResponse(statusCode: 401))
+    }
+    let unauthClient = TransmissionRPCClient(profile: .defaultLocal, transport: unauthTransport)
+    await #expect(throws: TransmissionRPCError.unauthorized) {
+      _ = try await unauthClient.getSession()
+    }
+  }
+
+  @Test("Bencode parser extracts private PT .torrent metadata")
+  func testTorrentFileParserExtractsPrivatePTMetadata() throws {
+    func bstr(_ s: String) -> String { "\(s.utf8.count):\(s)" }
+    let announce = "https://tracker.example.com/announce"
+    let name = "Demo.PT.Sample.mkv"
+    let infoDict =
+      "d\(bstr("length"))i1073741824e"
+      + "\(bstr("name"))\(bstr(name))"
+      + "\(bstr("private"))i1ee"
+    let bencode = "d\(bstr("announce"))\(bstr(announce))\(bstr("info"))\(infoDict)e"
+    let metadata = try TorrentFileParser.parse(data: Data(bencode.utf8))
+    #expect(metadata.name == "Demo.PT.Sample.mkv")
+    #expect(metadata.totalSize == 1_073_741_824)
+    #expect(metadata.fileCount == 1)
+    #expect(metadata.trackerHost == "tracker.example.com")
+    #expect(metadata.isPrivate)
+  }
+
+  @Test("Bencode parser sums multi-file torrent sizes")
+  func testTorrentFileParserMultiFile() throws {
+    func bstr(_ s: String) -> String { "\(s.utf8.count):\(s)" }
+    let announce = "https://tracker.example.com/announce"
+    let file1 = "d\(bstr("length"))i1000e\(bstr("path"))l\(bstr("a.mkv"))ee"
+    let file2 = "d\(bstr("length"))i2500e\(bstr("path"))l\(bstr("b.srt"))ee"
+    let infoDict =
+      "d\(bstr("files"))l\(file1)\(file2)e"
+      + "\(bstr("name"))\(bstr("Movie.Pack"))"
+      + "\(bstr("private"))i1ee"
+    let bencode = "d\(bstr("announce"))\(bstr(announce))\(bstr("info"))\(infoDict)e"
+    let metadata = try TorrentFileParser.parse(data: Data(bencode.utf8))
+    #expect(metadata.name == "Movie.Pack")
+    #expect(metadata.totalSize == 3500)
+    #expect(metadata.fileCount == 2)
+    #expect(metadata.isPrivate)
+  }
+
+  @Test("Formatters produce crisp speeds, ratios, and ETAs")
+  func testFormatters() {
+    #expect(Formatters.speed(0) == "0 B/s")
+    #expect(Formatters.compactSpeed(1_572_864) == "1.5 MB/s")
+    #expect(Formatters.ratio(-1) == "—")
+    #expect(Formatters.ratio(-2) == "∞")
+    #expect(Formatters.ratio(2.5) == "2.50")
+    #expect(Formatters.eta(-1) == "—")
+    #expect(Formatters.eta(3665) == "1h 1m")
+    #expect(Formatters.eta(90) == "1m 30s")
+  }
+
+  @Test("Control RPC methods send expected Transmission payloads")
+  func testControlMethodsAndRemovePayloads() async throws {
+    let okJSON = Data(#"{"result":"success","arguments":{}}"#.utf8)
+    let transport = MockRPCTransport { _, _ in
+      (okJSON, try Self.makeHTTPResponse(statusCode: 200))
+    }
+    let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
+
+    try await client.startTorrents(ids: [1, 2])
+    try await client.stopTorrents(ids: nil)
+    try await client.verifyTorrents(ids: [3])
+    try await client.reannounceTorrents(ids: [4])
+    try await client.removeTorrents(ids: [5], deleteLocalData: true)
+
+    let requests = transport.requests
+    #expect(requests.count == 5)
+
+    let methods = try requests.map { req -> String in
+      let obj = try JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as? [String: Any]
+      return obj?["method"] as? String ?? ""
+    }
+    #expect(
+      methods == [
+        "torrent-start", "torrent-stop", "torrent-verify", "torrent-reannounce", "torrent-remove",
+      ])
+
+    let removeBody =
+      try JSONSerialization.jsonObject(with: requests[4].httpBody ?? Data()) as? [String: Any]
+    let removeArgs = removeBody?["arguments"] as? [String: Any]
+    #expect(removeArgs?["ids"] as? [Int] == [5])
+    #expect(removeArgs?["delete-local-data"] as? Bool == true)
+  }
+
+  @Test("ServerProfile URL normalization and PT unsafe protocol reporting")
+  func testProfileNormalizationAndPTSafetyFlags() {
+    let profile = ServerProfile(
+      name: "NAS",
+      host: "nas.local",
+      port: 9443,
+      rpcPath: "transmission/rpc",
+      useHTTPS: true,
+      username: "",
+      password: ""
+    )
+    #expect(profile.rpcURL?.absoluteString == "https://nas.local:9443/transmission/rpc")
+    #expect(profile.basicAuthHeaderValue == nil)
+    #expect(!profile.isLocal)
+
+    let unsafeConfig = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: true)
+    #expect(!unsafeConfig.isPTSafe)
+    #expect(unsafeConfig.unsafeProtocols == ["DHT", "LPD"])
+  }
+
+  @Test("TorrentFilter categorizes seeding, downloading, active, paused, and errors")
+  func testTorrentFilters() {
+    let seedingWithError = Torrent(
+      id: 1,
+      name: "Seed.Err",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 1000,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 512_000,
+      uploadRatio: 1.5,
+      uploadedEver: 1500,
+      downloadedEver: 1000,
+      eta: -1,
+      error: 2,
+      errorString: "Unregistered torrent",
+      downloadDir: "/tmp",
+      addedDate: 100
+    )
+    let pausedClean = Torrent(
+      id: 2,
+      name: "Paused.OK",
+      status: .stopped,
+      percentDone: 0.4,
+      totalSize: 1000,
+      leftUntilDone: 600,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 0.1,
+      uploadedEver: 100,
+      downloadedEver: 400,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/tmp",
+      addedDate: 200
+    )
+
+    #expect(TorrentFilter.all.matches(seedingWithError))
+    #expect(TorrentFilter.active.matches(seedingWithError))
+    #expect(TorrentFilter.seeding.matches(seedingWithError))
+    #expect(TorrentFilter.errors.matches(seedingWithError))
+    #expect(!TorrentFilter.downloading.matches(seedingWithError))
+
+    #expect(TorrentFilter.paused.matches(pausedClean))
+    #expect(!TorrentFilter.active.matches(pausedClean))
+    #expect(!TorrentFilter.errors.matches(pausedClean))
+  }
+}

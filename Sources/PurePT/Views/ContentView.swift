@@ -1,0 +1,254 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ContentView: View {
+  @Environment(AppState.self) private var appState
+  @State private var isDropTargeted = false
+  @State private var deleteLocalDataOnConfirm = false
+
+  var body: some View {
+    @Bindable var state = appState
+
+    NavigationSplitView {
+      SidebarView()
+    } detail: {
+      ZStack(alignment: .bottom) {
+        TorrentListView()
+
+        if let notice = appState.actionNotice {
+          noticeToast(notice)
+            .padding(.bottom, 16)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+      }
+    }
+    .inspector(isPresented: $state.isInspectorPresented) {
+      TorrentInspectorView()
+        .inspectorColumnWidth(min: 280, ideal: 330, max: 460)
+    }
+    .toolbar {
+      ToolbarItemGroup(placement: .primaryAction) {
+        Button {
+          appState.openAddTorrentSheet()
+        } label: {
+          Label("Add Torrent", systemImage: "plus")
+        }
+        .help("Add Torrent or Magnet Link (⌘O)")
+
+        if let selected = appState.selectedTorrent {
+          Button {
+            Task { await appState.toggleStartPause(for: selected) }
+          } label: {
+            Label(
+              selected.status.isPaused ? "Resume" : "Pause",
+              systemImage: selected.status.isPaused ? "play.fill" : "pause.fill"
+            )
+          }
+          .help(selected.status.isPaused ? "Resume Selected (Space)" : "Pause Selected (Space)")
+
+          Button {
+            Task { await appState.reannounceTorrent(selected) }
+          } label: {
+            Label("Reannounce", systemImage: "antenna.radiowaves.left.and.right")
+          }
+          .help("Reannounce Selected Torrent to Tracker")
+
+          Button(role: .destructive) {
+            appState.requestRemoveTorrent(selected)
+          } label: {
+            Label("Remove", systemImage: "trash")
+          }
+          .help("Remove Selected Torrent")
+        }
+
+        Button {
+          appState.refreshNow()
+        } label: {
+          Label("Refresh", systemImage: "arrow.clockwise")
+        }
+        .help("Refresh Now (⌘R)")
+
+        Button {
+          appState.isInspectorPresented.toggle()
+        } label: {
+          Label("Inspector", systemImage: "sidebar.right")
+        }
+        .help("Toggle Inspector (⌘I)")
+      }
+    }
+    .overlay {
+      if isDropTargeted {
+        dropTargetOverlay
+      }
+    }
+    .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+      handleFileDrop(providers: providers)
+    }
+    .sheet(isPresented: $state.isAddTorrentSheetPresented) {
+      AddTorrentSheet()
+        .environment(appState)
+    }
+    .sheet(item: $state.torrentPendingRemoval) { torrent in
+      RemoveTorrentConfirmationSheet(
+        torrent: torrent,
+        deleteLocalData: $deleteLocalDataOnConfirm,
+        onCancel: {
+          deleteLocalDataOnConfirm = false
+          appState.torrentPendingRemoval = nil
+        },
+        onConfirm: { deleteFiles in
+          deleteLocalDataOnConfirm = false
+          appState.torrentPendingRemoval = nil
+          Task { await appState.removeTorrent(torrent, deleteLocalData: deleteFiles) }
+        }
+      )
+    }
+    .onKeyPress(.space) {
+      if NSApp.keyWindow?.firstResponder is NSTextView {
+        return .ignored
+      }
+      guard appState.selectedTorrent != nil,
+        !appState.isAddTorrentSheetPresented,
+        appState.torrentPendingRemoval == nil
+      else {
+        return .ignored
+      }
+      Task { await appState.toggleStartPauseSelected() }
+      return .handled
+    }
+    .frame(minWidth: 820, minHeight: 520)
+  }
+
+  private var dropTargetOverlay: some View {
+    ZStack {
+      Color.accentColor.opacity(0.12)
+        .ignoresSafeArea()
+      VStack(spacing: 10) {
+        Image(systemName: "arrow.down.doc.fill")
+          .font(.system(size: 38))
+          .foregroundStyle(Color.accentColor)
+        Text("Drop .torrent File to Add")
+          .font(.title3.weight(.semibold))
+        Text("Opens Add Torrent with parsed metadata & download path presets")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      .padding(28)
+      .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+          .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+      )
+    }
+  }
+
+  private func noticeToast(_ notice: ActionNotice) -> some View {
+    let icon: String
+    let tint: Color
+    switch notice.style {
+    case .info:
+      icon = "info.circle.fill"
+      tint = .blue
+    case .success:
+      icon = "checkmark.circle.fill"
+      tint = .green
+    case .warning:
+      icon = "exclamationmark.triangle.fill"
+      tint = .orange
+    case .error:
+      icon = "xmark.octagon.fill"
+      tint = .red
+    }
+
+    return HStack(spacing: 8) {
+      Image(systemName: icon)
+        .foregroundStyle(tint)
+      Text(notice.message)
+        .font(.system(size: 12, weight: .medium))
+        .lineLimit(2)
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 8)
+    .background(.regularMaterial, in: Capsule())
+    .overlay(Capsule().strokeBorder(tint.opacity(0.3), lineWidth: 0.75))
+    .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
+  }
+
+  private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
+    let matching = providers.filter {
+      $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+    }
+    guard !matching.isEmpty else { return false }
+
+    for provider in matching {
+      provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+        let url: URL?
+        if let data = item as? Data {
+          url = URL(dataRepresentation: data, relativeTo: nil)
+        } else if let directURL = item as? URL {
+          url = directURL
+        } else if let str = item as? String {
+          url = URL(string: str)
+        } else {
+          url = nil
+        }
+
+        guard let url, url.pathExtension.lowercased() == "torrent" else { return }
+        Task { @MainActor in
+          _ = appState.handleDroppedFileURLs([url])
+        }
+      }
+    }
+    return true
+  }
+}
+
+private struct RemoveTorrentConfirmationSheet: View {
+  let torrent: Torrent
+  @Binding var deleteLocalData: Bool
+  let onCancel: () -> Void
+  let onConfirm: (Bool) -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 10) {
+        Image(systemName: "trash.circle.fill")
+          .font(.system(size: 28))
+          .foregroundStyle(.red)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Remove Torrent?")
+            .font(.headline)
+          Text(torrent.name)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+        }
+      }
+
+      Toggle(isOn: $deleteLocalData) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Also delete downloaded local files")
+            .font(.callout.weight(.medium))
+          Text("Warning: Deleting seeding data on private trackers may trigger H&R rules.")
+            .font(.caption)
+            .foregroundStyle(deleteLocalData ? Color.red : Color.secondary)
+        }
+      }
+      .toggleStyle(.checkbox)
+
+      HStack {
+        Spacer()
+        Button("Cancel", role: .cancel, action: onCancel)
+          .keyboardShortcut(.cancelAction)
+        Button(deleteLocalData ? "Remove & Delete Data" : "Remove from List", role: .destructive) {
+          onConfirm(deleteLocalData)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.red)
+        .keyboardShortcut(.defaultAction)
+      }
+    }
+    .padding(20)
+    .frame(width: 420)
+  }
+}

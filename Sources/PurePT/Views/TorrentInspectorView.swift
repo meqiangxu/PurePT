@@ -1,0 +1,572 @@
+import AppKit
+import SwiftUI
+
+struct TorrentInspectorView: View {
+  enum InspectorTab: String, CaseIterable, Identifiable {
+    case overview = "Overview"
+    case trackers = "Trackers"
+    case files = "Files"
+    case peers = "Peers"
+
+    var id: String { rawValue }
+  }
+
+  @Environment(AppState.self) private var appState
+  @State private var selectedTab: InspectorTab = .overview
+
+  var body: some View {
+    if let torrent = appState.selectedTorrent {
+      VStack(spacing: 0) {
+        inspectorHeader(for: torrent)
+
+        Picker("Inspector Section", selection: $selectedTab) {
+          ForEach(InspectorTab.allCases) { tab in
+            Text(tabTitle(tab, for: torrent)).tag(tab)
+          }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+
+        Divider()
+
+        ScrollView {
+          Group {
+            switch selectedTab {
+            case .overview:
+              overviewTab(for: torrent)
+            case .trackers:
+              trackersTab(for: torrent)
+            case .files:
+              filesTab(for: torrent)
+            case .peers:
+              peersTab(for: torrent)
+            }
+          }
+          .padding(14)
+        }
+      }
+      .background(Color(nsColor: .windowBackgroundColor))
+    } else {
+      VStack(spacing: 10) {
+        Image(systemName: "sidebar.right")
+          .font(.system(size: 28, weight: .light))
+          .foregroundStyle(.tertiary)
+        Text("No Torrent Selected")
+          .font(.headline)
+        Text("Click any torrent in the list to inspect trackers, files, peers, and save path.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+          .padding(.horizontal, 20)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+
+  private func tabTitle(_ tab: InspectorTab, for torrent: Torrent) -> String {
+    switch tab {
+    case .overview: return "Info"
+    case .trackers: return "Trackers (\(torrent.trackerStats.count))"
+    case .files: return "Files (\(torrent.files.count))"
+    case .peers: return "Peers (\(torrent.peersConnected))"
+    }
+  }
+
+  private func inspectorHeader(for torrent: Torrent) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(alignment: .top, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(torrent.name)
+            .font(.system(size: 13.5, weight: .semibold))
+            .lineLimit(2)
+            .textSelection(.enabled)
+
+          HStack(spacing: 6) {
+            Text(torrent.status.label)
+              .font(.caption2.weight(.semibold))
+              .padding(.horizontal, 6)
+              .padding(.vertical, 2)
+              .background(Capsule().fill(Color.primary.opacity(0.08)))
+
+            if torrent.isPrivate {
+              Label("Private", systemImage: "lock.fill")
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.green.opacity(0.14)))
+                .foregroundStyle(.green)
+            }
+          }
+        }
+
+        Spacer()
+      }
+
+      HStack(spacing: 6) {
+        Button {
+          Task { await appState.toggleStartPause(for: torrent) }
+        } label: {
+          Label(
+            torrent.status.isPaused ? "Resume" : "Pause",
+            systemImage: torrent.status.isPaused ? "play.fill" : "pause.fill"
+          )
+          .font(.caption)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+
+        Button {
+          Task { await appState.reannounceTorrent(torrent) }
+        } label: {
+          Label("Reannounce", systemImage: "antenna.radiowaves.left.and.right")
+            .font(.caption)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+
+        Button {
+          Task { await appState.verifyTorrent(torrent) }
+        } label: {
+          Label("Verify", systemImage: "checkmark.seal")
+            .font(.caption)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+      }
+    }
+    .padding(12)
+  }
+
+  // MARK: - Overview Tab
+
+  private func overviewTab(for torrent: Torrent) -> some View {
+    VStack(alignment: .leading, spacing: 14) {
+      if torrent.hasError, let msg = torrent.displayErrorMessage {
+        VStack(alignment: .leading, spacing: 5) {
+          HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .foregroundStyle(.white)
+            Text(torrent.errorCategoryLabel)
+              .font(.caption.weight(.bold))
+              .foregroundStyle(.white)
+          }
+          Text(msg)
+            .font(.caption)
+            .foregroundStyle(.white)
+            .textSelection(.enabled)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 9).fill(Color.red.opacity(0.88)))
+      }
+
+      VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          Text("Progress")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+          Spacer()
+          Text(Formatters.percent(torrent.displayedProgress))
+            .font(.caption.weight(.semibold).monospacedDigit())
+        }
+        ProgressView(value: torrent.displayedProgress)
+          .tint(torrent.hasError ? .red : (torrent.status == .seed ? .green : .blue))
+      }
+
+      LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+        metricTile(title: "Total Size", value: Formatters.bytes(torrent.effectiveTotalBytes))
+        metricTile(title: "Share Ratio", value: Formatters.ratio(torrent.uploadRatio))
+        metricTile(title: "Downloaded", value: Formatters.bytes(torrent.downloadedEver))
+        metricTile(title: "Uploaded", value: Formatters.bytes(torrent.uploadedEver))
+        metricTile(title: "Download Speed", value: Formatters.compactSpeed(torrent.rateDownload))
+        metricTile(title: "Upload Speed", value: Formatters.compactSpeed(torrent.rateUpload))
+        metricTile(title: "ETA", value: Formatters.eta(torrent.eta))
+        metricTile(
+          title: "Peers",
+          value: "\(torrent.peersConnected) "
+            + "(↓\(torrent.peersSendingToUs) ↑\(torrent.peersGettingFromUs))"
+        )
+      }
+
+      // Save path card
+      VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          Text("Save Path")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button {
+            copyToPasteboard(torrent.downloadDir)
+          } label: {
+            Image(systemName: "doc.on.doc")
+              .font(.caption)
+          }
+          .buttonStyle(.plain)
+          .help("Copy Save Path")
+
+          if appState.selectedProfile.isLocal && !torrent.downloadDir.isEmpty {
+            Button {
+              let target = URL(fileURLWithPath: torrent.downloadDir).appendingPathComponent(
+                torrent.name)
+              if FileManager.default.fileExists(atPath: target.path) {
+                NSWorkspace.shared.activateFileViewerSelecting([target])
+              } else {
+                NSWorkspace.shared.open(URL(fileURLWithPath: torrent.downloadDir))
+              }
+            } label: {
+              Image(systemName: "folder")
+                .font(.caption)
+            }
+            .buttonStyle(.plain)
+            .help("Reveal in Finder")
+          }
+        }
+
+        Text(torrent.downloadDir.isEmpty ? "—" : torrent.downloadDir)
+          .font(.system(size: 11.5, design: .monospaced))
+          .textSelection(.enabled)
+          .foregroundStyle(.primary)
+      }
+      .padding(10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+
+      // Added & Hash metadata
+      VStack(alignment: .leading, spacing: 6) {
+        infoRow(label: "Added", value: Formatters.absoluteDate(torrent.addedDate))
+        if !torrent.hashString.isEmpty {
+          HStack(alignment: .top) {
+            Text("Hash")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .frame(width: 58, alignment: .leading)
+            Text(torrent.hashString)
+              .font(.system(size: 11, design: .monospaced))
+              .textSelection(.enabled)
+              .lineLimit(2)
+            Spacer()
+            Button {
+              copyToPasteboard(torrent.hashString)
+            } label: {
+              Image(systemName: "doc.on.doc")
+                .font(.caption2)
+            }
+            .buttonStyle(.plain)
+          }
+        }
+      }
+      .padding(10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+    }
+  }
+
+  // MARK: - Trackers Tab
+
+  private func trackersTab(for torrent: Torrent) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      if torrent.trackerStats.isEmpty {
+        Text("No tracker statistics reported by daemon.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .padding(.vertical, 20)
+      } else {
+        ForEach(torrent.trackerStats) { tracker in
+          VStack(alignment: .leading, spacing: 7) {
+            HStack {
+              Text(tracker.displayHost)
+                .font(.system(size: 12.5, weight: .semibold))
+                .lineLimit(1)
+              Spacer()
+              Text("Tier \(tracker.tier)")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.primary.opacity(0.06)))
+
+              trackerStatusBadge(tracker)
+            }
+
+            Text(tracker.redactedAnnounceURL)
+              .font(.system(size: 10.5, design: .monospaced))
+              .foregroundStyle(.secondary)
+              .lineLimit(2)
+              .textSelection(.enabled)
+
+            if !tracker.lastAnnounceResult.isEmpty {
+              HStack(alignment: .top, spacing: 5) {
+                Image(
+                  systemName: tracker.lastAnnounceSucceeded
+                    ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(tracker.lastAnnounceSucceeded ? Color.green : Color.red)
+                Text(tracker.lastAnnounceResult)
+                  .font(.caption)
+                  .foregroundStyle(tracker.lastAnnounceSucceeded ? Color.secondary : Color.red)
+                  .textSelection(.enabled)
+              }
+              .padding(7)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(
+                RoundedRectangle(cornerRadius: 6)
+                  .fill(
+                    tracker.lastAnnounceSucceeded
+                      ? Color.primary.opacity(0.04) : Color.red.opacity(0.1))
+              )
+            }
+
+            HStack(spacing: 12) {
+              trackerStatPill(
+                label: "Seeders",
+                value: tracker.seederCount >= 0 ? "\(tracker.seederCount)" : "—"
+              )
+              trackerStatPill(
+                label: "Leechers",
+                value: tracker.leecherCount >= 0 ? "\(tracker.leecherCount)" : "—")
+              trackerStatPill(
+                label: "Snatched",
+                value: tracker.downloadCount >= 0 ? "\(tracker.downloadCount)" : "—")
+            }
+
+            HStack {
+              Text("Last: \(Formatters.relativeDate(tracker.lastAnnounceTime))")
+              Spacer()
+              Text("Next: \(Formatters.relativeDate(tracker.nextAnnounceTime))")
+            }
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+          }
+          .padding(10)
+          .background(
+            RoundedRectangle(cornerRadius: 9).fill(Color(nsColor: .controlBackgroundColor))
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 9)
+              .strokeBorder(
+                (!tracker.lastAnnounceSucceeded && tracker.hasAnnounced)
+                  ? Color.red.opacity(0.35) : Color.primary.opacity(0.07),
+                lineWidth: 0.75
+              )
+          )
+        }
+      }
+    }
+  }
+
+  // MARK: - Files Tab
+
+  private func filesTab(for torrent: Torrent) -> some View {
+    let entries = torrent.fileEntries
+    return VStack(alignment: .leading, spacing: 8) {
+      if entries.isEmpty {
+        Text("File list not yet available (waiting for torrent metadata).")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .padding(.vertical, 20)
+      } else {
+        ForEach(entries) { entry in
+          VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: 7) {
+              Toggle(
+                "",
+                isOn: Binding(
+                  get: { entry.wanted },
+                  set: { newWanted in
+                    Task {
+                      await appState.setFileWanted(
+                        torrentID: torrent.id,
+                        fileIndex: entry.id,
+                        wanted: newWanted
+                      )
+                    }
+                  }
+                )
+              )
+              .toggleStyle(.checkbox)
+              .labelsHidden()
+
+              VStack(alignment: .leading, spacing: 3) {
+                Text(entry.name)
+                  .font(.system(size: 11.5, weight: .medium))
+                  .foregroundStyle(entry.wanted ? .primary : .secondary)
+                  .lineLimit(2)
+
+                HStack {
+                  Text(
+                    "\(Formatters.bytes(entry.bytesCompleted)) / \(Formatters.bytes(entry.length))")
+                  Spacer()
+                  Text(Formatters.percent(entry.progress))
+                }
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+
+                ProgressView(value: entry.progress)
+                  .controlSize(.mini)
+                  .tint(entry.wanted ? .accentColor : .secondary)
+              }
+            }
+          }
+          .padding(8)
+          .background(
+            RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        }
+      }
+    }
+  }
+
+  // MARK: - Peers Tab
+
+  private func peersTab(for torrent: Torrent) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text(
+          "\(torrent.peersConnected) connected · "
+            + "↓\(torrent.peersSendingToUs) · ↑\(torrent.peersGettingFromUs)"
+        )
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(.secondary)
+        Spacer()
+        Button {
+          Task { await appState.refreshSelectedTorrentPeers() }
+        } label: {
+          Image(systemName: "arrow.clockwise")
+            .font(.caption)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+        .help("Refresh peer list")
+      }
+
+      if torrent.peers.isEmpty {
+        VStack(spacing: 6) {
+          Text(
+            torrent.peersConnected == 0 ? "No active peers connected" : "Loading peer details..."
+          )
+          .font(.callout)
+          .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+      } else {
+        ForEach(torrent.peers) { peer in
+          VStack(alignment: .leading, spacing: 4) {
+            HStack {
+              Text(peer.clientName)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+              Spacer()
+              if peer.isEncrypted {
+                Text("ENC")
+                  .font(.system(size: 9, weight: .bold))
+                  .padding(.horizontal, 4)
+                  .padding(.vertical, 1)
+                  .background(Capsule().fill(Color.green.opacity(0.15)))
+                  .foregroundStyle(.green)
+              }
+              if peer.isUTP {
+                Text("uTP")
+                  .font(.system(size: 9, weight: .bold))
+                  .padding(.horizontal, 4)
+                  .padding(.vertical, 1)
+                  .background(Capsule().fill(Color.blue.opacity(0.15)))
+                  .foregroundStyle(.blue)
+              }
+              Text(Formatters.percent(peer.progress))
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+
+            HStack {
+              Text("\(peer.address):\(peer.port)")
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+              Spacer()
+              if peer.rateToClient > 0 {
+                Text("↓ \(Formatters.compactSpeed(peer.rateToClient))")
+                  .font(.caption2.monospacedDigit())
+                  .foregroundStyle(.blue)
+              }
+              if peer.rateToPeer > 0 {
+                Text("↑ \(Formatters.compactSpeed(peer.rateToPeer))")
+                  .font(.caption2.monospacedDigit())
+                  .foregroundStyle(.green)
+              }
+            }
+          }
+          .padding(8)
+          .background(
+            RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        }
+      }
+    }
+  }
+
+  // MARK: - Helpers
+
+  private func metricTile(title: String, value: String) -> some View {
+    VStack(alignment: .leading, spacing: 3) {
+      Text(title)
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+      Text(value)
+        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+        .lineLimit(1)
+    }
+    .padding(8)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+  }
+
+  private func infoRow(label: String, value: String) -> some View {
+    HStack {
+      Text(label)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(width: 58, alignment: .leading)
+      Text(value)
+        .font(.caption.monospacedDigit())
+      Spacer()
+    }
+  }
+
+  private func trackerStatusBadge(_ tracker: TrackerStat) -> some View {
+    let label: String
+    let color: Color
+    if !tracker.hasAnnounced {
+      label = tracker.announceStateLabel
+      color = .secondary
+    } else if tracker.lastAnnounceSucceeded {
+      label = "OK"
+      color = .green
+    } else {
+      label = "Error"
+      color = .red
+    }
+
+    return Text(label)
+      .font(.caption2.weight(.semibold))
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2)
+      .background(Capsule().fill(color.opacity(0.15)))
+      .foregroundStyle(color)
+  }
+
+  private func trackerStatPill(label: String, value: String) -> some View {
+    VStack(alignment: .leading, spacing: 1) {
+      Text(label)
+        .font(.system(size: 9.5))
+        .foregroundStyle(.tertiary)
+      Text(value)
+        .font(.caption.weight(.semibold).monospacedDigit())
+    }
+  }
+
+  private func copyToPasteboard(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+  }
+}

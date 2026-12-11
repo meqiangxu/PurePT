@@ -1,0 +1,477 @@
+import Foundation
+
+enum TorrentStatus: Int, Codable, Hashable, Sendable {
+  case stopped = 0
+  case checkWait = 1
+  case check = 2
+  case downloadWait = 3
+  case download = 4
+  case seedWait = 5
+  case seed = 6
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    let raw = try container.decode(Int.self)
+    self = TorrentStatus(rawValue: raw) ?? .stopped
+  }
+
+  var label: String {
+    switch self {
+    case .stopped: return "Paused"
+    case .checkWait: return "Queued to Verify"
+    case .check: return "Verifying"
+    case .downloadWait: return "Queued"
+    case .download: return "Downloading"
+    case .seedWait: return "Queued to Seed"
+    case .seed: return "Seeding"
+    }
+  }
+
+  var symbolName: String {
+    switch self {
+    case .stopped: return "pause.circle.fill"
+    case .checkWait, .check: return "magnifyingglass.circle.fill"
+    case .downloadWait, .download: return "arrow.down.circle.fill"
+    case .seedWait, .seed: return "arrow.up.circle.fill"
+    }
+  }
+
+  var isPaused: Bool { self == .stopped }
+  var isDownloadingGroup: Bool {
+    self == .download || self == .downloadWait || self == .check || self == .checkWait
+  }
+  var isSeedingGroup: Bool { self == .seed || self == .seedWait }
+}
+
+struct TrackerStat: Codable, Identifiable, Hashable, Sendable {
+  let id: Int
+  let announce: String
+  let scrape: String
+  let host: String
+  let tier: Int
+  let lastAnnounceSucceeded: Bool
+  let lastAnnounceResult: String
+  let lastAnnounceTime: TimeInterval
+  let lastAnnouncePeerCount: Int
+  let nextAnnounceTime: TimeInterval
+  let seederCount: Int
+  let leecherCount: Int
+  let downloadCount: Int
+  let hasAnnounced: Bool
+  let announceState: Int
+
+  enum CodingKeys: String, CodingKey {
+    case id, announce, scrape, host, tier
+    case lastAnnounceSucceeded, lastAnnounceResult, lastAnnounceTime, lastAnnouncePeerCount
+    case nextAnnounceTime, seederCount, leecherCount, downloadCount, hasAnnounced, announceState
+  }
+
+  init(
+    id: Int,
+    announce: String,
+    scrape: String = "",
+    host: String = "",
+    tier: Int = 0,
+    lastAnnounceSucceeded: Bool = true,
+    lastAnnounceResult: String = "",
+    lastAnnounceTime: TimeInterval = 0,
+    lastAnnouncePeerCount: Int = 0,
+    nextAnnounceTime: TimeInterval = 0,
+    seederCount: Int = -1,
+    leecherCount: Int = -1,
+    downloadCount: Int = -1,
+    hasAnnounced: Bool = false,
+    announceState: Int = 0
+  ) {
+    self.id = id
+    self.announce = announce
+    self.scrape = scrape
+    self.host = host
+    self.tier = tier
+    self.lastAnnounceSucceeded = lastAnnounceSucceeded
+    self.lastAnnounceResult = lastAnnounceResult
+    self.lastAnnounceTime = lastAnnounceTime
+    self.lastAnnouncePeerCount = lastAnnouncePeerCount
+    self.nextAnnounceTime = nextAnnounceTime
+    self.seederCount = seederCount
+    self.leecherCount = leecherCount
+    self.downloadCount = downloadCount
+    self.hasAnnounced = hasAnnounced
+    self.announceState = announceState
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decodeIfPresent(Int.self, forKey: .id) ?? 0
+    announce = try c.decodeIfPresent(String.self, forKey: .announce) ?? ""
+    scrape = try c.decodeIfPresent(String.self, forKey: .scrape) ?? ""
+    host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+    tier = try c.decodeIfPresent(Int.self, forKey: .tier) ?? 0
+    lastAnnounceSucceeded =
+      try c.decodeIfPresent(Bool.self, forKey: .lastAnnounceSucceeded) ?? false
+    lastAnnounceResult = try c.decodeIfPresent(String.self, forKey: .lastAnnounceResult) ?? ""
+    lastAnnounceTime = try c.decodeIfPresent(TimeInterval.self, forKey: .lastAnnounceTime) ?? 0
+    lastAnnouncePeerCount = try c.decodeIfPresent(Int.self, forKey: .lastAnnouncePeerCount) ?? 0
+    nextAnnounceTime = try c.decodeIfPresent(TimeInterval.self, forKey: .nextAnnounceTime) ?? 0
+    seederCount = try c.decodeIfPresent(Int.self, forKey: .seederCount) ?? -1
+    leecherCount = try c.decodeIfPresent(Int.self, forKey: .leecherCount) ?? -1
+    downloadCount = try c.decodeIfPresent(Int.self, forKey: .downloadCount) ?? -1
+    hasAnnounced = try c.decodeIfPresent(Bool.self, forKey: .hasAnnounced) ?? false
+    announceState = try c.decodeIfPresent(Int.self, forKey: .announceState) ?? 0
+  }
+
+  var displayHost: String {
+    if let url = URL(string: announce), let urlHost = url.host, !urlHost.isEmpty {
+      return urlHost
+    }
+    if let url = URL(string: host), let urlHost = url.host, !urlHost.isEmpty {
+      return urlHost
+    }
+    return host.isEmpty ? announce : host
+  }
+
+  var redactedAnnounceURL: String {
+    guard var components = URLComponents(string: announce) else { return announce }
+    if let queryItems = components.queryItems, !queryItems.isEmpty {
+      components.queryItems = queryItems.map { item in
+        let lower = item.name.lowercased()
+        if lower.contains("passkey") || lower.contains("key") || lower.contains("token")
+          || lower.contains("auth")
+        {
+          return URLQueryItem(name: item.name, value: "REDACTED")
+        }
+        return item
+      }
+    }
+    return components.string ?? announce
+  }
+
+  var announceStateLabel: String {
+    switch announceState {
+    case 0: return "Inactive"
+    case 1: return "Waiting"
+    case 2: return "Queued"
+    case 3: return "Active"
+    default: return "Unknown"
+    }
+  }
+}
+
+struct TorrentFile: Codable, Hashable, Sendable {
+  let name: String
+  let length: Int64
+  let bytesCompleted: Int64
+
+  enum CodingKeys: String, CodingKey {
+    case name, length, bytesCompleted
+  }
+
+  init(name: String, length: Int64, bytesCompleted: Int64) {
+    self.name = name
+    self.length = length
+    self.bytesCompleted = bytesCompleted
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+    length = try c.decodeIfPresent(Int64.self, forKey: .length) ?? 0
+    bytesCompleted = try c.decodeIfPresent(Int64.self, forKey: .bytesCompleted) ?? 0
+  }
+}
+
+struct TorrentFileStat: Codable, Hashable, Sendable {
+  let bytesCompleted: Int64
+  let wanted: Bool
+  let priority: Int
+
+  enum CodingKeys: String, CodingKey {
+    case bytesCompleted, wanted, priority
+  }
+
+  init(bytesCompleted: Int64 = 0, wanted: Bool = true, priority: Int = 0) {
+    self.bytesCompleted = bytesCompleted
+    self.wanted = wanted
+    self.priority = priority
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    bytesCompleted = try c.decodeIfPresent(Int64.self, forKey: .bytesCompleted) ?? 0
+    wanted = try c.decodeIfPresent(Bool.self, forKey: .wanted) ?? true
+    priority = try c.decodeIfPresent(Int.self, forKey: .priority) ?? 0
+  }
+}
+
+struct TorrentFileEntry: Identifiable, Hashable, Sendable {
+  let id: Int
+  let name: String
+  let length: Int64
+  let bytesCompleted: Int64
+  let wanted: Bool
+  let priority: Int
+
+  var progress: Double {
+    guard length > 0 else { return 1.0 }
+    return min(max(Double(bytesCompleted) / Double(length), 0), 1)
+  }
+}
+
+struct TorrentPeer: Codable, Identifiable, Hashable, Sendable {
+  let address: String
+  let port: Int
+  let clientName: String
+  let progress: Double
+  let rateToClient: Int64
+  let rateToPeer: Int64
+  let flagStr: String
+  let isEncrypted: Bool
+  let isUTP: Bool
+
+  var id: String { "\(address):\(port)" }
+
+  enum CodingKeys: String, CodingKey {
+    case address, port, clientName, progress, rateToClient, rateToPeer, flagStr, isEncrypted, isUTP
+  }
+
+  init(
+    address: String,
+    port: Int,
+    clientName: String,
+    progress: Double,
+    rateToClient: Int64,
+    rateToPeer: Int64,
+    flagStr: String = "",
+    isEncrypted: Bool = false,
+    isUTP: Bool = false
+  ) {
+    self.address = address
+    self.port = port
+    self.clientName = clientName
+    self.progress = progress
+    self.rateToClient = rateToClient
+    self.rateToPeer = rateToPeer
+    self.flagStr = flagStr
+    self.isEncrypted = isEncrypted
+    self.isUTP = isUTP
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    address = try c.decodeIfPresent(String.self, forKey: .address) ?? ""
+    port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 0
+    clientName = try c.decodeIfPresent(String.self, forKey: .clientName) ?? "Unknown"
+    progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+    rateToClient = try c.decodeIfPresent(Int64.self, forKey: .rateToClient) ?? 0
+    rateToPeer = try c.decodeIfPresent(Int64.self, forKey: .rateToPeer) ?? 0
+    flagStr = try c.decodeIfPresent(String.self, forKey: .flagStr) ?? ""
+    isEncrypted = try c.decodeIfPresent(Bool.self, forKey: .isEncrypted) ?? false
+    isUTP = try c.decodeIfPresent(Bool.self, forKey: .isUTP) ?? false
+  }
+}
+
+struct Torrent: Codable, Identifiable, Hashable, Sendable {
+  let id: Int
+  let name: String
+  let status: TorrentStatus
+  let percentDone: Double
+  let totalSize: Int64
+  let leftUntilDone: Int64
+  let rateDownload: Int64
+  let rateUpload: Int64
+  let uploadRatio: Double
+  let uploadedEver: Int64
+  let downloadedEver: Int64
+  let eta: Int64
+  let error: Int
+  let errorString: String
+  let downloadDir: String
+  let addedDate: TimeInterval
+  let trackerStats: [TrackerStat]
+  let files: [TorrentFile]
+  let fileStats: [TorrentFileStat]
+
+  // Optional extended inspector fields
+  let hashString: String
+  let isPrivate: Bool
+  let sizeWhenDone: Int64
+  let recheckProgress: Double
+  let peersConnected: Int
+  let peersSendingToUs: Int
+  let peersGettingFromUs: Int
+  let peers: [TorrentPeer]
+
+  enum CodingKeys: String, CodingKey {
+    case id, name, status, percentDone, totalSize, leftUntilDone
+    case rateDownload, rateUpload, uploadRatio, uploadedEver, downloadedEver
+    case eta, error, errorString, downloadDir, addedDate
+    case trackerStats, files, fileStats
+    case hashString, isPrivate, sizeWhenDone, recheckProgress
+    case peersConnected, peersSendingToUs, peersGettingFromUs, peers
+  }
+
+  init(
+    id: Int,
+    name: String,
+    status: TorrentStatus,
+    percentDone: Double,
+    totalSize: Int64,
+    leftUntilDone: Int64,
+    rateDownload: Int64,
+    rateUpload: Int64,
+    uploadRatio: Double,
+    uploadedEver: Int64,
+    downloadedEver: Int64,
+    eta: Int64,
+    error: Int,
+    errorString: String,
+    downloadDir: String,
+    addedDate: TimeInterval,
+    trackerStats: [TrackerStat] = [],
+    files: [TorrentFile] = [],
+    fileStats: [TorrentFileStat] = [],
+    hashString: String = "",
+    isPrivate: Bool = false,
+    sizeWhenDone: Int64 = 0,
+    recheckProgress: Double = 0,
+    peersConnected: Int = 0,
+    peersSendingToUs: Int = 0,
+    peersGettingFromUs: Int = 0,
+    peers: [TorrentPeer] = []
+  ) {
+    self.id = id
+    self.name = name
+    self.status = status
+    self.percentDone = percentDone
+    self.totalSize = totalSize
+    self.leftUntilDone = leftUntilDone
+    self.rateDownload = rateDownload
+    self.rateUpload = rateUpload
+    self.uploadRatio = uploadRatio
+    self.uploadedEver = uploadedEver
+    self.downloadedEver = downloadedEver
+    self.eta = eta
+    self.error = error
+    self.errorString = errorString
+    self.downloadDir = downloadDir
+    self.addedDate = addedDate
+    self.trackerStats = trackerStats
+    self.files = files
+    self.fileStats = fileStats
+    self.hashString = hashString
+    self.isPrivate = isPrivate
+    self.sizeWhenDone = sizeWhenDone
+    self.recheckProgress = recheckProgress
+    self.peersConnected = peersConnected
+    self.peersSendingToUs = peersSendingToUs
+    self.peersGettingFromUs = peersGettingFromUs
+    self.peers = peers
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(Int.self, forKey: .id)
+    name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Untitled Torrent"
+    status = try c.decodeIfPresent(TorrentStatus.self, forKey: .status) ?? .stopped
+    percentDone = try c.decodeIfPresent(Double.self, forKey: .percentDone) ?? 0
+    totalSize = try c.decodeIfPresent(Int64.self, forKey: .totalSize) ?? 0
+    leftUntilDone = try c.decodeIfPresent(Int64.self, forKey: .leftUntilDone) ?? 0
+    rateDownload = try c.decodeIfPresent(Int64.self, forKey: .rateDownload) ?? 0
+    rateUpload = try c.decodeIfPresent(Int64.self, forKey: .rateUpload) ?? 0
+    uploadRatio = try c.decodeIfPresent(Double.self, forKey: .uploadRatio) ?? 0
+    uploadedEver = try c.decodeIfPresent(Int64.self, forKey: .uploadedEver) ?? 0
+    downloadedEver = try c.decodeIfPresent(Int64.self, forKey: .downloadedEver) ?? 0
+    eta = try c.decodeIfPresent(Int64.self, forKey: .eta) ?? -1
+    error = try c.decodeIfPresent(Int.self, forKey: .error) ?? 0
+    errorString = try c.decodeIfPresent(String.self, forKey: .errorString) ?? ""
+    downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? ""
+    addedDate = try c.decodeIfPresent(TimeInterval.self, forKey: .addedDate) ?? 0
+    trackerStats = try c.decodeIfPresent([TrackerStat].self, forKey: .trackerStats) ?? []
+    files = try c.decodeIfPresent([TorrentFile].self, forKey: .files) ?? []
+    fileStats = try c.decodeIfPresent([TorrentFileStat].self, forKey: .fileStats) ?? []
+    hashString = try c.decodeIfPresent(String.self, forKey: .hashString) ?? ""
+    isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
+    sizeWhenDone = try c.decodeIfPresent(Int64.self, forKey: .sizeWhenDone) ?? 0
+    recheckProgress = try c.decodeIfPresent(Double.self, forKey: .recheckProgress) ?? 0
+    peersConnected = try c.decodeIfPresent(Int.self, forKey: .peersConnected) ?? 0
+    peersSendingToUs = try c.decodeIfPresent(Int.self, forKey: .peersSendingToUs) ?? 0
+    peersGettingFromUs = try c.decodeIfPresent(Int.self, forKey: .peersGettingFromUs) ?? 0
+    peers = try c.decodeIfPresent([TorrentPeer].self, forKey: .peers) ?? []
+  }
+
+  var trimmedErrorString: String {
+    errorString.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  var hasError: Bool {
+    error != 0 || !trimmedErrorString.isEmpty
+  }
+
+  var errorCategoryLabel: String {
+    switch error {
+    case 1: return "Tracker Warning"
+    case 2: return "Tracker Error"
+    case 3: return "Local Error"
+    default: return "Tracker Error"
+    }
+  }
+
+  var displayErrorMessage: String? {
+    if !trimmedErrorString.isEmpty {
+      return trimmedErrorString
+    }
+    if error != 0 {
+      if let failingTracker = trackerStats.first(where: {
+        !$0.lastAnnounceSucceeded && !$0.lastAnnounceResult.isEmpty
+      }) {
+        return failingTracker.lastAnnounceResult
+      }
+      return "\(errorCategoryLabel) (code \(error))"
+    }
+    return nil
+  }
+
+  var isActive: Bool {
+    rateDownload > 0 || rateUpload > 0
+  }
+
+  var completedBytes: Int64 {
+    let target = sizeWhenDone > 0 ? sizeWhenDone : totalSize
+    if target > 0 {
+      return max(0, target - leftUntilDone)
+    }
+    return downloadedEver
+  }
+
+  var effectiveTotalBytes: Int64 {
+    sizeWhenDone > 0 ? sizeWhenDone : totalSize
+  }
+
+  var displayedProgress: Double {
+    if status == .check {
+      return min(max(recheckProgress, 0), 1)
+    }
+    return min(max(percentDone, 0), 1)
+  }
+
+  var primaryTrackerHost: String? {
+    guard let host = trackerStats.first?.displayHost, !host.isEmpty else { return nil }
+    return host
+  }
+
+  var fileEntries: [TorrentFileEntry] {
+    files.enumerated().map { index, file in
+      let stat =
+        index < fileStats.count
+        ? fileStats[index] : TorrentFileStat(bytesCompleted: file.bytesCompleted)
+      return TorrentFileEntry(
+        id: index,
+        name: file.name,
+        length: file.length,
+        bytesCompleted: max(file.bytesCompleted, stat.bytesCompleted),
+        wanted: stat.wanted,
+        priority: stat.priority
+      )
+    }
+  }
+}

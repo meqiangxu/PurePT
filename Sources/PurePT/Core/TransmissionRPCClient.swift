@@ -1,0 +1,445 @@
+import Foundation
+
+protocol RPCTransport: Sendable {
+  func data(for request: URLRequest) async throws -> (Data, URLResponse)
+}
+
+extension URLSession: RPCTransport {}
+
+enum TransmissionRPCError: LocalizedError, Equatable, Sendable {
+  case invalidURL(String)
+  case unauthorized
+  case forbidden
+  case missingSessionID
+  case httpError(statusCode: Int, message: String?)
+  case rpcError(result: String)
+  case decodingError(String)
+  case networkError(String)
+
+  var errorDescription: String? {
+    switch self {
+    case .invalidURL(let address):
+      return "Invalid RPC URL for \(address)."
+    case .unauthorized:
+      return "Authentication failed (HTTP 401). Check your RPC username and password in Settings."
+    case .forbidden:
+      return "Access forbidden (HTTP 403). Check Transmission's rpc-whitelist configuration."
+    case .missingSessionID:
+      return "Daemon returned HTTP 409 without an X-Transmission-Session-Id header."
+    case .httpError(let code, let message):
+      if let message, !message.isEmpty {
+        return "HTTP \(code): \(message)"
+      }
+      return "Unexpected HTTP status \(code)."
+    case .rpcError(let result):
+      return "Transmission RPC error: \(result)"
+    case .decodingError(let detail):
+      return "Failed to parse RPC response: \(detail)"
+    case .networkError(let detail):
+      return detail
+    }
+  }
+}
+
+actor TransmissionRPCClient {
+  static let standardTorrentFields: [String] = [
+    "id",
+    "name",
+    "status",
+    "percentDone",
+    "totalSize",
+    "leftUntilDone",
+    "rateDownload",
+    "rateUpload",
+    "uploadRatio",
+    "uploadedEver",
+    "downloadedEver",
+    "eta",
+    "error",
+    "errorString",
+    "downloadDir",
+    "addedDate",
+    "trackerStats",
+    "files",
+    "fileStats",
+    "hashString",
+    "isPrivate",
+    "sizeWhenDone",
+    "recheckProgress",
+    "peersConnected",
+    "peersSendingToUs",
+    "peersGettingFromUs",
+  ]
+
+  private var profile: ServerProfile
+  private var sessionID: String?
+  private let transport: any RPCTransport
+  private let encoder: JSONEncoder
+  private let decoder: JSONDecoder
+
+  init(profile: ServerProfile, transport: any RPCTransport = TransmissionRPCClient.defaultSession) {
+    self.profile = profile
+    self.transport = transport
+    self.encoder = JSONEncoder()
+    self.decoder = JSONDecoder()
+  }
+
+  static var defaultSession: URLSession {
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 10
+    config.timeoutIntervalForResource = 30
+    config.waitsForConnectivity = false
+    return URLSession(configuration: config)
+  }
+
+  var currentSessionID: String? {
+    sessionID
+  }
+
+  var currentProfile: ServerProfile {
+    profile
+  }
+
+  func updateProfile(_ newProfile: ServerProfile) {
+    if profile.rpcURL != newProfile.rpcURL || profile.username != newProfile.username
+      || profile.password != newProfile.password
+    {
+      sessionID = nil
+    }
+    profile = newProfile
+  }
+
+  func clearSessionID() {
+    sessionID = nil
+  }
+
+  // MARK: - Session Methods
+
+  func getSession() async throws -> SessionConfig {
+    try await send(
+      method: "session-get", arguments: EmptyArguments(), responseType: SessionConfig.self)
+  }
+
+  func setSession(_ updates: SessionUpdate) async throws {
+    _ = try await send(method: "session-set", arguments: updates, responseType: EmptyResponse.self)
+  }
+
+  func enforcePTSafeMode() async throws {
+    try await setSession(.ptSafeMode)
+  }
+
+  func getSessionStats() async throws -> SessionStats {
+    try await send(
+      method: "session-stats", arguments: EmptyArguments(), responseType: SessionStats.self)
+  }
+
+  // MARK: - Torrent Methods
+
+  func getTorrents(ids: [Int]? = nil, includePeers: Bool = false) async throws -> [Torrent] {
+    var fields = Self.standardTorrentFields
+    if includePeers {
+      fields.append("peers")
+    }
+    let args = TorrentGetArguments(ids: ids, fields: fields)
+    let response = try await send(
+      method: "torrent-get", arguments: args, responseType: TorrentGetResponse.self)
+    return response.torrents
+  }
+
+  func addTorrent(metainfoBase64: String, downloadDir: String? = nil, paused: Bool = false)
+    async throws -> AddTorrentResult
+  {
+    let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let args = TorrentAddArguments(
+      metainfo: metainfoBase64,
+      filename: nil,
+      downloadDir: (trimmedDir?.isEmpty == false) ? trimmedDir : nil,
+      paused: paused
+    )
+    let response = try await send(
+      method: "torrent-add",
+      arguments: args,
+      responseType: TorrentAddResponse.self,
+      timeout: 30
+    )
+    return try response.toResult()
+  }
+
+  func addTorrent(filenameOrMagnet: String, downloadDir: String? = nil, paused: Bool = false)
+    async throws -> AddTorrentResult
+  {
+    let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let args = TorrentAddArguments(
+      metainfo: nil,
+      filename: filenameOrMagnet.trimmingCharacters(in: .whitespacesAndNewlines),
+      downloadDir: (trimmedDir?.isEmpty == false) ? trimmedDir : nil,
+      paused: paused
+    )
+    let response = try await send(
+      method: "torrent-add",
+      arguments: args,
+      responseType: TorrentAddResponse.self,
+      timeout: 30
+    )
+    return try response.toResult()
+  }
+
+  func startTorrents(ids: [Int]?) async throws {
+    _ = try await send(
+      method: "torrent-start", arguments: TorrentIDsArguments(ids: ids),
+      responseType: EmptyResponse.self)
+  }
+
+  func stopTorrents(ids: [Int]?) async throws {
+    _ = try await send(
+      method: "torrent-stop", arguments: TorrentIDsArguments(ids: ids),
+      responseType: EmptyResponse.self)
+  }
+
+  func verifyTorrents(ids: [Int]) async throws {
+    _ = try await send(
+      method: "torrent-verify", arguments: TorrentIDsArguments(ids: ids),
+      responseType: EmptyResponse.self)
+  }
+
+  func reannounceTorrents(ids: [Int]) async throws {
+    _ = try await send(
+      method: "torrent-reannounce", arguments: TorrentIDsArguments(ids: ids),
+      responseType: EmptyResponse.self)
+  }
+
+  func removeTorrents(ids: [Int], deleteLocalData: Bool) async throws {
+    let args = TorrentRemoveArguments(ids: ids, deleteLocalData: deleteLocalData)
+    _ = try await send(method: "torrent-remove", arguments: args, responseType: EmptyResponse.self)
+  }
+
+  func setFilesWanted(torrentID: Int, fileIndices: [Int], wanted: Bool) async throws {
+    let args = TorrentSetFilesArguments(
+      ids: [torrentID],
+      filesWanted: wanted ? fileIndices : nil,
+      filesUnwanted: wanted ? nil : fileIndices
+    )
+    _ = try await send(method: "torrent-set", arguments: args, responseType: EmptyResponse.self)
+  }
+
+  // MARK: - Core JSON-RPC + 409 Session-ID Handshake
+
+  private func send<Args: Encodable, Res: Decodable>(
+    method: String,
+    arguments: Args,
+    responseType: Res.Type,
+    timeout: TimeInterval = 10
+  ) async throws -> Res {
+    guard let url = profile.rpcURL else {
+      throw TransmissionRPCError.invalidURL(profile.displayAddress)
+    }
+
+    let rpcPayload = RPCRequestEnvelope(method: method, arguments: arguments)
+    let bodyData: Data
+    do {
+      bodyData = try encoder.encode(rpcPayload)
+    } catch {
+      throw TransmissionRPCError.decodingError(
+        "Failed to encode \(method) request: \(error.localizedDescription)")
+    }
+
+    let maxSessionRetries = 2
+    for attempt in 0...maxSessionRetries {
+      var request = URLRequest(url: url)
+      request.httpMethod = "POST"
+      request.httpBody = bodyData
+      request.timeoutInterval = timeout
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+      if let sessionID, !sessionID.isEmpty {
+        request.setValue(sessionID, forHTTPHeaderField: "X-Transmission-Session-Id")
+      }
+      if let authHeader = profile.basicAuthHeaderValue {
+        request.setValue(authHeader, forHTTPHeaderField: "Authorization")
+      }
+
+      let data: Data
+      let response: URLResponse
+      do {
+        (data, response) = try await transport.data(for: request)
+      } catch {
+        throw mapNetworkError(error)
+      }
+
+      guard let httpResponse = response as? HTTPURLResponse else {
+        throw TransmissionRPCError.networkError(
+          "Received non-HTTP response from \(profile.displayAddress).")
+      }
+
+      switch httpResponse.statusCode {
+      case 200...299:
+        let envelope: RPCResponseEnvelope<Res>
+        do {
+          envelope = try decoder.decode(RPCResponseEnvelope<Res>.self, from: data)
+        } catch {
+          throw TransmissionRPCError.decodingError("\(method): \(error.localizedDescription)")
+        }
+
+        guard envelope.result == "success" else {
+          throw TransmissionRPCError.rpcError(result: envelope.result)
+        }
+
+        if let arguments = envelope.arguments {
+          return arguments
+        }
+        if let empty = EmptyResponse() as? Res {
+          return empty
+        }
+        throw TransmissionRPCError.decodingError("Missing arguments payload in \(method) response.")
+
+      case 409:
+        guard
+          let newSessionID = httpResponse.value(forHTTPHeaderField: "X-Transmission-Session-Id"),
+          !newSessionID.isEmpty
+        else {
+          throw TransmissionRPCError.missingSessionID
+        }
+        self.sessionID = newSessionID
+        if attempt == maxSessionRetries {
+          throw TransmissionRPCError.httpError(
+            statusCode: 409, message: "Session handshake failed after retries.")
+        }
+        continue
+
+      case 401:
+        throw TransmissionRPCError.unauthorized
+
+      case 403:
+        throw TransmissionRPCError.forbidden
+
+      default:
+        let snippet = String(data: data, encoding: .utf8)?
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+          .prefix(200)
+        throw TransmissionRPCError.httpError(
+          statusCode: httpResponse.statusCode,
+          message: snippet.map(String.init)
+        )
+      }
+    }
+
+    throw TransmissionRPCError.networkError("RPC request did not complete.")
+  }
+
+  private func mapNetworkError(_ error: Error) -> TransmissionRPCError {
+    if let rpcError = error as? TransmissionRPCError {
+      return rpcError
+    }
+    let nsError = error as NSError
+    if nsError.domain == NSURLErrorDomain {
+      switch nsError.code {
+      case NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost:
+        return .networkError(
+          "Cannot connect to \(profile.displayAddress). Make sure transmission-daemon is running.")
+      case NSURLErrorTimedOut:
+        return .networkError("Connection to \(profile.displayAddress) timed out.")
+      case NSURLErrorNetworkConnectionLost:
+        return .networkError("Connection to \(profile.displayAddress) was lost.")
+      case NSURLErrorNotConnectedToInternet:
+        return .networkError("Network appears to be offline.")
+      default:
+        return .networkError(nsError.localizedDescription)
+      }
+    }
+    return .networkError(error.localizedDescription)
+  }
+}
+
+// MARK: - Private RPC Envelopes
+
+private struct RPCRequestEnvelope<Arguments: Encodable>: Encodable {
+  let method: String
+  let arguments: Arguments
+}
+
+private struct RPCResponseEnvelope<Arguments: Decodable>: Decodable {
+  let result: String
+  let arguments: Arguments?
+}
+
+private struct EmptyArguments: Encodable {}
+private struct EmptyResponse: Decodable {}
+
+private struct TorrentGetArguments: Encodable {
+  let ids: [Int]?
+  let fields: [String]
+}
+
+private struct TorrentGetResponse: Decodable {
+  let torrents: [Torrent]
+}
+
+private struct TorrentIDsArguments: Encodable {
+  let ids: [Int]?
+}
+
+private struct TorrentRemoveArguments: Encodable {
+  let ids: [Int]
+  let deleteLocalData: Bool
+
+  enum CodingKeys: String, CodingKey {
+    case ids
+    case deleteLocalData = "delete-local-data"
+  }
+}
+
+private struct TorrentSetFilesArguments: Encodable {
+  let ids: [Int]
+  let filesWanted: [Int]?
+  let filesUnwanted: [Int]?
+
+  enum CodingKeys: String, CodingKey {
+    case ids
+    case filesWanted = "files-wanted"
+    case filesUnwanted = "files-unwanted"
+  }
+}
+
+private struct TorrentAddArguments: Encodable {
+  let metainfo: String?
+  let filename: String?
+  let downloadDir: String?
+  let paused: Bool
+
+  enum CodingKeys: String, CodingKey {
+    case metainfo
+    case filename
+    case downloadDir = "download-dir"
+    case paused
+  }
+}
+
+private struct TorrentAddResponse: Decodable {
+  struct Entry: Decodable {
+    let id: Int
+    let name: String
+    let hashString: String
+  }
+
+  let torrentAdded: Entry?
+  let torrentDuplicate: Entry?
+
+  enum CodingKeys: String, CodingKey {
+    case torrentAdded = "torrent-added"
+    case torrentDuplicate = "torrent-duplicate"
+  }
+
+  func toResult() throws -> AddTorrentResult {
+    if let added = torrentAdded {
+      return AddTorrentResult(
+        id: added.id, name: added.name, hashString: added.hashString, isDuplicate: false)
+    }
+    if let dup = torrentDuplicate {
+      return AddTorrentResult(
+        id: dup.id, name: dup.name, hashString: dup.hashString, isDuplicate: true)
+    }
+    throw TransmissionRPCError.decodingError(
+      "Expected torrent-added or torrent-duplicate in torrent-add response.")
+  }
+}

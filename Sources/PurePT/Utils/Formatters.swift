@@ -1,0 +1,97 @@
+import Foundation
+
+enum Formatters {
+  static func bytes(_ count: Int64) -> String {
+    if count <= 0 { return "0 B" }
+    let formatter = ByteCountFormatter()
+    formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB, .useTB]
+    formatter.countStyle = .binary
+    formatter.isAdaptive = true
+    return formatter.string(fromByteCount: count)
+  }
+
+  static func speed(_ bytesPerSecond: Int64) -> String {
+    if bytesPerSecond <= 0 { return "0 B/s" }
+    return "\(bytes(bytesPerSecond))/s"
+  }
+
+  static func compactSpeed(_ bytesPerSecond: Int64) -> String {
+    if bytesPerSecond <= 0 { return "0 B/s" }
+    let value = Double(bytesPerSecond)
+    let kb = 1024.0
+    let mb = kb * 1024.0
+    let gb = mb * 1024.0
+
+    if value >= gb {
+      return String(format: "%.2f GB/s", value / gb)
+    } else if value >= mb {
+      let scaled = value / mb
+      return scaled >= 100
+        ? String(format: "%.0f MB/s", scaled)
+        : String(format: "%.1f MB/s", scaled)
+    } else if value >= kb {
+      let scaled = value / kb
+      return scaled >= 100
+        ? String(format: "%.0f KB/s", scaled)
+        : String(format: "%.1f KB/s", scaled)
+    } else {
+      return "\(bytesPerSecond) B/s"
+    }
+  }
+
+  static func ratio(_ value: Double) -> String {
+    if value == -2 || value.isInfinite {
+      return "∞"
+    }
+    if value < 0 || value.isNaN {
+      return "—"
+    }
+    return String(format: "%.2f", value)
+  }
+
+  static func percent(_ progress: Double) -> String {
+    let clamped = min(max(progress, 0), 1) * 100
+    if clamped >= 99.95 {
+      return "100%"
+    }
+    return String(format: "%.1f%%", clamped)
+  }
+
+  static func eta(_ seconds: Int64) -> String {
+    if seconds < 0 { return "—" }
+    if seconds == 0 { return "Done" }
+
+    let days = seconds / 86_400
+    let hours = (seconds % 86_400) / 3_600
+    let minutes = (seconds % 3_600) / 60
+    let secs = seconds % 60
+
+    if days > 0 {
+      return hours > 0 ? "\(days)d \(hours)h" : "\(days)d"
+    }
+    if hours > 0 {
+      return minutes > 0 ? "\(hours)h \(minutes)m" : "\(hours)h"
+    }
+    if minutes > 0 {
+      return secs > 0 ? "\(minutes)m \(secs)s" : "\(minutes)m"
+    }
+    return "\(secs)s"
+  }
+
+  static func absoluteDate(_ timestamp: TimeInterval) -> String {
+    guard timestamp > 0 else { return "—" }
+    let date = Date(timeIntervalSince1970: timestamp)
+    let formatter = DateFormatter()
+    formatter.dateStyle = .medium
+    formatter.timeStyle = .short
+    return formatter.string(from: date)
+  }
+
+  static func relativeDate(_ timestamp: TimeInterval, now: Date = Date()) -> String {
+    guard timestamp > 0 else { return "—" }
+    let date = Date(timeIntervalSince1970: timestamp)
+    let formatter = RelativeDateTimeFormatter()
+    formatter.unitsStyle = .abbreviated
+    return formatter.localizedString(for: date, relativeTo: now)
+  }
+}

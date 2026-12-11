@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  build-and-test:
+    name: Build & Test (macOS)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Swift version
+        run: swift --version
+
+      - name: Enforce Google coding style
+        run: ./Scripts/lint.sh
+
+      - name: Run unit tests
+        run: ./Scripts/run_tests.sh
+
+      - name: Build & package PurePT.app
+        run: ./Scripts/bundle_app.sh

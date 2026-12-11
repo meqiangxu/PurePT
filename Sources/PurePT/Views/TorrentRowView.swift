@@ -1,0 +1,263 @@
+import SwiftUI
+
+struct TorrentRowView: View {
+  let torrent: Torrent
+  let isSelected: Bool
+  let onToggleStartPause: () -> Void
+  let onReannounce: () -> Void
+
+  @State private var isHovered = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      // Top line: status icon, title, ratio pill, quick action
+      HStack(alignment: .center, spacing: 8) {
+        Image(
+          systemName: torrent.hasError ? "exclamationmark.circle.fill" : torrent.status.symbolName
+        )
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundStyle(accentTint)
+
+        Text(torrent.name)
+          .font(.system(size: 13.5, weight: .semibold))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+          .help(torrent.name)
+
+        if torrent.isPrivate {
+          Image(systemName: "lock.fill")
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .help("Private Torrent")
+        }
+
+        Spacer(minLength: 8)
+
+        ratioPill
+
+        Button(action: onToggleStartPause) {
+          Image(systemName: torrent.status.isPaused ? "play.fill" : "pause.fill")
+            .font(.system(size: 10.5, weight: .semibold))
+            .frame(width: 22, height: 22)
+            .background(
+              Circle()
+                .fill(Color.primary.opacity(isHovered ? 0.1 : 0.05))
+            )
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .help(torrent.status.isPaused ? "Resume Torrent" : "Pause Torrent")
+      }
+
+      // Progress bar
+      GeometryReader { geo in
+        ZStack(alignment: .leading) {
+          Capsule()
+            .fill(Color.primary.opacity(0.08))
+
+          Capsule()
+            .fill(progressGradient)
+            .frame(
+              width: max(
+                torrent.displayedProgress > 0 ? 4 : 0, geo.size.width * torrent.displayedProgress))
+        }
+      }
+      .frame(height: 4.5)
+
+      // Bottom metrics line
+      HStack(spacing: 12) {
+        sizeAndStatusText
+
+        if torrent.rateDownload > 0 || torrent.status == .download {
+          HStack(spacing: 2.5) {
+            Image(systemName: "arrow.down")
+              .font(.system(size: 9.5, weight: .bold))
+            Text(Formatters.compactSpeed(torrent.rateDownload))
+          }
+          .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+          .foregroundStyle(torrent.rateDownload > 0 ? Color.blue : Color.secondary)
+        }
+
+        if torrent.rateUpload > 0 || torrent.status == .seed {
+          HStack(spacing: 2.5) {
+            Image(systemName: "arrow.up")
+              .font(.system(size: 9.5, weight: .bold))
+            Text(Formatters.compactSpeed(torrent.rateUpload))
+          }
+          .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+          .foregroundStyle(torrent.rateUpload > 0 ? Color.green : Color.secondary)
+        }
+
+        if torrent.status == .download && torrent.eta > 0 {
+          HStack(spacing: 3) {
+            Image(systemName: "clock")
+              .font(.system(size: 9.5))
+            Text(Formatters.eta(torrent.eta))
+          }
+          .font(.system(size: 11.5).monospacedDigit())
+          .foregroundStyle(.secondary)
+        }
+
+        Spacer(minLength: 6)
+
+        if let host = torrent.primaryTrackerHost {
+          Text(host)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 2)
+            .background(
+              Capsule()
+                .fill(Color.primary.opacity(0.06))
+            )
+            .lineLimit(1)
+        }
+      }
+
+      // High-visibility inline Tracker Error Banner
+      if torrent.hasError, let message = torrent.displayErrorMessage {
+        HStack(alignment: .center, spacing: 7) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(.white)
+
+          Text("\(torrent.errorCategoryLabel): \(message)")
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(.white)
+            .lineLimit(2)
+            .textSelection(.enabled)
+
+          Spacer(minLength: 6)
+
+          Button(action: onReannounce) {
+            HStack(spacing: 3) {
+              Image(systemName: "arrow.clockwise")
+                .font(.system(size: 10, weight: .bold))
+              Text("Retry")
+                .font(.system(size: 10.5, weight: .semibold))
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(Color.white.opacity(0.2)))
+            .foregroundStyle(.white)
+          }
+          .buttonStyle(.plain)
+          .help("Reannounce to tracker now")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Color.red.opacity(0.88))
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(Color.red, lineWidth: 0.75)
+        )
+        .padding(.top, 2)
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 10)
+    .background(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .fill(rowBackground)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .strokeBorder(rowBorder, lineWidth: isSelected ? 1.25 : 0.75)
+    )
+    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .onHover { hovering in
+      isHovered = hovering
+    }
+  }
+
+  private var sizeAndStatusText: some View {
+    Group {
+      if torrent.percentDone >= 0.9999 && torrent.leftUntilDone == 0 {
+        Text("\(Formatters.bytes(torrent.effectiveTotalBytes)) · \(torrent.status.label)")
+      } else {
+        let completed = Formatters.bytes(torrent.completedBytes)
+        let total = Formatters.bytes(torrent.effectiveTotalBytes)
+        let pct = Formatters.percent(torrent.displayedProgress)
+        Text("\(completed) / \(total) · \(pct)")
+      }
+    }
+    .font(.system(size: 11.5).monospacedDigit())
+    .foregroundStyle(.secondary)
+    .lineLimit(1)
+  }
+
+  private var ratioPill: some View {
+    let formatted = Formatters.ratio(torrent.uploadRatio)
+    let tint: Color = {
+      if torrent.uploadRatio >= 1.0 || torrent.uploadRatio == -2 {
+        return .green
+      }
+      if torrent.uploadRatio >= 0.5 {
+        return .blue
+      }
+      return .secondary
+    }()
+
+    return HStack(spacing: 3) {
+      Text("R")
+        .font(.system(size: 9.5, weight: .bold))
+        .foregroundStyle(tint.opacity(0.8))
+      Text(formatted)
+        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+        .foregroundStyle(tint)
+    }
+    .padding(.horizontal, 6.5)
+    .padding(.vertical, 2)
+    .background(
+      Capsule()
+        .fill(tint.opacity(tint == .secondary ? 0.08 : 0.12))
+    )
+    .help("Share Ratio (Uploaded \(Formatters.bytes(torrent.uploadedEver)))")
+  }
+
+  private var accentTint: Color {
+    if torrent.hasError { return .red }
+    switch torrent.status {
+    case .stopped: return .secondary
+    case .checkWait, .check: return .orange
+    case .downloadWait, .download: return .blue
+    case .seedWait, .seed: return .green
+    }
+  }
+
+  private var progressGradient: LinearGradient {
+    let color = accentTint
+    return LinearGradient(
+      colors: [color.opacity(0.8), color],
+      startPoint: .leading,
+      endPoint: .trailing
+    )
+  }
+
+  private var rowBackground: Color {
+    if isSelected {
+      return Color.accentColor.opacity(0.12)
+    }
+    if torrent.hasError {
+      return Color.red.opacity(isHovered ? 0.07 : 0.04)
+    }
+    if isHovered {
+      return Color.primary.opacity(0.045)
+    }
+    return Color(nsColor: .controlBackgroundColor).opacity(0.6)
+  }
+
+  private var rowBorder: Color {
+    if isSelected {
+      return Color.accentColor.opacity(0.6)
+    }
+    if torrent.hasError {
+      return Color.red.opacity(0.35)
+    }
+    return Color.primary.opacity(0.07)
+  }
+}
