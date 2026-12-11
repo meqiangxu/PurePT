@@ -475,7 +475,7 @@ struct TransmissionRPCClientTests {
     do {
       _ = try await client.portTest()
       Issue.record("Expected decodingError when port-is-open key is missing")
-    } catch let TransmissionRPCError.decodingError(detail) {
+    } catch TransmissionRPCError.decodingError(let detail) {
       #expect(detail.contains("port-test"))
     }
     #expect(transport.requests.count == 4)

@@ -116,6 +116,27 @@ lint_swift_files() {
     "${swift_files[@]}"
 }
 
+check_bound_case_let_style() {
+  local -a swift_files=()
+  local file
+  while IFS= read -r file; do
+    swift_files+=("${file}")
+  done < <(collect_swift_files)
+
+  echo "==> Checking UseLetInEveryBoundCaseVariable (Swift 6.1 CI compatibility)..."
+  local violations
+  violations="$(
+    grep -rnE '\b(case|catch)[[:space:]]+let[[:space:]]+[A-Za-z0-9_.]+\(' \
+      "${swift_files[@]}" || true
+  )"
+
+  if [[ -n "${violations}" ]]; then
+    err "Move 'let' inside the case pattern (Swift 6.1 UseLetInEveryBoundCaseVariable):"
+    echo "${violations}" >&2
+    return 1
+  fi
+}
+
 check_shell_scripts() {
   local script
   echo "==> Validating shell script syntax..."
@@ -146,6 +167,7 @@ main() {
 
   lint_swift_files
   check_swift_line_length
+  check_bound_case_let_style
   check_shell_scripts
 
   echo "✅ All Google coding style checks passed."
