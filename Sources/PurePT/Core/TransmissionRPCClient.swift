@@ -65,6 +65,7 @@ actor TransmissionRPCClient {
     "trackerStats",
     "files",
     "fileStats",
+    "labels",
     "hashString",
     "isPrivate",
     "sizeWhenDone",
@@ -184,15 +185,20 @@ actor TransmissionRPCClient {
     return response.torrents
   }
 
-  func addTorrent(metainfoBase64: String, downloadDir: String? = nil, paused: Bool = false)
-    async throws -> AddTorrentResult
-  {
+  func addTorrent(
+    metainfoBase64: String,
+    downloadDir: String? = nil,
+    paused: Bool = false,
+    labels: [String] = []
+  ) async throws -> AddTorrentResult {
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalizedLabels = try validateOutgoingLabels(labels)
     let args = TorrentAddArguments(
       metainfo: metainfoBase64,
       filename: nil,
       downloadDir: (trimmedDir?.isEmpty == false) ? trimmedDir : nil,
-      paused: paused
+      paused: paused,
+      labels: normalizedLabels.isEmpty ? nil : normalizedLabels
     )
     let response = try await send(
       method: "torrent-add",
@@ -203,15 +209,20 @@ actor TransmissionRPCClient {
     return try response.toResult()
   }
 
-  func addTorrent(filenameOrMagnet: String, downloadDir: String? = nil, paused: Bool = false)
-    async throws -> AddTorrentResult
-  {
+  func addTorrent(
+    filenameOrMagnet: String,
+    downloadDir: String? = nil,
+    paused: Bool = false,
+    labels: [String] = []
+  ) async throws -> AddTorrentResult {
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalizedLabels = try validateOutgoingLabels(labels)
     let args = TorrentAddArguments(
       metainfo: nil,
       filename: filenameOrMagnet.trimmingCharacters(in: .whitespacesAndNewlines),
       downloadDir: (trimmedDir?.isEmpty == false) ? trimmedDir : nil,
-      paused: paused
+      paused: paused,
+      labels: normalizedLabels.isEmpty ? nil : normalizedLabels
     )
     let response = try await send(
       method: "torrent-add",
@@ -273,6 +284,34 @@ actor TransmissionRPCClient {
       seedIdleLimit: update.seedIdleLimit
     )
     _ = try await send(method: "torrent-set", arguments: args, responseType: EmptyResponse.self)
+  }
+
+  func setTorrentLabels(ids: [Int], labels: [String]) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+    }
+    let normalized = try validateOutgoingLabels(labels)
+    let args = TorrentSetLabelsArguments(ids: ids, labels: normalized)
+    _ = try await send(method: "torrent-set", arguments: args, responseType: EmptyResponse.self)
+  }
+
+  private func validateOutgoingLabels(_ labels: [String]) throws -> [String] {
+    var seenKeys = Set<String>()
+    var normalized: [String] = []
+    for raw in labels {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else {
+        throw TransmissionRPCError.invalidArgument("Label cannot be empty.")
+      }
+      guard !trimmed.contains(",") else {
+        throw TransmissionRPCError.invalidArgument("Labels cannot contain commas.")
+      }
+      let key = trimmed.lowercased()
+      if seenKeys.insert(key).inserted {
+        normalized.append(trimmed)
+      }
+    }
+    return normalized
   }
 
   // MARK: - Core JSON-RPC + 409 Session-ID Handshake
@@ -503,17 +542,24 @@ private struct TorrentSetSeedingLimitsArguments: Encodable {
   let seedIdleLimit: Int?
 }
 
+private struct TorrentSetLabelsArguments: Encodable {
+  let ids: [Int]
+  let labels: [String]
+}
+
 private struct TorrentAddArguments: Encodable {
   let metainfo: String?
   let filename: String?
   let downloadDir: String?
   let paused: Bool
+  let labels: [String]?
 
   enum CodingKeys: String, CodingKey {
     case metainfo
     case filename
     case downloadDir = "download-dir"
     case paused
+    case labels
   }
 }
 

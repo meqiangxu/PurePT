@@ -30,6 +30,7 @@ struct AddTorrentSheet: View {
   @State private var parsedMetadata: TorrentFileMetadata?
   @State private var magnetInput: String = ""
   @State private var downloadDir: String = ""
+  @State private var labelsInput: String = ""
   @State private var startPaused: Bool = false
   @State private var isSubmitting: Bool = false
   @State private var isDropTargeted: Bool = false
@@ -71,6 +72,11 @@ struct AddTorrentSheet: View {
 
       // Download directory & presets
       downloadDirSection
+
+      // Optional labels (Transmission RPC v16+)
+      if appState.supportsLabels {
+        labelsSection
+      }
 
       Toggle("Add in paused state (verify settings before announcing)", isOn: $startPaused)
         .font(.callout)
@@ -374,6 +380,62 @@ struct AddTorrentSheet: View {
     }
   }
 
+  private var labelsSection: some View {
+    let parsedCurrent = Set(TorrentLabelUtility.parseInput(labelsInput).map { $0.lowercased() })
+    let chips = TorrentLabelUtility.normalizeList(
+      appState.knownLabels + TorrentLabelUtility.suggestedLabels
+    )
+
+    return VStack(alignment: .leading, spacing: 6) {
+      Text("Labels (optional, comma-separated)")
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+
+      TextField("e.g. Movies, Cross-Seed", text: $labelsInput)
+        .textFieldStyle(.roundedBorder)
+        .font(.system(size: 12))
+
+      if !chips.isEmpty {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 5) {
+            ForEach(chips, id: \.self) { label in
+              let isIncluded = parsedCurrent.contains(label.lowercased())
+              Button {
+                toggleDraftLabel(label)
+              } label: {
+                HStack(spacing: 3) {
+                  Image(systemName: isIncluded ? "checkmark" : "plus")
+                    .font(.system(size: 9, weight: .bold))
+                  Text(label)
+                    .font(.caption2.weight(.medium))
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                  Capsule().fill(
+                    isIncluded ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+                )
+                .foregroundStyle(isIncluded ? Color.accentColor : .secondary)
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private func toggleDraftLabel(_ label: String) {
+    let current = TorrentLabelUtility.parseInput(labelsInput)
+    let updated: [String]
+    if current.contains(where: { $0.caseInsensitiveCompare(label) == .orderedSame }) {
+      updated = TorrentLabelUtility.removing(label, from: current)
+    } else {
+      updated = TorrentLabelUtility.merging(existing: current, adding: [label])
+    }
+    labelsInput = updated.joined(separator: ", ")
+  }
+
   private var canSubmit: Bool {
     switch mode {
     case .torrentFile:
@@ -560,6 +622,7 @@ struct AddTorrentSheet: View {
 
     let targetDir = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
     let dirArg = targetDir.isEmpty ? nil : targetDir
+    let parsedLabels = appState.supportsLabels ? TorrentLabelUtility.parseInput(labelsInput) : []
 
     do {
       switch mode {
@@ -568,7 +631,8 @@ struct AddTorrentSheet: View {
         _ = try await appState.addTorrent(
           metainfoBase64: meta.metainfoBase64,
           downloadDir: dirArg,
-          paused: startPaused
+          paused: startPaused,
+          labels: parsedLabels
         )
       case .magnetOrURL:
         let input = magnetInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -576,7 +640,8 @@ struct AddTorrentSheet: View {
         _ = try await appState.addTorrent(
           filenameOrMagnet: input,
           downloadDir: dirArg,
-          paused: startPaused
+          paused: startPaused,
+          labels: parsedLabels
         )
       }
       clearPendingAndDismiss()

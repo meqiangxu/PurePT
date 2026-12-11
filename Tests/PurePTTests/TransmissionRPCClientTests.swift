@@ -746,4 +746,150 @@ struct TransmissionRPCClientTests {
       )
     }
   }
+
+  @Test("torrent-get requests labels and setTorrentLabels validates ids and comma rules")
+  func testTorrentLabelsRPCReadWriteAndValidation() async throws {
+    let torrentJSON = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "torrents": [
+            {
+              "id": 21,
+              "name": "Movie.4K.Remux",
+              "status": 6,
+              "percentDone": 1.0,
+              "totalSize": 5000,
+              "leftUntilDone": 0,
+              "rateDownload": 0,
+              "rateUpload": 0,
+              "uploadRatio": 1.2,
+              "uploadedEver": 6000,
+              "downloadedEver": 5000,
+              "eta": -1,
+              "error": 0,
+              "errorString": "",
+              "downloadDir": "/Volumes/PT/Movies",
+              "addedDate": 1733000000,
+              "labels": [" Movies ", "Cross-Seed", "movies", ""]
+            },
+            {
+              "id": 22,
+              "name": "Legacy.Daemon.Torrent",
+              "status": 6,
+              "percentDone": 1.0,
+              "totalSize": 1000,
+              "leftUntilDone": 0,
+              "rateDownload": 0,
+              "rateUpload": 0,
+              "uploadRatio": 1.0,
+              "uploadedEver": 1000,
+              "downloadedEver": 1000,
+              "eta": -1,
+              "error": 0,
+              "errorString": "",
+              "downloadDir": "/Volumes/PT/Movies",
+              "addedDate": 1733000001
+            }
+          ]
+        }
+      }
+      """.utf8
+    )
+    let okJSON = Data(#"{"result":"success","arguments":{}}"#.utf8)
+    let addJSON = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "torrent-added": {
+            "id": 23,
+            "name": "Added.With.Labels",
+            "hashString": "abc123"
+          }
+        }
+      }
+      """.utf8
+    )
+
+    let transport = MockRPCTransport { request, _ in
+      let body =
+        try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+      let method = body?["method"] as? String ?? ""
+      switch method {
+      case "torrent-get":
+        let args = body?["arguments"] as? [String: Any]
+        let fields = args?["fields"] as? [String] ?? []
+        #expect(fields.contains("labels"))
+        return (torrentJSON, try Self.makeHTTPResponse(statusCode: 200))
+      case "torrent-add":
+        return (addJSON, try Self.makeHTTPResponse(statusCode: 200))
+      default:
+        return (okJSON, try Self.makeHTTPResponse(statusCode: 200))
+      }
+    }
+
+    let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
+    let torrents = try await client.getTorrents()
+    #expect(torrents.count == 2)
+    #expect(torrents[0].labels == ["Movies", "Cross-Seed"])
+    #expect(torrents[1].labels.isEmpty)
+
+    try await client.setTorrentLabels(ids: [21, 22], labels: [" Movies ", "4K", "movies"])
+    try await client.setTorrentLabels(ids: [21], labels: [])
+    _ = try await client.addTorrent(
+      filenameOrMagnet: "magnet:?xt=urn:btih:abc123",
+      downloadDir: "/Volumes/PT/Movies",
+      paused: false,
+      labels: ["Movies", "4K"]
+    )
+    _ = try await client.addTorrent(
+      filenameOrMagnet: "magnet:?xt=urn:btih:def456",
+      downloadDir: nil,
+      paused: true,
+      labels: []
+    )
+
+    let requests = transport.requests
+    #expect(requests.count == 5)
+
+    let setBody =
+      try JSONSerialization.jsonObject(with: requests[1].httpBody ?? Data()) as? [String: Any]
+    #expect(setBody?["method"] as? String == "torrent-set")
+    let setArgs = setBody?["arguments"] as? [String: Any]
+    #expect(setArgs?["ids"] as? [Int] == [21, 22])
+    #expect(setArgs?["labels"] as? [String] == ["Movies", "4K"])
+
+    let clearBody =
+      try JSONSerialization.jsonObject(with: requests[2].httpBody ?? Data()) as? [String: Any]
+    let clearArgs = clearBody?["arguments"] as? [String: Any]
+    #expect(clearArgs?["ids"] as? [Int] == [21])
+    #expect(clearArgs?["labels"] as? [String] == [])
+
+    let addWithLabelsBody =
+      try JSONSerialization.jsonObject(with: requests[3].httpBody ?? Data()) as? [String: Any]
+    let addWithLabelsArgs = addWithLabelsBody?["arguments"] as? [String: Any]
+    #expect(addWithLabelsArgs?["labels"] as? [String] == ["Movies", "4K"])
+
+    let addNoLabelsBody =
+      try JSONSerialization.jsonObject(with: requests[4].httpBody ?? Data()) as? [String: Any]
+    let addNoLabelsArgs = addNoLabelsBody?["arguments"] as? [String: Any]
+    #expect(addNoLabelsArgs?["labels"] == nil)
+
+    await #expect(throws: TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")) {
+      try await client.setTorrentLabels(ids: [], labels: ["Movies"])
+    }
+    await #expect(throws: TransmissionRPCError.invalidArgument("Labels cannot contain commas.")) {
+      try await client.setTorrentLabels(ids: [21], labels: ["Movies,TV"])
+    }
+    await #expect(throws: TransmissionRPCError.invalidArgument("Label cannot be empty.")) {
+      try await client.setTorrentLabels(ids: [21], labels: ["   "])
+    }
+
+    #expect(!SessionConfig(rpcVersion: 15).supportsLabels)
+    #expect(SessionConfig(rpcVersion: 16).supportsLabels)
+    #expect(SessionConfig(rpcVersion: 17).supportsLabels)
+    #expect(SessionConfig(rpcVersion: 0).supportsLabels)
+  }
 }

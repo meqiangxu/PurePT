@@ -52,40 +52,52 @@ struct PurePTApp: App {
       }
 
       CommandMenu("Torrent") {
-        let isModalSheetActive =
-          appState.pendingPauseConfirmation != nil || appState.torrentPendingRemoval != nil
+        let isModalSheetActive = appState.isAnyModalSheetPresented
+        let selected = appState.selectedTorrents
+        let hasSelection = !selected.isEmpty
+        let allSelectedPaused = hasSelection && selected.allSatisfy { $0.status.isPaused }
 
-        Button(
-          appState.selectedTorrent?.status.isPaused == true ? "Resume Selected" : "Pause Selected"
-        ) {
+        Button(allSelectedPaused ? "Resume Selected" : "Pause Selected") {
           Task { await appState.toggleStartPauseSelected() }
         }
         .keyboardShortcut("p", modifiers: .command)
-        .disabled(appState.selectedTorrent == nil || isModalSheetActive)
+        .disabled(!hasSelection || isModalSheetActive)
 
         Button("Reannounce to Tracker") {
-          if let selected = appState.selectedTorrent {
-            Task { await appState.reannounceTorrent(selected) }
-          }
+          Task { await appState.reannounceTorrents(selected) }
         }
         .keyboardShortcut("r", modifiers: [.command, .shift])
-        .disabled(appState.selectedTorrent == nil)
+        .disabled(!hasSelection || isModalSheetActive)
 
         Button("Verify Local Data") {
-          if let selected = appState.selectedTorrent {
-            Task { await appState.verifyTorrent(selected) }
-          }
+          Task { await appState.verifyTorrents(selected) }
         }
         .keyboardShortcut("v", modifiers: [.command, .shift])
-        .disabled(appState.selectedTorrent == nil)
+        .disabled(!hasSelection || isModalSheetActive)
+
+        Button("Assign Labels...") {
+          appState.openLabelEditor(for: selected)
+        }
+        .keyboardShortcut("l", modifiers: [.command, .shift])
+        .disabled(!hasSelection || isModalSheetActive || !appState.supportsLabels)
 
         Button("Remove Selected...") {
-          if let selected = appState.selectedTorrent {
-            appState.requestRemoveTorrent(selected)
-          }
+          appState.requestRemoveTorrents(selected)
         }
         .keyboardShortcut(.delete, modifiers: .command)
-        .disabled(appState.selectedTorrent == nil || isModalSheetActive)
+        .disabled(!hasSelection || isModalSheetActive)
+
+        Divider()
+
+        Button("Select All in Current View") {
+          appState.selectAllFilteredTorrents()
+        }
+        .disabled(appState.filteredTorrents.isEmpty || isModalSheetActive)
+
+        Button("Deselect All") {
+          appState.clearSelection()
+        }
+        .disabled(!hasSelection)
 
         Divider()
 

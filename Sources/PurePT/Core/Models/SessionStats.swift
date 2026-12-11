@@ -208,6 +208,14 @@ struct SessionConfig: Codable, Hashable, Sendable {
     !dhtEnabled && !pexEnabled && !lpdEnabled
   }
 
+  var supportsLabels: Bool {
+    rpcVersion == 0 || rpcVersion >= 16
+  }
+
+  var supportsLabelsOnAdd: Bool {
+    rpcVersion == 0 || rpcVersion >= 17
+  }
+
   var unsafeProtocols: [String] {
     var list: [String] = []
     if dhtEnabled { list.append("DHT") }

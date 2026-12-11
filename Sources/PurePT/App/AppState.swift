@@ -67,14 +67,33 @@ enum TorrentSortOption: String, CaseIterable, Identifiable, Hashable, Sendable {
 
 enum PendingPauseConfirmation: Identifiable, Equatable, Sendable {
   case single(Torrent)
+  case batch(torrents: [Torrent], protectedCount: Int)
   case all(protectedCount: Int)
 
   var id: String {
     switch self {
-    case .single(let torrent): return "single-\(torrent.id)"
-    case .all: return "all"
+    case .single(let torrent):
+      return "single-\(torrent.id)"
+    case .batch(let torrents, _):
+      let joined = torrents.map { String($0.id) }.joined(separator: ",")
+      return "batch-\(joined)"
+    case .all:
+      return "all"
     }
   }
+}
+
+struct PendingRemovalRequest: Identifiable, Equatable, Sendable {
+  let id = UUID()
+  let torrents: [Torrent]
+
+  var isBatch: Bool { torrents.count > 1 }
+}
+
+enum BatchLabelMembership: Equatable, Sendable {
+  case none
+  case partial
+  case all
 }
 
 enum ConnectionState: Equatable, Sendable {
@@ -188,23 +207,62 @@ final class AppState {
   var lastUpdatedAt: Date?
 
   // MARK: - UI State
-  var selectedFilter: TorrentFilter = .all
-  var searchQuery: String = ""
+  var sidebarFilter: SidebarFilter = .status(.all) {
+    didSet {
+      if sidebarFilter != oldValue {
+        pruneSelectionToFilteredTorrents()
+      }
+    }
+  }
+  var selectedFilter: TorrentFilter {
+    get {
+      if case .status(let filter) = sidebarFilter { return filter }
+      return .all
+    }
+    set {
+      sidebarFilter = .status(newValue)
+    }
+  }
+  var searchQuery: String = "" {
+    didSet {
+      if searchQuery != oldValue {
+        pruneSelectionToFilteredTorrents()
+      }
+    }
+  }
   var sortOption: TorrentSortOption = .addedDate
   var sortAscending: Bool = false
-  var selectedTorrentID: Int? {
+  var selectedTorrentIDs: Set<Int> = [] {
     didSet {
-      if selectedTorrentID != oldValue {
+      let oldSingleID = oldValue.count == 1 ? oldValue.first : nil
+      let newSingleID = selectedTorrentIDs.count == 1 ? selectedTorrentIDs.first : nil
+      if oldSingleID != newSingleID {
         selectedTorrentPeers = []
-        if isInspectorPresented, selectedTorrentID != nil {
+        if isInspectorPresented, newSingleID != nil {
           Task { await refreshSelectedTorrentPeers() }
         }
       }
     }
   }
+  var selectionAnchorID: Int?
+  var selectedTorrentID: Int? {
+    get {
+      guard selectedTorrentIDs.count == 1 else { return nil }
+      return selectedTorrentIDs.first
+    }
+    set {
+      if let id = newValue {
+        selectedTorrentIDs = [id]
+        selectionAnchorID = id
+      } else {
+        selectedTorrentIDs = []
+        selectionAnchorID = nil
+      }
+    }
+  }
   var isInspectorPresented: Bool = false {
     didSet {
-      if isInspectorPresented, selectedTorrentID != nil {
+      if isInspectorPresented, selectedTorrentIDs.count == 1 {
         Task { await refreshSelectedTorrentPeers() }
       }
     }
@@ -212,8 +270,23 @@ final class AppState {
   var isAddTorrentSheetPresented: Bool = false
   var pendingTorrentFileURL: URL?
   var pendingMagnetURL: String?
-  var torrentPendingRemoval: Torrent?
+  var pendingRemoval: PendingRemovalRequest?
+  var torrentPendingRemoval: Torrent? {
+    get {
+      guard let pendingRemoval, pendingRemoval.torrents.count == 1 else { return nil }
+      return pendingRemoval.torrents.first
+    }
+    set {
+      if let torrent = newValue {
+        pendingRemoval = PendingRemovalRequest(torrents: [torrent])
+      } else {
+        pendingRemoval = nil
+      }
+    }
+  }
   var pendingPauseConfirmation: PendingPauseConfirmation?
+  var isLabelEditorPresented: Bool = false
+  var labelEditorTargetIDs: Set<Int> = []
   var actionNotice: ActionNotice?
   var isAppActive: Bool = true
 
@@ -306,10 +379,15 @@ final class AppState {
 
     let filtered = torrents.filter { torrent in
       let matchesFilter: Bool
-      if selectedFilter == .hitAndRun {
+      switch sidebarFilter {
+      case .status(.hitAndRun):
         matchesFilter = hitAndRunEvaluation(for: torrent).isProtected
-      } else {
-        matchesFilter = selectedFilter.matches(torrent, policy: hitAndRunPolicy)
+      case .status(let filter):
+        matchesFilter = filter.matches(torrent, policy: hitAndRunPolicy)
+      case .tracker(let host):
+        matchesFilter = torrent.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
+      case .label(let label):
+        matchesFilter = torrent.hasLabel(label)
       }
       guard matchesFilter else { return false }
       guard !query.isEmpty else { return true }
@@ -317,6 +395,9 @@ final class AppState {
       if torrent.downloadDir.localizedCaseInsensitiveContains(query) { return true }
       if torrent.trimmedErrorString.localizedCaseInsensitiveContains(query) { return true }
       if let host = torrent.primaryTrackerHost, host.localizedCaseInsensitiveContains(query) {
+        return true
+      }
+      if torrent.labels.contains(where: { $0.localizedCaseInsensitiveContains(query) }) {
         return true
       }
       return false
@@ -348,16 +429,186 @@ final class AppState {
     }
   }
 
+  var selectedTorrents: [Torrent] {
+    guard !selectedTorrentIDs.isEmpty else { return [] }
+    return filteredTorrents.filter { selectedTorrentIDs.contains($0.id) }
+  }
+
   var selectedTorrent: Torrent? {
-    guard let selectedTorrentID,
-      let base = torrents.first(where: { $0.id == selectedTorrentID })
-    else {
-      return nil
+    let base: Torrent?
+    if selectedTorrents.count == 1 {
+      base = selectedTorrents.first
+    } else if selectedTorrents.isEmpty,
+      selectedTorrentIDs.count == 1,
+      let singleID = selectedTorrentIDs.first
+    {
+      base = torrents.first(where: { $0.id == singleID })
+    } else {
+      base = nil
     }
+    guard let base else { return nil }
     if !selectedTorrentPeers.isEmpty && base.peers.isEmpty {
       return base.withPeers(selectedTorrentPeers)
     }
     return base
+  }
+
+  var isAnyModalSheetPresented: Bool {
+    isAddTorrentSheetPresented
+      || pendingRemoval != nil
+      || pendingPauseConfirmation != nil
+      || isLabelEditorPresented
+  }
+
+  var labelEditorTargetTorrents: [Torrent] {
+    guard !labelEditorTargetIDs.isEmpty else { return selectedTorrents }
+    let visible = filteredTorrents.filter { labelEditorTargetIDs.contains($0.id) }
+    if visible.count == labelEditorTargetIDs.count {
+      return visible
+    }
+    return torrents.filter { labelEditorTargetIDs.contains($0.id) }
+  }
+
+  var trackerGroups: [TrackerGroup] {
+    var countsByHost: [String: (total: Int, errors: Int)] = [:]
+    for torrent in torrents {
+      guard let host = torrent.primaryTrackerHost, !host.isEmpty else { continue }
+      var entry = countsByHost[host] ?? (total: 0, errors: 0)
+      entry.total += 1
+      if torrent.hasTrackerAnnounceError {
+        entry.errors += 1
+      }
+      countsByHost[host] = entry
+    }
+    return countsByHost.map { host, entry in
+      TrackerGroup(host: host, torrentCount: entry.total, errorCount: entry.errors)
+    }
+    .sorted { $0.host.localizedCaseInsensitiveCompare($1.host) == .orderedAscending }
+  }
+
+  var labelGroups: [LabelGroup] {
+    var countsByKey: [String: (displayName: String, count: Int)] = [:]
+    for torrent in torrents {
+      var seenForTorrent = Set<String>()
+      for label in torrent.labels {
+        let key = label.lowercased()
+        guard seenForTorrent.insert(key).inserted else { continue }
+        if var existing = countsByKey[key] {
+          if label < existing.displayName {
+            existing.displayName = label
+          }
+          existing.count += 1
+          countsByKey[key] = existing
+        } else {
+          countsByKey[key] = (displayName: label, count: 1)
+        }
+      }
+    }
+    return countsByKey.values
+      .map { LabelGroup(name: $0.displayName, torrentCount: $0.count) }
+      .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+  }
+
+  var knownLabels: [String] {
+    labelGroups.map(\.name)
+  }
+
+  var supportsLabels: Bool {
+    sessionConfig?.supportsLabels ?? true
+  }
+
+  var supportsLabelsOnAdd: Bool {
+    sessionConfig?.supportsLabelsOnAdd ?? true
+  }
+
+  func labelMembership(_ label: String, in targets: [Torrent]) -> BatchLabelMembership {
+    guard !targets.isEmpty else { return .none }
+    let matchCount = targets.reduce(0) { $0 + ($1.hasLabel(label) ? 1 : 0) }
+    if matchCount == 0 { return .none }
+    if matchCount == targets.count { return .all }
+    return .partial
+  }
+
+  func selectSingleTorrent(_ id: Int) {
+    selectedTorrentIDs = [id]
+    selectionAnchorID = id
+  }
+
+  func handleTorrentSelectionClick(
+    torrentID: Int,
+    isCommandPressed: Bool,
+    isShiftPressed: Bool
+  ) {
+    let orderedIDs = filteredTorrents.map(\.id)
+    if isShiftPressed,
+      let anchorID = selectionAnchorID,
+      let anchorIndex = orderedIDs.firstIndex(of: anchorID),
+      let clickedIndex = orderedIDs.firstIndex(of: torrentID)
+    {
+      let lower = min(anchorIndex, clickedIndex)
+      let upper = max(anchorIndex, clickedIndex)
+      let rangeIDs = Set(orderedIDs[lower...upper])
+      if isCommandPressed {
+        selectedTorrentIDs.formUnion(rangeIDs)
+      } else {
+        selectedTorrentIDs = rangeIDs
+      }
+      return
+    }
+
+    if isCommandPressed {
+      if selectedTorrentIDs.contains(torrentID) {
+        selectedTorrentIDs.remove(torrentID)
+        if selectionAnchorID == torrentID {
+          selectionAnchorID = orderedIDs.first { selectedTorrentIDs.contains($0) }
+        }
+      } else {
+        selectedTorrentIDs.insert(torrentID)
+        selectionAnchorID = torrentID
+      }
+      return
+    }
+
+    selectedTorrentIDs = [torrentID]
+    selectionAnchorID = torrentID
+  }
+
+  func selectAllFilteredTorrents() {
+    let orderedIDs = filteredTorrents.map(\.id)
+    selectedTorrentIDs = Set(orderedIDs)
+    if let anchor = selectionAnchorID, selectedTorrentIDs.contains(anchor) {
+      return
+    }
+    selectionAnchorID = orderedIDs.first
+  }
+
+  func clearSelection() {
+    selectedTorrentIDs = []
+    selectionAnchorID = nil
+  }
+
+  func contextMenuTargetTorrents(for torrent: Torrent) -> [Torrent] {
+    if selectedTorrentIDs.contains(torrent.id), selectedTorrents.count > 1 {
+      return selectedTorrents
+    }
+    return [torrent]
+  }
+
+  func openLabelEditor(for targets: [Torrent]) {
+    guard ensureLabelsSupported(), !targets.isEmpty else { return }
+    labelEditorTargetIDs = Set(targets.map(\.id))
+    isLabelEditorPresented = true
+  }
+
+  private func pruneSelectionToFilteredTorrents() {
+    let visibleIDs = Set(filteredTorrents.map(\.id))
+    let pruned = selectedTorrentIDs.intersection(visibleIDs)
+    if pruned != selectedTorrentIDs {
+      selectedTorrentIDs = pruned
+    }
+    if let anchor = selectionAnchorID, !visibleIDs.contains(anchor) {
+      selectionAnchorID = filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
+    }
   }
 
   var totalDownloadSpeed: Int64 {
@@ -540,16 +791,27 @@ final class AppState {
         schedulePortReachabilityCheck()
       }
 
-      if let selectedTorrentID, !newTorrents.contains(where: { $0.id == selectedTorrentID }) {
-        self.selectedTorrentID = nil
-        self.selectedTorrentPeers = []
+      let validIDs = Set(newTorrents.map(\.id))
+      let existingSelected = selectedTorrentIDs.intersection(validIDs)
+      if existingSelected != selectedTorrentIDs {
+        selectedTorrentIDs = existingSelected
+      }
+      if let anchor = selectionAnchorID, !validIDs.contains(anchor) {
+        selectionAnchorID =
+          filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
+      }
+      if !labelEditorTargetIDs.isEmpty {
+        labelEditorTargetIDs.formIntersection(validIDs)
+        if labelEditorTargetIDs.isEmpty {
+          isLabelEditorPresented = false
+        }
       }
 
       if ptSafeModeEnabled, let config = sessionConfig, !config.isPTSafe {
         await enforcePTSafeModeIfNeeded(announceIfChanged: true)
       }
 
-      if isInspectorPresented, selectedTorrentID != nil {
+      if isInspectorPresented, selectedTorrentIDs.count == 1 {
         await refreshSelectedTorrentPeers()
       }
     } catch {
@@ -741,8 +1003,14 @@ final class AppState {
     sessionStats = nil
     sessionConfig = nil
     resetPortReachability()
-    selectedTorrentID = nil
+    sidebarFilter = .status(.all)
+    selectedTorrentIDs = []
+    selectionAnchorID = nil
     selectedTorrentPeers = []
+    pendingRemoval = nil
+    pendingPauseConfirmation = nil
+    isLabelEditorPresented = false
+    labelEditorTargetIDs = []
     connectionState = .connecting
 
     Task {
@@ -814,30 +1082,41 @@ final class AppState {
   // MARK: - Torrent Actions
 
   func toggleStartPause(for torrent: Torrent, bypassHitAndRunConfirmation: Bool = false) async {
-    let evaluation = hitAndRunEvaluation(for: torrent)
-    if !torrent.status.isPaused,
-      evaluation.isProtected,
-      hitAndRunPolicy.confirmBeforePausingProtected,
-      !bypassHitAndRunConfirmation
-    {
-      pendingPauseConfirmation = .single(torrent)
+    if torrent.status.isPaused {
+      await startTorrents([torrent])
+    } else {
+      await pauseTorrents([torrent], bypassHitAndRunConfirmation: bypassHitAndRunConfirmation)
+    }
+  }
+
+  func toggleStartPauseSelected() async {
+    let targets = selectedTorrents
+    guard !targets.isEmpty else { return }
+    if targets.count == 1, let single = targets.first {
+      await toggleStartPause(for: single)
       return
     }
+    let allPaused = targets.allSatisfy { $0.status.isPaused }
+    if allPaused {
+      await startTorrents(targets)
+    } else {
+      await pauseTorrents(targets)
+    }
+  }
+
+  func startTorrents(_ targets: [Torrent]) async {
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    let pausedTargets = uniqueTargets.filter { $0.status.isPaused }
+    let effectiveTargets = pausedTargets.isEmpty ? uniqueTargets : pausedTargets
+    let ids = effectiveTargets.map(\.id)
 
     do {
-      if torrent.status.isPaused {
-        try await client.startTorrents(ids: [torrent.id])
-        showNotice("Resumed \(torrent.name)", style: .info)
+      try await client.startTorrents(ids: ids)
+      if effectiveTargets.count == 1, let first = effectiveTargets.first {
+        showNotice("Resumed \(first.name)", style: .info)
       } else {
-        try await client.stopTorrents(ids: [torrent.id])
-        if evaluation.isProtected {
-          showNotice(
-            "Paused \(torrent.name) · H&R needs \(evaluation.shortRemainingSummary)",
-            style: .warning
-          )
-        } else {
-          showNotice("Paused \(torrent.name)", style: .info)
-        }
+        showNotice("Resumed \(effectiveTargets.count) torrents", style: .info)
       }
       await refresh(forceSessionFetch: false)
     } catch {
@@ -845,9 +1124,55 @@ final class AppState {
     }
   }
 
-  func toggleStartPauseSelected() async {
-    guard let torrent = selectedTorrent else { return }
-    await toggleStartPause(for: torrent)
+  func pauseTorrents(
+    _ targets: [Torrent],
+    bypassHitAndRunConfirmation: Bool = false
+  ) async {
+    let runningTargets = deduplicatedTorrents(targets).filter { !$0.status.isPaused }
+    guard !runningTargets.isEmpty else { return }
+
+    let protectedRunning = runningTargets.filter { hitAndRunEvaluation(for: $0).isProtected }
+    if !protectedRunning.isEmpty,
+      hitAndRunPolicy.confirmBeforePausingProtected,
+      !bypassHitAndRunConfirmation
+    {
+      if runningTargets.count == 1, let single = runningTargets.first {
+        pendingPauseConfirmation = .single(single)
+      } else {
+        pendingPauseConfirmation = .batch(
+          torrents: runningTargets,
+          protectedCount: protectedRunning.count
+        )
+      }
+      return
+    }
+
+    do {
+      try await client.stopTorrents(ids: runningTargets.map(\.id))
+      if runningTargets.count == 1, let first = runningTargets.first {
+        let evaluation = hitAndRunEvaluation(for: first)
+        if evaluation.isProtected {
+          showNotice(
+            "Paused \(first.name) · H&R needs \(evaluation.shortRemainingSummary)",
+            style: .warning
+          )
+        } else {
+          showNotice("Paused \(first.name)", style: .info)
+        }
+      } else if !protectedRunning.isEmpty {
+        let noun = protectedRunning.count == 1 ? "torrent" : "torrents"
+        showNotice(
+          "Paused \(runningTargets.count) torrents · \(protectedRunning.count) H&R-protected "
+            + "\(noun) below target",
+          style: .warning
+        )
+      } else {
+        showNotice("Paused \(runningTargets.count) torrents", style: .info)
+      }
+      await refresh(forceSessionFetch: false)
+    } catch {
+      showNotice("Action failed: \(error.localizedDescription)", style: .error)
+    }
   }
 
   func startAllTorrents() async {
@@ -891,9 +1216,10 @@ final class AppState {
     }
   }
 
-  func pauseNonProtectedTorrents() async {
+  func pauseNonProtectedTorrents(from targets: [Torrent]? = nil) async {
+    let pool = targets.map(deduplicatedTorrents) ?? torrents
     let nonProtectedIDs =
-      torrents
+      pool
       .filter { !$0.status.isPaused && !hitAndRunEvaluation(for: $0).isProtected }
       .map(\.id)
 
@@ -930,9 +1256,19 @@ final class AppState {
   }
 
   func verifyTorrent(_ torrent: Torrent) async {
+    await verifyTorrents([torrent])
+  }
+
+  func verifyTorrents(_ targets: [Torrent]) async {
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
     do {
-      try await client.verifyTorrents(ids: [torrent.id])
-      showNotice("Verifying local data for \(torrent.name)", style: .info)
+      try await client.verifyTorrents(ids: uniqueTargets.map(\.id))
+      if uniqueTargets.count == 1, let first = uniqueTargets.first {
+        showNotice("Verifying local data for \(first.name)", style: .info)
+      } else {
+        showNotice("Verifying local data for \(uniqueTargets.count) torrents", style: .info)
+      }
       await refresh(forceSessionFetch: false)
     } catch {
       showNotice("Verify failed: \(error.localizedDescription)", style: .error)
@@ -940,33 +1276,148 @@ final class AppState {
   }
 
   func reannounceTorrent(_ torrent: Torrent) async {
+    await reannounceTorrents([torrent])
+  }
+
+  func reannounceTorrents(_ targets: [Torrent]) async {
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
     do {
-      try await client.reannounceTorrents(ids: [torrent.id])
-      showNotice("Reannounced \(torrent.name) to tracker", style: .info)
+      try await client.reannounceTorrents(ids: uniqueTargets.map(\.id))
+      if uniqueTargets.count == 1, let first = uniqueTargets.first {
+        showNotice("Reannounced \(first.name) to tracker", style: .info)
+      } else {
+        showNotice("Reannounced \(uniqueTargets.count) torrents to trackers", style: .info)
+      }
       await refresh(forceSessionFetch: false)
     } catch {
       showNotice("Reannounce failed: \(error.localizedDescription)", style: .error)
     }
   }
 
-  func requestRemoveTorrent(_ torrent: Torrent) {
-    let evaluation = hitAndRunEvaluation(for: torrent)
-    if confirmBeforeDelete || evaluation.requiresRemovalWarning {
-      torrentPendingRemoval = torrent
+  func addLabels(_ rawLabels: [String], to targets: [Torrent]) async {
+    guard ensureLabelsSupported() else { return }
+    let normalized = TorrentLabelUtility.normalizeList(rawLabels)
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !normalized.isEmpty, !uniqueTargets.isEmpty else { return }
+
+    let updates = groupedLabelUpdates(for: uniqueTargets) { torrent in
+      TorrentLabelUtility.merging(existing: torrent.labels, adding: normalized)
+    }
+    guard !updates.isEmpty else {
+      showNotice("Selected torrents already have those labels", style: .info)
+      return
+    }
+
+    let labelSummary = normalized.joined(separator: ", ")
+    let successMessage =
+      uniqueTargets.count == 1
+      ? "Added label \(labelSummary) to \(uniqueTargets[0].name)"
+      : "Added label \(labelSummary) to \(uniqueTargets.count) torrents"
+    await applyGroupedLabelUpdates(updates, successMessage: successMessage)
+  }
+
+  func removeLabel(_ label: String, from targets: [Torrent]) async {
+    guard ensureLabelsSupported() else { return }
+    guard let normalized = TorrentLabelUtility.normalizeSingleLabel(label) else { return }
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+
+    let updates = groupedLabelUpdates(for: uniqueTargets) { torrent in
+      TorrentLabelUtility.removing(normalized, from: torrent.labels)
+    }
+    guard !updates.isEmpty else { return }
+
+    let successMessage =
+      uniqueTargets.count == 1
+      ? "Removed label \(normalized) from \(uniqueTargets[0].name)"
+      : "Removed label \(normalized) from \(uniqueTargets.count) torrents"
+    await applyGroupedLabelUpdates(updates, successMessage: successMessage)
+  }
+
+  func toggleLabel(_ label: String, for targets: [Torrent]) async {
+    guard ensureLabelsSupported() else { return }
+    guard let normalized = TorrentLabelUtility.normalizeSingleLabel(label) else { return }
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+
+    if labelMembership(normalized, in: uniqueTargets) == .all {
+      await removeLabel(normalized, from: uniqueTargets)
     } else {
-      Task { await removeTorrent(torrent, deleteLocalData: false) }
+      await addLabels([normalized], to: uniqueTargets)
+    }
+  }
+
+  func setLabels(_ rawLabels: [String], for targets: [Torrent]) async {
+    guard ensureLabelsSupported() else { return }
+    let normalized = TorrentLabelUtility.normalizeList(rawLabels)
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+
+    do {
+      try await client.setTorrentLabels(ids: uniqueTargets.map(\.id), labels: normalized)
+      if normalized.isEmpty {
+        let noun =
+          uniqueTargets.count == 1 ? uniqueTargets[0].name : "\(uniqueTargets.count) torrents"
+        showNotice("Cleared labels on \(noun)", style: .info)
+      } else if uniqueTargets.count == 1 {
+        showNotice("Updated labels for \(uniqueTargets[0].name)", style: .success)
+      } else {
+        showNotice("Updated labels for \(uniqueTargets.count) torrents", style: .success)
+      }
+      await refresh(forceSessionFetch: false)
+    } catch {
+      showNotice("Could not update labels: \(error.localizedDescription)", style: .error)
+    }
+  }
+
+  func clearLabels(for targets: [Torrent]) async {
+    guard ensureLabelsSupported() else { return }
+    let withLabels = deduplicatedTorrents(targets).filter { !$0.labels.isEmpty }
+    guard !withLabels.isEmpty else { return }
+    await setLabels([], for: withLabels)
+  }
+
+  func requestRemoveTorrent(_ torrent: Torrent) {
+    requestRemoveTorrents([torrent])
+  }
+
+  func requestRemoveTorrents(_ targets: [Torrent]) {
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    let requiresWarning = uniqueTargets.contains {
+      hitAndRunEvaluation(for: $0).requiresRemovalWarning
+    }
+    if confirmBeforeDelete || requiresWarning {
+      pendingRemoval = PendingRemovalRequest(torrents: uniqueTargets)
+    } else {
+      Task { await removeTorrents(uniqueTargets, deleteLocalData: false) }
     }
   }
 
   func removeTorrent(_ torrent: Torrent, deleteLocalData: Bool) async {
+    await removeTorrents([torrent], deleteLocalData: deleteLocalData)
+  }
+
+  func removeTorrents(_ targets: [Torrent], deleteLocalData: Bool) async {
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    let ids = uniqueTargets.map(\.id)
+    let idSet = Set(ids)
+
     do {
-      try await client.removeTorrents(ids: [torrent.id], deleteLocalData: deleteLocalData)
-      if selectedTorrentID == torrent.id {
-        selectedTorrentID = nil
-        selectedTorrentPeers = []
+      try await client.removeTorrents(ids: ids, deleteLocalData: deleteLocalData)
+      selectedTorrentIDs.subtract(idSet)
+      if let anchor = selectionAnchorID, idSet.contains(anchor) {
+        selectionAnchorID =
+          filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
       }
       let suffix = deleteLocalData ? " and local files" : ""
-      showNotice("Removed \(torrent.name)\(suffix)", style: .info)
+      if uniqueTargets.count == 1, let first = uniqueTargets.first {
+        showNotice("Removed \(first.name)\(suffix)", style: .info)
+      } else {
+        showNotice("Removed \(uniqueTargets.count) torrents\(suffix)", style: .info)
+      }
       await refresh(forceSessionFetch: false)
     } catch {
       showNotice("Failed to remove torrent: \(error.localizedDescription)", style: .error)
@@ -983,34 +1434,135 @@ final class AppState {
     }
   }
 
-  func addTorrent(metainfoBase64: String, downloadDir: String?, paused: Bool) async throws
-    -> AddTorrentResult
-  {
+  func addTorrent(
+    metainfoBase64: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String] = []
+  ) async throws -> AddTorrentResult {
+    let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
+    let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
     let result = try await client.addTorrent(
-      metainfoBase64: metainfoBase64, downloadDir: downloadDir, paused: paused)
-    if result.isDuplicate {
-      showNotice("Already in daemon: \(result.name)", style: .warning)
-    } else {
-      showNotice("Added \(result.name)", style: .success)
-    }
-    await refresh(forceSessionFetch: false)
-    selectedTorrentID = result.id
+      metainfoBase64: metainfoBase64,
+      downloadDir: downloadDir,
+      paused: paused,
+      labels: addLabels
+    )
+    await finalizeAddedTorrent(result, pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels)
     return result
   }
 
-  func addTorrent(filenameOrMagnet: String, downloadDir: String?, paused: Bool) async throws
-    -> AddTorrentResult
-  {
+  func addTorrent(
+    filenameOrMagnet: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String] = []
+  ) async throws -> AddTorrentResult {
+    let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
+    let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
     let result = try await client.addTorrent(
-      filenameOrMagnet: filenameOrMagnet, downloadDir: downloadDir, paused: paused)
+      filenameOrMagnet: filenameOrMagnet,
+      downloadDir: downloadDir,
+      paused: paused,
+      labels: addLabels
+    )
+    await finalizeAddedTorrent(result, pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels)
+    return result
+  }
+
+  private func finalizeAddedTorrent(_ result: AddTorrentResult, pendingLabels: [String]) async {
     if result.isDuplicate {
       showNotice("Already in daemon: \(result.name)", style: .warning)
+    } else if !pendingLabels.isEmpty {
+      do {
+        try await client.setTorrentLabels(ids: [result.id], labels: pendingLabels)
+        showNotice("Added \(result.name)", style: .success)
+      } catch {
+        let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        showNotice("Added \(result.name), but failed to assign labels: \(detail)", style: .warning)
+      }
     } else {
       showNotice("Added \(result.name)", style: .success)
     }
     await refresh(forceSessionFetch: false)
-    selectedTorrentID = result.id
+    selectSingleTorrent(result.id)
+  }
+
+  private func ensureLabelsSupported() -> Bool {
+    guard supportsLabels else {
+      showNotice("Torrent labels require Transmission 3.0+ (RPC v16+)", style: .warning)
+      return false
+    }
+    return true
+  }
+
+  private func deduplicatedTorrents(_ targets: [Torrent]) -> [Torrent] {
+    var seen = Set<Int>()
+    var result: [Torrent] = []
+    for torrent in targets where seen.insert(torrent.id).inserted {
+      result.append(torrent)
+    }
     return result
+  }
+
+  private func groupedLabelUpdates(
+    for targets: [Torrent],
+    transform: (Torrent) -> [String]
+  ) -> [(labels: [String], ids: [Int])] {
+    var order: [[String]] = []
+    var grouped: [[String]: [Int]] = [:]
+    for torrent in targets {
+      let updated = transform(torrent)
+      guard updated != torrent.labels else { continue }
+      if grouped[updated] == nil {
+        order.append(updated)
+        grouped[updated] = [torrent.id]
+      } else {
+        grouped[updated]?.append(torrent.id)
+      }
+    }
+    return order.compactMap { labels in
+      guard let ids = grouped[labels], !ids.isEmpty else { return nil }
+      return (labels: labels, ids: ids)
+    }
+  }
+
+  private func applyGroupedLabelUpdates(
+    _ updates: [(labels: [String], ids: [Int])],
+    successMessage: String
+  ) async {
+    var firstError: Error?
+    var succeededGroups = 0
+    var failedGroups = 0
+    for group in updates {
+      do {
+        try await client.setTorrentLabels(ids: group.ids, labels: group.labels)
+        succeededGroups += 1
+      } catch {
+        failedGroups += 1
+        if firstError == nil {
+          firstError = error
+        }
+      }
+    }
+
+    if let firstError {
+      let detail =
+        (firstError as? LocalizedError)?.errorDescription ?? firstError.localizedDescription
+      if succeededGroups > 0 {
+        showNotice(
+          "Updated \(succeededGroups)/\(updates.count) label groups; \(failedGroups) failed: "
+            + "\(detail)",
+          style: .warning
+        )
+      } else {
+        showNotice("Could not update labels: \(detail)", style: .error)
+      }
+    } else {
+      showNotice(successMessage, style: .success)
+    }
+
+    await refresh(forceSessionFetch: false)
   }
 
   // MARK: - Drag & Drop / External Open

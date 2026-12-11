@@ -1,0 +1,316 @@
+import SwiftUI
+
+enum LabelPalette {
+  private static let colors: [Color] = [
+    .blue,
+    .purple,
+    .teal,
+    .indigo,
+    .pink,
+    .orange,
+    .mint,
+    .cyan,
+  ]
+
+  static func tint(for label: String) -> Color {
+    let index = TorrentLabelUtility.stableColorIndex(for: label, paletteCount: colors.count)
+    return colors[index]
+  }
+}
+
+struct TorrentLabelChip: View {
+  let label: String
+  var suffix: String?
+  var compact: Bool = true
+  var onRemove: (() -> Void)?
+
+  var body: some View {
+    let tint = LabelPalette.tint(for: label)
+    HStack(spacing: 3.5) {
+      Image(systemName: "tag.fill")
+        .font(.system(size: compact ? 8 : 9, weight: .semibold))
+      Text(suffix.map { "\(label) \($0)" } ?? label)
+        .font(.system(size: compact ? 10 : 11, weight: .medium))
+        .lineLimit(1)
+
+      if let onRemove {
+        Button(action: onRemove) {
+          Image(systemName: "xmark")
+            .font(.system(size: 8, weight: .bold))
+        }
+        .buttonStyle(.plain)
+        .help("Remove label \(label)")
+      }
+    }
+    .foregroundStyle(tint)
+    .padding(.horizontal, compact ? 6 : 7.5)
+    .padding(.vertical, compact ? 2 : 3)
+    .background(Capsule().fill(tint.opacity(0.12)))
+    .overlay(Capsule().strokeBorder(tint.opacity(0.25), lineWidth: 0.5))
+  }
+}
+
+struct LabelAssignmentSheet: View {
+  @Environment(AppState.self) private var appState
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var newLabelInput: String = ""
+  @State private var isUpdating: Bool = false
+
+  private var targets: [Torrent] {
+    appState.labelEditorTargetTorrents
+  }
+
+  private var allCandidateLabels: [String] {
+    var combined = appState.knownLabels
+    for torrent in targets {
+      combined.append(contentsOf: torrent.labels)
+    }
+    return TorrentLabelUtility.normalizeList(combined).sorted {
+      $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+    }
+  }
+
+  private var quickSuggestions: [String] {
+    let existingKeys = Set(allCandidateLabels.map { $0.lowercased() })
+    return TorrentLabelUtility.suggestedLabels.filter { !existingKeys.contains($0.lowercased()) }
+  }
+
+  private var anyTargetHasLabels: Bool {
+    targets.contains { !$0.labels.isEmpty }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(alignment: .top, spacing: 10) {
+        Image(systemName: "tag.circle.fill")
+          .font(.system(size: 26))
+          .foregroundStyle(Color.accentColor)
+
+        VStack(alignment: .leading, spacing: 2) {
+          Text(targets.count == 1 ? "Manage Labels" : "Assign Labels (\(targets.count) Torrents)")
+            .font(.headline)
+
+          if targets.count == 1, let first = targets.first {
+            Text(first.name)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+          } else {
+            Text("Toggle labels below or enter new comma-separated labels.")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        }
+
+        Spacer()
+      }
+
+      if !appState.supportsLabels {
+        HStack(alignment: .top, spacing: 7) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange)
+          Text(
+            "Connected daemon reports RPC v\(appState.sessionConfig?.rpcVersion ?? 0). "
+              + "Torrent labels require Transmission 3.0+ (RPC v16+)."
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
+      }
+
+      // Add new labels
+      VStack(alignment: .leading, spacing: 6) {
+        Text("Add New Label(s)")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+
+        HStack(spacing: 8) {
+          TextField("e.g. Movies, Cross-Seed, 4K", text: $newLabelInput)
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: 12.5))
+            .disabled(!appState.supportsLabels || isUpdating || targets.isEmpty)
+            .onSubmit {
+              Task { await submitNewLabels() }
+            }
+
+          Button("Add") {
+            Task { await submitNewLabels() }
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(
+            !appState.supportsLabels
+              || isUpdating
+              || targets.isEmpty
+              || TorrentLabelUtility.parseInput(newLabelInput).isEmpty
+          )
+        }
+      }
+
+      // Existing labels with tri-state toggle
+      if !allCandidateLabels.isEmpty {
+        VStack(alignment: .leading, spacing: 6) {
+          Text("Labels")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+
+          ScrollView {
+            VStack(spacing: 5) {
+              ForEach(allCandidateLabels, id: \.self) { label in
+                labelToggleRow(label)
+              }
+            }
+          }
+          .frame(maxHeight: 190)
+        }
+      }
+
+      // Quick suggestions for common PT categories
+      if !quickSuggestions.isEmpty {
+        VStack(alignment: .leading, spacing: 6) {
+          Text("Quick Suggestions")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+              ForEach(quickSuggestions, id: \.self) { suggestion in
+                Button {
+                  Task { await addSingleLabel(suggestion) }
+                } label: {
+                  HStack(spacing: 3) {
+                    Image(systemName: "plus")
+                      .font(.system(size: 9, weight: .bold))
+                    Text(suggestion)
+                      .font(.caption)
+                  }
+                  .padding(.horizontal, 8)
+                  .padding(.vertical, 4)
+                  .background(Capsule().fill(Color.primary.opacity(0.06)))
+                  .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(!appState.supportsLabels || isUpdating || targets.isEmpty)
+              }
+            }
+          }
+        }
+      }
+
+      Divider()
+
+      HStack {
+        if anyTargetHasLabels {
+          Button("Clear All Labels", role: .destructive) {
+            Task {
+              isUpdating = true
+              defer { isUpdating = false }
+              await appState.clearLabels(for: targets)
+            }
+          }
+          .buttonStyle(.bordered)
+          .disabled(!appState.supportsLabels || isUpdating)
+        }
+
+        Spacer()
+
+        if isUpdating {
+          ProgressView()
+            .controlSize(.small)
+            .padding(.trailing, 4)
+        }
+
+        Button("Done") {
+          closeSheet()
+        }
+        .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.cancelAction)
+      }
+    }
+    .padding(20)
+    .frame(width: 430)
+  }
+
+  private func labelToggleRow(_ label: String) -> some View {
+    let membership = appState.labelMembership(label, in: targets)
+    let tint = LabelPalette.tint(for: label)
+    let iconName: String
+    switch membership {
+    case .all:
+      iconName = "checkmark.square.fill"
+    case .partial:
+      iconName = "minus.square.fill"
+    case .none:
+      iconName = "square"
+    }
+
+    return Button {
+      Task {
+        isUpdating = true
+        defer { isUpdating = false }
+        await appState.toggleLabel(label, for: targets)
+      }
+    } label: {
+      HStack(spacing: 8) {
+        Image(systemName: iconName)
+          .font(.system(size: 13.5))
+          .foregroundStyle(membership == .none ? Color.secondary : Color.accentColor)
+
+        Image(systemName: "tag.fill")
+          .font(.system(size: 10.5))
+          .foregroundStyle(tint)
+
+        Text(label)
+          .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(.primary)
+
+        Spacer()
+
+        if membership == .partial {
+          Text("Mixed")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        } else if membership == .all {
+          Text("Applied")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+      }
+      .padding(.horizontal, 9)
+      .padding(.vertical, 6)
+      .background(
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+          .fill(Color(nsColor: .controlBackgroundColor))
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(!appState.supportsLabels || isUpdating || targets.isEmpty)
+  }
+
+  private func submitNewLabels() async {
+    let parsed = TorrentLabelUtility.parseInput(newLabelInput)
+    guard !parsed.isEmpty, !targets.isEmpty else { return }
+    isUpdating = true
+    defer { isUpdating = false }
+    await appState.addLabels(parsed, to: targets)
+    newLabelInput = ""
+  }
+
+  private func addSingleLabel(_ label: String) async {
+    guard !targets.isEmpty else { return }
+    isUpdating = true
+    defer { isUpdating = false }
+    await appState.addLabels([label], to: targets)
+  }
+
+  private func closeSheet() {
+    appState.isLabelEditorPresented = false
+    appState.labelEditorTargetIDs = []
+    dismiss()
+  }
+}
