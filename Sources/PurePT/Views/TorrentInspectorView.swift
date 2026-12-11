@@ -20,6 +20,7 @@ struct TorrentInspectorView: View {
   @Environment(AppState.self) private var appState
   @State private var selectedTab: InspectorTab = .overview
   @State private var savePathFreeSpace: FreeSpaceResult?
+  @State private var loadedFreeSpaceQueryPath: String?
   @State private var isLoadingFreeSpace: Bool = false
 
   var body: some View {
@@ -630,23 +631,41 @@ struct TorrentInspectorView: View {
     let trimmedPath = torrent.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
     guard appState.connectionState.isConnected, !trimmedPath.isEmpty else {
       savePathFreeSpace = nil
+      loadedFreeSpaceQueryPath = nil
       isLoadingFreeSpace = false
       return
     }
 
-    if savePathFreeSpace?.path != trimmedPath {
+    if loadedFreeSpaceQueryPath != trimmedPath {
       savePathFreeSpace = nil
+      loadedFreeSpaceQueryPath = nil
     }
-    isLoadingFreeSpace = true
+    isLoadingFreeSpace = savePathFreeSpace == nil
 
+    await fetchFreeSpaceSnapshot(for: trimmedPath)
+
+    while !Task.isCancelled {
+      try? await Task.sleep(nanoseconds: 15_000_000_000)
+      guard !Task.isCancelled, appState.connectionState.isConnected else { return }
+      let hasActiveDownload =
+        (appState.selectedTorrent?.leftUntilDone ?? 0) > 0 || appState.totalDownloadSpeed > 0
+      if hasActiveDownload {
+        await fetchFreeSpaceSnapshot(for: trimmedPath)
+      }
+    }
+  }
+
+  private func fetchFreeSpaceSnapshot(for trimmedPath: String) async {
     do {
       let result = try await appState.getFreeSpace(path: trimmedPath)
       guard !Task.isCancelled else { return }
       savePathFreeSpace = result.hasKnownFreeSpace ? result : nil
+      loadedFreeSpaceQueryPath = result.hasKnownFreeSpace ? trimmedPath : nil
       isLoadingFreeSpace = false
     } catch {
       guard !Task.isCancelled else { return }
       savePathFreeSpace = nil
+      loadedFreeSpaceQueryPath = nil
       isLoadingFreeSpace = false
     }
   }

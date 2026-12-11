@@ -447,12 +447,13 @@ struct TransmissionRPCClientTests {
     #expect(!TorrentFilter.errors.matches(pausedClean))
   }
 
-  @Test("port-test sends expected payload and parses open and closed responses")
+  @Test("port-test sends expected payload and parses open, closed, and malformed responses")
   func testPortTestOpenAndClosedResponses() async throws {
     let payloads = [
       Data(#"{"result":"success","arguments":{"port-is-open":true}}"#.utf8),
       Data(#"{"result":"success","arguments":{"port-is-open":false}}"#.utf8),
       Data(#"{"result":"success","arguments":{"port_is_open":true}}"#.utf8),
+      Data(#"{"result":"success","arguments":{}}"#.utf8),
     ]
 
     let transport = MockRPCTransport { request, callIndex in
@@ -470,10 +471,17 @@ struct TransmissionRPCClientTests {
     #expect(first)
     #expect(!second)
     #expect(third)
-    #expect(transport.requests.count == 3)
+
+    do {
+      _ = try await client.portTest()
+      Issue.record("Expected decodingError when port-is-open key is missing")
+    } catch let TransmissionRPCError.decodingError(detail) {
+      #expect(detail.contains("port-test"))
+    }
+    #expect(transport.requests.count == 4)
   }
 
-  @Test("free-space parses Transmission 4.x and 3.x payloads and validates path")
+  @Test("free-space parses Transmission 4.x, 3.x, and alternate key payloads and validates path")
   func testGetFreeSpacePayloadsAndValidation() async throws {
     let v4JSON = Data(
       """
@@ -498,6 +506,17 @@ struct TransmissionRPCClientTests {
       }
       """.utf8
     )
+    let alternateKeysJSON = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "size_bytes": 107374182400,
+          "total-size": 500107862016
+        }
+      }
+      """.utf8
+    )
 
     let transport = MockRPCTransport { request, callIndex in
       let body =
@@ -508,8 +527,12 @@ struct TransmissionRPCClientTests {
         #expect(args?["path"] as? String == "/Volumes/PT/Movies")
         return (v4JSON, try Self.makeHTTPResponse(statusCode: 200))
       }
-      #expect(args?["path"] as? String == "/Volumes/PT/Archive")
-      return (v3JSON, try Self.makeHTTPResponse(statusCode: 200))
+      if callIndex == 1 {
+        #expect(args?["path"] as? String == "/Volumes/PT/Archive")
+        return (v3JSON, try Self.makeHTTPResponse(statusCode: 200))
+      }
+      #expect(args?["path"] as? String == "/Volumes/PT/TV")
+      return (alternateKeysJSON, try Self.makeHTTPResponse(statusCode: 200))
     }
 
     let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
@@ -525,10 +548,15 @@ struct TransmissionRPCClientTests {
     #expect(v3Space.sizeBytes == 53_687_091_200)
     #expect(v3Space.totalSize == nil)
 
-    await #expect(throws: TransmissionRPCError.rpcError(result: "Path cannot be empty.")) {
+    let altSpace = try await client.getFreeSpace(path: "/Volumes/PT/TV")
+    #expect(altSpace.path == "/Volumes/PT/TV")
+    #expect(altSpace.sizeBytes == 107_374_182_400)
+    #expect(altSpace.totalSize == 500_107_862_016)
+
+    await #expect(throws: TransmissionRPCError.invalidArgument("Path cannot be empty.")) {
       _ = try await client.getFreeSpace(path: "   ")
     }
-    #expect(transport.requests.count == 2)
+    #expect(transport.requests.count == 3)
   }
 
   @Test("FreeSpaceResult computes sufficiency and shortfall accurately")

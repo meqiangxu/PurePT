@@ -57,10 +57,7 @@ struct PortStatusBadge: View {
     case .open:
       return "\(portLabel) · Open"
     case .closed:
-      if let peerPort {
-        return "Port \(peerPort) · Closed"
-      }
-      return "Port Closed"
+      return "\(portLabel) · Closed"
     case .testing:
       return "\(portLabel) · Testing…"
     case .unknown:
@@ -104,26 +101,28 @@ struct PortStatusBadge: View {
   }
 
   private var tooltipText: String {
-    let portNumber = peerPort ?? 51413
+    let targetPort = peerPort.map { "incoming peer port \($0)" } ?? "the incoming peer port"
+    let capitalizedPort = peerPort.map { "Incoming peer port \($0)" } ?? "Incoming peer port"
+    let routerPort = peerPort.map { "TCP/UDP port \($0)" } ?? "your configured TCP/UDP peer port"
     let base: String
     switch reachability {
     case .open:
       base =
-        "Incoming peer port \(portNumber) is reachable from the internet (Connectable: Yes). "
+        "\(capitalizedPort) is reachable from the internet (Connectable: Yes). "
         + "Remote peers can connect directly to help build seeding ratio."
     case .closed:
       base =
-        "Incoming peer port \(portNumber) is unreachable from outside (Connectable: No). "
-        + "Forward TCP/UDP port \(portNumber) on your router, enable UPnP/NAT-PMP, or check for "
+        "\(capitalizedPort) is unreachable from outside (Connectable: No). "
+        + "Forward \(routerPort) on your router, enable UPnP/NAT-PMP, or check for "
         + "double-NAT / CGNAT."
     case .testing:
-      base = "Testing external reachability of incoming peer port \(portNumber)…"
+      base = "Testing external reachability of \(targetPort)…"
     case .unknown:
       base =
-        "Click Test Port to verify whether incoming peer port \(portNumber) is reachable from "
-        + "external peers."
+        "External reachability of \(targetPort) has not been verified yet. "
+        + "PurePT checks automatically on connect, or click Test Port to check now."
     case .failed(let reason):
-      base = "Could not verify port \(portNumber) reachability: \(reason)"
+      base = "Could not verify reachability of \(targetPort): \(reason)"
     }
 
     guard let lastTestedAt else { return base }

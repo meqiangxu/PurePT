@@ -212,7 +212,7 @@ struct AddTorrentResult: Hashable, Sendable {
   let isDuplicate: Bool
 }
 
-struct FreeSpaceResult: Codable, Hashable, Sendable {
+struct FreeSpaceResult: Decodable, Hashable, Sendable {
   let path: String
   let sizeBytes: Int64
   let totalSize: Int64?
@@ -246,13 +246,6 @@ struct FreeSpaceResult: Codable, Hashable, Sendable {
       try c.decodeIfPresent(Int64.self, forKey: .totalSize)
       ?? c.decodeIfPresent(Int64.self, forKey: .totalSizeHyphen)
     self.init(path: decodedPath, sizeBytes: decodedSize, totalSize: rawTotal)
-  }
-
-  func encode(to encoder: Encoder) throws {
-    var c = encoder.container(keyedBy: CodingKeys.self)
-    try c.encode(path, forKey: .path)
-    try c.encode(sizeBytes, forKey: .sizeBytes)
-    try c.encodeIfPresent(totalSize, forKey: .totalSize)
   }
 
   var hasKnownFreeSpace: Bool {

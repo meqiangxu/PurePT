@@ -467,12 +467,13 @@ struct AddTorrentSheet: View {
 
     let shouldDebounce = hasCompletedInitialSpaceProbe
     hasCompletedInitialSpaceProbe = true
-    freeSpaceState = .checking
 
     if shouldDebounce {
       try? await Task.sleep(nanoseconds: 300_000_000)
       guard !Task.isCancelled else { return }
     }
+
+    freeSpaceState = .checking
 
     do {
       let result = try await appState.getFreeSpace(path: key.path)

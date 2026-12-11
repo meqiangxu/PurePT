@@ -112,7 +112,7 @@ final class AppState {
 
   var selectedProfileID: UUID {
     didSet {
-      UserDefaults.standard.set(selectedProfileID.uuidString, forKey: Keys.selectedProfileID)
+      userDefaults.set(selectedProfileID.uuidString, forKey: Keys.selectedProfileID)
     }
   }
 
@@ -123,19 +123,19 @@ final class AppState {
         pollingInterval = clamped
         return
       }
-      UserDefaults.standard.set(pollingInterval, forKey: Keys.pollingInterval)
+      userDefaults.set(pollingInterval, forKey: Keys.pollingInterval)
     }
   }
 
   var pausePollingInBackground: Bool {
     didSet {
-      UserDefaults.standard.set(pausePollingInBackground, forKey: Keys.pausePollingInBackground)
+      userDefaults.set(pausePollingInBackground, forKey: Keys.pausePollingInBackground)
     }
   }
 
   var ptSafeModeEnabled: Bool {
     didSet {
-      UserDefaults.standard.set(ptSafeModeEnabled, forKey: Keys.ptSafeModeEnabled)
+      userDefaults.set(ptSafeModeEnabled, forKey: Keys.ptSafeModeEnabled)
       if ptSafeModeEnabled && connectionState.isConnected {
         Task { await enforcePTSafeModeIfNeeded(announceIfChanged: true) }
       }
@@ -144,7 +144,7 @@ final class AppState {
 
   var confirmBeforeDelete: Bool {
     didSet {
-      UserDefaults.standard.set(confirmBeforeDelete, forKey: Keys.confirmBeforeDelete)
+      userDefaults.set(confirmBeforeDelete, forKey: Keys.confirmBeforeDelete)
     }
   }
 
@@ -192,6 +192,7 @@ final class AppState {
 
   // MARK: - Private Infrastructure
   private let client: TransmissionRPCClient
+  private let userDefaults: UserDefaults
   private var pollingTask: Task<Void, Never>?
   private var portTestTask: Task<Void, Never>?
   private var noticeDismissTask: Task<Void, Never>?
@@ -199,6 +200,7 @@ final class AppState {
   private var pollTickCount: Int = 0
   private var portTestGeneration: Int = 0
   private var lastTestedPeerPort: Int?
+  private var nonTestingPortReachability: PortReachability = .unknown
   private var activeObservers: [NSObjectProtocol] = []
 
   private enum Keys {
@@ -210,12 +212,25 @@ final class AppState {
     static let confirmBeforeDelete = "PurePT.confirmBeforeDelete"
   }
 
-  init() {
-    let loadedProfiles = Self.loadProfiles()
+  init(
+    profiles: [ServerProfile]? = nil,
+    selectedProfileID: UUID? = nil,
+    transport: (any RPCTransport)? = nil,
+    userDefaults: UserDefaults = .standard,
+    autoStartPolling: Bool = true
+  ) {
+    self.userDefaults = userDefaults
+    let loadedProfiles =
+      if let profiles, !profiles.isEmpty {
+        profiles
+      } else {
+        Self.loadProfiles(from: userDefaults)
+      }
     self.profiles = loadedProfiles
 
-    let savedID = UserDefaults.standard.string(forKey: Keys.selectedProfileID).flatMap(
-      UUID.init(uuidString:))
+    let savedID =
+      selectedProfileID
+      ?? userDefaults.string(forKey: Keys.selectedProfileID).flatMap(UUID.init(uuidString:))
     let resolvedProfileID: UUID
     if let savedID, loadedProfiles.contains(where: { $0.id == savedID }) {
       resolvedProfileID = savedID
@@ -224,23 +239,29 @@ final class AppState {
     }
     self.selectedProfileID = resolvedProfileID
 
-    let storedInterval = UserDefaults.standard.object(forKey: Keys.pollingInterval) as? Double
+    let storedInterval = userDefaults.object(forKey: Keys.pollingInterval) as? Double
     self.pollingInterval = storedInterval ?? 1.5
 
     self.pausePollingInBackground =
-      UserDefaults.standard.object(forKey: Keys.pausePollingInBackground) as? Bool ?? false
+      userDefaults.object(forKey: Keys.pausePollingInBackground) as? Bool ?? false
     self.ptSafeModeEnabled =
-      UserDefaults.standard.object(forKey: Keys.ptSafeModeEnabled) as? Bool ?? true
+      userDefaults.object(forKey: Keys.ptSafeModeEnabled) as? Bool ?? true
     self.confirmBeforeDelete =
-      UserDefaults.standard.object(forKey: Keys.confirmBeforeDelete) as? Bool ?? true
+      userDefaults.object(forKey: Keys.confirmBeforeDelete) as? Bool ?? true
 
     let activeProfile =
       loadedProfiles.first(where: { $0.id == resolvedProfileID }) ?? loadedProfiles[0]
-    self.client = TransmissionRPCClient(profile: activeProfile)
+    if let transport {
+      self.client = TransmissionRPCClient(profile: activeProfile, transport: transport)
+    } else {
+      self.client = TransmissionRPCClient(profile: activeProfile)
+    }
 
-    installApplicationLifecycleObservers()
-    startPolling()
-    Task { await checkLocalDaemonStatus() }
+    if autoStartPolling {
+      installApplicationLifecycleObservers()
+      startPolling()
+      Task { await checkLocalDaemonStatus() }
+    }
   }
 
   // MARK: - Computed Properties
@@ -401,8 +422,7 @@ final class AppState {
   func stopPolling() {
     pollingTask?.cancel()
     pollingTask = nil
-    portTestTask?.cancel()
-    portTestTask = nil
+    cancelInFlightPortTest()
   }
 
   func refreshNow() {
@@ -573,31 +593,63 @@ final class AppState {
   }
 
   func getFreeSpace(path: String) async throws -> FreeSpaceResult {
-    try await client.getFreeSpace(path: path)
+    let epoch = connectionEpoch
+    let result = try await client.getFreeSpace(path: path)
+    guard epoch == connectionEpoch else {
+      throw CancellationError()
+    }
+    return result
   }
 
   private func performPortReachabilityCheck(generation: Int) async {
     let epoch = connectionEpoch
+    guard !Task.isCancelled,
+      epoch == connectionEpoch,
+      generation == portTestGeneration,
+      connectionState.isConnected
+    else {
+      return
+    }
+
     let checkedPort = sessionConfig?.peerPort
     portReachability = .testing
+    defer {
+      if generation == portTestGeneration {
+        portTestTask = nil
+        if portReachability.isTesting {
+          portReachability = nonTestingPortReachability
+        }
+      }
+    }
 
     do {
       let isOpen = try await client.portTest()
       guard !Task.isCancelled, epoch == connectionEpoch, generation == portTestGeneration else {
         return
       }
-      lastTestedPeerPort = sessionConfig?.peerPort ?? checkedPort
+      let resolved: PortReachability = isOpen ? .open : .closed
+      lastTestedPeerPort = checkedPort
       lastPortTestedAt = Date()
-      portReachability = isOpen ? .open : .closed
-      portTestTask = nil
+      nonTestingPortReachability = resolved
+      portReachability = resolved
     } catch {
       guard !Task.isCancelled, epoch == connectionEpoch, generation == portTestGeneration else {
         return
       }
-      lastTestedPeerPort = sessionConfig?.peerPort ?? checkedPort
       let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-      portReachability = .failed(message)
-      portTestTask = nil
+      let resolved: PortReachability = .failed(message)
+      lastTestedPeerPort = checkedPort
+      nonTestingPortReachability = resolved
+      portReachability = resolved
+    }
+  }
+
+  private func cancelInFlightPortTest() {
+    portTestTask?.cancel()
+    portTestTask = nil
+    portTestGeneration += 1
+    if portReachability.isTesting {
+      portReachability = nonTestingPortReachability
     }
   }
 
@@ -605,6 +657,7 @@ final class AppState {
     portTestTask?.cancel()
     portTestTask = nil
     portTestGeneration += 1
+    nonTestingPortReachability = .unknown
     portReachability = .unknown
     lastPortTestedAt = nil
     lastTestedPeerPort = nil
@@ -879,8 +932,8 @@ final class AppState {
 
   // MARK: - Persistence & Lifecycle Helpers
 
-  private static func loadProfiles() -> [ServerProfile] {
-    guard let data = UserDefaults.standard.data(forKey: Keys.profiles),
+  private static func loadProfiles(from userDefaults: UserDefaults) -> [ServerProfile] {
+    guard let data = userDefaults.data(forKey: Keys.profiles),
       let decoded = try? JSONDecoder().decode([ServerProfile].self, from: data),
       !decoded.isEmpty
     else {
@@ -891,7 +944,7 @@ final class AppState {
 
   private func persistProfiles() {
     if let data = try? JSONEncoder().encode(profiles) {
-      UserDefaults.standard.set(data, forKey: Keys.profiles)
+      userDefaults.set(data, forKey: Keys.profiles)
     }
   }
 

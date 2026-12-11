@@ -8,6 +8,7 @@ extension URLSession: RPCTransport {}
 
 enum TransmissionRPCError: LocalizedError, Equatable, Sendable {
   case invalidURL(String)
+  case invalidArgument(String)
   case unauthorized
   case forbidden
   case missingSessionID
@@ -20,6 +21,8 @@ enum TransmissionRPCError: LocalizedError, Equatable, Sendable {
     switch self {
     case .invalidURL(let address):
       return "Invalid RPC URL for \(address)."
+    case .invalidArgument(let detail):
+      return detail
     case .unauthorized:
       return "Authentication failed (HTTP 401). Check your RPC username and password in Settings."
     case .forbidden:
@@ -146,7 +149,7 @@ actor TransmissionRPCClient {
   func getFreeSpace(path: String) async throws -> FreeSpaceResult {
     let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
-      throw TransmissionRPCError.rpcError(result: "Path cannot be empty.")
+      throw TransmissionRPCError.invalidArgument("Path cannot be empty.")
     }
     let result = try await send(
       method: "free-space",
