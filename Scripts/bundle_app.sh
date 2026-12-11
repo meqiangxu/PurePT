@@ -37,7 +37,7 @@ build_release_binary() {
   local bin_dir
   mkdir -p "${BUILD_DIR}"
 
-  if (cd "${PROJECT_DIR}" && swift build -c release 2>"${BUILD_DIR}/swift-build.log"); then
+  if (cd "${PROJECT_DIR}" && swift build -c release >&2 2>"${BUILD_DIR}/swift-build.log"); then
     bin_dir="$(cd "${PROJECT_DIR}" && swift build -c release --show-bin-path)"
     echo "${bin_dir}/${APP_NAME}"
     return 0
