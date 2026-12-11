@@ -133,6 +133,33 @@ actor TransmissionRPCClient {
       method: "session-stats", arguments: EmptyArguments(), responseType: SessionStats.self)
   }
 
+  func portTest() async throws -> Bool {
+    let response = try await send(
+      method: "port-test",
+      arguments: EmptyArguments(),
+      responseType: PortTestResponse.self,
+      timeout: 20
+    )
+    return response.portIsOpen
+  }
+
+  func getFreeSpace(path: String) async throws -> FreeSpaceResult {
+    let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw TransmissionRPCError.rpcError(result: "Path cannot be empty.")
+    }
+    let result = try await send(
+      method: "free-space",
+      arguments: FreeSpaceArguments(path: trimmed),
+      responseType: FreeSpaceResult.self
+    )
+    if result.path.isEmpty {
+      return FreeSpaceResult(
+        path: trimmed, sizeBytes: result.sizeBytes, totalSize: result.totalSize)
+    }
+    return result
+  }
+
   // MARK: - Torrent Methods
 
   func getTorrents(ids: [Int]? = nil, includePeers: Bool = false) async throws -> [Torrent] {
@@ -365,6 +392,36 @@ private struct RPCResponseEnvelope<Arguments: Decodable>: Decodable {
 
 private struct EmptyArguments: Encodable {}
 private struct EmptyResponse: Decodable {}
+
+private struct PortTestResponse: Decodable {
+  let portIsOpen: Bool
+
+  private enum CodingKeys: String, CodingKey {
+    case portIsOpen = "port-is-open"
+    case portIsOpenSnake = "port_is_open"
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    if let open = try c.decodeIfPresent(Bool.self, forKey: .portIsOpen) {
+      self.portIsOpen = open
+    } else if let open = try c.decodeIfPresent(Bool.self, forKey: .portIsOpenSnake) {
+      self.portIsOpen = open
+    } else {
+      throw DecodingError.keyNotFound(
+        CodingKeys.portIsOpen,
+        DecodingError.Context(
+          codingPath: decoder.codingPath,
+          debugDescription: "Expected port-is-open boolean in port-test response."
+        )
+      )
+    }
+  }
+}
+
+private struct FreeSpaceArguments: Encodable {
+  let path: String
+}
 
 private struct TorrentGetArguments: Encodable {
   let ids: [Int]?

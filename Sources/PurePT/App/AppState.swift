@@ -76,6 +76,19 @@ enum ConnectionState: Equatable, Sendable {
   }
 }
 
+enum PortReachability: Equatable, Sendable {
+  case unknown
+  case testing
+  case open
+  case closed
+  case failed(String)
+
+  var isTesting: Bool {
+    if case .testing = self { return true }
+    return false
+  }
+}
+
 struct ActionNotice: Identifiable, Equatable, Sendable {
   enum Style: Equatable, Sendable {
     case info
@@ -140,6 +153,8 @@ final class AppState {
   var torrents: [Torrent] = []
   var sessionStats: SessionStats?
   var sessionConfig: SessionConfig?
+  var portReachability: PortReachability = .unknown
+  var lastPortTestedAt: Date?
   var selectedTorrentPeers: [TorrentPeer] = []
   var localDaemonStatus: DaemonManager.LocalDaemonStatus = .unknown
   var isStartingLocalDaemon: Bool = false
@@ -178,9 +193,12 @@ final class AppState {
   // MARK: - Private Infrastructure
   private let client: TransmissionRPCClient
   private var pollingTask: Task<Void, Never>?
+  private var portTestTask: Task<Void, Never>?
   private var noticeDismissTask: Task<Void, Never>?
   private var connectionEpoch: Int = 0
   private var pollTickCount: Int = 0
+  private var portTestGeneration: Int = 0
+  private var lastTestedPeerPort: Int?
   private var activeObservers: [NSObjectProtocol] = []
 
   private enum Keys {
@@ -383,6 +401,8 @@ final class AppState {
   func stopPolling() {
     pollingTask?.cancel()
     pollingTask = nil
+    portTestTask?.cancel()
+    portTestTask = nil
   }
 
   func refreshNow() {
@@ -426,6 +446,13 @@ final class AppState {
       lastUpdatedAt = Date()
       pollTickCount += 1
 
+      if let config = sessionConfig,
+        portReachability == .unknown || lastTestedPeerPort != config.peerPort,
+        portTestTask == nil
+      {
+        schedulePortReachabilityCheck()
+      }
+
       if let selectedTorrentID, !newTorrents.contains(where: { $0.id == selectedTorrentID }) {
         self.selectedTorrentID = nil
         self.selectedTorrentPeers = []
@@ -444,6 +471,7 @@ final class AppState {
       connectionState = .disconnected(message)
       sessionConfig = nil
       sessionStats = nil
+      resetPortReachability()
       if selectedProfile.isLocal {
         await checkLocalDaemonStatus()
       }
@@ -519,6 +547,69 @@ final class AppState {
     }
   }
 
+  // MARK: - Port Reachability & Disk Space
+
+  func schedulePortReachabilityCheck() {
+    guard connectionState.isConnected, portTestTask == nil else { return }
+    portTestGeneration += 1
+    let generation = portTestGeneration
+    portTestTask = Task { [weak self] in
+      guard let self else { return }
+      await self.performPortReachabilityCheck(generation: generation)
+    }
+  }
+
+  func testPortReachability() async {
+    guard connectionState.isConnected else { return }
+    portTestTask?.cancel()
+    portTestGeneration += 1
+    let generation = portTestGeneration
+    let task = Task { [weak self] in
+      guard let self else { return }
+      await self.performPortReachabilityCheck(generation: generation)
+    }
+    portTestTask = task
+    await task.value
+  }
+
+  func getFreeSpace(path: String) async throws -> FreeSpaceResult {
+    try await client.getFreeSpace(path: path)
+  }
+
+  private func performPortReachabilityCheck(generation: Int) async {
+    let epoch = connectionEpoch
+    let checkedPort = sessionConfig?.peerPort
+    portReachability = .testing
+
+    do {
+      let isOpen = try await client.portTest()
+      guard !Task.isCancelled, epoch == connectionEpoch, generation == portTestGeneration else {
+        return
+      }
+      lastTestedPeerPort = sessionConfig?.peerPort ?? checkedPort
+      lastPortTestedAt = Date()
+      portReachability = isOpen ? .open : .closed
+      portTestTask = nil
+    } catch {
+      guard !Task.isCancelled, epoch == connectionEpoch, generation == portTestGeneration else {
+        return
+      }
+      lastTestedPeerPort = sessionConfig?.peerPort ?? checkedPort
+      let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      portReachability = .failed(message)
+      portTestTask = nil
+    }
+  }
+
+  private func resetPortReachability() {
+    portTestTask?.cancel()
+    portTestTask = nil
+    portTestGeneration += 1
+    portReachability = .unknown
+    lastPortTestedAt = nil
+    lastTestedPeerPort = nil
+  }
+
   // MARK: - Server Profile Management
 
   func selectProfile(_ id: UUID) {
@@ -529,6 +620,7 @@ final class AppState {
     torrents = []
     sessionStats = nil
     sessionConfig = nil
+    resetPortReachability()
     selectedTorrentID = nil
     selectedTorrentPeers = []
     connectionState = .connecting
@@ -551,6 +643,7 @@ final class AppState {
 
     if updated.id == selectedProfileID {
       connectionEpoch += 1
+      resetPortReachability()
       connectionState = .connecting
       Task {
         await client.updateProfile(updated)

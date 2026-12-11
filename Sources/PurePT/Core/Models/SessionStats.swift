@@ -211,3 +211,61 @@ struct AddTorrentResult: Hashable, Sendable {
   let hashString: String
   let isDuplicate: Bool
 }
+
+struct FreeSpaceResult: Codable, Hashable, Sendable {
+  let path: String
+  let sizeBytes: Int64
+  let totalSize: Int64?
+
+  private enum CodingKeys: String, CodingKey {
+    case path
+    case sizeBytes = "size-bytes"
+    case sizeBytesSnake = "size_bytes"
+    case totalSize = "total_size"
+    case totalSizeHyphen = "total-size"
+  }
+
+  init(path: String, sizeBytes: Int64, totalSize: Int64? = nil) {
+    self.path = path
+    self.sizeBytes = sizeBytes
+    if let totalSize, totalSize > 0 {
+      self.totalSize = totalSize
+    } else {
+      self.totalSize = nil
+    }
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let decodedPath = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+    let decodedSize =
+      try c.decodeIfPresent(Int64.self, forKey: .sizeBytes)
+      ?? c.decodeIfPresent(Int64.self, forKey: .sizeBytesSnake)
+      ?? -1
+    let rawTotal =
+      try c.decodeIfPresent(Int64.self, forKey: .totalSize)
+      ?? c.decodeIfPresent(Int64.self, forKey: .totalSizeHyphen)
+    self.init(path: decodedPath, sizeBytes: decodedSize, totalSize: rawTotal)
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(path, forKey: .path)
+    try c.encode(sizeBytes, forKey: .sizeBytes)
+    try c.encodeIfPresent(totalSize, forKey: .totalSize)
+  }
+
+  var hasKnownFreeSpace: Bool {
+    sizeBytes >= 0
+  }
+
+  func hasSufficientSpace(for requiredBytes: Int64) -> Bool {
+    guard sizeBytes >= 0, requiredBytes > 0 else { return true }
+    return sizeBytes >= requiredBytes
+  }
+
+  func shortfallBytes(for requiredBytes: Int64) -> Int64 {
+    guard sizeBytes >= 0, requiredBytes > sizeBytes else { return 0 }
+    return requiredBytes - sizeBytes
+  }
+}
