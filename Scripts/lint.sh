@@ -56,16 +56,21 @@ check_swift_formatting() {
 
   echo "==> Checking formatting on ${#swift_files[@]} Swift files..."
   for file in "${swift_files[@]}"; do
+    local formatted_tmp
+    formatted_tmp="$(mktemp)"
+    if ! swift format format --configuration "${CONFIG_PATH}" "${file}" >"${formatted_tmp}"; then
+      rm -f "${formatted_tmp}"
+      err "swift format failed on ${file}."
+      return 1
+    fi
+
     local diff_output
-    if ! diff_output="$(
-      diff -u "${file}" <(
-        swift format format --configuration "${CONFIG_PATH}" "${file}"
-      )
-    )"; then
+    if ! diff_output="$(diff -u "${file}" "${formatted_tmp}")"; then
       err "Formatting mismatch in ${file}:"
       echo "${diff_output}" >&2
       has_diff=1
     fi
+    rm -f "${formatted_tmp}"
   done
 
   if [[ "${has_diff}" -ne 0 ]]; then
