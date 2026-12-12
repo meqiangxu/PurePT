@@ -57,7 +57,7 @@ private struct ServersSettingsTab: View {
   @State private var testSucceeded: Bool?
 
   var body: some View {
-    HSplitView {
+    HStack(spacing: 0) {
       // Left profile list
       VStack(spacing: 0) {
         List(selection: $editingProfileID) {
@@ -88,6 +88,7 @@ private struct ServersSettingsTab: View {
           }
         }
         .listStyle(.inset)
+        .scrollContentBackground(.hidden)
 
         Divider()
 
@@ -124,46 +125,40 @@ private struct ServersSettingsTab: View {
 
           Spacer()
         }
-        .padding(8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
       }
-      .frame(minWidth: 180, idealWidth: 195, maxWidth: 220)
+      .frame(width: 195)
+      .background(Color(nsColor: .controlBackgroundColor).opacity(0.4))
+
+      Divider()
 
       // Right profile editor
-      ScrollView {
-        VStack(alignment: .leading, spacing: 14) {
-          Form {
-            Section("Connection") {
-              TextField("Profile Name", text: $draftProfile.name)
-              HStack {
-                TextField("Host", text: $draftProfile.host)
-                TextField("Port", value: $draftProfile.port, format: .number.grouping(.never))
-                  .frame(width: 85)
-              }
-              TextField("RPC Path", text: $draftProfile.rpcPath)
-              Toggle("Use HTTPS", isOn: $draftProfile.useHTTPS)
-            }
-
-            Section("Authentication (Optional)") {
-              TextField("Username", text: $draftProfile.username)
-              SecureField("Password", text: $draftProfile.password)
-              Label(
-                "Password is stored securely in macOS Keychain, never in UserDefaults.",
-                systemImage: "key.fill"
-              )
-              .font(.caption)
-              .foregroundStyle(.secondary)
-            }
+      VStack(spacing: 0) {
+        Form {
+          Section("Connection") {
+            TextField("Profile Name", text: $draftProfile.name)
+            TextField("Host", text: $draftProfile.host)
+            TextField("Port", value: $draftProfile.port, format: .number.grouping(.never))
+            TextField("RPC Path", text: $draftProfile.rpcPath)
+            Toggle("Use HTTPS", isOn: $draftProfile.useHTTPS)
           }
-          .formStyle(.grouped)
-          .scrollDisabled(true)
 
-          // Download directory presets
-          VStack(alignment: .leading, spacing: 8) {
-            Text("Download Directory Presets")
-              .font(.subheadline.weight(.semibold))
+          Section("Authentication (Optional)") {
+            TextField("Username", text: $draftProfile.username)
+            SecureField("Password", text: $draftProfile.password)
+            Label(
+              "Password is stored securely in macOS Keychain, never in UserDefaults.",
+              systemImage: "key.fill"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          }
 
-            HStack(spacing: 6) {
-              TextField("/Volumes/PT/Movies", text: $newPresetPath)
+          Section("Download Directory Presets") {
+            HStack(spacing: 8) {
+              TextField("", text: $newPresetPath, prompt: Text("/Volumes/PT/Movies"))
+                .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12, design: .monospaced))
               Button("Add") {
@@ -178,81 +173,80 @@ private struct ServersSettingsTab: View {
               .disabled(newPresetPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
-            if !draftProfile.downloadDirPresets.isEmpty {
-              VStack(spacing: 4) {
-                ForEach(draftProfile.downloadDirPresets, id: \.self) { preset in
-                  HStack {
-                    Text(preset)
-                      .font(.system(size: 11.5, design: .monospaced))
-                      .lineLimit(1)
-                    Spacer()
-                    Button {
-                      draftProfile.downloadDirPresets.removeAll { $0 == preset }
-                    } label: {
-                      Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Remove preset path")
-                    .accessibilityLabel(L10n.format("Remove preset %@", preset))
-                  }
-                  .padding(.horizontal, 8)
-                  .padding(.vertical, 5)
-                  .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+            ForEach(draftProfile.downloadDirPresets, id: \.self) { preset in
+              HStack {
+                Text(preset)
+                  .font(.system(size: 12, design: .monospaced))
+                  .lineLimit(1)
+                  .truncationMode(.middle)
+                Spacer()
+                Button {
+                  draftProfile.downloadDirPresets.removeAll { $0 == preset }
+                } label: {
+                  Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
                 }
+                .buttonStyle(.plain)
+                .help("Remove preset path")
+                .accessibilityLabel(L10n.format("Remove preset %@", preset))
               }
             }
           }
-          .padding(.horizontal, 20)
+        }
+        .formStyle(.grouped)
 
-          if let testStatusMessage {
-            HStack(spacing: 6) {
-              Image(
-                systemName: (testSucceeded == true)
-                  ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
-              )
+        if let testStatusMessage {
+          Divider()
+          HStack(spacing: 6) {
+            Image(
+              systemName: (testSucceeded == true)
+                ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+            )
+            .foregroundStyle((testSucceeded == true) ? .green : .red)
+            Text(testStatusMessage)
+              .font(.caption)
               .foregroundStyle((testSucceeded == true) ? .green : .red)
-              Text(testStatusMessage)
-                .font(.caption)
-                .foregroundStyle((testSucceeded == true) ? .green : .red)
-            }
-            .padding(.horizontal, 20)
+            Spacer()
           }
+          .padding(.horizontal, 16)
+          .padding(.vertical, 8)
+        }
 
-          HStack(spacing: 8) {
-            Button {
-              Task { await runConnectionTest() }
-            } label: {
-              if isTestingConnection {
-                ProgressView()
-                  .controlSize(.small)
-              } else {
-                Text("Test Connection")
-              }
+        Divider()
+
+        HStack(spacing: 8) {
+          Button {
+            Task { await runConnectionTest() }
+          } label: {
+            if isTestingConnection {
+              ProgressView()
+                .controlSize(.small)
+            } else {
+              Text("Test Connection")
+            }
+          }
+          .buttonStyle(.bordered)
+          .disabled(isTestingConnection)
+
+          Spacer()
+
+          if draftProfile.id != appState.selectedProfileID {
+            Button("Save & Connect") {
+              appState.updateProfile(draftProfile)
+              appState.selectProfile(draftProfile.id)
             }
             .buttonStyle(.bordered)
-            .disabled(isTestingConnection)
-
-            Spacer()
-
-            if draftProfile.id != appState.selectedProfileID {
-              Button("Save & Connect") {
-                appState.updateProfile(draftProfile)
-                appState.selectProfile(draftProfile.id)
-              }
-              .buttonStyle(.bordered)
-            }
-
-            Button("Save Changes") {
-              appState.updateProfile(draftProfile)
-              testSucceeded = true
-              testStatusMessage = L10n.format("Saved %@", draftProfile.name)
-            }
-            .buttonStyle(.borderedProminent)
           }
-          .padding(.horizontal, 20)
-          .padding(.bottom, 16)
+
+          Button("Save Changes") {
+            appState.updateProfile(draftProfile)
+            testSucceeded = true
+            testStatusMessage = L10n.format("Saved %@", draftProfile.name)
+          }
+          .buttonStyle(.borderedProminent)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
       }
     }
     .onAppear {
