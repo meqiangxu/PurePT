@@ -1888,6 +1888,40 @@
         }
       }
     },
+    "Always displays PurePT in English.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always displays PurePT in English."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终以英文显示 PurePT 界面。"
+          }
+        }
+      }
+    },
+    "Always displays PurePT in Simplified Chinese.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always displays PurePT in Simplified Chinese."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终以简体中文显示 PurePT 界面。"
+          }
+        }
+      }
+    },
     "Always shows a fixed-width two-line ↑ / ↓ speed readout.": {
       "extractionState": "manual",
       "localizations": {
@@ -1905,6 +1939,74 @@
         }
       }
     },
+    "Always uses the Dark theme across all windows and popovers.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always uses the Dark theme across all windows and popovers."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有窗口和弹出面板始终使用深色主题。"
+          }
+        }
+      }
+    },
+    "Always uses the Light theme across all windows and popovers.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always uses the Light theme across all windows and popovers."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有窗口和弹出面板始终使用浅色主题。"
+          }
+        }
+      }
+    },
+    "Appearance": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Appearance"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外观"
+          }
+        }
+      }
+    },
+    "Appearance Mode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Appearance Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外观模式"
+          }
+        }
+      }
+    },
     "Applied": {
       "extractionState": "manual",
       "localizations": {
@@ -1918,6 +2020,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "已应用"
+          }
+        }
+      }
+    },
+    "Applies immediately to PurePT windows. System menu bar items update on next launch.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies immediately to PurePT windows. System menu bar items update on next launch."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即生效于 PurePT 窗口；系统菜单栏项目将在下次启动时更新。"
           }
         }
       }
@@ -2173,6 +2292,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "自动检测新下载的 .torrent 文件，不会重复导入文件夹中已有的文件。"
+          }
+        }
+      }
+    },
+    "Automatically matches your macOS System Settings appearance.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically matches your macOS System Settings appearance."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动匹配 macOS 系统设置中的外观模式。"
+          }
+        }
+      }
+    },
+    "Automatically matches your macOS System Settings language.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically matches your macOS System Settings language."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动匹配 macOS 系统设置中的首选语言。"
           }
         }
       }
@@ -3911,6 +4064,23 @@
         }
       }
     },
+    "Dark": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dark"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "深色"
+          }
+        }
+      }
+    },
     "DHT (Distributed Hash Table)": {
       "extractionState": "manual",
       "localizations": {
@@ -5373,6 +5543,23 @@
         }
       }
     },
+    "Follow System": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follow System"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随系统"
+          }
+        }
+      }
+    },
     "Follows daemon global idle setting": {
       "extractionState": "manual",
       "localizations": {
@@ -6338,6 +6525,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "保持程序坞图标简洁，不显示下载角标或进度条。"
+          }
+        }
+      }
+    },
+    "Language": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Language"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语言"
+          }
+        }
+      }
+    },
+    "Light": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Light"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浅色"
           }
         }
       }

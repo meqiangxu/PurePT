@@ -504,6 +504,7 @@ struct SidebarView: View {
     .popover(isPresented: $showingBandwidthPopover, arrowEdge: .top) {
       GlobalBandwidthPopover()
         .environment(appState)
+        .environment(\.locale, appState.languageMode.locale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
   }
@@ -573,6 +574,7 @@ struct SidebarView: View {
         .accessibilityValue(AccessibilityFormatter.ptSafetyValue(isConnected: true, isPTSafe: true))
         .popover(isPresented: $showingPTSafetyPopover, arrowEdge: .top) {
           ptSafetyPopoverContent
+            .environment(\.locale, appState.languageMode.locale)
             .preferredColorScheme(appState.appearanceMode.colorScheme)
         }
       } else {
@@ -599,6 +601,7 @@ struct SidebarView: View {
           )
           .popover(isPresented: $showingPTSafetyPopover, arrowEdge: .top) {
             ptSafetyPopoverContent
+              .environment(\.locale, appState.languageMode.locale)
               .preferredColorScheme(appState.appearanceMode.colorScheme)
           }
 
