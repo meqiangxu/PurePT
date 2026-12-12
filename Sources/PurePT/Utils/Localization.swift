@@ -169,7 +169,7 @@ enum L10n: Sendable {
 
   private static let cache = CatalogCache()
 
-  /// Normalizes locale identifiers to `"en"` or `"zh-Hans"`.
+  /// Normalizes locale identifiers to English or Simplified Chinese.
   static func normalizeLocale(_ identifier: String) -> String {
     let lowered = identifier.lowercased().replacingOccurrences(of: "_", with: "-")
     if lowered.hasPrefix("zh-hans") || lowered == "zh-cn" || lowered.hasPrefix("zh-cn-")
