@@ -221,16 +221,19 @@ actor TransmissionRPCClient {
     metainfoBase64: String,
     downloadDir: String? = nil,
     paused: Bool = false,
-    labels: [String] = []
+    labels: [String] = [],
+    filesUnwanted: [Int] = []
   ) async throws -> AddTorrentResult {
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
     let normalizedLabels = try validateOutgoingLabels(labels)
+    let normalizedUnwanted = try validateFileIndices(filesUnwanted)
     let args = TorrentAddArguments(
       metainfo: metainfoBase64,
       filename: nil,
       downloadDir: (trimmedDir?.isEmpty == false) ? trimmedDir : nil,
       paused: paused,
-      labels: normalizedLabels.isEmpty ? nil : normalizedLabels
+      labels: normalizedLabels.isEmpty ? nil : normalizedLabels,
+      filesUnwanted: normalizedUnwanted.isEmpty ? nil : normalizedUnwanted
     )
     let response = try await send(
       method: "torrent-add",
@@ -254,7 +257,8 @@ actor TransmissionRPCClient {
       filename: filenameOrMagnet.trimmingCharacters(in: .whitespacesAndNewlines),
       downloadDir: (trimmedDir?.isEmpty == false) ? trimmedDir : nil,
       paused: paused,
-      labels: normalizedLabels.isEmpty ? nil : normalizedLabels
+      labels: normalizedLabels.isEmpty ? nil : normalizedLabels,
+      filesUnwanted: nil
     )
     let response = try await send(
       method: "torrent-add",
@@ -384,6 +388,13 @@ actor TransmissionRPCClient {
       arguments: TorrentIDsArguments(ids: ids),
       responseType: EmptyResponse.self
     )
+  }
+
+  private func validateFileIndices(_ indices: [Int]) throws -> [Int] {
+    for index in indices where index < 0 {
+      throw TransmissionRPCError.invalidArgument("File indices cannot be negative.")
+    }
+    return Array(Set(indices)).sorted()
   }
 
   private func validateOutgoingLabels(_ labels: [String]) throws -> [String] {
@@ -674,6 +685,7 @@ private struct TorrentAddArguments: Encodable {
   let downloadDir: String?
   let paused: Bool
   let labels: [String]?
+  let filesUnwanted: [Int]?
 
   enum CodingKeys: String, CodingKey {
     case metainfo
@@ -681,6 +693,7 @@ private struct TorrentAddArguments: Encodable {
     case downloadDir = "download-dir"
     case paused
     case labels
+    case filesUnwanted = "files-unwanted"
   }
 }
 

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct SettingsView: View {
@@ -1195,6 +1196,116 @@ private struct GeneralSettingsTab: View {
         Toggle("Confirm before removing torrents", isOn: $state.confirmBeforeDelete)
       }
 
+      Section("Watch Folder") {
+        Toggle(isOn: $state.watchFolderSettings.isEnabled) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Watch folder for new .torrent files")
+              .font(.headline)
+            Text(
+              "Automatically detects newly downloaded .torrent files without re-importing "
+                + "existing files in the folder."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          }
+        }
+
+        HStack(spacing: 8) {
+          TextField("~/Downloads", text: $state.watchFolderSettings.folderPath)
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: 12, design: .monospaced))
+          Button("Choose...") {
+            chooseWatchFolder()
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+
+        if appState.watchFolderSettings.isEnabled {
+          watchFolderStatusRow
+
+          Picker("On New .torrent", selection: $state.watchFolderSettings.importMode) {
+            ForEach(WatchFolderImportMode.allCases) { mode in
+              Text(mode.label).tag(mode)
+            }
+          }
+
+          if appState.watchFolderSettings.importMode == .autoAdd {
+            HStack(spacing: 8) {
+              TextField(
+                "Daemon default directory",
+                text: $state.watchFolderSettings.autoAddDownloadDir
+              )
+              .textFieldStyle(.roundedBorder)
+              .font(.system(size: 12, design: .monospaced))
+
+              let presets = appState.downloadDirPresetsForActiveServer
+              if !presets.isEmpty {
+                Menu("Preset") {
+                  Button("Daemon Default") {
+                    appState.watchFolderSettings.autoAddDownloadDir = ""
+                  }
+                  Divider()
+                  ForEach(presets, id: \.self) { preset in
+                    Button(preset) {
+                      appState.watchFolderSettings.autoAddDownloadDir = preset
+                    }
+                  }
+                }
+                .controlSize(.small)
+              }
+
+              if appState.selectedProfile.isLocal {
+                Button("Browse...") {
+                  chooseAutoAddDirectory()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+              }
+            }
+
+            Toggle(
+              "Auto-add torrents in paused state",
+              isOn: $state.watchFolderSettings.autoAddPaused
+            )
+          }
+
+          Toggle(
+            "Move imported .torrent files to Trash",
+            isOn: $state.watchFolderSettings.moveToTrashAfterImport
+          )
+        }
+      }
+
+      Section("macOS Notifications") {
+        Toggle(isOn: $state.notificationSettings.isEnabled) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Enable native macOS notifications")
+              .font(.headline)
+            Text("Deliver macOS Notification Center alerts for key background torrent events.")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        }
+
+        if appState.notificationSettings.isEnabled {
+          Toggle(
+            "Download Completed",
+            isOn: $state.notificationSettings.notifyOnDownloadCompleted
+          )
+          Toggle(
+            "Tracker Error Detected",
+            isOn: $state.notificationSettings.notifyOnTrackerError
+          )
+          Toggle(
+            "Daemon Disconnected",
+            isOn: $state.notificationSettings.notifyOnDaemonDisconnected
+          )
+
+          notificationAuthorizationRow
+        }
+      }
+
       Section("Local Transmission Daemon") {
         HStack {
           VStack(alignment: .leading, spacing: 2) {
@@ -1215,5 +1326,114 @@ private struct GeneralSettingsTab: View {
       }
     }
     .formStyle(.grouped)
+    .onAppear {
+      Task { await appState.refreshNotificationAuthorizationState() }
+    }
+  }
+
+  @ViewBuilder
+  private var watchFolderStatusRow: some View {
+    switch appState.watchFolderStatus {
+    case .watching(let path):
+      Label("Watching \(path)", systemImage: "checkmark.circle.fill")
+        .font(.caption)
+        .foregroundStyle(.green)
+        .lineLimit(2)
+    case .unavailable(let reason):
+      HStack(spacing: 8) {
+        Label(reason, systemImage: "exclamationmark.triangle.fill")
+          .font(.caption)
+          .foregroundStyle(.orange)
+          .lineLimit(2)
+        Spacer()
+        Button("Retry") {
+          appState.reconcileWatchFolderMonitor(forceRestart: true)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+      }
+    case .inactive:
+      EmptyView()
+    }
+  }
+
+  @ViewBuilder
+  private var notificationAuthorizationRow: some View {
+    switch appState.notificationAuthorizationState {
+    case .authorized:
+      Label("Notification permissions granted.", systemImage: "checkmark.circle.fill")
+        .font(.caption)
+        .foregroundStyle(.green)
+    case .denied:
+      HStack(spacing: 8) {
+        Label(
+          "Notifications are blocked in macOS System Settings.",
+          systemImage: "exclamationmark.triangle.fill"
+        )
+        .font(.caption)
+        .foregroundStyle(.orange)
+        Spacer()
+        Button("Open Settings") {
+          openNotificationSystemSettings()
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+      }
+    case .notDetermined:
+      HStack(spacing: 8) {
+        Text("Notification permission has not been granted yet.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button("Allow Notifications") {
+          Task { _ = await appState.requestNotificationAuthorization() }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+      }
+    case .unavailable:
+      Text("Native notifications require launching the packaged PurePT.app bundle.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  private func chooseWatchFolder() {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.allowsMultipleSelection = false
+    panel.canCreateDirectories = true
+    panel.prompt = "Watch Folder"
+    if let existingURL = appState.watchFolderSettings.resolvedFolderURL {
+      panel.directoryURL = existingURL
+    }
+    if panel.runModal() == .OK, let url = panel.url {
+      appState.watchFolderSettings.folderPath = url.path
+    }
+  }
+
+  private func chooseAutoAddDirectory() {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.allowsMultipleSelection = false
+    panel.canCreateDirectories = true
+    panel.prompt = "Choose Folder"
+    if let existing = appState.watchFolderSettings.trimmedAutoAddDownloadDir {
+      panel.directoryURL = URL(fileURLWithPath: existing)
+    }
+    if panel.runModal() == .OK, let url = panel.url {
+      appState.watchFolderSettings.autoAddDownloadDir = url.path
+    }
+  }
+
+  private func openNotificationSystemSettings() {
+    guard
+      let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+    else {
+      return
+    }
+    NSWorkspace.shared.open(url)
   }
 }

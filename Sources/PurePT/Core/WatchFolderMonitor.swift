@@ -1,0 +1,376 @@
+import Darwin
+import Foundation
+
+enum WatchFolderImportMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+  case openAddSheet
+  case autoAdd
+
+  var id: String { rawValue }
+
+  var label: String {
+    switch self {
+    case .openAddSheet: return "Open Add Torrent Sheet"
+    case .autoAdd: return "Auto-Add Immediately"
+    }
+  }
+}
+
+struct WatchFolderSettings: Codable, Equatable, Sendable {
+  var isEnabled: Bool = false
+  var folderPath: String = ""
+  var importMode: WatchFolderImportMode = .openAddSheet
+  var autoAddDownloadDir: String = ""
+  var autoAddPaused: Bool = false
+  var moveToTrashAfterImport: Bool = false
+
+  var trimmedFolderPath: String {
+    folderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  var resolvedFolderURL: URL? {
+    let trimmed = trimmedFolderPath
+    guard !trimmed.isEmpty else { return nil }
+    let expanded = (trimmed as NSString).expandingTildeInPath
+    return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+  }
+
+  var trimmedAutoAddDownloadDir: String? {
+    let trimmed = autoAddDownloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
+  }
+}
+
+enum WatchFolderStatus: Equatable, Sendable {
+  case inactive
+  case watching(String)
+  case unavailable(String)
+
+  var isWatching: Bool {
+    if case .watching = self { return true }
+    return false
+  }
+}
+
+final class WatchFolderMonitor: @unchecked Sendable {
+  typealias DiscoveryHandler = @Sendable ([URL]) -> Void
+  typealias StatusHandler = @Sendable (WatchFolderStatus) -> Void
+
+  private struct FileSignature: Equatable {
+    let size: Int64
+    let modificationTime: TimeInterval
+  }
+
+  private struct RuntimeState {
+    var generation: Int = 0
+    var activeDirectoryURL: URL?
+    var source: DispatchSourceFileSystemObject?
+    var pendingScanWorkItem: DispatchWorkItem?
+    var knownSignatures: [String: FileSignature] = [:]
+    var retryCounts: [String: Int] = [:]
+  }
+
+  private let queue: DispatchQueue
+  private let lock = NSLock()
+  private var state = RuntimeState()
+  private let debounceDelay: TimeInterval
+  private let retryDelay: TimeInterval
+  private let maxParseRetries: Int
+
+  init(
+    debounceDelay: TimeInterval = 0.25,
+    retryDelay: TimeInterval = 0.30,
+    maxParseRetries: Int = 5
+  ) {
+    self.queue = DispatchQueue(label: "com.purept.watch-folder-monitor", qos: .utility)
+    self.debounceDelay = max(0.01, debounceDelay)
+    self.retryDelay = max(0.02, retryDelay)
+    self.maxParseRetries = max(0, maxParseRetries)
+  }
+
+  deinit {
+    stop()
+  }
+
+  @discardableResult
+  func start(
+    directoryURL: URL,
+    onDiscovered: @escaping DiscoveryHandler,
+    onStatusChange: @escaping StatusHandler
+  ) -> WatchFolderStatus {
+    stop()
+
+    let standardizedURL = directoryURL.standardizedFileURL
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: standardizedURL.path, isDirectory: &isDirectory),
+      isDirectory.boolValue
+    else {
+      let status = WatchFolderStatus.unavailable(
+        "Folder does not exist: \(standardizedURL.path)"
+      )
+      onStatusChange(status)
+      return status
+    }
+
+    let fileDescriptor = open(standardizedURL.path, O_EVTONLY)
+    guard fileDescriptor >= 0 else {
+      let reason = String(cString: strerror(errno))
+      let status = WatchFolderStatus.unavailable(
+        "Cannot watch \(standardizedURL.path): \(reason)"
+      )
+      onStatusChange(status)
+      return status
+    }
+
+    let baseline = Self.snapshotTorrentFiles(in: standardizedURL)
+    let source = DispatchSource.makeFileSystemObjectSource(
+      fileDescriptor: fileDescriptor,
+      eventMask: [.write, .extend, .rename, .delete, .revoke],
+      queue: queue
+    )
+
+    let generation: Int = lock.withLock {
+      state.generation += 1
+      state.activeDirectoryURL = standardizedURL
+      state.source = source
+      state.knownSignatures = baseline
+      state.retryCounts = [:]
+      return state.generation
+    }
+
+    source.setCancelHandler {
+      close(fileDescriptor)
+    }
+
+    source.setEventHandler { [weak self] in
+      guard let self else { return }
+      let flags = source.data
+      if flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke) {
+        let shouldReport = self.stopIfGenerationMatches(generation)
+        if shouldReport {
+          onStatusChange(
+            .unavailable("Watched folder was moved or deleted: \(standardizedURL.path)")
+          )
+        }
+        return
+      }
+      self.scheduleScan(
+        generation: generation,
+        delay: self.debounceDelay,
+        onDiscovered: onDiscovered
+      )
+    }
+
+    source.resume()
+    let watching = WatchFolderStatus.watching(standardizedURL.path)
+    onStatusChange(watching)
+    return watching
+  }
+
+  func stop() {
+    let toCancel: (source: DispatchSourceFileSystemObject?, workItem: DispatchWorkItem?) =
+      lock.withLock {
+        state.generation += 1
+        state.activeDirectoryURL = nil
+        let existingSource = state.source
+        let existingWork = state.pendingScanWorkItem
+        state.source = nil
+        state.pendingScanWorkItem = nil
+        state.knownSignatures = [:]
+        state.retryCounts = [:]
+        return (existingSource, existingWork)
+      }
+    toCancel.workItem?.cancel()
+    toCancel.source?.cancel()
+  }
+
+  func triggerManualScanForTesting(onDiscovered: @escaping DiscoveryHandler) {
+    let generation: Int? = lock.withLock {
+      state.activeDirectoryURL == nil ? nil : state.generation
+    }
+    guard let generation else { return }
+    queue.async { [weak self] in
+      self?.performScan(generation: generation, onDiscovered: onDiscovered)
+    }
+  }
+
+  private func stopIfGenerationMatches(_ generation: Int) -> Bool {
+    let toCancel:
+      (
+        matched: Bool,
+        source: DispatchSourceFileSystemObject?,
+        workItem: DispatchWorkItem?
+      ) = lock.withLock {
+        guard state.generation == generation else {
+          return (false, nil, nil)
+        }
+        state.generation += 1
+        state.activeDirectoryURL = nil
+        let existingSource = state.source
+        let existingWork = state.pendingScanWorkItem
+        state.source = nil
+        state.pendingScanWorkItem = nil
+        state.knownSignatures = [:]
+        state.retryCounts = [:]
+        return (true, existingSource, existingWork)
+      }
+    toCancel.workItem?.cancel()
+    toCancel.source?.cancel()
+    return toCancel.matched
+  }
+
+  private func scheduleScan(
+    generation: Int,
+    delay: TimeInterval,
+    onDiscovered: @escaping DiscoveryHandler
+  ) {
+    let workItem = DispatchWorkItem { [weak self] in
+      self?.performScan(generation: generation, onDiscovered: onDiscovered)
+    }
+
+    let previousWorkItem: DispatchWorkItem? = lock.withLock {
+      guard state.generation == generation else { return nil }
+      let previous = state.pendingScanWorkItem
+      state.pendingScanWorkItem = workItem
+      return previous
+    }
+
+    previousWorkItem?.cancel()
+
+    let stillCurrent = lock.withLock { state.generation == generation }
+    guard stillCurrent else {
+      workItem.cancel()
+      return
+    }
+    queue.asyncAfter(deadline: .now() + delay, execute: workItem)
+  }
+
+  private func performScan(generation: Int, onDiscovered: @escaping DiscoveryHandler) {
+    let directoryURL: URL? = lock.withLock {
+      guard state.generation == generation else { return nil }
+      return state.activeDirectoryURL
+    }
+    guard let directoryURL else { return }
+
+    let currentFiles = Self.listTorrentFiles(in: directoryURL)
+    let currentPaths = Set(currentFiles.map(\.path))
+
+    let snapshotKnown: [String: FileSignature] = lock.withLock {
+      guard state.generation == generation else { return [:] }
+      state.knownSignatures = state.knownSignatures.filter { currentPaths.contains($0.key) }
+      state.retryCounts = state.retryCounts.filter { currentPaths.contains($0.key) }
+      return state.knownSignatures
+    }
+
+    var newlyReady: [URL] = []
+    var signaturesToRecord: [String: FileSignature] = [:]
+    var retryUpdates: [String: Int] = [:]
+    var retriesToClear: [String] = []
+    var needsRetry = false
+
+    for entry in currentFiles {
+      if snapshotKnown[entry.path] == entry.signature {
+        continue
+      }
+
+      if entry.signature.size > 0, (try? TorrentFileParser.parse(url: entry.url)) != nil {
+        signaturesToRecord[entry.path] = entry.signature
+        retriesToClear.append(entry.path)
+        newlyReady.append(entry.url)
+      } else {
+        let attempts: Int = lock.withLock {
+          (state.retryCounts[entry.path] ?? 0) + 1
+        }
+        if attempts <= maxParseRetries {
+          retryUpdates[entry.path] = attempts
+          needsRetry = true
+        } else {
+          signaturesToRecord[entry.path] = entry.signature
+          retriesToClear.append(entry.path)
+        }
+      }
+    }
+
+    let isStillActive: Bool = lock.withLock {
+      guard state.generation == generation else { return false }
+      for (path, signature) in signaturesToRecord {
+        state.knownSignatures[path] = signature
+      }
+      for (path, count) in retryUpdates {
+        state.retryCounts[path] = count
+      }
+      for path in retriesToClear {
+        state.retryCounts.removeValue(forKey: path)
+      }
+      return true
+    }
+
+    guard isStillActive else { return }
+
+    if !newlyReady.isEmpty {
+      let sorted = newlyReady.sorted {
+        $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+      }
+      onDiscovered(sorted)
+    }
+
+    if needsRetry {
+      scheduleScan(generation: generation, delay: retryDelay, onDiscovered: onDiscovered)
+    }
+  }
+
+  private struct ScannedTorrentFile {
+    let url: URL
+    let path: String
+    let signature: FileSignature
+  }
+
+  private static func snapshotTorrentFiles(in directoryURL: URL) -> [String: FileSignature] {
+    var result: [String: FileSignature] = [:]
+    for entry in listTorrentFiles(in: directoryURL) {
+      result[entry.path] = entry.signature
+    }
+    return result
+  }
+
+  private static func listTorrentFiles(in directoryURL: URL) -> [ScannedTorrentFile] {
+    let keys: Set<URLResourceKey> = [
+      .isRegularFileKey,
+      .fileSizeKey,
+      .contentModificationDateKey,
+    ]
+    guard
+      let urls = try? FileManager.default.contentsOfDirectory(
+        at: directoryURL,
+        includingPropertiesForKeys: Array(keys),
+        options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+      )
+    else {
+      return []
+    }
+
+    var files: [ScannedTorrentFile] = []
+    for url in urls {
+      guard url.pathExtension.lowercased() == "torrent",
+        !url.lastPathComponent.hasPrefix(".")
+      else {
+        continue
+      }
+      guard let values = try? url.resourceValues(forKeys: keys),
+        values.isRegularFile == true
+      else {
+        continue
+      }
+      let standardized = url.standardizedFileURL
+      let size = Int64(values.fileSize ?? 0)
+      let modTime = values.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0
+      files.append(
+        ScannedTorrentFile(
+          url: standardized,
+          path: standardized.path,
+          signature: FileSignature(size: size, modificationTime: modTime)
+        )
+      )
+    }
+    return files
+  }
+}

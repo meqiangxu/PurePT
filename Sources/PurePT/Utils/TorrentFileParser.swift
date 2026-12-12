@@ -1,10 +1,27 @@
 import Foundation
 
+struct TorrentParsedFile: Identifiable, Hashable, Sendable {
+  let index: Int
+  let pathComponents: [String]
+  let length: Int64
+
+  var id: Int { index }
+
+  var relativePath: String {
+    pathComponents.joined(separator: "/")
+  }
+
+  var fileName: String {
+    pathComponents.last ?? relativePath
+  }
+}
+
 struct TorrentFileMetadata: Hashable, Sendable {
   let sourceURL: URL?
   let name: String
   let totalSize: Int64
   let fileCount: Int
+  let files: [TorrentParsedFile]
   let announceURL: String?
   let trackerHost: String?
   let isPrivate: Bool
@@ -69,35 +86,73 @@ enum TorrentFileParser {
     let isPrivate = (info["private"]?.intValue ?? 0) == 1
 
     let totalSize: Int64
-    let fileCount: Int
+    let parsedFiles: [TorrentParsedFile]
     if let singleLength = info["length"]?.intValue {
-      totalSize = singleLength
-      fileCount = 1
+      let safeLength = max(0, singleLength)
+      totalSize = safeLength
+      parsedFiles = [
+        TorrentParsedFile(index: 0, pathComponents: [name], length: safeLength)
+      ]
     } else if case .list(let files) = info["files"] {
       var sum: Int64 = 0
-      for item in files {
-        if case .dictionary(let fileDict) = item, let len = fileDict["length"]?.intValue {
-          sum += len
+      var extracted: [TorrentParsedFile] = []
+      extracted.reserveCapacity(files.count)
+      for (idx, item) in files.enumerated() {
+        guard case .dictionary(let fileDict) = item else {
+          throw ParseError.invalidBencode
         }
+        let safeLength = max(0, fileDict["length"]?.intValue ?? 0)
+        sum += safeLength
+        let components = extractPathComponents(from: fileDict, fallbackIndex: idx)
+        extracted.append(
+          TorrentParsedFile(index: idx, pathComponents: components, length: safeLength)
+        )
       }
       totalSize = sum
-      fileCount = files.count
+      parsedFiles = extracted
     } else {
       totalSize = 0
-      fileCount = 0
+      parsedFiles = []
     }
 
     return TorrentFileMetadata(
       sourceURL: sourceURL,
       name: name,
       totalSize: totalSize,
-      fileCount: fileCount,
+      fileCount: parsedFiles.count,
+      files: parsedFiles,
       announceURL: announce,
       trackerHost: trackerHost,
       isPrivate: isPrivate,
       torrentFileBytes: Int64(data.count),
       metainfoBase64: data.base64EncodedString()
     )
+  }
+
+  private static func extractPathComponents(
+    from fileDict: [String: BencodeValue],
+    fallbackIndex: Int
+  ) -> [String] {
+    let rawList: [BencodeValue]?
+    if case .list(let utf8Path) = fileDict["path.utf-8"] {
+      rawList = utf8Path
+    } else if case .list(let asciiPath) = fileDict["path"] {
+      rawList = asciiPath
+    } else {
+      rawList = nil
+    }
+
+    if let rawList {
+      let cleaned = rawList.compactMap { entry -> String? in
+        guard let str = entry.stringValue else { return nil }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : str
+      }
+      if !cleaned.isEmpty {
+        return cleaned
+      }
+    }
+    return ["File \(fallbackIndex + 1)"]
   }
 }
 

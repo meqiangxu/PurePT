@@ -199,6 +199,24 @@ final class AppState {
     }
   }
 
+  var watchFolderSettings: WatchFolderSettings {
+    didSet {
+      persistWatchFolderSettings()
+      if watchFolderSettings != oldValue {
+        reconcileWatchFolderMonitor()
+      }
+    }
+  }
+
+  var notificationSettings: NotificationSettings {
+    didSet {
+      persistNotificationSettings()
+      if notificationSettings.isEnabled && !oldValue.isEnabled {
+        Task { _ = await requestNotificationAuthorization() }
+      }
+    }
+  }
+
   // MARK: - Live Daemon State
   var connectionState: ConnectionState = .connecting
   var torrents: [Torrent] = [] {
@@ -277,7 +295,10 @@ final class AppState {
   }
   var isAddTorrentSheetPresented: Bool = false
   var pendingTorrentFileURL: URL?
+  var pendingTorrentFromWatchFolder: Bool = false
   var pendingMagnetURL: String?
+  var watchFolderStatus: WatchFolderStatus = .inactive
+  var notificationAuthorizationState: NotificationAuthorizationState = .notDetermined
   var pendingRemoval: PendingRemovalRequest?
   var torrentPendingRemoval: Torrent? {
     get {
@@ -305,6 +326,9 @@ final class AppState {
   // MARK: - Private Infrastructure
   private let client: TransmissionRPCClient
   private let userDefaults: UserDefaults
+  private let watchFolderMonitor: WatchFolderMonitor
+  private let notificationDeliverer: any UserNotificationDelivering
+  private let trashFileHandler: @Sendable (URL) throws -> Void
   private var pollingTask: Task<Void, Never>?
   private var portTestTask: Task<Void, Never>?
   private var noticeDismissTask: Task<Void, Never>?
@@ -317,6 +341,13 @@ final class AppState {
   private var hitAndRunEvaluationsByID: [Int: HitAndRunEvaluation] = [:]
   private var cachedProtectedTorrentCount: Int = 0
   private var activeObservers: [NSObjectProtocol] = []
+  private var notificationTracker = NotificationEventTracker()
+  private var queuedWatchFolderURLs: [URL] = []
+  private var pendingAutoAddURLs: [URL] = []
+  private var autoAddRetryCounts: [String: Int] = [:]
+  private var isFlushingPendingAutoAdds: Bool = false
+  private var watchFolderGeneration: Int = 0
+  private var lastConfiguredWatchFolderPath: String?
 
   private enum Keys {
     static let profiles = "PurePT.serverProfiles"
@@ -326,6 +357,8 @@ final class AppState {
     static let ptSafeModeEnabled = "PurePT.ptSafeModeEnabled"
     static let confirmBeforeDelete = "PurePT.confirmBeforeDelete"
     static let hitAndRunPolicy = "PurePT.hitAndRunPolicy"
+    static let watchFolderSettings = "PurePT.watchFolderSettings"
+    static let notificationSettings = "PurePT.notificationSettings"
   }
 
   init(
@@ -333,9 +366,17 @@ final class AppState {
     selectedProfileID: UUID? = nil,
     transport: (any RPCTransport)? = nil,
     userDefaults: UserDefaults = .standard,
-    autoStartPolling: Bool = true
+    autoStartPolling: Bool = true,
+    notificationDeliverer: any UserNotificationDelivering = SystemNotificationDeliverer(),
+    watchFolderMonitor: WatchFolderMonitor = WatchFolderMonitor(),
+    trashFileHandler: @escaping @Sendable (URL) throws -> Void = { url in
+      try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+    }
   ) {
     self.userDefaults = userDefaults
+    self.notificationDeliverer = notificationDeliverer
+    self.watchFolderMonitor = watchFolderMonitor
+    self.trashFileHandler = trashFileHandler
     let loadedProfiles =
       if let profiles, !profiles.isEmpty {
         profiles
@@ -365,6 +406,8 @@ final class AppState {
     self.confirmBeforeDelete =
       userDefaults.object(forKey: Keys.confirmBeforeDelete) as? Bool ?? true
     self.hitAndRunPolicy = Self.loadHitAndRunPolicy(from: userDefaults)
+    self.watchFolderSettings = Self.loadWatchFolderSettings(from: userDefaults)
+    self.notificationSettings = Self.loadNotificationSettings(from: userDefaults)
 
     let activeProfile =
       loadedProfiles.first(where: { $0.id == resolvedProfileID }) ?? loadedProfiles[0]
@@ -377,7 +420,11 @@ final class AppState {
     if autoStartPolling {
       installApplicationLifecycleObservers()
       startPolling()
-      Task { await checkLocalDaemonStatus() }
+      reconcileWatchFolderMonitor(forceRestart: true)
+      Task {
+        await checkLocalDaemonStatus()
+        await refreshNotificationAuthorizationState()
+      }
     }
   }
 
@@ -831,6 +878,12 @@ final class AppState {
       connectionState = .connected
       lastUpdatedAt = Date()
       pollTickCount += 1
+      notificationTracker.recordConnected()
+      let lifecycleNotifications = notificationTracker.processTorrentSnapshot(
+        newTorrents,
+        profileName: selectedProfile.name,
+        settings: notificationSettings
+      )
 
       if let config = sessionConfig,
         portReachability == .unknown || lastTestedPeerPort != config.peerPort,
@@ -868,6 +921,13 @@ final class AppState {
       if isInspectorPresented, selectedTorrentIDs.count == 1 {
         await refreshSelectedTorrentPeers()
       }
+
+      guard epoch == connectionEpoch else { return }
+      if !lifecycleNotifications.isEmpty {
+        await deliverNotifications(lifecycleNotifications)
+      }
+      guard epoch == connectionEpoch else { return }
+      await flushPendingAutoAddTorrentsIfNeeded()
     } catch {
       guard epoch == connectionEpoch else { return }
       let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -875,8 +935,18 @@ final class AppState {
       sessionConfig = nil
       sessionStats = nil
       resetPortReachability()
+      let disconnectPayload = notificationTracker.recordDisconnected(
+        profileName: selectedProfile.name,
+        address: selectedProfile.displayAddress,
+        errorMessage: message,
+        settings: notificationSettings
+      )
       if selectedProfile.isLocal {
         await checkLocalDaemonStatus()
+      }
+      guard epoch == connectionEpoch else { return }
+      if let disconnectPayload {
+        await deliverNotifications([disconnectPayload])
       }
     }
   }
@@ -1054,6 +1124,7 @@ final class AppState {
     connectionEpoch += 1
     sessionConfigGeneration += 1
     pollTickCount = 0
+    notificationTracker.reset()
     torrents = []
     sessionStats = nil
     sessionConfig = nil
@@ -1090,6 +1161,7 @@ final class AppState {
     if updated.id == selectedProfileID {
       connectionEpoch += 1
       sessionConfigGeneration += 1
+      notificationTracker.reset()
       resetPortReachability()
       connectionState = .connecting
       Task {
@@ -1647,7 +1719,8 @@ final class AppState {
     metainfoBase64: String,
     downloadDir: String?,
     paused: Bool,
-    labels: [String] = []
+    labels: [String] = [],
+    filesUnwanted: [Int] = []
   ) async throws -> AddTorrentResult {
     let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
@@ -1655,7 +1728,8 @@ final class AppState {
       metainfoBase64: metainfoBase64,
       downloadDir: downloadDir,
       paused: paused,
-      labels: addLabels
+      labels: addLabels,
+      filesUnwanted: filesUnwanted
     )
     await finalizeAddedTorrent(result, pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels)
     return result
@@ -1774,12 +1848,308 @@ final class AppState {
     await refresh(forceSessionFetch: false)
   }
 
-  // MARK: - Drag & Drop / External Open
+  // MARK: - Drag & Drop / External Open / Watch Folder
 
-  func openAddTorrentSheet(fileURL: URL? = nil, magnetURL: String? = nil) {
+  func openAddTorrentSheet(
+    fileURL: URL? = nil,
+    magnetURL: String? = nil,
+    fromWatchFolder: Bool = false
+  ) {
+    pendingTorrentFromWatchFolder = fromWatchFolder
     pendingTorrentFileURL = fileURL
     pendingMagnetURL = magnetURL
     isAddTorrentSheetPresented = true
+  }
+
+  func finishWatchFolderSheetAdd(for sourceURL: URL?, fromWatchFolder: Bool) {
+    guard fromWatchFolder,
+      watchFolderSettings.moveToTrashAfterImport,
+      let sourceURL
+    else {
+      return
+    }
+    moveWatchedTorrentToTrash(sourceURL)
+  }
+
+  func handleAddTorrentSheetDismissed() {
+    guard !isAddTorrentSheetPresented else { return }
+    pendingTorrentFileURL = nil
+    pendingMagnetURL = nil
+    pendingTorrentFromWatchFolder = false
+    presentNextQueuedWatchFolderTorrentIfNeeded()
+  }
+
+  func reconcileWatchFolderMonitor(forceRestart: Bool = false) {
+    guard watchFolderSettings.isEnabled else {
+      watchFolderGeneration += 1
+      watchFolderMonitor.stop()
+      lastConfiguredWatchFolderPath = nil
+      watchFolderStatus = .inactive
+      queuedWatchFolderURLs.removeAll()
+      pendingAutoAddURLs.removeAll()
+      autoAddRetryCounts.removeAll()
+      return
+    }
+
+    guard let folderURL = watchFolderSettings.resolvedFolderURL else {
+      watchFolderGeneration += 1
+      watchFolderMonitor.stop()
+      lastConfiguredWatchFolderPath = nil
+      watchFolderStatus = .unavailable("Choose a folder to watch for .torrent files.")
+      pendingAutoAddURLs.removeAll()
+      autoAddRetryCounts.removeAll()
+      return
+    }
+
+    if !forceRestart,
+      lastConfiguredWatchFolderPath == folderURL.path,
+      watchFolderStatus.isWatching
+    {
+      if watchFolderSettings.importMode == .autoAdd {
+        queuedWatchFolderURLs.removeAll()
+      } else {
+        pendingAutoAddURLs.removeAll()
+        autoAddRetryCounts.removeAll()
+      }
+      return
+    }
+
+    watchFolderGeneration += 1
+    let generation = watchFolderGeneration
+    lastConfiguredWatchFolderPath = folderURL.path
+    queuedWatchFolderURLs.removeAll()
+    pendingAutoAddURLs.removeAll()
+    autoAddRetryCounts.removeAll()
+
+    let status = watchFolderMonitor.start(
+      directoryURL: folderURL,
+      onDiscovered: { [weak self] urls in
+        Task { @MainActor [weak self] in
+          guard let self, self.watchFolderGeneration == generation else { return }
+          await self.handleWatchFolderDiscovered(urls)
+        }
+      },
+      onStatusChange: { [weak self] newStatus in
+        Task { @MainActor [weak self] in
+          guard let self, self.watchFolderGeneration == generation else { return }
+          self.watchFolderStatus = newStatus
+        }
+      }
+    )
+    if watchFolderGeneration == generation {
+      watchFolderStatus = status
+    }
+  }
+
+  func stopWatchFolderMonitor() {
+    watchFolderGeneration += 1
+    watchFolderMonitor.stop()
+    lastConfiguredWatchFolderPath = nil
+    watchFolderStatus = .inactive
+    queuedWatchFolderURLs.removeAll()
+    pendingAutoAddURLs.removeAll()
+    autoAddRetryCounts.removeAll()
+  }
+
+  func handleWatchFolderDiscovered(_ urls: [URL]) async {
+    guard watchFolderSettings.isEnabled, !urls.isEmpty else { return }
+
+    switch watchFolderSettings.importMode {
+    case .openAddSheet:
+      let activePath = pendingTorrentFileURL?.standardizedFileURL.path
+      var queuedPaths = Set(queuedWatchFolderURLs.map { $0.standardizedFileURL.path })
+      for url in urls {
+        let standardized = url.standardizedFileURL
+        if standardized.path == activePath || !queuedPaths.insert(standardized.path).inserted {
+          continue
+        }
+        queuedWatchFolderURLs.append(standardized)
+      }
+      presentNextQueuedWatchFolderTorrentIfNeeded()
+
+    case .autoAdd:
+      for url in urls {
+        await autoImportWatchedTorrent(at: url)
+      }
+    }
+  }
+
+  func presentNextQueuedWatchFolderTorrentIfNeeded() {
+    guard !isAddTorrentSheetPresented else { return }
+    while !queuedWatchFolderURLs.isEmpty {
+      let nextURL = queuedWatchFolderURLs.removeFirst()
+      guard FileManager.default.fileExists(atPath: nextURL.path) else { continue }
+      openAddTorrentSheet(fileURL: nextURL, fromWatchFolder: true)
+      if SystemNotificationDeliverer.isRunningInAppBundle, !isAppActive {
+        NSApp?.activate(ignoringOtherApps: true)
+      }
+      return
+    }
+  }
+
+  private func enqueuePendingAutoAdd(_ url: URL) {
+    let standardized = url.standardizedFileURL
+    let alreadyQueued = pendingAutoAddURLs.contains {
+      $0.standardizedFileURL.path == standardized.path
+    }
+    if !alreadyQueued {
+      pendingAutoAddURLs.append(standardized)
+    }
+  }
+
+  private func flushPendingAutoAddTorrentsIfNeeded() async {
+    guard connectionState.isConnected,
+      !isFlushingPendingAutoAdds,
+      !pendingAutoAddURLs.isEmpty,
+      watchFolderSettings.isEnabled,
+      watchFolderSettings.importMode == .autoAdd
+    else {
+      return
+    }
+
+    isFlushingPendingAutoAdds = true
+    defer { isFlushingPendingAutoAdds = false }
+
+    let batch = pendingAutoAddURLs
+    pendingAutoAddURLs.removeAll()
+
+    for (index, url) in batch.enumerated() {
+      guard watchFolderSettings.isEnabled, watchFolderSettings.importMode == .autoAdd else {
+        break
+      }
+      guard connectionState.isConnected else {
+        for remaining in batch[index...] {
+          enqueuePendingAutoAdd(remaining)
+        }
+        break
+      }
+      await autoImportWatchedTorrent(at: url)
+    }
+  }
+
+  private func autoImportWatchedTorrent(at url: URL) async {
+    let standardized = url.standardizedFileURL
+    guard FileManager.default.fileExists(atPath: standardized.path) else {
+      autoAddRetryCounts.removeValue(forKey: standardized.path)
+      return
+    }
+    guard connectionState.isConnected else {
+      enqueuePendingAutoAdd(standardized)
+      showNotice(
+        "Watch folder queued \(standardized.lastPathComponent) until daemon connects",
+        style: .warning
+      )
+      return
+    }
+
+    let metadata: TorrentFileMetadata
+    do {
+      metadata = try TorrentFileParser.parse(url: standardized)
+    } catch {
+      autoAddRetryCounts.removeValue(forKey: standardized.path)
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      showNotice(
+        "Watch folder failed to import \(standardized.lastPathComponent): \(detail)",
+        style: .error
+      )
+      return
+    }
+
+    do {
+      let targetDir =
+        watchFolderSettings.trimmedAutoAddDownloadDir ?? sessionConfig?.downloadDir
+      _ = try await addTorrent(
+        metainfoBase64: metadata.metainfoBase64,
+        downloadDir: targetDir,
+        paused: watchFolderSettings.autoAddPaused,
+        labels: []
+      )
+      autoAddRetryCounts.removeValue(forKey: standardized.path)
+      if watchFolderSettings.moveToTrashAfterImport {
+        moveWatchedTorrentToTrash(standardized)
+      }
+    } catch {
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      if Self.isTransientWatchFolderError(error) {
+        let attempts = (autoAddRetryCounts[standardized.path] ?? 0) + 1
+        if attempts <= 3 {
+          autoAddRetryCounts[standardized.path] = attempts
+          enqueuePendingAutoAdd(standardized)
+          showNotice(
+            "Watch folder will retry \(standardized.lastPathComponent): \(detail)",
+            style: .warning
+          )
+          return
+        }
+      }
+      autoAddRetryCounts.removeValue(forKey: standardized.path)
+      showNotice(
+        "Watch folder failed to import \(standardized.lastPathComponent): \(detail)",
+        style: .error
+      )
+    }
+  }
+
+  private static func isTransientWatchFolderError(_ error: Error) -> Bool {
+    if let rpcError = error as? TransmissionRPCError {
+      switch rpcError {
+      case .networkError, .missingSessionID:
+        return true
+      case .httpError(let statusCode, _):
+        return statusCode == 408 || statusCode == 409 || statusCode == 429 || statusCode >= 500
+      case .invalidURL, .invalidArgument, .unauthorized, .forbidden, .rpcError, .decodingError:
+        return false
+      }
+    }
+    return (error as NSError).domain == NSURLErrorDomain
+  }
+
+  private func moveWatchedTorrentToTrash(_ url: URL) {
+    guard FileManager.default.fileExists(atPath: url.path) else { return }
+    do {
+      try trashFileHandler(url)
+    } catch {
+      showNotice(
+        "Imported torrent, but could not move \(url.lastPathComponent) to Trash: "
+          + "\(error.localizedDescription)",
+        style: .warning
+      )
+    }
+  }
+
+  // MARK: - macOS Notifications
+
+  func refreshNotificationAuthorizationState() async {
+    notificationAuthorizationState = await notificationDeliverer.authorizationStatus()
+  }
+
+  @discardableResult
+  func requestNotificationAuthorization() async -> Bool {
+    do {
+      let granted = try await notificationDeliverer.requestAuthorization()
+      notificationAuthorizationState = await notificationDeliverer.authorizationStatus()
+      return granted
+    } catch {
+      notificationAuthorizationState = await notificationDeliverer.authorizationStatus()
+      showNotice(
+        "Could not request notification permission: \(error.localizedDescription)",
+        style: .warning
+      )
+      return false
+    }
+  }
+
+  private func deliverNotifications(_ payloads: [AppNotificationPayload]) async {
+    for payload in payloads {
+      do {
+        try await notificationDeliverer.deliver(payload)
+      } catch {
+        showNotice(
+          "Could not deliver macOS notification: \(error.localizedDescription)",
+          style: .warning
+        )
+      }
+    }
   }
 
   func handleDroppedFileURLs(_ urls: [URL]) -> Bool {
@@ -1865,6 +2235,40 @@ final class AppState {
   private func persistHitAndRunPolicy() {
     if let data = try? JSONEncoder().encode(hitAndRunPolicy) {
       userDefaults.set(data, forKey: Keys.hitAndRunPolicy)
+    }
+  }
+
+  private static func loadWatchFolderSettings(
+    from userDefaults: UserDefaults
+  ) -> WatchFolderSettings {
+    guard let data = userDefaults.data(forKey: Keys.watchFolderSettings),
+      let decoded = try? JSONDecoder().decode(WatchFolderSettings.self, from: data)
+    else {
+      return WatchFolderSettings()
+    }
+    return decoded
+  }
+
+  private func persistWatchFolderSettings() {
+    if let data = try? JSONEncoder().encode(watchFolderSettings) {
+      userDefaults.set(data, forKey: Keys.watchFolderSettings)
+    }
+  }
+
+  private static func loadNotificationSettings(
+    from userDefaults: UserDefaults
+  ) -> NotificationSettings {
+    guard let data = userDefaults.data(forKey: Keys.notificationSettings),
+      let decoded = try? JSONDecoder().decode(NotificationSettings.self, from: data)
+    else {
+      return NotificationSettings()
+    }
+    return decoded
+  }
+
+  private func persistNotificationSettings() {
+    if let data = try? JSONEncoder().encode(notificationSettings) {
+      userDefaults.set(data, forKey: Keys.notificationSettings)
     }
   }
 
