@@ -172,7 +172,7 @@ jobs:
             --app "dist/PurePT.app" \
             --version "${VERSION}" \
             --output-dir "dist" \
-            "${notarize_flag[@]}"
+            ${notarize_flag[@]+"${notarize_flag[@]}"}
 
       - name: Verify SHA-256 checksums
         run: |
@@ -213,7 +213,7 @@ jobs:
               "${dmg_file}" "${zip_file}" "${sums_file}" \
               --title "PurePT v${VERSION}" \
               --generate-notes \
-              "${prerelease_flag[@]}"
+              ${prerelease_flag[@]+"${prerelease_flag[@]}"}
           fi
 
       - name: Clean up temporary signing keychain
