@@ -39,6 +39,11 @@ run_fallback_tests() {
 
   mkdir -p "${VERIFY_DIR}"
 
+  local resource_bundle="${VERIFY_DIR}/PurePT_PurePT.bundle"
+  mkdir -p "${resource_bundle}"
+  cp "${PROJECT_DIR}/Sources/PurePT/Resources/Localizable.xcstrings" \
+    "${resource_bundle}/Localizable.xcstrings"
+
   cat <<'SWIFT' >"${VERIFY_DIR}/TestMain.swift"
 import Testing
 

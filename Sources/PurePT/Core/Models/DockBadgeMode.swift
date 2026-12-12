@@ -12,26 +12,34 @@ enum DockBadgeMode: String, CaseIterable, Identifiable, Codable, Sendable {
   var label: String {
     switch self {
     case .off:
-      return "Off"
+      return L10n.string("Off")
     case .activeDownloadCount:
-      return "Active Download Count"
+      return L10n.string("Active Download Count")
     case .speedAndProgress:
-      return "Download Speed & Progress Bar"
+      return L10n.string("Download Speed & Progress Bar")
     case .countAndProgress:
-      return "Download Count & Progress Bar"
+      return L10n.string("Download Count & Progress Bar")
     }
   }
 
   var subtitle: String {
     switch self {
     case .off:
-      return "Keep the Dock icon clean with no download badge or progress overlay."
+      return L10n.string(
+        "Keep the Dock icon clean with no download badge or progress overlay."
+      )
     case .activeDownloadCount:
-      return "Show the red macOS badge count while torrents are actively downloading."
+      return L10n.string(
+        "Show the red macOS badge count while torrents are actively downloading."
+      )
     case .speedAndProgress:
-      return "Overlay live aggregate download speed and progress on the Dock icon."
+      return L10n.string(
+        "Overlay live aggregate download speed and progress on the Dock icon."
+      )
     case .countAndProgress:
-      return "Combine the active download count badge with a subtle bottom progress bar."
+      return L10n.string(
+        "Combine the active download count badge with a subtle bottom progress bar."
+      )
     }
   }
 }
@@ -104,20 +112,23 @@ struct DockTilePresentation: Equatable, Hashable, Sendable {
     let clampedProgress = min(max(rawProgress, 0), 1)
     let quantizedPercent = Int((clampedProgress * 100.0).rounded())
     let count = activeDownloads.count
-    let noun = count == 1 ? "active download" : "active downloads"
     let formattedSpeed = Formatters.compactSpeed(max(0, totalDownloadSpeed))
 
     switch mode {
     case .off:
       return .cleared
     case .activeDownloadCount:
+      let description =
+        count == 1
+        ? L10n.format("PurePT — %lld active download", count)
+        : L10n.format("PurePT — %lld active downloads", count)
       return DockTilePresentation(
         badgeLabel: "\(count)",
         progress: nil,
         quantizedProgressPercent: nil,
         speedText: nil,
         showsCustomOverlay: false,
-        accessibilityDescription: "PurePT — \(count) \(noun)"
+        accessibilityDescription: description
       )
     case .speedAndProgress:
       return DockTilePresentation(
@@ -126,17 +137,24 @@ struct DockTilePresentation: Equatable, Hashable, Sendable {
         quantizedProgressPercent: quantizedPercent,
         speedText: formattedSpeed,
         showsCustomOverlay: true,
-        accessibilityDescription:
-          "PurePT — Downloading at \(formattedSpeed) (\(quantizedPercent)%)"
+        accessibilityDescription: L10n.format(
+          "PurePT — Downloading at %@ (%lld%%)",
+          formattedSpeed,
+          quantizedPercent
+        )
       )
     case .countAndProgress:
+      let description =
+        count == 1
+        ? L10n.format("PurePT — %lld active download (%lld%%)", count, quantizedPercent)
+        : L10n.format("PurePT — %lld active downloads (%lld%%)", count, quantizedPercent)
       return DockTilePresentation(
         badgeLabel: "\(count)",
         progress: clampedProgress,
         quantizedProgressPercent: quantizedPercent,
         speedText: nil,
         showsCustomOverlay: true,
-        accessibilityDescription: "PurePT — \(count) \(noun) (\(quantizedPercent)%)"
+        accessibilityDescription: description
       )
     }
   }

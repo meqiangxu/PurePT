@@ -17,13 +17,13 @@ enum TorrentStatus: Int, Codable, Hashable, Sendable {
 
   var label: String {
     switch self {
-    case .stopped: return "Paused"
-    case .checkWait: return "Queued to Verify"
-    case .check: return "Verifying"
-    case .downloadWait: return "Queued"
-    case .download: return "Downloading"
-    case .seedWait: return "Queued to Seed"
-    case .seed: return "Seeding"
+    case .stopped: return L10n.string("Paused")
+    case .checkWait: return L10n.string("Queued to Verify")
+    case .check: return L10n.string("Verifying")
+    case .downloadWait: return L10n.string("Queued")
+    case .download: return L10n.string("Downloading")
+    case .seedWait: return L10n.string("Queued to Seed")
+    case .seed: return L10n.string("Seeding")
     }
   }
 
@@ -58,9 +58,9 @@ enum SeedLimitMode: Int, Codable, CaseIterable, Identifiable, Hashable, Sendable
 
   var label: String {
     switch self {
-    case .global: return "Global"
-    case .single: return "Custom"
-    case .unlimited: return "Unlimited"
+    case .global: return L10n.string("Global")
+    case .single: return L10n.string("Custom")
+    case .unlimited: return L10n.string("Unlimited")
     }
   }
 }
@@ -80,9 +80,9 @@ enum TorrentBandwidthPriority: Int, Codable, CaseIterable, Identifiable, Hashabl
 
   var label: String {
     switch self {
-    case .low: return "Low"
-    case .normal: return "Normal"
-    case .high: return "High"
+    case .low: return L10n.string("Low")
+    case .normal: return L10n.string("Normal")
+    case .high: return L10n.string("High")
     }
   }
 
@@ -120,9 +120,9 @@ enum TorrentFilePriority: Int, Codable, CaseIterable, Identifiable, Hashable, Se
 
   var label: String {
     switch self {
-    case .high: return "High"
-    case .normal: return "Normal"
-    case .low: return "Low"
+    case .high: return L10n.string("High")
+    case .normal: return L10n.string("Normal")
+    case .low: return L10n.string("Low")
     }
   }
 
@@ -145,19 +145,19 @@ enum TorrentQueueAction: String, CaseIterable, Identifiable, Hashable, Sendable 
 
   var label: String {
     switch self {
-    case .moveToTop: return "Move to Top"
-    case .moveUp: return "Move Up"
-    case .moveDown: return "Move Down"
-    case .moveToBottom: return "Move to Bottom"
+    case .moveToTop: return L10n.string("Move to Top")
+    case .moveUp: return L10n.string("Move Up")
+    case .moveDown: return L10n.string("Move Down")
+    case .moveToBottom: return L10n.string("Move to Bottom")
     }
   }
 
   var compactLabel: String {
     switch self {
-    case .moveToTop: return "Top"
-    case .moveUp: return "Up"
-    case .moveDown: return "Down"
-    case .moveToBottom: return "Bottom"
+    case .moveToTop: return L10n.string("Top")
+    case .moveUp: return L10n.string("Up")
+    case .moveDown: return L10n.string("Down")
+    case .moveToBottom: return L10n.string("Bottom")
     }
   }
 
@@ -172,10 +172,10 @@ enum TorrentQueueAction: String, CaseIterable, Identifiable, Hashable, Sendable 
 
   var noticePhrase: String {
     switch self {
-    case .moveToTop: return "to top of queue"
-    case .moveUp: return "up in queue"
-    case .moveDown: return "down in queue"
-    case .moveToBottom: return "to bottom of queue"
+    case .moveToTop: return L10n.string("to top of queue")
+    case .moveUp: return L10n.string("up in queue")
+    case .moveDown: return L10n.string("down in queue")
+    case .moveToBottom: return L10n.string("to bottom of queue")
     }
   }
 }
@@ -293,11 +293,11 @@ struct TrackerStat: Codable, Identifiable, Hashable, Sendable {
 
   var announceStateLabel: String {
     switch announceState {
-    case 0: return "Inactive"
-    case 1: return "Waiting"
-    case 2: return "Queued"
-    case 3: return "Active"
-    default: return "Unknown"
+    case 0: return L10n.string("Inactive")
+    case 1: return L10n.string("Waiting")
+    case 2: return L10n.string("Queued")
+    case 3: return L10n.string("Active")
+    default: return L10n.string("Unknown")
     }
   }
 }
@@ -655,10 +655,10 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
 
   var errorCategoryLabel: String {
     switch error {
-    case 1: return "Tracker Warning"
-    case 2: return "Tracker Error"
-    case 3: return "Local Error"
-    default: return "Tracker Error"
+    case 1: return L10n.string("Tracker Warning")
+    case 2: return L10n.string("Tracker Error")
+    case 3: return L10n.string("Local Error")
+    default: return L10n.string("Tracker Error")
     }
   }
 
@@ -672,7 +672,7 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
       }) {
         return failingTracker.lastAnnounceResult
       }
-      return "\(errorCategoryLabel) (code \(error))"
+      return L10n.format("%@ (code %lld)", errorCategoryLabel, error)
     }
     return nil
   }

@@ -9,8 +9,8 @@ enum WatchFolderImportMode: String, Codable, CaseIterable, Identifiable, Hashabl
 
   var label: String {
     switch self {
-    case .openAddSheet: return "Open Add Torrent Sheet"
-    case .autoAdd: return "Auto-Add Immediately"
+    case .openAddSheet: return L10n.string("Open Add Torrent Sheet")
+    case .autoAdd: return L10n.string("Auto-Add Immediately")
     }
   }
 }
@@ -105,7 +105,7 @@ final class WatchFolderMonitor: @unchecked Sendable {
       isDirectory.boolValue
     else {
       let status = WatchFolderStatus.unavailable(
-        "Folder does not exist: \(standardizedURL.path)"
+        L10n.format("Folder does not exist: %@", standardizedURL.path)
       )
       onStatusChange(status)
       return status
@@ -115,7 +115,7 @@ final class WatchFolderMonitor: @unchecked Sendable {
     guard fileDescriptor >= 0 else {
       let reason = String(cString: strerror(errno))
       let status = WatchFolderStatus.unavailable(
-        "Cannot watch \(standardizedURL.path): \(reason)"
+        L10n.format("Cannot watch %@: %@", standardizedURL.path, reason)
       )
       onStatusChange(status)
       return status
@@ -148,7 +148,9 @@ final class WatchFolderMonitor: @unchecked Sendable {
         let shouldReport = self.stopIfGenerationMatches(generation)
         if shouldReport {
           onStatusChange(
-            .unavailable("Watched folder was moved or deleted: \(standardizedURL.path)")
+            .unavailable(
+              L10n.format("Watched folder was moved or deleted: %@", standardizedURL.path)
+            )
           )
         }
         return

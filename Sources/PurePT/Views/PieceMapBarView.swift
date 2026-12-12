@@ -46,8 +46,12 @@ struct PieceMapBarView: View {
         .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
     )
     .accessibilityLabel(
-      "Piece map: \(pieceMap.completedCount) of \(pieceMap.pieceCount) pieces downloaded"
+      AccessibilityFormatter.pieceMapLabel(
+        pieceCount: pieceMap.pieceCount,
+        completionFraction: pieceMap.completionFraction
+      )
     )
+    .accessibilityValue(Formatters.percent(pieceMap.completionFraction))
   }
 }
 
@@ -123,17 +127,24 @@ struct PieceMapCardView: View {
 
   private var metadataOnlySummary: String {
     if expectedPieceSize > 0 {
-      return "\(expectedPieceCount) pieces · \(Formatters.compactBytes(expectedPieceSize))"
+      return L10n.format(
+        "%lld pieces · %@",
+        expectedPieceCount,
+        Formatters.compactBytes(expectedPieceSize)
+      )
     }
-    return "\(expectedPieceCount) pieces"
+    return L10n.format("%lld pieces", expectedPieceCount)
   }
 
   private func tooltipText(for pieceMap: TorrentPieceMap) -> String {
-    var text =
-      "\(pieceMap.completedCount) of \(pieceMap.pieceCount) pieces downloaded "
-      + "(\(Formatters.percent(pieceMap.completionFraction)))"
+    var text = L10n.format(
+      "%lld of %lld pieces downloaded (%@)",
+      pieceMap.completedCount,
+      pieceMap.pieceCount,
+      Formatters.percent(pieceMap.completionFraction)
+    )
     if pieceMap.pieceSize > 0 {
-      text += " · Piece size: \(Formatters.bytes(pieceMap.pieceSize))"
+      text += L10n.format(" · Piece size: %@", Formatters.bytes(pieceMap.pieceSize))
     }
     return text
   }
@@ -143,7 +154,7 @@ struct PieceMapCardView: View {
       RoundedRectangle(cornerRadius: 1.5, style: .continuous)
         .fill(color)
         .frame(width: 8, height: 8)
-      Text(label)
+      Text(L10n.string(label))
         .font(.system(size: 10))
         .foregroundStyle(.secondary)
     }

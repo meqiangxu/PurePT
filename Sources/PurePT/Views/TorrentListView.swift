@@ -4,6 +4,7 @@ import SwiftUI
 struct TorrentListView: View {
   @Environment(AppState.self) private var appState
   @Environment(\.openSettings) private var openSettings
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var copiedInstallCommand = false
 
   var body: some View {
@@ -70,7 +71,7 @@ struct TorrentListView: View {
 
           if appState.selectedTorrents.count > 1 {
             HStack(spacing: 4) {
-              Text("\(appState.selectedTorrents.count) selected")
+              Text(L10n.format("%lld selected", appState.selectedTorrents.count))
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
               Button {
                 appState.clearSelection()
@@ -80,6 +81,7 @@ struct TorrentListView: View {
               }
               .buttonStyle(.plain)
               .help("Clear selection")
+              .accessibilityLabel(L10n.string("Clear selection"))
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
@@ -104,7 +106,11 @@ struct TorrentListView: View {
           HStack(spacing: 4) {
             Image(systemName: "exclamationmark.triangle.fill")
               .font(.system(size: 10.5))
-            Text("\(appState.errorCount) Tracker \(appState.errorCount == 1 ? "Error" : "Errors")")
+            let errorLabel =
+              appState.errorCount == 1
+              ? L10n.format("%lld Tracker Error", appState.errorCount)
+              : L10n.format("%lld Tracker Errors", appState.errorCount)
+            Text(errorLabel)
               .font(.system(size: 11, weight: .semibold).monospacedDigit())
           }
           .padding(.horizontal, 8)
@@ -135,6 +141,8 @@ struct TorrentListView: View {
               .foregroundStyle(.secondary)
           }
           .buttonStyle(.plain)
+          .help("Clear search")
+          .accessibilityLabel(L10n.string("Clear search"))
         }
       }
       .padding(.horizontal, 8)
@@ -153,14 +161,16 @@ struct TorrentListView: View {
           ForEach(CardDensity.allCases) { density in
             Image(systemName: density.symbolName)
               .tag(density)
-              .help("\(density.label) Cards — \(density.subtitle)")
+              .help(L10n.format("%@ Cards — %@", density.label, density.subtitle))
+              .accessibilityLabel(density.label)
           }
         }
         .pickerStyle(.segmented)
         .labelsHidden()
         .frame(width: 68)
-        .help("Card Density (\(appState.cardDensity.label))")
+        .help(L10n.format("Card Density (%@)", appState.cardDensity.label))
         .accessibilityLabel("Card Density")
+        .accessibilityValue(appState.cardDensity.label)
       }
 
       // Sort menu
@@ -175,7 +185,7 @@ struct TorrentListView: View {
             }
           } label: {
             HStack {
-              Text(option.rawValue)
+              Text(option.localizedTitle)
               if appState.sortOption == option {
                 Image(systemName: appState.sortAscending ? "chevron.up" : "chevron.down")
               }
@@ -189,7 +199,8 @@ struct TorrentListView: View {
           appState.sortAscending.toggle()
         } label: {
           Label(
-            appState.sortAscending ? "Order: Ascending" : "Order: Descending",
+            appState.sortAscending
+              ? L10n.string("Order: Ascending") : L10n.string("Order: Descending"),
             systemImage: appState.sortAscending ? "arrow.up" : "arrow.down"
           )
         }
@@ -197,7 +208,7 @@ struct TorrentListView: View {
         HStack(spacing: 4) {
           Image(systemName: "arrow.up.arrow.down")
             .font(.system(size: 11))
-          Text(appState.sortOption.rawValue)
+          Text(appState.sortOption.localizedTitle)
             .font(.system(size: 11.5, weight: .medium))
         }
         .padding(.horizontal, 8)
@@ -270,7 +281,7 @@ struct TorrentListView: View {
       }
       .onChange(of: appState.keyboardScrollTargetID) { _, targetID in
         guard let targetID else { return }
-        withAnimation(.easeOut(duration: 0.12)) {
+        withAnimation(MotionPolicy.scrollAnimation(reduceMotion: reduceMotion)) {
           proxy.scrollTo(targetID)
         }
       }
@@ -296,7 +307,7 @@ struct TorrentListView: View {
         Button {
           Task { await appState.startTorrents(targets) }
         } label: {
-          Label("Resume \(pausedCount) Torrents", systemImage: "play.fill")
+          Label(L10n.format("Resume %lld Torrents", pausedCount), systemImage: "play.fill")
         }
       }
 
@@ -304,7 +315,7 @@ struct TorrentListView: View {
         Button {
           Task { await appState.pauseTorrents(targets) }
         } label: {
-          Label("Pause \(runningCount) Torrents", systemImage: "pause.fill")
+          Label(L10n.format("Pause %lld Torrents", runningCount), systemImage: "pause.fill")
         }
       }
 
@@ -312,13 +323,15 @@ struct TorrentListView: View {
         Task { await appState.reannounceTorrents(targets) }
       } label: {
         Label(
-          "Reannounce \(targets.count) Torrents", systemImage: "antenna.radiowaves.left.and.right")
+          L10n.format("Reannounce %lld Torrents", targets.count),
+          systemImage: "antenna.radiowaves.left.and.right"
+        )
       }
 
       Button {
         Task { await appState.verifyTorrents(targets) }
       } label: {
-        Label("Verify \(targets.count) Torrents", systemImage: "checkmark.seal")
+        Label(L10n.format("Verify %lld Torrents", targets.count), systemImage: "checkmark.seal")
       }
 
       labelsContextSubmenu(for: targets)
@@ -326,7 +339,10 @@ struct TorrentListView: View {
       Button {
         appState.openMoveDataSheet(for: targets)
       } label: {
-        Label("Move Data for \(targets.count) Torrents...", systemImage: "folder.badge.gearshape")
+        Label(
+          L10n.format("Move Data for %lld Torrents...", targets.count),
+          systemImage: "folder.badge.gearshape"
+        )
       }
 
       priorityContextSubmenu(for: targets)
@@ -343,7 +359,7 @@ struct TorrentListView: View {
       Button {
         copyToPasteboard(targets.map(\.name).joined(separator: "\n"))
       } label: {
-        Label("Copy \(targets.count) Titles", systemImage: "doc.on.doc")
+        Label(L10n.format("Copy %lld Titles", targets.count), systemImage: "doc.on.doc")
       }
 
       Divider()
@@ -351,14 +367,14 @@ struct TorrentListView: View {
       Button(role: .destructive) {
         appState.requestRemoveTorrents(targets)
       } label: {
-        Label("Remove \(targets.count) Torrents...", systemImage: "trash")
+        Label(L10n.format("Remove %lld Torrents...", targets.count), systemImage: "trash")
       }
     } else if let torrent = targets.first {
       Button {
         Task { await appState.toggleStartPause(for: torrent) }
       } label: {
         Label(
-          torrent.status.isPaused ? "Resume" : "Pause",
+          torrent.status.isPaused ? L10n.string("Resume") : L10n.string("Pause"),
           systemImage: torrent.status.isPaused ? "play.fill" : "pause.fill"
         )
       }
@@ -520,7 +536,7 @@ struct TorrentListView: View {
     VStack(spacing: 12) {
       ProgressView()
         .controlSize(.regular)
-      Text("Connecting to \(appState.selectedProfile.name)...")
+      Text(L10n.format("Connecting to %@...", appState.selectedProfile.name))
         .font(.headline)
       Text(appState.selectedProfile.displayAddress)
         .font(.caption.monospacedDigit())
@@ -620,13 +636,14 @@ struct TorrentListView: View {
                 }
               } label: {
                 Label(
-                  copiedInstallCommand ? "Copied" : "Copy",
+                  copiedInstallCommand ? L10n.string("Copied") : L10n.string("Copy"),
                   systemImage: copiedInstallCommand ? "checkmark" : "doc.on.doc"
                 )
                 .font(.caption.weight(.medium))
               }
               .buttonStyle(.bordered)
               .controlSize(.small)
+              .accessibilityLabel(L10n.string("Copy Homebrew install command"))
             }
             .padding(10)
             .background(

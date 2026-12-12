@@ -36,8 +36,10 @@ enum TorrentFileParser {
 
     var errorDescription: String? {
       switch self {
-      case .unreadableFile(let msg): return "Could not read .torrent file: \(msg)"
-      case .invalidBencode: return "The selected file is not a valid BitTorrent (.torrent) file."
+      case .unreadableFile(let msg):
+        return L10n.format("Could not read .torrent file: %@", msg)
+      case .invalidBencode:
+        return L10n.string("The selected file is not a valid BitTorrent (.torrent) file.")
       }
     }
   }

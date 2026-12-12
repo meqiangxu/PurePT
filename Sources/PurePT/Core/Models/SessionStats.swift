@@ -127,13 +127,13 @@ struct AltSpeedScheduleDays: OptionSet, Codable, Hashable, Sendable {
 
   var summaryLabel: String {
     let normalized = masked
-    if normalized == .everyDay { return "Every day" }
-    if normalized == .weekdays { return "Weekdays" }
-    if normalized == .weekends { return "Weekends" }
+    if normalized == .everyDay { return L10n.string("Every day") }
+    if normalized == .weekdays { return L10n.string("Weekdays") }
+    if normalized == .weekends { return L10n.string("Weekends") }
     let names = Self.orderedDays.compactMap { entry in
-      normalized.contains(entry.day) ? entry.shortName : nil
+      normalized.contains(entry.day) ? L10n.string(entry.shortName) : nil
     }
-    return names.isEmpty ? "No days" : names.joined(separator: ", ")
+    return names.isEmpty ? L10n.string("No days") : names.joined(separator: ", ")
   }
 }
 

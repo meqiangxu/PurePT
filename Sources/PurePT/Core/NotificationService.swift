@@ -180,11 +180,14 @@ struct NotificationEventTracker: Equatable, Sendable {
     let sanitizedBody = Self.redactSensitiveText(
       errorMessage.trimmingCharacters(in: .whitespacesAndNewlines)
     )
-    let body = sanitizedBody.isEmpty ? "Lost connection to \(address)." : sanitizedBody
+    let body =
+      sanitizedBody.isEmpty
+      ? L10n.format("Lost connection to %@.", address)
+      : sanitizedBody
     return AppNotificationPayload(
       identifier: "daemon-disconnected-\(UUID().uuidString)",
       category: .daemonDisconnected,
-      title: "Daemon Disconnected",
+      title: L10n.string("Daemon Disconnected"),
       subtitle: "\(profileName) (\(address))",
       body: body
     )
@@ -226,7 +229,7 @@ struct NotificationEventTracker: Equatable, Sendable {
           AppNotificationPayload(
             identifier: "download-completed-\(torrent.id)-\(UUID().uuidString)",
             category: .downloadCompleted,
-            title: "Download Completed",
+            title: L10n.string("Download Completed"),
             subtitle: profileName,
             body: "\(torrent.name)\(sizeLabel)"
           )
@@ -243,7 +246,7 @@ struct NotificationEventTracker: Equatable, Sendable {
           AppNotificationPayload(
             identifier: "tracker-error-\(torrent.id)-\(UUID().uuidString)",
             category: .trackerError,
-            title: "Tracker Error Detected",
+            title: L10n.string("Tracker Error Detected"),
             subtitle: subtitle,
             body: "\(torrent.name): \(errorMessage)"
           )

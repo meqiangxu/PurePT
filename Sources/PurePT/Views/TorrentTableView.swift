@@ -21,7 +21,7 @@ enum TorrentTableCellPresentation {
         let sanitized = NotificationEventTracker.redactSensitiveText(result)
         return "\(host): \(sanitized)"
       }
-      return "Tracker announce failed (\(host))"
+      return L10n.format("Tracker announce failed (%@)", host)
     }
     return nil
   }
@@ -31,7 +31,7 @@ enum TorrentTableCellPresentation {
       return torrent.errorCategoryLabel
     }
     if torrent.hasTrackerAnnounceError {
-      return "Tracker Error"
+      return L10n.string("Tracker Error")
     }
     return torrent.status.label
   }
@@ -57,9 +57,12 @@ enum TorrentTableCellPresentation {
   }
 
   static func peersTooltip(for torrent: Torrent) -> String {
-    "Connected: \(torrent.peersConnected) · "
-      + "Downloading from: \(torrent.peersSendingToUs) · "
-      + "Uploading to: \(torrent.peersGettingFromUs)"
+    L10n.format(
+      "Connected: %lld · Downloading from: %lld · Uploading to: %lld",
+      torrent.peersConnected,
+      torrent.peersSendingToUs,
+      torrent.peersGettingFromUs
+    )
   }
 
   static func speedLabel(for bytesPerSecond: Int64) -> String {
@@ -215,7 +218,7 @@ struct TorrentTableView<MenuContent: View>: View {
             .help(
               TorrentTableCellPresentation.errorTooltip(for: torrent)
                 ?? torrent.primaryTrackerHost
-                ?? "No Tracker"
+                ?? L10n.string("No Tracker")
             )
           }
           .width(min: 95, ideal: 135, max: 240)
@@ -320,10 +323,12 @@ struct TorrentTableView<MenuContent: View>: View {
         Image(systemName: "exclamationmark.triangle.fill")
           .font(.system(size: 10.5, weight: .semibold))
           .foregroundStyle(.red)
+          .accessibilityLabel(torrent.errorCategoryLabel)
       } else {
         Circle()
           .fill(TorrentTableCellPresentation.statusTint(for: torrent))
           .frame(width: 7, height: 7)
+          .accessibilityHidden(true)
       }
 
       Text(torrent.name)
@@ -336,6 +341,7 @@ struct TorrentTableView<MenuContent: View>: View {
         Image(systemName: "lock.fill")
           .font(.system(size: 9))
           .foregroundStyle(.tertiary)
+          .accessibilityLabel(L10n.string("Private Torrent"))
       }
 
       if torrent.bandwidthPriority != .normal {
@@ -343,12 +349,16 @@ struct TorrentTableView<MenuContent: View>: View {
         Image(systemName: isHigh ? "chevron.up" : "chevron.down")
           .font(.system(size: 8.5, weight: .bold))
           .foregroundStyle(isHigh ? Color.orange : Color.secondary)
+          .accessibilityLabel(
+            L10n.format("Bandwidth Priority: %@", torrent.bandwidthPriority.label)
+          )
       }
 
       if isProtected {
         Image(systemName: "hourglass")
           .font(.system(size: 9, weight: .semibold))
           .foregroundStyle(.orange)
+          .accessibilityLabel(L10n.string("H&R Protected"))
       }
     }
   }
@@ -368,12 +378,16 @@ struct TorrentTableView<MenuContent: View>: View {
         }
       }
       .frame(width: 44, height: 4)
+      .accessibilityHidden(true)
 
       Text(Formatters.percent(progress))
         .font(.system(size: 11.5).monospacedDigit())
         .foregroundStyle(isErrorTinted(torrent) ? .red : .secondary)
         .frame(minWidth: 40, alignment: .trailing)
     }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(L10n.string("Progress"))
+    .accessibilityValue(AccessibilityFormatter.progressValue(percentDone: progress))
   }
 
   private func statusCell(for torrent: Torrent) -> some View {
@@ -382,6 +396,7 @@ struct TorrentTableView<MenuContent: View>: View {
       Circle()
         .fill(tint)
         .frame(width: 6.5, height: 6.5)
+        .accessibilityHidden(true)
 
       Text(TorrentTableCellPresentation.statusLabel(for: torrent))
         .font(.system(size: 12))
