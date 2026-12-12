@@ -157,124 +157,43 @@ build_release_binary() {
 
 generate_app_icon() {
   local resources_dir="$1"
+  local icon_src="${PROJECT_DIR}/Assets/AppIcon.png"
   local iconset_dir="${BUILD_DIR}/AppIcon.iconset"
-  local icon_gen_swift="${BUILD_DIR}/generate_icon.swift"
+
+  if [[ ! -f "${icon_src}" ]]; then
+    err "Missing app icon artwork at ${icon_src}"
+    return 1
+  fi
 
   rm -rf "${iconset_dir}"
   mkdir -p "${iconset_dir}"
 
-  cat <<'SWIFT' >"${icon_gen_swift}"
-import AppKit
-import Foundation
-
-let iconsetPath = CommandLine.arguments[1]
-let sizes: [(Int, String)] = [
-  (16, "icon_16x16.png"),
-  (32, "icon_16x16@2x.png"),
-  (32, "icon_32x32.png"),
-  (64, "icon_32x32@2x.png"),
-  (128, "icon_128x128.png"),
-  (256, "icon_128x128@2x.png"),
-  (256, "icon_256x256.png"),
-  (512, "icon_256x256@2x.png"),
-  (512, "icon_512x512.png"),
-  (1024, "icon_512x512@2x.png"),
-]
-
-for (px, filename) in sizes {
-  guard
-    let rep = NSBitmapImageRep(
-      bitmapDataPlanes: nil,
-      pixelsWide: px,
-      pixelsHigh: px,
-      bitsPerSample: 8,
-      samplesPerPixel: 4,
-      hasAlpha: true,
-      isPlanar: false,
-      colorSpaceName: .deviceRGB,
-      bytesPerRow: 0,
-      bitsPerPixel: 0
-    )
-  else {
-    continue
-  }
-
-  NSGraphicsContext.saveGraphicsState()
-  NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-
-  let size = CGFloat(px)
-  let inset = size * 0.08
-  let rect = NSRect(x: inset, y: inset, width: size - inset * 2, height: size - inset * 2)
-  let cornerRadius = rect.width * 0.225
-
-  // Deep slate-indigo gradient squircle.
-  let bgPath = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
-  if let gradient = NSGradient(colors: [
-    NSColor(calibratedRed: 0.13, green: 0.18, blue: 0.34, alpha: 1.0),
-    NSColor(calibratedRed: 0.07, green: 0.10, blue: 0.20, alpha: 1.0),
-  ]) {
-    gradient.draw(in: bgPath, angle: -90)
-  }
-
-  // Subtle glass rim.
-  NSColor.white.withAlphaComponent(0.18).setStroke()
-  bgPath.lineWidth = max(1, size * 0.012)
-  bgPath.stroke()
-
-  // Minimalist PT-Safe shield outline.
-  let cx = size * 0.5
-  let shield = NSBezierPath()
-  shield.move(to: NSPoint(x: cx, y: size * 0.78))
-  shield.line(to: NSPoint(x: size * 0.74, y: size * 0.69))
-  shield.line(to: NSPoint(x: size * 0.72, y: size * 0.45))
-  shield.curve(
-    to: NSPoint(x: cx, y: size * 0.21),
-    controlPoint1: NSPoint(x: size * 0.70, y: size * 0.31),
-    controlPoint2: NSPoint(x: size * 0.58, y: size * 0.24)
+  local -a entries=(
+    "16:icon_16x16.png"
+    "32:icon_16x16@2x.png"
+    "32:icon_32x32.png"
+    "64:icon_32x32@2x.png"
+    "128:icon_128x128.png"
+    "256:icon_128x128@2x.png"
+    "256:icon_256x256.png"
+    "512:icon_256x256@2x.png"
+    "512:icon_512x512.png"
+    "1024:icon_512x512@2x.png"
   )
-  shield.curve(
-    to: NSPoint(x: size * 0.28, y: size * 0.45),
-    controlPoint1: NSPoint(x: size * 0.42, y: size * 0.24),
-    controlPoint2: NSPoint(x: size * 0.30, y: size * 0.31)
-  )
-  shield.line(to: NSPoint(x: size * 0.26, y: size * 0.69))
-  shield.close()
 
-  NSColor(calibratedRed: 0.20, green: 0.82, blue: 0.58, alpha: 0.16).setFill()
-  shield.fill()
-  NSColor(calibratedRed: 0.30, green: 0.90, blue: 0.66, alpha: 0.95).setStroke()
-  shield.lineWidth = max(1.5, size * 0.036)
-  shield.lineJoinStyle = .round
-  shield.stroke()
+  local entry px filename out_png
+  for entry in "${entries[@]}"; do
+    px="${entry%%:*}"
+    filename="${entry#*:}"
+    out_png="${iconset_dir}/${filename}"
+    if [[ "${px}" -eq 1024 ]]; then
+      cp "${icon_src}" "${out_png}"
+    else
+      sips -z "${px}" "${px}" "${icon_src}" --out "${out_png}" >/dev/null
+    fi
+  done
 
-  // Crisp upward seeding chevron inside shield.
-  let chevron = NSBezierPath()
-  chevron.move(to: NSPoint(x: cx - size * 0.11, y: size * 0.46))
-  chevron.line(to: NSPoint(x: cx, y: size * 0.59))
-  chevron.line(to: NSPoint(x: cx + size * 0.11, y: size * 0.46))
-  chevron.move(to: NSPoint(x: cx, y: size * 0.58))
-  chevron.line(to: NSPoint(x: cx, y: size * 0.37))
-  NSColor.white.withAlphaComponent(0.96).setStroke()
-  chevron.lineWidth = max(1.5, size * 0.042)
-  chevron.lineCapStyle = .round
-  chevron.lineJoinStyle = .round
-  chevron.stroke()
-
-  NSGraphicsContext.restoreGraphicsState()
-
-  if let pngData = rep.representation(using: .png, properties: [:]) {
-    let outURL = URL(fileURLWithPath: iconsetPath).appendingPathComponent(filename)
-    try? pngData.write(to: outURL)
-  }
-}
-SWIFT
-
-  local sdk_icon
-  sdk_icon="$(xcrun --show-sdk-path)"
-  if swiftc -sdk "${sdk_icon}" "${icon_gen_swift}" -o "${BUILD_DIR}/generate_icon" 2>/dev/null; then
-    "${BUILD_DIR}/generate_icon" "${iconset_dir}"
-    iconutil -c icns "${iconset_dir}" -o "${resources_dir}/AppIcon.icns" || true
-  fi
+  iconutil -c icns "${iconset_dir}" -o "${resources_dir}/AppIcon.icns"
 }
 
 bundle_localizations() {
