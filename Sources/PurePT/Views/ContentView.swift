@@ -216,6 +216,11 @@ struct ContentView: View {
         .environment(\.locale, appState.languageMode.locale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
+    .sheet(item: $state.feedbackSheetKind) { kind in
+      FeedbackReportSheet(initialKind: kind)
+        .environment(appState)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
     .sheet(item: $state.pendingRemoval) { request in
       RemoveTorrentConfirmationSheet(
         torrents: request.torrents,
