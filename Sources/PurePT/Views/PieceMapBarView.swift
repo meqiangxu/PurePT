@@ -52,6 +52,8 @@ struct PieceMapBarView: View {
 }
 
 struct PieceMapCardView: View {
+  @Environment(\.colorScheme) private var colorScheme
+
   let pieceMap: TorrentPieceMap?
   let expectedPieceCount: Int
   let expectedPieceSize: Int64
@@ -110,7 +112,11 @@ struct PieceMapCardView: View {
     }
     .padding(10)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+    .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
+    .overlay(
+      RoundedRectangle(cornerRadius: 8)
+        .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
+    )
   }
 
   private func headerSummary(for pieceMap: TorrentPieceMap) -> String {

@@ -170,10 +170,12 @@ struct ContentView: View {
     ) {
       AddTorrentSheet()
         .environment(appState)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(isPresented: $state.isLabelEditorPresented) {
       LabelAssignmentSheet()
         .environment(appState)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(
       isPresented: $state.isMoveDataSheetPresented,
@@ -183,6 +185,7 @@ struct ContentView: View {
     ) {
       MoveDataSheet()
         .environment(appState)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(item: $state.pendingRemoval) { request in
       RemoveTorrentConfirmationSheet(
@@ -201,6 +204,7 @@ struct ContentView: View {
           Task { await appState.removeTorrents(request.torrents, deleteLocalData: deleteFiles) }
         }
       )
+      .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(item: $state.pendingPauseConfirmation) { pending in
       PauseHitAndRunConfirmationSheet(
@@ -238,6 +242,7 @@ struct ContentView: View {
           }
         }
       )
+      .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .background(
       MainWindowAccessor { window in
