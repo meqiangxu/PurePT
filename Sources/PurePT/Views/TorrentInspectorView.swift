@@ -226,6 +226,8 @@ struct TorrentInspectorView: View {
           .tint(torrent.hasError ? .red : (torrent.status == .seed ? .green : .blue))
       }
 
+      throughputSparklineCard(for: torrent)
+
       LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
         metricTile(title: "Total Size", value: Formatters.bytes(torrent.effectiveTotalBytes))
         metricTile(title: "Share Ratio", value: Formatters.ratio(torrent.uploadRatio))
@@ -353,6 +355,79 @@ struct TorrentInspectorView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
     }
+  }
+
+  private func throughputSparklineCard(for torrent: Torrent) -> some View {
+    let samples = inspectedSamples(for: torrent)
+    let peakUpload = samples.reduce(Int64(0)) { max($0, $1.uploadSpeed) }
+    let peakDownload = samples.reduce(Int64(0)) { max($0, $1.downloadSpeed) }
+
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        Text("Live Throughput")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+
+        Spacer()
+
+        HStack(spacing: 8) {
+          HStack(spacing: 3) {
+            Image(systemName: "arrow.up")
+              .font(.system(size: 9, weight: .bold))
+              .foregroundStyle(ThroughputPalette.upload)
+            Text(Formatters.compactSpeed(torrent.rateUpload))
+              .font(.system(size: 11, weight: .semibold).monospacedDigit())
+          }
+
+          HStack(spacing: 3) {
+            Image(systemName: "arrow.down")
+              .font(.system(size: 9, weight: .bold))
+              .foregroundStyle(ThroughputPalette.download)
+            Text(Formatters.compactSpeed(torrent.rateDownload))
+              .font(.system(size: 11, weight: .semibold).monospacedDigit())
+          }
+        }
+      }
+
+      DualThroughputSparklineView(samples: samples, height: 54)
+
+      HStack {
+        if samples.count >= 2 {
+          Text(
+            "Peak ↑ \(Formatters.compactSpeed(peakUpload))"
+              + " · ↓ \(Formatters.compactSpeed(peakDownload))"
+          )
+          .font(.system(size: 10, weight: .medium).monospacedDigit())
+          .foregroundStyle(.secondary)
+        } else {
+          Text("Collecting samples...")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.tertiary)
+        }
+        Spacer()
+      }
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+  }
+
+  private func inspectedSamples(for torrent: Torrent) -> [ThroughputSample] {
+    if appState.inspectedTorrentHistoryID == torrent.id {
+      let recorded = appState.inspectedTorrentThroughputHistory.samples
+      if !recorded.isEmpty {
+        return recorded
+      }
+    }
+    guard appState.connectionState.isConnected else { return [] }
+    return [
+      ThroughputSample(
+        id: 0,
+        timestamp: appState.lastUpdatedAt ?? Date(),
+        uploadSpeed: torrent.rateUpload,
+        downloadSpeed: torrent.rateDownload
+      )
+    ]
   }
 
   // MARK: - Trackers Tab

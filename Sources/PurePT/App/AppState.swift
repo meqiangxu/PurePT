@@ -217,6 +217,18 @@ final class AppState {
     }
   }
 
+  var menuBarDisplayMode: MenuBarDisplayMode {
+    didSet {
+      userDefaults.set(menuBarDisplayMode.rawValue, forKey: Keys.menuBarDisplayMode)
+    }
+  }
+
+  var isSidebarSparklineExpanded: Bool {
+    didSet {
+      userDefaults.set(isSidebarSparklineExpanded, forKey: Keys.isSidebarSparklineExpanded)
+    }
+  }
+
   // MARK: - Live Daemon State
   var connectionState: ConnectionState = .connecting
   var torrents: [Torrent] = [] {
@@ -231,6 +243,9 @@ final class AppState {
   var isStartingLocalDaemon: Bool = false
   var isRefreshing: Bool = false
   var lastUpdatedAt: Date?
+  var globalThroughputHistory = ThroughputRingBuffer()
+  var inspectedTorrentThroughputHistory = ThroughputRingBuffer()
+  private(set) var inspectedTorrentHistoryID: Int?
 
   // MARK: - UI State
   var sidebarFilter: SidebarFilter = .status(.all) {
@@ -264,6 +279,7 @@ final class AppState {
       let newSingleID = selectedTorrentIDs.count == 1 ? selectedTorrentIDs.first : nil
       if oldSingleID != newSingleID {
         selectedTorrentPeers = []
+        syncInspectedTorrentHistorySelection()
         if isInspectorPresented, newSingleID != nil {
           Task { await refreshSelectedTorrentPeers() }
         }
@@ -329,6 +345,7 @@ final class AppState {
   private let watchFolderMonitor: WatchFolderMonitor
   private let notificationDeliverer: any UserNotificationDelivering
   private let trashFileHandler: @Sendable (URL) throws -> Void
+  private let nowProvider: @Sendable () -> Date
   private var pollingTask: Task<Void, Never>?
   private var portTestTask: Task<Void, Never>?
   private var noticeDismissTask: Task<Void, Never>?
@@ -359,6 +376,8 @@ final class AppState {
     static let hitAndRunPolicy = "PurePT.hitAndRunPolicy"
     static let watchFolderSettings = "PurePT.watchFolderSettings"
     static let notificationSettings = "PurePT.notificationSettings"
+    static let menuBarDisplayMode = "PurePT.menuBarDisplayMode"
+    static let isSidebarSparklineExpanded = "PurePT.isSidebarSparklineExpanded"
   }
 
   init(
@@ -371,12 +390,14 @@ final class AppState {
     watchFolderMonitor: WatchFolderMonitor = WatchFolderMonitor(),
     trashFileHandler: @escaping @Sendable (URL) throws -> Void = { url in
       try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-    }
+    },
+    nowProvider: @escaping @Sendable () -> Date = Date.init
   ) {
     self.userDefaults = userDefaults
     self.notificationDeliverer = notificationDeliverer
     self.watchFolderMonitor = watchFolderMonitor
     self.trashFileHandler = trashFileHandler
+    self.nowProvider = nowProvider
     let loadedProfiles =
       if let profiles, !profiles.isEmpty {
         profiles
@@ -408,6 +429,15 @@ final class AppState {
     self.hitAndRunPolicy = Self.loadHitAndRunPolicy(from: userDefaults)
     self.watchFolderSettings = Self.loadWatchFolderSettings(from: userDefaults)
     self.notificationSettings = Self.loadNotificationSettings(from: userDefaults)
+    if let rawMode = userDefaults.string(forKey: Keys.menuBarDisplayMode),
+      let mode = MenuBarDisplayMode(rawValue: rawMode)
+    {
+      self.menuBarDisplayMode = mode
+    } else {
+      self.menuBarDisplayMode = .compactStacked
+    }
+    self.isSidebarSparklineExpanded =
+      userDefaults.object(forKey: Keys.isSidebarSparklineExpanded) as? Bool ?? true
 
     let activeProfile =
       loadedProfiles.first(where: { $0.id == resolvedProfileID }) ?? loadedProfiles[0]
@@ -886,7 +916,8 @@ final class AppState {
         sessionConfig = fetchedConfig
       }
       connectionState = .connected
-      lastUpdatedAt = Date()
+      let now = nowProvider()
+      lastUpdatedAt = now
       pollTickCount += 1
       notificationTracker.recordConnected()
       let lifecycleNotifications = notificationTracker.processTorrentSnapshot(
@@ -923,6 +954,8 @@ final class AppState {
           isMoveDataSheetPresented = false
         }
       }
+
+      recordThroughputSample(at: now)
 
       if ptSafeModeEnabled, let config = sessionConfig, !config.isPTSafe {
         await enforcePTSafeModeIfNeeded(announceIfChanged: true)
@@ -1150,6 +1183,7 @@ final class AppState {
     isMoveDataSheetPresented = false
     moveDataTargetIDs = []
     isUpdatingGlobalBandwidth = false
+    resetThroughputHistories()
     connectionState = .connecting
 
     Task {
@@ -1173,6 +1207,7 @@ final class AppState {
       sessionConfigGeneration += 1
       notificationTracker.reset()
       resetPortReachability()
+      resetThroughputHistories()
       connectionState = .connecting
       Task {
         await client.updateProfile(updated)
@@ -2323,6 +2358,52 @@ final class AppState {
       }
     }
     activeObservers = [becomeActive, resignActive]
+  }
+
+  private func recordThroughputSample(at timestamp: Date) {
+    let minSampleInterval = 0.5 * max(0.5, pollingInterval)
+    globalThroughputHistory.record(
+      at: timestamp,
+      uploadSpeed: totalUploadSpeed,
+      downloadSpeed: totalDownloadSpeed,
+      minInterval: minSampleInterval
+    )
+
+    if let inspectedID = inspectedTorrentHistoryID,
+      let inspectedTorrent = torrents.first(where: { $0.id == inspectedID })
+    {
+      inspectedTorrentThroughputHistory.record(
+        at: timestamp,
+        uploadSpeed: inspectedTorrent.rateUpload,
+        downloadSpeed: inspectedTorrent.rateDownload,
+        minInterval: minSampleInterval
+      )
+    }
+  }
+
+  private func syncInspectedTorrentHistorySelection() {
+    let singleID = selectedTorrentIDs.count == 1 ? selectedTorrentIDs.first : nil
+    guard singleID != inspectedTorrentHistoryID else { return }
+
+    inspectedTorrentHistoryID = singleID
+    inspectedTorrentThroughputHistory.reset()
+
+    if let singleID,
+      connectionState.isConnected,
+      let torrent = torrents.first(where: { $0.id == singleID })
+    {
+      inspectedTorrentThroughputHistory.append(
+        timestamp: lastUpdatedAt ?? nowProvider(),
+        uploadSpeed: torrent.rateUpload,
+        downloadSpeed: torrent.rateDownload
+      )
+    }
+  }
+
+  private func resetThroughputHistories() {
+    globalThroughputHistory.reset()
+    inspectedTorrentThroughputHistory.reset()
+    inspectedTorrentHistoryID = selectedTorrentIDs.count == 1 ? selectedTorrentIDs.first : nil
   }
 
   private func compareValues<T: Comparable>(_ lhs: T, _ rhs: T) -> ComparisonResult {

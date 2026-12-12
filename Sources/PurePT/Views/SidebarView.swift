@@ -291,26 +291,65 @@ struct SidebarView: View {
 
   private var sidebarFooter: some View {
     VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 10) {
+      HStack(spacing: 6) {
         HStack(spacing: 3) {
           Image(systemName: "arrow.up")
             .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(.green)
+            .foregroundStyle(ThroughputPalette.upload)
           Text(Formatters.compactSpeed(appState.totalUploadSpeed))
             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
             .foregroundStyle(appState.totalUploadSpeed > 0 ? .primary : .secondary)
+            .lineLimit(1)
         }
 
-        Spacer()
+        Spacer(minLength: 4)
 
         HStack(spacing: 3) {
           Image(systemName: "arrow.down")
             .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(.blue)
+            .foregroundStyle(ThroughputPalette.download)
           Text(Formatters.compactSpeed(appState.totalDownloadSpeed))
             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
             .foregroundStyle(appState.totalDownloadSpeed > 0 ? .primary : .secondary)
+            .lineLimit(1)
         }
+
+        Button {
+          withAnimation(.easeInOut(duration: 0.16)) {
+            appState.isSidebarSparklineExpanded.toggle()
+          }
+        } label: {
+          HStack(spacing: 2) {
+            Image(systemName: "chart.xyaxis.line")
+              .font(.system(size: 10, weight: .medium))
+            Image(
+              systemName: appState.isSidebarSparklineExpanded ? "chevron.up" : "chevron.down"
+            )
+            .font(.system(size: 8.5, weight: .bold))
+          }
+          .foregroundStyle(
+            appState.isSidebarSparklineExpanded ? Color.primary : Color.secondary
+          )
+          .padding(.horizontal, 5)
+          .padding(.vertical, 3)
+          .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+              .fill(Color.primary.opacity(0.06))
+          )
+        }
+        .buttonStyle(.plain)
+        .help(
+          appState.isSidebarSparklineExpanded
+            ? "Hide throughput sparkline" : "Show throughput sparkline"
+        )
+        .accessibilityLabel(
+          appState.isSidebarSparklineExpanded
+            ? "Hide throughput sparkline" : "Show throughput sparkline"
+        )
+      }
+
+      if appState.isSidebarSparklineExpanded && appState.connectionState.isConnected {
+        sidebarSparklineCard
       }
 
       if appState.connectionState.isConnected {
@@ -326,6 +365,36 @@ struct SidebarView: View {
     .padding(.horizontal, 12)
     .padding(.vertical, 10)
     .background(.ultraThinMaterial)
+  }
+
+  private var sidebarSparklineCard: some View {
+    let history = appState.globalThroughputHistory
+    let peakUp = Formatters.compactSpeed(history.peakUploadSpeed)
+    let peakDown = Formatters.compactSpeed(history.peakDownloadSpeed)
+
+    return VStack(alignment: .leading, spacing: 4) {
+      DualThroughputSparklineView(samples: history.samples, height: 42)
+      HStack(spacing: 4) {
+        Text("Peak")
+          .font(.system(size: 9.5, weight: .medium))
+          .foregroundStyle(.tertiary)
+        Spacer(minLength: 2)
+        Text("↑ \(peakUp) · ↓ \(peakDown)")
+          .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+      }
+    }
+    .padding(.horizontal, 7)
+    .padding(.vertical, 6)
+    .background(
+      RoundedRectangle(cornerRadius: 7, style: .continuous)
+        .fill(Color.primary.opacity(0.04))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 7, style: .continuous)
+        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+    )
   }
 
   private var sidebarBandwidthRow: some View {
