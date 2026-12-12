@@ -544,15 +544,22 @@ actor TransmissionRPCClient {
 
       switch httpResponse.statusCode {
       case 200...299:
+        let resultEnvelope: RPCResultEnvelope
+        do {
+          resultEnvelope = try decoder.decode(RPCResultEnvelope.self, from: data)
+        } catch {
+          throw TransmissionRPCError.decodingError("\(method): \(error.localizedDescription)")
+        }
+
+        guard resultEnvelope.result == "success" else {
+          throw TransmissionRPCError.rpcError(result: resultEnvelope.result)
+        }
+
         let envelope: RPCResponseEnvelope<Res>
         do {
           envelope = try decoder.decode(RPCResponseEnvelope<Res>.self, from: data)
         } catch {
           throw TransmissionRPCError.decodingError("\(method): \(error.localizedDescription)")
-        }
-
-        guard envelope.result == "success" else {
-          throw TransmissionRPCError.rpcError(result: envelope.result)
         }
 
         if let arguments = envelope.arguments {
@@ -626,6 +633,10 @@ actor TransmissionRPCClient {
 private struct RPCRequestEnvelope<Arguments: Encodable>: Encodable {
   let method: String
   let arguments: Arguments
+}
+
+private struct RPCResultEnvelope: Decodable {
+  let result: String
 }
 
 private struct RPCResponseEnvelope<Arguments: Decodable>: Decodable {

@@ -870,4 +870,64 @@ struct OnboardingKeychainAndDeltaPollingTests {
     #expect(state.currentBackoffDelay == nil)
     #expect(state.connectionState.isConnected)
   }
+
+  @Test("AppLaunchConfiguration isolates smoke-test launches from live defaults and Keychain")
+  func testSmokeLaunchConfigurationIsolation() throws {
+    let normalConfig = AppLaunchConfiguration.from(environment: [:])
+    #expect(!normalConfig.isSmokeTest)
+    #expect(normalConfig.smokeDefaultsSuiteName == nil)
+
+    let suiteName = "com.purept.smoke.test.\(UUID().uuidString)"
+    let smokeDefaults = try #require(UserDefaults(suiteName: suiteName))
+    defer {
+      smokeDefaults.removePersistentDomain(forName: suiteName)
+      smokeDefaults.synchronize()
+      if let libraryURL = FileManager.default.urls(
+        for: .libraryDirectory,
+        in: .userDomainMask
+      ).first {
+        let plistURL =
+          libraryURL
+          .appendingPathComponent("Preferences", isDirectory: true)
+          .appendingPathComponent("\(suiteName).plist")
+        try? FileManager.default.removeItem(at: plistURL)
+      }
+    }
+
+    let envConfig = AppLaunchConfiguration.from(environment: [
+      AppLaunchConfiguration.smokeTestEnvKey: "1",
+      AppLaunchConfiguration.smokeDefaultsSuiteEnvKey: suiteName,
+    ])
+    #expect(envConfig.isSmokeTest)
+    #expect(envConfig.smokeDefaultsSuiteName == suiteName)
+
+    let smokeState = AppState.makeForLaunch(environment: [
+      AppLaunchConfiguration.smokeTestEnvKey: "1",
+      AppLaunchConfiguration.smokeDefaultsSuiteEnvKey: suiteName,
+    ])
+    defer { smokeState.stopPolling() }
+
+    #expect(smokeState.isSmokeIsolatedForTesting)
+    #expect(!smokeState.isOnboardingPresented)
+    #expect(smokeState.profiles.count == 1)
+    #expect(smokeState.selectedProfile.host == "smoke.invalid")
+    #expect(smokeState.selectedProfile.port == 0)
+    #expect(smokeState.selectedProfile.rpcURL == nil)
+    #expect(!smokeState.selectedProfile.isLocal)
+
+    let uniqueMarker = "smoke-only-\(UUID().uuidString)"
+    smokeState.profiles[0].name = uniqueMarker
+    let persistedData = smokeDefaults.data(forKey: "PurePT.serverProfiles")
+    #expect(persistedData != nil)
+    if let persistedData {
+      let decoded = try JSONDecoder().decode([ServerProfile].self, from: persistedData)
+      #expect(decoded.first?.name == uniqueMarker)
+    }
+
+    if let standardData = UserDefaults.standard.data(forKey: "PurePT.serverProfiles"),
+      let standardString = String(data: standardData, encoding: .utf8)
+    {
+      #expect(!standardString.contains(uniqueMarker))
+    }
+  }
 }

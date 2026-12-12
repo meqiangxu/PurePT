@@ -23,5 +23,10 @@ let package = Package(
       dependencies: ["PurePT"],
       path: "Tests/PurePTTests"
     ),
+    .testTarget(
+      name: "PurePTIntegrationTests",
+      dependencies: ["PurePT"],
+      path: "Tests/PurePTIntegrationTests"
+    ),
   ]
 )

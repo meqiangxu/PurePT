@@ -171,6 +171,46 @@ enum UpdateCheckState: Equatable, Sendable {
   case failed(String)
 }
 
+struct AppLaunchConfiguration: Equatable, Sendable {
+  static let smokeTestEnvKey = "PUREPT_SMOKE_TEST"
+  static let smokeDefaultsSuiteEnvKey = "PUREPT_SMOKE_DEFAULTS_SUITE"
+
+  let isSmokeTest: Bool
+  let smokeDefaultsSuiteName: String?
+
+  static func from(
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> AppLaunchConfiguration {
+    let rawFlag = environment[smokeTestEnvKey]?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    let isSmoke = rawFlag == "1" || rawFlag == "true" || rawFlag == "yes"
+    guard isSmoke else {
+      return AppLaunchConfiguration(isSmokeTest: false, smokeDefaultsSuiteName: nil)
+    }
+
+    let rawSuite = environment[smokeDefaultsSuiteEnvKey]?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let suiteName: String
+    if let rawSuite, !rawSuite.isEmpty {
+      suiteName = rawSuite
+    } else {
+      suiteName = "com.purept.smoke.\(UUID().uuidString)"
+    }
+    return AppLaunchConfiguration(isSmokeTest: true, smokeDefaultsSuiteName: suiteName)
+  }
+
+  func makeUserDefaults() -> UserDefaults {
+    guard isSmokeTest, let smokeDefaultsSuiteName,
+      let suiteDefaults = UserDefaults(suiteName: smokeDefaultsSuiteName)
+    else {
+      return .standard
+    }
+    suiteDefaults.removePersistentDomain(forName: smokeDefaultsSuiteName)
+    return suiteDefaults
+  }
+}
+
 @Observable
 @MainActor
 final class AppState {
@@ -677,6 +717,47 @@ final class AppState {
         await refreshNotificationAuthorizationState()
       }
     }
+  }
+
+  static func makeForLaunch(
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> AppState {
+    let config = AppLaunchConfiguration.from(environment: environment)
+    guard config.isSmokeTest else {
+      return AppState()
+    }
+
+    let isolatedProfile = ServerProfile(
+      id: UUID(uuidString: "00000000-0000-0000-0000-000000000099") ?? UUID(),
+      name: "Smoke Test (Isolated)",
+      host: "smoke.invalid",
+      port: 0,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "",
+      password: "",
+      downloadDirPresets: []
+    )
+
+    return AppState(
+      profiles: [isolatedProfile],
+      selectedProfileID: isolatedProfile.id,
+      userDefaults: config.makeUserDefaults(),
+      autoStartPolling: false,
+      notificationDeliverer: NoopNotificationDeliverer(),
+      dockTileUpdater: NoopDockTileUpdater(),
+      credentialStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier()
+    )
+  }
+
+  var isSmokeIsolatedForTesting: Bool {
+    credentialStore is InMemoryCredentialStore
+      && dockTileUpdater is NoopDockTileUpdater
+      && launchAtLoginService is NoopLaunchAtLoginService
+      && notificationDeliverer is NoopNotificationDeliverer
+      && pollingTask == nil
   }
 
   // MARK: - Computed Properties

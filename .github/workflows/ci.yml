@@ -18,11 +18,22 @@ jobs:
       - name: Show Swift version
         run: swift --version
 
+      - name: Install transmission-daemon
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install transmission-cli
+          transmission-daemon --version
+
       - name: Enforce Google coding style
         run: ./Scripts/lint.sh
 
-      - name: Run unit tests
-        run: ./Scripts/run_tests.sh
+      - name: Run unit and integration tests
+        run: ./Scripts/run_tests.sh --require-integration
 
       - name: Build & package PurePT.app
         run: ./Scripts/bundle_app.sh
+
+      - name: Smoke test PurePT.app bundle
+        run: ./Scripts/smoke_test_app.sh PurePT.app

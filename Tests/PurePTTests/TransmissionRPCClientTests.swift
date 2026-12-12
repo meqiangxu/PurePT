@@ -455,6 +455,7 @@ struct TransmissionRPCClientTests {
       Data(#"{"result":"success","arguments":{"port-is-open":false}}"#.utf8),
       Data(#"{"result":"success","arguments":{"port_is_open":true}}"#.utf8),
       Data(#"{"result":"success","arguments":{}}"#.utf8),
+      Data(#"{"arguments":{},"result":"Couldn't test port: No Response (0)"}"#.utf8),
     ]
 
     let transport = MockRPCTransport { request, callIndex in
@@ -479,7 +480,14 @@ struct TransmissionRPCClientTests {
     } catch TransmissionRPCError.decodingError(let detail) {
       #expect(detail.contains("port-test"))
     }
-    #expect(transport.requests.count == 4)
+
+    do {
+      _ = try await client.portTest()
+      Issue.record("Expected rpcError when result is non-success with empty arguments")
+    } catch TransmissionRPCError.rpcError(let result) {
+      #expect(result == "Couldn't test port: No Response (0)")
+    }
+    #expect(transport.requests.count == 5)
   }
 
   @Test("free-space parses Transmission 4.x, 3.x, and alternate key payloads and validates path")

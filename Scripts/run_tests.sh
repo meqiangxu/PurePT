@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Runs the PurePT Swift Testing unit test suite.
+# Runs the PurePT Swift Testing unit and transmission-daemon integration suites.
 # Tries `swift test` first and falls back to direct `swiftc` + Swift Testing
 # when the host Command Line Tools have a PackageDescription manifest mismatch.
 
@@ -9,12 +9,52 @@ set -euo pipefail
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 readonly VERIFY_DIR="${PROJECT_DIR}/.build/test-runner"
-readonly DEV_FW="/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
-readonly DEV_LIB="/Library/Developer/CommandLineTools/Library/Developer/usr/lib"
-readonly PLUGIN="/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing"
+readonly CLT_DEV="/Library/Developer/CommandLineTools"
+readonly DEV_FW="${CLT_DEV}/Library/Developer/Frameworks"
+readonly DEV_LIB="${CLT_DEV}/Library/Developer/usr/lib"
+readonly PLUGIN="${CLT_DEV}/usr/lib/swift/host/plugins/testing"
 
 err() {
   echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: $*" >&2
+}
+
+usage() {
+  cat <<EOF
+Usage: $0 [options]
+
+Default (no flags): runs PurePTTests and, when transmission-daemon is
+installed, also runs PurePTIntegrationTests (skips gracefully if absent).
+
+Options:
+  --require-integration   Fail if transmission-daemon is missing; run all tests
+  --unit-only             Run only PurePTTests (skip integration tests)
+  --integration-only      Require daemon; run only integration tests
+  -h, --help              Show this help message
+EOF
+}
+
+cleanup_integration_daemons() {
+  local prefix="${PUREPT_IT_PREFIX:-}"
+  [[ -n "${prefix}" ]] || return 0
+
+  local tmp_base="${TMPDIR:-/tmp}"
+  local dir
+  for dir in "${tmp_base%/}/${prefix}-"*; do
+    [[ -d "${dir}" ]] || continue
+    local pid_file="${dir}/daemon.pid"
+    if [[ -f "${pid_file}" ]]; then
+      local pid
+      pid="$(cat "${pid_file}" 2>/dev/null || true)"
+      if [[ "${pid}" =~ ^[0-9]+$ ]] && kill -0 "${pid}" 2>/dev/null; then
+        kill -TERM "${pid}" 2>/dev/null || true
+        sleep 0.2
+        if kill -0 "${pid}" 2>/dev/null; then
+          kill -KILL "${pid}" 2>/dev/null || true
+        fi
+      fi
+    fi
+    rm -rf "${dir}"
+  done
 }
 
 resolve_compatible_sdk() {
@@ -33,7 +73,78 @@ resolve_compatible_sdk() {
   return 1
 }
 
+find_transmission_daemon() {
+  if [[ -n "${PUREPT_TRANSMISSION_DAEMON:-}" ]] \
+    && [[ -x "${PUREPT_TRANSMISSION_DAEMON}" ]]; then
+    echo "${PUREPT_TRANSMISSION_DAEMON}"
+    return 0
+  fi
+
+  local resolved
+  if resolved="$(command -v transmission-daemon 2>/dev/null)" \
+    && [[ -x "${resolved}" ]]; then
+    echo "${resolved}"
+    return 0
+  fi
+
+  local candidate
+  for candidate in \
+    "/opt/homebrew/bin/transmission-daemon" \
+    "/usr/local/bin/transmission-daemon" \
+    "/opt/local/bin/transmission-daemon"; do
+    if [[ -x "${candidate}" ]]; then
+      echo "${candidate}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+require_transmission_daemon() {
+  local daemon_bin
+  if ! daemon_bin="$(find_transmission_daemon)"; then
+    err "transmission-daemon not found."
+    err "Install with: brew install transmission-cli"
+    err "Or set PUREPT_TRANSMISSION_DAEMON=/path/to/transmission-daemon"
+    return 1
+  fi
+  echo "==> Using transmission-daemon: ${daemon_bin}"
+}
+
+build_fallback_test_runner() {
+  local sdk_path="$1"
+  local module_name="$2"
+  local tests_dir="$3"
+  local output_bin="$4"
+
+  local -a test_sources=()
+  local file
+  while IFS= read -r file; do
+    test_sources+=("${file}")
+  done < <(find "${tests_dir}" -name '*.swift' | sort)
+
+  swiftc \
+    -target arm64-apple-macosx14.0 \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -parse-as-library \
+    -I "${VERIFY_DIR}" \
+    -L "${VERIFY_DIR}" \
+    -lPurePT \
+    -Xlinker -rpath -Xlinker "${VERIFY_DIR}" \
+    -F "${DEV_FW}" \
+    -Xlinker -rpath -Xlinker "${DEV_FW}" \
+    -Xlinker -rpath -Xlinker "${DEV_LIB}" \
+    -plugin-path "${PLUGIN}" \
+    -framework Testing \
+    -module-name "${module_name}" \
+    "${VERIFY_DIR}/TestMain.swift" \
+    "${test_sources[@]}" \
+    -o "${output_bin}"
+}
+
 run_fallback_tests() {
+  local mode="$1"
   local sdk_path
   sdk_path="$(resolve_compatible_sdk)"
 
@@ -64,11 +175,6 @@ SWIFT
       -name '*.swift' ! -name 'PurePTApp.swift' | sort
   )
 
-  local -a test_sources=()
-  while IFS= read -r file; do
-    test_sources+=("${file}")
-  done < <(find "${PROJECT_DIR}/Tests/PurePTTests" -name '*.swift' | sort)
-
   swiftc \
     -target arm64-apple-macosx14.0 \
     -sdk "${sdk_path}" \
@@ -83,36 +189,120 @@ SWIFT
     "${app_sources[@]}" \
     -o "${VERIFY_DIR}/libPurePT.dylib"
 
-  swiftc \
-    -target arm64-apple-macosx14.0 \
-    -sdk "${sdk_path}" \
-    -swift-version 6 \
-    -parse-as-library \
-    -I "${VERIFY_DIR}" \
-    -L "${VERIFY_DIR}" \
-    -lPurePT \
-    -Xlinker -rpath -Xlinker "${VERIFY_DIR}" \
-    -F "${DEV_FW}" \
-    -Xlinker -rpath -Xlinker "${DEV_FW}" \
-    -Xlinker -rpath -Xlinker "${DEV_LIB}" \
-    -plugin-path "${PLUGIN}" \
-    -framework Testing \
-    -module-name PurePTTests \
-    "${VERIFY_DIR}/TestMain.swift" \
-    "${test_sources[@]}" \
-    -o "${VERIFY_DIR}/PurePTTestRunner"
+  if [[ "${mode}" != "integration-only" ]]; then
+    echo "==> Running PurePTTests (swiftc fallback)..."
+    build_fallback_test_runner \
+      "${sdk_path}" \
+      "PurePTTests" \
+      "${PROJECT_DIR}/Tests/PurePTTests" \
+      "${VERIFY_DIR}/PurePTTestRunner"
+    "${VERIFY_DIR}/PurePTTestRunner"
+  fi
 
-  "${VERIFY_DIR}/PurePTTestRunner"
+  if [[ "${mode}" != "unit-only" ]]; then
+    echo "==> Running PurePTIntegrationTests (swiftc fallback)..."
+    build_fallback_test_runner \
+      "${sdk_path}" \
+      "PurePTIntegrationTests" \
+      "${PROJECT_DIR}/Tests/PurePTIntegrationTests" \
+      "${VERIFY_DIR}/PurePTIntegrationTestRunner"
+    "${VERIFY_DIR}/PurePTIntegrationTestRunner"
+  fi
+}
+
+is_swiftpm_toolchain_failure() {
+  local log_file="$1"
+  if grep -qE "Test run with|Executed [0-9]+ tests?" "${log_file}"; then
+    return 1
+  fi
+  local pattern="PackageDescription|SwiftUIMacros|Invalid manifest"
+  pattern="${pattern}|manifest parse|unable to load standard library"
+  if grep -qE "${pattern}" "${log_file}"; then
+    return 0
+  fi
+  return 1
 }
 
 main() {
+  export PUREPT_IT_PREFIX="purept-it-$$"
+  trap cleanup_integration_daemons EXIT
+
+  local mode="all"
+  local require_integration=0
+
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --require-integration)
+        require_integration=1
+        shift
+        ;;
+      --unit-only)
+        if [[ "${mode}" == "integration-only" ]]; then
+          err "--unit-only cannot be combined with --integration-only."
+          exit 2
+        fi
+        mode="unit-only"
+        shift
+        ;;
+      --integration-only)
+        if [[ "${mode}" == "unit-only" ]]; then
+          err "--integration-only cannot be combined with --unit-only."
+          exit 2
+        fi
+        mode="integration-only"
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        err "Unknown argument: $1"
+        usage >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  if [[ "${mode}" == "unit-only" ]]; then
+    if [[ "${require_integration}" -eq 1 ]]; then
+      err "--unit-only cannot be combined with --require-integration."
+      exit 2
+    fi
+    export PUREPT_SKIP_INTEGRATION=1
+    unset PUREPT_REQUIRE_INTEGRATION || true
+  elif [[ "${mode}" == "integration-only" ]] \
+    || [[ "${require_integration}" -eq 1 ]]; then
+    require_transmission_daemon
+    export PUREPT_REQUIRE_INTEGRATION=1
+    unset PUREPT_SKIP_INTEGRATION || true
+  fi
+
+  local -a swift_test_args=()
+  if [[ "${mode}" == "unit-only" ]]; then
+    swift_test_args=(--filter PurePTTests)
+  elif [[ "${mode}" == "integration-only" ]]; then
+    swift_test_args=(--filter PurePTIntegrationTests)
+  fi
+
   mkdir -p "${PROJECT_DIR}/.build"
-  if (cd "${PROJECT_DIR}" && swift test 2>"${PROJECT_DIR}/.build/swift-test.log"); then
+  local log_file="${PROJECT_DIR}/.build/swift-test.log"
+
+  if (
+    cd "${PROJECT_DIR}" && \
+    swift test ${swift_test_args[@]+"${swift_test_args[@]}"} \
+      2>&1 | tee "${log_file}"
+  ); then
     return 0
   fi
 
-  err "SwiftPM manifest test failed; running Swift Testing directly via swiftc..."
-  run_fallback_tests
+  if ! is_swiftpm_toolchain_failure "${log_file}"; then
+    err "SwiftPM test run failed (see ${log_file})."
+    return 1
+  fi
+
+  err "SwiftPM manifest test failed; falling back to direct swiftc..."
+  run_fallback_tests "${mode}"
 }
 
 main "$@"

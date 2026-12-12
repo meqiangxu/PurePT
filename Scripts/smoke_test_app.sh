@@ -1,0 +1,301 @@
+#!/usr/bin/env bash
+#
+# Validates a packaged PurePT.app bundle (signature, Info.plist, resources,
+# localizations) and performs an isolated launch stability & clean-exit check.
+#
+# Usage:
+#   ./Scripts/smoke_test_app.sh [options] [app_path]
+#
+# Options:
+#   --launch-seconds <sec>  Seconds to wait before SIGTERM (default: 3)
+#   --skip-launch           Run static bundle & codesign checks only
+#   -h, --help              Show this help message
+
+set -euo pipefail
+
+readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+readonly PLIST_BUDDY="/usr/libexec/PlistBuddy"
+
+TEMP_HOME=""
+APP_PID=""
+SMOKE_SUITE=""
+
+err() {
+  echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: $*" >&2
+}
+
+usage() {
+  cat <<EOF
+Usage: $0 [options] [app_path]
+
+Options:
+  --launch-seconds <sec>  Stability window in seconds (default: 3)
+  --skip-launch           Run static bundle and signature checks only
+  -h, --help              Show this help message
+EOF
+}
+
+cleanup() {
+  if [[ -n "${APP_PID}" ]] && kill -0 "${APP_PID}" 2>/dev/null; then
+    kill -TERM "${APP_PID}" 2>/dev/null || true
+    sleep 0.5
+    if kill -0 "${APP_PID}" 2>/dev/null; then
+      kill -KILL "${APP_PID}" 2>/dev/null || true
+    fi
+    wait "${APP_PID}" 2>/dev/null || true
+  fi
+  if [[ -n "${SMOKE_SUITE}" ]]; then
+    defaults delete "${SMOKE_SUITE}" >/dev/null 2>&1 || true
+    rm -f "${HOME}/Library/Preferences/${SMOKE_SUITE}.plist" \
+      >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${TEMP_HOME}" ]] && [[ -d "${TEMP_HOME}" ]]; then
+    rm -rf "${TEMP_HOME}"
+  fi
+}
+
+plist_print() {
+  local plist_path="$1"
+  local key_path="$2"
+  "${PLIST_BUDDY}" -c "Print ${key_path}" "${plist_path}"
+}
+
+assert_plist_equals() {
+  local plist_path="$1"
+  local key_path="$2"
+  local expected="$3"
+  local actual
+  actual="$(plist_print "${plist_path}" "${key_path}")"
+  if [[ "${actual}" != "${expected}" ]]; then
+    err "Info.plist ${key_path} mismatch:" \
+      "got '${actual}', expected '${expected}'."
+    return 1
+  fi
+}
+
+assert_plist_contains() {
+  local plist_path="$1"
+  local key_path="$2"
+  local expected="$3"
+  local output
+  output="$(plist_print "${plist_path}" "${key_path}")"
+  if ! grep -qE "(^|[[:space:]])${expected}([[:space:]]|$)" <<<"${output}"; then
+    err "Info.plist ${key_path} missing expected value '${expected}'."
+    return 1
+  fi
+}
+
+validate_bundle_structure() {
+  local app_path="$1"
+  local app_exec="${app_path}/Contents/MacOS/PurePT"
+
+  if [[ ! -d "${app_path}" ]]; then
+    err "App bundle not found: ${app_path}"
+    return 1
+  fi
+  if [[ ! -x "${app_exec}" ]]; then
+    err "App executable missing or not executable: ${app_exec}"
+    return 1
+  fi
+
+  echo "==> Verifying code signature on ${app_path}..."
+  codesign --verify --deep --strict --verbose=2 "${app_path}"
+}
+
+validate_info_plist() {
+  local plist_path="$1"
+
+  if [[ ! -f "${plist_path}" ]]; then
+    err "Missing Info.plist: ${plist_path}"
+    return 1
+  fi
+
+  echo "==> Validating Info.plist..."
+  plutil -lint "${plist_path}" >/dev/null
+
+  assert_plist_equals "${plist_path}" ":CFBundleIdentifier" "com.purept.app"
+  assert_plist_equals "${plist_path}" ":CFBundleExecutable" "PurePT"
+  assert_plist_equals "${plist_path}" ":CFBundleIconFile" "AppIcon"
+  assert_plist_contains "${plist_path}" ":CFBundleURLTypes" "magnet"
+  assert_plist_contains "${plist_path}" ":CFBundleDocumentTypes" "torrent"
+  assert_plist_contains \
+    "${plist_path}" ":CFBundleDocumentTypes" "org.bittorrent.torrent"
+  assert_plist_contains "${plist_path}" ":CFBundleLocalizations" "en"
+  assert_plist_contains "${plist_path}" ":CFBundleLocalizations" "zh-Hans"
+}
+
+validate_resources() {
+  local resources_dir="$1"
+  local icon_path="${resources_dir}/AppIcon.icns"
+  local xcstrings_path="${resources_dir}/Localizable.xcstrings"
+
+  echo "==> Validating bundle resources and localizations..."
+  if [[ ! -s "${icon_path}" ]]; then
+    err "Missing or empty AppIcon.icns: ${icon_path}"
+    return 1
+  fi
+
+  if [[ ! -s "${xcstrings_path}" ]]; then
+    err "Missing or empty Localizable.xcstrings: ${xcstrings_path}"
+    return 1
+  fi
+  plutil -convert json -o /dev/null "${xcstrings_path}"
+  if ! grep -q '"strings"' "${xcstrings_path}"; then
+    err "Localizable.xcstrings does not contain 'strings' catalog entries."
+    return 1
+  fi
+
+  local locale
+  for locale in en zh-Hans; do
+    local strings_file="${resources_dir}/${locale}.lproj/Localizable.strings"
+    if [[ ! -s "${strings_file}" ]]; then
+      err "Missing or empty localization file: ${strings_file}"
+      return 1
+    fi
+    plutil -lint "${strings_file}" >/dev/null
+  done
+}
+
+verify_isolated_launch() {
+  local app_exec="$1"
+  local launch_seconds="$2"
+
+  TEMP_HOME="$(mktemp -d "${TMPDIR:-/tmp}/purept-smoke.XXXXXX")"
+  mkdir -p \
+    "${TEMP_HOME}/Library/Preferences" \
+    "${TEMP_HOME}/Library/Application Support" \
+    "${TEMP_HOME}/Library/Caches" \
+    "${TEMP_HOME}/Downloads"
+
+  SMOKE_SUITE="com.purept.smoke.$$.${RANDOM}"
+  local launch_log="${TEMP_HOME}/launch.log"
+  echo "==> Launching PurePT in isolated smoke mode (${launch_seconds}s)..."
+
+  HOME="${TEMP_HOME}" \
+  XDG_CONFIG_HOME="${TEMP_HOME}/.config" \
+  PUREPT_SMOKE_TEST=1 \
+  PUREPT_SMOKE_DEFAULTS_SUITE="${SMOKE_SUITE}" \
+  "${app_exec}" \
+    -ApplePersistenceIgnoreState YES \
+    >"${launch_log}" 2>&1 &
+  APP_PID=$!
+
+  local total_ticks=$((launch_seconds * 4))
+  local tick=0
+  while [[ "${tick}" -lt "${total_ticks}" ]]; do
+    if ! kill -0 "${APP_PID}" 2>/dev/null; then
+      local early_status=0
+      wait "${APP_PID}" || early_status=$?
+      APP_PID=""
+      err "PurePT exited early during launch (status=${early_status})."
+      if [[ -s "${launch_log}" ]]; then
+        err "Launch log:"
+        cat "${launch_log}" >&2
+      fi
+      return 1
+    fi
+    sleep 0.25
+    tick=$((tick + 1))
+  done
+
+  echo "==> Sending SIGTERM to PurePT (pid=${APP_PID})..."
+  kill -TERM "${APP_PID}"
+
+  local wait_tick=0
+  while [[ "${wait_tick}" -lt 25 ]]; do
+    if ! kill -0 "${APP_PID}" 2>/dev/null; then
+      break
+    fi
+    sleep 0.2
+    wait_tick=$((wait_tick + 1))
+  done
+
+  if kill -0 "${APP_PID}" 2>/dev/null; then
+    err "PurePT did not exit within 5s after SIGTERM; escalating to SIGKILL."
+    kill -KILL "${APP_PID}" 2>/dev/null || true
+    wait "${APP_PID}" 2>/dev/null || true
+    APP_PID=""
+    return 1
+  fi
+
+  local exit_status=0
+  wait "${APP_PID}" || exit_status=$?
+  APP_PID=""
+
+  if [[ "${exit_status}" -ne 0 ]] && [[ "${exit_status}" -ne 143 ]]; then
+    err "PurePT terminated with unexpected status ${exit_status}."
+    if [[ -s "${launch_log}" ]]; then
+      err "Launch log:"
+      cat "${launch_log}" >&2
+    fi
+    return 1
+  fi
+}
+
+main() {
+  trap cleanup EXIT
+
+  local launch_seconds=3
+  local skip_launch=0
+  local app_path=""
+
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --launch-seconds)
+        if [[ "$#" -lt 2 ]]; then
+          err "--launch-seconds requires a value."
+          exit 2
+        fi
+        launch_seconds="$2"
+        if [[ ! "${launch_seconds}" =~ ^[1-9][0-9]*$ ]]; then
+          err "Invalid --launch-seconds '${launch_seconds}';" \
+            "expected positive integer."
+          exit 2
+        fi
+        shift 2
+        ;;
+      --skip-launch)
+        skip_launch=1
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      -*)
+        err "Unknown option: $1"
+        usage >&2
+        exit 2
+        ;;
+      *)
+        if [[ -n "${app_path}" ]]; then
+          err "Unexpected positional argument: $1"
+          usage >&2
+          exit 2
+        fi
+        app_path="$1"
+        shift
+        ;;
+    esac
+  done
+
+  if [[ -z "${app_path}" ]]; then
+    app_path="${PROJECT_DIR}/PurePT.app"
+  fi
+
+  validate_bundle_structure "${app_path}"
+  validate_info_plist "${app_path}/Contents/Info.plist"
+  validate_resources "${app_path}/Contents/Resources"
+
+  if [[ "${skip_launch}" -eq 0 ]]; then
+    local app_exec="${app_path}/Contents/MacOS/PurePT"
+    verify_isolated_launch "${app_exec}" "${launch_seconds}"
+  else
+    echo "==> Skipping launch stability check (--skip-launch)."
+  fi
+
+  echo "✅ PurePT.app smoke test passed: ${app_path}"
+}
+
+main "$@"

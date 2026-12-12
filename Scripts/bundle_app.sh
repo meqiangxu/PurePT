@@ -389,7 +389,8 @@ sign_app_bundle() {
     codesign --verify --deep --strict --verbose=2 "${app_path}"
   else
     echo "==> Ad-hoc signing ${app_path}..."
-    codesign --force --deep --sign - "${app_path}" >/dev/null 2>&1 || true
+    codesign --force --deep --sign - "${app_path}" >/dev/null
+    codesign --verify --deep --strict --verbose=2 "${app_path}"
   fi
 }
 
