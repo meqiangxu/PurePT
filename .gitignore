@@ -1,4 +1,5 @@
 .build/
 .DS_Store
 PurePT.app/
+dist/
 *.xcodeproj

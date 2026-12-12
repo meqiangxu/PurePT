@@ -1468,6 +1468,31 @@ private struct GeneralSettingsTab: View {
           .controlSize(.small)
         }
       }
+
+      Section("About & Updates") {
+        HStack {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("PurePT")
+              .font(.callout.weight(.medium))
+            Text(
+              L10n.format(
+                "Current version: %@ (build %@)",
+                appState.currentAppVersion,
+                appState.currentAppBuildNumber
+              )
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          }
+          Spacer()
+          Button("Check for Updates...") {
+            Task { await appState.checkForUpdates(presentSheet: true) }
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+          .disabled(appState.updateCheckState == .checking)
+        }
+      }
     }
     .formStyle(.grouped)
     .onAppear {

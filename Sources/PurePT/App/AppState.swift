@@ -163,6 +163,14 @@ struct ActionNotice: Identifiable, Equatable, Sendable {
   let style: Style
 }
 
+enum UpdateCheckState: Equatable, Sendable {
+  case idle
+  case checking
+  case updateAvailable(UpdateReleaseInfo)
+  case upToDate(currentVersion: SemanticVersion, latestVersion: SemanticVersion)
+  case failed(String)
+}
+
 @Observable
 @MainActor
 final class AppState {
@@ -443,6 +451,10 @@ final class AppState {
   var labelEditorTargetIDs: Set<Int> = []
   var isMoveDataSheetPresented: Bool = false
   var moveDataTargetIDs: Set<Int> = []
+  var isUpdateSheetPresented: Bool = false
+  var updateCheckState: UpdateCheckState = .idle
+  let currentAppVersion: String
+  let currentAppBuildNumber: String
   var isUpdatingGlobalBandwidth: Bool = false
   var selectedSettingsTab: SettingsTab = .servers
   var actionNotice: ActionNotice?
@@ -460,6 +472,7 @@ final class AppState {
   private let notificationDeliverer: any UserNotificationDelivering
   private let dockTileUpdater: any DockTileUpdating
   private let appearanceApplier: any AppAppearanceApplying
+  private let updateChecker: any UpdateChecking
   private let trashFileHandler: @Sendable (URL) throws -> Void
   private let nowProvider: @Sendable () -> Date
   private var pollingTask: Task<Void, Never>?
@@ -521,6 +534,9 @@ final class AppState {
     launchAtLoginService: (any LaunchAtLoginManaging)? = nil,
     appearanceApplier: (any AppAppearanceApplying)? = nil,
     watchFolderMonitor: WatchFolderMonitor = WatchFolderMonitor(),
+    updateChecker: any UpdateChecking = GitHubUpdateChecker(),
+    currentAppVersion: String = AppVersionProvider.shortVersion(),
+    currentAppBuildNumber: String = AppVersionProvider.buildNumber(),
     trashFileHandler: @escaping @Sendable (URL) throws -> Void = { url in
       try FileManager.default.trashItem(at: url, resultingItemURL: nil)
     },
@@ -542,6 +558,9 @@ final class AppState {
       appearanceApplier
       ?? (autoStartPolling ? SystemAppearanceController() : NoopAppearanceApplier())
     self.watchFolderMonitor = watchFolderMonitor
+    self.updateChecker = updateChecker
+    self.currentAppVersion = currentAppVersion
+    self.currentAppBuildNumber = currentAppBuildNumber
     self.trashFileHandler = trashFileHandler
     self.nowProvider = nowProvider
     let loadedProfiles: [ServerProfile]
@@ -747,6 +766,7 @@ final class AppState {
       || pendingPauseConfirmation != nil
       || isLabelEditorPresented
       || isMoveDataSheetPresented
+      || isUpdateSheetPresented
   }
 
   var moveDataTargetTorrents: [Torrent] {
@@ -3381,6 +3401,32 @@ final class AppState {
         uploadSpeed: torrent.rateUpload,
         downloadSpeed: torrent.rateDownload
       )
+    }
+  }
+
+  // MARK: - Update Checking
+
+  /// Queries GitHub Releases for a newer version of PurePT and updates sheet state.
+  func checkForUpdates(presentSheet: Bool = true) async {
+    if presentSheet {
+      isUpdateSheetPresented = true
+    }
+    guard updateCheckState != .checking else { return }
+
+    updateCheckState = .checking
+    do {
+      let result = try await updateChecker.checkForUpdates(currentVersion: currentAppVersion)
+      switch result {
+      case .updateAvailable(let info):
+        updateCheckState = .updateAvailable(info)
+      case .upToDate(let currentVersion, let latestVersion):
+        updateCheckState = .upToDate(
+          currentVersion: currentVersion,
+          latestVersion: latestVersion
+        )
+      }
+    } catch {
+      updateCheckState = .failed(error.localizedDescription)
     }
   }
 
