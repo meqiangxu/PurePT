@@ -273,6 +273,8 @@ final class AppState {
   var portReachability: PortReachability = .unknown
   var lastPortTestedAt: Date?
   var selectedTorrentPeers: [TorrentPeer] = []
+  var selectedTorrentPieceMap: TorrentPieceMap?
+  var isLoadingSelectedTorrentPieceMap: Bool = false
   var localDaemonStatus: DaemonManager.LocalDaemonStatus = .unknown
   var isStartingLocalDaemon: Bool = false
   var isRefreshing: Bool = false
@@ -313,9 +315,11 @@ final class AppState {
       let newSingleID = selectedTorrentIDs.count == 1 ? selectedTorrentIDs.first : nil
       if oldSingleID != newSingleID {
         selectedTorrentPeers = []
+        selectedTorrentPieceMap = nil
+        isLoadingSelectedTorrentPieceMap = false
         syncInspectedTorrentHistorySelection()
         if isInspectorPresented, newSingleID != nil {
-          Task { await refreshSelectedTorrentPeers() }
+          Task { await refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false) }
         }
       }
       if selectedTorrentIDs.isEmpty {
@@ -374,7 +378,7 @@ final class AppState {
   var isInspectorPresented: Bool = false {
     didSet {
       if isInspectorPresented, selectedTorrentIDs.count == 1 {
-        Task { await refreshSelectedTorrentPeers() }
+        Task { await refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false) }
       }
     }
   }
@@ -1145,7 +1149,7 @@ final class AppState {
       }
 
       if isInspectorPresented, selectedTorrentIDs.count == 1 {
-        await refreshSelectedTorrentPeers()
+        await refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false)
       }
 
       guard epoch == connectionEpoch else { return }
@@ -1179,14 +1183,44 @@ final class AppState {
   }
 
   func refreshSelectedTorrentPeers() async {
+    await refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false)
+  }
+
+  func refreshSelectedTorrentInspectorDetails(forcePiecesFetch: Bool = false) async {
     guard let torrentID = selectedTorrentID, connectionState.isConnected else { return }
     let epoch = connectionEpoch
+    let currentTorrent = torrents.first(where: { $0.id == torrentID })
+    let hasCompleteCachedPieceMap =
+      selectedTorrentPieceMap?.torrentID == torrentID
+      && selectedTorrentPieceMap?.isComplete == true
+      && (currentTorrent?.isCompleted == true)
+      && currentTorrent?.status != .check
+    let shouldFetchPieces = forcePiecesFetch || !hasCompleteCachedPieceMap
+
+    if shouldFetchPieces, selectedTorrentPieceMap?.torrentID != torrentID {
+      isLoadingSelectedTorrentPieceMap = true
+    }
+
+    defer {
+      if epoch == connectionEpoch, selectedTorrentID == torrentID {
+        isLoadingSelectedTorrentPieceMap = false
+      }
+    }
+
     do {
-      let detailed = try await client.getTorrents(ids: [torrentID], includePeers: true)
+      let detailed = try await client.getTorrents(
+        ids: [torrentID],
+        includePeers: true,
+        includePieces: shouldFetchPieces
+      )
       guard epoch == connectionEpoch, selectedTorrentID == torrentID else { return }
-      selectedTorrentPeers = detailed.first?.peers ?? []
+      guard let fetched = detailed.first else { return }
+      selectedTorrentPeers = fetched.peers
+      if shouldFetchPieces, let pieceMap = fetched.pieceMap {
+        selectedTorrentPieceMap = pieceMap
+      }
     } catch {
-      // Peer refresh is supplementary; keep existing peers silently on transient hiccup.
+      // Inspector detail refresh is supplementary; keep existing snapshot on transient hiccup.
     }
   }
 
@@ -1362,6 +1396,8 @@ final class AppState {
     selectionFocusID = nil
     keyboardScrollTargetID = nil
     selectedTorrentPeers = []
+    selectedTorrentPieceMap = nil
+    isLoadingSelectedTorrentPieceMap = false
     pendingRemoval = nil
     pendingPauseConfirmation = nil
     isLabelEditorPresented = false
@@ -1946,12 +1982,40 @@ final class AppState {
   }
 
   func setFileWanted(torrentID: Int, fileIndex: Int, wanted: Bool) async {
+    await setFilesWanted(torrentID: torrentID, fileIndices: [fileIndex], wanted: wanted)
+  }
+
+  func setFilesWanted(torrentID: Int, fileIndices: [Int], wanted: Bool) async {
+    let uniqueIndices = Array(Set(fileIndices.filter { $0 >= 0 })).sorted()
+    guard !uniqueIndices.isEmpty else { return }
     do {
       try await client.setFilesWanted(
-        torrentID: torrentID, fileIndices: [fileIndex], wanted: wanted)
+        torrentID: torrentID,
+        fileIndices: uniqueIndices,
+        wanted: wanted
+      )
       await refresh(forceSessionFetch: false)
     } catch {
       showNotice("Could not update file selection: \(error.localizedDescription)", style: .error)
+    }
+  }
+
+  func setFilesPriority(
+    torrentID: Int,
+    fileIndices: [Int],
+    priority: TorrentFilePriority
+  ) async {
+    let uniqueIndices = Array(Set(fileIndices.filter { $0 >= 0 })).sorted()
+    guard !uniqueIndices.isEmpty else { return }
+    do {
+      try await client.setFilesPriority(
+        torrentID: torrentID,
+        fileIndices: uniqueIndices,
+        priority: priority
+      )
+      await refresh(forceSessionFetch: false)
+    } catch {
+      showNotice("Could not update file priority: \(error.localizedDescription)", style: .error)
     }
   }
 

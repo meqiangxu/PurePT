@@ -172,3 +172,273 @@ enum TorrentFileTreeBuilder {
     return updated
   }
 }
+
+enum TorrentFileCategory: Equatable, Hashable, Sendable {
+  case video
+  case audio
+  case subtitle
+  case archive
+  case textNFO
+  case image
+  case other
+
+  private static let videoExtensions: Set<String> = [
+    "mkv", "mp4", "m4v", "avi", "mov", "wmv", "ts", "m2ts", "mts", "vob",
+    "iso", "webm", "flv", "mpg", "mpeg", "rmvb", "3gp",
+  ]
+  private static let audioExtensions: Set<String> = [
+    "flac", "mp3", "aac", "m4a", "ogg", "opus", "wav", "alac", "aiff", "ape",
+    "wv", "dsf", "dff", "dts", "ac3", "eac3", "mka",
+  ]
+  private static let subtitleExtensions: Set<String> = [
+    "srt", "ass", "ssa", "sub", "idx", "vtt", "sup", "smi", "pgs",
+  ]
+  private static let archiveExtensions: Set<String> = [
+    "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst", "tgz", "tbz2",
+    "cab", "lzh",
+  ]
+  private static let textNFOExtensions: Set<String> = [
+    "nfo", "txt", "md", "sfv", "md5", "sha1", "sha256", "cue", "log", "diz",
+    "xml", "json", "pdf", "epub", "m3u", "m3u8",
+  ]
+  private static let imageExtensions: Set<String> = [
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif", "svg", "heic",
+    "avif",
+  ]
+
+  static func detect(forFileName fileName: String) -> TorrentFileCategory {
+    let lastComponent =
+      fileName.split(separator: "/").last.map(String.init) ?? fileName
+    guard let dotIndex = lastComponent.lastIndex(of: "."),
+      dotIndex != lastComponent.startIndex
+    else {
+      return .other
+    }
+    let ext = String(lastComponent[lastComponent.index(after: dotIndex)...]).lowercased()
+    guard !ext.isEmpty else { return .other }
+
+    if videoExtensions.contains(ext) { return .video }
+    if audioExtensions.contains(ext) { return .audio }
+    if subtitleExtensions.contains(ext) { return .subtitle }
+    if archiveExtensions.contains(ext) || isSplitArchiveExtension(ext) { return .archive }
+    if textNFOExtensions.contains(ext) { return .textNFO }
+    if imageExtensions.contains(ext) { return .image }
+    return .other
+  }
+
+  var symbolName: String {
+    switch self {
+    case .video: return "film"
+    case .audio: return "music.note"
+    case .subtitle: return "captions.bubble"
+    case .archive: return "archivebox"
+    case .textNFO: return "doc.text"
+    case .image: return "photo"
+    case .other: return "doc"
+    }
+  }
+
+  private static func isSplitArchiveExtension(_ ext: String) -> Bool {
+    guard ext.count == 3 else { return false }
+    let chars = Array(ext.utf8)
+    if chars[0] == 0x72,  // 'r'
+      (0x30...0x39).contains(chars[1]),
+      (0x30...0x39).contains(chars[2])
+    {
+      return true
+    }
+    if chars.allSatisfy({ (0x30...0x39).contains($0) }) {
+      return true
+    }
+    return false
+  }
+}
+
+enum InspectorFilePriorityState: Equatable, Hashable, Sendable {
+  case uniform(TorrentFilePriority)
+  case mixed
+
+  var label: String {
+    switch self {
+    case .uniform(let priority):
+      return priority.label
+    case .mixed:
+      return "Mixed"
+    }
+  }
+
+  var uniformPriority: TorrentFilePriority? {
+    switch self {
+    case .uniform(let priority):
+      return priority
+    case .mixed:
+      return nil
+    }
+  }
+}
+
+struct InspectorFileTreeNode: Identifiable, Hashable, Sendable {
+  let id: String
+  let name: String
+  let isDirectory: Bool
+  let fileIndex: Int?
+  let fileCategory: TorrentFileCategory
+  let totalBytes: Int64
+  let completedBytes: Int64
+  let wantedState: TorrentFileSelectionState
+  let wantedFileCount: Int
+  let totalFileCount: Int
+  let priorityState: InspectorFilePriorityState
+  let descendantFileIndices: [Int]
+  let children: [InspectorFileTreeNode]
+
+  var optionalChildren: [InspectorFileTreeNode]? {
+    isDirectory ? children : nil
+  }
+
+  var progress: Double {
+    guard totalBytes > 0 else { return 1.0 }
+    return min(max(Double(completedBytes) / Double(totalBytes), 0), 1)
+  }
+}
+
+enum InspectorFileTreeBuilder {
+  private final class MutableDirectory {
+    let id: String
+    let name: String
+    var subdirectories: [String: MutableDirectory] = [:]
+    var files: [InspectorFileTreeNode] = []
+
+    init(id: String, name: String) {
+      self.id = id
+      self.name = name
+    }
+
+    func freeze() -> InspectorFileTreeNode {
+      let childDirs = subdirectories.values.map { $0.freeze() }
+      let sortedChildren = (childDirs + files).sorted(by: Self.compareNodes)
+      let totalBytes = sortedChildren.reduce(Int64(0)) { $0 + $1.totalBytes }
+      let completedBytes = sortedChildren.reduce(Int64(0)) { $0 + $1.completedBytes }
+      let wantedCount = sortedChildren.reduce(0) { $0 + $1.wantedFileCount }
+      let totalCount = sortedChildren.reduce(0) { $0 + $1.totalFileCount }
+      let indices = sortedChildren.flatMap(\.descendantFileIndices)
+
+      let wantedState: TorrentFileSelectionState
+      if totalCount == 0 || wantedCount == 0 {
+        wantedState = .none
+      } else if wantedCount == totalCount {
+        wantedState = .all
+      } else {
+        wantedState = .some
+      }
+
+      let priorityState = Self.aggregatePriorityState(for: sortedChildren)
+
+      return InspectorFileTreeNode(
+        id: id,
+        name: name,
+        isDirectory: true,
+        fileIndex: nil,
+        fileCategory: .other,
+        totalBytes: totalBytes,
+        completedBytes: completedBytes,
+        wantedState: wantedState,
+        wantedFileCount: wantedCount,
+        totalFileCount: totalCount,
+        priorityState: priorityState,
+        descendantFileIndices: indices,
+        children: sortedChildren
+      )
+    }
+
+    private static func aggregatePriorityState(
+      for children: [InspectorFileTreeNode]
+    ) -> InspectorFilePriorityState {
+      guard let first = children.first else { return .uniform(.normal) }
+      guard case .uniform(let firstPriority) = first.priorityState else {
+        return .mixed
+      }
+      for child in children.dropFirst() {
+        guard case .uniform(let childPriority) = child.priorityState,
+          childPriority == firstPriority
+        else {
+          return .mixed
+        }
+      }
+      return .uniform(firstPriority)
+    }
+
+    private static func compareNodes(
+      _ lhs: InspectorFileTreeNode,
+      _ rhs: InspectorFileTreeNode
+    ) -> Bool {
+      if lhs.isDirectory != rhs.isDirectory {
+        return lhs.isDirectory
+      }
+      let nameOrder = lhs.name.localizedStandardCompare(rhs.name)
+      if nameOrder != .orderedSame {
+        return nameOrder == .orderedAscending
+      }
+      return lhs.id < rhs.id
+    }
+  }
+
+  static func splitPathComponents(_ rawPath: String) -> [String] {
+    rawPath
+      .split(separator: "/", omittingEmptySubsequences: true)
+      .map(String.init)
+      .filter { !$0.isEmpty && $0 != "." }
+  }
+
+  static func buildTree(from entries: [TorrentFileEntry]) -> [InspectorFileTreeNode] {
+    guard !entries.isEmpty else { return [] }
+    let root = MutableDirectory(id: "dir:", name: "")
+
+    for entry in entries {
+      let parsed = splitPathComponents(entry.name)
+      let components = parsed.isEmpty ? ["File \(entry.id + 1)"] : parsed
+      var current = root
+      var pathPrefix: [String] = []
+
+      if components.count > 1 {
+        for folderName in components.dropLast() {
+          pathPrefix.append(folderName)
+          let folderID = "dir:\(pathPrefix.joined(separator: "/"))"
+          if let existing = current.subdirectories[folderName] {
+            current = existing
+          } else {
+            let next = MutableDirectory(id: folderID, name: folderName)
+            current.subdirectories[folderName] = next
+            current = next
+          }
+        }
+      }
+
+      let fileName = components.last ?? "File \(entry.id + 1)"
+      let safeTotal = max(0, entry.length)
+      let safeCompleted = min(max(0, entry.bytesCompleted), safeTotal)
+      let fileNode = InspectorFileTreeNode(
+        id: "file:\(entry.id)",
+        name: fileName,
+        isDirectory: false,
+        fileIndex: entry.id,
+        fileCategory: TorrentFileCategory.detect(forFileName: fileName),
+        totalBytes: safeTotal,
+        completedBytes: safeCompleted,
+        wantedState: entry.wanted ? .all : .none,
+        wantedFileCount: entry.wanted ? 1 : 0,
+        totalFileCount: 1,
+        priorityState: .uniform(entry.filePriority),
+        descendantFileIndices: [entry.id],
+        children: []
+      )
+      current.files.append(fileNode)
+    }
+
+    return root.freeze().children
+  }
+
+  static func targetWantedValue(forToggling node: InspectorFileTreeNode) -> Bool {
+    node.wantedState != .all
+  }
+}

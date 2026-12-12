@@ -196,11 +196,21 @@ struct TorrentTableView<MenuContent: View>: View {
 
           TableColumn("Tracker", sortUsing: TorrentSortComparator(column: .tracker)) { torrent in
             cellContainer(for: torrent, alignment: .leading) {
-              Text(torrent.primaryTrackerHost ?? "—")
-                .font(.system(size: 12))
-                .foregroundStyle(isErrorTinted(torrent) ? .red : .secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+              if let host = torrent.primaryTrackerHost {
+                HStack(spacing: 5) {
+                  TrackerMonogramBadge(host: host, size: 14)
+                  Text(host)
+                    .font(.system(size: 12))
+                    .foregroundStyle(isErrorTinted(torrent) ? .red : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                }
+              } else {
+                Text("—")
+                  .font(.system(size: 12))
+                  .foregroundStyle(isErrorTinted(torrent) ? .red : .secondary)
+                  .lineLimit(1)
+              }
             }
             .help(
               TorrentTableCellPresentation.errorTooltip(for: torrent)
