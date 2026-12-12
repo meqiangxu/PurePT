@@ -178,6 +178,7 @@ struct ContentView: View {
     ) {
       OnboardingWizardView()
         .environment(appState)
+        .environment(\.locale, appState.languageMode.locale)
     }
     .sheet(
       isPresented: $state.isAddTorrentSheetPresented,
@@ -189,11 +190,13 @@ struct ContentView: View {
     ) {
       AddTorrentSheet()
         .environment(appState)
+        .environment(\.locale, appState.languageMode.locale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(isPresented: $state.isLabelEditorPresented) {
       LabelAssignmentSheet()
         .environment(appState)
+        .environment(\.locale, appState.languageMode.locale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(
@@ -204,11 +207,13 @@ struct ContentView: View {
     ) {
       MoveDataSheet()
         .environment(appState)
+        .environment(\.locale, appState.languageMode.locale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(isPresented: $state.isUpdateSheetPresented) {
       UpdateCheckSheet()
         .environment(appState)
+        .environment(\.locale, appState.languageMode.locale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(item: $state.pendingRemoval) { request in
@@ -228,6 +233,7 @@ struct ContentView: View {
           Task { await appState.removeTorrents(request.torrents, deleteLocalData: deleteFiles) }
         }
       )
+      .environment(\.locale, appState.languageMode.locale)
       .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(item: $state.pendingPauseConfirmation) { pending in
@@ -266,6 +272,7 @@ struct ContentView: View {
           }
         }
       )
+      .environment(\.locale, appState.languageMode.locale)
       .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .background(

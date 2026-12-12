@@ -9,6 +9,7 @@ struct SettingsView: View {
 
     TabView(selection: $state.selectedSettingsTab) {
       ServersSettingsTab()
+        .id(appState.languageMode)
         .environment(appState)
         .tabItem {
           Label("Servers", systemImage: "server.rack")
@@ -16,6 +17,7 @@ struct SettingsView: View {
         .tag(SettingsTab.servers)
 
       BandwidthSettingsTab()
+        .id(appState.languageMode)
         .environment(appState)
         .tabItem {
           Label("Bandwidth", systemImage: "speedometer")
@@ -23,6 +25,7 @@ struct SettingsView: View {
         .tag(SettingsTab.bandwidth)
 
       PTSafetySettingsTab()
+        .id(appState.languageMode)
         .environment(appState)
         .tabItem {
           Label("PT Safety", systemImage: "checkmark.shield")
@@ -30,6 +33,7 @@ struct SettingsView: View {
         .tag(SettingsTab.ptSafety)
 
       GeneralSettingsTab()
+        .id(appState.languageMode)
         .environment(appState)
         .tabItem {
           Label("General", systemImage: "gearshape")
@@ -1229,11 +1233,32 @@ private struct GeneralSettingsTab: View {
         }
         .pickerStyle(.segmented)
         .labelsHidden()
-        .accessibilityLabel("Appearance Mode")
+        .accessibilityLabel(L10n.string("Appearance Mode"))
 
         Text(appState.appearanceMode.subtitle)
           .font(.caption)
           .foregroundStyle(.secondary)
+      }
+
+      Section("Language") {
+        Picker("Language", selection: $state.languageMode) {
+          ForEach(AppLanguageMode.allCases) { mode in
+            Text(mode.label).tag(mode)
+          }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel(L10n.string("Language"))
+
+        Text(appState.languageMode.subtitle)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+
+        Text(
+          "Applies immediately to PurePT windows. System menu bar items update on next launch."
+        )
+        .font(.caption2)
+        .foregroundStyle(.tertiary)
       }
 
       Section("Polling & Performance") {

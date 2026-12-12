@@ -295,6 +295,13 @@ final class AppState {
     }
   }
 
+  var languageMode: AppLanguageMode {
+    didSet {
+      userDefaults.set(languageMode.rawValue, forKey: Keys.languageMode)
+      syncLanguage(syncAppleLanguages: languageMode != oldValue)
+    }
+  }
+
   var isSidebarSparklineExpanded: Bool {
     didSet {
       userDefaults.set(isSidebarSparklineExpanded, forKey: Keys.isSidebarSparklineExpanded)
@@ -512,6 +519,7 @@ final class AppState {
   private let notificationDeliverer: any UserNotificationDelivering
   private let dockTileUpdater: any DockTileUpdating
   private let appearanceApplier: any AppAppearanceApplying
+  private let languageApplier: any AppLanguageApplying
   private let updateChecker: any UpdateChecking
   private let trashFileHandler: @Sendable (URL) throws -> Void
   private let nowProvider: @Sendable () -> Date
@@ -554,6 +562,7 @@ final class AppState {
     static let notificationSettings = "PurePT.notificationSettings"
     static let menuBarDisplayMode = "PurePT.menuBarDisplayMode"
     static let appearanceMode = AppAppearanceMode.userDefaultsKey
+    static let languageMode = AppLanguageMode.userDefaultsKey
     static let isSidebarSparklineExpanded = "PurePT.isSidebarSparklineExpanded"
     static let torrentViewMode = "PurePT.torrentViewMode"
     static let cardDensity = "PurePT.cardDensity"
@@ -573,6 +582,7 @@ final class AppState {
     credentialStore: (any CredentialStoring)? = nil,
     launchAtLoginService: (any LaunchAtLoginManaging)? = nil,
     appearanceApplier: (any AppAppearanceApplying)? = nil,
+    languageApplier: (any AppLanguageApplying)? = nil,
     watchFolderMonitor: WatchFolderMonitor = WatchFolderMonitor(),
     updateChecker: any UpdateChecking = GitHubUpdateChecker(),
     currentAppVersion: String = AppVersionProvider.shortVersion(),
@@ -597,6 +607,9 @@ final class AppState {
     self.appearanceApplier =
       appearanceApplier
       ?? (autoStartPolling ? SystemAppearanceController() : NoopAppearanceApplier())
+    self.languageApplier =
+      languageApplier
+      ?? (autoStartPolling ? SystemLanguageController() : NoopLanguageApplier())
     self.watchFolderMonitor = watchFolderMonitor
     self.updateChecker = updateChecker
     self.currentAppVersion = currentAppVersion
@@ -659,6 +672,7 @@ final class AppState {
       self.menuBarDisplayMode = .compactStacked
     }
     self.appearanceMode = AppAppearanceMode.loadPersisted(from: userDefaults)
+    self.languageMode = AppLanguageMode.loadPersisted(from: userDefaults)
     self.isSidebarSparklineExpanded =
       userDefaults.object(forKey: Keys.isSidebarSparklineExpanded) as? Bool ?? true
     if let rawViewMode = userDefaults.string(forKey: Keys.torrentViewMode),
@@ -705,6 +719,7 @@ final class AppState {
       )
     }
     syncAppearance()
+    syncLanguage(syncAppleLanguages: languageMode != .system)
 
     if autoStartPolling {
       installApplicationLifecycleObservers()
@@ -748,7 +763,8 @@ final class AppState {
       dockTileUpdater: NoopDockTileUpdater(),
       credentialStore: InMemoryCredentialStore(),
       launchAtLoginService: NoopLaunchAtLoginService(),
-      appearanceApplier: NoopAppearanceApplier()
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier()
     )
   }
 
@@ -757,6 +773,7 @@ final class AppState {
       && dockTileUpdater is NoopDockTileUpdater
       && launchAtLoginService is NoopLaunchAtLoginService
       && notificationDeliverer is NoopNotificationDeliverer
+      && languageApplier is NoopLanguageApplier
       && pollingTask == nil
   }
 
@@ -764,6 +781,10 @@ final class AppState {
 
   func syncAppearance() {
     appearanceApplier.apply(appearanceMode)
+  }
+
+  func syncLanguage(syncAppleLanguages: Bool = false) {
+    languageApplier.apply(languageMode, syncAppleLanguages: syncAppleLanguages)
   }
 
   var selectedProfile: ServerProfile {

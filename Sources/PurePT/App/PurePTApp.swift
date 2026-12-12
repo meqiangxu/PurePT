@@ -11,6 +11,7 @@ final class PurePTAppDelegate: NSObject, NSApplicationDelegate {
       NSApp.appearance = nil
     } else {
       NSApp.appearance = AppAppearanceMode.loadPersisted(from: .standard).nsAppearance
+      L10n.setLanguageMode(AppLanguageMode.loadPersisted(from: .standard))
     }
   }
 
@@ -31,7 +32,9 @@ struct PurePTApp: App {
   var body: some Scene {
     WindowGroup("PurePT", id: "main") {
       ContentView()
+        .id(appState.languageMode)
         .environment(appState)
+        .environment(\.locale, appState.languageMode.locale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
         .onAppear {
           appState.syncAppearance()
@@ -230,6 +233,7 @@ struct PurePTApp: App {
     Settings {
       SettingsView()
         .environment(appState)
+        .environment(\.locale, appState.languageMode.locale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
         .onAppear {
           appState.syncAppearance()
@@ -238,7 +242,9 @@ struct PurePTApp: App {
 
     Window("Seeding Statistics", id: "statistics") {
       SeedingStatisticsView()
+        .id(appState.languageMode)
         .environment(appState)
+        .environment(\.locale, appState.languageMode.locale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
         .onAppear {
           appState.syncAppearance()
@@ -249,11 +255,15 @@ struct PurePTApp: App {
 
     MenuBarExtra {
       MenuBarView()
+        .id(appState.languageMode)
         .environment(appState)
+        .environment(\.locale, appState.languageMode.locale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     } label: {
       MenuBarLabelView()
+        .id(appState.languageMode)
         .environment(appState)
+        .environment(\.locale, appState.languageMode.locale)
     }
     .menuBarExtraStyle(.window)
   }

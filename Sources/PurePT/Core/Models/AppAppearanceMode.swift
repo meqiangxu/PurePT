@@ -15,22 +15,22 @@ enum AppAppearanceMode: String, CaseIterable, Codable, Identifiable, Sendable {
   var label: String {
     switch self {
     case .system:
-      return "Follow System"
+      return L10n.string("Follow System")
     case .light:
-      return "Light"
+      return L10n.string("Light")
     case .dark:
-      return "Dark"
+      return L10n.string("Dark")
     }
   }
 
   var subtitle: String {
     switch self {
     case .system:
-      return "Automatically matches your macOS System Settings appearance."
+      return L10n.string("Automatically matches your macOS System Settings appearance.")
     case .light:
-      return "Always uses the Light theme across all windows and popovers."
+      return L10n.string("Always uses the Light theme across all windows and popovers.")
     case .dark:
-      return "Always uses the Dark theme across all windows and popovers."
+      return L10n.string("Always uses the Dark theme across all windows and popovers.")
     }
   }
 
