@@ -240,6 +240,13 @@ final class AppState {
     }
   }
 
+  var appearanceMode: AppAppearanceMode {
+    didSet {
+      userDefaults.set(appearanceMode.rawValue, forKey: Keys.appearanceMode)
+      syncAppearance()
+    }
+  }
+
   var isSidebarSparklineExpanded: Bool {
     didSet {
       userDefaults.set(isSidebarSparklineExpanded, forKey: Keys.isSidebarSparklineExpanded)
@@ -426,6 +433,7 @@ final class AppState {
   private let watchFolderMonitor: WatchFolderMonitor
   private let notificationDeliverer: any UserNotificationDelivering
   private let dockTileUpdater: any DockTileUpdating
+  private let appearanceApplier: any AppAppearanceApplying
   private let trashFileHandler: @Sendable (URL) throws -> Void
   private let nowProvider: @Sendable () -> Date
   private var pollingTask: Task<Void, Never>?
@@ -459,6 +467,7 @@ final class AppState {
     static let watchFolderSettings = "PurePT.watchFolderSettings"
     static let notificationSettings = "PurePT.notificationSettings"
     static let menuBarDisplayMode = "PurePT.menuBarDisplayMode"
+    static let appearanceMode = AppAppearanceMode.userDefaultsKey
     static let isSidebarSparklineExpanded = "PurePT.isSidebarSparklineExpanded"
     static let torrentViewMode = "PurePT.torrentViewMode"
     static let cardDensity = "PurePT.cardDensity"
@@ -474,6 +483,7 @@ final class AppState {
     autoStartPolling: Bool = true,
     notificationDeliverer: any UserNotificationDelivering = SystemNotificationDeliverer(),
     dockTileUpdater: (any DockTileUpdating)? = nil,
+    appearanceApplier: (any AppAppearanceApplying)? = nil,
     watchFolderMonitor: WatchFolderMonitor = WatchFolderMonitor(),
     trashFileHandler: @escaping @Sendable (URL) throws -> Void = { url in
       try FileManager.default.trashItem(at: url, resultingItemURL: nil)
@@ -484,6 +494,9 @@ final class AppState {
     self.notificationDeliverer = notificationDeliverer
     self.dockTileUpdater =
       dockTileUpdater ?? (autoStartPolling ? SystemDockTileController() : NoopDockTileUpdater())
+    self.appearanceApplier =
+      appearanceApplier
+      ?? (autoStartPolling ? SystemAppearanceController() : NoopAppearanceApplier())
     self.watchFolderMonitor = watchFolderMonitor
     self.trashFileHandler = trashFileHandler
     self.nowProvider = nowProvider
@@ -525,6 +538,7 @@ final class AppState {
     } else {
       self.menuBarDisplayMode = .compactStacked
     }
+    self.appearanceMode = AppAppearanceMode.loadPersisted(from: userDefaults)
     self.isSidebarSparklineExpanded =
       userDefaults.object(forKey: Keys.isSidebarSparklineExpanded) as? Bool ?? true
     if let rawViewMode = userDefaults.string(forKey: Keys.torrentViewMode),
@@ -558,6 +572,8 @@ final class AppState {
       self.client = TransmissionRPCClient(profile: activeProfile)
     }
 
+    syncAppearance()
+
     if autoStartPolling {
       installApplicationLifecycleObservers()
       startPolling()
@@ -570,6 +586,10 @@ final class AppState {
   }
 
   // MARK: - Computed Properties
+
+  func syncAppearance() {
+    appearanceApplier.apply(appearanceMode)
+  }
 
   var selectedProfile: ServerProfile {
     profiles.first(where: { $0.id == selectedProfileID }) ?? profiles.first ?? .defaultLocal

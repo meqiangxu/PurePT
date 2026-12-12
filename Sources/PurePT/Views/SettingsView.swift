@@ -1215,6 +1215,21 @@ private struct GeneralSettingsTab: View {
     @Bindable var state = appState
 
     Form {
+      Section("Appearance") {
+        Picker("Appearance", selection: $state.appearanceMode) {
+          ForEach(AppAppearanceMode.allCases) { mode in
+            Label(mode.label, systemImage: mode.symbolName).tag(mode)
+          }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel("Appearance Mode")
+
+        Text(appState.appearanceMode.subtitle)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+
       Section("Polling & Performance") {
         Picker("Refresh Interval", selection: $state.pollingInterval) {
           ForEach(intervals, id: \.self) { value in

@@ -36,6 +36,7 @@ struct TorrentInspectorView: View {
   }
 
   @Environment(AppState.self) private var appState
+  @Environment(\.colorScheme) private var colorScheme
   @State private var selectedTab: InspectorTab = .overview
   @State private var savePathFreeSpace: FreeSpaceResult?
   @State private var loadedFreeSpaceQueryPath: String?
@@ -331,7 +332,7 @@ struct TorrentInspectorView: View {
       }
       .padding(10)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+      .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
 
       // Added, Completed, Activity & Hash metadata
       VStack(alignment: .leading, spacing: 6) {
@@ -368,7 +369,7 @@ struct TorrentInspectorView: View {
       }
       .padding(10)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+      .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
     }
   }
 
@@ -389,7 +390,7 @@ struct TorrentInspectorView: View {
           HStack(spacing: 3) {
             Image(systemName: "arrow.up")
               .font(.system(size: 9, weight: .bold))
-              .foregroundStyle(ThroughputPalette.upload)
+              .foregroundStyle(ThroughputPalette.upload(for: colorScheme))
             Text(Formatters.compactSpeed(torrent.rateUpload))
               .font(.system(size: 11, weight: .semibold).monospacedDigit())
           }
@@ -397,7 +398,7 @@ struct TorrentInspectorView: View {
           HStack(spacing: 3) {
             Image(systemName: "arrow.down")
               .font(.system(size: 9, weight: .bold))
-              .foregroundStyle(ThroughputPalette.download)
+              .foregroundStyle(ThroughputPalette.download(for: colorScheme))
             Text(Formatters.compactSpeed(torrent.rateDownload))
               .font(.system(size: 11, weight: .semibold).monospacedDigit())
           }
@@ -427,7 +428,7 @@ struct TorrentInspectorView: View {
     }
     .padding(10)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+    .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
   }
 
   private func inspectedSamples(for torrent: Torrent) -> [ThroughputSample] {
@@ -525,7 +526,7 @@ struct TorrentInspectorView: View {
           }
           .padding(10)
           .background(
-            RoundedRectangle(cornerRadius: 9).fill(Color(nsColor: .controlBackgroundColor))
+            RoundedRectangle(cornerRadius: 9).fill(ThemePalette.cardFill(for: colorScheme))
           )
           .overlay(
             RoundedRectangle(cornerRadius: 9)
@@ -599,7 +600,7 @@ struct TorrentInspectorView: View {
         }
         .padding(9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
 
         VStack(alignment: .leading, spacing: 4) {
           OutlineGroup(treeNodes, children: \.optionalChildren) { node in
@@ -607,7 +608,7 @@ struct TorrentInspectorView: View {
           }
         }
         .padding(8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
         .id(torrent.id)
       }
     }
@@ -851,7 +852,7 @@ struct TorrentInspectorView: View {
           }
           .padding(8)
           .background(
-            RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+            RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
         }
       }
     }
@@ -1031,7 +1032,7 @@ struct TorrentInspectorView: View {
           .padding(10)
           .frame(maxWidth: .infinity, alignment: .leading)
           .background(
-            RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+            RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
 
           labelsCard(for: selected)
 
@@ -1069,7 +1070,7 @@ struct TorrentInspectorView: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-              RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor))
+              RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme))
             )
           }
 
@@ -1103,7 +1104,7 @@ struct TorrentInspectorView: View {
           .padding(10)
           .frame(maxWidth: .infinity, alignment: .leading)
           .background(
-            RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+            RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
         }
         .padding(14)
       }
@@ -1163,7 +1164,7 @@ struct TorrentInspectorView: View {
     }
     .padding(10)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+    .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
   }
 
   private func bandwidthAndQueueCard(for torrent: Torrent) -> some View {
@@ -1195,7 +1196,7 @@ struct TorrentInspectorView: View {
     }
     .padding(10)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+    .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
   }
 
   private func bandwidthPriorityRow(for torrent: Torrent) -> some View {
@@ -1410,7 +1411,7 @@ struct TorrentInspectorView: View {
     }
     .padding(10)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+    .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
   }
 
   private func batchBadge(_ text: String, tint: Color) -> some View {
@@ -1435,7 +1436,7 @@ struct TorrentInspectorView: View {
     }
     .padding(8)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+    .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
   }
 
   private func infoRow(label: String, value: String) -> some View {
@@ -1702,7 +1703,7 @@ struct TorrentInspectorView: View {
     }
     .padding(10)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+    .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
   }
 
   private func hitAndRunStatusPill(for evaluation: HitAndRunEvaluation, isPaused: Bool) -> some View

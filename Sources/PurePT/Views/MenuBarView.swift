@@ -29,14 +29,8 @@ struct MenuBarLabelView: View {
       downloadSpeed: downloadSpeed
     ) {
       Image(systemName: symbolName)
+        .renderingMode(.template)
         .accessibilityLabel(summary)
-    } else if !isConnected {
-      HStack(spacing: 4) {
-        Image(systemName: "bolt.horizontal.circle")
-        Text("Offline")
-          .font(.system(size: 12, weight: .medium))
-      }
-      .accessibilityLabel(summary)
     } else {
       let spec = MenuBarRenderSpec(
         mode: appState.menuBarDisplayMode,
@@ -48,6 +42,7 @@ struct MenuBarLabelView: View {
         backingScale: displayScale
       )
       Image(nsImage: MenuBarStatusImageRenderer.renderImage(for: spec))
+        .renderingMode(.template)
         .accessibilityLabel(summary)
     }
   }
@@ -55,6 +50,7 @@ struct MenuBarLabelView: View {
 
 struct MenuBarView: View {
   @Environment(AppState.self) private var appState
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.openWindow) private var openWindow
   @Environment(\.openSettings) private var openSettings
 
@@ -99,7 +95,7 @@ struct MenuBarView: View {
               L10n.format("Cap %@", Formatters.speedLimitKBps($0))
             },
             symbol: "arrow.up",
-            tint: ThroughputPalette.upload,
+            tint: ThroughputPalette.upload(for: colorScheme),
             samples: historySamples,
             metric: .upload
           )
@@ -110,7 +106,7 @@ struct MenuBarView: View {
               L10n.format("Cap %@", Formatters.speedLimitKBps($0))
             },
             symbol: "arrow.down",
-            tint: ThroughputPalette.download,
+            tint: ThroughputPalette.download(for: colorScheme),
             samples: historySamples,
             metric: .download
           )
@@ -124,10 +120,18 @@ struct MenuBarView: View {
           statItem(label: "Active", value: "\(appState.activeCount)")
           statItem(label: "Total", value: "\(appState.torrents.count)")
           if protectedCount > 0 {
-            statItem(label: "H&R", value: "\(protectedCount)", tint: .orange)
+            statItem(
+              label: "H&R",
+              value: "\(protectedCount)",
+              tint: ThemePalette.warningForeground(for: colorScheme)
+            )
           }
           if appState.errorCount > 0 {
-            statItem(label: "Errors", value: "\(appState.errorCount)", tint: .red)
+            statItem(
+              label: "Errors",
+              value: "\(appState.errorCount)",
+              tint: ThemePalette.dangerForeground(for: colorScheme)
+            )
           }
           Spacer()
         }
@@ -179,7 +183,14 @@ struct MenuBarView: View {
           .controlSize(.small)
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+        .background(
+          RoundedRectangle(cornerRadius: 8)
+            .fill(ThemePalette.cardFill(for: colorScheme))
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 8)
+            .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
+        )
       }
 
       Divider()
@@ -243,6 +254,17 @@ struct MenuBarView: View {
   @ViewBuilder
   private var ptSafetyBadge: some View {
     if let safe = appState.isPTSafe {
+      let fill =
+        safe
+        ? ThemePalette.successFill(for: colorScheme) : ThemePalette.warningFill(for: colorScheme)
+      let foreground =
+        safe
+        ? ThemePalette.successForeground(for: colorScheme)
+        : ThemePalette.warningForeground(for: colorScheme)
+      let border =
+        safe
+        ? ThemePalette.successBorder(for: colorScheme)
+        : ThemePalette.warningBorder(for: colorScheme)
       HStack(spacing: 3) {
         Image(systemName: safe ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
           .font(.system(size: 10))
@@ -252,8 +274,9 @@ struct MenuBarView: View {
       }
       .padding(.horizontal, 6)
       .padding(.vertical, 2.5)
-      .background(Capsule().fill(safe ? Color.green.opacity(0.14) : Color.orange.opacity(0.16)))
-      .foregroundStyle(safe ? Color.green : Color.orange)
+      .background(Capsule().fill(fill))
+      .overlay(Capsule().strokeBorder(border, lineWidth: 0.5))
+      .foregroundStyle(foreground)
       .accessibilityElement(children: .combine)
       .accessibilityLabel(L10n.string("Private Tracker Safety Guard"))
       .accessibilityValue(
@@ -352,7 +375,14 @@ struct MenuBarView: View {
     }
     .padding(9)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+    .background(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .fill(ThemePalette.cardFill(for: colorScheme))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
+    )
   }
 
   private func statItem(label: String, value: String, tint: Color = .primary) -> some View {
@@ -369,19 +399,29 @@ struct MenuBarView: View {
   private func menuBarNoticeRow(_ notice: ActionNotice) -> some View {
     let icon: String
     let tint: Color
+    let fill: Color
+    let border: Color
     switch notice.style {
     case .info:
       icon = "info.circle.fill"
       tint = .blue
+      fill = Color.blue.opacity(colorScheme == .dark ? 0.18 : 0.10)
+      border = Color.blue.opacity(colorScheme == .dark ? 0.42 : 0.28)
     case .success:
       icon = "checkmark.circle.fill"
-      tint = .green
+      tint = ThemePalette.successForeground(for: colorScheme)
+      fill = ThemePalette.successFill(for: colorScheme)
+      border = ThemePalette.successBorder(for: colorScheme)
     case .warning:
       icon = "exclamationmark.triangle.fill"
-      tint = .orange
+      tint = ThemePalette.warningForeground(for: colorScheme)
+      fill = ThemePalette.warningFill(for: colorScheme)
+      border = ThemePalette.warningBorder(for: colorScheme)
     case .error:
       icon = "xmark.octagon.fill"
-      tint = .red
+      tint = ThemePalette.dangerForeground(for: colorScheme)
+      fill = ThemePalette.dangerFill(for: colorScheme)
+      border = ThemePalette.dangerBorder(for: colorScheme)
     }
 
     return HStack(alignment: .top, spacing: 6) {
@@ -396,8 +436,8 @@ struct MenuBarView: View {
     }
     .padding(8)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 7).fill(tint.opacity(0.12)))
-    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(tint.opacity(0.3), lineWidth: 0.5))
+    .background(RoundedRectangle(cornerRadius: 7).fill(fill))
+    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(border, lineWidth: 0.5))
   }
 
   private func menuActionButton(

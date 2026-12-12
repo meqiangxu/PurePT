@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct PortStatusBadge: View {
+  @Environment(\.colorScheme) private var colorScheme
+
   let reachability: PortReachability
   let peerPort: Int?
   var lastTestedAt: Date?
@@ -74,9 +76,9 @@ struct PortStatusBadge: View {
   private var foregroundColor: Color {
     switch reachability {
     case .open:
-      return .green
+      return ThemePalette.successForeground(for: colorScheme)
     case .closed:
-      return .orange
+      return ThemePalette.warningForeground(for: colorScheme)
     case .testing, .unknown, .failed:
       return .secondary
     }
@@ -85,22 +87,22 @@ struct PortStatusBadge: View {
   private var backgroundColor: Color {
     switch reachability {
     case .open:
-      return Color.green.opacity(0.13)
+      return ThemePalette.successFill(for: colorScheme)
     case .closed:
-      return Color.orange.opacity(0.15)
+      return ThemePalette.warningFill(for: colorScheme)
     case .testing, .unknown, .failed:
-      return Color.primary.opacity(0.06)
+      return ThemePalette.subtleTrackFill(for: colorScheme)
     }
   }
 
   private var borderColor: Color {
     switch reachability {
     case .open:
-      return Color.green.opacity(0.28)
+      return ThemePalette.successBorder(for: colorScheme)
     case .closed:
-      return Color.orange.opacity(0.35)
+      return ThemePalette.warningBorder(for: colorScheme)
     case .testing, .unknown, .failed:
-      return Color.primary.opacity(0.1)
+      return ThemePalette.cardBorder(for: colorScheme)
     }
   }
 

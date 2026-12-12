@@ -7,6 +7,7 @@ final class PurePTAppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.regular)
+    NSApp.appearance = AppAppearanceMode.loadPersisted(from: .standard).nsAppearance
   }
 
   func application(_ application: NSApplication, open urls: [URL]) {
@@ -27,7 +28,9 @@ struct PurePTApp: App {
     WindowGroup("PurePT", id: "main") {
       ContentView()
         .environment(appState)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
         .onAppear {
+          appState.syncAppearance()
           appDelegate.onOpenURLs = { urls in
             Task { @MainActor in
               for url in urls {
@@ -85,6 +88,24 @@ struct PurePTApp: App {
 
         Button("Reset Table Columns") {
           appState.resetTableColumnCustomization()
+        }
+
+        Divider()
+
+        Menu("Appearance") {
+          Picker(
+            "Appearance",
+            selection: Binding(
+              get: { appState.appearanceMode },
+              set: { appState.appearanceMode = $0 }
+            )
+          ) {
+            ForEach(AppAppearanceMode.allCases) { mode in
+              Label(mode.label, systemImage: mode.symbolName).tag(mode)
+            }
+          }
+          .pickerStyle(.inline)
+          .labelsHidden()
         }
       }
 
@@ -198,11 +219,19 @@ struct PurePTApp: App {
     Settings {
       SettingsView()
         .environment(appState)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+        .onAppear {
+          appState.syncAppearance()
+        }
     }
 
     Window("Seeding Statistics", id: "statistics") {
       SeedingStatisticsView()
         .environment(appState)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+        .onAppear {
+          appState.syncAppearance()
+        }
     }
     .defaultSize(width: 860, height: 640)
     .keyboardShortcut("s", modifiers: [.command, .shift])
@@ -210,6 +239,7 @@ struct PurePTApp: App {
     MenuBarExtra {
       MenuBarView()
         .environment(appState)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
     } label: {
       MenuBarLabelView()
         .environment(appState)

@@ -45,6 +45,10 @@ enum MenuBarStatusImageRenderer {
     NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
   }
 
+  private static var offlineFont: NSFont {
+    NSFont.systemFont(ofSize: 12.0, weight: .medium)
+  }
+
   static let inlineMonospacedSize: NSSize = {
     let font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
     let sample = "↑ 99.9 MB/s  ↓ 99.9 MB/s"
@@ -53,11 +57,24 @@ enum MenuBarStatusImageRenderer {
     return NSSize(width: width, height: 18)
   }()
 
+  static let offlineSize: NSSize = {
+    let font = NSFont.systemFont(ofSize: 12.0, weight: .medium)
+    let textWidth = ("Offline" as NSString).size(withAttributes: [.font: font]).width
+    let width = max(62, ceil(textWidth) + 21)
+    return NSSize(width: width, height: 18)
+  }()
+
+  private enum LayoutStyle: Hashable {
+    case stacked
+    case inline
+    case offline
+  }
+
   private struct RenderCacheKey: Hashable {
     let symbolName: String
     let primaryText: String
     let secondaryText: String
-    let isStacked: Bool
+    let layoutStyle: LayoutStyle
     let logicalWidth: CGFloat
     let scale: CGFloat
   }
@@ -138,12 +155,19 @@ enum MenuBarStatusImageRenderer {
       isPTSafe: spec.isPTSafe,
       isTurtleModeEnabled: spec.isTurtleModeEnabled
     )
-    let isStacked = spec.mode != .inlineMonospaced
-    let logicalSize = isStacked ? compactStackedSize : inlineMonospacedSize
+    let layoutStyle: LayoutStyle
+    let logicalSize: NSSize
     let primaryText: String
     let secondaryText: String
 
-    if isStacked {
+    if !spec.isConnected {
+      layoutStyle = .offline
+      logicalSize = offlineSize
+      primaryText = "Offline"
+      secondaryText = ""
+    } else if spec.mode != .inlineMonospaced {
+      layoutStyle = .stacked
+      logicalSize = compactStackedSize
       let stacked = stackedSpeedStrings(
         uploadSpeed: spec.uploadSpeed,
         downloadSpeed: spec.downloadSpeed
@@ -151,6 +175,8 @@ enum MenuBarStatusImageRenderer {
       primaryText = stacked.top
       secondaryText = stacked.bottom
     } else {
+      layoutStyle = .inline
+      logicalSize = inlineMonospacedSize
       primaryText = inlineMonospacedString(
         uploadSpeed: spec.uploadSpeed,
         downloadSpeed: spec.downloadSpeed
@@ -162,7 +188,7 @@ enum MenuBarStatusImageRenderer {
       symbolName: resolvedSymbol,
       primaryText: primaryText,
       secondaryText: secondaryText,
-      isStacked: isStacked,
+      layoutStyle: layoutStyle,
       logicalWidth: logicalSize.width,
       scale: spec.backingScale
     )
@@ -175,7 +201,7 @@ enum MenuBarStatusImageRenderer {
       symbolName: resolvedSymbol,
       primaryText: primaryText,
       secondaryText: secondaryText,
-      isStacked: isStacked,
+      layoutStyle: layoutStyle,
       logicalSize: logicalSize,
       scale: spec.backingScale
     )
@@ -188,7 +214,7 @@ enum MenuBarStatusImageRenderer {
     symbolName: String,
     primaryText: String,
     secondaryText: String,
-    isStacked: Bool,
+    layoutStyle: LayoutStyle,
     logicalSize: NSSize,
     scale: CGFloat
   ) -> NSImage {
@@ -223,25 +249,40 @@ enum MenuBarStatusImageRenderer {
 
     rep.size = logicalSize
 
-    NSGraphicsContext.saveGraphicsState()
-    if let context = NSGraphicsContext(bitmapImageRep: rep) {
-      NSGraphicsContext.current = context
-      context.shouldAntialias = true
-      context.imageInterpolation = .high
+    let drawContents = {
+      NSGraphicsContext.saveGraphicsState()
+      if let context = NSGraphicsContext(bitmapImageRep: rep) {
+        NSGraphicsContext.current = context
+        context.shouldAntialias = true
+        context.imageInterpolation = .high
 
-      drawSymbol(named: symbolName, isStacked: isStacked, canvasHeight: logicalSize.height)
-
-      if isStacked {
-        drawStackedSpeeds(
-          uploadText: primaryText,
-          downloadText: secondaryText,
-          canvasWidth: logicalSize.width
+        drawSymbol(
+          named: symbolName,
+          isStacked: layoutStyle == .stacked,
+          canvasHeight: logicalSize.height
         )
-      } else {
-        drawInlineSpeed(text: primaryText, canvasHeight: logicalSize.height)
+
+        switch layoutStyle {
+        case .stacked:
+          drawStackedSpeeds(
+            uploadText: primaryText,
+            downloadText: secondaryText,
+            canvasWidth: logicalSize.width
+          )
+        case .inline:
+          drawInlineSpeed(text: primaryText, canvasHeight: logicalSize.height)
+        case .offline:
+          drawOfflineBadge(text: primaryText, canvasHeight: logicalSize.height)
+        }
       }
+      NSGraphicsContext.restoreGraphicsState()
     }
-    NSGraphicsContext.restoreGraphicsState()
+
+    if let aquaAppearance = NSAppearance(named: .aqua) {
+      aquaAppearance.performAsCurrentDrawingAppearance(drawContents)
+    } else {
+      drawContents()
+    }
 
     let image = NSImage(size: logicalSize)
     image.addRepresentation(rep)
@@ -346,5 +387,16 @@ enum MenuBarStatusImageRenderer {
     let textSize = nsText.size(withAttributes: attributes)
     let y = (canvasHeight - textSize.height) / 2.0
     nsText.draw(at: NSPoint(x: 19.0, y: y), withAttributes: attributes)
+  }
+
+  private static func drawOfflineBadge(text: String, canvasHeight: CGFloat) {
+    let attributes: [NSAttributedString.Key: Any] = [
+      .font: offlineFont,
+      .foregroundColor: NSColor.black,
+    ]
+    let nsText = text as NSString
+    let textSize = nsText.size(withAttributes: attributes)
+    let y = (canvasHeight - textSize.height) / 2.0
+    nsText.draw(at: NSPoint(x: 18.5, y: y), withAttributes: attributes)
   }
 }

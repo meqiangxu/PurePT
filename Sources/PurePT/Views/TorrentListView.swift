@@ -3,6 +3,7 @@ import SwiftUI
 
 struct TorrentListView: View {
   @Environment(AppState.self) private var appState
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.openSettings) private var openSettings
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var copiedInstallCommand = false
@@ -149,11 +150,11 @@ struct TorrentListView: View {
       .padding(.vertical, 5)
       .background(
         RoundedRectangle(cornerRadius: 7, style: .continuous)
-          .fill(Color(nsColor: .controlBackgroundColor))
+          .fill(ThemePalette.cardFill(for: colorScheme))
       )
       .overlay(
         RoundedRectangle(cornerRadius: 7, style: .continuous)
-          .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+          .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
       )
 
       if appState.torrentViewMode == .cards {
@@ -215,11 +216,11 @@ struct TorrentListView: View {
         .padding(.vertical, 5)
         .background(
           RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .fill(Color(nsColor: .controlBackgroundColor))
+            .fill(ThemePalette.cardFill(for: colorScheme))
         )
         .overlay(
           RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+            .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
         )
       }
       .menuStyle(.borderlessButton)
@@ -655,11 +656,11 @@ struct TorrentListView: View {
           .frame(maxWidth: 560)
           .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-              .fill(Color(nsColor: .controlBackgroundColor))
+              .fill(ThemePalette.cardFill(for: colorScheme))
           )
           .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-              .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+              .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
           )
         }
       }

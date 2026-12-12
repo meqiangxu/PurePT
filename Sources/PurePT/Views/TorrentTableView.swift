@@ -73,6 +73,7 @@ enum TorrentTableCellPresentation {
 /// High-density native macOS columnar table view for 500–2,000+ torrents.
 struct TorrentTableView<MenuContent: View>: View {
   @Environment(AppState.self) private var appState
+  @Environment(\.colorScheme) private var colorScheme
   @ViewBuilder let contextMenuBuilder: ([Torrent]) -> MenuContent
 
   var body: some View {
@@ -310,7 +311,7 @@ struct TorrentTableView<MenuContent: View>: View {
       .padding(.horizontal, 4)
       .background(
         RoundedRectangle(cornerRadius: 4, style: .continuous)
-          .fill(highlightError ? Color.red.opacity(0.08) : Color.clear)
+          .fill(highlightError ? ThemePalette.tableErrorRowFill(for: colorScheme) : Color.clear)
       )
   }
 
@@ -340,7 +341,7 @@ struct TorrentTableView<MenuContent: View>: View {
       if torrent.isPrivate {
         Image(systemName: "lock.fill")
           .font(.system(size: 9))
-          .foregroundStyle(.tertiary)
+          .foregroundStyle(.secondary)
           .accessibilityLabel(L10n.string("Private Torrent"))
       }
 
@@ -371,7 +372,7 @@ struct TorrentTableView<MenuContent: View>: View {
       GeometryReader { geo in
         ZStack(alignment: .leading) {
           Capsule()
-            .fill(Color.primary.opacity(0.1))
+            .fill(ThemePalette.subtleTrackFill(for: colorScheme))
           Capsule()
             .fill(tint)
             .frame(width: max(progress > 0 ? 3 : 0, geo.size.width * progress))
@@ -407,16 +408,19 @@ struct TorrentTableView<MenuContent: View>: View {
 
   private func downSpeedColor(for torrent: Torrent) -> Color {
     if isErrorTinted(torrent) { return .red }
+    if appState.selectedTorrentIDs.contains(torrent.id) { return .primary }
     return torrent.rateDownload > 0 ? .blue : .secondary
   }
 
   private func upSpeedColor(for torrent: Torrent) -> Color {
     if isErrorTinted(torrent) { return .red }
+    if appState.selectedTorrentIDs.contains(torrent.id) { return .primary }
     return torrent.rateUpload > 0 ? .green : .secondary
   }
 
   private func ratioColor(for torrent: Torrent) -> Color {
     if isErrorTinted(torrent) { return .red }
+    if appState.selectedTorrentIDs.contains(torrent.id) { return .primary }
     if torrent.uploadRatio >= 1.0 || torrent.uploadRatio == -2 {
       return .green
     }
