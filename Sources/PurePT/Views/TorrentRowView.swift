@@ -137,6 +137,23 @@ struct TorrentRowView: View {
         }
       }
 
+      if !torrent.labels.isEmpty {
+        HStack(spacing: 5) {
+          ForEach(Array(torrent.labels.prefix(6)), id: \.self) { label in
+            TorrentLabelChip(label: label, compact: true)
+          }
+          if torrent.labels.count > 6 {
+            Text("+\(torrent.labels.count - 6)")
+              .font(.system(size: 10, weight: .semibold).monospacedDigit())
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 5.5)
+              .padding(.vertical, 2)
+              .background(Capsule().fill(Color.primary.opacity(0.06)))
+          }
+          Spacer(minLength: 0)
+        }
+      }
+
       // High-visibility inline Tracker Error Banner
       if torrent.hasError, let message = torrent.displayErrorMessage {
         HStack(alignment: .center, spacing: 7) {

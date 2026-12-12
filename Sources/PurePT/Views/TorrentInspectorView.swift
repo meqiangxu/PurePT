@@ -76,6 +76,9 @@ struct TorrentInspectorView: View {
       .task(id: limitSyncKey(for: torrent)) {
         syncLimitDrafts(from: torrent)
       }
+    } else if appState.selectedTorrents.count > 1 {
+      batchSelectionSummaryView(for: appState.selectedTorrents)
+        .background(Color(nsColor: .windowBackgroundColor))
     } else {
       VStack(spacing: 10) {
         Image(systemName: "sidebar.right")
@@ -229,6 +232,8 @@ struct TorrentInspectorView: View {
       }
 
       hitAndRunAndTargetsCard(for: torrent)
+
+      labelsCard(for: [torrent])
 
       // Save path card
       VStack(alignment: .leading, spacing: 6) {
@@ -558,6 +563,315 @@ struct TorrentInspectorView: View {
         }
       }
     }
+  }
+
+  // MARK: - Batch Selection Summary & Labels Card
+
+  private func batchSelectionSummaryView(for selected: [Torrent]) -> some View {
+    let totalSize = selected.reduce(Int64(0)) { $0 + $1.effectiveTotalBytes }
+    let completedBytes = selected.reduce(Int64(0)) { $0 + $1.completedBytes }
+    let totalDownloadSpeed = selected.reduce(Int64(0)) { $0 + $1.rateDownload }
+    let totalUploadSpeed = selected.reduce(Int64(0)) { $0 + $1.rateUpload }
+    let totalUploaded = selected.reduce(Int64(0)) { $0 + $1.uploadedEver }
+    let totalDownloaded = selected.reduce(Int64(0)) { $0 + $1.downloadedEver }
+    let progress =
+      totalSize > 0
+      ? min(max(Double(completedBytes) / Double(totalSize), 0), 1)
+      : (selected.reduce(0.0) { $0 + $1.displayedProgress } / Double(max(1, selected.count)))
+
+    let pausedCount = selected.filter { $0.status.isPaused }.count
+    let runningCount = selected.count - pausedCount
+    let seedingCount = selected.filter { $0.status.isSeedingGroup }.count
+    let downloadingCount = selected.filter { $0.status.isDownloadingGroup }.count
+    let errorCount = selected.filter { $0.hasError }.count
+    let protectedCount = selected.filter { appState.hitAndRunEvaluation(for: $0).isProtected }.count
+    let trackerHosts = Array(Set(selected.compactMap(\.primaryTrackerHost))).sorted {
+      $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+    }
+
+    return VStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("\(selected.count) Torrents Selected")
+              .font(.system(size: 14, weight: .semibold))
+            Text("\(Formatters.bytes(totalSize)) combined")
+              .font(.caption.monospacedDigit())
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          Button("Clear") {
+            appState.clearSelection()
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+        }
+
+        HStack(spacing: 6) {
+          if pausedCount > 0 {
+            Button {
+              Task { await appState.startTorrents(selected) }
+            } label: {
+              Label("Resume", systemImage: "play.fill")
+                .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+
+          if runningCount > 0 {
+            Button {
+              Task { await appState.pauseTorrents(selected) }
+            } label: {
+              Label("Pause", systemImage: "pause.fill")
+                .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+
+          Button {
+            Task { await appState.reannounceTorrents(selected) }
+          } label: {
+            Label("Reannounce", systemImage: "antenna.radiowaves.left.and.right")
+              .font(.caption)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+
+        HStack(spacing: 6) {
+          Button {
+            Task { await appState.verifyTorrents(selected) }
+          } label: {
+            Label("Verify", systemImage: "checkmark.seal")
+              .font(.caption)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+
+          Button {
+            appState.openLabelEditor(for: selected)
+          } label: {
+            Label("Labels", systemImage: "tag")
+              .font(.caption)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+          .disabled(!appState.supportsLabels)
+
+          Button(role: .destructive) {
+            appState.requestRemoveTorrents(selected)
+          } label: {
+            Label("Remove", systemImage: "trash")
+              .font(.caption)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+      }
+      .padding(12)
+
+      Divider()
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          VStack(alignment: .leading, spacing: 6) {
+            HStack {
+              Text("Combined Progress")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+              Spacer()
+              Text(Formatters.percent(progress))
+                .font(.caption.weight(.semibold).monospacedDigit())
+            }
+            ProgressView(value: progress)
+              .tint(errorCount > 0 ? .red : .accentColor)
+          }
+
+          LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+            metricTile(title: "Total Size", value: Formatters.bytes(totalSize))
+            metricTile(title: "Completed", value: Formatters.bytes(completedBytes))
+            metricTile(title: "Download Speed", value: Formatters.compactSpeed(totalDownloadSpeed))
+            metricTile(title: "Upload Speed", value: Formatters.compactSpeed(totalUploadSpeed))
+            metricTile(title: "Total Downloaded", value: Formatters.bytes(totalDownloaded))
+            metricTile(title: "Total Uploaded", value: Formatters.bytes(totalUploaded))
+          }
+
+          // Status & Guardrail breakdown
+          VStack(alignment: .leading, spacing: 6) {
+            Text("Selection Breakdown")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.secondary)
+
+            HStack(spacing: 6) {
+              if seedingCount > 0 {
+                batchBadge("\(seedingCount) Seeding", tint: .green)
+              }
+              if downloadingCount > 0 {
+                batchBadge("\(downloadingCount) Active DL", tint: .blue)
+              }
+              if pausedCount > 0 {
+                batchBadge("\(pausedCount) Paused", tint: .secondary)
+              }
+            }
+
+            if protectedCount > 0 || errorCount > 0 {
+              HStack(spacing: 6) {
+                if protectedCount > 0 {
+                  batchBadge("\(protectedCount) H&R Protected", tint: .orange)
+                }
+                if errorCount > 0 {
+                  batchBadge("\(errorCount) Errors", tint: .red)
+                }
+              }
+            }
+          }
+          .padding(10)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(
+            RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+
+          labelsCard(for: selected)
+
+          if !trackerHosts.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+              Text("Trackers (\(trackerHosts.count))")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+              ForEach(trackerHosts.prefix(8), id: \.self) { host in
+                let hostCount = selected.filter {
+                  $0.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
+                }.count
+                HStack {
+                  Image(systemName: "globe")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                  Text(host)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                  Spacer()
+                  Text("\(hostCount)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+              }
+
+              if trackerHosts.count > 8 {
+                Text("+\(trackerHosts.count - 8) more trackers")
+                  .font(.caption2)
+                  .foregroundStyle(.tertiary)
+              }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+              RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor))
+            )
+          }
+
+          // Selected items preview
+          VStack(alignment: .leading, spacing: 5) {
+            Text("Selected Items")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.secondary)
+
+            ForEach(selected.prefix(10)) { torrent in
+              HStack(spacing: 6) {
+                Image(
+                  systemName: torrent.hasError
+                    ? "exclamationmark.circle.fill" : torrent.status.symbolName
+                )
+                .font(.caption2)
+                .foregroundStyle(torrent.hasError ? .red : .secondary)
+                Text(torrent.name)
+                  .font(.caption)
+                  .lineLimit(1)
+                  .truncationMode(.middle)
+              }
+            }
+
+            if selected.count > 10 {
+              Text("+\(selected.count - 10) more torrents")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+            }
+          }
+          .padding(10)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(
+            RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        }
+        .padding(14)
+      }
+    }
+  }
+
+  private func labelsCard(for targets: [Torrent]) -> some View {
+    let appliedLabels = TorrentLabelUtility.normalizeList(targets.flatMap(\.labels)).sorted {
+      $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+    }
+
+    return VStack(alignment: .leading, spacing: 7) {
+      HStack {
+        Text("Labels")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button {
+          appState.openLabelEditor(for: targets)
+        } label: {
+          Label("Manage", systemImage: "tag")
+            .font(.caption2)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+        .disabled(!appState.supportsLabels)
+      }
+
+      if !appState.supportsLabels {
+        Text("Transmission RPC v16+ is required to edit torrent labels.")
+          .font(.caption2)
+          .foregroundStyle(.orange)
+      }
+
+      if appliedLabels.isEmpty {
+        Text("No labels assigned")
+          .font(.caption)
+          .foregroundStyle(.tertiary)
+      } else {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 6) {
+            ForEach(appliedLabels, id: \.self) { label in
+              let membership = appState.labelMembership(label, in: targets)
+              TorrentLabelChip(
+                label: label,
+                suffix: membership == .partial ? "(partial)" : nil,
+                compact: false,
+                onRemove: appState.supportsLabels
+                  ? {
+                    Task { await appState.removeLabel(label, from: targets) }
+                  } : nil
+              )
+            }
+          }
+        }
+      }
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+  }
+
+  private func batchBadge(_ text: String, tint: Color) -> some View {
+    Text(text)
+      .font(.caption2.weight(.semibold).monospacedDigit())
+      .padding(.horizontal, 6.5)
+      .padding(.vertical, 2)
+      .background(Capsule().fill(tint.opacity(0.14)))
+      .foregroundStyle(tint)
   }
 
   // MARK: - Helpers

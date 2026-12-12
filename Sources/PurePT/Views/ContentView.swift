@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -5,6 +6,8 @@ struct ContentView: View {
   @Environment(AppState.self) private var appState
   @State private var isDropTargeted = false
   @State private var deleteLocalDataOnConfirm = false
+  @State private var hostWindow: NSWindow?
+  @State private var keyMonitor: Any?
 
   var body: some View {
     @Bindable var state = appState
@@ -35,30 +38,84 @@ struct ContentView: View {
         }
         .help("Add Torrent or Magnet Link (⌘O)")
 
-        if let selected = appState.selectedTorrent {
+        let selected = appState.selectedTorrents
+        if selected.count == 1, let single = selected.first {
           Button {
-            Task { await appState.toggleStartPause(for: selected) }
+            Task { await appState.toggleStartPause(for: single) }
           } label: {
             Label(
-              selected.status.isPaused ? "Resume" : "Pause",
-              systemImage: selected.status.isPaused ? "play.fill" : "pause.fill"
+              single.status.isPaused ? "Resume" : "Pause",
+              systemImage: single.status.isPaused ? "play.fill" : "pause.fill"
             )
           }
-          .help(selected.status.isPaused ? "Resume Selected (Space)" : "Pause Selected (Space)")
+          .help(single.status.isPaused ? "Resume Selected (Space)" : "Pause Selected (Space)")
 
           Button {
-            Task { await appState.reannounceTorrent(selected) }
+            Task { await appState.reannounceTorrent(single) }
           } label: {
             Label("Reannounce", systemImage: "antenna.radiowaves.left.and.right")
           }
           .help("Reannounce Selected Torrent to Tracker")
 
+          Button {
+            Task { await appState.verifyTorrent(single) }
+          } label: {
+            Label("Verify", systemImage: "checkmark.seal")
+          }
+          .help("Verify Local Data")
+
+          toolbarLabelsMenu(for: [single])
+
           Button(role: .destructive) {
-            appState.requestRemoveTorrent(selected)
+            appState.requestRemoveTorrent(single)
           } label: {
             Label("Remove", systemImage: "trash")
           }
           .help("Remove Selected Torrent")
+        } else if selected.count > 1 {
+          let hasPaused = selected.contains { $0.status.isPaused }
+          let hasRunning = selected.contains { !$0.status.isPaused }
+
+          if hasPaused {
+            Button {
+              Task { await appState.startTorrents(selected) }
+            } label: {
+              Label("Resume", systemImage: "play.fill")
+            }
+            .help("Resume Selected Torrents")
+          }
+
+          if hasRunning {
+            Button {
+              Task { await appState.pauseTorrents(selected) }
+            } label: {
+              Label("Pause", systemImage: "pause.fill")
+            }
+            .help("Pause Selected Torrents")
+          }
+
+          Button {
+            Task { await appState.reannounceTorrents(selected) }
+          } label: {
+            Label("Reannounce", systemImage: "antenna.radiowaves.left.and.right")
+          }
+          .help("Reannounce \(selected.count) Selected Torrents")
+
+          Button {
+            Task { await appState.verifyTorrents(selected) }
+          } label: {
+            Label("Verify", systemImage: "checkmark.seal")
+          }
+          .help("Verify Local Data for \(selected.count) Torrents")
+
+          toolbarLabelsMenu(for: selected)
+
+          Button(role: .destructive) {
+            appState.requestRemoveTorrents(selected)
+          } label: {
+            Label("Remove", systemImage: "trash")
+          }
+          .help("Remove \(selected.count) Selected Torrents")
         }
 
         Button {
@@ -88,19 +145,25 @@ struct ContentView: View {
       AddTorrentSheet()
         .environment(appState)
     }
-    .sheet(item: $state.torrentPendingRemoval) { torrent in
+    .sheet(isPresented: $state.isLabelEditorPresented) {
+      LabelAssignmentSheet()
+        .environment(appState)
+    }
+    .sheet(item: $state.pendingRemoval) { request in
       RemoveTorrentConfirmationSheet(
-        torrent: torrent,
-        evaluation: appState.hitAndRunEvaluation(for: torrent),
+        torrents: request.torrents,
+        evaluationProvider: { torrent in
+          appState.hitAndRunEvaluation(for: torrent)
+        },
         deleteLocalData: $deleteLocalDataOnConfirm,
         onCancel: {
           deleteLocalDataOnConfirm = false
-          appState.torrentPendingRemoval = nil
+          appState.pendingRemoval = nil
         },
         onConfirm: { deleteFiles in
           deleteLocalDataOnConfirm = false
-          appState.torrentPendingRemoval = nil
-          Task { await appState.removeTorrent(torrent, deleteLocalData: deleteFiles) }
+          appState.pendingRemoval = nil
+          Task { await appState.removeTorrents(request.torrents, deleteLocalData: deleteFiles) }
         }
       )
     }
@@ -120,31 +183,135 @@ struct ContentView: View {
             Task {
               await appState.toggleStartPause(for: torrent, bypassHitAndRunConfirmation: true)
             }
+          case .batch(let torrents, _):
+            Task {
+              await appState.pauseTorrents(torrents, bypassHitAndRunConfirmation: true)
+            }
           case .all:
             Task { await appState.pauseAllTorrents(bypassHitAndRunConfirmation: true) }
           }
         },
         onPauseNonProtectedOnly: {
           appState.pendingPauseConfirmation = nil
-          Task { await appState.pauseNonProtectedTorrents() }
+          switch pending {
+          case .batch(let torrents, _):
+            Task { await appState.pauseNonProtectedTorrents(from: torrents) }
+          case .all:
+            Task { await appState.pauseNonProtectedTorrents() }
+          case .single:
+            break
+          }
         }
       )
+    }
+    .background(
+      MainWindowAccessor { window in
+        if hostWindow !== window {
+          hostWindow = window
+        }
+      }
+    )
+    .onAppear {
+      installKeyboardMonitor()
+    }
+    .onDisappear {
+      removeKeyboardMonitor()
     }
     .onKeyPress(.space) {
       if NSApp.keyWindow?.firstResponder is NSTextView {
         return .ignored
       }
-      guard appState.selectedTorrent != nil,
-        !appState.isAddTorrentSheetPresented,
-        appState.torrentPendingRemoval == nil,
-        appState.pendingPauseConfirmation == nil
-      else {
+      guard !appState.selectedTorrents.isEmpty, !appState.isAnyModalSheetPresented else {
         return .ignored
       }
       Task { await appState.toggleStartPauseSelected() }
       return .handled
     }
     .frame(minWidth: 820, minHeight: 520)
+  }
+
+  private func toolbarLabelsMenu(for targets: [Torrent]) -> some View {
+    let availableLabels = TorrentLabelUtility.normalizeList(
+      appState.knownLabels + targets.flatMap(\.labels)
+    )
+    .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    let hasAnyLabels = targets.contains { !$0.labels.isEmpty }
+
+    return Menu {
+      ForEach(availableLabels, id: \.self) { label in
+        let membership = appState.labelMembership(label, in: targets)
+        Button {
+          Task { await appState.toggleLabel(label, for: targets) }
+        } label: {
+          switch membership {
+          case .all:
+            Label(label, systemImage: "checkmark")
+          case .partial:
+            Label(label, systemImage: "minus")
+          case .none:
+            Text(label)
+          }
+        }
+      }
+
+      if !availableLabels.isEmpty {
+        Divider()
+      }
+
+      Button {
+        appState.openLabelEditor(for: targets)
+      } label: {
+        Label("Assign / Edit Labels...", systemImage: "tag.fill")
+      }
+
+      if hasAnyLabels {
+        Button(role: .destructive) {
+          Task { await appState.clearLabels(for: targets) }
+        } label: {
+          Label("Clear All Labels", systemImage: "xmark.circle")
+        }
+      }
+    } label: {
+      Label("Labels", systemImage: "tag")
+    }
+    .disabled(!appState.supportsLabels)
+    .help(
+      appState.supportsLabels
+        ? "Assign Labels" : "Torrent labels require Transmission 3.0+ (RPC v16+)"
+    )
+  }
+
+  private func installKeyboardMonitor() {
+    guard keyMonitor == nil else { return }
+    keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+      guard let hostWindow, event.window === hostWindow, !hostWindow.isSheet else {
+        return event
+      }
+      if hostWindow.firstResponder is NSTextView {
+        return event
+      }
+      guard !appState.isAnyModalSheetPresented else {
+        return event
+      }
+
+      let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+      if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "a" {
+        appState.selectAllFilteredTorrents()
+        return nil
+      }
+      if flags.isEmpty, event.keyCode == 53, !appState.selectedTorrentIDs.isEmpty {
+        appState.clearSelection()
+        return nil
+      }
+      return event
+    }
+  }
+
+  private func removeKeyboardMonitor() {
+    if let monitor = keyMonitor {
+      NSEvent.removeMonitor(monitor)
+      keyMonitor = nil
+    }
   }
 
   private var dropTargetOverlay: some View {
@@ -231,41 +398,91 @@ struct ContentView: View {
   }
 }
 
+private struct MainWindowAccessor: NSViewRepresentable {
+  let onResolve: (NSWindow?) -> Void
+
+  func makeNSView(context: Context) -> NSView {
+    let view = NSView()
+    DispatchQueue.main.async {
+      onResolve(view.window)
+    }
+    return view
+  }
+
+  func updateNSView(_ nsView: NSView, context: Context) {
+    DispatchQueue.main.async {
+      onResolve(nsView.window)
+    }
+  }
+}
+
 private struct RemoveTorrentConfirmationSheet: View {
-  let torrent: Torrent
-  let evaluation: HitAndRunEvaluation
+  let torrents: [Torrent]
+  let evaluationProvider: (Torrent) -> HitAndRunEvaluation
   @Binding var deleteLocalData: Bool
   let onCancel: () -> Void
   let onConfirm: (Bool) -> Void
+
+  private var isBatch: Bool {
+    torrents.count > 1
+  }
+
+  private var singleTorrent: Torrent? {
+    torrents.count == 1 ? torrents.first : nil
+  }
+
+  private var evaluations: [(torrent: Torrent, evaluation: HitAndRunEvaluation)] {
+    torrents.map { ($0, evaluationProvider($0)) }
+  }
+
+  private var protectedEvaluations: [(torrent: Torrent, evaluation: HitAndRunEvaluation)] {
+    evaluations.filter { $0.evaluation.requiresRemovalWarning }
+  }
+
+  private var requiresRemovalWarning: Bool {
+    !protectedEvaluations.isEmpty
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 10) {
         Image(
-          systemName: evaluation.requiresRemovalWarning
+          systemName: requiresRemovalWarning
             ? "exclamationmark.shield.fill" : "trash.circle.fill"
         )
         .font(.system(size: 28))
         .foregroundStyle(headerIconTint)
         VStack(alignment: .leading, spacing: 2) {
-          Text("Remove Torrent?")
+          Text(isBatch ? "Remove \(torrents.count) Torrents?" : "Remove Torrent?")
             .font(.headline)
-          Text(torrent.name)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
+          if let single = singleTorrent {
+            Text(single.name)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(2)
+          } else {
+            let previewNames = torrents.prefix(3).map(\.name).joined(separator: ", ")
+            let suffix = torrents.count > 3 ? " and \(torrents.count - 3) more" : ""
+            Text("\(previewNames)\(suffix)")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(2)
+          }
         }
       }
 
-      if evaluation.requiresRemovalWarning {
+      if requiresRemovalWarning {
         hitAndRunAlertBanner
-      } else if evaluation.status == .satisfied {
+      } else if let single = singleTorrent,
+        let eval = evaluations.first?.evaluation,
+        eval.status == .satisfied
+      {
         HStack(spacing: 7) {
           Image(systemName: "checkmark.shield.fill")
             .foregroundStyle(.green)
           Text(
-            "H&R target satisfied · Seeded \(Formatters.hoursDuration(torrent.secondsSeeding)) · "
-              + "Ratio \(Formatters.ratio(torrent.uploadRatio))"
+            "H&R target satisfied · Seeded \(Formatters.hoursDuration(single.secondsSeeding)) · "
+              + "Ratio \(Formatters.ratio(single.uploadRatio))"
           )
           .font(.caption.monospacedDigit())
           .foregroundStyle(.secondary)
@@ -294,7 +511,7 @@ private struct RemoveTorrentConfirmationSheet: View {
         Spacer()
         Button("Cancel", role: .cancel, action: onCancel)
           .keyboardShortcut(.cancelAction)
-        if evaluation.requiresRemovalWarning {
+        if requiresRemovalWarning {
           removeActionButton
         } else {
           removeActionButton
@@ -307,7 +524,15 @@ private struct RemoveTorrentConfirmationSheet: View {
   }
 
   private var removeActionButton: some View {
-    Button(deleteLocalData ? "Remove & Delete Data" : "Remove from List", role: .destructive) {
+    let title: String
+    if isBatch {
+      title =
+        deleteLocalData
+        ? "Remove \(torrents.count) & Delete Data" : "Remove \(torrents.count) from List"
+    } else {
+      title = deleteLocalData ? "Remove & Delete Data" : "Remove from List"
+    }
+    return Button(title, role: .destructive) {
       onConfirm(deleteLocalData)
     }
     .buttonStyle(.borderedProminent)
@@ -315,7 +540,7 @@ private struct RemoveTorrentConfirmationSheet: View {
   }
 
   private var removeButtonTint: Color {
-    if evaluation.requiresRemovalWarning && !deleteLocalData {
+    if requiresRemovalWarning && !deleteLocalData {
       return .orange
     }
     return .red
@@ -323,14 +548,14 @@ private struct RemoveTorrentConfirmationSheet: View {
 
   private var headerIconTint: Color {
     if deleteLocalData { return .red }
-    if evaluation.requiresRemovalWarning { return .orange }
+    if requiresRemovalWarning { return .orange }
     return .red
   }
 
   private var deleteDataCaption: String {
-    if evaluation.requiresRemovalWarning {
+    if requiresRemovalWarning {
       return deleteLocalData
-        ? "Deleting local files permanently prevents resuming seeding to clear this H&R rule."
+        ? "Deleting local files permanently prevents resuming seeding to clear H&R rules."
         : "Keep local files on disk if you plan to re-add and finish seeding later."
     }
     return "Permanently deletes downloaded files from the daemon's storage path."
@@ -339,11 +564,17 @@ private struct RemoveTorrentConfirmationSheet: View {
   private var hitAndRunAlertBanner: some View {
     let isCritical = deleteLocalData
     let tint: Color = isCritical ? .red : .orange
+    let count = protectedEvaluations.count
+
     let title: String = {
       if isCritical {
         return "Critical H&R Risk — Local Files Will Be Deleted"
       }
-      if evaluation.status == .pendingCompletion {
+      if isBatch {
+        let noun = count == 1 ? "Torrent" : "Torrents"
+        return "\(count) Selected \(noun) Under H&R Protection"
+      }
+      if protectedEvaluations.first?.evaluation.status == .pendingCompletion {
         return "Incomplete Torrent Under H&R Policy"
       }
       return "Hit & Run (H&R) Target Not Met"
@@ -358,17 +589,29 @@ private struct RemoveTorrentConfirmationSheet: View {
           .foregroundStyle(tint)
       }
 
-      Text(evaluation.detailedRemainingDescription)
+      if let first = protectedEvaluations.first, !isBatch {
+        Text(first.evaluation.detailedRemainingDescription)
+          .font(.caption)
+          .foregroundStyle(.primary)
+          .fixedSize(horizontal: false, vertical: true)
+
+        Text(
+          "Seeded \(Formatters.hoursDuration(first.torrent.secondsSeeding)) · "
+            + "Ratio \(Formatters.ratio(first.torrent.uploadRatio)) · "
+            + "\(first.evaluation.ruleSourceLabel)"
+        )
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.secondary)
+      } else {
+        let noun = count == 1 ? "torrent has" : "torrents have"
+        Text(
+          "\(count) of \(torrents.count) selected \(noun) not yet met configured H&R seeding "
+            + "requirements. Removing them may trigger tracker Hit & Run warnings."
+        )
         .font(.caption)
         .foregroundStyle(.primary)
         .fixedSize(horizontal: false, vertical: true)
-
-      Text(
-        "Seeded \(Formatters.hoursDuration(torrent.secondsSeeding)) · "
-          + "Ratio \(Formatters.ratio(torrent.uploadRatio)) · \(evaluation.ruleSourceLabel)"
-      )
-      .font(.caption2.monospacedDigit())
-      .foregroundStyle(.secondary)
+      }
     }
     .padding(10)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -386,6 +629,17 @@ private struct PauseHitAndRunConfirmationSheet: View {
   let onCancel: () -> Void
   let onPauseAnyway: () -> Void
   let onPauseNonProtectedOnly: () -> Void
+
+  private var showsPauseNonProtectedButton: Bool {
+    switch pending {
+    case .all:
+      return true
+    case .batch(let torrents, let protectedCount):
+      return torrents.count > protectedCount
+    case .single:
+      return false
+    }
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
@@ -429,7 +683,7 @@ private struct PauseHitAndRunConfirmationSheet: View {
         Button("Cancel", role: .cancel, action: onCancel)
           .keyboardShortcut(.cancelAction)
 
-        if case .all = pending {
+        if showsPauseNonProtectedButton {
           Button("Pause Non-H&R Only", action: onPauseNonProtectedOnly)
             .buttonStyle(.bordered)
         }
@@ -446,8 +700,12 @@ private struct PauseHitAndRunConfirmationSheet: View {
 
   private var title: String {
     switch pending {
-    case .single: return "Pause H&R-Protected Torrent?"
-    case .all: return "Pause All Torrents?"
+    case .single:
+      return "Pause H&R-Protected Torrent?"
+    case .batch(let torrents, _):
+      return "Pause \(torrents.count) Selected Torrents?"
+    case .all:
+      return "Pause All Torrents?"
     }
   }
 
@@ -455,6 +713,9 @@ private struct PauseHitAndRunConfirmationSheet: View {
     switch pending {
     case .single(let torrent):
       return torrent.name
+    case .batch(_, let protectedCount):
+      let noun = protectedCount == 1 ? "torrent" : "torrents"
+      return "\(protectedCount) active H&R-protected \(noun) will stop accumulating seeding time."
     case .all(let count):
       let noun = count == 1 ? "torrent" : "torrents"
       return "\(count) active H&R-protected \(noun) will stop accumulating seeding time."
@@ -466,6 +727,15 @@ private struct PauseHitAndRunConfirmationSheet: View {
     case .single(let torrent):
       let eval = evaluationProvider(torrent)
       return "Pausing stops seeding time accrual. \(eval.detailedRemainingDescription)"
+    case .batch(let torrents, let protectedCount):
+      let noun = protectedCount == 1 ? "torrent has" : "torrents have"
+      if torrents.count > protectedCount {
+        return "\(protectedCount) of \(torrents.count) selected running \(noun) not yet met "
+          + "configured H&R requirements. You can pause only non-H&R torrents to keep required "
+          + "seeds active."
+      }
+      return "\(protectedCount) selected running \(noun) not yet met configured H&R requirements. "
+        + "Pausing will stop seeding time accrual."
     case .all(let count):
       let noun = count == 1 ? "torrent has" : "torrents have"
       return "\(count) running \(noun) not yet met configured H&R requirements. You can pause "
@@ -475,8 +745,12 @@ private struct PauseHitAndRunConfirmationSheet: View {
 
   private var confirmButtonTitle: String {
     switch pending {
-    case .single: return "Pause Anyway"
-    case .all: return "Pause All Anyway"
+    case .single:
+      return "Pause Anyway"
+    case .batch:
+      return "Pause Selected Anyway"
+    case .all:
+      return "Pause All Anyway"
     }
   }
 }

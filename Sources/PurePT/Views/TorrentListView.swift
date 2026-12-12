@@ -39,14 +39,46 @@ struct TorrentListView: View {
     return HStack(spacing: 10) {
       VStack(alignment: .leading, spacing: 1) {
         HStack(spacing: 6) {
-          Text(appState.selectedFilter.rawValue)
+          if case .tracker = appState.sidebarFilter {
+            Image(systemName: "globe")
+              .font(.system(size: 12, weight: .semibold))
+              .foregroundStyle(.secondary)
+          } else if case .label(let activeLabel) = appState.sidebarFilter {
+            Image(systemName: "tag.fill")
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(LabelPalette.tint(for: activeLabel))
+          }
+
+          Text(appState.sidebarFilter.title)
             .font(.system(size: 14, weight: .semibold))
+            .lineLimit(1)
+            .truncationMode(.middle)
+
           Text("\(appState.filteredTorrents.count)")
             .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
             .foregroundStyle(.secondary)
             .padding(.horizontal, 6)
             .padding(.vertical, 1)
             .background(Capsule().fill(Color.primary.opacity(0.07)))
+
+          if appState.selectedTorrents.count > 1 {
+            HStack(spacing: 4) {
+              Text("\(appState.selectedTorrents.count) selected")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+              Button {
+                appState.clearSelection()
+              } label: {
+                Image(systemName: "xmark.circle.fill")
+                  .font(.system(size: 10.5))
+              }
+              .buttonStyle(.plain)
+              .help("Clear selection")
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+            .foregroundStyle(Color.accentColor)
+          }
         }
 
         if appState.connectionState.isConnected {
@@ -58,9 +90,9 @@ struct TorrentListView: View {
 
       Spacer()
 
-      if appState.errorCount > 0 && appState.selectedFilter != .errors {
+      if appState.errorCount > 0 && appState.sidebarFilter != .status(.errors) {
         Button {
-          appState.selectedFilter = .errors
+          appState.sidebarFilter = .status(.errors)
         } label: {
           HStack(spacing: 4) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -82,7 +114,7 @@ struct TorrentListView: View {
           .font(.system(size: 11.5))
           .foregroundStyle(.secondary)
 
-        TextField("Filter by name, tracker, or error...", text: $state.searchQuery)
+        TextField("Filter by name, tracker, label...", text: $state.searchQuery)
           .textFieldStyle(.plain)
           .font(.system(size: 12))
           .frame(width: 195)
@@ -171,7 +203,7 @@ struct TorrentListView: View {
           TorrentRowView(
             torrent: torrent,
             hitAndRunEvaluation: appState.hitAndRunEvaluation(for: torrent),
-            isSelected: appState.selectedTorrentID == torrent.id,
+            isSelected: appState.selectedTorrentIDs.contains(torrent.id),
             onToggleStartPause: {
               Task { await appState.toggleStartPause(for: torrent) }
             },
@@ -180,11 +212,25 @@ struct TorrentListView: View {
             }
           )
           .onTapGesture(count: 2) {
-            appState.selectedTorrentID = torrent.id
+            let modifiers = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if modifiers.contains(.command) || modifiers.contains(.shift) {
+              appState.handleTorrentSelectionClick(
+                torrentID: torrent.id,
+                isCommandPressed: modifiers.contains(.command),
+                isShiftPressed: modifiers.contains(.shift)
+              )
+              return
+            }
+            appState.selectSingleTorrent(torrent.id)
             appState.isInspectorPresented = true
           }
           .onTapGesture {
-            appState.selectedTorrentID = torrent.id
+            let modifiers = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            appState.handleTorrentSelectionClick(
+              torrentID: torrent.id,
+              isCommandPressed: modifiers.contains(.command),
+              isShiftPressed: modifiers.contains(.shift)
+            )
           }
           .contextMenu {
             torrentContextMenu(for: torrent)
@@ -197,71 +243,181 @@ struct TorrentListView: View {
 
   @ViewBuilder
   private func torrentContextMenu(for torrent: Torrent) -> some View {
-    Button {
-      Task { await appState.toggleStartPause(for: torrent) }
-    } label: {
-      Label(
-        torrent.status.isPaused ? "Resume" : "Pause",
-        systemImage: torrent.status.isPaused ? "play.fill" : "pause.fill"
-      )
-    }
+    let targets = appState.contextMenuTargetTorrents(for: torrent)
+    let isBatch = targets.count > 1
 
-    Button {
-      Task { await appState.reannounceTorrent(torrent) }
-    } label: {
-      Label("Reannounce to Tracker", systemImage: "antenna.radiowaves.left.and.right")
-    }
+    if isBatch {
+      let pausedCount = targets.filter { $0.status.isPaused }.count
+      let runningCount = targets.count - pausedCount
 
-    Button {
-      Task { await appState.verifyTorrent(torrent) }
-    } label: {
-      Label("Verify Local Data", systemImage: "checkmark.seal")
-    }
-
-    Divider()
-
-    Button {
-      appState.selectedTorrentID = torrent.id
-      appState.isInspectorPresented = true
-    } label: {
-      Label("Inspect Details", systemImage: "sidebar.right")
-    }
-
-    if appState.selectedProfile.isLocal && !torrent.downloadDir.isEmpty {
-      Button {
-        let targetPath = URL(fileURLWithPath: torrent.downloadDir)
-          .appendingPathComponent(torrent.name)
-        if FileManager.default.fileExists(atPath: targetPath.path) {
-          NSWorkspace.shared.activateFileViewerSelecting([targetPath])
-        } else {
-          NSWorkspace.shared.open(URL(fileURLWithPath: torrent.downloadDir))
+      if pausedCount > 0 {
+        Button {
+          Task { await appState.startTorrents(targets) }
+        } label: {
+          Label("Resume \(pausedCount) Torrents", systemImage: "play.fill")
         }
-      } label: {
-        Label("Reveal in Finder", systemImage: "folder")
       }
-    }
 
-    Button {
-      copyToPasteboard(torrent.name)
-    } label: {
-      Label("Copy Title", systemImage: "doc.on.doc")
-    }
+      if runningCount > 0 {
+        Button {
+          Task { await appState.pauseTorrents(targets) }
+        } label: {
+          Label("Pause \(runningCount) Torrents", systemImage: "pause.fill")
+        }
+      }
 
-    if !torrent.downloadDir.isEmpty {
       Button {
-        copyToPasteboard(torrent.downloadDir)
+        Task { await appState.reannounceTorrents(targets) }
       } label: {
-        Label("Copy Save Path", systemImage: "folder.badge.gearshape")
+        Label(
+          "Reannounce \(targets.count) Torrents", systemImage: "antenna.radiowaves.left.and.right")
+      }
+
+      Button {
+        Task { await appState.verifyTorrents(targets) }
+      } label: {
+        Label("Verify \(targets.count) Torrents", systemImage: "checkmark.seal")
+      }
+
+      labelsContextSubmenu(for: targets)
+
+      Divider()
+
+      Button {
+        appState.isInspectorPresented = true
+      } label: {
+        Label("Inspect Selection Summary", systemImage: "sidebar.right")
+      }
+
+      Button {
+        copyToPasteboard(targets.map(\.name).joined(separator: "\n"))
+      } label: {
+        Label("Copy \(targets.count) Titles", systemImage: "doc.on.doc")
+      }
+
+      Divider()
+
+      Button(role: .destructive) {
+        appState.requestRemoveTorrents(targets)
+      } label: {
+        Label("Remove \(targets.count) Torrents...", systemImage: "trash")
+      }
+    } else {
+      Button {
+        Task { await appState.toggleStartPause(for: torrent) }
+      } label: {
+        Label(
+          torrent.status.isPaused ? "Resume" : "Pause",
+          systemImage: torrent.status.isPaused ? "play.fill" : "pause.fill"
+        )
+      }
+
+      Button {
+        Task { await appState.reannounceTorrent(torrent) }
+      } label: {
+        Label("Reannounce to Tracker", systemImage: "antenna.radiowaves.left.and.right")
+      }
+
+      Button {
+        Task { await appState.verifyTorrent(torrent) }
+      } label: {
+        Label("Verify Local Data", systemImage: "checkmark.seal")
+      }
+
+      labelsContextSubmenu(for: [torrent])
+
+      Divider()
+
+      Button {
+        appState.selectSingleTorrent(torrent.id)
+        appState.isInspectorPresented = true
+      } label: {
+        Label("Inspect Details", systemImage: "sidebar.right")
+      }
+
+      if appState.selectedProfile.isLocal && !torrent.downloadDir.isEmpty {
+        Button {
+          let targetPath = URL(fileURLWithPath: torrent.downloadDir)
+            .appendingPathComponent(torrent.name)
+          if FileManager.default.fileExists(atPath: targetPath.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([targetPath])
+          } else {
+            NSWorkspace.shared.open(URL(fileURLWithPath: torrent.downloadDir))
+          }
+        } label: {
+          Label("Reveal in Finder", systemImage: "folder")
+        }
+      }
+
+      Button {
+        copyToPasteboard(torrent.name)
+      } label: {
+        Label("Copy Title", systemImage: "doc.on.doc")
+      }
+
+      if !torrent.downloadDir.isEmpty {
+        Button {
+          copyToPasteboard(torrent.downloadDir)
+        } label: {
+          Label("Copy Save Path", systemImage: "folder.badge.gearshape")
+        }
+      }
+
+      Divider()
+
+      Button(role: .destructive) {
+        appState.requestRemoveTorrent(torrent)
+      } label: {
+        Label("Remove Torrent...", systemImage: "trash")
       }
     }
+  }
 
-    Divider()
+  private func labelsContextSubmenu(for targets: [Torrent]) -> some View {
+    let availableLabels = TorrentLabelUtility.normalizeList(
+      appState.knownLabels + targets.flatMap(\.labels)
+    )
+    .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    let hasAnyLabels = targets.contains { !$0.labels.isEmpty }
 
-    Button(role: .destructive) {
-      appState.requestRemoveTorrent(torrent)
+    return Menu {
+      ForEach(availableLabels, id: \.self) { label in
+        let membership = appState.labelMembership(label, in: targets)
+        Button {
+          Task { await appState.toggleLabel(label, for: targets) }
+        } label: {
+          switch membership {
+          case .all:
+            Label(label, systemImage: "checkmark")
+          case .partial:
+            Label(label, systemImage: "minus")
+          case .none:
+            Text(label)
+          }
+        }
+      }
+
+      if !availableLabels.isEmpty {
+        Divider()
+      }
+
+      Button {
+        appState.openLabelEditor(for: targets)
+      } label: {
+        Label("Assign / Edit Labels...", systemImage: "tag.fill")
+      }
+
+      if hasAnyLabels {
+        Button(role: .destructive) {
+          Task { await appState.clearLabels(for: targets) }
+        } label: {
+          Label("Clear All Labels", systemImage: "xmark.circle")
+        }
+      }
     } label: {
-      Label("Remove Torrent...", systemImage: "trash")
+      Label("Assign Label", systemImage: "tag")
     }
+    .disabled(!appState.supportsLabels)
   }
 
   private var connectingStateView: some View {
@@ -441,7 +597,7 @@ struct TorrentListView: View {
 
       Button("Show All Torrents") {
         appState.searchQuery = ""
-        appState.selectedFilter = .all
+        appState.sidebarFilter = .status(.all)
       }
       .buttonStyle(.bordered)
     }

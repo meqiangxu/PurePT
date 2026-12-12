@@ -4,16 +4,61 @@ struct SidebarView: View {
   @Environment(AppState.self) private var appState
   @Environment(\.openSettings) private var openSettings
   @State private var showingPTSafetyPopover = false
+  @State private var isTrackersExpanded = true
+  @State private var isLabelsExpanded = true
 
   var body: some View {
     @Bindable var state = appState
 
     VStack(spacing: 0) {
-      List(selection: $state.selectedFilter) {
+      List(selection: $state.sidebarFilter) {
         Section("Torrents") {
           ForEach(TorrentFilter.allCases) { filter in
             filterRow(for: filter)
-              .tag(filter)
+              .tag(SidebarFilter.status(filter))
+          }
+        }
+
+        if shouldShowTrackersSection {
+          Section(isExpanded: $isTrackersExpanded) {
+            ForEach(displayedTrackerGroups) { group in
+              trackerRow(for: group)
+                .tag(SidebarFilter.tracker(group.host))
+            }
+          } header: {
+            Text("Trackers")
+          }
+        }
+
+        if shouldShowLabelsSection {
+          Section(isExpanded: $isLabelsExpanded) {
+            if displayedLabelGroups.isEmpty {
+              Text("No labels yet")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .padding(.vertical, 2)
+            } else {
+              ForEach(displayedLabelGroups) { group in
+                labelRow(for: group)
+                  .tag(SidebarFilter.label(group.name))
+              }
+            }
+          } header: {
+            HStack {
+              Text("Labels")
+              Spacer()
+              if !appState.selectedTorrents.isEmpty && appState.supportsLabels {
+                Button {
+                  appState.openLabelEditor(for: appState.selectedTorrents)
+                } label: {
+                  Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Assign labels to selected torrents")
+              }
+            }
           }
         }
 
@@ -44,6 +89,101 @@ struct SidebarView: View {
       sidebarFooter
     }
     .navigationSplitViewColumnWidth(min: 205, ideal: 230, max: 270)
+  }
+
+  private var shouldShowTrackersSection: Bool {
+    if !appState.trackerGroups.isEmpty { return true }
+    if case .tracker = appState.sidebarFilter { return true }
+    return false
+  }
+
+  private var displayedTrackerGroups: [TrackerGroup] {
+    var groups = appState.trackerGroups
+    if case .tracker(let activeHost) = appState.sidebarFilter,
+      !groups.contains(where: { $0.host.caseInsensitiveCompare(activeHost) == .orderedSame })
+    {
+      groups.append(TrackerGroup(host: activeHost, torrentCount: 0, errorCount: 0))
+      groups.sort { $0.host.localizedCaseInsensitiveCompare($1.host) == .orderedAscending }
+    }
+    return groups
+  }
+
+  private var shouldShowLabelsSection: Bool {
+    if !appState.labelGroups.isEmpty { return true }
+    if case .label = appState.sidebarFilter { return true }
+    return appState.supportsLabels && !appState.selectedTorrents.isEmpty
+  }
+
+  private var displayedLabelGroups: [LabelGroup] {
+    var groups = appState.labelGroups
+    if case .label(let activeLabel) = appState.sidebarFilter,
+      !groups.contains(where: { $0.name.caseInsensitiveCompare(activeLabel) == .orderedSame })
+    {
+      groups.append(LabelGroup(name: activeLabel, torrentCount: 0))
+      groups.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+    return groups
+  }
+
+  private func trackerRow(for group: TrackerGroup) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: "globe")
+        .font(.system(size: 12.5, weight: .medium))
+        .foregroundStyle(group.hasError ? Color.red : Color.secondary)
+        .frame(width: 18)
+
+      Text(group.host)
+        .font(.system(size: 12.5, weight: .medium))
+        .lineLimit(1)
+        .truncationMode(.middle)
+        .help(group.host)
+
+      Spacer(minLength: 4)
+
+      if group.hasError {
+        Circle()
+          .fill(Color.red)
+          .frame(width: 6.5, height: 6.5)
+          .help(
+            "\(group.errorCount) \(group.errorCount == 1 ? "torrent" : "torrents") with announce "
+              + "error"
+          )
+      }
+
+      Text("\(group.torrentCount)")
+        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+        .padding(.horizontal, 6)
+        .padding(.vertical, 1.5)
+        .background(Capsule().fill(Color.primary.opacity(0.08)))
+        .foregroundStyle(.secondary)
+    }
+    .padding(.vertical, 1)
+  }
+
+  private func labelRow(for group: LabelGroup) -> some View {
+    let tint = LabelPalette.tint(for: group.name)
+    return HStack(spacing: 8) {
+      Image(systemName: "tag.fill")
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(tint)
+        .frame(width: 18)
+
+      Text(group.name)
+        .font(.system(size: 12.5, weight: .medium))
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .help(group.name)
+
+      Spacer(minLength: 4)
+
+      Text("\(group.torrentCount)")
+        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+        .padding(.horizontal, 6)
+        .padding(.vertical, 1.5)
+        .background(Capsule().fill(Color.primary.opacity(0.08)))
+        .foregroundStyle(.secondary)
+    }
+    .padding(.vertical, 1)
   }
 
   private func filterRow(for filter: TorrentFilter) -> some View {

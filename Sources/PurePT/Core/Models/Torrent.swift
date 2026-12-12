@@ -143,13 +143,21 @@ struct TrackerStat: Codable, Identifiable, Hashable, Sendable {
   }
 
   var displayHost: String {
+    let fromAnnounce = TrackerHitAndRunOverride.normalizeHost(announce)
+    if !fromAnnounce.isEmpty {
+      return fromAnnounce
+    }
+    let fromHost = TrackerHitAndRunOverride.normalizeHost(host)
+    if !fromHost.isEmpty {
+      return fromHost
+    }
     if let url = URL(string: announce), let urlHost = url.host, !urlHost.isEmpty {
-      return urlHost
+      return urlHost.lowercased()
     }
     if let url = URL(string: host), let urlHost = url.host, !urlHost.isEmpty {
-      return urlHost
+      return urlHost.lowercased()
     }
-    return host.isEmpty ? announce : host
+    return host.isEmpty ? redactedAnnounceURL : host
   }
 
   var redactedAnnounceURL: String {
@@ -312,6 +320,7 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
   let trackerStats: [TrackerStat]
   let files: [TorrentFile]
   let fileStats: [TorrentFileStat]
+  let labels: [String]
 
   // Optional extended inspector fields
   let hashString: String
@@ -337,7 +346,7 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     case id, name, status, percentDone, totalSize, leftUntilDone
     case rateDownload, rateUpload, uploadRatio, uploadedEver, downloadedEver
     case eta, error, errorString, downloadDir, addedDate
-    case trackerStats, files, fileStats
+    case trackerStats, files, fileStats, labels
     case hashString, isPrivate, sizeWhenDone, recheckProgress
     case peersConnected, peersSendingToUs, peersGettingFromUs, peers
     case secondsSeeding, secondsDownloading, doneDate, activityDate
@@ -364,6 +373,7 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     trackerStats: [TrackerStat] = [],
     files: [TorrentFile] = [],
     fileStats: [TorrentFileStat] = [],
+    labels: [String] = [],
     hashString: String = "",
     isPrivate: Bool = false,
     sizeWhenDone: Int64 = 0,
@@ -400,6 +410,7 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     self.trackerStats = trackerStats
     self.files = files
     self.fileStats = fileStats
+    self.labels = TorrentLabelUtility.normalizeList(labels)
     self.hashString = hashString
     self.isPrivate = isPrivate
     self.sizeWhenDone = sizeWhenDone
@@ -439,6 +450,8 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     trackerStats = try c.decodeIfPresent([TrackerStat].self, forKey: .trackerStats) ?? []
     files = try c.decodeIfPresent([TorrentFile].self, forKey: .files) ?? []
     fileStats = try c.decodeIfPresent([TorrentFileStat].self, forKey: .fileStats) ?? []
+    let rawLabels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
+    labels = TorrentLabelUtility.normalizeList(rawLabels)
     hashString = try c.decodeIfPresent(String.self, forKey: .hashString) ?? ""
     isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
     sizeWhenDone = try c.decodeIfPresent(Int64.self, forKey: .sizeWhenDone) ?? 0
@@ -463,6 +476,16 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
 
   var hasError: Bool {
     error != 0 || !trimmedErrorString.isEmpty
+  }
+
+  var hasTrackerAnnounceError: Bool {
+    if error == 1 || error == 2 {
+      return true
+    }
+    if error == 0 && !trimmedErrorString.isEmpty {
+      return true
+    }
+    return trackerStats.contains { $0.hasAnnounced && !$0.lastAnnounceSucceeded }
   }
 
   var errorCategoryLabel: String {
@@ -513,8 +536,23 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
   }
 
   var primaryTrackerHost: String? {
-    guard let host = trackerStats.first?.displayHost, !host.isEmpty else { return nil }
-    return host
+    if let firstStat = trackerStats.first {
+      let fromAnnounce = TrackerHitAndRunOverride.normalizeHost(firstStat.announce)
+      if !fromAnnounce.isEmpty {
+        return fromAnnounce
+      }
+      let fromHost = TrackerHitAndRunOverride.normalizeHost(firstStat.host)
+      if !fromHost.isEmpty {
+        return fromHost
+      }
+    }
+    return allTrackerHosts.first
+  }
+
+  func hasLabel(_ label: String) -> Bool {
+    let target = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !target.isEmpty else { return false }
+    return labels.contains { $0.caseInsensitiveCompare(target) == .orderedSame }
   }
 
   var allTrackerHosts: [String] {
@@ -588,6 +626,7 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
       trackerStats: trackerStats,
       files: files,
       fileStats: fileStats,
+      labels: labels,
       hashString: hashString,
       isPrivate: isPrivate,
       sizeWhenDone: sizeWhenDone,
