@@ -14,22 +14,22 @@ struct HitAndRunRule: Codable, Equatable, Hashable, Sendable {
 
     var shortLabel: String {
       switch self {
-      case .either: return "Either (OR)"
-      case .both: return "Both (AND)"
+      case .either: return L10n.string("Either (OR)")
+      case .both: return L10n.string("Both (AND)")
       }
     }
 
     var pickerLabel: String {
       switch self {
-      case .either: return "Either seeding time OR target ratio (Standard PT)"
-      case .both: return "Both seeding time AND target ratio"
+      case .either: return L10n.string("Either seeding time OR target ratio (Standard PT)")
+      case .both: return L10n.string("Both seeding time AND target ratio")
       }
     }
 
     var conjunction: String {
       switch self {
-      case .either: return "or"
-      case .both: return "and"
+      case .either: return L10n.string("or")
+      case .both: return L10n.string("and")
       }
     }
   }
@@ -117,15 +117,15 @@ struct HitAndRunRule: Codable, Equatable, Hashable, Sendable {
   }
 
   var summaryLabel: String {
-    guard isEnabled else { return "Exempt (Off)" }
+    guard isEnabled else { return L10n.string("Exempt (Off)") }
     var parts: [String] = []
     if let hours = Self.sanitizeHours(minimumSeedHours) {
       parts.append(Formatters.targetHours(hours))
     }
     if let ratio = effectiveTargetRatio {
-      parts.append("R \(Formatters.ratio(ratio))")
+      parts.append(L10n.format("R %@", Formatters.ratio(ratio)))
     }
-    guard !parts.isEmpty else { return "Off" }
+    guard !parts.isEmpty else { return L10n.string("Off") }
     return parts.joined(separator: " \(conditionMode.conjunction) ")
   }
 }
@@ -318,9 +318,9 @@ struct HitAndRunEvaluation: Equatable, Hashable, Sendable {
 
   var ruleSourceLabel: String {
     if let matchedTrackerHost {
-      return "Override: \(matchedTrackerHost)"
+      return L10n.format("Override: %@", matchedTrackerHost)
     }
-    return "Default PT Rule"
+    return L10n.string("Default PT Rule")
   }
 
   var shortRemainingSummary: String {
@@ -330,16 +330,20 @@ struct HitAndRunEvaluation: Equatable, Hashable, Sendable {
     let needsRatio = requiredRatio != nil && !isRatioMet
 
     if needsDuration && needsRatio, let requiredRatio {
-      return "\(Formatters.hoursDuration(remainingSeedSeconds)) "
-        + "\(rule.conditionMode.conjunction) R \(Formatters.ratio(requiredRatio))"
+      return L10n.format(
+        "%@ %@ R %@",
+        Formatters.hoursDuration(remainingSeedSeconds),
+        rule.conditionMode.conjunction,
+        Formatters.ratio(requiredRatio)
+      )
     }
     if needsDuration {
-      return "\(Formatters.hoursDuration(remainingSeedSeconds)) more"
+      return L10n.format("%@ more", Formatters.hoursDuration(remainingSeedSeconds))
     }
     if needsRatio, let requiredRatio {
-      return "R \(Formatters.ratio(requiredRatio))"
+      return L10n.format("R %@", Formatters.ratio(requiredRatio))
     }
-    return "target met"
+    return L10n.string("target met")
   }
 
   var compactBadgeLabel: String {
@@ -347,60 +351,82 @@ struct HitAndRunEvaluation: Equatable, Hashable, Sendable {
     let needsRatio = requiredRatio != nil && !isRatioMet
 
     if needsDuration && needsRatio, let requiredRatio, let rule = appliedRule {
-      let sep = rule.conditionMode == .either ? "or" : "&"
-      return "H&R · \(Formatters.hoursDuration(remainingSeedSeconds)) "
-        + "\(sep) R \(Formatters.ratio(requiredRatio))"
+      let sep = rule.conditionMode == .either ? L10n.string("or") : "&"
+      return L10n.format(
+        "H&R · %@ %@ R %@",
+        Formatters.hoursDuration(remainingSeedSeconds),
+        sep,
+        Formatters.ratio(requiredRatio)
+      )
     }
     if needsDuration {
-      return "H&R · \(Formatters.hoursDuration(remainingSeedSeconds)) left"
+      return L10n.format("H&R · %@ left", Formatters.hoursDuration(remainingSeedSeconds))
     }
     if let requiredRatio, !isRatioMet {
-      return "H&R · R < \(Formatters.ratio(requiredRatio))"
+      return L10n.format("H&R · R < %@", Formatters.ratio(requiredRatio))
     }
-    return "H&R"
+    return L10n.string("H&R")
   }
 
   var detailedRemainingDescription: String {
     guard let rule = appliedRule else { return "" }
 
     if status == .pendingCompletion {
-      return "Download is incomplete. After completion, this torrent requires \(rule.summaryLabel)."
+      return L10n.format(
+        "Download is incomplete. After completion, this torrent requires %@.",
+        rule.summaryLabel
+      )
     }
 
     var remainingParts: [String] = []
     if requiredSeedSeconds != nil && !isDurationMet {
-      remainingParts.append("\(Formatters.hoursDuration(remainingSeedSeconds)) more seeding")
+      remainingParts.append(
+        L10n.format("%@ more seeding", Formatters.hoursDuration(remainingSeedSeconds))
+      )
     }
     if let requiredRatio, !isRatioMet {
       let delta = String(format: "%.2f", remainingRatio)
-      remainingParts.append("+\(delta) ratio to reach \(Formatters.ratio(requiredRatio))")
+      remainingParts.append(
+        L10n.format("+%@ ratio to reach %@", delta, Formatters.ratio(requiredRatio))
+      )
     }
 
     guard !remainingParts.isEmpty else {
-      return "H&R target satisfied (\(rule.summaryLabel))."
+      return L10n.format("H&R target satisfied (%@).", rule.summaryLabel)
     }
 
     let joined = remainingParts.joined(separator: " \(rule.conditionMode.conjunction) ")
-    return "Needs \(joined) (rule: \(rule.summaryLabel))."
+    return L10n.format("Needs %@ (rule: %@).", joined, rule.summaryLabel)
   }
 
   var tooltipText: String {
     guard let rule = appliedRule else {
-      return "No H&R rule active for this torrent."
+      return L10n.string("No H&R rule active for this torrent.")
     }
     let seededText = Formatters.hoursDuration(secondsSeeding)
     let ratioText = Formatters.ratio(currentRatio)
     switch status {
     case .notApplicable:
-      return "No H&R rule active for this torrent."
+      return L10n.string("No H&R rule active for this torrent.")
     case .pendingCompletion:
-      return "\(ruleSourceLabel) (\(rule.summaryLabel)) · Download incomplete"
+      return L10n.format("%@ (%@) · Download incomplete", ruleSourceLabel, rule.summaryLabel)
     case .protected:
-      return "\(ruleSourceLabel) (\(rule.summaryLabel)) · Seeded \(seededText) · "
-        + "Ratio \(ratioText) · \(detailedRemainingDescription)"
+      return L10n.format(
+        "%@ (%@) · Seeded %@ · Ratio %@ · %@",
+        ruleSourceLabel,
+        rule.summaryLabel,
+        seededText,
+        ratioText,
+        detailedRemainingDescription
+      )
     case .satisfied:
-      return "H&R Cleared · \(ruleSourceLabel) (\(rule.summaryLabel)) · "
-        + "Seeded \(seededText) · Ratio \(ratioText)"
+      return L10n.format(
+        "H&R Cleared · %@ (%@) · Seeded %@ · Ratio %@",
+        ruleSourceLabel,
+        rule.summaryLabel,
+        seededText,
+        ratioText
+      )
     }
   }
 
@@ -415,19 +441,30 @@ struct HitAndRunEvaluation: Equatable, Hashable, Sendable {
       if let targetRatio = requiredRatio {
         if effectiveRatio + 0.0001 < targetRatio {
           warnings.append(
-            "Ratio stop limit (\(Formatters.ratio(effectiveRatio))) is below the H&R target "
-              + "(\(Formatters.ratio(targetRatio)))."
+            L10n.format(
+              "Ratio stop limit (%@) is below the H&R target (%@).",
+              Formatters.ratio(effectiveRatio),
+              Formatters.ratio(targetRatio)
+            )
           )
         } else if rule.conditionMode == .both, let reqSec = requiredSeedSeconds, !isDurationMet {
           warnings.append(
-            "Ratio stop limit (\(Formatters.ratio(effectiveRatio))) may auto-pause seeding "
-              + "before the \(Formatters.hoursDuration(reqSec)) H&R duration target is met."
+            L10n.format(
+              "Ratio stop limit (%@) may auto-pause seeding before the %@ H&R duration target is "
+                + "met.",
+              Formatters.ratio(effectiveRatio),
+              Formatters.hoursDuration(reqSec)
+            )
           )
         }
       } else if let reqSec = requiredSeedSeconds, !isDurationMet {
         warnings.append(
-          "Ratio stop limit (\(Formatters.ratio(effectiveRatio))) may auto-pause seeding "
-            + "before the \(Formatters.hoursDuration(reqSec)) H&R duration target is met."
+          L10n.format(
+            "Ratio stop limit (%@) may auto-pause seeding before the %@ H&R duration target is "
+              + "met.",
+            Formatters.ratio(effectiveRatio),
+            Formatters.hoursDuration(reqSec)
+          )
         )
       }
     }
@@ -435,13 +472,19 @@ struct HitAndRunEvaluation: Equatable, Hashable, Sendable {
     if let effectiveIdle = torrent.effectiveSeedIdleMinutes(session: session) {
       if requiredSeedSeconds != nil && !isDurationMet {
         warnings.append(
-          "Idle stop limit (\(effectiveIdle)m) may auto-pause seeding during quiet periods before "
-            + "H&R seeding time is complete."
+          L10n.format(
+            "Idle stop limit (%lldm) may auto-pause seeding during quiet periods before H&R "
+              + "seeding time is complete.",
+            effectiveIdle
+          )
         )
       } else if requiredRatio != nil && !isRatioMet {
         warnings.append(
-          "Idle stop limit (\(effectiveIdle)m) may auto-pause seeding during quiet periods before "
-            + "the H&R target ratio is reached."
+          L10n.format(
+            "Idle stop limit (%lldm) may auto-pause seeding during quiet periods before the H&R "
+              + "target ratio is reached.",
+            effectiveIdle
+          )
         )
       }
     }

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
   @Environment(AppState.self) private var appState
   @Environment(\.openWindow) private var openWindow
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var isDropTargeted = false
   @State private var deleteLocalDataOnConfirm = false
   @State private var hostWindow: NSWindow?
@@ -22,9 +23,14 @@ struct ContentView: View {
         if let notice = appState.actionNotice {
           noticeToast(notice)
             .padding(.bottom, 16)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(
+              MotionPolicy.usesSlideToastTransition(reduceMotion: reduceMotion)
+                ? .move(edge: .bottom).combined(with: .opacity) : .opacity
+            )
         }
       }
+      .animation(
+        MotionPolicy.toastAnimation(reduceMotion: reduceMotion), value: appState.actionNotice)
     }
     .inspector(isPresented: $state.isInspectorPresented) {
       TorrentInspectorView()
@@ -45,11 +51,14 @@ struct ContentView: View {
             Task { await appState.toggleStartPause(for: single) }
           } label: {
             Label(
-              single.status.isPaused ? "Resume" : "Pause",
+              single.status.isPaused ? L10n.string("Resume") : L10n.string("Pause"),
               systemImage: single.status.isPaused ? "play.fill" : "pause.fill"
             )
           }
-          .help(single.status.isPaused ? "Resume Selected (Space)" : "Pause Selected (Space)")
+          .help(
+            single.status.isPaused
+              ? L10n.string("Resume Selected (Space)") : L10n.string("Pause Selected (Space)")
+          )
 
           Button {
             Task { await appState.reannounceTorrent(single) }
@@ -100,14 +109,14 @@ struct ContentView: View {
           } label: {
             Label("Reannounce", systemImage: "antenna.radiowaves.left.and.right")
           }
-          .help("Reannounce \(selected.count) Selected Torrents")
+          .help(L10n.format("Reannounce %lld Selected Torrents", selected.count))
 
           Button {
             Task { await appState.verifyTorrents(selected) }
           } label: {
             Label("Verify", systemImage: "checkmark.seal")
           }
-          .help("Verify Local Data for \(selected.count) Torrents")
+          .help(L10n.format("Verify Local Data for %lld Torrents", selected.count))
 
           toolbarLabelsMenu(for: selected)
 
@@ -116,7 +125,7 @@ struct ContentView: View {
           } label: {
             Label("Remove", systemImage: "trash")
           }
-          .help("Remove \(selected.count) Selected Torrents")
+          .help(L10n.format("Remove %lld Selected Torrents", selected.count))
         }
 
         Picker("View Mode", selection: $state.torrentViewMode) {
@@ -129,6 +138,7 @@ struct ContentView: View {
         .labelsHidden()
         .help("Switch between Cards (⌘1) and Compact Table (⌘2) views")
         .accessibilityLabel("View Mode")
+        .accessibilityValue(appState.torrentViewMode.label)
 
         Button {
           appState.refreshNow()
@@ -331,7 +341,8 @@ struct ContentView: View {
     .disabled(!appState.supportsLabels)
     .help(
       appState.supportsLabels
-        ? "Assign Labels" : "Torrent labels require Transmission 3.0+ (RPC v16+)"
+        ? L10n.string("Assign Labels")
+        : L10n.string("Torrent labels require Transmission 3.0+ (RPC v16+)")
     )
   }
 
@@ -433,6 +444,7 @@ struct ContentView: View {
     .background(.regularMaterial, in: Capsule())
     .overlay(Capsule().strokeBorder(tint.opacity(0.3), lineWidth: 0.75))
     .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
+    .accessibilityElement(children: .combine)
   }
 
   private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
@@ -519,8 +531,12 @@ private struct RemoveTorrentConfirmationSheet: View {
         .font(.system(size: 28))
         .foregroundStyle(headerIconTint)
         VStack(alignment: .leading, spacing: 2) {
-          Text(isBatch ? "Remove \(torrents.count) Torrents?" : "Remove Torrent?")
-            .font(.headline)
+          Text(
+            isBatch
+              ? L10n.format("Remove %lld Torrents?", torrents.count)
+              : L10n.string("Remove Torrent?")
+          )
+          .font(.headline)
           if let single = singleTorrent {
             Text(single.name)
               .font(.caption)
@@ -528,7 +544,8 @@ private struct RemoveTorrentConfirmationSheet: View {
               .lineLimit(2)
           } else {
             let previewNames = torrents.prefix(3).map(\.name).joined(separator: ", ")
-            let suffix = torrents.count > 3 ? " and \(torrents.count - 3) more" : ""
+            let suffix =
+              torrents.count > 3 ? L10n.format(" and %lld more", torrents.count - 3) : ""
             Text("\(previewNames)\(suffix)")
               .font(.caption)
               .foregroundStyle(.secondary)
@@ -547,8 +564,11 @@ private struct RemoveTorrentConfirmationSheet: View {
           Image(systemName: "checkmark.shield.fill")
             .foregroundStyle(.green)
           Text(
-            "H&R target satisfied · Seeded \(Formatters.hoursDuration(single.secondsSeeding)) · "
-              + "Ratio \(Formatters.ratio(single.uploadRatio))"
+            L10n.format(
+              "H&R target satisfied · Seeded %@ · Ratio %@",
+              Formatters.hoursDuration(single.secondsSeeding),
+              Formatters.ratio(single.uploadRatio)
+            )
           )
           .font(.caption.monospacedDigit())
           .foregroundStyle(.secondary)
@@ -594,9 +614,12 @@ private struct RemoveTorrentConfirmationSheet: View {
     if isBatch {
       title =
         deleteLocalData
-        ? "Remove \(torrents.count) & Delete Data" : "Remove \(torrents.count) from List"
+        ? L10n.format("Remove %lld & Delete Data", torrents.count)
+        : L10n.format("Remove %lld from List", torrents.count)
     } else {
-      title = deleteLocalData ? "Remove & Delete Data" : "Remove from List"
+      title =
+        deleteLocalData
+        ? L10n.string("Remove & Delete Data") : L10n.string("Remove from List")
     }
     return Button(title, role: .destructive) {
       onConfirm(deleteLocalData)
@@ -621,10 +644,14 @@ private struct RemoveTorrentConfirmationSheet: View {
   private var deleteDataCaption: String {
     if requiresRemovalWarning {
       return deleteLocalData
-        ? "Deleting local files permanently prevents resuming seeding to clear H&R rules."
-        : "Keep local files on disk if you plan to re-add and finish seeding later."
+        ? L10n.string(
+          "Deleting local files permanently prevents resuming seeding to clear H&R rules."
+        )
+        : L10n.string(
+          "Keep local files on disk if you plan to re-add and finish seeding later."
+        )
     }
-    return "Permanently deletes downloaded files from the daemon's storage path."
+    return L10n.string("Permanently deletes downloaded files from the daemon's storage path.")
   }
 
   private var hitAndRunAlertBanner: some View {
@@ -634,16 +661,19 @@ private struct RemoveTorrentConfirmationSheet: View {
 
     let title: String = {
       if isCritical {
-        return "Critical H&R Risk — Local Files Will Be Deleted"
+        return L10n.string("Critical H&R Risk — Local Files Will Be Deleted")
       }
       if isBatch {
-        let noun = count == 1 ? "Torrent" : "Torrents"
-        return "\(count) Selected \(noun) Under H&R Protection"
+        let key =
+          count == 1
+          ? "%lld Selected Torrent Under H&R Protection"
+          : "%lld Selected Torrents Under H&R Protection"
+        return L10n.format(key, count)
       }
       if protectedEvaluations.first?.evaluation.status == .pendingCompletion {
-        return "Incomplete Torrent Under H&R Policy"
+        return L10n.string("Incomplete Torrent Under H&R Policy")
       }
-      return "Hit & Run (H&R) Target Not Met"
+      return L10n.string("Hit & Run (H&R) Target Not Met")
     }()
 
     return VStack(alignment: .leading, spacing: 5) {
@@ -662,21 +692,26 @@ private struct RemoveTorrentConfirmationSheet: View {
           .fixedSize(horizontal: false, vertical: true)
 
         Text(
-          "Seeded \(Formatters.hoursDuration(first.torrent.secondsSeeding)) · "
-            + "Ratio \(Formatters.ratio(first.torrent.uploadRatio)) · "
-            + "\(first.evaluation.ruleSourceLabel)"
+          L10n.format(
+            "Seeded %@ · Ratio %@ · %@",
+            Formatters.hoursDuration(first.torrent.secondsSeeding),
+            Formatters.ratio(first.torrent.uploadRatio),
+            first.evaluation.ruleSourceLabel
+          )
         )
         .font(.caption2.monospacedDigit())
         .foregroundStyle(.secondary)
       } else {
-        let noun = count == 1 ? "torrent has" : "torrents have"
-        Text(
-          "\(count) of \(torrents.count) selected \(noun) not yet met configured H&R seeding "
-            + "requirements. Removing them may trigger tracker Hit & Run warnings."
-        )
-        .font(.caption)
-        .foregroundStyle(.primary)
-        .fixedSize(horizontal: false, vertical: true)
+        let key =
+          count == 1
+          ? "%lld of %lld selected torrent has not yet met configured H&R seeding requirements. "
+            + "Removing them may trigger tracker Hit & Run warnings."
+          : "%lld of %lld selected torrents have not yet met configured H&R seeding requirements. "
+            + "Removing them may trigger tracker Hit & Run warnings."
+        Text(L10n.format(key, count, torrents.count))
+          .font(.caption)
+          .foregroundStyle(.primary)
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
     .padding(10)
@@ -767,11 +802,11 @@ private struct PauseHitAndRunConfirmationSheet: View {
   private var title: String {
     switch pending {
     case .single:
-      return "Pause H&R-Protected Torrent?"
+      return L10n.string("Pause H&R-Protected Torrent?")
     case .batch(let torrents, _):
-      return "Pause \(torrents.count) Selected Torrents?"
+      return L10n.format("Pause %lld Selected Torrents?", torrents.count)
     case .all:
-      return "Pause All Torrents?"
+      return L10n.string("Pause All Torrents?")
     }
   }
 
@@ -780,11 +815,17 @@ private struct PauseHitAndRunConfirmationSheet: View {
     case .single(let torrent):
       return torrent.name
     case .batch(_, let protectedCount):
-      let noun = protectedCount == 1 ? "torrent" : "torrents"
-      return "\(protectedCount) active H&R-protected \(noun) will stop accumulating seeding time."
+      let key =
+        protectedCount == 1
+        ? "%lld active H&R-protected torrent will stop accumulating seeding time."
+        : "%lld active H&R-protected torrents will stop accumulating seeding time."
+      return L10n.format(key, protectedCount)
     case .all(let count):
-      let noun = count == 1 ? "torrent" : "torrents"
-      return "\(count) active H&R-protected \(noun) will stop accumulating seeding time."
+      let key =
+        count == 1
+        ? "%lld active H&R-protected torrent will stop accumulating seeding time."
+        : "%lld active H&R-protected torrents will stop accumulating seeding time."
+      return L10n.format(key, count)
     }
   }
 
@@ -792,31 +833,46 @@ private struct PauseHitAndRunConfirmationSheet: View {
     switch pending {
     case .single(let torrent):
       let eval = evaluationProvider(torrent)
-      return "Pausing stops seeding time accrual. \(eval.detailedRemainingDescription)"
+      return L10n.format(
+        "Pausing stops seeding time accrual. %@",
+        eval.detailedRemainingDescription
+      )
     case .batch(let torrents, let protectedCount):
-      let noun = protectedCount == 1 ? "torrent has" : "torrents have"
       if torrents.count > protectedCount {
-        return "\(protectedCount) of \(torrents.count) selected running \(noun) not yet met "
-          + "configured H&R requirements. You can pause only non-H&R torrents to keep required "
-          + "seeds active."
+        let key =
+          protectedCount == 1
+          ? "%lld of %lld selected running torrent has not yet met configured H&R requirements. "
+            + "You can pause only non-H&R torrents to keep required seeds active."
+          : "%lld of %lld selected running torrents have not yet met configured H&R requirements. "
+            + "You can pause only non-H&R torrents to keep required seeds active."
+        return L10n.format(key, protectedCount, torrents.count)
       }
-      return "\(protectedCount) selected running \(noun) not yet met configured H&R requirements. "
-        + "Pausing will stop seeding time accrual."
+      let key =
+        protectedCount == 1
+        ? "%lld selected running torrent has not yet met configured H&R requirements. Pausing "
+          + "will stop seeding time accrual."
+        : "%lld selected running torrents have not yet met configured H&R requirements. Pausing "
+          + "will stop seeding time accrual."
+      return L10n.format(key, protectedCount)
     case .all(let count):
-      let noun = count == 1 ? "torrent has" : "torrents have"
-      return "\(count) running \(noun) not yet met configured H&R requirements. You can pause "
-        + "only non-H&R torrents to keep required seeds active."
+      let key =
+        count == 1
+        ? "%lld running torrent has not yet met configured H&R requirements. You can pause only "
+          + "non-H&R torrents to keep required seeds active."
+        : "%lld running torrents have not yet met configured H&R requirements. You can pause only "
+          + "non-H&R torrents to keep required seeds active."
+      return L10n.format(key, count)
     }
   }
 
   private var confirmButtonTitle: String {
     switch pending {
     case .single:
-      return "Pause Anyway"
+      return L10n.string("Pause Anyway")
     case .batch:
-      return "Pause Selected Anyway"
+      return L10n.string("Pause Selected Anyway")
     case .all:
-      return "Pause All Anyway"
+      return L10n.string("Pause All Anyway")
     }
   }
 }

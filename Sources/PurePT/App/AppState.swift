@@ -15,6 +15,10 @@ enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
 
   var id: String { rawValue }
 
+  var localizedTitle: String {
+    L10n.string(rawValue)
+  }
+
   var symbolName: String {
     switch self {
     case .all: return "tray.full"
@@ -63,6 +67,10 @@ enum TorrentSortOption: String, CaseIterable, Identifiable, Hashable, Sendable {
   case seedingTime = "Seeding Time"
 
   var id: String { rawValue }
+
+  var localizedTitle: String {
+    L10n.string(rawValue)
+  }
 
   var defaultAscending: Bool {
     switch self {
@@ -1401,12 +1409,18 @@ final class AppState {
         if announceIfChanged {
           if verified.isPTSafe {
             showNotice(
-              "PT Safe Mode locked: disabled \(previouslyEnabled.joined(separator: ", "))",
+              L10n.format(
+                "PT Safe Mode locked: disabled %@",
+                previouslyEnabled.joined(separator: ", ")
+              ),
               style: .success
             )
           } else {
             showNotice(
-              "Daemon still reports \(verified.unsafeProtocols.joined(separator: ", ")) enabled",
+              L10n.format(
+                "Daemon still reports %@ enabled",
+                verified.unsafeProtocols.joined(separator: ", ")
+              ),
               style: .warning
             )
           }
@@ -1414,7 +1428,10 @@ final class AppState {
       }
     } catch {
       if announceIfChanged {
-        showNotice("Could not enforce PT Safe Mode: \(error.localizedDescription)", style: .error)
+        showNotice(
+          L10n.format("Could not enforce PT Safe Mode: %@", error.localizedDescription),
+          style: .error
+        )
       }
     }
   }
@@ -1427,14 +1444,24 @@ final class AppState {
       guard epoch == connectionEpoch else { return }
       sessionConfig = verified
       if verified.isPTSafe {
-        showNotice("PT Safe Mode active: DHT, PEX, and LPD are disabled.", style: .success)
+        showNotice(
+          L10n.string("PT Safe Mode active: DHT, PEX, and LPD are disabled."),
+          style: .success
+        )
       } else {
         showNotice(
-          "Warning: \(verified.unsafeProtocols.joined(separator: ", ")) still enabled.",
-          style: .warning)
+          L10n.format(
+            "Warning: %@ still enabled.",
+            verified.unsafeProtocols.joined(separator: ", ")
+          ),
+          style: .warning
+        )
       }
     } catch {
-      showNotice("Failed to update daemon settings: \(error.localizedDescription)", style: .error)
+      showNotice(
+        L10n.format("Failed to update daemon settings: %@", error.localizedDescription),
+        style: .error
+      )
     }
   }
 
@@ -1868,13 +1895,13 @@ final class AppState {
     do {
       try await client.startTorrents(ids: ids)
       if effectiveTargets.count == 1, let first = effectiveTargets.first {
-        showNotice("Resumed \(first.name)", style: .info)
+        showNotice(L10n.format("Resumed %@", first.name), style: .info)
       } else {
-        showNotice("Resumed \(effectiveTargets.count) torrents", style: .info)
+        showNotice(L10n.format("Resumed %lld torrents", effectiveTargets.count), style: .info)
       }
       await refresh(forceSessionFetch: false)
     } catch {
-      showNotice("Action failed: \(error.localizedDescription)", style: .error)
+      showNotice(L10n.format("Action failed: %@", error.localizedDescription), style: .error)
     }
   }
 
@@ -1907,35 +1934,41 @@ final class AppState {
         let evaluation = hitAndRunEvaluation(for: first)
         if evaluation.isProtected {
           showNotice(
-            "Paused \(first.name) · H&R needs \(evaluation.shortRemainingSummary)",
+            L10n.format(
+              "Paused %@ · H&R needs %@",
+              first.name,
+              evaluation.shortRemainingSummary
+            ),
             style: .warning
           )
         } else {
-          showNotice("Paused \(first.name)", style: .info)
+          showNotice(L10n.format("Paused %@", first.name), style: .info)
         }
       } else if !protectedRunning.isEmpty {
-        let noun = protectedRunning.count == 1 ? "torrent" : "torrents"
+        let key =
+          protectedRunning.count == 1
+          ? "Paused %lld torrents · %lld H&R-protected torrent below target"
+          : "Paused %lld torrents · %lld H&R-protected torrents below target"
         showNotice(
-          "Paused \(runningTargets.count) torrents · \(protectedRunning.count) H&R-protected "
-            + "\(noun) below target",
+          L10n.format(key, runningTargets.count, protectedRunning.count),
           style: .warning
         )
       } else {
-        showNotice("Paused \(runningTargets.count) torrents", style: .info)
+        showNotice(L10n.format("Paused %lld torrents", runningTargets.count), style: .info)
       }
       await refresh(forceSessionFetch: false)
     } catch {
-      showNotice("Action failed: \(error.localizedDescription)", style: .error)
+      showNotice(L10n.format("Action failed: %@", error.localizedDescription), style: .error)
     }
   }
 
   func startAllTorrents() async {
     do {
       try await client.startTorrents(ids: nil)
-      showNotice("Resumed all torrents", style: .success)
+      showNotice(L10n.string("Resumed all torrents"), style: .success)
       await refresh(forceSessionFetch: false)
     } catch {
-      showNotice("Failed to resume all: \(error.localizedDescription)", style: .error)
+      showNotice(L10n.format("Failed to resume all: %@", error.localizedDescription), style: .error)
     }
   }
 
@@ -1956,17 +1989,20 @@ final class AppState {
     do {
       try await client.stopTorrents(ids: nil)
       if protectedRunningCount > 0 {
-        let noun = protectedRunningCount == 1 ? "torrent" : "torrents"
+        let key =
+          protectedRunningCount == 1
+          ? "Paused all torrents · %lld H&R-protected torrent below target"
+          : "Paused all torrents · %lld H&R-protected torrents below target"
         showNotice(
-          "Paused all torrents · \(protectedRunningCount) H&R-protected \(noun) below target",
+          L10n.format(key, protectedRunningCount),
           style: .warning
         )
       } else {
-        showNotice("Paused all torrents", style: .info)
+        showNotice(L10n.string("Paused all torrents"), style: .info)
       }
       await refresh(forceSessionFetch: false)
     } catch {
-      showNotice("Failed to pause all: \(error.localizedDescription)", style: .error)
+      showNotice(L10n.format("Failed to pause all: %@", error.localizedDescription), style: .error)
     }
   }
 
@@ -1978,17 +2014,23 @@ final class AppState {
       .map(\.id)
 
     guard !nonProtectedIDs.isEmpty else {
-      showNotice("All active torrents are H&R protected", style: .info)
+      showNotice(L10n.string("All active torrents are H&R protected"), style: .info)
       return
     }
 
     do {
       try await client.stopTorrents(ids: nonProtectedIDs)
-      let noun = nonProtectedIDs.count == 1 ? "torrent" : "torrents"
-      showNotice("Paused \(nonProtectedIDs.count) non-H&R \(noun)", style: .success)
+      let key =
+        nonProtectedIDs.count == 1
+        ? "Paused %lld non-H&R torrent"
+        : "Paused %lld non-H&R torrents"
+      showNotice(L10n.format(key, nonProtectedIDs.count), style: .success)
       await refresh(forceSessionFetch: false)
     } catch {
-      showNotice("Failed to pause torrents: \(error.localizedDescription)", style: .error)
+      showNotice(
+        L10n.format("Failed to pause torrents: %@", error.localizedDescription),
+        style: .error
+      )
     }
   }
 
@@ -1999,13 +2041,16 @@ final class AppState {
       if let refreshed = torrents.first(where: { $0.id == torrent.id }) {
         let eval = hitAndRunEvaluation(for: refreshed)
         if let conflict = eval.daemonLimitConflictWarning(for: refreshed, session: sessionConfig) {
-          showNotice("Limits updated · Warning: \(conflict)", style: .warning)
+          showNotice(L10n.format("Limits updated · Warning: %@", conflict), style: .warning)
           return
         }
       }
-      showNotice("Updated seeding limits for \(torrent.name)", style: .success)
+      showNotice(L10n.format("Updated seeding limits for %@", torrent.name), style: .success)
     } catch {
-      showNotice("Could not update seeding limits: \(error.localizedDescription)", style: .error)
+      showNotice(
+        L10n.format("Could not update seeding limits: %@", error.localizedDescription),
+        style: .error
+      )
     }
   }
 
@@ -2058,12 +2103,15 @@ final class AppState {
       if mutationGen == sessionConfigGeneration {
         sessionConfig = verified
       }
-      showNotice(successMessage ?? "Updated global bandwidth limits", style: .success)
+      showNotice(
+        successMessage ?? L10n.string("Updated global bandwidth limits"),
+        style: .success
+      )
       return true
     } catch {
       guard epoch == connectionEpoch else { return false }
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-      showNotice("Could not update bandwidth limits: \(detail)", style: .error)
+      showNotice(L10n.format("Could not update bandwidth limits: %@", detail), style: .error)
       return false
     }
   }
@@ -2073,22 +2121,23 @@ final class AppState {
   func moveTorrents(_ targets: [Torrent], to location: String, move: Bool) async throws {
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("No torrents selected to move.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("No torrents selected to move."))
     }
     let trimmed = location.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("Destination path cannot be empty.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("Destination path cannot be empty."))
     }
 
     let epoch = connectionEpoch
     try await client.setLocation(ids: uniqueTargets.map(\.id), location: trimmed, move: move)
     guard epoch == connectionEpoch else { return }
 
-    let verb = move ? "Moved" : "Updated location for"
     if uniqueTargets.count == 1, let first = uniqueTargets.first {
-      showNotice("\(verb) \(first.name) to \(trimmed)", style: .success)
+      let key = move ? "Moved %@ to %@" : "Updated location for %@ to %@"
+      showNotice(L10n.format(key, first.name, trimmed), style: .success)
     } else {
-      showNotice("\(verb) \(uniqueTargets.count) torrents to \(trimmed)", style: .success)
+      let key = move ? "Moved %lld torrents to %@" : "Updated location for %lld torrents to %@"
+      showNotice(L10n.format(key, uniqueTargets.count, trimmed), style: .success)
     }
     await refresh(forceSessionFetch: false)
   }
@@ -2107,16 +2156,18 @@ final class AppState {
       if let successMessage {
         showNotice(successMessage, style: .success)
       } else if uniqueTargets.count == 1, let first = uniqueTargets.first {
-        showNotice("Updated bandwidth settings for \(first.name)", style: .success)
+        showNotice(L10n.format("Updated bandwidth settings for %@", first.name), style: .success)
       } else {
         showNotice(
-          "Updated bandwidth settings for \(uniqueTargets.count) torrents", style: .success)
+          L10n.format("Updated bandwidth settings for %lld torrents", uniqueTargets.count),
+          style: .success
+        )
       }
       await refresh(forceSessionFetch: false)
     } catch {
       guard epoch == connectionEpoch else { return }
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-      showNotice("Could not update torrent bandwidth: \(detail)", style: .error)
+      showNotice(L10n.format("Could not update torrent bandwidth: %@", detail), style: .error)
     }
   }
 
@@ -2128,9 +2179,13 @@ final class AppState {
     guard !uniqueTargets.isEmpty else { return }
     let message: String
     if uniqueTargets.count == 1, let first = uniqueTargets.first {
-      message = "Set priority to \(priority.label) for \(first.name)"
+      message = L10n.format("Set priority to %@ for %@", priority.label, first.name)
     } else {
-      message = "Set priority to \(priority.label) for \(uniqueTargets.count) torrents"
+      message = L10n.format(
+        "Set priority to %@ for %lld torrents",
+        priority.label,
+        uniqueTargets.count
+      )
     }
     await updateTorrentBandwidth(
       for: uniqueTargets,
@@ -2147,15 +2202,18 @@ final class AppState {
       try await client.moveTorrentQueue(ids: uniqueTargets.map(\.id), action: action)
       guard epoch == connectionEpoch else { return }
       if uniqueTargets.count == 1, let first = uniqueTargets.first {
-        showNotice("Moved \(first.name) \(action.noticePhrase)", style: .info)
+        showNotice(L10n.format("Moved %@ %@", first.name, action.noticePhrase), style: .info)
       } else {
-        showNotice("Moved \(uniqueTargets.count) torrents \(action.noticePhrase)", style: .info)
+        showNotice(
+          L10n.format("Moved %lld torrents %@", uniqueTargets.count, action.noticePhrase),
+          style: .info
+        )
       }
       await refresh(forceSessionFetch: false)
     } catch {
       guard epoch == connectionEpoch else { return }
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-      showNotice("Could not update queue order: \(detail)", style: .error)
+      showNotice(L10n.format("Could not update queue order: %@", detail), style: .error)
     }
   }
 
@@ -2169,13 +2227,16 @@ final class AppState {
     do {
       try await client.verifyTorrents(ids: uniqueTargets.map(\.id))
       if uniqueTargets.count == 1, let first = uniqueTargets.first {
-        showNotice("Verifying local data for \(first.name)", style: .info)
+        showNotice(L10n.format("Verifying local data for %@", first.name), style: .info)
       } else {
-        showNotice("Verifying local data for \(uniqueTargets.count) torrents", style: .info)
+        showNotice(
+          L10n.format("Verifying local data for %lld torrents", uniqueTargets.count),
+          style: .info
+        )
       }
       await refresh(forceSessionFetch: false)
     } catch {
-      showNotice("Verify failed: \(error.localizedDescription)", style: .error)
+      showNotice(L10n.format("Verify failed: %@", error.localizedDescription), style: .error)
     }
   }
 
@@ -2189,13 +2250,16 @@ final class AppState {
     do {
       try await client.reannounceTorrents(ids: uniqueTargets.map(\.id))
       if uniqueTargets.count == 1, let first = uniqueTargets.first {
-        showNotice("Reannounced \(first.name) to tracker", style: .info)
+        showNotice(L10n.format("Reannounced %@ to tracker", first.name), style: .info)
       } else {
-        showNotice("Reannounced \(uniqueTargets.count) torrents to trackers", style: .info)
+        showNotice(
+          L10n.format("Reannounced %lld torrents to trackers", uniqueTargets.count),
+          style: .info
+        )
       }
       await refresh(forceSessionFetch: false)
     } catch {
-      showNotice("Reannounce failed: \(error.localizedDescription)", style: .error)
+      showNotice(L10n.format("Reannounce failed: %@", error.localizedDescription), style: .error)
     }
   }
 
@@ -2209,7 +2273,7 @@ final class AppState {
       TorrentLabelUtility.merging(existing: torrent.labels, adding: normalized)
     }
     guard !updates.isEmpty else {
-      showNotice("Selected torrents already have those labels", style: .info)
+      showNotice(L10n.string("Selected torrents already have those labels"), style: .info)
       return
     }
 
@@ -2261,17 +2325,28 @@ final class AppState {
     do {
       try await client.setTorrentLabels(ids: uniqueTargets.map(\.id), labels: normalized)
       if normalized.isEmpty {
-        let noun =
-          uniqueTargets.count == 1 ? uniqueTargets[0].name : "\(uniqueTargets.count) torrents"
-        showNotice("Cleared labels on \(noun)", style: .info)
+        if uniqueTargets.count == 1 {
+          showNotice(L10n.format("Cleared labels on %@", uniqueTargets[0].name), style: .info)
+        } else {
+          showNotice(
+            L10n.format("Cleared labels on %lld torrents", uniqueTargets.count),
+            style: .info
+          )
+        }
       } else if uniqueTargets.count == 1 {
-        showNotice("Updated labels for \(uniqueTargets[0].name)", style: .success)
+        showNotice(L10n.format("Updated labels for %@", uniqueTargets[0].name), style: .success)
       } else {
-        showNotice("Updated labels for \(uniqueTargets.count) torrents", style: .success)
+        showNotice(
+          L10n.format("Updated labels for %lld torrents", uniqueTargets.count),
+          style: .success
+        )
       }
       await refresh(forceSessionFetch: false)
     } catch {
-      showNotice("Could not update labels: \(error.localizedDescription)", style: .error)
+      showNotice(
+        L10n.format("Could not update labels: %@", error.localizedDescription),
+        style: .error
+      )
     }
   }
 
@@ -2324,15 +2399,20 @@ final class AppState {
       if let scrollTarget = keyboardScrollTargetID, idSet.contains(scrollTarget) {
         keyboardScrollTargetID = nil
       }
-      let suffix = deleteLocalData ? " and local files" : ""
       if uniqueTargets.count == 1, let first = uniqueTargets.first {
-        showNotice("Removed \(first.name)\(suffix)", style: .info)
+        let key = deleteLocalData ? "Removed %@ and local files" : "Removed %@"
+        showNotice(L10n.format(key, first.name), style: .info)
       } else {
-        showNotice("Removed \(uniqueTargets.count) torrents\(suffix)", style: .info)
+        let key =
+          deleteLocalData ? "Removed %lld torrents and local files" : "Removed %lld torrents"
+        showNotice(L10n.format(key, uniqueTargets.count), style: .info)
       }
       await refresh(forceSessionFetch: false)
     } catch {
-      showNotice("Failed to remove torrent: \(error.localizedDescription)", style: .error)
+      showNotice(
+        L10n.format("Failed to remove torrent: %@", error.localizedDescription),
+        style: .error
+      )
     }
   }
 
@@ -2355,7 +2435,10 @@ final class AppState {
         await refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false)
       }
     } catch {
-      showNotice("Could not update file selection: \(error.localizedDescription)", style: .error)
+      showNotice(
+        L10n.format("Could not update file selection: %@", error.localizedDescription),
+        style: .error
+      )
     }
   }
 
@@ -2378,7 +2461,10 @@ final class AppState {
         await refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false)
       }
     } catch {
-      showNotice("Could not update file priority: \(error.localizedDescription)", style: .error)
+      showNotice(
+        L10n.format("Could not update file priority: %@", error.localizedDescription),
+        style: .error
+      )
     }
   }
 
@@ -2422,17 +2508,20 @@ final class AppState {
 
   private func finalizeAddedTorrent(_ result: AddTorrentResult, pendingLabels: [String]) async {
     if result.isDuplicate {
-      showNotice("Already in daemon: \(result.name)", style: .warning)
+      showNotice(L10n.format("Already in daemon: %@", result.name), style: .warning)
     } else if !pendingLabels.isEmpty {
       do {
         try await client.setTorrentLabels(ids: [result.id], labels: pendingLabels)
-        showNotice("Added \(result.name)", style: .success)
+        showNotice(L10n.format("Added %@", result.name), style: .success)
       } catch {
         let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        showNotice("Added \(result.name), but failed to assign labels: \(detail)", style: .warning)
+        showNotice(
+          L10n.format("Added %@, but failed to assign labels: %@", result.name, detail),
+          style: .warning
+        )
       }
     } else {
-      showNotice("Added \(result.name)", style: .success)
+      showNotice(L10n.format("Added %@", result.name), style: .success)
     }
     await refresh(forceSessionFetch: false)
     selectSingleTorrent(result.id)
@@ -2440,7 +2529,10 @@ final class AppState {
 
   private func ensureLabelsSupported() -> Bool {
     guard supportsLabels else {
-      showNotice("Torrent labels require Transmission 3.0+ (RPC v16+)", style: .warning)
+      showNotice(
+        L10n.string("Torrent labels require Transmission 3.0+ (RPC v16+)"),
+        style: .warning
+      )
       return false
     }
     return true
@@ -2501,12 +2593,17 @@ final class AppState {
         (firstError as? LocalizedError)?.errorDescription ?? firstError.localizedDescription
       if succeededGroups > 0 {
         showNotice(
-          "Updated \(succeededGroups)/\(updates.count) label groups; \(failedGroups) failed: "
-            + "\(detail)",
+          L10n.format(
+            "Updated %lld/%lld label groups; %lld failed: %@",
+            succeededGroups,
+            updates.count,
+            failedGroups,
+            detail
+          ),
           style: .warning
         )
       } else {
-        showNotice("Could not update labels: \(detail)", style: .error)
+        showNotice(L10n.format("Could not update labels: %@", detail), style: .error)
       }
     } else {
       showNotice(successMessage, style: .success)
@@ -2562,7 +2659,9 @@ final class AppState {
       watchFolderGeneration += 1
       watchFolderMonitor.stop()
       lastConfiguredWatchFolderPath = nil
-      watchFolderStatus = .unavailable("Choose a folder to watch for .torrent files.")
+      watchFolderStatus = .unavailable(
+        L10n.string("Choose a folder to watch for .torrent files.")
+      )
       pendingAutoAddURLs.removeAll()
       autoAddRetryCounts.removeAll()
       return
@@ -2703,7 +2802,7 @@ final class AppState {
     guard connectionState.isConnected else {
       enqueuePendingAutoAdd(standardized)
       showNotice(
-        "Watch folder queued \(standardized.lastPathComponent) until daemon connects",
+        L10n.format("Watch folder queued %@ until daemon connects", standardized.lastPathComponent),
         style: .warning
       )
       return
@@ -2716,7 +2815,11 @@ final class AppState {
       autoAddRetryCounts.removeValue(forKey: standardized.path)
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       showNotice(
-        "Watch folder failed to import \(standardized.lastPathComponent): \(detail)",
+        L10n.format(
+          "Watch folder failed to import %@: %@",
+          standardized.lastPathComponent,
+          detail
+        ),
         style: .error
       )
       return
@@ -2743,7 +2846,11 @@ final class AppState {
           autoAddRetryCounts[standardized.path] = attempts
           enqueuePendingAutoAdd(standardized)
           showNotice(
-            "Watch folder will retry \(standardized.lastPathComponent): \(detail)",
+            L10n.format(
+              "Watch folder will retry %@: %@",
+              standardized.lastPathComponent,
+              detail
+            ),
             style: .warning
           )
           return
@@ -2751,7 +2858,11 @@ final class AppState {
       }
       autoAddRetryCounts.removeValue(forKey: standardized.path)
       showNotice(
-        "Watch folder failed to import \(standardized.lastPathComponent): \(detail)",
+        L10n.format(
+          "Watch folder failed to import %@: %@",
+          standardized.lastPathComponent,
+          detail
+        ),
         style: .error
       )
     }
@@ -2777,8 +2888,11 @@ final class AppState {
       try trashFileHandler(url)
     } catch {
       showNotice(
-        "Imported torrent, but could not move \(url.lastPathComponent) to Trash: "
-          + "\(error.localizedDescription)",
+        L10n.format(
+          "Imported torrent, but could not move %@ to Trash: %@",
+          url.lastPathComponent,
+          error.localizedDescription
+        ),
         style: .warning
       )
     }
@@ -2799,7 +2913,7 @@ final class AppState {
     } catch {
       notificationAuthorizationState = await notificationDeliverer.authorizationStatus()
       showNotice(
-        "Could not request notification permission: \(error.localizedDescription)",
+        L10n.format("Could not request notification permission: %@", error.localizedDescription),
         style: .warning
       )
       return false
@@ -2812,7 +2926,7 @@ final class AppState {
         try await notificationDeliverer.deliver(payload)
       } catch {
         showNotice(
-          "Could not deliver macOS notification: \(error.localizedDescription)",
+          L10n.format("Could not deliver macOS notification: %@", error.localizedDescription),
           style: .warning
         )
       }
@@ -2847,12 +2961,12 @@ final class AppState {
 
     let result = await DaemonManager.startLocalServiceViaBrew()
     if result.success {
-      showNotice("Started local transmission-daemon via Homebrew", style: .success)
+      showNotice(L10n.string("Started local transmission-daemon via Homebrew"), style: .success)
       try? await Task.sleep(nanoseconds: 1_000_000_000)
       await checkLocalDaemonStatus()
       await refresh(forceSessionFetch: true)
     } else {
-      showNotice("Could not start daemon: \(result.output)", style: .error)
+      showNotice(L10n.format("Could not start daemon: %@", result.output), style: .error)
     }
   }
 
@@ -2860,14 +2974,23 @@ final class AppState {
 
   func showNotice(_ message: String, style: ActionNotice.Style) {
     noticeDismissTask?.cancel()
-    withAnimation(.easeOut(duration: 0.2)) {
+    let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    if reduceMotion {
       actionNotice = ActionNotice(message: message, style: style)
+    } else {
+      withAnimation(.easeOut(duration: 0.2)) {
+        actionNotice = ActionNotice(message: message, style: style)
+      }
     }
     noticeDismissTask = Task { [weak self] in
       try? await Task.sleep(nanoseconds: 4_000_000_000)
       guard !Task.isCancelled, let self else { return }
-      withAnimation(.easeIn(duration: 0.2)) {
+      if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
         self.actionNotice = nil
+      } else {
+        withAnimation(.easeIn(duration: 0.2)) {
+          self.actionNotice = nil
+        }
       }
     }
   }

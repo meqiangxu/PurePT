@@ -191,6 +191,98 @@ SWIFT
   fi
 }
 
+bundle_localizations() {
+  local resources_dir="$1"
+  local binary_path="$2"
+  local xcstrings_src="${PROJECT_DIR}/Sources/PurePT/Resources/Localizable.xcstrings"
+
+  if [[ ! -f "${xcstrings_src}" ]]; then
+    err "Missing String Catalog at ${xcstrings_src}"
+    return 1
+  fi
+
+  cp "${xcstrings_src}" "${resources_dir}/Localizable.xcstrings"
+
+  local binary_dir
+  binary_dir="$(dirname "${binary_path}")"
+  if [[ -d "${binary_dir}/PurePT_PurePT.bundle" ]]; then
+    cp -R "${binary_dir}/PurePT_PurePT.bundle" "${resources_dir}/"
+  fi
+
+  # Mirrors StringCatalog.renderDotStrings(forLocale:) for standalone CLI execution.
+  local strings_gen_swift="${BUILD_DIR}/generate_strings.swift"
+  cat <<'SWIFT' >"${strings_gen_swift}"
+import Foundation
+
+struct Catalog: Decodable {
+  struct Entry: Decodable {
+    let localizations: [String: LocValue]?
+  }
+  struct LocValue: Decodable {
+    let stringUnit: StringUnit?
+  }
+  struct StringUnit: Decodable {
+    let value: String
+  }
+  let sourceLanguage: String
+  let strings: [String: Entry]
+}
+
+func escapeDotStrings(_ text: String) -> String {
+  var out = ""
+  out.reserveCapacity(text.count)
+  for scalar in text.unicodeScalars {
+    switch scalar {
+    case "\\": out.append("\\\\")
+    case "\"": out.append("\\\"")
+    case "\n": out.append("\\n")
+    case "\r": out.append("\\r")
+    case "\t": out.append("\\t")
+    default: out.unicodeScalars.append(scalar)
+    }
+  }
+  return out
+}
+
+guard CommandLine.arguments.count == 3 else {
+  fputs("Usage: generate_strings <xcstrings> <resources_dir>\n", stderr)
+  exit(2)
+}
+
+let srcURL = URL(fileURLWithPath: CommandLine.arguments[1])
+let resURL = URL(fileURLWithPath: CommandLine.arguments[2])
+let data = try Data(contentsOf: srcURL)
+let catalog = try JSONDecoder().decode(Catalog.self, from: data)
+
+for locale in ["en", "zh-Hans"] {
+  let lprojURL = resURL.appendingPathComponent("\(locale).lproj")
+  try FileManager.default.createDirectory(at: lprojURL, withIntermediateDirectories: true)
+  var lines: [String] = []
+  lines.reserveCapacity(catalog.strings.count)
+  for key in catalog.strings.keys.sorted() {
+    let entry = catalog.strings[key]
+    let value = entry?.localizations?[locale]?.stringUnit?.value
+      ?? entry?.localizations?[catalog.sourceLanguage]?.stringUnit?.value
+      ?? key
+    lines.append("\"\(escapeDotStrings(key))\" = \"\(escapeDotStrings(value))\";")
+  }
+  let outURL = lprojURL.appendingPathComponent("Localizable.strings")
+  let content = lines.joined(separator: "\n") + "\n"
+  try content.write(to: outURL, atomically: true, encoding: .utf8)
+}
+SWIFT
+
+  local sdk_path
+  sdk_path="$(resolve_compatible_sdk)"
+  swiftc -sdk "${sdk_path}" "${strings_gen_swift}" -o "${BUILD_DIR}/generate_strings"
+  "${BUILD_DIR}/generate_strings" "${xcstrings_src}" "${resources_dir}"
+
+  local locale
+  for locale in en zh-Hans; do
+    plutil -lint "${resources_dir}/${locale}.lproj/Localizable.strings" >/dev/null
+  done
+}
+
 write_info_plist() {
   local plist_path="$1"
   cat <<'PLIST' >"${plist_path}"
@@ -200,6 +292,11 @@ write_info_plist() {
 <dict>
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>zh-Hans</string>
+  </array>
   <key>CFBundleDisplayName</key>
   <string>PurePT</string>
   <key>CFBundleExecutable</key>
@@ -281,6 +378,7 @@ main() {
   chmod +x "${output_app}/Contents/MacOS/${APP_NAME}"
 
   generate_app_icon "${output_app}/Contents/Resources"
+  bundle_localizations "${output_app}/Contents/Resources" "${binary_path}"
   write_info_plist "${output_app}/Contents/Info.plist"
 
   echo "==> Ad-hoc signing ${output_app}..."

@@ -11,22 +11,22 @@ enum MenuBarDisplayMode: String, CaseIterable, Identifiable, Codable, Sendable {
   var label: String {
     switch self {
     case .compactStacked:
-      return "Compact Stacked"
+      return L10n.string("Compact Stacked")
     case .iconOnlyWhenIdle:
-      return "Icon Only When Idle"
+      return L10n.string("Icon Only When Idle")
     case .inlineMonospaced:
-      return "Inline Monospaced"
+      return L10n.string("Inline Monospaced")
     }
   }
 
   var subtitle: String {
     switch self {
     case .compactStacked:
-      return "Always shows a fixed-width two-line ↑ / ↓ speed readout."
+      return L10n.string("Always shows a fixed-width two-line ↑ / ↓ speed readout.")
     case .iconOnlyWhenIdle:
-      return "Collapses to the PurePT icon at 0 B/s and expands when transferring."
+      return L10n.string("Collapses to the PurePT icon at 0 B/s and expands when transferring.")
     case .inlineMonospaced:
-      return "Single-line fixed-width monospaced ↑ and ↓ speed readout."
+      return L10n.string("Single-line fixed-width monospaced ↑ and ↓ speed readout.")
     }
   }
 }

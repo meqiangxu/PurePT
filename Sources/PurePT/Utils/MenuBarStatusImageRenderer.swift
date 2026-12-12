@@ -133,17 +133,17 @@ enum MenuBarStatusImageRenderer {
     isPTSafe: Bool?,
     isTurtleModeEnabled: Bool
   ) -> String {
-    guard isConnected else { return "PurePT Offline" }
+    guard isConnected else { return L10n.string("PurePT Offline") }
     var parts = [
       "PurePT",
-      "Upload \(Formatters.menuBarSpeed(uploadSpeed))",
-      "Download \(Formatters.menuBarSpeed(downloadSpeed))",
+      L10n.format("Upload %@", Formatters.menuBarSpeed(uploadSpeed)),
+      L10n.format("Download %@", Formatters.menuBarSpeed(downloadSpeed)),
     ]
     if isPTSafe == false {
-      parts.append("PT Warning")
+      parts.append(L10n.string("PT Warning"))
     }
     if isTurtleModeEnabled {
-      parts.append("Turtle Mode")
+      parts.append(L10n.string("Turtle Mode"))
     }
     return parts.joined(separator: ", ")
   }

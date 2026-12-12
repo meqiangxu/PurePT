@@ -10,6 +10,7 @@ struct TorrentRowView: View {
   let onToggleStartPause: () -> Void
   let onReannounce: () -> Void
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var isHovered = false
 
   private var isCompact: Bool {
@@ -38,14 +39,20 @@ struct TorrentRowView: View {
             .font(.system(size: 9.5, weight: .semibold))
             .foregroundStyle(.secondary)
             .help("Private Torrent")
+            .accessibilityLabel(L10n.string("Private Torrent"))
         }
 
         if torrent.bandwidthPriority != .normal {
           let isHigh = torrent.bandwidthPriority == .high
+          let priorityTooltip = L10n.format(
+            "Bandwidth Priority: %@",
+            torrent.bandwidthPriority.label
+          )
           Image(systemName: isHigh ? "chevron.up.circle.fill" : "chevron.down.circle.fill")
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(isHigh ? Color.orange : Color.secondary)
-            .help("Bandwidth Priority: \(torrent.bandwidthPriority.label)")
+            .help(priorityTooltip)
+            .accessibilityLabel(priorityTooltip)
         }
 
         if torrent.hasCustomSpeedLimit {
@@ -53,6 +60,7 @@ struct TorrentRowView: View {
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(.teal)
             .help(customSpeedLimitTooltip)
+            .accessibilityLabel(customSpeedLimitTooltip)
         }
 
         Spacer(minLength: 8)
@@ -74,7 +82,15 @@ struct TorrentRowView: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
-        .help(torrent.status.isPaused ? "Resume Torrent" : "Pause Torrent")
+        .help(
+          torrent.status.isPaused ? L10n.string("Resume Torrent") : L10n.string("Pause Torrent")
+        )
+        .accessibilityLabel(
+          AccessibilityFormatter.torrentPauseResumeLabel(
+            isPaused: torrent.status.isPaused,
+            torrentName: torrent.name
+          )
+        )
       }
 
       // Progress bar
@@ -91,6 +107,10 @@ struct TorrentRowView: View {
         }
       }
       .frame(height: isCompact ? 3.0 : 4.5)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(L10n.string("Progress"))
+      .accessibilityValue(
+        AccessibilityFormatter.progressValue(percentDone: torrent.displayedProgress))
 
       // Bottom metrics line
       HStack(spacing: isCompact ? 9 : 12) {
@@ -140,7 +160,7 @@ struct TorrentRowView: View {
           }
           .font(.system(size: isCompact ? 10.5 : 11.5).monospacedDigit())
           .foregroundStyle(.secondary)
-          .help("Seeded \(Formatters.hoursDuration(torrent.secondsSeeding))")
+          .help(L10n.format("Seeded %@", Formatters.hoursDuration(torrent.secondsSeeding)))
         }
 
         Spacer(minLength: 6)
@@ -197,6 +217,8 @@ struct TorrentRowView: View {
           }
           .buttonStyle(.plain)
           .help("Reannounce to tracker now")
+          .accessibilityLabel(L10n.string("Retry"))
+          .accessibilityHint(L10n.string("Reannounce to tracker now"))
         }
         .padding(.horizontal, isCompact ? 8 : 10)
         .padding(.vertical, isCompact ? 4 : 6)
@@ -223,8 +245,11 @@ struct TorrentRowView: View {
     )
     .contentShape(RoundedRectangle(cornerRadius: isCompact ? 8 : 10, style: .continuous))
     .onHover { hovering in
-      isHovered = hovering
+      withAnimation(MotionPolicy.hoverAnimation(reduceMotion: reduceMotion)) {
+        isHovered = hovering
+      }
     }
+    .accessibilityElement(children: .contain)
   }
 
   private var customSpeedLimitTooltip: String {
@@ -235,7 +260,7 @@ struct TorrentRowView: View {
     if torrent.uploadLimited {
       parts.append("↑ \(Formatters.speedLimitKBps(torrent.uploadLimit))")
     }
-    return "Custom Speed Limit: \(parts.joined(separator: " · "))"
+    return L10n.format("Custom Speed Limit: %@", parts.joined(separator: " · "))
   }
 
   private var sizeAndStatusText: some View {
@@ -283,6 +308,9 @@ struct TorrentRowView: View {
     .background(Capsule().fill(fill))
     .overlay(Capsule().strokeBorder(border, lineWidth: 0.5))
     .help(hitAndRunEvaluation.tooltipText)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(L10n.string("H&R Guardrail"))
+    .accessibilityValue(hitAndRunEvaluation.compactBadgeLabel)
   }
 
   private var ratioPill: some View {
@@ -311,7 +339,10 @@ struct TorrentRowView: View {
     .padding(.horizontal, 6.5)
     .padding(.vertical, 2)
     .background(Capsule().fill(fill))
-    .help("Share Ratio (Uploaded \(Formatters.bytes(torrent.uploadedEver)))")
+    .help(L10n.format("Share Ratio (Uploaded %@)", Formatters.bytes(torrent.uploadedEver)))
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(L10n.string("Share Ratio"))
+    .accessibilityValue(formatted)
   }
 
   private var accentTint: Color {

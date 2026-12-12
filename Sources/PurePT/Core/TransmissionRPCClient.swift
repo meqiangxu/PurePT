@@ -20,24 +20,30 @@ enum TransmissionRPCError: LocalizedError, Equatable, Sendable {
   var errorDescription: String? {
     switch self {
     case .invalidURL(let address):
-      return "Invalid RPC URL for \(address)."
+      return L10n.format("Invalid RPC URL for %@.", address)
     case .invalidArgument(let detail):
       return detail
     case .unauthorized:
-      return "Authentication failed (HTTP 401). Check your RPC username and password in Settings."
+      return L10n.string(
+        "Authentication failed (HTTP 401). Check your RPC username and password in Settings."
+      )
     case .forbidden:
-      return "Access forbidden (HTTP 403). Check Transmission's rpc-whitelist configuration."
+      return L10n.string(
+        "Access forbidden (HTTP 403). Check Transmission's rpc-whitelist configuration."
+      )
     case .missingSessionID:
-      return "Daemon returned HTTP 409 without an X-Transmission-Session-Id header."
+      return L10n.string(
+        "Daemon returned HTTP 409 without an X-Transmission-Session-Id header."
+      )
     case .httpError(let code, let message):
       if let message, !message.isEmpty {
-        return "HTTP \(code): \(message)"
+        return L10n.format("HTTP %lld: %@", code, message)
       }
-      return "Unexpected HTTP status \(code)."
+      return L10n.format("Unexpected HTTP status %lld.", code)
     case .rpcError(let result):
-      return "Transmission RPC error: \(result)"
+      return L10n.format("Transmission RPC error: %@", result)
     case .decodingError(let detail):
-      return "Failed to parse RPC response: \(detail)"
+      return L10n.format("Failed to parse RPC response: %@", detail)
     case .networkError(let detail):
       return detail
     }

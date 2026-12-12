@@ -8,6 +8,10 @@ struct AddTorrentSheet: View {
     case magnetOrURL = "Magnet / URL"
 
     var id: String { rawValue }
+
+    var localizedTitle: String {
+      L10n.string(rawValue)
+    }
   }
 
   private enum FreeSpaceProbeState: Equatable {
@@ -25,6 +29,7 @@ struct AddTorrentSheet: View {
 
   @Environment(AppState.self) private var appState
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   @State private var mode: SourceMode = .torrentFile
   @State private var parsedMetadata: TorrentFileMetadata?
@@ -52,19 +57,21 @@ struct AddTorrentSheet: View {
           Text("Add Torrent")
             .font(.title3.weight(.semibold))
           let profile = appState.selectedProfile
-          Text("Target server: \(profile.name) (\(profile.displayAddress))")
+          Text(L10n.format("Target server: %@ (%@)", profile.name, profile.displayAddress))
             .font(.caption)
             .foregroundStyle(.secondary)
         }
         Spacer()
         Picker("Source", selection: $mode) {
           ForEach(SourceMode.allCases) { item in
-            Text(item.rawValue).tag(item)
+            Text(item.localizedTitle).tag(item)
           }
         }
         .pickerStyle(.segmented)
         .labelsHidden()
         .frame(width: 220)
+        .accessibilityLabel(L10n.string("Source"))
+        .accessibilityValue(mode.localizedTitle)
       }
 
       // Source content
@@ -96,10 +103,13 @@ struct AddTorrentSheet: View {
               .font(.caption.weight(.semibold))
               .foregroundStyle(.orange)
             Text(
-              "This torrent requires \(Formatters.bytes(warning.required)), but only "
-                + "\(Formatters.bytes(warning.available)) is available "
-                + "(\(Formatters.bytes(warning.shortfall)) short). You can still add it paused "
-                + "or for cross-seeding."
+              L10n.format(
+                "This torrent requires %@, but only %@ is available (%@ short). You can still "
+                  + "add it paused or for cross-seeding.",
+                Formatters.bytes(warning.required),
+                Formatters.bytes(warning.available),
+                Formatters.bytes(warning.shortfall)
+              )
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -189,7 +199,11 @@ struct AddTorrentSheet: View {
                 Text(Formatters.bytes(meta.totalSize))
                   .monospacedDigit()
                 Text("·")
-                Text("\(meta.fileCount) \(meta.fileCount == 1 ? "file" : "files")")
+                let fileCountText =
+                  meta.fileCount == 1
+                  ? L10n.format("%lld file", meta.fileCount)
+                  : L10n.format("%lld files", meta.fileCount)
+                Text(fileCountText)
                   .monospacedDigit()
 
                 if let host = meta.trackerHost {
@@ -206,7 +220,7 @@ struct AddTorrentSheet: View {
             HStack(spacing: 4) {
               Image(systemName: meta.isPrivate ? "lock.fill" : "globe")
                 .font(.system(size: 9.5))
-              Text(meta.isPrivate ? "Private" : "Public")
+              Text(meta.isPrivate ? L10n.string("Private") : L10n.string("Public"))
                 .font(.caption2.weight(.semibold))
             }
             .padding(.horizontal, 7)
@@ -482,7 +496,7 @@ struct AddTorrentSheet: View {
     return VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
         Button {
-          withAnimation(.easeInOut(duration: 0.16)) {
+          withAnimation(MotionPolicy.disclosureAnimation(reduceMotion: reduceMotion)) {
             isFileListExpanded.toggle()
           }
         } label: {
@@ -490,12 +504,15 @@ struct AddTorrentSheet: View {
             Image(systemName: isFileListExpanded ? "chevron.down" : "chevron.right")
               .font(.system(size: 10, weight: .semibold))
               .frame(width: 12)
-            Text("Files (\(selectedFileIndices.count)/\(meta.files.count))")
+            Text(L10n.format("Files (%lld/%lld)", selectedFileIndices.count, meta.files.count))
               .font(.caption.weight(.semibold))
           }
           .foregroundStyle(.primary)
         }
         .buttonStyle(.plain)
+        .accessibilityValue(
+          isFileListExpanded ? L10n.string("Expanded") : L10n.string("Collapsed")
+        )
 
         Spacer()
 
@@ -612,7 +629,7 @@ struct AddTorrentSheet: View {
       HStack(spacing: 4) {
         Image(systemName: isInsufficient ? "exclamationmark.triangle.fill" : "internaldrive")
           .font(.system(size: 10))
-        Text("\(Formatters.bytes(space.sizeBytes)) available")
+        Text(L10n.format("%@ available", Formatters.bytes(space.sizeBytes)))
           .font(.caption.weight(.medium).monospacedDigit())
       }
       .foregroundStyle(isInsufficient ? Color.orange : Color.secondary)
@@ -625,16 +642,20 @@ struct AddTorrentSheet: View {
           .font(.caption2)
       }
       .foregroundStyle(.tertiary)
-      .help("Could not query free disk space for \(effectiveDownloadDir): \(detail)")
+      .help(L10n.format("Could not query free disk space for %@: %@", effectiveDownloadDir, detail))
     }
   }
 
   private func freeSpaceTooltip(for space: FreeSpaceResult) -> String {
     if let total = space.totalSize {
-      return
-        "\(Formatters.bytes(space.sizeBytes)) free of \(Formatters.bytes(total)) on \(space.path)"
+      return L10n.format(
+        "%@ free of %@ on %@",
+        Formatters.bytes(space.sizeBytes),
+        Formatters.bytes(total),
+        space.path
+      )
     }
-    return "\(Formatters.bytes(space.sizeBytes)) available on \(space.path)"
+    return L10n.format("%@ available on %@", Formatters.bytes(space.sizeBytes), space.path)
   }
 
   private func queryFreeSpace(for key: FreeSpaceQueryKey) async {
@@ -659,7 +680,9 @@ struct AddTorrentSheet: View {
       if result.hasKnownFreeSpace {
         freeSpaceState = .loaded(result)
       } else {
-        freeSpaceState = .unavailable("Daemon reported unknown free space for \(key.path).")
+        freeSpaceState = .unavailable(
+          L10n.format("Daemon reported unknown free space for %@.", key.path)
+        )
       }
     } catch {
       guard !Task.isCancelled else { return }
@@ -695,7 +718,7 @@ struct AddTorrentSheet: View {
     panel.canChooseFiles = true
     panel.canChooseDirectories = false
     panel.allowsMultipleSelection = false
-    panel.prompt = "Select Torrent"
+    panel.prompt = L10n.string("Select Torrent")
     if let torrentType = UTType(filenameExtension: "torrent") {
       panel.allowedContentTypes = [torrentType]
     }
@@ -711,7 +734,7 @@ struct AddTorrentSheet: View {
     panel.canChooseDirectories = true
     panel.allowsMultipleSelection = false
     panel.canCreateDirectories = true
-    panel.prompt = "Choose Folder"
+    panel.prompt = L10n.string("Choose Folder")
     if !downloadDir.isEmpty {
       panel.directoryURL = URL(fileURLWithPath: downloadDir)
     }
@@ -853,6 +876,11 @@ private struct TorrentFileTreeNodeRows: View {
               .frame(width: 12, height: 14)
           }
           .buttonStyle(.plain)
+          .accessibilityLabel(
+            isExpanded
+              ? L10n.format("Collapse %@", node.name)
+              : L10n.format("Expand %@", node.name)
+          )
         } else {
           Spacer()
             .frame(width: 12)
@@ -869,6 +897,13 @@ private struct TorrentFileTreeNodeRows: View {
             .foregroundStyle(selectionState == .none ? Color.secondary : Color.accentColor)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(node.name)
+        .accessibilityValue(
+          selectionState == .all
+            ? L10n.string("Selected")
+            : (selectionState == .some
+              ? L10n.string("Partially selected") : L10n.string("Unselected"))
+        )
 
         Image(systemName: node.isDirectory ? "folder.fill" : "doc")
           .font(.system(size: 11))

@@ -61,6 +61,14 @@ struct MenuBarView: View {
         Circle()
           .fill(statusColor)
           .frame(width: 8, height: 8)
+          .accessibilityLabel(L10n.string("Connection Status"))
+          .accessibilityValue(
+            AccessibilityFormatter.connectionStatusValue(
+              isActiveProfile: true,
+              isConnected: appState.connectionState.isConnected,
+              isConnecting: appState.connectionState == .connecting
+            )
+          )
 
         VStack(alignment: .leading, spacing: 1) {
           Text("PurePT")
@@ -84,7 +92,7 @@ struct MenuBarView: View {
             title: "Upload",
             speed: Formatters.compactSpeed(appState.totalUploadSpeed),
             capLabel: appState.sessionConfig?.effectiveUploadCapKBps.map {
-              "Cap \(Formatters.speedLimitKBps($0))"
+              L10n.format("Cap %@", Formatters.speedLimitKBps($0))
             },
             symbol: "arrow.up",
             tint: ThroughputPalette.upload(for: colorScheme),
@@ -95,7 +103,7 @@ struct MenuBarView: View {
             title: "Download",
             speed: Formatters.compactSpeed(appState.totalDownloadSpeed),
             capLabel: appState.sessionConfig?.effectiveDownloadCapKBps.map {
-              "Cap \(Formatters.speedLimitKBps($0))"
+              L10n.format("Cap %@", Formatters.speedLimitKBps($0))
             },
             symbol: "arrow.down",
             tint: ThroughputPalette.download(for: colorScheme),
@@ -160,7 +168,7 @@ struct MenuBarView: View {
         }
       } else {
         VStack(alignment: .leading, spacing: 8) {
-          Text(appState.connectionState.errorMessage ?? "Connecting to daemon...")
+          Text(appState.connectionState.errorMessage ?? L10n.string("Connecting to daemon..."))
             .font(.caption)
             .foregroundStyle(.secondary)
             .lineLimit(3)
@@ -235,11 +243,11 @@ struct MenuBarView: View {
   private var statusSubtitle: String {
     switch appState.connectionState {
     case .connected:
-      return "\(appState.selectedProfile.name) · Connected"
+      return L10n.format("%@ · Connected", appState.selectedProfile.name)
     case .connecting:
-      return "\(appState.selectedProfile.name) · Connecting..."
+      return L10n.format("%@ · Connecting...", appState.selectedProfile.name)
     case .disconnected:
-      return "\(appState.selectedProfile.name) · Disconnected"
+      return L10n.format("%@ · Disconnected", appState.selectedProfile.name)
     }
   }
 
@@ -260,7 +268,8 @@ struct MenuBarView: View {
       HStack(spacing: 3) {
         Image(systemName: safe ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
           .font(.system(size: 10))
-        Text(safe ? "PT Safe" : "Warning")
+          .accessibilityHidden(true)
+        Text(safe ? L10n.string("PT Safe") : L10n.string("Warning"))
           .font(.system(size: 10, weight: .semibold))
       }
       .padding(.horizontal, 6)
@@ -268,6 +277,11 @@ struct MenuBarView: View {
       .background(Capsule().fill(fill))
       .overlay(Capsule().strokeBorder(border, lineWidth: 0.5))
       .foregroundStyle(foreground)
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(L10n.string("Private Tracker Safety Guard"))
+      .accessibilityValue(
+        AccessibilityFormatter.ptSafetyValue(isConnected: true, isPTSafe: safe)
+      )
     }
   }
 
@@ -290,8 +304,11 @@ struct MenuBarView: View {
         Image(systemName: isEnabled ? "tortoise.fill" : "tortoise")
           .font(.system(size: 12, weight: .semibold))
         VStack(alignment: .leading, spacing: 1) {
-          Text(isEnabled ? "Turtle Mode Active" : "Turtle Mode (Alt-Speed)")
-            .font(.system(size: 11.5, weight: .semibold))
+          Text(
+            isEnabled
+              ? L10n.string("Turtle Mode Active") : L10n.string("Turtle Mode (Alt-Speed)")
+          )
+          .font(.system(size: 11.5, weight: .semibold))
           if let altCapsSubtitle {
             Text(altCapsSubtitle)
               .font(.caption2.monospacedDigit())
@@ -299,7 +316,7 @@ struct MenuBarView: View {
           }
         }
         Spacer()
-        Text(isEnabled ? "ON" : "OFF")
+        Text(isEnabled ? L10n.string("ON") : L10n.string("OFF"))
           .font(.system(size: 10, weight: .bold))
           .padding(.horizontal, 6)
           .padding(.vertical, 2)
@@ -317,6 +334,8 @@ struct MenuBarView: View {
     }
     .buttonStyle(.plain)
     .disabled(appState.isUpdatingGlobalBandwidth)
+    .accessibilityLabel(L10n.string("Turtle Mode"))
+    .accessibilityValue(isEnabled ? L10n.string("Enabled") : L10n.string("Disabled"))
   }
 
   private func speedCard(
@@ -333,7 +352,7 @@ struct MenuBarView: View {
         Image(systemName: symbol)
           .font(.system(size: 9.5, weight: .bold))
           .foregroundStyle(tint)
-        Text(title)
+        Text(L10n.string(title))
           .font(.caption2)
           .foregroundStyle(.secondary)
       }
@@ -368,7 +387,7 @@ struct MenuBarView: View {
 
   private func statItem(label: String, value: String, tint: Color = .primary) -> some View {
     HStack(spacing: 4) {
-      Text(label)
+      Text(L10n.string(label))
         .font(.caption)
         .foregroundStyle(.secondary)
       Text(value)
@@ -433,7 +452,7 @@ struct MenuBarView: View {
           .font(.system(size: 12))
           .foregroundStyle(.secondary)
           .frame(width: 16)
-        Text(title)
+        Text(L10n.string(title))
           .font(.system(size: 12.5))
         Spacer()
         if let shortcut {

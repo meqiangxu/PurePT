@@ -68,6 +68,8 @@ struct TorrentInspectorView: View {
         .labelsHidden()
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
+        .accessibilityLabel(L10n.string("Inspector Section"))
+        .accessibilityValue(tabTitle(selectedTab, for: torrent))
 
         Divider()
 
@@ -119,14 +121,14 @@ struct TorrentInspectorView: View {
 
   private func tabTitle(_ tab: InspectorTab, for torrent: Torrent) -> String {
     switch tab {
-    case .overview: return "Info"
-    case .trackers: return "Trackers (\(torrent.trackerStats.count))"
+    case .overview: return L10n.string("Info")
+    case .trackers: return L10n.format("Trackers (%lld)", torrent.trackerStats.count)
     case .files:
       if appState.isLoadingSelectedTorrentFiles && torrent.files.isEmpty {
-        return "Files"
+        return L10n.string("Files")
       }
-      return "Files (\(torrent.files.count))"
-    case .peers: return "Peers (\(torrent.peersConnected))"
+      return L10n.format("Files (%lld)", torrent.files.count)
+    case .peers: return L10n.format("Peers (%lld)", torrent.peersConnected)
     }
   }
 
@@ -165,7 +167,7 @@ struct TorrentInspectorView: View {
           Task { await appState.toggleStartPause(for: torrent) }
         } label: {
           Label(
-            torrent.status.isPaused ? "Resume" : "Pause",
+            torrent.status.isPaused ? L10n.string("Resume") : L10n.string("Pause"),
             systemImage: torrent.status.isPaused ? "play.fill" : "pause.fill"
           )
           .font(.caption)
@@ -302,6 +304,7 @@ struct TorrentInspectorView: View {
           }
           .buttonStyle(.plain)
           .help("Copy Save Path")
+          .accessibilityLabel(L10n.string("Copy Save Path"))
 
           if appState.selectedProfile.isLocal && !torrent.downloadDir.isEmpty {
             Button {
@@ -318,6 +321,7 @@ struct TorrentInspectorView: View {
             }
             .buttonStyle(.plain)
             .help("Reveal in Finder")
+            .accessibilityLabel(L10n.string("Reveal in Finder"))
           }
         }
 
@@ -362,6 +366,8 @@ struct TorrentInspectorView: View {
                 .font(.caption2)
             }
             .buttonStyle(.plain)
+            .help("Copy Info Hash")
+            .accessibilityLabel(L10n.string("Copy Info Hash"))
           }
         }
       }
@@ -408,8 +414,11 @@ struct TorrentInspectorView: View {
       HStack {
         if samples.count >= 2 {
           Text(
-            "Peak ↑ \(Formatters.compactSpeed(peakUpload))"
-              + " · ↓ \(Formatters.compactSpeed(peakDownload))"
+            L10n.format(
+              "Peak ↑ %@ · ↓ %@",
+              Formatters.compactSpeed(peakUpload),
+              Formatters.compactSpeed(peakDownload)
+            )
           )
           .font(.system(size: 10, weight: .medium).monospacedDigit())
           .foregroundStyle(.secondary)
@@ -459,7 +468,7 @@ struct TorrentInspectorView: View {
             HStack {
               TrackerMonogramPill(host: tracker.displayHost, compact: false)
               Spacer()
-              Text("Tier \(tracker.tier)")
+              Text(L10n.format("Tier %lld", tracker.tier))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 6)
@@ -512,9 +521,9 @@ struct TorrentInspectorView: View {
             }
 
             HStack {
-              Text("Last: \(Formatters.relativeDate(tracker.lastAnnounceTime))")
+              Text(L10n.format("Last: %@", Formatters.relativeDate(tracker.lastAnnounceTime)))
               Spacer()
-              Text("Next: \(Formatters.relativeDate(tracker.nextAnnounceTime))")
+              Text(L10n.format("Next: %@", Formatters.relativeDate(tracker.nextAnnounceTime)))
             }
             .font(.caption2)
             .foregroundStyle(.tertiary)
@@ -560,7 +569,7 @@ struct TorrentInspectorView: View {
       } else {
         VStack(alignment: .leading, spacing: 6) {
           HStack(spacing: 6) {
-            Text("\(wantedEntries.count) / \(entries.count) wanted")
+            Text(L10n.format("%lld / %lld wanted", wantedEntries.count, entries.count))
               .font(.caption.weight(.semibold).monospacedDigit())
             Spacer()
             Text("\(Formatters.compactBytes(wantedBytes)) / \(Formatters.compactBytes(totalBytes))")
@@ -634,8 +643,15 @@ struct TorrentInspectorView: View {
         .buttonStyle(.plain)
         .help(
           node.wantedState == .all
-            ? "Skip \(node.isDirectory ? "folder" : "file")"
-            : "Download \(node.isDirectory ? "folder" : "file")"
+            ? L10n.string(node.isDirectory ? "Skip folder" : "Skip file")
+            : L10n.string(node.isDirectory ? "Download folder" : "Download file")
+        )
+        .accessibilityLabel(node.name)
+        .accessibilityValue(
+          AccessibilityFormatter.fileSelectionStateValue(
+            wantedCount: node.wantedFileCount,
+            totalCount: node.totalFileCount
+          )
         )
 
         Image(systemName: node.isDirectory ? "folder.fill" : node.fileCategory.symbolName)
@@ -717,7 +733,9 @@ struct TorrentInspectorView: View {
     }
     .menuStyle(.borderlessButton)
     .fixedSize()
-    .help("Priority: \(node.priorityState.label)")
+    .help(L10n.format("Priority: %@", node.priorityState.label))
+    .accessibilityLabel(L10n.string("File Priority"))
+    .accessibilityValue(node.priorityState.label)
   }
 
   private func fileCheckboxSymbol(for state: TorrentFileSelectionState) -> String {
@@ -761,8 +779,12 @@ struct TorrentInspectorView: View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
         Text(
-          "\(torrent.peersConnected) connected · "
-            + "↓\(torrent.peersSendingToUs) · ↑\(torrent.peersGettingFromUs)"
+          L10n.format(
+            "%lld connected · ↓%lld · ↑%lld",
+            torrent.peersConnected,
+            torrent.peersSendingToUs,
+            torrent.peersGettingFromUs
+          )
         )
         .font(.caption.monospacedDigit())
         .foregroundStyle(.secondary)
@@ -776,12 +798,15 @@ struct TorrentInspectorView: View {
         .buttonStyle(.bordered)
         .controlSize(.mini)
         .help("Refresh peer list")
+        .accessibilityLabel(L10n.string("Refresh peer list"))
       }
 
       if torrent.peers.isEmpty {
         VStack(spacing: 6) {
           Text(
-            torrent.peersConnected == 0 ? "No active peers connected" : "Loading peer details..."
+            torrent.peersConnected == 0
+              ? L10n.string("No active peers connected")
+              : L10n.string("Loading peer details...")
           )
           .font(.callout)
           .foregroundStyle(.secondary)
@@ -870,9 +895,9 @@ struct TorrentInspectorView: View {
       VStack(alignment: .leading, spacing: 8) {
         HStack {
           VStack(alignment: .leading, spacing: 2) {
-            Text("\(selected.count) Torrents Selected")
+            Text(L10n.format("%lld Torrents Selected", selected.count))
               .font(.system(size: 14, weight: .semibold))
-            Text("\(Formatters.bytes(totalSize)) combined")
+            Text(L10n.format("%@ combined", Formatters.bytes(totalSize)))
               .font(.caption.monospacedDigit())
               .foregroundStyle(.secondary)
           }
@@ -992,23 +1017,23 @@ struct TorrentInspectorView: View {
 
             HStack(spacing: 6) {
               if seedingCount > 0 {
-                batchBadge("\(seedingCount) Seeding", tint: .green)
+                batchBadge(L10n.format("%lld Seeding", seedingCount), tint: .green)
               }
               if downloadingCount > 0 {
-                batchBadge("\(downloadingCount) Active DL", tint: .blue)
+                batchBadge(L10n.format("%lld Active DL", downloadingCount), tint: .blue)
               }
               if pausedCount > 0 {
-                batchBadge("\(pausedCount) Paused", tint: .secondary)
+                batchBadge(L10n.format("%lld Paused", pausedCount), tint: .secondary)
               }
             }
 
             if protectedCount > 0 || errorCount > 0 {
               HStack(spacing: 6) {
                 if protectedCount > 0 {
-                  batchBadge("\(protectedCount) H&R Protected", tint: .orange)
+                  batchBadge(L10n.format("%lld H&R Protected", protectedCount), tint: .orange)
                 }
                 if errorCount > 0 {
-                  batchBadge("\(errorCount) Errors", tint: .red)
+                  batchBadge(L10n.format("%lld Errors", errorCount), tint: .red)
                 }
               }
             }
@@ -1024,7 +1049,7 @@ struct TorrentInspectorView: View {
 
           if !trackerHosts.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-              Text("Trackers (\(trackerHosts.count))")
+              Text(L10n.format("Trackers (%lld)", trackerHosts.count))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
@@ -1046,7 +1071,7 @@ struct TorrentInspectorView: View {
               }
 
               if trackerHosts.count > 8 {
-                Text("+\(trackerHosts.count - 8) more trackers")
+                Text(L10n.format("+%lld more trackers", trackerHosts.count - 8))
                   .font(.caption2)
                   .foregroundStyle(.tertiary)
               }
@@ -1080,7 +1105,7 @@ struct TorrentInspectorView: View {
             }
 
             if selected.count > 10 {
-              Text("+\(selected.count - 10) more torrents")
+              Text(L10n.format("+%lld more torrents", selected.count - 10))
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
             }
@@ -1134,7 +1159,7 @@ struct TorrentInspectorView: View {
               let membership = appState.labelMembership(label, in: targets)
               TorrentLabelChip(
                 label: label,
-                suffix: membership == .partial ? "(partial)" : nil,
+                suffix: membership == .partial ? L10n.string("(partial)") : nil,
                 compact: false,
                 onRemove: appState.supportsLabels
                   ? {
@@ -1158,7 +1183,7 @@ struct TorrentInspectorView: View {
           .font(.caption.weight(.semibold))
           .foregroundStyle(.secondary)
         Spacer()
-        Text("Queue #\(torrent.queuePosition + 1)")
+        Text(L10n.format("Queue #%lld", torrent.queuePosition + 1))
           .font(.caption2.weight(.semibold).monospacedDigit())
           .foregroundStyle(.secondary)
           .padding(.horizontal, 6)
@@ -1199,13 +1224,19 @@ struct TorrentInspectorView: View {
       .labelsHidden()
       .controlSize(.small)
       .disabled(isSavingBandwidth)
+      .accessibilityLabel(L10n.string("Bandwidth Priority"))
+      .accessibilityValue(draftBandwidthPriority.label)
       .onChange(of: draftBandwidthPriority) { _, newPriority in
         guard newPriority != torrent.bandwidthPriority else { return }
         Task {
           await saveBandwidth(
             for: torrent,
             update: TorrentBandwidthUpdate(bandwidthPriority: newPriority),
-            successMessage: "Set priority to \(newPriority.label) for \(torrent.name)"
+            successMessage: L10n.format(
+              "Set priority to %@ for %@",
+              newPriority.label,
+              torrent.name
+            )
           )
         }
       }
@@ -1225,7 +1256,7 @@ struct TorrentInspectorView: View {
               await saveBandwidth(
                 for: torrent,
                 update: TorrentBandwidthUpdate(downloadLimited: false),
-                successMessage: "Removed download limit for \(torrent.name)"
+                successMessage: L10n.format("Removed download limit for %@", torrent.name)
               )
             }
           }
@@ -1280,7 +1311,7 @@ struct TorrentInspectorView: View {
               await saveBandwidth(
                 for: torrent,
                 update: TorrentBandwidthUpdate(uploadLimited: false),
-                successMessage: "Removed upload limit for \(torrent.name)"
+                successMessage: L10n.format("Removed upload limit for %@", torrent.name)
               )
             }
           }
@@ -1345,7 +1376,9 @@ struct TorrentInspectorView: View {
       Spacer()
       ForEach(TorrentQueueAction.allCases) { action in
         let helpText =
-          includeCountInHelp ? "\(action.label) (\(targets.count) torrents)" : action.label
+          includeCountInHelp
+          ? L10n.format("%@ (%lld torrents)", action.label, targets.count)
+          : action.label
         Button {
           Task { await appState.moveTorrentsInQueue(targets, action: action) }
         } label: {
@@ -1356,6 +1389,7 @@ struct TorrentInspectorView: View {
         .buttonStyle(.bordered)
         .controlSize(.mini)
         .help(helpText)
+        .accessibilityLabel(helpText)
       }
     }
   }
@@ -1402,7 +1436,7 @@ struct TorrentInspectorView: View {
 
   private func metricTile(title: String, value: String) -> some View {
     VStack(alignment: .leading, spacing: 3) {
-      Text(title)
+      Text(L10n.string(title))
         .font(.caption2)
         .foregroundStyle(.secondary)
       Text(value)
@@ -1416,7 +1450,7 @@ struct TorrentInspectorView: View {
 
   private func infoRow(label: String, value: String) -> some View {
     HStack {
-      Text(label)
+      Text(L10n.string(label))
         .font(.caption)
         .foregroundStyle(.secondary)
         .frame(width: 68, alignment: .leading)
@@ -1516,6 +1550,8 @@ struct TorrentInspectorView: View {
           .labelsHidden()
           .controlSize(.small)
           .disabled(isSavingSeedingLimits)
+          .accessibilityLabel(L10n.string("Ratio Stop Mode"))
+          .accessibilityValue(draftRatioMode.label)
           .onChange(of: draftRatioMode) { _, newMode in
             guard newMode != torrent.seedRatioMode else { return }
             let customRatio =
@@ -1584,6 +1620,8 @@ struct TorrentInspectorView: View {
           .labelsHidden()
           .controlSize(.small)
           .disabled(isSavingSeedingLimits)
+          .accessibilityLabel(L10n.string("Idle Stop Mode"))
+          .accessibilityValue(draftIdleMode.label)
           .onChange(of: draftIdleMode) { _, newMode in
             guard newMode != torrent.seedIdleMode else { return }
             let customMinutes =
@@ -1681,10 +1719,11 @@ struct TorrentInspectorView: View {
   {
     let label: String
     switch evaluation.status {
-    case .notApplicable: label = "No H&R Rule"
-    case .pendingCompletion: label = "Downloading"
-    case .protected: label = isPaused ? "H&R Paused" : "H&R Protected"
-    case .satisfied: label = "H&R Cleared"
+    case .notApplicable: label = L10n.string("No H&R Rule")
+    case .pendingCompletion: label = L10n.string("Downloading")
+    case .protected:
+      label = isPaused ? L10n.string("H&R Paused") : L10n.string("H&R Protected")
+    case .satisfied: label = L10n.string("H&R Cleared")
     }
     let tint = hitAndRunTint(for: evaluation, isPaused: isPaused)
 
@@ -1707,22 +1746,25 @@ struct TorrentInspectorView: View {
 
   private var globalRatioSummary: String {
     guard let config = appState.sessionConfig else {
-      return "Follows daemon global ratio setting"
+      return L10n.string("Follows daemon global ratio setting")
     }
     if config.seedRatioLimited {
-      return "Daemon global: Stop seeding at ratio \(Formatters.ratio(config.seedRatioLimit))"
+      return L10n.format(
+        "Daemon global: Stop seeding at ratio %@",
+        Formatters.ratio(config.seedRatioLimit)
+      )
     }
-    return "Daemon global: Unlimited"
+    return L10n.string("Daemon global: Unlimited")
   }
 
   private var globalIdleSummary: String {
     guard let config = appState.sessionConfig else {
-      return "Follows daemon global idle setting"
+      return L10n.string("Follows daemon global idle setting")
     }
     if config.idleSeedingLimitEnabled {
-      return "Daemon global: Stop after \(config.idleSeedingLimit) min idle"
+      return L10n.format("Daemon global: Stop after %lld min idle", config.idleSeedingLimit)
     }
-    return "Daemon global: Unlimited"
+    return L10n.string("Daemon global: Unlimited")
   }
 
   private func limitSyncKey(for torrent: Torrent) -> InspectorLimitSyncKey {
@@ -1792,8 +1834,11 @@ struct TorrentInspectorView: View {
       await saveBandwidth(
         for: torrent,
         update: TorrentBandwidthUpdate(downloadLimited: true, downloadLimit: value),
-        successMessage: "Set download limit to \(Formatters.speedLimitKBps(value)) for "
-          + "\(torrent.name)"
+        successMessage: L10n.format(
+          "Set download limit to %@ for %@",
+          Formatters.speedLimitKBps(value),
+          torrent.name
+        )
       )
     }
   }
@@ -1804,8 +1849,11 @@ struct TorrentInspectorView: View {
       await saveBandwidth(
         for: torrent,
         update: TorrentBandwidthUpdate(uploadLimited: true, uploadLimit: value),
-        successMessage:
-          "Set upload limit to \(Formatters.speedLimitKBps(value)) for \(torrent.name)"
+        successMessage: L10n.format(
+          "Set upload limit to %@ for %@",
+          Formatters.speedLimitKBps(value),
+          torrent.name
+        )
       )
     }
   }
@@ -1836,10 +1884,10 @@ struct TorrentInspectorView: View {
       label = tracker.announceStateLabel
       color = .secondary
     } else if tracker.lastAnnounceSucceeded {
-      label = "OK"
+      label = L10n.string("OK")
       color = .green
     } else {
-      label = "Error"
+      label = L10n.string("Error")
       color = .red
     }
 
@@ -1853,7 +1901,7 @@ struct TorrentInspectorView: View {
 
   private func trackerStatPill(label: String, value: String) -> some View {
     VStack(alignment: .leading, spacing: 1) {
-      Text(label)
+      Text(L10n.string(label))
         .font(.system(size: 9.5))
         .foregroundStyle(.tertiary)
       Text(value)
@@ -1872,9 +1920,13 @@ struct TorrentInspectorView: View {
     let isLowSpace = remaining > 0 && !space.hasSufficientSpace(for: remaining)
     let summaryText: String = {
       if let total = space.totalSize {
-        return "\(Formatters.bytes(space.sizeBytes)) available of \(Formatters.bytes(total))"
+        return L10n.format(
+          "%@ available of %@",
+          Formatters.bytes(space.sizeBytes),
+          Formatters.bytes(total)
+        )
       }
-      return "\(Formatters.bytes(space.sizeBytes)) available"
+      return L10n.format("%@ available", Formatters.bytes(space.sizeBytes))
     }()
 
     VStack(alignment: .leading, spacing: 2) {
@@ -1888,7 +1940,7 @@ struct TorrentInspectorView: View {
 
       if isLowSpace {
         let shortfall = space.shortfallBytes(for: remaining)
-        Text("\(Formatters.bytes(shortfall)) short for remaining download")
+        Text(L10n.format("%@ short for remaining download", Formatters.bytes(shortfall)))
           .font(.caption2.monospacedDigit())
           .foregroundStyle(.orange)
       }

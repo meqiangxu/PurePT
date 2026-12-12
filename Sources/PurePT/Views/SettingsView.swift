@@ -65,6 +65,7 @@ private struct ServersSettingsTab: View {
                     ? Color.accentColor : Color.secondary.opacity(0.3)
                 )
                 .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
               VStack(alignment: .leading, spacing: 1) {
                 Text(profile.name)
                   .font(.system(size: 12.5, weight: .medium))
@@ -75,6 +76,11 @@ private struct ServersSettingsTab: View {
               Spacer()
             }
             .tag(profile.id)
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(
+              profile.id == appState.selectedProfileID
+                ? L10n.string("Active") : L10n.string("Inactive")
+            )
           }
         }
         .listStyle(.inset)
@@ -96,6 +102,7 @@ private struct ServersSettingsTab: View {
           }
           .buttonStyle(.borderless)
           .help("Add Server Profile")
+          .accessibilityLabel(L10n.string("Add Server Profile"))
 
           Button {
             if let id = editingProfileID {
@@ -109,6 +116,7 @@ private struct ServersSettingsTab: View {
           .buttonStyle(.borderless)
           .disabled(appState.profiles.count <= 1)
           .help("Delete Selected Server Profile")
+          .accessibilityLabel(L10n.string("Delete Selected Server Profile"))
 
           Spacer()
         }
@@ -181,6 +189,8 @@ private struct ServersSettingsTab: View {
                         .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .help("Remove preset path")
+                    .accessibilityLabel(L10n.format("Remove preset %@", preset))
                   }
                   .padding(.horizontal, 8)
                   .padding(.vertical, 5)
@@ -232,7 +242,7 @@ private struct ServersSettingsTab: View {
             Button("Save Changes") {
               appState.updateProfile(draftProfile)
               testSucceeded = true
-              testStatusMessage = "Saved \(draftProfile.name)"
+              testStatusMessage = L10n.format("Saved %@", draftProfile.name)
             }
             .buttonStyle(.borderedProminent)
           }
@@ -271,11 +281,17 @@ private struct ServersSettingsTab: View {
     case .success(let config):
       testSucceeded = true
       let safety =
-        config.isPTSafe ? "PT Safe" : "Unsafe: \(config.unsafeProtocols.joined(separator: ", "))"
-      testStatusMessage = "Connected · Transmission \(config.version) · \(safety)"
+        config.isPTSafe
+        ? L10n.string("PT Safe")
+        : L10n.format("Unsafe: %@", config.unsafeProtocols.joined(separator: ", "))
+      testStatusMessage = L10n.format(
+        "Connected · Transmission %@ · %@",
+        config.version,
+        safety
+      )
     case .failure(let error):
       testSucceeded = false
-      testStatusMessage = error.errorDescription ?? "Connection failed."
+      testStatusMessage = error.errorDescription ?? L10n.string("Connection failed.")
     }
   }
 }
@@ -336,7 +352,7 @@ private struct BandwidthSettingsTab: View {
   }
 
   private var globalSpeedLimitsSection: some View {
-    Section("Global Speed Limits (\(appState.selectedProfile.name))") {
+    Section(L10n.format("Global Speed Limits (%@)", appState.selectedProfile.name)) {
       speedLimitToggleRow(
         title: "Limit global download speed",
         isOn: $speedLimitDownEnabled,
@@ -437,7 +453,7 @@ private struct BandwidthSettingsTab: View {
         scheduleDays.insert(day)
       }
     } label: {
-      Text(shortName)
+      Text(L10n.string(shortName))
         .font(.caption.weight(.semibold))
         .frame(maxWidth: .infinity)
         .padding(.vertical, 5)
@@ -452,6 +468,9 @@ private struct BandwidthSettingsTab: View {
         .foregroundStyle(labelColor)
     }
     .buttonStyle(.plain)
+    .accessibilityLabel(L10n.string(shortName))
+    .accessibilityValue(selected ? L10n.string("Selected") : L10n.string("Unselected"))
+    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
   private func applyActionsSection(for config: SessionConfig) -> some View {
@@ -495,7 +514,7 @@ private struct BandwidthSettingsTab: View {
     text: Binding<String>
   ) -> some View {
     HStack(spacing: 10) {
-      Toggle(title, isOn: isOn)
+      Toggle(L10n.string(title), isOn: isOn)
       Spacer()
       TextField("KB/s", text: text)
         .textFieldStyle(.roundedBorder)
@@ -510,7 +529,7 @@ private struct BandwidthSettingsTab: View {
 
   private func speedLimitFieldRow(title: String, text: Binding<String>) -> some View {
     HStack(spacing: 10) {
-      Text(title)
+      Text(L10n.string(title))
       Spacer()
       TextField("KB/s", text: text)
         .textFieldStyle(.roundedBorder)
@@ -523,9 +542,13 @@ private struct BandwidthSettingsTab: View {
   }
 
   private func activeCapsSummary(for config: SessionConfig) -> String {
-    let downCap = config.effectiveDownloadCapKBps.map(Formatters.speedLimitKBps) ?? "Unlimited"
-    let upCap = config.effectiveUploadCapKBps.map(Formatters.speedLimitKBps) ?? "Unlimited"
-    return "Active caps: ↓ \(downCap) · ↑ \(upCap)"
+    let downCap =
+      config.effectiveDownloadCapKBps.map(Formatters.speedLimitKBps)
+      ?? L10n.string("Unlimited")
+    let upCap =
+      config.effectiveUploadCapKBps.map(Formatters.speedLimitKBps)
+      ?? L10n.string("Unlimited")
+    return L10n.format("Active caps: ↓ %@ · ↑ %@", downCap, upCap)
   }
 
   private func timePickerRow(hour: Binding<Int>, minute: Binding<Int>) -> some View {
@@ -538,9 +561,11 @@ private struct BandwidthSettingsTab: View {
       }
       .labelsHidden()
       .frame(width: 64)
+      .accessibilityLabel(L10n.string("Hour"))
 
       Text(":")
         .font(.callout.monospacedDigit())
+        .accessibilityHidden(true)
 
       Picker("Minute", selection: minute) {
         ForEach(availableMinutes, id: \.self) { m in
@@ -549,6 +574,7 @@ private struct BandwidthSettingsTab: View {
       }
       .labelsHidden()
       .frame(width: 64)
+      .accessibilityLabel(L10n.string("Minute"))
     }
   }
 
@@ -628,7 +654,7 @@ private struct BandwidthSettingsTab: View {
     )
     _ = await appState.updateGlobalBandwidth(
       update,
-      successMessage: "Saved global bandwidth and Turtle Mode settings"
+      successMessage: L10n.string("Saved global bandwidth and Turtle Mode settings")
     )
   }
 
@@ -829,6 +855,7 @@ private struct PTSafetySettingsTab: View {
                 }
                 .buttonStyle(.plain)
                 .help("Remove tracker override")
+                .accessibilityLabel(L10n.format("Remove override for %@", item.trackerHost))
               }
             }
           }
@@ -891,7 +918,10 @@ private struct PTSafetySettingsTab: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
               }
-              Button(editingOverrideID == nil ? "Add Override" : "Save Override") {
+              Button(
+                editingOverrideID == nil
+                  ? L10n.string("Add Override") : L10n.string("Save Override")
+              ) {
                 saveTrackerOverride()
               }
               .buttonStyle(.borderedProminent)
@@ -903,7 +933,7 @@ private struct PTSafetySettingsTab: View {
         }
       }
 
-      Section("Live Daemon Status (\(appState.selectedProfile.name))") {
+      Section(L10n.format("Live Daemon Status (%@)", appState.selectedProfile.name)) {
         if let config = appState.sessionConfig {
           protocolRow(title: "DHT (dht-enabled)", enabled: config.dhtEnabled)
           protocolRow(title: "PEX (pex-enabled)", enabled: config.pexEnabled)
@@ -919,7 +949,10 @@ private struct PTSafetySettingsTab: View {
               .foregroundStyle(.green)
             } else {
               Label(
-                "Warning: \(config.unsafeProtocols.joined(separator: ", ")) currently enabled!",
+                L10n.format(
+                  "Warning: %@ currently enabled!",
+                  config.unsafeProtocols.joined(separator: ", ")
+                ),
                 systemImage: "exclamationmark.shield.fill"
               )
               .font(.caption)
@@ -948,8 +981,11 @@ private struct PTSafetySettingsTab: View {
             VStack(alignment: .leading, spacing: 3) {
               Text("Listening Port (peer-port)")
               Text(
-                "Forward TCP/UDP port \(config.peerPort) on your router so private trackers mark "
-                  + "your client as Connectable: Yes."
+                L10n.format(
+                  "Forward TCP/UDP port %lld on your router so private trackers mark your client "
+                    + "as Connectable: Yes.",
+                  config.peerPort
+                )
               )
               .font(.caption)
               .foregroundStyle(.secondary)
@@ -972,7 +1008,7 @@ private struct PTSafetySettingsTab: View {
           }
 
           if case .failed(let reason) = appState.portReachability {
-            Text("Port check error: \(reason)")
+            Text(L10n.format("Port check error: %@", reason))
               .font(.caption)
               .foregroundStyle(.secondary)
           }
@@ -1112,20 +1148,21 @@ private struct PTSafetySettingsTab: View {
   }
 
   private func hoursPresetLabel(_ hours: Double, markDefault: Bool = true) -> String {
-    if hours <= 0 { return "Off" }
+    if hours <= 0 { return L10n.string("Off") }
     if abs(hours - 72) < 0.001 {
-      return markDefault ? "72 hours (Default)" : "72 hours (3d)"
+      return markDefault
+        ? L10n.string("72 hours (Default)") : L10n.string("72 hours (3d)")
     }
-    if abs(hours - 120) < 0.001 { return "120 hours (5d)" }
-    if abs(hours - 168) < 0.001 { return "168 hours (7d)" }
-    if abs(hours - 336) < 0.001 { return "336 hours (14d)" }
-    return "\(formatHoursInput(hours)) hours"
+    if abs(hours - 120) < 0.001 { return L10n.string("120 hours (5d)") }
+    if abs(hours - 168) < 0.001 { return L10n.string("168 hours (7d)") }
+    if abs(hours - 336) < 0.001 { return L10n.string("336 hours (14d)") }
+    return L10n.format("%@ hours", formatHoursInput(hours))
   }
 
   private func ratioPresetLabel(_ ratio: Double, markDefault: Bool = true) -> String {
-    if ratio <= 0 { return "Off" }
+    if ratio <= 0 { return L10n.string("Off") }
     if abs(ratio - 1.0) < 0.001 {
-      return markDefault ? "1.00 (Default)" : "1.00"
+      return markDefault ? L10n.string("1.00 (Default)") : "1.00"
     }
     return Formatters.ratio(ratio)
   }
@@ -1164,9 +1201,9 @@ private struct PTSafetySettingsTab: View {
 
   private func protocolRow(title: String, enabled: Bool) -> some View {
     HStack {
-      Text(title)
+      Text(L10n.string(title))
       Spacer()
-      Text(enabled ? "Enabled (Risk)" : "Disabled (Safe)")
+      Text(enabled ? L10n.string("Enabled (Risk)") : L10n.string("Disabled (Safe)"))
         .font(.caption.weight(.semibold))
         .foregroundStyle(enabled ? .orange : .green)
     }
@@ -1203,7 +1240,9 @@ private struct GeneralSettingsTab: View {
         Picker("Refresh Interval", selection: $state.pollingInterval) {
           ForEach(intervals, id: \.self) { value in
             Text(
-              value == 1.5 ? "1.5 seconds (Default)" : "\(String(format: "%.1f", value)) seconds"
+              value == 1.5
+                ? L10n.string("1.5 seconds (Default)")
+                : L10n.format("%@ seconds", String(format: "%.1f", value))
             )
             .tag(value)
           }
@@ -1440,7 +1479,7 @@ private struct GeneralSettingsTab: View {
   private var watchFolderStatusRow: some View {
     switch appState.watchFolderStatus {
     case .watching(let path):
-      Label("Watching \(path)", systemImage: "checkmark.circle.fill")
+      Label(L10n.format("Watching %@", path), systemImage: "checkmark.circle.fill")
         .font(.caption)
         .foregroundStyle(.green)
         .lineLimit(2)
@@ -1509,7 +1548,7 @@ private struct GeneralSettingsTab: View {
     panel.canChooseDirectories = true
     panel.allowsMultipleSelection = false
     panel.canCreateDirectories = true
-    panel.prompt = "Watch Folder"
+    panel.prompt = L10n.string("Watch Folder")
     if let existingURL = appState.watchFolderSettings.resolvedFolderURL {
       panel.directoryURL = existingURL
     }
@@ -1524,7 +1563,7 @@ private struct GeneralSettingsTab: View {
     panel.canChooseDirectories = true
     panel.allowsMultipleSelection = false
     panel.canCreateDirectories = true
-    panel.prompt = "Choose Folder"
+    panel.prompt = L10n.string("Choose Folder")
     if let existing = appState.watchFolderSettings.trimmedAutoAddDownloadDir {
       panel.directoryURL = URL(fileURLWithPath: existing)
     }

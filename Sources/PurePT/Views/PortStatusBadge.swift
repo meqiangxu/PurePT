@@ -30,13 +30,17 @@ struct PortStatusBadge: View {
     )
     .foregroundStyle(foregroundColor)
     .help(tooltipText)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(L10n.string("Port Reachability"))
+    .accessibilityValue(labelText)
+    .accessibilityHint(tooltipText)
   }
 
   private var portLabel: String {
     if let peerPort {
-      return "Port \(peerPort)"
+      return L10n.format("Port %lld", peerPort)
     }
-    return "Peer Port"
+    return L10n.string("Peer Port")
   }
 
   private var symbolName: String {
@@ -57,15 +61,15 @@ struct PortStatusBadge: View {
   private var labelText: String {
     switch reachability {
     case .open:
-      return "\(portLabel) · Open"
+      return L10n.format("%@ · Open", portLabel)
     case .closed:
-      return "\(portLabel) · Closed"
+      return L10n.format("%@ · Closed", portLabel)
     case .testing:
-      return "\(portLabel) · Testing…"
+      return L10n.format("%@ · Testing…", portLabel)
     case .unknown:
-      return "\(portLabel) · Untested"
+      return L10n.format("%@ · Untested", portLabel)
     case .failed:
-      return "\(portLabel) · Check Failed"
+      return L10n.format("%@ · Check Failed", portLabel)
     }
   }
 
@@ -103,32 +107,44 @@ struct PortStatusBadge: View {
   }
 
   private var tooltipText: String {
-    let targetPort = peerPort.map { "incoming peer port \($0)" } ?? "the incoming peer port"
-    let capitalizedPort = peerPort.map { "Incoming peer port \($0)" } ?? "Incoming peer port"
-    let routerPort = peerPort.map { "TCP/UDP port \($0)" } ?? "your configured TCP/UDP peer port"
+    let targetPort =
+      peerPort.map { L10n.format("incoming peer port %lld", $0) }
+      ?? L10n.string("the incoming peer port")
+    let capitalizedPort =
+      peerPort.map { L10n.format("Incoming peer port %lld", $0) }
+      ?? L10n.string("Incoming peer port")
+    let routerPort =
+      peerPort.map { L10n.format("TCP/UDP port %lld", $0) }
+      ?? L10n.string("your configured TCP/UDP peer port")
     let base: String
     switch reachability {
     case .open:
-      base =
-        "\(capitalizedPort) is reachable from the internet (Connectable: Yes). "
-        + "Remote peers can connect directly to help build seeding ratio."
+      base = L10n.format(
+        "%@ is reachable from the internet (Connectable: Yes). Remote peers can connect directly "
+          + "to help build seeding ratio.",
+        capitalizedPort
+      )
     case .closed:
-      base =
-        "\(capitalizedPort) is unreachable from outside (Connectable: No). "
-        + "Forward \(routerPort) on your router, enable UPnP/NAT-PMP, or check for "
-        + "double-NAT / CGNAT."
+      base = L10n.format(
+        "%@ is unreachable from outside (Connectable: No). Forward %@ on your router, enable "
+          + "UPnP/NAT-PMP, or check for double-NAT / CGNAT.",
+        capitalizedPort,
+        routerPort
+      )
     case .testing:
-      base = "Testing external reachability of \(targetPort)…"
+      base = L10n.format("Testing external reachability of %@…", targetPort)
     case .unknown:
-      base =
-        "External reachability of \(targetPort) has not been verified yet. "
-        + "PurePT checks automatically on connect, or click Test Port to check now."
+      base = L10n.format(
+        "External reachability of %@ has not been verified yet. PurePT checks automatically on "
+          + "connect, or click Test Port to check now.",
+        targetPort
+      )
     case .failed(let reason):
-      base = "Could not verify reachability of \(targetPort): \(reason)"
+      base = L10n.format("Could not verify reachability of %@: %@", targetPort, reason)
     }
 
     guard let lastTestedAt else { return base }
     let timestamp = Formatters.absoluteDate(lastTestedAt.timeIntervalSince1970)
-    return "\(base)\nLast checked: \(timestamp)"
+    return L10n.format("%@\nLast checked: %@", base, timestamp)
   }
 }

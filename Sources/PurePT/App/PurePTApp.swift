@@ -56,7 +56,11 @@ struct PurePTApp: App {
       }
 
       CommandGroup(after: .sidebar) {
-        Button(appState.isInspectorPresented ? "Hide Inspector" : "Show Inspector") {
+        Button(
+          appState.isInspectorPresented
+            ? L10n.string("Hide Inspector")
+            : L10n.string("Show Inspector")
+        ) {
           appState.isInspectorPresented.toggle()
         }
         .keyboardShortcut("i", modifiers: .command)
@@ -111,7 +115,11 @@ struct PurePTApp: App {
         let hasSelection = !selected.isEmpty
         let allSelectedPaused = hasSelection && selected.allSatisfy { $0.status.isPaused }
 
-        Button(allSelectedPaused ? "Resume Selected" : "Pause Selected") {
+        Button(
+          allSelectedPaused
+            ? L10n.string("Resume Selected")
+            : L10n.string("Pause Selected")
+        ) {
           Task { await appState.toggleStartPauseSelected() }
         }
         .keyboardShortcut("p", modifiers: .command)
@@ -191,7 +199,8 @@ struct PurePTApp: App {
 
         Button(
           appState.isTurtleModeEnabled
-            ? "Disable Turtle Mode (Alt-Speed)" : "Enable Turtle Mode (Alt-Speed)"
+            ? L10n.string("Disable Turtle Mode (Alt-Speed)")
+            : L10n.string("Enable Turtle Mode (Alt-Speed)")
         ) {
           Task { await appState.toggleTurtleMode() }
         }
