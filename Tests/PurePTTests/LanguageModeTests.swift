@@ -249,4 +249,72 @@ struct LanguageModeTests {
       ) == "立即生效于 PurePT 窗口；系统菜单栏项目将在下次启动时更新。"
     )
   }
+
+  @Test("SettingsTab entries keep distinct IDs, icons, and localized titles")
+  func settingsTabsHaveDistinctIconsAndLocalizedTitles() throws {
+    let tabs = SettingsTab.allCases
+    #expect(tabs == [.servers, .bandwidth, .ptSafety, .general])
+    #expect(tabs.count == 4)
+    #expect(Set(tabs.map(\.id)).count == 4)
+    #expect(Set(tabs.map(\.titleKey)).count == 4)
+    #expect(Set(tabs.map(\.symbolName)).count == 4)
+    #expect(
+      tabs.map(\.symbolName) == ["server.rack", "speedometer", "checkmark.shield", "gearshape"])
+
+    let englishTitles = tabs.map { $0.localizedTitle(for: .english) }
+    #expect(englishTitles == ["Servers", "Bandwidth", "PT Safety", "General"])
+    #expect(Set(englishTitles).count == 4)
+
+    let chineseTitles = tabs.map { $0.localizedTitle(for: .simplifiedChinese) }
+    #expect(chineseTitles == ["服务器", "带宽", "PT 合规", "通用"])
+    #expect(Set(chineseTitles).count == 4)
+
+    let systemTitles = tabs.map { $0.localizedTitle(for: .system) }
+    #expect(Set(systemTitles).count == 4)
+    #expect(systemTitles.allSatisfy { !$0.isEmpty })
+
+    let catalog = try #require(L10n.cachedCatalog())
+    for tab in tabs {
+      #expect(
+        catalog.localizedString(forKey: tab.titleKey, locale: "en")
+          == tab.localizedTitle(for: .english)
+      )
+      #expect(
+        catalog.localizedString(forKey: tab.titleKey, locale: "zh-Hans")
+          == tab.localizedTitle(for: .simplifiedChinese)
+      )
+    }
+  }
+
+  @Test("AppState preserves selectedSettingsTab across language changes")
+  @MainActor
+  func appStatePreservesSelectedSettingsTabAcrossLanguageChanges() throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let state = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      notificationDeliverer: NoopNotificationDeliverer(),
+      dockTileUpdater: NoopDockTileUpdater(),
+      credentialStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: MockLanguageApplier()
+    )
+
+    state.selectedSettingsTab = .general
+    for mode in [AppLanguageMode.simplifiedChinese, .english, .system] {
+      state.languageMode = mode
+      #expect(state.selectedSettingsTab == .general)
+    }
+
+    for tab in SettingsTab.allCases {
+      state.selectedSettingsTab = tab
+      state.languageMode = .simplifiedChinese
+      #expect(state.selectedSettingsTab == tab)
+      state.languageMode = .english
+      #expect(state.selectedSettingsTab == tab)
+    }
+  }
 }

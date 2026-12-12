@@ -6,41 +6,56 @@ struct SettingsView: View {
 
   var body: some View {
     @Bindable var state = appState
+    let languageMode = appState.languageMode
 
     TabView(selection: $state.selectedSettingsTab) {
-      ServersSettingsTab()
-        .id(appState.languageMode)
-        .environment(appState)
-        .tabItem {
-          Label("Servers", systemImage: "server.rack")
-        }
-        .tag(SettingsTab.servers)
+      settingsTabItem(.servers, languageMode: languageMode) {
+        ServersSettingsTab()
+      }
 
-      BandwidthSettingsTab()
-        .id(appState.languageMode)
-        .environment(appState)
-        .tabItem {
-          Label("Bandwidth", systemImage: "speedometer")
-        }
-        .tag(SettingsTab.bandwidth)
+      settingsTabItem(.bandwidth, languageMode: languageMode) {
+        BandwidthSettingsTab()
+      }
 
-      PTSafetySettingsTab()
-        .id(appState.languageMode)
-        .environment(appState)
-        .tabItem {
-          Label("PT Safety", systemImage: "checkmark.shield")
-        }
-        .tag(SettingsTab.ptSafety)
+      settingsTabItem(.ptSafety, languageMode: languageMode) {
+        PTSafetySettingsTab()
+      }
 
-      GeneralSettingsTab()
-        .id(appState.languageMode)
-        .environment(appState)
-        .tabItem {
-          Label("General", systemImage: "gearshape")
-        }
-        .tag(SettingsTab.general)
+      settingsTabItem(.general, languageMode: languageMode) {
+        GeneralSettingsTab()
+      }
     }
     .frame(width: 660, height: 580)
+  }
+
+  private func settingsTabItem<Content: View>(
+    _ tab: SettingsTab,
+    languageMode: AppLanguageMode,
+    @ViewBuilder content: @escaping () -> Content
+  ) -> some View {
+    LocalizedSettingsTabContent(languageMode: languageMode, content: content)
+      .environment(appState)
+      .tabItem {
+        Label(tab.localizedTitle(for: languageMode), systemImage: tab.symbolName)
+      }
+      .tag(tab)
+  }
+}
+
+/// Shields a Settings tab subtree from leaking `.id(languageMode)` to `TabView`.
+///
+/// Wrapping the tab content in a non-flattening `VStack` keeps distinct toolbar
+/// item identities in macOS `Settings` while rebuilding inner controls on language change.
+private struct LocalizedSettingsTabContent<Content: View>: View {
+  let languageMode: AppLanguageMode
+  @ViewBuilder let content: () -> Content
+
+  var body: some View {
+    VStack(spacing: 0) {
+      content()
+        .id(languageMode)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 
