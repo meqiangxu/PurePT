@@ -27,7 +27,17 @@ final class PurePTAppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct PurePTApp: App {
   @NSApplicationDelegateAdaptor(PurePTAppDelegate.self) private var appDelegate
-  @State private var appState = AppState.makeForLaunch()
+  @State private var appState: AppState
+
+  init() {
+    let launchConfig = AppLaunchConfiguration.from()
+    let state = AppState.makeForLaunch()
+    _appState = State(initialValue: state)
+    if !launchConfig.isSmokeTest {
+      PurePTIntentLiveBridge.shared.register(state)
+      PurePTAppShortcuts.updateAppShortcutParameters()
+    }
+  }
 
   var body: some Scene {
     WindowGroup("PurePT", id: "main") {

@@ -1,0 +1,905 @@
+import AppIntents
+import Foundation
+import Testing
+
+@testable import PurePT
+
+private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
+  struct RecordedCall: Sendable {
+    let method: String
+    let argumentsData: Data
+    let authorizationHeader: String?
+    let sessionIDHeader: String?
+  }
+
+  private let lock = NSLock()
+  private var recordedCalls: [RecordedCall] = []
+  private var sessionToken: String
+  private var requireHandshake: Bool
+  private var handshakeIssued = false
+  private var altSpeedEnabled: Bool
+  private var altSpeedDown: Int
+  private var altSpeedUp: Int
+  private var dhtEnabled: Bool
+  private var pexEnabled: Bool
+  private var lpdEnabled: Bool
+  private var uploadSpeed: Int64
+  private var downloadSpeed: Int64
+  private var activeTorrentCount: Int
+  private var pausedTorrentCount: Int
+  private var totalTorrentCount: Int
+  private var torrentsJSON: String
+  private var forcedErrorByMethod: [String: Error] = [:]
+
+  init(
+    sessionToken: String = "intents-session-token-42",
+    requireHandshake: Bool = false,
+    altSpeedEnabled: Bool = false,
+    altSpeedDown: Int = 50,
+    altSpeedUp: Int = 50,
+    dhtEnabled: Bool = false,
+    pexEnabled: Bool = false,
+    lpdEnabled: Bool = false,
+    uploadSpeed: Int64 = 1_572_864,
+    downloadSpeed: Int64 = 5_242_880,
+    activeTorrentCount: Int = 3,
+    pausedTorrentCount: Int = 1,
+    totalTorrentCount: Int = 4,
+    torrentsJSON: String = "[]"
+  ) {
+    self.sessionToken = sessionToken
+    self.requireHandshake = requireHandshake
+    self.altSpeedEnabled = altSpeedEnabled
+    self.altSpeedDown = altSpeedDown
+    self.altSpeedUp = altSpeedUp
+    self.dhtEnabled = dhtEnabled
+    self.pexEnabled = pexEnabled
+    self.lpdEnabled = lpdEnabled
+    self.uploadSpeed = uploadSpeed
+    self.downloadSpeed = downloadSpeed
+    self.activeTorrentCount = activeTorrentCount
+    self.pausedTorrentCount = pausedTorrentCount
+    self.totalTorrentCount = totalTorrentCount
+    self.torrentsJSON = torrentsJSON
+  }
+
+  var calls: [RecordedCall] {
+    lock.withLock { recordedCalls }
+  }
+
+  func setForcedError(_ error: Error?, forMethod method: String) {
+    lock.withLock {
+      forcedErrorByMethod[method] = error
+    }
+  }
+
+  func setSessionFlags(dhtEnabled: Bool, pexEnabled: Bool, lpdEnabled: Bool) {
+    lock.withLock {
+      self.dhtEnabled = dhtEnabled
+      self.pexEnabled = pexEnabled
+      self.lpdEnabled = lpdEnabled
+    }
+  }
+
+  func decodedArguments(at index: Int) throws -> [String: Any] {
+    let data = lock.withLock { recordedCalls[index].argumentsData }
+    let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    return obj ?? [:]
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    let bodyData = request.httpBody ?? Data()
+    let bodyObj = try JSONSerialization.jsonObject(with: bodyData) as? [String: Any]
+    let method = bodyObj?["method"] as? String ?? ""
+    let arguments = bodyObj?["arguments"] as? [String: Any] ?? [:]
+    let argsData = try JSONSerialization.data(withJSONObject: arguments)
+    let authHeader = request.value(forHTTPHeaderField: "Authorization")
+    let sessionHeader = request.value(forHTTPHeaderField: "X-Transmission-Session-Id")
+
+    enum Action {
+      case throwError(Error)
+      case handshake409(String)
+      case respond(Data)
+    }
+
+    let action: Action = lock.withLock {
+      recordedCalls.append(
+        RecordedCall(
+          method: method,
+          argumentsData: argsData,
+          authorizationHeader: authHeader,
+          sessionIDHeader: sessionHeader
+        )
+      )
+
+      if let forced = forcedErrorByMethod[method] {
+        return .throwError(forced)
+      }
+
+      if requireHandshake, !handshakeIssued, sessionHeader != sessionToken {
+        handshakeIssued = true
+        return .handshake409(sessionToken)
+      }
+
+      switch method {
+      case "session-get":
+        let payload = """
+          {
+            "result": "success",
+            "arguments": {
+              "version": "4.0.6",
+              "rpc-version": 17,
+              "download-dir": "/Volumes/PT/Downloads",
+              "dht-enabled": \(dhtEnabled),
+              "pex-enabled": \(pexEnabled),
+              "lpd-enabled": \(lpdEnabled),
+              "peer-port": 51413,
+              "alt-speed-enabled": \(altSpeedEnabled),
+              "alt-speed-down": \(altSpeedDown),
+              "alt-speed-up": \(altSpeedUp),
+              "speed-limit-down-enabled": false,
+              "speed-limit-down": 0,
+              "speed-limit-up-enabled": false,
+              "speed-limit-up": 0
+            }
+          }
+          """
+        return .respond(Data(payload.utf8))
+
+      case "session-set":
+        if let nextAlt = arguments["alt-speed-enabled"] as? Bool {
+          altSpeedEnabled = nextAlt
+        }
+        return .respond(Data(#"{"result":"success","arguments":{}}"#.utf8))
+
+      case "session-stats":
+        let payload = """
+          {
+            "result": "success",
+            "arguments": {
+              "activeTorrentCount": \(activeTorrentCount),
+              "downloadSpeed": \(downloadSpeed),
+              "pausedTorrentCount": \(pausedTorrentCount),
+              "torrentCount": \(totalTorrentCount),
+              "uploadSpeed": \(uploadSpeed),
+              "cumulative-stats": {
+                "uploadedBytes": 1000,
+                "downloadedBytes": 500,
+                "filesAdded": 4,
+                "sessionCount": 1,
+                "secondsActive": 100
+              },
+              "current-stats": {
+                "uploadedBytes": 100,
+                "downloadedBytes": 50,
+                "filesAdded": 1,
+                "sessionCount": 1,
+                "secondsActive": 10
+              }
+            }
+          }
+          """
+        return .respond(Data(payload.utf8))
+
+      case "torrent-get":
+        let payload = #"{"result":"success","arguments":{"torrents":\#(torrentsJSON)}}"#
+        return .respond(Data(payload.utf8))
+
+      default:
+        return .respond(Data(#"{"result":"success","arguments":{}}"#.utf8))
+      }
+    }
+
+    guard let url = request.url else {
+      throw URLError(.badURL)
+    }
+
+    switch action {
+    case .throwError(let error):
+      throw error
+    case .handshake409(let token):
+      guard
+        let response = HTTPURLResponse(
+          url: url,
+          statusCode: 409,
+          httpVersion: "HTTP/1.1",
+          headerFields: ["X-Transmission-Session-Id": token]
+        )
+      else {
+        throw URLError(.badServerResponse)
+      }
+      return (Data(), response)
+    case .respond(let data):
+      guard
+        let response = HTTPURLResponse(
+          url: url,
+          statusCode: 200,
+          httpVersion: "HTTP/1.1",
+          headerFields: nil
+        )
+      else {
+        throw URLError(.badServerResponse)
+      }
+      return (data, response)
+    }
+  }
+}
+
+@Suite("App Intents & Shortcuts")
+struct AppIntentsTests {
+  private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
+    let suiteName = "PurePTTests.Intents.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    return (defaults, suiteName)
+  }
+
+  private func persistProfiles(
+    _ profiles: [ServerProfile],
+    selectedID: UUID,
+    in defaults: UserDefaults
+  ) throws {
+    let data = try JSONEncoder().encode(profiles)
+    defaults.set(data, forKey: AppPersistenceKeys.profiles)
+    defaults.set(selectedID.uuidString, forKey: AppPersistenceKeys.selectedProfileID)
+  }
+
+  private func expectedBasicAuth(username: String, password: String) throws -> String {
+    let raw = "\(username):\(password)"
+    let data = try #require(raw.data(using: .utf8))
+    return "Basic \(data.base64EncodedString())"
+  }
+
+  @Test("ToggleTurtleModeIntent toggles Alt-Speed, uses Keychain auth, and preserves PT Safe Mode")
+  func toggleTurtleModeAndPTSafeInvariant() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let profileID = UUID()
+    let profile = ServerProfile(
+      id: profileID,
+      name: "Seedbox",
+      host: "seedbox.example.com",
+      port: 9091,
+      username: "ptuser",
+      password: ""
+    )
+    try persistProfiles([profile], selectedID: profileID, in: defaults)
+
+    let credentialStore = InMemoryCredentialStore(initialPasswords: [profileID: "keychain-pass-42"])
+    let transport = MockIntentsRPCTransport(
+      altSpeedEnabled: false,
+      altSpeedDown: 250,
+      altSpeedUp: 100
+    )
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: credentialStore
+      ),
+      transportFactory: { transport }
+    )
+
+    let firstEnabled = try await PurePTIntentRuntime.$current.withValue(service) {
+      let result = try await ToggleTurtleModeIntent().perform()
+      return result.value
+    }
+    #expect(firstEnabled == true)
+
+    let secondEnabled = try await PurePTIntentRuntime.$current.withValue(service) {
+      let result = try await ToggleTurtleModeIntent().perform()
+      return result.value
+    }
+    #expect(secondEnabled == false)
+
+    let calls = transport.calls
+    let setIndices = calls.indices.filter { calls[$0].method == "session-set" }
+    #expect(setIndices.count == 2)
+
+    let expectedAuth = try expectedBasicAuth(username: "ptuser", password: "keychain-pass-42")
+    for call in calls {
+      #expect(call.authorizationHeader == expectedAuth)
+    }
+
+    let firstSetArgs = try transport.decodedArguments(at: setIndices[0])
+    #expect(firstSetArgs["alt-speed-enabled"] as? Bool == true)
+    #expect(firstSetArgs["dht-enabled"] == nil)
+    #expect(firstSetArgs["pex-enabled"] == nil)
+    #expect(firstSetArgs["lpd-enabled"] == nil)
+
+    let secondSetArgs = try transport.decodedArguments(at: setIndices[1])
+    #expect(secondSetArgs["alt-speed-enabled"] as? Bool == false)
+    #expect(secondSetArgs["dht-enabled"] == nil)
+    #expect(secondSetArgs["pex-enabled"] == nil)
+    #expect(secondSetArgs["lpd-enabled"] == nil)
+  }
+
+  @Test("SetTurtleModeIntent handles enable, disable, and toggle with alt-speed cap dialogs")
+  func setTurtleModeActions() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let profile = ServerProfile.defaultLocal
+    try persistProfiles([profile], selectedID: profile.id, in: defaults)
+
+    let transport = MockIntentsRPCTransport(
+      altSpeedEnabled: false,
+      altSpeedDown: 1_500,
+      altSpeedUp: 500
+    )
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { transport }
+    )
+
+    try await PurePTIntentRuntime.$current.withValue(service) {
+      let enableResult = try await SetTurtleModeIntent(action: .enable).perform()
+      #expect(enableResult.value == true)
+
+      let disableResult = try await SetTurtleModeIntent(action: .disable).perform()
+      #expect(disableResult.value == false)
+
+      let toggleResult = try await SetTurtleModeIntent(action: .toggle).perform()
+      #expect(toggleResult.value == true)
+    }
+
+    let outcome = try await service.setTurtleMode(.enable)
+    #expect(outcome.isEnabled == true)
+    #expect(outcome.altSpeedDownKBps == 1_500)
+    #expect(outcome.altSpeedUpKBps == 500)
+    #expect(outcome.dialogText.contains("1.5 MB/s"))
+    #expect(outcome.dialogText.contains("500 KB/s"))
+  }
+
+  @Test("PauseAllTorrentsIntent and ResumeAllTorrentsIntent honor skipHitAndRunProtected")
+  func pauseAllAndResumeAllTorrents() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let profile = ServerProfile.defaultLocal
+    try persistProfiles([profile], selectedID: profile.id, in: defaults)
+
+    let policy = HitAndRunPolicy(
+      isEnabled: true,
+      defaultRule: HitAndRunRule(
+        isEnabled: true,
+        minimumSeedHours: 72,
+        targetRatio: 1.0,
+        conditionMode: .either
+      ),
+      privateTorrentsOnly: true
+    )
+    defaults.set(try JSONEncoder().encode(policy), forKey: AppPersistenceKeys.hitAndRunPolicy)
+
+    let torrentsJSON = """
+      [
+        {
+          "id": 10,
+          "name": "Protected.Release",
+          "status": 6,
+          "percentDone": 1.0,
+          "totalSize": 1000000,
+          "leftUntilDone": 0,
+          "rateDownload": 0,
+          "rateUpload": 1000,
+          "uploadRatio": 0.25,
+          "uploadedEver": 250000,
+          "downloadedEver": 1000000,
+          "eta": -1,
+          "error": 0,
+          "errorString": "",
+          "downloadDir": "/downloads",
+          "addedDate": 1700000000,
+          "trackerStats": [
+            {
+              "host": "tracker.example",
+              "lastAnnounceResult": "Success",
+              "lastAnnounceSucceeded": true,
+              "hasAnnounced": true
+            }
+          ],
+          "labels": [],
+          "hashString": "aaa",
+          "isPrivate": true,
+          "sizeWhenDone": 1000000,
+          "recheckProgress": 0,
+          "peersConnected": 2,
+          "peersSendingToUs": 0,
+          "peersGettingFromUs": 2,
+          "secondsSeeding": 3600,
+          "secondsDownloading": 100,
+          "doneDate": 1700000100,
+          "activityDate": 1700003700
+        },
+        {
+          "id": 20,
+          "name": "Public.Linux.ISO",
+          "status": 6,
+          "percentDone": 1.0,
+          "totalSize": 1000000,
+          "leftUntilDone": 0,
+          "rateDownload": 0,
+          "rateUpload": 500,
+          "uploadRatio": 0.10,
+          "uploadedEver": 100000,
+          "downloadedEver": 1000000,
+          "eta": -1,
+          "error": 0,
+          "errorString": "",
+          "downloadDir": "/downloads",
+          "addedDate": 1700000000,
+          "trackerStats": [],
+          "labels": [],
+          "hashString": "bbb",
+          "isPrivate": false,
+          "sizeWhenDone": 1000000,
+          "recheckProgress": 0,
+          "peersConnected": 1,
+          "peersSendingToUs": 0,
+          "peersGettingFromUs": 1,
+          "secondsSeeding": 60,
+          "secondsDownloading": 60,
+          "doneDate": 1700000060,
+          "activityDate": 1700000120
+        },
+        {
+          "id": 30,
+          "name": "Already.Paused",
+          "status": 0,
+          "percentDone": 1.0,
+          "totalSize": 1000000,
+          "leftUntilDone": 0,
+          "rateDownload": 0,
+          "rateUpload": 0,
+          "uploadRatio": 0.0,
+          "uploadedEver": 0,
+          "downloadedEver": 1000000,
+          "eta": -1,
+          "error": 0,
+          "errorString": "",
+          "downloadDir": "/downloads",
+          "addedDate": 1700000000,
+          "trackerStats": [],
+          "labels": [],
+          "hashString": "ccc",
+          "isPrivate": false,
+          "sizeWhenDone": 1000000,
+          "recheckProgress": 0,
+          "peersConnected": 0,
+          "peersSendingToUs": 0,
+          "peersGettingFromUs": 0,
+          "secondsSeeding": 0,
+          "secondsDownloading": 60,
+          "doneDate": 1700000060,
+          "activityDate": 1700000060
+        }
+      ]
+      """
+
+    let transport = MockIntentsRPCTransport(torrentsJSON: torrentsJSON)
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { transport }
+    )
+
+    try await PurePTIntentRuntime.$current.withValue(service) {
+      _ = try await PauseAllTorrentsIntent().perform()
+      _ = try await PauseAllTorrentsIntent(skipHitAndRunProtected: true).perform()
+      _ = try await ResumeAllTorrentsIntent().perform()
+    }
+
+    let calls = transport.calls
+    let stopIndices = calls.indices.filter { calls[$0].method == "torrent-stop" }
+    #expect(stopIndices.count == 2)
+
+    let defaultStopArgs = try transport.decodedArguments(at: stopIndices[0])
+    #expect(defaultStopArgs["ids"] == nil)
+
+    let guardedStopArgs = try transport.decodedArguments(at: stopIndices[1])
+    #expect(guardedStopArgs["ids"] as? [Int] == [20])
+
+    #expect(calls.contains { $0.method == "torrent-start" })
+
+    // Verify no torrent-stop is sent when all active torrents are H&R protected.
+    let onlyProtectedJSON = """
+      [
+        {
+          "id": 99,
+          "name": "Protected.Only",
+          "status": 6,
+          "percentDone": 1.0,
+          "totalSize": 1000000,
+          "leftUntilDone": 0,
+          "rateDownload": 0,
+          "rateUpload": 500,
+          "uploadRatio": 0.1,
+          "uploadedEver": 100000,
+          "downloadedEver": 1000000,
+          "eta": -1,
+          "error": 0,
+          "errorString": "",
+          "downloadDir": "/downloads",
+          "addedDate": 1700000000,
+          "trackerStats": [],
+          "labels": [],
+          "hashString": "ddd",
+          "isPrivate": true,
+          "sizeWhenDone": 1000000,
+          "recheckProgress": 0,
+          "peersConnected": 1,
+          "peersSendingToUs": 0,
+          "peersGettingFromUs": 1,
+          "secondsSeeding": 120,
+          "secondsDownloading": 60,
+          "doneDate": 1700000060,
+          "activityDate": 1700000180
+        }
+      ]
+      """
+    let protectedOnlyTransport = MockIntentsRPCTransport(torrentsJSON: onlyProtectedJSON)
+    let protectedOnlyService = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { protectedOnlyTransport }
+    )
+    let protectedOutcome = try await protectedOnlyService.pauseAllTorrents(
+      skipHitAndRunProtected: true
+    )
+    #expect(protectedOutcome.pausedCount == 0)
+    #expect(protectedOutcome.skippedProtectedOnly == true)
+    #expect(!protectedOnlyTransport.calls.contains { $0.method == "torrent-stop" })
+  }
+
+  @Test("GetTransferStatusIntent negotiates 409 once and reports speeds, counts, and PT Safe state")
+  func getTransferStatusSequential409AndPTSafe() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let profile = ServerProfile.defaultLocal
+    try persistProfiles([profile], selectedID: profile.id, in: defaults)
+
+    let transport = MockIntentsRPCTransport(
+      requireHandshake: true,
+      altSpeedEnabled: true,
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false,
+      uploadSpeed: 2_097_152,
+      downloadSpeed: 10_485_760,
+      activeTorrentCount: 5,
+      pausedTorrentCount: 2,
+      totalTorrentCount: 7
+    )
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { transport }
+    )
+
+    let safeEntity = try await PurePTIntentRuntime.$current.withValue(service) {
+      let result = try await GetTransferStatusIntent().perform()
+      return try #require(result.value)
+    }
+
+    #expect(safeEntity.serverName == "Local Mac")
+    #expect(safeEntity.uploadSpeedBytesPerSecond == 2_097_152)
+    #expect(safeEntity.downloadSpeedBytesPerSecond == 10_485_760)
+    #expect(safeEntity.uploadSpeed == Formatters.speed(2_097_152))
+    #expect(safeEntity.downloadSpeed == Formatters.speed(10_485_760))
+    #expect(safeEntity.activeTorrentCount == 5)
+    #expect(safeEntity.pausedTorrentCount == 2)
+    #expect(safeEntity.totalTorrentCount == 7)
+    #expect(safeEntity.isPTSafe == true)
+    #expect(safeEntity.ptSafeStatus == "PT Safe")
+    #expect(safeEntity.isTurtleModeEnabled == true)
+
+    // Sequential getSession + getSessionStats means exactly 1 409 retry (3 HTTP calls total).
+    #expect(transport.calls.count == 3)
+
+    // Also verify TransferStatusEntityQuery resolves matching ID and skips unknown IDs.
+    try await PurePTIntentRuntime.$current.withValue(service) {
+      let query = TransferStatusEntityQuery()
+      let found = try await query.entities(for: [safeEntity.id])
+      #expect(found.count == 1)
+      #expect(found.first?.id == safeEntity.id)
+
+      let missed = try await query.entities(for: ["nonexistent-id"])
+      #expect(missed.isEmpty)
+    }
+
+    // Verify unsafe status reports unsafe protocol names.
+    transport.setSessionFlags(dhtEnabled: true, pexEnabled: false, lpdEnabled: true)
+    let unsafeOutcome = try await service.getTransferStatus()
+    #expect(unsafeOutcome.entity.isPTSafe == false)
+    #expect(unsafeOutcome.entity.ptSafeStatus.contains("DHT"))
+    #expect(unsafeOutcome.entity.ptSafeStatus.contains("LPD"))
+  }
+
+  @Test("SwitchServerProfileIntent and ServerProfileEntityQuery switch profiles and credentials")
+  func switchServerProfileAndQueries() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let localID = UUID()
+    let seedboxID = UUID()
+    let nasID = UUID()
+    let profiles = [
+      ServerProfile(id: localID, name: "Local Mac", host: "127.0.0.1", port: 9091),
+      ServerProfile(
+        id: seedboxID,
+        name: "Seedbox",
+        host: "seedbox.example.com",
+        port: 9091,
+        username: "sb"
+      ),
+      ServerProfile(id: nasID, name: "Seedbox Backup", host: "10.0.0.2", port: 9091),
+    ]
+    try persistProfiles(profiles, selectedID: localID, in: defaults)
+
+    let credentialStore = InMemoryCredentialStore(initialPasswords: [
+      localID: "local-secret",
+      seedboxID: "seedbox-secret",
+    ])
+    let transport = MockIntentsRPCTransport()
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: credentialStore
+      ),
+      transportFactory: { transport }
+    )
+
+    try await PurePTIntentRuntime.$current.withValue(service) {
+      let query = ServerProfileEntityQuery()
+      let suggested = try await query.suggestedEntities()
+      #expect(suggested.count == 3)
+      #expect(suggested.first(where: { $0.id == localID })?.isActive == true)
+      #expect(suggested.first(where: { $0.id == seedboxID })?.isActive == false)
+
+      let byID = try await query.entities(for: [seedboxID])
+      #expect(byID.count == 1)
+      #expect(byID.first?.name == "Seedbox")
+
+      // Exact match should sort before prefix/substring match ("Seedbox" before "Seedbox Backup").
+      let matched = try await query.entities(matching: "  seedbox ")
+      #expect(matched.map(\.id) == [seedboxID, nasID])
+
+      let targetEntity = try #require(byID.first)
+      let switchResult = try await SwitchServerProfileIntent(profile: targetEntity).perform()
+      let switched = try #require(switchResult.value)
+      #expect(switched.id == seedboxID)
+      #expect(switched.isActive == true)
+      #expect(
+        defaults.string(forKey: AppPersistenceKeys.selectedProfileID) == seedboxID.uuidString
+      )
+
+      // Subsequent GetTransferStatusIntent uses Seedbox and its Keychain password.
+      let statusResult = try await GetTransferStatusIntent().perform()
+      #expect(statusResult.value?.serverName == "Seedbox")
+    }
+
+    let expectedSeedboxAuth = try expectedBasicAuth(username: "sb", password: "seedbox-secret")
+    #expect(transport.calls.last?.authorizationHeader == expectedSeedboxAuth)
+
+    // Name-based error cases: unknown, empty, and ambiguous.
+    await #expect(throws: PurePTIntentError.profileNotFound("Missing")) {
+      try await service.switchServerProfile(named: "Missing")
+    }
+    await #expect(throws: PurePTIntentError.profileNotFound("   ")) {
+      try await service.switchServerProfile(named: "   ")
+    }
+
+    let dupA = ServerProfile(id: UUID(), name: "Home Box", host: "10.0.0.5", port: 9091)
+    let dupB = ServerProfile(id: UUID(), name: "Home Box", host: "10.0.0.6", port: 9091)
+    try persistProfiles([dupA, dupB], selectedID: dupA.id, in: defaults)
+    await #expect(
+      throws: PurePTIntentError.ambiguousProfileName(
+        name: "Home Box",
+        matches: ["Home Box", "Home Box"]
+      )
+    ) {
+      try await service.switchServerProfile(named: "Home Box")
+    }
+  }
+
+  @Test("Headless execution and PurePTIntentLiveBridge synchronization")
+  @MainActor
+  func headlessAndLiveBridgeSync() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let firstID = UUID()
+    let secondID = UUID()
+    let profiles = [
+      ServerProfile(id: firstID, name: "Primary", host: "127.0.0.1", port: 9091),
+      ServerProfile(id: secondID, name: "Remote", host: "192.168.1.50", port: 9091),
+    ]
+    try persistProfiles(profiles, selectedID: firstID, in: defaults)
+
+    let transport = MockIntentsRPCTransport(altSpeedEnabled: false)
+    let appState = AppState(
+      profiles: profiles,
+      selectedProfileID: firstID,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    PurePTIntentLiveBridge.shared.register(appState)
+
+    let bridgedService = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { transport },
+      onSessionConfigUpdated: { config, profileID in
+        await MainActor.run {
+          PurePTIntentLiveBridge.shared.syncSessionConfig(config, forProfileID: profileID)
+        }
+      },
+      onProfileSelected: { profileID in
+        await MainActor.run {
+          PurePTIntentLiveBridge.shared.syncSelectedProfile(profileID)
+        }
+      }
+    )
+
+    let turtleOutcome = try await bridgedService.setTurtleMode(.enable)
+    #expect(turtleOutcome.isEnabled == true)
+    #expect(appState.sessionConfig?.altSpeedEnabled == true)
+
+    _ = try await bridgedService.switchServerProfile(id: secondID)
+    #expect(appState.selectedProfileID == secondID)
+  }
+
+  @Test("Errors redact tracker passkeys and ServerProfileEntity omits credentials")
+  func errorHandlingAndPasskeyRedaction() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let profileID = UUID()
+    let profile = ServerProfile(
+      id: profileID,
+      name: "PrivateBox",
+      host: "pt.example.org",
+      port: 9091,
+      username: "secret-user",
+      password: ""
+    )
+    try persistProfiles([profile], selectedID: profileID, in: defaults)
+
+    // Verify ServerProfileEntity exposes no username or password fields.
+    let profileStore = PurePTIntentProfileStore(
+      userDefaults: defaults,
+      credentialStore: InMemoryCredentialStore(initialPasswords: [profileID: "super-secret-pw"])
+    )
+    let entities = profileStore.allServerProfileEntities()
+    let entity = try #require(entities.first)
+    let reflectedLabels = Mirror(reflecting: entity).children.compactMap(\.label)
+    #expect(!reflectedLabels.contains("username"))
+    #expect(!reflectedLabels.contains("password"))
+    #expect(!reflectedLabels.contains("_username"))
+    #expect(!reflectedLabels.contains("_password"))
+    #expect(entity.address == "pt.example.org:9091")
+
+    // Verify Keychain error surfaces .credentialLoadFailed cleanly.
+    let failingCredStore = InMemoryCredentialStore(
+      forcedLoadError: KeychainCredentialStoreError.unexpectedStatus(-25308)
+    )
+    let credErrorService = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: failingCredStore
+      ),
+      transportFactory: { MockIntentsRPCTransport() }
+    )
+    do {
+      _ = try await credErrorService.getTransferStatus()
+      Issue.record("Expected credentialLoadFailed error")
+    } catch let error as PurePTIntentError {
+      if case .credentialLoadFailed(let name, _) = error {
+        #expect(name == "PrivateBox")
+      } else {
+        Issue.record("Unexpected error case: \(error)")
+      }
+    }
+
+    // Verify RPC error redacts tracker passkey query parameter.
+    let transport = MockIntentsRPCTransport()
+    transport.setForcedError(
+      TransmissionRPCError.rpcError(
+        result: "Announce failed for https://tracker.example/announce?passkey=SUPERSECRET99&ok=1"
+      ),
+      forMethod: "session-get"
+    )
+    let rpcErrorService = PurePTIntentService(
+      profileStore: profileStore,
+      transportFactory: { transport }
+    )
+    do {
+      _ = try await rpcErrorService.getTransferStatus()
+      Issue.record("Expected rpcFailed error")
+    } catch let error as PurePTIntentError {
+      let message = error.localizedMessage(locale: "en")
+      #expect(!message.contains("SUPERSECRET99"))
+      #expect(message.contains("passkey=REDACTED"))
+    }
+  }
+
+  @Test("Localization keys, Chinese dialogs, and PurePTAppShortcuts coverage")
+  func localizationAndShortcutsProvider() async throws {
+    let url = try #require(L10n.catalogURL())
+    let catalog = try StringCatalog.load(from: url)
+
+    let requiredKeys = [
+      "Toggle Turtle Mode",
+      "Set Turtle Mode",
+      "Pause All Torrents",
+      "Resume All Torrents",
+      "Get Transfer Status",
+      "Switch Server Profile",
+      "Turtle Mode Action",
+      "Enable",
+      "Disable",
+      "Toggle",
+      "Transfer Status",
+      "Server Profile",
+      "Skip H&R-Protected Torrents",
+      "Turtle Mode enabled on %@ (↓ %@ · ↑ %@).",
+      "Turtle Mode disabled on %@.",
+      "Paused all torrents on %@.",
+      "Paused %lld non-H&R torrent on %@.",
+      "Paused %lld non-H&R torrents on %@.",
+      "Resumed all torrents on %@.",
+      "Switched PurePT server to %@ (%@).",
+      "No server profiles are configured in PurePT.",
+      "Could not reach %@: %@",
+    ]
+
+    for key in requiredKeys {
+      let en = catalog.localizedString(forKey: key, locale: "en")
+      let zh = catalog.localizedString(forKey: key, locale: "zh-Hans")
+      #expect(en != nil, "Missing en entry for \(key)")
+      #expect(zh != nil, "Missing zh-Hans entry for \(key)")
+      #expect(zh?.isEmpty == false, "Empty zh-Hans entry for \(key)")
+    }
+
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let profile = ServerProfile.defaultLocal
+    try persistProfiles([profile], selectedID: profile.id, in: defaults)
+
+    let transport = MockIntentsRPCTransport(
+      altSpeedEnabled: false, altSpeedDown: 80, altSpeedUp: 40)
+    let zhService = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { transport },
+      locale: "zh-Hans"
+    )
+
+    let outcome = try await zhService.setTurtleMode(.enable)
+    #expect(outcome.dialogText.contains("限速模式"))
+    #expect(outcome.dialogText.contains("Local Mac"))
+
+    let errorMessage = PurePTIntentError.noServerProfiles.localizedMessage(locale: "zh-Hans")
+    #expect(errorMessage == "PurePT 中尚未配置服务器。")
+
+    let shortcuts = PurePTAppShortcuts.appShortcuts
+    #expect(!shortcuts.isEmpty)
+    #expect(shortcuts.count <= 10)
+    #expect(shortcuts.count == 6)
+  }
+}

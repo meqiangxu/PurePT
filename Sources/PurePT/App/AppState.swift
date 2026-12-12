@@ -642,13 +642,13 @@ final class AppState {
   private var lastConfiguredWatchFolderPath: String?
 
   private enum Keys {
-    static let profiles = "PurePT.serverProfiles"
-    static let selectedProfileID = "PurePT.selectedProfileID"
+    static let profiles = AppPersistenceKeys.profiles
+    static let selectedProfileID = AppPersistenceKeys.selectedProfileID
     static let pollingInterval = "PurePT.pollingInterval"
     static let pausePollingInBackground = "PurePT.pausePollingInBackground"
-    static let ptSafeModeEnabled = "PurePT.ptSafeModeEnabled"
+    static let ptSafeModeEnabled = AppPersistenceKeys.ptSafeModeEnabled
     static let confirmBeforeDelete = "PurePT.confirmBeforeDelete"
-    static let hitAndRunPolicy = "PurePT.hitAndRunPolicy"
+    static let hitAndRunPolicy = AppPersistenceKeys.hitAndRunPolicy
     static let watchFolderSettings = "PurePT.watchFolderSettings"
     static let notificationSettings = "PurePT.notificationSettings"
     static let menuBarDisplayMode = "PurePT.menuBarDisplayMode"
@@ -2405,6 +2405,11 @@ final class AppState {
 
   // MARK: - Global Bandwidth & Turtle Mode
 
+  func applyExternalSessionConfig(_ config: SessionConfig) {
+    sessionConfigGeneration += 1
+    sessionConfig = config
+  }
+
   func toggleTurtleMode() async {
     await setTurtleModeEnabled(!isTurtleModeEnabled)
   }
@@ -3551,27 +3556,30 @@ final class AppState {
 
     if pendingCredentialMigrationIDs.isEmpty {
       userDefaults.set(data, forKey: Keys.profiles)
+    } else if var rawProfiles = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+      let passwordsByID = Dictionary(
+        uniqueKeysWithValues: profiles.map { ($0.id.uuidString, $0.password) }
+      )
+      for index in rawProfiles.indices {
+        if let idString = rawProfiles[index]["id"] as? String,
+          let uuid = UUID(uuidString: idString),
+          pendingCredentialMigrationIDs.contains(uuid),
+          let password = passwordsByID[idString],
+          !password.isEmpty
+        {
+          rawProfiles[index]["password"] = password
+        }
+      }
+      guard let preservedData = try? JSONSerialization.data(withJSONObject: rawProfiles) else {
+        return
+      }
+      userDefaults.set(preservedData, forKey: Keys.profiles)
+    } else {
       return
     }
 
-    guard var rawProfiles = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-      return
-    }
-    let passwordsByID = Dictionary(
-      uniqueKeysWithValues: profiles.map { ($0.id.uuidString, $0.password) }
-    )
-    for index in rawProfiles.indices {
-      if let idString = rawProfiles[index]["id"] as? String,
-        let uuid = UUID(uuidString: idString),
-        pendingCredentialMigrationIDs.contains(uuid),
-        let password = passwordsByID[idString],
-        !password.isEmpty
-      {
-        rawProfiles[index]["password"] = password
-      }
-    }
-    if let preservedData = try? JSONSerialization.data(withJSONObject: rawProfiles) {
-      userDefaults.set(preservedData, forKey: Keys.profiles)
+    if backgroundAutomationEnabled {
+      PurePTAppShortcuts.updateAppShortcutParameters()
     }
   }
 

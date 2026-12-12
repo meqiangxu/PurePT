@@ -154,6 +154,23 @@
         }
       }
     },
+    "%@ Turtle Mode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ Turtle Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@限速模式"
+          }
+        }
+      }
+    },
     "%@ available": {
       "extractionState": "manual",
       "localizations": {
@@ -375,6 +392,23 @@
         }
       }
     },
+    "%@ · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %@"
+          }
+        }
+      }
+    },
     "%@ · Check Failed": {
       "extractionState": "manual",
       "localizations": {
@@ -507,6 +541,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ · 未检测"
+          }
+        }
+      }
+    },
+    "%@: ↑ %@, ↓ %@ · %lld active, %lld paused · %@ · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: ↑ %@, ↓ %@ · %lld active, %lld paused · %@ · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@：↑ %@，↓ %@ · %lld 个活动，%lld 个已暂停 · %@ · %@"
           }
         }
       }
@@ -1412,6 +1463,23 @@
         }
       }
     },
+    "Action": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Action"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作"
+          }
+        }
+      }
+    },
     "Action failed: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -1476,6 +1544,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "活跃下载数量"
+          }
+        }
+      }
+    },
+    "Active Torrents": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active Torrents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "活动种子"
           }
         }
       }
@@ -1735,6 +1820,23 @@
         }
       }
     },
+    "Address": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Address"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地址"
+          }
+        }
+      }
+    },
     "All": {
       "extractionState": "manual",
       "localizations": {
@@ -1765,6 +1867,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "所有活动种子均处于 H&R 保护中"
+          }
+        }
+      }
+    },
+    "All active torrents on %@ are H&R protected; nothing was paused.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All active torrents on %@ are H&R protected; nothing was paused."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上所有活动种子均受 H&R 保护；未暂停任何种子。"
           }
         }
       }
@@ -2768,6 +2887,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "检查更新..."
+          }
+        }
+      }
+    },
+    "Check live upload and download speeds, active torrent count, and PT Safe Mode status.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check live upload and download speeds, active torrent count, and PT Safe Mode status."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查实时上传和下载速度、活动种子数量及 PT 合规保护模式状态。"
           }
         }
       }
@@ -3945,6 +4081,40 @@
         }
       }
     },
+    "Could not find a server profile matching \"%@\".": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not find a server profile matching \"%@\"."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到匹配“%@”的服务器配置。"
+          }
+        }
+      }
+    },
+    "Could not load Keychain credentials for %@: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not load Keychain credentials for %@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载 %@ 的钥匙串凭据：%@"
+          }
+        }
+      }
+    },
     "Could not open %@ with the default app.": {
       "extractionState": "manual",
       "localizations": {
@@ -4026,6 +4196,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法查询 %@ 的可用磁盘空间：%@"
+          }
+        }
+      }
+    },
+    "Could not reach %@: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not reach %@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接 %@：%@"
           }
         }
       }
@@ -4761,6 +4948,23 @@
         }
       }
     },
+    "Disable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        }
+      }
+    },
     "Disable DHT, PEX & LPD Now": {
       "extractionState": "manual",
       "localizations": {
@@ -5101,6 +5305,23 @@
         }
       }
     },
+    "Download Speed (Bytes/s)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download Speed (Bytes/s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载速度（字节/秒）"
+          }
+        }
+      }
+    },
     "Download Time": {
       "extractionState": "manual",
       "localizations": {
@@ -5356,6 +5577,23 @@
         }
       }
     },
+    "Enable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启"
+          }
+        }
+      }
+    },
     "Enable Turtle Mode (Alt-Speed)": {
       "extractionState": "manual",
       "localizations": {
@@ -5420,6 +5658,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "启用原生 macOS 通知"
+          }
+        }
+      }
+    },
+    "Enable, disable, or toggle PurePT Turtle Mode (Alt-Speed bandwidth limits).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable, disable, or toggle PurePT Turtle Mode (Alt-Speed bandwidth limits)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启、关闭或切换 PurePT 限速模式（备用带宽限制）。"
           }
         }
       }
@@ -6134,6 +6389,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "通用"
+          }
+        }
+      }
+    },
+    "Get Transfer Status": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Get Transfer Status"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "获取传输状态"
           }
         }
       }
@@ -7566,6 +7838,23 @@
         }
       }
     },
+    "Local Server": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Server"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地服务器"
+          }
+        }
+      }
+    },
     "Local Transmission Daemon": {
       "extractionState": "manual",
       "localizations": {
@@ -8246,6 +8535,23 @@
         }
       }
     },
+    "Multiple server profiles match \"%@\": %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multiple server profiles match \"%@\": %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多个服务器配置匹配“%@”：%@。"
+          }
+        }
+      }
+    },
     "Name": {
       "extractionState": "manual",
       "localizations": {
@@ -8450,6 +8756,23 @@
         }
       }
     },
+    "No active torrents to pause on %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No active torrents to pause on %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上没有可暂停的活动种子。"
+          }
+        }
+      }
+    },
     "No days": {
       "extractionState": "manual",
       "localizations": {
@@ -8531,6 +8854,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂无发布说明。"
+          }
+        }
+      }
+    },
+    "No server profiles are configured in PurePT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No server profiles are configured in PurePT."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT 中尚未配置服务器。"
           }
         }
       }
@@ -9079,6 +9419,23 @@
         }
       }
     },
+    "PT Safe Mode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT Safe Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT 合规保护模式"
+          }
+        }
+      }
+    },
     "PT Safe Mode (Recommended)": {
       "extractionState": "manual",
       "localizations": {
@@ -9126,6 +9483,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "PT 合规保护已锁定：已禁用 %@"
+          }
+        }
+      }
+    },
+    "PT Safe Status": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT Safe Status"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT 合规状态"
           }
         }
       }
@@ -9368,6 +9742,23 @@
         }
       }
     },
+    "Pause All Torrents": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause All Torrents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂停所有种子"
+          }
+        }
+      }
+    },
     "Pause All Torrents?": {
       "extractionState": "manual",
       "localizations": {
@@ -9521,6 +9912,40 @@
         }
       }
     },
+    "Pause all active torrents on the active PurePT server.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause all active torrents on the active PurePT server."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂停当前活动 PurePT 服务器上的所有活动种子。"
+          }
+        }
+      }
+    },
+    "Pause all torrents": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause all torrents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂停所有种子"
+          }
+        }
+      }
+    },
     "Pause polling when PurePT is in the background": {
       "extractionState": "manual",
       "localizations": {
@@ -9606,6 +10031,23 @@
         }
       }
     },
+    "Paused %lld non-H&R torrent on %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused %lld non-H&R torrent on %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 %2$@ 上暂停 %1$lld 个非 H&R 保护种子。"
+          }
+        }
+      }
+    },
     "Paused %lld non-H&R torrents": {
       "extractionState": "manual",
       "localizations": {
@@ -9619,6 +10061,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "已暂停 %lld 个非 H&R 种子"
+          }
+        }
+      }
+    },
+    "Paused %lld non-H&R torrents on %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused %lld non-H&R torrents on %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 %2$@ 上暂停 %1$lld 个非 H&R 保护种子。"
           }
         }
       }
@@ -9674,6 +10133,23 @@
         }
       }
     },
+    "Paused Torrents": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused Torrents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停种子"
+          }
+        }
+      }
+    },
     "Paused all torrents": {
       "extractionState": "manual",
       "localizations": {
@@ -9687,6 +10163,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "已暂停所有种子"
+          }
+        }
+      }
+    },
+    "Paused all torrents on %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused all torrents on %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停 %@ 上的所有种子。"
           }
         }
       }
@@ -11646,6 +12139,23 @@
         }
       }
     },
+    "Resume All Torrents": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume All Torrents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续所有种子"
+          }
+        }
+      }
+    },
     "Resume Selected": {
       "extractionState": "manual",
       "localizations": {
@@ -11714,6 +12224,23 @@
         }
       }
     },
+    "Resume all paused torrents on the active PurePT server.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume all paused torrents on the active PurePT server."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续当前活动 PurePT 服务器上的所有已暂停种子。"
+          }
+        }
+      }
+    },
     "Resumed %@": {
       "extractionState": "manual",
       "localizations": {
@@ -11761,6 +12288,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "已继续所有种子"
+          }
+        }
+      }
+    },
+    "Resumed all torrents on %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resumed all torrents on %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已继续 %@ 上的所有种子。"
           }
         }
       }
@@ -12309,6 +12853,23 @@
         }
       }
     },
+    "Select the active PurePT Transmission server profile.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select the active PurePT Transmission server profile."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择当前活动的 PurePT Transmission 服务器配置。"
+          }
+        }
+      }
+    },
     "Selected": {
       "extractionState": "manual",
       "localizations": {
@@ -12394,6 +12955,40 @@
         }
       }
     },
+    "Server Name": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server Name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器名称"
+          }
+        }
+      }
+    },
+    "Server Profile": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server Profile"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器配置"
+          }
+        }
+      }
+    },
     "Server Settings": {
       "extractionState": "manual",
       "localizations": {
@@ -12441,6 +13036,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "将做种限制设为无限制"
+          }
+        }
+      }
+    },
+    "Set Turtle Mode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set Turtle Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置限速模式"
           }
         }
       }
@@ -12679,6 +13291,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "大小"
+          }
+        }
+      }
+    },
+    "Skip H&R-Protected Torrents": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip H&R-Protected Torrents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过受 H&R 保护的种子"
           }
         }
       }
@@ -12938,6 +13567,23 @@
         }
       }
     },
+    "Status Summary": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Status Summary"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "状态摘要"
+          }
+        }
+      }
+    },
     "Sun": {
       "extractionState": "manual",
       "localizations": {
@@ -12955,6 +13601,40 @@
         }
       }
     },
+    "Switch PurePT server to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch PurePT server to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 PurePT 服务器切换为 %@"
+          }
+        }
+      }
+    },
+    "Switch Server Profile": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch Server Profile"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换服务器配置"
+          }
+        }
+      }
+    },
     "Switch between Cards (⌘1) and Compact Table (⌘2) views": {
       "extractionState": "manual",
       "localizations": {
@@ -12968,6 +13648,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "在卡片视图 (⌘1) 与紧凑表格视图 (⌘2) 之间切换"
+          }
+        }
+      }
+    },
+    "Switched PurePT server to %@ (%@).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switched PurePT server to %@ (%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 PurePT 服务器切换为 %@（%@）。"
           }
         }
       }
@@ -13125,6 +13822,23 @@
         }
       }
     },
+    "The saved server profile to activate.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The saved server profile to activate."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要激活的已保存服务器配置。"
+          }
+        }
+      }
+    },
     "The selected file is not a valid BitTorrent (.torrent) file.": {
       "extractionState": "manual",
       "localizations": {
@@ -13244,6 +13958,23 @@
         }
       }
     },
+    "Toggle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换"
+          }
+        }
+      }
+    },
     "Toggle Inspector (⌘I)": {
       "extractionState": "manual",
       "localizations": {
@@ -13257,6 +13988,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换检查器 (⌘I)"
+          }
+        }
+      }
+    },
+    "Toggle PurePT Turtle Mode (Alt-Speed bandwidth limits) on or off.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle PurePT Turtle Mode (Alt-Speed bandwidth limits) on or off."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启或关闭 PurePT 限速模式（备用带宽限制）。"
+          }
+        }
+      }
+    },
+    "Toggle Turtle Mode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle Turtle Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换限速模式"
           }
         }
       }
@@ -13431,6 +14196,23 @@
         }
       }
     },
+    "Total Torrents": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Total Torrents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "种子总数"
+          }
+        }
+      }
+    },
     "Total Upload Speed": {
       "extractionState": "manual",
       "localizations": {
@@ -13580,6 +14362,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tracker (%lld)"
+          }
+        }
+      }
+    },
+    "Transfer Status": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer Status"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输状态"
           }
         }
       }
@@ -13737,6 +14536,23 @@
         }
       }
     },
+    "Turtle Mode Action": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turtle Mode Action"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "限速模式操作"
+          }
+        }
+      }
+    },
     "Turtle Mode Active": {
       "extractionState": "manual",
       "localizations": {
@@ -13767,6 +14583,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "乌龟限速上限 (KB/s)"
+          }
+        }
+      }
+    },
+    "Turtle Mode Off": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turtle Mode Off"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "限速模式已关闭"
+          }
+        }
+      }
+    },
+    "Turtle Mode On": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turtle Mode On"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "限速模式已开启"
+          }
+        }
+      }
+    },
+    "Turtle Mode disabled on %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turtle Mode disabled on %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 %@ 关闭限速模式。"
+          }
+        }
+      }
+    },
+    "Turtle Mode enabled on %@ (↓ %@ · ↑ %@).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turtle Mode enabled on %@ (↓ %@ · ↑ %@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 %@ 开启限速模式（↓ %@ · ↑ %@）。"
           }
         }
       }
@@ -13869,6 +14753,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "无限制"
+          }
+        }
+      }
+    },
+    "Unsafe (%@)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsafe (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不安全（%@）"
           }
         }
       }
@@ -14260,6 +15161,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "上传速度"
+          }
+        }
+      }
+    },
+    "Upload Speed (Bytes/s)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload Speed (Bytes/s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传速度（字节/秒）"
           }
         }
       }
@@ -15178,6 +16096,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "您配置的 TCP/UDP 监听端口"
+          }
+        }
+      }
+    },
+    "↑ %@ · ↓ %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "↑ %@ · ↓ %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "↑ %@ · ↓ %@"
           }
         }
       }
