@@ -334,16 +334,15 @@ final class AppState {
       let oldSingleID = oldValue.count == 1 ? oldValue.first : nil
       let newSingleID = selectedTorrentIDs.count == 1 ? selectedTorrentIDs.first : nil
       if oldSingleID != newSingleID {
+        cancelInFlightInspectorDetailsRefresh()
         selectedTorrentFiles = []
         selectedTorrentFileStats = []
         selectedTorrentFilesID = nil
-        isLoadingSelectedTorrentFiles = false
         selectedTorrentPeers = []
         selectedTorrentPieceMap = nil
-        isLoadingSelectedTorrentPieceMap = false
         syncInspectedTorrentHistorySelection()
         if isInspectorPresented, newSingleID != nil {
-          Task { await refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false) }
+          scheduleSelectedTorrentInspectorDetailsRefresh()
         }
       }
       if selectedTorrentIDs.isEmpty {
@@ -401,8 +400,13 @@ final class AppState {
   }
   var isInspectorPresented: Bool = false {
     didSet {
-      if isInspectorPresented, selectedTorrentIDs.count == 1 {
-        Task { await refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false) }
+      guard isInspectorPresented != oldValue else { return }
+      if isInspectorPresented {
+        if selectedTorrentIDs.count == 1 {
+          scheduleSelectedTorrentInspectorDetailsRefresh()
+        }
+      } else {
+        cancelInFlightInspectorDetailsRefresh()
       }
     }
   }
@@ -460,9 +464,11 @@ final class AppState {
   private let nowProvider: @Sendable () -> Date
   private var pollingTask: Task<Void, Never>?
   private var portTestTask: Task<Void, Never>?
+  private var inspectorDetailsTask: Task<Void, Never>?
   private var noticeDismissTask: Task<Void, Never>?
   private var connectionEpoch: Int = 0
   private var sessionConfigGeneration: Int = 0
+  private var inspectorDetailsGeneration: Int = 0
   private var pollTickCount: Int = 0
   private var hasCompletedFullTorrentSync: Bool = false
   private var deltaTicksSinceFullSync: Int = 0
@@ -1162,6 +1168,7 @@ final class AppState {
     pollingTask?.cancel()
     pollingTask = nil
     cancelInFlightPortTest()
+    cancelInFlightInspectorDetailsRefresh()
   }
 
   func refreshNow() {
@@ -1310,13 +1317,12 @@ final class AppState {
       deltaTicksSinceFullSync = 0
       pollingBackoff.recordFailure()
       currentBackoffDelay = pollingBackoff.nextDelay(baseInterval: pollingInterval)
+      cancelInFlightInspectorDetailsRefresh()
       selectedTorrentFiles = []
       selectedTorrentFileStats = []
       selectedTorrentFilesID = nil
-      isLoadingSelectedTorrentFiles = false
       selectedTorrentPeers = []
       selectedTorrentPieceMap = nil
-      isLoadingSelectedTorrentPieceMap = false
       let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       connectionState = .disconnected(message)
       syncDockTile()
@@ -1344,7 +1350,55 @@ final class AppState {
   }
 
   func refreshSelectedTorrentInspectorDetails(forcePiecesFetch: Bool = false) async {
-    guard let torrentID = selectedTorrentID, connectionState.isConnected else { return }
+    inspectorDetailsTask?.cancel()
+    inspectorDetailsTask = nil
+    inspectorDetailsGeneration += 1
+    let generation = inspectorDetailsGeneration
+    await performSelectedTorrentInspectorDetailsRefresh(
+      forcePiecesFetch: forcePiecesFetch,
+      generation: generation
+    )
+  }
+
+  private func scheduleSelectedTorrentInspectorDetailsRefresh() {
+    inspectorDetailsTask?.cancel()
+    inspectorDetailsGeneration += 1
+    let generation = inspectorDetailsGeneration
+    guard isInspectorPresented, selectedTorrentIDs.count == 1 else {
+      inspectorDetailsTask = nil
+      return
+    }
+    inspectorDetailsTask = Task { [weak self] in
+      guard let self, !Task.isCancelled, generation == self.inspectorDetailsGeneration else {
+        return
+      }
+      guard self.isInspectorPresented, self.selectedTorrentIDs.count == 1 else { return }
+      await self.performSelectedTorrentInspectorDetailsRefresh(
+        forcePiecesFetch: false,
+        generation: generation
+      )
+    }
+  }
+
+  private func cancelInFlightInspectorDetailsRefresh() {
+    inspectorDetailsTask?.cancel()
+    inspectorDetailsTask = nil
+    inspectorDetailsGeneration += 1
+    isLoadingSelectedTorrentFiles = false
+    isLoadingSelectedTorrentPieceMap = false
+  }
+
+  private func performSelectedTorrentInspectorDetailsRefresh(
+    forcePiecesFetch: Bool,
+    generation: Int
+  ) async {
+    guard !Task.isCancelled,
+      generation == inspectorDetailsGeneration,
+      let torrentID = selectedTorrentID,
+      connectionState.isConnected
+    else {
+      return
+    }
     let epoch = connectionEpoch
     let currentTorrent = torrents.first(where: { $0.id == torrentID })
     let hasCompleteCachedPieceMap =
@@ -1362,9 +1416,13 @@ final class AppState {
     }
 
     defer {
-      if epoch == connectionEpoch, selectedTorrentID == torrentID {
+      if epoch == connectionEpoch,
+        generation == inspectorDetailsGeneration,
+        selectedTorrentID == torrentID
+      {
         isLoadingSelectedTorrentFiles = false
         isLoadingSelectedTorrentPieceMap = false
+        inspectorDetailsTask = nil
       }
     }
 
@@ -1375,7 +1433,13 @@ final class AppState {
         includePeers: true,
         includePieces: shouldFetchPieces
       )
-      guard epoch == connectionEpoch, selectedTorrentID == torrentID else { return }
+      guard !Task.isCancelled,
+        epoch == connectionEpoch,
+        generation == inspectorDetailsGeneration,
+        selectedTorrentID == torrentID
+      else {
+        return
+      }
       guard let fetched = detailed.first else { return }
       selectedTorrentFiles = fetched.files
       selectedTorrentFileStats = fetched.fileStats
@@ -1578,6 +1642,7 @@ final class AppState {
     sessionStats = nil
     sessionConfig = nil
     resetPortReachability()
+    cancelInFlightInspectorDetailsRefresh()
     sidebarFilter = .status(.all)
     selectedTorrentIDs = []
     selectionAnchorID = nil
@@ -1586,10 +1651,8 @@ final class AppState {
     selectedTorrentFiles = []
     selectedTorrentFileStats = []
     selectedTorrentFilesID = nil
-    isLoadingSelectedTorrentFiles = false
     selectedTorrentPeers = []
     selectedTorrentPieceMap = nil
-    isLoadingSelectedTorrentPieceMap = false
     pendingRemoval = nil
     pendingPauseConfirmation = nil
     isLabelEditorPresented = false

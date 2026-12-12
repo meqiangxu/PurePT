@@ -767,6 +767,61 @@ struct OnboardingKeychainAndDeltaPollingTests {
     #expect(resyncCall?.idsKind == "all")
   }
 
+  @Test("Closing inspector cancels queued or superseded inspector detail refresh")
+  func testClosingInspectorCancelsQueuedDetailRefresh() async {
+    let defaults = makeIsolatedDefaults()
+    let transport = DeltaMockTransport()
+    let t1 = makeTorrentJSON(id: 1, name: "First")
+    transport.setTorrentGetResponseJSON(
+      #"{"result":"success","arguments":{"torrents":[\#(t1)]}}"#
+    )
+
+    let state = AppState(
+      profiles: [.defaultLocal],
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    await state.refresh(forceSessionFetch: true)
+    state.selectedTorrentID = 1
+
+    // Opening then immediately closing the inspector cancels the queued background task.
+    transport.resetCalls()
+    state.isInspectorPresented = true
+    state.isInspectorPresented = false
+    await Task.yield()
+    await state.refresh(forceSessionFetch: false)
+    let cancelledDetailCalls = transport.recordedCalls.filter {
+      $0.method == "torrent-get" && $0.idsKind == "ids:[1]"
+    }
+    #expect(cancelledDetailCalls.isEmpty)
+
+    // Direct refresh supersedes the queued task from opening the inspector, so no stale
+    // background fetch runs later after closing the inspector.
+    transport.resetCalls()
+    let t1WithFiles = makeTorrentJSON(id: 1, name: "First.Detailed", includeFiles: true)
+    transport.setTorrentGetResponseJSON(
+      #"{"result":"success","arguments":{"torrents":[\#(t1WithFiles)]}}"#
+    )
+    state.isInspectorPresented = true
+    await state.refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false)
+    #expect(state.selectedTorrent?.files.count == 1)
+
+    let t1Light = makeTorrentJSON(id: 1, name: "First.Light")
+    transport.setTorrentGetResponseJSON(
+      #"{"result":"success","arguments":{"torrents":[\#(t1Light)]}}"#
+    )
+    state.isInspectorPresented = false
+    await Task.yield()
+    await state.refresh(forceSessionFetch: false)
+    let detailCalls = transport.recordedCalls.filter {
+      $0.method == "torrent-get" && $0.idsKind == "ids:[1]"
+    }
+    #expect(detailCalls.count == 1)
+    #expect(state.selectedTorrent?.name == "First.Light")
+    #expect(state.selectedTorrent?.files.count == 1)
+  }
+
   @Test("PollingBackoffPolicy and AppState currentBackoffDelay follow 1.5s -> 3s -> 6s -> 15s")
   func testExponentialBackoffPolicyAndReset() async {
     var policy = PollingBackoffPolicy()
