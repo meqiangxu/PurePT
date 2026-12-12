@@ -179,11 +179,36 @@ enum PortReachability: Equatable, Sendable {
   }
 }
 
-enum SettingsTab: String, Hashable, Sendable {
+enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   case servers
   case bandwidth
   case ptSafety
   case general
+
+  var id: String { rawValue }
+
+  var titleKey: String {
+    switch self {
+    case .servers: return "Servers"
+    case .bandwidth: return "Bandwidth"
+    case .ptSafety: return "PT Safety"
+    case .general: return "General"
+    }
+  }
+
+  var symbolName: String {
+    switch self {
+    case .servers: return "server.rack"
+    case .bandwidth: return "speedometer"
+    case .ptSafety: return "checkmark.shield"
+    case .general: return "gearshape"
+    }
+  }
+
+  /// Returns the localized tab title for the specified language mode.
+  func localizedTitle(for languageMode: AppLanguageMode = L10n.languageMode) -> String {
+    L10n.string(titleKey, locale: languageMode.localeIdentifier)
+  }
 }
 
 struct ActionNotice: Identifiable, Equatable, Sendable {
