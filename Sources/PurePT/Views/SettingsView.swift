@@ -52,6 +52,8 @@ private struct ServersSettingsTab: View {
   @State private var editingProfileID: UUID?
   @State private var draftProfile: ServerProfile = .defaultLocal
   @State private var newPresetPath: String = ""
+  @State private var newRemotePrefix: String = ""
+  @State private var newLocalMountPrefix: String = ""
   @State private var isTestingConnection = false
   @State private var testStatusMessage: String?
   @State private var testSucceeded: Bool?
@@ -192,6 +194,83 @@ private struct ServersSettingsTab: View {
               }
             }
           }
+
+          if !draftProfile.isLocal || !draftProfile.remotePathMappings.isEmpty {
+            Section("Remote Path Mappings (Optional)") {
+              Text(
+                "Map remote daemon paths (e.g. /volume1/Media) to local SMB/NFS mounts "
+                  + "(e.g. /Volumes/Media) to enable Open in IINA, Default App, and "
+                  + "Reveal in Finder."
+              )
+              .font(.caption)
+              .foregroundStyle(.secondary)
+
+              VStack(alignment: .leading, spacing: 6) {
+                TextField(
+                  "Remote Path Prefix",
+                  text: $newRemotePrefix,
+                  prompt: Text("/volume1/Media")
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12, design: .monospaced))
+
+                HStack(spacing: 6) {
+                  TextField(
+                    "Local Mount Path",
+                    text: $newLocalMountPrefix,
+                    prompt: Text("/Volumes/Media")
+                  )
+                  .textFieldStyle(.roundedBorder)
+                  .font(.system(size: 12, design: .monospaced))
+
+                  Button {
+                    chooseLocalMountFolder()
+                  } label: {
+                    Image(systemName: "folder")
+                  }
+                  .buttonStyle(.bordered)
+                  .help("Choose Local Mount Folder")
+                  .accessibilityLabel(L10n.string("Choose Local Mount Folder"))
+
+                  Button("Add") {
+                    addRemotePathMapping()
+                  }
+                  .buttonStyle(.bordered)
+                  .disabled(!canAddRemotePathMapping)
+                }
+
+                if hasInvalidMappingInput {
+                  Text(
+                    "Both paths must be absolute POSIX paths starting with / and "
+                      + "cannot contain '..'."
+                  )
+                  .font(.caption2)
+                  .foregroundStyle(.orange)
+                }
+              }
+
+              ForEach(draftProfile.remotePathMappings) { mapping in
+                HStack(spacing: 6) {
+                  Text("\(mapping.remotePrefix) → \(mapping.localMountPrefix)")
+                    .font(.system(size: 12, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                  Spacer()
+                  Button {
+                    draftProfile.remotePathMappings.removeAll { $0.id == mapping.id }
+                  } label: {
+                    Image(systemName: "xmark.circle.fill")
+                      .foregroundStyle(.secondary)
+                  }
+                  .buttonStyle(.plain)
+                  .help("Remove path mapping")
+                  .accessibilityLabel(
+                    L10n.format("Remove path mapping %@", mapping.remotePrefix)
+                  )
+                }
+              }
+            }
+          }
         }
         .formStyle(.grouped)
 
@@ -263,8 +342,67 @@ private struct ServersSettingsTab: View {
   private func loadDraft(for id: UUID) {
     if let profile = appState.profiles.first(where: { $0.id == id }) {
       draftProfile = profile
+      newRemotePrefix = ""
+      newLocalMountPrefix = ""
       testStatusMessage = nil
       testSucceeded = nil
+    }
+  }
+
+  private var trimmedRemotePrefix: String {
+    newRemotePrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var trimmedLocalMountPrefix: String {
+    newLocalMountPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var canAddRemotePathMapping: Bool {
+    LocalFilePathResolver.normalizePOSIXPath(trimmedRemotePrefix) != nil
+      && LocalFilePathResolver.normalizePOSIXPath(trimmedLocalMountPrefix) != nil
+  }
+
+  private var hasInvalidMappingInput: Bool {
+    let remoteInvalid =
+      !trimmedRemotePrefix.isEmpty
+      && LocalFilePathResolver.normalizePOSIXPath(trimmedRemotePrefix) == nil
+    let localInvalid =
+      !trimmedLocalMountPrefix.isEmpty
+      && LocalFilePathResolver.normalizePOSIXPath(trimmedLocalMountPrefix) == nil
+    return remoteInvalid || localInvalid
+  }
+
+  private func addRemotePathMapping() {
+    guard
+      let normalizedRemote = LocalFilePathResolver.normalizePOSIXPath(trimmedRemotePrefix),
+      let normalizedLocal = LocalFilePathResolver.normalizePOSIXPath(trimmedLocalMountPrefix)
+    else {
+      return
+    }
+
+    if let existingIndex = draftProfile.remotePathMappings.firstIndex(where: {
+      LocalFilePathResolver.normalizePOSIXPath($0.remotePrefix) == normalizedRemote
+    }) {
+      draftProfile.remotePathMappings[existingIndex].remotePrefix = normalizedRemote
+      draftProfile.remotePathMappings[existingIndex].localMountPrefix = normalizedLocal
+    } else {
+      draftProfile.remotePathMappings.append(
+        RemotePathMapping(remotePrefix: normalizedRemote, localMountPrefix: normalizedLocal)
+      )
+    }
+
+    newRemotePrefix = ""
+    newLocalMountPrefix = ""
+  }
+
+  private func chooseLocalMountFolder() {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = false
+    panel.prompt = L10n.string("Choose Folder")
+    if panel.runModal() == .OK, let url = panel.url {
+      newLocalMountPrefix = url.path
     }
   }
 

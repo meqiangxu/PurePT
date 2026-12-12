@@ -35,6 +35,23 @@
         }
       }
     },
+    "%@\nLast checked: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@\nLast checked: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@\n上次检测：%@"
+          }
+        }
+      }
+    },
     "%@ %@ R %@": {
       "extractionState": "manual",
       "localizations": {
@@ -490,23 +507,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ · 未检测"
-          }
-        }
-      }
-    },
-    "%@\nLast checked: %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@\nLast checked: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@\n上次检测：%@"
           }
         }
       }
@@ -1374,6 +1374,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "72 小时（默认）"
+          }
+        }
+      }
+    },
+    "About & Updates": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "About & Updates"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关于与更新"
           }
         }
       }
@@ -2279,6 +2296,23 @@
         }
       }
     },
+    "Automatically check for updates": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically check for updates"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动检查更新"
+          }
+        }
+      }
+    },
     "Automatically detects newly downloaded .torrent files without re-importing existing files in the folder.": {
       "extractionState": "manual",
       "localizations": {
@@ -2466,6 +2500,23 @@
         }
       }
     },
+    "Both paths must be absolute POSIX paths starting with / and cannot contain '..'.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Both paths must be absolute POSIX paths starting with / and cannot contain '..'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "两个路径都必须是以 / 开头的绝对 POSIX 路径，且不能包含 '..'。"
+          }
+        }
+      }
+    },
     "Both seeding time AND target ratio": {
       "extractionState": "manual",
       "localizations": {
@@ -2513,6 +2564,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "浏览..."
+          }
+        }
+      }
+    },
+    "Bug Report": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bug Report"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "问题反馈"
           }
         }
       }
@@ -2653,6 +2721,23 @@
         }
       }
     },
+    "Check Frequency": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check Frequency"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查频率"
+          }
+        }
+      }
+    },
     "Check Settings": {
       "extractionState": "manual",
       "localizations": {
@@ -2670,6 +2755,40 @@
         }
       }
     },
+    "Check for Updates...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check for Updates..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查更新..."
+          }
+        }
+      }
+    },
+    "Checking GitHub Releases for updates...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking GitHub Releases for updates..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在从 GitHub Releases 检查更新..."
+          }
+        }
+      }
+    },
     "Checking PT Safety...": {
       "extractionState": "manual",
       "localizations": {
@@ -2683,6 +2802,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在检查 PT 合规状态..."
+          }
+        }
+      }
+    },
+    "Checking for Updates...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking for Updates..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查更新..."
           }
         }
       }
@@ -2785,6 +2921,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择文件夹"
+          }
+        }
+      }
+    },
+    "Choose Local Mount Folder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Local Mount Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择本地挂载文件夹"
           }
         }
       }
@@ -3006,6 +3159,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "点击列表中的任意种子，查看 Tracker、文件、Peer 与保存路径。"
+          }
+        }
+      }
+    },
+    "Close": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
           }
         }
       }
@@ -3571,6 +3741,23 @@
         }
       }
     },
+    "Copied sanitized diagnostics to clipboard.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied sanitized diagnostics to clipboard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制脱敏诊断信息到剪贴板。"
+          }
+        }
+      }
+    },
     "Copy": {
       "extractionState": "manual",
       "localizations": {
@@ -3601,6 +3788,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "复制 %lld 个标题"
+          }
+        }
+      }
+    },
+    "Copy Diagnostics": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Diagnostics"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制诊断信息"
           }
         }
       }
@@ -3639,6 +3843,23 @@
         }
       }
     },
+    "Copy Sanitized Diagnostics": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Sanitized Diagnostics"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制脱敏诊断信息"
+          }
+        }
+      }
+    },
     "Copy Save Path": {
       "extractionState": "manual",
       "localizations": {
@@ -3673,6 +3894,23 @@
         }
       }
     },
+    "Could not copy diagnostics to the clipboard.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not copy diagnostics to the clipboard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将诊断信息复制到剪贴板。"
+          }
+        }
+      }
+    },
     "Could not deliver macOS notification: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -3703,6 +3941,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法强制开启 PT 合规保护模式：%@"
+          }
+        }
+      }
+    },
+    "Could not open %@ with the default app.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not open %@ with the default app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法使用默认应用打开 %@。"
+          }
+        }
+      }
+    },
+    "Could not open GitHub in your browser. You can copy diagnostics instead.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not open GitHub in your browser. You can copy diagnostics instead."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法在浏览器中打开 GitHub，请先复制诊断信息。"
+          }
+        }
+      }
+    },
+    "Could not open in IINA: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not open in IINA: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法在 IINA 中打开：%@"
+          }
+        }
+      }
+    },
+    "Could not parse GitHub release metadata: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not parse GitHub release metadata: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解析 GitHub 发布元数据：%@"
           }
         }
       }
@@ -3979,6 +4285,40 @@
         }
       }
     },
+    "Current app version (%@) could not be parsed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current app version (%@) could not be parsed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解析当前应用版本（%@）。"
+          }
+        }
+      }
+    },
+    "Current version: %@ (build %@)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current version: %@ (build %@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前版本：%@（构建 %@）"
+          }
+        }
+      }
+    },
     "Custom": {
       "extractionState": "manual",
       "localizations": {
@@ -4060,23 +4400,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "自定义..."
-          }
-        }
-      }
-    },
-    "Dark": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dark"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "深色"
           }
         }
       }
@@ -4281,6 +4604,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "后台服务仍报告 %@ 处于开启状态"
+          }
+        }
+      }
+    },
+    "Daily": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daily"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每天"
+          }
+        }
+      }
+    },
+    "Dark": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dark"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "深色"
           }
         }
       }
@@ -4693,6 +5050,23 @@
         }
       }
     },
+    "Download Release": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download Release"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载版本"
+          }
+        }
+      }
+    },
     "Download Speed": {
       "extractionState": "manual",
       "localizations": {
@@ -4740,6 +5114,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "下载时长"
+          }
+        }
+      }
+    },
+    "Download Update": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download Update"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载更新"
           }
         }
       }
@@ -5390,6 +5781,57 @@
         }
       }
     },
+    "Feature Request": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feature Request"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "功能建议"
+          }
+        }
+      }
+    },
+    "Feedback & Diagnostics": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feedback & Diagnostics"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "反馈与诊断"
+          }
+        }
+      }
+    },
+    "Feedback & Support": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feedback & Support"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "反馈与支持"
+          }
+        }
+      }
+    },
     "File Priority": {
       "extractionState": "manual",
       "localizations": {
@@ -5420,6 +5862,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "文件列表暂不可用（正在等待种子元数据）。"
+          }
+        }
+      }
+    },
+    "File not found locally: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File not found locally: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地未找到文件：%@"
           }
         }
       }
@@ -5675,6 +6134,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "通用"
+          }
+        }
+      }
+    },
+    "GitHub API rate limit reached. Please try again in %lld seconds.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub API rate limit reached. Please try again in %lld seconds."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已触发 GitHub API 速率限制，请在 %lld 秒后重试。"
+          }
+        }
+      }
+    },
+    "GitHub API rate limit reached. Please try again later.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub API rate limit reached. Please try again later."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已触发 GitHub API 速率限制，请稍后重试。"
+          }
+        }
+      }
+    },
+    "GitHub release metadata contained an insecure download URL.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub release metadata contained an insecure download URL."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub 发布元数据包含不安全的下载链接。"
+          }
+        }
+      }
+    },
+    "GitHub returned HTTP %lld while checking for updates.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub returned HTTP %lld while checking for updates."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查更新时 GitHub 返回 HTTP %lld。"
           }
         }
       }
@@ -6155,6 +6682,23 @@
         }
       }
     },
+    "IINA is not installed on this Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IINA is not installed on this Mac."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Mac 未安装 IINA。"
+          }
+        }
+      }
+    },
     "Icon Only When Idle": {
       "extractionState": "manual",
       "localizations": {
@@ -6270,6 +6814,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "未激活"
+          }
+        }
+      }
+    },
+    "Include sanitized environment summary in GitHub issue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Include sanitized environment summary in GitHub issue"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 GitHub Issue 中附带脱敏环境摘要"
           }
         }
       }
@@ -6529,40 +7090,6 @@
         }
       }
     },
-    "Language": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Language"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "语言"
-          }
-        }
-      }
-    },
-    "Light": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Light"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "浅色"
-          }
-        }
-      }
-    },
     "LPD (Local Peer Discovery)": {
       "extractionState": "manual",
       "localizations": {
@@ -6631,6 +7158,57 @@
         }
       }
     },
+    "Language": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Language"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语言"
+          }
+        }
+      }
+    },
+    "Last checked: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last checked: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次检查：%@"
+          }
+        }
+      }
+    },
+    "Last checked: Never": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last checked: Never"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次检查：从未"
+          }
+        }
+      }
+    },
     "Last: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -6644,6 +7222,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "上次：%@"
+          }
+        }
+      }
+    },
+    "Later": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Later"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稍后提醒"
+          }
+        }
+      }
+    },
+    "Latest GitHub release tag (%@) is not a valid version.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Latest GitHub release tag (%@) is not a valid version."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub 最新发布标签（%@）不是有效的版本号。"
           }
         }
       }
@@ -6678,6 +7290,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "历史总计"
+          }
+        }
+      }
+    },
+    "Light": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Light"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浅色"
           }
         }
       }
@@ -6920,6 +7549,23 @@
         }
       }
     },
+    "Local Mount Path": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Mount Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地挂载路径"
+          }
+        }
+      }
+    },
     "Local Transmission Daemon": {
       "extractionState": "manual",
       "localizations": {
@@ -6933,6 +7579,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地 Transmission 服务"
+          }
+        }
+      }
+    },
+    "Local path is not accessible. Check that the folder or remote mount is available.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local path is not accessible. Check that the folder or remote mount is available."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法访问本地路径，请检查文件夹或远程挂载是否可用。"
           }
         }
       }
@@ -7103,6 +7766,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "在设置中管理服务器"
+          }
+        }
+      }
+    },
+    "Map remote daemon paths (e.g. /volume1/Media) to local SMB/NFS mounts (e.g. /Volumes/Media) to enable Open in IINA, Default App, and Reveal in Finder.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map remote daemon paths (e.g. /volume1/Media) to local SMB/NFS mounts (e.g. /Volumes/Media) to enable Open in IINA, Default App, and Reveal in Finder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将远程守护进程路径（如 /volume1/Media）映射到本地 SMB/NFS 挂载路径（如 /Volumes/Media），以启用在 IINA 中打开、默认应用打开和在访达中显示。"
           }
         }
       }
@@ -7821,6 +8501,40 @@
         }
       }
     },
+    "No published releases were found on GitHub yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No published releases were found on GitHub yet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub 上尚无已发布的版本。"
+          }
+        }
+      }
+    },
+    "No release notes provided.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No release notes provided."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无发布说明。"
+          }
+        }
+      }
+    },
     "No torrents loaded on this server.": {
       "extractionState": "manual",
       "localizations": {
@@ -7936,6 +8650,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "未连接"
+          }
+        }
+      }
+    },
+    "Not attached to URL": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not attached to URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未附加到 URL"
           }
         }
       }
@@ -8076,6 +8807,23 @@
         }
       }
     },
+    "On Launch": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On Launch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动时"
+          }
+        }
+      }
+    },
     "On New .torrent": {
       "extractionState": "manual",
       "localizations": {
@@ -8110,6 +8858,23 @@
         }
       }
     },
+    "Open GitHub Issue...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open GitHub Issue..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 GitHub Issue..."
+          }
+        }
+      }
+    },
     "Open PurePT": {
       "extractionState": "manual",
       "localizations": {
@@ -8140,6 +8905,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开系统设置"
+          }
+        }
+      }
+    },
+    "Open in IINA": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in IINA"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 IINA 中打开"
+          }
+        }
+      }
+    },
+    "Open with Default App": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open with Default App"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用默认应用打开"
           }
         }
       }
@@ -8378,6 +9177,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "PT 警告：%@"
+          }
+        }
+      }
+    },
+    "PT-Safe Privacy Guarantee: Server hosts, IPs, credentials, local paths, torrent names, and tracker URLs are never included.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT-Safe Privacy Guarantee: Server hosts, IPs, credentials, local paths, torrent names, and tracker URLs are never included."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT 隐私保护承诺：绝不包含服务器地址、IP、凭据、本地路径、种子名称或 Tracker URL。"
           }
         }
       }
@@ -9249,6 +10065,23 @@
         }
       }
     },
+    "Preview sanitized diagnostics and open a pre-filled GitHub issue.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview sanitized diagnostics and open a pre-filled GitHub issue."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览脱敏诊断信息并打开预填好的 GitHub Issue。"
+          }
+        }
+      }
+    },
     "Priority": {
       "extractionState": "manual",
       "localizations": {
@@ -9402,6 +10235,57 @@
         }
       }
     },
+    "PurePT": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT"
+          }
+        }
+      }
+    },
+    "PurePT %@ is Available": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT %@ is Available"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT %@ 已发布"
+          }
+        }
+      }
+    },
+    "PurePT %@ is available. Click to view release notes or download.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT %@ is available. Click to view release notes or download."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT %@ 已发布。点击查看更新日志或下载。"
+          }
+        }
+      }
+    },
     "PurePT Offline": {
       "extractionState": "manual",
       "localizations": {
@@ -9432,6 +10316,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "PurePT 通过 127.0.0.1:9091 与 transmission-daemon 通信，确保 100% 符合站点客户端白名单规范。请在“终端”运行："
+          }
+        }
+      }
+    },
+    "PurePT is Up to Date": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT is Up to Date"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT 已是最新版本"
           }
         }
       }
@@ -10082,6 +10983,57 @@
         }
       }
     },
+    "Remind Me Later": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remind Me Later"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稍后提醒"
+          }
+        }
+      }
+    },
+    "Remote Path Mappings (Optional)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Path Mappings (Optional)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程路径映射（可选）"
+          }
+        }
+      }
+    },
+    "Remote Path Prefix": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Path Prefix"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程路径前缀"
+          }
+        }
+      }
+    },
     "Remove": {
       "extractionState": "manual",
       "localizations": {
@@ -10320,6 +11272,40 @@
         }
       }
     },
+    "Remove path mapping": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove path mapping"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除路径映射"
+          }
+        }
+      }
+    },
+    "Remove path mapping %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove path mapping %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除路径映射 %@"
+          }
+        }
+      }
+    },
     "Remove preset %@": {
       "extractionState": "manual",
       "localizations": {
@@ -10469,6 +11455,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "已移除 %@ 的上传限速"
+          }
+        }
+      }
+    },
+    "Report Bug / Send Feedback...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Report Bug / Send Feedback..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报告问题 / 发送反馈..."
+          }
+        }
+      }
+    },
+    "Report Type": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Report Type"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "反馈类型"
+          }
+        }
+      }
+    },
+    "Report a Bug...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Report a Bug..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报告问题..."
+          }
+        }
+      }
+    },
+    "Request a Feature...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Request a Feature..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提交功能建议..."
           }
         }
       }
@@ -10762,6 +11816,23 @@
         }
       }
     },
+    "Review the sanitized environment summary before opening GitHub.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review the sanitized environment summary before opening GitHub."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在打开 GitHub 前核对已脱敏的环境摘要。"
+          }
+        }
+      }
+    },
     "Safety": {
       "extractionState": "manual",
       "localizations": {
@@ -10775,6 +11846,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "安全"
+          }
+        }
+      }
+    },
+    "Sanitized Diagnostics Preview": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sanitized Diagnostics Preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "脱敏诊断信息预览"
           }
         }
       }
@@ -11595,6 +12683,23 @@
         }
       }
     },
+    "Skip This Version": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip This Version"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过此版本"
+          }
+        }
+      }
+    },
     "Skip file": {
       "extractionState": "manual",
       "localizations": {
@@ -11625,6 +12730,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "跳过文件夹"
+          }
+        }
+      }
+    },
+    "Skipped version: v%@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped version: v%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过版本：v%@"
           }
         }
       }
@@ -12513,6 +13635,23 @@
         }
       }
     },
+    "Try Again": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try Again"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
+          }
+        }
+      }
+    },
     "Try clearing your search query or switching filter categories.": {
       "extractionState": "manual",
       "localizations": {
@@ -12649,6 +13788,23 @@
         }
       }
     },
+    "Unable to reach GitHub Releases: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to reach GitHub Releases: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接 GitHub Releases：%@"
+          }
+        }
+      }
+    },
     "Unassigned tracker": {
       "extractionState": "manual",
       "localizations": {
@@ -12781,6 +13937,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "上传速度"
+          }
+        }
+      }
+    },
+    "Update Available": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Available"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有可用更新"
+          }
+        }
+      }
+    },
+    "Update Available · v%@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Available · v%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有可用更新 · v%@"
+          }
+        }
+      }
+    },
+    "Update Available: PurePT %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Available: PurePT %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有可用更新：PurePT %@"
+          }
+        }
+      }
+    },
+    "Update Check Failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Check Failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查更新失败"
           }
         }
       }
@@ -13227,6 +14451,23 @@
         }
       }
     },
+    "Version %@ is the latest published release.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Version %@ is the latest published release."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "版本 %@ 已是最新发布版本。"
+          }
+        }
+      }
+    },
     "View Mode": {
       "extractionState": "manual",
       "localizations": {
@@ -13240,6 +14481,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "视图模式"
+          }
+        }
+      }
+    },
+    "View Release Notes": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Release Notes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看更新日志"
           }
         }
       }
@@ -13499,6 +14757,23 @@
         }
       }
     },
+    "Weekly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weekly"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每周"
+          }
+        }
+      }
+    },
     "Weighted ratio %@": {
       "extractionState": "manual",
       "localizations": {
@@ -13546,6 +14821,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭时，暂停受 H&R 保护的种子将立即执行，并显示琥珀色警告提示。"
+          }
+        }
+      }
+    },
+    "You are already running the latest release of PurePT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You are already running the latest release of PurePT."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您当前运行的已是最新版本的 PurePT。"
+          }
+        }
+      }
+    },
+    "You have %@ · Latest is %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You have %@ · Latest is %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前版本 %@ · 最新版本 %@"
           }
         }
       }
@@ -13869,1060 +15178,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "您配置的 TCP/UDP 监听端口"
-          }
-        }
-      }
-    },
-    "About & Updates": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "About & Updates"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关于与更新"
-          }
-        }
-      }
-    },
-    "Check for Updates...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Check for Updates..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "检查更新..."
-          }
-        }
-      }
-    },
-    "Checking GitHub Releases for updates...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Checking GitHub Releases for updates..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在从 GitHub Releases 检查更新..."
-          }
-        }
-      }
-    },
-    "Checking for Updates...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Checking for Updates..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在检查更新..."
-          }
-        }
-      }
-    },
-    "Close": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭"
-          }
-        }
-      }
-    },
-    "Could not parse GitHub release metadata: %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not parse GitHub release metadata: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法解析 GitHub 发布元数据：%@"
-          }
-        }
-      }
-    },
-    "Current app version (%@) could not be parsed.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Current app version (%@) could not be parsed."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法解析当前应用版本（%@）。"
-          }
-        }
-      }
-    },
-    "Current version: %@ (build %@)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Current version: %@ (build %@)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前版本：%@（构建 %@）"
-          }
-        }
-      }
-    },
-    "Download Update": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Download Update"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "下载更新"
-          }
-        }
-      }
-    },
-    "GitHub API rate limit reached. Please try again in %lld seconds.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "GitHub API rate limit reached. Please try again in %lld seconds."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已触发 GitHub API 速率限制，请在 %lld 秒后重试。"
-          }
-        }
-      }
-    },
-    "GitHub API rate limit reached. Please try again later.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "GitHub API rate limit reached. Please try again later."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已触发 GitHub API 速率限制，请稍后重试。"
-          }
-        }
-      }
-    },
-    "GitHub release metadata contained an insecure download URL.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "GitHub release metadata contained an insecure download URL."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "GitHub 发布元数据包含不安全的下载链接。"
-          }
-        }
-      }
-    },
-    "GitHub returned HTTP %lld while checking for updates.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "GitHub returned HTTP %lld while checking for updates."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "检查更新时 GitHub 返回 HTTP %lld。"
-          }
-        }
-      }
-    },
-    "Later": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Later"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "稍后提醒"
-          }
-        }
-      }
-    },
-    "Latest GitHub release tag (%@) is not a valid version.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Latest GitHub release tag (%@) is not a valid version."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "GitHub 最新发布标签（%@）不是有效的版本号。"
-          }
-        }
-      }
-    },
-    "No published releases were found on GitHub yet.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No published releases were found on GitHub yet."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "GitHub 上尚无已发布的版本。"
-          }
-        }
-      }
-    },
-    "No release notes provided.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No release notes provided."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂无发布说明。"
-          }
-        }
-      }
-    },
-    "PurePT": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PurePT"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PurePT"
-          }
-        }
-      }
-    },
-    "PurePT %@ is Available": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PurePT %@ is Available"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PurePT %@ 已发布"
-          }
-        }
-      }
-    },
-    "PurePT is Up to Date": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PurePT is Up to Date"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PurePT 已是最新版本"
-          }
-        }
-      }
-    },
-    "Try Again": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Try Again"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重试"
-          }
-        }
-      }
-    },
-    "Unable to reach GitHub Releases: %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unable to reach GitHub Releases: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法连接 GitHub Releases：%@"
-          }
-        }
-      }
-    },
-    "Update Check Failed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update Check Failed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "检查更新失败"
-          }
-        }
-      }
-    },
-    "Version %@ is the latest published release.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Version %@ is the latest published release."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "版本 %@ 已是最新发布版本。"
-          }
-        }
-      }
-    },
-    "View Release Notes": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View Release Notes"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看更新日志"
-          }
-        }
-      }
-    },
-    "You are already running the latest release of PurePT.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "You are already running the latest release of PurePT."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "您当前运行的已是最新版本的 PurePT。"
-          }
-        }
-      }
-    },
-    "You have %@ · Latest is %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "You have %@ · Latest is %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前版本 %@ · 最新版本 %@"
-          }
-        }
-      }
-    },
-    "Bug Report": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bug Report"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "问题反馈"
-          }
-        }
-      }
-    },
-    "Feature Request": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Feature Request"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "功能建议"
-          }
-        }
-      }
-    },
-    "Report Type": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Report Type"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "反馈类型"
-          }
-        }
-      }
-    },
-    "Include sanitized environment summary in GitHub issue": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Include sanitized environment summary in GitHub issue"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在 GitHub Issue 中附带脱敏环境摘要"
-          }
-        }
-      }
-    },
-    "Copy Diagnostics": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy Diagnostics"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "复制诊断信息"
-          }
-        }
-      }
-    },
-    "Open GitHub Issue...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open GitHub Issue..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开 GitHub Issue..."
-          }
-        }
-      }
-    },
-    "Feedback & Diagnostics": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Feedback & Diagnostics"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "反馈与诊断"
-          }
-        }
-      }
-    },
-    "Review the sanitized environment summary before opening GitHub.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Review the sanitized environment summary before opening GitHub."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请在打开 GitHub 前核对已脱敏的环境摘要。"
-          }
-        }
-      }
-    },
-    "PT-Safe Privacy Guarantee: Server hosts, IPs, credentials, local paths, torrent names, and tracker URLs are never included.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PT-Safe Privacy Guarantee: Server hosts, IPs, credentials, local paths, torrent names, and tracker URLs are never included."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PT 隐私保护承诺：绝不包含服务器地址、IP、凭据、本地路径、种子名称或 Tracker URL。"
-          }
-        }
-      }
-    },
-    "Sanitized Diagnostics Preview": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sanitized Diagnostics Preview"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "脱敏诊断信息预览"
-          }
-        }
-      }
-    },
-    "Not attached to URL": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not attached to URL"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未附加到 URL"
-          }
-        }
-      }
-    },
-    "Report a Bug...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Report a Bug..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "报告问题..."
-          }
-        }
-      }
-    },
-    "Request a Feature...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Request a Feature..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "提交功能建议..."
-          }
-        }
-      }
-    },
-    "Copy Sanitized Diagnostics": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy Sanitized Diagnostics"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "复制脱敏诊断信息"
-          }
-        }
-      }
-    },
-    "Feedback & Support": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Feedback & Support"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "反馈与支持"
-          }
-        }
-      }
-    },
-    "Preview sanitized diagnostics and open a pre-filled GitHub issue.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Preview sanitized diagnostics and open a pre-filled GitHub issue."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "预览脱敏诊断信息并打开预填好的 GitHub Issue。"
-          }
-        }
-      }
-    },
-    "Report Bug / Send Feedback...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Report Bug / Send Feedback..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "报告问题 / 发送反馈..."
-          }
-        }
-      }
-    },
-    "Copied sanitized diagnostics to clipboard.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copied sanitized diagnostics to clipboard."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已复制脱敏诊断信息到剪贴板。"
-          }
-        }
-      }
-    },
-    "Could not copy diagnostics to the clipboard.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not copy diagnostics to the clipboard."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法将诊断信息复制到剪贴板。"
-          }
-        }
-      }
-    },
-    "Could not open GitHub in your browser. You can copy diagnostics instead.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not open GitHub in your browser. You can copy diagnostics instead."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法在浏览器中打开 GitHub，请先复制诊断信息。"
-          }
-        }
-      }
-    },
-    "Automatically check for updates": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Automatically check for updates"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自动检查更新"
-          }
-        }
-      }
-    },
-    "Check Frequency": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Check Frequency"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "检查频率"
-          }
-        }
-      }
-    },
-    "On Launch": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "On Launch"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "启动时"
-          }
-        }
-      }
-    },
-    "Daily": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Daily"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "每天"
-          }
-        }
-      }
-    },
-    "Weekly": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Weekly"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "每周"
-          }
-        }
-      }
-    },
-    "Last checked: Never": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Last checked: Never"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上次检查：从未"
-          }
-        }
-      }
-    },
-    "Last checked: %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Last checked: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上次检查：%@"
-          }
-        }
-      }
-    },
-    "Update Available": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update Available"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "有可用更新"
-          }
-        }
-      }
-    },
-    "Update Available · v%@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update Available · v%@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "有可用更新 · v%@"
-          }
-        }
-      }
-    },
-    "Update Available: PurePT %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update Available: PurePT %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "有可用更新：PurePT %@"
-          }
-        }
-      }
-    },
-    "PurePT %@ is available. Click to view release notes or download.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PurePT %@ is available. Click to view release notes or download."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PurePT %@ 已发布。点击查看更新日志或下载。"
-          }
-        }
-      }
-    },
-    "Download Release": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Download Release"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "下载版本"
-          }
-        }
-      }
-    },
-    "Remind Me Later": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remind Me Later"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "稍后提醒"
-          }
-        }
-      }
-    },
-    "Skip This Version": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Skip This Version"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "跳过此版本"
-          }
-        }
-      }
-    },
-    "Skipped version: v%@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Skipped version: v%@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已跳过版本：v%@"
           }
         }
       }
