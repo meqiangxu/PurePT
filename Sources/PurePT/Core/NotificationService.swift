@@ -40,6 +40,18 @@ protocol UserNotificationDelivering: Sendable {
   func deliver(_ payload: AppNotificationPayload) async throws
 }
 
+final class NoopNotificationDeliverer: UserNotificationDelivering {
+  func authorizationStatus() async -> NotificationAuthorizationState {
+    .unavailable
+  }
+
+  func requestAuthorization() async throws -> Bool {
+    false
+  }
+
+  func deliver(_ payload: AppNotificationPayload) async throws {}
+}
+
 final class SystemNotificationDeliverer: UserNotificationDelivering, @unchecked Sendable {
   private final class ForegroundPresentationDelegate: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(

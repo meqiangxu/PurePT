@@ -7,7 +7,11 @@ final class PurePTAppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.regular)
-    NSApp.appearance = AppAppearanceMode.loadPersisted(from: .standard).nsAppearance
+    if AppLaunchConfiguration.from().isSmokeTest {
+      NSApp.appearance = nil
+    } else {
+      NSApp.appearance = AppAppearanceMode.loadPersisted(from: .standard).nsAppearance
+    }
   }
 
   func application(_ application: NSApplication, open urls: [URL]) {
@@ -22,7 +26,7 @@ final class PurePTAppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct PurePTApp: App {
   @NSApplicationDelegateAdaptor(PurePTAppDelegate.self) private var appDelegate
-  @State private var appState = AppState()
+  @State private var appState = AppState.makeForLaunch()
 
   var body: some Scene {
     WindowGroup("PurePT", id: "main") {

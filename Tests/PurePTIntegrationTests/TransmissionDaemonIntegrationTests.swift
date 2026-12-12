@@ -1,0 +1,251 @@
+import Foundation
+import Testing
+
+@testable import PurePT
+
+@Suite(
+  "Transmission Daemon Integration Tests",
+  .serialized,
+  .enabled(
+    if: IntegrationTestEnvironment.shouldRunIntegrationSuite,
+    "Skipping integration tests: transmission-daemon not found (use --require-integration)."
+  )
+)
+struct TransmissionDaemonIntegrationTests {
+  @MainActor
+  private func makeIsolatedAppState(
+    profile: ServerProfile,
+    userDefaults: UserDefaults
+  ) -> AppState {
+    AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      userDefaults: userDefaults,
+      autoStartPolling: false,
+      notificationDeliverer: NoopNotificationDeliverer(),
+      dockTileUpdater: NoopDockTileUpdater(),
+      credentialStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier()
+    )
+  }
+
+  private func makeIsolatedUserDefaults() throws -> (UserDefaults, String) {
+    let suiteName = "com.purept.integration.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defaults.removePersistentDomain(forName: suiteName)
+    return (defaults, suiteName)
+  }
+
+  @Test("409 session-id handshake, Basic Auth rejection, and session-stats")
+  func test409HandshakeBasicAuthAndSessionStats() async throws {
+    let harness = try await TransmissionDaemonHarness.start(initialUnsafeProtocols: true)
+    defer { harness.stop() }
+
+    var badProfile = harness.profile
+    badProfile.password = "wrong-password-for-401"
+    let badClient = TransmissionRPCClient(profile: badProfile)
+
+    await #expect(throws: TransmissionRPCError.unauthorized) {
+      _ = try await badClient.getSession()
+    }
+
+    let client = TransmissionRPCClient(profile: harness.profile)
+    let initialSessionID = await client.currentSessionID
+    #expect(initialSessionID == nil)
+
+    let config = try await client.getSession()
+    let cachedSessionID = await client.currentSessionID
+    #expect(cachedSessionID != nil)
+    #expect(config.rpcVersion >= 15)
+    #expect(config.dhtEnabled)
+    #expect(config.pexEnabled)
+    #expect(config.lpdEnabled)
+    #expect(!config.isPTSafe)
+    #expect(config.unsafeProtocols == ["DHT", "PEX", "LPD"])
+
+    let stats = try await client.getSessionStats()
+    #expect(stats.torrentCount == 0)
+  }
+
+  @Test("AppState enforces PT Safe Mode and executes free-space & port-test preflight RPCs")
+  @MainActor
+  func testAppStatePTSafeModeEnforcementAndPreflightRPCs() async throws {
+    let harness = try await TransmissionDaemonHarness.start(initialUnsafeProtocols: true)
+    defer { harness.stop() }
+
+    let (defaults, suiteName) = try makeIsolatedUserDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let appState = makeIsolatedAppState(profile: harness.profile, userDefaults: defaults)
+    defer { appState.stopPolling() }
+
+    #expect(appState.ptSafeModeEnabled)
+
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true)
+
+    #expect(appState.connectionState == .connected)
+    #expect(appState.sessionConfig?.isPTSafe == true)
+    #expect(appState.sessionConfig?.dhtEnabled == false)
+    #expect(appState.sessionConfig?.pexEnabled == false)
+    #expect(appState.sessionConfig?.lpdEnabled == false)
+    #expect(appState.unsafeProtocols.isEmpty)
+    #expect(appState.actionNotice?.style == .success)
+
+    let directClient = TransmissionRPCClient(profile: harness.profile)
+    let verifiedConfig = try await directClient.getSession()
+    #expect(!verifiedConfig.dhtEnabled)
+    #expect(!verifiedConfig.pexEnabled)
+    #expect(!verifiedConfig.lpdEnabled)
+    #expect(verifiedConfig.isPTSafe)
+
+    let freeSpace = try await appState.getFreeSpace(path: harness.downloadDir.path)
+    #expect(freeSpace.hasKnownFreeSpace)
+    #expect(freeSpace.sizeBytes > 0)
+    #expect(freeSpace.hasSufficientSpace(for: 65_536))
+
+    do {
+      _ = try await directClient.portTest()
+    } catch let error as TransmissionRPCError {
+      switch error {
+      case .decodingError, .unauthorized, .forbidden, .missingSessionID:
+        Issue.record("Unexpected RPC/decoding failure in port-test: \(error)")
+      case .rpcError, .networkError, .httpError:
+        break
+      case .invalidURL, .invalidArgument:
+        Issue.record("Unexpected client argument error in port-test: \(error)")
+      }
+    }
+
+    await appState.testPortReachability()
+    #expect(appState.portReachability != .unknown)
+    #expect(appState.portReachability != .testing)
+  }
+
+  @Test(
+    "Full torrent lifecycle: add, files/pieces/trackers, passkey redaction, move, turtle, delete")
+  @MainActor
+  func testTorrentLifecycleFilesLabelsMoveTurtleModeAndDelete() async throws {
+    let harness = try await TransmissionDaemonHarness.start(initialUnsafeProtocols: true)
+    defer { harness.stop() }
+
+    let (defaults, suiteName) = try makeIsolatedUserDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let appState = makeIsolatedAppState(profile: harness.profile, userDefaults: defaults)
+    defer { appState.stopPolling() }
+
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(appState.connectionState == .connected)
+    #expect(appState.sessionConfig?.isPTSafe == true)
+
+    let fixture = TorrentFixtureBuilder.makePrivateMultiFileFixture()
+    let metadata = try TorrentFileParser.parse(data: fixture.torrentData)
+    #expect(metadata.fileCount == 3)
+    #expect(metadata.isPrivate)
+    #expect(metadata.totalSize == 65_536)
+
+    let writtenFiles = try fixture.writePayloadFiles(into: harness.downloadDir)
+    #expect(writtenFiles.count == 3)
+    let originalReadmeURL = harness.downloadDir
+      .appendingPathComponent(fixture.name, isDirectory: true)
+      .appendingPathComponent("README.nfo")
+    #expect(FileManager.default.fileExists(atPath: originalReadmeURL.path))
+
+    let addResult = try await appState.addTorrent(
+      metainfoBase64: metadata.metainfoBase64,
+      downloadDir: harness.downloadDir.path,
+      paused: true,
+      labels: ["PT-Smoke"],
+      filesUnwanted: [2]
+    )
+    #expect(!addResult.isDuplicate)
+    #expect(addResult.id > 0)
+    #expect(addResult.name == fixture.name)
+    #expect(!addResult.hashString.isEmpty)
+
+    let addedTorrent = try #require(appState.torrents.first(where: { $0.id == addResult.id }))
+    #expect(addedTorrent.status == .stopped)
+    #expect(addedTorrent.isPrivate)
+    #expect(addedTorrent.totalSize == 65_536)
+    #expect(addedTorrent.labels == ["PT-Smoke"])
+    #expect(addedTorrent.primaryTrackerHost == "tracker.example.invalid")
+
+    let firstTracker = try #require(addedTorrent.trackerStats.first)
+    #expect(firstTracker.redactedAnnounceURL.contains("passkey=REDACTED"))
+    #expect(!firstTracker.redactedAnnounceURL.contains(fixture.rawPasskey))
+    #expect(
+      !NotificationEventTracker.redactSensitiveText(firstTracker.announce)
+        .contains(fixture.rawPasskey)
+    )
+
+    appState.isInspectorPresented = true
+    appState.selectSingleTorrent(addResult.id)
+    await appState.refreshSelectedTorrentInspectorDetails(forcePiecesFetch: true)
+
+    #expect(appState.selectedTorrentFiles.count == 3)
+    #expect(appState.selectedTorrentFileStats.count == 3)
+    if appState.selectedTorrentFileStats.count == 3 {
+      #expect(appState.selectedTorrentFileStats[0].wanted)
+      #expect(appState.selectedTorrentFileStats[1].wanted)
+      #expect(!appState.selectedTorrentFileStats[2].wanted)
+    }
+
+    let pieceMap = try #require(appState.selectedTorrentPieceMap)
+    #expect(pieceMap.pieceCount == 4)
+    #expect(pieceMap.pieceSize == 16_384)
+
+    let directClient = TransmissionRPCClient(profile: harness.profile)
+    let directTorrents = try await directClient.getTorrents(
+      ids: [addResult.id],
+      includeFiles: true,
+      includePeers: true,
+      includePieces: true
+    )
+    let directTorrent = try #require(directTorrents.first)
+    #expect(directTorrent.files.count == 3)
+    #expect(directTorrent.fileStats.count == 3)
+    #expect(directTorrent.trackerStats.count == 1)
+    #expect(directTorrent.pieceCount == 4)
+    #expect(directTorrent.pieceSize == 16_384)
+    #expect(directTorrent.pieces != nil)
+
+    await appState.setLabels(["4K", "Archive"], for: [addedTorrent])
+    let labeledTorrent = try #require(appState.torrents.first(where: { $0.id == addResult.id }))
+    #expect(Set(labeledTorrent.labels) == Set(["4K", "Archive"]))
+
+    await appState.setBandwidthPriority(.high, for: [labeledTorrent])
+    let prioritizedTorrent = try #require(
+      appState.torrents.first(where: { $0.id == addResult.id })
+    )
+    #expect(prioritizedTorrent.bandwidthPriority == .high)
+
+    try await appState.moveTorrents([prioritizedTorrent], to: harness.movedDir.path, move: true)
+    let movedTorrent = try #require(appState.torrents.first(where: { $0.id == addResult.id }))
+    let normalizedMovedDir = URL(fileURLWithPath: movedTorrent.downloadDir)
+      .resolvingSymlinksInPath().path
+    #expect(normalizedMovedDir == harness.movedDir.path)
+
+    let movedReadmeURL = harness.movedDir
+      .appendingPathComponent(fixture.name, isDirectory: true)
+      .appendingPathComponent("README.nfo")
+    #expect(FileManager.default.fileExists(atPath: movedReadmeURL.path))
+    #expect(!FileManager.default.fileExists(atPath: originalReadmeURL.path))
+
+    #expect(!appState.isTurtleModeEnabled)
+    await appState.toggleTurtleMode()
+    #expect(appState.isTurtleModeEnabled)
+    let turtleConfig = try await directClient.getSession()
+    #expect(turtleConfig.altSpeedEnabled)
+    #expect(turtleConfig.isPTSafe)
+
+    await appState.setTurtleModeEnabled(false)
+    #expect(!appState.isTurtleModeEnabled)
+
+    await appState.removeTorrent(movedTorrent, deleteLocalData: true)
+    #expect(appState.torrents.isEmpty)
+    let remainingTorrents = try await directClient.getTorrents()
+    #expect(remainingTorrents.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: movedReadmeURL.path))
+  }
+}
