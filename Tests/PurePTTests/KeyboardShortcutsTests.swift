@@ -1,0 +1,172 @@
+import Foundation
+import Testing
+
+@testable import PurePT
+
+@Suite("Keyboard Shortcuts Cheat Sheet")
+struct KeyboardShortcutsTests {
+  private static func makeUserDefaults(suffix: String) -> UserDefaults {
+    let suiteName = "PurePT.KeyboardShortcutsTests.\(suffix).\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName) ?? .standard
+    defaults.removePersistentDomain(forName: suiteName)
+    return defaults
+  }
+
+  @Test("Shortcut catalog has non-empty sections, expected shortcuts, and zero duplicate keycaps")
+  func catalogCompletenessAndUniqueness() {
+    let sections = KeyboardShortcutsCatalog.sections
+    #expect(!sections.isEmpty)
+    #expect(sections.count == 4)
+
+    var seenSectionIDs: Set<String> = []
+    var seenItemIDs: Set<String> = []
+    var seenKeycapSignatures: Set<String> = []
+
+    for section in sections {
+      #expect(!section.id.isEmpty)
+      #expect(!section.titleKey.isEmpty)
+      #expect(!section.symbolName.isEmpty)
+      #expect(!section.items.isEmpty, "Section '\(section.id)' must not be empty")
+      #expect(
+        seenSectionIDs.insert(section.id).inserted,
+        "Duplicate section id: \(section.id)"
+      )
+
+      for item in section.items {
+        #expect(!item.id.isEmpty)
+        #expect(!item.titleKey.isEmpty)
+        #expect(!item.keycaps.isEmpty, "Shortcut '\(item.id)' must declare keycaps")
+        for token in item.keycaps {
+          #expect(!token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        #expect(
+          seenItemIDs.insert(item.id).inserted,
+          "Duplicate shortcut item id: \(item.id)"
+        )
+        #expect(
+          seenKeycapSignatures.insert(item.keycapSignature).inserted,
+          "Duplicate keycap combination '\(item.keycapSignature)' on '\(item.id)'"
+        )
+      }
+    }
+
+    let expectedKeycaps: Set<String> = [
+      "⌘+O",
+      "⌘+,",
+      "⌘+/",
+      "⌘+A",
+      "↑",
+      "↓",
+      "⇧+↑",
+      "⇧+↓",
+      "Esc",
+      "⌘+Q",
+      "⌘+I",
+      "⌘+1",
+      "⌘+2",
+      "⇧+⌘+S",
+      "⌘+P",
+      "Space",
+      "⇧+⌘+R",
+      "⇧+⌘+V",
+      "⇧+⌘+L",
+      "⇧+⌘+M",
+      "⌘+⌫",
+      "⇧+⌘+T",
+      "⌘+R",
+    ]
+    #expect(seenKeycapSignatures == expectedKeycaps)
+    #expect(KeyboardShortcutsCatalog.allItems.count == expectedKeycaps.count)
+  }
+
+  @Test(
+    "AppState keyboard shortcuts sheet toggles cleanly and ignores overlap with other modals"
+  )
+  @MainActor
+  func appStatePresentationAndModalTracking() {
+    let state = AppState(
+      profiles: [.defaultLocal],
+      selectedProfileID: ServerProfile.defaultLocal.id,
+      userDefaults: Self.makeUserDefaults(suffix: "presentation"),
+      autoStartPolling: false,
+      notificationDeliverer: NoopNotificationDeliverer(),
+      dockTileUpdater: NoopDockTileUpdater(),
+      credentialStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier()
+    )
+
+    #expect(!state.isKeyboardShortcutsPresented)
+    #expect(!state.isAnyModalSheetPresented)
+
+    state.openKeyboardShortcutsSheet()
+    #expect(state.isKeyboardShortcutsPresented)
+    #expect(state.isAnyModalSheetPresented)
+
+    // Calling toggle while already open closes the sheet.
+    state.toggleKeyboardShortcutsSheet()
+    #expect(!state.isKeyboardShortcutsPresented)
+    #expect(!state.isAnyModalSheetPresented)
+
+    // Calling toggle while closed opens the sheet.
+    state.toggleKeyboardShortcutsSheet()
+    #expect(state.isKeyboardShortcutsPresented)
+    #expect(state.isAnyModalSheetPresented)
+
+    state.isKeyboardShortcutsPresented = false
+    #expect(!state.isKeyboardShortcutsPresented)
+    #expect(!state.isAnyModalSheetPresented)
+
+    // Opening or toggling must be ignored when another modal sheet is already presented.
+    state.isAddTorrentSheetPresented = true
+    #expect(state.isAnyModalSheetPresented)
+    state.openKeyboardShortcutsSheet()
+    #expect(!state.isKeyboardShortcutsPresented)
+    state.toggleKeyboardShortcutsSheet()
+    #expect(!state.isKeyboardShortcutsPresented)
+
+    state.isAddTorrentSheetPresented = false
+    #expect(!state.isAnyModalSheetPresented)
+
+    // Once the other modal dismisses, opening works again.
+    state.openKeyboardShortcutsSheet()
+    #expect(state.isKeyboardShortcutsPresented)
+    #expect(state.isAnyModalSheetPresented)
+  }
+
+  @Test("Every shortcut catalog localization key has both en and zh-Hans translations")
+  func localizationKeysPresentInBothLanguages() throws {
+    let url = try #require(L10n.catalogURL())
+    let catalog = try StringCatalog.load(from: url)
+
+    let allKeys = KeyboardShortcutsCatalog.allLocalizationKeys
+    #expect(!allKeys.isEmpty)
+
+    for key in allKeys {
+      let entry = try #require(
+        catalog.strings[key],
+        "Missing Localizable.xcstrings entry for key: \(key)"
+      )
+      let localizations = try #require(
+        entry.localizations,
+        "Missing localizations dictionary for key: \(key)"
+      )
+      let enValue = localizations["en"]?.stringUnit?.value.trimmingCharacters(
+        in: .whitespacesAndNewlines
+      )
+      let zhValue = localizations["zh-Hans"]?.stringUnit?.value.trimmingCharacters(
+        in: .whitespacesAndNewlines
+      )
+
+      #expect(enValue?.isEmpty == false, "Missing en translation for key: \(key)")
+      #expect(zhValue?.isEmpty == false, "Missing zh-Hans translation for key: \(key)")
+    }
+
+    #expect(L10n.string("Keyboard Shortcuts", locale: "en") == "Keyboard Shortcuts")
+    #expect(L10n.string("Keyboard Shortcuts", locale: "zh-Hans") == "键盘快捷键")
+    #expect(
+      L10n.string("Toggle Turtle Mode (Alt-Speed)", locale: "zh-Hans")
+        == "切换限速模式（乌龟模式）"
+    )
+  }
+}

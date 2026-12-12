@@ -535,6 +535,7 @@ final class AppState {
   var isMoveDataSheetPresented: Bool = false
   var moveDataTargetIDs: Set<Int> = []
   var isUpdateSheetPresented: Bool = false
+  var isKeyboardShortcutsPresented: Bool = false
   var feedbackSheetKind: FeedbackReportKind?
   private(set) var lastRPCErrorCategory: DiagnosticErrorCategory = .none
   var updateCheckState: UpdateCheckState = .idle
@@ -1008,6 +1009,7 @@ final class AppState {
       || isLabelEditorPresented
       || isMoveDataSheetPresented
       || isUpdateSheetPresented
+      || isKeyboardShortcutsPresented
       || feedbackSheetKind != nil
   }
 
@@ -3989,6 +3991,20 @@ final class AppState {
 
   func openFeedbackSheet(kind: FeedbackReportKind) {
     feedbackSheetKind = kind
+  }
+
+  func openKeyboardShortcutsSheet() {
+    guard !isAnyModalSheetPresented || isKeyboardShortcutsPresented else { return }
+    isKeyboardShortcutsPresented = true
+  }
+
+  func toggleKeyboardShortcutsSheet() {
+    if isKeyboardShortcutsPresented {
+      isKeyboardShortcutsPresented = false
+      return
+    }
+    guard !isAnyModalSheetPresented else { return }
+    isKeyboardShortcutsPresented = true
   }
 
   @discardableResult
