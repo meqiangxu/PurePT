@@ -28,6 +28,12 @@ struct AddTorrentSheet: View {
 
   @State private var mode: SourceMode = .torrentFile
   @State private var parsedMetadata: TorrentFileMetadata?
+  @State private var selectedFileIndices: Set<Int> = []
+  @State private var fileTreeNodes: [TorrentFileTreeNode] = []
+  @State private var fileSizesByIndex: [Int: Int64] = [:]
+  @State private var expandedDirectoryIDs: Set<String> = []
+  @State private var isFileListExpanded: Bool = false
+  @State private var sourceCameFromWatchFolder: Bool = false
   @State private var magnetInput: String = ""
   @State private var downloadDir: String = ""
   @State private var labelsInput: String = ""
@@ -150,7 +156,7 @@ struct AddTorrentSheet: View {
       }
     }
     .padding(20)
-    .frame(width: 520)
+    .frame(width: 560)
     .onAppear {
       initializeFromPendingState()
     }
@@ -160,7 +166,7 @@ struct AddTorrentSheet: View {
     .onChange(of: appState.pendingTorrentFileURL) { _, newURL in
       if let newURL {
         mode = .torrentFile
-        loadTorrentFile(url: newURL)
+        loadTorrentFile(url: newURL, fromWatchFolder: appState.pendingTorrentFromWatchFolder)
       }
     }
   }
@@ -225,6 +231,11 @@ struct AddTorrentSheet: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+          }
+
+          if !meta.files.isEmpty {
+            Divider()
+            fileSelectionSection(for: meta)
           }
         }
         .padding(12)
@@ -439,9 +450,113 @@ struct AddTorrentSheet: View {
   private var canSubmit: Bool {
     switch mode {
     case .torrentFile:
-      return parsedMetadata != nil
+      guard let meta = parsedMetadata else { return false }
+      return meta.files.isEmpty || !selectedFileIndices.isEmpty
     case .magnetOrURL:
       return !magnetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+  }
+
+  private var selectedTotalSize: Int64 {
+    guard let meta = parsedMetadata else { return 0 }
+    guard !meta.files.isEmpty else { return meta.totalSize }
+    return TorrentFileTreeBuilder.selectedSizeBytes(
+      for: meta.files,
+      selectedIndices: selectedFileIndices
+    )
+  }
+
+  private var unwantedFileIndices: [Int] {
+    guard let meta = parsedMetadata, !meta.files.isEmpty else { return [] }
+    return TorrentFileTreeBuilder.unwantedFileIndices(
+      for: meta.files,
+      selectedIndices: selectedFileIndices
+    )
+  }
+
+  private func fileSelectionSection(for meta: TorrentFileMetadata) -> some View {
+    let allSelected = selectedFileIndices.count == meta.files.count
+    let noneSelected = selectedFileIndices.isEmpty
+    let selectedBytes = selectedTotalSize
+
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        Button {
+          withAnimation(.easeInOut(duration: 0.16)) {
+            isFileListExpanded.toggle()
+          }
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: isFileListExpanded ? "chevron.down" : "chevron.right")
+              .font(.system(size: 10, weight: .semibold))
+              .frame(width: 12)
+            Text("Files (\(selectedFileIndices.count)/\(meta.files.count))")
+              .font(.caption.weight(.semibold))
+          }
+          .foregroundStyle(.primary)
+        }
+        .buttonStyle(.plain)
+
+        Spacer()
+
+        Text(
+          allSelected
+            ? Formatters.bytes(selectedBytes)
+            : "\(Formatters.bytes(selectedBytes)) / \(Formatters.bytes(meta.totalSize))"
+        )
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(noneSelected ? Color.orange : Color.secondary)
+
+        Button("Select All") {
+          selectedFileIndices = Set(meta.files.map(\.index))
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+        .disabled(allSelected)
+
+        Button("Deselect All") {
+          selectedFileIndices = []
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+        .disabled(noneSelected)
+      }
+
+      if isFileListExpanded {
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 2) {
+            ForEach(fileTreeNodes) { node in
+              TorrentFileTreeNodeRows(
+                node: node,
+                depth: 0,
+                selectedFileIndices: $selectedFileIndices,
+                expandedDirectoryIDs: $expandedDirectoryIDs,
+                fileSizesByIndex: fileSizesByIndex
+              )
+            }
+          }
+          .padding(6)
+        }
+        .frame(maxHeight: 200)
+        .background(
+          RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(Color(nsColor: .textBackgroundColor))
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+        )
+      }
+
+      if noneSelected {
+        HStack(spacing: 5) {
+          Image(systemName: "exclamationmark.circle.fill")
+            .foregroundStyle(.orange)
+          Text("Select at least one file to add this torrent.")
+            .font(.caption2)
+            .foregroundStyle(.orange)
+        }
+      }
     }
   }
 
@@ -463,18 +578,19 @@ struct AddTorrentSheet: View {
   }
 
   private var insufficientSpaceWarning: (required: Int64, available: Int64, shortfall: Int64)? {
+    let requiredBytes = selectedTotalSize
     guard mode == .torrentFile,
-      let meta = parsedMetadata,
-      meta.totalSize > 0,
+      parsedMetadata != nil,
+      requiredBytes > 0,
       case .loaded(let space) = freeSpaceState,
-      !space.hasSufficientSpace(for: meta.totalSize)
+      !space.hasSufficientSpace(for: requiredBytes)
     else {
       return nil
     }
     return (
-      required: meta.totalSize,
+      required: requiredBytes,
       available: space.sizeBytes,
-      shortfall: space.shortfallBytes(for: meta.totalSize)
+      shortfall: space.shortfallBytes(for: requiredBytes)
     )
   }
 
@@ -562,7 +678,7 @@ struct AddTorrentSheet: View {
 
     if let pendingFile = appState.pendingTorrentFileURL {
       mode = .torrentFile
-      loadTorrentFile(url: pendingFile)
+      loadTorrentFile(url: pendingFile, fromWatchFolder: appState.pendingTorrentFromWatchFolder)
     } else if let pendingMagnet = appState.pendingMagnetURL, !pendingMagnet.isEmpty {
       mode = .magnetOrURL
       magnetInput = pendingMagnet
@@ -585,7 +701,7 @@ struct AddTorrentSheet: View {
     }
 
     if panel.runModal() == .OK, let url = panel.url {
-      loadTorrentFile(url: url)
+      loadTorrentFile(url: url, fromWatchFolder: false)
     }
   }
 
@@ -605,12 +721,28 @@ struct AddTorrentSheet: View {
     }
   }
 
-  private func loadTorrentFile(url: URL) {
+  private func loadTorrentFile(url: URL, fromWatchFolder: Bool = false) {
     errorMessage = nil
     do {
-      parsedMetadata = try TorrentFileParser.parse(url: url)
+      let metadata = try TorrentFileParser.parse(url: url)
+      parsedMetadata = metadata
+      sourceCameFromWatchFolder = fromWatchFolder
+      selectedFileIndices = Set(metadata.files.map(\.index))
+      fileSizesByIndex = Dictionary(
+        uniqueKeysWithValues: metadata.files.map { ($0.index, $0.length) }
+      )
+      let nodes = TorrentFileTreeBuilder.buildTree(from: metadata.files)
+      fileTreeNodes = nodes
+      expandedDirectoryIDs = TorrentFileTreeBuilder.topLevelDirectoryIDs(in: nodes)
+      isFileListExpanded = metadata.files.count > 1
     } catch {
       parsedMetadata = nil
+      sourceCameFromWatchFolder = false
+      selectedFileIndices = []
+      fileSizesByIndex = [:]
+      fileTreeNodes = []
+      expandedDirectoryIDs = []
+      isFileListExpanded = false
       errorMessage = error.localizedDescription
     }
   }
@@ -632,7 +764,12 @@ struct AddTorrentSheet: View {
           metainfoBase64: meta.metainfoBase64,
           downloadDir: dirArg,
           paused: startPaused,
-          labels: parsedLabels
+          labels: parsedLabels,
+          filesUnwanted: unwantedFileIndices
+        )
+        appState.finishWatchFolderSheetAdd(
+          for: meta.sourceURL,
+          fromWatchFolder: sourceCameFromWatchFolder
         )
       case .magnetOrURL:
         let input = magnetInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -653,6 +790,7 @@ struct AddTorrentSheet: View {
   private func clearPendingAndDismiss() {
     appState.pendingTorrentFileURL = nil
     appState.pendingMagnetURL = nil
+    appState.pendingTorrentFromWatchFolder = false
     dismiss()
   }
 
@@ -681,9 +819,107 @@ struct AddTorrentSheet: View {
       }
       guard let url, url.pathExtension.lowercased() == "torrent" else { return }
       Task { @MainActor in
-        loadTorrentFile(url: url)
+        loadTorrentFile(url: url, fromWatchFolder: false)
       }
     }
     return true
+  }
+}
+
+private struct TorrentFileTreeNodeRows: View {
+  let node: TorrentFileTreeNode
+  let depth: Int
+  @Binding var selectedFileIndices: Set<Int>
+  @Binding var expandedDirectoryIDs: Set<String>
+  let fileSizesByIndex: [Int: Int64]
+
+  var body: some View {
+    let selectionState = node.selectionState(in: selectedFileIndices)
+    let isExpanded = expandedDirectoryIDs.contains(node.id)
+
+    VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: 6) {
+        if node.isDirectory {
+          Button {
+            if isExpanded {
+              expandedDirectoryIDs.remove(node.id)
+            } else {
+              expandedDirectoryIDs.insert(node.id)
+            }
+          } label: {
+            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+              .font(.system(size: 9.5, weight: .semibold))
+              .foregroundStyle(.secondary)
+              .frame(width: 12, height: 14)
+          }
+          .buttonStyle(.plain)
+        } else {
+          Spacer()
+            .frame(width: 12)
+        }
+
+        Button {
+          selectedFileIndices = TorrentFileTreeBuilder.toggling(
+            node: node,
+            in: selectedFileIndices
+          )
+        } label: {
+          Image(systemName: checkboxSymbol(for: selectionState))
+            .font(.system(size: 13))
+            .foregroundStyle(selectionState == .none ? Color.secondary : Color.accentColor)
+        }
+        .buttonStyle(.plain)
+
+        Image(systemName: node.isDirectory ? "folder.fill" : "doc")
+          .font(.system(size: 11))
+          .foregroundStyle(node.isDirectory ? Color.accentColor.opacity(0.85) : .secondary)
+
+        Text(node.name)
+          .font(.system(size: 11.5, weight: node.isDirectory ? .medium : .regular))
+          .foregroundStyle(selectionState == .none ? .secondary : .primary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+
+        Spacer(minLength: 8)
+
+        Text(sizeText(for: selectionState))
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+      .padding(.leading, CGFloat(depth) * 16)
+      .padding(.vertical, 2)
+      .padding(.horizontal, 4)
+
+      if node.isDirectory && isExpanded {
+        ForEach(node.children) { child in
+          TorrentFileTreeNodeRows(
+            node: child,
+            depth: depth + 1,
+            selectedFileIndices: $selectedFileIndices,
+            expandedDirectoryIDs: $expandedDirectoryIDs,
+            fileSizesByIndex: fileSizesByIndex
+          )
+        }
+      }
+    }
+  }
+
+  private func checkboxSymbol(for state: TorrentFileSelectionState) -> String {
+    switch state {
+    case .all: return "checkmark.square.fill"
+    case .some: return "minus.square.fill"
+    case .none: return "square"
+    }
+  }
+
+  private func sizeText(for state: TorrentFileSelectionState) -> String {
+    guard node.isDirectory, state == .some else {
+      return Formatters.bytes(node.sizeBytes)
+    }
+    let selected = node.selectedSizeBytes(
+      in: selectedFileIndices,
+      fileSizesByIndex: fileSizesByIndex
+    )
+    return "\(Formatters.bytes(selected)) / \(Formatters.bytes(node.sizeBytes))"
   }
 }

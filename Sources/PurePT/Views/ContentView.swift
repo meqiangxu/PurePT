@@ -141,7 +141,14 @@ struct ContentView: View {
     .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
       handleFileDrop(providers: providers)
     }
-    .sheet(isPresented: $state.isAddTorrentSheetPresented) {
+    .sheet(
+      isPresented: $state.isAddTorrentSheetPresented,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleAddTorrentSheetDismissed()
+        }
+      }
+    ) {
       AddTorrentSheet()
         .environment(appState)
     }
