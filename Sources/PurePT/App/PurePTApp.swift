@@ -225,6 +225,22 @@ struct PurePTApp: App {
         }
         .keyboardShortcut("r", modifiers: .command)
       }
+
+      CommandGroup(replacing: .help) {
+        Button("Report a Bug...") {
+          appState.openFeedbackSheet(kind: .bugReport)
+        }
+
+        Button("Request a Feature...") {
+          appState.openFeedbackSheet(kind: .featureRequest)
+        }
+
+        Divider()
+
+        Button("Copy Sanitized Diagnostics") {
+          appState.copySanitizedDiagnostics()
+        }
+      }
     }
 
     Settings {

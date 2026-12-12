@@ -1215,6 +1215,11 @@ private struct PTSafetySettingsTab: View {
 private struct GeneralSettingsTab: View {
   @Environment(AppState.self) private var appState
 
+  @State private var settingsFeedbackKind: FeedbackReportKind?
+  @State private var didCopyDiagnostics: Bool = false
+  @State private var copyDiagnosticsErrorMessage: String?
+  @State private var copyFeedbackResetTask: Task<Void, Never>?
+
   private let intervals: [Double] = [1.0, 1.5, 2.0, 3.0, 5.0]
 
   var body: some View {
@@ -1492,9 +1497,64 @@ private struct GeneralSettingsTab: View {
           .controlSize(.small)
           .disabled(appState.updateCheckState == .checking)
         }
+
+        HStack(alignment: .center, spacing: 8) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Feedback & Support")
+              .font(.callout.weight(.medium))
+            Text("Preview sanitized diagnostics and open a pre-filled GitHub issue.")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          Button(didCopyDiagnostics ? L10n.string("Copied") : L10n.string("Copy Diagnostics")) {
+            copyFeedbackResetTask?.cancel()
+            if appState.copySanitizedDiagnostics() {
+              copyDiagnosticsErrorMessage = nil
+              didCopyDiagnostics = true
+              copyFeedbackResetTask = Task {
+                try? await Task.sleep(for: .seconds(2.5))
+                guard !Task.isCancelled else { return }
+                didCopyDiagnostics = false
+              }
+            } else {
+              didCopyDiagnostics = false
+              copyDiagnosticsErrorMessage = L10n.string(
+                "Could not copy diagnostics to the clipboard."
+              )
+            }
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+
+          Button("Report Bug / Send Feedback...") {
+            settingsFeedbackKind = .bugReport
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+
+        if let copyDiagnosticsErrorMessage {
+          Label(copyDiagnosticsErrorMessage, systemImage: "exclamationmark.triangle.fill")
+            .font(.caption)
+            .foregroundStyle(.red)
+        }
       }
     }
     .formStyle(.grouped)
+    .onChange(of: appState.selectedProfileID) { _, _ in
+      copyFeedbackResetTask?.cancel()
+      didCopyDiagnostics = false
+      copyDiagnosticsErrorMessage = nil
+    }
+    .onDisappear {
+      copyFeedbackResetTask?.cancel()
+    }
+    .sheet(item: $settingsFeedbackKind) { kind in
+      FeedbackReportSheet(initialKind: kind)
+        .environment(appState)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
     .onAppear {
       Task { await appState.refreshNotificationAuthorizationState() }
     }

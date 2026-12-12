@@ -4,6 +4,42 @@ import OSLog
 import Observation
 import SwiftUI
 
+@MainActor
+protocol ClipboardWriting: AnyObject {
+  func copy(_ text: String) -> Bool
+}
+
+@MainActor
+final class SystemClipboardWriter: ClipboardWriting {
+  func copy(_ text: String) -> Bool {
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    return pasteboard.setString(text, forType: .string)
+  }
+}
+
+@MainActor
+final class NoopClipboardWriter: ClipboardWriting {
+  func copy(_ text: String) -> Bool { true }
+}
+
+@MainActor
+protocol ExternalURLOpening: AnyObject {
+  func open(_ url: URL) -> Bool
+}
+
+@MainActor
+final class SystemExternalURLOpener: ExternalURLOpening {
+  func open(_ url: URL) -> Bool {
+    NSWorkspace.shared.open(url)
+  }
+}
+
+@MainActor
+final class NoopExternalURLOpener: ExternalURLOpening {
+  func open(_ url: URL) -> Bool { true }
+}
+
 enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
   case all = "All"
   case active = "Active"
@@ -492,6 +528,8 @@ final class AppState {
   var isMoveDataSheetPresented: Bool = false
   var moveDataTargetIDs: Set<Int> = []
   var isUpdateSheetPresented: Bool = false
+  var feedbackSheetKind: FeedbackReportKind?
+  private(set) var lastRPCErrorCategory: DiagnosticErrorCategory = .none
   var updateCheckState: UpdateCheckState = .idle
   let currentAppVersion: String
   let currentAppBuildNumber: String
@@ -513,6 +551,9 @@ final class AppState {
   private let dockTileUpdater: any DockTileUpdating
   private let appearanceApplier: any AppAppearanceApplying
   private let updateChecker: any UpdateChecking
+  private let clipboardWriter: any ClipboardWriting
+  private let externalURLOpener: any ExternalURLOpening
+  private let diagnosticsEnvironmentProvider: @Sendable () -> DiagnosticsEnvironment
   private let trashFileHandler: @Sendable (URL) throws -> Void
   private let nowProvider: @Sendable () -> Date
   private var pollingTask: Task<Void, Never>?
@@ -575,6 +616,10 @@ final class AppState {
     appearanceApplier: (any AppAppearanceApplying)? = nil,
     watchFolderMonitor: WatchFolderMonitor = WatchFolderMonitor(),
     updateChecker: any UpdateChecking = GitHubUpdateChecker(),
+    clipboardWriter: (any ClipboardWriting)? = nil,
+    externalURLOpener: (any ExternalURLOpening)? = nil,
+    diagnosticsEnvironmentProvider: @escaping @Sendable () -> DiagnosticsEnvironment =
+      DiagnosticsEnvironment.current,
     currentAppVersion: String = AppVersionProvider.shortVersion(),
     currentAppBuildNumber: String = AppVersionProvider.buildNumber(),
     trashFileHandler: @escaping @Sendable (URL) throws -> Void = { url in
@@ -599,6 +644,12 @@ final class AppState {
       ?? (autoStartPolling ? SystemAppearanceController() : NoopAppearanceApplier())
     self.watchFolderMonitor = watchFolderMonitor
     self.updateChecker = updateChecker
+    self.clipboardWriter =
+      clipboardWriter ?? (autoStartPolling ? SystemClipboardWriter() : NoopClipboardWriter())
+    self.externalURLOpener =
+      externalURLOpener
+      ?? (autoStartPolling ? SystemExternalURLOpener() : NoopExternalURLOpener())
+    self.diagnosticsEnvironmentProvider = diagnosticsEnvironmentProvider
     self.currentAppVersion = currentAppVersion
     self.currentAppBuildNumber = currentAppBuildNumber
     self.trashFileHandler = trashFileHandler
@@ -748,7 +799,9 @@ final class AppState {
       dockTileUpdater: NoopDockTileUpdater(),
       credentialStore: InMemoryCredentialStore(),
       launchAtLoginService: NoopLaunchAtLoginService(),
-      appearanceApplier: NoopAppearanceApplier()
+      appearanceApplier: NoopAppearanceApplier(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener()
     )
   }
 
@@ -848,6 +901,7 @@ final class AppState {
       || isLabelEditorPresented
       || isMoveDataSheetPresented
       || isUpdateSheetPresented
+      || feedbackSheetKind != nil
   }
 
   var moveDataTargetTorrents: [Torrent] {
@@ -1348,6 +1402,9 @@ final class AppState {
       if let fetchedConfig, sessionGenAtStart == sessionConfigGeneration {
         sessionConfig = fetchedConfig
       }
+      if !connectionState.isConnected {
+        lastRPCErrorCategory = .none
+      }
       connectionState = .connected
       syncDockTile()
       let now = nowProvider()
@@ -1425,6 +1482,7 @@ final class AppState {
       selectedTorrentPeers = []
       selectedTorrentPieceMap = nil
       let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      recordRPCError(error)
       connectionState = .disconnected(message)
       syncDockTile()
       sessionConfig = nil
@@ -1592,6 +1650,8 @@ final class AppState {
         }
       }
     } catch {
+      guard epoch == connectionEpoch else { return }
+      recordRPCError(error)
       if announceIfChanged {
         showNotice(
           L10n.format("Could not enforce PT Safe Mode: %@", error.localizedDescription),
@@ -1623,6 +1683,8 @@ final class AppState {
         )
       }
     } catch {
+      guard epoch == connectionEpoch else { return }
+      recordRPCError(error)
       showNotice(
         L10n.format("Failed to update daemon settings: %@", error.localizedDescription),
         style: .error
@@ -1700,6 +1762,7 @@ final class AppState {
         return
       }
       let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      recordRPCError(error)
       let resolved: PortReachability = .failed(message)
       lastTestedPeerPort = checkedPort
       nonTestingPortReachability = resolved
@@ -1761,6 +1824,7 @@ final class AppState {
     isMoveDataSheetPresented = false
     moveDataTargetIDs = []
     isUpdatingGlobalBandwidth = false
+    lastRPCErrorCategory = .none
     resetThroughputHistories()
     connectionState = .connecting
     syncDockTile()
@@ -1792,6 +1856,7 @@ final class AppState {
       currentBackoffDelay = nil
       notificationTracker.reset()
       resetPortReachability()
+      lastRPCErrorCategory = .none
       resetThroughputHistories()
       connectionState = .connecting
       syncDockTile()
@@ -2050,6 +2115,7 @@ final class AppState {
   }
 
   func startTorrents(_ targets: [Torrent]) async {
+    let epoch = connectionEpoch
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
     let pausedTargets = uniqueTargets.filter { $0.status.isPaused }
@@ -2065,6 +2131,8 @@ final class AppState {
       }
       await refresh(forceSessionFetch: false)
     } catch {
+      guard epoch == connectionEpoch else { return }
+      recordRPCError(error)
       showNotice(L10n.format("Action failed: %@", error.localizedDescription), style: .error)
     }
   }
@@ -2137,6 +2205,7 @@ final class AppState {
   }
 
   func pauseAllTorrents(bypassHitAndRunConfirmation: Bool = false) async {
+    let epoch = connectionEpoch
     let protectedRunningCount = torrents.reduce(0) { partial, torrent in
       guard !torrent.status.isPaused else { return partial }
       return partial + (hitAndRunEvaluation(for: torrent).isProtected ? 1 : 0)
@@ -2166,11 +2235,14 @@ final class AppState {
       }
       await refresh(forceSessionFetch: false)
     } catch {
+      guard epoch == connectionEpoch else { return }
+      recordRPCError(error)
       showNotice(L10n.format("Failed to pause all: %@", error.localizedDescription), style: .error)
     }
   }
 
   func pauseNonProtectedTorrents(from targets: [Torrent]? = nil) async {
+    let epoch = connectionEpoch
     let pool = targets.map(deduplicatedTorrents) ?? torrents
     let nonProtectedIDs =
       pool
@@ -2191,6 +2263,8 @@ final class AppState {
       showNotice(L10n.format(key, nonProtectedIDs.count), style: .success)
       await refresh(forceSessionFetch: false)
     } catch {
+      guard epoch == connectionEpoch else { return }
+      recordRPCError(error)
       showNotice(
         L10n.format("Failed to pause torrents: %@", error.localizedDescription),
         style: .error
@@ -2199,6 +2273,7 @@ final class AppState {
   }
 
   func updateTorrentSeedingLimits(for torrent: Torrent, update: TorrentSeedingLimitsUpdate) async {
+    let epoch = connectionEpoch
     do {
       try await client.setTorrentSeedingLimits(ids: [torrent.id], update: update)
       await refresh(forceSessionFetch: false)
@@ -2211,6 +2286,8 @@ final class AppState {
       }
       showNotice(L10n.format("Updated seeding limits for %@", torrent.name), style: .success)
     } catch {
+      guard epoch == connectionEpoch else { return }
+      recordRPCError(error)
       showNotice(
         L10n.format("Could not update seeding limits: %@", error.localizedDescription),
         style: .error
@@ -2274,6 +2351,7 @@ final class AppState {
       return true
     } catch {
       guard epoch == connectionEpoch else { return false }
+      recordRPCError(error)
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       showNotice(L10n.format("Could not update bandwidth limits: %@", detail), style: .error)
       return false
@@ -2330,6 +2408,7 @@ final class AppState {
       await refresh(forceSessionFetch: false)
     } catch {
       guard epoch == connectionEpoch else { return }
+      recordRPCError(error)
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       showNotice(L10n.format("Could not update torrent bandwidth: %@", detail), style: .error)
     }
@@ -2376,6 +2455,7 @@ final class AppState {
       await refresh(forceSessionFetch: false)
     } catch {
       guard epoch == connectionEpoch else { return }
+      recordRPCError(error)
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       showNotice(L10n.format("Could not update queue order: %@", detail), style: .error)
     }
@@ -2386,6 +2466,7 @@ final class AppState {
   }
 
   func verifyTorrents(_ targets: [Torrent]) async {
+    let epoch = connectionEpoch
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
     do {
@@ -2400,6 +2481,8 @@ final class AppState {
       }
       await refresh(forceSessionFetch: false)
     } catch {
+      guard epoch == connectionEpoch else { return }
+      recordRPCError(error)
       showNotice(L10n.format("Verify failed: %@", error.localizedDescription), style: .error)
     }
   }
@@ -2409,6 +2492,7 @@ final class AppState {
   }
 
   func reannounceTorrents(_ targets: [Torrent]) async {
+    let epoch = connectionEpoch
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
     do {
@@ -2423,6 +2507,8 @@ final class AppState {
       }
       await refresh(forceSessionFetch: false)
     } catch {
+      guard epoch == connectionEpoch else { return }
+      recordRPCError(error)
       showNotice(L10n.format("Reannounce failed: %@", error.localizedDescription), style: .error)
     }
   }
@@ -2481,6 +2567,7 @@ final class AppState {
   }
 
   func setLabels(_ rawLabels: [String], for targets: [Torrent]) async {
+    let epoch = connectionEpoch
     guard ensureLabelsSupported() else { return }
     let normalized = TorrentLabelUtility.normalizeList(rawLabels)
     let uniqueTargets = deduplicatedTorrents(targets)
@@ -2507,6 +2594,8 @@ final class AppState {
       }
       await refresh(forceSessionFetch: false)
     } catch {
+      guard epoch == connectionEpoch else { return }
+      recordRPCError(error)
       showNotice(
         L10n.format("Could not update labels: %@", error.localizedDescription),
         style: .error
@@ -2543,6 +2632,7 @@ final class AppState {
   }
 
   func removeTorrents(_ targets: [Torrent], deleteLocalData: Bool) async {
+    let epoch = connectionEpoch
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
     let ids = uniqueTargets.map(\.id)
@@ -2573,6 +2663,8 @@ final class AppState {
       }
       await refresh(forceSessionFetch: false)
     } catch {
+      guard epoch == connectionEpoch else { return }
+      recordRPCError(error)
       showNotice(
         L10n.format("Failed to remove torrent: %@", error.localizedDescription),
         style: .error
@@ -3515,5 +3607,97 @@ final class AppState {
     globalThroughputHistory.reset()
     inspectedTorrentThroughputHistory.reset()
     inspectedTorrentHistoryID = selectedTorrentIDs.count == 1 ? selectedTorrentIDs.first : nil
+  }
+
+  // MARK: - Feedback & Sanitized Diagnostics
+
+  func buildSanitizedDiagnostics() -> SanitizedDiagnostics {
+    let connectionKind: DiagnosticConnectionKind
+    let resolvedErrorCategory: DiagnosticErrorCategory
+    switch connectionState {
+    case .connected:
+      connectionKind = .connected
+      resolvedErrorCategory = lastRPCErrorCategory
+    case .connecting:
+      connectionKind = .connecting
+      resolvedErrorCategory = lastRPCErrorCategory
+    case .disconnected(let message):
+      connectionKind = .disconnected
+      if lastRPCErrorCategory != .none {
+        resolvedErrorCategory = lastRPCErrorCategory
+      } else {
+        resolvedErrorCategory = DiagnosticErrorCategory.classify(errorMessage: message)
+      }
+    }
+
+    let input = DiagnosticsInput(
+      appVersion: currentAppVersion,
+      appBuildNumber: currentAppBuildNumber,
+      environment: diagnosticsEnvironmentProvider(),
+      profileKind: selectedProfile.isLocal ? .local : .remote,
+      connectionKind: connectionKind,
+      daemonVersion: sessionConfig?.version,
+      rpcVersion: sessionConfig?.rpcVersion,
+      ptSafeModeEnabled: ptSafeModeEnabled,
+      isDaemonPTSafe: sessionConfig?.isPTSafe,
+      appearanceMode: appearanceMode,
+      torrentViewMode: torrentViewMode,
+      cardDensity: cardDensity,
+      lastErrorCategory: resolvedErrorCategory
+    )
+    return DiagnosticsBuilder.build(from: input)
+  }
+
+  func feedbackIssueURL(
+    for kind: FeedbackReportKind,
+    includeDiagnosticsInFeatureRequest: Bool = false
+  ) -> URL? {
+    let diagnostics = buildSanitizedDiagnostics()
+    return DiagnosticsBuilder.issueURL(
+      for: kind,
+      diagnostics: diagnostics,
+      includeDiagnosticsInFeatureRequest: includeDiagnosticsInFeatureRequest
+    )
+  }
+
+  func openFeedbackSheet(kind: FeedbackReportKind) {
+    feedbackSheetKind = kind
+  }
+
+  @discardableResult
+  func copySanitizedDiagnostics() -> Bool {
+    let diagnostics = buildSanitizedDiagnostics()
+    guard clipboardWriter.copy(diagnostics.formattedSummary) else {
+      showNotice(L10n.string("Could not copy diagnostics to the clipboard."), style: .error)
+      return false
+    }
+    showNotice(L10n.string("Copied sanitized diagnostics to clipboard."), style: .success)
+    return true
+  }
+
+  @discardableResult
+  func openFeedbackIssueInBrowser(
+    kind: FeedbackReportKind,
+    includeDiagnosticsInFeatureRequest: Bool = false
+  ) -> Bool {
+    guard
+      let url = feedbackIssueURL(
+        for: kind,
+        includeDiagnosticsInFeatureRequest: includeDiagnosticsInFeatureRequest
+      ),
+      DiagnosticsBuilder.isAllowedIssueURL(url),
+      externalURLOpener.open(url)
+    else {
+      showNotice(
+        L10n.string("Could not open GitHub in your browser. You can copy diagnostics instead."),
+        style: .error
+      )
+      return false
+    }
+    return true
+  }
+
+  private func recordRPCError(_ error: Error) {
+    lastRPCErrorCategory = DiagnosticErrorCategory.classify(error)
   }
 }
