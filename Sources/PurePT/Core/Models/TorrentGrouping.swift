@@ -8,7 +8,7 @@ enum SidebarFilter: Hashable, Sendable {
   var title: String {
     switch self {
     case .status(let filter):
-      return filter.rawValue
+      return filter.localizedTitle
     case .tracker(let host):
       return host
     case .label(let label):

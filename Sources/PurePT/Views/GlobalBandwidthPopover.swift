@@ -83,7 +83,7 @@ struct GlobalBandwidthPopover: View {
       VStack(alignment: .leading, spacing: 2) {
         Text("Turtle Mode (Alt-Speed)")
           .font(.callout.weight(.semibold))
-        Text("Caps speeds to ↓ \(downCap) · ↑ \(upCap)")
+        Text(L10n.format("Caps speeds to ↓ %@ · ↑ %@", downCap, upCap))
           .font(.caption2.monospacedDigit())
           .foregroundStyle(.secondary)
       }
@@ -95,6 +95,8 @@ struct GlobalBandwidthPopover: View {
         .toggleStyle(.switch)
         .controlSize(.small)
         .disabled(appState.isUpdatingGlobalBandwidth)
+        .accessibilityLabel(L10n.string("Turtle Mode"))
+        .accessibilityValue(isEnabled ? L10n.string("Enabled") : L10n.string("Disabled"))
     }
     .padding(9)
     .background(
@@ -151,20 +153,24 @@ struct GlobalBandwidthPopover: View {
           Image(systemName: "arrow.down")
             .font(.system(size: 9.5, weight: .bold))
             .foregroundStyle(.blue)
+            .accessibilityHidden(true)
           TextField("KB/s", text: $altSpeedDownText)
             .textFieldStyle(.roundedBorder)
             .font(.caption.monospacedDigit())
             .frame(width: 68)
+            .accessibilityLabel(L10n.string("Alternative download limit (KB/s)"))
         }
 
         HStack(spacing: 4) {
           Image(systemName: "arrow.up")
             .font(.system(size: 9.5, weight: .bold))
             .foregroundStyle(.green)
+            .accessibilityHidden(true)
           TextField("KB/s", text: $altSpeedUpText)
             .textFieldStyle(.roundedBorder)
             .font(.caption.monospacedDigit())
             .frame(width: 68)
+            .accessibilityLabel(L10n.string("Alternative upload limit (KB/s)"))
         }
 
         Text("KB/s")
@@ -232,7 +238,7 @@ struct GlobalBandwidthPopover: View {
           Image(systemName: symbol)
             .font(.system(size: 9.5, weight: .bold))
             .foregroundStyle(tint)
-          Text(title)
+          Text(L10n.string(title))
             .font(.caption)
         }
       }

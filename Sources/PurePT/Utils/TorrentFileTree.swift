@@ -263,7 +263,7 @@ enum InspectorFilePriorityState: Equatable, Hashable, Sendable {
     case .uniform(let priority):
       return priority.label
     case .mixed:
-      return "Mixed"
+      return L10n.string("Mixed")
     }
   }
 

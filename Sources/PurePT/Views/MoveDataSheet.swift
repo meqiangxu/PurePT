@@ -87,8 +87,12 @@ struct MoveDataSheet: View {
         .foregroundStyle(Color.accentColor)
 
       VStack(alignment: .leading, spacing: 2) {
-        Text(isBatch ? "Move Data for \(targets.count) Torrents" : "Move Torrent Data")
-          .font(.title3.weight(.semibold))
+        Text(
+          isBatch
+            ? L10n.format("Move Data for %lld Torrents", targets.count)
+            : L10n.string("Move Torrent Data")
+        )
+        .font(.title3.weight(.semibold))
         if let subtitle = headerSubtitle {
           Text(subtitle)
             .font(.caption)
@@ -106,7 +110,7 @@ struct MoveDataSheet: View {
     }
     if !targets.isEmpty {
       let preview = targets.prefix(3).map(\.name).joined(separator: ", ")
-      let suffix = targets.count > 3 ? " and \(targets.count - 3) more" : ""
+      let suffix = targets.count > 3 ? L10n.format(" and %lld more", targets.count - 3) : ""
       return "\(preview)\(suffix) · \(Formatters.bytes(totalDataBytes))"
     }
     return nil
@@ -114,9 +118,12 @@ struct MoveDataSheet: View {
 
   private var currentLocationsSection: some View {
     VStack(alignment: .leading, spacing: 3) {
-      Text(distinctCurrentPaths.count == 1 ? "Current Location" : "Current Locations")
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(.secondary)
+      Text(
+        distinctCurrentPaths.count == 1
+          ? L10n.string("Current Location") : L10n.string("Current Locations")
+      )
+      .font(.caption.weight(.semibold))
+      .foregroundStyle(.secondary)
       if distinctCurrentPaths.count == 1, let singlePath = distinctCurrentPaths.first {
         Text(singlePath)
           .font(.system(size: 11.5, design: .monospaced))
@@ -124,7 +131,7 @@ struct MoveDataSheet: View {
           .textSelection(.enabled)
           .lineLimit(2)
       } else {
-        Text("\(distinctCurrentPaths.count) different directories")
+        Text(L10n.format("%lld different directories", distinctCurrentPaths.count))
           .font(.caption)
           .foregroundStyle(.secondary)
       }
@@ -140,9 +147,13 @@ struct MoveDataSheet: View {
   private var moveExistingDataToggle: some View {
     let helperText =
       moveExistingData
-      ? "Relocates downloaded files on disk to the new path without breaking tracker sessions."
-      : "Updates the daemon's save path only — ideal when pointing at existing cross-seed or "
-        + "pre-moved files."
+      ? L10n.string(
+        "Relocates downloaded files on disk to the new path without breaking tracker sessions."
+      )
+      : L10n.string(
+        "Updates the daemon's save path only — ideal when pointing at existing cross-seed or "
+          + "pre-moved files."
+      )
 
     return Toggle(isOn: $moveExistingData) {
       VStack(alignment: .leading, spacing: 2) {
@@ -163,10 +174,13 @@ struct MoveDataSheet: View {
     let requiredText = Formatters.bytes(warning.required)
     let availableText = Formatters.bytes(warning.available)
     let shortfallText = Formatters.bytes(warning.shortfall)
-    let detail =
-      "Selected torrents total \(requiredText), while the target reports \(availableText) "
-      + "available (\(shortfallText) short). Moving within the same volume usually succeeds "
-      + "instantly."
+    let detail = L10n.format(
+      "Selected torrents total %@, while the target reports %@ available (%@ short). Moving "
+        + "within the same volume usually succeeds instantly.",
+      requiredText,
+      availableText,
+      shortfallText
+    )
 
     return HStack(alignment: .top, spacing: 8) {
       Image(systemName: "exclamationmark.triangle.fill")
@@ -223,7 +237,7 @@ struct MoveDataSheet: View {
             .controlSize(.small)
             .frame(width: 84)
         } else {
-          Text(moveExistingData ? "Move Data" : "Update Location")
+          Text(moveExistingData ? L10n.string("Move Data") : L10n.string("Update Location"))
         }
       }
       .buttonStyle(.borderedProminent)
@@ -359,7 +373,7 @@ struct MoveDataSheet: View {
       HStack(spacing: 4) {
         Image(systemName: isInsufficient ? "exclamationmark.triangle.fill" : "internaldrive")
           .font(.system(size: 10))
-        Text("\(Formatters.bytes(space.sizeBytes)) available")
+        Text(L10n.format("%@ available", Formatters.bytes(space.sizeBytes)))
           .font(.caption.weight(.medium).monospacedDigit())
       }
       .foregroundStyle(isInsufficient ? Color.orange : Color.secondary)
@@ -371,7 +385,7 @@ struct MoveDataSheet: View {
           .font(.caption2)
       }
       .foregroundStyle(.tertiary)
-      .help("Could not query free disk space for \(effectiveQueryPath): \(detail)")
+      .help(L10n.format("Could not query free disk space for %@: %@", effectiveQueryPath, detail))
     }
   }
 
@@ -397,7 +411,9 @@ struct MoveDataSheet: View {
       if result.hasKnownFreeSpace {
         freeSpaceState = .loaded(result)
       } else {
-        freeSpaceState = .unavailable("Daemon reported unknown free space for \(key.path).")
+        freeSpaceState = .unavailable(
+          L10n.format("Daemon reported unknown free space for %@.", key.path)
+        )
       }
     } catch {
       guard !Task.isCancelled else { return }
@@ -423,7 +439,7 @@ struct MoveDataSheet: View {
     panel.canChooseDirectories = true
     panel.allowsMultipleSelection = false
     panel.canCreateDirectories = true
-    panel.prompt = "Choose Destination"
+    panel.prompt = L10n.string("Choose Destination")
     let trimmed = destinationPath.trimmingCharacters(in: .whitespacesAndNewlines)
     if !trimmed.isEmpty {
       panel.directoryURL = URL(fileURLWithPath: trimmed)

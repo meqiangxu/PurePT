@@ -35,7 +35,8 @@ struct TorrentLabelChip: View {
             .font(.system(size: 8, weight: .bold))
         }
         .buttonStyle(.plain)
-        .help("Remove label \(label)")
+        .help(L10n.format("Remove label %@", label))
+        .accessibilityLabel(L10n.format("Remove label %@", label))
       }
     }
     .foregroundStyle(style.foregroundColor(for: colorScheme))
@@ -85,8 +86,12 @@ struct LabelAssignmentSheet: View {
           .foregroundStyle(Color.accentColor)
 
         VStack(alignment: .leading, spacing: 2) {
-          Text(targets.count == 1 ? "Manage Labels" : "Assign Labels (\(targets.count) Torrents)")
-            .font(.headline)
+          Text(
+            targets.count == 1
+              ? L10n.string("Manage Labels")
+              : L10n.format("Assign Labels (%lld Torrents)", targets.count)
+          )
+          .font(.headline)
 
           if targets.count == 1, let first = targets.first {
             Text(first.name)
@@ -108,8 +113,11 @@ struct LabelAssignmentSheet: View {
           Image(systemName: "exclamationmark.triangle.fill")
             .foregroundStyle(.orange)
           Text(
-            "Connected daemon reports RPC v\(appState.sessionConfig?.rpcVersion ?? 0). "
-              + "Torrent labels require Transmission 3.0+ (RPC v16+)."
+            L10n.format(
+              "Connected daemon reports RPC v%lld. Torrent labels require Transmission 3.0+ "
+                + "(RPC v16+).",
+              appState.sessionConfig?.rpcVersion ?? 0
+            )
           )
           .font(.caption)
           .foregroundStyle(.secondary)
@@ -287,6 +295,12 @@ struct LabelAssignmentSheet: View {
     }
     .buttonStyle(.plain)
     .disabled(!appState.supportsLabels || isUpdating || targets.isEmpty)
+    .accessibilityLabel(label)
+    .accessibilityValue(
+      membership == .all
+        ? L10n.string("Applied")
+        : (membership == .partial ? L10n.string("Mixed") : L10n.string("Unselected"))
+    )
   }
 
   private func submitNewLabels() async {

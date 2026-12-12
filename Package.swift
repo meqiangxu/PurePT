@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
   name: "PurePT",
+  defaultLocalization: "en",
   platforms: [
     .macOS(.v14)
   ],
@@ -12,7 +13,10 @@ let package = Package(
   targets: [
     .executableTarget(
       name: "PurePT",
-      path: "Sources/PurePT"
+      path: "Sources/PurePT",
+      resources: [
+        .copy("Resources/Localizable.xcstrings")
+      ]
     ),
     .testTarget(
       name: "PurePTTests",

@@ -10,13 +10,13 @@ struct DaemonManager: Sendable {
     var summary: String {
       switch self {
       case .unknown:
-        return "Checking local transmission-daemon..."
+        return L10n.string("Checking local transmission-daemon...")
       case .running:
-        return "Local transmission-daemon is running"
+        return L10n.string("Local transmission-daemon is running")
       case .installedNotRunning:
-        return "transmission-daemon is installed but not running"
+        return L10n.string("transmission-daemon is installed but not running")
       case .notInstalled:
-        return "transmission-daemon is not installed locally"
+        return L10n.string("transmission-daemon is not installed locally")
       }
     }
   }

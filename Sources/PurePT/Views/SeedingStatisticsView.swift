@@ -58,6 +58,14 @@ struct SeedingStatisticsView: View {
             Circle()
               .fill(connectionStatusColor)
               .frame(width: 7, height: 7)
+              .accessibilityLabel(L10n.string("Connection Status"))
+              .accessibilityValue(
+                AccessibilityFormatter.connectionStatusValue(
+                  isActiveProfile: true,
+                  isConnected: appState.connectionState.isConnected,
+                  isConnecting: appState.connectionState == .connecting
+                )
+              )
             Text(
               "\(appState.selectedProfile.name) · \(appState.selectedProfile.displayAddress)"
             )
@@ -123,7 +131,9 @@ struct SeedingStatisticsView: View {
         .font(.title3.weight(.semibold))
       Text(
         appState.connectionState.errorMessage
-          ?? "Connect to your Transmission daemon to view lifetime and per-tracker analytics."
+          ?? L10n.string(
+            "Connect to your Transmission daemon to view lifetime and per-tracker analytics."
+          )
       )
       .font(.callout)
       .foregroundStyle(.secondary)
@@ -150,9 +160,15 @@ struct SeedingStatisticsView: View {
         tint: .blue,
         metrics: snapshot.cumulative,
         badgeText: snapshot.cumulative.map { metrics in
-          let sessionNoun = metrics.sessionCount == 1 ? "session" : "sessions"
-          let fileNoun = metrics.filesAdded == 1 ? "file" : "files"
-          return "\(metrics.sessionCount) \(sessionNoun) · \(metrics.filesAdded) \(fileNoun)"
+          let sessionsText =
+            metrics.sessionCount == 1
+            ? L10n.format("%lld session", metrics.sessionCount)
+            : L10n.format("%lld sessions", metrics.sessionCount)
+          let filesText =
+            metrics.filesAdded == 1
+            ? L10n.format("%lld file", metrics.filesAdded)
+            : L10n.format("%lld files", metrics.filesAdded)
+          return "\(sessionsText) · \(filesText)"
         }
       )
 
@@ -163,8 +179,9 @@ struct SeedingStatisticsView: View {
         tint: .green,
         metrics: snapshot.currentSession,
         badgeText: snapshot.currentSession.map { metrics in
-          let fileNoun = metrics.filesAdded == 1 ? "file" : "files"
-          return "\(metrics.filesAdded) \(fileNoun) added"
+          metrics.filesAdded == 1
+            ? L10n.format("%lld file added", metrics.filesAdded)
+            : L10n.format("%lld files added", metrics.filesAdded)
         }
       )
     }
@@ -185,9 +202,9 @@ struct SeedingStatisticsView: View {
           .foregroundStyle(tint)
 
         VStack(alignment: .leading, spacing: 1) {
-          Text(title)
+          Text(L10n.string(title))
             .font(.system(size: 13.5, weight: .semibold))
-          Text(subtitle)
+          Text(L10n.string(subtitle))
             .font(.caption2)
             .foregroundStyle(.secondary)
         }
@@ -263,7 +280,7 @@ struct SeedingStatisticsView: View {
 
   private func cardMetricCell(label: String, value: String, tint: Color) -> some View {
     VStack(alignment: .leading, spacing: 2) {
-      Text(label)
+      Text(L10n.string(label))
         .font(.caption2)
         .foregroundStyle(.secondary)
       Text(value)
@@ -278,21 +295,28 @@ struct SeedingStatisticsView: View {
       overviewTile(
         title: "Seeding Footprint",
         value: Formatters.bytes(snapshot.totalSeedingFootprintBytes),
-        subtitle: "\(snapshot.seedingTorrentCount) / \(snapshot.totalTorrentCount) seeding",
+        subtitle: L10n.format(
+          "%lld / %lld seeding",
+          snapshot.seedingTorrentCount,
+          snapshot.totalTorrentCount
+        ),
         symbol: "externaldrive.fill",
         tint: .teal
       )
       overviewTile(
         title: "Trackers",
         value: "\(snapshot.knownTrackerCount)",
-        subtitle: "\(snapshot.activeTorrentCount) active transferring",
+        subtitle: L10n.format("%lld active transferring", snapshot.activeTorrentCount),
         symbol: "globe",
         tint: .blue
       )
       overviewTile(
         title: "Loaded Uploaded",
         value: Formatters.bytes(snapshot.totalLoadedUploadedBytes),
-        subtitle: "Weighted ratio \(Formatters.ratio(snapshot.loadedWeightedRatio))",
+        subtitle: L10n.format(
+          "Weighted ratio %@",
+          Formatters.ratio(snapshot.loadedWeightedRatio)
+        ),
         symbol: "arrow.up.circle.fill",
         tint: ratioColor(snapshot.loadedWeightedRatio)
       )
@@ -318,7 +342,7 @@ struct SeedingStatisticsView: View {
         Image(systemName: symbol)
           .font(.system(size: 10.5, weight: .semibold))
           .foregroundStyle(tint)
-        Text(title)
+        Text(L10n.string(title))
           .font(.caption2.weight(.medium))
           .foregroundStyle(.secondary)
       }
@@ -366,12 +390,14 @@ struct SeedingStatisticsView: View {
 
         Picker("Sort", selection: $sortOption) {
           ForEach(TrackerAnalyticsSortOption.allCases) { option in
-            Text(option.rawValue).tag(option)
+            Text(option.localizedTitle).tag(option)
           }
         }
         .labelsHidden()
         .controlSize(.small)
         .frame(width: 130)
+        .accessibilityLabel(L10n.string("Sort"))
+        .accessibilityValue(sortOption.localizedTitle)
 
         Button {
           sortAscending.toggle()
@@ -381,7 +407,10 @@ struct SeedingStatisticsView: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
-        .help(sortAscending ? "Sort Ascending" : "Sort Descending")
+        .help(sortAscending ? L10n.string("Sort Ascending") : L10n.string("Sort Descending"))
+        .accessibilityLabel(
+          sortAscending ? L10n.string("Sort Ascending") : L10n.string("Sort Descending")
+        )
       }
 
       VStack(spacing: 0) {
@@ -399,7 +428,7 @@ struct SeedingStatisticsView: View {
           .padding(.vertical, 28)
         } else if filteredRows.isEmpty {
           VStack(spacing: 8) {
-            Text("No trackers match \"\(trimmedQuery)\".")
+            Text(L10n.format("No trackers match \"%@\".", trimmedQuery))
               .font(.callout)
               .foregroundStyle(.secondary)
             Button("Clear Filter") {
@@ -469,12 +498,16 @@ struct SeedingStatisticsView: View {
               .help(row.displayHost)
 
             if row.errorCount > 0 {
+              let tooltip =
+                row.errorCount == 1
+                ? L10n.format("%lld torrent with announce error", row.errorCount)
+                : L10n.format("%lld torrents with announce error", row.errorCount)
               Circle()
                 .fill(Color.red)
                 .frame(width: 6, height: 6)
-                .help(
-                  "\(row.errorCount) "
-                    + "\(row.errorCount == 1 ? "torrent" : "torrents") with announce error"
+                .help(tooltip)
+                .accessibilityLabel(
+                  AccessibilityFormatter.trackerErrorDotLabel(errorCount: row.errorCount)
                 )
             }
           }
@@ -504,7 +537,7 @@ struct SeedingStatisticsView: View {
       VStack(alignment: .trailing, spacing: 2) {
         Text("\(row.activeTorrentCount) / \(row.torrentCount)")
           .font(.system(size: 12, weight: .semibold).monospacedDigit())
-        Text("\(row.seedingTorrentCount) seeding")
+        Text(L10n.format("%lld seeding", row.seedingTorrentCount))
           .font(.caption2.monospacedDigit())
           .foregroundStyle(.secondary)
       }
@@ -524,9 +557,12 @@ struct SeedingStatisticsView: View {
           }
         }
         .frame(width: 96, height: 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.string("Seeding Share"))
+        .accessibilityValue(Formatters.percent(row.seedingShare))
 
         if row.totalSizeBytes > row.seedingFootprintBytes {
-          Text("of \(Formatters.bytes(row.totalSizeBytes))")
+          Text(L10n.format("of %@", Formatters.bytes(row.totalSizeBytes)))
             .font(.caption2.monospacedDigit())
             .foregroundStyle(.secondary)
         }

@@ -4,6 +4,7 @@ struct SidebarView: View {
   @Environment(AppState.self) private var appState
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.openSettings) private var openSettings
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var showingPTSafetyPopover = false
   @State private var showingBandwidthPopover = false
   @State private var isTrackersExpanded = true
@@ -59,6 +60,7 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .help("Assign labels to selected torrents")
+                .accessibilityLabel(L10n.string("Assign labels to selected torrents"))
               }
             }
           }
@@ -82,6 +84,7 @@ struct SidebarView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .help("Manage servers in Settings")
+            .accessibilityLabel(L10n.string("Manage servers in Settings"))
           }
         }
       }
@@ -141,13 +144,16 @@ struct SidebarView: View {
       Spacer(minLength: 4)
 
       if group.hasError {
+        let tooltip =
+          group.errorCount == 1
+          ? L10n.format("%lld torrent with announce error", group.errorCount)
+          : L10n.format("%lld torrents with announce error", group.errorCount)
         Circle()
           .fill(Color.red)
           .frame(width: 6.5, height: 6.5)
-          .help(
-            "\(group.errorCount) \(group.errorCount == 1 ? "torrent" : "torrents") with announce "
-              + "error"
-          )
+          .help(tooltip)
+          .accessibilityLabel(
+            AccessibilityFormatter.trackerErrorDotLabel(errorCount: group.errorCount))
       }
 
       Text("\(group.torrentCount)")
@@ -197,7 +203,7 @@ struct SidebarView: View {
         .foregroundStyle(iconColor(for: filter, count: count))
         .frame(width: 18)
 
-      Text(filter.rawValue)
+      Text(filter.localizedTitle)
         .font(.system(size: 13, weight: .medium))
 
       Spacer()
@@ -246,6 +252,7 @@ struct SidebarView: View {
         Circle()
           .fill(statusDotColor(isSelected: isSelected))
           .frame(width: 8, height: 8)
+          .accessibilityHidden(true)
 
         VStack(alignment: .leading, spacing: 1) {
           Text(profile.name)
@@ -265,6 +272,7 @@ struct SidebarView: View {
           Image(systemName: "checkmark")
             .font(.system(size: 10, weight: .bold))
             .foregroundStyle(Color.accentColor)
+            .accessibilityHidden(true)
         }
       }
       .padding(.vertical, 3)
@@ -276,6 +284,15 @@ struct SidebarView: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .accessibilityElement(children: .combine)
+    .accessibilityValue(
+      AccessibilityFormatter.connectionStatusValue(
+        isActiveProfile: isSelected,
+        isConnected: appState.connectionState.isConnected,
+        isConnecting: appState.connectionState == .connecting
+      )
+    )
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 
   private func statusDotColor(isSelected: Bool) -> Color {
@@ -294,11 +311,15 @@ struct SidebarView: View {
           Image(systemName: "arrow.up")
             .font(.system(size: 10, weight: .bold))
             .foregroundStyle(ThroughputPalette.upload(for: colorScheme))
+            .accessibilityHidden(true)
           Text(Formatters.compactSpeed(appState.totalUploadSpeed))
             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
             .foregroundStyle(appState.totalUploadSpeed > 0 ? .primary : .secondary)
             .lineLimit(1)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(L10n.string("Total Upload Speed"))
+        .accessibilityValue(Formatters.compactSpeed(appState.totalUploadSpeed))
 
         Spacer(minLength: 4)
 
@@ -306,14 +327,18 @@ struct SidebarView: View {
           Image(systemName: "arrow.down")
             .font(.system(size: 10, weight: .bold))
             .foregroundStyle(ThroughputPalette.download(for: colorScheme))
+            .accessibilityHidden(true)
           Text(Formatters.compactSpeed(appState.totalDownloadSpeed))
             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
             .foregroundStyle(appState.totalDownloadSpeed > 0 ? .primary : .secondary)
             .lineLimit(1)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(L10n.string("Total Download Speed"))
+        .accessibilityValue(Formatters.compactSpeed(appState.totalDownloadSpeed))
 
         Button {
-          withAnimation(.easeInOut(duration: 0.16)) {
+          withAnimation(MotionPolicy.disclosureAnimation(reduceMotion: reduceMotion)) {
             appState.isSidebarSparklineExpanded.toggle()
           }
         } label: {
@@ -338,11 +363,12 @@ struct SidebarView: View {
         .buttonStyle(.plain)
         .help(
           appState.isSidebarSparklineExpanded
-            ? "Hide throughput sparkline" : "Show throughput sparkline"
+            ? L10n.string("Hide throughput sparkline")
+            : L10n.string("Show throughput sparkline")
         )
-        .accessibilityLabel(
-          appState.isSidebarSparklineExpanded
-            ? "Hide throughput sparkline" : "Show throughput sparkline"
+        .accessibilityLabel(L10n.string("Throughput Sparkline"))
+        .accessibilityValue(
+          appState.isSidebarSparklineExpanded ? L10n.string("Expanded") : L10n.string("Collapsed")
         )
       }
 
@@ -419,7 +445,8 @@ struct SidebarView: View {
       HStack(spacing: 5) {
         Image(systemName: turtleOn ? "tortoise.fill" : "tortoise")
           .font(.system(size: 11.5, weight: .semibold))
-        Text(turtleOn ? "Turtle On" : "Turtle Mode")
+          .accessibilityHidden(true)
+        Text(turtleOn ? L10n.string("Turtle On") : L10n.string("Turtle Mode"))
           .font(.system(size: 11, weight: .semibold))
           .lineLimit(1)
         if turtleOn, let altCapsText {
@@ -444,9 +471,11 @@ struct SidebarView: View {
     .disabled(appState.isUpdatingGlobalBandwidth)
     .help(
       turtleOn
-        ? "Disable Turtle Mode (Alternative Speed Limits)"
-        : "Enable Turtle Mode (Alternative Speed Limits)"
+        ? L10n.string("Disable Turtle Mode (Alternative Speed Limits)")
+        : L10n.string("Enable Turtle Mode (Alternative Speed Limits)")
     )
+    .accessibilityLabel(L10n.string("Turtle Mode"))
+    .accessibilityValue(turtleOn ? L10n.string("Enabled") : L10n.string("Disabled"))
   }
 
   private var sidebarBandwidthPopoverButton: some View {
@@ -471,6 +500,7 @@ struct SidebarView: View {
     }
     .buttonStyle(.plain)
     .help("Configure global speed limits & Turtle Mode")
+    .accessibilityLabel(L10n.string("Configure global speed limits & Turtle Mode"))
     .popover(isPresented: $showingBandwidthPopover, arrowEdge: .top) {
       GlobalBandwidthPopover()
         .environment(appState)
@@ -503,6 +533,7 @@ struct SidebarView: View {
       .buttonStyle(.plain)
       .disabled(appState.portReachability.isTesting)
       .help("Test incoming peer-port reachability")
+      .accessibilityLabel(L10n.string("Test incoming peer-port reachability"))
     }
   }
 
@@ -537,6 +568,9 @@ struct SidebarView: View {
           )
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(L10n.string("Private Tracker Safety Guard"))
+        .accessibilityValue(AccessibilityFormatter.ptSafetyValue(isConnected: true, isPTSafe: true))
         .popover(isPresented: $showingPTSafetyPopover, arrowEdge: .top) {
           ptSafetyPopoverContent
             .preferredColorScheme(appState.appearanceMode.colorScheme)
@@ -550,13 +584,19 @@ struct SidebarView: View {
               Image(systemName: "exclamationmark.shield.fill")
                 .font(.system(size: 12))
                 .foregroundStyle(ThemePalette.warningForeground(for: colorScheme))
-              Text("PT Warning: \(appState.unsafeProtocols.joined(separator: "/"))")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(ThemePalette.warningForeground(for: colorScheme))
-                .lineLimit(1)
+              Text(
+                L10n.format("PT Warning: %@", appState.unsafeProtocols.joined(separator: "/"))
+              )
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(ThemePalette.warningForeground(for: colorScheme))
+              .lineLimit(1)
             }
           }
           .buttonStyle(.plain)
+          .accessibilityLabel(L10n.string("Private Tracker Safety Guard"))
+          .accessibilityValue(
+            AccessibilityFormatter.ptSafetyValue(isConnected: true, isPTSafe: false)
+          )
           .popover(isPresented: $showingPTSafetyPopover, arrowEdge: .top) {
             ptSafetyPopoverContent
               .preferredColorScheme(appState.appearanceMode.colorScheme)
@@ -570,6 +610,7 @@ struct SidebarView: View {
           .buttonStyle(.borderedProminent)
           .tint(.orange)
           .controlSize(.mini)
+          .accessibilityLabel(L10n.string("Disable DHT, PEX & LPD Now"))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -591,7 +632,9 @@ struct SidebarView: View {
         .font(.system(size: 12))
         .foregroundStyle(.secondary)
         Text(
-          appState.connectionState == .connecting ? "Checking PT Safety..." : "Daemon Disconnected"
+          appState.connectionState == .connecting
+            ? L10n.string("Checking PT Safety...")
+            : L10n.string("Daemon Disconnected")
         )
         .font(.system(size: 11.5, weight: .medium))
         .foregroundStyle(.secondary)
@@ -602,6 +645,11 @@ struct SidebarView: View {
       .background(
         RoundedRectangle(cornerRadius: 7, style: .continuous)
           .fill(Color.primary.opacity(0.05))
+      )
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(L10n.string("Private Tracker Safety Guard"))
+      .accessibilityValue(
+        AccessibilityFormatter.ptSafetyValue(isConnected: false, isPTSafe: nil)
       )
     }
   }
@@ -635,7 +683,7 @@ struct SidebarView: View {
         .padding(.vertical, 2)
 
         if !config.version.isEmpty {
-          Text("Transmission \(config.version) · RPC v\(config.rpcVersion)")
+          Text(L10n.format("Transmission %@ · RPC v%lld", config.version, config.rpcVersion))
             .font(.caption2.monospacedDigit())
             .foregroundStyle(.tertiary)
         }
@@ -676,8 +724,11 @@ struct SidebarView: View {
 
           if appState.portReachability == .closed {
             Text(
-              "Forward TCP/UDP port \(config.peerPort) on your router (or check for double-NAT / "
-                + "CGNAT) so private trackers report Connectable: Yes."
+              L10n.format(
+                "Forward TCP/UDP port %lld on your router (or check for double-NAT / CGNAT) so "
+                  + "private trackers report Connectable: Yes.",
+                config.peerPort
+              )
             )
             .font(.caption2)
             .foregroundStyle(.secondary)
@@ -692,10 +743,10 @@ struct SidebarView: View {
 
   private func safetyFlagRow(name: String, isEnabled: Bool) -> some View {
     HStack {
-      Text(name)
+      Text(L10n.string(name))
         .font(.caption)
       Spacer()
-      Text(isEnabled ? "Enabled" : "Disabled")
+      Text(isEnabled ? L10n.string("Enabled") : L10n.string("Disabled"))
         .font(.caption.weight(.semibold))
         .foregroundStyle(isEnabled ? .orange : .green)
     }

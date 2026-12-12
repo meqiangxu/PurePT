@@ -10,18 +10,18 @@ enum TorrentViewMode: String, CaseIterable, Identifiable, Codable, Sendable {
   var label: String {
     switch self {
     case .cards:
-      return "Cards"
+      return L10n.string("Cards")
     case .compactTable:
-      return "Compact Table"
+      return L10n.string("Compact Table")
     }
   }
 
   var shortLabel: String {
     switch self {
     case .cards:
-      return "Cards"
+      return L10n.string("Cards")
     case .compactTable:
-      return "Table"
+      return L10n.string("Table")
     }
   }
 
@@ -45,18 +45,22 @@ enum CardDensity: String, CaseIterable, Identifiable, Codable, Sendable {
   var label: String {
     switch self {
     case .comfortable:
-      return "Comfortable"
+      return L10n.string("Comfortable")
     case .compact:
-      return "Compact"
+      return L10n.string("Compact")
     }
   }
 
   var subtitle: String {
     switch self {
     case .comfortable:
-      return "Spacious two-line layout with full labels and inline error banners."
+      return L10n.string(
+        "Spacious two-line layout with full labels and inline error banners."
+      )
     case .compact:
-      return "Tighter spacing and single-line banners to fit more cards on screen."
+      return L10n.string(
+        "Tighter spacing and single-line banners to fit more cards on screen."
+      )
     }
   }
 

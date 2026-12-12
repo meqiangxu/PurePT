@@ -87,6 +87,10 @@ enum TrackerAnalyticsSortOption: String, CaseIterable, Identifiable, Hashable, S
 
   var id: String { rawValue }
 
+  var localizedTitle: String {
+    L10n.string(rawValue)
+  }
+
   var defaultAscending: Bool {
     self == .tracker
   }
@@ -148,7 +152,7 @@ enum SeedingAnalyticsBuilder {
     var downloadRateBytesPerSecond: Int64 = 0
 
     var displayHost: String {
-      trackerHost ?? "No Tracker"
+      trackerHost ?? L10n.string("No Tracker")
     }
   }
 

@@ -161,7 +161,7 @@ enum Formatters {
 
   static func eta(_ seconds: Int64) -> String {
     if seconds < 0 { return "—" }
-    if seconds == 0 { return "Done" }
+    if seconds == 0 { return L10n.string("Done") }
 
     let days = seconds / 86_400
     let hours = (seconds % 86_400) / 3_600
@@ -273,7 +273,7 @@ enum Formatters {
   static func compactRelativeDate(_ timestamp: TimeInterval, now: Date = Date()) -> String {
     guard timestamp.isFinite, timestamp > 0 else { return "—" }
     let elapsed = max(0, Int64(now.timeIntervalSince1970 - timestamp))
-    if elapsed < 60 { return "Just now" }
+    if elapsed < 60 { return L10n.string("Just now") }
 
     let minutes = elapsed / 60
     if minutes < 60 { return "\(minutes)m ago" }
