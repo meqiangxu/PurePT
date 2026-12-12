@@ -65,6 +65,81 @@ enum SeedLimitMode: Int, Codable, CaseIterable, Identifiable, Hashable, Sendable
   }
 }
 
+enum TorrentBandwidthPriority: Int, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+  case low = -1
+  case normal = 0
+  case high = 1
+
+  var id: Int { rawValue }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    let raw = try container.decode(Int.self)
+    self = TorrentBandwidthPriority(rawValue: raw) ?? .normal
+  }
+
+  var label: String {
+    switch self {
+    case .low: return "Low"
+    case .normal: return "Normal"
+    case .high: return "High"
+    }
+  }
+
+  var symbolName: String {
+    switch self {
+    case .low: return "arrow.down.circle"
+    case .normal: return "equal.circle"
+    case .high: return "arrow.up.circle"
+    }
+  }
+}
+
+enum TorrentQueueAction: String, CaseIterable, Identifiable, Hashable, Sendable {
+  case moveToTop = "queue-move-top"
+  case moveUp = "queue-move-up"
+  case moveDown = "queue-move-down"
+  case moveToBottom = "queue-move-bottom"
+
+  var id: String { rawValue }
+
+  var label: String {
+    switch self {
+    case .moveToTop: return "Move to Top"
+    case .moveUp: return "Move Up"
+    case .moveDown: return "Move Down"
+    case .moveToBottom: return "Move to Bottom"
+    }
+  }
+
+  var compactLabel: String {
+    switch self {
+    case .moveToTop: return "Top"
+    case .moveUp: return "Up"
+    case .moveDown: return "Down"
+    case .moveToBottom: return "Bottom"
+    }
+  }
+
+  var symbolName: String {
+    switch self {
+    case .moveToTop: return "arrow.up.to.line"
+    case .moveUp: return "arrow.up"
+    case .moveDown: return "arrow.down"
+    case .moveToBottom: return "arrow.down.to.line"
+    }
+  }
+
+  var noticePhrase: String {
+    switch self {
+    case .moveToTop: return "to top of queue"
+    case .moveUp: return "up in queue"
+    case .moveDown: return "down in queue"
+    case .moveToBottom: return "to bottom of queue"
+    }
+  }
+}
+
 struct TrackerStat: Codable, Identifiable, Hashable, Sendable {
   let id: Int
   let announce: String
@@ -342,6 +417,15 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
   let seedIdleLimit: Int
   let seedIdleMode: SeedLimitMode
 
+  // Per-torrent bandwidth overrides, priority, and queue ordering
+  let downloadLimit: Int
+  let downloadLimited: Bool
+  let uploadLimit: Int
+  let uploadLimited: Bool
+  let honorsSessionLimits: Bool
+  let bandwidthPriority: TorrentBandwidthPriority
+  let queuePosition: Int
+
   enum CodingKeys: String, CodingKey {
     case id, name, status, percentDone, totalSize, leftUntilDone
     case rateDownload, rateUpload, uploadRatio, uploadedEver, downloadedEver
@@ -351,6 +435,8 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     case peersConnected, peersSendingToUs, peersGettingFromUs, peers
     case secondsSeeding, secondsDownloading, doneDate, activityDate
     case seedRatioLimit, seedRatioMode, seedIdleLimit, seedIdleMode
+    case downloadLimit, downloadLimited, uploadLimit, uploadLimited
+    case honorsSessionLimits, bandwidthPriority, queuePosition
   }
 
   init(
@@ -389,7 +475,14 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     seedRatioLimit: Double = 2.0,
     seedRatioMode: SeedLimitMode = .global,
     seedIdleLimit: Int = 30,
-    seedIdleMode: SeedLimitMode = .global
+    seedIdleMode: SeedLimitMode = .global,
+    downloadLimit: Int = 0,
+    downloadLimited: Bool = false,
+    uploadLimit: Int = 0,
+    uploadLimited: Bool = false,
+    honorsSessionLimits: Bool = true,
+    bandwidthPriority: TorrentBandwidthPriority = .normal,
+    queuePosition: Int = 0
   ) {
     self.id = id
     self.name = name
@@ -427,6 +520,13 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     self.seedRatioMode = seedRatioMode
     self.seedIdleLimit = seedIdleLimit
     self.seedIdleMode = seedIdleMode
+    self.downloadLimit = max(0, downloadLimit)
+    self.downloadLimited = downloadLimited
+    self.uploadLimit = max(0, uploadLimit)
+    self.uploadLimited = uploadLimited
+    self.honorsSessionLimits = honorsSessionLimits
+    self.bandwidthPriority = bandwidthPriority
+    self.queuePosition = max(0, queuePosition)
   }
 
   init(from decoder: Decoder) throws {
@@ -468,6 +568,14 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     seedRatioMode = try c.decodeIfPresent(SeedLimitMode.self, forKey: .seedRatioMode) ?? .global
     seedIdleLimit = try c.decodeIfPresent(Int.self, forKey: .seedIdleLimit) ?? 30
     seedIdleMode = try c.decodeIfPresent(SeedLimitMode.self, forKey: .seedIdleMode) ?? .global
+    downloadLimit = max(0, try c.decodeIfPresent(Int.self, forKey: .downloadLimit) ?? 0)
+    downloadLimited = try c.decodeIfPresent(Bool.self, forKey: .downloadLimited) ?? false
+    uploadLimit = max(0, try c.decodeIfPresent(Int.self, forKey: .uploadLimit) ?? 0)
+    uploadLimited = try c.decodeIfPresent(Bool.self, forKey: .uploadLimited) ?? false
+    honorsSessionLimits = try c.decodeIfPresent(Bool.self, forKey: .honorsSessionLimits) ?? true
+    bandwidthPriority =
+      try c.decodeIfPresent(TorrentBandwidthPriority.self, forKey: .bandwidthPriority) ?? .normal
+    queuePosition = max(0, try c.decodeIfPresent(Int.self, forKey: .queuePosition) ?? 0)
   }
 
   var trimmedErrorString: String {
@@ -642,8 +750,19 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
       seedRatioLimit: seedRatioLimit,
       seedRatioMode: seedRatioMode,
       seedIdleLimit: seedIdleLimit,
-      seedIdleMode: seedIdleMode
+      seedIdleMode: seedIdleMode,
+      downloadLimit: downloadLimit,
+      downloadLimited: downloadLimited,
+      uploadLimit: uploadLimit,
+      uploadLimited: uploadLimited,
+      honorsSessionLimits: honorsSessionLimits,
+      bandwidthPriority: bandwidthPriority,
+      queuePosition: queuePosition
     )
+  }
+
+  var hasCustomSpeedLimit: Bool {
+    downloadLimited || uploadLimited
   }
 
   var fileEntries: [TorrentFileEntry] {

@@ -149,6 +149,15 @@ struct ContentView: View {
       LabelAssignmentSheet()
         .environment(appState)
     }
+    .sheet(
+      isPresented: $state.isMoveDataSheetPresented,
+      onDismiss: {
+        appState.moveDataTargetIDs = []
+      }
+    ) {
+      MoveDataSheet()
+        .environment(appState)
+    }
     .sheet(item: $state.pendingRemoval) { request in
       RemoveTorrentConfirmationSheet(
         torrents: request.torrents,

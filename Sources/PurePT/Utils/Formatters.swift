@@ -39,6 +39,24 @@ enum Formatters {
     }
   }
 
+  static func speedLimitKBps(_ kbPerSecond: Int) -> String {
+    let clamped = max(0, kbPerSecond)
+    if clamped >= 1_000 {
+      if clamped.isMultiple(of: 1_000) {
+        return "\(clamped / 1_000) MB/s"
+      }
+      return String(format: "%.1f MB/s", Double(clamped) / 1_000.0)
+    }
+    return "\(clamped) KB/s"
+  }
+
+  static func minutesOfDay(_ minutes: Int) -> String {
+    let normalized = ((minutes % 1_440) + 1_440) % 1_440
+    let hours = normalized / 60
+    let mins = normalized % 60
+    return String(format: "%02d:%02d", hours, mins)
+  }
+
   static func ratio(_ value: Double) -> String {
     if value == -2 || value.isInfinite {
       return "∞"

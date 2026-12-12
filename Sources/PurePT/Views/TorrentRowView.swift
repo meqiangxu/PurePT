@@ -33,6 +33,21 @@ struct TorrentRowView: View {
             .help("Private Torrent")
         }
 
+        if torrent.bandwidthPriority != .normal {
+          let isHigh = torrent.bandwidthPriority == .high
+          Image(systemName: isHigh ? "chevron.up.circle.fill" : "chevron.down.circle.fill")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(isHigh ? Color.orange : Color.secondary)
+            .help("Bandwidth Priority: \(torrent.bandwidthPriority.label)")
+        }
+
+        if torrent.hasCustomSpeedLimit {
+          Image(systemName: "speedometer")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.teal)
+            .help(customSpeedLimitTooltip)
+        }
+
         Spacer(minLength: 8)
 
         if hitAndRunEvaluation.isProtected {
@@ -211,6 +226,17 @@ struct TorrentRowView: View {
     .onHover { hovering in
       isHovered = hovering
     }
+  }
+
+  private var customSpeedLimitTooltip: String {
+    var parts: [String] = []
+    if torrent.downloadLimited {
+      parts.append("↓ \(Formatters.speedLimitKBps(torrent.downloadLimit))")
+    }
+    if torrent.uploadLimited {
+      parts.append("↑ \(Formatters.speedLimitKBps(torrent.uploadLimit))")
+    }
+    return "Custom Speed Limit: \(parts.joined(separator: " · "))"
   }
 
   private var sizeAndStatusText: some View {

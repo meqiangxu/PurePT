@@ -7,9 +7,7 @@ struct MenuBarLabelView: View {
   var body: some View {
     HStack(spacing: 5) {
       if appState.connectionState.isConnected {
-        Image(
-          systemName: appState.isPTSafe == false
-            ? "exclamationmark.shield.fill" : "arrow.up.arrow.down.circle.fill")
+        Image(systemName: menuBarSymbolName)
         let upSpeed = Formatters.compactSpeed(appState.totalUploadSpeed)
         let downSpeed = Formatters.compactSpeed(appState.totalDownloadSpeed)
         Text("↑ \(upSpeed)  ↓ \(downSpeed)")
@@ -20,6 +18,16 @@ struct MenuBarLabelView: View {
           .font(.system(size: 12, weight: .medium))
       }
     }
+  }
+
+  private var menuBarSymbolName: String {
+    if appState.isPTSafe == false {
+      return "exclamationmark.shield.fill"
+    }
+    if appState.isTurtleModeEnabled {
+      return "tortoise.fill"
+    }
+    return "arrow.up.arrow.down.circle.fill"
   }
 }
 
@@ -56,16 +64,24 @@ struct MenuBarView: View {
           speedCard(
             title: "Upload",
             speed: Formatters.compactSpeed(appState.totalUploadSpeed),
+            capLabel: appState.sessionConfig?.effectiveUploadCapKBps.map {
+              "Cap \(Formatters.speedLimitKBps($0))"
+            },
             symbol: "arrow.up",
             tint: .green
           )
           speedCard(
             title: "Download",
             speed: Formatters.compactSpeed(appState.totalDownloadSpeed),
+            capLabel: appState.sessionConfig?.effectiveDownloadCapKBps.map {
+              "Cap \(Formatters.speedLimitKBps($0))"
+            },
             symbol: "arrow.down",
             tint: .blue
           )
         }
+
+        turtleModeToggleButton
 
         let protectedCount = appState.protectedTorrentCount
         HStack(spacing: 12) {
@@ -195,7 +211,61 @@ struct MenuBarView: View {
     }
   }
 
-  private func speedCard(title: String, speed: String, symbol: String, tint: Color) -> some View {
+  private var turtleModeToggleButton: some View {
+    let isEnabled = appState.isTurtleModeEnabled
+    let altCapsSubtitle: String? = appState.sessionConfig.map { config in
+      let downCap = Formatters.speedLimitKBps(config.altSpeedDown)
+      let upCap = Formatters.speedLimitKBps(config.altSpeedUp)
+      return "↓ \(downCap) · ↑ \(upCap)"
+    }
+    let badgeFill: Color = isEnabled ? Color.teal.opacity(0.22) : Color.primary.opacity(0.08)
+    let cardFill: Color = isEnabled ? Color.teal.opacity(0.13) : Color.primary.opacity(0.05)
+    let borderColor: Color = isEnabled ? Color.teal.opacity(0.4) : Color.primary.opacity(0.08)
+    let foreground: Color = isEnabled ? Color.teal : Color.primary
+
+    return Button {
+      Task { await appState.toggleTurtleMode() }
+    } label: {
+      HStack(spacing: 7) {
+        Image(systemName: isEnabled ? "tortoise.fill" : "tortoise")
+          .font(.system(size: 12, weight: .semibold))
+        VStack(alignment: .leading, spacing: 1) {
+          Text(isEnabled ? "Turtle Mode Active" : "Turtle Mode (Alt-Speed)")
+            .font(.system(size: 11.5, weight: .semibold))
+          if let altCapsSubtitle {
+            Text(altCapsSubtitle)
+              .font(.caption2.monospacedDigit())
+              .opacity(0.85)
+          }
+        }
+        Spacer()
+        Text(isEnabled ? "ON" : "OFF")
+          .font(.system(size: 10, weight: .bold))
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
+          .background(Capsule().fill(badgeFill))
+      }
+      .padding(.horizontal, 9)
+      .padding(.vertical, 7)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(cardFill))
+      .overlay(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .strokeBorder(borderColor, lineWidth: 0.75)
+      )
+      .foregroundStyle(foreground)
+    }
+    .buttonStyle(.plain)
+    .disabled(appState.isUpdatingGlobalBandwidth)
+  }
+
+  private func speedCard(
+    title: String,
+    speed: String,
+    capLabel: String? = nil,
+    symbol: String,
+    tint: Color
+  ) -> some View {
     VStack(alignment: .leading, spacing: 3) {
       HStack(spacing: 4) {
         Image(systemName: symbol)
@@ -208,6 +278,12 @@ struct MenuBarView: View {
       Text(speed)
         .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
         .lineLimit(1)
+      if let capLabel {
+        Text(capLabel)
+          .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+          .foregroundStyle(appState.isTurtleModeEnabled ? Color.teal : Color.secondary)
+          .lineLimit(1)
+      }
     }
     .padding(9)
     .frame(maxWidth: .infinity, alignment: .leading)

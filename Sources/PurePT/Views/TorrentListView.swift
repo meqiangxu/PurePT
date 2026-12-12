@@ -281,6 +281,15 @@ struct TorrentListView: View {
 
       labelsContextSubmenu(for: targets)
 
+      Button {
+        appState.openMoveDataSheet(for: targets)
+      } label: {
+        Label("Move Data for \(targets.count) Torrents...", systemImage: "folder.badge.gearshape")
+      }
+
+      priorityContextSubmenu(for: targets)
+      queueContextSubmenu(for: targets)
+
       Divider()
 
       Button {
@@ -325,6 +334,15 @@ struct TorrentListView: View {
       }
 
       labelsContextSubmenu(for: [torrent])
+
+      Button {
+        appState.openMoveDataSheet(for: [torrent])
+      } label: {
+        Label("Move Data...", systemImage: "folder.badge.gearshape")
+      }
+
+      priorityContextSubmenu(for: [torrent])
+      queueContextSubmenu(for: [torrent])
 
       Divider()
 
@@ -418,6 +436,42 @@ struct TorrentListView: View {
       Label("Assign Label", systemImage: "tag")
     }
     .disabled(!appState.supportsLabels)
+  }
+
+  private func priorityContextSubmenu(for targets: [Torrent]) -> some View {
+    Menu {
+      ForEach(TorrentBandwidthPriority.allCases.reversed()) { priority in
+        let membership = appState.priorityMembership(priority, in: targets)
+        Button {
+          Task { await appState.setBandwidthPriority(priority, for: targets) }
+        } label: {
+          switch membership {
+          case .all:
+            Label(priority.label, systemImage: "checkmark")
+          case .partial:
+            Label(priority.label, systemImage: "minus")
+          case .none:
+            Text(priority.label)
+          }
+        }
+      }
+    } label: {
+      Label("Bandwidth Priority", systemImage: "speedometer")
+    }
+  }
+
+  private func queueContextSubmenu(for targets: [Torrent]) -> some View {
+    Menu {
+      ForEach(TorrentQueueAction.allCases) { action in
+        Button {
+          Task { await appState.moveTorrentsInQueue(targets, action: action) }
+        } label: {
+          Label(action.label, systemImage: action.symbolName)
+        }
+      }
+    } label: {
+      Label("Queue", systemImage: "list.number")
+    }
   }
 
   private var connectingStateView: some View {
