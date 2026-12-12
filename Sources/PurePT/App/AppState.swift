@@ -49,6 +49,7 @@ enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
 enum TorrentSortOption: String, CaseIterable, Identifiable, Hashable, Sendable {
   case addedDate = "Added Date"
   case name = "Name"
+  case queuePosition = "Queue Order"
   case seedingTime = "Seeding Time"
   case uploadSpeed = "Upload Speed"
   case downloadSpeed = "Download Speed"
@@ -59,7 +60,7 @@ enum TorrentSortOption: String, CaseIterable, Identifiable, Hashable, Sendable {
 
   var defaultAscending: Bool {
     switch self {
-    case .name: return true
+    case .name, .queuePosition: return true
     case .addedDate, .seedingTime, .uploadSpeed, .downloadSpeed, .ratio, .size: return false
     }
   }
@@ -123,6 +124,13 @@ enum PortReachability: Equatable, Sendable {
     if case .testing = self { return true }
     return false
   }
+}
+
+enum SettingsTab: String, Hashable, Sendable {
+  case servers
+  case bandwidth
+  case ptSafety
+  case general
 }
 
 struct ActionNotice: Identifiable, Equatable, Sendable {
@@ -287,6 +295,10 @@ final class AppState {
   var pendingPauseConfirmation: PendingPauseConfirmation?
   var isLabelEditorPresented: Bool = false
   var labelEditorTargetIDs: Set<Int> = []
+  var isMoveDataSheetPresented: Bool = false
+  var moveDataTargetIDs: Set<Int> = []
+  var isUpdatingGlobalBandwidth: Bool = false
+  var selectedSettingsTab: SettingsTab = .servers
   var actionNotice: ActionNotice?
   var isAppActive: Bool = true
 
@@ -297,6 +309,7 @@ final class AppState {
   private var portTestTask: Task<Void, Never>?
   private var noticeDismissTask: Task<Void, Never>?
   private var connectionEpoch: Int = 0
+  private var sessionConfigGeneration: Int = 0
   private var pollTickCount: Int = 0
   private var portTestGeneration: Int = 0
   private var lastTestedPeerPort: Int?
@@ -410,6 +423,8 @@ final class AppState {
         comparison = compareValues(lhs.addedDate, rhs.addedDate)
       case .name:
         comparison = lhs.name.localizedStandardCompare(rhs.name)
+      case .queuePosition:
+        comparison = compareValues(lhs.queuePosition, rhs.queuePosition)
       case .seedingTime:
         comparison = compareValues(lhs.secondsSeeding, rhs.secondsSeeding)
       case .uploadSpeed:
@@ -458,6 +473,20 @@ final class AppState {
       || pendingRemoval != nil
       || pendingPauseConfirmation != nil
       || isLabelEditorPresented
+      || isMoveDataSheetPresented
+  }
+
+  var moveDataTargetTorrents: [Torrent] {
+    guard !moveDataTargetIDs.isEmpty else { return selectedTorrents }
+    let visible = filteredTorrents.filter { moveDataTargetIDs.contains($0.id) }
+    if visible.count == moveDataTargetIDs.count {
+      return visible
+    }
+    return torrents.filter { moveDataTargetIDs.contains($0.id) }
+  }
+
+  var isTurtleModeEnabled: Bool {
+    sessionConfig?.altSpeedEnabled ?? false
   }
 
   var labelEditorTargetTorrents: [Torrent] {
@@ -524,6 +553,17 @@ final class AppState {
   func labelMembership(_ label: String, in targets: [Torrent]) -> BatchLabelMembership {
     guard !targets.isEmpty else { return .none }
     let matchCount = targets.reduce(0) { $0 + ($1.hasLabel(label) ? 1 : 0) }
+    if matchCount == 0 { return .none }
+    if matchCount == targets.count { return .all }
+    return .partial
+  }
+
+  func priorityMembership(
+    _ priority: TorrentBandwidthPriority,
+    in targets: [Torrent]
+  ) -> BatchLabelMembership {
+    guard !targets.isEmpty else { return .none }
+    let matchCount = targets.reduce(0) { $0 + ($1.bandwidthPriority == priority ? 1 : 0) }
     if matchCount == 0 { return .none }
     if matchCount == targets.count { return .all }
     return .partial
@@ -598,6 +638,13 @@ final class AppState {
     guard ensureLabelsSupported(), !targets.isEmpty else { return }
     labelEditorTargetIDs = Set(targets.map(\.id))
     isLabelEditorPresented = true
+  }
+
+  func openMoveDataSheet(for targets: [Torrent]) {
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    moveDataTargetIDs = Set(uniqueTargets.map(\.id))
+    isMoveDataSheetPresented = true
   }
 
   private func pruneSelectionToFilteredTorrents() {
@@ -757,6 +804,7 @@ final class AppState {
 
   func refresh(forceSessionFetch: Bool = false) async {
     let epoch = connectionEpoch
+    let sessionGenAtStart = sessionConfigGeneration
     isRefreshing = true
     defer { isRefreshing = false }
 
@@ -777,7 +825,7 @@ final class AppState {
 
       torrents = newTorrents
       sessionStats = newStats
-      if let fetchedConfig {
+      if let fetchedConfig, sessionGenAtStart == sessionConfigGeneration {
         sessionConfig = fetchedConfig
       }
       connectionState = .connected
@@ -804,6 +852,12 @@ final class AppState {
         labelEditorTargetIDs.formIntersection(validIDs)
         if labelEditorTargetIDs.isEmpty {
           isLabelEditorPresented = false
+        }
+      }
+      if !moveDataTargetIDs.isEmpty {
+        moveDataTargetIDs.formIntersection(validIDs)
+        if moveDataTargetIDs.isEmpty {
+          isMoveDataSheetPresented = false
         }
       }
 
@@ -998,6 +1052,7 @@ final class AppState {
     guard let profile = profiles.first(where: { $0.id == id }) else { return }
     selectedProfileID = id
     connectionEpoch += 1
+    sessionConfigGeneration += 1
     pollTickCount = 0
     torrents = []
     sessionStats = nil
@@ -1011,6 +1066,9 @@ final class AppState {
     pendingPauseConfirmation = nil
     isLabelEditorPresented = false
     labelEditorTargetIDs = []
+    isMoveDataSheetPresented = false
+    moveDataTargetIDs = []
+    isUpdatingGlobalBandwidth = false
     connectionState = .connecting
 
     Task {
@@ -1031,6 +1089,7 @@ final class AppState {
 
     if updated.id == selectedProfileID {
       connectionEpoch += 1
+      sessionConfigGeneration += 1
       resetPortReachability()
       connectionState = .connecting
       Task {
@@ -1252,6 +1311,156 @@ final class AppState {
       showNotice("Updated seeding limits for \(torrent.name)", style: .success)
     } catch {
       showNotice("Could not update seeding limits: \(error.localizedDescription)", style: .error)
+    }
+  }
+
+  // MARK: - Global Bandwidth & Turtle Mode
+
+  func toggleTurtleMode() async {
+    await setTurtleModeEnabled(!isTurtleModeEnabled)
+  }
+
+  func setTurtleModeEnabled(_ enabled: Bool) async {
+    guard connectionState.isConnected else { return }
+    let update = SessionUpdate(altSpeedEnabled: enabled)
+    let message: String
+    if enabled, let config = sessionConfig {
+      let down = Formatters.speedLimitKBps(config.altSpeedDown)
+      let up = Formatters.speedLimitKBps(config.altSpeedUp)
+      message = "Turtle Mode enabled (↓ \(down) · ↑ \(up))"
+    } else if enabled {
+      message = "Turtle Mode enabled"
+    } else {
+      message = "Turtle Mode disabled"
+    }
+    _ = await updateGlobalBandwidth(update, successMessage: message)
+  }
+
+  @discardableResult
+  func updateGlobalBandwidth(_ update: SessionUpdate, successMessage: String? = nil) async -> Bool {
+    guard connectionState.isConnected else { return false }
+    let epoch = connectionEpoch
+    isUpdatingGlobalBandwidth = true
+    defer {
+      if epoch == connectionEpoch {
+        isUpdatingGlobalBandwidth = false
+      }
+    }
+
+    // Preserve PT Safe Mode invariant: global bandwidth updates never alter DHT/PEX/LPD flags.
+    var sanitized = update
+    sanitized.dhtEnabled = nil
+    sanitized.pexEnabled = nil
+    sanitized.lpdEnabled = nil
+
+    sessionConfigGeneration += 1
+    let mutationGen = sessionConfigGeneration
+
+    do {
+      try await client.setSession(sanitized)
+      let verified = try await client.getSession()
+      guard epoch == connectionEpoch else { return false }
+      if mutationGen == sessionConfigGeneration {
+        sessionConfig = verified
+      }
+      showNotice(successMessage ?? "Updated global bandwidth limits", style: .success)
+      return true
+    } catch {
+      guard epoch == connectionEpoch else { return false }
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      showNotice("Could not update bandwidth limits: \(detail)", style: .error)
+      return false
+    }
+  }
+
+  // MARK: - Move Data, Per-Torrent Bandwidth & Queue Controls
+
+  func moveTorrents(_ targets: [Torrent], to location: String, move: Bool) async throws {
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else {
+      throw TransmissionRPCError.invalidArgument("No torrents selected to move.")
+    }
+    let trimmed = location.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw TransmissionRPCError.invalidArgument("Destination path cannot be empty.")
+    }
+
+    let epoch = connectionEpoch
+    try await client.setLocation(ids: uniqueTargets.map(\.id), location: trimmed, move: move)
+    guard epoch == connectionEpoch else { return }
+
+    let verb = move ? "Moved" : "Updated location for"
+    if uniqueTargets.count == 1, let first = uniqueTargets.first {
+      showNotice("\(verb) \(first.name) to \(trimmed)", style: .success)
+    } else {
+      showNotice("\(verb) \(uniqueTargets.count) torrents to \(trimmed)", style: .success)
+    }
+    await refresh(forceSessionFetch: false)
+  }
+
+  func updateTorrentBandwidth(
+    for targets: [Torrent],
+    update: TorrentBandwidthUpdate,
+    successMessage: String? = nil
+  ) async {
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty, update.hasAnyUpdate else { return }
+    let epoch = connectionEpoch
+    do {
+      try await client.setTorrentBandwidth(ids: uniqueTargets.map(\.id), update: update)
+      guard epoch == connectionEpoch else { return }
+      if let successMessage {
+        showNotice(successMessage, style: .success)
+      } else if uniqueTargets.count == 1, let first = uniqueTargets.first {
+        showNotice("Updated bandwidth settings for \(first.name)", style: .success)
+      } else {
+        showNotice(
+          "Updated bandwidth settings for \(uniqueTargets.count) torrents", style: .success)
+      }
+      await refresh(forceSessionFetch: false)
+    } catch {
+      guard epoch == connectionEpoch else { return }
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      showNotice("Could not update torrent bandwidth: \(detail)", style: .error)
+    }
+  }
+
+  func setBandwidthPriority(
+    _ priority: TorrentBandwidthPriority,
+    for targets: [Torrent]
+  ) async {
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    let message: String
+    if uniqueTargets.count == 1, let first = uniqueTargets.first {
+      message = "Set priority to \(priority.label) for \(first.name)"
+    } else {
+      message = "Set priority to \(priority.label) for \(uniqueTargets.count) torrents"
+    }
+    await updateTorrentBandwidth(
+      for: uniqueTargets,
+      update: TorrentBandwidthUpdate(bandwidthPriority: priority),
+      successMessage: message
+    )
+  }
+
+  func moveTorrentsInQueue(_ targets: [Torrent], action: TorrentQueueAction) async {
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    let epoch = connectionEpoch
+    do {
+      try await client.moveTorrentQueue(ids: uniqueTargets.map(\.id), action: action)
+      guard epoch == connectionEpoch else { return }
+      if uniqueTargets.count == 1, let first = uniqueTargets.first {
+        showNotice("Moved \(first.name) \(action.noticePhrase)", style: .info)
+      } else {
+        showNotice("Moved \(uniqueTargets.count) torrents \(action.noticePhrase)", style: .info)
+      }
+      await refresh(forceSessionFetch: false)
+    } catch {
+      guard epoch == connectionEpoch else { return }
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      showNotice("Could not update queue order: \(detail)", style: .error)
     }
   }
 

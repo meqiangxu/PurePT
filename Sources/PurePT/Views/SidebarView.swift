@@ -4,6 +4,7 @@ struct SidebarView: View {
   @Environment(AppState.self) private var appState
   @Environment(\.openSettings) private var openSettings
   @State private var showingPTSafetyPopover = false
+  @State private var showingBandwidthPopover = false
   @State private var isTrackersExpanded = true
   @State private var isLabelsExpanded = true
 
@@ -71,6 +72,7 @@ struct SidebarView: View {
             Text("Servers")
             Spacer()
             Button {
+              appState.selectedSettingsTab = .servers
               openSettings()
             } label: {
               Image(systemName: "plus")
@@ -311,6 +313,10 @@ struct SidebarView: View {
         }
       }
 
+      if appState.connectionState.isConnected {
+        sidebarBandwidthRow
+      }
+
       ptSafetyIndicator
 
       if appState.connectionState.isConnected {
@@ -320,6 +326,88 @@ struct SidebarView: View {
     .padding(.horizontal, 12)
     .padding(.vertical, 10)
     .background(.ultraThinMaterial)
+  }
+
+  private var sidebarBandwidthRow: some View {
+    let turtleOn = appState.isTurtleModeEnabled
+    let config = appState.sessionConfig
+
+    return HStack(spacing: 6) {
+      Button {
+        Task { await appState.toggleTurtleMode() }
+      } label: {
+        HStack(spacing: 5) {
+          Image(systemName: turtleOn ? "tortoise.fill" : "tortoise")
+            .font(.system(size: 11.5, weight: .semibold))
+          Text(turtleOn ? "Turtle On" : "Turtle Mode")
+            .font(.system(size: 11, weight: .semibold))
+            .lineLimit(1)
+          if let config, turtleOn {
+            Spacer(minLength: 2)
+            Text(
+              "↓\(Formatters.speedLimitKBps(config.altSpeedDown)) "
+                + "↑\(Formatters.speedLimitKBps(config.altSpeedUp))"
+            )
+            .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+            .lineLimit(1)
+            .opacity(0.9)
+          }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4.5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+          RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(turtleOn ? Color.teal.opacity(0.16) : Color.primary.opacity(0.05))
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .strokeBorder(
+              turtleOn ? Color.teal.opacity(0.4) : Color.primary.opacity(0.08),
+              lineWidth: 0.6
+            )
+        )
+        .foregroundStyle(turtleOn ? Color.teal : Color.secondary)
+      }
+      .buttonStyle(.plain)
+      .disabled(appState.isUpdatingGlobalBandwidth)
+      .help(
+        turtleOn
+          ? "Disable Turtle Mode (Alternative Speed Limits)"
+          : "Enable Turtle Mode (Alternative Speed Limits)"
+      )
+
+      Button {
+        showingBandwidthPopover.toggle()
+      } label: {
+        Image(systemName: "slider.horizontal.3")
+          .font(.system(size: 11, weight: .semibold))
+          .frame(width: 26, height: 24)
+          .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+              .fill(hasAnyGlobalCap ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+              .strokeBorder(
+                hasAnyGlobalCap ? Color.accentColor.opacity(0.3) : Color.primary.opacity(0.08),
+                lineWidth: 0.6
+              )
+          )
+          .foregroundStyle(hasAnyGlobalCap ? Color.accentColor : Color.secondary)
+      }
+      .buttonStyle(.plain)
+      .help("Configure global speed limits & Turtle Mode")
+      .popover(isPresented: $showingBandwidthPopover, arrowEdge: .top) {
+        GlobalBandwidthPopover()
+          .environment(appState)
+      }
+    }
+  }
+
+  private var hasAnyGlobalCap: Bool {
+    guard let config = appState.sessionConfig else { return false }
+    return config.altSpeedEnabled || config.speedLimitDownEnabled || config.speedLimitUpEnabled
   }
 
   private var sidebarPortRow: some View {

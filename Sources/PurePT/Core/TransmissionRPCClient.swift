@@ -81,6 +81,13 @@ actor TransmissionRPCClient {
     "seedRatioMode",
     "seedIdleLimit",
     "seedIdleMode",
+    "downloadLimit",
+    "downloadLimited",
+    "uploadLimit",
+    "uploadLimited",
+    "honorsSessionLimits",
+    "bandwidthPriority",
+    "queuePosition",
   ]
 
   private var profile: ServerProfile
@@ -133,6 +140,31 @@ actor TransmissionRPCClient {
   }
 
   func setSession(_ updates: SessionUpdate) async throws {
+    if let down = updates.speedLimitDown, down < 0 {
+      throw TransmissionRPCError.invalidArgument("Download speed limit cannot be negative.")
+    }
+    if let up = updates.speedLimitUp, up < 0 {
+      throw TransmissionRPCError.invalidArgument("Upload speed limit cannot be negative.")
+    }
+    if let altDown = updates.altSpeedDown, altDown < 0 {
+      throw TransmissionRPCError.invalidArgument("Alt-speed download limit cannot be negative.")
+    }
+    if let altUp = updates.altSpeedUp, altUp < 0 {
+      throw TransmissionRPCError.invalidArgument("Alt-speed upload limit cannot be negative.")
+    }
+    if let begin = updates.altSpeedTimeBegin, !(0...1_439).contains(begin) {
+      throw TransmissionRPCError.invalidArgument(
+        "Alt-speed start time must be between 0 and 1439 minutes.")
+    }
+    if let end = updates.altSpeedTimeEnd, !(0...1_439).contains(end) {
+      throw TransmissionRPCError.invalidArgument(
+        "Alt-speed end time must be between 0 and 1439 minutes.")
+    }
+    if let dayMask = updates.altSpeedTimeDay, !(0...AltSpeedScheduleDays.allMask).contains(dayMask)
+    {
+      throw TransmissionRPCError.invalidArgument(
+        "Alt-speed schedule day bitmask must be between 0 and \(AltSpeedScheduleDays.allMask).")
+    }
     _ = try await send(method: "session-set", arguments: updates, responseType: EmptyResponse.self)
   }
 
@@ -293,6 +325,65 @@ actor TransmissionRPCClient {
     let normalized = try validateOutgoingLabels(labels)
     let args = TorrentSetLabelsArguments(ids: ids, labels: normalized)
     _ = try await send(method: "torrent-set", arguments: args, responseType: EmptyResponse.self)
+  }
+
+  func setLocation(ids: [Int], location: String, move: Bool) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+    }
+    let trimmed = location.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw TransmissionRPCError.invalidArgument("Destination path cannot be empty.")
+    }
+    let args = TorrentSetLocationArguments(ids: ids, location: trimmed, move: move)
+    _ = try await send(
+      method: "torrent-set-location",
+      arguments: args,
+      responseType: EmptyResponse.self,
+      timeout: 60
+    )
+  }
+
+  func setTorrentBandwidth(ids: [Int], update: TorrentBandwidthUpdate) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+    }
+    if let downloadLimit = update.downloadLimit, downloadLimit < 0 {
+      throw TransmissionRPCError.invalidArgument("Download limit cannot be negative.")
+    }
+    if let uploadLimit = update.uploadLimit, uploadLimit < 0 {
+      throw TransmissionRPCError.invalidArgument("Upload limit cannot be negative.")
+    }
+    if update.downloadLimited == true, (update.downloadLimit ?? 0) <= 0 {
+      throw TransmissionRPCError.invalidArgument(
+        "Enabled download limit must be at least 1 KB/s.")
+    }
+    if update.uploadLimited == true, (update.uploadLimit ?? 0) <= 0 {
+      throw TransmissionRPCError.invalidArgument(
+        "Enabled upload limit must be at least 1 KB/s.")
+    }
+    guard update.hasAnyUpdate else { return }
+    let args = TorrentSetBandwidthArguments(
+      ids: ids,
+      downloadLimited: update.downloadLimited,
+      downloadLimit: update.downloadLimit,
+      uploadLimited: update.uploadLimited,
+      uploadLimit: update.uploadLimit,
+      honorsSessionLimits: update.honorsSessionLimits,
+      bandwidthPriority: update.bandwidthPriority?.rawValue
+    )
+    _ = try await send(method: "torrent-set", arguments: args, responseType: EmptyResponse.self)
+  }
+
+  func moveTorrentQueue(ids: [Int], action: TorrentQueueAction) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+    }
+    _ = try await send(
+      method: action.rawValue,
+      arguments: TorrentIDsArguments(ids: ids),
+      responseType: EmptyResponse.self
+    )
   }
 
   private func validateOutgoingLabels(_ labels: [String]) throws -> [String] {
@@ -545,6 +636,36 @@ private struct TorrentSetSeedingLimitsArguments: Encodable {
 private struct TorrentSetLabelsArguments: Encodable {
   let ids: [Int]
   let labels: [String]
+}
+
+private struct TorrentSetLocationArguments: Encodable {
+  let ids: [Int]
+  let location: String
+  let move: Bool
+}
+
+struct TorrentBandwidthUpdate: Equatable, Sendable {
+  var downloadLimited: Bool?
+  var downloadLimit: Int?
+  var uploadLimited: Bool?
+  var uploadLimit: Int?
+  var honorsSessionLimits: Bool?
+  var bandwidthPriority: TorrentBandwidthPriority?
+
+  var hasAnyUpdate: Bool {
+    downloadLimited != nil || downloadLimit != nil || uploadLimited != nil
+      || uploadLimit != nil || honorsSessionLimits != nil || bandwidthPriority != nil
+  }
+}
+
+private struct TorrentSetBandwidthArguments: Encodable {
+  let ids: [Int]
+  let downloadLimited: Bool?
+  let downloadLimit: Int?
+  let uploadLimited: Bool?
+  let uploadLimit: Int?
+  let honorsSessionLimits: Bool?
+  let bandwidthPriority: Int?
 }
 
 private struct TorrentAddArguments: Encodable {

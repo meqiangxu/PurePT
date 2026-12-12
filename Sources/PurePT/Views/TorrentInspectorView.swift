@@ -25,6 +25,16 @@ struct TorrentInspectorView: View {
     let seedIdleLimit: Int
   }
 
+  private struct InspectorBandwidthSyncKey: Equatable {
+    let torrentID: Int
+    let downloadLimited: Bool
+    let downloadLimit: Int
+    let uploadLimited: Bool
+    let uploadLimit: Int
+    let honorsSessionLimits: Bool
+    let bandwidthPriority: TorrentBandwidthPriority
+  }
+
   @Environment(AppState.self) private var appState
   @State private var selectedTab: InspectorTab = .overview
   @State private var savePathFreeSpace: FreeSpaceResult?
@@ -35,6 +45,13 @@ struct TorrentInspectorView: View {
   @State private var draftIdleMode: SeedLimitMode = .global
   @State private var draftIdleLimitText: String = "30"
   @State private var isSavingSeedingLimits: Bool = false
+  @State private var draftDownloadLimited: Bool = false
+  @State private var draftDownloadLimitText: String = "0"
+  @State private var draftUploadLimited: Bool = false
+  @State private var draftUploadLimitText: String = "0"
+  @State private var draftHonorsSessionLimits: Bool = true
+  @State private var draftBandwidthPriority: TorrentBandwidthPriority = .normal
+  @State private var isSavingBandwidth: Bool = false
 
   var body: some View {
     if let torrent = appState.selectedTorrent {
@@ -75,6 +92,9 @@ struct TorrentInspectorView: View {
       }
       .task(id: limitSyncKey(for: torrent)) {
         syncLimitDrafts(from: torrent)
+      }
+      .task(id: bandwidthSyncKey(for: torrent)) {
+        syncBandwidthDrafts(from: torrent)
       }
     } else if appState.selectedTorrents.count > 1 {
       batchSelectionSummaryView(for: appState.selectedTorrents)
@@ -233,6 +253,8 @@ struct TorrentInspectorView: View {
 
       hitAndRunAndTargetsCard(for: torrent)
 
+      bandwidthAndQueueCard(for: torrent)
+
       labelsCard(for: [torrent])
 
       // Save path card
@@ -246,6 +268,16 @@ struct TorrentInspectorView: View {
             ProgressView()
               .controlSize(.mini)
           }
+          Button {
+            appState.openMoveDataSheet(for: [torrent])
+          } label: {
+            Label("Move...", systemImage: "folder.badge.gearshape")
+              .font(.caption2)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+          .help("Move Data or Relink Location")
+
           Button {
             copyToPasteboard(torrent.downloadDir)
           } label: {
@@ -660,6 +692,15 @@ struct TorrentInspectorView: View {
           .controlSize(.small)
           .disabled(!appState.supportsLabels)
 
+          Button {
+            appState.openMoveDataSheet(for: selected)
+          } label: {
+            Label("Move", systemImage: "folder.badge.gearshape")
+              .font(.caption)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+
           Button(role: .destructive) {
             appState.requestRemoveTorrents(selected)
           } label: {
@@ -733,6 +774,8 @@ struct TorrentInspectorView: View {
             RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
 
           labelsCard(for: selected)
+
+          batchBandwidthAndQueueCard(for: selected)
 
           if !trackerHosts.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
@@ -857,6 +900,245 @@ struct TorrentInspectorView: View {
               )
             }
           }
+        }
+      }
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+  }
+
+  private func bandwidthAndQueueCard(for torrent: Torrent) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("Bandwidth & Queue")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+        Spacer()
+        Text("Queue #\(torrent.queuePosition + 1)")
+          .font(.caption2.weight(.semibold).monospacedDigit())
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
+          .background(Capsule().fill(Color.primary.opacity(0.07)))
+      }
+
+      // Priority segmented control
+      HStack(spacing: 8) {
+        Text("Priority")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .frame(width: 58, alignment: .leading)
+
+        Picker("Bandwidth Priority", selection: $draftBandwidthPriority) {
+          ForEach(TorrentBandwidthPriority.allCases) { priority in
+            Text(priority.label).tag(priority)
+          }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .disabled(isSavingBandwidth)
+        .onChange(of: draftBandwidthPriority) { _, newPriority in
+          guard newPriority != torrent.bandwidthPriority else { return }
+          Task {
+            await saveBandwidth(
+              for: torrent,
+              update: TorrentBandwidthUpdate(bandwidthPriority: newPriority),
+              successMessage: "Set priority to \(newPriority.label) for \(torrent.name)"
+            )
+          }
+        }
+      }
+
+      // Per-torrent Download limit override (field always visible; requires >= 1 KB/s + Apply)
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 6) {
+          Toggle("Limit download", isOn: $draftDownloadLimited)
+            .font(.caption)
+            .disabled(isSavingBandwidth)
+            .onChange(of: draftDownloadLimited) { _, isLimited in
+              if !isLimited && torrent.downloadLimited {
+                Task {
+                  await saveBandwidth(
+                    for: torrent,
+                    update: TorrentBandwidthUpdate(downloadLimited: false),
+                    successMessage: "Removed download limit for \(torrent.name)"
+                  )
+                }
+              }
+            }
+          Spacer()
+          TextField("KB/s", text: $draftDownloadLimitText)
+            .textFieldStyle(.roundedBorder)
+            .font(.caption.monospacedDigit())
+            .frame(width: 68)
+            .disabled(!draftDownloadLimited || isSavingBandwidth)
+            .onSubmit {
+              if draftDownloadLimited {
+                submitDownloadLimit(for: torrent)
+              }
+            }
+          Text("KB/s")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+          if draftDownloadLimited {
+            Button("Apply") {
+              submitDownloadLimit(for: torrent)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(isSavingBandwidth || parsePositiveInt(draftDownloadLimitText) == nil)
+          }
+        }
+
+        if draftDownloadLimited {
+          if parsePositiveInt(draftDownloadLimitText) == nil {
+            Text("Enter at least 1 KB/s (0 KB/s would stall transfers).")
+              .font(.caption2)
+              .foregroundStyle(.orange)
+          } else if !torrent.downloadLimited
+            || parsePositiveInt(draftDownloadLimitText) != torrent.downloadLimit
+          {
+            Text("Click Apply to enforce download cap.")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+        }
+
+        // Per-torrent Upload limit override (field always visible; requires >= 1 KB/s + Apply)
+        HStack(spacing: 6) {
+          Toggle("Limit upload", isOn: $draftUploadLimited)
+            .font(.caption)
+            .disabled(isSavingBandwidth)
+            .onChange(of: draftUploadLimited) { _, isLimited in
+              if !isLimited && torrent.uploadLimited {
+                Task {
+                  await saveBandwidth(
+                    for: torrent,
+                    update: TorrentBandwidthUpdate(uploadLimited: false),
+                    successMessage: "Removed upload limit for \(torrent.name)"
+                  )
+                }
+              }
+            }
+          Spacer()
+          TextField("KB/s", text: $draftUploadLimitText)
+            .textFieldStyle(.roundedBorder)
+            .font(.caption.monospacedDigit())
+            .frame(width: 68)
+            .disabled(!draftUploadLimited || isSavingBandwidth)
+            .onSubmit {
+              if draftUploadLimited {
+                submitUploadLimit(for: torrent)
+              }
+            }
+          Text("KB/s")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+          if draftUploadLimited {
+            Button("Apply") {
+              submitUploadLimit(for: torrent)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(isSavingBandwidth || parsePositiveInt(draftUploadLimitText) == nil)
+          }
+        }
+
+        if draftUploadLimited {
+          if parsePositiveInt(draftUploadLimitText) == nil {
+            Text("Enter at least 1 KB/s (0 KB/s would stop seeding and risk H&R).")
+              .font(.caption2)
+              .foregroundStyle(.orange)
+          } else if !torrent.uploadLimited
+            || parsePositiveInt(draftUploadLimitText) != torrent.uploadLimit
+          {
+            Text("Click Apply to enforce upload cap.")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+        }
+
+        Toggle("Honor global speed limits & Turtle Mode", isOn: $draftHonorsSessionLimits)
+          .font(.caption)
+          .disabled(isSavingBandwidth)
+          .onChange(of: draftHonorsSessionLimits) { _, honors in
+            guard honors != torrent.honorsSessionLimits else { return }
+            Task {
+              await saveBandwidth(
+                for: torrent,
+                update: TorrentBandwidthUpdate(honorsSessionLimits: honors)
+              )
+            }
+          }
+      }
+
+      Divider()
+
+      // Queue movement buttons
+      HStack(spacing: 6) {
+        Text("Queue")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        Spacer()
+        ForEach(TorrentQueueAction.allCases) { action in
+          Button {
+            Task { await appState.moveTorrentsInQueue([torrent], action: action) }
+          } label: {
+            Image(systemName: action.symbolName)
+              .font(.system(size: 10.5, weight: .semibold))
+              .frame(width: 22, height: 18)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+          .help(action.label)
+        }
+      }
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+  }
+
+  private func batchBandwidthAndQueueCard(for selected: [Torrent]) -> some View {
+    VStack(alignment: .leading, spacing: 9) {
+      Text("Bandwidth & Queue")
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+
+      HStack(spacing: 6) {
+        Text("Priority")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        Spacer()
+        ForEach(TorrentBandwidthPriority.allCases) { priority in
+          let membership = appState.priorityMembership(priority, in: selected)
+          Button(priority.label) {
+            Task { await appState.setBandwidthPriority(priority, for: selected) }
+          }
+          .buttonStyle(.bordered)
+          .tint(membership == .all ? .accentColor : nil)
+          .controlSize(.mini)
+        }
+      }
+
+      HStack(spacing: 6) {
+        Text("Queue")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        Spacer()
+        ForEach(TorrentQueueAction.allCases) { action in
+          Button {
+            Task { await appState.moveTorrentsInQueue(selected, action: action) }
+          } label: {
+            Image(systemName: action.symbolName)
+              .font(.system(size: 10.5, weight: .semibold))
+              .frame(width: 22, height: 18)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+          .help("\(action.label) (\(selected.count) torrents)")
         }
       }
     }
@@ -1239,6 +1521,70 @@ struct TorrentInspectorView: View {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let value = Int(trimmed), value > 0 else { return nil }
     return value
+  }
+
+  private func bandwidthSyncKey(for torrent: Torrent) -> InspectorBandwidthSyncKey {
+    InspectorBandwidthSyncKey(
+      torrentID: torrent.id,
+      downloadLimited: torrent.downloadLimited,
+      downloadLimit: torrent.downloadLimit,
+      uploadLimited: torrent.uploadLimited,
+      uploadLimit: torrent.uploadLimit,
+      honorsSessionLimits: torrent.honorsSessionLimits,
+      bandwidthPriority: torrent.bandwidthPriority
+    )
+  }
+
+  private func syncBandwidthDrafts(from torrent: Torrent) {
+    draftDownloadLimited = torrent.downloadLimited
+    draftDownloadLimitText = "\(torrent.downloadLimit)"
+    draftUploadLimited = torrent.uploadLimited
+    draftUploadLimitText = "\(torrent.uploadLimit)"
+    draftHonorsSessionLimits = torrent.honorsSessionLimits
+    draftBandwidthPriority = torrent.bandwidthPriority
+  }
+
+  private func submitDownloadLimit(for torrent: Torrent) {
+    guard let value = parsePositiveInt(draftDownloadLimitText) else { return }
+    Task {
+      await saveBandwidth(
+        for: torrent,
+        update: TorrentBandwidthUpdate(downloadLimited: true, downloadLimit: value),
+        successMessage: "Set download limit to \(Formatters.speedLimitKBps(value)) for "
+          + "\(torrent.name)"
+      )
+    }
+  }
+
+  private func submitUploadLimit(for torrent: Torrent) {
+    guard let value = parsePositiveInt(draftUploadLimitText) else { return }
+    Task {
+      await saveBandwidth(
+        for: torrent,
+        update: TorrentBandwidthUpdate(uploadLimited: true, uploadLimit: value),
+        successMessage:
+          "Set upload limit to \(Formatters.speedLimitKBps(value)) for \(torrent.name)"
+      )
+    }
+  }
+
+  private func saveBandwidth(
+    for torrent: Torrent,
+    update: TorrentBandwidthUpdate,
+    successMessage: String? = nil
+  ) async {
+    isSavingBandwidth = true
+    defer {
+      isSavingBandwidth = false
+      if let current = appState.selectedTorrent {
+        syncBandwidthDrafts(from: current)
+      }
+    }
+    await appState.updateTorrentBandwidth(
+      for: [torrent],
+      update: update,
+      successMessage: successMessage
+    )
   }
 
   private func trackerStatusBadge(_ tracker: TrackerStat) -> some View {

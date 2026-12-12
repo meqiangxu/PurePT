@@ -81,6 +81,30 @@ struct PurePTApp: App {
         .keyboardShortcut("l", modifiers: [.command, .shift])
         .disabled(!hasSelection || isModalSheetActive || !appState.supportsLabels)
 
+        Button("Move Data...") {
+          appState.openMoveDataSheet(for: selected)
+        }
+        .keyboardShortcut("m", modifiers: [.command, .shift])
+        .disabled(!hasSelection || isModalSheetActive)
+
+        Menu("Bandwidth Priority") {
+          ForEach(TorrentBandwidthPriority.allCases.reversed()) { priority in
+            Button(priority.label) {
+              Task { await appState.setBandwidthPriority(priority, for: selected) }
+            }
+          }
+        }
+        .disabled(!hasSelection || isModalSheetActive)
+
+        Menu("Queue") {
+          ForEach(TorrentQueueAction.allCases) { action in
+            Button(action.label) {
+              Task { await appState.moveTorrentsInQueue(selected, action: action) }
+            }
+          }
+        }
+        .disabled(!hasSelection || isModalSheetActive)
+
         Button("Remove Selected...") {
           appState.requestRemoveTorrents(selected)
         }
@@ -110,6 +134,15 @@ struct PurePTApp: App {
           Task { await appState.pauseAllTorrents() }
         }
         .disabled(!appState.connectionState.isConnected || isModalSheetActive)
+
+        Button(
+          appState.isTurtleModeEnabled
+            ? "Disable Turtle Mode (Alt-Speed)" : "Enable Turtle Mode (Alt-Speed)"
+        ) {
+          Task { await appState.toggleTurtleMode() }
+        }
+        .keyboardShortcut("t", modifiers: [.command, .shift])
+        .disabled(!appState.connectionState.isConnected || appState.isUpdatingGlobalBandwidth)
 
         Divider()
 
