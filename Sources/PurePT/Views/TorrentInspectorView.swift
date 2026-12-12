@@ -35,6 +35,16 @@ struct TorrentInspectorView: View {
     let bandwidthPriority: TorrentBandwidthPriority
   }
 
+  private struct InspectorLocalFilesKey: Equatable {
+    let torrentID: Int
+    let downloadDir: String
+    let profileID: UUID
+    let isLocalProfile: Bool
+    let remotePathMappings: [RemotePathMapping]
+    let selectedTab: InspectorTab
+    let fileCompletionSignature: Int
+  }
+
   @Environment(AppState.self) private var appState
   @Environment(\.colorScheme) private var colorScheme
   @State private var selectedTab: InspectorTab = .overview
@@ -53,6 +63,8 @@ struct TorrentInspectorView: View {
   @State private var draftHonorsSessionLimits: Bool = true
   @State private var draftBandwidthPriority: TorrentBandwidthPriority = .normal
   @State private var isSavingBandwidth: Bool = false
+  @State private var existingLocalURLsByNodeID: [String: URL] = [:]
+  @State private var hoveredFileNodeID: String?
 
   var body: some View {
     if let torrent = appState.selectedTorrent {
@@ -306,15 +318,9 @@ struct TorrentInspectorView: View {
           .help("Copy Save Path")
           .accessibilityLabel(L10n.string("Copy Save Path"))
 
-          if appState.selectedProfile.isLocal && !torrent.downloadDir.isEmpty {
+          if appState.resolveTorrentRootLocation(for: torrent) != nil {
             Button {
-              let target = URL(fileURLWithPath: torrent.downloadDir).appendingPathComponent(
-                torrent.name)
-              if FileManager.default.fileExists(atPath: target.path) {
-                NSWorkspace.shared.activateFileViewerSelecting([target])
-              } else {
-                NSWorkspace.shared.open(URL(fileURLWithPath: torrent.downloadDir))
-              }
+              appState.revealTorrentInFinder(torrent)
             } label: {
               Image(systemName: "folder")
                 .font(.caption)
@@ -621,10 +627,82 @@ struct TorrentInspectorView: View {
         .id(torrent.id)
       }
     }
+    .task(id: localFilesKey(for: torrent)) {
+      await refreshExistingLocalFiles(for: torrent, treeNodes: treeNodes)
+    }
+  }
+
+  private func localFilesKey(for torrent: Torrent) -> InspectorLocalFilesKey {
+    var hasher = Hasher()
+    hasher.combine(torrent.fileEntries.count)
+    for entry in torrent.fileEntries {
+      hasher.combine(entry.id)
+      hasher.combine(entry.isCompleted)
+      hasher.combine(entry.name)
+    }
+    return InspectorLocalFilesKey(
+      torrentID: torrent.id,
+      downloadDir: torrent.downloadDir,
+      profileID: appState.selectedProfile.id,
+      isLocalProfile: appState.selectedProfile.isLocal,
+      remotePathMappings: appState.selectedProfile.remotePathMappings,
+      selectedTab: selectedTab,
+      fileCompletionSignature: hasher.finalize()
+    )
+  }
+
+  private func refreshExistingLocalFiles(
+    for torrent: Torrent,
+    treeNodes: [InspectorFileTreeNode]
+  ) async {
+    guard selectedTab == .files,
+      let baseDirectory = appState.resolveLocalBaseDirectory(for: torrent)
+    else {
+      existingLocalURLsByNodeID = [:]
+      return
+    }
+
+    let resolved = await Task.detached(priority: .utility) {
+      var result: [String: URL] = [:]
+      let fileManager = FileManager.default
+
+      func visit(_ nodes: [InspectorFileTreeNode]) {
+        for node in nodes {
+          if Task.isCancelled { return }
+          if node.isDirectory {
+            if let url = LocalFilePathResolver.resolveRelativePath(
+              node.relativePath,
+              within: baseDirectory
+            ), fileManager.fileExists(atPath: url.path) {
+              result[node.id] = url
+            }
+            visit(node.children)
+          } else if node.isCompleted,
+            let url = LocalFilePathResolver.resolveRelativePath(
+              node.relativePath,
+              within: baseDirectory
+            ),
+            fileManager.fileExists(atPath: url.path)
+          {
+            result[node.id] = url
+          }
+        }
+      }
+
+      visit(treeNodes)
+      return result
+    }.value
+
+    guard !Task.isCancelled else { return }
+    existingLocalURLsByNodeID = resolved
   }
 
   private func inspectorFileRow(node: InspectorFileTreeNode, torrentID: Int) -> some View {
-    VStack(alignment: .leading, spacing: 3) {
+    let localURL = existingLocalURLsByNodeID[node.id]
+    let canPlayFile = !node.isDirectory && node.isCompleted && localURL != nil
+    let canRevealDirectory = node.isDirectory && localURL != nil
+
+    return VStack(alignment: .leading, spacing: 3) {
       HStack(alignment: .center, spacing: 6) {
         Button {
           let targetWanted = InspectorFileTreeBuilder.targetWantedValue(forToggling: node)
@@ -668,6 +746,52 @@ struct TorrentInspectorView: View {
 
         Spacer(minLength: 4)
 
+        if hoveredFileNodeID == node.id, let localURL {
+          if canPlayFile {
+            if appState.isIINAInstalled {
+              Button {
+                Task { await appState.openLocalFileInIINA(localURL) }
+              } label: {
+                Image(systemName: "play.circle")
+                  .font(.system(size: 12))
+              }
+              .buttonStyle(.plain)
+              .help("Open in IINA")
+              .accessibilityLabel(L10n.string("Open in IINA"))
+            }
+
+            Button {
+              appState.openLocalFileWithDefaultApp(localURL)
+            } label: {
+              Image(systemName: "arrow.up.forward.app")
+                .font(.system(size: 11.5))
+            }
+            .buttonStyle(.plain)
+            .help("Open with Default App")
+            .accessibilityLabel(L10n.string("Open with Default App"))
+
+            Button {
+              appState.revealLocalURLInFinder(localURL)
+            } label: {
+              Image(systemName: "folder")
+                .font(.system(size: 11.5))
+            }
+            .buttonStyle(.plain)
+            .help("Reveal in Finder")
+            .accessibilityLabel(L10n.string("Reveal in Finder"))
+          } else if canRevealDirectory {
+            Button {
+              appState.revealLocalURLInFinder(localURL)
+            } label: {
+              Image(systemName: "folder")
+                .font(.system(size: 11.5))
+            }
+            .buttonStyle(.plain)
+            .help("Reveal in Finder")
+            .accessibilityLabel(L10n.string("Reveal in Finder"))
+          }
+        }
+
         filePriorityMenu(for: node, torrentID: torrentID)
       }
 
@@ -697,6 +821,43 @@ struct TorrentInspectorView: View {
         .padding(.leading, 20)
     }
     .padding(.vertical, 3)
+    .contentShape(Rectangle())
+    .onHover { isHovering in
+      if isHovering {
+        hoveredFileNodeID = node.id
+      } else if hoveredFileNodeID == node.id {
+        hoveredFileNodeID = nil
+      }
+    }
+    .contextMenu {
+      if canPlayFile, let localURL {
+        if appState.isIINAInstalled {
+          Button {
+            Task { await appState.openLocalFileInIINA(localURL) }
+          } label: {
+            Label("Open in IINA", systemImage: "play.circle")
+          }
+        }
+
+        Button {
+          appState.openLocalFileWithDefaultApp(localURL)
+        } label: {
+          Label("Open with Default App", systemImage: "arrow.up.forward.app")
+        }
+
+        Button {
+          appState.revealLocalURLInFinder(localURL)
+        } label: {
+          Label("Reveal in Finder", systemImage: "folder")
+        }
+      } else if canRevealDirectory, let localURL {
+        Button {
+          appState.revealLocalURLInFinder(localURL)
+        } label: {
+          Label("Reveal in Finder", systemImage: "folder")
+        }
+      }
+    }
   }
 
   private func filePriorityMenu(for node: InspectorFileTreeNode, torrentID: Int) -> some View {

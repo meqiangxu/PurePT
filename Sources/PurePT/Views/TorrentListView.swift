@@ -412,17 +412,41 @@ struct TorrentListView: View {
         Label("Inspect Details", systemImage: "sidebar.right")
       }
 
-      if appState.selectedProfile.isLocal && !torrent.downloadDir.isEmpty {
-        Button {
-          let targetPath = URL(fileURLWithPath: torrent.downloadDir)
-            .appendingPathComponent(torrent.name)
-          if FileManager.default.fileExists(atPath: targetPath.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([targetPath])
-          } else {
-            NSWorkspace.shared.open(URL(fileURLWithPath: torrent.downloadDir))
+      if let rootLocation = appState.resolveTorrentRootLocation(for: torrent) {
+        let targetStatus: (url: URL, isDirectory: Bool)? = rootLocation.targetURL.flatMap { url in
+          var isDir: ObjCBool = false
+          guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+            return nil
           }
-        } label: {
-          Label("Reveal in Finder", systemImage: "folder")
+          return (url, isDir.boolValue)
+        }
+
+        if torrent.isCompleted, let status = targetStatus {
+          if appState.isIINAInstalled {
+            Button {
+              Task { await appState.openLocalFileInIINA(status.url) }
+            } label: {
+              Label("Open in IINA", systemImage: "play.circle")
+            }
+          }
+
+          if !status.isDirectory {
+            Button {
+              appState.openLocalFileWithDefaultApp(status.url)
+            } label: {
+              Label("Open with Default App", systemImage: "arrow.up.forward.app")
+            }
+          }
+        }
+
+        if targetStatus != nil
+          || FileManager.default.fileExists(atPath: rootLocation.baseDirectory.path)
+        {
+          Button {
+            appState.revealTorrentInFinder(torrent)
+          } label: {
+            Label("Reveal in Finder", systemImage: "folder")
+          }
         }
       }
 

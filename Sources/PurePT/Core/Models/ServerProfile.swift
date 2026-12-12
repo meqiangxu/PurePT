@@ -1,5 +1,26 @@
 import Foundation
 
+struct RemotePathMapping: Codable, Identifiable, Hashable, Sendable {
+  var id: UUID
+  var remotePrefix: String
+  var localMountPrefix: String
+
+  init(
+    id: UUID = UUID(),
+    remotePrefix: String,
+    localMountPrefix: String
+  ) {
+    self.id = id
+    self.remotePrefix = remotePrefix
+    self.localMountPrefix = localMountPrefix
+  }
+
+  var isValid: Bool {
+    LocalFilePathResolver.normalizePOSIXPath(remotePrefix) != nil
+      && LocalFilePathResolver.normalizePOSIXPath(localMountPrefix) != nil
+  }
+}
+
 struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
   var id: UUID
   var name: String
@@ -10,6 +31,7 @@ struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
   var username: String
   var password: String
   var downloadDirPresets: [String]
+  var remotePathMappings: [RemotePathMapping]
 
   enum CodingKeys: String, CodingKey {
     case id
@@ -20,6 +42,7 @@ struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     case useHTTPS
     case username
     case downloadDirPresets
+    case remotePathMappings
   }
 
   private enum LegacyCodingKeys: String, CodingKey {
@@ -35,7 +58,8 @@ struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     useHTTPS: Bool = false,
     username: String = "",
     password: String = "",
-    downloadDirPresets: [String] = []
+    downloadDirPresets: [String] = [],
+    remotePathMappings: [RemotePathMapping] = []
   ) {
     self.id = id
     self.name = name
@@ -46,6 +70,7 @@ struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     self.username = username
     self.password = password
     self.downloadDirPresets = downloadDirPresets
+    self.remotePathMappings = remotePathMappings
   }
 
   init(from decoder: Decoder) throws {
@@ -61,6 +86,8 @@ struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     password = try legacyContainer.decodeIfPresent(String.self, forKey: .password) ?? ""
     downloadDirPresets =
       try container.decodeIfPresent([String].self, forKey: .downloadDirPresets) ?? []
+    remotePathMappings =
+      try container.decodeIfPresent([RemotePathMapping].self, forKey: .remotePathMappings) ?? []
   }
 
   func encode(to encoder: Encoder) throws {
@@ -73,6 +100,7 @@ struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     try container.encode(useHTTPS, forKey: .useHTTPS)
     try container.encode(username, forKey: .username)
     try container.encode(downloadDirPresets, forKey: .downloadDirPresets)
+    try container.encode(remotePathMappings, forKey: .remotePathMappings)
   }
 
   var isLocal: Bool {

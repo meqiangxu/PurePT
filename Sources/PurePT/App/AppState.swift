@@ -606,6 +606,7 @@ final class AppState {
   private let updateChecker: any UpdateChecking
   private let clipboardWriter: any ClipboardWriting
   private let externalURLOpener: any ExternalURLOpening
+  private let localFileOpener: any LocalFileOpening
   private let diagnosticsEnvironmentProvider: @Sendable () -> DiagnosticsEnvironment
   private let trashFileHandler: @Sendable (URL) throws -> Void
   private let nowProvider: @Sendable () -> Date
@@ -682,6 +683,7 @@ final class AppState {
     updateChecker: any UpdateChecking = GitHubUpdateChecker(),
     clipboardWriter: (any ClipboardWriting)? = nil,
     externalURLOpener: (any ExternalURLOpening)? = nil,
+    localFileOpener: (any LocalFileOpening)? = nil,
     diagnosticsEnvironmentProvider: @escaping @Sendable () -> DiagnosticsEnvironment =
       DiagnosticsEnvironment.current,
     currentAppVersion: String = AppVersionProvider.shortVersion(),
@@ -716,6 +718,9 @@ final class AppState {
     self.externalURLOpener =
       externalURLOpener
       ?? (autoStartPolling ? SystemExternalURLOpener() : NoopExternalURLOpener())
+    self.localFileOpener =
+      localFileOpener
+      ?? (autoStartPolling ? SystemLocalFileOpener() : NoopLocalFileOpener())
     self.diagnosticsEnvironmentProvider = diagnosticsEnvironmentProvider
     self.currentAppVersion = currentAppVersion
     self.currentAppBuildNumber = currentAppBuildNumber
@@ -3327,6 +3332,72 @@ final class AppState {
     } else {
       showNotice(L10n.format("Could not start daemon: %@", result.output), style: .error)
     }
+  }
+
+  // MARK: - Local File Playback & Finder
+
+  var isIINAInstalled: Bool {
+    localFileOpener.isIINAInstalled
+  }
+
+  func resolveLocalBaseDirectory(for torrent: Torrent) -> URL? {
+    LocalFilePathResolver.resolveBaseDirectory(
+      downloadDir: torrent.downloadDir,
+      profile: selectedProfile
+    )
+  }
+
+  func resolveTorrentRootLocation(for torrent: Torrent) -> (targetURL: URL?, baseDirectory: URL)? {
+    LocalFilePathResolver.resolveTorrentRoot(torrent: torrent, profile: selectedProfile)
+  }
+
+  func openLocalFileWithDefaultApp(_ fileURL: URL) {
+    if case .failure(let error) = localFileOpener.openWithDefaultApp(fileURL) {
+      showNotice(error.localizedDescription, style: .error)
+    }
+  }
+
+  func openLocalFileInIINA(_ fileURL: URL) async {
+    if case .failure(let error) = await localFileOpener.openInIINA(fileURL) {
+      showNotice(error.localizedDescription, style: .error)
+    }
+  }
+
+  func revealLocalURLInFinder(_ url: URL) {
+    if case .failure(let error) = localFileOpener.revealInFinder(url) {
+      showNotice(error.localizedDescription, style: .warning)
+    }
+  }
+
+  func revealTorrentInFinder(_ torrent: Torrent) {
+    guard let location = resolveTorrentRootLocation(for: torrent) else {
+      showNotice(
+        L10n.string(
+          "Local path is not accessible. Check that the folder or remote mount is available."
+        ),
+        style: .warning
+      )
+      return
+    }
+
+    if let targetURL = location.targetURL,
+      FileManager.default.fileExists(atPath: targetURL.path)
+    {
+      revealLocalURLInFinder(targetURL)
+      return
+    }
+
+    if FileManager.default.fileExists(atPath: location.baseDirectory.path) {
+      revealLocalURLInFinder(location.baseDirectory)
+      return
+    }
+
+    showNotice(
+      L10n.string(
+        "Local path is not accessible. Check that the folder or remote mount is available."
+      ),
+      style: .warning
+    )
   }
 
   // MARK: - Notices

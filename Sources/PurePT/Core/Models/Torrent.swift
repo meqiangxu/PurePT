@@ -364,6 +364,10 @@ struct TorrentFileEntry: Identifiable, Hashable, Sendable {
     guard length > 0 else { return 1.0 }
     return min(max(Double(bytesCompleted) / Double(length), 0), 1)
   }
+
+  var isCompleted: Bool {
+    length >= 0 && bytesCompleted >= length
+  }
 }
 
 struct TorrentPeer: Codable, Identifiable, Hashable, Sendable {

@@ -280,6 +280,7 @@ enum InspectorFilePriorityState: Equatable, Hashable, Sendable {
 struct InspectorFileTreeNode: Identifiable, Hashable, Sendable {
   let id: String
   let name: String
+  let relativePath: String
   let isDirectory: Bool
   let fileIndex: Int?
   let fileCategory: TorrentFileCategory
@@ -300,18 +301,24 @@ struct InspectorFileTreeNode: Identifiable, Hashable, Sendable {
     guard totalBytes > 0 else { return 1.0 }
     return min(max(Double(completedBytes) / Double(totalBytes), 0), 1)
   }
+
+  var isCompleted: Bool {
+    totalBytes >= 0 && completedBytes >= totalBytes
+  }
 }
 
 enum InspectorFileTreeBuilder {
   private final class MutableDirectory {
     let id: String
     let name: String
+    let relativePath: String
     var subdirectories: [String: MutableDirectory] = [:]
     var files: [InspectorFileTreeNode] = []
 
-    init(id: String, name: String) {
+    init(id: String, name: String, relativePath: String) {
       self.id = id
       self.name = name
+      self.relativePath = relativePath
     }
 
     func freeze() -> InspectorFileTreeNode {
@@ -337,6 +344,7 @@ enum InspectorFileTreeBuilder {
       return InspectorFileTreeNode(
         id: id,
         name: name,
+        relativePath: relativePath,
         isDirectory: true,
         fileIndex: nil,
         fileCategory: .other,
@@ -392,7 +400,7 @@ enum InspectorFileTreeBuilder {
 
   static func buildTree(from entries: [TorrentFileEntry]) -> [InspectorFileTreeNode] {
     guard !entries.isEmpty else { return [] }
-    let root = MutableDirectory(id: "dir:", name: "")
+    let root = MutableDirectory(id: "dir:", name: "", relativePath: "")
 
     for entry in entries {
       let parsed = splitPathComponents(entry.name)
@@ -403,11 +411,16 @@ enum InspectorFileTreeBuilder {
       if components.count > 1 {
         for folderName in components.dropLast() {
           pathPrefix.append(folderName)
-          let folderID = "dir:\(pathPrefix.joined(separator: "/"))"
+          let folderRelativePath = pathPrefix.joined(separator: "/")
+          let folderID = "dir:\(folderRelativePath)"
           if let existing = current.subdirectories[folderName] {
             current = existing
           } else {
-            let next = MutableDirectory(id: folderID, name: folderName)
+            let next = MutableDirectory(
+              id: folderID,
+              name: folderName,
+              relativePath: folderRelativePath
+            )
             current.subdirectories[folderName] = next
             current = next
           }
@@ -420,6 +433,7 @@ enum InspectorFileTreeBuilder {
       let fileNode = InspectorFileTreeNode(
         id: "file:\(entry.id)",
         name: fileName,
+        relativePath: entry.name,
         isDirectory: false,
         fileIndex: entry.id,
         fileCategory: TorrentFileCategory.detect(forFileName: fileName),
