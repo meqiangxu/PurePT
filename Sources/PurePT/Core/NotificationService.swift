@@ -276,13 +276,15 @@ struct NotificationEventTracker: Equatable, Sendable {
     return redactSensitiveText(rawMessage)
   }
 
-  static func redactSensitiveText(_ text: String) -> String {
-    guard !text.isEmpty else { return text }
+  private static let sensitiveTextRegex: NSRegularExpression? = {
     let pattern =
-      #"(?i)((?:^|[?&\s,(])(?:[a-z0-9_-]*(?:passkey|key|token|auth)[a-z0-9_-]*)=)([^&\s"',)]+)"#
-    guard let regex = try? NSRegularExpression(pattern: pattern) else {
-      return text
-    }
+      #"(?i)((?:^|[?&\s,(])(?:[a-z0-9_-]*(?:passkey|key|token|auth|torrent_pass)"#
+      + #"[a-z0-9_-]*)=)([^&\s"',)]+)"#
+    return try? NSRegularExpression(pattern: pattern)
+  }()
+
+  static func redactSensitiveText(_ text: String) -> String {
+    guard !text.isEmpty, let regex = sensitiveTextRegex else { return text }
     let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
     return regex.stringByReplacingMatches(
       in: text,

@@ -24,7 +24,14 @@ struct TorrentListView: View {
           } else if appState.filteredTorrents.isEmpty {
             emptyFilterStateView
           } else {
-            torrentScrollList
+            switch appState.torrentViewMode {
+            case .cards:
+              torrentScrollList
+            case .compactTable:
+              TorrentTableView { targets in
+                torrentContextMenu(forTargets: targets)
+              }
+            }
           }
         }
       }
@@ -141,6 +148,21 @@ struct TorrentListView: View {
           .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
       )
 
+      if appState.torrentViewMode == .cards {
+        Picker("Card Density", selection: $state.cardDensity) {
+          ForEach(CardDensity.allCases) { density in
+            Image(systemName: density.symbolName)
+              .tag(density)
+              .help("\(density.label) Cards — \(density.subtitle)")
+          }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: 68)
+        .help("Card Density (\(appState.cardDensity.label))")
+        .accessibilityLabel("Card Density")
+      }
+
       // Sort menu
       Menu {
         ForEach(TorrentSortOption.allCases) { option in
@@ -197,56 +219,76 @@ struct TorrentListView: View {
   }
 
   private var torrentScrollList: some View {
-    ScrollView {
-      LazyVStack(spacing: 8) {
-        ForEach(appState.filteredTorrents) { torrent in
-          TorrentRowView(
-            torrent: torrent,
-            hitAndRunEvaluation: appState.hitAndRunEvaluation(for: torrent),
-            isSelected: appState.selectedTorrentIDs.contains(torrent.id),
-            onToggleStartPause: {
-              Task { await appState.toggleStartPause(for: torrent) }
-            },
-            onReannounce: {
-              Task { await appState.reannounceTorrent(torrent) }
+    let isCompact = appState.cardDensity == .compact
+
+    return ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(spacing: isCompact ? 5 : 8) {
+          ForEach(appState.filteredTorrents) { torrent in
+            TorrentRowView(
+              torrent: torrent,
+              hitAndRunEvaluation: appState.hitAndRunEvaluation(for: torrent),
+              isSelected: appState.selectedTorrentIDs.contains(torrent.id),
+              density: appState.cardDensity,
+              onToggleStartPause: {
+                Task { await appState.toggleStartPause(for: torrent) }
+              },
+              onReannounce: {
+                Task { await appState.reannounceTorrent(torrent) }
+              }
+            )
+            .id(torrent.id)
+            .onTapGesture(count: 2) {
+              clearStaleTableFirstResponder()
+              let modifiers = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+              if modifiers.contains(.command) || modifiers.contains(.shift) {
+                appState.handleTorrentSelectionClick(
+                  torrentID: torrent.id,
+                  isCommandPressed: modifiers.contains(.command),
+                  isShiftPressed: modifiers.contains(.shift)
+                )
+                return
+              }
+              appState.selectSingleTorrent(torrent.id)
+              appState.isInspectorPresented = true
             }
-          )
-          .onTapGesture(count: 2) {
-            let modifiers = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if modifiers.contains(.command) || modifiers.contains(.shift) {
+            .onTapGesture {
+              clearStaleTableFirstResponder()
+              let modifiers = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
               appState.handleTorrentSelectionClick(
                 torrentID: torrent.id,
                 isCommandPressed: modifiers.contains(.command),
                 isShiftPressed: modifiers.contains(.shift)
               )
-              return
             }
-            appState.selectSingleTorrent(torrent.id)
-            appState.isInspectorPresented = true
-          }
-          .onTapGesture {
-            let modifiers = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            appState.handleTorrentSelectionClick(
-              torrentID: torrent.id,
-              isCommandPressed: modifiers.contains(.command),
-              isShiftPressed: modifiers.contains(.shift)
-            )
-          }
-          .contextMenu {
-            torrentContextMenu(for: torrent)
+            .contextMenu {
+              torrentContextMenu(forTargets: appState.contextMenuTargetTorrents(for: torrent))
+            }
           }
         }
+        .padding(isCompact ? 10 : 14)
       }
-      .padding(14)
+      .onChange(of: appState.keyboardScrollTargetID) { _, targetID in
+        guard let targetID else { return }
+        withAnimation(.easeOut(duration: 0.12)) {
+          proxy.scrollTo(targetID)
+        }
+      }
+    }
+  }
+
+  private func clearStaleTableFirstResponder() {
+    guard let window = NSApp?.keyWindow, !(window.firstResponder is NSTextView) else {
+      return
+    }
+    if window.firstResponder is NSTableView {
+      window.makeFirstResponder(nil)
     }
   }
 
   @ViewBuilder
-  private func torrentContextMenu(for torrent: Torrent) -> some View {
-    let targets = appState.contextMenuTargetTorrents(for: torrent)
-    let isBatch = targets.count > 1
-
-    if isBatch {
+  private func torrentContextMenu(forTargets targets: [Torrent]) -> some View {
+    if targets.count > 1 {
       let pausedCount = targets.filter { $0.status.isPaused }.count
       let runningCount = targets.count - pausedCount
 
@@ -311,7 +353,7 @@ struct TorrentListView: View {
       } label: {
         Label("Remove \(targets.count) Torrents...", systemImage: "trash")
       }
-    } else {
+    } else if let torrent = targets.first {
       Button {
         Task { await appState.toggleStartPause(for: torrent) }
       } label: {

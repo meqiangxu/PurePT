@@ -1209,6 +1209,40 @@ private struct GeneralSettingsTab: View {
         )
       }
 
+      Section("Torrent List & Dock Icon") {
+        Picker("List View Mode", selection: $state.torrentViewMode) {
+          ForEach(TorrentViewMode.allCases) { mode in
+            Text(mode.label).tag(mode)
+          }
+        }
+
+        Picker("Card Density", selection: $state.cardDensity) {
+          ForEach(CardDensity.allCases) { density in
+            Text(density.label).tag(density)
+          }
+        }
+
+        Picker("Dock Icon Badge", selection: $state.dockBadgeMode) {
+          ForEach(DockBadgeMode.allCases) { mode in
+            Text(mode.label).tag(mode)
+          }
+        }
+
+        Text(appState.dockBadgeMode.subtitle)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+
+        HStack {
+          Text("Table Columns")
+          Spacer()
+          Button("Reset Table Column Layout") {
+            appState.resetTableColumnCustomization()
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+      }
+
       Section("Safety") {
         Toggle("Confirm before removing torrents", isOn: $state.confirmBeforeDelete)
       }

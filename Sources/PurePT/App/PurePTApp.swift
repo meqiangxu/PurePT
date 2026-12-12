@@ -3,6 +3,7 @@ import SwiftUI
 
 final class PurePTAppDelegate: NSObject, NSApplicationDelegate {
   var onOpenURLs: (([URL]) -> Void)?
+  var onWillTerminate: (@MainActor () -> Void)?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.regular)
@@ -10,6 +11,10 @@ final class PurePTAppDelegate: NSObject, NSApplicationDelegate {
 
   func application(_ application: NSApplication, open urls: [URL]) {
     onOpenURLs?(urls)
+  }
+
+  func applicationWillTerminate(_ notification: Notification) {
+    onWillTerminate?()
   }
 }
 
@@ -30,6 +35,9 @@ struct PurePTApp: App {
               }
             }
           }
+          appDelegate.onWillTerminate = {
+            appState.resetDockTile()
+          }
         }
         .onOpenURL { url in
           appState.handleIncomingURL(url)
@@ -49,6 +57,31 @@ struct PurePTApp: App {
           appState.isInspectorPresented.toggle()
         }
         .keyboardShortcut("i", modifiers: .command)
+
+        Divider()
+
+        Button("Cards View") {
+          appState.torrentViewMode = .cards
+        }
+        .keyboardShortcut("1", modifiers: .command)
+
+        Button("Compact Table View") {
+          appState.torrentViewMode = .compactTable
+        }
+        .keyboardShortcut("2", modifiers: .command)
+
+        Toggle(
+          "Compact Card Density",
+          isOn: Binding(
+            get: { appState.cardDensity == .compact },
+            set: { appState.cardDensity = $0 ? .compact : .comfortable }
+          )
+        )
+        .disabled(appState.torrentViewMode != .cards)
+
+        Button("Reset Table Columns") {
+          appState.resetTableColumnCustomization()
+        }
       }
 
       CommandMenu("Torrent") {

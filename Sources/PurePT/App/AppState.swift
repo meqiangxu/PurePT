@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import OSLog
 import Observation
 import SwiftUI
 
@@ -49,19 +50,27 @@ enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
 enum TorrentSortOption: String, CaseIterable, Identifiable, Hashable, Sendable {
   case addedDate = "Added Date"
   case name = "Name"
+  case size = "Size"
+  case progress = "Progress"
+  case status = "Status"
+  case downloadSpeed = "Download Speed"
+  case uploadSpeed = "Upload Speed"
+  case ratio = "Share Ratio"
+  case uploaded = "Uploaded"
+  case peers = "Peers"
+  case tracker = "Tracker"
   case queuePosition = "Queue Order"
   case seedingTime = "Seeding Time"
-  case uploadSpeed = "Upload Speed"
-  case downloadSpeed = "Download Speed"
-  case ratio = "Share Ratio"
-  case size = "Size"
 
   var id: String { rawValue }
 
   var defaultAscending: Bool {
     switch self {
-    case .name, .queuePosition: return true
-    case .addedDate, .seedingTime, .uploadSpeed, .downloadSpeed, .ratio, .size: return false
+    case .name, .status, .tracker, .queuePosition:
+      return true
+    case .addedDate, .size, .progress, .downloadSpeed, .uploadSpeed, .ratio, .uploaded, .peers,
+      .seedingTime:
+      return false
     }
   }
 }
@@ -229,6 +238,31 @@ final class AppState {
     }
   }
 
+  var torrentViewMode: TorrentViewMode {
+    didSet {
+      userDefaults.set(torrentViewMode.rawValue, forKey: Keys.torrentViewMode)
+    }
+  }
+
+  var cardDensity: CardDensity {
+    didSet {
+      userDefaults.set(cardDensity.rawValue, forKey: Keys.cardDensity)
+    }
+  }
+
+  var dockBadgeMode: DockBadgeMode {
+    didSet {
+      userDefaults.set(dockBadgeMode.rawValue, forKey: Keys.dockBadgeMode)
+      syncDockTile()
+    }
+  }
+
+  var tableColumnCustomization: TableColumnCustomization<Torrent> {
+    didSet {
+      persistTableColumnCustomization()
+    }
+  }
+
   // MARK: - Live Daemon State
   var connectionState: ConnectionState = .connecting
   var torrents: [Torrent] = [] {
@@ -284,9 +318,42 @@ final class AppState {
           Task { await refreshSelectedTorrentPeers() }
         }
       }
+      if selectedTorrentIDs.isEmpty {
+        selectionAnchorID = nil
+        selectionFocusID = nil
+      } else if selectedTorrentIDs.count == 1, let singleID = selectedTorrentIDs.first {
+        selectionAnchorID = singleID
+        selectionFocusID = singleID
+      } else {
+        let added = selectedTorrentIDs.subtracting(oldValue)
+        if let anchor = selectionAnchorID, !selectedTorrentIDs.contains(anchor) {
+          selectionAnchorID =
+            filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
+        }
+        if added.count == 1, let newlyAdded = added.first {
+          selectionFocusID = newlyAdded
+        } else if selectionFocusID == nil
+          || !(selectionFocusID.map(selectedTorrentIDs.contains) ?? false)
+        {
+          let orderedSelected = filteredTorrents.map(\.id).filter {
+            selectedTorrentIDs.contains($0)
+          }
+          if let anchor = selectionAnchorID,
+            let anchorIdx = orderedSelected.firstIndex(of: anchor)
+          {
+            let firstDist = anchorIdx
+            let lastDist = orderedSelected.count - 1 - anchorIdx
+            selectionFocusID = lastDist >= firstDist ? orderedSelected.last : orderedSelected.first
+          } else {
+            selectionFocusID = orderedSelected.first
+          }
+        }
+      }
     }
   }
   var selectionAnchorID: Int?
+  var selectionFocusID: Int?
+  var keyboardScrollTargetID: Int?
   var selectedTorrentID: Int? {
     get {
       guard selectedTorrentIDs.count == 1 else { return nil }
@@ -296,9 +363,11 @@ final class AppState {
       if let id = newValue {
         selectedTorrentIDs = [id]
         selectionAnchorID = id
+        selectionFocusID = id
       } else {
         selectedTorrentIDs = []
         selectionAnchorID = nil
+        selectionFocusID = nil
       }
     }
   }
@@ -344,6 +413,7 @@ final class AppState {
   private let userDefaults: UserDefaults
   private let watchFolderMonitor: WatchFolderMonitor
   private let notificationDeliverer: any UserNotificationDelivering
+  private let dockTileUpdater: any DockTileUpdating
   private let trashFileHandler: @Sendable (URL) throws -> Void
   private let nowProvider: @Sendable () -> Date
   private var pollingTask: Task<Void, Never>?
@@ -378,6 +448,10 @@ final class AppState {
     static let notificationSettings = "PurePT.notificationSettings"
     static let menuBarDisplayMode = "PurePT.menuBarDisplayMode"
     static let isSidebarSparklineExpanded = "PurePT.isSidebarSparklineExpanded"
+    static let torrentViewMode = "PurePT.torrentViewMode"
+    static let cardDensity = "PurePT.cardDensity"
+    static let dockBadgeMode = "PurePT.dockBadgeMode"
+    static let tableColumnCustomization = "PurePT.tableColumnCustomization"
   }
 
   init(
@@ -387,6 +461,7 @@ final class AppState {
     userDefaults: UserDefaults = .standard,
     autoStartPolling: Bool = true,
     notificationDeliverer: any UserNotificationDelivering = SystemNotificationDeliverer(),
+    dockTileUpdater: (any DockTileUpdating)? = nil,
     watchFolderMonitor: WatchFolderMonitor = WatchFolderMonitor(),
     trashFileHandler: @escaping @Sendable (URL) throws -> Void = { url in
       try FileManager.default.trashItem(at: url, resultingItemURL: nil)
@@ -395,6 +470,8 @@ final class AppState {
   ) {
     self.userDefaults = userDefaults
     self.notificationDeliverer = notificationDeliverer
+    self.dockTileUpdater =
+      dockTileUpdater ?? (autoStartPolling ? SystemDockTileController() : NoopDockTileUpdater())
     self.watchFolderMonitor = watchFolderMonitor
     self.trashFileHandler = trashFileHandler
     self.nowProvider = nowProvider
@@ -438,6 +515,28 @@ final class AppState {
     }
     self.isSidebarSparklineExpanded =
       userDefaults.object(forKey: Keys.isSidebarSparklineExpanded) as? Bool ?? true
+    if let rawViewMode = userDefaults.string(forKey: Keys.torrentViewMode),
+      let viewMode = TorrentViewMode(rawValue: rawViewMode)
+    {
+      self.torrentViewMode = viewMode
+    } else {
+      self.torrentViewMode = .cards
+    }
+    if let rawDensity = userDefaults.string(forKey: Keys.cardDensity),
+      let density = CardDensity(rawValue: rawDensity)
+    {
+      self.cardDensity = density
+    } else {
+      self.cardDensity = .comfortable
+    }
+    if let rawDockMode = userDefaults.string(forKey: Keys.dockBadgeMode),
+      let dockMode = DockBadgeMode(rawValue: rawDockMode)
+    {
+      self.dockBadgeMode = dockMode
+    } else {
+      self.dockBadgeMode = .countAndProgress
+    }
+    self.tableColumnCustomization = Self.loadTableColumnCustomization(from: userDefaults)
 
     let activeProfile =
       loadedProfiles.first(where: { $0.id == resolvedProfileID }) ?? loadedProfiles[0]
@@ -493,32 +592,11 @@ final class AppState {
       return false
     }
 
-    return filtered.sorted { lhs, rhs in
-      let comparison: ComparisonResult
-      switch sortOption {
-      case .addedDate:
-        comparison = compareValues(lhs.addedDate, rhs.addedDate)
-      case .name:
-        comparison = lhs.name.localizedStandardCompare(rhs.name)
-      case .queuePosition:
-        comparison = compareValues(lhs.queuePosition, rhs.queuePosition)
-      case .seedingTime:
-        comparison = compareValues(lhs.secondsSeeding, rhs.secondsSeeding)
-      case .uploadSpeed:
-        comparison = compareValues(lhs.rateUpload, rhs.rateUpload)
-      case .downloadSpeed:
-        comparison = compareValues(lhs.rateDownload, rhs.rateDownload)
-      case .ratio:
-        comparison = compareValues(lhs.uploadRatio, rhs.uploadRatio)
-      case .size:
-        comparison = compareValues(lhs.effectiveTotalBytes, rhs.effectiveTotalBytes)
-      }
-
-      if comparison == .orderedSame {
-        return lhs.id < rhs.id
-      }
-      return sortAscending ? (comparison == .orderedAscending) : (comparison == .orderedDescending)
-    }
+    let comparator = TorrentSortComparator(
+      column: sortOption,
+      order: sortAscending ? .forward : .reverse
+    )
+    return filtered.sorted(using: comparator)
   }
 
   var selectedTorrents: [Torrent] {
@@ -649,6 +727,7 @@ final class AppState {
   func selectSingleTorrent(_ id: Int) {
     selectedTorrentIDs = [id]
     selectionAnchorID = id
+    selectionFocusID = id
   }
 
   func handleTorrentSelectionClick(
@@ -670,6 +749,7 @@ final class AppState {
       } else {
         selectedTorrentIDs = rangeIDs
       }
+      selectionFocusID = torrentID
       return
     }
 
@@ -679,29 +759,101 @@ final class AppState {
         if selectionAnchorID == torrentID {
           selectionAnchorID = orderedIDs.first { selectedTorrentIDs.contains($0) }
         }
+        if selectionFocusID == torrentID {
+          selectionFocusID = orderedIDs.first { selectedTorrentIDs.contains($0) }
+        }
       } else {
         selectedTorrentIDs.insert(torrentID)
         selectionAnchorID = torrentID
+        selectionFocusID = torrentID
       }
       return
     }
 
     selectedTorrentIDs = [torrentID]
     selectionAnchorID = torrentID
+    selectionFocusID = torrentID
   }
 
   func selectAllFilteredTorrents() {
     let orderedIDs = filteredTorrents.map(\.id)
     selectedTorrentIDs = Set(orderedIDs)
     if let anchor = selectionAnchorID, selectedTorrentIDs.contains(anchor) {
+      if selectionFocusID == nil || !(selectionFocusID.map(selectedTorrentIDs.contains) ?? false) {
+        selectionFocusID = orderedIDs.last
+      }
       return
     }
     selectionAnchorID = orderedIDs.first
+    selectionFocusID = orderedIDs.last
   }
 
   func clearSelection() {
     selectedTorrentIDs = []
     selectionAnchorID = nil
+    selectionFocusID = nil
+    keyboardScrollTargetID = nil
+  }
+
+  @discardableResult
+  func moveSelection(
+    _ direction: SelectionMoveDirection,
+    extendSelection: Bool = false
+  ) -> Int? {
+    let orderedIDs = filteredTorrents.map(\.id)
+    guard !orderedIDs.isEmpty else { return nil }
+
+    if selectedTorrentIDs.isEmpty {
+      guard let targetID = (direction == .down ? orderedIDs.first : orderedIDs.last) else {
+        return nil
+      }
+      selectedTorrentIDs = [targetID]
+      selectionAnchorID = targetID
+      selectionFocusID = targetID
+      keyboardScrollTargetID = targetID
+      return targetID
+    }
+
+    let currentIndex: Int
+    if let focusID = selectionFocusID, let idx = orderedIDs.firstIndex(of: focusID) {
+      currentIndex = idx
+    } else if let anchorID = selectionAnchorID, let idx = orderedIDs.firstIndex(of: anchorID) {
+      currentIndex = idx
+    } else if direction == .down,
+      let idx = orderedIDs.firstIndex(where: { selectedTorrentIDs.contains($0) })
+    {
+      currentIndex = idx
+    } else if let idx = orderedIDs.lastIndex(where: { selectedTorrentIDs.contains($0) }) {
+      currentIndex = idx
+    } else {
+      currentIndex = 0
+    }
+
+    let delta = direction == .down ? 1 : -1
+    let nextIndex = min(max(0, currentIndex + delta), orderedIDs.count - 1)
+    let targetID = orderedIDs[nextIndex]
+
+    if extendSelection {
+      let anchorID: Int
+      if let existingAnchor = selectionAnchorID, orderedIDs.contains(existingAnchor) {
+        anchorID = existingAnchor
+      } else {
+        anchorID = orderedIDs[currentIndex]
+      }
+      let anchorIndex = orderedIDs.firstIndex(of: anchorID) ?? currentIndex
+      let lower = min(anchorIndex, nextIndex)
+      let upper = max(anchorIndex, nextIndex)
+      selectedTorrentIDs = Set(orderedIDs[lower...upper])
+      selectionAnchorID = anchorID
+      selectionFocusID = targetID
+    } else {
+      selectedTorrentIDs = [targetID]
+      selectionAnchorID = targetID
+      selectionFocusID = targetID
+    }
+
+    keyboardScrollTargetID = targetID
+    return targetID
   }
 
   func contextMenuTargetTorrents(for torrent: Torrent) -> [Torrent] {
@@ -709,6 +861,23 @@ final class AppState {
       return selectedTorrents
     }
     return [torrent]
+  }
+
+  func contextMenuTargets(forSelectionIDs ids: Set<Int>) -> [Torrent] {
+    guard !ids.isEmpty else { return [] }
+    if ids.count == 1,
+      let singleID = ids.first,
+      selectedTorrentIDs.contains(singleID),
+      selectedTorrents.count > 1
+    {
+      return selectedTorrents
+    }
+    return filteredTorrents.filter { ids.contains($0.id) }
+  }
+
+  func resetTableColumnCustomization() {
+    tableColumnCustomization = TableColumnCustomization<Torrent>()
+    userDefaults.removeObject(forKey: Keys.tableColumnCustomization)
   }
 
   func openLabelEditor(for targets: [Torrent]) {
@@ -732,6 +901,12 @@ final class AppState {
     }
     if let anchor = selectionAnchorID, !visibleIDs.contains(anchor) {
       selectionAnchorID = filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
+    }
+    if let focus = selectionFocusID, !visibleIDs.contains(focus) {
+      selectionFocusID = filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
+    }
+    if let scrollTarget = keyboardScrollTargetID, !visibleIDs.contains(scrollTarget) {
+      keyboardScrollTargetID = nil
     }
   }
 
@@ -916,6 +1091,7 @@ final class AppState {
         sessionConfig = fetchedConfig
       }
       connectionState = .connected
+      syncDockTile()
       let now = nowProvider()
       lastUpdatedAt = now
       pollTickCount += 1
@@ -941,6 +1117,13 @@ final class AppState {
       if let anchor = selectionAnchorID, !validIDs.contains(anchor) {
         selectionAnchorID =
           filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
+      }
+      if let focus = selectionFocusID, !validIDs.contains(focus) {
+        selectionFocusID =
+          filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
+      }
+      if let scrollTarget = keyboardScrollTargetID, !validIDs.contains(scrollTarget) {
+        keyboardScrollTargetID = nil
       }
       if !labelEditorTargetIDs.isEmpty {
         labelEditorTargetIDs.formIntersection(validIDs)
@@ -975,6 +1158,7 @@ final class AppState {
       guard epoch == connectionEpoch else { return }
       let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       connectionState = .disconnected(message)
+      syncDockTile()
       sessionConfig = nil
       sessionStats = nil
       resetPortReachability()
@@ -1175,6 +1359,8 @@ final class AppState {
     sidebarFilter = .status(.all)
     selectedTorrentIDs = []
     selectionAnchorID = nil
+    selectionFocusID = nil
+    keyboardScrollTargetID = nil
     selectedTorrentPeers = []
     pendingRemoval = nil
     pendingPauseConfirmation = nil
@@ -1185,6 +1371,7 @@ final class AppState {
     isUpdatingGlobalBandwidth = false
     resetThroughputHistories()
     connectionState = .connecting
+    syncDockTile()
 
     Task {
       await client.updateProfile(profile)
@@ -1209,6 +1396,7 @@ final class AppState {
       resetPortReachability()
       resetThroughputHistories()
       connectionState = .connecting
+      syncDockTile()
       Task {
         await client.updateProfile(updated)
         await refresh(forceSessionFetch: true)
@@ -1737,6 +1925,13 @@ final class AppState {
       if let anchor = selectionAnchorID, idSet.contains(anchor) {
         selectionAnchorID =
           filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
+      }
+      if let focus = selectionFocusID, idSet.contains(focus) {
+        selectionFocusID =
+          filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
+      }
+      if let scrollTarget = keyboardScrollTargetID, idSet.contains(scrollTarget) {
+        keyboardScrollTargetID = nil
       }
       let suffix = deleteLocalData ? " and local files" : ""
       if uniqueTargets.count == 1, let first = uniqueTargets.first {
@@ -2311,9 +2506,53 @@ final class AppState {
     return decoded
   }
 
+  var dockTilePresentation: DockTilePresentation {
+    DockTilePresentation.build(
+      mode: dockBadgeMode,
+      isConnected: connectionState.isConnected,
+      torrents: torrents,
+      totalDownloadSpeed: totalDownloadSpeed
+    )
+  }
+
+  func syncDockTile() {
+    dockTileUpdater.apply(dockTilePresentation)
+  }
+
+  func resetDockTile() {
+    dockTileUpdater.reset()
+  }
+
   private func persistNotificationSettings() {
     if let data = try? JSONEncoder().encode(notificationSettings) {
       userDefaults.set(data, forKey: Keys.notificationSettings)
+    }
+  }
+
+  private static let logger = Logger(subsystem: "com.purept.app", category: "AppState")
+
+  private static func loadTableColumnCustomization(
+    from userDefaults: UserDefaults
+  ) -> TableColumnCustomization<Torrent> {
+    guard let data = userDefaults.data(forKey: Keys.tableColumnCustomization) else {
+      return TableColumnCustomization<Torrent>()
+    }
+    do {
+      return try JSONDecoder().decode(TableColumnCustomization<Torrent>.self, from: data)
+    } catch {
+      let detail = error.localizedDescription
+      logger.error("Failed to decode table column customization: \(detail, privacy: .public)")
+      return TableColumnCustomization<Torrent>()
+    }
+  }
+
+  private func persistTableColumnCustomization() {
+    do {
+      let data = try JSONEncoder().encode(tableColumnCustomization)
+      userDefaults.set(data, forKey: Keys.tableColumnCustomization)
+    } catch {
+      let detail = error.localizedDescription
+      Self.logger.error("Failed to encode table column customization: \(detail, privacy: .public)")
     }
   }
 
@@ -2404,11 +2643,5 @@ final class AppState {
     globalThroughputHistory.reset()
     inspectedTorrentThroughputHistory.reset()
     inspectedTorrentHistoryID = selectedTorrentIDs.count == 1 ? selectedTorrentIDs.first : nil
-  }
-
-  private func compareValues<T: Comparable>(_ lhs: T, _ rhs: T) -> ComparisonResult {
-    if lhs < rhs { return .orderedAscending }
-    if lhs > rhs { return .orderedDescending }
-    return .orderedSame
   }
 }
