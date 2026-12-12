@@ -4,23 +4,28 @@ struct TorrentRowView: View {
   let torrent: Torrent
   let hitAndRunEvaluation: HitAndRunEvaluation
   let isSelected: Bool
+  var density: CardDensity = .comfortable
   let onToggleStartPause: () -> Void
   let onReannounce: () -> Void
 
   @State private var isHovered = false
 
+  private var isCompact: Bool {
+    density == .compact
+  }
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 7) {
+    VStack(alignment: .leading, spacing: isCompact ? 4 : 7) {
       // Top line: status icon, title, ratio pill, quick action
-      HStack(alignment: .center, spacing: 8) {
+      HStack(alignment: .center, spacing: isCompact ? 6 : 8) {
         Image(
           systemName: torrent.hasError ? "exclamationmark.circle.fill" : torrent.status.symbolName
         )
-        .font(.system(size: 14, weight: .semibold))
+        .font(.system(size: isCompact ? 12.5 : 14, weight: .semibold))
         .foregroundStyle(accentTint)
 
         Text(torrent.name)
-          .font(.system(size: 13.5, weight: .semibold))
+          .font(.system(size: isCompact ? 12.5 : 13.5, weight: .semibold))
           .foregroundStyle(.primary)
           .lineLimit(1)
           .truncationMode(.middle)
@@ -58,8 +63,8 @@ struct TorrentRowView: View {
 
         Button(action: onToggleStartPause) {
           Image(systemName: torrent.status.isPaused ? "play.fill" : "pause.fill")
-            .font(.system(size: 10.5, weight: .semibold))
-            .frame(width: 22, height: 22)
+            .font(.system(size: isCompact ? 9.5 : 10.5, weight: .semibold))
+            .frame(width: isCompact ? 19 : 22, height: isCompact ? 19 : 22)
             .background(
               Circle()
                 .fill(Color.primary.opacity(isHovered ? 0.1 : 0.05))
@@ -83,39 +88,39 @@ struct TorrentRowView: View {
                 torrent.displayedProgress > 0 ? 4 : 0, geo.size.width * torrent.displayedProgress))
         }
       }
-      .frame(height: 4.5)
+      .frame(height: isCompact ? 3.0 : 4.5)
 
       // Bottom metrics line
-      HStack(spacing: 12) {
+      HStack(spacing: isCompact ? 9 : 12) {
         sizeAndStatusText
 
         if torrent.rateDownload > 0 || torrent.status == .download {
           HStack(spacing: 2.5) {
             Image(systemName: "arrow.down")
-              .font(.system(size: 9.5, weight: .bold))
+              .font(.system(size: isCompact ? 8.5 : 9.5, weight: .bold))
             Text(Formatters.compactSpeed(torrent.rateDownload))
           }
-          .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+          .font(.system(size: isCompact ? 10.5 : 11.5, weight: .medium).monospacedDigit())
           .foregroundStyle(torrent.rateDownload > 0 ? Color.blue : Color.secondary)
         }
 
         if torrent.rateUpload > 0 || torrent.status == .seed {
           HStack(spacing: 2.5) {
             Image(systemName: "arrow.up")
-              .font(.system(size: 9.5, weight: .bold))
+              .font(.system(size: isCompact ? 8.5 : 9.5, weight: .bold))
             Text(Formatters.compactSpeed(torrent.rateUpload))
           }
-          .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+          .font(.system(size: isCompact ? 10.5 : 11.5, weight: .medium).monospacedDigit())
           .foregroundStyle(torrent.rateUpload > 0 ? Color.green : Color.secondary)
         }
 
         if torrent.status == .download && torrent.eta > 0 {
           HStack(spacing: 3) {
             Image(systemName: "clock")
-              .font(.system(size: 9.5))
+              .font(.system(size: isCompact ? 8.5 : 9.5))
             Text(Formatters.eta(torrent.eta))
           }
-          .font(.system(size: 11.5).monospacedDigit())
+          .font(.system(size: isCompact ? 10.5 : 11.5).monospacedDigit())
           .foregroundStyle(.secondary)
         }
 
@@ -125,13 +130,13 @@ struct TorrentRowView: View {
               systemName: hitAndRunEvaluation.status == .satisfied
                 ? "checkmark.circle.fill" : "clock"
             )
-            .font(.system(size: 9.5))
+            .font(.system(size: isCompact ? 8.5 : 9.5))
             .foregroundStyle(
               hitAndRunEvaluation.status == .satisfied ? Color.green : Color.secondary
             )
             Text(Formatters.duration(torrent.secondsSeeding))
           }
-          .font(.system(size: 11.5).monospacedDigit())
+          .font(.system(size: isCompact ? 10.5 : 11.5).monospacedDigit())
           .foregroundStyle(.secondary)
           .help("Seeded \(Formatters.hoursDuration(torrent.secondsSeeding))")
         }
@@ -140,10 +145,10 @@ struct TorrentRowView: View {
 
         if let host = torrent.primaryTrackerHost {
           Text(host)
-            .font(.system(size: 10.5, weight: .medium))
+            .font(.system(size: isCompact ? 10 : 10.5, weight: .medium))
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 2)
+            .padding(.horizontal, isCompact ? 5.5 : 6.5)
+            .padding(.vertical, isCompact ? 1.5 : 2)
             .background(
               Capsule()
                 .fill(Color.primary.opacity(0.06))
@@ -153,12 +158,13 @@ struct TorrentRowView: View {
       }
 
       if !torrent.labels.isEmpty {
-        HStack(spacing: 5) {
-          ForEach(Array(torrent.labels.prefix(6)), id: \.self) { label in
+        let maxLabels = isCompact ? 3 : 6
+        HStack(spacing: isCompact ? 4 : 5) {
+          ForEach(Array(torrent.labels.prefix(maxLabels)), id: \.self) { label in
             TorrentLabelChip(label: label, compact: true)
           }
-          if torrent.labels.count > 6 {
-            Text("+\(torrent.labels.count - 6)")
+          if torrent.labels.count > maxLabels {
+            Text("+\(torrent.labels.count - maxLabels)")
               .font(.system(size: 10, weight: .semibold).monospacedDigit())
               .foregroundStyle(.secondary)
               .padding(.horizontal, 5.5)
@@ -173,13 +179,13 @@ struct TorrentRowView: View {
       if torrent.hasError, let message = torrent.displayErrorMessage {
         HStack(alignment: .center, spacing: 7) {
           Image(systemName: "exclamationmark.triangle.fill")
-            .font(.system(size: 11.5, weight: .semibold))
+            .font(.system(size: isCompact ? 10.5 : 11.5, weight: .semibold))
             .foregroundStyle(.white)
 
           Text("\(torrent.errorCategoryLabel): \(message)")
-            .font(.system(size: 11.5, weight: .medium))
+            .font(.system(size: isCompact ? 10.5 : 11.5, weight: .medium))
             .foregroundStyle(.white)
-            .lineLimit(2)
+            .lineLimit(isCompact ? 1 : 2)
             .textSelection(.enabled)
 
           Spacer(minLength: 6)
@@ -192,37 +198,37 @@ struct TorrentRowView: View {
                 .font(.system(size: 10.5, weight: .semibold))
             }
             .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
+            .padding(.vertical, isCompact ? 2 : 2.5)
             .background(Capsule().fill(Color.white.opacity(0.2)))
             .foregroundStyle(.white)
           }
           .buttonStyle(.plain)
           .help("Reannounce to tracker now")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, isCompact ? 8 : 10)
+        .padding(.vertical, isCompact ? 4 : 6)
         .background(
-          RoundedRectangle(cornerRadius: 8, style: .continuous)
+          RoundedRectangle(cornerRadius: isCompact ? 6 : 8, style: .continuous)
             .fill(Color.red.opacity(0.88))
         )
         .overlay(
-          RoundedRectangle(cornerRadius: 8, style: .continuous)
+          RoundedRectangle(cornerRadius: isCompact ? 6 : 8, style: .continuous)
             .strokeBorder(Color.red, lineWidth: 0.75)
         )
-        .padding(.top, 2)
+        .padding(.top, isCompact ? 1 : 2)
       }
     }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 10)
+    .padding(.horizontal, isCompact ? 10 : 12)
+    .padding(.vertical, isCompact ? 6 : 10)
     .background(
-      RoundedRectangle(cornerRadius: 10, style: .continuous)
+      RoundedRectangle(cornerRadius: isCompact ? 8 : 10, style: .continuous)
         .fill(rowBackground)
     )
     .overlay(
-      RoundedRectangle(cornerRadius: 10, style: .continuous)
+      RoundedRectangle(cornerRadius: isCompact ? 8 : 10, style: .continuous)
         .strokeBorder(rowBorder, lineWidth: isSelected ? 1.25 : 0.75)
     )
-    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .contentShape(RoundedRectangle(cornerRadius: isCompact ? 8 : 10, style: .continuous))
     .onHover { hovering in
       isHovered = hovering
     }
@@ -250,7 +256,7 @@ struct TorrentRowView: View {
         Text("\(completed) / \(total) · \(pct)")
       }
     }
-    .font(.system(size: 11.5).monospacedDigit())
+    .font(.system(size: isCompact ? 10.5 : 11.5).monospacedDigit())
     .foregroundStyle(.secondary)
     .lineLimit(1)
   }

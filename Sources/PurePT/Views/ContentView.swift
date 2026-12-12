@@ -119,6 +119,17 @@ struct ContentView: View {
           .help("Remove \(selected.count) Selected Torrents")
         }
 
+        Picker("View Mode", selection: $state.torrentViewMode) {
+          ForEach(TorrentViewMode.allCases) { mode in
+            Label(mode.shortLabel, systemImage: mode.symbolName)
+              .tag(mode)
+          }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .help("Switch between Cards (⌘1) and Compact Table (⌘2) views")
+        .accessibilityLabel("View Mode")
+
         Button {
           appState.refreshNow()
         } label: {
@@ -241,6 +252,11 @@ struct ContentView: View {
     .onDisappear {
       removeKeyboardMonitor()
     }
+    .onChange(of: appState.torrentViewMode) { _, _ in
+      if let hostWindow, !(hostWindow.firstResponder is NSTextView) {
+        hostWindow.makeFirstResponder(nil)
+      }
+    }
     .onKeyPress(.space) {
       if NSApp.keyWindow?.firstResponder is NSTextView {
         return .ignored
@@ -319,6 +335,18 @@ struct ContentView: View {
       }
 
       let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+      let relevantModifiers = flags.intersection([.command, .option, .control, .shift])
+      if event.keyCode == 126 || event.keyCode == 125 {
+        if hostWindow.firstResponder is NSTableView {
+          return event
+        }
+        if relevantModifiers.isEmpty || relevantModifiers == .shift {
+          let direction: SelectionMoveDirection = event.keyCode == 126 ? .up : .down
+          appState.moveSelection(direction, extendSelection: relevantModifiers == .shift)
+          return nil
+        }
+        return event
+      }
       if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "a" {
         appState.selectAllFilteredTorrents()
         return nil

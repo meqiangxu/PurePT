@@ -10,6 +10,49 @@ enum Formatters {
     return formatter.string(fromByteCount: count)
   }
 
+  /// Allocation-free binary byte formatter suited for high-density table cells.
+  static func compactBytes(_ count: Int64) -> String {
+    if count <= 0 { return "0 B" }
+    let value = Double(count)
+    let kb = 1024.0
+    let mb = kb * 1024.0
+    let gb = mb * 1024.0
+    let tb = gb * 1024.0
+    let pb = tb * 1024.0
+
+    if value >= pb {
+      let scaled = value / pb
+      if scaled >= 100 { return String(format: "%.0f PB", scaled) }
+      if scaled >= 10 { return String(format: "%.1f PB", scaled) }
+      return String(format: "%.2f PB", scaled)
+    }
+    if value >= tb {
+      let scaled = value / tb
+      if scaled >= 100 { return String(format: "%.0f TB", scaled) }
+      if scaled >= 10 { return String(format: "%.1f TB", scaled) }
+      return String(format: "%.2f TB", scaled)
+    }
+    if value >= gb {
+      let scaled = value / gb
+      return scaled >= 100
+        ? String(format: "%.0f GB", scaled)
+        : String(format: "%.1f GB", scaled)
+    }
+    if value >= mb {
+      let scaled = value / mb
+      return scaled >= 100
+        ? String(format: "%.0f MB", scaled)
+        : String(format: "%.1f MB", scaled)
+    }
+    if value >= kb {
+      let scaled = value / kb
+      return scaled >= 100
+        ? String(format: "%.0f KB", scaled)
+        : String(format: "%.1f KB", scaled)
+    }
+    return "\(count) B"
+  }
+
   static func speed(_ bytesPerSecond: Int64) -> String {
     if bytesPerSecond <= 0 { return "0 B/s" }
     return "\(bytes(bytesPerSecond))/s"
@@ -224,5 +267,30 @@ enum Formatters {
     let formatter = RelativeDateTimeFormatter()
     formatter.unitsStyle = .abbreviated
     return formatter.localizedString(for: date, relativeTo: now)
+  }
+
+  /// Allocation-free relative timestamp formatter suited for high-density table cells.
+  static func compactRelativeDate(_ timestamp: TimeInterval, now: Date = Date()) -> String {
+    guard timestamp.isFinite, timestamp > 0 else { return "—" }
+    let elapsed = max(0, Int64(now.timeIntervalSince1970 - timestamp))
+    if elapsed < 60 { return "Just now" }
+
+    let minutes = elapsed / 60
+    if minutes < 60 { return "\(minutes)m ago" }
+
+    let hours = elapsed / 3_600
+    if hours < 24 { return "\(hours)h ago" }
+
+    let days = elapsed / 86_400
+    if days < 7 { return "\(days)d ago" }
+
+    let weeks = days / 7
+    if days < 30 { return "\(weeks)w ago" }
+
+    let months = max(1, days / 30)
+    if days < 365 { return "\(months)mo ago" }
+
+    let years = max(1, days / 365)
+    return "\(years)y ago"
   }
 }
