@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+#
+# Runs offline automated tests for Casks/purept.rb, render_homebrew_cask.sh,
+# and sync_homebrew_tap.sh (including end-to-end local bare Git repo sync).
+#
+# Usage:
+#   ./Scripts/test_homebrew_tap.sh
+
+set -euo pipefail
+
+readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+readonly RENDER_SCRIPT="${SCRIPT_DIR}/render_homebrew_cask.sh"
+readonly SYNC_SCRIPT="${SCRIPT_DIR}/sync_homebrew_tap.sh"
+readonly CANONICAL_CASK="${PROJECT_DIR}/Casks/purept.rb"
+
+readonly V100_SHA_A="913051fdb821bb72fafb9a77b3411337"
+readonly V100_SHA_B="7b3fc31b91e8a4a32e0498b525e3f1e9"
+readonly V100_SHA="${V100_SHA_A}${V100_SHA_B}"
+
+readonly TEST_SHA1_A="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+readonly TEST_SHA1_B="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+readonly TEST_SHA1="${TEST_SHA1_A}${TEST_SHA1_B}"
+
+readonly TEST_SHA2_A="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+readonly TEST_SHA2_B="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+readonly TEST_SHA2="${TEST_SHA2_A}${TEST_SHA2_B}"
+
+TEST_TMP_DIR=""
+
+err() {
+  echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: $*" >&2
+}
+
+cleanup() {
+  if [[ -n "${TEST_TMP_DIR}" && -d "${TEST_TMP_DIR}" ]]; then
+    rm -rf "${TEST_TMP_DIR}"
+  fi
+}
+
+assert_eq() {
+  local expected="$1"
+  local actual="$2"
+  local message="$3"
+  if [[ "${expected}" != "${actual}" ]]; then
+    err "FAIL (${message}): expected '${expected}', got '${actual}'"
+    return 1
+  fi
+}
+
+assert_contains() {
+  local haystack_file="$1"
+  local needle="$2"
+  local message="$3"
+  if ! grep -Fq -- "${needle}" "${haystack_file}"; then
+    err "FAIL (${message}): missing '${needle}' in ${haystack_file}"
+    return 1
+  fi
+}
+
+assert_fails() {
+  local description="$1"
+  shift
+  if "$@" >/dev/null 2>&1; then
+    err "FAIL (${description}): expected non-zero exit status"
+    return 1
+  fi
+}
+
+test_canonical_cask() {
+  echo "==> Checking canonical Casks/purept.rb..."
+  ruby -c "${CANONICAL_CASK}" >/dev/null
+
+  if grep -Fq ":no_check" "${CANONICAL_CASK}"; then
+    err "FAIL: Casks/purept.rb still contains :no_check"
+    return 1
+  fi
+
+  assert_contains "${CANONICAL_CASK}" 'depends_on macos: ">= :sonoma"' \
+    "macos dependency"
+  assert_contains "${CANONICAL_CASK}" 'depends_on formula: "transmission-cli"' \
+    "transmission-cli dependency"
+  assert_contains "${CANONICAL_CASK}" "livecheck do" "livecheck block"
+  assert_contains "${CANONICAL_CASK}" "zap trash:" "zap stanza"
+  assert_contains "${CANONICAL_CASK}" "${V100_SHA}" "v1.0.0 sha256"
+}
+
+test_render_cask() {
+  echo "==> Testing render_homebrew_cask.sh..."
+  local sums_file="${TEST_TMP_DIR}/SHA256SUMS.txt"
+  local rendered="${TEST_TMP_DIR}/rendered-v1.0.0.rb"
+
+  cat <<EOF >"${sums_file}"
+${V100_SHA}  PurePT-1.0.0.dmg
+${TEST_SHA1}  PurePT-1.0.0-macOS.zip
+EOF
+
+  "${RENDER_SCRIPT}" \
+    --version "1.0.0" \
+    --checksums "${sums_file}" \
+    --output "${rendered}"
+
+  if ! diff -u "${CANONICAL_CASK}" "${rendered}"; then
+    err "FAIL: rendered v1.0.0 Cask diverges from Casks/purept.rb"
+    return 1
+  fi
+
+  local upper_sha
+  upper_sha="$(printf '%s' "${TEST_SHA1}" | tr '[:lower:]' '[:upper:]')"
+  local rendered_upper="${TEST_TMP_DIR}/rendered-upper.rb"
+  "${RENDER_SCRIPT}" \
+    --version "1.2.3-rc.1" \
+    --sha256 "${upper_sha}" \
+    --output "${rendered_upper}"
+
+  ruby -c "${rendered_upper}" >/dev/null
+  assert_contains "${rendered_upper}" "sha256 \"${TEST_SHA1}\"" \
+    "uppercase sha256 normalized to lowercase"
+  assert_contains "${rendered_upper}" 'version "1.2.3-rc.1"' \
+    "prerelease version rendered"
+
+  local bad_sums="${TEST_TMP_DIR}/SHA256SUMS-bad.txt"
+  printf '%s  PurePT-1.0.0-macOS.zip\n' "${TEST_SHA1}" >"${bad_sums}"
+
+  local dup_sums="${TEST_TMP_DIR}/SHA256SUMS-dup.txt"
+  cat <<EOF >"${dup_sums}"
+${TEST_SHA1}  PurePT-1.0.0.dmg
+${TEST_SHA2}  ./PurePT-1.0.0.dmg
+EOF
+
+  assert_fails "invalid semver" \
+    "${RENDER_SCRIPT}" --version "v1.0.0" --sha256 "${TEST_SHA1}"
+  assert_fails "short sha256" \
+    "${RENDER_SCRIPT}" --version "1.0.0" --sha256 "abcd"
+  assert_fails ":no_check sha256" \
+    "${RENDER_SCRIPT}" --version "1.0.0" --sha256 ":no_check"
+  assert_fails "missing dmg in checksums" \
+    "${RENDER_SCRIPT}" --version "1.0.0" --checksums "${bad_sums}"
+  assert_fails "ambiguous dmg checksums" \
+    "${RENDER_SCRIPT}" --version "1.0.0" --checksums "${dup_sums}"
+  assert_fails "conflicting sha256 and checksums" \
+    "${RENDER_SCRIPT}" --version "1.0.0" --sha256 "${TEST_SHA1}" \
+    --checksums "${sums_file}"
+  assert_fails "missing required flags" \
+    "${RENDER_SCRIPT}" --version "1.0.0"
+}
+
+test_sync_guards() {
+  echo "==> Testing sync_homebrew_tap.sh token and prerelease guards..."
+  local skip_out
+  skip_out="$(
+    HOMEBREW_TAP_TOKEN="" "${SYNC_SCRIPT}" \
+      --version "1.2.0" \
+      --sha256 "${TEST_SHA1}"
+  )"
+  assert_eq \
+    "==> Skipping Homebrew Tap sync (HOMEBREW_TAP_TOKEN not configured)." \
+    "${skip_out}" \
+    "graceful skip without token"
+
+  assert_fails "require-token without token" \
+    env HOMEBREW_TAP_TOKEN="" "${SYNC_SCRIPT}" \
+      --version "1.2.0" --sha256 "${TEST_SHA1}" --require-token
+
+  assert_fails "prerelease rejected by default" \
+    env HOMEBREW_TAP_TOKEN="" "${SYNC_SCRIPT}" \
+      --version "1.2.0-rc.1" --sha256 "${TEST_SHA1}"
+
+  local dry_out="${TEST_TMP_DIR}/dry-run-no-token.out"
+  HOMEBREW_TAP_TOKEN="" "${SYNC_SCRIPT}" \
+    --version "1.2.0" \
+    --sha256 "${TEST_SHA1}" \
+    --dry-run >"${dry_out}"
+  assert_contains "${dry_out}" 'version "1.2.0"' "dry-run rendered version"
+}
+
+test_sync_end_to_end() {
+  echo "==> Testing sync_homebrew_tap.sh against local bare Git tap..."
+  local bare_repo="${TEST_TMP_DIR}/homebrew-tap.git"
+  local seed_work="${TEST_TMP_DIR}/seed-work"
+  local tap_url="file://${bare_repo}"
+
+  git init --bare "${bare_repo}" >/dev/null
+  git -C "${bare_repo}" symbolic-ref HEAD refs/heads/main
+
+  git clone "${tap_url}" "${seed_work}" >/dev/null 2>&1
+  git -C "${seed_work}" config user.name "Test Seed"
+  git -C "${seed_work}" config user.email "seed@example.com"
+  printf '# homebrew-tap\n' >"${seed_work}/README.md"
+  git -C "${seed_work}" add README.md
+  git -C "${seed_work}" commit -m "chore: init tap" >/dev/null
+  git -C "${seed_work}" push origin HEAD:refs/heads/main >/dev/null 2>&1
+
+  local sums_v120="${TEST_TMP_DIR}/SHA256SUMS-1.2.0.txt"
+  printf '%s  PurePT-1.2.0.dmg\n' "${TEST_SHA1}" >"${sums_v120}"
+
+  HOMEBREW_TAP_TOKEN="" "${SYNC_SCRIPT}" \
+    --version "1.2.0" \
+    --checksums "${sums_v120}" \
+    --tap-url "${tap_url}" \
+    --branch "main"
+
+  local count_after_v120
+  count_after_v120="$(git -C "${bare_repo}" rev-list --count main)"
+  assert_eq "2" "${count_after_v120}" "commit count after initial v1.2.0 sync"
+
+  local committed_cask="${TEST_TMP_DIR}/committed-1.2.0.rb"
+  git -C "${bare_repo}" show main:Casks/purept.rb >"${committed_cask}"
+  ruby -c "${committed_cask}" >/dev/null
+  assert_contains "${committed_cask}" 'version "1.2.0"' "committed v1.2.0"
+  assert_contains "${committed_cask}" "sha256 \"${TEST_SHA1}\"" \
+    "committed sha256"
+
+  HOMEBREW_TAP_TOKEN="" "${SYNC_SCRIPT}" \
+    --version "1.2.0" \
+    --checksums "${sums_v120}" \
+    --tap-url "${tap_url}" \
+    --branch "main"
+
+  local count_after_noop
+  count_after_noop="$(git -C "${bare_repo}" rev-list --count main)"
+  assert_eq "2" "${count_after_noop}" "idempotent repeat sync"
+
+  local dry_diff="${TEST_TMP_DIR}/dry-diff.txt"
+  HOMEBREW_TAP_TOKEN="" "${SYNC_SCRIPT}" \
+    --version "1.2.1" \
+    --sha256 "${TEST_SHA2}" \
+    --tap-url "${tap_url}" \
+    --branch "main" \
+    --dry-run >"${dry_diff}"
+
+  assert_contains "${dry_diff}" '+  version "1.2.1"' "dry-run diff version"
+  local count_after_dry
+  count_after_dry="$(git -C "${bare_repo}" rev-list --count main)"
+  assert_eq "2" "${count_after_dry}" "dry-run does not modify bare repo"
+
+  HOMEBREW_TAP_TOKEN="" "${SYNC_SCRIPT}" \
+    --version "1.2.1" \
+    --sha256 "${TEST_SHA2}" \
+    --tap-url "${tap_url}" \
+    --branch "main"
+
+  local count_after_v121
+  count_after_v121="$(git -C "${bare_repo}" rev-list --count main)"
+  assert_eq "3" "${count_after_v121}" "commit count after v1.2.1 update"
+
+  local committed_v121="${TEST_TMP_DIR}/committed-1.2.1.rb"
+  git -C "${bare_repo}" show main:Casks/purept.rb >"${committed_v121}"
+  ruby -c "${committed_v121}" >/dev/null
+  assert_contains "${committed_v121}" 'version "1.2.1"' "updated v1.2.1"
+  assert_contains "${committed_v121}" "sha256 \"${TEST_SHA2}\"" \
+    "updated sha256"
+}
+
+test_sync_pr_mode() {
+  echo "==> Testing sync_homebrew_tap.sh --mode pr with stub gh..."
+  local bare_repo="${TEST_TMP_DIR}/homebrew-tap-pr.git"
+  local seed_work="${TEST_TMP_DIR}/seed-pr-work"
+  local tap_url="file://${bare_repo}"
+
+  git init --bare "${bare_repo}" >/dev/null
+  git -C "${bare_repo}" symbolic-ref HEAD refs/heads/main
+
+  git clone "${tap_url}" "${seed_work}" >/dev/null 2>&1
+  git -C "${seed_work}" config user.name "Test Seed"
+  git -C "${seed_work}" config user.email "seed@example.com"
+  printf '# homebrew-tap\n' >"${seed_work}/README.md"
+  git -C "${seed_work}" add README.md
+  git -C "${seed_work}" commit -m "chore: init tap" >/dev/null
+  git -C "${seed_work}" push origin HEAD:refs/heads/main >/dev/null 2>&1
+
+  local stub_bin="${TEST_TMP_DIR}/stub-bin"
+  local gh_log="${TEST_TMP_DIR}/gh-calls.log"
+  local gh_open_count_file="${TEST_TMP_DIR}/gh-open-count"
+  mkdir -p "${stub_bin}"
+  printf '0\n' >"${gh_open_count_file}"
+
+  cat <<EOF >"${stub_bin}/gh"
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"${gh_log}"
+if [[ "\${1:-}" == "pr" && "\${2:-}" == "list" ]]; then
+  cat "${gh_open_count_file}"
+  exit 0
+fi
+if [[ "\${1:-}" == "pr" && "\${2:-}" == "create" ]]; then
+  exit 0
+fi
+exit 1
+EOF
+  chmod 755 "${stub_bin}/gh"
+
+  PATH="${stub_bin}:${PATH}" HOMEBREW_TAP_TOKEN="test-token" \
+    "${SYNC_SCRIPT}" \
+      --version "1.3.0" \
+      --sha256 "${TEST_SHA1}" \
+      --tap-url "${tap_url}" \
+      --branch "main" \
+      --mode "pr"
+
+  local pr_cask="${TEST_TMP_DIR}/pr-1.3.0.rb"
+  git -C "${bare_repo}" show bump/purept-1.3.0:Casks/purept.rb >"${pr_cask}"
+  ruby -c "${pr_cask}" >/dev/null
+  assert_contains "${pr_cask}" 'version "1.3.0"' "pr branch v1.3.0"
+  assert_contains "${pr_cask}" "sha256 \"${TEST_SHA1}\"" "pr branch sha1"
+  assert_contains "${gh_log}" "pr list " "gh pr list called on create"
+  assert_contains "${gh_log}" "pr create " "gh pr create called"
+
+  : >"${gh_log}"
+  printf '1\n' >"${gh_open_count_file}"
+
+  PATH="${stub_bin}:${PATH}" HOMEBREW_TAP_TOKEN="test-token" \
+    "${SYNC_SCRIPT}" \
+      --version "1.3.0" \
+      --sha256 "${TEST_SHA2}" \
+      --tap-url "${tap_url}" \
+      --branch "main" \
+      --mode "pr"
+
+  local pr_cask_updated="${TEST_TMP_DIR}/pr-1.3.0-updated.rb"
+  git -C "${bare_repo}" show bump/purept-1.3.0:Casks/purept.rb \
+    >"${pr_cask_updated}"
+  ruby -c "${pr_cask_updated}" >/dev/null
+  assert_contains "${pr_cask_updated}" "sha256 \"${TEST_SHA2}\"" \
+    "updated pr branch sha2"
+  assert_contains "${gh_log}" "pr list " "gh pr list called on update"
+  if grep -Fq "pr create " "${gh_log}"; then
+    err "FAIL: gh pr create should not run when open PR exists"
+    return 1
+  fi
+}
+
+main() {
+  trap cleanup EXIT
+  TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/purept-tap-test.XXXXXX")"
+
+  test_canonical_cask
+  test_render_cask
+  test_sync_guards
+  test_sync_end_to_end
+  test_sync_pr_mode
+
+  echo "✅ All Homebrew Tap tests passed."
+}
+
+main "$@"

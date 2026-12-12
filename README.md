@@ -89,7 +89,11 @@ flowchart LR
 
 #### Option B: Homebrew Cask
 ```bash
-brew install --cask ./Casks/purept.rb
+brew install --cask meqiangxu/tap/purept
+```
+To upgrade to the latest release later:
+```bash
+brew upgrade --cask purept
 ```
 > Installs `transmission-cli` as a dependency. If using a local daemon, start it with `brew services start transmission-cli` (or use PurePT's built-in **First-Run Setup**).
 
@@ -133,11 +137,17 @@ git push origin v1.0.0
 Configure these repository secrets to enable Developer ID signing & Apple notarization (omitting them falls back to ad-hoc signing):
 - **Signing:** `DEVELOPER_ID_APPLICATION`, `APPLE_DEVELOPER_ID_CERTIFICATE_BASE64`, `APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD`
 - **Notarization (API Key):** `APPLE_NOTARY_KEY_BASE64`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID` *(or Apple ID: `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_SPECIFIC_PASSWORD`)*
+- **Homebrew Tap Sync (optional):** `HOMEBREW_TAP_TOKEN` — fine-grained PAT with `Contents: Read and write` (and `Pull requests: Read and write` if using `--mode pr`) on `meqiangxu/homebrew-tap`. Non-prerelease GitHub Releases automatically sync `Casks/purept.rb`; omitting the secret skips the sync step cleanly.
 
 Local universal release packaging:
 ```bash
 ./Scripts/bundle_app.sh --version 1.0.0 --build 1 --arch universal --output dist/PurePT.app
 ./Scripts/package_release.sh --app dist/PurePT.app --version 1.0.0 --output-dir dist --notarize
+```
+
+Manual Homebrew Tap sync (after publishing a release):
+```bash
+HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 1.0.0 --checksums dist/SHA256SUMS.txt
 ```
 
 </details>
@@ -176,7 +186,11 @@ Local universal release packaging:
 
 #### 方式二：Homebrew Cask
 ```bash
-brew install --cask ./Casks/purept.rb
+brew install --cask meqiangxu/tap/purept
+```
+后续升级到最新版本：
+```bash
+brew upgrade --cask purept
 ```
 > 该 Cask 会自动安装 `transmission-cli`；若使用本机守护进程，可执行 `brew services start transmission-cli` 或通过 PurePT 首次启动引导一键启动。
 

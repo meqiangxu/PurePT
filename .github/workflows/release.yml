@@ -93,6 +93,9 @@ jobs:
       - name: Validate Homebrew Cask syntax
         run: ruby -c Casks/purept.rb
 
+      - name: Test Homebrew Tap scripts
+        run: ./Scripts/test_homebrew_tap.sh
+
       - name: Configure temporary Developer ID keychain (optional)
         env:
           CERT_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_BASE64 }}
@@ -215,6 +218,19 @@ jobs:
               --generate-notes \
               ${prerelease_flag[@]+"${prerelease_flag[@]}"}
           fi
+
+      - name: Sync Homebrew Tap (optional)
+        if: >-
+          (github.event_name == 'push' || inputs.publish_release == true)
+          && env.IS_PRERELEASE != 'true'
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          ./Scripts/sync_homebrew_tap.sh \
+            --version "${VERSION}" \
+            --checksums "dist/SHA256SUMS.txt" \
+            --tap-repo "meqiangxu/homebrew-tap" \
+            --source-repo "${GITHUB_REPOSITORY}"
 
       - name: Clean up temporary signing keychain
         if: always()

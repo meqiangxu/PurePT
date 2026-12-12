@@ -29,6 +29,9 @@ jobs:
       - name: Enforce Google coding style
         run: ./Scripts/lint.sh
 
+      - name: Validate Homebrew Cask & tap sync scripts
+        run: ./Scripts/test_homebrew_tap.sh
+
       - name: Run unit and integration tests
         run: ./Scripts/run_tests.sh --require-integration
 

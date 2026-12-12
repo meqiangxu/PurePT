@@ -1,7 +1,6 @@
 cask "purept" do
   version "1.0.0"
-  # Replace :no_check with the PurePT-<version>.dmg SHA-256 from SHA256SUMS.txt upon release.
-  sha256 :no_check
+  sha256 "913051fdb821bb72fafb9a77b34113377b3fc31b91e8a4a32e0498b525e3f1e9"
 
   url "https://github.com/meqiangxu/PurePT/releases/download/v#{version}/PurePT-#{version}.dmg"
   name "PurePT"
