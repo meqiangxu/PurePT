@@ -128,6 +128,42 @@ struct ContentView: View {
           .help(L10n.format("Remove %lld Selected Torrents", selected.count))
         }
 
+        if let availableUpdate = appState.visibleAvailableUpdate {
+          Button {
+            appState.presentAvailableUpdateSheet()
+          } label: {
+            HStack(spacing: 5) {
+              Image(systemName: "arrow.down.circle.fill")
+              Text("Update Available")
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+              Capsule()
+                .fill(Color.accentColor.opacity(0.14))
+            )
+            .overlay(
+              Capsule()
+                .strokeBorder(Color.accentColor.opacity(0.3), lineWidth: 1)
+            )
+          }
+          .buttonStyle(.plain)
+          .help(
+            L10n.format(
+              "PurePT %@ is available. Click to view release notes or download.",
+              availableUpdate.latestVersion.description
+            )
+          )
+          .accessibilityLabel(
+            L10n.format(
+              "Update Available: PurePT %@",
+              availableUpdate.latestVersion.description
+            )
+          )
+        }
+
         Picker("View Mode", selection: $state.torrentViewMode) {
           ForEach(TorrentViewMode.allCases) { mode in
             Label(mode.shortLabel, systemImage: mode.symbolName)

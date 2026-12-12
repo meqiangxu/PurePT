@@ -84,6 +84,46 @@ struct MenuBarView: View {
         ptSafetyBadge
       }
 
+      if let availableUpdate = appState.visibleAvailableUpdate {
+        Button {
+          openMainWindow()
+          appState.presentAvailableUpdateSheet()
+        } label: {
+          HStack(spacing: 6) {
+            Image(systemName: "arrow.down.circle.fill")
+              .font(.caption.weight(.semibold))
+            Text(
+              L10n.format(
+                "Update Available · v%@",
+                availableUpdate.latestVersion.description
+              )
+            )
+            .font(.caption.weight(.semibold))
+            Spacer()
+            Image(systemName: "chevron.right")
+              .font(.caption2.weight(.semibold))
+          }
+          .foregroundStyle(Color.accentColor)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 6)
+          .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+              .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.12))
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+              .strokeBorder(Color.accentColor.opacity(0.3), lineWidth: 1)
+          )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+          L10n.format(
+            "Update Available: PurePT %@",
+            availableUpdate.latestVersion.description
+          )
+        )
+      }
+
       // Live speeds & counts
       if appState.connectionState.isConnected {
         let historySamples = appState.globalThroughputHistory.samples

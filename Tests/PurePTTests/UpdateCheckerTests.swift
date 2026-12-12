@@ -67,6 +67,25 @@ private final class RequestRecorder: @unchecked Sendable {
   }
 }
 
+private final class MutableClock: @unchecked Sendable {
+  private let lock = NSLock()
+  private var current: Date
+
+  init(_ initial: Date) {
+    self.current = initial
+  }
+
+  var now: Date {
+    lock.withLock { current }
+  }
+
+  func advance(by seconds: TimeInterval) {
+    lock.withLock {
+      current = current.addingTimeInterval(seconds)
+    }
+  }
+}
+
 @Suite("Update Checker & Release Versioning")
 struct UpdateCheckerTests {
   private func makeIsolatedDefaults() -> UserDefaults {
@@ -542,5 +561,427 @@ struct UpdateCheckerTests {
       L10n.format("Current version: %@ (build %@)", locale: "zh-Hans", "1.2.0", "42")
         == "当前版本：1.2.0（构建 42）"
     )
+    #expect(
+      L10n.string("Automatically check for updates", locale: "zh-Hans") == "自动检查更新"
+    )
+    #expect(L10n.string("Check Frequency", locale: "zh-Hans") == "检查频率")
+    #expect(L10n.string("On Launch", locale: "zh-Hans") == "启动时")
+    #expect(L10n.string("Daily", locale: "zh-Hans") == "每天")
+    #expect(L10n.string("Weekly", locale: "zh-Hans") == "每周")
+    #expect(L10n.string("Update Available", locale: "zh-Hans") == "有可用更新")
+    #expect(L10n.string("Download Release", locale: "zh-Hans") == "下载版本")
+    #expect(L10n.string("Remind Me Later", locale: "zh-Hans") == "稍后提醒")
+    #expect(L10n.string("Skip This Version", locale: "zh-Hans") == "跳过此版本")
+    #expect(
+      L10n.format("Skipped version: v%@", locale: "zh-Hans", "1.3.0")
+        == "已跳过版本：v1.3.0"
+    )
+  }
+
+  private func makeSampleRelease(
+    current: String = "1.0.0",
+    latest: String = "1.3.0"
+  ) throws -> UpdateReleaseInfo {
+    UpdateReleaseInfo(
+      currentVersion: try #require(SemanticVersion(current)),
+      latestVersion: try #require(SemanticVersion(latest)),
+      releaseName: "PurePT \(latest)",
+      releaseNotes: "Release notes for \(latest)",
+      releasePageURL: try #require(
+        URL(string: "https://github.com/meqiangxu/PurePT/releases/tag/v\(latest)")
+      ),
+      downloadURL: try #require(
+        URL(
+          string:
+            "https://github.com/meqiangxu/PurePT/releases/download/v\(latest)/PurePT-\(latest).dmg"
+        )
+      ),
+      publishedAt: nil
+    )
+  }
+
+  @Test("UpdateSchedulePolicy enforces frequency intervals and suppression rules")
+  func updateSchedulePolicyIntervalsAndSuppression() throws {
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+    #expect(
+      !UpdateSchedulePolicy.shouldRunBackgroundCheck(
+        autoCheckEnabled: false,
+        frequency: .daily,
+        lastCheckAt: nil,
+        now: base,
+        isLaunchCheck: true
+      )
+    )
+    #expect(
+      UpdateSchedulePolicy.shouldRunBackgroundCheck(
+        autoCheckEnabled: true,
+        frequency: .onLaunch,
+        lastCheckAt: base,
+        now: base,
+        isLaunchCheck: true
+      )
+    )
+    #expect(
+      !UpdateSchedulePolicy.shouldRunBackgroundCheck(
+        autoCheckEnabled: true,
+        frequency: .onLaunch,
+        lastCheckAt: nil,
+        now: base,
+        isLaunchCheck: false
+      )
+    )
+    #expect(
+      UpdateSchedulePolicy.shouldRunBackgroundCheck(
+        autoCheckEnabled: true,
+        frequency: .daily,
+        lastCheckAt: nil,
+        now: base,
+        isLaunchCheck: false
+      )
+    )
+    #expect(
+      !UpdateSchedulePolicy.shouldRunBackgroundCheck(
+        autoCheckEnabled: true,
+        frequency: .daily,
+        lastCheckAt: base,
+        now: base.addingTimeInterval(86_399),
+        isLaunchCheck: false
+      )
+    )
+    #expect(
+      UpdateSchedulePolicy.shouldRunBackgroundCheck(
+        autoCheckEnabled: true,
+        frequency: .daily,
+        lastCheckAt: base,
+        now: base.addingTimeInterval(86_400),
+        isLaunchCheck: false
+      )
+    )
+    #expect(
+      !UpdateSchedulePolicy.shouldRunBackgroundCheck(
+        autoCheckEnabled: true,
+        frequency: .weekly,
+        lastCheckAt: base,
+        now: base.addingTimeInterval(7 * 86_400 - 1),
+        isLaunchCheck: false
+      )
+    )
+    #expect(
+      UpdateSchedulePolicy.shouldRunBackgroundCheck(
+        autoCheckEnabled: true,
+        frequency: .weekly,
+        lastCheckAt: base,
+        now: base.addingTimeInterval(7 * 86_400),
+        isLaunchCheck: false
+      )
+    )
+    // Future clock skew must not trigger immediate re-check.
+    #expect(
+      !UpdateSchedulePolicy.shouldRunBackgroundCheck(
+        autoCheckEnabled: true,
+        frequency: .daily,
+        lastCheckAt: base.addingTimeInterval(3_600),
+        now: base,
+        isLaunchCheck: false
+      )
+    )
+
+    let release130 = try makeSampleRelease(latest: "1.3.0")
+    let release140 = try makeSampleRelease(latest: "1.4.0")
+
+    #expect(UpdateSchedulePolicy.normalizedVersionKey("  v1.3.0  ") == "1.3.0")
+    #expect(UpdateSchedulePolicy.normalizedVersionKey("   ") == nil)
+    #expect(
+      UpdateSchedulePolicy.isUpdateSuppressed(
+        release130,
+        skippedVersion: "v1.3.0",
+        remindLaterUntil: nil,
+        now: base
+      )
+    )
+    #expect(
+      !UpdateSchedulePolicy.isUpdateSuppressed(
+        release140,
+        skippedVersion: "1.3.0",
+        remindLaterUntil: nil,
+        now: base
+      )
+    )
+    #expect(
+      UpdateSchedulePolicy.isUpdateSuppressed(
+        release140,
+        skippedVersion: nil,
+        remindLaterUntil: base.addingTimeInterval(60),
+        now: base
+      )
+    )
+    #expect(
+      !UpdateSchedulePolicy.isUpdateSuppressed(
+        release140,
+        skippedVersion: nil,
+        remindLaterUntil: base,
+        now: base
+      )
+    )
+  }
+
+  @Test("AppState persists update schedule preferences and snooze/skip state")
+  @MainActor
+  func updatePreferencesPersistenceRoundTrip() {
+    let suiteName = "PurePTTests.UpdatePrefs.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName) ?? .standard
+    defaults.removePersistentDomain(forName: suiteName)
+
+    let first = AppState(userDefaults: defaults, autoStartPolling: false)
+    #expect(first.autoCheckForUpdates)
+    #expect(first.updateCheckFrequency == .daily)
+    #expect(first.lastUpdateCheckAt == nil)
+    #expect(first.skippedUpdateVersion == nil)
+    #expect(first.remindLaterUntil == nil)
+
+    let checkedAt = Date(timeIntervalSince1970: 1_700_000_123)
+    let snoozedUntil = Date(timeIntervalSince1970: 1_700_086_523)
+    first.autoCheckForUpdates = false
+    first.updateCheckFrequency = .weekly
+    first.lastUpdateCheckAt = checkedAt
+    first.skippedUpdateVersion = "v1.3.0"
+    first.remindLaterUntil = snoozedUntil
+
+    let second = AppState(userDefaults: defaults, autoStartPolling: false)
+    #expect(!second.autoCheckForUpdates)
+    #expect(second.updateCheckFrequency == .weekly)
+    #expect(second.lastUpdateCheckAt == checkedAt)
+    #expect(second.skippedUpdateVersion == "1.3.0")
+    #expect(second.remindLaterUntil == snoozedUntil)
+  }
+
+  @Test("Background update checks respect schedule intervals and never open sheet")
+  @MainActor
+  func backgroundUpdateCheckScheduling() async throws {
+    let clock = MutableClock(Date(timeIntervalSince1970: 1_700_000_000))
+    let release = try makeSampleRelease(latest: "1.3.0")
+    let callCount = RequestRecorder()
+    let checker = MockUpdateChecker { _ in
+      callCount.append(URLRequest(url: try #require(URL(string: "https://example.invalid"))))
+      return .updateAvailable(release)
+    }
+
+    let appState = AppState(
+      userDefaults: makeIsolatedDefaults(),
+      autoStartPolling: false,
+      updateChecker: checker,
+      currentAppVersion: "1.0.0",
+      currentAppBuildNumber: "10",
+      nowProvider: { clock.now }
+    )
+
+    let firstRan = await appState.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: true)
+    #expect(firstRan)
+    #expect(callCount.requests.count == 1)
+    #expect(appState.lastUpdateCheckAt == clock.now)
+    #expect(appState.visibleAvailableUpdate == release)
+    #expect(!appState.isUpdateSheetPresented)
+
+    // Before 24h elapses, daily check does not fire again.
+    clock.advance(by: 3_600)
+    let skippedBeforeInterval = await appState.performBackgroundUpdateCheckIfNeeded(
+      isLaunchCheck: false
+    )
+    #expect(!skippedBeforeInterval)
+    #expect(callCount.requests.count == 1)
+
+    // Advancing past 24h triggers the next daily check.
+    clock.advance(by: 86_400)
+    let ranAfterDaily = await appState.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: false)
+    #expect(ranAfterDaily)
+    #expect(callCount.requests.count == 2)
+
+    // Disabling autoCheckForUpdates suppresses checks.
+    appState.autoCheckForUpdates = false
+    clock.advance(by: 86_400)
+    let suppressedWhenDisabled = await appState.performBackgroundUpdateCheckIfNeeded(
+      isLaunchCheck: true
+    )
+    #expect(!suppressedWhenDisabled)
+    #expect(callCount.requests.count == 2)
+
+    // .onLaunch runs only on launch trigger.
+    appState.autoCheckForUpdates = true
+    appState.updateCheckFrequency = .onLaunch
+    let nonLaunchIgnored = await appState.performBackgroundUpdateCheckIfNeeded(
+      isLaunchCheck: false
+    )
+    #expect(!nonLaunchIgnored)
+    let launchTriggered = await appState.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: true)
+    #expect(launchTriggered)
+    #expect(callCount.requests.count == 3)
+  }
+
+  @Test("Skip This Version and Remind Me Later manage banner visibility and manual checks")
+  @MainActor
+  func skipAndRemindLaterFlows() async throws {
+    let clock = MutableClock(Date(timeIntervalSince1970: 1_700_000_000))
+    let release130 = try makeSampleRelease(latest: "1.3.0")
+    let release140 = try makeSampleRelease(latest: "1.4.0")
+    let gate = UpdateCheckGate()
+    let checker = MockUpdateChecker { _ in
+      try await gate.awaitResult()
+    }
+
+    let appState = AppState(
+      userDefaults: makeIsolatedDefaults(),
+      autoStartPolling: false,
+      updateChecker: checker,
+      currentAppVersion: "1.0.0",
+      currentAppBuildNumber: "10",
+      nowProvider: { clock.now }
+    )
+
+    let checkTask = Task {
+      await appState.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: true)
+    }
+    await gate.waitForCall()
+    await gate.resolve(with: .success(.updateAvailable(release130)))
+    _ = await checkTask.value
+
+    #expect(appState.visibleAvailableUpdate == release130)
+
+    // Skip 1.3.0 hides banner and dismisses sheet.
+    appState.presentAvailableUpdateSheet()
+    #expect(appState.isUpdateSheetPresented)
+    appState.skipUpdateVersion(release130.latestVersion)
+    #expect(!appState.isUpdateSheetPresented)
+    #expect(appState.skippedUpdateVersion == "1.3.0")
+    #expect(appState.visibleAvailableUpdate == nil)
+
+    // Clearing skip restores visibility.
+    appState.clearSkippedUpdateVersion()
+    #expect(appState.visibleAvailableUpdate == release130)
+
+    // Re-skip 1.3.0, then verify manual check still shows 1.3.0 in sheet.
+    appState.skipUpdateVersion(release130.latestVersion)
+    let manualTask = Task {
+      await appState.checkForUpdates(presentSheet: true)
+    }
+    await gate.waitForCall()
+    await gate.resolve(with: .success(.updateAvailable(release130)))
+    await manualTask.value
+    #expect(appState.isUpdateSheetPresented)
+    #expect(appState.updateCheckState == .updateAvailable(release130))
+    #expect(appState.visibleAvailableUpdate == nil)
+    appState.isUpdateSheetPresented = false
+
+    // Newer version 1.4.0 is not suppressed by skipped 1.3.0.
+    clock.advance(by: 86_400)
+    let newerTask = Task {
+      await appState.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: false)
+    }
+    await gate.waitForCall()
+    await gate.resolve(with: .success(.updateAvailable(release140)))
+    _ = await newerTask.value
+    #expect(appState.visibleAvailableUpdate == release140)
+
+    // Remind Me Later snoozes until deadline, then clears and resurfaces.
+    appState.remindAboutUpdateLater(duration: 3_600)
+    #expect(appState.visibleAvailableUpdate == nil)
+    clock.advance(by: 3_599)
+    #expect(appState.visibleAvailableUpdate == nil)
+    clock.advance(by: 1)
+    #expect(appState.visibleAvailableUpdate == release140)
+    appState.clearExpiredRemindLaterIfNeeded()
+    #expect(appState.remindLaterUntil == nil)
+  }
+
+  @Test("Background errors stay silent and manual check promotes in-flight background check")
+  @MainActor
+  func silentBackgroundErrorsAndPromotion() async throws {
+    let clock = MutableClock(Date(timeIntervalSince1970: 1_700_000_000))
+    let gate = UpdateCheckGate()
+    let checker = MockUpdateChecker { _ in
+      try await gate.awaitResult()
+    }
+
+    let appState = AppState(
+      userDefaults: makeIsolatedDefaults(),
+      autoStartPolling: false,
+      updateChecker: checker,
+      currentAppVersion: "1.0.0",
+      currentAppBuildNumber: "10",
+      nowProvider: { clock.now }
+    )
+
+    // Silent background failure preserves prior state, nil lastUpdateCheckAt, and no sheet/toast.
+    let bgTask = Task {
+      await appState.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: true)
+    }
+    await gate.waitForCall()
+    #expect(appState.isBackgroundCheckingForUpdates)
+    #expect(appState.updateCheckState == .idle)
+    await gate.resolve(with: .failure(UpdateCheckError.rateLimited(retryAfterSeconds: 60)))
+    _ = await bgTask.value
+
+    #expect(appState.updateCheckState == .idle)
+    #expect(appState.lastUpdateCheckAt == nil)
+    #expect(!appState.isUpdateSheetPresented)
+    #expect(appState.actionNotice == nil)
+
+    // Background check promoted to manual check deduplicates to 1 call and surfaces failure.
+    clock.advance(by: 10)
+    let promotedBgTask = Task {
+      await appState.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: false)
+    }
+    await gate.waitForCall()
+    #expect(appState.isBackgroundCheckingForUpdates)
+
+    await appState.checkForUpdates(presentSheet: true)
+    #expect(await gate.calls == 2)
+    #expect(appState.isUpdateSheetPresented)
+    #expect(appState.updateCheckState == .checking)
+
+    await gate.resolve(with: .failure(UpdateCheckError.noPublishedRelease))
+    _ = await promotedBgTask.value
+
+    #expect(
+      appState.updateCheckState
+        == .failed(L10n.string("No published releases were found on GitHub yet."))
+    )
+  }
+
+  @Test("lastCheckedDescription formats nil, recent, and elapsed dates in en and zh-Hans")
+  @MainActor
+  func lastCheckedFormattingAndSmokeIsolation() {
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+    #expect(
+      Formatters.lastCheckedDescription(nil, now: now, locale: "en") == "Last checked: Never"
+    )
+    #expect(
+      Formatters.lastCheckedDescription(nil, now: now, locale: "zh-Hans") == "上次检查：从未"
+    )
+    #expect(
+      Formatters.lastCheckedDescription(
+        now.addingTimeInterval(-20),
+        now: now,
+        locale: "en"
+      ) == "Last checked: Just now"
+    )
+    #expect(
+      Formatters.lastCheckedDescription(
+        now.addingTimeInterval(-20),
+        now: now,
+        locale: "zh-Hans"
+      ) == "上次检查：刚刚"
+    )
+    let elapsedEn = Formatters.lastCheckedDescription(
+      now.addingTimeInterval(-7_200),
+      now: now,
+      locale: "en"
+    )
+    #expect(elapsedEn.hasPrefix("Last checked: "))
+    #expect(!elapsedEn.isEmpty)
+
+    let smokeState = AppState.makeForLaunch(environment: ["PUREPT_SMOKE_TEST": "1"])
+    #expect(smokeState.isSmokeIsolatedForTesting)
   }
 }

@@ -538,6 +538,51 @@ final class AppState {
   var feedbackSheetKind: FeedbackReportKind?
   private(set) var lastRPCErrorCategory: DiagnosticErrorCategory = .none
   var updateCheckState: UpdateCheckState = .idle
+  var autoCheckForUpdates: Bool {
+    didSet {
+      userDefaults.set(autoCheckForUpdates, forKey: Keys.autoCheckForUpdates)
+      reconcileBackgroundUpdateScheduler()
+    }
+  }
+  var updateCheckFrequency: UpdateCheckFrequency {
+    didSet {
+      userDefaults.set(updateCheckFrequency.rawValue, forKey: Keys.updateCheckFrequency)
+      reconcileBackgroundUpdateScheduler()
+    }
+  }
+  var lastUpdateCheckAt: Date? {
+    didSet {
+      if let lastUpdateCheckAt {
+        userDefaults.set(lastUpdateCheckAt.timeIntervalSince1970, forKey: Keys.lastUpdateCheckAt)
+      } else {
+        userDefaults.removeObject(forKey: Keys.lastUpdateCheckAt)
+      }
+    }
+  }
+  var skippedUpdateVersion: String? {
+    didSet {
+      let normalized = UpdateSchedulePolicy.normalizedVersionKey(skippedUpdateVersion)
+      if normalized != skippedUpdateVersion {
+        skippedUpdateVersion = normalized
+        return
+      }
+      if let normalized {
+        userDefaults.set(normalized, forKey: Keys.skippedUpdateVersion)
+      } else {
+        userDefaults.removeObject(forKey: Keys.skippedUpdateVersion)
+      }
+    }
+  }
+  var remindLaterUntil: Date? {
+    didSet {
+      if let remindLaterUntil {
+        userDefaults.set(remindLaterUntil.timeIntervalSince1970, forKey: Keys.remindLaterUntil)
+      } else {
+        userDefaults.removeObject(forKey: Keys.remindLaterUntil)
+      }
+    }
+  }
+  private(set) var isBackgroundCheckingForUpdates: Bool = false
   let currentAppVersion: String
   let currentAppBuildNumber: String
   var isUpdatingGlobalBandwidth: Bool = false
@@ -564,10 +609,14 @@ final class AppState {
   private let diagnosticsEnvironmentProvider: @Sendable () -> DiagnosticsEnvironment
   private let trashFileHandler: @Sendable (URL) throws -> Void
   private let nowProvider: @Sendable () -> Date
+  private let backgroundAutomationEnabled: Bool
   private var pollingTask: Task<Void, Never>?
+  private var backgroundUpdateCheckTask: Task<Void, Never>?
   private var portTestTask: Task<Void, Never>?
   private var inspectorDetailsTask: Task<Void, Never>?
   private var noticeDismissTask: Task<Void, Never>?
+  private var hasAttemptedLaunchUpdateCheck: Bool = false
+  private var activeUpdateCheckIsManual: Bool = false
   private var connectionEpoch: Int = 0
   private var sessionConfigGeneration: Int = 0
   private var inspectorDetailsGeneration: Int = 0
@@ -610,6 +659,11 @@ final class AppState {
     static let dockBadgeMode = "PurePT.dockBadgeMode"
     static let tableColumnCustomization = "PurePT.tableColumnCustomization"
     static let hasCompletedOnboarding = "PurePT.hasCompletedOnboarding"
+    static let autoCheckForUpdates = "PurePT.autoCheckForUpdates"
+    static let updateCheckFrequency = "PurePT.updateCheckFrequency"
+    static let lastUpdateCheckAt = "PurePT.lastUpdateCheckAt"
+    static let skippedUpdateVersion = "PurePT.skippedUpdateVersion"
+    static let remindLaterUntil = "PurePT.remindLaterUntil"
   }
 
   init(
@@ -667,6 +721,29 @@ final class AppState {
     self.currentAppBuildNumber = currentAppBuildNumber
     self.trashFileHandler = trashFileHandler
     self.nowProvider = nowProvider
+    self.backgroundAutomationEnabled = autoStartPolling
+    self.autoCheckForUpdates =
+      userDefaults.object(forKey: Keys.autoCheckForUpdates) as? Bool ?? true
+    if let rawFrequency = userDefaults.string(forKey: Keys.updateCheckFrequency),
+      let frequency = UpdateCheckFrequency(rawValue: rawFrequency)
+    {
+      self.updateCheckFrequency = frequency
+    } else {
+      self.updateCheckFrequency = .daily
+    }
+    if let timestamp = userDefaults.object(forKey: Keys.lastUpdateCheckAt) as? Double {
+      self.lastUpdateCheckAt = Date(timeIntervalSince1970: timestamp)
+    } else {
+      self.lastUpdateCheckAt = nil
+    }
+    self.skippedUpdateVersion = UpdateSchedulePolicy.normalizedVersionKey(
+      userDefaults.string(forKey: Keys.skippedUpdateVersion)
+    )
+    if let timestamp = userDefaults.object(forKey: Keys.remindLaterUntil) as? Double {
+      self.remindLaterUntil = Date(timeIntervalSince1970: timestamp)
+    } else {
+      self.remindLaterUntil = nil
+    }
     let loadedProfiles: [ServerProfile]
     let pendingMigrations: Set<UUID>
     let failedLoads: Set<UUID>
@@ -778,6 +855,9 @@ final class AppState {
         startPolling()
       }
       reconcileWatchFolderMonitor(forceRestart: true)
+      if autoCheckForUpdates {
+        startBackgroundUpdateChecks()
+      }
       Task {
         await checkLocalDaemonStatus()
         await refreshNotificationAuthorizationState()
@@ -828,6 +908,7 @@ final class AppState {
       && notificationDeliverer is NoopNotificationDeliverer
       && languageApplier is NoopLanguageApplier
       && pollingTask == nil
+      && backgroundUpdateCheckTask == nil
   }
 
   // MARK: - Computed Properties
@@ -1343,6 +1424,7 @@ final class AppState {
   func stopPolling() {
     pollingTask?.cancel()
     pollingTask = nil
+    stopBackgroundUpdateChecks()
     cancelInFlightPortTest()
     cancelInFlightInspectorDetailsRefresh()
   }
@@ -3541,8 +3623,14 @@ final class AppState {
         guard let self else { return }
         let wasInactive = !self.isAppActive
         self.isAppActive = true
-        if wasInactive && self.pausePollingInBackground {
-          await self.refresh(forceSessionFetch: false)
+        if wasInactive {
+          self.clearExpiredRemindLaterIfNeeded()
+          if self.pausePollingInBackground {
+            await self.refresh(forceSessionFetch: false)
+          }
+          if self.hasAttemptedLaunchUpdateCheck {
+            await self.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: false)
+          }
         }
       }
     }
@@ -3600,27 +3688,166 @@ final class AppState {
 
   // MARK: - Update Checking
 
+  var visibleAvailableUpdate: UpdateReleaseInfo? {
+    guard case .updateAvailable(let info) = updateCheckState else { return nil }
+    guard
+      !UpdateSchedulePolicy.isUpdateSuppressed(
+        info,
+        skippedVersion: skippedUpdateVersion,
+        remindLaterUntil: remindLaterUntil,
+        now: nowProvider()
+      )
+    else {
+      return nil
+    }
+    return info
+  }
+
+  func presentAvailableUpdateSheet() {
+    isUpdateSheetPresented = true
+  }
+
+  func skipUpdateVersion(_ version: SemanticVersion) {
+    skippedUpdateVersion = version.description
+    remindLaterUntil = nil
+    isUpdateSheetPresented = false
+  }
+
+  func clearSkippedUpdateVersion() {
+    skippedUpdateVersion = nil
+  }
+
+  func remindAboutUpdateLater(
+    duration: TimeInterval = UpdateSchedulePolicy.defaultRemindLaterInterval
+  ) {
+    remindLaterUntil = nowProvider().addingTimeInterval(max(1, duration))
+    isUpdateSheetPresented = false
+  }
+
+  func clearExpiredRemindLaterIfNeeded(at date: Date? = nil) {
+    let now = date ?? nowProvider()
+    if let remindLaterUntil, now >= remindLaterUntil {
+      self.remindLaterUntil = nil
+    }
+  }
+
+  func startBackgroundUpdateChecks(
+    launchDelay: Duration = UpdateSchedulePolicy.defaultLaunchCheckDelay,
+    periodicInterval: Duration = UpdateSchedulePolicy.defaultPeriodicPollInterval
+  ) {
+    stopBackgroundUpdateChecks()
+    guard autoCheckForUpdates else { return }
+    backgroundUpdateCheckTask = Task { [weak self] in
+      try? await Task.sleep(for: launchDelay)
+      guard !Task.isCancelled, let self else { return }
+      await self.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: true)
+
+      while !Task.isCancelled {
+        try? await Task.sleep(for: periodicInterval)
+        guard !Task.isCancelled else { break }
+        await self.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: false)
+      }
+    }
+  }
+
+  func stopBackgroundUpdateChecks() {
+    backgroundUpdateCheckTask?.cancel()
+    backgroundUpdateCheckTask = nil
+  }
+
+  private func reconcileBackgroundUpdateScheduler() {
+    guard backgroundAutomationEnabled else { return }
+    if autoCheckForUpdates {
+      if backgroundUpdateCheckTask == nil {
+        startBackgroundUpdateChecks()
+      }
+    } else {
+      stopBackgroundUpdateChecks()
+    }
+  }
+
+  @discardableResult
+  func performBackgroundUpdateCheckIfNeeded(isLaunchCheck: Bool = false) async -> Bool {
+    if isLaunchCheck {
+      hasAttemptedLaunchUpdateCheck = true
+    }
+    let now = nowProvider()
+    clearExpiredRemindLaterIfNeeded(at: now)
+    guard
+      updateCheckState != .checking,
+      !isBackgroundCheckingForUpdates,
+      !isUpdateSheetPresented
+    else {
+      return false
+    }
+    guard
+      UpdateSchedulePolicy.shouldRunBackgroundCheck(
+        autoCheckEnabled: autoCheckForUpdates,
+        frequency: updateCheckFrequency,
+        lastCheckAt: lastUpdateCheckAt,
+        now: now,
+        isLaunchCheck: isLaunchCheck
+      )
+    else {
+      return false
+    }
+    await runUpdateCheck(isManual: false)
+    return true
+  }
+
   /// Queries GitHub Releases for a newer version of PurePT and updates sheet state.
   func checkForUpdates(presentSheet: Bool = true) async {
     if presentSheet {
       isUpdateSheetPresented = true
     }
-    guard updateCheckState != .checking else { return }
+    if updateCheckState == .checking || isBackgroundCheckingForUpdates {
+      if isBackgroundCheckingForUpdates {
+        activeUpdateCheckIsManual = true
+        updateCheckState = .checking
+      }
+      return
+    }
+    await runUpdateCheck(isManual: true)
+  }
 
-    updateCheckState = .checking
+  private func runUpdateCheck(isManual: Bool) async {
+    activeUpdateCheckIsManual = isManual
+    if isManual {
+      updateCheckState = .checking
+    } else {
+      isBackgroundCheckingForUpdates = true
+    }
+
+    defer {
+      isBackgroundCheckingForUpdates = false
+      activeUpdateCheckIsManual = false
+    }
+
     do {
       let result = try await updateChecker.checkForUpdates(currentVersion: currentAppVersion)
+      let completedAt = nowProvider()
+      lastUpdateCheckAt = completedAt
+      clearExpiredRemindLaterIfNeeded(at: completedAt)
+
       switch result {
       case .updateAvailable(let info):
         updateCheckState = .updateAvailable(info)
       case .upToDate(let currentVersion, let latestVersion):
+        if let skippedKey = skippedUpdateVersion,
+          let skippedSemVer = SemanticVersion(skippedKey),
+          skippedSemVer <= currentVersion
+        {
+          skippedUpdateVersion = nil
+        }
         updateCheckState = .upToDate(
           currentVersion: currentVersion,
           latestVersion: latestVersion
         )
       }
     } catch {
-      updateCheckState = .failed(error.localizedDescription)
+      if activeUpdateCheckIsManual {
+        updateCheckState = .failed(error.localizedDescription)
+      }
     }
   }
 
