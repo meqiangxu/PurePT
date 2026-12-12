@@ -158,6 +158,13 @@ struct PurePTApp: App {
         .environment(appState)
     }
 
+    Window("Seeding Statistics", id: "statistics") {
+      SeedingStatisticsView()
+        .environment(appState)
+    }
+    .defaultSize(width: 860, height: 640)
+    .keyboardShortcut("s", modifiers: [.command, .shift])
+
     MenuBarExtra {
       MenuBarView()
         .environment(appState)
