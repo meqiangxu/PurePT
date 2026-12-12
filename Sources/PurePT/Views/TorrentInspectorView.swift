@@ -226,6 +226,15 @@ struct TorrentInspectorView: View {
           .tint(torrent.hasError ? .red : (torrent.status == .seed ? .green : .blue))
       }
 
+      PieceMapCardView(
+        pieceMap: appState.selectedTorrentPieceMap?.torrentID == torrent.id
+          ? appState.selectedTorrentPieceMap : nil,
+        expectedPieceCount: torrent.pieceCount,
+        expectedPieceSize: torrent.pieceSize,
+        isLoading: appState.isLoadingSelectedTorrentPieceMap,
+        accentColor: torrent.hasError ? .red : (torrent.status == .seed ? .green : .blue)
+      )
+
       throughputSparklineCard(for: torrent)
 
       LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
@@ -443,9 +452,7 @@ struct TorrentInspectorView: View {
         ForEach(torrent.trackerStats) { tracker in
           VStack(alignment: .leading, spacing: 7) {
             HStack {
-              Text(tracker.displayHost)
-                .font(.system(size: 12.5, weight: .semibold))
-                .lineLimit(1)
+              TrackerMonogramPill(host: tracker.displayHost, compact: false)
               Spacer()
               Text("Tier \(tracker.tier)")
                 .font(.caption2.monospacedDigit())
@@ -528,6 +535,12 @@ struct TorrentInspectorView: View {
 
   private func filesTab(for torrent: Torrent) -> some View {
     let entries = torrent.fileEntries
+    let treeNodes = InspectorFileTreeBuilder.buildTree(from: entries)
+    let allIndices = entries.map(\.id)
+    let wantedEntries = entries.filter(\.wanted)
+    let wantedBytes = wantedEntries.reduce(Int64(0)) { $0 + max(0, $1.length) }
+    let totalBytes = entries.reduce(Int64(0)) { $0 + max(0, $1.length) }
+
     return VStack(alignment: .leading, spacing: 8) {
       if entries.isEmpty {
         Text("File list not yet available (waiting for torrent metadata).")
@@ -535,53 +548,200 @@ struct TorrentInspectorView: View {
           .foregroundStyle(.secondary)
           .padding(.vertical, 20)
       } else {
-        ForEach(entries) { entry in
-          VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .top, spacing: 7) {
-              Toggle(
-                "",
-                isOn: Binding(
-                  get: { entry.wanted },
-                  set: { newWanted in
-                    Task {
-                      await appState.setFileWanted(
-                        torrentID: torrent.id,
-                        fileIndex: entry.id,
-                        wanted: newWanted
-                      )
-                    }
-                  }
+        VStack(alignment: .leading, spacing: 6) {
+          HStack(spacing: 6) {
+            Text("\(wantedEntries.count) / \(entries.count) wanted")
+              .font(.caption.weight(.semibold).monospacedDigit())
+            Spacer()
+            Text("\(Formatters.compactBytes(wantedBytes)) / \(Formatters.compactBytes(totalBytes))")
+              .font(.caption2.monospacedDigit())
+              .foregroundStyle(.secondary)
+          }
+
+          HStack(spacing: 6) {
+            Button("Select All") {
+              Task {
+                await appState.setFilesWanted(
+                  torrentID: torrent.id,
+                  fileIndices: allIndices,
+                  wanted: true
                 )
-              )
-              .toggleStyle(.checkbox)
-              .labelsHidden()
-
-              VStack(alignment: .leading, spacing: 3) {
-                Text(entry.name)
-                  .font(.system(size: 11.5, weight: .medium))
-                  .foregroundStyle(entry.wanted ? .primary : .secondary)
-                  .lineLimit(2)
-
-                HStack {
-                  Text(
-                    "\(Formatters.bytes(entry.bytesCompleted)) / \(Formatters.bytes(entry.length))")
-                  Spacer()
-                  Text(Formatters.percent(entry.progress))
-                }
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-
-                ProgressView(value: entry.progress)
-                  .controlSize(.mini)
-                  .tint(entry.wanted ? .accentColor : .secondary)
               }
             }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(wantedEntries.count == entries.count)
+
+            Button("Deselect All") {
+              Task {
+                await appState.setFilesWanted(
+                  torrentID: torrent.id,
+                  fileIndices: allIndices,
+                  wanted: false
+                )
+              }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(wantedEntries.isEmpty)
+
+            Spacer()
           }
-          .padding(8)
-          .background(
-            RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+
+        VStack(alignment: .leading, spacing: 4) {
+          OutlineGroup(treeNodes, children: \.optionalChildren) { node in
+            inspectorFileRow(node: node, torrentID: torrent.id)
+          }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        .id(torrent.id)
+      }
+    }
+  }
+
+  private func inspectorFileRow(node: InspectorFileTreeNode, torrentID: Int) -> some View {
+    VStack(alignment: .leading, spacing: 3) {
+      HStack(alignment: .center, spacing: 6) {
+        Button {
+          let targetWanted = InspectorFileTreeBuilder.targetWantedValue(forToggling: node)
+          Task {
+            await appState.setFilesWanted(
+              torrentID: torrentID,
+              fileIndices: node.descendantFileIndices,
+              wanted: targetWanted
+            )
+          }
+        } label: {
+          Image(systemName: fileCheckboxSymbol(for: node.wantedState))
+            .font(.system(size: 13))
+            .foregroundStyle(node.wantedState == .none ? Color.secondary : Color.accentColor)
+        }
+        .buttonStyle(.plain)
+        .help(
+          node.wantedState == .all
+            ? "Skip \(node.isDirectory ? "folder" : "file")"
+            : "Download \(node.isDirectory ? "folder" : "file")"
+        )
+
+        Image(systemName: node.isDirectory ? "folder.fill" : node.fileCategory.symbolName)
+          .font(.system(size: 11.5, weight: .medium))
+          .foregroundStyle(fileIconColor(for: node))
+          .frame(width: 14)
+
+        Text(node.name)
+          .font(.system(size: 11.5, weight: node.isDirectory ? .semibold : .medium))
+          .foregroundStyle(node.wantedState == .none ? .secondary : .primary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+          .help(node.name)
+
+        Spacer(minLength: 4)
+
+        filePriorityMenu(for: node, torrentID: torrentID)
+      }
+
+      HStack(spacing: 6) {
+        if node.isDirectory {
+          Text(
+            "\(node.wantedFileCount)/\(node.totalFileCount) · "
+              + "\(Formatters.compactBytes(node.completedBytes)) / "
+              + "\(Formatters.compactBytes(node.totalBytes))"
+          )
+        } else {
+          Text(
+            "\(Formatters.compactBytes(node.completedBytes)) / "
+              + "\(Formatters.compactBytes(node.totalBytes))"
+          )
+        }
+        Spacer(minLength: 4)
+        Text(Formatters.percent(node.progress))
+      }
+      .font(.caption2.monospacedDigit())
+      .foregroundStyle(.secondary)
+      .padding(.leading, 20)
+
+      ProgressView(value: node.progress)
+        .controlSize(.mini)
+        .tint(node.wantedState == .none ? .secondary : .accentColor)
+        .padding(.leading, 20)
+    }
+    .padding(.vertical, 3)
+  }
+
+  private func filePriorityMenu(for node: InspectorFileTreeNode, torrentID: Int) -> some View {
+    let tint = filePriorityTint(for: node.priorityState)
+    return Menu {
+      ForEach(TorrentFilePriority.allCases) { priority in
+        Button {
+          Task {
+            await appState.setFilesPriority(
+              torrentID: torrentID,
+              fileIndices: node.descendantFileIndices,
+              priority: priority
+            )
+          }
+        } label: {
+          if node.priorityState == .uniform(priority) {
+            Label(priority.label, systemImage: "checkmark")
+          } else {
+            Text(priority.label)
+          }
         }
       }
+    } label: {
+      HStack(spacing: 2.5) {
+        Text(node.priorityState.label)
+          .font(.system(size: 9.5, weight: .semibold))
+        Image(systemName: "chevron.up.chevron.down")
+          .font(.system(size: 7.5, weight: .semibold))
+      }
+      .foregroundStyle(tint)
+      .padding(.horizontal, 5.5)
+      .padding(.vertical, 2)
+      .background(Capsule().fill(tint.opacity(0.12)))
+    }
+    .menuStyle(.borderlessButton)
+    .fixedSize()
+    .help("Priority: \(node.priorityState.label)")
+  }
+
+  private func fileCheckboxSymbol(for state: TorrentFileSelectionState) -> String {
+    switch state {
+    case .all: return "checkmark.square.fill"
+    case .some: return "minus.square.fill"
+    case .none: return "square"
+    }
+  }
+
+  private func fileIconColor(for node: InspectorFileTreeNode) -> Color {
+    if node.wantedState == .none {
+      return .secondary
+    }
+    if node.isDirectory {
+      return Color.accentColor.opacity(0.85)
+    }
+    switch node.fileCategory {
+    case .video: return .blue
+    case .audio: return .purple
+    case .subtitle: return .teal
+    case .archive: return .orange
+    case .textNFO: return .secondary
+    case .image: return .pink
+    case .other: return .secondary
+    }
+  }
+
+  private func filePriorityTint(for state: InspectorFilePriorityState) -> Color {
+    switch state {
+    case .uniform(.high): return .orange
+    case .uniform(.normal): return .secondary
+    case .uniform(.low): return .blue
+    case .mixed: return .purple
     }
   }
 
@@ -862,10 +1022,8 @@ struct TorrentInspectorView: View {
                 let hostCount = selected.filter {
                   $0.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
                 }.count
-                HStack {
-                  Image(systemName: "globe")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                  TrackerMonogramBadge(host: host, size: 15)
                   Text(host)
                     .font(.caption)
                     .lineLimit(1)

@@ -144,16 +144,7 @@ struct TorrentRowView: View {
         Spacer(minLength: 6)
 
         if let host = torrent.primaryTrackerHost {
-          Text(host)
-            .font(.system(size: isCompact ? 10 : 10.5, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, isCompact ? 5.5 : 6.5)
-            .padding(.vertical, isCompact ? 1.5 : 2)
-            .background(
-              Capsule()
-                .fill(Color.primary.opacity(0.06))
-            )
-            .lineLimit(1)
+          TrackerMonogramPill(host: host, compact: isCompact)
         }
       }
 

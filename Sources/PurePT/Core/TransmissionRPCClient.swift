@@ -206,10 +206,17 @@ actor TransmissionRPCClient {
 
   // MARK: - Torrent Methods
 
-  func getTorrents(ids: [Int]? = nil, includePeers: Bool = false) async throws -> [Torrent] {
+  func getTorrents(
+    ids: [Int]? = nil,
+    includePeers: Bool = false,
+    includePieces: Bool = false
+  ) async throws -> [Torrent] {
     var fields = Self.standardTorrentFields
     if includePeers {
       fields.append("peers")
+    }
+    if includePieces {
+      fields.append(contentsOf: ["pieces", "pieceCount", "pieceSize"])
     }
     let args = TorrentGetArguments(ids: ids, fields: fields)
     let response = try await send(
@@ -299,10 +306,32 @@ actor TransmissionRPCClient {
   }
 
   func setFilesWanted(torrentID: Int, fileIndices: [Int], wanted: Bool) async throws {
+    let normalized = try validateFileIndices(fileIndices)
+    guard !normalized.isEmpty else {
+      throw TransmissionRPCError.invalidArgument("File indices cannot be empty.")
+    }
     let args = TorrentSetFilesArguments(
       ids: [torrentID],
-      filesWanted: wanted ? fileIndices : nil,
-      filesUnwanted: wanted ? nil : fileIndices
+      filesWanted: wanted ? normalized : nil,
+      filesUnwanted: wanted ? nil : normalized
+    )
+    _ = try await send(method: "torrent-set", arguments: args, responseType: EmptyResponse.self)
+  }
+
+  func setFilesPriority(
+    torrentID: Int,
+    fileIndices: [Int],
+    priority: TorrentFilePriority
+  ) async throws {
+    let normalized = try validateFileIndices(fileIndices)
+    guard !normalized.isEmpty else {
+      throw TransmissionRPCError.invalidArgument("File indices cannot be empty.")
+    }
+    let args = TorrentSetFilePriorityArguments(
+      ids: [torrentID],
+      priorityHigh: priority == .high ? normalized : nil,
+      priorityNormal: priority == .normal ? normalized : nil,
+      priorityLow: priority == .low ? normalized : nil
     )
     _ = try await send(method: "torrent-set", arguments: args, responseType: EmptyResponse.self)
   }
@@ -622,6 +651,20 @@ private struct TorrentSetFilesArguments: Encodable {
     case ids
     case filesWanted = "files-wanted"
     case filesUnwanted = "files-unwanted"
+  }
+}
+
+private struct TorrentSetFilePriorityArguments: Encodable {
+  let ids: [Int]
+  let priorityHigh: [Int]?
+  let priorityNormal: [Int]?
+  let priorityLow: [Int]?
+
+  enum CodingKeys: String, CodingKey {
+    case ids
+    case priorityHigh = "priority-high"
+    case priorityNormal = "priority-normal"
+    case priorityLow = "priority-low"
   }
 }
 

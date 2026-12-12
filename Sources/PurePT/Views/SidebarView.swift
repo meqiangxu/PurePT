@@ -129,10 +129,7 @@ struct SidebarView: View {
 
   private func trackerRow(for group: TrackerGroup) -> some View {
     HStack(spacing: 8) {
-      Image(systemName: "globe")
-        .font(.system(size: 12.5, weight: .medium))
-        .foregroundStyle(group.hasError ? Color.red : Color.secondary)
-        .frame(width: 18)
+      TrackerMonogramBadge(host: group.host, size: 17)
 
       Text(group.host)
         .font(.system(size: 12.5, weight: .medium))

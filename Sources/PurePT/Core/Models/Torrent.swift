@@ -95,6 +95,46 @@ enum TorrentBandwidthPriority: Int, Codable, CaseIterable, Identifiable, Hashabl
   }
 }
 
+enum TorrentFilePriority: Int, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+  case high = 1
+  case normal = 0
+  case low = -1
+
+  var id: Int { rawValue }
+
+  init(rawPriority: Int) {
+    if rawPriority > 0 {
+      self = .high
+    } else if rawPriority < 0 {
+      self = .low
+    } else {
+      self = .normal
+    }
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    let raw = try container.decode(Int.self)
+    self.init(rawPriority: raw)
+  }
+
+  var label: String {
+    switch self {
+    case .high: return "High"
+    case .normal: return "Normal"
+    case .low: return "Low"
+    }
+  }
+
+  var symbolName: String {
+    switch self {
+    case .high: return "arrow.up.circle"
+    case .normal: return "equal.circle"
+    case .low: return "arrow.down.circle"
+    }
+  }
+}
+
 enum TorrentQueueAction: String, CaseIterable, Identifiable, Hashable, Sendable {
   case moveToTop = "queue-move-top"
   case moveUp = "queue-move-up"
@@ -316,6 +356,10 @@ struct TorrentFileEntry: Identifiable, Hashable, Sendable {
   let wanted: Bool
   let priority: Int
 
+  var filePriority: TorrentFilePriority {
+    TorrentFilePriority(rawPriority: priority)
+  }
+
   var progress: Double {
     guard length > 0 else { return 1.0 }
     return min(max(Double(bytesCompleted) / Double(length), 0), 1)
@@ -406,6 +450,9 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
   let peersSendingToUs: Int
   let peersGettingFromUs: Int
   let peers: [TorrentPeer]
+  let pieces: String?
+  let pieceCount: Int
+  let pieceSize: Int64
 
   // Seeding duration, completion timestamps, and daemon stop-seeding targets
   let secondsSeeding: Int64
@@ -433,6 +480,7 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     case trackerStats, files, fileStats, labels
     case hashString, isPrivate, sizeWhenDone, recheckProgress
     case peersConnected, peersSendingToUs, peersGettingFromUs, peers
+    case pieces, pieceCount, pieceSize
     case secondsSeeding, secondsDownloading, doneDate, activityDate
     case seedRatioLimit, seedRatioMode, seedIdleLimit, seedIdleMode
     case downloadLimit, downloadLimited, uploadLimit, uploadLimited
@@ -468,6 +516,9 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     peersSendingToUs: Int = 0,
     peersGettingFromUs: Int = 0,
     peers: [TorrentPeer] = [],
+    pieces: String? = nil,
+    pieceCount: Int = 0,
+    pieceSize: Int64 = 0,
     secondsSeeding: Int64 = 0,
     secondsDownloading: Int64 = 0,
     doneDate: TimeInterval = 0,
@@ -512,6 +563,9 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     self.peersSendingToUs = peersSendingToUs
     self.peersGettingFromUs = peersGettingFromUs
     self.peers = peers
+    self.pieces = pieces
+    self.pieceCount = max(0, pieceCount)
+    self.pieceSize = max(0, pieceSize)
     self.secondsSeeding = secondsSeeding
     self.secondsDownloading = secondsDownloading
     self.doneDate = doneDate
@@ -560,6 +614,9 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     peersSendingToUs = try c.decodeIfPresent(Int.self, forKey: .peersSendingToUs) ?? 0
     peersGettingFromUs = try c.decodeIfPresent(Int.self, forKey: .peersGettingFromUs) ?? 0
     peers = try c.decodeIfPresent([TorrentPeer].self, forKey: .peers) ?? []
+    pieces = try c.decodeIfPresent(String.self, forKey: .pieces)
+    pieceCount = max(0, try c.decodeIfPresent(Int.self, forKey: .pieceCount) ?? 0)
+    pieceSize = max(0, try c.decodeIfPresent(Int64.self, forKey: .pieceSize) ?? 0)
     secondsSeeding = try c.decodeIfPresent(Int64.self, forKey: .secondsSeeding) ?? 0
     secondsDownloading = try c.decodeIfPresent(Int64.self, forKey: .secondsDownloading) ?? 0
     doneDate = try c.decodeIfPresent(TimeInterval.self, forKey: .doneDate) ?? 0
@@ -743,6 +800,9 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
       peersSendingToUs: peersSendingToUs,
       peersGettingFromUs: peersGettingFromUs,
       peers: newPeers,
+      pieces: pieces,
+      pieceCount: pieceCount,
+      pieceSize: pieceSize,
       secondsSeeding: secondsSeeding,
       secondsDownloading: secondsDownloading,
       doneDate: doneDate,
@@ -758,6 +818,16 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
       honorsSessionLimits: honorsSessionLimits,
       bandwidthPriority: bandwidthPriority,
       queuePosition: queuePosition
+    )
+  }
+
+  var pieceMap: TorrentPieceMap? {
+    guard let pieces else { return nil }
+    return TorrentPieceMap(
+      torrentID: id,
+      piecesBase64: pieces,
+      pieceCount: pieceCount,
+      pieceSize: pieceSize
     )
   }
 
