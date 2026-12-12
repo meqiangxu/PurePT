@@ -4,7 +4,7 @@ enum Formatters {
   static func bytes(_ count: Int64) -> String {
     if count <= 0 { return "0 B" }
     let formatter = ByteCountFormatter()
-    formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB, .useTB]
+    formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB, .useTB, .usePB]
     formatter.countStyle = .binary
     formatter.isAdaptive = true
     return formatter.string(fromByteCount: count)
@@ -111,6 +111,36 @@ enum Formatters {
       return minutes > 0 ? "\(hours)h \(minutes)m" : "\(hours)h"
     }
     return "\(minutes)m"
+  }
+
+  static func uptime(_ seconds: Int64) -> String {
+    if seconds <= 0 { return "0m" }
+    if seconds < 60 { return "\(seconds)s" }
+
+    let yearSeconds: Int64 = 365 * 86_400
+    if seconds >= yearSeconds {
+      let years = seconds / yearSeconds
+      let remainingDays = (seconds % yearSeconds) / 86_400
+      return remainingDays > 0 ? "\(years)y \(remainingDays)d" : "\(years)y"
+    }
+    if seconds >= 86_400 {
+      let days = seconds / 86_400
+      let hours = (seconds % 86_400) / 3_600
+      return hours > 0 ? "\(days)d \(hours)h" : "\(days)d"
+    }
+    if seconds >= 3_600 {
+      let hours = seconds / 3_600
+      let minutes = (seconds % 3_600) / 60
+      return minutes > 0 ? "\(hours)h \(minutes)m" : "\(hours)h"
+    }
+    let minutes = seconds / 60
+    return "\(minutes)m"
+  }
+
+  static func signedBytesDelta(_ delta: Int64) -> String {
+    if delta == 0 { return "0 B" }
+    let magnitude = Int64(min(delta.magnitude, UInt64(Int64.max)))
+    return delta > 0 ? "+\(bytes(magnitude))" : "-\(bytes(magnitude))"
   }
 
   static func hoursDuration(_ seconds: Int64) -> String {

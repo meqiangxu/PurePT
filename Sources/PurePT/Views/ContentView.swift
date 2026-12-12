@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
   @Environment(AppState.self) private var appState
+  @Environment(\.openWindow) private var openWindow
   @State private var isDropTargeted = false
   @State private var deleteLocalDataOnConfirm = false
   @State private var hostWindow: NSWindow?
@@ -124,6 +125,13 @@ struct ContentView: View {
           Label("Refresh", systemImage: "arrow.clockwise")
         }
         .help("Refresh Now (⌘R)")
+
+        Button {
+          openWindow(id: "statistics")
+        } label: {
+          Label("Statistics", systemImage: "chart.bar.xaxis")
+        }
+        .help("Seeding Statistics (⌘⇧S)")
 
         Button {
           appState.isInspectorPresented.toggle()

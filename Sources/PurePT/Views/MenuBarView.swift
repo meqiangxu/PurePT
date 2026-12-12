@@ -159,6 +159,15 @@ struct MenuBarView: View {
           openMainWindow()
         }
 
+        menuActionButton(
+          title: "Seeding Statistics...",
+          symbol: "chart.bar.xaxis",
+          shortcut: "⌘⇧S"
+        ) {
+          openWindow(id: "statistics")
+          NSApp.activate(ignoringOtherApps: true)
+        }
+
         menuActionButton(title: "Settings...", symbol: "gearshape", shortcut: "⌘,") {
           NSApp.activate(ignoringOtherApps: true)
           openSettings()

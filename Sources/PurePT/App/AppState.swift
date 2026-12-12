@@ -713,6 +713,16 @@ final class AppState {
     sessionStats?.uploadSpeed ?? torrents.reduce(0) { $0 + $1.rateUpload }
   }
 
+  var seedingAnalytics: SeedingAnalyticsSnapshot {
+    SeedingAnalyticsBuilder.build(sessionStats: sessionStats, torrents: torrents)
+  }
+
+  func focusTracker(_ host: String) {
+    let normalized = TrackerHitAndRunOverride.normalizeHost(host)
+    guard !normalized.isEmpty else { return }
+    sidebarFilter = .tracker(normalized)
+  }
+
   var errorCount: Int {
     torrents.reduce(0) { $0 + ($1.hasError ? 1 : 0) }
   }

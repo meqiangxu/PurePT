@@ -1,0 +1,590 @@
+import AppKit
+import SwiftUI
+
+struct SeedingStatisticsView: View {
+  @Environment(AppState.self) private var appState
+  @Environment(\.openWindow) private var openWindow
+
+  @State private var sortOption: TrackerAnalyticsSortOption = .seedingFootprint
+  @State private var sortAscending: Bool = false
+  @State private var trackerSearchQuery: String = ""
+
+  var body: some View {
+    let snapshot = appState.seedingAnalytics
+
+    VStack(spacing: 0) {
+      headerBar(snapshot: snapshot)
+
+      Divider()
+
+      if !appState.connectionState.isConnected
+        && appState.sessionStats == nil
+        && appState.torrents.isEmpty
+      {
+        disconnectedView
+      } else {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 16) {
+            sessionCardsSection(snapshot: snapshot)
+            overviewStripSection(snapshot: snapshot)
+            trackerBreakdownSection(snapshot: snapshot)
+          }
+          .padding(18)
+        }
+      }
+    }
+    .background(Color(nsColor: .windowBackgroundColor))
+    .frame(minWidth: 740, minHeight: 520)
+    .onChange(of: sortOption) { _, newOption in
+      sortAscending = newOption.defaultAscending
+    }
+  }
+
+  private func headerBar(snapshot: SeedingAnalyticsSnapshot) -> some View {
+    HStack(spacing: 12) {
+      HStack(spacing: 10) {
+        Image(systemName: "chart.bar.xaxis")
+          .font(.system(size: 18, weight: .semibold))
+          .foregroundStyle(.tint)
+          .frame(width: 30, height: 30)
+          .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.12)))
+
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Seeding Statistics")
+            .font(.system(size: 15, weight: .semibold))
+
+          HStack(spacing: 6) {
+            Circle()
+              .fill(connectionStatusColor)
+              .frame(width: 7, height: 7)
+            Text(
+              "\(appState.selectedProfile.name) · \(appState.selectedProfile.displayAddress)"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+          }
+        }
+      }
+
+      Spacer()
+
+      HStack(spacing: 10) {
+        HStack(spacing: 4) {
+          Image(systemName: "arrow.up")
+            .font(.system(size: 9.5, weight: .bold))
+            .foregroundStyle(.green)
+          Text(Formatters.compactSpeed(snapshot.liveUploadSpeed))
+            .foregroundStyle(snapshot.liveUploadSpeed > 0 ? Color.primary : Color.secondary)
+        }
+        Text("·")
+          .foregroundStyle(.tertiary)
+        HStack(spacing: 4) {
+          Image(systemName: "arrow.down")
+            .font(.system(size: 9.5, weight: .bold))
+            .foregroundStyle(.blue)
+          Text(Formatters.compactSpeed(snapshot.liveDownloadSpeed))
+            .foregroundStyle(snapshot.liveDownloadSpeed > 0 ? Color.primary : Color.secondary)
+        }
+      }
+      .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+      .padding(.horizontal, 10)
+      .padding(.vertical, 5)
+      .background(Capsule().fill(Color.primary.opacity(0.06)))
+
+      Button {
+        appState.refreshNow()
+      } label: {
+        Label("Refresh", systemImage: "arrow.clockwise")
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .help("Refresh Statistics (⌘R)")
+    }
+    .padding(.horizontal, 18)
+    .padding(.vertical, 12)
+  }
+
+  private var connectionStatusColor: Color {
+    switch appState.connectionState {
+    case .connected: return .green
+    case .connecting: return .orange
+    case .disconnected: return .red
+    }
+  }
+
+  private var disconnectedView: some View {
+    VStack(spacing: 12) {
+      Image(systemName: "bolt.horizontal.circle")
+        .font(.system(size: 38, weight: .light))
+        .foregroundStyle(.secondary)
+      Text("Daemon Disconnected")
+        .font(.title3.weight(.semibold))
+      Text(
+        appState.connectionState.errorMessage
+          ?? "Connect to your Transmission daemon to view lifetime and per-tracker analytics."
+      )
+      .font(.callout)
+      .foregroundStyle(.secondary)
+      .multilineTextAlignment(.center)
+      .frame(maxWidth: 380)
+
+      Button {
+        appState.refreshNow()
+      } label: {
+        Label("Retry Connection", systemImage: "arrow.clockwise")
+      }
+      .buttonStyle(.borderedProminent)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .padding(24)
+  }
+
+  private func sessionCardsSection(snapshot: SeedingAnalyticsSnapshot) -> some View {
+    HStack(alignment: .top, spacing: 12) {
+      usageSummaryCard(
+        title: "Lifetime Totals",
+        subtitle: "Cumulative across all daemon sessions",
+        symbol: "infinity.circle.fill",
+        tint: .blue,
+        metrics: snapshot.cumulative,
+        badgeText: snapshot.cumulative.map { metrics in
+          let sessionNoun = metrics.sessionCount == 1 ? "session" : "sessions"
+          let fileNoun = metrics.filesAdded == 1 ? "file" : "files"
+          return "\(metrics.sessionCount) \(sessionNoun) · \(metrics.filesAdded) \(fileNoun)"
+        }
+      )
+
+      usageSummaryCard(
+        title: "Current Session",
+        subtitle: "Since last daemon launch",
+        symbol: "clock.arrow.circlepath",
+        tint: .green,
+        metrics: snapshot.currentSession,
+        badgeText: snapshot.currentSession.map { metrics in
+          let fileNoun = metrics.filesAdded == 1 ? "file" : "files"
+          return "\(metrics.filesAdded) \(fileNoun) added"
+        }
+      )
+    }
+  }
+
+  private func usageSummaryCard(
+    title: String,
+    subtitle: String,
+    symbol: String,
+    tint: Color,
+    metrics: UsageSummaryMetrics?,
+    badgeText: String?
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(alignment: .center, spacing: 8) {
+        Image(systemName: symbol)
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(tint)
+
+        VStack(alignment: .leading, spacing: 1) {
+          Text(title)
+            .font(.system(size: 13.5, weight: .semibold))
+          Text(subtitle)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+
+        Spacer()
+
+        if let badgeText {
+          Text(badgeText)
+            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(Color.primary.opacity(0.07)))
+        }
+      }
+
+      if let metrics {
+        LazyVGrid(
+          columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
+          alignment: .leading,
+          spacing: 10
+        ) {
+          cardMetricCell(
+            label: "Uploaded",
+            value: Formatters.bytes(metrics.uploadedBytes),
+            tint: .primary
+          )
+          cardMetricCell(
+            label: "Downloaded",
+            value: Formatters.bytes(metrics.downloadedBytes),
+            tint: .primary
+          )
+          cardMetricCell(
+            label: "Ratio",
+            value: Formatters.ratio(metrics.ratio),
+            tint: ratioColor(metrics.ratio)
+          )
+          cardMetricCell(
+            label: "Active Uptime",
+            value: Formatters.uptime(metrics.secondsActive),
+            tint: .primary
+          )
+          cardMetricCell(
+            label: "Net Buffer",
+            value: Formatters.signedBytesDelta(metrics.netBufferBytes),
+            tint: bufferColor(metrics.netBufferBytes)
+          )
+          cardMetricCell(
+            label: "Files Added",
+            value: "\(metrics.filesAdded)",
+            tint: .secondary
+          )
+        }
+      } else {
+        HStack(spacing: 8) {
+          ProgressView()
+            .controlSize(.small)
+          Text("Waiting for daemon stats...")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 74, alignment: .leading)
+      }
+    }
+    .padding(14)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+    .overlay(
+      RoundedRectangle(cornerRadius: 10)
+        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+    )
+  }
+
+  private func cardMetricCell(label: String, value: String, tint: Color) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(label)
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+      Text(value)
+        .font(.system(size: 14, weight: .semibold).monospacedDigit())
+        .foregroundStyle(tint)
+        .lineLimit(1)
+    }
+  }
+
+  private func overviewStripSection(snapshot: SeedingAnalyticsSnapshot) -> some View {
+    HStack(spacing: 10) {
+      overviewTile(
+        title: "Seeding Footprint",
+        value: Formatters.bytes(snapshot.totalSeedingFootprintBytes),
+        subtitle: "\(snapshot.seedingTorrentCount) / \(snapshot.totalTorrentCount) seeding",
+        symbol: "externaldrive.fill",
+        tint: .teal
+      )
+      overviewTile(
+        title: "Trackers",
+        value: "\(snapshot.knownTrackerCount)",
+        subtitle: "\(snapshot.activeTorrentCount) active transferring",
+        symbol: "globe",
+        tint: .blue
+      )
+      overviewTile(
+        title: "Loaded Uploaded",
+        value: Formatters.bytes(snapshot.totalLoadedUploadedBytes),
+        subtitle: "Weighted ratio \(Formatters.ratio(snapshot.loadedWeightedRatio))",
+        symbol: "arrow.up.circle.fill",
+        tint: ratioColor(snapshot.loadedWeightedRatio)
+      )
+      overviewTile(
+        title: "Live Upload",
+        value: Formatters.compactSpeed(snapshot.liveUploadSpeed),
+        subtitle: "↓ \(Formatters.compactSpeed(snapshot.liveDownloadSpeed))",
+        symbol: "speedometer",
+        tint: snapshot.liveUploadSpeed > 0 ? .green : .secondary
+      )
+    }
+  }
+
+  private func overviewTile(
+    title: String,
+    value: String,
+    subtitle: String,
+    symbol: String,
+    tint: Color
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 5) {
+        Image(systemName: symbol)
+          .font(.system(size: 10.5, weight: .semibold))
+          .foregroundStyle(tint)
+        Text(title)
+          .font(.caption2.weight(.medium))
+          .foregroundStyle(.secondary)
+      }
+      Text(value)
+        .font(.system(size: 15, weight: .semibold).monospacedDigit())
+        .lineLimit(1)
+      Text(subtitle)
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+    }
+    .padding(11)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.04)))
+    .overlay(
+      RoundedRectangle(cornerRadius: 9)
+        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75)
+    )
+  }
+
+  private func trackerBreakdownSection(snapshot: SeedingAnalyticsSnapshot) -> some View {
+    let trimmedQuery = trackerSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    let sortedRows = snapshot.sortedTrackerBreakdown(by: sortOption, ascending: sortAscending)
+    let filteredRows: [TrackerSeedingStats] =
+      trimmedQuery.isEmpty
+      ? sortedRows
+      : sortedRows.filter { $0.displayHost.localizedCaseInsensitiveContains(trimmedQuery) }
+
+    return VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 1) {
+          Text("Per-Tracker Seeding Breakdown")
+            .font(.system(size: 13.5, weight: .semibold))
+          Text("Weighted ratio = sum(uploaded) / sum(downloaded) across loaded torrents")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+
+        Spacer()
+
+        TextField("Filter trackers...", text: $trackerSearchQuery)
+          .textFieldStyle(.roundedBorder)
+          .controlSize(.small)
+          .frame(width: 170)
+
+        Picker("Sort", selection: $sortOption) {
+          ForEach(TrackerAnalyticsSortOption.allCases) { option in
+            Text(option.rawValue).tag(option)
+          }
+        }
+        .labelsHidden()
+        .controlSize(.small)
+        .frame(width: 130)
+
+        Button {
+          sortAscending.toggle()
+        } label: {
+          Image(systemName: sortAscending ? "arrow.up" : "arrow.down")
+            .font(.system(size: 11, weight: .semibold))
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help(sortAscending ? "Sort Ascending" : "Sort Descending")
+      }
+
+      VStack(spacing: 0) {
+        trackerTableHeader
+
+        Divider()
+
+        if snapshot.trackerBreakdown.isEmpty {
+          VStack(spacing: 6) {
+            Text("No torrents loaded on this server.")
+              .font(.callout)
+              .foregroundStyle(.secondary)
+          }
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 28)
+        } else if filteredRows.isEmpty {
+          VStack(spacing: 8) {
+            Text("No trackers match \"\(trimmedQuery)\".")
+              .font(.callout)
+              .foregroundStyle(.secondary)
+            Button("Clear Filter") {
+              trackerSearchQuery = ""
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 24)
+        } else {
+          LazyVStack(spacing: 0) {
+            ForEach(Array(filteredRows.enumerated()), id: \.element.id) { index, row in
+              trackerRow(row)
+              if index < filteredRows.count - 1 {
+                Divider()
+                  .padding(.leading, 12)
+              }
+            }
+          }
+        }
+      }
+      .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.03)))
+      .overlay(
+        RoundedRectangle(cornerRadius: 10)
+          .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+      )
+    }
+  }
+
+  private var trackerTableHeader: some View {
+    HStack(spacing: 10) {
+      Text("Tracker")
+        .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+      Text("Torrents")
+        .frame(width: 82, alignment: .trailing)
+      Text("Seeding Size")
+        .frame(width: 132, alignment: .trailing)
+      Text("Uploaded")
+        .frame(width: 112, alignment: .trailing)
+      Text("Ratio")
+        .frame(width: 68, alignment: .trailing)
+      Text("Upload Rate")
+        .frame(width: 86, alignment: .trailing)
+    }
+    .font(.caption2.weight(.semibold))
+    .foregroundStyle(.secondary)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+    .background(Color.primary.opacity(0.03))
+  }
+
+  private func trackerRow(_ row: TrackerSeedingStats) -> some View {
+    HStack(spacing: 10) {
+      HStack(spacing: 8) {
+        Image(systemName: row.isUnknownTracker ? "questionmark.circle" : "globe")
+          .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(row.errorCount > 0 ? Color.red : Color.secondary)
+
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 5) {
+            Text(row.displayHost)
+              .font(.system(size: 12.5, weight: .semibold))
+              .foregroundStyle(row.isUnknownTracker ? Color.secondary : Color.primary)
+              .lineLimit(1)
+              .truncationMode(.middle)
+              .help(row.displayHost)
+
+            if row.errorCount > 0 {
+              Circle()
+                .fill(Color.red)
+                .frame(width: 6, height: 6)
+                .help(
+                  "\(row.errorCount) "
+                    + "\(row.errorCount == 1 ? "torrent" : "torrents") with announce error"
+                )
+            }
+          }
+
+          if let host = row.trackerHost {
+            Button {
+              focusTrackerInMainWindow(host)
+            } label: {
+              HStack(spacing: 3) {
+                Text("Filter in Main Window")
+                Image(systemName: "arrow.up.forward.square")
+                  .font(.system(size: 9))
+              }
+              .font(.caption2)
+              .foregroundStyle(Color.accentColor)
+            }
+            .buttonStyle(.plain)
+          } else {
+            Text("Unassigned tracker")
+              .font(.caption2)
+              .foregroundStyle(.tertiary)
+          }
+        }
+      }
+      .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+
+      VStack(alignment: .trailing, spacing: 2) {
+        Text("\(row.activeTorrentCount) / \(row.torrentCount)")
+          .font(.system(size: 12, weight: .semibold).monospacedDigit())
+        Text("\(row.seedingTorrentCount) seeding")
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+      .frame(width: 82, alignment: .trailing)
+
+      VStack(alignment: .trailing, spacing: 3) {
+        Text(Formatters.bytes(row.seedingFootprintBytes))
+          .font(.system(size: 12, weight: .semibold).monospacedDigit())
+
+        GeometryReader { geo in
+          ZStack(alignment: .trailing) {
+            Capsule()
+              .fill(Color.primary.opacity(0.08))
+            Capsule()
+              .fill(Color.teal.opacity(0.75))
+              .frame(width: max(row.seedingShare > 0 ? 4 : 0, geo.size.width * row.seedingShare))
+          }
+        }
+        .frame(width: 96, height: 4)
+
+        if row.totalSizeBytes > row.seedingFootprintBytes {
+          Text("of \(Formatters.bytes(row.totalSizeBytes))")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+      }
+      .frame(width: 132, alignment: .trailing)
+
+      VStack(alignment: .trailing, spacing: 2) {
+        Text(Formatters.bytes(row.uploadedBytes))
+          .font(.system(size: 12, weight: .semibold).monospacedDigit())
+        Text("↓ \(Formatters.bytes(row.downloadedBytes))")
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+      .frame(width: 112, alignment: .trailing)
+
+      HStack {
+        Spacer()
+        ratioBadge(row.weightedRatio)
+      }
+      .frame(width: 68, alignment: .trailing)
+
+      Text(Formatters.compactSpeed(row.uploadRateBytesPerSecond))
+        .font(.system(size: 12, weight: .medium).monospacedDigit())
+        .foregroundStyle(row.uploadRateBytesPerSecond > 0 ? Color.green : Color.secondary)
+        .frame(width: 86, alignment: .trailing)
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 10)
+  }
+
+  private func ratioBadge(_ ratio: Double) -> some View {
+    let tint = ratioColor(ratio)
+    return Text(Formatters.ratio(ratio))
+      .font(.system(size: 11, weight: .semibold).monospacedDigit())
+      .padding(.horizontal, 7)
+      .padding(.vertical, 2.5)
+      .background(Capsule().fill(tint.opacity(0.14)))
+      .foregroundStyle(tint)
+  }
+
+  private func ratioColor(_ ratio: Double) -> Color {
+    if ratio == -2.0 || ratio.isInfinite || ratio >= 1.0 {
+      return .green
+    }
+    if ratio >= 0 {
+      return .orange
+    }
+    return .secondary
+  }
+
+  private func bufferColor(_ delta: Int64) -> Color {
+    if delta > 0 { return .green }
+    if delta < 0 { return .orange }
+    return .secondary
+  }
+
+  private func focusTrackerInMainWindow(_ host: String) {
+    appState.focusTracker(host)
+    openWindow(id: "main")
+    NSApp.activate(ignoringOtherApps: true)
+  }
+}
