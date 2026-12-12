@@ -48,6 +48,13 @@ struct PurePTApp: App {
     }
     .defaultSize(width: 1080, height: 680)
     .commands {
+      CommandGroup(after: .appInfo) {
+        Button("Check for Updates...") {
+          Task { await appState.checkForUpdates(presentSheet: true) }
+        }
+        .disabled(appState.updateCheckState == .checking)
+      }
+
       CommandGroup(replacing: .newItem) {
         Button("Add Torrent...") {
           appState.openAddTorrentSheet()

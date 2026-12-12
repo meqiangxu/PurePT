@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 #
 # Builds the release PurePT binary and packages it into a runnable macOS .app
-# bundle with Info.plist, generated AppIcon.icns, and ad-hoc code signing.
+# bundle with Info.plist, generated AppIcon.icns, and code signing.
 #
 # Usage:
-#   ./Scripts/bundle_app.sh [output_app_path]
+#   ./Scripts/bundle_app.sh [options] [output_app_path]
+#
+# Options:
+#   --version <semver>        CFBundleShortVersionString (env: PUREPT_VERSION)
+#   --build <num>             CFBundleVersion (env: PUREPT_BUILD_NUMBER)
+#   --arch <arch>             arm64 | x86_64 | universal (env: PUREPT_ARCH)
+#   --sign-identity <id>      Signing identity (env: DEVELOPER_ID_APPLICATION)
+#   --output <path>           Output .app path
+#   -h, --help                Show help
 
 set -euo pipefail
 
@@ -15,6 +23,51 @@ readonly BUILD_DIR="${PROJECT_DIR}/.build/bundle"
 
 err() {
   echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: $*" >&2
+}
+
+usage() {
+  cat <<EOF
+Usage: $0 [options] [output_app_path]
+
+Options:
+  --version <semver>        Bundle short version (default: 1.0.0)
+  --build <num>             Bundle build number (default: 1)
+  --arch <arch>             arm64 | x86_64 | universal (default: arm64)
+  --sign-identity <id>      Developer ID identity (default: ad-hoc)
+  --output <path>           Output .app bundle path
+  -h, --help                Show this help message
+EOF
+}
+
+validate_version() {
+  local version="$1"
+  local pattern='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+  if [[ ! "${version}" =~ ${pattern} ]]; then
+    err "Invalid --version '${version}'. Expected SemVer (e.g. 1.0.0)."
+    return 1
+  fi
+}
+
+validate_build_number() {
+  local build_number="$1"
+  local pattern='^[0-9]+(\.[0-9]+)*$'
+  if [[ ! "${build_number}" =~ ${pattern} ]]; then
+    err "Invalid --build '${build_number}'. Expected numeric build version."
+    return 1
+  fi
+}
+
+validate_arch() {
+  local arch="$1"
+  case "${arch}" in
+    arm64|x86_64|universal)
+      return 0
+      ;;
+    *)
+      err "Invalid --arch '${arch}'. Expected arm64, x86_64, or universal."
+      return 1
+      ;;
+  esac
 }
 
 resolve_compatible_sdk() {
@@ -33,17 +86,50 @@ resolve_compatible_sdk() {
   return 1
 }
 
+compile_swiftc_arch() {
+  local target_arch="$1"
+  local sdk_path="$2"
+  local output_bin="$3"
+  shift 3
+  local -a sources=("$@")
+
+  swiftc \
+    -O \
+    -target "${target_arch}-apple-macosx14.0" \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -parse-as-library \
+    -module-name "${APP_NAME}" \
+    "${sources[@]}" \
+    -o "${output_bin}"
+}
+
 build_release_binary() {
+  local arch="$1"
   local bin_dir
+  local -a arch_flags=()
+  if [[ "${arch}" == "universal" ]]; then
+    arch_flags=(--arch arm64 --arch x86_64)
+  else
+    arch_flags=(--arch "${arch}")
+  fi
+
   mkdir -p "${BUILD_DIR}"
 
-  if (cd "${PROJECT_DIR}" && swift build -c release >&2 2>"${BUILD_DIR}/swift-build.log"); then
-    bin_dir="$(cd "${PROJECT_DIR}" && swift build -c release --show-bin-path)"
+  if (
+    cd "${PROJECT_DIR}" && \
+    swift build -c release "${arch_flags[@]}" \
+      >&2 2>"${BUILD_DIR}/swift-build.log"
+  ); then
+    bin_dir="$(
+      cd "${PROJECT_DIR}" && \
+      swift build -c release "${arch_flags[@]}" --show-bin-path
+    )"
     echo "${bin_dir}/${APP_NAME}"
     return 0
   fi
 
-  err "SwiftPM manifest build failed; falling back to direct swiftc release build."
+  err "SwiftPM manifest build failed; falling back to direct swiftc build."
   err "(See ${BUILD_DIR}/swift-build.log for SwiftPM diagnostics.)"
 
   local sdk_path
@@ -56,15 +142,15 @@ build_release_binary() {
   done < <(find "${PROJECT_DIR}/Sources/PurePT" -name '*.swift' | sort)
 
   local binary_path="${BUILD_DIR}/${APP_NAME}"
-  swiftc \
-    -O \
-    -target arm64-apple-macosx14.0 \
-    -sdk "${sdk_path}" \
-    -swift-version 6 \
-    -parse-as-library \
-    -module-name "${APP_NAME}" \
-    "${sources[@]}" \
-    -o "${binary_path}"
+  if [[ "${arch}" == "universal" ]]; then
+    local arm64_bin="${BUILD_DIR}/${APP_NAME}-arm64"
+    local x86_bin="${BUILD_DIR}/${APP_NAME}-x86_64"
+    compile_swiftc_arch "arm64" "${sdk_path}" "${arm64_bin}" "${sources[@]}"
+    compile_swiftc_arch "x86_64" "${sdk_path}" "${x86_bin}" "${sources[@]}"
+    lipo -create "${arm64_bin}" "${x86_bin}" -output "${binary_path}"
+  else
+    compile_swiftc_arch "${arch}" "${sdk_path}" "${binary_path}" "${sources[@]}"
+  fi
 
   echo "${binary_path}"
 }
@@ -285,7 +371,10 @@ SWIFT
 
 write_info_plist() {
   local plist_path="$1"
-  cat <<'PLIST' >"${plist_path}"
+  local version="$2"
+  local build_number="$3"
+
+  cat <<PLIST >"${plist_path}"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -312,9 +401,9 @@ write_info_plist() {
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>${version}</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>${build_number}</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key>
@@ -361,14 +450,96 @@ write_info_plist() {
 </dict>
 </plist>
 PLIST
+
+  plutil -lint "${plist_path}" >/dev/null
+}
+
+sign_app_bundle() {
+  local app_path="$1"
+  local sign_identity="$2"
+
+  if [[ -n "${sign_identity}" ]]; then
+    echo "==> Code signing ${app_path} with Developer ID..."
+    codesign \
+      --force \
+      --deep \
+      --options runtime \
+      --timestamp \
+      --sign "${sign_identity}" \
+      "${app_path}"
+    codesign --verify --deep --strict --verbose=2 "${app_path}"
+  else
+    echo "==> Ad-hoc signing ${app_path}..."
+    codesign --force --deep --sign - "${app_path}" >/dev/null 2>&1 || true
+  fi
 }
 
 main() {
-  local output_app="${1:-${PROJECT_DIR}/${APP_NAME}.app}"
+  local version="${PUREPT_VERSION:-1.0.0}"
+  local build_number="${PUREPT_BUILD_NUMBER:-1}"
+  local arch="${PUREPT_ARCH:-arm64}"
+  local sign_identity="${DEVELOPER_ID_APPLICATION:-}"
+  local output_app=""
 
-  echo "==> Building ${APP_NAME} (release)..."
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --version)
+        [[ "$#" -ge 2 ]] || { err "--version requires a value."; exit 2; }
+        version="$2"
+        shift 2
+        ;;
+      --build)
+        [[ "$#" -ge 2 ]] || { err "--build requires a value."; exit 2; }
+        build_number="$2"
+        shift 2
+        ;;
+      --arch)
+        [[ "$#" -ge 2 ]] || { err "--arch requires a value."; exit 2; }
+        arch="$2"
+        shift 2
+        ;;
+      --sign-identity)
+        [[ "$#" -ge 2 ]] || { err "--sign-identity requires a value."; exit 2; }
+        sign_identity="$2"
+        shift 2
+        ;;
+      --output)
+        [[ "$#" -ge 2 ]] || { err "--output requires a value."; exit 2; }
+        output_app="$2"
+        shift 2
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      -*)
+        err "Unknown option: $1"
+        usage >&2
+        exit 2
+        ;;
+      *)
+        if [[ -n "${output_app}" ]]; then
+          err "Unexpected extra positional argument: $1"
+          usage >&2
+          exit 2
+        fi
+        output_app="$1"
+        shift
+        ;;
+    esac
+  done
+
+  if [[ -z "${output_app}" ]]; then
+    output_app="${PROJECT_DIR}/${APP_NAME}.app"
+  fi
+
+  validate_version "${version}"
+  validate_build_number "${build_number}"
+  validate_arch "${arch}"
+
+  echo "==> Building ${APP_NAME} ${version} (${build_number}) [${arch}]..."
   local binary_path
-  binary_path="$(build_release_binary)"
+  binary_path="$(build_release_binary "${arch}")"
 
   echo "==> Packaging ${output_app}..."
   rm -rf "${output_app}"
@@ -379,10 +550,11 @@ main() {
 
   generate_app_icon "${output_app}/Contents/Resources"
   bundle_localizations "${output_app}/Contents/Resources" "${binary_path}"
-  write_info_plist "${output_app}/Contents/Info.plist"
-
-  echo "==> Ad-hoc signing ${output_app}..."
-  codesign --force --deep --sign - "${output_app}" >/dev/null 2>&1 || true
+  write_info_plist \
+    "${output_app}/Contents/Info.plist" \
+    "${version}" \
+    "${build_number}"
+  sign_app_bundle "${output_app}" "${sign_identity}"
 
   echo "✅ Successfully created: ${output_app}"
   echo "   Launch with: open \"${output_app}\""
