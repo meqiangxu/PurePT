@@ -39,6 +39,47 @@ enum Formatters {
     }
   }
 
+  static func menuBarSpeed(_ bytesPerSecond: Int64) -> String {
+    if bytesPerSecond <= 0 { return "0 B/s" }
+    let value = Double(bytesPerSecond)
+    let kb = 1024.0
+    let mb = kb * 1024.0
+    let gb = mb * 1024.0
+
+    if value >= gb {
+      let scaled = value / gb
+      if scaled >= 99.95 {
+        return String(format: "%.0f GB/s", scaled)
+      }
+      if scaled >= 9.995 {
+        return String(format: "%.1f GB/s", scaled)
+      }
+      return String(format: "%.2f GB/s", scaled)
+    }
+    if value >= mb {
+      let scaled = value / mb
+      if scaled >= 99.95 {
+        return String(format: "%.0f MB/s", scaled)
+      }
+      return String(format: "%.1f MB/s", scaled)
+    }
+    if value >= kb {
+      let scaled = value / kb
+      if scaled >= 99.95 {
+        return String(format: "%.0f KB/s", scaled)
+      }
+      return String(format: "%.1f KB/s", scaled)
+    }
+    return "\(bytesPerSecond) B/s"
+  }
+
+  static func fixedWidthSpeed(_ bytesPerSecond: Int64, width: Int = 9) -> String {
+    let formatted = menuBarSpeed(bytesPerSecond)
+    let targetWidth = max(0, width)
+    guard formatted.count < targetWidth else { return formatted }
+    return String(repeating: " ", count: targetWidth - formatted.count) + formatted
+  }
+
   static func speedLimitKBps(_ kbPerSecond: Int) -> String {
     let clamped = max(0, kbPerSecond)
     if clamped >= 1_000 {

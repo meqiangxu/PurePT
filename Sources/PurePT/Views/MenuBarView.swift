@@ -3,31 +3,53 @@ import SwiftUI
 
 struct MenuBarLabelView: View {
   @Environment(AppState.self) private var appState
+  @Environment(\.displayScale) private var displayScale
 
   var body: some View {
-    HStack(spacing: 5) {
-      if appState.connectionState.isConnected {
-        Image(systemName: menuBarSymbolName)
-        let upSpeed = Formatters.compactSpeed(appState.totalUploadSpeed)
-        let downSpeed = Formatters.compactSpeed(appState.totalDownloadSpeed)
-        Text("↑ \(upSpeed)  ↓ \(downSpeed)")
-          .font(.system(size: 12, weight: .medium).monospacedDigit())
-      } else {
+    let isConnected = appState.connectionState.isConnected
+    let uploadSpeed = appState.totalUploadSpeed
+    let downloadSpeed = appState.totalDownloadSpeed
+    let symbolName = MenuBarStatusImageRenderer.symbolName(
+      isConnected: isConnected,
+      isPTSafe: appState.isPTSafe,
+      isTurtleModeEnabled: appState.isTurtleModeEnabled
+    )
+    let summary = MenuBarStatusImageRenderer.accessibilitySummary(
+      isConnected: isConnected,
+      uploadSpeed: uploadSpeed,
+      downloadSpeed: downloadSpeed,
+      isPTSafe: appState.isPTSafe,
+      isTurtleModeEnabled: appState.isTurtleModeEnabled
+    )
+
+    if MenuBarStatusImageRenderer.shouldCollapseToIconOnly(
+      mode: appState.menuBarDisplayMode,
+      isConnected: isConnected,
+      uploadSpeed: uploadSpeed,
+      downloadSpeed: downloadSpeed
+    ) {
+      Image(systemName: symbolName)
+        .accessibilityLabel(summary)
+    } else if !isConnected {
+      HStack(spacing: 4) {
         Image(systemName: "bolt.horizontal.circle")
         Text("Offline")
           .font(.system(size: 12, weight: .medium))
       }
+      .accessibilityLabel(summary)
+    } else {
+      let spec = MenuBarRenderSpec(
+        mode: appState.menuBarDisplayMode,
+        isConnected: isConnected,
+        uploadSpeed: uploadSpeed,
+        downloadSpeed: downloadSpeed,
+        isPTSafe: appState.isPTSafe,
+        isTurtleModeEnabled: appState.isTurtleModeEnabled,
+        backingScale: displayScale
+      )
+      Image(nsImage: MenuBarStatusImageRenderer.renderImage(for: spec))
+        .accessibilityLabel(summary)
     }
-  }
-
-  private var menuBarSymbolName: String {
-    if appState.isPTSafe == false {
-      return "exclamationmark.shield.fill"
-    }
-    if appState.isTurtleModeEnabled {
-      return "tortoise.fill"
-    }
-    return "arrow.up.arrow.down.circle.fill"
   }
 }
 
@@ -60,6 +82,7 @@ struct MenuBarView: View {
 
       // Live speeds & counts
       if appState.connectionState.isConnected {
+        let historySamples = appState.globalThroughputHistory.samples
         HStack(spacing: 8) {
           speedCard(
             title: "Upload",
@@ -68,7 +91,9 @@ struct MenuBarView: View {
               "Cap \(Formatters.speedLimitKBps($0))"
             },
             symbol: "arrow.up",
-            tint: .green
+            tint: ThroughputPalette.upload,
+            samples: historySamples,
+            metric: .upload
           )
           speedCard(
             title: "Download",
@@ -77,9 +102,12 @@ struct MenuBarView: View {
               "Cap \(Formatters.speedLimitKBps($0))"
             },
             symbol: "arrow.down",
-            tint: .blue
+            tint: ThroughputPalette.download,
+            samples: historySamples,
+            metric: .download
           )
         }
+        .fixedSize(horizontal: false, vertical: true)
 
         turtleModeToggleButton
 
@@ -273,9 +301,11 @@ struct MenuBarView: View {
     speed: String,
     capLabel: String? = nil,
     symbol: String,
-    tint: Color
+    tint: Color,
+    samples: [ThroughputSample],
+    metric: ThroughputMetric
   ) -> some View {
-    VStack(alignment: .leading, spacing: 3) {
+    VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 4) {
         Image(systemName: symbol)
           .font(.system(size: 9.5, weight: .bold))
@@ -293,9 +323,16 @@ struct MenuBarView: View {
           .foregroundStyle(appState.isTurtleModeEnabled ? Color.teal : Color.secondary)
           .lineLimit(1)
       }
+      Spacer(minLength: 0)
+      SingleMetricSparklineView(
+        samples: samples,
+        metric: metric,
+        tint: tint,
+        height: 26
+      )
     }
     .padding(9)
-    .frame(maxWidth: .infinity, alignment: .leading)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
   }
 

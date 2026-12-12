@@ -1192,6 +1192,23 @@ private struct GeneralSettingsTab: View {
           "Pause polling when PurePT is in the background", isOn: $state.pausePollingInBackground)
       }
 
+      Section("Menu Bar & Charts") {
+        Picker("Menu Bar Style", selection: $state.menuBarDisplayMode) {
+          ForEach(MenuBarDisplayMode.allCases) { mode in
+            Text(mode.label).tag(mode)
+          }
+        }
+
+        Text(appState.menuBarDisplayMode.subtitle)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+
+        Toggle(
+          "Show throughput sparkline in sidebar footer",
+          isOn: $state.isSidebarSparklineExpanded
+        )
+      }
+
       Section("Safety") {
         Toggle("Confirm before removing torrents", isOn: $state.confirmBeforeDelete)
       }
