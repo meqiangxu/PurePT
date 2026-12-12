@@ -30,169 +30,19 @@ struct GlobalBandwidthPopover: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      HStack(spacing: 6) {
-        Image(systemName: appState.isTurtleModeEnabled ? "tortoise.fill" : "speedometer")
-          .foregroundStyle(appState.isTurtleModeEnabled ? .teal : .accentColor)
-        Text("Bandwidth & Turtle Mode")
-          .font(.headline)
-        Spacer()
-        if appState.isTurtleModeEnabled {
-          Text("Active")
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(Color.teal.opacity(0.16)))
-            .foregroundStyle(.teal)
-        }
-      }
+      headerRow
 
       if let config = appState.sessionConfig {
-        // One-click Turtle Mode toggle banner
-        HStack(spacing: 8) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text("Turtle Mode (Alt-Speed)")
-              .font(.callout.weight(.semibold))
-            Text(
-              "Caps speeds to ↓ \(Formatters.speedLimitKBps(config.altSpeedDown)) · "
-                + "↑ \(Formatters.speedLimitKBps(config.altSpeedUp))"
-            )
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.secondary)
-          }
-
-          Spacer()
-
-          Toggle(
-            "Turtle Mode",
-            isOn: Binding(
-              get: { appState.isTurtleModeEnabled },
-              set: { enabled in
-                Task { await appState.setTurtleModeEnabled(enabled) }
-              }
-            )
-          )
-          .labelsHidden()
-          .toggleStyle(.switch)
-          .controlSize(.small)
-          .disabled(appState.isUpdatingGlobalBandwidth)
-        }
-        .padding(9)
-        .background(
-          RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(
-              appState.isTurtleModeEnabled
-                ? Color.teal.opacity(0.12) : Color.primary.opacity(0.05)
-            )
-        )
-        .overlay(
-          RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .strokeBorder(
-              appState.isTurtleModeEnabled ? Color.teal.opacity(0.35) : Color.clear,
-              lineWidth: 0.75
-            )
-        )
-
+        turtleModeBanner(for: config)
         Divider()
-
-        // Regular global speed limits
-        VStack(alignment: .leading, spacing: 8) {
-          Text("Global Speed Limits (KB/s)")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-
-          limitFieldRow(
-            title: "Download",
-            symbol: "arrow.down",
-            tint: .blue,
-            isEnabled: $speedLimitDownEnabled,
-            text: $speedLimitDownText
-          )
-
-          limitFieldRow(
-            title: "Upload",
-            symbol: "arrow.up",
-            tint: .green,
-            isEnabled: $speedLimitUpEnabled,
-            text: $speedLimitUpText
-          )
-        }
-
+        globalSpeedLimitsSection
         Divider()
-
-        // Turtle mode caps
-        VStack(alignment: .leading, spacing: 8) {
-          Text("Turtle Mode Caps (KB/s)")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-
-          HStack(spacing: 8) {
-            HStack(spacing: 4) {
-              Image(systemName: "arrow.down")
-                .font(.system(size: 9.5, weight: .bold))
-                .foregroundStyle(.blue)
-              TextField("KB/s", text: $altSpeedDownText)
-                .textFieldStyle(.roundedBorder)
-                .font(.caption.monospacedDigit())
-                .frame(width: 68)
-            }
-
-            HStack(spacing: 4) {
-              Image(systemName: "arrow.up")
-                .font(.system(size: 9.5, weight: .bold))
-                .foregroundStyle(.green)
-              TextField("KB/s", text: $altSpeedUpText)
-                .textFieldStyle(.roundedBorder)
-                .font(.caption.monospacedDigit())
-                .frame(width: 68)
-            }
-
-            Text("KB/s")
-              .font(.caption2)
-              .foregroundStyle(.secondary)
-          }
-        }
-
+        turtleModeCapsSection
         Divider()
-
-        // Scheduled Turtle Mode summary
-        HStack(spacing: 8) {
-          VStack(alignment: .leading, spacing: 2) {
-            Toggle("Scheduled Turtle Mode", isOn: $altSpeedTimeEnabled)
-              .font(.caption.weight(.medium))
-            Text(
-              "\(Formatters.minutesOfDay(config.altSpeedTimeBegin)) – "
-                + "\(Formatters.minutesOfDay(config.altSpeedTimeEnd)) · "
-                + "\(config.altSpeedScheduleDays.summaryLabel)"
-            )
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.secondary)
-          }
-
-          Spacer()
-
-          Button("Schedule...") {
-            appState.selectedSettingsTab = .bandwidth
-            dismiss()
-            openSettings()
-          }
-          .buttonStyle(.bordered)
-          .controlSize(.mini)
-        }
-
-        HStack(spacing: 8) {
-          Spacer()
-          Button("Apply Limits") {
-            Task { await applyChanges() }
-          }
-          .buttonStyle(.borderedProminent)
-          .controlSize(.small)
-          .disabled(!isInputValid || appState.isUpdatingGlobalBandwidth)
-        }
+        scheduleSummaryRow(for: config)
+        applyButtonRow
       } else {
-        Text("Connect to a Transmission daemon to configure global speed limits and Turtle Mode.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
+        disconnectedNotice
       }
     }
     .padding(14)
@@ -202,6 +52,171 @@ struct GlobalBandwidthPopover: View {
         syncDrafts(from: config)
       }
     }
+  }
+
+  private var headerRow: some View {
+    HStack(spacing: 6) {
+      Image(systemName: appState.isTurtleModeEnabled ? "tortoise.fill" : "speedometer")
+        .foregroundStyle(appState.isTurtleModeEnabled ? .teal : .accentColor)
+      Text("Bandwidth & Turtle Mode")
+        .font(.headline)
+      Spacer()
+      if appState.isTurtleModeEnabled {
+        Text("Active")
+          .font(.caption2.weight(.semibold))
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
+          .background(Capsule().fill(Color.teal.opacity(0.16)))
+          .foregroundStyle(.teal)
+      }
+    }
+  }
+
+  private func turtleModeBanner(for config: SessionConfig) -> some View {
+    let downCap = Formatters.speedLimitKBps(config.altSpeedDown)
+    let upCap = Formatters.speedLimitKBps(config.altSpeedUp)
+    let isEnabled = appState.isTurtleModeEnabled
+    let fillColor: Color = isEnabled ? Color.teal.opacity(0.12) : Color.primary.opacity(0.05)
+    let borderColor: Color = isEnabled ? Color.teal.opacity(0.35) : Color.clear
+
+    return HStack(spacing: 8) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Turtle Mode (Alt-Speed)")
+          .font(.callout.weight(.semibold))
+        Text("Caps speeds to ↓ \(downCap) · ↑ \(upCap)")
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+
+      Spacer()
+
+      Toggle("Turtle Mode", isOn: turtleModeToggleBinding)
+        .labelsHidden()
+        .toggleStyle(.switch)
+        .controlSize(.small)
+        .disabled(appState.isUpdatingGlobalBandwidth)
+    }
+    .padding(9)
+    .background(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .fill(fillColor)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .strokeBorder(borderColor, lineWidth: 0.75)
+    )
+  }
+
+  private var turtleModeToggleBinding: Binding<Bool> {
+    Binding(
+      get: { appState.isTurtleModeEnabled },
+      set: { enabled in
+        Task { await appState.setTurtleModeEnabled(enabled) }
+      }
+    )
+  }
+
+  private var globalSpeedLimitsSection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Global Speed Limits (KB/s)")
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+
+      limitFieldRow(
+        title: "Download",
+        symbol: "arrow.down",
+        tint: .blue,
+        isEnabled: $speedLimitDownEnabled,
+        text: $speedLimitDownText
+      )
+
+      limitFieldRow(
+        title: "Upload",
+        symbol: "arrow.up",
+        tint: .green,
+        isEnabled: $speedLimitUpEnabled,
+        text: $speedLimitUpText
+      )
+    }
+  }
+
+  private var turtleModeCapsSection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Turtle Mode Caps (KB/s)")
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+
+      HStack(spacing: 8) {
+        HStack(spacing: 4) {
+          Image(systemName: "arrow.down")
+            .font(.system(size: 9.5, weight: .bold))
+            .foregroundStyle(.blue)
+          TextField("KB/s", text: $altSpeedDownText)
+            .textFieldStyle(.roundedBorder)
+            .font(.caption.monospacedDigit())
+            .frame(width: 68)
+        }
+
+        HStack(spacing: 4) {
+          Image(systemName: "arrow.up")
+            .font(.system(size: 9.5, weight: .bold))
+            .foregroundStyle(.green)
+          TextField("KB/s", text: $altSpeedUpText)
+            .textFieldStyle(.roundedBorder)
+            .font(.caption.monospacedDigit())
+            .frame(width: 68)
+        }
+
+        Text("KB/s")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+      }
+    }
+  }
+
+  private func scheduleSummaryRow(for config: SessionConfig) -> some View {
+    let beginText = Formatters.minutesOfDay(config.altSpeedTimeBegin)
+    let endText = Formatters.minutesOfDay(config.altSpeedTimeEnd)
+    let daysText = config.altSpeedScheduleDays.summaryLabel
+
+    return HStack(spacing: 8) {
+      VStack(alignment: .leading, spacing: 2) {
+        Toggle("Scheduled Turtle Mode", isOn: $altSpeedTimeEnabled)
+          .font(.caption.weight(.medium))
+        Text("\(beginText) – \(endText) · \(daysText)")
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+
+      Spacer()
+
+      Button("Schedule...") {
+        appState.selectedSettingsTab = .bandwidth
+        dismiss()
+        openSettings()
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.mini)
+    }
+  }
+
+  private var applyButtonRow: some View {
+    HStack(spacing: 8) {
+      Spacer()
+      Button("Apply Limits") {
+        Task { await applyChanges() }
+      }
+      .buttonStyle(.borderedProminent)
+      .controlSize(.small)
+      .disabled(!isInputValid || appState.isUpdatingGlobalBandwidth)
+    }
+  }
+
+  private var disconnectedNotice: some View {
+    Text("Connect to a Transmission daemon to configure global speed limits and Turtle Mode.")
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
   }
 
   private func limitFieldRow(

@@ -51,145 +51,24 @@ struct MoveDataSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      // Header
-      HStack(alignment: .top, spacing: 10) {
-        Image(systemName: "folder.badge.gearshape")
-          .font(.system(size: 26))
-          .foregroundStyle(Color.accentColor)
-
-        VStack(alignment: .leading, spacing: 2) {
-          Text(isBatch ? "Move Data for \(targets.count) Torrents" : "Move Torrent Data")
-            .font(.title3.weight(.semibold))
-          if targets.count == 1, let single = targets.first {
-            Text("\(single.name) · \(Formatters.bytes(single.effectiveTotalBytes))")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .lineLimit(2)
-          } else if !targets.isEmpty {
-            let preview = targets.prefix(3).map(\.name).joined(separator: ", ")
-            let suffix = targets.count > 3 ? " and \(targets.count - 3) more" : ""
-            Text("\(preview)\(suffix) · \(Formatters.bytes(totalDataBytes))")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .lineLimit(2)
-          }
-        }
-        Spacer()
-      }
+      headerSection
 
       if !distinctCurrentPaths.isEmpty {
-        VStack(alignment: .leading, spacing: 3) {
-          Text(distinctCurrentPaths.count == 1 ? "Current Location" : "Current Locations")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-          if distinctCurrentPaths.count == 1, let singlePath = distinctCurrentPaths.first {
-            Text(singlePath)
-              .font(.system(size: 11.5, design: .monospaced))
-              .foregroundStyle(.secondary)
-              .textSelection(.enabled)
-              .lineLimit(2)
-          } else {
-            Text("\(distinctCurrentPaths.count) different directories")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-          RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(Color(nsColor: .controlBackgroundColor))
-        )
+        currentLocationsSection
       }
 
-      // Destination path + presets + free space
       destinationSection
-
-      Toggle(isOn: $moveExistingData) {
-        VStack(alignment: .leading, spacing: 2) {
-          Text("Move existing data files to new location")
-            .font(.callout.weight(.medium))
-          Text(
-            moveExistingData
-              ? "Relocates downloaded files on disk to the new path without breaking tracker "
-                + "sessions."
-              : "Updates the daemon's save path only — ideal when pointing at existing "
-                + "cross-seed or pre-moved files."
-          )
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      .toggleStyle(.checkbox)
+      moveExistingDataToggle
 
       if let warning = insufficientSpaceWarning {
-        HStack(alignment: .top, spacing: 8) {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .foregroundStyle(.orange)
-          VStack(alignment: .leading, spacing: 2) {
-            Text("Low Free Space on Target Path")
-              .font(.caption.weight(.semibold))
-              .foregroundStyle(.orange)
-            Text(
-              "Selected torrents total \(Formatters.bytes(warning.required)), while the target "
-                + "reports \(Formatters.bytes(warning.available)) available "
-                + "(\(Formatters.bytes(warning.shortfall)) short). Moving within the same volume "
-                + "usually succeeds instantly."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-          }
-          Spacer()
-        }
-        .padding(10)
-        .background(
-          RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(Color.orange.opacity(0.11))
-        )
-        .overlay(
-          RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .strokeBorder(Color.orange.opacity(0.3), lineWidth: 0.75)
-        )
+        lowSpaceWarningBanner(warning)
       }
 
       if let errorMessage {
-        HStack(spacing: 8) {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .foregroundStyle(.red)
-          Text(errorMessage)
-            .font(.caption)
-            .foregroundStyle(.red)
-            .fixedSize(horizontal: false, vertical: true)
-          Spacer()
-        }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.1)))
+        errorBanner(errorMessage)
       }
 
-      HStack {
-        Spacer()
-        Button("Cancel", role: .cancel) {
-          closeSheet()
-        }
-        .keyboardShortcut(.cancelAction)
-
-        Button {
-          Task { await submit() }
-        } label: {
-          if isSubmitting {
-            ProgressView()
-              .controlSize(.small)
-              .frame(width: 84)
-          } else {
-            Text(moveExistingData ? "Move Data" : "Update Location")
-          }
-        }
-        .buttonStyle(.borderedProminent)
-        .disabled(!canSubmit || isSubmitting)
-        .keyboardShortcut(.defaultAction)
-      }
+      actionButtonsRow
     }
     .padding(20)
     .frame(width: 510)
@@ -198,6 +77,158 @@ struct MoveDataSheet: View {
     }
     .task(id: freeSpaceQueryKey) {
       await queryFreeSpace(for: freeSpaceQueryKey)
+    }
+  }
+
+  private var headerSection: some View {
+    HStack(alignment: .top, spacing: 10) {
+      Image(systemName: "folder.badge.gearshape")
+        .font(.system(size: 26))
+        .foregroundStyle(Color.accentColor)
+
+      VStack(alignment: .leading, spacing: 2) {
+        Text(isBatch ? "Move Data for \(targets.count) Torrents" : "Move Torrent Data")
+          .font(.title3.weight(.semibold))
+        if let subtitle = headerSubtitle {
+          Text(subtitle)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+        }
+      }
+      Spacer()
+    }
+  }
+
+  private var headerSubtitle: String? {
+    if targets.count == 1, let single = targets.first {
+      return "\(single.name) · \(Formatters.bytes(single.effectiveTotalBytes))"
+    }
+    if !targets.isEmpty {
+      let preview = targets.prefix(3).map(\.name).joined(separator: ", ")
+      let suffix = targets.count > 3 ? " and \(targets.count - 3) more" : ""
+      return "\(preview)\(suffix) · \(Formatters.bytes(totalDataBytes))"
+    }
+    return nil
+  }
+
+  private var currentLocationsSection: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      Text(distinctCurrentPaths.count == 1 ? "Current Location" : "Current Locations")
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+      if distinctCurrentPaths.count == 1, let singlePath = distinctCurrentPaths.first {
+        Text(singlePath)
+          .font(.system(size: 11.5, design: .monospaced))
+          .foregroundStyle(.secondary)
+          .textSelection(.enabled)
+          .lineLimit(2)
+      } else {
+        Text("\(distinctCurrentPaths.count) different directories")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .fill(Color(nsColor: .controlBackgroundColor))
+    )
+  }
+
+  private var moveExistingDataToggle: some View {
+    let helperText =
+      moveExistingData
+      ? "Relocates downloaded files on disk to the new path without breaking tracker sessions."
+      : "Updates the daemon's save path only — ideal when pointing at existing cross-seed or "
+        + "pre-moved files."
+
+    return Toggle(isOn: $moveExistingData) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Move existing data files to new location")
+          .font(.callout.weight(.medium))
+        Text(helperText)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .toggleStyle(.checkbox)
+  }
+
+  private func lowSpaceWarningBanner(
+    _ warning: (required: Int64, available: Int64, shortfall: Int64)
+  ) -> some View {
+    let requiredText = Formatters.bytes(warning.required)
+    let availableText = Formatters.bytes(warning.available)
+    let shortfallText = Formatters.bytes(warning.shortfall)
+    let detail =
+      "Selected torrents total \(requiredText), while the target reports \(availableText) "
+      + "available (\(shortfallText) short). Moving within the same volume usually succeeds "
+      + "instantly."
+
+    return HStack(alignment: .top, spacing: 8) {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .foregroundStyle(.orange)
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Low Free Space on Target Path")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.orange)
+        Text(detail)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      Spacer()
+    }
+    .padding(10)
+    .background(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .fill(Color.orange.opacity(0.11))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .strokeBorder(Color.orange.opacity(0.3), lineWidth: 0.75)
+    )
+  }
+
+  private func errorBanner(_ message: String) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .foregroundStyle(.red)
+      Text(message)
+        .font(.caption)
+        .foregroundStyle(.red)
+        .fixedSize(horizontal: false, vertical: true)
+      Spacer()
+    }
+    .padding(10)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.1)))
+  }
+
+  private var actionButtonsRow: some View {
+    HStack {
+      Spacer()
+      Button("Cancel", role: .cancel) {
+        closeSheet()
+      }
+      .keyboardShortcut(.cancelAction)
+
+      Button {
+        Task { await submit() }
+      } label: {
+        if isSubmitting {
+          ProgressView()
+            .controlSize(.small)
+            .frame(width: 84)
+        } else {
+          Text(moveExistingData ? "Move Data" : "Update Location")
+        }
+      }
+      .buttonStyle(.borderedProminent)
+      .disabled(!canSubmit || isSubmitting)
+      .keyboardShortcut(.defaultAction)
     }
   }
 
@@ -243,38 +274,40 @@ struct MoveDataSheet: View {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 6) {
             ForEach(presets, id: \.self) { preset in
-              let isSelected = destinationPath == preset
-              Button {
-                destinationPath = preset
-                errorMessage = nil
-              } label: {
-                HStack(spacing: 4) {
-                  Image(systemName: "folder")
-                    .font(.system(size: 10))
-                  Text(shortPresetLabel(preset))
-                    .font(.caption)
-                    .lineLimit(1)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                  Capsule()
-                    .fill(
-                      isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
-                )
-                .overlay(
-                  Capsule()
-                    .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 0.75)
-                )
-                .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-              }
-              .buttonStyle(.plain)
-              .help(preset)
+              presetChip(for: preset)
             }
           }
         }
       }
     }
+  }
+
+  private func presetChip(for preset: String) -> some View {
+    let isSelected = destinationPath == preset
+    let fillColor: Color =
+      isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06)
+    let borderColor: Color = isSelected ? Color.accentColor : Color.clear
+    let labelColor: Color = isSelected ? Color.accentColor : Color.secondary
+
+    return Button {
+      destinationPath = preset
+      errorMessage = nil
+    } label: {
+      HStack(spacing: 4) {
+        Image(systemName: "folder")
+          .font(.system(size: 10))
+        Text(shortPresetLabel(preset))
+          .font(.caption)
+          .lineLimit(1)
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 4)
+      .background(Capsule().fill(fillColor))
+      .overlay(Capsule().strokeBorder(borderColor, lineWidth: 0.75))
+      .foregroundStyle(labelColor)
+    }
+    .buttonStyle(.plain)
+    .help(preset)
   }
 
   private var canSubmit: Bool {

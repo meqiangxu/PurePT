@@ -312,179 +312,12 @@ private struct BandwidthSettingsTab: View {
   var body: some View {
     Form {
       if let config = appState.sessionConfig {
-        Section("Global Speed Limits (\(appState.selectedProfile.name))") {
-          HStack(spacing: 10) {
-            Toggle("Limit global download speed", isOn: $speedLimitDownEnabled)
-            Spacer()
-            TextField("KB/s", text: $speedLimitDownText)
-              .textFieldStyle(.roundedBorder)
-              .font(.callout.monospacedDigit())
-              .frame(width: 96)
-              .disabled(!speedLimitDownEnabled)
-            Text("KB/s")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-
-          HStack(spacing: 10) {
-            Toggle("Limit global upload speed", isOn: $speedLimitUpEnabled)
-            Spacer()
-            TextField("KB/s", text: $speedLimitUpText)
-              .textFieldStyle(.roundedBorder)
-              .font(.callout.monospacedDigit())
-              .frame(width: 96)
-              .disabled(!speedLimitUpEnabled)
-            Text("KB/s")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-        }
-
-        Section("Turtle Mode (Alternative Speed Limits)") {
-          Toggle(isOn: $altSpeedEnabled) {
-            VStack(alignment: .leading, spacing: 2) {
-              Text("Enable Turtle Mode now")
-                .font(.headline)
-              Text(
-                "Temporarily cap global speeds during calls or gaming without pausing active "
-                  + "seeding."
-              )
-              .font(.caption)
-              .foregroundStyle(.secondary)
-            }
-          }
-
-          HStack(spacing: 10) {
-            Text("Alternative download limit")
-            Spacer()
-            TextField("KB/s", text: $altSpeedDownText)
-              .textFieldStyle(.roundedBorder)
-              .font(.callout.monospacedDigit())
-              .frame(width: 96)
-            Text("KB/s")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-
-          HStack(spacing: 10) {
-            Text("Alternative upload limit")
-            Spacer()
-            TextField("KB/s", text: $altSpeedUpText)
-              .textFieldStyle(.roundedBorder)
-              .font(.callout.monospacedDigit())
-              .frame(width: 96)
-            Text("KB/s")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-        }
-
-        Section("Scheduled Turtle Mode") {
-          Toggle("Automatically switch Turtle Mode on a schedule", isOn: $altSpeedTimeEnabled)
-
-          if altSpeedTimeEnabled {
-            HStack(spacing: 12) {
-              Text("From")
-                .frame(width: 44, alignment: .leading)
-              timePickerRow(hour: $beginHour, minute: $beginMinute)
-              Spacer()
-              Text("To")
-                .frame(width: 24, alignment: .leading)
-              timePickerRow(hour: $endHour, minute: $endMinute)
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-              HStack {
-                Text("Active Days")
-                  .font(.caption.weight(.semibold))
-                  .foregroundStyle(.secondary)
-                Spacer()
-                Button("Every Day") { scheduleDays = .everyDay }
-                  .buttonStyle(.bordered)
-                  .controlSize(.mini)
-                Button("Weekdays") { scheduleDays = .weekdays }
-                  .buttonStyle(.bordered)
-                  .controlSize(.mini)
-                Button("Weekends") { scheduleDays = .weekends }
-                  .buttonStyle(.bordered)
-                  .controlSize(.mini)
-              }
-
-              HStack(spacing: 6) {
-                ForEach(AltSpeedScheduleDays.orderedDays, id: \.shortName) { entry in
-                  let selected = scheduleDays.contains(entry.day)
-                  Button {
-                    if selected {
-                      scheduleDays.remove(entry.day)
-                    } else {
-                      scheduleDays.insert(entry.day)
-                    }
-                  } label: {
-                    Text(entry.shortName)
-                      .font(.caption.weight(.semibold))
-                      .frame(maxWidth: .infinity)
-                      .padding(.vertical, 5)
-                      .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                          .fill(selected ? Color.teal.opacity(0.18) : Color.primary.opacity(0.06))
-                      )
-                      .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                          .strokeBorder(
-                            selected ? Color.teal.opacity(0.5) : Color.clear,
-                            lineWidth: 0.75
-                          )
-                      )
-                      .foregroundStyle(selected ? Color.teal : Color.secondary)
-                  }
-                  .buttonStyle(.plain)
-                }
-              }
-
-              if scheduleDays.masked.isEmpty {
-                Text("Select at least one day for scheduled Turtle Mode to activate.")
-                  .font(.caption2)
-                  .foregroundStyle(.orange)
-              }
-            }
-          }
-        }
-
-        Section {
-          HStack {
-            Text(
-              "Active caps: ↓ "
-                + (config.effectiveDownloadCapKBps.map(Formatters.speedLimitKBps) ?? "Unlimited")
-                + " · ↑ "
-                + (config.effectiveUploadCapKBps.map(Formatters.speedLimitKBps) ?? "Unlimited")
-            )
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-
-            Spacer()
-
-            Button("Reset") {
-              syncDrafts(from: config)
-            }
-            .buttonStyle(.bordered)
-            .disabled(appState.isUpdatingGlobalBandwidth)
-
-            Button("Apply Bandwidth Settings") {
-              Task { await applyChanges() }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(!isInputValid || appState.isUpdatingGlobalBandwidth)
-          }
-        }
+        globalSpeedLimitsSection
+        turtleModeSection
+        scheduledTurtleModeSection
+        applyActionsSection(for: config)
       } else {
-        Section("Bandwidth & Turtle Mode") {
-          Text(
-            "Connect to a Transmission daemon to view and configure global speed limits and "
-              + "scheduled Turtle Mode."
-          )
-          .font(.callout)
-          .foregroundStyle(.secondary)
-        }
+        disconnectedSection
       }
     }
     .formStyle(.grouped)
@@ -493,6 +326,199 @@ private struct BandwidthSettingsTab: View {
         syncDrafts(from: config)
       }
     }
+  }
+
+  private var globalSpeedLimitsSection: some View {
+    Section("Global Speed Limits (\(appState.selectedProfile.name))") {
+      speedLimitToggleRow(
+        title: "Limit global download speed",
+        isOn: $speedLimitDownEnabled,
+        text: $speedLimitDownText
+      )
+      speedLimitToggleRow(
+        title: "Limit global upload speed",
+        isOn: $speedLimitUpEnabled,
+        text: $speedLimitUpText
+      )
+    }
+  }
+
+  private var turtleModeSection: some View {
+    let description =
+      "Temporarily cap global speeds during calls or gaming without pausing active seeding."
+    return Section("Turtle Mode (Alternative Speed Limits)") {
+      Toggle(isOn: $altSpeedEnabled) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Enable Turtle Mode now")
+            .font(.headline)
+          Text(description)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
+
+      speedLimitFieldRow(title: "Alternative download limit", text: $altSpeedDownText)
+      speedLimitFieldRow(title: "Alternative upload limit", text: $altSpeedUpText)
+    }
+  }
+
+  private var scheduledTurtleModeSection: some View {
+    Section("Scheduled Turtle Mode") {
+      Toggle("Automatically switch Turtle Mode on a schedule", isOn: $altSpeedTimeEnabled)
+
+      if altSpeedTimeEnabled {
+        scheduleTimeWindowRow
+        scheduleDaysPicker
+      }
+    }
+  }
+
+  private var scheduleTimeWindowRow: some View {
+    HStack(spacing: 12) {
+      Text("From")
+        .frame(width: 44, alignment: .leading)
+      timePickerRow(hour: $beginHour, minute: $beginMinute)
+      Spacer()
+      Text("To")
+        .frame(width: 24, alignment: .leading)
+      timePickerRow(hour: $endHour, minute: $endMinute)
+    }
+  }
+
+  private var scheduleDaysPicker: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text("Active Days")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button("Every Day") { scheduleDays = .everyDay }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+        Button("Weekdays") { scheduleDays = .weekdays }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+        Button("Weekends") { scheduleDays = .weekends }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+      }
+
+      HStack(spacing: 6) {
+        ForEach(AltSpeedScheduleDays.orderedDays, id: \.shortName) { entry in
+          scheduleDayButton(day: entry.day, shortName: entry.shortName)
+        }
+      }
+
+      if scheduleDays.masked.isEmpty {
+        Text("Select at least one day for scheduled Turtle Mode to activate.")
+          .font(.caption2)
+          .foregroundStyle(.orange)
+      }
+    }
+  }
+
+  private func scheduleDayButton(day: AltSpeedScheduleDays, shortName: String) -> some View {
+    let selected = scheduleDays.contains(day)
+    let fillColor: Color = selected ? Color.teal.opacity(0.18) : Color.primary.opacity(0.06)
+    let borderColor: Color = selected ? Color.teal.opacity(0.5) : Color.clear
+    let labelColor: Color = selected ? Color.teal : Color.secondary
+
+    return Button {
+      if selected {
+        scheduleDays.remove(day)
+      } else {
+        scheduleDays.insert(day)
+      }
+    } label: {
+      Text(shortName)
+        .font(.caption.weight(.semibold))
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 5)
+        .background(
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(fillColor)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .strokeBorder(borderColor, lineWidth: 0.75)
+        )
+        .foregroundStyle(labelColor)
+    }
+    .buttonStyle(.plain)
+  }
+
+  private func applyActionsSection(for config: SessionConfig) -> some View {
+    Section {
+      HStack {
+        Text(activeCapsSummary(for: config))
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(.secondary)
+
+        Spacer()
+
+        Button("Reset") {
+          syncDrafts(from: config)
+        }
+        .buttonStyle(.bordered)
+        .disabled(appState.isUpdatingGlobalBandwidth)
+
+        Button("Apply Bandwidth Settings") {
+          Task { await applyChanges() }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(!isInputValid || appState.isUpdatingGlobalBandwidth)
+      }
+    }
+  }
+
+  private var disconnectedSection: some View {
+    let message =
+      "Connect to a Transmission daemon to view and configure global speed limits and "
+      + "scheduled Turtle Mode."
+    return Section("Bandwidth & Turtle Mode") {
+      Text(message)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  private func speedLimitToggleRow(
+    title: String,
+    isOn: Binding<Bool>,
+    text: Binding<String>
+  ) -> some View {
+    HStack(spacing: 10) {
+      Toggle(title, isOn: isOn)
+      Spacer()
+      TextField("KB/s", text: text)
+        .textFieldStyle(.roundedBorder)
+        .font(.callout.monospacedDigit())
+        .frame(width: 96)
+        .disabled(!isOn.wrappedValue)
+      Text("KB/s")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  private func speedLimitFieldRow(title: String, text: Binding<String>) -> some View {
+    HStack(spacing: 10) {
+      Text(title)
+      Spacer()
+      TextField("KB/s", text: text)
+        .textFieldStyle(.roundedBorder)
+        .font(.callout.monospacedDigit())
+        .frame(width: 96)
+      Text("KB/s")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  private func activeCapsSummary(for config: SessionConfig) -> String {
+    let downCap = config.effectiveDownloadCapKBps.map(Formatters.speedLimitKBps) ?? "Unlimited"
+    let upCap = config.effectiveUploadCapKBps.map(Formatters.speedLimitKBps) ?? "Unlimited"
+    return "Active caps: ↓ \(downCap) · ↑ \(upCap)"
   }
 
   private func timePickerRow(hour: Binding<Int>, minute: Binding<Int>) -> some View {

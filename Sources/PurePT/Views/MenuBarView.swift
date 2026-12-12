@@ -213,7 +213,15 @@ struct MenuBarView: View {
 
   private var turtleModeToggleButton: some View {
     let isEnabled = appState.isTurtleModeEnabled
-    let config = appState.sessionConfig
+    let altCapsSubtitle: String? = appState.sessionConfig.map { config in
+      let downCap = Formatters.speedLimitKBps(config.altSpeedDown)
+      let upCap = Formatters.speedLimitKBps(config.altSpeedUp)
+      return "↓ \(downCap) · ↑ \(upCap)"
+    }
+    let badgeFill: Color = isEnabled ? Color.teal.opacity(0.22) : Color.primary.opacity(0.08)
+    let cardFill: Color = isEnabled ? Color.teal.opacity(0.13) : Color.primary.opacity(0.05)
+    let borderColor: Color = isEnabled ? Color.teal.opacity(0.4) : Color.primary.opacity(0.08)
+    let foreground: Color = isEnabled ? Color.teal : Color.primary
 
     return Button {
       Task { await appState.toggleTurtleMode() }
@@ -224,13 +232,10 @@ struct MenuBarView: View {
         VStack(alignment: .leading, spacing: 1) {
           Text(isEnabled ? "Turtle Mode Active" : "Turtle Mode (Alt-Speed)")
             .font(.system(size: 11.5, weight: .semibold))
-          if let config {
-            Text(
-              "↓ \(Formatters.speedLimitKBps(config.altSpeedDown)) · "
-                + "↑ \(Formatters.speedLimitKBps(config.altSpeedUp))"
-            )
-            .font(.caption2.monospacedDigit())
-            .opacity(0.85)
+          if let altCapsSubtitle {
+            Text(altCapsSubtitle)
+              .font(.caption2.monospacedDigit())
+              .opacity(0.85)
           }
         }
         Spacer()
@@ -238,25 +243,17 @@ struct MenuBarView: View {
           .font(.system(size: 10, weight: .bold))
           .padding(.horizontal, 6)
           .padding(.vertical, 2)
-          .background(
-            Capsule().fill(isEnabled ? Color.teal.opacity(0.22) : Color.primary.opacity(0.08))
-          )
+          .background(Capsule().fill(badgeFill))
       }
       .padding(.horizontal, 9)
       .padding(.vertical, 7)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .fill(isEnabled ? Color.teal.opacity(0.13) : Color.primary.opacity(0.05))
-      )
+      .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(cardFill))
       .overlay(
         RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .strokeBorder(
-            isEnabled ? Color.teal.opacity(0.4) : Color.primary.opacity(0.08),
-            lineWidth: 0.75
-          )
+          .strokeBorder(borderColor, lineWidth: 0.75)
       )
-      .foregroundStyle(isEnabled ? Color.teal : Color.primary)
+      .foregroundStyle(foreground)
     }
     .buttonStyle(.plain)
     .disabled(appState.isUpdatingGlobalBandwidth)
