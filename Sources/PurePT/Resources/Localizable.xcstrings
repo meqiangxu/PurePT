@@ -5917,6 +5917,40 @@
         }
       }
     },
+    "Extend Selection Down": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extend Selection Down"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向下扩展选择"
+          }
+        }
+      }
+    },
+    "Extend Selection Up": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extend Selection Up"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向上扩展选择"
+          }
+        }
+      }
+    },
     "External reachability of %@ has not been verified yet. PurePT checks automatically on connect, or click Test Port to check now.": {
       "extractionState": "manual",
       "localizations": {
@@ -6389,6 +6423,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "通用"
+          }
+        }
+      }
+    },
+    "General & Navigation": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "General & Navigation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通用与导航"
           }
         }
       }
@@ -7358,6 +7409,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "保持程序坞图标简洁，不显示下载角标或进度条。"
+          }
+        }
+      }
+    },
+    "Keyboard Shortcuts": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keyboard Shortcuts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "键盘快捷键"
           }
         }
       }
@@ -8344,6 +8412,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "下移"
+          }
+        }
+      }
+    },
+    "Move Selection Down": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Selection Down"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向下移动选中项"
+          }
+        }
+      }
+    },
+    "Move Selection Up": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Selection Up"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向上移动选中项"
           }
         }
       }
@@ -9708,6 +9810,23 @@
         }
       }
     },
+    "Pause / Resume Selected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause / Resume Selected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂停 / 继续所选"
+          }
+        }
+      }
+    },
     "Pause All": {
       "extractionState": "manual",
       "localizations": {
@@ -10558,6 +10677,23 @@
         }
       }
     },
+    "Press Esc to close this window.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press Esc to close this window."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按 Esc 键关闭此窗口。"
+          }
+        }
+      }
+    },
     "Preview sanitized diagnostics and open a pre-filled GitHub issue.": {
       "extractionState": "manual",
       "localizations": {
@@ -11034,6 +11170,23 @@
         }
       }
     },
+    "Quick Pause / Resume Selected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Pause / Resume Selected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速暂停 / 继续所选"
+          }
+        }
+      }
+    },
     "Quick Suggestions": {
       "extractionState": "manual",
       "localizations": {
@@ -11047,6 +11200,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "快速建议"
+          }
+        }
+      }
+    },
+    "Quick reference for PurePT menu commands and keyboard navigation.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick reference for PurePT menu commands and keyboard navigation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速查看 PurePT 的菜单命令与键盘导航快捷键。"
           }
         }
       }
@@ -13176,6 +13346,23 @@
         }
       }
     },
+    "Show / Hide Inspector": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show / Hide Inspector"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示 / 隐藏检查器"
+          }
+        }
+      }
+    },
     "Show All Torrents": {
       "extractionState": "manual",
       "localizations": {
@@ -14026,6 +14213,23 @@
         }
       }
     },
+    "Toggle Turtle Mode (Alt-Speed)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle Turtle Mode (Alt-Speed)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换限速模式（乌龟模式）"
+          }
+        }
+      }
+    },
     "Toggle labels below or enter new comma-separated labels.": {
       "extractionState": "manual",
       "localizations": {
@@ -14073,6 +14277,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "种子"
+          }
+        }
+      }
+    },
+    "Torrent Actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Torrent Actions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "种子操作"
           }
         }
       }
@@ -14362,6 +14583,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tracker (%lld)"
+          }
+        }
+      }
+    },
+    "Transfer & Global Controls": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer & Global Controls"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输与全局控制"
           }
         }
       }
@@ -15382,6 +15620,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "版本 %@ 已是最新发布版本。"
+          }
+        }
+      }
+    },
+    "View & Layout": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View & Layout"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视图与布局"
           }
         }
       }

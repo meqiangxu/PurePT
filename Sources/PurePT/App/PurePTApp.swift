@@ -240,6 +240,14 @@ struct PurePTApp: App {
       }
 
       CommandGroup(replacing: .help) {
+        Button("Keyboard Shortcuts") {
+          appState.toggleKeyboardShortcutsSheet()
+        }
+        .keyboardShortcut("/", modifiers: .command)
+        .disabled(appState.isAnyModalSheetPresented && !appState.isKeyboardShortcutsPresented)
+
+        Divider()
+
         Button("Report a Bug...") {
           appState.openFeedbackSheet(kind: .bugReport)
         }
