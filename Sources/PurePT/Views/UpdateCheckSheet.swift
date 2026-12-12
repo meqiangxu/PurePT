@@ -16,7 +16,7 @@ struct UpdateCheckSheet: View {
       actionButtonsRow
     }
     .padding(20)
-    .frame(width: 480)
+    .frame(width: 500)
   }
 
   private var headerSection: some View {
@@ -118,7 +118,7 @@ struct UpdateCheckSheet: View {
 
     case .updateAvailable(let info):
       VStack(alignment: .leading, spacing: 8) {
-        HStack {
+        HStack(spacing: 8) {
           Text(info.releaseName)
             .font(.subheadline.weight(.semibold))
           Spacer()
@@ -127,6 +127,13 @@ struct UpdateCheckSheet: View {
               .font(.caption)
               .foregroundStyle(.secondary)
           }
+          Button {
+            openHTTPSURL(info.releasePageURL)
+          } label: {
+            Label("View Release Notes", systemImage: "arrow.up.right.square")
+              .font(.caption)
+          }
+          .buttonStyle(.link)
         }
 
         ScrollView {
@@ -182,19 +189,20 @@ struct UpdateCheckSheet: View {
         .keyboardShortcut(.cancelAction)
 
       case .updateAvailable(let info):
-        Button("View Release Notes") {
-          openHTTPSURL(info.releasePageURL)
+        Button("Skip This Version") {
+          appState.skipUpdateVersion(info.latestVersion)
+          dismiss()
         }
-        .buttonStyle(.bordered)
 
         Spacer()
 
-        Button("Later") {
+        Button("Remind Me Later") {
+          appState.remindAboutUpdateLater()
           dismiss()
         }
         .keyboardShortcut(.cancelAction)
 
-        Button("Download Update") {
+        Button("Download Release") {
           openHTTPSURL(info.downloadURL)
           dismiss()
         }

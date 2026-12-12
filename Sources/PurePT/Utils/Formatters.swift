@@ -293,4 +293,26 @@ enum Formatters {
     let years = max(1, days / 365)
     return "\(years)y ago"
   }
+
+  static func lastCheckedDescription(
+    _ date: Date?,
+    now: Date = Date(),
+    locale: String? = nil
+  ) -> String {
+    guard let date else {
+      return L10n.string("Last checked: Never", locale: locale)
+    }
+    if abs(now.timeIntervalSince(date)) < 60 {
+      return L10n.format(
+        "Last checked: %@",
+        locale: locale,
+        L10n.string("Just now", locale: locale)
+      )
+    }
+    let formatter = RelativeDateTimeFormatter()
+    formatter.unitsStyle = .full
+    formatter.locale = Locale(identifier: locale ?? L10n.currentLocale)
+    let relative = formatter.localizedString(for: date, relativeTo: now)
+    return L10n.format("Last checked: %@", locale: locale, relative)
+  }
 }

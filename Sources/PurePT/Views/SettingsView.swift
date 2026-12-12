@@ -1507,6 +1507,11 @@ private struct GeneralSettingsTab: View {
             )
             .font(.caption)
             .foregroundStyle(.secondary)
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+              Text(Formatters.lastCheckedDescription(appState.lastUpdateCheckAt, now: context.date))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
           }
           Spacer()
           Button("Check for Updates...") {
@@ -1515,6 +1520,29 @@ private struct GeneralSettingsTab: View {
           .buttonStyle(.bordered)
           .controlSize(.small)
           .disabled(appState.updateCheckState == .checking)
+        }
+
+        Toggle("Automatically check for updates", isOn: $state.autoCheckForUpdates)
+
+        Picker("Check Frequency", selection: $state.updateCheckFrequency) {
+          ForEach(UpdateCheckFrequency.allCases) { frequency in
+            Text(frequency.label).tag(frequency)
+          }
+        }
+        .disabled(!appState.autoCheckForUpdates)
+
+        if let skipped = appState.skippedUpdateVersion {
+          HStack {
+            Text(L10n.format("Skipped version: v%@", skipped))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            Spacer()
+            Button("Clear") {
+              appState.clearSkippedUpdateVersion()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+          }
         }
 
         HStack(alignment: .center, spacing: 8) {

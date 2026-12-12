@@ -480,3 +480,81 @@ enum AppVersionProvider: Sendable {
     return trimmed.isEmpty ? "1" : trimmed
   }
 }
+
+/// Frequency options for automatic background update checks.
+enum UpdateCheckFrequency: String, CaseIterable, Identifiable, Codable, Sendable {
+  case onLaunch
+  case daily
+  case weekly
+
+  var id: String { rawValue }
+
+  var interval: TimeInterval? {
+    switch self {
+    case .onLaunch:
+      return nil
+    case .daily:
+      return 86_400
+    case .weekly:
+      return 7 * 86_400
+    }
+  }
+
+  var label: String {
+    switch self {
+    case .onLaunch:
+      return L10n.string("On Launch")
+    case .daily:
+      return L10n.string("Daily")
+    case .weekly:
+      return L10n.string("Weekly")
+    }
+  }
+}
+
+/// Pure scheduling and suppression rules for background update checks.
+enum UpdateSchedulePolicy: Sendable {
+  static let defaultRemindLaterInterval: TimeInterval = 86_400
+  static let defaultLaunchCheckDelay: Duration = .seconds(5)
+  static let defaultPeriodicPollInterval: Duration = .seconds(3_600)
+
+  static func shouldRunBackgroundCheck(
+    autoCheckEnabled: Bool,
+    frequency: UpdateCheckFrequency,
+    lastCheckAt: Date?,
+    now: Date,
+    isLaunchCheck: Bool
+  ) -> Bool {
+    guard autoCheckEnabled else { return false }
+    guard let interval = frequency.interval else {
+      return isLaunchCheck
+    }
+    guard let lastCheckAt else { return true }
+    return now >= lastCheckAt.addingTimeInterval(interval)
+  }
+
+  static func normalizedVersionKey(_ raw: String?) -> String? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty
+    else {
+      return nil
+    }
+    return SemanticVersion(trimmed)?.description ?? trimmed
+  }
+
+  static func isUpdateSuppressed(
+    _ release: UpdateReleaseInfo,
+    skippedVersion: String?,
+    remindLaterUntil: Date?,
+    now: Date
+  ) -> Bool {
+    if let skipped = normalizedVersionKey(skippedVersion),
+      skipped == release.latestVersion.description
+    {
+      return true
+    }
+    if let remindLaterUntil, now < remindLaterUntil {
+      return true
+    }
+    return false
+  }
+}
