@@ -515,12 +515,17 @@ struct InspectorTreePieceMapAndTrackerTests {
 
     _ = try await client.getTorrents()
     let bulkCall = try #require(transport.calls.last)
+    #expect(!bulkCall.fields.contains("files"))
+    #expect(!bulkCall.fields.contains("fileStats"))
     #expect(!bulkCall.fields.contains("pieces"))
     #expect(!bulkCall.fields.contains("pieceCount"))
     #expect(!bulkCall.fields.contains("pieceSize"))
 
-    let detailed = try await client.getTorrents(ids: [1], includePeers: true, includePieces: true)
+    let detailed = try await client.getTorrents(
+      ids: [1], includeFiles: true, includePeers: true, includePieces: true)
     let pieceCall = try #require(transport.calls.last)
+    #expect(pieceCall.fields.contains("files"))
+    #expect(pieceCall.fields.contains("fileStats"))
     #expect(pieceCall.fields.contains("peers"))
     #expect(pieceCall.fields.contains("pieces"))
     #expect(pieceCall.fields.contains("pieceCount"))

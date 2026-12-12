@@ -771,6 +771,14 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
   }
 
   func withPeers(_ newPeers: [TorrentPeer]) -> Torrent {
+    withInspectorDetails(files: files, fileStats: fileStats, peers: newPeers)
+  }
+
+  func withInspectorDetails(
+    files newFiles: [TorrentFile],
+    fileStats newFileStats: [TorrentFileStat],
+    peers newPeers: [TorrentPeer]
+  ) -> Torrent {
     Torrent(
       id: id,
       name: name,
@@ -789,8 +797,8 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
       downloadDir: downloadDir,
       addedDate: addedDate,
       trackerStats: trackerStats,
-      files: files,
-      fileStats: fileStats,
+      files: newFiles,
+      fileStats: newFileStats,
       labels: labels,
       hashString: hashString,
       isPrivate: isPrivate,

@@ -142,6 +142,12 @@ private struct ServersSettingsTab: View {
             Section("Authentication (Optional)") {
               TextField("Username", text: $draftProfile.username)
               SecureField("Password", text: $draftProfile.password)
+              Label(
+                "Password is stored securely in macOS Keychain, never in UserDefaults.",
+                systemImage: "key.fill"
+              )
+              .font(.caption)
+              .foregroundStyle(.secondary)
             }
           }
           .formStyle(.grouped)
@@ -1299,6 +1305,39 @@ private struct GeneralSettingsTab: View {
 
       Section("Safety") {
         Toggle("Confirm before removing torrents", isOn: $state.confirmBeforeDelete)
+      }
+
+      Section("Startup & Setup") {
+        Toggle(
+          "Launch PurePT at Login",
+          isOn: Binding(
+            get: { appState.isLaunchAtLoginEnabled },
+            set: { enabled in appState.setLaunchAtLogin(enabled) }
+          )
+        )
+        .disabled(appState.launchAtLoginStatus == .unavailable)
+
+        Text(appState.launchAtLoginStatus.summary)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+
+        if appState.launchAtLoginStatus == .requiresApproval {
+          Button("Open Login Items Settings") {
+            appState.openSystemSettingsLoginItems()
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+
+        HStack {
+          Text("Onboarding")
+          Spacer()
+          Button("Run Setup Wizard...") {
+            appState.openOnboardingWizard()
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
       }
 
       Section("Watch Folder") {

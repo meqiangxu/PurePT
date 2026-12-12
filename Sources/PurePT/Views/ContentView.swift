@@ -171,6 +171,15 @@ struct ContentView: View {
       handleFileDrop(providers: providers)
     }
     .sheet(
+      isPresented: $state.isOnboardingPresented,
+      onDismiss: {
+        appState.dismissOnboarding()
+      }
+    ) {
+      OnboardingWizardView()
+        .environment(appState)
+    }
+    .sheet(
       isPresented: $state.isAddTorrentSheetPresented,
       onDismiss: {
         Task { @MainActor in

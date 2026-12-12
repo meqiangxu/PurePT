@@ -1,0 +1,812 @@
+import AppKit
+import SwiftUI
+
+struct OnboardingWizardView: View {
+  @Environment(AppState.self) private var appState
+
+  private enum Step: Int, CaseIterable {
+    case serverSetup = 1
+    case safetyAndFolder = 2
+
+    var title: String {
+      switch self {
+      case .serverSetup: return "Server Setup"
+      case .safetyAndFolder: return "PT Safety & Save Folder"
+      }
+    }
+  }
+
+  private enum SetupMode: String, CaseIterable, Identifiable {
+    case local = "Local Mac Setup"
+    case remote = "Remote NAS / Seedbox"
+
+    var id: String { rawValue }
+  }
+
+  @State private var currentStep: Step = .serverSetup
+  @State private var setupMode: SetupMode = .local
+
+  @State private var localPortText: String = "9091"
+  @State private var localUsername: String = ""
+  @State private var localPassword: String = ""
+  @State private var showLocalAdvanced: Bool = false
+
+  @State private var remoteName: String = "Remote Seedbox"
+  @State private var remoteHost: String = ""
+  @State private var remotePortText: String = "9091"
+  @State private var remoteRPCPath: String = "/transmission/rpc"
+  @State private var remoteUseHTTPS: Bool = false
+  @State private var remoteUsername: String = ""
+  @State private var remotePassword: String = ""
+
+  @State private var isTestingConnection: Bool = false
+  @State private var testedSessionConfig: SessionConfig?
+  @State private var connectionErrorMessage: String?
+
+  @State private var ptSafeMode: Bool = true
+  @State private var downloadDir: String = ""
+  @State private var freeSpaceBytes: Int64?
+  @State private var launchAtLogin: Bool = false
+  @State private var isEnforcingPTSafeMode: Bool = false
+  @State private var isFinishing: Bool = false
+  @State private var didCopyInstallCommand: Bool = false
+
+  var body: some View {
+    VStack(spacing: 0) {
+      headerView
+      Divider()
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 18) {
+          switch currentStep {
+          case .serverSetup:
+            step1Content
+          case .safetyAndFolder:
+            step2Content
+          }
+        }
+        .padding(20)
+      }
+
+      Divider()
+      footerView
+    }
+    .frame(width: 580)
+    .frame(minHeight: 460, maxHeight: 620)
+    .onAppear {
+      initializeFromAppState()
+    }
+  }
+
+  // MARK: - Header & Progress
+
+  private var headerView: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(spacing: 12) {
+        Image(systemName: "shield.checkered")
+          .font(.system(size: 26, weight: .semibold))
+          .foregroundStyle(.tint)
+
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Welcome to PurePT")
+            .font(.title3.weight(.semibold))
+          Text("Private-tracker-safe Transmission client for macOS")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+      }
+
+      HStack(spacing: 10) {
+        ForEach(Step.allCases, id: \.rawValue) { step in
+          let isActive = currentStep == step
+          let isCompleted = currentStep.rawValue > step.rawValue
+          HStack(spacing: 6) {
+            ZStack {
+              Circle()
+                .fill(isActive || isCompleted ? Color.accentColor : Color.secondary.opacity(0.2))
+                .frame(width: 20, height: 20)
+              if isCompleted {
+                Image(systemName: "checkmark")
+                  .font(.system(size: 10, weight: .bold))
+                  .foregroundStyle(.white)
+              } else {
+                Text("\(step.rawValue)")
+                  .font(.caption2.weight(.bold))
+                  .foregroundStyle(isActive ? .white : .secondary)
+              }
+            }
+            Text(step.title)
+              .font(.caption.weight(isActive ? .semibold : .regular))
+              .foregroundStyle(isActive ? .primary : .secondary)
+          }
+          if step != Step.allCases.last {
+            Rectangle()
+              .fill(Color.secondary.opacity(0.25))
+              .frame(height: 1)
+          }
+        }
+      }
+    }
+    .padding(.horizontal, 20)
+    .padding(.vertical, 16)
+    .background(.bar)
+  }
+
+  // MARK: - Step 1: Server Setup
+
+  private var step1Content: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text("Choose how you connect to Transmission:")
+        .font(.headline)
+
+      HStack(spacing: 12) {
+        modeCard(
+          mode: .local,
+          icon: "desktopmac",
+          title: "Local Mac Setup",
+          subtitle: "Connect to transmission-daemon running on this Mac (127.0.0.1)."
+        )
+        modeCard(
+          mode: .remote,
+          icon: "server.rack",
+          title: "Remote NAS / Seedbox",
+          subtitle: "Connect over LAN, Tailscale, or HTTPS to a remote daemon."
+        )
+      }
+
+      if setupMode == .local {
+        localSetupSection
+      } else {
+        remoteSetupSection
+      }
+
+      connectionStatusBanner
+    }
+  }
+
+  private func modeCard(
+    mode: SetupMode,
+    icon: String,
+    title: String,
+    subtitle: String
+  ) -> some View {
+    let isSelected = setupMode == mode
+    return Button {
+      setupMode = mode
+      testedSessionConfig = nil
+      connectionErrorMessage = nil
+    } label: {
+      VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          Image(systemName: icon)
+            .font(.title3)
+            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+          Spacer()
+          if isSelected {
+            Image(systemName: "checkmark.circle.fill")
+              .foregroundStyle(Color.accentColor)
+          }
+        }
+        Text(title)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(.primary)
+        Text(subtitle)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(12)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        RoundedRectangle(cornerRadius: 10)
+          .fill(
+            isSelected
+              ? Color.accentColor.opacity(0.08)
+              : Color(nsColor: .controlBackgroundColor)
+          )
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 10)
+          .stroke(
+            isSelected ? Color.accentColor : Color.secondary.opacity(0.25),
+            lineWidth: isSelected ? 1.5 : 1
+          )
+      )
+    }
+    .buttonStyle(.plain)
+  }
+
+  private var localSetupSection: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text("Local Daemon Status")
+          .font(.subheadline.weight(.semibold))
+        Spacer()
+        localDaemonBadge
+      }
+
+      switch appState.localDaemonStatus {
+      case .running:
+        Text("transmission-daemon is running on this Mac and ready to connect.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      case .installedNotRunning:
+        HStack(spacing: 10) {
+          Text("Installed via Homebrew, currently stopped.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button {
+            Task {
+              await appState.startLocalDaemonViaBrew()
+              if case .running = appState.localDaemonStatus {
+                await runConnectionTest()
+              }
+            }
+          } label: {
+            if appState.isStartingLocalDaemon {
+              ProgressView()
+                .controlSize(.small)
+            } else {
+              Label("Start Local Daemon", systemImage: "play.fill")
+            }
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+          .disabled(appState.isStartingLocalDaemon)
+        }
+      case .notInstalled, .unknown:
+        VStack(alignment: .leading, spacing: 8) {
+          Text(
+            "Install Transmission daemon via Homebrew, or skip and install later:"
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+
+          HStack(spacing: 8) {
+            Text(DaemonManager.installCommand)
+              .font(.system(size: 11.5, design: .monospaced))
+              .textSelection(.enabled)
+              .padding(.horizontal, 8)
+              .padding(.vertical, 6)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(Color(nsColor: .textBackgroundColor))
+              .clipShape(RoundedRectangle(cornerRadius: 6))
+
+            Button(didCopyInstallCommand ? "Copied" : "Copy") {
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(DaemonManager.installCommand, forType: .string)
+              didCopyInstallCommand = true
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Button("Recheck") {
+              Task {
+                await appState.checkLocalDaemonStatus()
+                if case .running = appState.localDaemonStatus {
+                  await runConnectionTest()
+                }
+              }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+        }
+      }
+
+      DisclosureGroup("Custom Local Port & Credentials", isExpanded: $showLocalAdvanced) {
+        VStack(alignment: .leading, spacing: 8) {
+          HStack {
+            Text("Port")
+              .frame(width: 90, alignment: .leading)
+            TextField("9091", text: $localPortText)
+              .textFieldStyle(.roundedBorder)
+              .frame(width: 100)
+          }
+          HStack {
+            Text("Username")
+              .frame(width: 90, alignment: .leading)
+            TextField("Optional", text: $localUsername)
+              .textFieldStyle(.roundedBorder)
+          }
+          HStack {
+            Text("Password")
+              .frame(width: 90, alignment: .leading)
+            SecureField("Optional (saved in Keychain)", text: $localPassword)
+              .textFieldStyle(.roundedBorder)
+          }
+        }
+        .padding(.top, 6)
+      }
+      .font(.caption)
+
+      HStack {
+        Spacer()
+        Button {
+          Task { await runConnectionTest() }
+        } label: {
+          if isTestingConnection {
+            ProgressView()
+              .controlSize(.small)
+          } else {
+            Label("Test Connection", systemImage: "bolt.horizontal")
+          }
+        }
+        .buttonStyle(.bordered)
+        .disabled(isTestingConnection)
+      }
+    }
+    .padding(14)
+    .background(Color(nsColor: .controlBackgroundColor))
+    .clipShape(RoundedRectangle(cornerRadius: 10))
+  }
+
+  private var localDaemonBadge: some View {
+    let (label, color): (String, Color) = {
+      switch appState.localDaemonStatus {
+      case .running: return ("Running", .green)
+      case .installedNotRunning: return ("Installed (Stopped)", .orange)
+      case .notInstalled: return ("Not Installed", .secondary)
+      case .unknown: return ("Checking...", .secondary)
+      }
+    }()
+
+    return HStack(spacing: 5) {
+      Circle()
+        .fill(color)
+        .frame(width: 7, height: 7)
+      Text(label)
+        .font(.caption.weight(.medium))
+        .foregroundStyle(color)
+    }
+  }
+
+  private var remoteSetupSection: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+        GridRow {
+          Text("Profile Name")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          TextField("Remote Seedbox", text: $remoteName)
+            .textFieldStyle(.roundedBorder)
+        }
+        GridRow {
+          Text("Host")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          HStack(spacing: 8) {
+            TextField("192.168.1.100 or nas.local", text: $remoteHost)
+              .textFieldStyle(.roundedBorder)
+            Text("Port")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            TextField("9091", text: $remotePortText)
+              .textFieldStyle(.roundedBorder)
+              .frame(width: 70)
+          }
+        }
+        GridRow {
+          Text("RPC Path")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          HStack(spacing: 12) {
+            TextField("/transmission/rpc", text: $remoteRPCPath)
+              .textFieldStyle(.roundedBorder)
+            Toggle("Use HTTPS", isOn: $remoteUseHTTPS)
+              .toggleStyle(.checkbox)
+          }
+        }
+        GridRow {
+          Text("Username")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          TextField("Optional", text: $remoteUsername)
+            .textFieldStyle(.roundedBorder)
+        }
+        GridRow {
+          Text("Password")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          SecureField("Stored securely in macOS Keychain", text: $remotePassword)
+            .textFieldStyle(.roundedBorder)
+        }
+      }
+
+      HStack {
+        Label("Credentials are stored in macOS Keychain", systemImage: "key.fill")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button {
+          Task { await runConnectionTest() }
+        } label: {
+          if isTestingConnection {
+            ProgressView()
+              .controlSize(.small)
+          } else {
+            Label("Test Connection", systemImage: "bolt.horizontal")
+          }
+        }
+        .buttonStyle(.bordered)
+        .disabled(isTestingConnection || remoteHostTrimmed.isEmpty)
+      }
+    }
+    .padding(14)
+    .background(Color(nsColor: .controlBackgroundColor))
+    .clipShape(RoundedRectangle(cornerRadius: 10))
+  }
+
+  @ViewBuilder private var connectionStatusBanner: some View {
+    if let config = testedSessionConfig {
+      HStack(spacing: 8) {
+        Image(systemName: "checkmark.circle.fill")
+          .foregroundStyle(.green)
+        VStack(alignment: .leading, spacing: 2) {
+          let versionLabel = config.version.isEmpty ? "Daemon" : config.version
+          Text("Connected to Transmission \(versionLabel)")
+            .font(.caption.weight(.semibold))
+          Text(
+            config.isPTSafe
+              ? "PT Safe Mode verified (DHT, PEX, and LPD are disabled)."
+              : "Warning: \(config.unsafeProtocols.joined(separator: ", ")) currently enabled. "
+                + "You can enforce PT Safe Mode in the next step."
+          )
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+        }
+      }
+      .padding(10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.green.opacity(0.08))
+      .clipShape(RoundedRectangle(cornerRadius: 8))
+    } else if let error = connectionErrorMessage {
+      HStack(spacing: 8) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Connection check failed")
+            .font(.caption.weight(.semibold))
+          Text(error)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+      }
+      .padding(10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.orange.opacity(0.08))
+      .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+  }
+
+  // MARK: - Step 2: PT Safe Mode, Save Folder, Launch at Login
+
+  private var step2Content: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      ptSafeModeCard
+      saveFolderCard
+      startupCard
+    }
+  }
+
+  private var ptSafeModeCard: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Toggle(isOn: $ptSafeMode) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("PT Safe Mode (Recommended)")
+            .font(.subheadline.weight(.semibold))
+          Text("Keeps DHT, PEX, and Local Peer Discovery (LPD) disabled to protect PT accounts.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
+
+      if let config = testedSessionConfig {
+        HStack(spacing: 12) {
+          protocolBadge("DHT", disabled: !config.dhtEnabled)
+          protocolBadge("PEX", disabled: !config.pexEnabled)
+          protocolBadge("LPD", disabled: !config.lpdEnabled)
+          Spacer()
+          if !config.isPTSafe && ptSafeMode {
+            Button {
+              Task { await enforcePTSafeModeNow() }
+            } label: {
+              if isEnforcingPTSafeMode {
+                ProgressView().controlSize(.small)
+              } else {
+                Text("Enforce PT Safe Mode Now")
+              }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(isEnforcingPTSafeMode)
+          }
+        }
+      } else {
+        Text("Daemon is currently offline — PT Safe Mode will be enforced on first connect.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .padding(14)
+    .background(Color(nsColor: .controlBackgroundColor))
+    .clipShape(RoundedRectangle(cornerRadius: 10))
+  }
+
+  private func protocolBadge(_ name: String, disabled: Bool) -> some View {
+    HStack(spacing: 4) {
+      Image(systemName: disabled ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+        .foregroundStyle(disabled ? .green : .orange)
+        .font(.caption2)
+      Text("\(name): \(disabled ? "Off" : "On")")
+        .font(.caption2.weight(.medium))
+        .foregroundStyle(disabled ? Color.primary : Color.orange)
+    }
+    .padding(.horizontal, 8)
+    .padding(.vertical, 4)
+    .background(Color(nsColor: .windowBackgroundColor))
+    .clipShape(Capsule())
+  }
+
+  private var saveFolderCard: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Default Save Folder")
+        .font(.subheadline.weight(.semibold))
+
+      HStack(spacing: 8) {
+        TextField("/path/to/downloads", text: $downloadDir)
+          .textFieldStyle(.roundedBorder)
+          .font(.system(size: 12, design: .monospaced))
+
+        if setupMode == .local {
+          Button("Browse...") {
+            chooseLocalFolder()
+          }
+          .buttonStyle(.bordered)
+        }
+      }
+
+      if let freeSpaceBytes {
+        Text("Available disk space: \(Formatters.bytes(freeSpaceBytes))")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .padding(14)
+    .background(Color(nsColor: .controlBackgroundColor))
+    .clipShape(RoundedRectangle(cornerRadius: 10))
+  }
+
+  private var startupCard: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Toggle("Launch PurePT at Login", isOn: $launchAtLogin)
+        .disabled(appState.launchAtLoginStatus == .unavailable)
+
+      HStack {
+        Text(appState.launchAtLoginStatus.summary)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        Spacer()
+        if appState.launchAtLoginStatus == .requiresApproval {
+          Button("Open Login Items Settings") {
+            appState.openSystemSettingsLoginItems()
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+      }
+    }
+    .padding(14)
+    .background(Color(nsColor: .controlBackgroundColor))
+    .clipShape(RoundedRectangle(cornerRadius: 10))
+  }
+
+  // MARK: - Footer
+
+  private var footerView: some View {
+    HStack {
+      if currentStep == .serverSetup {
+        Button("Skip Setup") {
+          appState.dismissOnboarding()
+        }
+        .buttonStyle(.bordered)
+
+        Spacer()
+
+        Button("Continue") {
+          Task { await continueToStep2() }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(isTestingConnection || (setupMode == .remote && remoteHostTrimmed.isEmpty))
+      } else {
+        Button("Back") {
+          currentStep = .serverSetup
+        }
+        .buttonStyle(.bordered)
+        .disabled(isFinishing)
+
+        Spacer()
+
+        Button {
+          Task { await finishSetup() }
+        } label: {
+          if isFinishing {
+            ProgressView()
+              .controlSize(.small)
+          } else {
+            Text("Finish Setup")
+          }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(isFinishing)
+      }
+    }
+    .padding(.horizontal, 20)
+    .padding(.vertical, 14)
+    .background(.bar)
+  }
+
+  // MARK: - Helpers & Actions
+
+  private var remoteHostTrimmed: String {
+    remoteHost.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private func buildDraftProfile() -> ServerProfile {
+    if setupMode == .local {
+      let port = Int(localPortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 9091
+      let defaultDownloads = ServerProfile.defaultLocal.downloadDirPresets
+      return ServerProfile(
+        name: "Local Mac",
+        host: "127.0.0.1",
+        port: (1...65535).contains(port) ? port : 9091,
+        rpcPath: "/transmission/rpc",
+        useHTTPS: false,
+        username: localUsername.trimmingCharacters(in: .whitespacesAndNewlines),
+        password: localPassword,
+        downloadDirPresets: defaultDownloads
+      )
+    }
+
+    let port = Int(remotePortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 9091
+    let trimmedName = remoteName.trimmingCharacters(in: .whitespacesAndNewlines)
+    return ServerProfile(
+      name: trimmedName.isEmpty ? remoteHostTrimmed : trimmedName,
+      host: remoteHostTrimmed,
+      port: (1...65535).contains(port) ? port : 9091,
+      rpcPath: remoteRPCPath.trimmingCharacters(in: .whitespacesAndNewlines),
+      useHTTPS: remoteUseHTTPS,
+      username: remoteUsername.trimmingCharacters(in: .whitespacesAndNewlines),
+      password: remotePassword,
+      downloadDirPresets: []
+    )
+  }
+
+  private func initializeFromAppState() {
+    appState.refreshLaunchAtLoginStatus()
+    launchAtLogin = appState.isLaunchAtLoginEnabled
+    ptSafeMode = appState.ptSafeModeEnabled
+
+    let profile = appState.selectedProfile
+    if profile.isLocal {
+      setupMode = .local
+      localPortText = "\(profile.port)"
+      localUsername = profile.username
+      localPassword = profile.password
+      downloadDir =
+        profile.downloadDirPresets.first
+        ?? ServerProfile.defaultLocal.downloadDirPresets.first
+        ?? ""
+    } else {
+      setupMode = .remote
+      remoteName = profile.name
+      remoteHost = profile.host
+      remotePortText = "\(profile.port)"
+      remoteRPCPath = profile.rpcPath
+      remoteUseHTTPS = profile.useHTTPS
+      remoteUsername = profile.username
+      remotePassword = profile.password
+      downloadDir = profile.downloadDirPresets.first ?? ""
+    }
+
+    if setupMode == .local {
+      Task {
+        await appState.checkLocalDaemonStatus()
+        if case .running = appState.localDaemonStatus {
+          await runConnectionTest()
+        }
+      }
+    }
+  }
+
+  private func runConnectionTest() async {
+    isTestingConnection = true
+    connectionErrorMessage = nil
+    defer { isTestingConnection = false }
+
+    let profile = buildDraftProfile()
+    let result = await appState.testConnection(for: profile)
+    switch result {
+    case .success(let config):
+      testedSessionConfig = config
+      if !config.downloadDir.isEmpty {
+        downloadDir = config.downloadDir
+      }
+      await refreshFreeSpace(for: profile, path: downloadDir)
+    case .failure(let error):
+      testedSessionConfig = nil
+      connectionErrorMessage = error.errorDescription ?? error.localizedDescription
+    }
+  }
+
+  private func continueToStep2() async {
+    let draft = buildDraftProfile()
+    if testedSessionConfig == nil {
+      await runConnectionTest()
+    }
+    appState.applyOnboardingServerProfile(draft, isRemote: setupMode == .remote)
+    if downloadDir.isEmpty {
+      downloadDir =
+        testedSessionConfig?.downloadDir
+        ?? (setupMode == .local ? (ServerProfile.defaultLocal.downloadDirPresets.first ?? "") : "")
+    }
+    currentStep = .safetyAndFolder
+  }
+
+  private func enforcePTSafeModeNow() async {
+    isEnforcingPTSafeMode = true
+    defer { isEnforcingPTSafeMode = false }
+
+    let profile = buildDraftProfile()
+    switch await appState.enforcePTSafeMode(for: profile) {
+    case .success(let config):
+      testedSessionConfig = config
+      connectionErrorMessage = nil
+    case .failure(let error):
+      connectionErrorMessage = error.errorDescription ?? error.localizedDescription
+    }
+  }
+
+  private func refreshFreeSpace(for profile: ServerProfile, path: String) async {
+    let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      freeSpaceBytes = nil
+      return
+    }
+    switch await appState.fetchFreeSpace(for: profile, path: trimmed) {
+    case .success(let result):
+      freeSpaceBytes = result.sizeBytes
+    case .failure:
+      freeSpaceBytes = nil
+    }
+  }
+
+  private func chooseLocalFolder() {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.canCreateDirectories = true
+    panel.allowsMultipleSelection = false
+    if !downloadDir.isEmpty {
+      panel.directoryURL = URL(fileURLWithPath: downloadDir)
+    }
+    if panel.runModal() == .OK, let url = panel.url {
+      downloadDir = url.path
+      let profile = buildDraftProfile()
+      Task { await refreshFreeSpace(for: profile, path: url.path) }
+    }
+  }
+
+  private func finishSetup() async {
+    isFinishing = true
+    defer { isFinishing = false }
+
+    _ = await appState.applyOnboardingStep2(
+      ptSafeMode: ptSafeMode,
+      downloadDir: downloadDir,
+      launchAtLogin: launchAtLogin
+    )
+  }
+}

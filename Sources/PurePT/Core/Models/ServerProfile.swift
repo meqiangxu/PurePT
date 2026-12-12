@@ -11,6 +11,21 @@ struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
   var password: String
   var downloadDirPresets: [String]
 
+  enum CodingKeys: String, CodingKey {
+    case id
+    case name
+    case host
+    case port
+    case rpcPath
+    case useHTTPS
+    case username
+    case downloadDirPresets
+  }
+
+  private enum LegacyCodingKeys: String, CodingKey {
+    case password
+  }
+
   init(
     id: UUID = UUID(),
     name: String,
@@ -31,6 +46,33 @@ struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     self.username = username
     self.password = password
     self.downloadDirPresets = downloadDirPresets
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let legacyContainer = try decoder.container(keyedBy: LegacyCodingKeys.self)
+    id = try container.decode(UUID.self, forKey: .id)
+    name = try container.decode(String.self, forKey: .name)
+    host = try container.decode(String.self, forKey: .host)
+    port = try container.decode(Int.self, forKey: .port)
+    rpcPath = try container.decode(String.self, forKey: .rpcPath)
+    useHTTPS = try container.decode(Bool.self, forKey: .useHTTPS)
+    username = try container.decode(String.self, forKey: .username)
+    password = try legacyContainer.decodeIfPresent(String.self, forKey: .password) ?? ""
+    downloadDirPresets =
+      try container.decodeIfPresent([String].self, forKey: .downloadDirPresets) ?? []
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(id, forKey: .id)
+    try container.encode(name, forKey: .name)
+    try container.encode(host, forKey: .host)
+    try container.encode(port, forKey: .port)
+    try container.encode(rpcPath, forKey: .rpcPath)
+    try container.encode(useHTTPS, forKey: .useHTTPS)
+    try container.encode(username, forKey: .username)
+    try container.encode(downloadDirPresets, forKey: .downloadDirPresets)
   }
 
   var isLocal: Bool {

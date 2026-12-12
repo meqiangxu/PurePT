@@ -287,9 +287,14 @@ final class AppState {
   var sessionConfig: SessionConfig?
   var portReachability: PortReachability = .unknown
   var lastPortTestedAt: Date?
+  var selectedTorrentFiles: [TorrentFile] = []
+  var selectedTorrentFileStats: [TorrentFileStat] = []
+  private(set) var selectedTorrentFilesID: Int?
+  var isLoadingSelectedTorrentFiles: Bool = false
   var selectedTorrentPeers: [TorrentPeer] = []
   var selectedTorrentPieceMap: TorrentPieceMap?
   var isLoadingSelectedTorrentPieceMap: Bool = false
+  private(set) var currentBackoffDelay: TimeInterval?
   var localDaemonStatus: DaemonManager.LocalDaemonStatus = .unknown
   var isStartingLocalDaemon: Bool = false
   var isRefreshing: Bool = false
@@ -329,6 +334,10 @@ final class AppState {
       let oldSingleID = oldValue.count == 1 ? oldValue.first : nil
       let newSingleID = selectedTorrentIDs.count == 1 ? selectedTorrentIDs.first : nil
       if oldSingleID != newSingleID {
+        selectedTorrentFiles = []
+        selectedTorrentFileStats = []
+        selectedTorrentFilesID = nil
+        isLoadingSelectedTorrentFiles = false
         selectedTorrentPeers = []
         selectedTorrentPieceMap = nil
         isLoadingSelectedTorrentPieceMap = false
@@ -397,6 +406,14 @@ final class AppState {
       }
     }
   }
+  var isOnboardingPresented: Bool = false
+  var hasCompletedOnboarding: Bool {
+    didSet {
+      userDefaults.set(hasCompletedOnboarding, forKey: Keys.hasCompletedOnboarding)
+    }
+  }
+  private(set) var launchAtLoginStatus: LaunchAtLoginStatus = .unavailable
+  var isLaunchAtLoginEnabled: Bool { launchAtLoginStatus.isEnabled }
   var isAddTorrentSheetPresented: Bool = false
   var pendingTorrentFileURL: URL?
   var pendingTorrentFromWatchFolder: Bool = false
@@ -428,8 +445,13 @@ final class AppState {
   var isAppActive: Bool = true
 
   // MARK: - Private Infrastructure
+  static let fullResyncIntervalTicks: Int = 20
+
   private let client: TransmissionRPCClient
   private let userDefaults: UserDefaults
+  private let credentialStore: any CredentialStoring
+  private let launchAtLoginService: any LaunchAtLoginManaging
+  private let rpcTransport: (any RPCTransport)?
   private let watchFolderMonitor: WatchFolderMonitor
   private let notificationDeliverer: any UserNotificationDelivering
   private let dockTileUpdater: any DockTileUpdating
@@ -442,6 +464,11 @@ final class AppState {
   private var connectionEpoch: Int = 0
   private var sessionConfigGeneration: Int = 0
   private var pollTickCount: Int = 0
+  private var hasCompletedFullTorrentSync: Bool = false
+  private var deltaTicksSinceFullSync: Int = 0
+  private var pollingBackoff = PollingBackoffPolicy()
+  private var pendingCredentialMigrationIDs: Set<UUID> = []
+  private var failedCredentialLoadIDs: Set<UUID> = []
   private var portTestGeneration: Int = 0
   private var lastTestedPeerPort: Int?
   private var nonTestingPortReachability: PortReachability = .unknown
@@ -473,6 +500,7 @@ final class AppState {
     static let cardDensity = "PurePT.cardDensity"
     static let dockBadgeMode = "PurePT.dockBadgeMode"
     static let tableColumnCustomization = "PurePT.tableColumnCustomization"
+    static let hasCompletedOnboarding = "PurePT.hasCompletedOnboarding"
   }
 
   init(
@@ -483,6 +511,8 @@ final class AppState {
     autoStartPolling: Bool = true,
     notificationDeliverer: any UserNotificationDelivering = SystemNotificationDeliverer(),
     dockTileUpdater: (any DockTileUpdating)? = nil,
+    credentialStore: (any CredentialStoring)? = nil,
+    launchAtLoginService: (any LaunchAtLoginManaging)? = nil,
     appearanceApplier: (any AppAppearanceApplying)? = nil,
     watchFolderMonitor: WatchFolderMonitor = WatchFolderMonitor(),
     trashFileHandler: @escaping @Sendable (URL) throws -> Void = { url in
@@ -491,22 +521,47 @@ final class AppState {
     nowProvider: @escaping @Sendable () -> Date = Date.init
   ) {
     self.userDefaults = userDefaults
+    self.rpcTransport = transport
     self.notificationDeliverer = notificationDeliverer
     self.dockTileUpdater =
       dockTileUpdater ?? (autoStartPolling ? SystemDockTileController() : NoopDockTileUpdater())
+    let resolvedCredentialStore =
+      credentialStore ?? (autoStartPolling ? KeychainCredentialStore() : InMemoryCredentialStore())
+    self.credentialStore = resolvedCredentialStore
+    let resolvedLaunchService =
+      launchAtLoginService
+      ?? (autoStartPolling ? SystemLaunchAtLoginService() : NoopLaunchAtLoginService())
+    self.launchAtLoginService = resolvedLaunchService
     self.appearanceApplier =
       appearanceApplier
       ?? (autoStartPolling ? SystemAppearanceController() : NoopAppearanceApplier())
     self.watchFolderMonitor = watchFolderMonitor
     self.trashFileHandler = trashFileHandler
     self.nowProvider = nowProvider
-    let loadedProfiles =
-      if let profiles, !profiles.isEmpty {
-        profiles
-      } else {
-        Self.loadProfiles(from: userDefaults)
-      }
+    let loadedProfiles: [ServerProfile]
+    let pendingMigrations: Set<UUID>
+    let failedLoads: Set<UUID>
+    if let profiles, !profiles.isEmpty {
+      loadedProfiles = profiles
+      pendingMigrations = []
+      failedLoads = []
+    } else {
+      let result = Self.loadProfiles(
+        from: userDefaults,
+        credentialStore: resolvedCredentialStore
+      )
+      loadedProfiles = result.profiles
+      pendingMigrations = result.pendingMigrationIDs
+      failedLoads = result.failedLoadIDs
+    }
+    self.pendingCredentialMigrationIDs = pendingMigrations
+    self.failedCredentialLoadIDs = failedLoads
     self.profiles = loadedProfiles
+
+    let shouldPresentOnboarding = Self.shouldPresentOnboardingOnLaunch(userDefaults: userDefaults)
+    self.hasCompletedOnboarding = !shouldPresentOnboarding
+    self.isOnboardingPresented = autoStartPolling && shouldPresentOnboarding
+    self.launchAtLoginStatus = resolvedLaunchService.status
 
     let savedID =
       selectedProfileID
@@ -572,11 +627,25 @@ final class AppState {
       self.client = TransmissionRPCClient(profile: activeProfile)
     }
 
+    if !pendingMigrations.isEmpty {
+      showNotice(
+        "Could not migrate RPC password to Keychain; preserving legacy credential until "
+          + "Keychain is accessible.",
+        style: .error
+      )
+    } else if !failedLoads.isEmpty {
+      showNotice(
+        "Could not read RPC password from Keychain. Re-enter password or check Keychain access.",
+        style: .error
+      )
+    }
     syncAppearance()
 
     if autoStartPolling {
       installApplicationLifecycleObservers()
-      startPolling()
+      if !isOnboardingPresented {
+        startPolling()
+      }
       reconcileWatchFolderMonitor(forceRestart: true)
       Task {
         await checkLocalDaemonStatus()
@@ -649,14 +718,25 @@ final class AppState {
       base = nil
     }
     guard let base else { return nil }
-    if !selectedTorrentPeers.isEmpty && base.peers.isEmpty {
-      return base.withPeers(selectedTorrentPeers)
+    let hasCachedFiles = selectedTorrentFilesID == base.id && !selectedTorrentFiles.isEmpty
+    let resolvedFiles = hasCachedFiles && base.files.isEmpty ? selectedTorrentFiles : base.files
+    let resolvedFileStats =
+      hasCachedFiles && base.fileStats.isEmpty ? selectedTorrentFileStats : base.fileStats
+    let resolvedPeers =
+      !selectedTorrentPeers.isEmpty && base.peers.isEmpty ? selectedTorrentPeers : base.peers
+    if hasCachedFiles || (!selectedTorrentPeers.isEmpty && base.peers.isEmpty) {
+      return base.withInspectorDetails(
+        files: resolvedFiles,
+        fileStats: resolvedFileStats,
+        peers: resolvedPeers
+      )
     }
     return base
   }
 
   var isAnyModalSheetPresented: Bool {
-    isAddTorrentSheetPresented
+    isOnboardingPresented
+      || isAddTorrentSheetPresented
       || pendingRemoval != nil
       || pendingPauseConfirmation != nil
       || isLabelEditorPresented
@@ -1064,10 +1144,10 @@ final class AppState {
     pollingTask?.cancel()
     pollingTask = Task { [weak self] in
       guard let self else { return }
-      await self.refresh(forceSessionFetch: true)
+      await self.refresh(forceSessionFetch: true, forceFullSync: true)
 
       while !Task.isCancelled {
-        let sleepDuration = max(0.5, self.pollingInterval)
+        let sleepDuration = self.pollingBackoff.nextDelay(baseInterval: self.pollingInterval)
         try? await Task.sleep(nanoseconds: UInt64(sleepDuration * 1_000_000_000))
         if Task.isCancelled { break }
         if self.pausePollingInBackground && !self.isAppActive {
@@ -1085,38 +1165,76 @@ final class AppState {
   }
 
   func refreshNow() {
+    pollingBackoff.reset()
+    currentBackoffDelay = nil
+    if !connectionState.isConnected {
+      connectionState = .connecting
+    }
+    if pollingTask != nil {
+      startPolling()
+      return
+    }
     Task {
-      if !connectionState.isConnected {
-        connectionState = .connecting
-      }
-      await refresh(forceSessionFetch: true)
+      await refresh(forceSessionFetch: true, forceFullSync: true)
       if selectedProfile.isLocal && !connectionState.isConnected {
         await checkLocalDaemonStatus()
       }
     }
   }
 
-  func refresh(forceSessionFetch: Bool = false) async {
+  func refresh(forceSessionFetch: Bool = false, forceFullSync: Bool = false) async {
     let epoch = connectionEpoch
     let sessionGenAtStart = sessionConfigGeneration
     isRefreshing = true
     defer { isRefreshing = false }
 
-    do {
-      async let fetchedTorrents = client.getTorrents()
-      async let fetchedStats = client.getSessionStats()
+    let shouldUseDelta =
+      hasCompletedFullTorrentSync
+      && !forceFullSync
+      && connectionState.isConnected
+      && deltaTicksSinceFullSync < Self.fullResyncIntervalTicks
 
+    do {
       let shouldFetchSession = forceSessionFetch || sessionConfig == nil || (pollTickCount % 8 == 0)
+      let newTorrents: [Torrent]
+      let newStats: SessionStats
       let fetchedConfig: SessionConfig?
-      if shouldFetchSession {
-        fetchedConfig = try await client.getSession()
+
+      if shouldUseDelta {
+        async let fetchedDelta = client.getRecentlyActiveTorrents()
+        async let fetchedStats = client.getSessionStats()
+        if shouldFetchSession {
+          fetchedConfig = try await client.getSession()
+        } else {
+          fetchedConfig = nil
+        }
+        let (delta, stats) = try await (fetchedDelta, fetchedStats)
+        guard epoch == connectionEpoch else { return }
+        newTorrents = TorrentDeltaMerger.merge(
+          current: torrents,
+          updated: delta.torrents,
+          removedIDs: delta.removedIDs
+        )
+        newStats = stats
+        deltaTicksSinceFullSync += 1
       } else {
-        fetchedConfig = nil
+        async let fetchedTorrents = client.getTorrents()
+        async let fetchedStats = client.getSessionStats()
+        if shouldFetchSession {
+          fetchedConfig = try await client.getSession()
+        } else {
+          fetchedConfig = nil
+        }
+        let (fullTorrents, stats) = try await (fetchedTorrents, fetchedStats)
+        guard epoch == connectionEpoch else { return }
+        newTorrents = fullTorrents
+        newStats = stats
+        hasCompletedFullTorrentSync = true
+        deltaTicksSinceFullSync = 0
       }
 
-      let (newTorrents, newStats) = try await (fetchedTorrents, fetchedStats)
-      guard epoch == connectionEpoch else { return }
-
+      pollingBackoff.recordSuccess()
+      currentBackoffDelay = nil
       torrents = newTorrents
       sessionStats = newStats
       if let fetchedConfig, sessionGenAtStart == sessionConfigGeneration {
@@ -1188,6 +1306,17 @@ final class AppState {
       await flushPendingAutoAddTorrentsIfNeeded()
     } catch {
       guard epoch == connectionEpoch else { return }
+      hasCompletedFullTorrentSync = false
+      deltaTicksSinceFullSync = 0
+      pollingBackoff.recordFailure()
+      currentBackoffDelay = pollingBackoff.nextDelay(baseInterval: pollingInterval)
+      selectedTorrentFiles = []
+      selectedTorrentFileStats = []
+      selectedTorrentFilesID = nil
+      isLoadingSelectedTorrentFiles = false
+      selectedTorrentPeers = []
+      selectedTorrentPieceMap = nil
+      isLoadingSelectedTorrentPieceMap = false
       let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       connectionState = .disconnected(message)
       syncDockTile()
@@ -1225,12 +1354,16 @@ final class AppState {
       && currentTorrent?.status != .check
     let shouldFetchPieces = forcePiecesFetch || !hasCompleteCachedPieceMap
 
+    if selectedTorrentFilesID != torrentID {
+      isLoadingSelectedTorrentFiles = true
+    }
     if shouldFetchPieces, selectedTorrentPieceMap?.torrentID != torrentID {
       isLoadingSelectedTorrentPieceMap = true
     }
 
     defer {
       if epoch == connectionEpoch, selectedTorrentID == torrentID {
+        isLoadingSelectedTorrentFiles = false
         isLoadingSelectedTorrentPieceMap = false
       }
     }
@@ -1238,11 +1371,15 @@ final class AppState {
     do {
       let detailed = try await client.getTorrents(
         ids: [torrentID],
+        includeFiles: true,
         includePeers: true,
         includePieces: shouldFetchPieces
       )
       guard epoch == connectionEpoch, selectedTorrentID == torrentID else { return }
       guard let fetched = detailed.first else { return }
+      selectedTorrentFiles = fetched.files
+      selectedTorrentFileStats = fetched.fileStats
+      selectedTorrentFilesID = torrentID
       selectedTorrentPeers = fetched.peers
       if shouldFetchPieces, let pieceMap = fetched.pieceMap {
         selectedTorrentPieceMap = pieceMap
@@ -1432,6 +1569,10 @@ final class AppState {
     connectionEpoch += 1
     sessionConfigGeneration += 1
     pollTickCount = 0
+    hasCompletedFullTorrentSync = false
+    deltaTicksSinceFullSync = 0
+    pollingBackoff.reset()
+    currentBackoffDelay = nil
     notificationTracker.reset()
     torrents = []
     sessionStats = nil
@@ -1442,6 +1583,10 @@ final class AppState {
     selectionAnchorID = nil
     selectionFocusID = nil
     keyboardScrollTargetID = nil
+    selectedTorrentFiles = []
+    selectedTorrentFileStats = []
+    selectedTorrentFilesID = nil
+    isLoadingSelectedTorrentFiles = false
     selectedTorrentPeers = []
     selectedTorrentPieceMap = nil
     isLoadingSelectedTorrentPieceMap = false
@@ -1458,7 +1603,7 @@ final class AppState {
 
     Task {
       await client.updateProfile(profile)
-      await refresh(forceSessionFetch: true)
+      await refresh(forceSessionFetch: true, forceFullSync: true)
       if profile.isLocal {
         await checkLocalDaemonStatus()
       }
@@ -1466,6 +1611,7 @@ final class AppState {
   }
 
   func updateProfile(_ updated: ServerProfile) {
+    syncCredentialStore(for: updated)
     if let index = profiles.firstIndex(where: { $0.id == updated.id }) {
       profiles[index] = updated
     } else {
@@ -1475,6 +1621,11 @@ final class AppState {
     if updated.id == selectedProfileID {
       connectionEpoch += 1
       sessionConfigGeneration += 1
+      pollTickCount = 0
+      hasCompletedFullTorrentSync = false
+      deltaTicksSinceFullSync = 0
+      pollingBackoff.reset()
+      currentBackoffDelay = nil
       notificationTracker.reset()
       resetPortReachability()
       resetThroughputHistories()
@@ -1482,12 +1633,13 @@ final class AppState {
       syncDockTile()
       Task {
         await client.updateProfile(updated)
-        await refresh(forceSessionFetch: true)
+        await refresh(forceSessionFetch: true, forceFullSync: true)
       }
     }
   }
 
   func addProfile(_ profile: ServerProfile, selectImmediately: Bool = false) {
+    syncCredentialStore(for: profile)
     profiles.append(profile)
     if selectImmediately {
       selectProfile(profile.id)
@@ -1496,6 +1648,7 @@ final class AppState {
 
   func deleteProfile(_ id: UUID) {
     guard profiles.count > 1 else { return }
+    deleteCredentialFromStore(for: id)
     profiles.removeAll { $0.id == id }
     if selectedProfileID == id, let first = profiles.first {
       selectProfile(first.id)
@@ -1515,7 +1668,10 @@ final class AppState {
   func testConnection(for profile: ServerProfile) async -> Result<
     SessionConfig, TransmissionRPCError
   > {
-    let testClient = TransmissionRPCClient(profile: profile)
+    let testClient = TransmissionRPCClient(
+      profile: profile,
+      transport: rpcTransport ?? TransmissionRPCClient.defaultSession
+    )
     do {
       let config = try await testClient.getSession()
       return .success(config)
@@ -1524,6 +1680,184 @@ final class AppState {
     } catch {
       return .failure(.networkError(error.localizedDescription))
     }
+  }
+
+  // MARK: - Onboarding & Launch at Login
+
+  static func shouldPresentOnboardingOnLaunch(userDefaults: UserDefaults) -> Bool {
+    if userDefaults.object(forKey: Keys.hasCompletedOnboarding) != nil {
+      return !userDefaults.bool(forKey: Keys.hasCompletedOnboarding)
+    }
+    if userDefaults.data(forKey: Keys.profiles) != nil {
+      return false
+    }
+    return true
+  }
+
+  func openOnboardingWizard() {
+    refreshLaunchAtLoginStatus()
+    isOnboardingPresented = true
+  }
+
+  func dismissOnboarding() {
+    hasCompletedOnboarding = true
+    isOnboardingPresented = false
+    if pollingTask == nil {
+      startPolling()
+    }
+  }
+
+  func applyOnboardingServerProfile(_ profile: ServerProfile, isRemote: Bool) {
+    let targetIndex: Int? =
+      if selectedProfile.isLocal == !isRemote,
+        let selectedIndex = profiles.firstIndex(where: { $0.id == selectedProfileID })
+      {
+        selectedIndex
+      } else {
+        profiles.firstIndex(where: { $0.isLocal == !isRemote })
+      }
+
+    if let targetIndex {
+      let existing = profiles[targetIndex]
+      var updated = profile
+      updated.id = existing.id
+      if !existing.downloadDirPresets.isEmpty {
+        updated.downloadDirPresets = existing.downloadDirPresets
+      }
+      if !isRemote {
+        updated.name = existing.name
+      }
+      updateProfile(updated)
+      selectProfile(updated.id)
+      return
+    }
+
+    addProfile(profile, selectImmediately: true)
+  }
+
+  func enforcePTSafeMode(for profile: ServerProfile) async -> Result<
+    SessionConfig, TransmissionRPCError
+  > {
+    let testClient = TransmissionRPCClient(
+      profile: profile,
+      transport: rpcTransport ?? TransmissionRPCClient.defaultSession
+    )
+    do {
+      try await testClient.enforcePTSafeMode()
+      let config = try await testClient.getSession()
+      return .success(config)
+    } catch let error as TransmissionRPCError {
+      return .failure(error)
+    } catch {
+      return .failure(.networkError(error.localizedDescription))
+    }
+  }
+
+  func fetchFreeSpace(for profile: ServerProfile, path: String) async -> Result<
+    FreeSpaceResult, TransmissionRPCError
+  > {
+    let testClient = TransmissionRPCClient(
+      profile: profile,
+      transport: rpcTransport ?? TransmissionRPCClient.defaultSession
+    )
+    do {
+      let result = try await testClient.getFreeSpace(path: path)
+      return .success(result)
+    } catch let error as TransmissionRPCError {
+      return .failure(error)
+    } catch {
+      return .failure(.networkError(error.localizedDescription))
+    }
+  }
+
+  @discardableResult
+  func applyOnboardingStep2(
+    ptSafeMode: Bool,
+    downloadDir: String?,
+    launchAtLogin: Bool
+  ) async -> Bool {
+    ptSafeModeEnabled = ptSafeMode
+
+    let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !trimmedDir.isEmpty {
+      addDownloadDirPreset(trimmedDir)
+    }
+
+    if launchAtLoginStatus != .unavailable {
+      setLaunchAtLogin(launchAtLogin)
+    }
+
+    let testResult = await testConnection(for: selectedProfile)
+    if case .success(var currentConfig) = testResult {
+      if ptSafeMode && !currentConfig.isPTSafe {
+        do {
+          try await client.enforcePTSafeMode()
+        } catch {
+          showNotice(
+            "Failed to enforce PT Safe Mode: \(error.localizedDescription)",
+            style: .error
+          )
+        }
+      }
+      if !trimmedDir.isEmpty && trimmedDir != currentConfig.downloadDir {
+        do {
+          try await client.setSession(SessionUpdate(downloadDir: trimmedDir))
+        } catch {
+          showNotice(
+            "Could not update default save folder: \(error.localizedDescription)",
+            style: .error
+          )
+        }
+      }
+      do {
+        currentConfig = try await client.getSession()
+      } catch {
+        let errorDesc = error.localizedDescription
+        Self.logger.warning(
+          "Could not refresh session after onboarding: \(errorDesc, privacy: .public)"
+        )
+      }
+      sessionConfig = currentConfig
+    }
+
+    hasCompletedOnboarding = true
+    isOnboardingPresented = false
+    if pollingTask == nil {
+      startPolling()
+    } else {
+      await refresh(forceSessionFetch: true, forceFullSync: true)
+    }
+    return true
+  }
+
+  func refreshLaunchAtLoginStatus() {
+    launchAtLoginStatus = launchAtLoginService.status
+  }
+
+  @discardableResult
+  func setLaunchAtLogin(_ enabled: Bool) -> Bool {
+    do {
+      let updatedStatus = try launchAtLoginService.setEnabled(enabled)
+      launchAtLoginStatus = updatedStatus
+      if updatedStatus == .requiresApproval {
+        showNotice(
+          "Approve PurePT in System Settings → Login Items to finish enabling Launch at Login.",
+          style: .info
+        )
+      }
+      return true
+    } catch {
+      refreshLaunchAtLoginStatus()
+      showNotice(
+        "Could not update Launch at Login: \(error.localizedDescription)",
+        style: .error
+      )
+      return false
+    }
+  }
+
+  func openSystemSettingsLoginItems() {
+    launchAtLoginService.openSystemSettingsLoginItems()
   }
 
   // MARK: - Torrent Actions
@@ -2052,6 +2386,7 @@ final class AppState {
 
     do {
       try await client.removeTorrents(ids: ids, deleteLocalData: deleteLocalData)
+      torrents.removeAll { idSet.contains($0.id) }
       selectedTorrentIDs.subtract(idSet)
       if let anchor = selectionAnchorID, idSet.contains(anchor) {
         selectionAnchorID =
@@ -2095,6 +2430,10 @@ final class AppState {
         wanted: wanted
       )
       await refresh(forceSessionFetch: false)
+      if !isInspectorPresented, selectedTorrentID == torrentID, selectedTorrentFilesID == torrentID
+      {
+        await refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false)
+      }
     } catch {
       showNotice(
         L10n.format("Could not update file selection: %@", error.localizedDescription),
@@ -2117,6 +2456,10 @@ final class AppState {
         priority: priority
       )
       await refresh(forceSessionFetch: false)
+      if !isInspectorPresented, selectedTorrentID == torrentID, selectedTorrentFilesID == torrentID
+      {
+        await refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false)
+      }
     } catch {
       showNotice(
         L10n.format("Could not update file priority: %@", error.localizedDescription),
@@ -2654,19 +2997,151 @@ final class AppState {
 
   // MARK: - Persistence & Lifecycle Helpers
 
-  private static func loadProfiles(from userDefaults: UserDefaults) -> [ServerProfile] {
+  private struct ProfileLoadResult {
+    let profiles: [ServerProfile]
+    let pendingMigrationIDs: Set<UUID>
+    let failedLoadIDs: Set<UUID>
+  }
+
+  private static func loadProfiles(
+    from userDefaults: UserDefaults,
+    credentialStore: any CredentialStoring
+  ) -> ProfileLoadResult {
     guard let data = userDefaults.data(forKey: Keys.profiles),
-      let decoded = try? JSONDecoder().decode([ServerProfile].self, from: data),
+      var decoded = try? JSONDecoder().decode([ServerProfile].self, from: data),
       !decoded.isEmpty
     else {
-      return [.defaultLocal]
+      return ProfileLoadResult(
+        profiles: [.defaultLocal],
+        pendingMigrationIDs: [],
+        failedLoadIDs: []
+      )
     }
-    return decoded
+
+    let hadLegacyPasswordKey = containsLegacyPasswordKey(in: data)
+    var pendingMigrationIDs = Set<UUID>()
+    var failedLoadIDs = Set<UUID>()
+
+    for index in decoded.indices {
+      let profileID = decoded[index].id
+      if !decoded[index].password.isEmpty {
+        do {
+          try credentialStore.savePassword(decoded[index].password, for: profileID)
+        } catch {
+          pendingMigrationIDs.insert(profileID)
+          let idString = profileID.uuidString
+          let errorDesc = error.localizedDescription
+          logger.error(
+            "Migrate credential (\(idString, privacy: .public)): \(errorDesc, privacy: .public)"
+          )
+        }
+      } else {
+        do {
+          if let storedPassword = try credentialStore.loadPassword(for: profileID) {
+            decoded[index].password = storedPassword
+          }
+        } catch {
+          failedLoadIDs.insert(profileID)
+          let idString = profileID.uuidString
+          let errorDesc = error.localizedDescription
+          logger.error(
+            "Load credential (\(idString, privacy: .public)): \(errorDesc, privacy: .public)"
+          )
+        }
+      }
+    }
+
+    if hadLegacyPasswordKey && pendingMigrationIDs.isEmpty,
+      let scrubbedData = try? JSONEncoder().encode(decoded)
+    {
+      userDefaults.set(scrubbedData, forKey: Keys.profiles)
+    }
+
+    return ProfileLoadResult(
+      profiles: decoded,
+      pendingMigrationIDs: pendingMigrationIDs,
+      failedLoadIDs: failedLoadIDs
+    )
+  }
+
+  private static func containsLegacyPasswordKey(in data: Data) -> Bool {
+    guard let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+      return false
+    }
+    return raw.contains { $0["password"] != nil }
+  }
+
+  private func syncCredentialStore(for profile: ServerProfile) {
+    if profile.password.isEmpty && failedCredentialLoadIDs.contains(profile.id) {
+      return
+    }
+    do {
+      try credentialStore.savePassword(profile.password, for: profile.id)
+      pendingCredentialMigrationIDs.remove(profile.id)
+      failedCredentialLoadIDs.remove(profile.id)
+    } catch {
+      let errorDesc = error.localizedDescription
+      Self.logger.error(
+        "Failed to save RPC credential to Keychain: \(errorDesc, privacy: .public)"
+      )
+      showNotice(
+        "Could not save RPC password to Keychain: \(error.localizedDescription)",
+        style: .error
+      )
+    }
+  }
+
+  private func deleteCredentialFromStore(for profileID: UUID) {
+    pendingCredentialMigrationIDs.remove(profileID)
+    failedCredentialLoadIDs.remove(profileID)
+    do {
+      try credentialStore.deletePassword(for: profileID)
+    } catch {
+      let errorDesc = error.localizedDescription
+      Self.logger.error(
+        "Failed to delete RPC credential from Keychain: \(errorDesc, privacy: .public)"
+      )
+    }
   }
 
   private func persistProfiles() {
-    if let data = try? JSONEncoder().encode(profiles) {
+    if !pendingCredentialMigrationIDs.isEmpty {
+      for profile in profiles where pendingCredentialMigrationIDs.contains(profile.id) {
+        guard !profile.password.isEmpty else {
+          pendingCredentialMigrationIDs.remove(profile.id)
+          continue
+        }
+        if (try? credentialStore.savePassword(profile.password, for: profile.id)) != nil {
+          pendingCredentialMigrationIDs.remove(profile.id)
+        }
+      }
+    }
+
+    guard let data = try? JSONEncoder().encode(profiles) else { return }
+
+    if pendingCredentialMigrationIDs.isEmpty {
       userDefaults.set(data, forKey: Keys.profiles)
+      return
+    }
+
+    guard var rawProfiles = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+      return
+    }
+    let passwordsByID = Dictionary(
+      uniqueKeysWithValues: profiles.map { ($0.id.uuidString, $0.password) }
+    )
+    for index in rawProfiles.indices {
+      if let idString = rawProfiles[index]["id"] as? String,
+        let uuid = UUID(uuidString: idString),
+        pendingCredentialMigrationIDs.contains(uuid),
+        let password = passwordsByID[idString],
+        !password.isEmpty
+      {
+        rawProfiles[index]["password"] = password
+      }
+    }
+    if let preservedData = try? JSONSerialization.data(withJSONObject: rawProfiles) {
+      userDefaults.set(preservedData, forKey: Keys.profiles)
     }
   }
 
