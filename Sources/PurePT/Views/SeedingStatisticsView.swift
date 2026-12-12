@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SeedingStatisticsView: View {
   @Environment(AppState.self) private var appState
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.openWindow) private var openWindow
 
   @State private var sortOption: TrackerAnalyticsSortOption = .seedingFootprint
@@ -253,10 +254,10 @@ struct SeedingStatisticsView: View {
     }
     .padding(14)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+    .background(RoundedRectangle(cornerRadius: 10).fill(ThemePalette.cardFill(for: colorScheme)))
     .overlay(
       RoundedRectangle(cornerRadius: 10)
-        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+        .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
     )
   }
 
@@ -331,10 +332,10 @@ struct SeedingStatisticsView: View {
     }
     .padding(11)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.04)))
+    .background(RoundedRectangle(cornerRadius: 9).fill(ThemePalette.cardFill(for: colorScheme)))
     .overlay(
       RoundedRectangle(cornerRadius: 9)
-        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75)
+        .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
     )
   }
 
@@ -421,10 +422,10 @@ struct SeedingStatisticsView: View {
           }
         }
       }
-      .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.03)))
+      .background(RoundedRectangle(cornerRadius: 10).fill(ThemePalette.cardFill(for: colorScheme)))
       .overlay(
         RoundedRectangle(cornerRadius: 10)
-          .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+          .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
       )
     }
   }

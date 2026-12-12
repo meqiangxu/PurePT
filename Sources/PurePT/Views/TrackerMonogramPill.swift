@@ -61,7 +61,10 @@ struct TrackerMonogramPill: View {
     .padding(.trailing, compact ? 6 : 7)
     .padding(.vertical, compact ? 1.5 : 2)
     .background(Capsule().fill(fill))
-    .overlay(Capsule().strokeBorder(foreground.opacity(0.22), lineWidth: 0.5))
+    .overlay(
+      Capsule()
+        .strokeBorder(foreground.opacity(colorScheme == .dark ? 0.32 : 0.22), lineWidth: 0.5)
+    )
     .help(identity.displayHost)
   }
 }

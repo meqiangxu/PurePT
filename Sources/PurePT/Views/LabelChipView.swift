@@ -1,31 +1,27 @@
 import SwiftUI
 
 enum LabelPalette {
-  private static let colors: [Color] = [
-    .blue,
-    .purple,
-    .teal,
-    .indigo,
-    .pink,
-    .orange,
-    .mint,
-    .cyan,
-  ]
+  static func style(for label: String) -> AdaptivePillPalette {
+    let palette = ThemePalette.labelPalette
+    let index = TorrentLabelUtility.stableColorIndex(for: label, paletteCount: palette.count)
+    return palette[index]
+  }
 
-  static func tint(for label: String) -> Color {
-    let index = TorrentLabelUtility.stableColorIndex(for: label, paletteCount: colors.count)
-    return colors[index]
+  static func tint(for label: String, colorScheme: ColorScheme = .light) -> Color {
+    style(for: label).foregroundColor(for: colorScheme)
   }
 }
 
 struct TorrentLabelChip: View {
+  @Environment(\.colorScheme) private var colorScheme
+
   let label: String
   var suffix: String?
   var compact: Bool = true
   var onRemove: (() -> Void)?
 
   var body: some View {
-    let tint = LabelPalette.tint(for: label)
+    let style = LabelPalette.style(for: label)
     HStack(spacing: 3.5) {
       Image(systemName: "tag.fill")
         .font(.system(size: compact ? 8 : 9, weight: .semibold))
@@ -42,16 +38,17 @@ struct TorrentLabelChip: View {
         .help("Remove label \(label)")
       }
     }
-    .foregroundStyle(tint)
+    .foregroundStyle(style.foregroundColor(for: colorScheme))
     .padding(.horizontal, compact ? 6 : 7.5)
     .padding(.vertical, compact ? 2 : 3)
-    .background(Capsule().fill(tint.opacity(0.12)))
-    .overlay(Capsule().strokeBorder(tint.opacity(0.25), lineWidth: 0.5))
+    .background(Capsule().fill(style.fillColor(for: colorScheme)))
+    .overlay(Capsule().strokeBorder(style.borderColor(for: colorScheme), lineWidth: 0.6))
   }
 }
 
 struct LabelAssignmentSheet: View {
   @Environment(AppState.self) private var appState
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dismiss) private var dismiss
 
   @State private var newLabelInput: String = ""
@@ -237,7 +234,7 @@ struct LabelAssignmentSheet: View {
 
   private func labelToggleRow(_ label: String) -> some View {
     let membership = appState.labelMembership(label, in: targets)
-    let tint = LabelPalette.tint(for: label)
+    let tint = LabelPalette.tint(for: label, colorScheme: colorScheme)
     let iconName: String
     switch membership {
     case .all:

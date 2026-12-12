@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct TorrentRowView: View {
+  @Environment(\.colorScheme) private var colorScheme
+
   let torrent: Torrent
   let hitAndRunEvaluation: HitAndRunEvaluation
   let isSelected: Bool
@@ -79,7 +81,7 @@ struct TorrentRowView: View {
       GeometryReader { geo in
         ZStack(alignment: .leading) {
           Capsule()
-            .fill(Color.primary.opacity(0.08))
+            .fill(ThemePalette.subtleTrackFill(for: colorScheme))
 
           Capsule()
             .fill(progressGradient)
@@ -200,11 +202,11 @@ struct TorrentRowView: View {
         .padding(.vertical, isCompact ? 4 : 6)
         .background(
           RoundedRectangle(cornerRadius: isCompact ? 6 : 8, style: .continuous)
-            .fill(Color.red.opacity(0.88))
+            .fill(ThemePalette.criticalBannerFill(for: colorScheme))
         )
         .overlay(
           RoundedRectangle(cornerRadius: isCompact ? 6 : 8, style: .continuous)
-            .strokeBorder(Color.red, lineWidth: 0.75)
+            .strokeBorder(ThemePalette.criticalBannerBorder(for: colorScheme), lineWidth: 0.75)
         )
         .padding(.top, isCompact ? 1 : 2)
       }
@@ -253,8 +255,20 @@ struct TorrentRowView: View {
   }
 
   private var hitAndRunPill: some View {
-    let tint: Color = torrent.status.isPaused ? .red : .orange
-    let symbol = torrent.status.isPaused ? "exclamationmark.triangle.fill" : "hourglass"
+    let isCritical = torrent.status.isPaused
+    let foreground =
+      isCritical
+      ? ThemePalette.dangerForeground(for: colorScheme)
+      : ThemePalette.warningForeground(for: colorScheme)
+    let fill =
+      isCritical
+      ? ThemePalette.dangerFill(for: colorScheme)
+      : ThemePalette.warningFill(for: colorScheme)
+    let border =
+      isCritical
+      ? ThemePalette.dangerBorder(for: colorScheme)
+      : ThemePalette.warningBorder(for: colorScheme)
+    let symbol = isCritical ? "exclamationmark.triangle.fill" : "hourglass"
 
     return HStack(spacing: 3.5) {
       Image(systemName: symbol)
@@ -263,40 +277,40 @@ struct TorrentRowView: View {
         .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
         .lineLimit(1)
     }
-    .foregroundStyle(tint)
+    .foregroundStyle(foreground)
     .padding(.horizontal, 6.5)
     .padding(.vertical, 2)
-    .background(Capsule().fill(tint.opacity(0.14)))
-    .overlay(Capsule().strokeBorder(tint.opacity(0.28), lineWidth: 0.5))
+    .background(Capsule().fill(fill))
+    .overlay(Capsule().strokeBorder(border, lineWidth: 0.5))
     .help(hitAndRunEvaluation.tooltipText)
   }
 
   private var ratioPill: some View {
     let formatted = Formatters.ratio(torrent.uploadRatio)
-    let tint: Color = {
-      if torrent.uploadRatio >= 1.0 || torrent.uploadRatio == -2 {
-        return .green
-      }
-      if torrent.uploadRatio >= 0.5 {
-        return .blue
-      }
+    let isHealthy = torrent.uploadRatio >= 1.0 || torrent.uploadRatio == -2
+    let isModerate = !isHealthy && torrent.uploadRatio >= 0.5
+    let foreground: Color = {
+      if isHealthy { return ThemePalette.successForeground(for: colorScheme) }
+      if isModerate { return .blue }
       return .secondary
+    }()
+    let fill: Color = {
+      if isHealthy { return ThemePalette.successFill(for: colorScheme) }
+      if isModerate { return Color.blue.opacity(colorScheme == .dark ? 0.18 : 0.11) }
+      return ThemePalette.subtleTrackFill(for: colorScheme)
     }()
 
     return HStack(spacing: 3) {
       Text("R")
         .font(.system(size: 9.5, weight: .bold))
-        .foregroundStyle(tint.opacity(0.8))
+        .foregroundStyle(foreground.opacity(0.85))
       Text(formatted)
         .font(.system(size: 11, weight: .semibold).monospacedDigit())
-        .foregroundStyle(tint)
+        .foregroundStyle(foreground)
     }
     .padding(.horizontal, 6.5)
     .padding(.vertical, 2)
-    .background(
-      Capsule()
-        .fill(tint.opacity(tint == .secondary ? 0.08 : 0.12))
-    )
+    .background(Capsule().fill(fill))
     .help("Share Ratio (Uploaded \(Formatters.bytes(torrent.uploadedEver)))")
   }
 
@@ -321,24 +335,26 @@ struct TorrentRowView: View {
 
   private var rowBackground: Color {
     if isSelected {
-      return Color.accentColor.opacity(0.12)
+      return ThemePalette.selectedCardFill(for: colorScheme)
     }
     if torrent.hasError {
-      return Color.red.opacity(isHovered ? 0.07 : 0.04)
+      return isHovered
+        ? ThemePalette.errorCardFill(for: colorScheme).opacity(1.25)
+        : ThemePalette.errorCardFill(for: colorScheme)
     }
     if isHovered {
-      return Color.primary.opacity(0.045)
+      return ThemePalette.hoveredCardFill(for: colorScheme)
     }
-    return Color(nsColor: .controlBackgroundColor).opacity(0.6)
+    return ThemePalette.cardFill(for: colorScheme)
   }
 
   private var rowBorder: Color {
     if isSelected {
-      return Color.accentColor.opacity(0.6)
+      return ThemePalette.selectedCardBorder(for: colorScheme)
     }
     if torrent.hasError {
-      return Color.red.opacity(0.35)
+      return ThemePalette.errorCardBorder(for: colorScheme)
     }
-    return Color.primary.opacity(0.07)
+    return ThemePalette.cardBorder(for: colorScheme)
   }
 }
