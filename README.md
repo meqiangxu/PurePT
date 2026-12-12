@@ -13,6 +13,7 @@ Powered by `transmission-daemon` JSON-RPC for **100% tracker whitelist complianc
 [![Platform](https://img.shields.io/badge/macOS-14.0%2B-0A84FF?logo=apple&logoColor=white)](#requirements)
 [![Swift](https://img.shields.io/badge/Swift-6.0%2B-F05138?logo=swift&logoColor=white)](#build-from-source)
 [![License: MIT](https://img.shields.io/badge/License-MIT-34C759.svg)](LICENSE)
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/meqiangxu)
 
 [English](#-english) · [简体中文](#-中文说明) · [Screenshots](#-screenshots) · [Installation](#-installation) · [Shortcuts](#-keyboard-shortcuts)
 
@@ -199,7 +200,7 @@ open ./PurePT.app
 
 Contributions, issues, and feature requests are welcome!
 
-If you find **PurePT** useful, consider giving it a **Star ⭐** or supporting development via **GitHub Sponsors** / **爱发电 (Afdian)**.
+If you find **PurePT** useful, consider giving it a **Star ⭐** or supporting development via **[GitHub Sponsors](https://github.com/sponsors/meqiangxu)**.
 
 ## 📄 License
 
