@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SidebarView: View {
   @Environment(AppState.self) private var appState
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.openSettings) private var openSettings
   @State private var showingPTSafetyPopover = false
   @State private var showingBandwidthPopover = false
@@ -292,7 +293,7 @@ struct SidebarView: View {
         HStack(spacing: 3) {
           Image(systemName: "arrow.up")
             .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(ThroughputPalette.upload)
+            .foregroundStyle(ThroughputPalette.upload(for: colorScheme))
           Text(Formatters.compactSpeed(appState.totalUploadSpeed))
             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
             .foregroundStyle(appState.totalUploadSpeed > 0 ? .primary : .secondary)
@@ -304,7 +305,7 @@ struct SidebarView: View {
         HStack(spacing: 3) {
           Image(systemName: "arrow.down")
             .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(ThroughputPalette.download)
+            .foregroundStyle(ThroughputPalette.download(for: colorScheme))
           Text(Formatters.compactSpeed(appState.totalDownloadSpeed))
             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
             .foregroundStyle(appState.totalDownloadSpeed > 0 ? .primary : .secondary)
@@ -473,6 +474,7 @@ struct SidebarView: View {
     .popover(isPresented: $showingBandwidthPopover, arrowEdge: .top) {
       GlobalBandwidthPopover()
         .environment(appState)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
   }
 
@@ -514,10 +516,10 @@ struct SidebarView: View {
           HStack(spacing: 6) {
             Image(systemName: "checkmark.shield.fill")
               .font(.system(size: 12))
-              .foregroundStyle(.green)
+              .foregroundStyle(ThemePalette.successForeground(for: colorScheme))
             Text("PT Safe")
               .font(.system(size: 11.5, weight: .semibold))
-              .foregroundStyle(.green)
+              .foregroundStyle(ThemePalette.successForeground(for: colorScheme))
             Spacer()
             Text("DHT · PEX · LPD Off")
               .font(.system(size: 10))
@@ -527,16 +529,17 @@ struct SidebarView: View {
           .padding(.vertical, 5)
           .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-              .fill(Color.green.opacity(0.11))
+              .fill(ThemePalette.successFill(for: colorScheme))
           )
           .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-              .strokeBorder(Color.green.opacity(0.25), lineWidth: 0.5)
+              .strokeBorder(ThemePalette.successBorder(for: colorScheme), lineWidth: 0.5)
           )
         }
         .buttonStyle(.plain)
         .popover(isPresented: $showingPTSafetyPopover, arrowEdge: .top) {
           ptSafetyPopoverContent
+            .preferredColorScheme(appState.appearanceMode.colorScheme)
         }
       } else {
         HStack(spacing: 6) {
@@ -546,16 +549,17 @@ struct SidebarView: View {
             HStack(spacing: 5) {
               Image(systemName: "exclamationmark.shield.fill")
                 .font(.system(size: 12))
-                .foregroundStyle(.orange)
+                .foregroundStyle(ThemePalette.warningForeground(for: colorScheme))
               Text("PT Warning: \(appState.unsafeProtocols.joined(separator: "/"))")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(ThemePalette.warningForeground(for: colorScheme))
                 .lineLimit(1)
             }
           }
           .buttonStyle(.plain)
           .popover(isPresented: $showingPTSafetyPopover, arrowEdge: .top) {
             ptSafetyPopoverContent
+              .preferredColorScheme(appState.appearanceMode.colorScheme)
           }
 
           Spacer(minLength: 4)
@@ -571,7 +575,7 @@ struct SidebarView: View {
         .padding(.vertical, 5)
         .background(
           RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .fill(Color.orange.opacity(0.13))
+            .fill(ThemePalette.warningFill(for: colorScheme))
         )
         .overlay(
           RoundedRectangle(cornerRadius: 7, style: .continuous)

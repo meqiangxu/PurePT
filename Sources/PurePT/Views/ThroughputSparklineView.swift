@@ -3,12 +3,27 @@ import SwiftUI
 
 /// Consistent throughput colors shared across sparklines and speed readouts.
 enum ThroughputPalette {
-  static let upload = Color(red: 0.09, green: 0.76, blue: 0.49)
-  static let download = Color(red: 0.16, green: 0.62, blue: 0.98)
+  static func upload(for colorScheme: ColorScheme) -> Color {
+    ThemePalette.throughputUpload.color(for: colorScheme)
+  }
+
+  static func download(for colorScheme: ColorScheme) -> Color {
+    ThemePalette.throughputDownload.color(for: colorScheme)
+  }
+
+  static func areaTopOpacity(for colorScheme: ColorScheme) -> Double {
+    colorScheme == .dark ? 0.30 : 0.22
+  }
+
+  static func areaBottomOpacity(for colorScheme: ColorScheme) -> Double {
+    colorScheme == .dark ? 0.03 : 0.02
+  }
 }
 
 /// Renders a single-metric real-time sparkline with a soft vertical gradient fill.
 struct SingleMetricSparklineView: View {
+  @Environment(\.colorScheme) private var colorScheme
+
   let samples: [ThroughputSample]
   var capacity: Int = ThroughputRingBuffer.defaultCapacity
   let metric: ThroughputMetric
@@ -36,7 +51,10 @@ struct SingleMetricSparklineView: View {
       .interpolationMethod(.monotone)
       .foregroundStyle(
         LinearGradient(
-          colors: [tint.opacity(0.32), tint.opacity(0.02)],
+          colors: [
+            tint.opacity(ThroughputPalette.areaTopOpacity(for: colorScheme)),
+            tint.opacity(ThroughputPalette.areaBottomOpacity(for: colorScheme)),
+          ],
           startPoint: .top,
           endPoint: .bottom
         )
@@ -66,11 +84,17 @@ struct SingleMetricSparklineView: View {
 
 /// Renders overlaid upload and download sparklines sharing a unified Y-axis scale.
 struct DualThroughputSparklineView: View {
+  @Environment(\.colorScheme) private var colorScheme
+
   let samples: [ThroughputSample]
   var capacity: Int = ThroughputRingBuffer.defaultCapacity
   var height: CGFloat = 46
 
   var body: some View {
+    let uploadColor = ThroughputPalette.upload(for: colorScheme)
+    let downloadColor = ThroughputPalette.download(for: colorScheme)
+    let topOpacity = ThroughputPalette.areaTopOpacity(for: colorScheme)
+    let bottomOpacity = ThroughputPalette.areaBottomOpacity(for: colorScheme)
     let resolvedCapacity = max(2, capacity)
     let tail = Array(samples.suffix(resolvedCapacity))
     let downloadPoints = SparklineSeriesBuilder.points(
@@ -100,8 +124,8 @@ struct DualThroughputSparklineView: View {
         .foregroundStyle(
           LinearGradient(
             colors: [
-              ThroughputPalette.download.opacity(0.26),
-              ThroughputPalette.download.opacity(0.02),
+              downloadColor.opacity(topOpacity),
+              downloadColor.opacity(bottomOpacity),
             ],
             startPoint: .top,
             endPoint: .bottom
@@ -129,8 +153,8 @@ struct DualThroughputSparklineView: View {
         .foregroundStyle(
           LinearGradient(
             colors: [
-              ThroughputPalette.upload.opacity(0.24),
-              ThroughputPalette.upload.opacity(0.02),
+              uploadColor.opacity(topOpacity * 0.92),
+              uploadColor.opacity(bottomOpacity),
             ],
             startPoint: .top,
             endPoint: .bottom
@@ -148,8 +172,8 @@ struct DualThroughputSparklineView: View {
       }
     }
     .chartForegroundStyleScale([
-      "Download": ThroughputPalette.download,
-      "Upload": ThroughputPalette.upload,
+      "Download": downloadColor,
+      "Upload": uploadColor,
     ])
     .chartXScale(domain: SparklineSeriesBuilder.xDomain(capacity: resolvedCapacity))
     .chartYScale(domain: 0...upperBound)
