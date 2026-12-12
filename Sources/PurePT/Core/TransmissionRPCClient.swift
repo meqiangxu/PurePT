@@ -44,7 +44,23 @@ enum TransmissionRPCError: LocalizedError, Equatable, Sendable {
   }
 }
 
+enum TorrentQueryTarget: Equatable, Sendable {
+  case all
+  case ids([Int])
+  case recentlyActive
+}
+
+struct TorrentDeltaResponse: Equatable, Sendable {
+  let torrents: [Torrent]
+  let removedIDs: [Int]
+}
+
 actor TransmissionRPCClient {
+  static let inspectorFileFields: [String] = [
+    "files",
+    "fileStats",
+  ]
+
   static let standardTorrentFields: [String] = [
     "id",
     "name",
@@ -63,8 +79,6 @@ actor TransmissionRPCClient {
     "downloadDir",
     "addedDate",
     "trackerStats",
-    "files",
-    "fileStats",
     "labels",
     "hashString",
     "isPrivate",
@@ -208,20 +222,47 @@ actor TransmissionRPCClient {
 
   func getTorrents(
     ids: [Int]? = nil,
+    includeFiles: Bool = false,
     includePeers: Bool = false,
     includePieces: Bool = false
   ) async throws -> [Torrent] {
+    let target: TorrentQueryTarget = ids.map(TorrentQueryTarget.ids) ?? .all
+    let delta = try await getTorrentDelta(
+      target: target,
+      includeFiles: includeFiles,
+      includePeers: includePeers,
+      includePieces: includePieces
+    )
+    return delta.torrents
+  }
+
+  func getRecentlyActiveTorrents() async throws -> TorrentDeltaResponse {
+    try await getTorrentDelta(target: .recentlyActive)
+  }
+
+  func getTorrentDelta(
+    target: TorrentQueryTarget = .all,
+    includeFiles: Bool = false,
+    includePeers: Bool = false,
+    includePieces: Bool = false
+  ) async throws -> TorrentDeltaResponse {
     var fields = Self.standardTorrentFields
+    if includeFiles {
+      fields.append(contentsOf: Self.inspectorFileFields)
+    }
     if includePeers {
       fields.append("peers")
     }
     if includePieces {
       fields.append(contentsOf: ["pieces", "pieceCount", "pieceSize"])
     }
-    let args = TorrentGetArguments(ids: ids, fields: fields)
+    let args = TorrentGetArguments(target: target, fields: fields)
     let response = try await send(
       method: "torrent-get", arguments: args, responseType: TorrentGetResponse.self)
-    return response.torrents
+    return TorrentDeltaResponse(
+      torrents: response.torrents,
+      removedIDs: response.removed ?? []
+    )
   }
 
   func addTorrent(
@@ -620,12 +661,31 @@ private struct FreeSpaceArguments: Encodable {
 }
 
 private struct TorrentGetArguments: Encodable {
-  let ids: [Int]?
+  let target: TorrentQueryTarget
   let fields: [String]
+
+  enum CodingKeys: String, CodingKey {
+    case ids
+    case fields
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    switch target {
+    case .all:
+      break
+    case .ids(let list):
+      try container.encode(list, forKey: .ids)
+    case .recentlyActive:
+      try container.encode("recently-active", forKey: .ids)
+    }
+    try container.encode(fields, forKey: .fields)
+  }
 }
 
 private struct TorrentGetResponse: Decodable {
   let torrents: [Torrent]
+  let removed: [Int]?
 }
 
 private struct TorrentIDsArguments: Encodable {

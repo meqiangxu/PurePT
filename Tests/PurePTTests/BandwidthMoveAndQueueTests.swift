@@ -7,7 +7,9 @@ private final class BandwidthMockTransport: RPCTransport, @unchecked Sendable {
   private let lock = NSLock()
   private var recordedCalls: [(method: String, arguments: [String: Any])] = []
   private var sessionFields: [String: Any]
+  private var torrentsArrayJSON: [[String: Any]]
   private var torrentsPayloadJSON: Data
+  private var lastKnownTorrentIDs: Set<Int>
   private var failMethods: Set<String> = []
 
   init(
@@ -35,9 +37,17 @@ private final class BandwidthMockTransport: RPCTransport, @unchecked Sendable {
         "alt-speed-time-end": 1020,
         "alt-speed-time-day": 62,
       ]
+    let parsed = Self.parseTorrentsArray(torrentsJSON)
+    self.torrentsArrayJSON = parsed
+    self.lastKnownTorrentIDs = Set(parsed.compactMap { $0["id"] as? Int })
     self.torrentsPayloadJSON = Data(
       #"{"result":"success","arguments":{"torrents":\#(torrentsJSON)}}"#.utf8
     )
+  }
+
+  private static func parseTorrentsArray(_ json: String) -> [[String: Any]] {
+    let data = Data(json.utf8)
+    return (try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
   }
 
   var calls: [(method: String, arguments: [String: Any])] {
@@ -54,6 +64,7 @@ private final class BandwidthMockTransport: RPCTransport, @unchecked Sendable {
 
   func setTorrentsJSON(_ torrentsJSON: String) {
     lock.withLock {
+      torrentsArrayJSON = Self.parseTorrentsArray(torrentsJSON)
       torrentsPayloadJSON = Data(
         #"{"result":"success","arguments":{"torrents":\#(torrentsJSON)}}"#.utf8
       )
@@ -66,16 +77,27 @@ private final class BandwidthMockTransport: RPCTransport, @unchecked Sendable {
     let method = bodyObj?["method"] as? String ?? ""
     let arguments = bodyObj?["arguments"] as? [String: Any] ?? [:]
 
-    let (shouldFail, torrentsData, currentSession): (Bool, Data, [String: Any]) = lock.withLock {
-      recordedCalls.append((method: method, arguments: arguments))
-      let failed = failMethods.contains(method)
-      if method == "session-set", !failed {
-        for (key, value) in arguments {
-          sessionFields[key] = value
+    let (shouldFail, torrentsData, currentArray, removedIDs, currentSession):
+      (
+        Bool, Data, [[String: Any]], [Int], [String: Any]
+      ) = lock.withLock {
+        recordedCalls.append((method: method, arguments: arguments))
+        let failed = failMethods.contains(method)
+        if method == "session-set", !failed {
+          for (key, value) in arguments {
+            sessionFields[key] = value
+          }
         }
+        let currentIDs = Set(torrentsArrayJSON.compactMap { $0["id"] as? Int })
+        var removed: [Int] = []
+        if method == "torrent-get", !failed {
+          if let idsString = arguments["ids"] as? String, idsString == "recently-active" {
+            removed = Array(lastKnownTorrentIDs.subtracting(currentIDs)).sorted()
+          }
+          lastKnownTorrentIDs = currentIDs
+        }
+        return (failed, torrentsPayloadJSON, torrentsArrayJSON, removed, sessionFields)
       }
-      return (failed, torrentsPayloadJSON, sessionFields)
-    }
 
     guard let url = request.url,
       let okResponse = HTTPURLResponse(
@@ -95,6 +117,17 @@ private final class BandwidthMockTransport: RPCTransport, @unchecked Sendable {
       let data = try JSONSerialization.data(withJSONObject: payload)
       return (data, okResponse)
     case "torrent-get":
+      if !removedIDs.isEmpty,
+        let payload = try? JSONSerialization.data(withJSONObject: [
+          "result": "success",
+          "arguments": [
+            "torrents": currentArray,
+            "removed": removedIDs,
+          ],
+        ])
+      {
+        return (payload, okResponse)
+      }
       return (torrentsData, okResponse)
     case "session-stats":
       let json = Data(

@@ -581,6 +581,25 @@ struct TorrentListView: View {
           }
           .buttonStyle(.bordered)
           .controlSize(.large)
+
+          Button {
+            appState.openOnboardingWizard()
+          } label: {
+            Label("Setup Wizard", systemImage: "wand.and.stars")
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.large)
+        }
+
+        if let backoff = appState.currentBackoffDelay {
+          Text(
+            String(
+              format: "Retrying automatically in %.1fs (exponential backoff)...",
+              backoff
+            )
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
         }
 
         if appState.selectedProfile.isLocal {

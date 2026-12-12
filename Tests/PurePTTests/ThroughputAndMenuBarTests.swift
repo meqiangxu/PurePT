@@ -28,12 +28,20 @@ private final class ThroughputMockTransport: RPCTransport, @unchecked Sendable {
   private var uploadSpeed: Int64
   private var downloadSpeed: Int64
   private var torrentsJSON: String
+  private var lastKnownTorrentIDs: Set<Int>
   private var shouldFail: Bool = false
 
   init(uploadSpeed: Int64 = 0, downloadSpeed: Int64 = 0, torrentsJSON: String = "[]") {
     self.uploadSpeed = uploadSpeed
     self.downloadSpeed = downloadSpeed
     self.torrentsJSON = torrentsJSON
+    self.lastKnownTorrentIDs = Set(
+      Self.parseTorrentsArray(torrentsJSON).compactMap { $0["id"] as? Int })
+  }
+
+  private static func parseTorrentsArray(_ json: String) -> [[String: Any]] {
+    let data = Data(json.utf8)
+    return (try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
   }
 
   func configure(
@@ -54,9 +62,19 @@ private final class ThroughputMockTransport: RPCTransport, @unchecked Sendable {
     let bodyObj =
       try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
     let method = bodyObj?["method"] as? String ?? ""
+    let arguments = bodyObj?["arguments"] as? [String: Any] ?? [:]
 
-    let (up, down, torrentsStr, failNow) = lock.withLock {
-      (uploadSpeed, downloadSpeed, torrentsJSON, shouldFail)
+    let (up, down, torrentsStr, removedIDs, failNow) = lock.withLock {
+      () -> (Int64, Int64, String, [Int], Bool) in
+      var removed: [Int] = []
+      if method == "torrent-get", !shouldFail {
+        let currentIDs = Set(Self.parseTorrentsArray(torrentsJSON).compactMap { $0["id"] as? Int })
+        if let idsString = arguments["ids"] as? String, idsString == "recently-active" {
+          removed = Array(lastKnownTorrentIDs.subtracting(currentIDs)).sorted()
+        }
+        lastKnownTorrentIDs = currentIDs
+      }
+      return (uploadSpeed, downloadSpeed, torrentsJSON, removed, shouldFail)
     }
 
     if failNow {
@@ -106,6 +124,12 @@ private final class ThroughputMockTransport: RPCTransport, @unchecked Sendable {
       )
       return (json, okResponse)
     case "torrent-get":
+      if !removedIDs.isEmpty {
+        let removedJSON = removedIDs.map(String.init).joined(separator: ",")
+        let args = #"{"torrents":\#(torrentsStr),"removed":[\#(removedJSON)]}"#
+        let json = Data(#"{"result":"success","arguments":\#(args)}"#.utf8)
+        return (json, okResponse)
+      }
       let json = Data(#"{"result":"success","arguments":{"torrents":\#(torrentsStr)}}"#.utf8)
       return (json, okResponse)
     case "session-get":

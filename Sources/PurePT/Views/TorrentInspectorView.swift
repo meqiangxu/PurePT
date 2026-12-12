@@ -120,7 +120,11 @@ struct TorrentInspectorView: View {
     switch tab {
     case .overview: return "Info"
     case .trackers: return "Trackers (\(torrent.trackerStats.count))"
-    case .files: return "Files (\(torrent.files.count))"
+    case .files:
+      if appState.isLoadingSelectedTorrentFiles && torrent.files.isEmpty {
+        return "Files"
+      }
+      return "Files (\(torrent.files.count))"
     case .peers: return "Peers (\(torrent.peersConnected))"
     }
   }
@@ -542,7 +546,12 @@ struct TorrentInspectorView: View {
     let totalBytes = entries.reduce(Int64(0)) { $0 + max(0, $1.length) }
 
     return VStack(alignment: .leading, spacing: 8) {
-      if entries.isEmpty {
+      if entries.isEmpty && appState.isLoadingSelectedTorrentFiles {
+        ProgressView("Loading file list...")
+          .controlSize(.small)
+          .frame(maxWidth: .infinity, alignment: .center)
+          .padding(.vertical, 20)
+      } else if entries.isEmpty {
         Text("File list not yet available (waiting for torrent metadata).")
           .font(.caption)
           .foregroundStyle(.secondary)

@@ -6,16 +6,26 @@ import Testing
 private final class BatchMockTransport: RPCTransport, @unchecked Sendable {
   private let lock = NSLock()
   private var recordedCalls: [(method: String, arguments: [String: Any])] = []
+  private var torrentsArrayJSON: [[String: Any]]
   private var torrentsPayloadJSON: Data
+  private var lastKnownTorrentIDs: Set<Int>
   private var rpcVersion: Int
   private var failTorrentSet: Bool = false
   private var addReturnsDuplicate: Bool = false
 
   init(torrentsJSON: String, rpcVersion: Int = 17) {
+    let parsed = Self.parseTorrentsArray(torrentsJSON)
+    self.torrentsArrayJSON = parsed
+    self.lastKnownTorrentIDs = Set(parsed.compactMap { $0["id"] as? Int })
     self.torrentsPayloadJSON = Data(
       #"{"result":"success","arguments":{"torrents":\#(torrentsJSON)}}"#.utf8
     )
     self.rpcVersion = rpcVersion
+  }
+
+  private static func parseTorrentsArray(_ json: String) -> [[String: Any]] {
+    let data = Data(json.utf8)
+    return (try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
   }
 
   var calls: [(method: String, arguments: [String: Any])] {
@@ -28,6 +38,7 @@ private final class BatchMockTransport: RPCTransport, @unchecked Sendable {
 
   func setTorrentsJSON(_ torrentsJSON: String) {
     lock.withLock {
+      torrentsArrayJSON = Self.parseTorrentsArray(torrentsJSON)
       torrentsPayloadJSON = Data(
         #"{"result":"success","arguments":{"torrents":\#(torrentsJSON)}}"#.utf8
       )
@@ -48,11 +59,22 @@ private final class BatchMockTransport: RPCTransport, @unchecked Sendable {
     let method = bodyObj?["method"] as? String ?? ""
     let arguments = bodyObj?["arguments"] as? [String: Any] ?? [:]
 
-    let (torrentsData, version, shouldFailSet, isDuplicateAdd) = lock.withLock {
-      () -> (Data, Int, Bool, Bool) in
-      recordedCalls.append((method: method, arguments: arguments))
-      return (torrentsPayloadJSON, rpcVersion, failTorrentSet, addReturnsDuplicate)
-    }
+    let (torrentsData, currentArray, removedIDs, version, shouldFailSet, isDuplicateAdd) =
+      lock.withLock { () -> (Data, [[String: Any]], [Int], Int, Bool, Bool) in
+        recordedCalls.append((method: method, arguments: arguments))
+        let currentIDs = Set(torrentsArrayJSON.compactMap { $0["id"] as? Int })
+        var removed: [Int] = []
+        if method == "torrent-get" {
+          if let idsString = arguments["ids"] as? String, idsString == "recently-active" {
+            removed = Array(lastKnownTorrentIDs.subtracting(currentIDs)).sorted()
+          }
+          lastKnownTorrentIDs = currentIDs
+        }
+        return (
+          torrentsPayloadJSON, torrentsArrayJSON, removed, rpcVersion, failTorrentSet,
+          addReturnsDuplicate
+        )
+      }
 
     guard let url = request.url,
       let okResponse = HTTPURLResponse(
@@ -63,6 +85,17 @@ private final class BatchMockTransport: RPCTransport, @unchecked Sendable {
 
     switch method {
     case "torrent-get":
+      if !removedIDs.isEmpty,
+        let payload = try? JSONSerialization.data(withJSONObject: [
+          "result": "success",
+          "arguments": [
+            "torrents": currentArray,
+            "removed": removedIDs,
+          ],
+        ])
+      {
+        return (payload, okResponse)
+      }
       return (torrentsData, okResponse)
     case "torrent-add":
       let key = isDuplicateAdd ? "torrent-duplicate" : "torrent-added"
