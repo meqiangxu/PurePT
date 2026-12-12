@@ -177,12 +177,15 @@ private final class FeedbackMockTransport: RPCTransport, @unchecked Sendable {
     }
 
     let data = try JSONSerialization.data(withJSONObject: payload)
-    let response = HTTPURLResponse(
-      url: request.url ?? URL(string: "http://127.0.0.1:9091/transmission/rpc")!,
-      statusCode: 200,
-      httpVersion: nil,
-      headerFields: nil
-    )!
+    let fallbackURL = try #require(URL(string: "http://127.0.0.1:9091/transmission/rpc"))
+    let response = try #require(
+      HTTPURLResponse(
+        url: request.url ?? fallbackURL,
+        statusCode: 200,
+        httpVersion: nil,
+        headerFields: nil
+      )
+    )
     return (data, response)
   }
 }
@@ -390,10 +393,14 @@ struct DiagnosticsAndFeedbackTests {
     )
 
     #expect(DiagnosticsBuilder.isAllowedIssueURL(bugURL))
-    #expect(!DiagnosticsBuilder.isAllowedIssueURL(URL(string: "http://github.com/a/b")!))
-    #expect(!DiagnosticsBuilder.isAllowedIssueURL(URL(string: "https://evil.example/a/b")!))
-    #expect(!DiagnosticsBuilder.isAllowedIssueURL(URL(string: "file:///etc/passwd")!))
-    #expect(!DiagnosticsBuilder.isAllowedIssueURL(URL(string: "javascript:alert(1)")!))
+    #expect(
+      !DiagnosticsBuilder.isAllowedIssueURL(try #require(URL(string: "http://github.com/a/b"))))
+    #expect(
+      !DiagnosticsBuilder.isAllowedIssueURL(try #require(URL(string: "https://evil.example/a/b"))))
+    #expect(
+      !DiagnosticsBuilder.isAllowedIssueURL(try #require(URL(string: "file:///etc/passwd"))))
+    #expect(
+      !DiagnosticsBuilder.isAllowedIssueURL(try #require(URL(string: "javascript:alert(1)"))))
   }
 
   @Test("DiagnosticsSanitizer scrubs URLs, credentials, IPs, and paths while preserving SemVer")
