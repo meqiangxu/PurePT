@@ -5,4 +5,5 @@
 - [ ] `./Scripts/lint.sh` passes (Google Swift & Shell style, ≤ 100-col limit)
 - [ ] `./Scripts/run_tests.sh` passes
 - [ ] `./Scripts/bundle_app.sh` builds `PurePT.app` cleanly
-- [ ] PT Safe Mode (`dht-enabled`, `pex-enabled`, `lpd-enabled` = `false`) remains intact
+- [ ] `./Extensions/Browser/scripts/test_extension.sh` passes (if modifying `Extensions/Browser/`)
+- [ ] PT Safe Mode (`dht-enabled`, `pex-enabled`, `lpd-enabled` = `false`), `purept://` URL scheme validation, and `SensitiveTextRedactor` invariants remain intact
