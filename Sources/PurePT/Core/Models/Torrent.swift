@@ -533,6 +533,10 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
   let bandwidthPriority: TorrentBandwidthPriority
   let queuePosition: Int
 
+  // Precomputed normalized tracker hosts (excluded from CodingKeys)
+  let allTrackerHosts: [String]
+  let primaryTrackerHost: String?
+
   enum CodingKeys: String, CodingKey {
     case id, name, status, percentDone, totalSize, leftUntilDone
     case rateDownload, rateUpload, uploadRatio, uploadedEver, downloadedEver
@@ -641,6 +645,9 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     self.honorsSessionLimits = honorsSessionLimits
     self.bandwidthPriority = bandwidthPriority
     self.queuePosition = max(0, queuePosition)
+    let extractedHosts = Self.extractTrackerHosts(from: trackerStats)
+    self.allTrackerHosts = extractedHosts
+    self.primaryTrackerHost = extractedHosts.first
   }
 
   init(from decoder: Decoder) throws {
@@ -693,6 +700,9 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     bandwidthPriority =
       try c.decodeIfPresent(TorrentBandwidthPriority.self, forKey: .bandwidthPriority) ?? .normal
     queuePosition = max(0, try c.decodeIfPresent(Int.self, forKey: .queuePosition) ?? 0)
+    let extractedHosts = Self.extractTrackerHosts(from: trackerStats)
+    allTrackerHosts = extractedHosts
+    primaryTrackerHost = extractedHosts.first
   }
 
   var trimmedErrorString: String {
@@ -760,27 +770,13 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     return min(max(percentDone, 0), 1)
   }
 
-  var primaryTrackerHost: String? {
-    if let firstStat = trackerStats.first {
-      let fromAnnounce = TrackerHitAndRunOverride.normalizeHost(firstStat.announce)
-      if !fromAnnounce.isEmpty {
-        return fromAnnounce
-      }
-      let fromHost = TrackerHitAndRunOverride.normalizeHost(firstStat.host)
-      if !fromHost.isEmpty {
-        return fromHost
-      }
-    }
-    return allTrackerHosts.first
-  }
-
   func hasLabel(_ label: String) -> Bool {
     let target = label.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !target.isEmpty else { return false }
     return labels.contains { $0.caseInsensitiveCompare(target) == .orderedSame }
   }
 
-  var allTrackerHosts: [String] {
+  private static func extractTrackerHosts(from trackerStats: [TrackerStat]) -> [String] {
     var seen = Set<String>()
     var hosts: [String] = []
     for stat in trackerStats {

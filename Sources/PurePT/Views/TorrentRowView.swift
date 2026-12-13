@@ -1,6 +1,27 @@
 import SwiftUI
 
-struct TorrentRowView: View {
+struct CapsuleProgressFillShape: Shape {
+  let progress: Double
+  let minVisibleWidth: CGFloat
+
+  init(progress: Double, minVisibleWidth: CGFloat = 4) {
+    self.progress = progress
+    self.minVisibleWidth = minVisibleWidth
+  }
+
+  func path(in rect: CGRect) -> Path {
+    let clamped = min(max(progress, 0), 1)
+    guard clamped > 0, rect.width > 0, rect.height > 0 else {
+      return Path()
+    }
+    let targetWidth = min(rect.width, max(minVisibleWidth, rect.width * clamped))
+    let fillRect = CGRect(x: rect.minX, y: rect.minY, width: targetWidth, height: rect.height)
+    let radius = min(fillRect.width, fillRect.height) * 0.5
+    return Path(roundedRect: fillRect, cornerRadius: radius)
+  }
+}
+
+struct TorrentRowView: View, Equatable {
   @Environment(\.colorScheme) private var colorScheme
 
   let torrent: Torrent
@@ -9,6 +30,13 @@ struct TorrentRowView: View {
   var density: CardDensity = .comfortable
   let onToggleStartPause: () -> Void
   let onReannounce: () -> Void
+
+  nonisolated static func == (lhs: TorrentRowView, rhs: TorrentRowView) -> Bool {
+    lhs.torrent == rhs.torrent
+      && lhs.hitAndRunEvaluation == rhs.hitAndRunEvaluation
+      && lhs.isSelected == rhs.isSelected
+      && lhs.density == rhs.density
+  }
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var isHovered = false
@@ -94,17 +122,12 @@ struct TorrentRowView: View {
       }
 
       // Progress bar
-      GeometryReader { geo in
-        ZStack(alignment: .leading) {
-          Capsule()
-            .fill(ThemePalette.subtleTrackFill(for: colorScheme))
+      ZStack(alignment: .leading) {
+        Capsule()
+          .fill(ThemePalette.subtleTrackFill(for: colorScheme))
 
-          Capsule()
-            .fill(progressGradient)
-            .frame(
-              width: max(
-                torrent.displayedProgress > 0 ? 4 : 0, geo.size.width * torrent.displayedProgress))
-        }
+        CapsuleProgressFillShape(progress: torrent.displayedProgress, minVisibleWidth: 4)
+          .fill(progressGradient)
       }
       .frame(height: isCompact ? 3.0 : 4.5)
       .accessibilityElement(children: .ignore)
