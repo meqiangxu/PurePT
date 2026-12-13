@@ -30866,6 +30866,351 @@
           }
         }
       }
+    },
+    "Checking cross-seed collisions & hardlinks…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking cross-seed collisions & hardlinks…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprobando colisiones de cross-seed y enlaces duros…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查辅种冲突与硬链接…"
+          }
+        }
+      }
+    },
+    "Warning: cross-seed file verification could not complete; deleting files may affect uninspected siblings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warning: cross-seed file verification could not complete; deleting files may affect uninspected siblings."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advertencia: no se pudo completar la verificación de archivos cross-seed; eliminar los archivos puede afectar a torrents hermanos no inspeccionados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "警告：辅种文件校验未能完成；删除文件可能影响未检查的同源种子。"
+          }
+        }
+      }
+    },
+    "Recommended: keep local files until cross-seed file verification succeeds.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recommended: keep local files until cross-seed file verification succeeds."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recomendado: conserva los archivos locales hasta que la verificación de cross-seed tenga éxito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "建议：在辅种文件校验成功前保留本地文件。"
+          }
+        }
+      }
+    },
+    "Inspection was partial (file limit reached or some target paths were unavailable locally); other files in this selection may not have external hardlinks.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspection was partial (file limit reached or some target paths were unavailable locally); other files in this selection may not have external hardlinks."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La inspección fue parcial (se alcanzó el límite de archivos o algunas rutas no estaban disponibles localmente); otros archivos de esta selección podrían no tener enlaces duros externos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查未完整完成（已达文件上限或部分目标路径在本地不可用）；本次选择中的其他文件可能没有外部硬链接。"
+          }
+        }
+      }
+    },
+    "No external hardlinks detected in the inspected files, but inspection was incomplete (file limit reached or some target paths were unavailable locally).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No external hardlinks detected in the inspected files, but inspection was incomplete (file limit reached or some target paths were unavailable locally)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se detectaron enlaces duros externos en los archivos inspeccionados, pero la inspección fue incompleta (se alcanzó el límite de archivos o algunas rutas no estaban disponibles localmente)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在已检查的文件中未发现外部硬链接，但检查未完整完成（已达文件上限或部分目标路径在本地不可用）。"
+          }
+        }
+      }
+    },
+    "Cross-Seed Verification Incomplete — Local Deletion Disabled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cross-Seed Verification Incomplete — Local Deletion Disabled"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificación de Cross-Seed incompleta — Eliminación local desactivada"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "辅种校验未完成 — 已禁用本地文件删除"
+          }
+        }
+      }
+    },
+    "Could not fetch sibling file lists to verify cross-seed safety. Keep local files unless you are certain no other torrent shares this payload.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not fetch sibling file lists to verify cross-seed safety. Keep local files unless you are certain no other torrent shares this payload."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron obtener las listas de archivos hermanos para verificar la seguridad de cross-seed. Conserva los archivos locales salvo que estés seguro de que ningún otro torrent comparte estos datos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法获取同源种子的文件列表以确认辅种安全。除非确定没有其他种子共享此数据，否则请保留本地文件。"
+          }
+        }
+      }
+    },
+    "Sibling file inspection reached the cap; only the highest-priority siblings were checked.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sibling file inspection reached the cap; only the highest-priority siblings were checked."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La inspección de archivos hermanos alcanzó el límite; solo se comprobaron los de mayor prioridad."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同源种子文件检查已达上限；仅检查了优先级最高的同源种子。"
+          }
+        }
+      }
+    },
+    "%lld downloading/verifying · %lld cross-seeded": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld downloading/verifying · %lld cross-seeded"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld descargando/verificando · %lld en cross-seed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 下载/校验中 · %lld 个辅种"
+          }
+        }
+      }
+    },
+    "H&R Sibling": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H&R Sibling"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hermano H&R"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H&R 同源种子"
+          }
+        }
+      }
+    },
+    "A cross-seeded sibling sharing this payload is H&R-protected. Deleting local files would break it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A cross-seeded sibling sharing this payload is H&R-protected. Deleting local files would break it."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un torrent hermano en cross-seed que comparte estos datos está protegido por H&R. Eliminar los archivos locales lo dañaría."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享此数据的辅种同源种子受 H&R 保护，删除本地文件将导致其损坏。"
+          }
+        }
+      }
+    },
+    "Cross-Seed (%lld)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cross-Seed (%lld)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cross-Seed (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "辅种 (%lld)"
+          }
+        }
+      }
+    },
+    "%lld sibling torrent(s) share this payload. Disk space is reclaimed only when all siblings are removed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld sibling torrent(s) share this payload. Disk space is reclaimed only when all siblings are removed."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld torrent(s) hermano(s) comparten estos datos. El espacio en disco solo se libera cuando se eliminan todos los hermanos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共有 %lld 个同源种子共享此数据。仅当移除所有同源种子时才会释放磁盘空间。"
+          }
+        }
+      }
+    },
+    "Selection shares files with an H&R-protected sibling.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selection shares files with an H&R-protected sibling."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La selección comparte archivos con un torrent hermano protegido por H&R."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选内容与受 H&R 保护的同源种子共享文件。"
+          }
+        }
+      }
+    },
+    "Shared cross-seed files won't be freed while unselected siblings remain.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shared cross-seed files won't be freed while unselected siblings remain."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los archivos compartidos de cross-seed no se liberarán mientras queden hermanos sin seleccionar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只要仍有未选中的同源种子，共享的辅种文件就不会释放空间。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

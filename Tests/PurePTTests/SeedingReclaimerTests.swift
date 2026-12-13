@@ -693,4 +693,164 @@ struct SeedingReclaimerTests {
       #expect(ReclaimInactivityPreset.days30.localizedTitle == "30 天")
     }
   }
+
+  @Test("Cross-seeded candidates deduplicate reclaimable bytes and surface H&R siblings")
+  func crossSeedDeduplicationAndProtectedSiblings() {
+    let tenGiB: Int64 = 10 * 1_073_741_824
+    let fiveGiB: Int64 = 5 * 1_073_741_824
+
+    let seedA = Self.makeTorrent(
+      id: 1,
+      name: "Shared.Release",
+      totalSize: tenGiB,
+      uploadRatio: 2.5,
+      downloadDir: "/pool/media",
+      trackerHost: "https://tracker-a.org/announce"
+    )
+    let seedB = Self.makeTorrent(
+      id: 2,
+      name: "Shared.Release",
+      totalSize: tenGiB,
+      uploadRatio: 3.0,
+      downloadDir: "/pool/media/",
+      trackerHost: "https://tracker-b.org/announce"
+    )
+
+    let pairReport = SeedingReclaimer.evaluate(
+      torrents: [seedA, seedB],
+      hitAndRunPolicy: HitAndRunPolicy(isEnabled: false),
+      criteria: ReclaimCriteria(),
+      now: Self.now
+    )
+    #expect(pairReport.candidates.count == 2)
+    #expect(pairReport.totalReclaimableBytes == tenGiB)
+    #expect(pairReport.selectedReclaimableBytes(for: [1]) == 0)
+    #expect(
+      pairReport.projectedFreeSpaceBytes(currentFreeBytes: fiveGiB, selectedIDs: [1]) == fiveGiB)
+    #expect(pairReport.selectedReclaimableBytes(for: [1, 2]) == tenGiB)
+    #expect(
+      pairReport.projectedFreeSpaceBytes(currentFreeBytes: fiveGiB, selectedIDs: [1, 2])
+        == fiveGiB + tenGiB
+    )
+    #expect(pairReport.crossSeedCandidateCount == 2)
+    #expect(pairReport.candidates.allSatisfy { $0.crossSeedSiblingCount == 1 })
+    #expect(pairReport.candidates.allSatisfy { !$0.hasProtectedCrossSeedSibling })
+
+    // Candidate sharing nested root-prefix path with an H&R-protected sibling
+    let protectedSibling = Self.makeTorrent(
+      id: 3,
+      name: "episode01.mkv",
+      totalSize: tenGiB,
+      uploadRatio: 0.1,
+      downloadDir: "/pool/media/Shared.Release",
+      secondsSeeding: 60,
+      isPrivate: true,
+      trackerHost: "https://tracker-c.org/announce"
+    )
+    let protectedReport = SeedingReclaimer.evaluate(
+      torrents: [seedA, protectedSibling],
+      hitAndRunPolicy: HitAndRunPolicy(isEnabled: true),
+      criteria: ReclaimCriteria(),
+      now: Self.now
+    )
+    #expect(protectedReport.candidates.count == 1)
+    let candidate = protectedReport.candidates[0]
+    #expect(candidate.crossSeedSiblingCount == 1)
+    #expect(candidate.hasProtectedCrossSeedSibling)
+    #expect(protectedReport.totalReclaimableBytes == 0)
+    #expect(protectedReport.selectedReclaimableBytes(for: [1]) == 0)
+
+    // Estimated reclaimable bytes helper used by RemoveTorrentConfirmationSheet
+    #expect(
+      SeedingReclaimer.estimatedReclaimableBytes(
+        for: [seedA, seedB],
+        allTorrents: [seedA, seedB]
+      ) == tenGiB
+    )
+    #expect(
+      SeedingReclaimer.estimatedReclaimableBytes(
+        for: [seedA],
+        allTorrents: [seedA, seedB]
+      ) == 0
+    )
+  }
+
+  @Test("AppState.makeReclaimRemovalRequest disables defaultDeleteLocalData on cross-seed")
+  @MainActor
+  func makeReclaimRemovalRequestChecksCrossSeed() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "reclaimerCrossSeedReq")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let nowTs = Self.now.timeIntervalSince1970
+    let torrentsJSON = """
+      [
+        {
+          "id": 201,
+          "name": "CrossSeed.Pack",
+          "status": 6,
+          "percentDone": 1.0,
+          "totalSize": 10737418240,
+          "sizeWhenDone": 10737418240,
+          "leftUntilDone": 0,
+          "rateDownload": 0,
+          "rateUpload": 0,
+          "uploadRatio": 2.5,
+          "uploadedEver": 26843545600,
+          "downloadedEver": 10737418240,
+          "downloadDir": "/Volumes/PT/Media",
+          "addedDate": \(nowTs - 60 * 86400),
+          "doneDate": \(nowTs - 59 * 86400),
+          "activityDate": \(nowTs - 45 * 86400),
+          "secondsSeeding": 360000,
+          "isPrivate": true,
+          "trackerStats": [{"id": 1, "announce": "https://a.org/announce", "seederCount": 10}]
+        },
+        {
+          "id": 202,
+          "name": "CrossSeed.Pack",
+          "status": 6,
+          "percentDone": 1.0,
+          "totalSize": 10737418240,
+          "sizeWhenDone": 10737418240,
+          "leftUntilDone": 0,
+          "rateDownload": 0,
+          "rateUpload": 0,
+          "uploadRatio": 0.1,
+          "uploadedEver": 1073741824,
+          "downloadedEver": 10737418240,
+          "downloadDir": "/Volumes/PT/Media",
+          "addedDate": \(nowTs - 60 * 86400),
+          "doneDate": \(nowTs - 59 * 86400),
+          "activityDate": \(nowTs - 45 * 86400),
+          "secondsSeeding": 60,
+          "isPrivate": true,
+          "trackerStats": [{"id": 2, "announce": "https://b.org/announce", "seederCount": 10}]
+        }
+      ]
+      """
+    let state = AppState(
+      transport: ReclaimerMockTransport(torrentsJSON: torrentsJSON),
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { Self.now }
+    )
+    await state.refresh(forceSessionFetch: true)
+    let report = state.reclaimReport()
+    let request = try #require(state.makeReclaimRemovalRequest(for: [201], in: report))
+    #expect(!request.defaultDeleteLocalData)
+  }
+
+  @Test("primaryStoragePath normalizes trailing slashes when tallying directories")
+  func primaryStoragePathNormalizesTrailingSlashes() {
+    let t1 = Self.makeTorrent(id: 1, downloadDir: "/pool/b/")
+    let t2 = Self.makeTorrent(id: 2, downloadDir: "/pool/b")
+    let t3 = Self.makeTorrent(id: 3, downloadDir: "/pool/a")
+    #expect(
+      SeedingReclaimer.primaryStoragePath(
+        sessionDownloadDir: nil,
+        torrents: [t1, t2, t3],
+        presets: []
+      ) == "/pool/b"
+    )
+  }
 }

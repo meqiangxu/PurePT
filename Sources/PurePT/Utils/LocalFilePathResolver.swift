@@ -143,7 +143,33 @@ enum LocalFilePathResolver {
     return URL(fileURLWithPath: normalizedDir, isDirectory: true)
   }
 
-  static func resolveRelativePath(_ relativePath: String, within baseDirectory: URL) -> URL? {
+  struct ResolvedBaseDirectory: Equatable, Sendable {
+    let rawURL: URL
+    let standardizedURL: URL
+    let canonicalURL: URL
+    let canonicalComponents: [String]
+  }
+
+  static func preResolveBaseDirectory(_ baseDirectory: URL) -> ResolvedBaseDirectory? {
+    let standardizedURL = baseDirectory.standardizedFileURL
+    guard let canonicalURL = resolveCanonicalURLResolvingSymlinks(standardizedURL) else {
+      return nil
+    }
+    let pathComponents = canonicalURL.pathComponents
+    guard pathComponents.first == "/" else { return nil }
+    return ResolvedBaseDirectory(
+      rawURL: baseDirectory,
+      standardizedURL: standardizedURL,
+      canonicalURL: canonicalURL,
+      canonicalComponents: Array(pathComponents.dropFirst())
+    )
+  }
+
+  static func resolveRelativePathWithCanonical(
+    _ relativePath: String,
+    within preResolvedBase: ResolvedBaseDirectory,
+    maxSymlinkHops: Int = 40
+  ) -> (url: URL, canonicalURL: URL)? {
     guard !relativePath.isEmpty,
       !relativePath.contains("\0"),
       !relativePath.hasPrefix("/"),
@@ -161,17 +187,87 @@ enum LocalFilePathResolver {
 
     guard !components.isEmpty else { return nil }
 
-    var candidate = baseDirectory
+    var candidate = preResolvedBase.rawURL
     for (index, component) in components.enumerated() {
       let isLast = index == components.count - 1
       candidate.appendPathComponent(component, isDirectory: !isLast)
     }
 
-    guard isStrictDescendant(candidate.standardizedFileURL, of: baseDirectory.standardizedFileURL)
+    let candidateComponents = candidate.standardizedFileURL.pathComponents
+    let baseComponents = preResolvedBase.standardizedURL.pathComponents
+    guard candidateComponents.count > baseComponents.count,
+      candidateComponents.starts(with: baseComponents)
     else {
       return nil
     }
-    return candidate
+
+    var resolvedComponents = preResolvedBase.canonicalComponents
+    var pending = components
+    var hops = 0
+
+    while !pending.isEmpty {
+      let component = pending.removeFirst()
+      if component.isEmpty || component == "." {
+        continue
+      }
+      if component == ".." {
+        if !resolvedComponents.isEmpty {
+          resolvedComponents.removeLast()
+        }
+        continue
+      }
+
+      let probePath =
+        resolvedComponents.isEmpty
+        ? "/\(component)"
+        : "/\(resolvedComponents.joined(separator: "/"))/\(component)"
+
+      var statInfo = stat()
+      if lstat(probePath, &statInfo) == 0, (statInfo.st_mode & S_IFMT) == S_IFLNK {
+        hops += 1
+        guard hops <= maxSymlinkHops else { return nil }
+        guard
+          let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: probePath)
+        else {
+          return nil
+        }
+        if destination.hasPrefix("/") {
+          resolvedComponents.removeAll()
+        }
+        let targetComponents =
+          destination
+          .split(separator: "/", omittingEmptySubsequences: true)
+          .map(String.init)
+        pending = targetComponents + pending
+      } else {
+        resolvedComponents.append(component)
+      }
+    }
+
+    guard resolvedComponents.count > preResolvedBase.canonicalComponents.count,
+      resolvedComponents.starts(with: preResolvedBase.canonicalComponents)
+    else {
+      return nil
+    }
+
+    let finalPath =
+      resolvedComponents.isEmpty ? "/" : "/\(resolvedComponents.joined(separator: "/"))"
+    let canonicalURL = URL(fileURLWithPath: finalPath, isDirectory: false).standardizedFileURL
+    return (url: candidate, canonicalURL: canonicalURL)
+  }
+
+  static func resolveRelativePath(
+    _ relativePath: String,
+    within preResolvedBase: ResolvedBaseDirectory
+  ) -> URL? {
+    resolveRelativePathWithCanonical(relativePath, within: preResolvedBase)?.url
+  }
+
+  static func resolveRelativePath(_ relativePath: String, within baseDirectory: URL) -> URL? {
+    guard let preResolvedBase = preResolveBaseDirectory(baseDirectory) else {
+      return nil
+    }
+    return resolveRelativePath(relativePath, within: preResolvedBase)
   }
 
   static func isStrictDescendant(_ candidate: URL, of base: URL) -> Bool {

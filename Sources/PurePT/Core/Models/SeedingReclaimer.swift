@@ -249,6 +249,10 @@ struct ReclaimCandidate: Identifiable, Equatable, Hashable, Sendable {
   let normalizedRatio: Double
   let hitAndRunEvaluation: HitAndRunEvaluation
   let score: Double
+  let payloadGroupID: Int
+  let crossSeedSiblingCount: Int
+  let hasProtectedCrossSeedSibling: Bool
+  let nonCandidateSiblingCount: Int
 
   var inactiveDays: Double? {
     inactiveSeconds.map { Double(max(0, $0)) / 86_400.0 }
@@ -256,6 +260,10 @@ struct ReclaimCandidate: Identifiable, Equatable, Hashable, Sendable {
 
   var isInfiniteRatio: Bool {
     normalizedRatio.isInfinite
+  }
+
+  var hasCrossSeedSiblings: Bool {
+    crossSeedSiblingCount > 0
   }
 }
 
@@ -286,6 +294,15 @@ struct ReclaimReport: Equatable, Hashable, Sendable {
   let availableTrackerHosts: [String]
   let totalReclaimableBytes: Int64
   let lockedHitAndRunBytes: Int64
+  let payloadGroupFootprints: [Int: [Int: Int64]]
+
+  var crossSeedCandidateCount: Int {
+    candidates.filter(\.hasCrossSeedSiblings).count
+  }
+
+  var protectedCrossSeedSiblingCandidateCount: Int {
+    candidates.filter(\.hasProtectedCrossSeedSibling).count
+  }
 
   func sortedCandidates(
     by option: ReclaimSortOption,
@@ -303,11 +320,10 @@ struct ReclaimReport: Equatable, Hashable, Sendable {
   }
 
   func selectedReclaimableBytes(for selectedIDs: Set<Int>) -> Int64 {
-    guard !selectedIDs.isEmpty else { return 0 }
-    return candidates.reduce(Int64(0)) { total, candidate in
-      guard selectedIDs.contains(candidate.id) else { return total }
-      return SeedingAnalyticsBuilder.saturatingAdd(total, candidate.reclaimableBytes)
-    }
+    SeedingReclaimer.deduplicatedReclaimableBytes(
+      for: selectedIDs,
+      groupFootprints: payloadGroupFootprints
+    )
   }
 
   func projectedFreeSpaceBytes(
@@ -331,7 +347,25 @@ enum SeedingReclaimer {
     criteria: ReclaimCriteria = ReclaimCriteria(),
     now: Date = Date()
   ) -> ReclaimReport {
-    var candidates: [ReclaimCandidate] = []
+    struct DraftCandidate {
+      let torrent: Torrent
+      let displayTrackerHost: String?
+      let reclaimableBytes: Int64
+      let inactiveSeconds: Int64?
+      let seederCount: Int?
+      let normalizedRatio: Double
+      let hitAndRunEvaluation: HitAndRunEvaluation
+      let score: Double
+      let payloadGroupID: Int
+    }
+
+    let groupsByTorrentID = PayloadCollisionDetector.payloadGroups(for: torrents)
+    var groupFootprints: [Int: [Int: Int64]] = [:]
+    var groupMemberCount: [Int: Int] = [:]
+    var candidateCountByGroup: [Int: Int] = [:]
+    var protectedGroupIDs = Set<Int>()
+
+    var draftCandidates: [DraftCandidate] = []
     var lockedHitAndRun: [ReclaimLockedTorrent] = []
     var downloadingOrVerifyingCount = 0
     var hitAndRunProtectedCount = 0
@@ -339,12 +373,16 @@ enum SeedingReclaimer {
     var trackerHostsSet = Set<String>()
 
     for torrent in torrents {
+      let groupID = groupsByTorrentID[torrent.id] ?? torrent.id
+      let reclaimableBytes = max(0, torrent.completedBytes)
+      groupFootprints[groupID, default: [:]][torrent.id] = reclaimableBytes
+      groupMemberCount[groupID, default: 0] += 1
+
       let displayHost = sanitizedTrackerHost(for: torrent)
       if let displayHost {
         trackerHostsSet.insert(displayHost)
       }
 
-      let reclaimableBytes = max(0, torrent.completedBytes)
       let isIncompleteOrVerifying =
         !torrent.isCompleted
         || torrent.status.isDownloadingGroup
@@ -362,6 +400,7 @@ enum SeedingReclaimer {
         || hnrEvaluation.status == .pendingCompletion
       {
         hitAndRunProtectedCount += 1
+        protectedGroupIDs.insert(groupID)
         lockedHitAndRun.append(
           ReclaimLockedTorrent(
             id: torrent.id,
@@ -431,9 +470,9 @@ enum SeedingReclaimer {
         normalizedRatio: ratio
       )
 
-      candidates.append(
-        ReclaimCandidate(
-          id: torrent.id,
+      candidateCountByGroup[groupID, default: 0] += 1
+      draftCandidates.append(
+        DraftCandidate(
           torrent: torrent,
           displayTrackerHost: displayHost,
           reclaimableBytes: reclaimableBytes,
@@ -441,8 +480,29 @@ enum SeedingReclaimer {
           seederCount: seederCount,
           normalizedRatio: ratio,
           hitAndRunEvaluation: hnrEvaluation,
-          score: score
+          score: score,
+          payloadGroupID: groupID
         )
+      )
+    }
+
+    var candidates = draftCandidates.map { draft in
+      let totalInGroup = groupMemberCount[draft.payloadGroupID] ?? 1
+      let candidatesInGroup = candidateCountByGroup[draft.payloadGroupID] ?? 1
+      return ReclaimCandidate(
+        id: draft.torrent.id,
+        torrent: draft.torrent,
+        displayTrackerHost: draft.displayTrackerHost,
+        reclaimableBytes: draft.reclaimableBytes,
+        inactiveSeconds: draft.inactiveSeconds,
+        seederCount: draft.seederCount,
+        normalizedRatio: draft.normalizedRatio,
+        hitAndRunEvaluation: draft.hitAndRunEvaluation,
+        score: draft.score,
+        payloadGroupID: draft.payloadGroupID,
+        crossSeedSiblingCount: max(0, totalInGroup - 1),
+        hasProtectedCrossSeedSibling: protectedGroupIDs.contains(draft.payloadGroupID),
+        nonCandidateSiblingCount: max(0, totalInGroup - candidatesInGroup)
       )
     }
 
@@ -464,9 +524,10 @@ enum SeedingReclaimer {
       return lhs.id < rhs.id
     }
 
-    let totalReclaimable = candidates.reduce(Int64(0)) { total, candidate in
-      SeedingAnalyticsBuilder.saturatingAdd(total, candidate.reclaimableBytes)
-    }
+    let totalReclaimable = deduplicatedReclaimableBytes(
+      for: Set(candidates.map(\.id)),
+      groupFootprints: groupFootprints
+    )
     let lockedBytes = lockedHitAndRun.reduce(Int64(0)) { total, locked in
       SeedingAnalyticsBuilder.saturatingAdd(total, locked.reclaimableBytes)
     }
@@ -486,7 +547,60 @@ enum SeedingReclaimer {
       ),
       availableTrackerHosts: availableHosts,
       totalReclaimableBytes: totalReclaimable,
-      lockedHitAndRunBytes: lockedBytes
+      lockedHitAndRunBytes: lockedBytes,
+      payloadGroupFootprints: groupFootprints
+    )
+  }
+
+  static func deduplicatedReclaimableBytes(
+    for selectedIDs: Set<Int>,
+    groupFootprints: [Int: [Int: Int64]]
+  ) -> Int64 {
+    guard !selectedIDs.isEmpty else { return 0 }
+    var total: Int64 = 0
+    for members in groupFootprints.values {
+      var selectedMax: Int64 = 0
+      var remainingMax: Int64 = 0
+      for (torrentID, bytes) in members {
+        if selectedIDs.contains(torrentID) {
+          selectedMax = max(selectedMax, bytes)
+        } else {
+          remainingMax = max(remainingMax, bytes)
+        }
+      }
+      let contribution = max(0, selectedMax - remainingMax)
+      if contribution > 0 {
+        total = SeedingAnalyticsBuilder.saturatingAdd(total, contribution)
+      }
+    }
+    return total
+  }
+
+  static func estimatedReclaimableBytes(
+    for targets: [Torrent],
+    allTorrents: [Torrent],
+    filesByTorrentID: [Int: [TorrentFile]] = [:]
+  ) -> Int64 {
+    guard !targets.isEmpty else { return 0 }
+    let universe = allTorrents.isEmpty ? targets : allTorrents
+    let groupsByTorrentID = PayloadCollisionDetector.payloadGroups(
+      for: universe,
+      filesByTorrentID: filesByTorrentID
+    )
+    var groupFootprints: [Int: [Int: Int64]] = [:]
+    for torrent in universe {
+      let groupID = groupsByTorrentID[torrent.id] ?? torrent.id
+      groupFootprints[groupID, default: [:]][torrent.id] = max(0, torrent.completedBytes)
+    }
+    for target in targets {
+      let groupID = groupsByTorrentID[target.id] ?? target.id
+      if groupFootprints[groupID]?[target.id] == nil {
+        groupFootprints[groupID, default: [:]][target.id] = max(0, target.completedBytes)
+      }
+    }
+    return deduplicatedReclaimableBytes(
+      for: Set(targets.map(\.id)),
+      groupFootprints: groupFootprints
     )
   }
 
@@ -592,9 +706,9 @@ enum SeedingReclaimer {
 
     var countsByDir: [String: Int] = [:]
     for torrent in torrents where torrent.isCompleted {
-      let trimmed = torrent.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !trimmed.isEmpty {
-        countsByDir[trimmed, default: 0] += 1
+      let normalized = normalizedDirectoryKey(torrent.downloadDir)
+      if !normalized.isEmpty {
+        countsByDir[normalized, default: 0] += 1
       }
     }
     if let bestDir = countsByDir.max(by: { lhs, rhs in
@@ -694,5 +808,20 @@ enum SeedingReclaimer {
     if lhs.isInfinite { return .orderedDescending }
     if rhs.isInfinite { return .orderedAscending }
     return compareDoubles(lhs, rhs)
+  }
+
+  private static func normalizedDirectoryKey(_ rawDir: String) -> String {
+    let trimmed = rawDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    if trimmed.hasPrefix("/"),
+      let normalized = LocalFilePathResolver.normalizePOSIXPath(trimmed, expandTilde: false)
+    {
+      return normalized
+    }
+    var result = trimmed
+    while result.count > 1 && result.hasSuffix("/") {
+      result.removeLast()
+    }
+    return result
   }
 }

@@ -470,6 +470,71 @@ struct TransmissionDaemonIntegrationTests {
 
     await appState.removeTorrent(afterRemove, deleteLocalData: false)
   }
+
+  @Test("getTorrentFileLists RPC & AppState collision check against live transmission-daemon")
+  @MainActor
+  func testGetTorrentFileListsRPCAndCollisionCheck() async throws {
+    let harness = try await TransmissionDaemonHarness.start(initialUnsafeProtocols: false)
+    defer { harness.stop() }
+
+    let (defaults, suiteName) = try makeIsolatedUserDefaults()
+    defer { cleanupUserDefaults(defaults: defaults, suiteName: suiteName) }
+
+    let appState = makeIsolatedAppState(profile: harness.profile, userDefaults: defaults)
+    defer { appState.stopPolling() }
+
+    let directClient = TransmissionRPCClient(profile: harness.profile)
+    let emptyResult = try await directClient.getTorrentFileLists(ids: [])
+    #expect(emptyResult.isEmpty)
+
+    let fixture1 = TorrentFixtureBuilder.makePrivateMultiFileFixture(
+      name: "PurePT.Issue104.PackA",
+      passkey: "issue104keyA"
+    )
+    let fixture2 = TorrentFixtureBuilder.makePrivateMultiFileFixture(
+      name: "PurePT.Issue104.PackB",
+      passkey: "issue104keyB"
+    )
+
+    let add1 = try await directClient.addTorrent(
+      metainfoBase64: fixture1.metainfoBase64,
+      downloadDir: harness.downloadDir.path,
+      paused: true
+    )
+    let add2 = try await directClient.addTorrent(
+      metainfoBase64: fixture2.metainfoBase64,
+      downloadDir: harness.downloadDir.path,
+      paused: true
+    )
+
+    let singleMap = try await directClient.getTorrentFileLists(ids: [add1.id])
+    #expect(singleMap.keys.sorted() == [add1.id])
+    let files1 = try #require(singleMap[add1.id])
+    #expect(files1.count == 3)
+    #expect(
+      Set(files1.map(\.name)) == [
+        "PurePT.Issue104.PackA/README.nfo",
+        "PurePT.Issue104.PackA/Season 01/Episode01.mkv",
+        "PurePT.Issue104.PackA/Extras/Sample.mkv",
+      ]
+    )
+    #expect(files1.first(where: { $0.name.hasSuffix("Episode01.mkv") })?.length == 32_768)
+
+    let bothMap = try await directClient.getTorrentFileLists(ids: [add1.id, add2.id])
+    #expect(bothMap.keys.sorted() == [add1.id, add2.id])
+    #expect(bothMap[add1.id]?.count == 3)
+    #expect(bothMap[add2.id]?.count == 3)
+
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true)
+    let target1 = try #require(appState.torrents.first(where: { $0.id == add1.id }))
+    let fetchResult = await appState.fetchCandidateFilesForCollisionCheck(targets: [target1])
+    #expect(fetchResult.status == .succeeded)
+    #expect(!fetchResult.didFailClosed)
+    #expect(fetchResult.filesByTorrentID[add1.id]?.count == 3)
+    #expect(fetchResult.filesByTorrentID[add2.id]?.count == 3)
+
+    try await directClient.removeTorrents(ids: [add1.id, add2.id], deleteLocalData: false)
+  }
 }
 
 @Suite("Transmission Daemon Harness Unit Tests")

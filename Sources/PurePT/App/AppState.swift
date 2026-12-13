@@ -2144,9 +2144,10 @@ final class AppState {
     let requiresWarning = liveTargets.contains {
       hitAndRunEvaluation(for: $0).requiresRemovalWarning
     }
+    let hasCollisions = crossSeedCollisions(for: liveTargets).hasCollisions
     return PendingRemovalRequest(
       torrentIDs: liveTargets.map(\.id),
-      defaultDeleteLocalData: !requiresWarning
+      defaultDeleteLocalData: !requiresWarning && !hasCollisions
     )
   }
 
@@ -5897,24 +5898,86 @@ final class AppState {
     )
   }
 
-  func fetchCandidateFilesForCollisionCheck(targets: [Torrent]) async -> [Int: [TorrentFile]] {
-    guard connectionState.isConnected else { return [:] }
-    let epoch = connectionEpoch
-    let candidateIDs = PayloadCollisionDetector.candidateSiblingIDsForFileInspection(
+  func fetchCandidateFilesForCollisionCheck(targets: [Torrent]) async -> CollisionFileFetchResult {
+    let selection = PayloadCollisionDetector.selectCandidateIDsForFileInspection(
       targets: targets,
       allTorrents: torrents
     )
-    guard !candidateIDs.isEmpty else { return [:] }
+    let candidateIDs = selection.allIDs
+    guard !candidateIDs.isEmpty else {
+      return CollisionFileFetchResult(
+        filesByTorrentID: [:],
+        status: .skippedNoCandidates,
+        requestedCandidateCount: 0,
+        truncatedSiblings: selection.truncatedSiblings
+      )
+    }
+    guard connectionState.isConnected else {
+      return CollisionFileFetchResult(
+        filesByTorrentID: [:],
+        status: .disconnected,
+        requestedCandidateCount: candidateIDs.count,
+        truncatedSiblings: selection.truncatedSiblings
+      )
+    }
+
+    let epoch = connectionEpoch
+    let chunkSize = 200
+    var aggregated: [Int: [TorrentFile]] = [:]
+
     do {
-      let fetched = try await client.getTorrentFileLists(ids: candidateIDs)
-      guard !Task.isCancelled, epoch == connectionEpoch else { return [:] }
-      return fetched
+      var startIndex = 0
+      while startIndex < candidateIDs.count {
+        guard !Task.isCancelled, epoch == connectionEpoch else {
+          return CollisionFileFetchResult(
+            filesByTorrentID: [:],
+            status: .staleEpoch,
+            requestedCandidateCount: candidateIDs.count,
+            truncatedSiblings: selection.truncatedSiblings
+          )
+        }
+        let endIndex = min(startIndex + chunkSize, candidateIDs.count)
+        let chunk = Array(candidateIDs[startIndex..<endIndex])
+        let fetched = try await client.getTorrentFileLists(ids: chunk)
+        guard !Task.isCancelled, epoch == connectionEpoch else {
+          return CollisionFileFetchResult(
+            filesByTorrentID: [:],
+            status: .staleEpoch,
+            requestedCandidateCount: candidateIDs.count,
+            truncatedSiblings: selection.truncatedSiblings
+          )
+        }
+        for (torrentID, files) in fetched {
+          aggregated[torrentID] = files
+        }
+        startIndex = endIndex
+      }
+      return CollisionFileFetchResult(
+        filesByTorrentID: aggregated,
+        status: .succeeded,
+        requestedCandidateCount: candidateIDs.count,
+        truncatedSiblings: selection.truncatedSiblings
+      )
     } catch {
-      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      if Task.isCancelled || epoch != connectionEpoch {
+        return CollisionFileFetchResult(
+          filesByTorrentID: [:],
+          status: .staleEpoch,
+          requestedCandidateCount: candidateIDs.count,
+          truncatedSiblings: selection.truncatedSiblings
+        )
+      }
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
       Self.logger.warning(
         "Failed to fetch candidate torrent files for collision check: \(detail, privacy: .public)"
       )
-      return [:]
+      return CollisionFileFetchResult(
+        filesByTorrentID: [:],
+        status: .failed(detail),
+        requestedCandidateCount: candidateIDs.count,
+        truncatedSiblings: selection.truncatedSiblings
+      )
     }
   }
 

@@ -281,7 +281,7 @@ struct Issue83SafetyAndTrackerDictionaryTests {
       allTorrents: [target, sameDir, parentDir, childDir, unrelatedDir, alreadyLoaded]
     )
 
-    #expect(ids == [1, 2, 3, 4])
+    #expect(ids == [1, 3, 4, 2])
   }
 
   @Test("AppState fetches candidate file lists over RPC and detects file-level cross-seed")
@@ -352,7 +352,10 @@ struct Issue83SafetyAndTrackerDictionaryTests {
     await state.refresh(forceSessionFetch: true)
 
     let target = try #require(state.torrents.first(where: { $0.id == 1 }))
-    let fetched = await state.fetchCandidateFilesForCollisionCheck(targets: [target])
+    let fetchResult = await state.fetchCandidateFilesForCollisionCheck(targets: [target])
+    #expect(fetchResult.status == .succeeded)
+    #expect(!fetchResult.didFailClosed)
+    let fetched = fetchResult.filesByTorrentID
     #expect(fetched.keys.sorted() == [1, 2])
 
     let report = state.crossSeedCollisions(for: [target], extraFilesByTorrentID: fetched)
