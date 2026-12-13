@@ -473,4 +473,6 @@ main() {
   echo "✅ PurePT.app smoke test passed: ${app_path}"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
