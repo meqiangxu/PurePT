@@ -1,0 +1,240 @@
+/**
+ * Per-site content script, injected ONLY on user-approved origins.
+ * Provides optional left-click magnet/.torrent interception and optional magnet duplicate badges.
+ * Uses textContent and DOM element creation only.
+ */
+
+(() => {
+  const api =
+    typeof globalThis.browser !== "undefined" && globalThis.browser?.runtime
+      ? globalThis.browser
+      : typeof globalThis.chrome !== "undefined" && globalThis.chrome?.runtime
+        ? globalThis.chrome
+        : null;
+
+  if (!api?.storage?.local || !api?.runtime?.sendMessage) {
+    return;
+  }
+
+  const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+  function normalizeBtih(raw) {
+    const trimmed = String(raw || "").trim();
+    if (/^[a-fA-F0-9]{40}$/.test(trimmed)) {
+      return trimmed.toLowerCase();
+    }
+    if (/^[A-Za-z2-7]{32}$/.test(trimmed)) {
+      const upper = trimmed.toUpperCase();
+      let bits = 0;
+      let value = 0;
+      let hex = "";
+      for (let i = 0; i < upper.length; i += 1) {
+        const idx = BASE32_ALPHABET.indexOf(upper[i]);
+        if (idx === -1) {
+          return null;
+        }
+        value = (value << 5) | idx;
+        bits += 5;
+        while (bits >= 4) {
+          bits -= 4;
+          hex += ((value >> bits) & 0x0f).toString(16);
+        }
+      }
+      return hex.length === 40 ? hex : null;
+    }
+    return null;
+  }
+
+  function extractMagnetHash(href) {
+    const raw = String(href || "");
+    if (!raw.toLowerCase().startsWith("magnet:?")) {
+      return null;
+    }
+    try {
+      const params = new URLSearchParams(raw.slice("magnet:?".length));
+      for (const xt of params.getAll("xt")) {
+        const m = /^urn:btih:([a-zA-Z0-9]+)$/i.exec(xt.trim());
+        if (m) {
+          const hex = normalizeBtih(m[1]);
+          if (hex) {
+            return hex;
+          }
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  function isCandidateLink(rawHref) {
+    const raw = String(rawHref || "").trim();
+    if (!raw) {
+      return false;
+    }
+    const lower = raw.toLowerCase();
+    if (
+      lower.startsWith("javascript:") ||
+      lower.startsWith("data:") ||
+      lower.startsWith("file:") ||
+      lower.startsWith("blob:")
+    ) {
+      return false;
+    }
+    if (lower.startsWith("magnet:?")) {
+      return true;
+    }
+    try {
+      const parsed = new URL(raw, window.location.href);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return false;
+      }
+      const p = parsed.pathname.toLowerCase();
+      if (p.endsWith(".torrent")) {
+        return true;
+      }
+      if (p.endsWith("/download.php") && (parsed.searchParams.has("id") || parsed.searchParams.has("torrent"))) {
+        return true;
+      }
+      if (
+        (p.endsWith("/torrents.php") || p.endsWith("/details.php")) &&
+        parsed.searchParams.get("action") === "download"
+      ) {
+        return true;
+      }
+      if (p.includes("/download/") && (p.includes("torrent") || parsed.search.toLowerCase().includes("torrent"))) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  function showToast(message, isError = false) {
+    const existing = document.getElementById("purept-companion-toast-host");
+    if (existing) {
+      existing.remove();
+    }
+    const host = document.createElement("div");
+    host.id = "purept-companion-toast-host";
+    host.style.position = "fixed";
+    host.style.right = "16px";
+    host.style.bottom = "16px";
+    host.style.zIndex = "2147483647";
+
+    const shadow = host.attachShadow({ mode: "closed" });
+    const box = document.createElement("div");
+    box.textContent = message;
+    box.style.padding = "10px 14px";
+    box.style.borderRadius = "8px";
+    box.style.fontFamily = "-apple-system, BlinkMacSystemFont, sans-serif";
+    box.style.fontSize = "12px";
+    box.style.fontWeight = "500";
+    box.style.color = "#ffffff";
+    box.style.background = isError ? "#c9342d" : "#1d6fe8";
+    box.style.boxShadow = "0 4px 16px rgba(0, 0, 0, 0.28)";
+    shadow.appendChild(box);
+    document.documentElement.appendChild(host);
+
+    setTimeout(() => {
+      host.remove();
+    }, 3200);
+  }
+
+  function applyDuplicateBadges(matches) {
+    const anchors = document.querySelectorAll('a[href^="magnet:"], a[href^="MAGNET:"]');
+    for (const anchor of anchors) {
+      if (anchor.querySelector('[data-purept-badge="1"]')) {
+        continue;
+      }
+      const hash = extractMagnetHash(anchor.getAttribute("href"));
+      if (!hash || !matches[hash]) {
+        continue;
+      }
+      const info = matches[hash];
+      const badge = document.createElement("span");
+      badge.setAttribute("data-purept-badge", "1");
+      badge.textContent = info.percentDone >= 1 ? " [PurePT: Seeding]" : " [PurePT: Added]";
+      badge.style.marginLeft = "4px";
+      badge.style.padding = "1px 5px";
+      badge.style.borderRadius = "4px";
+      badge.style.fontSize = "11px";
+      badge.style.fontWeight = "600";
+      badge.style.background = "#1d6fe8";
+      badge.style.color = "#ffffff";
+      anchor.appendChild(badge);
+    }
+  }
+
+  async function init() {
+    const data = await api.storage.local.get("pureptSettings");
+    const settings = data?.pureptSettings;
+    if (!settings || !Array.isArray(settings.approvedOrigins)) {
+      return;
+    }
+    if (!settings.approvedOrigins.includes(window.location.origin)) {
+      return;
+    }
+
+    if (settings.interceptLeftClick) {
+      document.addEventListener(
+        "click",
+        (event) => {
+          if (event.defaultPrevented || event.button !== 0) {
+            return;
+          }
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+            return;
+          }
+          const target = event.target instanceof Element ? event.target.closest("a[href]") : null;
+          if (!target) {
+            return;
+          }
+          const rawHref = target.getAttribute("href");
+          if (!isCandidateLink(rawHref)) {
+            return;
+          }
+          event.preventDefault();
+          const resolvedUrl = rawHref.toLowerCase().startsWith("magnet:?")
+            ? rawHref
+            : new URL(rawHref, window.location.href).toString();
+
+          api.runtime.sendMessage({ type: "handoff_link", linkUrl: resolvedUrl }, (res) => {
+            if (res?.ok) {
+              showToast(res.message || "Sent to PurePT", false);
+            } else {
+              showToast(res?.message || "PurePT handoff failed", true);
+            }
+          });
+        },
+        true
+      );
+    }
+
+    if (settings.showDuplicateBadges) {
+      const anchors = document.querySelectorAll('a[href^="magnet:"], a[href^="MAGNET:"]');
+      const hashes = [];
+      const seen = new Set();
+      for (const anchor of anchors) {
+        const hash = extractMagnetHash(anchor.getAttribute("href"));
+        if (hash && !seen.has(hash)) {
+          seen.add(hash);
+          hashes.push(hash);
+          if (hashes.length >= 200) {
+            break;
+          }
+        }
+      }
+      if (hashes.length > 0) {
+        api.runtime.sendMessage({ type: "check_duplicates", hashes }, (res) => {
+          if (res?.ok && res.matches) {
+            applyDuplicateBadges(res.matches);
+          }
+        });
+      }
+    }
+  }
+
+  void init();
+})();
