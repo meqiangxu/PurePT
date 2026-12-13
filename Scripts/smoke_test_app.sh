@@ -9,6 +9,7 @@
 # Options:
 #   --launch-seconds <sec>  Seconds to wait before SIGTERM (default: 3)
 #   --skip-launch           Run static bundle & codesign checks only
+#   --require-appintents    Require Contents/Resources/Metadata.appintents
 #   -h, --help              Show this help message
 
 set -euo pipefail
@@ -25,6 +26,14 @@ err() {
   echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: $*" >&2
 }
 
+strip_trailing_slashes() {
+  local path="$1"
+  while [[ "${path}" != "/" && "${path}" == */ ]]; do
+    path="${path%/}"
+  done
+  printf '%s\n' "${path}"
+}
+
 usage() {
   cat <<EOF
 Usage: $0 [options] [app_path]
@@ -32,6 +41,7 @@ Usage: $0 [options] [app_path]
 Options:
   --launch-seconds <sec>  Stability window in seconds (default: 3)
   --skip-launch           Run static bundle and signature checks only
+  --require-appintents    Require Contents/Resources/Metadata.appintents
   -h, --help              Show this help message
 EOF
 }
@@ -86,6 +96,15 @@ assert_plist_contains() {
   fi
 }
 
+assert_plist_absent() {
+  local plist_path="$1"
+  local key_path="$2"
+  if plist_print "${plist_path}" "${key_path}" >/dev/null 2>&1; then
+    err "Info.plist ${key_path} must not be present."
+    return 1
+  fi
+}
+
 validate_bundle_structure() {
   local app_path="$1"
   local app_exec="${app_path}/Contents/MacOS/PurePT"
@@ -117,20 +136,81 @@ validate_info_plist() {
   assert_plist_equals "${plist_path}" ":CFBundleIdentifier" "com.purept.app"
   assert_plist_equals "${plist_path}" ":CFBundleExecutable" "PurePT"
   assert_plist_equals "${plist_path}" ":CFBundleIconFile" "AppIcon"
+  assert_plist_equals \
+    "${plist_path}" ":NSAppTransportSecurity:NSAllowsArbitraryLoads" "true"
+  assert_plist_absent \
+    "${plist_path}" ":NSAppTransportSecurity:NSAllowsLocalNetworking"
   assert_plist_contains "${plist_path}" ":CFBundleURLTypes" "magnet"
   assert_plist_contains "${plist_path}" ":CFBundleDocumentTypes" "torrent"
   assert_plist_contains \
     "${plist_path}" ":CFBundleDocumentTypes" "org.bittorrent.torrent"
+  assert_plist_equals \
+    "${plist_path}" ":CFBundleDocumentTypes:0:LSHandlerRank" "Default"
+  assert_plist_equals \
+    "${plist_path}" \
+    ":UTImportedTypeDeclarations:0:UTTypeIdentifier" \
+    "org.bittorrent.torrent"
+  assert_plist_contains \
+    "${plist_path}" ":UTImportedTypeDeclarations:0:UTTypeConformsTo" \
+    "public.data"
+  local ext_key
+  ext_key=":UTImportedTypeDeclarations:0:UTTypeTagSpecification"
+  ext_key="${ext_key}:public.filename-extension"
+  assert_plist_contains "${plist_path}" "${ext_key}" "torrent"
+  assert_plist_contains \
+    "${plist_path}" \
+    ":UTImportedTypeDeclarations:0:UTTypeTagSpecification:public.mime-type" \
+    "application/x-bittorrent"
   assert_plist_contains "${plist_path}" ":CFBundleLocalizations" "en"
   assert_plist_contains "${plist_path}" ":CFBundleLocalizations" "zh-Hans"
 }
 
+validate_appintents_metadata() {
+  local resources_dir="$1"
+  local require_appintents="${2:-0}"
+  local metadata_dir="${resources_dir}/Metadata.appintents"
+
+  local should_require=0
+  if [[ "${require_appintents}" -eq 1 || -e "${metadata_dir}" ]]; then
+    should_require=1
+  elif xcrun --find appintentsmetadataprocessor >/dev/null 2>&1; then
+    should_require=1
+  fi
+
+  if [[ "${should_require}" -eq 0 ]]; then
+    echo "==> Skipping Metadata.appintents check" \
+      "(appintentsmetadataprocessor unavailable)."
+    return 0
+  fi
+
+  if [[ ! -d "${metadata_dir}" ]]; then
+    err "Missing Metadata.appintents directory: ${metadata_dir}"
+    return 1
+  fi
+
+  local file
+  for file in extract.actionsdata version.json; do
+    local target="${metadata_dir}/${file}"
+    if [[ ! -s "${target}" ]]; then
+      err "Missing or empty AppIntents metadata file: ${target}"
+      return 1
+    fi
+    plutil -convert json -o /dev/null "${target}"
+  done
+}
+
 validate_resources() {
   local resources_dir="$1"
+  local require_appintents="${2:-0}"
   local icon_path="${resources_dir}/AppIcon.icns"
   local xcstrings_path="${resources_dir}/Localizable.xcstrings"
 
   echo "==> Validating bundle resources and localizations..."
+  if [[ -e "${resources_dir}/PurePT_PurePT.bundle" ]]; then
+    err "Redundant PurePT_PurePT.bundle must not exist in ${resources_dir}."
+    return 1
+  fi
+
   if [[ ! -s "${icon_path}" ]]; then
     err "Missing or empty AppIcon.icns: ${icon_path}"
     return 1
@@ -155,6 +235,8 @@ validate_resources() {
     fi
     plutil -lint "${strings_file}" >/dev/null
   done
+
+  validate_appintents_metadata "${resources_dir}" "${require_appintents}"
 }
 
 verify_isolated_launch() {
@@ -238,6 +320,7 @@ main() {
 
   local launch_seconds=3
   local skip_launch=0
+  local require_appintents=0
   local app_path=""
 
   while [[ "$#" -gt 0 ]]; do
@@ -257,6 +340,10 @@ main() {
         ;;
       --skip-launch)
         skip_launch=1
+        shift
+        ;;
+      --require-appintents)
+        require_appintents=1
         shift
         ;;
       -h|--help)
@@ -282,11 +369,13 @@ main() {
 
   if [[ -z "${app_path}" ]]; then
     app_path="${PROJECT_DIR}/PurePT.app"
+  else
+    app_path="$(strip_trailing_slashes "${app_path}")"
   fi
 
   validate_bundle_structure "${app_path}"
   validate_info_plist "${app_path}/Contents/Info.plist"
-  validate_resources "${app_path}/Contents/Resources"
+  validate_resources "${app_path}/Contents/Resources" "${require_appintents}"
 
   if [[ "${skip_launch}" -eq 0 ]]; then
     local app_exec="${app_path}/Contents/MacOS/PurePT"
