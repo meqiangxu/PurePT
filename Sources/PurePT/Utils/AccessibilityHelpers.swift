@@ -36,7 +36,7 @@ enum AccessibilityFormatter: Sendable {
   }
 
   static func progressValue(percentDone: Double, locale: String? = nil) -> String {
-    let clamped = max(0, min(1, percentDone))
+    let clamped = sanitizeFraction(percentDone)
     let formatted = String(format: "%.1f%%", clamped * 100.0)
     return L10n.format("%@ complete", locale: locale, formatted)
   }
@@ -89,10 +89,20 @@ enum AccessibilityFormatter: Sendable {
     completionFraction: Double,
     locale: String? = nil
   ) -> String {
-    let clamped = max(0, min(1, completionFraction))
+    let clamped = sanitizeFraction(completionFraction)
     let percent = String(format: "%.1f%%", clamped * 100.0)
     return L10n.format(
       "Piece availability map, %lld pieces, %@ downloaded", locale: locale, pieceCount, percent)
+  }
+
+  private static func sanitizeFraction(_ value: Double) -> Double {
+    if value.isNaN || value == -.infinity {
+      return 0
+    }
+    if value == .infinity {
+      return 1
+    }
+    return min(max(value, 0), 1)
   }
 
   static func trackerErrorDotLabel(errorCount: Int, locale: String? = nil) -> String {

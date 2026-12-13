@@ -131,21 +131,49 @@ struct ThroughputRingBuffer: Equatable, Sendable {
     storage[latestIndex] = sample
   }
 
+  static func == (lhs: ThroughputRingBuffer, rhs: ThroughputRingBuffer) -> Bool {
+    guard lhs.capacity == rhs.capacity, lhs.count == rhs.count else {
+      return false
+    }
+    for offset in 0..<lhs.count {
+      let lhsSample = lhs.storage[(lhs.head + offset) % lhs.capacity]
+      let rhsSample = rhs.storage[(rhs.head + offset) % rhs.capacity]
+      guard lhsSample?.timestamp == rhsSample?.timestamp,
+        lhsSample?.uploadSpeed == rhsSample?.uploadSpeed,
+        lhsSample?.downloadSpeed == rhsSample?.downloadSpeed
+      else {
+        return false
+      }
+    }
+    return true
+  }
+
   mutating func record(
     at timestamp: Date = Date(),
     uploadSpeed: Int64,
     downloadSpeed: Int64,
     minInterval: TimeInterval
   ) {
-    if let latest, timestamp.timeIntervalSince(latest.timestamp) < minInterval {
-      replaceLatest(
-        timestamp: latest.timestamp,
-        uploadSpeed: uploadSpeed,
-        downloadSpeed: downloadSpeed
-      )
-    } else {
-      append(timestamp: timestamp, uploadSpeed: uploadSpeed, downloadSpeed: downloadSpeed)
+    if let latest {
+      let elapsed = timestamp.timeIntervalSince(latest.timestamp)
+      if elapsed < 0 {
+        replaceLatest(
+          timestamp: timestamp,
+          uploadSpeed: uploadSpeed,
+          downloadSpeed: downloadSpeed
+        )
+        return
+      }
+      if elapsed < minInterval {
+        replaceLatest(
+          timestamp: latest.timestamp,
+          uploadSpeed: uploadSpeed,
+          downloadSpeed: downloadSpeed
+        )
+        return
+      }
     }
+    append(timestamp: timestamp, uploadSpeed: uploadSpeed, downloadSpeed: downloadSpeed)
   }
 
   mutating func reset() {

@@ -2,6 +2,40 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum KeyboardEventPolicy {
+  static func relevantModifiers(from rawFlags: NSEvent.ModifierFlags) -> NSEvent.ModifierFlags {
+    rawFlags
+      .intersection(.deviceIndependentFlagsMask)
+      .intersection([.command, .option, .control, .shift])
+  }
+
+  static func isEscapeKey(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) -> Bool {
+    keyCode == 53 && relevantModifiers(from: modifierFlags).isEmpty
+  }
+
+  static func isSelectAll(
+    charactersIgnoringModifiers: String?,
+    modifierFlags: NSEvent.ModifierFlags
+  ) -> Bool {
+    relevantModifiers(from: modifierFlags) == .command
+      && charactersIgnoringModifiers?.lowercased() == "a"
+  }
+
+  static func isSpaceKey(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) -> Bool {
+    keyCode == 49 && relevantModifiers(from: modifierFlags).isEmpty
+  }
+
+  static func shouldIgnoreSpace(for firstResponder: NSResponder?) -> Bool {
+    if firstResponder is NSTextView || firstResponder is NSTextField {
+      return true
+    }
+    if firstResponder is NSControl, !(firstResponder is NSTableView) {
+      return true
+    }
+    return false
+  }
+}
+
 struct ContentView: View {
   @Environment(AppState.self) private var appState
   @Environment(\.openWindow) private var openWindow
@@ -214,7 +248,8 @@ struct ContentView: View {
     ) {
       OnboardingWizardView()
         .environment(appState)
-        .environment(\.locale, appState.languageMode.locale)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(
       isPresented: $state.isAddTorrentSheetPresented,
@@ -226,13 +261,13 @@ struct ContentView: View {
     ) {
       AddTorrentSheet()
         .environment(appState)
-        .environment(\.locale, appState.languageMode.locale)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(isPresented: $state.isLabelEditorPresented) {
       LabelAssignmentSheet()
         .environment(appState)
-        .environment(\.locale, appState.languageMode.locale)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(
@@ -243,23 +278,24 @@ struct ContentView: View {
     ) {
       MoveDataSheet()
         .environment(appState)
-        .environment(\.locale, appState.languageMode.locale)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(isPresented: $state.isUpdateSheetPresented) {
       UpdateCheckSheet()
         .environment(appState)
-        .environment(\.locale, appState.languageMode.locale)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(isPresented: $state.isKeyboardShortcutsPresented) {
       KeyboardShortcutsSheet()
-        .environment(\.locale, appState.languageMode.locale)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(item: $state.feedbackSheetKind) { kind in
       FeedbackReportSheet(initialKind: kind)
         .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(item: $state.pendingRemoval) { request in
@@ -279,7 +315,7 @@ struct ContentView: View {
           Task { await appState.removeTorrents(request.torrents, deleteLocalData: deleteFiles) }
         }
       )
-      .environment(\.locale, appState.languageMode.locale)
+      .environment(\.locale, appState.languageMode.effectiveLocale)
       .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(item: $state.pendingPauseConfirmation) { pending in
@@ -318,7 +354,7 @@ struct ContentView: View {
           }
         }
       )
-      .environment(\.locale, appState.languageMode.locale)
+      .environment(\.locale, appState.languageMode.effectiveLocale)
       .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .background(
@@ -338,16 +374,6 @@ struct ContentView: View {
       if let hostWindow, !(hostWindow.firstResponder is NSTextView) {
         hostWindow.makeFirstResponder(nil)
       }
-    }
-    .onKeyPress(.space) {
-      if NSApp.keyWindow?.firstResponder is NSTextView {
-        return .ignored
-      }
-      guard !appState.selectedTorrents.isEmpty, !appState.isAnyModalSheetPresented else {
-        return .ignored
-      }
-      Task { await appState.toggleStartPauseSelected() }
-      return .handled
     }
     .frame(minWidth: 820, minHeight: 520)
   }
@@ -414,10 +440,12 @@ struct ContentView: View {
         return event
       }
 
-      let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-      let relevantModifiers = flags.intersection([.command, .option, .control, .shift])
+      let relevantModifiers = KeyboardEventPolicy.relevantModifiers(from: event.modifierFlags)
 
-      if flags.isEmpty, event.keyCode == 53, appState.isSearchFieldFocused {
+      if KeyboardEventPolicy.isEscapeKey(
+        keyCode: event.keyCode, modifierFlags: event.modifierFlags),
+        appState.isSearchFieldFocused
+      {
         _ = appState.dismissSearchField()
         hostWindow.makeFirstResponder(nil)
         return nil
@@ -427,6 +455,19 @@ struct ContentView: View {
         return event
       }
 
+      if KeyboardEventPolicy.isSpaceKey(keyCode: event.keyCode, modifierFlags: event.modifierFlags)
+      {
+        if KeyboardEventPolicy.shouldIgnoreSpace(for: hostWindow.firstResponder) {
+          return event
+        }
+        guard !appState.selectedTorrents.isEmpty else {
+          return event
+        }
+        Task { @MainActor in
+          await appState.toggleStartPauseSelected()
+        }
+        return nil
+      }
       if event.keyCode == 36 || event.keyCode == 76, relevantModifiers.isEmpty {
         if appState.toggleInspectorForSelection() {
           return nil
@@ -443,11 +484,17 @@ struct ContentView: View {
         }
         return event
       }
-      if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "a" {
+      if KeyboardEventPolicy.isSelectAll(
+        charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+        modifierFlags: event.modifierFlags
+      ) {
         appState.selectAllFilteredTorrents()
         return nil
       }
-      if flags.isEmpty, event.keyCode == 53, !appState.selectedTorrents.isEmpty {
+      if KeyboardEventPolicy.isEscapeKey(
+        keyCode: event.keyCode, modifierFlags: event.modifierFlags),
+        !appState.selectedTorrents.isEmpty
+      {
         appState.clearSelection()
         return nil
       }

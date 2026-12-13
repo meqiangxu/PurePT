@@ -58,9 +58,11 @@ struct StringCatalog: Codable, Equatable, Sendable {
     return lines.joined(separator: "\n") + "\n"
   }
 
-  /// Extracts normalized printf-style format specifiers for parity checks.
+  /// Extracts normalized printf-style format specifiers ordered by 1-based argument slot.
   static func formatSpecifiers(in template: String) -> [String] {
-    var result: [String] = []
+    var slots: [Int: [String]] = [:]
+    var nextImplicitSlot = 1
+    var maxSlot = 0
     let chars = Array(template)
     var index = 0
     while index < chars.count {
@@ -78,8 +80,12 @@ struct StringCatalog: Codable, Equatable, Sendable {
       while posEnd < chars.count && chars[posEnd].isNumber {
         posEnd += 1
       }
+      var explicitSlot: Int?
       if posEnd > cursor && posEnd < chars.count && chars[posEnd] == "$" {
-        cursor = posEnd + 1
+        if let parsed = Int(String(chars[cursor..<posEnd])), parsed > 0 {
+          explicitSlot = parsed
+          cursor = posEnd + 1
+        }
       }
       // Flags, width, precision.
       var modifier = ""
@@ -102,14 +108,29 @@ struct StringCatalog: Codable, Equatable, Sendable {
             conversion == "f" || conversion == "F"
             ? "%\(modifier)\(conversion)"
             : "%\(length)\(conversion)"
-          result.append(normalized)
+          let slot: Int
+          if let explicitSlot {
+            slot = explicitSlot
+          } else {
+            slot = nextImplicitSlot
+            nextImplicitSlot += 1
+          }
+          maxSlot = max(maxSlot, slot)
+          slots[slot, default: []].append(normalized)
           index = cursor + 1
           continue
         }
       }
       index += 1
     }
-    return result.sorted()
+    guard maxSlot > 0 else { return [] }
+    return (1...maxSlot).map { slot in
+      guard let specs = slots[slot], !specs.isEmpty else {
+        return "<missing:\(slot)>"
+      }
+      let unique = Array(Set(specs)).sorted()
+      return unique.count == 1 ? unique[0] : unique.joined(separator: "|")
+    }
   }
 
   private static func escapeDotStrings(_ text: String) -> String {
@@ -162,7 +183,7 @@ final class LocalizationRuntime: @unchecked Sendable {
   func resolvedLocale(
     explicitLocale: String? = nil,
     isLocalizedAppBundle: Bool = L10n.isRunningInLocalizedAppBundle,
-    preferredLocalizations: [String] = L10n.cachedPreferredLocalizations
+    preferredLocalizations: [String] = L10n.systemPreferredLanguages()
   ) -> String {
     if let explicitLocale {
       return L10n.normalizeLocale(explicitLocale)
@@ -170,8 +191,8 @@ final class LocalizationRuntime: @unchecked Sendable {
     if let override = overrideLocale {
       return L10n.normalizeLocale(override)
     }
-    if isLocalizedAppBundle, let preferred = preferredLocalizations.first {
-      return L10n.normalizeLocale(preferred)
+    if isLocalizedAppBundle {
+      return L10n.resolvePreferredLocale(from: preferredLocalizations)
     }
     return "en"
   }
@@ -181,7 +202,7 @@ final class LocalizationRuntime: @unchecked Sendable {
     locale: String? = nil,
     catalog: StringCatalog? = L10n.cachedCatalog(),
     isLocalizedAppBundle: Bool = L10n.isRunningInLocalizedAppBundle,
-    preferredLocalizations: [String] = L10n.cachedPreferredLocalizations,
+    preferredLocalizations: [String] = L10n.systemPreferredLanguages(),
     bundleLookup: ((String) -> String?)? = nil
   ) -> String {
     let activeOverride = locale == nil ? overrideLocale : nil
@@ -201,7 +222,7 @@ final class LocalizationRuntime: @unchecked Sendable {
     locale: String? = nil,
     catalog: StringCatalog? = L10n.cachedCatalog(),
     isLocalizedAppBundle: Bool = L10n.isRunningInLocalizedAppBundle,
-    preferredLocalizations: [String] = L10n.cachedPreferredLocalizations,
+    preferredLocalizations: [String] = L10n.systemPreferredLanguages(),
     arguments: [CVarArg]
   ) -> String {
     let activeOverride = locale == nil ? overrideLocale : nil
@@ -239,8 +260,8 @@ final class LocalizationRuntime: @unchecked Sendable {
     if let activeOverride {
       return L10n.normalizeLocale(activeOverride)
     }
-    if isLocalizedAppBundle, let preferred = preferredLocalizations.first {
-      return L10n.normalizeLocale(preferred)
+    if isLocalizedAppBundle {
+      return L10n.resolvePreferredLocale(from: preferredLocalizations)
     }
     return "en"
   }
@@ -254,26 +275,29 @@ final class LocalizationRuntime: @unchecked Sendable {
     preferredLocalizations: [String],
     bundleLookup: ((String) -> String?)?
   ) -> String {
-    if locale == nil && activeOverride == nil && isLocalizedAppBundle {
-      if let bundleLookup {
-        if let localized = bundleLookup(key) {
-          return localized
-        }
-      } else {
-        let sentinel = "__PUREPT_MISSING_KEY__"
-        let localized = Bundle.main.localizedString(forKey: key, value: sentinel, table: nil)
-        if localized != sentinel {
-          return localized
-        }
-      }
-    }
-
     let targetLocale = Self.resolveTargetLocale(
       explicitLocale: locale,
       activeOverride: activeOverride,
       isLocalizedAppBundle: isLocalizedAppBundle,
       preferredLocalizations: preferredLocalizations
     )
+
+    if locale == nil && activeOverride == nil && isLocalizedAppBundle {
+      if let bundleLookup {
+        if let localized = bundleLookup(key) {
+          return localized
+        }
+      } else {
+        let bundleLocale = Bundle.main.preferredLocalizations.first.map(L10n.normalizeLocale)
+        if bundleLocale == targetLocale {
+          let sentinel = "__PUREPT_MISSING_KEY__"
+          let localized = Bundle.main.localizedString(forKey: key, value: sentinel, table: nil)
+          if localized != sentinel {
+            return localized
+          }
+        }
+      }
+    }
 
     if let value = catalog?.localizedString(forKey: key, locale: targetLocale) {
       return value
@@ -302,6 +326,35 @@ enum L10n: Sendable {
 
   /// Normalizes locale identifiers to English or Simplified Chinese.
   static func normalizeLocale(_ identifier: String) -> String {
+    matchedSupportedLocale(identifier) ?? "en"
+  }
+
+  /// Resolves the first supported locale from ordered language tags.
+  static func resolvePreferredLocale(from languages: [String]) -> String {
+    for language in languages {
+      if let supported = matchedSupportedLocale(language) {
+        return supported
+      }
+    }
+    return "en"
+  }
+
+  /// Reads macOS global preferred languages without app-domain `AppleLanguages` overrides.
+  static func systemPreferredLanguages(
+    globalDomain: [String: Any]? = UserDefaults.standard.persistentDomain(
+      forName: UserDefaults.globalDomain
+    ),
+    localePreferredLanguages: [String] = Locale.preferredLanguages
+  ) -> [String] {
+    if let globalLanguages = globalDomain?["AppleLanguages"] as? [String],
+      !globalLanguages.isEmpty
+    {
+      return globalLanguages
+    }
+    return localePreferredLanguages
+  }
+
+  private static func matchedSupportedLocale(_ identifier: String) -> String? {
     if identifier == "en" || identifier == "zh-Hans" {
       return identifier
     }
@@ -314,7 +367,7 @@ enum L10n: Sendable {
     if lowered == "en" || lowered.hasPrefix("en-") {
       return "en"
     }
-    return "en"
+    return nil
   }
 
   static func locale(for identifier: String) -> Locale {
