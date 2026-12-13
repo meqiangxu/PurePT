@@ -312,6 +312,7 @@ struct PurePTApp: App {
       appState.handleIncomingURLs(urls)
     }
     appDelegate.onWillTerminate = {
+      appState.flushTransferHistory()
       appState.resetDockTile()
     }
     appDelegate.onReopen = {
