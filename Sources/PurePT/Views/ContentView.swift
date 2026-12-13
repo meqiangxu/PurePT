@@ -237,6 +237,14 @@ struct ContentView: View {
         )
 
         Button {
+          appState.openRSSManagerSheet()
+        } label: {
+          Label("RSS Watcher", systemImage: "dot.radiowaves.up.forward")
+        }
+        .help("RSS Watcher")
+        .disabled(appState.isAnyModalSheetPresented)
+
+        Button {
           appState.isInspectorPresented.toggle()
         } label: {
           Label("Inspector", systemImage: "sidebar.right")
@@ -316,6 +324,19 @@ struct ContentView: View {
       }
     ) {
       DiskReclaimerSheet()
+        .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
+    .sheet(
+      isPresented: $state.isRSSManagerPresented,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) {
+      RSSManagerSheet()
         .environment(appState)
         .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)

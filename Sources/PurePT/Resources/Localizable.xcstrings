@@ -852,6 +852,29 @@
         }
       }
     },
+    "%d rules · every %d min" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%d rules · every %d min"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%d reglas · cada %d min"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%d 条规则 · 每 %d 分钟"
+          }
+        }
+      }
+    },
     "%lld / %lld seeding" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3336,6 +3359,29 @@
         }
       }
     },
+    "Add Feed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Feed"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir canal"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加订阅"
+          }
+        }
+      }
+    },
     "Add Header" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3382,6 +3428,29 @@
         }
       }
     },
+    "Add Now" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Now"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir ahora"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即添加"
+          }
+        }
+      }
+    },
     "Add Override" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3395,6 +3464,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Agregar excepción"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加规则"
+          }
+        }
+      }
+    },
+    "Add Paused" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Paused"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir en pausa"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加时暂停"
+          }
+        }
+      }
+    },
+    "Add Rule" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Rule"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir regla"
           }
         },
         "zh-Hans" : {
@@ -3516,6 +3631,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加 Tracker"
+          }
+        }
+      }
+    },
+    "Add a keyword or regex rule to automatically download matching items." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add a keyword or regex rule to automatically download matching items."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añade una regla de palabras clave o expresión regular para descargar automáticamente elementos coincidentes."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加关键词或正则表达式规则以自动下载匹配条目。"
+          }
+        }
+      }
+    },
+    "Add a private tracker RSS feed URL to watch for matching releases." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add a private tracker RSS feed URL to watch for matching releases."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añade una URL de canal RSS de tracker privado para vigilar lanzamientos coincidentes."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加私有 Tracker RSS 订阅地址以自动监控匹配资源。"
           }
         }
       }
@@ -6257,6 +6418,29 @@
         }
       }
     },
+    "Case Sensitive" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Case Sensitive"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Distinguir mayúsculas"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "区分大小写"
+          }
+        }
+      }
+    },
     "Case-insensitive match" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6855,6 +7039,29 @@
         }
       }
     },
+    "Choose a feed on the left or click Add Feed to configure a new one." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a feed on the left or click Add Feed to configure a new one."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige un canal a la izquierda o haz clic en Añadir canal para configurar uno nuevo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在左侧选择一个订阅，或点击“添加订阅”配置新订阅。"
+          }
+        }
+      }
+    },
     "Choose a folder to watch for .torrent files." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7242,6 +7449,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "点击“应用”以启用上传限速。"
+          }
+        }
+      }
+    },
+    "Click Fetch & Preview to load items without adding torrents." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click Fetch & Preview to load items without adding torrents."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Haz clic en Obtener y previsualizar para cargar elementos sin añadir torrents."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点击“获取并预览”以加载条目（不会添加种子）。"
           }
         }
       }
@@ -8948,6 +9178,75 @@
         }
       }
     },
+    "Could not read RSS feed URL from Keychain: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not read RSS feed URL from Keychain: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo leer la URL del canal RSS del Llavero: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法从钥匙串读取 RSS 订阅地址：%@"
+          }
+        }
+      }
+    },
+    "Could not read saved RSS feeds; preserving existing data until a valid save." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not read saved RSS feeds; preserving existing data until a valid save."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudieron leer los canales RSS guardados; se conservan los datos actuales hasta un guardado válido."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取已保存的 RSS 订阅；在有效保存前将保留现有数据。"
+          }
+        }
+      }
+    },
+    "Could not remove RSS feed URL from Keychain: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not remove RSS feed URL from Keychain: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo eliminar la URL del canal RSS del Llavero: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法从钥匙串移除 RSS 订阅地址：%@"
+          }
+        }
+      }
+    },
     "Could not remove tracker: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9013,6 +9312,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法将 RPC 密码保存至钥匙串：%@"
+          }
+        }
+      }
+    },
+    "Could not save RSS feeds: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not save RSS feeds: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudieron guardar los canales RSS: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存 RSS 订阅：%@"
           }
         }
       }
@@ -10259,6 +10581,29 @@
         }
       }
     },
+    "Delete Feed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete Feed"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminar canal"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除订阅"
+          }
+        }
+      }
+    },
     "Delete Selected Server Profile" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11179,6 +11524,29 @@
         }
       }
     },
+    "Download Directory (optional)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Download Directory (optional)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Directorio de descarga (opcional)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载目录（可选）"
+          }
+        }
+      }
+    },
     "Download Directory Presets" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11570,6 +11938,29 @@
         }
       }
     },
+    "Downloaded payload is not a valid .torrent file: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Downloaded payload is not a valid .torrent file: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El archivo descargado no es un .torrent válido: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载的内容不是有效的 .torrent 文件：%@"
+          }
+        }
+      }
+    },
     "Downloading" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11957,6 +12348,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "启用 UPnP / NAT-PMP 端口转发"
+          }
+        }
+      }
+    },
+    "Enable automatic polling" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enable automatic polling"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activar actualización automática"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启用自动轮询"
           }
         }
       }
@@ -12674,6 +13088,29 @@
         }
       }
     },
+    "Enter a valid http:// or https:// RSS feed URL." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter a valid http:// or https:// RSS feed URL."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introduce una URL de canal RSS http:// o https:// válida."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入有效的 http:// 或 https:// RSS 订阅地址。"
+          }
+        }
+      }
+    },
     "Enter a valid http:// or https:// URL for %@." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12858,6 +13295,29 @@
         }
       }
     },
+    "Enter valid non-negative integer MiB size bounds." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter valid non-negative integer MiB size bounds."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introduce límites de tamaño enteros no negativos en MiB."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入有效的非负整数 MiB 大小限制。"
+          }
+        }
+      }
+    },
     "Error" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12969,6 +13429,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "每天"
+          }
+        }
+      }
+    },
+    "Exclude Pattern" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exclude Pattern"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Patrón de exclusión"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排除模式"
+          }
+        }
+      }
+    },
+    "Exclude: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exclude: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Excluir: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排除：%@"
           }
         }
       }
@@ -13548,6 +14054,98 @@
         }
       }
     },
+    "Feed Configuration" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feed Configuration"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Configuración del canal"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "订阅配置"
+          }
+        }
+      }
+    },
+    "Feed Name" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feed Name"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nombre del canal"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "订阅名称"
+          }
+        }
+      }
+    },
+    "Feed Name (optional)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feed Name (optional)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nombre del canal (opcional)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "订阅名称（可选）"
+          }
+        }
+      }
+    },
+    "Feed Settings" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feed Settings"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajustes del canal"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "订阅设置"
+          }
+        }
+      }
+    },
     "Feedback & Diagnostics" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13613,6 +14211,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "飞书 (Feishu)"
+          }
+        }
+      }
+    },
+    "Fetch & Preview" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch & Preview"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obtener y previsualizar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取并预览"
           }
         }
       }
@@ -15871,6 +16492,29 @@
         }
       }
     },
+    "Include Pattern" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Include Pattern"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Patrón de inclusión"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "包含模式"
+          }
+        }
+      }
+    },
     "Include sanitized environment summary in GitHub issue" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15913,6 +16557,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "包含未知做种数"
+          }
+        }
+      }
+    },
+    "Include: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Include: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incluir: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "包含：%@"
           }
         }
       }
@@ -16354,6 +17021,52 @@
         }
       }
     },
+    "Invalid exclude regular expression: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invalid exclude regular expression: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expresión regular de exclusión no válida: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无效的排除正则表达式：%@"
+          }
+        }
+      }
+    },
+    "Invalid include regular expression: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invalid include regular expression: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expresión regular de inclusión no válida: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无效的包含正则表达式：%@"
+          }
+        }
+      }
+    },
     "Invalid tracker URL format." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16373,6 +17086,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tracker 地址格式无效。"
+          }
+        }
+      }
+    },
+    "Items & Preview" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Items & Preview"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elementos y vista previa"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "条目与预览"
           }
         }
       }
@@ -16584,6 +17320,29 @@
         }
       }
     },
+    "Keywords" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keywords"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Palabras clave"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关键词"
+          }
+        }
+      }
+    },
     "LPD (Local Peer Discovery)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16672,6 +17431,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "标签"
+          }
+        }
+      }
+    },
+    "Labels (comma-separated, optional)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Labels (comma-separated, optional)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Etiquetas (separadas por comas, opcional)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标签（逗号分隔，可选）"
           }
         }
       }
@@ -16787,6 +17569,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上次检查：从未"
+          }
+        }
+      }
+    },
+    "Last fetched %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last fetched %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Última obtención %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上次获取 %@"
           }
         }
       }
@@ -17872,6 +18677,29 @@
         }
       }
     },
+    "Mark All Seen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mark All Seen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Marcar todo como visto"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部标为已读"
+          }
+        }
+      }
+    },
     "Mask input" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17941,6 +18769,29 @@
         }
       }
     },
+    "Match Mode" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Match Mode"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modo de coincidencia"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "匹配模式"
+          }
+        }
+      }
+    },
     "Matches existing torrent (%@ · %@)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17964,6 +18815,29 @@
         }
       }
     },
+    "Matches: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Matches: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coincide: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "匹配：%@"
+          }
+        }
+      }
+    },
     "Matching Folder" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17983,6 +18857,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "匹配目录"
+          }
+        }
+      }
+    },
+    "Matching Only" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Matching Only"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo coincidentes"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅显示匹配项"
+          }
+        }
+      }
+    },
+    "Maximum Size (MiB, optional)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maximum Size (MiB, optional)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tamaño máximo (MiB, opcional)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最大大小（MiB，可选）"
           }
         }
       }
@@ -18217,6 +19137,29 @@
         }
       }
     },
+    "Minimum Size (MiB, optional)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Minimum Size (MiB, optional)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tamaño mínimo (MiB, opcional)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最小大小（MiB，可选）"
+          }
+        }
+      }
+    },
     "Minimum Tracker Ratio" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18236,6 +19179,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "最低 Tracker 分享率"
+          }
+        }
+      }
+    },
+    "Minimum size cannot exceed maximum size." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Minimum size cannot exceed maximum size."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El tamaño mínimo no puede superar al tamaño máximo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最小大小不能超过最大大小。"
           }
         }
       }
@@ -19045,6 +20011,29 @@
         }
       }
     },
+    "New RSS Feed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New RSS Feed"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nuevo canal RSS"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建 RSS 订阅"
+          }
+        }
+      }
+    },
     "New domain, path, or passkey" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19160,6 +20149,52 @@
         }
       }
     },
+    "No Feed Items Loaded" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Feed Items Loaded"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay elementos cargados"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未加载订阅条目"
+          }
+        }
+      }
+    },
+    "No Filter Rules" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Filter Rules"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin reglas de filtro"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无过滤规则"
+          }
+        }
+      }
+    },
     "No H&R Rule" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19206,6 +20241,29 @@
         }
       }
     },
+    "No Matching Items" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Matching Items"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin elementos coincidentes"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无匹配条目"
+          }
+        }
+      }
+    },
     "No Matching Torrents" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19225,6 +20283,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无匹配的种子"
+          }
+        }
+      }
+    },
+    "No RSS Feeds" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No RSS Feeds"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin canales RSS"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无 RSS 订阅"
+          }
+        }
+      }
+    },
+    "No RSS feed URL is stored in Keychain for this feed." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No RSS feed URL is stored in Keychain for this feed."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay ninguna URL de canal RSS guardada en el Llavero para este canal."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "钥匙串中未保存此订阅的 RSS 地址。"
           }
         }
       }
@@ -19524,6 +20628,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂无标签"
+          }
+        }
+      }
+    },
+    "No loaded items match your current filter rules." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No loaded items match your current filter rules."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ningún elemento cargado coincide con tus reglas de filtro actuales."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前加载的条目中没有匹配过滤规则的项目。"
           }
         }
       }
@@ -20260,6 +21387,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "初始设置"
+          }
+        }
+      }
+    },
+    "Only http:// and https:// RSS feed URLs are supported." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only http:// and https:// RSS feed URLs are supported."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo se admiten URL de canales RSS http:// y https://."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅支持 http:// 和 https:// RSS 订阅地址。"
           }
         }
       }
@@ -22610,6 +23760,75 @@
         }
       }
     },
+    "Poll & Auto-Add" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poll & Auto-Add"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actualizar y añadir"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轮询并自动添加"
+          }
+        }
+      }
+    },
+    "Poll All Enabled" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poll All Enabled"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actualizar activos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轮询所有已启用"
+          }
+        }
+      }
+    },
+    "Poll every %d minutes" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poll every %d minutes"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actualizar cada %d minutos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每 %d 分钟轮询一次"
+          }
+        }
+      }
+    },
     "Polling & Performance" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24151,6 +25370,282 @@
         }
       }
     },
+    "RSS Feed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS Feed"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Canal RSS"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS 订阅"
+          }
+        }
+      }
+    },
+    "RSS Feed URL (stored in Keychain)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS Feed URL (stored in Keychain)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "URL del canal RSS (guardada en el Llavero)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS 订阅地址（保存在钥匙串中）"
+          }
+        }
+      }
+    },
+    "RSS Rule Auto-Added Torrent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS Rule Auto-Added Torrent"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Torrent añadido automáticamente por regla RSS"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS 规则自动添加种子"
+          }
+        }
+      }
+    },
+    "RSS Watcher" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS Watcher"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Observador RSS"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS 订阅监控"
+          }
+        }
+      }
+    },
+    "RSS Watcher..." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS Watcher..."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Observador RSS..."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS 订阅监控..."
+          }
+        }
+      }
+    },
+    "RSS failed to add %@ (%@): %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS failed to add %@ (%@): %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS no pudo añadir %@ (%@): %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS 添加 %@（%@）失败：%@"
+          }
+        }
+      }
+    },
+    "RSS feed URL cannot be empty." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS feed URL cannot be empty."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La URL del canal RSS no puede estar vacía."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS 订阅地址不能为空。"
+          }
+        }
+      }
+    },
+    "RSS held %@ until PT Safe Mode is verified." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS held %@ until PT Safe Mode is verified."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS retuvo %@ hasta verificar el Modo Seguro PT."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在验证 PT 安全模式之前，RSS 暂缓添加 %@。"
+          }
+        }
+      }
+    },
+    "RSS held %d item(s) until PT Safe Mode is verified." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS held %d item(s) until PT Safe Mode is verified."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS retuvo %d elemento(s) hasta verificar el Modo Seguro PT."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在验证 PT 安全模式之前，RSS 暂缓添加 %d 个条目。"
+          }
+        }
+      }
+    },
+    "RSS item has no valid download URL: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS item has no valid download URL: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El elemento RSS no tiene una URL de descarga válida: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS 条目没有有效的下载地址：%@"
+          }
+        }
+      }
+    },
+    "RSS request failed with HTTP %d." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS request failed with HTTP %d."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La solicitud RSS falló con HTTP %d."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS 请求失败，HTTP 状态码 %d。"
+          }
+        }
+      }
+    },
+    "RSS skipped %@ because daemon is disconnected." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS skipped %@ because daemon is disconnected."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS omitió %@ porque el demonio está desconectado."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由于守护进程未连接，RSS 已跳过 %@。"
+          }
+        }
+      }
+    },
     "Randomize port on daemon start" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24588,6 +26083,29 @@
         }
       }
     },
+    "Received an invalid HTTP response from the RSS server." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Received an invalid HTTP response from the RSS server."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se recibió una respuesta HTTP no válida del servidor RSS."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从 RSS 服务器收到了无效的 HTTP 响应。"
+          }
+        }
+      }
+    },
     "Received non-HTTP response from %@." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24883,6 +26401,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "刷新 Peer 列表"
+          }
+        }
+      }
+    },
+    "Regex" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Regex"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expresión regular"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正则表达式"
           }
         }
       }
@@ -25807,6 +27348,29 @@
         }
       }
     },
+    "Replace Feed URL (leave blank to keep Keychain URL)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replace Feed URL (leave blank to keep Keychain URL)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reemplazar URL del canal (dejar vacío para conservar la del Llavero)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "替换订阅地址（留空则保留钥匙串中的地址）"
+          }
+        }
+      }
+    },
     "Replace Tracker URL..." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26612,6 +28176,121 @@
         }
       }
     },
+    "Rule Matching" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rule Matching"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coincidencia de regla"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "规则匹配"
+          }
+        }
+      }
+    },
+    "Rule Name" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rule Name"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nombre de la regla"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "规则名称"
+          }
+        }
+      }
+    },
+    "Rule name cannot be empty." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rule name cannot be empty."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El nombre de la regla no puede estar vacío."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "规则名称不能为空。"
+          }
+        }
+      }
+    },
+    "Rules" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rules"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reglas"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "规则"
+          }
+        }
+      }
+    },
+    "Rules are evaluated from top to bottom; the first matching enabled rule applies." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rules are evaluated from top to bottom; the first matching enabled rule applies."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las reglas se evalúan de arriba abajo; se aplica la primera regla activa que coincida."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "规则按从上到下的顺序评估；应用第一条匹配的已启用规则。"
+          }
+        }
+      }
+    },
     "Run Setup Wizard..." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26888,6 +28567,29 @@
         }
       }
     },
+    "Save Feed Settings" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save Feed Settings"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardar ajustes del canal"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存订阅设置"
+          }
+        }
+      }
+    },
     "Save Override" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26953,6 +28655,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "保存预设"
+          }
+        }
+      }
+    },
+    "Save Rule" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save Rule"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardar regla"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存规则"
           }
         }
       }
@@ -27486,6 +29211,29 @@
         }
       }
     },
+    "Seen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Visto"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已读"
+          }
+        }
+      }
+    },
     "Select" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27597,6 +29345,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "选择种子"
+          }
+        }
+      }
+    },
+    "Select an RSS Feed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select an RSS Feed"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selecciona un canal RSS"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择一个 RSS 订阅"
           }
         }
       }
@@ -28682,6 +30453,52 @@
         }
       }
     },
+    "Size Bounds (MiB)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Size Bounds (MiB)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Límites de tamaño (MiB)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大小范围 (MiB)"
+          }
+        }
+      }
+    },
+    "Size bounds cannot be negative." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Size bounds cannot be negative."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los límites de tamaño no pueden ser negativos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大小限制不能为负数。"
+          }
+        }
+      }
+    },
     "Skip H&R-Protected Torrents" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28843,6 +30660,29 @@
         }
       }
     },
+    "Some saved RSS feed entries could not be decoded and were skipped." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some saved RSS feed entries could not be decoded and were skipped."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudieron decodificar algunos canales RSS guardados y se omitieron."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分已保存的 RSS 订阅条目无法解码，已跳过。"
+          }
+        }
+      }
+    },
     "Sort" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29000,6 +30840,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "宽松双行布局，完整显示标签与内联错误横幅。"
+          }
+        }
+      }
+    },
+    "Specify an include pattern or at least one size bound." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Specify an include pattern or at least one size bound."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Especifica un patrón de inclusión o al menos un límite de tamaño."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请指定包含模式或至少一个大小限制。"
           }
         }
       }
@@ -29184,6 +31047,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "保存时将清除已存储的钥匙串密码。"
+          }
+        }
+      }
+    },
+    "Stored URL Preview" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stored URL Preview"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vista previa de URL guardada"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存地址预览"
           }
         }
       }
@@ -29736,6 +31622,121 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : ".torrent 文件大小超过了支持的最大限制 %@。"
+          }
+        }
+      }
+    },
+    "The RSS feed contains invalid XML: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The RSS feed contains invalid XML: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El canal RSS contiene XML no válido: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS 订阅包含无效的 XML：%@"
+          }
+        }
+      }
+    },
+    "The RSS feed exceeded the maximum allowed size (%@)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The RSS feed exceeded the maximum allowed size (%@)."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El canal RSS superó el tamaño máximo permitido (%@)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS 订阅超出了允许的最大大小（%@）。"
+          }
+        }
+      }
+    },
+    "The RSS feed response was empty." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The RSS feed response was empty."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La respuesta del canal RSS estaba vacía."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS 订阅响应为空。"
+          }
+        }
+      }
+    },
+    "The downloaded file exceeded the maximum allowed size (%@)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The downloaded file exceeded the maximum allowed size (%@)."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El archivo descargado superó el tamaño máximo permitido (%@)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载的文件超出了允许的最大大小（%@）。"
+          }
+        }
+      }
+    },
+    "The response is not a recognized RSS or Atom feed." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The response is not a recognized RSS or Atom feed."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La respuesta no es un canal RSS o Atom reconocido."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "响应不是可识别的 RSS 或 Atom 订阅。"
           }
         }
       }
@@ -30380,6 +32381,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "种子列表与程序坞图标"
+          }
+        }
+      }
+    },
+    "Torrent Options" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Torrent Options"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opciones del torrent"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "种子选项"
           }
         }
       }

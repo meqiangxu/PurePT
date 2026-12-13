@@ -1,0 +1,777 @@
+import SwiftUI
+
+struct RSSManagerSheet: View {
+  private enum DetailTab: String, CaseIterable, Identifiable {
+    case items
+    case rules
+    case settings
+
+    var id: String { rawValue }
+
+    var label: String {
+      switch self {
+      case .items:
+        return L10n.string("Items & Preview")
+      case .rules:
+        return L10n.string("Rules")
+      case .settings:
+        return L10n.string("Feed Settings")
+      }
+    }
+  }
+
+  @Environment(AppState.self) private var appState
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var selectedFeedID: UUID?
+  @State private var selectedTab: DetailTab = .items
+  @State private var showMatchingOnly: Bool = false
+  @State private var isNewFeedSheetPresented: Bool = false
+  @State private var editingRule: RSSFilterRule?
+  @State private var isNewRuleSheetPresented: Bool = false
+
+  @State private var settingsName: String = ""
+  @State private var settingsReplacementURL: String = ""
+  @State private var settingsPollInterval: Int = RSSFeed.defaultPollIntervalMinutes
+  @State private var settingsIsEnabled: Bool = true
+  @State private var loadedSettingsFeedID: UUID?
+
+  private var selectedFeed: RSSFeed? {
+    if let selectedFeedID, let match = appState.rssFeeds.first(where: { $0.id == selectedFeedID }) {
+      return match
+    }
+    return appState.rssFeeds.first
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      headerBar
+      Divider()
+      HStack(spacing: 0) {
+        feedSidebar
+        Divider()
+        detailPane
+      }
+    }
+    .frame(minWidth: 820, idealWidth: 920, minHeight: 540, idealHeight: 600)
+    .onAppear {
+      if selectedFeedID == nil {
+        selectedFeedID = appState.rssFeeds.first?.id
+      }
+      syncSettingsDraftIfNeeded()
+    }
+    .onChange(of: selectedFeed?.id) { _, _ in
+      syncSettingsDraftIfNeeded()
+    }
+    .sheet(isPresented: $isNewFeedSheetPresented) {
+      RSSFeedEditorSheet { newFeed, rawURL in
+        if appState.saveRSSFeed(newFeed, rawURL: rawURL) {
+          selectedFeedID = newFeed.id
+          syncSettingsDraftIfNeeded()
+          return true
+        }
+        return false
+      }
+    }
+    .sheet(isPresented: $isNewRuleSheetPresented) {
+      if let feed = selectedFeed {
+        RSSRuleEditorSheet(rule: nil) { rule in
+          appState.saveRSSRule(rule, forFeedID: feed.id)
+        }
+      }
+    }
+    .sheet(item: $editingRule) { rule in
+      if let feed = selectedFeed {
+        RSSRuleEditorSheet(rule: rule) { updated in
+          appState.saveRSSRule(updated, forFeedID: feed.id)
+        }
+      }
+    }
+  }
+
+  private var headerBar: some View {
+    HStack(spacing: 12) {
+      Label("RSS Watcher", systemImage: "dot.radiowaves.up.forward")
+        .font(.headline)
+
+      Spacer()
+
+      Button {
+        Task { await appState.pollAllEnabledRSSFeeds(dueOnly: false) }
+      } label: {
+        Label("Poll All Enabled", systemImage: "arrow.triangle.2.circlepath")
+      }
+      .disabled(appState.isPollingAllRSSFeeds || appState.rssFeeds.allSatisfy { !$0.isEnabled })
+
+      Button {
+        isNewFeedSheetPresented = true
+      } label: {
+        Label("Add Feed", systemImage: "plus")
+      }
+
+      Button("Done") {
+        dismiss()
+      }
+      .keyboardShortcut(.cancelAction)
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 12)
+  }
+
+  private var feedSidebar: some View {
+    VStack(spacing: 0) {
+      if appState.rssFeeds.isEmpty {
+        ContentUnavailableView(
+          "No RSS Feeds",
+          systemImage: "dot.radiowaves.up.forward",
+          description: Text("Add a private tracker RSS feed URL to watch for matching releases.")
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        List(appState.rssFeeds, selection: $selectedFeedID) { feed in
+          feedRow(feed)
+            .tag(feed.id)
+        }
+        .listStyle(.sidebar)
+      }
+
+      Divider()
+      HStack(spacing: 8) {
+        Button {
+          isNewFeedSheetPresented = true
+        } label: {
+          Image(systemName: "plus")
+        }
+        .buttonStyle(.borderless)
+        .help("Add Feed")
+
+        Button {
+          if let feed = selectedFeed {
+            appState.deleteRSSFeed(id: feed.id)
+            selectedFeedID = appState.rssFeeds.first?.id
+          }
+        } label: {
+          Image(systemName: "minus")
+        }
+        .buttonStyle(.borderless)
+        .disabled(selectedFeed == nil)
+        .help("Delete Feed")
+
+        Spacer()
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 6)
+    }
+    .frame(minWidth: 230, idealWidth: 250, maxWidth: 280)
+  }
+
+  private func feedRow(_ feed: RSSFeed) -> some View {
+    VStack(alignment: .leading, spacing: 3) {
+      HStack(spacing: 6) {
+        Circle()
+          .fill(feed.isEnabled ? Color.green : Color.secondary.opacity(0.4))
+          .frame(width: 8, height: 8)
+        Text(feed.name)
+          .font(.body.weight(.medium))
+          .lineLimit(1)
+        Spacer()
+        if appState.inFlightRSSFeedIDs.contains(feed.id) {
+          ProgressView()
+            .controlSize(.small)
+        } else if feed.lastErrorMessage != nil {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange)
+            .font(.caption)
+        }
+      }
+
+      Text(feed.redactedURLPreview)
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+
+      Text(L10n.format("%d rules · every %d min", feed.rules.count, feed.pollIntervalMinutes))
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+    }
+    .padding(.vertical, 2)
+  }
+
+  @ViewBuilder
+  private var detailPane: some View {
+    if let feed = selectedFeed {
+      VStack(spacing: 0) {
+        HStack {
+          Picker("", selection: $selectedTab) {
+            ForEach(DetailTab.allCases) { tab in
+              Text(tab.label).tag(tab)
+            }
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+          .frame(maxWidth: 360)
+
+          Spacer()
+
+          if let lastFetchedAt = feed.lastFetchedAt {
+            Text(
+              L10n.format(
+                "Last fetched %@",
+                lastFetchedAt.formatted(date: .omitted, time: .shortened)
+              )
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+
+        if let error = feed.lastErrorMessage, !error.isEmpty {
+          HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .foregroundStyle(.orange)
+            Text(error)
+              .font(.caption)
+              .lineLimit(2)
+            Spacer()
+          }
+          .padding(.horizontal, 16)
+          .padding(.vertical, 6)
+          .background(Color.orange.opacity(0.1))
+        }
+
+        Divider()
+
+        switch selectedTab {
+        case .items:
+          itemsTab(for: feed)
+        case .rules:
+          rulesTab(for: feed)
+        case .settings:
+          settingsTab(for: feed)
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      ContentUnavailableView(
+        "Select an RSS Feed",
+        systemImage: "dot.radiowaves.up.forward",
+        description: Text("Choose a feed on the left or click Add Feed to configure a new one.")
+      )
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+
+  private func itemsTab(for feed: RSSFeed) -> some View {
+    let allEvaluations = appState.rssItemEvaluations(forFeedID: feed.id)
+    let visibleEvaluations =
+      showMatchingOnly
+      ? allEvaluations.filter { $0.matchedRule != nil }
+      : allEvaluations
+    let isBusy = appState.inFlightRSSFeedIDs.contains(feed.id)
+
+    return VStack(spacing: 0) {
+      HStack(spacing: 10) {
+        Button {
+          Task { await appState.testFetchRSSFeed(id: feed.id) }
+        } label: {
+          Label("Fetch & Preview", systemImage: "arrow.clockwise")
+        }
+        .disabled(isBusy)
+
+        Button {
+          Task { await appState.pollRSSFeed(id: feed.id) }
+        } label: {
+          Label("Poll & Auto-Add", systemImage: "bolt.horizontal")
+        }
+        .disabled(isBusy)
+
+        Button("Mark All Seen") {
+          appState.markAllRSSItemsSeen(forFeedID: feed.id)
+        }
+        .disabled(allEvaluations.isEmpty)
+
+        Spacer()
+
+        Toggle("Matching Only", isOn: $showMatchingOnly)
+          .toggleStyle(.checkbox)
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 10)
+
+      Divider()
+
+      if visibleEvaluations.isEmpty {
+        ContentUnavailableView(
+          allEvaluations.isEmpty ? "No Feed Items Loaded" : "No Matching Items",
+          systemImage: "doc.text.magnifyingglass",
+          description: Text(
+            allEvaluations.isEmpty
+              ? "Click Fetch & Preview to load items without adding torrents."
+              : "No loaded items match your current filter rules."
+          )
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        List(visibleEvaluations) { evaluation in
+          itemRow(evaluation, feedID: feed.id)
+        }
+        .listStyle(.inset)
+      }
+    }
+  }
+
+  private func itemRow(_ evaluation: RSSItemEvaluation, feedID: UUID) -> some View {
+    HStack(alignment: .center, spacing: 12) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(evaluation.item.title)
+          .font(.body)
+          .lineLimit(2)
+
+        HStack(spacing: 8) {
+          if let sizeBytes = evaluation.item.sizeBytes {
+            Text(Formatters.bytes(sizeBytes))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          if let publishedAt = evaluation.item.publishedAt {
+            Text(publishedAt.formatted(date: .abbreviated, time: .shortened))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          if let rule = evaluation.matchedRule {
+            Text(L10n.format("Matches: %@", rule.name))
+              .font(.caption2.weight(.semibold))
+              .padding(.horizontal, 6)
+              .padding(.vertical, 2)
+              .background(Color.accentColor.opacity(0.15))
+              .clipShape(Capsule())
+          }
+          if evaluation.isSeen {
+            Text("Seen")
+              .font(.caption2.weight(.medium))
+              .padding(.horizontal, 6)
+              .padding(.vertical, 2)
+              .background(Color.secondary.opacity(0.15))
+              .clipShape(Capsule())
+          }
+        }
+      }
+
+      Spacer()
+
+      Button("Add Now") {
+        Task {
+          await appState.addRSSItemNow(
+            feedID: feedID,
+            item: evaluation.item,
+            matchedRule: evaluation.matchedRule
+          )
+        }
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .disabled(evaluation.item.downloadURL == nil)
+    }
+    .padding(.vertical, 4)
+  }
+
+  private func rulesTab(for feed: RSSFeed) -> some View {
+    VStack(spacing: 0) {
+      HStack {
+        Text("Rules are evaluated from top to bottom; the first matching enabled rule applies.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button {
+          isNewRuleSheetPresented = true
+        } label: {
+          Label("Add Rule", systemImage: "plus")
+        }
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 10)
+
+      Divider()
+
+      if feed.rules.isEmpty {
+        ContentUnavailableView(
+          "No Filter Rules",
+          systemImage: "line.3.horizontal.decrease.circle",
+          description: Text("Add a keyword or regex rule to automatically download matching items.")
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        List {
+          ForEach(Array(feed.rules.enumerated()), id: \.element.id) { index, rule in
+            ruleRow(rule, index: index, total: feed.rules.count, feedID: feed.id)
+          }
+        }
+        .listStyle(.inset)
+      }
+    }
+  }
+
+  private func ruleRow(
+    _ rule: RSSFilterRule,
+    index: Int,
+    total: Int,
+    feedID: UUID
+  ) -> some View {
+    HStack(spacing: 12) {
+      Toggle(
+        "",
+        isOn: Binding(
+          get: { rule.isEnabled },
+          set: { newValue in
+            var updated = rule
+            updated.isEnabled = newValue
+            _ = appState.saveRSSRule(updated, forFeedID: feedID)
+          }
+        )
+      )
+      .labelsHidden()
+
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 6) {
+          Text(rule.name)
+            .font(.body.weight(.medium))
+          Text(rule.matchMode.label)
+            .font(.caption2)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(Color.secondary.opacity(0.15))
+            .clipShape(Capsule())
+          if rule.addPaused {
+            Text("Paused")
+              .font(.caption2)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 1)
+              .background(Color.orange.opacity(0.15))
+              .clipShape(Capsule())
+          }
+        }
+
+        if !rule.includePattern.isEmpty {
+          Text(L10n.format("Include: %@", rule.includePattern))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+        if !rule.excludePattern.isEmpty {
+          Text(L10n.format("Exclude: %@", rule.excludePattern))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+      }
+
+      Spacer()
+
+      Button {
+        appState.moveRSSRule(id: rule.id, offset: -1, inFeedID: feedID)
+      } label: {
+        Image(systemName: "chevron.up")
+      }
+      .buttonStyle(.borderless)
+      .disabled(index == 0)
+
+      Button {
+        appState.moveRSSRule(id: rule.id, offset: 1, inFeedID: feedID)
+      } label: {
+        Image(systemName: "chevron.down")
+      }
+      .buttonStyle(.borderless)
+      .disabled(index >= total - 1)
+
+      Button("Edit") {
+        editingRule = rule
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+
+      Button(role: .destructive) {
+        appState.deleteRSSRule(id: rule.id, fromFeedID: feedID)
+      } label: {
+        Image(systemName: "trash")
+      }
+      .buttonStyle(.borderless)
+    }
+    .padding(.vertical, 4)
+  }
+
+  private func settingsTab(for feed: RSSFeed) -> some View {
+    Form {
+      Section("Feed Configuration") {
+        TextField("Feed Name", text: $settingsName)
+
+        LabeledContent("Stored URL Preview") {
+          Text(feed.redactedURLPreview)
+            .font(.caption.monospaced())
+            .foregroundStyle(.secondary)
+        }
+
+        SecureField(
+          "Replace Feed URL (leave blank to keep Keychain URL)",
+          text: $settingsReplacementURL
+        )
+
+        Stepper(
+          L10n.format("Poll every %d minutes", settingsPollInterval),
+          value: $settingsPollInterval,
+          in: RSSFeed.minPollIntervalMinutes...RSSFeed.maxPollIntervalMinutes,
+          step: 5
+        )
+
+        Toggle("Enable automatic polling", isOn: $settingsIsEnabled)
+      }
+
+      Section {
+        HStack {
+          Spacer()
+          Button("Save Feed Settings") {
+            var updated = feed
+            updated.name = settingsName
+            updated.pollIntervalMinutes = settingsPollInterval
+            updated.isEnabled = settingsIsEnabled
+            if appState.saveRSSFeed(
+              updated,
+              rawURL: settingsReplacementURL.isEmpty ? nil : settingsReplacementURL
+            ) {
+              settingsReplacementURL = ""
+            }
+          }
+          .buttonStyle(.borderedProminent)
+        }
+      }
+    }
+    .formStyle(.grouped)
+  }
+
+  private func syncSettingsDraftIfNeeded() {
+    guard let feed = selectedFeed else {
+      loadedSettingsFeedID = nil
+      return
+    }
+    guard loadedSettingsFeedID != feed.id else { return }
+    loadedSettingsFeedID = feed.id
+    settingsName = feed.name
+    settingsReplacementURL = ""
+    settingsPollInterval = feed.pollIntervalMinutes
+    settingsIsEnabled = feed.isEnabled
+  }
+}
+
+private struct RSSFeedEditorSheet: View {
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var name: String = ""
+  @State private var rawURL: String = ""
+  @State private var pollIntervalMinutes: Int = RSSFeed.defaultPollIntervalMinutes
+  @State private var isEnabled: Bool = true
+  @State private var validationMessage: String?
+
+  let onSave: (RSSFeed, String) -> Bool
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Form {
+        Section("New RSS Feed") {
+          TextField("Feed Name (optional)", text: $name)
+          SecureField("RSS Feed URL (stored in Keychain)", text: $rawURL)
+          Stepper(
+            L10n.format("Poll every %d minutes", pollIntervalMinutes),
+            value: $pollIntervalMinutes,
+            in: RSSFeed.minPollIntervalMinutes...RSSFeed.maxPollIntervalMinutes,
+            step: 5
+          )
+          Toggle("Enable automatic polling", isOn: $isEnabled)
+        }
+
+        if let validationMessage {
+          Section {
+            Text(validationMessage)
+              .foregroundStyle(.red)
+              .font(.caption)
+          }
+        }
+      }
+      .formStyle(.grouped)
+
+      Divider()
+
+      HStack {
+        Button("Cancel") {
+          dismiss()
+        }
+        .keyboardShortcut(.cancelAction)
+
+        Spacer()
+
+        Button("Add Feed") {
+          switch RSSFeedStore.validateFeedURL(rawURL) {
+          case .success:
+            let feed = RSSFeed(
+              name: name,
+              redactedURLPreview: SensitiveTextRedactor.redactTrackerURL(rawURL),
+              pollIntervalMinutes: pollIntervalMinutes,
+              isEnabled: isEnabled
+            )
+            if onSave(feed, rawURL) {
+              dismiss()
+            }
+          case .failure(let error):
+            validationMessage = error.errorDescription
+          }
+        }
+        .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.defaultAction)
+      }
+      .padding(14)
+    }
+    .frame(width: 460, height: 320)
+  }
+}
+
+private struct RSSRuleEditorSheet: View {
+  @Environment(\.dismiss) private var dismiss
+
+  private let existingID: UUID?
+  @State private var name: String
+  @State private var isEnabled: Bool
+  @State private var matchMode: RSSMatchMode
+  @State private var includePattern: String
+  @State private var excludePattern: String
+  @State private var caseSensitive: Bool
+  @State private var minSizeMBText: String
+  @State private var maxSizeMBText: String
+  @State private var downloadDir: String
+  @State private var labelsText: String
+  @State private var addPaused: Bool
+  @State private var validationMessage: String?
+
+  let onSave: (RSSFilterRule) -> Bool
+
+  init(rule: RSSFilterRule?, onSave: @escaping (RSSFilterRule) -> Bool) {
+    self.existingID = rule?.id
+    _name = State(initialValue: rule?.name ?? "")
+    _isEnabled = State(initialValue: rule?.isEnabled ?? true)
+    _matchMode = State(initialValue: rule?.matchMode ?? .keywords)
+    _includePattern = State(initialValue: rule?.includePattern ?? "")
+    _excludePattern = State(initialValue: rule?.excludePattern ?? "")
+    _caseSensitive = State(initialValue: rule?.caseSensitive ?? false)
+    _minSizeMBText = State(
+      initialValue: rule?.minSizeBytes.map { String($0 / (1024 * 1024)) } ?? ""
+    )
+    _maxSizeMBText = State(
+      initialValue: rule?.maxSizeBytes.map { String($0 / (1024 * 1024)) } ?? ""
+    )
+    _downloadDir = State(initialValue: rule?.downloadDir ?? "")
+    _labelsText = State(initialValue: rule?.labels.joined(separator: ", ") ?? "")
+    _addPaused = State(initialValue: rule?.addPaused ?? false)
+    self.onSave = onSave
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Form {
+        Section("Rule Matching") {
+          TextField("Rule Name", text: $name)
+          Toggle("Enabled", isOn: $isEnabled)
+          Picker("Match Mode", selection: $matchMode) {
+            ForEach(RSSMatchMode.allCases) { mode in
+              Text(mode.label).tag(mode)
+            }
+          }
+          TextField("Include Pattern", text: $includePattern)
+          TextField("Exclude Pattern", text: $excludePattern)
+          Toggle("Case Sensitive", isOn: $caseSensitive)
+        }
+
+        Section("Size Bounds (MiB)") {
+          TextField("Minimum Size (MiB, optional)", text: $minSizeMBText)
+          TextField("Maximum Size (MiB, optional)", text: $maxSizeMBText)
+        }
+
+        Section("Torrent Options") {
+          TextField("Download Directory (optional)", text: $downloadDir)
+          TextField("Labels (comma-separated, optional)", text: $labelsText)
+          Toggle("Add Paused", isOn: $addPaused)
+        }
+
+        if let validationMessage {
+          Section {
+            Text(validationMessage)
+              .foregroundStyle(.red)
+              .font(.caption)
+          }
+        }
+      }
+      .formStyle(.grouped)
+
+      Divider()
+
+      HStack {
+        Button("Cancel") {
+          dismiss()
+        }
+        .keyboardShortcut(.cancelAction)
+
+        Spacer()
+
+        Button("Save Rule") {
+          guard let minBytes = parseOptionalMiB(minSizeMBText),
+            let maxBytes = parseOptionalMiB(maxSizeMBText)
+          else {
+            validationMessage = L10n.string("Enter valid non-negative integer MiB size bounds.")
+            return
+          }
+          let labels =
+            labelsText
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+          let rule = RSSFilterRule(
+            id: existingID ?? UUID(),
+            name: name,
+            isEnabled: isEnabled,
+            matchMode: matchMode,
+            includePattern: includePattern,
+            excludePattern: excludePattern,
+            caseSensitive: caseSensitive,
+            minSizeBytes: minBytes,
+            maxSizeBytes: maxBytes,
+            downloadDir: downloadDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              ? nil : downloadDir,
+            labels: labels,
+            addPaused: addPaused
+          )
+          if let error = RSSRuleEngine.validateRule(rule) {
+            validationMessage = error.errorDescription
+            return
+          }
+          if onSave(rule) {
+            dismiss()
+          }
+        }
+        .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.defaultAction)
+      }
+      .padding(14)
+    }
+    .frame(width: 480, height: 520)
+  }
+
+  private func parseOptionalMiB(_ text: String) -> Int64?? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+      return .some(nil)
+    }
+    guard let mib = Int64(trimmed), mib >= 0 else {
+      return nil
+    }
+    let (bytes, overflow) = mib.multipliedReportingOverflow(by: 1024 * 1024)
+    return overflow ? nil : .some(bytes)
+  }
+}

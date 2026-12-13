@@ -44,6 +44,7 @@ struct KeychainOperations: Sendable {
 
 struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
   static let defaultService = "com.purept.app.rpc-credentials"
+  static let rssFeedURLService = "com.purept.app.rss-feed-urls"
   static let pushWebhookService = "com.purept.app.push-credentials"
 
   private let service: String

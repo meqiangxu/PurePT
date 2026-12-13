@@ -6,19 +6,31 @@ struct NotificationSettings: Codable, Equatable, Sendable {
   var notifyOnDownloadCompleted: Bool = true
   var notifyOnTrackerError: Bool = true
   var notifyOnDaemonDisconnected: Bool = true
+  var notifyOnRSSAutoAdd: Bool = true
   var notifyOnQuotaAlert: Bool = true
+
+  private enum CodingKeys: String, CodingKey {
+    case isEnabled
+    case notifyOnDownloadCompleted
+    case notifyOnTrackerError
+    case notifyOnDaemonDisconnected
+    case notifyOnRSSAutoAdd
+    case notifyOnQuotaAlert
+  }
 
   init(
     isEnabled: Bool = false,
     notifyOnDownloadCompleted: Bool = true,
     notifyOnTrackerError: Bool = true,
     notifyOnDaemonDisconnected: Bool = true,
+    notifyOnRSSAutoAdd: Bool = true,
     notifyOnQuotaAlert: Bool = true
   ) {
     self.isEnabled = isEnabled
     self.notifyOnDownloadCompleted = notifyOnDownloadCompleted
     self.notifyOnTrackerError = notifyOnTrackerError
     self.notifyOnDaemonDisconnected = notifyOnDaemonDisconnected
+    self.notifyOnRSSAutoAdd = notifyOnRSSAutoAdd
     self.notifyOnQuotaAlert = notifyOnQuotaAlert
   }
 
@@ -31,6 +43,8 @@ struct NotificationSettings: Codable, Equatable, Sendable {
       try container.decodeIfPresent(Bool.self, forKey: .notifyOnTrackerError) ?? true
     self.notifyOnDaemonDisconnected =
       try container.decodeIfPresent(Bool.self, forKey: .notifyOnDaemonDisconnected) ?? true
+    self.notifyOnRSSAutoAdd =
+      try container.decodeIfPresent(Bool.self, forKey: .notifyOnRSSAutoAdd) ?? true
     self.notifyOnQuotaAlert =
       try container.decodeIfPresent(Bool.self, forKey: .notifyOnQuotaAlert) ?? true
   }
@@ -40,6 +54,7 @@ struct NotificationSettings: Codable, Equatable, Sendable {
       && (notifyOnDownloadCompleted
         || notifyOnTrackerError
         || notifyOnDaemonDisconnected
+        || notifyOnRSSAutoAdd
         || notifyOnQuotaAlert)
   }
 }
@@ -48,6 +63,7 @@ enum AppNotificationCategory: String, Equatable, Hashable, Sendable {
   case downloadCompleted = "download-completed"
   case trackerError = "tracker-error"
   case daemonDisconnected = "daemon-disconnected"
+  case rssAutoAdded = "rss-auto-added"
   case trackerQuotaAlert = "tracker-quota-alert"
 }
 
@@ -438,6 +454,25 @@ struct NotificationEventTracker: Equatable, Sendable {
     }
 
     return redactSensitiveText(rawMessage)
+  }
+
+  static func rssAutoAddedPayload(
+    torrentName: String,
+    feedName: String,
+    ruleName: String,
+    settings: NotificationSettings
+  ) -> AppNotificationPayload? {
+    guard settings.isEnabled, settings.notifyOnRSSAutoAdd else { return nil }
+    let safeTorrentName = redactSensitiveText(torrentName)
+    let safeFeedName = redactSensitiveText(feedName)
+    let safeRuleName = redactSensitiveText(ruleName)
+    return AppNotificationPayload(
+      identifier: "rss-auto-added-\(UUID().uuidString)",
+      category: .rssAutoAdded,
+      title: L10n.string("RSS Rule Auto-Added Torrent"),
+      subtitle: "\(safeFeedName) · \(safeRuleName)",
+      body: safeTorrentName
+    )
   }
 
   static func redactSensitiveText(_ text: String) -> String {
