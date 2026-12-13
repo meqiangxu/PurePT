@@ -180,32 +180,45 @@ final class LocalizationRuntime: @unchecked Sendable {
     languageMode.localeIdentifier
   }
 
+  private func effectiveOverrideLocale(
+    explicitLocale: String?,
+    overrideMode: AppLanguageMode?
+  ) -> String? {
+    guard explicitLocale == nil else { return nil }
+    return (overrideMode ?? languageMode).localeIdentifier
+  }
+
   func resolvedLocale(
     explicitLocale: String? = nil,
+    overrideMode: AppLanguageMode? = nil,
     isLocalizedAppBundle: Bool = L10n.isRunningInLocalizedAppBundle,
     preferredLocalizations: [String] = L10n.systemPreferredLanguages()
   ) -> String {
-    if let explicitLocale {
-      return L10n.normalizeLocale(explicitLocale)
-    }
-    if let override = overrideLocale {
-      return L10n.normalizeLocale(override)
-    }
-    if isLocalizedAppBundle {
-      return L10n.resolvePreferredLocale(from: preferredLocalizations)
-    }
-    return "en"
+    let activeOverride = effectiveOverrideLocale(
+      explicitLocale: explicitLocale,
+      overrideMode: overrideMode
+    )
+    return Self.resolveTargetLocale(
+      explicitLocale: explicitLocale,
+      activeOverride: activeOverride,
+      isLocalizedAppBundle: isLocalizedAppBundle,
+      preferredLocalizations: preferredLocalizations
+    )
   }
 
   func string(
     _ key: String,
     locale: String? = nil,
+    overrideMode: AppLanguageMode? = nil,
     catalog: StringCatalog? = L10n.cachedCatalog(),
     isLocalizedAppBundle: Bool = L10n.isRunningInLocalizedAppBundle,
     preferredLocalizations: [String] = L10n.systemPreferredLanguages(),
     bundleLookup: ((String) -> String?)? = nil
   ) -> String {
-    let activeOverride = locale == nil ? overrideLocale : nil
+    let activeOverride = effectiveOverrideLocale(
+      explicitLocale: locale,
+      overrideMode: overrideMode
+    )
     return lookupString(
       key,
       locale: locale,
@@ -220,12 +233,16 @@ final class LocalizationRuntime: @unchecked Sendable {
   func format(
     _ key: String,
     locale: String? = nil,
+    overrideMode: AppLanguageMode? = nil,
     catalog: StringCatalog? = L10n.cachedCatalog(),
     isLocalizedAppBundle: Bool = L10n.isRunningInLocalizedAppBundle,
     preferredLocalizations: [String] = L10n.systemPreferredLanguages(),
     arguments: [CVarArg]
   ) -> String {
-    let activeOverride = locale == nil ? overrideLocale : nil
+    let activeOverride = effectiveOverrideLocale(
+      explicitLocale: locale,
+      overrideMode: overrideMode
+    )
     let targetLocale = Self.resolveTargetLocale(
       explicitLocale: locale,
       activeOverride: activeOverride,
@@ -310,6 +327,8 @@ final class LocalizationRuntime: @unchecked Sendable {
 enum L10n: Sendable {
   static let supportedLocales = ["en", "zh-Hans"]
 
+  @TaskLocal private static var scopedLanguageMode: AppLanguageMode?
+
   private static let logger = Logger(subsystem: "PurePT", category: "Localization")
   private static let enLocale = Locale(identifier: "en")
   private static let zhHansLocale = Locale(identifier: "zh-Hans")
@@ -317,11 +336,30 @@ enum L10n: Sendable {
   private static let runtime = LocalizationRuntime()
 
   static var languageMode: AppLanguageMode {
-    runtime.languageMode
+    scopedLanguageMode ?? runtime.languageMode
   }
 
   static func setLanguageMode(_ mode: AppLanguageMode) {
     runtime.languageMode = mode
+  }
+
+  /// Runs `operation` with a task-local `AppLanguageMode` override without mutating
+  /// process-global localization state.
+  static func withLanguageMode<T>(
+    _ mode: AppLanguageMode,
+    operation: () throws -> T
+  ) rethrows -> T {
+    try $scopedLanguageMode.withValue(mode, operation: operation)
+  }
+
+  /// Runs an async `operation` with a task-local `AppLanguageMode` override without mutating
+  /// process-global localization state.
+  static func withLanguageMode<T>(
+    _ mode: AppLanguageMode,
+    isolation: isolated (any Actor)? = #isolation,
+    operation: () async throws -> T
+  ) async rethrows -> T {
+    try await $scopedLanguageMode.withValue(mode, operation: operation, isolation: isolation)
   }
 
   /// Normalizes locale identifiers to English or Simplified Chinese.
@@ -392,7 +430,7 @@ enum L10n: Sendable {
   ///
   /// Defaults to `"en"` outside a localized `.app` bundle so unit tests remain deterministic.
   static var currentLocale: String {
-    runtime.resolvedLocale()
+    runtime.resolvedLocale(overrideMode: scopedLanguageMode)
   }
 
   /// Locates `Localizable.xcstrings` across app, SwiftPM resource bundle, and test bundles.
@@ -477,11 +515,11 @@ enum L10n: Sendable {
 
   /// Looks up a localized string for `key`.
   static func string(_ key: String, locale: String? = nil) -> String {
-    runtime.string(key, locale: locale)
+    runtime.string(key, locale: locale, overrideMode: scopedLanguageMode)
   }
 
   /// Looks up a localized format template for `key` and formats it with `arguments`.
   static func format(_ key: String, locale: String? = nil, _ arguments: CVarArg...) -> String {
-    runtime.format(key, locale: locale, arguments: arguments)
+    runtime.format(key, locale: locale, overrideMode: scopedLanguageMode, arguments: arguments)
   }
 }

@@ -230,6 +230,74 @@ struct LanguageModeTests {
     )
   }
 
+  @Test("L10n.withLanguageMode isolates task-local overrides across concurrent tasks")
+  func scopedLanguageModeIsolatesConcurrentTasks() async {
+    #expect(L10n.languageMode == .system)
+    #expect(L10n.currentLocale == "en")
+    #expect(L10n.string("PT Safe") == "PT Safe")
+
+    L10n.withLanguageMode(.simplifiedChinese) {
+      #expect(L10n.languageMode == .simplifiedChinese)
+      #expect(L10n.currentLocale == "zh-Hans")
+      #expect(L10n.string("PT Safe") == "PT 合规保护")
+      #expect(L10n.string("PT Safe", locale: "en") == "PT Safe")
+      #expect(
+        L10n.format("%@ available on %@", "12 GB", "/Volumes/PT") == "/Volumes/PT 上可用 12 GB"
+      )
+
+      L10n.withLanguageMode(.english) {
+        #expect(L10n.languageMode == .english)
+        #expect(L10n.currentLocale == "en")
+        #expect(L10n.string("PT Safe") == "PT Safe")
+      }
+
+      L10n.withLanguageMode(.system) {
+        #expect(L10n.languageMode == .system)
+        #expect(L10n.currentLocale == "en")
+        #expect(L10n.string("PT Safe") == "PT Safe")
+      }
+
+      #expect(L10n.languageMode == .simplifiedChinese)
+      #expect(L10n.string("PT Safe") == "PT 合规保护")
+    }
+
+    #expect(L10n.languageMode == .system)
+    #expect(L10n.string("PT Safe") == "PT Safe")
+
+    await withTaskGroup(of: Void.self) { group in
+      group.addTask {
+        await L10n.withLanguageMode(.simplifiedChinese) {
+          for _ in 0..<25 {
+            #expect(L10n.languageMode == .simplifiedChinese)
+            #expect(L10n.currentLocale == "zh-Hans")
+            #expect(L10n.string("PT Safe") == "PT 合规保护")
+            let inherited = await Task { L10n.string("PT Safe") }.value
+            #expect(inherited == "PT 合规保护")
+            await Task.yield()
+          }
+        }
+      }
+      group.addTask {
+        for _ in 0..<25 {
+          #expect(L10n.languageMode == .system)
+          #expect(L10n.currentLocale == "en")
+          #expect(L10n.string("PT Safe") == "PT Safe")
+          await Task.yield()
+        }
+      }
+      group.addTask {
+        await L10n.withLanguageMode(.english) {
+          for _ in 0..<25 {
+            #expect(L10n.languageMode == .english)
+            #expect(L10n.currentLocale == "en")
+            #expect(L10n.string("PT Safe") == "PT Safe")
+            await Task.yield()
+          }
+        }
+      }
+    }
+  }
+
   @Test("Localizable.xcstrings contains zh-Hans translations for Language and Appearance keys")
   func catalogLanguageAndAppearanceTranslations() throws {
     let catalog = try #require(L10n.cachedCatalog())

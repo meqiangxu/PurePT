@@ -362,23 +362,24 @@ struct Issue68PolishAndReliabilityTests {
     #expect(!enAbs.isEmpty && !zhAbs.isEmpty)
     #expect(enAbs != zhAbs)
 
-    let previousMode = L10n.languageMode
-    defer { L10n.setLanguageMode(previousMode) }
-    L10n.setLanguageMode(.simplifiedChinese)
-    #expect(
-      LaunchAtLoginStatus.enabled.summary != "PurePT will launch automatically when you log in.")
-    #expect(MenuBarStatusImageRenderer.offlineSize(for: "离线").width >= 62)
-    let offlineImage = MenuBarStatusImageRenderer.renderImage(
-      for: MenuBarRenderSpec(
-        mode: .compactStacked,
-        isConnected: false,
-        uploadSpeed: 0,
-        downloadSpeed: 0,
-        isPTSafe: nil,
-        isTurtleModeEnabled: false
+    L10n.withLanguageMode(.simplifiedChinese) {
+      #expect(
+        LaunchAtLoginStatus.enabled.summary
+          != "PurePT will launch automatically when you log in."
       )
-    )
-    #expect(offlineImage.size.width >= 62)
+      #expect(MenuBarStatusImageRenderer.offlineSize(for: "离线").width >= 62)
+      let offlineImage = MenuBarStatusImageRenderer.renderImage(
+        for: MenuBarRenderSpec(
+          mode: .compactStacked,
+          isConnected: false,
+          uploadSpeed: 0,
+          downloadSpeed: 0,
+          isPTSafe: nil,
+          isTurtleModeEnabled: false
+        )
+      )
+      #expect(offlineImage.size.width >= 62)
+    }
   }
 
   // MARK: - 3. 10k-File Tree & Path Sanitization
