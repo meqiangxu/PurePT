@@ -325,8 +325,7 @@ struct TorrentInspectorView: View {
       }
 
       PieceMapCardView(
-        pieceMap: appState.selectedTorrentPieceMap?.torrentID == torrent.id
-          ? appState.selectedTorrentPieceMap : nil,
+        pieceMap: appState.cachedPieceMap(for: torrent),
         expectedPieceCount: torrent.pieceCount,
         expectedPieceSize: torrent.pieceSize,
         isLoading: appState.isLoadingSelectedTorrentPieceMap,
@@ -521,7 +520,7 @@ struct TorrentInspectorView: View {
   }
 
   private func inspectedSamples(for torrent: Torrent) -> [ThroughputSample] {
-    if appState.inspectedTorrentHistoryID == torrent.id {
+    if appState.inspectedTorrentHistoryIdentityKey == torrent.stableIdentityKey {
       let recorded = appState.inspectedTorrentThroughputHistory.samples
       if !recorded.isEmpty {
         return recorded

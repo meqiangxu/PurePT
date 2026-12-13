@@ -158,7 +158,8 @@ struct NotificationEventTracker: Equatable, Sendable {
   }
 
   private var hasTorrentBaseline: Bool = false
-  private var previousTorrentsByID: [Int: TorrentSnapshot] = [:]
+  private var previousTorrentsByKey: [String: TorrentSnapshot] = [:]
+  private var identityKeyByTorrentID: [Int: String] = [:]
   private var hasBeenConnected: Bool = false
   private var didNotifyCurrentDisconnect: Bool = false
 
@@ -168,9 +169,20 @@ struct NotificationEventTracker: Equatable, Sendable {
 
   mutating func reset() {
     hasTorrentBaseline = false
-    previousTorrentsByID = [:]
+    previousTorrentsByKey = [:]
+    identityKeyByTorrentID = [:]
     hasBeenConnected = false
     didNotifyCurrentDisconnect = false
+  }
+
+  mutating func removeTorrents(_ torrents: [Torrent]) {
+    for torrent in torrents {
+      let key = torrent.stableIdentityKey
+      previousTorrentsByKey.removeValue(forKey: key)
+      if let mappedKey = identityKeyByTorrentID[torrent.id], mappedKey == key {
+        identityKeyByTorrentID.removeValue(forKey: torrent.id)
+      }
+    }
   }
 
   mutating func recordConnected() {
@@ -214,21 +226,25 @@ struct NotificationEventTracker: Equatable, Sendable {
     profileName: String,
     settings: NotificationSettings
   ) -> [AppNotificationPayload] {
-    var nextSnapshots: [Int: TorrentSnapshot] = [:]
+    var nextSnapshots: [String: TorrentSnapshot] = [:]
     nextSnapshots.reserveCapacity(torrents.count)
+    var nextIdentityKeysByID: [Int: String] = [:]
+    nextIdentityKeysByID.reserveCapacity(torrents.count)
 
     var payloads: [AppNotificationPayload] = []
 
     for torrent in torrents {
+      let key = torrent.stableIdentityKey
       let currentSnapshot = TorrentSnapshot(
         isCompleted: torrent.isCompleted,
         wasVerifying: torrent.status == .check || torrent.status == .checkWait,
         hasTrackerError: torrent.hasTrackerAnnounceError
       )
-      nextSnapshots[torrent.id] = currentSnapshot
+      nextSnapshots[key] = currentSnapshot
+      nextIdentityKeysByID[torrent.id] = key
 
       guard hasTorrentBaseline else { continue }
-      let previous = previousTorrentsByID[torrent.id]
+      let previous = previousTorrentsByKey[key]
       Self.evaluateTransitions(
         for: torrent,
         previous: previous,
@@ -239,7 +255,8 @@ struct NotificationEventTracker: Equatable, Sendable {
       )
     }
 
-    previousTorrentsByID = nextSnapshots
+    previousTorrentsByKey = nextSnapshots
+    identityKeyByTorrentID = nextIdentityKeysByID
     hasTorrentBaseline = true
     return payloads
   }
@@ -253,18 +270,22 @@ struct NotificationEventTracker: Equatable, Sendable {
     guard !updated.isEmpty || !removedIDs.isEmpty else { return [] }
 
     for id in removedIDs {
-      previousTorrentsByID.removeValue(forKey: id)
+      if let key = identityKeyByTorrentID.removeValue(forKey: id) {
+        previousTorrentsByKey.removeValue(forKey: key)
+      }
     }
 
     var payloads: [AppNotificationPayload] = []
     for torrent in updated {
+      let key = torrent.stableIdentityKey
       let currentSnapshot = TorrentSnapshot(
         isCompleted: torrent.isCompleted,
         wasVerifying: torrent.status == .check || torrent.status == .checkWait,
         hasTrackerError: torrent.hasTrackerAnnounceError
       )
-      let previous = previousTorrentsByID[torrent.id]
-      previousTorrentsByID[torrent.id] = currentSnapshot
+      let previous = previousTorrentsByKey[key]
+      previousTorrentsByKey[key] = currentSnapshot
+      identityKeyByTorrentID[torrent.id] = key
 
       guard hasTorrentBaseline else { continue }
       Self.evaluateTransitions(
@@ -291,23 +312,30 @@ struct NotificationEventTracker: Equatable, Sendable {
     guard settings.isEnabled else { return }
 
     if settings.notifyOnDownloadCompleted,
-      let previous,
-      !previous.isCompleted,
-      !previous.wasVerifying,
-      current.isCompleted
+      current.isCompleted,
+      !current.wasVerifying,
+      torrent.downloadedEver > 0
     {
-      let sizeLabel =
-        torrent.effectiveTotalBytes > 0
-        ? " (\(Formatters.bytes(torrent.effectiveTotalBytes)))" : ""
-      payloads.append(
-        AppNotificationPayload(
-          identifier: "download-completed-\(torrent.id)-\(UUID().uuidString)",
-          category: .downloadCompleted,
-          title: L10n.string("Download Completed"),
-          subtitle: profileName,
-          body: "\(torrent.name)\(sizeLabel)"
+      let transitionedFromIncomplete: Bool
+      if let previous {
+        transitionedFromIncomplete = !previous.isCompleted && !previous.wasVerifying
+      } else {
+        transitionedFromIncomplete = true
+      }
+      if transitionedFromIncomplete {
+        let sizeLabel =
+          torrent.effectiveTotalBytes > 0
+          ? " (\(Formatters.bytes(torrent.effectiveTotalBytes)))" : ""
+        payloads.append(
+          AppNotificationPayload(
+            identifier: "download-completed-\(torrent.id)-\(UUID().uuidString)",
+            category: .downloadCompleted,
+            title: L10n.string("Download Completed"),
+            subtitle: profileName,
+            body: "\(torrent.name)\(sizeLabel)"
+          )
         )
-      )
+      }
     }
 
     if settings.notifyOnTrackerError,

@@ -40,6 +40,7 @@ struct TorrentDeltaMergeResult: Equatable, Sendable {
   let didChange: Bool
   let changedTorrents: [Torrent]
   let actuallyRemovedIDs: [Int]
+  let hasIdentityMismatch: Bool
 }
 
 enum TorrentDeltaMerger {
@@ -61,7 +62,8 @@ enum TorrentDeltaMerger {
         torrents: current,
         didChange: false,
         changedTorrents: [],
-        actuallyRemovedIDs: []
+        actuallyRemovedIDs: [],
+        hasIdentityMismatch: false
       )
     }
 
@@ -75,27 +77,40 @@ enum TorrentDeltaMerger {
     var result: [Torrent] = []
     result.reserveCapacity(current.count + updated.count)
     var seenIDs = Set<Int>()
+    var seenIDByHash: [String: Int] = [:]
+    seenIDByHash.reserveCapacity(current.count + updated.count)
     var changedTorrents: [Torrent] = []
     var actuallyRemovedIDs: [Int] = []
+    var hasIdentityMismatch = false
 
     for existing in current {
       if removedSet.contains(existing.id) {
         actuallyRemovedIDs.append(existing.id)
         continue
       }
+      let appended: Torrent
       if let replacement = updatedByID[existing.id] {
-        result.append(replacement)
+        let existingHash = normalizedHash(existing.hashString)
+        let replacementHash = normalizedHash(replacement.hashString)
+        if !existingHash.isEmpty && !replacementHash.isEmpty && existingHash != replacementHash {
+          hasIdentityMismatch = true
+        }
+        appended = replacement
         if replacement != existing {
           changedTorrents.append(replacement)
         }
       } else {
-        result.append(existing)
+        appended = existing
       }
+      recordHashIdentity(for: appended, seenIDByHash: &seenIDByHash, mismatch: &hasIdentityMismatch)
+      result.append(appended)
       seenIDs.insert(existing.id)
     }
 
     for candidate in updated
     where !removedSet.contains(candidate.id) && !seenIDs.contains(candidate.id) {
+      recordHashIdentity(
+        for: candidate, seenIDByHash: &seenIDByHash, mismatch: &hasIdentityMismatch)
       result.append(candidate)
       changedTorrents.append(candidate)
       seenIDs.insert(candidate.id)
@@ -106,7 +121,28 @@ enum TorrentDeltaMerger {
       torrents: didChange ? result : current,
       didChange: didChange,
       changedTorrents: changedTorrents,
-      actuallyRemovedIDs: actuallyRemovedIDs
+      actuallyRemovedIDs: actuallyRemovedIDs,
+      hasIdentityMismatch: hasIdentityMismatch
     )
+  }
+
+  private static func normalizedHash(_ raw: String) -> String {
+    raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  }
+
+  private static func recordHashIdentity(
+    for torrent: Torrent,
+    seenIDByHash: inout [String: Int],
+    mismatch: inout Bool
+  ) {
+    let hash = normalizedHash(torrent.hashString)
+    guard !hash.isEmpty else { return }
+    if let existingID = seenIDByHash[hash] {
+      if existingID != torrent.id {
+        mismatch = true
+      }
+    } else {
+      seenIDByHash[hash] = torrent.id
+    }
   }
 }

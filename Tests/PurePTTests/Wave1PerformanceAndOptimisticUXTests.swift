@@ -74,6 +74,17 @@ private final class Wave1MockTransport: RPCTransport, @unchecked Sendable {
     }
   }
 
+  func setTorrentCount(_ count: Int) {
+    lock.withLock {
+      sessionStatsJSON = """
+        {
+          "activeTorrentCount":\(count),"downloadSpeed":1024,"pausedTorrentCount":0,
+          "torrentCount":\(count),"uploadSpeed":2048
+        }
+        """
+    }
+  }
+
   func setDeltaResponse(torrentsJSON: String, removedIDs: [Int] = []) {
     lock.withLock {
       useCustomDelta = true
@@ -523,6 +534,7 @@ struct Wave1PerformanceAndOptimisticUXTests {
       ]
       """
     transport.setDeltaResponse(torrentsJSON: deltaJSON, removedIDs: [])
+    transport.setTorrentCount(2)
     await state.refresh(forceSessionFetch: false)
     #expect(state.protectedTorrentCount == 1)
     if let t1 = state.torrent(withID: 1), let t2 = state.torrent(withID: 2) {
@@ -534,6 +546,7 @@ struct Wave1PerformanceAndOptimisticUXTests {
 
     // Delta removes torrent 2.
     transport.setDeltaResponse(torrentsJSON: "[]", removedIDs: [2])
+    transport.setTorrentCount(1)
     await state.refresh(forceSessionFetch: false)
     #expect(state.protectedTorrentCount == 0)
     #expect(state.torrent(withID: 2) == nil)

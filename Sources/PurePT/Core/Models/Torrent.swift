@@ -702,6 +702,14 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     errorString.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
+  var stableIdentityKey: String {
+    let normalizedHash = hashString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if !normalizedHash.isEmpty {
+      return "hash:\(normalizedHash)"
+    }
+    return "id:\(id)"
+  }
+
   var hasError: Bool {
     error != 0 || !trimmedErrorString.isEmpty
   }
