@@ -3822,6 +3822,10 @@ private struct GeneralSettingsTab: View {
             "Daemon Disconnected",
             isOn: $state.notificationSettings.notifyOnDaemonDisconnected
           )
+          Toggle(
+            "Tracker Ratio & Quota Alerts",
+            isOn: $state.notificationSettings.notifyOnQuotaAlert
+          )
 
           notificationAuthorizationRow
         }
