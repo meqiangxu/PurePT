@@ -109,7 +109,7 @@ struct DockTilePresentation: Equatable, Hashable, Sendable {
       rawProgress = totalProgress / Double(activeDownloads.count)
     }
 
-    let clampedProgress = min(max(rawProgress, 0), 1)
+    let clampedProgress = rawProgress.isFinite ? min(max(rawProgress, 0), 1) : 0
     let quantizedPercent = Int((clampedProgress * 100.0).rounded())
     let count = activeDownloads.count
     let formattedSpeed = Formatters.compactSpeed(max(0, totalDownloadSpeed))

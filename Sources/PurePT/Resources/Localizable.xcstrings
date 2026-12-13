@@ -14400,6 +14400,23 @@
         }
       }
     },
+    "The .torrent file exceeds the maximum supported size of %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The .torrent file exceeds the maximum supported size of %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": ".torrent 文件大小超过了支持的最大限制 %@。"
+          }
+        }
+      }
+    },
     "The saved server profile to activate.": {
       "extractionState": "manual",
       "localizations": {

@@ -375,11 +375,25 @@ final class AppState {
     }
   }
 
+  nonisolated static let defaultPollingInterval: Double = 1.5
+  nonisolated static let minPollingInterval: Double = 0.5
+  nonisolated static let maxPollingInterval: Double = 30.0
+
+  nonisolated static func sanitizePollingInterval(_ interval: Double) -> Double {
+    guard interval.isFinite else { return defaultPollingInterval }
+    return min(max(interval, minPollingInterval), maxPollingInterval)
+  }
+
+  nonisolated static func pollingSleepNanoseconds(for delay: TimeInterval) -> UInt64 {
+    let safeDelay = sanitizePollingInterval(delay)
+    return UInt64((safeDelay * 1_000_000_000).rounded())
+  }
+
   var pollingInterval: Double {
     didSet {
-      let clamped = min(max(pollingInterval, 0.5), 30.0)
-      if clamped != pollingInterval {
-        pollingInterval = clamped
+      let sanitized = Self.sanitizePollingInterval(pollingInterval)
+      if pollingInterval != sanitized {
+        pollingInterval = sanitized
         return
       }
       userDefaults.set(pollingInterval, forKey: Keys.pollingInterval)
@@ -992,7 +1006,9 @@ final class AppState {
     self.selectedProfileID = resolvedProfileID
 
     let storedInterval = userDefaults.object(forKey: Keys.pollingInterval) as? Double
-    self.pollingInterval = storedInterval ?? 1.5
+    self.pollingInterval = Self.sanitizePollingInterval(
+      storedInterval ?? Self.defaultPollingInterval
+    )
 
     self.pausePollingInBackground =
       userDefaults.object(forKey: Keys.pausePollingInBackground) as? Bool ?? false
@@ -1893,7 +1909,7 @@ final class AppState {
 
       while !Task.isCancelled {
         let sleepDuration = self.effectivePollingDelay
-        try? await Task.sleep(nanoseconds: UInt64(sleepDuration * 1_000_000_000))
+        try? await Task.sleep(nanoseconds: Self.pollingSleepNanoseconds(for: sleepDuration))
         if Task.isCancelled { break }
         if self.pausePollingInBackground && !self.isAppActive {
           continue
