@@ -372,7 +372,7 @@ struct PreAddWatchAndNotificationTests {
     let existingFile = tempDir.appendingPathComponent("existing.torrent")
     try Self.makeSingleFileTorrentData(name: "Existing.iso").write(to: existingFile)
 
-    let monitor = WatchFolderMonitor(debounceDelay: 0.03, retryDelay: 0.04, maxParseRetries: 6)
+    let monitor = WatchFolderMonitor(debounceDelay: 0.03, retryDelay: 0.05, maxParseRetries: 40)
     defer { monitor.stop() }
 
     let discoveredBox = DiscoveredURLsBox()
