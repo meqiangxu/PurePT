@@ -682,11 +682,37 @@ test_generate_appcast() {
     --output "${appcast_out}" \
     --require-signing
 
+  local bad_16_key
+  bad_16_key="$(openssl rand -base64 16 | tr -d '\n')"
+  assert_fails "generate_appcast --print-public-key rejects 16-byte key" \
+    env SPARKLE_EDDSA_PRIVATE_KEY="${bad_16_key}" \
+    "${APPCAST_SCRIPT}" --print-public-key
+
   local legacy_96_key
   legacy_96_key="$(openssl rand -base64 96 | tr -d '\n')"
-  assert_fails "generate_appcast --print-public-key rejects 96-byte key" \
-    env SPARKLE_EDDSA_PRIVATE_KEY="${legacy_96_key}" \
-    "${APPCAST_SCRIPT}" --print-public-key
+  assert_fails "cryptokit helper rejects 96-byte key without sign_update" \
+    bash -c "
+      source '${APPCAST_SCRIPT}'
+      WORK_TMP_DIR='${TEST_TMP_DIR}'
+      SPARKLE_EDDSA_PRIVATE_KEY='${legacy_96_key}' \
+        run_cryptokit_helper --public-key
+    "
+  if bash -c "source '${APPCAST_SCRIPT}'; resolve_sign_update_bin ''" \
+    >/dev/null 2>&1; then
+    local legacy_pub
+    legacy_pub="$(
+      SPARKLE_EDDSA_PRIVATE_KEY="${legacy_96_key}" \
+        "${APPCAST_SCRIPT}" --print-public-key
+    )"
+    if [[ -z "${legacy_pub}" ]]; then
+      err "FAIL: expected 96-byte --print-public-key with sign_update"
+      return 1
+    fi
+  else
+    assert_fails "generate_appcast --print-public-key rejects 96-byte key" \
+      env SPARKLE_EDDSA_PRIVATE_KEY="${legacy_96_key}" \
+      "${APPCAST_SCRIPT}" --print-public-key
+  fi
 
   local bad_dl_url="https://github.com:8443/meqiangxu/PurePT/PurePT.zip"
   assert_fails "generate_appcast rejects non-443 download URL port" \
