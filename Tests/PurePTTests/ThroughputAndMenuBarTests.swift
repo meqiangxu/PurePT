@@ -779,11 +779,18 @@ struct ThroughputAndMenuBarTests {
     }
     #expect(state.globalThroughputHistory.count == 60)
 
-    // Updating the active profile clears histories.
+    // Metadata-only update preserves connection state and throughput histories.
     state.selectSingleTorrent(1)
     #expect(!state.inspectedTorrentThroughputHistory.isEmpty)
     var modifiedProfileA = profileA
     modifiedProfileA.name = "Server A Updated"
+    state.updateProfile(modifiedProfileA)
+    #expect(state.connectionState.isConnected)
+    #expect(!state.globalThroughputHistory.isEmpty)
+    #expect(!state.inspectedTorrentThroughputHistory.isEmpty)
+
+    // Endpoint change clears connection state and histories.
+    modifiedProfileA.port = 9099
     state.updateProfile(modifiedProfileA)
     #expect(state.globalThroughputHistory.isEmpty)
     #expect(state.inspectedTorrentThroughputHistory.isEmpty)

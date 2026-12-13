@@ -452,7 +452,6 @@ struct BatchTrackerReplaceSheet: View {
 
   private func closeSheet() {
     appState.isBatchTrackerReplaceSheetPresented = false
-    appState.batchTrackerReplaceTargetIDs = []
     dismiss()
   }
 }

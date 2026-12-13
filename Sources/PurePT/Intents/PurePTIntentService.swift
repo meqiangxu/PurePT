@@ -19,6 +19,7 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
   case credentialLoadFailed(profileName: String, detail: String)
   case rpcFailed(profileName: String, detail: String)
   case ptSafeModeBlocked(profileName: String, unsafeProtocols: [String])
+  case invalidTurtleModeLimits
 
   static func sanitizedCredentialFailure(profileName: String, error: Error) -> PurePTIntentError {
     let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -77,6 +78,11 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
         locale: locale,
         profileName,
         protocols
+      )
+    case .invalidTurtleModeLimits:
+      return L10n.string(
+        "Set Turtle Mode download and upload caps to at least 1 KB/s before enabling.",
+        locale: locale
       )
     }
   }
@@ -484,12 +490,22 @@ struct PurePTIntentService: Sendable {
       let targetEnabled: Bool
       switch action {
       case .enable:
+        let current = try await client.getSession()
+        guard current.altSpeedDown >= 1 && current.altSpeedUp >= 1 else {
+          throw PurePTIntentError.invalidTurtleModeLimits
+        }
         targetEnabled = true
       case .disable:
         targetEnabled = false
       case .toggle:
         let current = try await client.getSession()
-        targetEnabled = !current.altSpeedEnabled
+        let nextEnabled = !current.altSpeedEnabled
+        if nextEnabled {
+          guard current.altSpeedDown >= 1 && current.altSpeedUp >= 1 else {
+            throw PurePTIntentError.invalidTurtleModeLimits
+          }
+        }
+        targetEnabled = nextEnabled
       }
 
       // Preserve PT Safe Mode invariant: never modify DHT/PEX/LPD flags during Turtle Mode edits.

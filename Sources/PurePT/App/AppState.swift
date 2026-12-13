@@ -1055,6 +1055,9 @@ final class AppState {
   @ObservationIgnored private var hasStartedInteractiveServices: Bool = false
   @ObservationIgnored private var pollingTask: Task<Void, Never>?
   @ObservationIgnored private var profileSwitchTask: Task<Void, Never>?
+  @ObservationIgnored private var profileMetadataSyncTask: Task<Void, Never>?
+  @ObservationIgnored private var isLabelMutationInFlight: Bool = false
+  @ObservationIgnored private var labelMutationWaiters: [CheckedContinuation<Void, Never>] = []
   @ObservationIgnored private var isPollingDesired: Bool = false
   @ObservationIgnored private var syncedClientProfileEpoch: Int = 0
   @ObservationIgnored private var lastRefreshStartedEpoch: Int = -1
@@ -1462,11 +1465,11 @@ final class AppState {
     syncAppearance()
     if backgroundAutomationEnabled {
       startInteractiveServicesIfNeeded(reconciledProfile: reconciledProfile)
-    } else if let reconciledProfile {
+    } else if reconciledProfile != nil {
       let epoch = connectionEpoch
-      Task {
-        await client.updateProfile(reconciledProfile)
-        guard epoch == connectionEpoch else { return }
+      Task { [weak self] in
+        guard let self else { return }
+        _ = await self.syncClientProfileIfNeeded(for: epoch)
       }
     }
   }
@@ -1508,12 +1511,12 @@ final class AppState {
     if !usingInAppUpdater && autoCheckForUpdates {
       startBackgroundUpdateChecks()
     }
-    if let reconciledProfile {
+    if reconciledProfile != nil {
       let epoch = connectionEpoch
       Task { [weak self] in
         guard let self else { return }
-        await client.updateProfile(reconciledProfile)
-        guard epoch == connectionEpoch else { return }
+        guard await self.syncClientProfileIfNeeded(for: epoch) else { return }
+        guard !Task.isCancelled, epoch == self.connectionEpoch else { return }
         if !isOnboardingPresented {
           startPolling()
         }
@@ -1851,7 +1854,7 @@ final class AppState {
   }
 
   var moveDataTargetTorrents: [Torrent] {
-    guard !moveDataTargetIDs.isEmpty else { return selectedTorrents }
+    guard !moveDataTargetIDs.isEmpty else { return [] }
     let visible = filteredTorrents.filter { moveDataTargetIDs.contains($0.id) }
     if visible.count == moveDataTargetIDs.count {
       return visible
@@ -1860,7 +1863,7 @@ final class AppState {
   }
 
   var batchTrackerReplaceTargetTorrents: [Torrent] {
-    guard !batchTrackerReplaceTargetIDs.isEmpty else { return selectedTorrents }
+    guard !batchTrackerReplaceTargetIDs.isEmpty else { return [] }
     let visible = filteredTorrents.filter { batchTrackerReplaceTargetIDs.contains($0.id) }
     if visible.count == batchTrackerReplaceTargetIDs.count {
       return visible
@@ -1873,7 +1876,7 @@ final class AppState {
   }
 
   var labelEditorTargetTorrents: [Torrent] {
-    guard !labelEditorTargetIDs.isEmpty else { return selectedTorrents }
+    guard !labelEditorTargetIDs.isEmpty else { return [] }
     let visible = filteredTorrents.filter { labelEditorTargetIDs.contains($0.id) }
     if visible.count == labelEditorTargetIDs.count {
       return visible
@@ -1928,6 +1931,65 @@ final class AppState {
     selectedTorrentIDs = [id]
     selectionAnchorID = id
     selectionFocusID = id
+  }
+
+  func updateTableSelection(_ newSelection: Set<Int>) {
+    let previousSelection = selectedTorrentIDs
+    selectedTorrentIDs = newSelection
+
+    guard !newSelection.isEmpty else {
+      selectionAnchorID = nil
+      selectionFocusID = nil
+      return
+    }
+
+    if newSelection.count == 1, let singleID = newSelection.first {
+      selectionAnchorID = singleID
+      selectionFocusID = singleID
+      return
+    }
+
+    let orderedIDs = filteredTorrents.map(\.id)
+    let addedIDs = newSelection.subtracting(previousSelection)
+    if addedIDs.count == 1, let addedID = addedIDs.first {
+      if let anchor = selectionAnchorID, newSelection.contains(anchor) {
+        selectionFocusID = addedID
+      } else {
+        selectionAnchorID = addedID
+        selectionFocusID = addedID
+      }
+      return
+    }
+
+    if !addedIDs.isEmpty,
+      let anchor = selectionAnchorID,
+      newSelection.contains(anchor),
+      let anchorIndex = orderedIDs.firstIndex(of: anchor)
+    {
+      let addedIndices = addedIDs.compactMap { orderedIDs.firstIndex(of: $0) }
+      if let farthestIndex = addedIndices.max(by: {
+        abs($0 - anchorIndex) < abs($1 - anchorIndex)
+      }) {
+        selectionFocusID = orderedIDs[farthestIndex]
+        return
+      }
+    }
+
+    if let anchor = selectionAnchorID, !newSelection.contains(anchor) {
+      selectionAnchorID =
+        orderedIDs.first(where: { newSelection.contains($0) }) ?? newSelection.first
+    } else if selectionAnchorID == nil {
+      selectionAnchorID =
+        orderedIDs.first(where: { newSelection.contains($0) }) ?? newSelection.first
+    }
+
+    if let focus = selectionFocusID, !newSelection.contains(focus) {
+      selectionFocusID =
+        orderedIDs.last(where: { newSelection.contains($0) }) ?? newSelection.first
+    } else if selectionFocusID == nil {
+      selectionFocusID =
+        orderedIDs.last(where: { newSelection.contains($0) }) ?? newSelection.first
+    }
   }
 
   func handleTorrentSelectionClick(
@@ -2126,7 +2188,9 @@ final class AppState {
     pendingMagnetURL = nil
     pendingTorrentFromWatchFolder = false
     isLabelEditorPresented = false
+    labelEditorTargetIDs = []
     isMoveDataSheetPresented = false
+    moveDataTargetIDs = []
     isDiskReclaimerPresented = false
     trackerEditorRequest = nil
     isBatchTrackerReplaceSheetPresented = false
@@ -2291,7 +2355,10 @@ final class AppState {
   }
 
   func openAddTrackerEditor(for torrent: Torrent) {
-    let request = TrackerEditorRequest.add(torrentID: torrent.id)
+    let request = TrackerEditorRequest.add(
+      torrentID: torrent.id,
+      torrentIdentityKey: torrent.stableIdentityKey
+    )
     if !isMainWindowOpen {
       pendingMainWindowSheet = .trackerEditor(request)
       requestMainWindowFocus()
@@ -2303,7 +2370,12 @@ final class AppState {
   }
 
   func openEditTrackerEditor(for torrent: Torrent, tracker: TrackerStat) {
-    let request = TrackerEditorRequest.edit(torrentID: torrent.id, trackerID: tracker.id)
+    let request = TrackerEditorRequest.edit(
+      torrentID: torrent.id,
+      torrentIdentityKey: torrent.stableIdentityKey,
+      trackerID: tracker.id,
+      expectedAnnounce: tracker.announce
+    )
     if !isMainWindowOpen {
       pendingMainWindowSheet = .trackerEditor(request)
       requestMainWindowFocus()
@@ -2330,12 +2402,21 @@ final class AppState {
   }
 
   private func isTrackerEditorRequestValid(_ request: TrackerEditorRequest) -> Bool {
-    guard let torrent = torrentsByID[request.torrentID] else { return false }
+    guard
+      let torrent = torrentsByID[request.torrentID],
+      torrent.stableIdentityKey == request.torrentIdentityKey
+    else {
+      return false
+    }
     switch request {
     case .add:
       return true
-    case .edit(_, let trackerID):
-      return torrent.trackerStats.contains(where: { $0.id == trackerID })
+    case .edit(_, _, let trackerID, let expectedAnnounce):
+      let expectedTrimmed = expectedAnnounce.trimmingCharacters(in: .whitespacesAndNewlines)
+      return torrent.trackerStats.contains(where: {
+        $0.id == trackerID
+          && $0.announce.trimmingCharacters(in: .whitespacesAndNewlines) == expectedTrimmed
+      })
     }
   }
 
@@ -3206,6 +3287,12 @@ final class AppState {
     }
 
     do {
+      guard await syncClientProfileIfNeeded(for: epoch),
+        generation == inspectorDetailsGeneration,
+        selectedTorrentID == torrentID
+      else {
+        return
+      }
       let detailed = try await client.getTorrents(
         ids: [torrentID],
         includeFiles: shouldFetchStaticFiles,
@@ -3423,9 +3510,12 @@ final class AppState {
 
   func getFreeSpace(path: String) async throws -> FreeSpaceResult {
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
+    }
     let result = try await client.getFreeSpace(path: path)
     guard epoch == connectionEpoch else {
-      throw CancellationError()
+      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
     }
     return result
   }
@@ -3452,6 +3542,9 @@ final class AppState {
     }
 
     do {
+      guard await syncClientProfileIfNeeded(for: epoch), generation == portTestGeneration else {
+        return
+      }
       let isOpen = try await client.portTest()
       guard !Task.isCancelled, epoch == connectionEpoch, generation == portTestGeneration else {
         return
@@ -3504,6 +3597,8 @@ final class AppState {
     pollingTask = nil
     profileSwitchTask?.cancel()
     profileSwitchTask = nil
+    profileMetadataSyncTask?.cancel()
+    profileMetadataSyncTask = nil
     clearInFlightActionsAndOverlays()
     pollTickCount = 0
     hasCompletedFullTorrentSync = false
@@ -3550,10 +3645,10 @@ final class AppState {
       default:
         break
       }
-      isUpdatingGlobalBandwidth = false
-      isUpdatingDaemonSettings = false
     }
 
+    isUpdatingGlobalBandwidth = false
+    isUpdatingDaemonSettings = false
     resetThroughputHistories()
     connectionState = .connecting
     syncDockTile()
@@ -3633,12 +3728,27 @@ final class AppState {
         || previousProfile?.useHTTPS != updated.useHTTPS
         || previousProfile?.username != updated.username
         || previousProfile?.password != updated.password
-      let epoch = resetActiveServerState(clearTorrentsAndUI: endpointOrCredentialsChanged)
-      scheduleProfileSynchronization(
-        profile: updated,
-        epoch: epoch,
-        checkLocalDaemon: endpointOrCredentialsChanged && updated.isLocal
-      )
+      if endpointOrCredentialsChanged {
+        let epoch = resetActiveServerState(clearTorrentsAndUI: true)
+        scheduleProfileSynchronization(
+          profile: updated,
+          epoch: epoch,
+          checkLocalDaemon: updated.isLocal
+        )
+      } else {
+        let epoch = connectionEpoch
+        profileMetadataSyncTask?.cancel()
+        profileMetadataSyncTask = Task { [weak self] in
+          guard let self else { return }
+          guard !Task.isCancelled,
+            epoch == self.connectionEpoch,
+            self.selectedProfileID == updated.id
+          else {
+            return
+          }
+          await self.client.updateProfile(updated)
+        }
+      }
     }
     return status
   }
@@ -3669,13 +3779,26 @@ final class AppState {
     }
 
     if let index = profiles.firstIndex(where: { $0.id == profileID }) {
+      let hadPassword = !profiles[index].password.isEmpty
       suppressPendingCredentialRetryInPersist = true
       defer { suppressPendingCredentialRetryInPersist = false }
       profiles[index].password = ""
       let updated = profiles[index]
-      if profileID == selectedProfileID {
-        Task {
-          await client.updateProfile(updated)
+      if profileID == selectedProfileID, hadPassword {
+        let epoch = resetActiveServerState(clearTorrentsAndUI: true)
+        if isPollingDesired {
+          scheduleProfileSynchronization(profile: updated, epoch: epoch, checkLocalDaemon: false)
+        } else {
+          profileSwitchTask = Task { [weak self] in
+            guard let self else { return }
+            guard !Task.isCancelled,
+              epoch == self.connectionEpoch,
+              self.selectedProfileID == profileID
+            else {
+              return
+            }
+            _ = await self.syncClientProfileIfNeeded(for: epoch)
+          }
         }
       }
     }
@@ -3976,6 +4099,7 @@ final class AppState {
 
   func startTorrents(_ targets: [Torrent]) async {
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
     guard !inFlightActionKeys.contains(.startStopAll) else { return }
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
@@ -4059,6 +4183,7 @@ final class AppState {
       return
     }
 
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
     let eligibleTargets = runningTargets.filter {
       !inFlightActionKeys.contains(.startStop($0.id))
     }
@@ -4133,6 +4258,7 @@ final class AppState {
 
   func startAllTorrents() async {
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
     guard !hasActiveStartStopAction else { return }
     let pausedTargets = torrents.filter { $0.status.isPaused }
     let ids = pausedTargets.map(\.id)
@@ -4198,6 +4324,7 @@ final class AppState {
       return
     }
 
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
     guard !hasActiveStartStopAction else { return }
     let runningTargets = torrents.filter { !$0.status.isPaused }
     let ids = runningTargets.map(\.id)
@@ -4274,6 +4401,7 @@ final class AppState {
       return
     }
 
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
     let eligibleTargets = nonProtectedTargets.filter {
       !inFlightActionKeys.contains(.startStop($0.id))
     }
@@ -4330,6 +4458,7 @@ final class AppState {
 
   func updateTorrentSeedingLimits(for torrent: Torrent, update: TorrentSeedingLimitsUpdate) async {
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
     do {
       try await client.setTorrentSeedingLimits(ids: [torrent.id], update: update)
       guard epoch == connectionEpoch else { return }
@@ -4416,6 +4545,9 @@ final class AppState {
     }
 
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch), connectionState.isConnected else {
+      return false
+    }
     isUpdatingGlobalBandwidth = true
     defer {
       if epoch == connectionEpoch {
@@ -4475,6 +4607,9 @@ final class AppState {
     }
 
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch), connectionState.isConnected else {
+      return false
+    }
     let previousPeerPort = sessionConfig?.peerPort
     let previousPortForwarding = sessionConfig?.portForwardingEnabled
     isUpdatingDaemonSettings = true
@@ -4536,6 +4671,9 @@ final class AppState {
     }
 
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
+    }
     try await client.setLocation(ids: uniqueTargets.map(\.id), location: trimmed, move: move)
     guard epoch == connectionEpoch else { return }
     refreshGeneration += 1
@@ -4566,11 +4704,12 @@ final class AppState {
       return
     }
 
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
     let eligibleTargets = uniqueTargets.filter {
       !inFlightActionKeys.contains(.bandwidth($0.id))
     }
     guard !eligibleTargets.isEmpty else { return }
-    let epoch = connectionEpoch
     let ids = eligibleTargets.map(\.id)
     let keys = ids.map { InFlightActionKey.bandwidth($0) }
     for key in keys {
@@ -4640,12 +4779,13 @@ final class AppState {
   }
 
   func moveTorrentsInQueue(_ targets: [Torrent], action: TorrentQueueAction) async {
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
     guard !inFlightActionKeys.contains(.queueAll) else { return }
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
     let eligibleTargets = uniqueTargets.filter { !inFlightActionKeys.contains(.queue($0.id)) }
     guard !eligibleTargets.isEmpty else { return }
-    let epoch = connectionEpoch
     let ids = eligibleTargets.map(\.id)
 
     let targetIDSet = Set(ids)
@@ -4705,6 +4845,7 @@ final class AppState {
 
   func verifyTorrents(_ targets: [Torrent]) async {
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
     do {
@@ -4733,6 +4874,7 @@ final class AppState {
 
   func reannounceTorrents(_ targets: [Torrent]) async {
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
     do {
@@ -4755,13 +4897,50 @@ final class AppState {
     }
   }
 
+  private func withSerializedLabelMutation(
+    epoch: Int,
+    body: () async -> Void
+  ) async {
+    if isLabelMutationInFlight {
+      await withCheckedContinuation { continuation in
+        labelMutationWaiters.append(continuation)
+      }
+    } else {
+      isLabelMutationInFlight = true
+    }
+    defer {
+      if !labelMutationWaiters.isEmpty {
+        let next = labelMutationWaiters.removeFirst()
+        next.resume()
+      } else {
+        isLabelMutationInFlight = false
+      }
+    }
+    guard epoch == connectionEpoch else { return }
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    await body()
+  }
+
   func addLabels(_ rawLabels: [String], to targets: [Torrent]) async {
     guard ensureLabelsSupported() else { return }
     let normalized = TorrentLabelUtility.normalizeList(rawLabels)
-    let uniqueTargets = deduplicatedTorrents(targets)
-    guard !normalized.isEmpty, !uniqueTargets.isEmpty else { return }
+    let targetIDs = deduplicatedTorrents(targets).map(\.id)
+    guard !normalized.isEmpty, !targetIDs.isEmpty else { return }
+    let epoch = connectionEpoch
+    await withSerializedLabelMutation(epoch: epoch) {
+      await performAddLabels(normalized, toIDs: targetIDs, epoch: epoch)
+    }
+  }
 
-    let updates = groupedLabelUpdates(for: uniqueTargets) { torrent in
+  private func performAddLabels(
+    _ normalized: [String],
+    toIDs targetIDs: [Int],
+    epoch: Int
+  ) async {
+    let liveTargets = targetIDs.compactMap { torrentsByID[$0] }
+    guard !liveTargets.isEmpty else { return }
+
+    let updates = groupedLabelUpdates(for: liveTargets) { torrent in
       TorrentLabelUtility.merging(existing: torrent.labels, adding: normalized)
     }
     guard !updates.isEmpty else {
@@ -4771,72 +4950,105 @@ final class AppState {
 
     let labelSummary = normalized.joined(separator: ", ")
     let successMessage =
-      uniqueTargets.count == 1
-      ? L10n.format("Added label %@ to %@", labelSummary, uniqueTargets[0].name)
-      : L10n.format("Added label %@ to %lld torrents", labelSummary, uniqueTargets.count)
-    await applyGroupedLabelUpdates(updates, successMessage: successMessage)
+      liveTargets.count == 1
+      ? L10n.format("Added label %@ to %@", labelSummary, liveTargets[0].name)
+      : L10n.format("Added label %@ to %lld torrents", labelSummary, liveTargets.count)
+    await applyGroupedLabelUpdates(updates, successMessage: successMessage, epoch: epoch)
   }
 
   func removeLabel(_ label: String, from targets: [Torrent]) async {
     guard ensureLabelsSupported() else { return }
     guard let normalized = TorrentLabelUtility.normalizeSingleLabel(label) else { return }
-    let uniqueTargets = deduplicatedTorrents(targets)
-    guard !uniqueTargets.isEmpty else { return }
+    let targetIDs = deduplicatedTorrents(targets).map(\.id)
+    guard !targetIDs.isEmpty else { return }
+    let epoch = connectionEpoch
+    await withSerializedLabelMutation(epoch: epoch) {
+      await performRemoveLabel(normalized, fromIDs: targetIDs, epoch: epoch)
+    }
+  }
 
-    let updates = groupedLabelUpdates(for: uniqueTargets) { torrent in
+  private func performRemoveLabel(
+    _ normalized: String,
+    fromIDs targetIDs: [Int],
+    epoch: Int
+  ) async {
+    let liveTargets = targetIDs.compactMap { torrentsByID[$0] }
+    guard !liveTargets.isEmpty else { return }
+
+    let updates = groupedLabelUpdates(for: liveTargets) { torrent in
       TorrentLabelUtility.removing(normalized, from: torrent.labels)
     }
     guard !updates.isEmpty else { return }
 
     let successMessage =
-      uniqueTargets.count == 1
-      ? L10n.format("Removed label %@ from %@", normalized, uniqueTargets[0].name)
-      : L10n.format("Removed label %@ from %lld torrents", normalized, uniqueTargets.count)
-    await applyGroupedLabelUpdates(updates, successMessage: successMessage)
+      liveTargets.count == 1
+      ? L10n.format("Removed label %@ from %@", normalized, liveTargets[0].name)
+      : L10n.format("Removed label %@ from %lld torrents", normalized, liveTargets.count)
+    await applyGroupedLabelUpdates(updates, successMessage: successMessage, epoch: epoch)
   }
 
   func toggleLabel(_ label: String, for targets: [Torrent]) async {
     guard ensureLabelsSupported() else { return }
     guard let normalized = TorrentLabelUtility.normalizeSingleLabel(label) else { return }
-    let uniqueTargets = deduplicatedTorrents(targets)
-    guard !uniqueTargets.isEmpty else { return }
-
-    if labelMembership(normalized, in: uniqueTargets) == .all {
-      await removeLabel(normalized, from: uniqueTargets)
-    } else {
-      await addLabels([normalized], to: uniqueTargets)
+    let targetIDs = deduplicatedTorrents(targets).map(\.id)
+    guard !targetIDs.isEmpty else { return }
+    let epoch = connectionEpoch
+    await withSerializedLabelMutation(epoch: epoch) {
+      let liveTargets = targetIDs.compactMap { torrentsByID[$0] }
+      guard !liveTargets.isEmpty else { return }
+      if labelMembership(normalized, in: liveTargets) == .all {
+        await performRemoveLabel(normalized, fromIDs: liveTargets.map(\.id), epoch: epoch)
+      } else {
+        await performAddLabels([normalized], toIDs: liveTargets.map(\.id), epoch: epoch)
+      }
     }
   }
 
   func setLabels(_ rawLabels: [String], for targets: [Torrent]) async {
-    let epoch = connectionEpoch
     guard ensureLabelsSupported() else { return }
     let normalized = TorrentLabelUtility.normalizeList(rawLabels)
-    let uniqueTargets = deduplicatedTorrents(targets)
-    guard !uniqueTargets.isEmpty else { return }
+    let targetIDs = deduplicatedTorrents(targets).map(\.id)
+    guard !targetIDs.isEmpty else { return }
+    let epoch = connectionEpoch
+    await withSerializedLabelMutation(epoch: epoch) {
+      await performSetLabels(normalized, forIDs: targetIDs, epoch: epoch)
+    }
+  }
+
+  private func performSetLabels(
+    _ normalized: [String],
+    forIDs targetIDs: [Int],
+    epoch: Int
+  ) async {
+    let liveTargets = targetIDs.compactMap { torrentsByID[$0] }
+    guard !liveTargets.isEmpty else { return }
+    let ids = liveTargets.map(\.id)
 
     do {
-      try await client.setTorrentLabels(ids: uniqueTargets.map(\.id), labels: normalized)
+      try await client.setTorrentLabels(ids: ids, labels: normalized)
       guard epoch == connectionEpoch else { return }
+      applyCommittedLabelsOptimistically(normalized, toIDs: ids)
       refreshGeneration += 1
       if normalized.isEmpty {
-        if uniqueTargets.count == 1 {
-          showNotice(L10n.format("Cleared labels on %@", uniqueTargets[0].name), style: .info)
+        if liveTargets.count == 1 {
+          showNotice(L10n.format("Cleared labels on %@", liveTargets[0].name), style: .info)
         } else {
           showNotice(
-            L10n.format("Cleared labels on %lld torrents", uniqueTargets.count),
+            L10n.format("Cleared labels on %lld torrents", liveTargets.count),
             style: .info
           )
         }
-      } else if uniqueTargets.count == 1 {
-        showNotice(L10n.format("Updated labels for %@", uniqueTargets[0].name), style: .success)
+      } else if liveTargets.count == 1 {
+        showNotice(L10n.format("Updated labels for %@", liveTargets[0].name), style: .success)
       } else {
         showNotice(
-          L10n.format("Updated labels for %lld torrents", uniqueTargets.count),
+          L10n.format("Updated labels for %lld torrents", liveTargets.count),
           style: .success
         )
       }
-      await refresh(forceSessionFetch: false)
+      if labelMutationWaiters.isEmpty {
+        await refresh(forceSessionFetch: false)
+      }
     } catch {
       guard epoch == connectionEpoch else { return }
       recordRPCError(error)
@@ -4849,9 +5061,14 @@ final class AppState {
 
   func clearLabels(for targets: [Torrent]) async {
     guard ensureLabelsSupported() else { return }
-    let withLabels = deduplicatedTorrents(targets).filter { !$0.labels.isEmpty }
-    guard !withLabels.isEmpty else { return }
-    await setLabels([], for: withLabels)
+    let targetIDs = deduplicatedTorrents(targets).filter { !$0.labels.isEmpty }.map(\.id)
+    guard !targetIDs.isEmpty else { return }
+    let epoch = connectionEpoch
+    await withSerializedLabelMutation(epoch: epoch) {
+      let liveWithLabels = targetIDs.compactMap { torrentsByID[$0] }.filter { !$0.labels.isEmpty }
+      guard !liveWithLabels.isEmpty else { return }
+      await performSetLabels([], forIDs: liveWithLabels.map(\.id), epoch: epoch)
+    }
   }
 
   func requestRemoveTorrent(_ torrent: Torrent) {
@@ -4896,6 +5113,7 @@ final class AppState {
 
   func removeTorrents(_ targets: [Torrent], deleteLocalData: Bool) async {
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
     let ids = uniqueTargets.map(\.id)
@@ -4943,12 +5161,13 @@ final class AppState {
   }
 
   func setFilesWanted(torrentID: Int, fileIndices: [Int], wanted: Bool) async {
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
     let uniqueIndices = Array(Set(fileIndices.filter { $0 >= 0 })).sorted()
     let eligibleIndices = uniqueIndices.filter {
       !inFlightActionKeys.contains(.fileWanted(torrentID: torrentID, fileIndex: $0))
     }
     guard !eligibleIndices.isEmpty else { return }
-    let epoch = connectionEpoch
     let keys = eligibleIndices.map {
       InFlightActionKey.fileWanted(torrentID: torrentID, fileIndex: $0)
     }
@@ -5009,12 +5228,13 @@ final class AppState {
     fileIndices: [Int],
     priority: TorrentFilePriority
   ) async {
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
     let uniqueIndices = Array(Set(fileIndices.filter { $0 >= 0 })).sorted()
     let eligibleIndices = uniqueIndices.filter {
       !inFlightActionKeys.contains(.filePriority(torrentID: torrentID, fileIndex: $0))
     }
     guard !eligibleIndices.isEmpty else { return }
-    let epoch = connectionEpoch
     let keys = eligibleIndices.map {
       InFlightActionKey.filePriority(torrentID: torrentID, fileIndex: $0)
     }
@@ -5083,6 +5303,9 @@ final class AppState {
     filesUnwanted: [Int] = []
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
+    }
     if !paused, ptSafeModeEnabled {
       let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
       guard epoch == connectionEpoch else {
@@ -5120,6 +5343,9 @@ final class AppState {
     labels: [String] = []
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
+    }
     if !paused, ptSafeModeEnabled {
       let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
       guard epoch == connectionEpoch else {
@@ -5222,11 +5448,23 @@ final class AppState {
     }
   }
 
+  private func applyCommittedLabelsOptimistically(_ labels: [String], toIDs ids: [Int]) {
+    var optimisticByID: [Int: Torrent] = [:]
+    for id in ids {
+      if let live = torrentsByID[id] {
+        optimisticByID[id] = live.updatingOptimisticFields(labels: labels)
+      }
+    }
+    if !optimisticByID.isEmpty {
+      applyOptimisticTorrentUpdates(optimisticByID)
+    }
+  }
+
   private func applyGroupedLabelUpdates(
     _ updates: [(labels: [String], ids: [Int])],
-    successMessage: String
+    successMessage: String,
+    epoch: Int
   ) async {
-    let epoch = connectionEpoch
     var firstError: Error?
     var succeededGroups = 0
     var failedGroups = 0
@@ -5235,6 +5473,7 @@ final class AppState {
       do {
         try await client.setTorrentLabels(ids: group.ids, labels: group.labels)
         guard epoch == connectionEpoch else { return }
+        applyCommittedLabelsOptimistically(group.labels, toIDs: group.ids)
         succeededGroups += 1
       } catch {
         guard epoch == connectionEpoch else { return }
@@ -5268,15 +5507,27 @@ final class AppState {
     }
 
     refreshGeneration += 1
-    await refresh(forceSessionFetch: false)
+    if labelMutationWaiters.isEmpty {
+      await refresh(forceSessionFetch: false)
+    }
   }
 
   // MARK: - Tracker Mutations
 
   func addTracker(announce: String, to torrent: Torrent) async throws {
+    if let existing = torrentsByID[torrent.id],
+      existing.stableIdentityKey != torrent.stableIdentityKey
+    {
+      let err = TransmissionRPCError.invalidArgument(L10n.string("Torrent is no longer available."))
+      showNotice(err.localizedDescription, style: .error)
+      throw err
+    }
     let liveTorrent = torrentsByID[torrent.id] ?? torrent
     let plan = try TrackerListBuilder.planAdd(announce: announce, to: liveTorrent.trackerStats)
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
+    }
 
     do {
       try await client.updateTorrentTrackers(
@@ -5308,15 +5559,39 @@ final class AppState {
     await refresh(forceSessionFetch: false)
   }
 
-  func replaceTracker(trackerID: Int, newAnnounce: String, in torrent: Torrent) async throws {
+  func replaceTracker(
+    trackerID: Int,
+    expectedAnnounce: String? = nil,
+    newAnnounce: String,
+    in torrent: Torrent
+  ) async throws {
+    if let existing = torrentsByID[torrent.id] {
+      guard existing.stableIdentityKey == torrent.stableIdentityKey else {
+        let err = TransmissionRPCError.invalidArgument(
+          L10n.string("Torrent is no longer available.")
+        )
+        showNotice(err.localizedDescription, style: .error)
+        throw err
+      }
+    } else if expectedAnnounce != nil {
+      let err = TransmissionRPCError.invalidArgument(
+        L10n.string("Torrent is no longer available.")
+      )
+      showNotice(err.localizedDescription, style: .error)
+      throw err
+    }
     let liveTorrent = torrentsByID[torrent.id] ?? torrent
     let plan = try TrackerListBuilder.planReplace(
       trackerID: trackerID,
+      expectedAnnounce: expectedAnnounce,
       newAnnounce: newAnnounce,
       in: liveTorrent.trackerStats
     )
     guard !plan.isNoOp else { return }
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
+    }
 
     do {
       try await client.updateTorrentTrackers(
@@ -5348,14 +5623,29 @@ final class AppState {
     await refresh(forceSessionFetch: false)
   }
 
-  func removeTracker(trackerID: Int, from torrent: Torrent) async {
+  func removeTracker(
+    trackerID: Int,
+    expectedAnnounce: String? = nil,
+    from torrent: Torrent
+  ) async {
+    if let existing = torrentsByID[torrent.id] {
+      guard existing.stableIdentityKey == torrent.stableIdentityKey else {
+        showNotice(L10n.string("Torrent is no longer available."), style: .error)
+        return
+      }
+    } else if expectedAnnounce != nil {
+      showNotice(L10n.string("Torrent is no longer available."), style: .error)
+      return
+    }
     let liveTorrent = torrentsByID[torrent.id] ?? torrent
     let targetTracker = liveTorrent.trackerStats.first(where: { $0.id == trackerID })
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
 
     do {
       let plan = try TrackerListBuilder.planRemove(
         trackerID: trackerID,
+        expectedAnnounce: expectedAnnounce,
         from: liveTorrent.trackerStats
       )
       try await client.updateTorrentTrackers(
@@ -5400,6 +5690,14 @@ final class AppState {
     }
 
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      return BatchTrackerReplaceOutcome(
+        updatedTorrentCount: 0,
+        updatedTrackerCount: 0,
+        failedTorrentCount: 0,
+        firstErrorMessage: nil
+      )
+    }
     var updatedTorrentCount = 0
     var updatedTrackerCount = 0
     var failedTorrentCount = 0
@@ -5918,7 +6216,11 @@ final class AppState {
   ) async {
     let epoch = connectionEpoch
     let standardized = url.standardizedFileURL
-    guard FileManager.default.fileExists(atPath: standardized.path) else {
+    let exists = await Task.detached(priority: .utility) {
+      FileManager.default.fileExists(atPath: standardized.path)
+    }.value
+    guard epoch == connectionEpoch else { return }
+    guard exists else {
       autoAddRetryCounts.removeValue(forKey: standardized.path)
       return
     }
@@ -5948,8 +6250,11 @@ final class AppState {
 
     let metadata: TorrentFileMetadata
     do {
-      metadata = try TorrentFileParser.parse(url: standardized)
+      metadata = try await Task.detached(priority: .utility) {
+        try TorrentFileParser.parse(url: standardized)
+      }.value
     } catch {
+      guard epoch == connectionEpoch else { return }
       autoAddRetryCounts.removeValue(forKey: standardized.path)
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       showNotice(
@@ -5962,6 +6267,7 @@ final class AppState {
       )
       return
     }
+    guard epoch == connectionEpoch else { return }
 
     do {
       let targetDir =
@@ -5975,7 +6281,7 @@ final class AppState {
       guard epoch == connectionEpoch else { return }
       autoAddRetryCounts.removeValue(forKey: standardized.path)
       if watchFolderSettings.moveToTrashAfterImport {
-        moveWatchedTorrentToTrash(standardized)
+        await moveWatchedTorrentToTrashOffMainActor(standardized)
       }
     } catch {
       guard epoch == connectionEpoch else { return }
@@ -6035,6 +6341,30 @@ final class AppState {
       }
     }
     return (error as NSError).domain == NSURLErrorDomain
+  }
+
+  private func moveWatchedTorrentToTrashOffMainActor(_ url: URL) async {
+    let trashHandler = trashFileHandler
+    let trashError: Error? = await Task.detached(priority: .utility) {
+      guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+      do {
+        try trashHandler(url)
+        return nil
+      } catch {
+        return error
+      }
+    }.value
+
+    if let trashError {
+      showNotice(
+        L10n.format(
+          "Imported torrent, but could not move %@ to Trash: %@",
+          url.lastPathComponent,
+          trashError.localizedDescription
+        ),
+        style: .warning
+      )
+    }
   }
 
   private func moveWatchedTorrentToTrash(_ url: URL) {
@@ -6240,6 +6570,14 @@ final class AppState {
     }
 
     let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch), connectionState.isConnected else {
+      return CollisionFileFetchResult(
+        filesByTorrentID: [:],
+        status: .staleEpoch,
+        requestedCandidateCount: candidateIDs.count,
+        truncatedSiblings: selection.truncatedSiblings
+      )
+    }
     let chunkSize = 200
     var aggregated: [Int: [TorrentFile]] = [:]
 
@@ -7495,8 +7833,13 @@ final class AppState {
     updater.onStateChange = { [weak self] in
       self?.syncInAppUpdaterState()
     }
-    updater.automaticallyChecksForUpdates = autoCheckForUpdates
-    updater.updateCheckInterval = updateCheckFrequency.sparkleCheckInterval
+    updater.automaticallyChecksForUpdates =
+      updateCheckFrequency.sparkleAutomaticallyChecksForUpdates(
+        autoCheckEnabled: autoCheckForUpdates
+      )
+    if let interval = updateCheckFrequency.sparkleCheckInterval {
+      updater.updateCheckInterval = interval
+    }
     guard updater.startIfNeeded() else {
       updater.onStateChange = nil
       inAppUpdater = nil
@@ -7533,8 +7876,13 @@ final class AppState {
 
   private func syncInAppUpdaterPreferences() {
     guard let updater = inAppUpdater, isUsingInAppUpdater else { return }
-    updater.automaticallyChecksForUpdates = autoCheckForUpdates
-    updater.updateCheckInterval = updateCheckFrequency.sparkleCheckInterval
+    updater.automaticallyChecksForUpdates =
+      updateCheckFrequency.sparkleAutomaticallyChecksForUpdates(
+        autoCheckEnabled: autoCheckForUpdates
+      )
+    if let interval = updateCheckFrequency.sparkleCheckInterval {
+      updater.updateCheckInterval = interval
+    }
   }
 
   func startBackgroundUpdateChecks(

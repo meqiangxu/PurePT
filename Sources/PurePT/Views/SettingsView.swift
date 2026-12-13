@@ -223,13 +223,116 @@ enum ServerProfileDraftPolicy {
   }
 }
 
+@MainActor
+struct SettingsTabDirtyRegistration {
+  let isDirty: Bool
+  let subjectName: String
+  let commit: (@escaping @MainActor () -> Void) -> Void
+  let discard: () -> Void
+}
+
+enum PendingSettingsNavigation: Equatable {
+  case switchTab(SettingsTab)
+  case closeWindow
+}
+
+@MainActor
+final class SettingsWindowCloseDelegate: NSObject, NSWindowDelegate {
+  nonisolated(unsafe) weak var originalDelegate: (any NSWindowDelegate)?
+  var shouldAllowClose: () -> Bool = { true }
+  var allowNextClose: Bool = false
+
+  override func responds(to aSelector: Selector!) -> Bool {
+    if super.responds(to: aSelector) {
+      return true
+    }
+    return originalDelegate?.responds(to: aSelector) ?? false
+  }
+
+  override func forwardingTarget(for aSelector: Selector!) -> Any? {
+    if super.responds(to: aSelector) {
+      return nil
+    }
+    return originalDelegate
+  }
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    if allowNextClose {
+      allowNextClose = false
+      return originalDelegate?.windowShouldClose?(sender) ?? true
+    }
+    if !shouldAllowClose() {
+      return false
+    }
+    return originalDelegate?.windowShouldClose?(sender) ?? true
+  }
+
+  func allowNextCloseAndClose(_ window: NSWindow?) {
+    guard let window else {
+      allowNextClose = false
+      return
+    }
+    allowNextClose = true
+    window.performClose(nil)
+  }
+}
+
 struct SettingsView: View {
   @Environment(AppState.self) private var appState
-  @State private var serversHasUnsavedChanges = false
-  @State private var dirtyServerProfileName: String = ""
-  @State private var commitServersDraftAction: (() -> Bool)?
-  @State private var discardServersDraftAction: (() -> Void)?
-  @State private var pendingUnsavedTabSwitch: SettingsTab?
+  @State private var dirtyRegistrations: [SettingsTab: SettingsTabDirtyRegistration] = [:]
+  @State private var pendingUnsavedNavigation: PendingSettingsNavigation?
+  @State private var settingsWindow: NSWindow?
+  @State private var closeDelegate = SettingsWindowCloseDelegate()
+
+  private var activeDirtyRegistration: SettingsTabDirtyRegistration? {
+    guard let reg = dirtyRegistrations[appState.selectedSettingsTab], reg.isDirty else {
+      return nil
+    }
+    return reg
+  }
+
+  private var isActiveTabDirty: Bool {
+    activeDirtyRegistration != nil
+  }
+
+  private var unsavedAlertTitle: String {
+    switch appState.selectedSettingsTab {
+    case .servers:
+      return L10n.string("Unsaved Server Changes")
+    case .daemon:
+      return L10n.string("Unsaved Daemon Settings")
+    case .bandwidth:
+      return L10n.string("Unsaved Bandwidth Settings")
+    default:
+      return L10n.string("Unsaved Changes")
+    }
+  }
+
+  private var unsavedSaveButtonTitle: String {
+    switch pendingUnsavedNavigation {
+    case .closeWindow:
+      return L10n.string("Save & Close")
+    case .switchTab, nil:
+      return L10n.string("Save & Switch")
+    }
+  }
+
+  private var unsavedAlertMessage: String {
+    let subject = activeDirtyRegistration?.subjectName ?? appState.selectedProfile.name
+    let resolvedSubject = subject.isEmpty ? appState.selectedProfile.name : subject
+    switch pendingUnsavedNavigation {
+    case .closeWindow:
+      return L10n.format(
+        "You have unsaved changes to %@. Would you like to save them before closing?",
+        resolvedSubject
+      )
+    case .switchTab, nil:
+      return L10n.format(
+        "You have unsaved changes to %@. Would you like to save them before switching?",
+        resolvedSubject
+      )
+    }
+  }
 
   var body: some View {
     let languageMode = appState.languageMode
@@ -237,21 +340,26 @@ struct SettingsView: View {
     TabView(selection: tabSelectionBinding) {
       settingsTabItem(.servers, languageMode: languageMode) {
         ServersSettingsTab(
-          onDirtyStateChanged: { isDirty, profileName, commit, discard in
-            serversHasUnsavedChanges = isDirty
-            dirtyServerProfileName = profileName
-            commitServersDraftAction = commit
-            discardServersDraftAction = discard
+          onDirtyStateChanged: { registration in
+            dirtyRegistrations[.servers] = registration
           }
         )
       }
 
       settingsTabItem(.daemon, languageMode: languageMode) {
-        DaemonSettingsTab()
+        DaemonSettingsTab(
+          onDirtyStateChanged: { registration in
+            dirtyRegistrations[.daemon] = registration
+          }
+        )
       }
 
       settingsTabItem(.bandwidth, languageMode: languageMode) {
-        BandwidthSettingsTab()
+        BandwidthSettingsTab(
+          onDirtyStateChanged: { registration in
+            dirtyRegistrations[.bandwidth] = registration
+          }
+        )
       }
 
       settingsTabItem(.ptSafety, languageMode: languageMode) {
@@ -263,40 +371,74 @@ struct SettingsView: View {
       }
     }
     .frame(width: 660, height: 580)
+    .background(
+      SettingsWindowAccessor(
+        closeDelegate: closeDelegate,
+        shouldAllowClose: {
+          if !appState.isSmokeIsolatedForTesting && isActiveTabDirty {
+            pendingUnsavedNavigation = .closeWindow
+            return false
+          }
+          return true
+        },
+        onWindowResolved: { window in
+          if settingsWindow !== window {
+            settingsWindow = window
+          }
+          window?.isDocumentEdited = isActiveTabDirty
+        }
+      )
+    )
+    .onChange(of: isActiveTabDirty) { _, isDirty in
+      settingsWindow?.isDocumentEdited = isDirty
+    }
+    .onChange(of: appState.selectedSettingsTab) { _, _ in
+      settingsWindow?.isDocumentEdited = isActiveTabDirty
+    }
     .alert(
-      L10n.string("Unsaved Server Changes"),
+      unsavedAlertTitle,
       isPresented: Binding(
-        get: { pendingUnsavedTabSwitch != nil },
+        get: { pendingUnsavedNavigation != nil },
         set: { isPresented in
           if !isPresented {
-            pendingUnsavedTabSwitch = nil
+            pendingUnsavedNavigation = nil
           }
         }
       )
     ) {
-      Button(L10n.string("Save & Switch")) {
-        if commitServersDraftAction?() == true, let target = pendingUnsavedTabSwitch {
-          appState.selectedSettingsTab = target
+      Button(unsavedSaveButtonTitle) {
+        guard let registration = activeDirtyRegistration else {
+          pendingUnsavedNavigation = nil
+          return
         }
-        pendingUnsavedTabSwitch = nil
+        let navigation = pendingUnsavedNavigation
+        pendingUnsavedNavigation = nil
+        registration.commit {
+          executeNavigation(navigation)
+        }
       }
       Button(L10n.string("Discard Changes"), role: .destructive) {
-        discardServersDraftAction?()
-        if let target = pendingUnsavedTabSwitch {
-          appState.selectedSettingsTab = target
-        }
-        pendingUnsavedTabSwitch = nil
+        let navigation = pendingUnsavedNavigation
+        pendingUnsavedNavigation = nil
+        activeDirtyRegistration?.discard()
+        executeNavigation(navigation)
       }
       Button(L10n.string("Cancel"), role: .cancel) {
-        pendingUnsavedTabSwitch = nil
+        pendingUnsavedNavigation = nil
       }
     } message: {
-      Text(
-        L10n.format(
-          "You have unsaved changes to %@. Would you like to save them before switching?",
-          dirtyServerProfileName.isEmpty ? appState.selectedProfile.name : dirtyServerProfileName
-        )
-      )
+      Text(unsavedAlertMessage)
+    }
+  }
+
+  private func executeNavigation(_ navigation: PendingSettingsNavigation?) {
+    switch navigation {
+    case .switchTab(let target):
+      appState.selectedSettingsTab = target
+    case .closeWindow:
+      closeDelegate.allowNextCloseAndClose(settingsWindow)
+    case nil:
+      break
     }
   }
 
@@ -305,8 +447,8 @@ struct SettingsView: View {
       get: { appState.selectedSettingsTab },
       set: { newTab in
         guard newTab != appState.selectedSettingsTab else { return }
-        if appState.selectedSettingsTab == .servers && serversHasUnsavedChanges {
-          pendingUnsavedTabSwitch = newTab
+        if isActiveTabDirty {
+          pendingUnsavedNavigation = .switchTab(newTab)
           return
         }
         appState.selectedSettingsTab = newTab
@@ -374,8 +516,7 @@ private struct PendingCredentialSaveConfirmation: Identifiable {
 private struct ServersSettingsTab: View {
   @Environment(AppState.self) private var appState
 
-  var onDirtyStateChanged: ((Bool, String, @escaping () -> Bool, @escaping () -> Void) -> Void)? =
-    nil
+  var onDirtyStateChanged: ((SettingsTabDirtyRegistration) -> Void)? = nil
 
   @State private var editingProfileID: UUID?
   @State private var draftProfile: ServerProfile = .defaultLocal
@@ -390,7 +531,6 @@ private struct ServersSettingsTab: View {
   @State private var testSucceeded: Bool?
   @State private var pendingSwitchAction: PendingServerSwitchAction?
   @State private var pendingCredentialConfirmation: PendingCredentialSaveConfirmation?
-  @State private var settingsWindow: NSWindow?
 
   private var savedProfile: ServerProfile? {
     appState.profiles.first(where: { $0.id == draftProfile.id })
@@ -771,14 +911,6 @@ private struct ServersSettingsTab: View {
         .padding(.vertical, 12)
       }
     }
-    .background(
-      SettingsWindowAccessor { window in
-        if settingsWindow !== window {
-          settingsWindow = window
-          window?.isDocumentEdited = hasUnsavedChanges
-        }
-      }
-    )
     .onAppear {
       editingProfileID = appState.selectedProfileID
       loadDraft(for: appState.selectedProfileID)
@@ -800,79 +932,8 @@ private struct ServersSettingsTab: View {
         draftProfile.remotePathMappings = newMappings
       }
     }
-    .onChange(of: hasUnsavedChanges) { _, isDirty in
-      settingsWindow?.isDocumentEdited = isDirty
+    .onChange(of: hasUnsavedChanges) { _, _ in
       notifyDirtyState()
-    }
-    .onDisappear {
-      let dirty = hasUnsavedChanges
-      let currentPortText = draftPortText
-      let pendingPreset = newPresetPath
-      let pendingRemote = newRemotePrefix
-      let pendingLocal = newLocalMountPrefix
-      let shouldClearPassword = passwordEditedInDraft || didRequestClearStoredPassword
-      let snapshot = draftProfile
-      let currentSaved = savedProfile
-      let window = settingsWindow
-      window?.isDocumentEdited = false
-      onDirtyStateChanged?(false, "", { false }, {})
-
-      if dirty, !appState.isSmokeIsolatedForTesting, window != nil {
-        DispatchQueue.main.async {
-          let alert = NSAlert()
-          alert.messageText = L10n.string("Unsaved Server Changes")
-          alert.informativeText = L10n.format(
-            "You have unsaved changes to %@. Would you like to save them before closing?",
-            snapshot.name
-          )
-          alert.alertStyle = .warning
-          alert.addButton(withTitle: L10n.string("Save Changes"))
-          alert.addButton(withTitle: L10n.string("Discard Changes"))
-          if alert.runModal() == .alertFirstButtonReturn {
-            if let validationError = ServerProfileDraftPolicy.validate(
-              snapshot,
-              portText: currentPortText
-            ) {
-              appState.showNotice(validationError.localizedMessage, style: .error)
-              return
-            }
-            var prepared = snapshot
-            if let parsedPort = ServerProfileDraftPolicy.parsePort(currentPortText) {
-              prepared.port = parsedPort
-            }
-            prepared = ServerProfileDraftPolicy.syncExternalPaths(
-              into: prepared,
-              from: currentSaved
-            )
-            switch ServerProfileDraftPolicy.applyPendingPathInputs(
-              to: prepared,
-              pendingPresetPath: pendingPreset,
-              pendingRemotePrefix: pendingRemote,
-              pendingLocalMountPrefix: pendingLocal
-            ) {
-            case .committed(let withPaths, _, _):
-              prepared = withPaths
-            case .incompleteMapping:
-              appState.showNotice(
-                L10n.string("Enter both Remote Path Prefix and Local Mount Path before saving."),
-                style: .error
-              )
-              return
-            case .invalidMappingPath:
-              appState.showNotice(
-                L10n.string(
-                  "Both paths must be absolute POSIX paths starting with / and cannot contain "
-                    + "'..'."
-                ),
-                style: .error
-              )
-              return
-            }
-            let normalized = ServerProfileDraftPolicy.normalizedForSave(prepared)
-            appState.updateProfile(normalized, clearStoredPasswordIfEmpty: shouldClearPassword)
-          }
-        }
-      }
     }
     .alert(
       L10n.string("Unsaved Server Changes"),
@@ -1150,14 +1211,18 @@ private struct ServersSettingsTab: View {
 
   private func notifyDirtyState() {
     onDirtyStateChanged?(
-      hasUnsavedChanges,
-      draftProfile.name,
-      { attemptSaveDraftProfile(postSaveAction: nil) },
-      {
-        if let id = editingProfileID {
-          loadDraft(for: id)
+      SettingsTabDirtyRegistration(
+        isDirty: hasUnsavedChanges,
+        subjectName: draftProfile.name,
+        commit: { postSaveAction in
+          _ = attemptSaveDraftProfile(postSaveAction: postSaveAction)
+        },
+        discard: {
+          if let id = editingProfileID {
+            loadDraft(for: id)
+          }
         }
-      }
+      )
     )
   }
 
@@ -1439,6 +1504,102 @@ enum DaemonSettingsValidationPolicy: Sendable {
   }
 }
 
+struct DaemonSettingsDraft: Equatable, Sendable {
+  var downloadDir: String
+  var incompleteDirEnabled: Bool
+  var incompleteDir: String
+  var renamePartialFiles: Bool
+  var peerPortText: String
+  var peerPortRandomOnStart: Bool
+  var portForwardingEnabled: Bool
+  var utpEnabled: Bool
+  var encryption: PeerEncryptionMode
+  var peerLimitGlobalText: String
+  var peerLimitPerTorrentText: String
+  var downloadQueueEnabled: Bool
+  var downloadQueueSizeText: String
+  var seedQueueEnabled: Bool
+  var seedQueueSizeText: String
+  var cacheSizeMBText: String
+
+  init(
+    downloadDir: String,
+    incompleteDirEnabled: Bool,
+    incompleteDir: String,
+    renamePartialFiles: Bool,
+    peerPortText: String,
+    peerPortRandomOnStart: Bool,
+    portForwardingEnabled: Bool,
+    utpEnabled: Bool,
+    encryption: PeerEncryptionMode,
+    peerLimitGlobalText: String,
+    peerLimitPerTorrentText: String,
+    downloadQueueEnabled: Bool,
+    downloadQueueSizeText: String,
+    seedQueueEnabled: Bool,
+    seedQueueSizeText: String,
+    cacheSizeMBText: String
+  ) {
+    self.downloadDir = downloadDir
+    self.incompleteDirEnabled = incompleteDirEnabled
+    self.incompleteDir = incompleteDir
+    self.renamePartialFiles = renamePartialFiles
+    self.peerPortText = peerPortText
+    self.peerPortRandomOnStart = peerPortRandomOnStart
+    self.portForwardingEnabled = portForwardingEnabled
+    self.utpEnabled = utpEnabled
+    self.encryption = encryption
+    self.peerLimitGlobalText = peerLimitGlobalText
+    self.peerLimitPerTorrentText = peerLimitPerTorrentText
+    self.downloadQueueEnabled = downloadQueueEnabled
+    self.downloadQueueSizeText = downloadQueueSizeText
+    self.seedQueueEnabled = seedQueueEnabled
+    self.seedQueueSizeText = seedQueueSizeText
+    self.cacheSizeMBText = cacheSizeMBText
+  }
+
+  init(from config: SessionConfig) {
+    self.downloadDir = config.downloadDir
+    self.incompleteDirEnabled = config.incompleteDirEnabled
+    self.incompleteDir = config.incompleteDir
+    self.renamePartialFiles = config.renamePartialFiles
+    self.peerPortText = "\(config.peerPort)"
+    self.peerPortRandomOnStart = config.peerPortRandomOnStart
+    self.portForwardingEnabled = config.portForwardingEnabled
+    self.utpEnabled = config.utpEnabled
+    self.encryption = config.encryption
+    self.peerLimitGlobalText = "\(config.peerLimitGlobal)"
+    self.peerLimitPerTorrentText = "\(config.peerLimitPerTorrent)"
+    self.downloadQueueEnabled = config.downloadQueueEnabled
+    self.downloadQueueSizeText = DaemonSettingsValidationPolicy.draftQueueSizeText(
+      for: config.downloadQueueSize
+    )
+    self.seedQueueEnabled = config.seedQueueEnabled
+    self.seedQueueSizeText = DaemonSettingsValidationPolicy.draftQueueSizeText(
+      for: config.seedQueueSize
+    )
+    self.cacheSizeMBText = "\(config.cacheSizeMB)"
+  }
+}
+
+enum DaemonSettingsDraftPolicy {
+  static func hasUnsavedChanges(draft: DaemonSettingsDraft, config: SessionConfig?) -> Bool {
+    guard let config else { return false }
+    return draft != DaemonSettingsDraft(from: config)
+  }
+
+  static func shouldResync(
+    lastSyncedProfileID: UUID?,
+    currentProfileID: UUID,
+    draft: DaemonSettingsDraft,
+    lastSyncedDraft: DaemonSettingsDraft?
+  ) -> Bool {
+    guard let lastSyncedProfileID, let lastSyncedDraft else { return true }
+    if lastSyncedProfileID != currentProfileID { return true }
+    return draft == lastSyncedDraft
+  }
+}
+
 private struct DaemonSettingsTab: View {
   private struct ConfigSyncKey: Equatable {
     let profileID: UUID
@@ -1462,6 +1623,10 @@ private struct DaemonSettingsTab: View {
 
   @Environment(AppState.self) private var appState
 
+  var onDirtyStateChanged: ((SettingsTabDirtyRegistration) -> Void)? = nil
+
+  @State private var lastSyncedProfileID: UUID?
+  @State private var lastSyncedDraft: DaemonSettingsDraft?
   @State private var downloadDir: String = ""
   @State private var incompleteDirEnabled: Bool = false
   @State private var incompleteDir: String = ""
@@ -1492,10 +1657,32 @@ private struct DaemonSettingsTab: View {
       }
     }
     .formStyle(.grouped)
+    .onAppear {
+      notifyDirtyState()
+    }
+    .onChange(of: currentDraft) { _, _ in
+      notifyDirtyState()
+    }
+    .onChange(of: appState.sessionConfig) { _, _ in
+      notifyDirtyState()
+    }
     .task(id: syncKey) {
       if let config = appState.sessionConfig {
-        syncDrafts(from: config)
+        let profileID = appState.selectedProfileID
+        if DaemonSettingsDraftPolicy.shouldResync(
+          lastSyncedProfileID: lastSyncedProfileID,
+          currentProfileID: profileID,
+          draft: currentDraft,
+          lastSyncedDraft: lastSyncedDraft
+        ) {
+          syncDrafts(from: config)
+          lastSyncedProfileID = profileID
+        }
+      } else {
+        lastSyncedProfileID = nil
+        lastSyncedDraft = nil
       }
+      notifyDirtyState()
     }
   }
 
@@ -1730,16 +1917,27 @@ private struct DaemonSettingsTab: View {
           .font(.caption)
           .foregroundStyle(.secondary)
 
+        if hasUnsavedChanges {
+          Text("Unsaved changes")
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(.orange.opacity(0.16)))
+            .foregroundStyle(.orange)
+        }
+
         Spacer()
 
         Button("Reset") {
           syncDrafts(from: config)
+          lastSyncedProfileID = appState.selectedProfileID
+          notifyDirtyState()
         }
         .buttonStyle(.bordered)
-        .disabled(appState.isUpdatingDaemonSettings)
+        .disabled(!hasUnsavedChanges || appState.isUpdatingDaemonSettings)
 
         Button("Apply Daemon Settings") {
-          Task { await applyChanges() }
+          Task { _ = await applyChanges() }
         }
         .buttonStyle(.borderedProminent)
         .disabled(!isInputValid || appState.isUpdatingDaemonSettings)
@@ -1866,6 +2064,57 @@ private struct DaemonSettingsTab: View {
     )
   }
 
+  private var currentDraft: DaemonSettingsDraft {
+    DaemonSettingsDraft(
+      downloadDir: downloadDir,
+      incompleteDirEnabled: incompleteDirEnabled,
+      incompleteDir: incompleteDir,
+      renamePartialFiles: renamePartialFiles,
+      peerPortText: peerPortText,
+      peerPortRandomOnStart: peerPortRandomOnStart,
+      portForwardingEnabled: portForwardingEnabled,
+      utpEnabled: utpEnabled,
+      encryption: encryption,
+      peerLimitGlobalText: peerLimitGlobalText,
+      peerLimitPerTorrentText: peerLimitPerTorrentText,
+      downloadQueueEnabled: downloadQueueEnabled,
+      downloadQueueSizeText: downloadQueueSizeText,
+      seedQueueEnabled: seedQueueEnabled,
+      seedQueueSizeText: seedQueueSizeText,
+      cacheSizeMBText: cacheSizeMBText
+    )
+  }
+
+  private var hasUnsavedChanges: Bool {
+    DaemonSettingsDraftPolicy.hasUnsavedChanges(
+      draft: currentDraft,
+      config: appState.sessionConfig
+    )
+  }
+
+  private func notifyDirtyState() {
+    onDirtyStateChanged?(
+      SettingsTabDirtyRegistration(
+        isDirty: hasUnsavedChanges,
+        subjectName: appState.selectedProfile.name,
+        commit: { postSaveAction in
+          Task {
+            if await applyChanges() {
+              postSaveAction()
+            }
+          }
+        },
+        discard: {
+          if let config = appState.sessionConfig {
+            syncDrafts(from: config)
+            lastSyncedProfileID = appState.selectedProfileID
+          }
+          notifyDirtyState()
+        }
+      )
+    )
+  }
+
   private func syncDrafts(from config: SessionConfig) {
     downloadDir = config.downloadDir
     incompleteDirEnabled = config.incompleteDirEnabled
@@ -1887,9 +2136,10 @@ private struct DaemonSettingsTab: View {
       for: config.seedQueueSize
     )
     cacheSizeMBText = "\(config.cacheSizeMB)"
+    lastSyncedDraft = DaemonSettingsDraft(from: config)
   }
 
-  private func applyChanges() async {
+  private func applyChanges() async -> Bool {
     guard
       let update = DaemonSettingsValidationPolicy.buildSessionUpdate(
         downloadDir: downloadDir,
@@ -1910,13 +2160,99 @@ private struct DaemonSettingsTab: View {
         cacheSizeMBText: cacheSizeMBText
       )
     else {
-      return
+      return false
     }
-    _ = await appState.updateDaemonSettings(update)
+    let succeeded = await appState.updateDaemonSettings(update)
+    if succeeded, let config = appState.sessionConfig {
+      syncDrafts(from: config)
+      lastSyncedProfileID = appState.selectedProfileID
+      notifyDirtyState()
+    }
+    return succeeded
   }
 }
 
 // MARK: - Bandwidth Tab
+
+struct BandwidthSettingsDraft: Equatable, Sendable {
+  var speedLimitDownEnabled: Bool
+  var speedLimitDownText: String
+  var speedLimitUpEnabled: Bool
+  var speedLimitUpText: String
+  var altSpeedEnabled: Bool
+  var altSpeedDownText: String
+  var altSpeedUpText: String
+  var altSpeedTimeEnabled: Bool
+  var beginHour: Int
+  var beginMinute: Int
+  var endHour: Int
+  var endMinute: Int
+  var scheduleDays: AltSpeedScheduleDays
+
+  init(
+    speedLimitDownEnabled: Bool,
+    speedLimitDownText: String,
+    speedLimitUpEnabled: Bool,
+    speedLimitUpText: String,
+    altSpeedEnabled: Bool,
+    altSpeedDownText: String,
+    altSpeedUpText: String,
+    altSpeedTimeEnabled: Bool,
+    beginHour: Int,
+    beginMinute: Int,
+    endHour: Int,
+    endMinute: Int,
+    scheduleDays: AltSpeedScheduleDays
+  ) {
+    self.speedLimitDownEnabled = speedLimitDownEnabled
+    self.speedLimitDownText = speedLimitDownText
+    self.speedLimitUpEnabled = speedLimitUpEnabled
+    self.speedLimitUpText = speedLimitUpText
+    self.altSpeedEnabled = altSpeedEnabled
+    self.altSpeedDownText = altSpeedDownText
+    self.altSpeedUpText = altSpeedUpText
+    self.altSpeedTimeEnabled = altSpeedTimeEnabled
+    self.beginHour = beginHour
+    self.beginMinute = beginMinute
+    self.endHour = endHour
+    self.endMinute = endMinute
+    self.scheduleDays = scheduleDays
+  }
+
+  init(from config: SessionConfig) {
+    self.speedLimitDownEnabled = config.speedLimitDownEnabled
+    self.speedLimitDownText = GlobalBandwidthValidationPolicy.draftText(for: config.speedLimitDown)
+    self.speedLimitUpEnabled = config.speedLimitUpEnabled
+    self.speedLimitUpText = GlobalBandwidthValidationPolicy.draftText(for: config.speedLimitUp)
+    self.altSpeedEnabled = config.altSpeedEnabled
+    self.altSpeedDownText = GlobalBandwidthValidationPolicy.draftText(for: config.altSpeedDown)
+    self.altSpeedUpText = GlobalBandwidthValidationPolicy.draftText(for: config.altSpeedUp)
+    self.altSpeedTimeEnabled = config.altSpeedTimeEnabled
+    self.beginHour = config.altSpeedTimeBegin / 60
+    self.beginMinute = config.altSpeedTimeBegin % 60
+    self.endHour = config.altSpeedTimeEnd / 60
+    self.endMinute = config.altSpeedTimeEnd % 60
+    self.scheduleDays = config.altSpeedScheduleDays
+  }
+}
+
+enum BandwidthSettingsDraftPolicy {
+  static func hasUnsavedChanges(draft: BandwidthSettingsDraft, config: SessionConfig?) -> Bool {
+    guard let config else { return false }
+    return draft != BandwidthSettingsDraft(from: config)
+  }
+
+  static func shouldResync(
+    lastSyncedProfileID: UUID?,
+    currentProfileID: UUID,
+    draft: BandwidthSettingsDraft,
+    lastSyncedDraft: BandwidthSettingsDraft?
+  ) -> Bool {
+    guard let lastSyncedProfileID, let lastSyncedDraft else { return true }
+    if lastSyncedProfileID != currentProfileID { return true }
+    return draft == lastSyncedDraft
+  }
+}
 
 private struct BandwidthSettingsTab: View {
   private struct ConfigSyncKey: Equatable {
@@ -1936,6 +2272,10 @@ private struct BandwidthSettingsTab: View {
 
   @Environment(AppState.self) private var appState
 
+  var onDirtyStateChanged: ((SettingsTabDirtyRegistration) -> Void)? = nil
+
+  @State private var lastSyncedProfileID: UUID?
+  @State private var lastSyncedDraft: BandwidthSettingsDraft?
   @State private var speedLimitDownEnabled: Bool = false
   @State private var speedLimitDownText: String = ""
   @State private var speedLimitUpEnabled: Bool = false
@@ -1964,10 +2304,32 @@ private struct BandwidthSettingsTab: View {
       }
     }
     .formStyle(.grouped)
+    .onAppear {
+      notifyDirtyState()
+    }
+    .onChange(of: currentDraft) { _, _ in
+      notifyDirtyState()
+    }
+    .onChange(of: appState.sessionConfig) { _, _ in
+      notifyDirtyState()
+    }
     .task(id: syncKey) {
       if let config = appState.sessionConfig {
-        syncDrafts(from: config)
+        let profileID = appState.selectedProfileID
+        if BandwidthSettingsDraftPolicy.shouldResync(
+          lastSyncedProfileID: lastSyncedProfileID,
+          currentProfileID: profileID,
+          draft: currentDraft,
+          lastSyncedDraft: lastSyncedDraft
+        ) {
+          syncDrafts(from: config)
+          lastSyncedProfileID = profileID
+        }
+      } else {
+        lastSyncedProfileID = nil
+        lastSyncedDraft = nil
       }
+      notifyDirtyState()
     }
   }
 
@@ -2125,16 +2487,27 @@ private struct BandwidthSettingsTab: View {
           .font(.caption.monospacedDigit())
           .foregroundStyle(.secondary)
 
+        if hasUnsavedChanges {
+          Text("Unsaved changes")
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(.orange.opacity(0.16)))
+            .foregroundStyle(.orange)
+        }
+
         Spacer()
 
         Button("Reset") {
           syncDrafts(from: config)
+          lastSyncedProfileID = appState.selectedProfileID
+          notifyDirtyState()
         }
         .buttonStyle(.bordered)
-        .disabled(appState.isUpdatingGlobalBandwidth)
+        .disabled(!hasUnsavedChanges || appState.isUpdatingGlobalBandwidth)
 
         Button("Apply Bandwidth Settings") {
-          Task { await applyChanges() }
+          Task { _ = await applyChanges() }
         }
         .buttonStyle(.borderedProminent)
         .disabled(!isInputValid || appState.isUpdatingGlobalBandwidth)
@@ -2255,6 +2628,54 @@ private struct BandwidthSettingsTab: View {
     )
   }
 
+  private var currentDraft: BandwidthSettingsDraft {
+    BandwidthSettingsDraft(
+      speedLimitDownEnabled: speedLimitDownEnabled,
+      speedLimitDownText: speedLimitDownText,
+      speedLimitUpEnabled: speedLimitUpEnabled,
+      speedLimitUpText: speedLimitUpText,
+      altSpeedEnabled: altSpeedEnabled,
+      altSpeedDownText: altSpeedDownText,
+      altSpeedUpText: altSpeedUpText,
+      altSpeedTimeEnabled: altSpeedTimeEnabled,
+      beginHour: beginHour,
+      beginMinute: beginMinute,
+      endHour: endHour,
+      endMinute: endMinute,
+      scheduleDays: scheduleDays
+    )
+  }
+
+  private var hasUnsavedChanges: Bool {
+    BandwidthSettingsDraftPolicy.hasUnsavedChanges(
+      draft: currentDraft,
+      config: appState.sessionConfig
+    )
+  }
+
+  private func notifyDirtyState() {
+    onDirtyStateChanged?(
+      SettingsTabDirtyRegistration(
+        isDirty: hasUnsavedChanges,
+        subjectName: appState.selectedProfile.name,
+        commit: { postSaveAction in
+          Task {
+            if await applyChanges() {
+              postSaveAction()
+            }
+          }
+        },
+        discard: {
+          if let config = appState.sessionConfig {
+            syncDrafts(from: config)
+            lastSyncedProfileID = appState.selectedProfileID
+          }
+          notifyDirtyState()
+        }
+      )
+    )
+  }
+
   private func syncDrafts(from config: SessionConfig) {
     speedLimitDownEnabled = config.speedLimitDownEnabled
     speedLimitDownText = GlobalBandwidthValidationPolicy.draftText(for: config.speedLimitDown)
@@ -2269,14 +2690,15 @@ private struct BandwidthSettingsTab: View {
     endHour = config.altSpeedTimeEnd / 60
     endMinute = config.altSpeedTimeEnd % 60
     scheduleDays = config.altSpeedScheduleDays
+    lastSyncedDraft = BandwidthSettingsDraft(from: config)
   }
 
-  private func applyChanges() async {
+  private func applyChanges() async -> Bool {
     guard isInputValid,
       let altDown = GlobalBandwidthValidationPolicy.parsePositiveKBps(altSpeedDownText),
       let altUp = GlobalBandwidthValidationPolicy.parsePositiveKBps(altSpeedUpText)
     else {
-      return
+      return false
     }
     let downLimit = GlobalBandwidthValidationPolicy.parsePositiveKBps(speedLimitDownText)
     let upLimit = GlobalBandwidthValidationPolicy.parsePositiveKBps(speedLimitUpText)
@@ -2296,10 +2718,16 @@ private struct BandwidthSettingsTab: View {
       altSpeedTimeEnd: endMinutes,
       altSpeedTimeDay: scheduleDays.masked.rawValue
     )
-    _ = await appState.updateGlobalBandwidth(
+    let succeeded = await appState.updateGlobalBandwidth(
       update,
       successMessage: L10n.string("Saved global bandwidth and Turtle Mode settings")
     )
+    if succeeded, let config = appState.sessionConfig {
+      syncDrafts(from: config)
+      lastSyncedProfileID = appState.selectedProfileID
+      notifyDirtyState()
+    }
+    return succeeded
   }
 }
 
@@ -3660,11 +4088,48 @@ private struct GeneralSettingsTab: View {
 }
 
 private struct SettingsWindowAccessor: NSViewRepresentable {
+  let closeDelegate: SettingsWindowCloseDelegate
+  let shouldAllowClose: () -> Bool
   let onWindowResolved: (NSWindow?) -> Void
+
+  @MainActor
+  final class Coordinator {
+    weak var attachedWindow: NSWindow?
+    let closeDelegate: SettingsWindowCloseDelegate
+
+    init(closeDelegate: SettingsWindowCloseDelegate) {
+      self.closeDelegate = closeDelegate
+    }
+
+    func attach(to window: NSWindow?, shouldAllowClose: @escaping () -> Bool) {
+      closeDelegate.shouldAllowClose = shouldAllowClose
+      guard let window else { return }
+      if attachedWindow !== window {
+        restoreOriginalDelegate()
+        attachedWindow = window
+      }
+      if window.delegate !== closeDelegate {
+        closeDelegate.originalDelegate = window.delegate
+        window.delegate = closeDelegate
+      }
+    }
+
+    func restoreOriginalDelegate() {
+      if let window = attachedWindow, window.delegate === closeDelegate {
+        window.delegate = closeDelegate.originalDelegate
+      }
+      attachedWindow = nil
+    }
+  }
+
+  func makeCoordinator() -> Coordinator {
+    Coordinator(closeDelegate: closeDelegate)
+  }
 
   func makeNSView(context: Context) -> NSView {
     let view = NSView(frame: .zero)
     DispatchQueue.main.async {
+      context.coordinator.attach(to: view.window, shouldAllowClose: shouldAllowClose)
       onWindowResolved(view.window)
     }
     return view
@@ -3672,7 +4137,12 @@ private struct SettingsWindowAccessor: NSViewRepresentable {
 
   func updateNSView(_ nsView: NSView, context: Context) {
     DispatchQueue.main.async {
+      context.coordinator.attach(to: nsView.window, shouldAllowClose: shouldAllowClose)
       onWindowResolved(nsView.window)
     }
+  }
+
+  static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+    coordinator.restoreOriginalDelegate()
   }
 }

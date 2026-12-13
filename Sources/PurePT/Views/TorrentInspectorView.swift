@@ -68,6 +68,51 @@ enum InspectorSpeedLimitPolicy {
   }
 }
 
+enum InspectorSeedingLimitPolicy: Sendable {
+  static func parseNonNegativeRatio(_ text: String) -> Double? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let value = Double(trimmed), value.isFinite, value >= 0 else { return nil }
+    return value
+  }
+
+  static func parsePositiveIdleMinutes(_ text: String) -> Int? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let value = Int(trimmed), value > 0 else { return nil }
+    return value
+  }
+
+  static func autoApplyRatioOnCommit(
+    mode: SeedLimitMode,
+    draftText: String,
+    appliedMode: SeedLimitMode,
+    appliedRatio: Double
+  ) -> Double? {
+    guard mode == .single, let parsed = parseNonNegativeRatio(draftText) else {
+      return nil
+    }
+    let baseline = Double(String(format: "%.2f", max(0, appliedRatio))) ?? max(0, appliedRatio)
+    if appliedMode != .single || abs(parsed - baseline) > 1e-6 {
+      return parsed
+    }
+    return nil
+  }
+
+  static func autoApplyIdleOnCommit(
+    mode: SeedLimitMode,
+    draftText: String,
+    appliedMode: SeedLimitMode,
+    appliedMinutes: Int
+  ) -> Int? {
+    guard mode == .single, let parsed = parsePositiveIdleMinutes(draftText) else {
+      return nil
+    }
+    if appliedMode != .single || parsed != max(1, appliedMinutes) {
+      return parsed
+    }
+    return nil
+  }
+}
+
 enum InspectorDraftOwnershipPolicy: Sendable {
   static func canDispatchUserEdit(
     targetTorrentID: Int,
@@ -78,6 +123,15 @@ enum InspectorDraftOwnershipPolicy: Sendable {
   }
 
   static func shouldCommitPendingBandwidthOnSwitch(
+    previousTorrentID: Int,
+    nextTorrentID: Int,
+    draftOwnerTorrentID: Int?,
+    isSaving: Bool
+  ) -> Bool {
+    !isSaving && previousTorrentID != nextTorrentID && draftOwnerTorrentID == previousTorrentID
+  }
+
+  static func shouldCommitPendingLimitsOnSwitch(
     previousTorrentID: Int,
     nextTorrentID: Int,
     draftOwnerTorrentID: Int?,
@@ -182,12 +236,20 @@ struct TorrentInspectorView: View {
   @State private var draftUploadLimitText: String = "0"
   @State private var draftHonorsSessionLimits: Bool = true
   @State private var draftBandwidthPriority: TorrentBandwidthPriority = .normal
+  private enum LimitField: Hashable {
+    case ratioLimit
+    case idleLimit
+  }
+
+  @State private var limitDraftTorrent: Torrent?
+  @FocusState private var focusedLimitField: LimitField?
   @State private var isSavingBandwidth: Bool = false
   @State private var syncedBandwidthTorrentID: Int?
   @State private var bandwidthDraftTorrent: Torrent?
   @FocusState private var focusedBandwidthField: BandwidthField?
   @State private var existingLocalURLsByNodeID: [String: URL] = [:]
   @State private var hardlinkCountsByNodeID: [String: Int] = [:]
+  @State private var existingLocalURLsIdentityKey: String?
   @State private var hardlinkSummary: HardlinkInspectionSummary?
   @State private var hardlinkSummaryTorrentID: Int?
   @State private var hardlinkSummaryDownloadDir: String?
@@ -200,8 +262,17 @@ struct TorrentInspectorView: View {
 
   private struct PendingTrackerRemoval: Identifiable {
     let torrent: Torrent
+    let torrentIdentityKey: String
     let tracker: TrackerStat
-    var id: String { "\(torrent.id)-\(tracker.id)" }
+    let expectedAnnounce: String
+    var id: String { "\(torrent.id)-\(torrentIdentityKey)-\(tracker.id)" }
+
+    init(torrent: Torrent, tracker: TrackerStat) {
+      self.torrent = torrent
+      self.torrentIdentityKey = torrent.stableIdentityKey
+      self.tracker = tracker
+      self.expectedAnnounce = tracker.announce
+    }
   }
 
   var body: some View {
@@ -249,6 +320,16 @@ struct TorrentInspectorView: View {
         await loadHardlinkSummary(for: torrent)
       }
       .task(id: limitSyncKey(for: torrent)) {
+        if let previous = limitDraftTorrent,
+          InspectorDraftOwnershipPolicy.shouldCommitPendingLimitsOnSwitch(
+            previousTorrentID: previous.id,
+            nextTorrentID: torrent.id,
+            draftOwnerTorrentID: syncedLimitTorrentID,
+            isSaving: isSavingSeedingLimits
+          )
+        {
+          commitPendingLimitDrafts(for: previous)
+        }
         syncLimitDrafts(from: torrent)
       }
       .task(id: bandwidthSyncKey(for: torrent)) {
@@ -265,18 +346,62 @@ struct TorrentInspectorView: View {
         syncBandwidthDrafts(from: torrent)
       }
       .onDisappear {
+        if let current = limitDraftTorrent,
+          syncedLimitTorrentID == current.id
+        {
+          commitPendingLimitDrafts(for: current)
+        }
         if let current = bandwidthDraftTorrent,
           syncedBandwidthTorrentID == current.id
         {
           commitPendingBandwidthDrafts(for: current)
         }
+        limitDraftTorrent = nil
         bandwidthDraftTorrent = nil
         syncedBandwidthTorrentID = nil
         syncedLimitTorrentID = nil
+        existingLocalURLsByNodeID = [:]
+        hardlinkCountsByNodeID = [:]
+        existingLocalURLsIdentityKey = nil
         pendingTrackerRemoval = nil
       }
       .onChange(of: torrent.id) { _, _ in
+        existingLocalURLsByNodeID = [:]
+        hardlinkCountsByNodeID = [:]
+        existingLocalURLsIdentityKey = nil
         pendingTrackerRemoval = nil
+      }
+      .onChange(of: torrent.stableIdentityKey) { _, _ in
+        existingLocalURLsByNodeID = [:]
+        hardlinkCountsByNodeID = [:]
+        existingLocalURLsIdentityKey = nil
+        pendingTrackerRemoval = nil
+      }
+      .onChange(of: focusedLimitField) { oldField, newField in
+        guard let owner = limitDraftTorrent,
+          syncedLimitTorrentID == owner.id,
+          !isSavingSeedingLimits
+        else { return }
+        if oldField == .ratioLimit && newField != .ratioLimit {
+          if InspectorSeedingLimitPolicy.autoApplyRatioOnCommit(
+            mode: draftRatioMode,
+            draftText: draftRatioLimitText,
+            appliedMode: owner.seedRatioMode,
+            appliedRatio: owner.seedRatioLimit
+          ) != nil {
+            submitRatioLimit(for: owner, allowPreviousOnBlur: true)
+          }
+        }
+        if oldField == .idleLimit && newField != .idleLimit {
+          if InspectorSeedingLimitPolicy.autoApplyIdleOnCommit(
+            mode: draftIdleMode,
+            draftText: draftIdleLimitText,
+            appliedMode: owner.seedIdleMode,
+            appliedMinutes: owner.seedIdleLimit
+          ) != nil {
+            submitIdleLimit(for: owner, allowPreviousOnBlur: true)
+          }
+        }
       }
       .confirmationDialog(
         L10n.string("Remove Tracker?"),
@@ -289,7 +414,11 @@ struct TorrentInspectorView: View {
         Button("Remove Tracker", role: .destructive) {
           pendingTrackerRemoval = nil
           Task {
-            await appState.removeTracker(trackerID: item.tracker.id, from: item.torrent)
+            await appState.removeTracker(
+              trackerID: item.tracker.id,
+              expectedAnnounce: item.expectedAnnounce,
+              from: item.torrent
+            )
           }
         }
         Button("Cancel", role: .cancel) {
@@ -1121,13 +1250,13 @@ struct TorrentInspectorView: View {
       ),
       let baseDirectory
     else {
-      if appState.selectedInspectorTab != .files || baseDirectory == nil {
-        existingLocalURLsByNodeID = [:]
-        hardlinkCountsByNodeID = [:]
-      }
+      existingLocalURLsByNodeID = [:]
+      hardlinkCountsByNodeID = [:]
+      existingLocalURLsIdentityKey = nil
       return
     }
 
+    let expectedIdentityKey = torrent.stableIdentityKey
     let resolved = await Task.detached(priority: .utility) {
       InspectorLocalFileScanner.scan(
         rows: visibleRows,
@@ -1136,9 +1265,14 @@ struct TorrentInspectorView: View {
       )
     }.value
 
-    guard !Task.isCancelled else { return }
+    guard !Task.isCancelled,
+      appState.selectedTorrent?.stableIdentityKey == expectedIdentityKey
+    else {
+      return
+    }
     existingLocalURLsByNodeID = resolved.urls
     hardlinkCountsByNodeID = resolved.linkCounts
+    existingLocalURLsIdentityKey = expectedIdentityKey
   }
 
   // MARK: - Peers Tab
@@ -1907,25 +2041,47 @@ struct TorrentInspectorView: View {
             .foregroundStyle(.tertiary)
             .padding(.leading, 72)
         } else if activeRatioMode == .single {
-          HStack(spacing: 6) {
-            TextField("Ratio", text: $draftRatioLimitText)
-              .textFieldStyle(.roundedBorder)
-              .font(.caption.monospacedDigit())
-              .frame(width: 72)
-              .disabled(isSavingSeedingLimits)
-              .onSubmit {
+          VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+              TextField("Ratio", text: $draftRatioLimitText)
+                .textFieldStyle(.roundedBorder)
+                .font(.caption.monospacedDigit())
+                .frame(width: 72)
+                .focused($focusedLimitField, equals: .ratioLimit)
+                .disabled(isSavingSeedingLimits)
+                .onSubmit {
+                  submitRatioLimit(for: torrent)
+                }
+              Text("target ratio")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+              Spacer()
+              Button("Apply") {
                 submitRatioLimit(for: torrent)
               }
-            Text("target ratio")
-              .font(.caption2)
-              .foregroundStyle(.secondary)
-            Spacer()
-            Button("Apply") {
-              submitRatioLimit(for: torrent)
+              .buttonStyle(.bordered)
+              .controlSize(.mini)
+              .disabled(
+                isSavingSeedingLimits
+                  || InspectorSeedingLimitPolicy.parseNonNegativeRatio(draftRatioLimitText) == nil
+              )
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .disabled(isSavingSeedingLimits || parseNonNegativeDouble(draftRatioLimitText) == nil)
+            if InspectorSeedingLimitPolicy.parseNonNegativeRatio(draftRatioLimitText) == nil {
+              Text("Enter a non-negative target ratio (e.g. 1.50)")
+                .font(.caption2)
+                .foregroundStyle(.orange)
+            } else if syncedLimitTorrentID == torrent.id,
+              InspectorSeedingLimitPolicy.autoApplyRatioOnCommit(
+                mode: draftRatioMode,
+                draftText: draftRatioLimitText,
+                appliedMode: torrent.seedRatioMode,
+                appliedRatio: torrent.seedRatioLimit
+              ) != nil
+            {
+              Text("Press Return or click Apply to save")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
           }
           .padding(.leading, 72)
         }
@@ -1959,25 +2115,47 @@ struct TorrentInspectorView: View {
             .foregroundStyle(.tertiary)
             .padding(.leading, 72)
         } else if activeIdleMode == .single {
-          HStack(spacing: 6) {
-            TextField("Minutes", text: $draftIdleLimitText)
-              .textFieldStyle(.roundedBorder)
-              .font(.caption.monospacedDigit())
-              .frame(width: 72)
-              .disabled(isSavingSeedingLimits)
-              .onSubmit {
+          VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+              TextField("Minutes", text: $draftIdleLimitText)
+                .textFieldStyle(.roundedBorder)
+                .font(.caption.monospacedDigit())
+                .frame(width: 72)
+                .focused($focusedLimitField, equals: .idleLimit)
+                .disabled(isSavingSeedingLimits)
+                .onSubmit {
+                  submitIdleLimit(for: torrent)
+                }
+              Text("min idle")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+              Spacer()
+              Button("Apply") {
                 submitIdleLimit(for: torrent)
               }
-            Text("min idle")
-              .font(.caption2)
-              .foregroundStyle(.secondary)
-            Spacer()
-            Button("Apply") {
-              submitIdleLimit(for: torrent)
+              .buttonStyle(.bordered)
+              .controlSize(.mini)
+              .disabled(
+                isSavingSeedingLimits
+                  || InspectorSeedingLimitPolicy.parsePositiveIdleMinutes(draftIdleLimitText) == nil
+              )
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .disabled(isSavingSeedingLimits || parsePositiveInt(draftIdleLimitText) == nil)
+            if InspectorSeedingLimitPolicy.parsePositiveIdleMinutes(draftIdleLimitText) == nil {
+              Text("Enter an idle limit of at least 1 minute")
+                .font(.caption2)
+                .foregroundStyle(.orange)
+            } else if syncedLimitTorrentID == torrent.id,
+              InspectorSeedingLimitPolicy.autoApplyIdleOnCommit(
+                mode: draftIdleMode,
+                draftText: draftIdleLimitText,
+                appliedMode: torrent.seedIdleMode,
+                appliedMinutes: torrent.seedIdleLimit
+              ) != nil
+            {
+              Text("Press Return or click Apply to save")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
           }
           .padding(.leading, 72)
         }
@@ -2088,11 +2266,40 @@ struct TorrentInspectorView: View {
   }
 
   private func syncLimitDrafts(from torrent: Torrent) {
+    limitDraftTorrent = torrent
     syncedLimitTorrentID = torrent.id
     draftRatioMode = torrent.seedRatioMode
     draftRatioLimitText = String(format: "%.2f", max(0, torrent.seedRatioLimit))
     draftIdleMode = torrent.seedIdleMode
     draftIdleLimitText = "\(max(1, torrent.seedIdleLimit))"
+  }
+
+  private func commitPendingLimitDrafts(for previous: Torrent) {
+    guard !isSavingSeedingLimits, syncedLimitTorrentID == previous.id else { return }
+    let pendingRatio = InspectorSeedingLimitPolicy.autoApplyRatioOnCommit(
+      mode: draftRatioMode,
+      draftText: draftRatioLimitText,
+      appliedMode: previous.seedRatioMode,
+      appliedRatio: previous.seedRatioLimit
+    )
+    let pendingIdle = InspectorSeedingLimitPolicy.autoApplyIdleOnCommit(
+      mode: draftIdleMode,
+      draftText: draftIdleLimitText,
+      appliedMode: previous.seedIdleMode,
+      appliedMinutes: previous.seedIdleLimit
+    )
+    guard pendingRatio != nil || pendingIdle != nil else { return }
+
+    isSavingSeedingLimits = true
+    let update = TorrentSeedingLimitsUpdate(
+      seedRatioMode: pendingRatio != nil ? .single : nil,
+      seedRatioLimit: pendingRatio,
+      seedIdleMode: pendingIdle != nil ? .single : nil,
+      seedIdleLimit: pendingIdle
+    )
+    Task {
+      await saveLimits(for: previous, update: update)
+    }
   }
 
   private func ratioModeBinding(for torrent: Torrent) -> Binding<SeedLimitMode> {
@@ -2163,15 +2370,18 @@ struct TorrentInspectorView: View {
     )
   }
 
-  private func submitRatioLimit(for torrent: Torrent) {
-    guard
-      InspectorDraftOwnershipPolicy.canDispatchUserEdit(
+  private func submitRatioLimit(for torrent: Torrent, allowPreviousOnBlur: Bool = false) {
+    let canDispatch =
+      allowPreviousOnBlur
+      ? !isSavingSeedingLimits
+      : InspectorDraftOwnershipPolicy.canDispatchUserEdit(
         targetTorrentID: torrent.id,
         selectedTorrentID: appState.selectedTorrentID,
         isSaving: isSavingSeedingLimits
-      ),
+      )
+    guard canDispatch,
       syncedLimitTorrentID == torrent.id,
-      let value = parseNonNegativeDouble(draftRatioLimitText)
+      let value = InspectorSeedingLimitPolicy.parseNonNegativeRatio(draftRatioLimitText)
     else { return }
     isSavingSeedingLimits = true
     Task {
@@ -2185,15 +2395,18 @@ struct TorrentInspectorView: View {
     }
   }
 
-  private func submitIdleLimit(for torrent: Torrent) {
-    guard
-      InspectorDraftOwnershipPolicy.canDispatchUserEdit(
+  private func submitIdleLimit(for torrent: Torrent, allowPreviousOnBlur: Bool = false) {
+    let canDispatch =
+      allowPreviousOnBlur
+      ? !isSavingSeedingLimits
+      : InspectorDraftOwnershipPolicy.canDispatchUserEdit(
         targetTorrentID: torrent.id,
         selectedTorrentID: appState.selectedTorrentID,
         isSaving: isSavingSeedingLimits
-      ),
+      )
+    guard canDispatch,
       syncedLimitTorrentID == torrent.id,
-      let minutes = parsePositiveInt(draftIdleLimitText)
+      let minutes = InspectorSeedingLimitPolicy.parsePositiveIdleMinutes(draftIdleLimitText)
     else { return }
     isSavingSeedingLimits = true
     Task {

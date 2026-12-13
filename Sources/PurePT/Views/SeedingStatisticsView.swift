@@ -9,7 +9,6 @@ struct SeedingStatisticsView: View {
   @State private var sortOption: TrackerAnalyticsSortOption = .seedingFootprint
   @State private var sortAscending: Bool = false
   @State private var trackerSearchQuery: String = ""
-  @State private var isDiskReclaimerPresented: Bool = false
 
   var body: some View {
     let snapshot = appState.seedingAnalytics
@@ -41,12 +40,6 @@ struct SeedingStatisticsView: View {
     .frame(minWidth: 740, minHeight: 520)
     .onChange(of: sortOption) { _, newOption in
       sortAscending = newOption.defaultAscending
-    }
-    .sheet(isPresented: $isDiskReclaimerPresented) {
-      DiskReclaimerSheet()
-        .environment(appState)
-        .environment(\.locale, appState.languageMode.effectiveLocale)
-        .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
   }
 
@@ -111,13 +104,16 @@ struct SeedingStatisticsView: View {
       .background(Capsule().fill(Color.primary.opacity(0.06)))
 
       Button {
-        isDiskReclaimerPresented = true
+        appState.openDiskReclaimerSheet()
       } label: {
         Label("Disk Reclaimer", systemImage: "externaldrive.badge.minus")
       }
       .buttonStyle(.bordered)
       .controlSize(.small)
-      .disabled(!appState.connectionState.isConnected && appState.torrents.isEmpty)
+      .disabled(
+        appState.isAnyModalSheetPresented
+          || (!appState.connectionState.isConnected && appState.torrents.isEmpty)
+      )
       .help("Disk Reclaimer")
 
       Button {
@@ -387,11 +383,14 @@ struct SeedingStatisticsView: View {
       Spacer()
 
       Button("Open Disk Reclaimer...") {
-        isDiskReclaimerPresented = true
+        appState.openDiskReclaimerSheet()
       }
       .buttonStyle(.bordered)
       .controlSize(.small)
-      .disabled(!appState.connectionState.isConnected && appState.torrents.isEmpty)
+      .disabled(
+        appState.isAnyModalSheetPresented
+          || (!appState.connectionState.isConnected && appState.torrents.isEmpty)
+      )
     }
     .padding(12)
     .background(RoundedRectangle(cornerRadius: 10).fill(ThemePalette.cardFill(for: colorScheme)))

@@ -342,7 +342,6 @@ struct LabelAssignmentSheet: View {
 
   private func closeSheet() {
     appState.isLabelEditorPresented = false
-    appState.labelEditorTargetIDs = []
     dismiss()
   }
 }

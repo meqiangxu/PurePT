@@ -432,7 +432,7 @@ struct TorrentTableView<MenuContent: View>: View {
         let visibleIDs = appState.visibleFilteredTorrentIDs
         let currentVisible = appState.selectedTorrentIDs.intersection(visibleIDs)
         guard newValue != currentVisible else { return }
-        appState.selectedTorrentIDs = newValue
+        appState.updateTableSelection(newValue)
       }
     )
   }

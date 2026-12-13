@@ -1,22 +1,34 @@
 import SwiftUI
 
 enum TrackerEditorRequest: Identifiable, Equatable, Sendable {
-  case add(torrentID: Int)
-  case edit(torrentID: Int, trackerID: Int)
+  case add(torrentID: Int, torrentIdentityKey: String)
+  case edit(
+    torrentID: Int,
+    torrentIdentityKey: String,
+    trackerID: Int,
+    expectedAnnounce: String
+  )
 
   var id: String {
     switch self {
-    case .add(let torrentID):
-      return "add-\(torrentID)"
-    case .edit(let torrentID, let trackerID):
-      return "edit-\(torrentID)-\(trackerID)"
+    case .add(let torrentID, let identityKey):
+      return "add-\(torrentID)-\(identityKey)"
+    case .edit(let torrentID, let identityKey, let trackerID, _):
+      return "edit-\(torrentID)-\(identityKey)-\(trackerID)"
     }
   }
 
   var torrentID: Int {
     switch self {
-    case .add(let torrentID), .edit(let torrentID, _):
+    case .add(let torrentID, _), .edit(let torrentID, _, _, _):
       return torrentID
+    }
+  }
+
+  var torrentIdentityKey: String {
+    switch self {
+    case .add(_, let identityKey), .edit(_, let identityKey, _, _):
+      return identityKey
     }
   }
 }
@@ -34,12 +46,18 @@ struct TrackerEditorSheet: View {
   @State private var errorMessage: String?
 
   private var liveTorrent: Torrent? {
-    appState.torrents.first(where: { $0.id == request.torrentID })
+    appState.torrents.first(where: {
+      $0.id == request.torrentID && $0.stableIdentityKey == request.torrentIdentityKey
+    })
   }
 
   private var liveTracker: TrackerStat? {
-    guard case .edit(_, let trackerID) = request else { return nil }
-    return liveTorrent?.trackerStats.first(where: { $0.id == trackerID })
+    guard case .edit(_, _, let trackerID, let expectedAnnounce) = request else { return nil }
+    let expectedTrimmed = expectedAnnounce.trimmingCharacters(in: .whitespacesAndNewlines)
+    return liveTorrent?.trackerStats.first(where: {
+      $0.id == trackerID
+        && $0.announce.trimmingCharacters(in: .whitespacesAndNewlines) == expectedTrimmed
+    })
   }
 
   private var isEditMode: Bool {
@@ -57,7 +75,7 @@ struct TrackerEditorSheet: View {
           $0.announce.trimmingCharacters(in: .whitespacesAndNewlines) == normalized
         }
         return exists ? .duplicateURL : nil
-      case .edit(_, let trackerID):
+      case .edit(_, _, let trackerID, _):
         let exists = torrent.trackerStats.contains {
           $0.id != trackerID
             && $0.announce.trimmingCharacters(in: .whitespacesAndNewlines) == normalized
@@ -279,9 +297,10 @@ struct TrackerEditorSheet: View {
       switch request {
       case .add:
         try await appState.addTracker(announce: draftURL, to: torrent)
-      case .edit(_, let trackerID):
+      case .edit(_, _, let trackerID, let expectedAnnounce):
         try await appState.replaceTracker(
           trackerID: trackerID,
+          expectedAnnounce: expectedAnnounce,
           newAnnounce: draftURL,
           in: torrent
         )
