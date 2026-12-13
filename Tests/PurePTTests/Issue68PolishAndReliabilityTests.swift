@@ -59,11 +59,8 @@ private struct Issue68NoopTransport: RPCTransport {
 
 @Suite("Issue #68 Polish & Reliability Tests")
 struct Issue68PolishAndReliabilityTests {
-  private func makeIsolatedDefaults() -> (UserDefaults, String) {
-    let suiteName = "com.purept.tests.issue68.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suiteName) ?? .standard
-    defaults.removePersistentDomain(forName: suiteName)
-    return (defaults, suiteName)
+  private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
+    try TestUserDefaults.makeIsolated(scope: "issue68")
   }
 
   private func makeTorrent(
@@ -217,9 +214,9 @@ struct Issue68PolishAndReliabilityTests {
 
   @Test("AppState.moveSelection emits new keyboardScrollRequest tokens at list boundaries")
   @MainActor
-  func moveSelectionBoundaryScrollTokens() {
-    let (defaults, suiteName) = makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+  func moveSelectionBoundaryScrollTokens() throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let state = AppState(
       userDefaults: defaults,
@@ -786,8 +783,8 @@ struct Issue68PolishAndReliabilityTests {
   @Test("AppState cleans up lifecycle observers on deinit and awaits promoted update checks")
   @MainActor
   func observerCleanupAndPromotedUpdateAwait() async throws {
-    let (defaults, suiteName) = makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     defaults.set(false, forKey: "PurePT.autoCheckForUpdates")
     defaults.set(true, forKey: "PurePT.hasCompletedOnboarding")
 
@@ -819,8 +816,8 @@ struct Issue68PolishAndReliabilityTests {
     }
     #expect(weakBox.value == nil)
 
-    let (updateDefaults, updateSuiteName) = makeIsolatedDefaults()
-    defer { updateDefaults.removePersistentDomain(forName: updateSuiteName) }
+    let (updateDefaults, updateSuiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: updateDefaults, suiteName: updateSuiteName) }
     let clock = Date(timeIntervalSince1970: 1_750_000_000)
     let gate = Issue68UpdateGate()
     let checker = Issue68MockUpdateChecker {

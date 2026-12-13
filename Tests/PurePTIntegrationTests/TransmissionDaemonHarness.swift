@@ -97,6 +97,8 @@ final class TransmissionDaemonHarness: @unchecked Sendable {
   let password: String
 
   private let process: Process
+  private let watchdogProcess: Process?
+  private let watchdogWriteHandle: FileHandle?
   private let lock = NSLock()
   private var isStopped = false
 
@@ -123,7 +125,9 @@ final class TransmissionDaemonHarness: @unchecked Sendable {
     peerPort: Int,
     username: String,
     password: String,
-    process: Process
+    process: Process,
+    watchdogProcess: Process?,
+    watchdogWriteHandle: FileHandle?
   ) {
     self.rootDir = rootDir
     self.configDir = configDir
@@ -135,6 +139,8 @@ final class TransmissionDaemonHarness: @unchecked Sendable {
     self.username = username
     self.password = password
     self.process = process
+    self.watchdogProcess = watchdogProcess
+    self.watchdogWriteHandle = watchdogWriteHandle
   }
 
   deinit {
@@ -173,19 +179,27 @@ final class TransmissionDaemonHarness: @unchecked Sendable {
     }
     guard shouldCleanup else { return }
 
-    if process.isRunning {
-      process.terminate()
-      let deadline = Date().addingTimeInterval(3.0)
-      while process.isRunning && Date() < deadline {
-        usleep(50_000)
-      }
-      if process.isRunning {
-        Darwin.kill(process.processIdentifier, SIGKILL)
-        process.waitUntilExit()
-      }
+    if let watchdogProcess {
+      Self.terminateProcess(watchdogProcess, timeout: 0.5)
     }
+    try? watchdogWriteHandle?.close()
+
+    Self.terminateProcess(process, timeout: 3.0)
 
     try? FileManager.default.removeItem(at: rootDir)
+  }
+
+  private static func terminateProcess(_ process: Process, timeout: TimeInterval) {
+    guard process.isRunning else { return }
+    process.terminate()
+    let deadline = Date().addingTimeInterval(timeout)
+    while process.isRunning && Date() < deadline {
+      usleep(50_000)
+    }
+    if process.isRunning {
+      Darwin.kill(process.processIdentifier, SIGKILL)
+      process.waitUntilExit()
+    }
   }
 
   private static func launchOnce(
@@ -214,11 +228,7 @@ final class TransmissionDaemonHarness: @unchecked Sendable {
       try fm.createDirectory(at: downloadDir, withIntermediateDirectories: true)
       try fm.createDirectory(at: movedDir, withIntermediateDirectories: true)
 
-      let rpcPort = try allocateEphemeralPort()
-      var peerPort = try allocateEphemeralPort()
-      if peerPort == rpcPort {
-        peerPort = try allocateEphemeralPort()
-      }
+      let (rpcPort, peerPort) = try allocateDistinctEphemeralPortPair()
 
       let username = "purept-test"
       let password = "pt-secret-pass-\(UUID().uuidString.prefix(8))"
@@ -274,6 +284,18 @@ final class TransmissionDaemonHarness: @unchecked Sendable {
       let pidFileURL = rootDir.appendingPathComponent("daemon.pid", isDirectory: false)
       try? "\(process.processIdentifier)\n".write(to: pidFileURL, atomically: true, encoding: .utf8)
 
+      let watchdogProcess: Process
+      let watchdogWriteHandle: FileHandle
+      do {
+        (watchdogProcess, watchdogWriteHandle) = try launchParentDeathWatchdog(
+          daemonPID: process.processIdentifier,
+          rootDir: rootDir
+        )
+      } catch {
+        terminateProcess(process, timeout: 1.0)
+        throw error
+      }
+
       let harness = TransmissionDaemonHarness(
         rootDir: rootDir,
         configDir: configDir,
@@ -284,7 +306,9 @@ final class TransmissionDaemonHarness: @unchecked Sendable {
         peerPort: peerPort,
         username: username,
         password: password,
-        process: process
+        process: process,
+        watchdogProcess: watchdogProcess,
+        watchdogWriteHandle: watchdogWriteHandle
       )
 
       do {
@@ -298,6 +322,59 @@ final class TransmissionDaemonHarness: @unchecked Sendable {
       try? fm.removeItem(at: rootDir)
       throw error
     }
+  }
+
+  private static func launchParentDeathWatchdog(
+    daemonPID: Int32,
+    rootDir: URL
+  ) throws -> (Process, FileHandle) {
+    let pipe = Pipe()
+    let writeHandle = pipe.fileHandleForWriting
+    let flags = Darwin.fcntl(writeHandle.fileDescriptor, F_GETFD)
+    if flags >= 0 {
+      _ = Darwin.fcntl(writeHandle.fileDescriptor, F_SETFD, flags | FD_CLOEXEC)
+    }
+
+    let script = """
+      trap 'exit 0' TERM INT
+      IFS= read -r _ || true
+      pid="$1"
+      dir="$2"
+      case "$(ps -p "$pid" -o comm= 2>/dev/null || true)" in
+        *transmission-daemon*)
+          kill -TERM "$pid" 2>/dev/null || true
+          sleep 0.2
+          if kill -0 "$pid" 2>/dev/null; then
+            kill -KILL "$pid" 2>/dev/null || true
+          fi
+          ;;
+      esac
+      rm -rf "$dir"
+      """
+
+    let watchdog = Process()
+    watchdog.executableURL = URL(fileURLWithPath: "/bin/sh")
+    watchdog.arguments = ["-c", script, "purept-daemon-watchdog", "\(daemonPID)", rootDir.path]
+    watchdog.standardInput = pipe.fileHandleForReading
+    watchdog.standardOutput = FileHandle.nullDevice
+    watchdog.standardError = FileHandle.nullDevice
+
+    do {
+      try watchdog.run()
+    } catch {
+      try? pipe.fileHandleForReading.close()
+      try? writeHandle.close()
+      throw error
+    }
+    try? pipe.fileHandleForReading.close()
+    return (watchdog, writeHandle)
+  }
+
+  static func isTransmissionReadinessResponse(_ response: HTTPURLResponse) -> Bool {
+    guard response.statusCode == 409 else { return false }
+    let sessionID = response.value(forHTTPHeaderField: "X-Transmission-Session-Id")?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    return sessionID?.isEmpty == false
   }
 
   private static func waitForReadiness(harness: TransmissionDaemonHarness) async throws {
@@ -315,6 +392,8 @@ final class TransmissionDaemonHarness: @unchecked Sendable {
     var request = URLRequest(url: rpcURL)
     request.httpMethod = "POST"
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    let credentials = Data("\(harness.username):\(harness.password)".utf8).base64EncodedString()
+    request.setValue("Basic \(credentials)", forHTTPHeaderField: "Authorization")
     request.httpBody = Data(#"{"method":"session-get"}"#.utf8)
 
     let deadline = Date().addingTimeInterval(10.0)
@@ -329,9 +408,7 @@ final class TransmissionDaemonHarness: @unchecked Sendable {
       do {
         let (_, response) = try await session.data(for: request)
         if let httpResponse = response as? HTTPURLResponse,
-          httpResponse.statusCode == 401
-            || httpResponse.statusCode == 409
-            || httpResponse.statusCode == 200
+          isTransmissionReadinessResponse(httpResponse)
         {
           return
         }
@@ -356,12 +433,31 @@ final class TransmissionDaemonHarness: @unchecked Sendable {
     return String(decoding: slice, as: UTF8.self)
   }
 
-  private static func allocateEphemeralPort() throws -> Int {
+  static func allocateDistinctEphemeralPortPair() throws -> (rpcPort: Int, peerPort: Int) {
+    let first = try bindEphemeralSocket()
+    defer { Darwin.close(first.fd) }
+
+    var attempt = 0
+    while attempt < 16 {
+      attempt += 1
+      let second = try bindEphemeralSocket()
+      let secondPort = second.port
+      Darwin.close(second.fd)
+      if secondPort != first.port {
+        return (rpcPort: first.port, peerPort: secondPort)
+      }
+    }
+
+    throw HarnessError.portAllocationFailed(
+      "Failed to allocate two distinct ephemeral ports after 16 attempts."
+    )
+  }
+
+  private static func bindEphemeralSocket() throws -> (fd: Int32, port: Int) {
     let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
     guard fd >= 0 else {
       throw HarnessError.portAllocationFailed(String(cString: strerror(errno)))
     }
-    defer { Darwin.close(fd) }
 
     var reuse: Int32 = 1
     Darwin.setsockopt(
@@ -384,7 +480,9 @@ final class TransmissionDaemonHarness: @unchecked Sendable {
       }
     }
     guard bindResult == 0 else {
-      throw HarnessError.portAllocationFailed(String(cString: strerror(errno)))
+      let message = String(cString: strerror(errno))
+      Darwin.close(fd)
+      throw HarnessError.portAllocationFailed(message)
     }
 
     var boundAddr = sockaddr_in()
@@ -395,13 +493,16 @@ final class TransmissionDaemonHarness: @unchecked Sendable {
       }
     }
     guard nameResult == 0 else {
-      throw HarnessError.portAllocationFailed(String(cString: strerror(errno)))
+      let message = String(cString: strerror(errno))
+      Darwin.close(fd)
+      throw HarnessError.portAllocationFailed(message)
     }
 
     let port = Int(UInt16(bigEndian: boundAddr.sin_port))
     guard port > 0 else {
+      Darwin.close(fd)
       throw HarnessError.portAllocationFailed("Bound port was 0")
     }
-    return port
+    return (fd: fd, port: port)
   }
 }

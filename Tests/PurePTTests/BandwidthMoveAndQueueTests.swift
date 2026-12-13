@@ -248,9 +248,7 @@ struct BandwidthMoveAndQueueTests {
     """
 
   private static func makeIsolatedDefaults() throws -> (UserDefaults, String) {
-    let suiteName = "PurePTTests.Bandwidth.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    return (defaults, suiteName)
+    try TestUserDefaults.makeIsolated(scope: "bandwidth")
   }
 
   // MARK: - Model & Formatter Tests
@@ -652,7 +650,7 @@ struct BandwidthMoveAndQueueTests {
   @MainActor
   func testAppStateTurtleModeAndGlobalBandwidth() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
     let transport = BandwidthMockTransport(torrentsJSON: Self.sampleTorrentsJSON)
@@ -718,7 +716,7 @@ struct BandwidthMoveAndQueueTests {
   @MainActor
   func testAppStateMoveDataLifecycleAndExecution() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
     let transport = BandwidthMockTransport(torrentsJSON: Self.sampleTorrentsJSON)
@@ -780,7 +778,7 @@ struct BandwidthMoveAndQueueTests {
   @MainActor
   func testAppStatePerTorrentBandwidthQueueAndSort() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
     let transport = BandwidthMockTransport(torrentsJSON: Self.sampleTorrentsJSON)
@@ -970,7 +968,7 @@ struct BandwidthMoveAndQueueTests {
     }
 
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
     let transport = RacingSessionTransport()

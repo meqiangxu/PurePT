@@ -35,10 +35,7 @@ private final class LockedModeBox: @unchecked Sendable {
 }
 
 private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
-  let suiteName = "com.purept.tests.language.\(UUID().uuidString)"
-  let defaults = try #require(UserDefaults(suiteName: suiteName))
-  defaults.removePersistentDomain(forName: suiteName)
-  return (defaults, suiteName)
+  try TestUserDefaults.makeIsolated(scope: "language")
 }
 
 struct LanguageModeTests {
@@ -77,7 +74,7 @@ struct LanguageModeTests {
   @MainActor
   func appStatePersistenceAndSynchronization() throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let applier = MockLanguageApplier()
     let initialState = AppState(
@@ -134,7 +131,7 @@ struct LanguageModeTests {
   @MainActor
   func systemLanguageControllerSync() throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     defaults.set(["zh-Hans"], forKey: SystemLanguageController.appleLanguagesKey)
     let box = LockedModeBox()
@@ -290,7 +287,7 @@ struct LanguageModeTests {
   @MainActor
   func appStatePreservesSelectedSettingsTabAcrossLanguageChanges() throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let state = AppState(
       userDefaults: defaults,

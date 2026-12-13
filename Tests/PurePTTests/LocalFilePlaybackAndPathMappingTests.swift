@@ -365,9 +365,8 @@ struct LocalFilePlaybackAndPathMappingTests {
 
     let opener = MockLocalFileOpener(isIINAInstalled: true)
     let profile = ServerProfile(name: "Local", host: "127.0.0.1")
-    let suiteName = "PurePT.Tests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "localPlayback")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let appState = AppState(
       profiles: [profile],

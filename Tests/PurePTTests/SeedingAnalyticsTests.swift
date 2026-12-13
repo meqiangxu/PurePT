@@ -615,9 +615,8 @@ struct SeedingAnalyticsTests {
   @Test("AppState seedingAnalytics integrates refresh, focusTracker, and disconnect fallback")
   @MainActor
   func testAppStateSeedingAnalyticsIntegration() async throws {
-    let suiteName = "PurePTTests.SeedingAnalytics.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "seedingAnalytics")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let statsJSON = """
       {
