@@ -664,7 +664,7 @@ struct SeedingReclaimerTests {
     #expect(!state.isAnyModalSheetPresented)
   }
 
-  @Test("Disk Reclaimer localizations render cleanly in en and zh-Hans")
+  @Test("Disk Reclaimer localizations render cleanly in en, es, and zh-Hans")
   func localizationCoverage() {
     L10n.withLanguageMode(.english) {
       #expect(L10n.string("Disk Reclaimer") == "Disk Reclaimer")
@@ -673,6 +673,15 @@ struct SeedingReclaimerTests {
       #expect(L10n.format("Estimated %@ to reclaim", "10 GB") == "Estimated 10 GB to reclaim")
       #expect(ReclaimSortOption.score.localizedTitle == "Reclaim Score")
       #expect(ReclaimInactivityPreset.days30.localizedTitle == "30d")
+    }
+
+    L10n.withLanguageMode(.spanish) {
+      #expect(L10n.string("Disk Reclaimer") == "Liberador de disco")
+      #expect(L10n.string("Safety Guardrails") == "Protecciones de seguridad")
+      #expect(L10n.string("No H&R Rule") == "Sin regla H&R")
+      #expect(L10n.format("Estimated %@ to reclaim", "10 GB") == "Estimado 10 GB por liberar")
+      #expect(ReclaimSortOption.score.localizedTitle == "Puntuación de limpieza")
+      #expect(ReclaimInactivityPreset.days30.localizedTitle == "30 d")
     }
 
     L10n.withLanguageMode(.simplifiedChinese) {

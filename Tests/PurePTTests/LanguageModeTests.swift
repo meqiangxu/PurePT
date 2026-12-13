@@ -41,25 +41,30 @@ private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
 struct LanguageModeTests {
   @Test("AppLanguageMode properties, labels, locales, and Codable round-trip")
   func languageModePropertiesAndCodable() throws {
-    #expect(AppLanguageMode.allCases == [.system, .english, .simplifiedChinese])
+    #expect(AppLanguageMode.allCases == [.system, .english, .spanish, .simplifiedChinese])
     #expect(AppLanguageMode.system.rawValue == "system")
     #expect(AppLanguageMode.english.rawValue == "en")
+    #expect(AppLanguageMode.spanish.rawValue == "es")
     #expect(AppLanguageMode.simplifiedChinese.rawValue == "zh-Hans")
 
     #expect(AppLanguageMode.system.localeIdentifier == nil)
     #expect(AppLanguageMode.english.localeIdentifier == "en")
+    #expect(AppLanguageMode.spanish.localeIdentifier == "es")
     #expect(AppLanguageMode.simplifiedChinese.localeIdentifier == "zh-Hans")
 
     #expect(AppLanguageMode.system.locale == .autoupdatingCurrent)
     #expect(AppLanguageMode.english.locale == Locale(identifier: "en"))
+    #expect(AppLanguageMode.spanish.locale == Locale(identifier: "es"))
     #expect(AppLanguageMode.simplifiedChinese.locale == Locale(identifier: "zh-Hans"))
 
     #expect(AppLanguageMode.system.appleLanguagesOverride == nil)
     #expect(AppLanguageMode.english.appleLanguagesOverride == ["en"])
+    #expect(AppLanguageMode.spanish.appleLanguagesOverride == ["es"])
     #expect(AppLanguageMode.simplifiedChinese.appleLanguagesOverride == ["zh-Hans"])
 
     #expect(AppLanguageMode.system.label == "Follow System")
     #expect(AppLanguageMode.english.label == "English")
+    #expect(AppLanguageMode.spanish.label == "Español")
     #expect(AppLanguageMode.simplifiedChinese.label == "简体中文")
 
     for mode in AppLanguageMode.allCases {
@@ -113,11 +118,21 @@ struct LanguageModeTests {
     #expect(restoredState.languageMode == .simplifiedChinese)
     #expect(restoredApplier.calls == [.init(mode: .simplifiedChinese, syncAppleLanguages: true)])
 
+    restoredState.languageMode = .spanish
+    #expect(defaults.string(forKey: AppLanguageMode.userDefaultsKey) == "es")
+    #expect(
+      restoredApplier.calls == [
+        .init(mode: .simplifiedChinese, syncAppleLanguages: true),
+        .init(mode: .spanish, syncAppleLanguages: true),
+      ]
+    )
+
     restoredState.languageMode = .system
     #expect(defaults.string(forKey: AppLanguageMode.userDefaultsKey) == "system")
     #expect(
       restoredApplier.calls == [
         .init(mode: .simplifiedChinese, syncAppleLanguages: true),
+        .init(mode: .spanish, syncAppleLanguages: true),
         .init(mode: .system, syncAppleLanguages: true),
       ]
     )
@@ -152,8 +167,12 @@ struct LanguageModeTests {
     #expect(box.recordedModes == [.system, .simplifiedChinese, .english])
     #expect(defaults.stringArray(forKey: SystemLanguageController.appleLanguagesKey) == ["en"])
 
+    controller.apply(.spanish, syncAppleLanguages: true)
+    #expect(box.recordedModes == [.system, .simplifiedChinese, .english, .spanish])
+    #expect(defaults.stringArray(forKey: SystemLanguageController.appleLanguagesKey) == ["es"])
+
     controller.apply(.system, syncAppleLanguages: true)
-    #expect(box.recordedModes == [.system, .simplifiedChinese, .english, .system])
+    #expect(box.recordedModes == [.system, .simplifiedChinese, .english, .spanish, .system])
     #expect(
       defaults.persistentDomain(forName: suiteName)?[SystemLanguageController.appleLanguagesKey]
         == nil
@@ -181,6 +200,22 @@ struct LanguageModeTests {
       ) == "PT 合规保护"
     )
 
+    // Explicit .spanish override beats bundle preferredLocalizations ["en"].
+    runtime.languageMode = .spanish
+    #expect(
+      runtime.resolvedLocale(isLocalizedAppBundle: true, preferredLocalizations: ["en"])
+        == "es"
+    )
+    #expect(
+      runtime.string(
+        "PT Safe",
+        catalog: catalog,
+        isLocalizedAppBundle: true,
+        preferredLocalizations: ["en"],
+        bundleLookup: { _ in "Should Not Use Bundle Fast Path" }
+      ) == "PT Seguro"
+    )
+
     // Explicit .english override beats bundle preferredLocalizations ["zh-Hans"].
     runtime.languageMode = .english
     #expect(
@@ -202,6 +237,14 @@ struct LanguageModeTests {
     #expect(
       runtime.resolvedLocale(isLocalizedAppBundle: true, preferredLocalizations: ["zh-Hans"])
         == "zh-Hans"
+    )
+    #expect(
+      runtime.resolvedLocale(isLocalizedAppBundle: true, preferredLocalizations: ["es-419"])
+        == "es"
+    )
+    #expect(
+      runtime.resolvedLocale(isLocalizedAppBundle: true, preferredLocalizations: ["es-MX"])
+        == "es"
     )
     #expect(
       runtime.resolvedLocale(isLocalizedAppBundle: false, preferredLocalizations: ["zh-Hans"])
@@ -295,10 +338,22 @@ struct LanguageModeTests {
           }
         }
       }
+      group.addTask {
+        await L10n.withLanguageMode(.spanish) {
+          for _ in 0..<25 {
+            #expect(L10n.languageMode == .spanish)
+            #expect(L10n.currentLocale == "es")
+            #expect(L10n.string("PT Safe") == "PT Seguro")
+            let inherited = await Task { L10n.string("PT Safe") }.value
+            #expect(inherited == "PT Seguro")
+            await Task.yield()
+          }
+        }
+      }
     }
   }
 
-  @Test("Localizable.xcstrings contains zh-Hans translations for Language and Appearance keys")
+  @Test("Localizable.xcstrings contains es and zh-Hans translations for Language and Appearance")
   func catalogLanguageAndAppearanceTranslations() throws {
     let catalog = try #require(L10n.cachedCatalog())
     #expect(catalog.localizedString(forKey: "Language", locale: "zh-Hans") == "语言")
@@ -312,6 +367,25 @@ struct LanguageModeTests {
           "Applies immediately to PurePT windows. System menu bar items update on next launch.",
         locale: "zh-Hans"
       ) == "立即生效于 PurePT 窗口；系统菜单栏项目将在下次启动时更新。"
+    )
+
+    #expect(catalog.localizedString(forKey: "Language", locale: "es") == "Idioma")
+    #expect(catalog.localizedString(forKey: "Follow System", locale: "es") == "Seguir el sistema")
+    #expect(catalog.localizedString(forKey: "Appearance", locale: "es") == "Apariencia")
+    #expect(catalog.localizedString(forKey: "Light", locale: "es") == "Claro")
+    #expect(catalog.localizedString(forKey: "Dark", locale: "es") == "Oscuro")
+    #expect(
+      catalog.localizedString(forKey: "Always displays PurePT in Spanish.", locale: "es")
+        == "Muestra PurePT siempre en español."
+    )
+    #expect(
+      catalog.localizedString(
+        forKey:
+          "Applies immediately to PurePT windows. System menu bar items update on next launch.",
+        locale: "es"
+      )
+        == "Se aplica de inmediato a las ventanas de PurePT. "
+        + "Los elementos de la barra de menús del sistema se actualizan en el próximo inicio."
     )
   }
 
@@ -341,6 +415,12 @@ struct LanguageModeTests {
     #expect(chineseTitles == ["服务器", "后台服务", "带宽", "PT 合规", "通用"])
     #expect(Set(chineseTitles).count == 5)
 
+    let spanishTitles = tabs.map { $0.localizedTitle(for: .spanish) }
+    #expect(
+      spanishTitles == ["Servidores", "Daemon", "Ancho de banda", "Seguridad PT", "General"]
+    )
+    #expect(Set(spanishTitles).count == 5)
+
     let systemTitles = tabs.map { $0.localizedTitle(for: .system) }
     #expect(Set(systemTitles).count == 5)
     #expect(systemTitles.allSatisfy { !$0.isEmpty })
@@ -350,6 +430,10 @@ struct LanguageModeTests {
       #expect(
         catalog.localizedString(forKey: tab.titleKey, locale: "en")
           == tab.localizedTitle(for: .english)
+      )
+      #expect(
+        catalog.localizedString(forKey: tab.titleKey, locale: "es")
+          == tab.localizedTitle(for: .spanish)
       )
       #expect(
         catalog.localizedString(forKey: tab.titleKey, locale: "zh-Hans")
@@ -376,13 +460,15 @@ struct LanguageModeTests {
     )
 
     state.selectedSettingsTab = .general
-    for mode in [AppLanguageMode.simplifiedChinese, .english, .system] {
+    for mode in [AppLanguageMode.spanish, .simplifiedChinese, .english, .system] {
       state.languageMode = mode
       #expect(state.selectedSettingsTab == .general)
     }
 
     for tab in SettingsTab.allCases {
       state.selectedSettingsTab = tab
+      state.languageMode = .spanish
+      #expect(state.selectedSettingsTab == tab)
       state.languageMode = .simplifiedChinese
       #expect(state.selectedSettingsTab == tab)
       state.languageMode = .english

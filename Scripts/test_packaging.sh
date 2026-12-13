@@ -226,6 +226,12 @@ EOF
   assert_fails "smoke_test_app --require-appintents fails when absent" \
     "${SMOKE_SCRIPT}" --skip-launch --require-appintents "${missing_appintents}"
 
+  local missing_es="${TEST_TMP_DIR}/NoSpanish.app"
+  ditto "${built_app}" "${missing_es}"
+  rm -rf "${missing_es}/Contents/Resources/es.lproj"
+  assert_fails "smoke_test_app fails when es.lproj is absent" \
+    "${SMOKE_SCRIPT}" --skip-launch "${missing_es}"
+
   local fail_xcrun="${TEST_TMP_DIR}/stub-no-appintents"
   mkdir -p "${fail_xcrun}"
   cat <<'EOF' >"${fail_xcrun}/xcrun"

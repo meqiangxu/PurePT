@@ -755,7 +755,7 @@ struct DaemonSettingsTests {
 
   // MARK: - Localization
 
-  @Test("PeerEncryptionMode and SettingsTab.daemon localize in English and Simplified Chinese")
+  @Test("PeerEncryptionMode and SettingsTab.daemon localize in English, Spanish, and Chinese")
   func testDaemonSettingsLocalization() {
     L10n.withLanguageMode(.english) {
       #expect(SettingsTab.daemon.localizedTitle(for: .english) == "Daemon")
@@ -766,6 +766,17 @@ struct DaemonSettingsTests {
         #expect(!mode.subtitle.isEmpty)
       }
       #expect(PeerEncryptionMode.required.subtitle.contains("ISP"))
+    }
+
+    L10n.withLanguageMode(.spanish) {
+      #expect(SettingsTab.daemon.localizedTitle(for: .spanish) == "Daemon")
+      #expect(PeerEncryptionMode.required.label == "Requerido")
+      #expect(PeerEncryptionMode.preferred.label == "Preferido")
+      #expect(PeerEncryptionMode.tolerated.label == "Tolerado")
+      for mode in PeerEncryptionMode.allCases {
+        #expect(!mode.subtitle.isEmpty)
+        #expect(mode.subtitle != mode.rawValue)
+      }
     }
 
     L10n.withLanguageMode(.simplifiedChinese) {

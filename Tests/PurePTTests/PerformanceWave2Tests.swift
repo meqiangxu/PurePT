@@ -144,15 +144,23 @@ struct PerformanceWave2Tests {
     let now = Date(timeIntervalSince1970: 1_700_000_000)
     let twoMinutesAgo = now.addingTimeInterval(-120)
     let enDesc = Formatters.lastCheckedDescription(twoMinutesAgo, now: now, locale: "en")
+    let esDesc = Formatters.lastCheckedDescription(twoMinutesAgo, now: now, locale: "es")
     let zhDesc = Formatters.lastCheckedDescription(twoMinutesAgo, now: now, locale: "zh-Hans")
     #expect(enDesc.contains("Last checked:"))
+    #expect(esDesc.contains("Última comprobación:"))
     #expect(zhDesc.contains("上次检查"))
     #expect(Formatters.lastCheckedDescription(nil, now: now, locale: "en") == "Last checked: Never")
+    #expect(
+      Formatters.lastCheckedDescription(nil, now: now, locale: "es")
+        == "Última comprobación: Nunca"
+    )
 
     #expect(L10n.normalizeLocale("en") == "en")
+    #expect(L10n.normalizeLocale("es-419") == "es")
     #expect(L10n.normalizeLocale("zh-Hans") == "zh-Hans")
     #expect(L10n.normalizeLocale("zh_CN") == "zh-Hans")
     #expect(L10n.locale(for: "en").identifier == "en")
+    #expect(L10n.locale(for: "es").identifier == "es")
     #expect(L10n.locale(for: "zh-Hans").identifier == "zh-Hans")
 
     let runtime = LocalizationRuntime()
