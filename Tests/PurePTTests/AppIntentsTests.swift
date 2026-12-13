@@ -813,11 +813,13 @@ struct AppIntentsTests {
       }
     }
 
-    // Verify RPC error redacts tracker passkey query parameter.
+    // Verify RPC error redacts tracker passkey query parameter, credentials, userinfo, and paths.
     let transport = MockIntentsRPCTransport()
     transport.setForcedError(
       TransmissionRPCError.rpcError(
-        result: "Announce failed for https://tracker.example/announce?passkey=SUPERSECRET99&ok=1"
+        result: "Announce failed for https://alice:rpcpass99@tracker.example/"
+          + "0123456789abcdef0123456789abcdef/announce?passkey=SUPERSECRET99"
+          + "&password=pwsecret1&passwd=pwsecret2&secret=sec3&pid=pid4&ok=1"
       ),
       forMethod: "session-get"
     )
@@ -830,9 +832,36 @@ struct AppIntentsTests {
       Issue.record("Expected rpcFailed error")
     } catch let error as PurePTIntentError {
       let message = error.localizedMessage(locale: "en")
-      #expect(!message.contains("SUPERSECRET99"))
+      for leaked in [
+        "SUPERSECRET99", "rpcpass99", "0123456789abcdef0123456789abcdef", "pwsecret1",
+        "pwsecret2", "sec3", "pid4",
+      ] {
+        #expect(!message.contains(leaked))
+      }
+      #expect(message.contains("REDACTED:REDACTED@tracker.example/REDACTED/announce"))
       #expect(message.contains("passkey=REDACTED"))
+      #expect(message.contains("password=REDACTED"))
+      #expect(message.contains("passwd=REDACTED"))
+      #expect(message.contains("secret=REDACTED"))
+      #expect(message.contains("pid=REDACTED"))
+      #expect(message.contains("ok=1"))
     }
+
+    // Verify credentialLoadFailed also redacts path passkeys, userinfo, and secret params.
+    let credLeakError = PurePTIntentError.credentialLoadFailed(
+      profileName: "PrivateBox",
+      detail:
+        "https://user:kcpw88@pt.example.org/announce/unit3dsecret11223344"
+        + "?secret=kcsec55&passwd=kcpw66"
+    )
+    let credMessage = credLeakError.localizedMessage(locale: "en")
+    #expect(!credMessage.contains("kcpw88"))
+    #expect(!credMessage.contains("unit3dsecret11223344"))
+    #expect(!credMessage.contains("kcsec55"))
+    #expect(!credMessage.contains("kcpw66"))
+    #expect(credMessage.contains("REDACTED:REDACTED@pt.example.org/announce/REDACTED"))
+    #expect(credMessage.contains("secret=REDACTED"))
+    #expect(credMessage.contains("passwd=REDACTED"))
   }
 
   @Test("Localization keys, Chinese dialogs, and PurePTAppShortcuts coverage")

@@ -23,7 +23,7 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
     let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     return .credentialLoadFailed(
       profileName: profileName,
-      detail: NotificationEventTracker.redactSensitiveText(rawDetail)
+      detail: SensitiveTextRedactor.redactSensitiveText(rawDetail)
     )
   }
 
@@ -31,7 +31,7 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
     let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     return .rpcFailed(
       profileName: profileName,
-      detail: NotificationEventTracker.redactSensitiveText(rawDetail)
+      detail: SensitiveTextRedactor.redactSensitiveText(rawDetail)
     )
   }
 
@@ -53,7 +53,7 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
         matches.joined(separator: ", ")
       )
     case .credentialLoadFailed(let profileName, let detail):
-      let redacted = NotificationEventTracker.redactSensitiveText(detail)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(detail)
       return L10n.format(
         "Could not load Keychain credentials for %@: %@",
         locale: locale,
@@ -61,7 +61,7 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
         redacted
       )
     case .rpcFailed(let profileName, let detail):
-      let redacted = NotificationEventTracker.redactSensitiveText(detail)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(detail)
       return L10n.format(
         "Could not reach %@: %@",
         locale: locale,
@@ -85,12 +85,12 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
       let list = matches.joined(separator: ", ")
       return LocalizedStringResource("Multiple server profiles match \"\(name)\": \(list).")
     case .credentialLoadFailed(let profileName, let detail):
-      let redacted = NotificationEventTracker.redactSensitiveText(detail)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(detail)
       return LocalizedStringResource(
         "Could not load Keychain credentials for \(profileName): \(redacted)"
       )
     case .rpcFailed(let profileName, let detail):
-      let redacted = NotificationEventTracker.redactSensitiveText(detail)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(detail)
       return LocalizedStringResource("Could not reach \(profileName): \(redacted)")
     }
   }

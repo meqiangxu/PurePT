@@ -337,7 +337,7 @@ struct NotificationEventTracker: Equatable, Sendable {
     } else if let failing = torrent.trackerStats.first(where: {
       $0.hasAnnounced && !$0.lastAnnounceSucceeded
     }) {
-      let result = failing.lastAnnounceResult.trimmingCharacters(in: .whitespacesAndNewlines)
+      let result = failing.redactedLastAnnounceResult
       rawMessage = result.isEmpty ? "Tracker announce failed (\(failing.displayHost))" : result
     } else if let fallback = torrent.displayErrorMessage, !fallback.isEmpty {
       rawMessage = fallback
@@ -348,21 +348,7 @@ struct NotificationEventTracker: Equatable, Sendable {
     return redactSensitiveText(rawMessage)
   }
 
-  private static let sensitiveTextRegex: NSRegularExpression? = {
-    let pattern =
-      #"(?i)((?:^|[?&\s,(])(?:[a-z0-9_-]*(?:passkey|key|token|auth|torrent_pass)"#
-      + #"[a-z0-9_-]*)=)([^&\s"',)]+)"#
-    return try? NSRegularExpression(pattern: pattern)
-  }()
-
   static func redactSensitiveText(_ text: String) -> String {
-    guard !text.isEmpty, let regex = sensitiveTextRegex else { return text }
-    let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
-    return regex.stringByReplacingMatches(
-      in: text,
-      options: [],
-      range: fullRange,
-      withTemplate: "$1REDACTED"
-    )
+    SensitiveTextRedactor.redactSensitiveText(text)
   }
 }

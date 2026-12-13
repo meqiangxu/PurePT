@@ -766,7 +766,7 @@ struct AddTorrentSheet: View {
       fileTreeNodes = []
       expandedDirectoryIDs = []
       isFileListExpanded = false
-      errorMessage = error.localizedDescription
+      errorMessage = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
     }
   }
 
@@ -806,7 +806,8 @@ struct AddTorrentSheet: View {
       }
       clearPendingAndDismiss()
     } catch {
-      errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let rawMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      errorMessage = SensitiveTextRedactor.redactSensitiveText(rawMessage)
     }
   }
 
