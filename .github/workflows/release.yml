@@ -102,6 +102,9 @@ jobs:
       - name: Run unit and integration tests
         run: ./Scripts/run_tests.sh --require-integration
 
+      - name: Run browser extension tests and checks
+        run: ./Extensions/Browser/scripts/test_extension.sh
+
       - name: Validate Homebrew Cask syntax
         run: ruby -c Casks/purept.rb
 

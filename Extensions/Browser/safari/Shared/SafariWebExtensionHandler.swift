@@ -1,14 +1,71 @@
 import AppKit
 import CryptoKit
+import Darwin
 import Foundation
 import SafariServices
+
+private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) {
+    completionHandler(nil)
+  }
+}
+
+private final class LockedResponseBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var data: Data?
+  private var statusCode: Int = 0
+  private var sessionId: String?
+
+  func set(data: Data?, statusCode: Int, sessionId: String?) {
+    lock.lock()
+    self.data = data
+    self.statusCode = statusCode
+    self.sessionId = sessionId
+    lock.unlock()
+  }
+
+  func snapshot() -> (data: Data?, statusCode: Int, sessionId: String?) {
+    lock.lock()
+    defer { lock.unlock() }
+    return (data, statusCode, sessionId)
+  }
+}
 
 /// Safari Web Extension native bridge matching the Chrome Native Messaging protocol.
 final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
   private static let maxTorrentBytes = 16 * 1024 * 1024
   private static let maxBencodeDepth = 64
   private static let maxTargetUrlLength = 16384
+  private static let maxCachedSessionIds = 32
   private static let defaultRpcUrl = "http://127.0.0.1:9091/transmission/rpc"
+
+  private let sessionLock = NSLock()
+  private var sessionIdCache: [String: String] = [:]
+  private let noRedirectDelegate = NoRedirectSessionDelegate()
+
+  var rpcEndpoint: URL?
+  var stagingBaseDirectory: URL?
+  var stagingMaxAgeSeconds: TimeInterval = 3600
+  var requestTimeoutSeconds: TimeInterval = 2.0
+  var openURLHandler: (URL) -> Bool = { url in
+    NSWorkspace.shared.open(url)
+  }
+  var openFileHandler: (URL) -> Void = { target in
+    if let appUrl = NSWorkspace.shared.urlForApplication(
+      withBundleIdentifier: "com.purept.app"
+    ) {
+      let config = NSWorkspace.OpenConfiguration()
+      NSWorkspace.shared.open([target], withApplicationAt: appUrl, configuration: config)
+    } else {
+      NSWorkspace.shared.open(target)
+    }
+  }
 
   func beginRequest(with context: NSExtensionContext) {
     let item = context.inputItems.first as? NSExtensionItem
@@ -20,7 +77,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     context.completeRequest(returningItems: [responseItem], completionHandler: nil)
   }
 
-  private func handleRequest(_ request: [String: Any]) -> [String: Any] {
+  func handleRequest(_ request: [String: Any]) -> [String: Any] {
     guard let action = request["action"] as? String else {
       return ["ok": false, "errorCode": "missing_action", "message": "Missing action"]
     }
@@ -56,13 +113,13 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     else {
       return ["ok": false, "errorCode": "invalid_url", "message": "Invalid purept:// URL"]
     }
-    let opened = NSWorkspace.shared.open(validUrl)
+    let opened = openURLHandler(validUrl)
     return opened
       ? ["ok": true]
       : ["ok": false, "errorCode": "open_failed", "message": "Failed to open PurePT URL"]
   }
 
-  private func validatePurePTUrl(_ raw: String) -> URL? {
+  func validatePurePTUrl(_ raw: String) -> URL? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty || containsControlChars(trimmed) {
       return nil
@@ -96,10 +153,40 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     }
 
     let lower = targetUrl.lowercased()
-    guard lower.hasPrefix("magnet:?") || lower.hasPrefix("http://") || lower.hasPrefix("https://")
-    else {
+    if lower.hasPrefix("magnet:?") {
+      // Valid magnet target
+    } else if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+      guard let targetComponents = URLComponents(string: targetUrl),
+        let scheme = targetComponents.scheme?.lowercased(),
+        scheme == "http" || scheme == "https",
+        let host = targetComponents.host,
+        !host.isEmpty
+      else {
+        return nil
+      }
+    } else {
       return nil
     }
+
+    for item in items {
+      let name = item.name.lowercased()
+      if name == "dir" || name == "download-dir" || name == "downloaddir" {
+        if let dirValue = item.value, !dirValue.isEmpty {
+          if containsControlChars(dirValue) || !dirValue.hasPrefix("/") {
+            return nil
+          }
+          let segments = dirValue.split(separator: "/", omittingEmptySubsequences: false)
+          if segments.contains("..") {
+            return nil
+          }
+        }
+      } else if name == "labels" || name == "label" {
+        if let labelValue = item.value, containsControlChars(labelValue) {
+          return nil
+        }
+      }
+    }
+
     return components.url
   }
 
@@ -117,35 +204,100 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     do {
       let staging = try ensureStagingDirectory()
       let target = staging.appendingPathComponent("\(UUID().uuidString.prefix(8))-\(filename)")
-      try rawData.write(to: target, options: .withoutOverwriting)
-      try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
-
-      if let appUrl = NSWorkspace.shared.urlForApplication(
-        withBundleIdentifier: "com.purept.app"
-      ) {
-        let config = NSWorkspace.OpenConfiguration()
-        NSWorkspace.shared.open([target], withApplicationAt: appUrl, configuration: config)
-      } else {
-        NSWorkspace.shared.open(target)
-      }
+      try writePrivateFileAtomically(rawData, to: target)
+      openFileHandler(target)
       return ["ok": true, "infoHash": infoHash]
     } catch {
       return ["ok": false, "errorCode": "handoff_failed", "message": "Failed to stage .torrent"]
     }
   }
 
-  private func ensureStagingDirectory() throws -> URL {
-    let dir = FileManager.default.temporaryDirectory
-      .appendingPathComponent("purept-companion-\(getuid())", isDirectory: true)
-    try FileManager.default.createDirectory(
-      at: dir,
-      withIntermediateDirectories: true,
-      attributes: [.posixPermissions: 0o700]
-    )
+  private func writePrivateFileAtomically(_ data: Data, to target: URL) throws {
+    let fd = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+
+    var writeFailed = false
+    defer {
+      close(fd)
+      if writeFailed {
+        _ = unlink(target.path)
+      }
+    }
+
+    try data.withUnsafeBytes { rawBuffer in
+      guard let baseAddress = rawBuffer.baseAddress else {
+        return
+      }
+      var remaining = rawBuffer.count
+      var offset = 0
+      while remaining > 0 {
+        let written = Darwin.write(fd, baseAddress.advanced(by: offset), remaining)
+        if written < 0 {
+          if errno == EINTR {
+            continue
+          }
+          writeFailed = true
+          throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        offset += written
+        remaining -= written
+      }
+    }
+  }
+
+  func ensureStagingDirectory() throws -> URL {
+    let baseDir = stagingBaseDirectory ?? FileManager.default.temporaryDirectory
+    let dir = baseDir.appendingPathComponent("purept-companion-\(getuid())", isDirectory: true)
+
+    var st = stat()
+    if lstat(dir.path, &st) == 0 {
+      guard (st.st_mode & S_IFMT) == S_IFDIR, st.st_uid == getuid() else {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))
+      }
+      if chmod(dir.path, 0o700) != 0 {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+      }
+    } else {
+      try FileManager.default.createDirectory(
+        at: dir,
+        withIntermediateDirectories: true,
+        attributes: [.posixPermissions: 0o700]
+      )
+    }
+
+    pruneStaleTorrents(in: dir)
     return dir
   }
 
-  private func sanitizeFilename(_ raw: String?) -> String {
+  private func pruneStaleTorrents(in dir: URL) {
+    let cutoff = Date().addingTimeInterval(-stagingMaxAgeSeconds)
+    let keys: [URLResourceKey] = [.isSymbolicLinkKey, .contentModificationDateKey]
+    guard
+      let entries = try? FileManager.default.contentsOfDirectory(
+        at: dir,
+        includingPropertiesForKeys: keys,
+        options: []
+      )
+    else {
+      return
+    }
+    for item in entries {
+      guard item.pathExtension.lowercased() == "torrent" else {
+        continue
+      }
+      let values = try? item.resourceValues(forKeys: Set(keys))
+      if values?.isSymbolicLink == true {
+        continue
+      }
+      if let mtime = values?.contentModificationDate, mtime < cutoff {
+        try? FileManager.default.removeItem(at: item)
+      }
+    }
+  }
+
+  func sanitizeFilename(_ raw: String?) -> String {
     let base = (raw ?? "")
       .replacingOccurrences(of: "/", with: "_")
       .replacingOccurrences(of: "\\", with: "_")
@@ -164,24 +316,80 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     }
   }
 
-  private func validateAndHashTorrent(_ data: Data) -> String? {
-    if data.isEmpty || data.count > Self.maxTorrentBytes || data.first != 0x64 {
+  private func hasHtmlOrXmlPreamble(_ data: Data) -> Bool {
+    let prefix = data.prefix(64)
+    guard let text = String(data: prefix, encoding: .utf8) ?? String(data: prefix, encoding: .ascii)
+    else {
+      return false
+    }
+    let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return lower.hasPrefix("<!doctype") || lower.hasPrefix("<html") || lower.hasPrefix("<?xml")
+  }
+
+  func validateAndHashTorrent(_ data: Data) -> String? {
+    if data.isEmpty || data.count > Self.maxTorrentBytes || hasHtmlOrXmlPreamble(data) {
+      return nil
+    }
+    guard data.first == 0x64 else {
       return nil
     }
     var offset = 0
     var infoRange: Range<Int>?
 
     func readBytes() -> Data? {
-      guard let colon = data[offset...].firstIndex(of: 0x3a) else { return nil }
-      guard let lenStr = String(data: data[offset..<colon], encoding: .ascii),
+      guard offset < data.count,
+        let colon = data[offset...].firstIndex(of: 0x3a),
+        colon > offset
+      else {
+        return nil
+      }
+      let lenSlice = data[offset..<colon]
+      for byte in lenSlice where byte < 0x30 || byte > 0x39 {
+        return nil
+      }
+      if lenSlice.count > 1 && lenSlice.first == 0x30 {
+        return nil
+      }
+      guard let lenStr = String(data: lenSlice, encoding: .ascii),
         let len = Int(lenStr),
         len >= 0
-      else { return nil }
+      else {
+        return nil
+      }
       let start = colon + 1
-      let end = start + len
-      guard end <= data.count else { return nil }
+      let (end, overflow) = start.addingReportingOverflow(len)
+      guard !overflow && end <= data.count else {
+        return nil
+      }
       offset = end
       return data[start..<end]
+    }
+
+    func validateInteger() -> Bool {
+      offset += 1
+      guard offset < data.count,
+        let end = data[offset...].firstIndex(of: 0x65),
+        end > offset
+      else {
+        return false
+      }
+      var numStart = offset
+      if data[numStart] == 0x2d {
+        numStart += 1
+        guard numStart < end else {
+          return false
+        }
+        if data[numStart] == 0x30 {
+          return false
+        }
+      } else if end - numStart > 1 && data[numStart] == 0x30 {
+        return false
+      }
+      for byte in data[numStart..<end] where byte < 0x30 || byte > 0x39 {
+        return false
+      }
+      offset = end + 1
+      return true
     }
 
     func decode(depth: Int) -> Bool {
@@ -190,10 +398,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
       }
       let marker = data[offset]
       if marker == 0x69 {
-        offset += 1
-        guard let end = data[offset...].firstIndex(of: 0x65) else { return false }
-        offset = end + 1
-        return true
+        return validateInteger()
       }
       if marker == 0x6c {
         offset += 1
@@ -212,6 +417,9 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
           if !decode(depth: depth + 1) { return false }
           let valEnd = offset
           if depth == 0 && keyData == Data("info".utf8) {
+            guard valEnd > valStart && data[valStart] == 0x64 else {
+              return false
+            }
             infoRange = valStart..<valEnd
           }
         }
@@ -232,31 +440,78 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     return digest.map { String(format: "%02x", $0) }.joined()
   }
 
+  private func cachedSessionId(for endpointKey: String) -> String? {
+    sessionLock.lock()
+    defer { sessionLock.unlock() }
+    return sessionIdCache[endpointKey]
+  }
+
+  private func setCachedSessionId(_ sessionId: String, for endpointKey: String) {
+    sessionLock.lock()
+    if sessionIdCache.count >= Self.maxCachedSessionIds && sessionIdCache[endpointKey] == nil {
+      sessionIdCache.removeAll()
+    }
+    sessionIdCache[endpointKey] = sessionId
+    sessionLock.unlock()
+  }
+
+  private func filterValidHashes(_ rawHashes: [String]) -> [String] {
+    var seen = Set<String>()
+    var result: [String] = []
+    for raw in rawHashes {
+      let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      guard normalized.count == 40,
+        normalized.unicodeScalars.allSatisfy({
+          ($0.value >= 0x30 && $0.value <= 0x39) || ($0.value >= 0x61 && $0.value <= 0x66)
+        }),
+        seen.insert(normalized).inserted
+      else {
+        continue
+      }
+      result.append(normalized)
+      if result.count >= 200 {
+        break
+      }
+    }
+    return result
+  }
+
   private func handleCheckDuplicates(_ request: [String: Any]) -> [String: Any] {
     guard let hashes = request["hashes"] as? [String], !hashes.isEmpty else {
       return ["ok": true, "matches": [:]]
     }
-    let wanted = Set(hashes.prefix(200).map { $0.lowercased() })
-    guard let endpoint = URL(string: Self.defaultRpcUrl) else {
+    let validHashes = filterValidHashes(hashes)
+    if validHashes.isEmpty {
+      return ["ok": true, "matches": [:]]
+    }
+    let wanted = Set(validHashes)
+    guard let endpoint = rpcEndpoint ?? URL(string: Self.defaultRpcUrl) else {
       return ["ok": false, "errorCode": "invalid_config", "matches": [:]]
     }
+    let endpointKey = endpoint.absoluteString
+
     let bodyDict: [String: Any] = [
       "method": "torrent-get",
-      "arguments": ["fields": ["hashString", "status", "percentDone"]],
+      "arguments": [
+        "ids": validHashes,
+        "fields": ["hashString", "status", "percentDone"],
+      ],
     ]
     guard let bodyData = try? JSONSerialization.data(withJSONObject: bodyDict) else {
       return ["ok": false, "errorCode": "encode_error", "matches": [:]]
     }
 
-    final class ResponseBox: @unchecked Sendable {
-      var data: Data?
-      var statusCode: Int = 0
-      var sessionId: String?
-    }
+    let config = URLSessionConfiguration.ephemeral
+    config.httpCookieStorage = nil
+    config.urlCredentialStorage = nil
+    config.urlCache = nil
+    let session = URLSession(
+      configuration: config, delegate: noRedirectDelegate, delegateQueue: nil)
+    defer { session.finishTasksAndInvalidate() }
 
-    var currentSessionId: String?
+    var currentSessionId = cachedSessionId(for: endpointKey)
     for attempt in 0..<2 {
-      var req = URLRequest(url: endpoint, timeoutInterval: 2.0)
+      var req = URLRequest(url: endpoint, timeoutInterval: requestTimeoutSeconds)
       req.httpMethod = "POST"
       req.setValue("application/json", forHTTPHeaderField: "Content-Type")
       if let sid = currentSessionId {
@@ -264,24 +519,33 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
       }
       req.httpBody = bodyData
 
-      let box = ResponseBox()
+      let box = LockedResponseBox()
       let semaphore = DispatchSemaphore(value: 0)
-      URLSession.shared.dataTask(with: req) { data, response, _ in
-        box.data = data
-        if let http = response as? HTTPURLResponse {
-          box.statusCode = http.statusCode
-          box.sessionId = http.value(forHTTPHeaderField: "X-Transmission-Session-Id")
-        }
+      let task = session.dataTask(with: req) { data, response, _ in
+        let http = response as? HTTPURLResponse
+        box.set(
+          data: data,
+          statusCode: http?.statusCode ?? 0,
+          sessionId: http?.value(forHTTPHeaderField: "X-Transmission-Session-Id")
+        )
         semaphore.signal()
-      }.resume()
-      _ = semaphore.wait(timeout: .now() + 2.5)
+      }
+      task.resume()
 
-      if box.statusCode == 409, attempt == 0, let sid = box.sessionId {
+      let waitResult = semaphore.wait(timeout: .now() + requestTimeoutSeconds + 0.5)
+      if waitResult == .timedOut {
+        task.cancel()
+        return ["ok": false, "errorCode": "daemon_unreachable", "matches": [:]]
+      }
+
+      let snapshot = box.snapshot()
+      if snapshot.statusCode == 409, attempt == 0, let sid = snapshot.sessionId, !sid.isEmpty {
         currentSessionId = sid
+        setCachedSessionId(sid, for: endpointKey)
         continue
       }
-      guard box.statusCode == 200,
-        let data = box.data,
+      guard snapshot.statusCode == 200,
+        let data = snapshot.data,
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
         let args = json["arguments"] as? [String: Any],
         let torrents = args["torrents"] as? [[String: Any]]

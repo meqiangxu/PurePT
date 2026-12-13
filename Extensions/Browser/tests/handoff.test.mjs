@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { handoffLink, queryDuplicates } from "../extension/src/handoff.js";
+import { fetchTorrentBytesInBrowser, handoffLink, queryDuplicates } from "../extension/src/handoff.js";
+import { MAX_TORRENT_BYTES } from "../extension/src/bencode.js";
 import { DEFAULT_SETTINGS, saveRemotePassword, saveSettings } from "../extension/src/storage.js";
 
 function makeSampleTorrentBytes() {
@@ -154,4 +155,147 @@ test("queryDuplicates requires opt-in and forwards hashes to Native Host", async
   });
   assert.equal(enabled.ok, true);
   assert.equal(enabled.matches["0123456789abcdef0123456789abcdef01234567"].percentDone, 1);
+});
+
+test("Mode 2 unchecking rememberPassword or changing origin clears stored password", async () => {
+  const api = makeMemoryStorageApi();
+  await saveSettings(
+    {
+      ...DEFAULT_SETTINGS,
+      mode: "remote",
+      remote: { url: "https://one.example/rpc", rememberPassword: true },
+    },
+    api
+  );
+  await saveRemotePassword("secret-1", true, api);
+  assert.equal(api._dump().local.pureptRemotePassword, "secret-1");
+
+  // Unchecking rememberPassword removes disk copy
+  await saveSettings(
+    {
+      ...DEFAULT_SETTINGS,
+      mode: "remote",
+      remote: { url: "https://one.example/rpc", rememberPassword: false },
+    },
+    api
+  );
+  assert.equal(api._dump().local.pureptRemotePassword, undefined);
+  assert.equal(api._dump().session.pureptRemotePassword, "secret-1");
+
+  // Changing origin clears both local and session
+  await saveRemotePassword("secret-1", true, api);
+  await saveSettings(
+    {
+      ...DEFAULT_SETTINGS,
+      mode: "remote",
+      remote: { url: "https://two.example/rpc", rememberPassword: true },
+    },
+    api
+  );
+  assert.equal(api._dump().local.pureptRemotePassword, undefined);
+  assert.equal(api._dump().session.pureptRemotePassword, undefined);
+});
+
+test("Mode 1 .torrent fallback avoids double fetch and falls back to url_scheme on fetch error", async () => {
+  const validTorrent = makeSampleTorrentBytes();
+  let fetchCount = 0;
+  const downloads = [];
+  const api = {
+    ...makeMemoryStorageApi(),
+    tabs: { create: async () => ({ id: 1 }) },
+    downloads: {
+      download: async (opts) => {
+        downloads.push(opts);
+        return 1;
+      },
+    },
+  };
+
+  // Native fails after fetch -> browser_download reuses fetched bytes (fetchCount === 1)
+  const resDownload = await handoffLink({
+    linkUrl: "https://tracker.example.org/download.php?id=99",
+    settings: {
+      ...DEFAULT_SETTINGS,
+      mode: "local",
+      localUseNativeHost: true,
+      localTorrentFallback: "browser_download",
+    },
+    deps: {
+      api,
+      nativeAllowed: true,
+      downloadsAllowed: true,
+      sendNativeMessage: async () => ({ ok: false }),
+      fetchImpl: async () => {
+        fetchCount += 1;
+        return new Response(validTorrent, { status: 200 });
+      },
+    },
+  });
+  assert.equal(resDownload.ok, true);
+  assert.equal(resDownload.method, "browser_download");
+  assert.equal(fetchCount, 1);
+  assert.equal(downloads.length, 1);
+
+  // Fetch throws with localTorrentFallback: "url_scheme" -> falls back to url_scheme_fallback
+  const openedUrls = [];
+  api.tabs.create = async (opts) => {
+    openedUrls.push(opts.url);
+    return { id: 2 };
+  };
+  const resUrlFallback = await handoffLink({
+    linkUrl: "https://tracker.example.org/download.php?id=100",
+    settings: {
+      ...DEFAULT_SETTINGS,
+      mode: "local",
+      localUseNativeHost: true,
+      localTorrentFallback: "url_scheme",
+    },
+    deps: {
+      api,
+      nativeAllowed: true,
+      fetchImpl: async () => {
+        throw new Error("network error");
+      },
+    },
+  });
+  assert.equal(resUrlFallback.ok, true);
+  assert.equal(resUrlFallback.method, "url_scheme_fallback");
+  assert.equal(openedUrls.length, 1);
+});
+
+test("fetchTorrentBytesInBrowser enforces streaming byte cap and timeout abort", async () => {
+  let cancelled = false;
+  const oversizedStream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(MAX_TORRENT_BYTES + 1024));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      fetchTorrentBytesInBrowser("https://tracker.example.org/big.torrent", async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        body: oversizedStream,
+      })),
+    /exceeds/
+  );
+  assert.equal(cancelled, true);
+
+  await assert.rejects(
+    () =>
+      fetchTorrentBytesInBrowser(
+        "https://tracker.example.org/slow.torrent",
+        (_url, opts) =>
+          new Promise((_resolve, reject) => {
+            opts.signal.addEventListener("abort", () => reject(new Error("Aborted")));
+          }),
+        { timeoutMs: 25 }
+      ),
+    /Aborted/
+  );
 });

@@ -7,6 +7,26 @@ import { redactSensitiveText } from "./redactor.js";
 import { hasControlChars } from "./purept-url.js";
 
 const DEFAULT_TIMEOUT_MS = 10000;
+const MAX_SESSION_CACHE_ENTRIES = 32;
+const sessionIdCache = new Map();
+
+export function clearSessionIdCache() {
+  sessionIdCache.clear();
+}
+
+function setCachedSessionId(endpoint, sessionId) {
+  if (!endpoint || !sessionId) {
+    return;
+  }
+  sessionIdCache.delete(endpoint);
+  sessionIdCache.set(endpoint, sessionId);
+  if (sessionIdCache.size > MAX_SESSION_CACHE_ENTRIES) {
+    const oldestKey = sessionIdCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      sessionIdCache.delete(oldestKey);
+    }
+  }
+}
 
 export class PTSafeModeBlockedError extends Error {
   constructor(message) {
@@ -95,7 +115,7 @@ export class TransmissionRpcClient {
     this.password = String(password ?? "");
     this.fetchImpl = fetchImpl || globalThis.fetch.bind(globalThis);
     this.timeoutMs = timeoutMs;
-    this.sessionId = "";
+    this.sessionId = sessionIdCache.get(this.endpoint) || "";
   }
 
   async request(method, args = {}) {
@@ -137,6 +157,7 @@ export class TransmissionRpcClient {
           throw new Error("RPC returned HTTP 409 without X-Transmission-Session-Id");
         }
         this.sessionId = nextSessionId;
+        setCachedSessionId(this.endpoint, nextSessionId);
         retried409 = true;
         continue;
       }
@@ -241,6 +262,7 @@ export class TransmissionRpcClient {
 
     const wanted = new Set(validHashes);
     const args = await this.request("torrent-get", {
+      ids: validHashes,
       fields: ["hashString", "status", "percentDone"],
     });
     const matches = {};

@@ -32,10 +32,12 @@ main() {
     exit 1
   fi
 
+  mkdir -p "${out_dir}"
+  out_dir="$(cd "${out_dir}" && pwd)"
+
   local chrome_zip="${out_dir}/purept-companion-chrome-mv3.zip"
   local safari_stage="${out_dir}/safari-staged"
 
-  mkdir -p "${out_dir}"
   rm -f "${chrome_zip}"
   rm -rf "${safari_stage}"
 

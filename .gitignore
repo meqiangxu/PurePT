@@ -4,3 +4,7 @@
 PurePT.app/
 dist/
 *.xcodeproj
+__pycache__/
+*.pyc
+Extensions/Browser/build/
+Extensions/Browser/dist/

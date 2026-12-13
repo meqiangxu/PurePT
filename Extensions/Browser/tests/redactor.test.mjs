@@ -31,3 +31,22 @@ test("redactSensitiveText redacts Authorization headers, key=value, and JSON sec
   assert.equal(out.includes("pw1"), false);
   assert.equal(out.includes("[REDACTED]"), true);
 });
+
+test("redactSensitiveText redacts raw and percent-encoded purept:// URLs", () => {
+  const raw =
+    "Failed to open purept://add?url=https://tracker.example.org/get.php?passkey=secret99&dir=/dl";
+  const outRaw = redactSensitiveText(raw);
+  assert.equal(outRaw.includes("secret99"), false);
+  assert.equal(outRaw.includes("REDACTED"), true);
+
+  const encoded =
+    "Failed: purept://add?url=https%3A%2F%2Ftracker.example.org%2Fget.php%3Fpasskey%3Dsecret99&dir=%2Fdl";
+  const outEncoded = redactSensitiveText(encoded);
+  assert.equal(outEncoded.includes("secret99"), false);
+  assert.equal(outEncoded.includes("REDACTED"), true);
+
+  const magnetPurept =
+    "purept://add?url=magnet%3A%3Fxt%3Durn%3Abtih%3A0123456789abcdef0123456789abcdef01234567%26tr%3Dhttps%253A%252F%252Ft.example%252Fann%253Fpasskey%253Dsecret99";
+  const outMagnet = redactSensitiveText(magnetPurept);
+  assert.equal(outMagnet.includes("secret99"), false);
+});
