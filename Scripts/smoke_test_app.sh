@@ -285,6 +285,7 @@ validate_resources() {
   local require_appintents="${2:-0}"
   local icon_path="${resources_dir}/AppIcon.icns"
   local xcstrings_path="${resources_dir}/Localizable.xcstrings"
+  local dict_path="${resources_dir}/TrackerErrorDictionary.json"
 
   echo "==> Validating bundle resources and localizations..."
   if [[ -e "${resources_dir}/PurePT_PurePT.bundle" ]]; then
@@ -304,6 +305,16 @@ validate_resources() {
   plutil -convert json -o /dev/null "${xcstrings_path}"
   if ! grep -q '"strings"' "${xcstrings_path}"; then
     err "Localizable.xcstrings does not contain 'strings' catalog entries."
+    return 1
+  fi
+
+  if [[ ! -s "${dict_path}" ]]; then
+    err "Missing or empty TrackerErrorDictionary.json: ${dict_path}"
+    return 1
+  fi
+  plutil -convert json -o /dev/null "${dict_path}"
+  if ! grep -q '"entries"' "${dict_path}"; then
+    err "TrackerErrorDictionary.json does not contain 'entries'."
     return 1
   fi
 

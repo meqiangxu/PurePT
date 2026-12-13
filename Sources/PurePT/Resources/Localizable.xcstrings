@@ -967,6 +967,52 @@
         }
       }
     },
+    "%lld Hardlinked File Detected (×%lld Links)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Hardlinked File Detected (×%lld Links)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se detectó %lld archivo con enlace duro (×%lld enlaces)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到 %lld 个硬链接文件（共 ×%lld 处链接）"
+          }
+        }
+      }
+    },
+    "%lld Hardlinked Files Detected (Up to ×%lld Links)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Hardlinked Files Detected (Up to ×%lld Links)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se detectaron %lld archivos con enlace duro (hasta ×%lld enlaces)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到 %lld 个硬链接文件（最多 ×%lld 处链接）"
+          }
+        }
+      }
+    },
     "%lld Paused": {
       "extractionState": "manual",
       "localizations": {
@@ -1055,6 +1101,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "所选 %lld 个种子处于 H&R 保护中"
+          }
+        }
+      }
+    },
+    "%lld Sibling Torrent Shares This Payload": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Sibling Torrent Shares This Payload"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld torrent relacionado comparte estos archivos"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有 %lld 个其他辅种任务共用此文件"
+          }
+        }
+      }
+    },
+    "%lld Sibling Torrents Share This Payload": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Sibling Torrents Share This Payload"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld torrents relacionados comparten estos archivos"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有 %lld 个其他辅种任务共用此文件"
           }
         }
       }
@@ -1381,6 +1473,29 @@
         }
       }
     },
+    "%lld more sibling torrent(s) affected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld more sibling torrent(s) affected"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld torrent(s) relacionado(s) más afectado(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另有 %lld 个辅种任务受影响"
+          }
+        }
+      }
+    },
     "%lld of %lld files": {
       "extractionState": "manual",
       "localizations": {
@@ -1400,6 +1515,75 @@
           "stringUnit": {
             "state": "translated",
             "value": "共 %lld / %lld 个文件"
+          }
+        }
+      }
+    },
+    "%lld of %lld files hardlinked elsewhere (up to ×%lld links) — safe to cross-seed or keep media library copies.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld of %lld files hardlinked elsewhere (up to ×%lld links) — safe to cross-seed or keep media library copies."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld de %lld archivos tienen enlaces duros en otra ubicación (hasta ×%lld enlaces) — es seguro hacer cross-seed o conservar copias en la biblioteca multimedia."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已检测 %2$lld 个文件中的 %1$lld 个存在硬链接（最多 ×%3$lld 处链接）——可安全辅种或保留媒体库副本。"
+          }
+        }
+      }
+    },
+    "%lld of %lld files hardlinked elsewhere (×%lld links) — safe to cross-seed or keep media library copies.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld of %lld files hardlinked elsewhere (×%lld links) — safe to cross-seed or keep media library copies."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld de %lld archivos tienen enlaces duros en otra ubicación (×%lld enlaces) — es seguro hacer cross-seed o conservar copias en la biblioteca multimedia."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已检测 %2$lld 个文件中的 %1$lld 个存在硬链接（×%3$lld 处链接）——可安全辅种或保留媒体库副本。"
+          }
+        }
+      }
+    },
+    "%lld of %lld inspected file(s) are hardlinked elsewhere (up to ×%lld links).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld of %lld inspected file(s) are hardlinked elsewhere (up to ×%lld links)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld de %lld archivo(s) inspeccionado(s) tienen enlaces duros en otra ubicación (hasta ×%lld enlaces)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已检测 %2$lld 个文件中的 %1$lld 个存在外部硬链接（最多 ×%3$lld 处链接）。"
           }
         }
       }
@@ -3796,6 +3980,29 @@
         }
       }
     },
+    "Apply Preset": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Preset"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aplicar preajuste"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "套用预设"
+          }
+        }
+      }
+    },
     "Apply default rule only to private torrents (private=1)": {
       "extractionState": "manual",
       "localizations": {
@@ -3815,6 +4022,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅对私有种子（private=1）应用默认规则"
+          }
+        }
+      }
+    },
+    "Apply standard NexusPHP, UNIT3D, or Gazelle H&R templates.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply standard NexusPHP, UNIT3D, or Gazelle H&R templates."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aplica plantillas estándar de H&R para NexusPHP, UNIT3D o Gazelle."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一键套用 NexusPHP、UNIT3D 或 Gazelle 常见 H&R 规则模板。"
           }
         }
       }
@@ -3861,6 +4091,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "请在“系统设置 → 登录项”中批准 PurePT 以完成启用登录时启动。"
+          }
+        }
+      }
+    },
+    "Architecture Presets": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Architecture Presets"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preajustes de arquitectura"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "架构预设模板"
           }
         }
       }
@@ -5199,6 +5452,29 @@
         }
       }
     },
+    "Choose Preset...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Preset..."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elegir preajuste..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择预设模板..."
+          }
+        }
+      }
+    },
     "Choose a different directory from the current location.": {
       "extractionState": "manual",
       "localizations": {
@@ -5839,6 +6115,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "舒适"
+          }
+        }
+      }
+    },
+    "Common NexusPHP default: 72 hours seeding OR 1.00 share ratio.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Common NexusPHP default: 72 hours seeding OR 1.00 share ratio."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Predeterminado común de NexusPHP: 72 horas de siembra O ratio de compartición 1.00."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常见 NexusPHP 默认规则：做种满 72 小时或分享率达到 1.00。"
           }
         }
       }
@@ -7476,6 +7775,29 @@
         }
       }
     },
+    "Cross-Seed Collision — Deleting Files Breaks Other Torrents": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cross-Seed Collision — Deleting Files Breaks Other Torrents"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conflicto de cross-seed — Eliminar archivos afectará a otros torrents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "辅种冲突警告 — 删除文件将破坏其他任务"
+          }
+        }
+      }
+    },
     "Current Location": {
       "extractionState": "manual",
       "localizations": {
@@ -8254,6 +8576,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "删除所选服务器配置"
+          }
+        }
+      }
+    },
+    "Deleting local data will erase payload files used by the sibling torrent(s) below. Remove torrent only to keep seeding them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleting local data will erase payload files used by the sibling torrent(s) below. Remove torrent only to keep seeding them."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar los datos locales borrará los archivos usados por los siguientes torrents relacionados. Quita solo el torrent para mantenerlos sembrando."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除本地数据将同时抹除下方辅种任务依赖的文件。请仅移除任务以保留文件。"
           }
         }
       }
@@ -10719,6 +11064,29 @@
         }
       }
     },
+    "Files are hardlinked elsewhere on this volume (such as a media library). Deleting local data unlinks only this torrent's path and leaves other hardlinks intact; disk space is reclaimed only after all links are removed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Files are hardlinked elsewhere on this volume (such as a media library). Deleting local data unlinks only this torrent's path and leaves other hardlinks intact; disk space is reclaimed only after all links are removed."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los archivos tienen enlaces duros en otra ubicación de este volumen (como una biblioteca multimedia). Eliminar los datos locales solo desvincula la ruta de este torrent y deja intactos los demás enlaces duros; el espacio en disco solo se libera cuando se eliminan todos los enlaces."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件在同一卷的其他位置存在硬链接（如媒体库整理目录）。删除本地数据仅会解除当前路径的链接，不会破坏其他硬链接；仅当所有链接均被删除后才会释放磁盘空间。"
+          }
+        }
+      }
+    },
     "Filter by label %@": {
       "extractionState": "manual",
       "localizations": {
@@ -11106,6 +11474,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "从"
+          }
+        }
+      }
+    },
+    "Gazelle Ratio-Only (R 1.00)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gazelle Ratio-Only (R 1.00)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gazelle solo ratio (R 1.00)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gazelle 仅分享率 (R 1.00)"
           }
         }
       }
@@ -11796,6 +12187,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 已禁用 HTTPS，凭据将以未加密方式传输。要保留现有密码还是将其清除？"
+          }
+        }
+      }
+    },
+    "Hardlinked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hardlinked"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enlace duro"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "硬链接"
+          }
+        }
+      }
+    },
+    "Hardlinked regular file (%lld directory entries on this volume)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hardlinked regular file (%lld directory entries on this volume)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archivo regular con enlace duro (%lld entradas de directorio en este volumen)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常规文件硬链接（同一卷上共有 %lld 个目录项）"
           }
         }
       }
@@ -12785,6 +13222,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "刚刚"
+          }
+        }
+      }
+    },
+    "Keep Files (Recommended)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Files (Recommended)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conservar archivos (Recomendado)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留文件（推荐）"
           }
         }
       }
@@ -13801,6 +14261,29 @@
         }
       }
     },
+    "Long-term UNIT3D policy: 336 hours (14 days) OR 1.00 share ratio.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Long-term UNIT3D policy: 336 hours (14 days) OR 1.00 share ratio."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Política UNIT3D a largo plazo: 336 horas (14 días) O ratio de compartición 1.00."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "长保种 UNIT3D 规则：做种满 336 小时（14 天）或分享率达到 1.00。"
+          }
+        }
+      }
+    },
     "Lost connection to %@.": {
       "extractionState": "manual",
       "localizations": {
@@ -14790,6 +15273,29 @@
         }
       }
     },
+    "Music/Gazelle style: clear at 1.00 share ratio without a time cap.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Music/Gazelle style: clear at 1.00 share ratio without a time cap."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estilo música/Gazelle: se cumple al alcanzar un ratio de compartición de 1.00 sin límite de tiempo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gazelle / 音乐站常见规则：不限时，分享率达 1.00 即豁免。"
+          }
+        }
+      }
+    },
     "Name": {
       "extractionState": "manual",
       "localizations": {
@@ -14905,6 +15411,29 @@
         }
       }
     },
+    "Next Step: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Step: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Siguiente paso: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "建议操作：%@"
+          }
+        }
+      }
+    },
     "Next: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -14924,6 +15453,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "下次：%@"
+          }
+        }
+      }
+    },
+    "NexusPHP Standard (72h or R 1.00)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NexusPHP Standard (72h or R 1.00)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NexusPHP estándar (72 h o R 1.00)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NexusPHP 标准 (72 小时或分享率 1.00)"
+          }
+        }
+      }
+    },
+    "NexusPHP Strict (120h or R 1.00)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NexusPHP Strict (120h or R 1.00)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NexusPHP estricto (120 h o R 1.00)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NexusPHP 严格 (120 小时或分享率 1.00)"
           }
         }
       }
@@ -15154,6 +15729,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "未选择日期"
+          }
+        }
+      }
+    },
+    "No external hardlinks detected across %lld local file(s).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No external hardlinks detected across %lld local file(s)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se detectaron enlaces duros externos en %lld archivo(s) local(es)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已检测 %lld 个本地文件，未发现外部硬链接。"
+          }
+        }
+      }
+    },
+    "No external hardlinks detected on the local path — deleting local files removes the sole copy on disk.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No external hardlinks detected on the local path — deleting local files removes the sole copy on disk."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se detectaron enlaces duros externos en la ruta local — eliminar los archivos locales borrará la única copia en disco."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地路径未检测到外部硬链接——删除本地文件将清除磁盘上的唯一副本。"
           }
         }
       }
@@ -16097,6 +16718,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "排序：降序"
+          }
+        }
+      }
+    },
+    "Other torrents on this server reference the same payload path or info hash. Keep local files to preserve cross-seeding.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other torrents on this server reference the same payload path or info hash. Keep local files to preserve cross-seeding."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otros torrents en este servidor apuntan a la misma ruta de archivos o Info Hash. Conserva los archivos locales para mantener el cross-seeding."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此服务器上还有其他任务指向相同的保存路径或 Info Hash，保留本地文件可继续辅种。"
+          }
+        }
+      }
+    },
+    "Overlapping files (%lld)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overlapping files (%lld)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archivos superpuestos (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重叠文件 (%lld)"
           }
         }
       }
@@ -18884,6 +19551,29 @@
         }
       }
     },
+    "Quick Preset": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Preset"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preajuste rápido"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速预设"
+          }
+        }
+      }
+    },
     "Quick Suggestions": {
       "extractionState": "manual",
       "localizations": {
@@ -19436,6 +20126,29 @@
         }
       }
     },
+    "Recommended: keep local files on disk so cross-seeded sibling torrents keep seeding.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recommended: keep local files on disk so cross-seeded sibling torrents keep seeding."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recomendado: conserva los archivos locales en disco para que los torrents relacionados de cross-seed sigan sembrando."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "建议保留本地文件，以免影响其他辅种任务继续做种。"
+          }
+        }
+      }
+    },
     "Refresh": {
       "extractionState": "manual",
       "localizations": {
@@ -19758,6 +20471,29 @@
         }
       }
     },
+    "Remove %lld Only (Keep Files)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove %lld Only (Keep Files)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quitar solo %lld (Conservar archivos)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅移除 %lld 个任务（保留文件）"
+          }
+        }
+      }
+    },
     "Remove %lld Selected Torrents": {
       "extractionState": "manual",
       "localizations": {
@@ -19915,6 +20651,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除所选..."
+          }
+        }
+      }
+    },
+    "Remove Torrent Only (Keep Files)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Torrent Only (Keep Files)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quitar solo el torrent (Conservar archivos)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅移除任务（保留文件）"
           }
         }
       }
@@ -20421,6 +21180,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "必须加密"
+          }
+        }
+      }
+    },
+    "Requires BOTH 72 hours seeding AND 1.00 share ratio to clear.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requires BOTH 72 hours seeding AND 1.00 share ratio to clear."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requiere AMBOS: 72 horas de siembra Y ratio de compartición 1.00 para cumplirse."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需同时满足做种 72 小时且分享率达到 1.00 方可豁免。"
           }
         }
       }
@@ -21065,6 +21847,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "安全防护"
+          }
+        }
+      }
+    },
+    "Same info hash": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Same info hash"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mismo Info Hash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "相同 Info Hash"
+          }
+        }
+      }
+    },
+    "Same save path": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Same save path"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Misma ruta de guardado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "相同保存路径"
           }
         }
       }
@@ -23093,6 +23921,52 @@
         }
       }
     },
+    "Strict Both (72h AND R 1.00)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Strict Both (72h AND R 1.00)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estricto ambos (72 h Y R 1.00)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双重严格 (72 小时且分享率 1.00)"
+          }
+        }
+      }
+    },
+    "Stricter NexusPHP policy: 120 hours (5 days) OR 1.00 share ratio.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stricter NexusPHP policy: 120 hours (5 days) OR 1.00 share ratio."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Política NexusPHP más estricta: 120 horas (5 días) O ratio de compartición 1.00."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "较严格的 NexusPHP 规则：做种满 120 小时（5 天）或分享率达到 1.00。"
+          }
+        }
+      }
+    },
     "Sun": {
       "extractionState": "manual",
       "localizations": {
@@ -24841,6 +25715,75 @@
         }
       }
     },
+    "Typical UNIT3D tracker: 168 hours (7 days) OR 1.00 share ratio.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Typical UNIT3D tracker: 168 hours (7 days) OR 1.00 share ratio."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tracker UNIT3D típico: 168 horas (7 días) O ratio de compartición 1.00."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常见 UNIT3D 站点规则：做种满 168 小时（7 天）或分享率达到 1.00。"
+          }
+        }
+      }
+    },
+    "UNIT3D Standard (7d / 168h or R 1.00)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UNIT3D Standard (7d / 168h or R 1.00)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UNIT3D estándar (7 d / 168 h o R 1.00)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UNIT3D 标准 (7 天 / 168 小时或分享率 1.00)"
+          }
+        }
+      }
+    },
+    "UNIT3D Strict (14d / 336h or R 1.00)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UNIT3D Strict (14d / 336h or R 1.00)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UNIT3D estricto (14 d / 336 h o R 1.00)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UNIT3D 严格 (14 天 / 336 小时或分享率 1.00)"
+          }
+        }
+      }
+    },
     "Unable to query daemon disk space": {
       "extractionState": "manual",
       "localizations": {
@@ -26194,6 +27137,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "警告：%@ 仍处于开启状态。"
+          }
+        }
+      }
+    },
+    "Warning: local payload files are shared with sibling torrents on this server.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warning: local payload files are shared with sibling torrents on this server."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advertencia: los archivos locales se comparten con torrents relacionados en este servidor."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "警告：本地文件正被此服务器上的其他辅种任务共用。"
           }
         }
       }

@@ -510,6 +510,20 @@ SWIFT
   done
 }
 
+bundle_static_resources() {
+  local resources_dir="$1"
+  local dict_src
+  dict_src="${PROJECT_DIR}/Sources/PurePT/Resources/"
+  dict_src+="TrackerErrorDictionary.json"
+
+  if [[ ! -f "${dict_src}" ]]; then
+    err "Missing tracker error dictionary at ${dict_src}"
+    return 1
+  fi
+
+  cp "${dict_src}" "${resources_dir}/TrackerErrorDictionary.json"
+}
+
 resolve_appintents_processor() {
   if [[ -n "${PUREPT_APPINTENTS_PROCESSOR:-}" ]]; then
     if [[ -x "${PUREPT_APPINTENTS_PROCESSOR}" ]]; then
@@ -1194,6 +1208,7 @@ main() {
 
   generate_app_icon "${output_app}/Contents/Resources"
   bundle_localizations "${output_app}/Contents/Resources"
+  bundle_static_resources "${output_app}/Contents/Resources"
   write_info_plist \
     "${output_app}/Contents/Info.plist" \
     "${version}" \

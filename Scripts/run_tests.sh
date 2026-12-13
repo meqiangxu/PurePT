@@ -212,6 +212,10 @@ run_fallback_tests() {
   mkdir -p "${resource_bundle}"
   cp "${PROJECT_DIR}/Sources/PurePT/Resources/Localizable.xcstrings" \
     "${resource_bundle}/Localizable.xcstrings"
+  local dict_src
+  dict_src="${PROJECT_DIR}/Sources/PurePT/Resources/"
+  dict_src+="TrackerErrorDictionary.json"
+  cp "${dict_src}" "${resource_bundle}/TrackerErrorDictionary.json"
 
   cat <<'SWIFT' >"${VERIFY_DIR}/TestMain.swift"
 import Testing

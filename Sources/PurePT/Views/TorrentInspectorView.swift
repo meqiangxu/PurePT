@@ -11,6 +11,17 @@ enum TorrentInspectorPresentation: Sendable {
     return sanitized.isEmpty ? nil : sanitized
   }
 
+  static func overviewErrorDiagnosis(
+    for torrent: Torrent,
+    dictionary: TrackerErrorDictionary = .shared,
+    locale: String = L10n.currentLocale
+  ) -> TrackerErrorDiagnosis? {
+    guard let message = overviewErrorMessage(for: torrent) else {
+      return nil
+    }
+    return dictionary.diagnose(rawError: message, locale: locale)
+  }
+
   static func trackerAnnounceURL(for tracker: TrackerStat) -> String {
     tracker.redactedAnnounceURL
   }
@@ -18,6 +29,17 @@ enum TorrentInspectorPresentation: Sendable {
   static func trackerAnnounceResult(for tracker: TrackerStat) -> String? {
     let sanitized = tracker.redactedLastAnnounceResult
     return sanitized.isEmpty ? nil : sanitized
+  }
+
+  static func trackerErrorDiagnosis(
+    for tracker: TrackerStat,
+    dictionary: TrackerErrorDictionary = .shared,
+    locale: String = L10n.currentLocale
+  ) -> TrackerErrorDiagnosis? {
+    guard !tracker.lastAnnounceSucceeded, let result = trackerAnnounceResult(for: tracker) else {
+      return nil
+    }
+    return dictionary.diagnose(rawError: result, locale: locale)
   }
 }
 
@@ -81,6 +103,13 @@ enum InspectorProbePolicy: Sendable {
   ) -> Bool {
     isInspectorPresented && selectedTab == .files && hasLocalBaseDirectory
   }
+
+  static func shouldInspectHardlinks(
+    isInspectorPresented: Bool,
+    hasLocalBaseDirectory: Bool
+  ) -> Bool {
+    isInspectorPresented && hasLocalBaseDirectory
+  }
 }
 
 struct TorrentInspectorView: View {
@@ -125,6 +154,17 @@ struct TorrentInspectorView: View {
     let fileCompletionSignature: Int
   }
 
+  private struct InspectorHardlinkKey: Equatable {
+    let torrentID: Int
+    let downloadDir: String
+    let profileID: UUID
+    let isLocalProfile: Bool
+    let remotePathMappings: [RemotePathMapping]
+    let isInspectorPresented: Bool
+    let effectiveFileCount: Int
+    let isCompleted: Bool
+  }
+
   @Environment(AppState.self) private var appState
   @Environment(\.colorScheme) private var colorScheme
   @State private var savePathFreeSpace: FreeSpaceResult?
@@ -147,6 +187,11 @@ struct TorrentInspectorView: View {
   @State private var bandwidthDraftTorrent: Torrent?
   @FocusState private var focusedBandwidthField: BandwidthField?
   @State private var existingLocalURLsByNodeID: [String: URL] = [:]
+  @State private var hardlinkCountsByNodeID: [String: Int] = [:]
+  @State private var hardlinkSummary: HardlinkInspectionSummary?
+  @State private var hardlinkSummaryTorrentID: Int?
+  @State private var hardlinkSummaryDownloadDir: String?
+  @State private var hardlinkSummaryProfileID: UUID?
   @State private var fileSearchQuery: String = ""
   @State private var expandedFileDirIDs: Set<String> = []
   @State private var expandedFileDirTorrentID: Int?
@@ -199,6 +244,9 @@ struct TorrentInspectorView: View {
       .background(Color(nsColor: .windowBackgroundColor))
       .task(id: freeSpaceKey(for: torrent)) {
         await loadFreeSpace(for: torrent)
+      }
+      .task(id: hardlinkInspectionKey(for: torrent)) {
+        await loadHardlinkSummary(for: torrent)
       }
       .task(id: limitSyncKey(for: torrent)) {
         syncLimitDrafts(from: torrent)
@@ -338,6 +386,23 @@ struct TorrentInspectorView: View {
                 .background(Capsule().fill(Color.green.opacity(0.14)))
                 .foregroundStyle(.green)
             }
+
+            if let hardlinkSummary, hardlinkSummary.hasHardlinks {
+              Label("Hardlinked", systemImage: "link")
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.teal.opacity(0.16)))
+                .foregroundStyle(.teal)
+                .help(
+                  L10n.format(
+                    "%lld of %lld inspected file(s) are hardlinked elsewhere (up to ×%lld links).",
+                    hardlinkSummary.hardlinkedFileCount,
+                    hardlinkSummary.inspectedFileCount,
+                    hardlinkSummary.maxLinkCount
+                  )
+                )
+            }
           }
         }
 
@@ -384,7 +449,7 @@ struct TorrentInspectorView: View {
   private func overviewTab(for torrent: Torrent) -> some View {
     VStack(alignment: .leading, spacing: 14) {
       if let msg = TorrentInspectorPresentation.overviewErrorMessage(for: torrent) {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
           HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
               .foregroundStyle(.white)
@@ -396,6 +461,23 @@ struct TorrentInspectorView: View {
             .font(.caption)
             .foregroundStyle(.white)
             .textSelection(.enabled)
+
+          if let diagnosis = TorrentInspectorPresentation.overviewErrorDiagnosis(for: torrent) {
+            VStack(alignment: .leading, spacing: 3) {
+              Text(diagnosis.title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+              Text(diagnosis.explanation)
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.92))
+              Text(L10n.format("Next Step: %@", diagnosis.action))
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.white)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.18)))
+          }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -507,6 +589,10 @@ struct TorrentInspectorView: View {
 
         if let space = savePathFreeSpace {
           savePathFreeSpaceRow(space: space, torrent: torrent)
+        }
+
+        if let hardlinkSummary, hardlinkSummary.availability == .inspected {
+          hardlinkOverviewRow(summary: hardlinkSummary)
         }
       }
       .padding(10)
@@ -706,17 +792,35 @@ struct TorrentInspectorView: View {
             if let announceResult = TorrentInspectorPresentation.trackerAnnounceResult(
               for: tracker
             ) {
-              HStack(alignment: .top, spacing: 5) {
-                Image(
-                  systemName: tracker.lastAnnounceSucceeded
-                    ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
-                )
-                .font(.caption)
-                .foregroundStyle(tracker.lastAnnounceSucceeded ? Color.green : Color.red)
-                Text(announceResult)
+              VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 5) {
+                  Image(
+                    systemName: tracker.lastAnnounceSucceeded
+                      ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                  )
                   .font(.caption)
-                  .foregroundStyle(tracker.lastAnnounceSucceeded ? Color.secondary : Color.red)
-                  .textSelection(.enabled)
+                  .foregroundStyle(tracker.lastAnnounceSucceeded ? Color.green : Color.red)
+                  Text(announceResult)
+                    .font(.caption)
+                    .foregroundStyle(tracker.lastAnnounceSucceeded ? Color.secondary : Color.red)
+                    .textSelection(.enabled)
+                }
+
+                if let diagnosis = TorrentInspectorPresentation.trackerErrorDiagnosis(for: tracker)
+                {
+                  VStack(alignment: .leading, spacing: 2) {
+                    Text(diagnosis.title)
+                      .font(.caption.weight(.semibold))
+                      .foregroundStyle(.primary)
+                    Text(diagnosis.explanation)
+                      .font(.caption2)
+                      .foregroundStyle(.secondary)
+                    Text(L10n.format("Next Step: %@", diagnosis.action))
+                      .font(.caption2.weight(.medium))
+                      .foregroundStyle(.primary)
+                  }
+                  .padding(.top, 2)
+                }
               }
               .padding(7)
               .frame(maxWidth: .infinity, alignment: .leading)
@@ -962,6 +1066,7 @@ struct TorrentInspectorView: View {
                 isExpanded: effectiveExpandedIDs.contains(row.node.id),
                 isFilterActive: isFiltering,
                 localURL: existingLocalURLsByNodeID[row.node.id],
+                hardlinkCount: hardlinkCountsByNodeID[row.node.id],
                 isIINAInstalled: appState.isIINAInstalled,
                 onToggleExpand: {
                   guard !isFiltering else { return }
@@ -1087,12 +1192,14 @@ struct TorrentInspectorView: View {
     else {
       if appState.selectedInspectorTab != .files || baseDirectory == nil {
         existingLocalURLsByNodeID = [:]
+        hardlinkCountsByNodeID = [:]
       }
       return
     }
 
     let resolved = await Task.detached(priority: .utility) {
-      var result: [String: URL] = [:]
+      var urls: [String: URL] = [:]
+      var linkCounts: [String: Int] = [:]
       let fileManager = FileManager.default
 
       func visit(_ nodes: [InspectorFileTreeNode]) {
@@ -1103,7 +1210,7 @@ struct TorrentInspectorView: View {
               node.relativePath,
               within: baseDirectory
             ), fileManager.fileExists(atPath: url.path) {
-              result[node.id] = url
+              urls[node.id] = url
             }
             visit(node.children)
           } else if node.isCompleted,
@@ -1113,17 +1220,21 @@ struct TorrentInspectorView: View {
             ),
             fileManager.fileExists(atPath: url.path)
           {
-            result[node.id] = url
+            urls[node.id] = url
+            if let links = HardlinkDetector.regularFileLinkCount(atPath: url.path), links > 1 {
+              linkCounts[node.id] = links
+            }
           }
         }
       }
 
       visit(treeNodes)
-      return result
+      return (urls: urls, linkCounts: linkCounts)
     }.value
 
     guard !Task.isCancelled else { return }
-    existingLocalURLsByNodeID = resolved
+    existingLocalURLsByNodeID = resolved.urls
+    hardlinkCountsByNodeID = resolved.linkCounts
   }
 
   // MARK: - Peers Tab
@@ -2568,6 +2679,99 @@ struct TorrentInspectorView: View {
     }
   }
 
+  @ViewBuilder
+  private func hardlinkOverviewRow(summary: HardlinkInspectionSummary) -> some View {
+    HStack(alignment: .top, spacing: 6) {
+      Image(systemName: summary.hasHardlinks ? "link.circle.fill" : "doc.on.doc")
+        .font(.caption)
+        .foregroundStyle(summary.hasHardlinks ? .teal : .secondary)
+      if summary.hasHardlinks {
+        let key =
+          summary.hardlinkedFileCount == 1
+          ? "%lld of %lld files hardlinked elsewhere (×%lld links) — safe to cross-seed or keep "
+            + "media library copies."
+          : "%lld of %lld files hardlinked elsewhere (up to ×%lld links) — safe to cross-seed or "
+            + "keep media library copies."
+        Text(
+          L10n.format(
+            key,
+            summary.hardlinkedFileCount,
+            summary.inspectedFileCount,
+            summary.maxLinkCount
+          )
+        )
+        .font(.caption2)
+        .foregroundStyle(.teal)
+      } else {
+        Text(
+          L10n.format(
+            "No external hardlinks detected across %lld local file(s).",
+            summary.inspectedFileCount
+          )
+        )
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+      }
+    }
+    .padding(.top, 2)
+  }
+
+  private func hardlinkInspectionKey(for torrent: Torrent) -> InspectorHardlinkKey {
+    let effectiveFileCount: Int
+    if !torrent.files.isEmpty {
+      effectiveFileCount = torrent.files.count
+    } else if appState.selectedTorrentFilesID == torrent.id,
+      appState.selectedTorrentFilesIdentityKey == torrent.stableIdentityKey
+    {
+      effectiveFileCount = appState.selectedTorrentFiles.count
+    } else {
+      effectiveFileCount = 0
+    }
+    return InspectorHardlinkKey(
+      torrentID: torrent.id,
+      downloadDir: torrent.downloadDir,
+      profileID: appState.selectedProfileID,
+      isLocalProfile: appState.selectedProfile.isLocal,
+      remotePathMappings: appState.selectedProfile.remotePathMappings,
+      isInspectorPresented: appState.isInspectorPresented,
+      effectiveFileCount: effectiveFileCount,
+      isCompleted: torrent.leftUntilDone == 0
+    )
+  }
+
+  private func loadHardlinkSummary(for torrent: Torrent) async {
+    let profileID = appState.selectedProfileID
+    if hardlinkSummaryTorrentID != torrent.id
+      || hardlinkSummaryDownloadDir != torrent.downloadDir
+      || hardlinkSummaryProfileID != profileID
+    {
+      hardlinkSummary = nil
+      hardlinkSummaryTorrentID = nil
+      hardlinkSummaryDownloadDir = nil
+      hardlinkSummaryProfileID = nil
+    }
+
+    let hasBaseDir = appState.resolveLocalBaseDirectory(for: torrent) != nil
+    guard
+      InspectorProbePolicy.shouldInspectHardlinks(
+        isInspectorPresented: appState.isInspectorPresented,
+        hasLocalBaseDirectory: hasBaseDir
+      )
+    else {
+      hardlinkSummary = nil
+      hardlinkSummaryTorrentID = nil
+      hardlinkSummaryDownloadDir = nil
+      hardlinkSummaryProfileID = nil
+      return
+    }
+    let summary = await appState.inspectHardlinks(for: torrent)
+    guard !Task.isCancelled else { return }
+    hardlinkSummary = summary
+    hardlinkSummaryTorrentID = torrent.id
+    hardlinkSummaryDownloadDir = torrent.downloadDir
+    hardlinkSummaryProfileID = profileID
+  }
+
   private func freeSpaceKey(for torrent: Torrent) -> InspectorFreeSpaceKey {
     InspectorFreeSpaceKey(
       profileID: appState.selectedProfileID,
@@ -2730,6 +2934,7 @@ private struct InspectorFileRowView: View {
   let isExpanded: Bool
   let isFilterActive: Bool
   let localURL: URL?
+  let hardlinkCount: Int?
   let isIINAInstalled: Bool
   let onToggleExpand: () -> Void
   let onToggleWanted: () -> Void
@@ -2797,6 +3002,25 @@ private struct InspectorFileRowView: View {
           .help(node.name)
 
         Spacer(minLength: 4)
+
+        if let hardlinkCount, hardlinkCount > 1 {
+          HStack(spacing: 2) {
+            Image(systemName: "link")
+              .font(.system(size: 8.5, weight: .semibold))
+            Text("×\(hardlinkCount)")
+              .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+          }
+          .foregroundStyle(.teal)
+          .padding(.horizontal, 5)
+          .padding(.vertical, 1.5)
+          .background(Capsule().fill(Color.teal.opacity(0.14)))
+          .help(
+            L10n.format(
+              "Hardlinked regular file (%lld directory entries on this volume)",
+              hardlinkCount
+            )
+          )
+        }
 
         if isHovered, let localURL {
           hoverQuickActions(for: localURL)

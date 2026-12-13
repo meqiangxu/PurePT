@@ -21,7 +21,8 @@ let package = Package(
       ],
       path: "Sources/PurePT",
       resources: [
-        .copy("Resources/Localizable.xcstrings")
+        .copy("Resources/Localizable.xcstrings"),
+        .copy("Resources/TrackerErrorDictionary.json"),
       ]
     ),
     .testTarget(

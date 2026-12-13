@@ -9,6 +9,17 @@ enum TorrentRowPresentation: Sendable {
     let sanitized = SensitiveTextRedactor.redactSensitiveText(message)
     return "\(torrent.errorCategoryLabel): \(sanitized)"
   }
+
+  static func errorDiagnosis(
+    for torrent: Torrent,
+    dictionary: TrackerErrorDictionary = .shared,
+    locale: String = L10n.currentLocale
+  ) -> TrackerErrorDiagnosis? {
+    guard torrent.hasError, let message = torrent.displayErrorMessage else {
+      return nil
+    }
+    return dictionary.diagnose(rawError: message, locale: locale)
+  }
 }
 
 struct CapsuleProgressFillShape: Shape {
@@ -253,35 +264,50 @@ struct TorrentRowView: View, Equatable {
 
       // High-visibility inline Tracker Error Banner
       if let bannerText = TorrentRowPresentation.errorBannerText(for: torrent) {
-        HStack(alignment: .center, spacing: 7) {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .font(.system(size: isCompact ? 10.5 : 11.5, weight: .semibold))
-            .foregroundStyle(.white)
+        let diagnosis = TorrentRowPresentation.errorDiagnosis(for: torrent)
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(alignment: .center, spacing: 7) {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .font(.system(size: isCompact ? 10.5 : 11.5, weight: .semibold))
+              .foregroundStyle(.white)
 
-          Text(bannerText)
-            .font(.system(size: isCompact ? 10.5 : 11.5, weight: .medium))
-            .foregroundStyle(.white)
-            .lineLimit(isCompact ? 1 : 2)
-            .textSelection(.enabled)
+            Text(bannerText)
+              .font(.system(size: isCompact ? 10.5 : 11.5, weight: .medium))
+              .foregroundStyle(.white)
+              .lineLimit(isCompact ? 1 : 2)
+              .textSelection(.enabled)
 
-          Spacer(minLength: 6)
+            Spacer(minLength: 6)
 
-          Button(action: onReannounce) {
-            HStack(spacing: 3) {
-              Image(systemName: "arrow.clockwise")
-                .font(.system(size: 10, weight: .bold))
-              Text("Retry")
-                .font(.system(size: 10.5, weight: .semibold))
+            Button(action: onReannounce) {
+              HStack(spacing: 3) {
+                Image(systemName: "arrow.clockwise")
+                  .font(.system(size: 10, weight: .bold))
+                Text("Retry")
+                  .font(.system(size: 10.5, weight: .semibold))
+              }
+              .padding(.horizontal, 7)
+              .padding(.vertical, isCompact ? 2 : 2.5)
+              .background(Capsule().fill(Color.white.opacity(0.2)))
+              .foregroundStyle(.white)
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, isCompact ? 2 : 2.5)
-            .background(Capsule().fill(Color.white.opacity(0.2)))
-            .foregroundStyle(.white)
+            .buttonStyle(.plain)
+            .help("Reannounce to tracker now")
+            .accessibilityLabel(L10n.string("Retry"))
+            .accessibilityHint(L10n.string("Reannounce to tracker now"))
           }
-          .buttonStyle(.plain)
-          .help("Reannounce to tracker now")
-          .accessibilityLabel(L10n.string("Retry"))
-          .accessibilityHint(L10n.string("Reannounce to tracker now"))
+
+          if !isCompact, let diagnosis {
+            HStack(alignment: .top, spacing: 5) {
+              Image(systemName: "lightbulb.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(.white.opacity(0.9))
+              Text("\(diagnosis.title) — \(diagnosis.action)")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(2)
+            }
+          }
         }
         .padding(.horizontal, isCompact ? 8 : 10)
         .padding(.vertical, isCompact ? 4 : 6)
@@ -293,6 +319,7 @@ struct TorrentRowView: View, Equatable {
           RoundedRectangle(cornerRadius: isCompact ? 6 : 8, style: .continuous)
             .strokeBorder(ThemePalette.criticalBannerBorder(for: colorScheme), lineWidth: 0.75)
         )
+        .help(diagnosis.map { "\($0.title): \($0.explanation)\n\($0.action)" } ?? bannerText)
         .padding(.top, isCompact ? 1 : 2)
       }
     }

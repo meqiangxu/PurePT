@@ -7,22 +7,35 @@ enum TorrentTableCellPresentation {
     torrent.hasError || torrent.hasTrackerAnnounceError
   }
 
-  static func errorTooltip(for torrent: Torrent) -> String? {
+  static func errorTooltip(
+    for torrent: Torrent,
+    dictionary: TrackerErrorDictionary = .shared,
+    locale: String = L10n.currentLocale
+  ) -> String? {
+    let baseMessage: String
+    let diagnosisSource: String
     if torrent.hasError, let message = torrent.displayErrorMessage {
       let sanitized = SensitiveTextRedactor.redactSensitiveText(message)
-      return "\(torrent.errorCategoryLabel): \(sanitized)"
-    }
-    if let failingTracker = torrent.trackerStats.first(where: {
+      baseMessage = "\(torrent.errorCategoryLabel): \(sanitized)"
+      diagnosisSource = message
+    } else if let failingTracker = torrent.trackerStats.first(where: {
       $0.hasAnnounced && !$0.lastAnnounceSucceeded
     }) {
       let host = failingTracker.displayHost
       let result = failingTracker.redactedLastAnnounceResult
-      if !result.isEmpty {
-        return "\(host): \(result)"
+      guard !result.isEmpty else {
+        return L10n.format("Tracker announce failed (%@)", host)
       }
-      return L10n.format("Tracker announce failed (%@)", host)
+      baseMessage = "\(host): \(result)"
+      diagnosisSource = result
+    } else {
+      return nil
     }
-    return nil
+
+    if let diagnosis = dictionary.diagnose(rawError: diagnosisSource, locale: locale) {
+      return "\(baseMessage)\n\(diagnosis.title): \(diagnosis.action)"
+    }
+    return baseMessage
   }
 
   static func statusLabel(for torrent: Torrent) -> String {
