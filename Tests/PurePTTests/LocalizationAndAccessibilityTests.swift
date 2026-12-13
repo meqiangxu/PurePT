@@ -148,6 +148,41 @@ struct LocalizationAndAccessibilityTests {
     #expect(discovered?.standardizedFileURL == catalogFile.standardizedFileURL)
   }
 
+  @Test("L10n.catalogURL locates Contents/Resources/Localizable.xcstrings in .app bundle")
+  func catalogURLFindsDirectAppBundleResourceWithoutSwiftPMBundle() throws {
+    let tempRoot = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-app-layout-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+    let appDir = tempRoot.appendingPathComponent("PurePT.app")
+    let macosDir = appDir.appendingPathComponent("Contents/MacOS")
+    let resourcesDir = appDir.appendingPathComponent("Contents/Resources")
+    try FileManager.default.createDirectory(at: macosDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: resourcesDir, withIntermediateDirectories: true)
+
+    let plistXML = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" \
+      "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+      <plist version="1.0"><dict>
+        <key>CFBundleIdentifier</key><string>com.purept.app.test</string>
+        <key>CFBundleExecutable</key><string>PurePT</string>
+        <key>CFBundlePackageType</key><string>APPL</string>
+      </dict></plist>
+      """
+    try plistXML.write(
+      to: appDir.appendingPathComponent("Contents/Info.plist"),
+      atomically: true,
+      encoding: .utf8
+    )
+    let catalogFile = resourcesDir.appendingPathComponent("Localizable.xcstrings")
+    try "{}".write(to: catalogFile, atomically: true, encoding: .utf8)
+
+    let fakeAppBundle = try #require(Bundle(url: appDir))
+    let discovered = L10n.catalogURL(mainBundle: fakeAppBundle, bundles: [])
+    #expect(discovered?.standardizedFileURL == catalogFile.standardizedFileURL)
+  }
+
   @Test("MotionPolicy disables animations and slide transitions when reduceMotion is true")
   func motionPolicyReduceMotion() {
     #expect(MotionPolicy.toastAnimation(reduceMotion: true) == nil)

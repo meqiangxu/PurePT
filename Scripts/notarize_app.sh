@@ -16,6 +16,22 @@ err() {
   echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: $*" >&2
 }
 
+strip_trailing_slashes() {
+  local path="$1"
+  while [[ "${path}" != "/" && "${path}" == */ ]]; do
+    path="${path%/}"
+  done
+  printf '%s\n' "${path}"
+}
+
+validate_notary_env() {
+  if [[ -n "${APPLE_NOTARY_KEY_PATH:-}" \
+    && ! -f "${APPLE_NOTARY_KEY_PATH}" ]]; then
+    err "APPLE_NOTARY_KEY_PATH does not exist: ${APPLE_NOTARY_KEY_PATH}"
+    return 1
+  fi
+}
+
 usage() {
   cat <<EOF
 Usage: $0 [--require] <path-to-app-or-dmg>
@@ -110,7 +126,7 @@ notarize_app_bundle() {
   local submit_zip="${TEMP_WORK_DIR}/PurePT-notary.zip"
 
   echo "==> Archiving ${app_path} for notarization..."
-  ditto -c -k --keepParent "${app_path}" "${submit_zip}"
+  ditto -c -k --sequesterRsrc --keepParent "${app_path}" "${submit_zip}"
 
   echo "==> Submitting app bundle to Apple notary service..."
   submit_and_wait "${submit_zip}"
@@ -171,10 +187,14 @@ main() {
     exit 2
   fi
 
+  target_path="$(strip_trailing_slashes "${target_path}")"
+
   if [[ ! -e "${target_path}" ]]; then
     err "Target does not exist: ${target_path}"
     exit 1
   fi
+
+  validate_notary_env
 
   if ! has_api_key_credentials \
     && ! has_apple_id_credentials \

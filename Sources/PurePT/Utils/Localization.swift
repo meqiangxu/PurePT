@@ -366,9 +366,6 @@ enum L10n: Sendable {
     }
 
     for bundle in bundles {
-      if let url = bundle.url(forResource: "Localizable", withExtension: "xcstrings") {
-        return url
-      }
       if let resourceURL = bundle.resourceURL {
         candidateRoots.append(resourceURL.appendingPathComponent(resourceBundleName))
       }
@@ -394,6 +391,12 @@ enum L10n: Sendable {
       if let nestedBundle = Bundle(url: root),
         let url = nestedBundle.url(forResource: "Localizable", withExtension: "xcstrings")
       {
+        return url
+      }
+    }
+
+    for bundle in bundles {
+      if let url = bundle.url(forResource: "Localizable", withExtension: "xcstrings") {
         return url
       }
     }

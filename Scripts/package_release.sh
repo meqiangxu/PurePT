@@ -18,6 +18,14 @@ err() {
   echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: $*" >&2
 }
 
+strip_trailing_slashes() {
+  local path="$1"
+  while [[ "${path}" != "/" && "${path}" == */ ]]; do
+    path="${path%/}"
+  done
+  printf '%s\n' "${path}"
+}
+
 usage() {
   cat <<EOF
 Usage: $0 --app <path> --version <semver> [options]
@@ -154,6 +162,8 @@ main() {
     exit 2
   fi
 
+  app_path="$(strip_trailing_slashes "${app_path}")"
+
   if [[ ! -d "${app_path}" || "${app_path}" != *.app ]]; then
     err "App bundle not found: ${app_path}"
     exit 1
@@ -163,7 +173,7 @@ main() {
   mkdir -p "${output_dir}"
 
   if [[ "${notarize}" -eq 1 ]]; then
-    "${SCRIPT_DIR}/notarize_app.sh" "${app_path}"
+    "${SCRIPT_DIR}/notarize_app.sh" --require "${app_path}"
   fi
 
   local zip_name="PurePT-${version}-macOS.zip"
@@ -176,7 +186,7 @@ main() {
   sign_dmg_if_configured "${dmg_path}" "${sign_identity}"
 
   if [[ "${notarize}" -eq 1 ]]; then
-    "${SCRIPT_DIR}/notarize_app.sh" "${dmg_path}"
+    "${SCRIPT_DIR}/notarize_app.sh" --require "${dmg_path}"
   fi
 
   write_checksums "${output_dir}" "${dmg_name}" "${zip_name}"
