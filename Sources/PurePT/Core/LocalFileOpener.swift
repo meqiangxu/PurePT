@@ -25,25 +25,61 @@ enum LocalFileOpenError: LocalizedError, Equatable, Sendable {
 protocol LocalFileOpening: AnyObject {
   var isIINAInstalled: Bool { get }
   func iinaApplicationURL() -> URL?
-  func openWithDefaultApp(_ fileURL: URL) -> Result<Void, LocalFileOpenError>
+  func openWithDefaultApp(_ fileURL: URL) async -> Result<Void, LocalFileOpenError>
   func openInIINA(_ fileURL: URL) async -> Result<Void, LocalFileOpenError>
-  func revealInFinder(_ url: URL) -> Result<Void, LocalFileOpenError>
+  func revealInFinder(_ url: URL) async -> Result<Void, LocalFileOpenError>
 }
 
 @MainActor
 final class SystemLocalFileOpener: LocalFileOpening {
   static let iinaBundleIdentifier = "com.colliderli.iina"
+  static let iinaCacheTTL: TimeInterval = 60
+
+  private let nowProvider: () -> Date
+  private let urlResolver: () -> URL?
+  private var cachedIINAURL: URL?
+  private var iinaCacheTimestamp: Date?
+
+  init(
+    nowProvider: @escaping () -> Date = Date.init,
+    urlResolver: @escaping () -> URL? = {
+      NSWorkspace.shared.urlForApplication(withBundleIdentifier: iinaBundleIdentifier)
+    }
+  ) {
+    self.nowProvider = nowProvider
+    self.urlResolver = urlResolver
+  }
 
   var isIINAInstalled: Bool {
     iinaApplicationURL() != nil
   }
 
-  func iinaApplicationURL() -> URL? {
-    NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.iinaBundleIdentifier)
+  func invalidateIINACache() {
+    cachedIINAURL = nil
+    iinaCacheTimestamp = nil
   }
 
-  func openWithDefaultApp(_ fileURL: URL) -> Result<Void, LocalFileOpenError> {
-    guard FileManager.default.fileExists(atPath: fileURL.path) else {
+  func iinaApplicationURL() -> URL? {
+    let now = nowProvider()
+    if let timestamp = iinaCacheTimestamp,
+      now.timeIntervalSince(timestamp) < Self.iinaCacheTTL
+    {
+      return cachedIINAURL
+    }
+    let resolved = urlResolver()
+    cachedIINAURL = resolved
+    iinaCacheTimestamp = now
+    return resolved
+  }
+
+  private static func fileExistsOffMainActor(_ path: String) async -> Bool {
+    await Task.detached(priority: .userInitiated) {
+      FileManager.default.fileExists(atPath: path)
+    }.value
+  }
+
+  func openWithDefaultApp(_ fileURL: URL) async -> Result<Void, LocalFileOpenError> {
+    guard await Self.fileExistsOffMainActor(fileURL.path) else {
       return .failure(.fileNotFound(fileURL.lastPathComponent))
     }
     if NSWorkspace.shared.open(fileURL) {
@@ -53,7 +89,7 @@ final class SystemLocalFileOpener: LocalFileOpening {
   }
 
   func openInIINA(_ fileURL: URL) async -> Result<Void, LocalFileOpenError> {
-    guard FileManager.default.fileExists(atPath: fileURL.path) else {
+    guard await Self.fileExistsOffMainActor(fileURL.path) else {
       return .failure(.fileNotFound(fileURL.lastPathComponent))
     }
     guard let iinaURL = iinaApplicationURL() else {
@@ -71,8 +107,8 @@ final class SystemLocalFileOpener: LocalFileOpening {
     }
   }
 
-  func revealInFinder(_ url: URL) -> Result<Void, LocalFileOpenError> {
-    guard FileManager.default.fileExists(atPath: url.path) else {
+  func revealInFinder(_ url: URL) async -> Result<Void, LocalFileOpenError> {
+    guard await Self.fileExistsOffMainActor(url.path) else {
       return .failure(.fileNotFound(url.lastPathComponent))
     }
     NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -92,7 +128,7 @@ final class NoopLocalFileOpener: LocalFileOpening {
     isIINAInstalled ? URL(fileURLWithPath: "/Applications/IINA.app") : nil
   }
 
-  func openWithDefaultApp(_ fileURL: URL) -> Result<Void, LocalFileOpenError> {
+  func openWithDefaultApp(_ fileURL: URL) async -> Result<Void, LocalFileOpenError> {
     .success(())
   }
 
@@ -100,7 +136,7 @@ final class NoopLocalFileOpener: LocalFileOpening {
     isIINAInstalled ? .success(()) : .failure(.iinaNotInstalled)
   }
 
-  func revealInFinder(_ url: URL) -> Result<Void, LocalFileOpenError> {
+  func revealInFinder(_ url: URL) async -> Result<Void, LocalFileOpenError> {
     .success(())
   }
 }

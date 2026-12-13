@@ -32,7 +32,8 @@ struct StringCatalog: Codable, Equatable, Sendable {
     guard let entry = strings[key], let localizations = entry.localizations else {
       return nil
     }
-    let normalized = L10n.normalizeLocale(locale)
+    let normalized =
+      (locale == "en" || locale == "zh-Hans") ? locale : L10n.normalizeLocale(locale)
     if let value = localizations[normalized]?.stringUnit?.value {
       return value
     }
@@ -134,34 +135,7 @@ struct StringCatalog: Codable, Equatable, Sendable {
   }
 }
 
-private final class CatalogCache: @unchecked Sendable {
-  private static let logger = Logger(subsystem: "PurePT", category: "Localization")
-
-  private let lock = NSLock()
-  private var loaded = false
-  private var catalog: StringCatalog?
-
-  func getCatalog() -> StringCatalog? {
-    lock.lock()
-    defer { lock.unlock() }
-    if loaded {
-      return catalog
-    }
-    loaded = true
-    if let url = L10n.catalogURL() {
-      do {
-        catalog = try StringCatalog.load(from: url)
-      } catch {
-        let path = url.path
-        let detail = error.localizedDescription
-        Self.logger.error(
-          "Failed to load StringCatalog at \(path, privacy: .public): \(detail, privacy: .public)"
-        )
-      }
-    }
-    return catalog
-  }
-}
+private final class CatalogBundleMarker {}
 
 /// Thread-safe runtime state for in-app language overrides and locale resolution.
 final class LocalizationRuntime: @unchecked Sendable {
@@ -188,7 +162,7 @@ final class LocalizationRuntime: @unchecked Sendable {
   func resolvedLocale(
     explicitLocale: String? = nil,
     isLocalizedAppBundle: Bool = L10n.isRunningInLocalizedAppBundle,
-    preferredLocalizations: [String] = Bundle.main.preferredLocalizations
+    preferredLocalizations: [String] = L10n.cachedPreferredLocalizations
   ) -> String {
     if let explicitLocale {
       return L10n.normalizeLocale(explicitLocale)
@@ -207,10 +181,79 @@ final class LocalizationRuntime: @unchecked Sendable {
     locale: String? = nil,
     catalog: StringCatalog? = L10n.cachedCatalog(),
     isLocalizedAppBundle: Bool = L10n.isRunningInLocalizedAppBundle,
-    preferredLocalizations: [String] = Bundle.main.preferredLocalizations,
+    preferredLocalizations: [String] = L10n.cachedPreferredLocalizations,
     bundleLookup: ((String) -> String?)? = nil
   ) -> String {
-    let activeOverride = overrideLocale
+    let activeOverride = locale == nil ? overrideLocale : nil
+    return lookupString(
+      key,
+      locale: locale,
+      activeOverride: activeOverride,
+      catalog: catalog,
+      isLocalizedAppBundle: isLocalizedAppBundle,
+      preferredLocalizations: preferredLocalizations,
+      bundleLookup: bundleLookup
+    )
+  }
+
+  func format(
+    _ key: String,
+    locale: String? = nil,
+    catalog: StringCatalog? = L10n.cachedCatalog(),
+    isLocalizedAppBundle: Bool = L10n.isRunningInLocalizedAppBundle,
+    preferredLocalizations: [String] = L10n.cachedPreferredLocalizations,
+    arguments: [CVarArg]
+  ) -> String {
+    let activeOverride = locale == nil ? overrideLocale : nil
+    let targetLocale = Self.resolveTargetLocale(
+      explicitLocale: locale,
+      activeOverride: activeOverride,
+      isLocalizedAppBundle: isLocalizedAppBundle,
+      preferredLocalizations: preferredLocalizations
+    )
+    let template = lookupString(
+      key,
+      locale: locale,
+      activeOverride: activeOverride,
+      catalog: catalog,
+      isLocalizedAppBundle: isLocalizedAppBundle,
+      preferredLocalizations: preferredLocalizations,
+      bundleLookup: nil
+    )
+    return String(
+      format: template,
+      locale: L10n.locale(for: targetLocale),
+      arguments: arguments
+    )
+  }
+
+  private static func resolveTargetLocale(
+    explicitLocale: String?,
+    activeOverride: String?,
+    isLocalizedAppBundle: Bool,
+    preferredLocalizations: [String]
+  ) -> String {
+    if let explicitLocale {
+      return L10n.normalizeLocale(explicitLocale)
+    }
+    if let activeOverride {
+      return L10n.normalizeLocale(activeOverride)
+    }
+    if isLocalizedAppBundle, let preferred = preferredLocalizations.first {
+      return L10n.normalizeLocale(preferred)
+    }
+    return "en"
+  }
+
+  private func lookupString(
+    _ key: String,
+    locale: String?,
+    activeOverride: String?,
+    catalog: StringCatalog?,
+    isLocalizedAppBundle: Bool,
+    preferredLocalizations: [String],
+    bundleLookup: ((String) -> String?)?
+  ) -> String {
     if locale == nil && activeOverride == nil && isLocalizedAppBundle {
       if let bundleLookup {
         if let localized = bundleLookup(key) {
@@ -225,48 +268,17 @@ final class LocalizationRuntime: @unchecked Sendable {
       }
     }
 
-    let targetLocale: String
-    if let locale {
-      targetLocale = L10n.normalizeLocale(locale)
-    } else if let activeOverride {
-      targetLocale = L10n.normalizeLocale(activeOverride)
-    } else if isLocalizedAppBundle, let preferred = preferredLocalizations.first {
-      targetLocale = L10n.normalizeLocale(preferred)
-    } else {
-      targetLocale = "en"
-    }
+    let targetLocale = Self.resolveTargetLocale(
+      explicitLocale: locale,
+      activeOverride: activeOverride,
+      isLocalizedAppBundle: isLocalizedAppBundle,
+      preferredLocalizations: preferredLocalizations
+    )
 
     if let value = catalog?.localizedString(forKey: key, locale: targetLocale) {
       return value
     }
     return key
-  }
-
-  func format(
-    _ key: String,
-    locale: String? = nil,
-    catalog: StringCatalog? = L10n.cachedCatalog(),
-    isLocalizedAppBundle: Bool = L10n.isRunningInLocalizedAppBundle,
-    preferredLocalizations: [String] = Bundle.main.preferredLocalizations,
-    arguments: [CVarArg]
-  ) -> String {
-    let targetLocale = resolvedLocale(
-      explicitLocale: locale,
-      isLocalizedAppBundle: isLocalizedAppBundle,
-      preferredLocalizations: preferredLocalizations
-    )
-    let template = string(
-      key,
-      locale: locale,
-      catalog: catalog,
-      isLocalizedAppBundle: isLocalizedAppBundle,
-      preferredLocalizations: preferredLocalizations
-    )
-    return String(
-      format: template,
-      locale: Locale(identifier: targetLocale),
-      arguments: arguments
-    )
   }
 }
 
@@ -274,7 +286,10 @@ final class LocalizationRuntime: @unchecked Sendable {
 enum L10n: Sendable {
   static let supportedLocales = ["en", "zh-Hans"]
 
-  private static let cache = CatalogCache()
+  private static let logger = Logger(subsystem: "PurePT", category: "Localization")
+  private static let enLocale = Locale(identifier: "en")
+  private static let zhHansLocale = Locale(identifier: "zh-Hans")
+  private static let loadedCatalog: StringCatalog? = loadCatalogOnce()
   private static let runtime = LocalizationRuntime()
 
   static var languageMode: AppLanguageMode {
@@ -287,6 +302,9 @@ enum L10n: Sendable {
 
   /// Normalizes locale identifiers to English or Simplified Chinese.
   static func normalizeLocale(_ identifier: String) -> String {
+    if identifier == "en" || identifier == "zh-Hans" {
+      return identifier
+    }
     let lowered = identifier.lowercased().replacingOccurrences(of: "_", with: "-")
     if lowered.hasPrefix("zh-hans") || lowered == "zh-cn" || lowered.hasPrefix("zh-cn-")
       || lowered == "zh-sg" || lowered.hasPrefix("zh-sg-")
@@ -299,11 +317,23 @@ enum L10n: Sendable {
     return "en"
   }
 
-  /// True when running inside a packaged `.app` bundle with `zh-Hans` localization.
-  static var isRunningInLocalizedAppBundle: Bool {
-    Bundle.main.bundleURL.pathExtension == "app"
-      && Bundle.main.localizations.contains("zh-Hans")
+  static func locale(for identifier: String) -> Locale {
+    switch identifier {
+    case "en":
+      return enLocale
+    case "zh-Hans":
+      return zhHansLocale
+    default:
+      return Locale(identifier: identifier)
+    }
   }
+
+  /// True when running inside a packaged `.app` bundle with `zh-Hans` localization.
+  static let isRunningInLocalizedAppBundle: Bool =
+    Bundle.main.bundleURL.pathExtension == "app"
+    && Bundle.main.localizations.contains("zh-Hans")
+
+  static let cachedPreferredLocalizations: [String] = Bundle.main.preferredLocalizations
 
   /// Active locale for lookups when no explicit locale is passed.
   ///
@@ -315,7 +345,8 @@ enum L10n: Sendable {
   /// Locates `Localizable.xcstrings` across app, SwiftPM resource bundle, and test bundles.
   static func catalogURL(
     mainBundle: Bundle = .main,
-    bundles: [Bundle] = [Bundle(for: CatalogCache.self)] + Bundle.allBundles + Bundle.allFrameworks
+    bundles: [Bundle] =
+      [Bundle(for: CatalogBundleMarker.self)] + Bundle.allBundles + Bundle.allFrameworks
   ) -> URL? {
     if let direct = mainBundle.url(forResource: "Localizable", withExtension: "xcstrings") {
       return direct
@@ -371,7 +402,21 @@ enum L10n: Sendable {
   }
 
   static func cachedCatalog() -> StringCatalog? {
-    cache.getCatalog()
+    loadedCatalog
+  }
+
+  private static func loadCatalogOnce() -> StringCatalog? {
+    guard let url = catalogURL() else { return nil }
+    do {
+      return try StringCatalog.load(from: url)
+    } catch {
+      let path = url.path
+      let detail = error.localizedDescription
+      logger.error(
+        "Failed to load StringCatalog at \(path, privacy: .public): \(detail, privacy: .public)"
+      )
+      return nil
+    }
   }
 
   /// Looks up a localized string for `key`.

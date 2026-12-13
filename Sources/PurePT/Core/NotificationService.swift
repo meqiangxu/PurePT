@@ -162,6 +162,10 @@ struct NotificationEventTracker: Equatable, Sendable {
   private var hasBeenConnected: Bool = false
   private var didNotifyCurrentDisconnect: Bool = false
 
+  var hasBaseline: Bool {
+    hasTorrentBaseline
+  }
+
   mutating func reset() {
     hasTorrentBaseline = false
     previousTorrentsByID = [:]
@@ -216,59 +220,112 @@ struct NotificationEventTracker: Equatable, Sendable {
     var payloads: [AppNotificationPayload] = []
 
     for torrent in torrents {
-      let errorMessage = Self.trackerErrorMessage(for: torrent)
       let currentSnapshot = TorrentSnapshot(
         isCompleted: torrent.isCompleted,
         wasVerifying: torrent.status == .check || torrent.status == .checkWait,
-        hasTrackerError: errorMessage != nil
+        hasTrackerError: torrent.hasTrackerAnnounceError
       )
       nextSnapshots[torrent.id] = currentSnapshot
 
       guard hasTorrentBaseline else { continue }
       let previous = previousTorrentsByID[torrent.id]
-
-      if settings.isEnabled,
-        settings.notifyOnDownloadCompleted,
-        let previous,
-        !previous.isCompleted,
-        !previous.wasVerifying,
-        currentSnapshot.isCompleted
-      {
-        let sizeLabel =
-          torrent.effectiveTotalBytes > 0
-          ? " (\(Formatters.bytes(torrent.effectiveTotalBytes)))" : ""
-        payloads.append(
-          AppNotificationPayload(
-            identifier: "download-completed-\(torrent.id)-\(UUID().uuidString)",
-            category: .downloadCompleted,
-            title: L10n.string("Download Completed"),
-            subtitle: profileName,
-            body: "\(torrent.name)\(sizeLabel)"
-          )
-        )
-      }
-
-      if settings.isEnabled,
-        settings.notifyOnTrackerError,
-        let errorMessage,
-        previous?.hasTrackerError != true
-      {
-        let subtitle = torrent.primaryTrackerHost ?? profileName
-        payloads.append(
-          AppNotificationPayload(
-            identifier: "tracker-error-\(torrent.id)-\(UUID().uuidString)",
-            category: .trackerError,
-            title: L10n.string("Tracker Error Detected"),
-            subtitle: subtitle,
-            body: "\(torrent.name): \(errorMessage)"
-          )
-        )
-      }
+      Self.evaluateTransitions(
+        for: torrent,
+        previous: previous,
+        current: currentSnapshot,
+        profileName: profileName,
+        settings: settings,
+        into: &payloads
+      )
     }
 
     previousTorrentsByID = nextSnapshots
     hasTorrentBaseline = true
     return payloads
+  }
+
+  mutating func processTorrentDelta(
+    updated: [Torrent],
+    removedIDs: [Int],
+    profileName: String,
+    settings: NotificationSettings
+  ) -> [AppNotificationPayload] {
+    guard !updated.isEmpty || !removedIDs.isEmpty else { return [] }
+
+    for id in removedIDs {
+      previousTorrentsByID.removeValue(forKey: id)
+    }
+
+    var payloads: [AppNotificationPayload] = []
+    for torrent in updated {
+      let currentSnapshot = TorrentSnapshot(
+        isCompleted: torrent.isCompleted,
+        wasVerifying: torrent.status == .check || torrent.status == .checkWait,
+        hasTrackerError: torrent.hasTrackerAnnounceError
+      )
+      let previous = previousTorrentsByID[torrent.id]
+      previousTorrentsByID[torrent.id] = currentSnapshot
+
+      guard hasTorrentBaseline else { continue }
+      Self.evaluateTransitions(
+        for: torrent,
+        previous: previous,
+        current: currentSnapshot,
+        profileName: profileName,
+        settings: settings,
+        into: &payloads
+      )
+    }
+
+    return payloads
+  }
+
+  private static func evaluateTransitions(
+    for torrent: Torrent,
+    previous: TorrentSnapshot?,
+    current: TorrentSnapshot,
+    profileName: String,
+    settings: NotificationSettings,
+    into payloads: inout [AppNotificationPayload]
+  ) {
+    guard settings.isEnabled else { return }
+
+    if settings.notifyOnDownloadCompleted,
+      let previous,
+      !previous.isCompleted,
+      !previous.wasVerifying,
+      current.isCompleted
+    {
+      let sizeLabel =
+        torrent.effectiveTotalBytes > 0
+        ? " (\(Formatters.bytes(torrent.effectiveTotalBytes)))" : ""
+      payloads.append(
+        AppNotificationPayload(
+          identifier: "download-completed-\(torrent.id)-\(UUID().uuidString)",
+          category: .downloadCompleted,
+          title: L10n.string("Download Completed"),
+          subtitle: profileName,
+          body: "\(torrent.name)\(sizeLabel)"
+        )
+      )
+    }
+
+    if settings.notifyOnTrackerError,
+      current.hasTrackerError,
+      previous?.hasTrackerError != true,
+      let errorMessage = trackerErrorMessage(for: torrent)
+    {
+      let subtitle = torrent.primaryTrackerHost ?? profileName
+      payloads.append(
+        AppNotificationPayload(
+          identifier: "tracker-error-\(torrent.id)-\(UUID().uuidString)",
+          category: .trackerError,
+          title: L10n.string("Tracker Error Detected"),
+          subtitle: subtitle,
+          body: "\(torrent.name): \(errorMessage)"
+        )
+      )
+    }
   }
 
   static func trackerErrorMessage(for torrent: Torrent) -> String? {

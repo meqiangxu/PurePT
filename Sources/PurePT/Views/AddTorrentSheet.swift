@@ -2,6 +2,35 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct ParsedTorrentFileBundle: Sendable {
+  let metadata: TorrentFileMetadata
+  let selectedFileIndices: Set<Int>
+  let fileSizesByIndex: [Int: Int64]
+  let fileTreeNodes: [TorrentFileTreeNode]
+  let expandedDirectoryIDs: Set<String>
+}
+
+enum ParsedTorrentFileLoader {
+  static func load(url: URL) async throws -> ParsedTorrentFileBundle {
+    try await Task.detached(priority: .userInitiated) {
+      let metadata = try TorrentFileParser.parse(url: url)
+      let selectedIndices = Set(metadata.files.map(\.index))
+      let sizesByIndex = Dictionary(
+        uniqueKeysWithValues: metadata.files.map { ($0.index, $0.length) }
+      )
+      let nodes = TorrentFileTreeBuilder.buildTree(from: metadata.files)
+      let expandedIDs = TorrentFileTreeBuilder.topLevelDirectoryIDs(in: nodes)
+      return ParsedTorrentFileBundle(
+        metadata: metadata,
+        selectedFileIndices: selectedIndices,
+        fileSizesByIndex: sizesByIndex,
+        fileTreeNodes: nodes,
+        expandedDirectoryIDs: expandedIDs
+      )
+    }.value
+  }
+}
+
 struct AddTorrentSheet: View {
   enum SourceMode: String, CaseIterable, Identifiable {
     case torrentFile = ".torrent File"
@@ -45,6 +74,9 @@ struct AddTorrentSheet: View {
   @State private var labelsInput: String = ""
   @State private var startPaused: Bool = false
   @State private var isSubmitting: Bool = false
+  @State private var isParsingTorrentFile: Bool = false
+  @State private var torrentParseTask: Task<Void, Never>?
+  @State private var torrentParseGeneration: Int = 0
   @State private var isDropTargeted: Bool = false
   @State private var errorMessage: String?
   @State private var freeSpaceState: FreeSpaceProbeState = .idle
@@ -162,7 +194,7 @@ struct AddTorrentSheet: View {
           }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(!canSubmit || isSubmitting)
+        .disabled(!canSubmit || isSubmitting || isParsingTorrentFile)
         .keyboardShortcut(.defaultAction)
       }
     }
@@ -170,6 +202,10 @@ struct AddTorrentSheet: View {
     .frame(width: 560)
     .onAppear {
       initializeFromPendingState()
+    }
+    .onDisappear {
+      torrentParseTask?.cancel()
+      torrentParseTask = nil
     }
     .task(id: freeSpaceQueryKey) {
       await queryFreeSpace(for: freeSpaceQueryKey)
@@ -184,7 +220,25 @@ struct AddTorrentSheet: View {
 
   private var torrentFileSection: some View {
     VStack(alignment: .leading, spacing: 10) {
-      if let meta = parsedMetadata {
+      if isParsingTorrentFile {
+        VStack(spacing: 10) {
+          ProgressView()
+            .controlSize(.regular)
+          Text("Parsing .torrent file...")
+            .font(.callout.weight(.medium))
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+        .background(
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+        )
+      } else if let meta = parsedMetadata {
         VStack(alignment: .leading, spacing: 8) {
           HStack(alignment: .top, spacing: 10) {
             Image(systemName: "doc.fill")
@@ -860,29 +914,37 @@ struct AddTorrentSheet: View {
 
   private func loadTorrentFile(url: URL, fromWatchFolder: Bool = false) {
     errorMessage = nil
-    do {
-      let metadata = try TorrentFileParser.parse(url: url)
-      parsedMetadata = metadata
-      sourceCameFromWatchFolder = fromWatchFolder
-      selectedFileIndices = Set(metadata.files.map(\.index))
-      fileSizesByIndex = Dictionary(
-        uniqueKeysWithValues: metadata.files.map { ($0.index, $0.length) }
-      )
-      let nodes = TorrentFileTreeBuilder.buildTree(from: metadata.files)
-      fileTreeNodes = nodes
-      expandedDirectoryIDs = TorrentFileTreeBuilder.topLevelDirectoryIDs(in: nodes)
-      fileSearchQuery = ""
-      isFileListExpanded = metadata.files.count > 1
-    } catch {
-      parsedMetadata = nil
-      sourceCameFromWatchFolder = false
-      selectedFileIndices = []
-      fileSizesByIndex = [:]
-      fileTreeNodes = []
-      expandedDirectoryIDs = []
-      fileSearchQuery = ""
-      isFileListExpanded = false
-      errorMessage = error.localizedDescription
+    torrentParseTask?.cancel()
+    torrentParseGeneration += 1
+    let generation = torrentParseGeneration
+    isParsingTorrentFile = true
+
+    torrentParseTask = Task {
+      do {
+        let bundle = try await ParsedTorrentFileLoader.load(url: url)
+        guard !Task.isCancelled, generation == torrentParseGeneration else { return }
+        parsedMetadata = bundle.metadata
+        sourceCameFromWatchFolder = fromWatchFolder
+        selectedFileIndices = bundle.selectedFileIndices
+        fileSizesByIndex = bundle.fileSizesByIndex
+        fileTreeNodes = bundle.fileTreeNodes
+        expandedDirectoryIDs = bundle.expandedDirectoryIDs
+        fileSearchQuery = ""
+        isFileListExpanded = bundle.metadata.files.count > 1
+        isParsingTorrentFile = false
+      } catch {
+        guard !Task.isCancelled, generation == torrentParseGeneration else { return }
+        parsedMetadata = nil
+        sourceCameFromWatchFolder = false
+        selectedFileIndices = []
+        fileSizesByIndex = [:]
+        fileTreeNodes = []
+        expandedDirectoryIDs = []
+        fileSearchQuery = ""
+        isFileListExpanded = false
+        isParsingTorrentFile = false
+        errorMessage = error.localizedDescription
+      }
     }
   }
 

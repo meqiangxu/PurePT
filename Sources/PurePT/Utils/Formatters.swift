@@ -1,13 +1,94 @@
 import Foundation
 
+private final class FormatterCache: @unchecked Sendable {
+  private let lock = NSLock()
+  private var byteCountFormatter: ByteCountFormatter?
+  private var byteCountLocaleIdentifier: String?
+  private var absoluteDateFormatters: [String: DateFormatter] = [:]
+  private var abbreviatedRelativeFormatters: [String: RelativeDateTimeFormatter] = [:]
+  private var fullRelativeFormatters: [String: RelativeDateTimeFormatter] = [:]
+  private let maxEntries = 16
+
+  func formatBytes(_ count: Int64) -> String {
+    let localeID = Locale.current.identifier
+    lock.lock()
+    defer { lock.unlock() }
+    if byteCountFormatter == nil || byteCountLocaleIdentifier != localeID {
+      let formatter = ByteCountFormatter()
+      formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB, .useTB, .usePB]
+      formatter.countStyle = .binary
+      formatter.isAdaptive = true
+      byteCountFormatter = formatter
+      byteCountLocaleIdentifier = localeID
+    }
+    return byteCountFormatter?.string(fromByteCount: count) ?? "\(count) B"
+  }
+
+  func formatAbsoluteDate(_ date: Date) -> String {
+    let key = "\(Locale.current.identifier)|\(TimeZone.current.identifier)"
+    lock.lock()
+    defer { lock.unlock() }
+    let formatter: DateFormatter
+    if let cached = absoluteDateFormatters[key] {
+      formatter = cached
+    } else {
+      if absoluteDateFormatters.count >= maxEntries {
+        absoluteDateFormatters.removeAll(keepingCapacity: true)
+      }
+      let created = DateFormatter()
+      created.dateStyle = .medium
+      created.timeStyle = .short
+      absoluteDateFormatters[key] = created
+      formatter = created
+    }
+    return formatter.string(from: date)
+  }
+
+  func formatAbbreviatedRelativeDate(_ date: Date, relativeTo now: Date) -> String {
+    let key = Locale.current.identifier
+    lock.lock()
+    defer { lock.unlock() }
+    let formatter: RelativeDateTimeFormatter
+    if let cached = abbreviatedRelativeFormatters[key] {
+      formatter = cached
+    } else {
+      if abbreviatedRelativeFormatters.count >= maxEntries {
+        abbreviatedRelativeFormatters.removeAll(keepingCapacity: true)
+      }
+      let created = RelativeDateTimeFormatter()
+      created.unitsStyle = .abbreviated
+      abbreviatedRelativeFormatters[key] = created
+      formatter = created
+    }
+    return formatter.localizedString(for: date, relativeTo: now)
+  }
+
+  func formatFullRelativeDate(_ date: Date, relativeTo now: Date, locale: String) -> String {
+    lock.lock()
+    defer { lock.unlock() }
+    let formatter: RelativeDateTimeFormatter
+    if let cached = fullRelativeFormatters[locale] {
+      formatter = cached
+    } else {
+      if fullRelativeFormatters.count >= maxEntries {
+        fullRelativeFormatters.removeAll(keepingCapacity: true)
+      }
+      let created = RelativeDateTimeFormatter()
+      created.unitsStyle = .full
+      created.locale = L10n.locale(for: locale)
+      fullRelativeFormatters[locale] = created
+      formatter = created
+    }
+    return formatter.localizedString(for: date, relativeTo: now)
+  }
+}
+
 enum Formatters {
+  private static let cache = FormatterCache()
+
   static func bytes(_ count: Int64) -> String {
     if count <= 0 { return "0 B" }
-    let formatter = ByteCountFormatter()
-    formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB, .useTB, .usePB]
-    formatter.countStyle = .binary
-    formatter.isAdaptive = true
-    return formatter.string(fromByteCount: count)
+    return cache.formatBytes(count)
   }
 
   /// Allocation-free binary byte formatter suited for high-density table cells.
@@ -255,18 +336,13 @@ enum Formatters {
   static func absoluteDate(_ timestamp: TimeInterval) -> String {
     guard timestamp > 0 else { return "—" }
     let date = Date(timeIntervalSince1970: timestamp)
-    let formatter = DateFormatter()
-    formatter.dateStyle = .medium
-    formatter.timeStyle = .short
-    return formatter.string(from: date)
+    return cache.formatAbsoluteDate(date)
   }
 
   static func relativeDate(_ timestamp: TimeInterval, now: Date = Date()) -> String {
     guard timestamp > 0 else { return "—" }
     let date = Date(timeIntervalSince1970: timestamp)
-    let formatter = RelativeDateTimeFormatter()
-    formatter.unitsStyle = .abbreviated
-    return formatter.localizedString(for: date, relativeTo: now)
+    return cache.formatAbbreviatedRelativeDate(date, relativeTo: now)
   }
 
   /// Allocation-free relative timestamp formatter suited for high-density table cells.
@@ -309,10 +385,11 @@ enum Formatters {
         L10n.string("Just now", locale: locale)
       )
     }
-    let formatter = RelativeDateTimeFormatter()
-    formatter.unitsStyle = .full
-    formatter.locale = Locale(identifier: locale ?? L10n.currentLocale)
-    let relative = formatter.localizedString(for: date, relativeTo: now)
+    let relative = cache.formatFullRelativeDate(
+      date,
+      relativeTo: now,
+      locale: locale ?? L10n.currentLocale
+    )
     return L10n.format("Last checked: %@", locale: locale, relative)
   }
 }

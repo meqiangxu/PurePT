@@ -48,11 +48,132 @@ struct MenuBarLabelView: View {
   }
 }
 
+enum MenuBarChartRenderingPolicy {
+  static func shouldRenderCharts(isPopoverVisible: Bool, isConnected: Bool) -> Bool {
+    isPopoverVisible && isConnected
+  }
+}
+
+private struct MenuBarSparklineSlot: View {
+  @Environment(AppState.self) private var appState
+  let metric: ThroughputMetric
+  let tint: Color
+  let isPopoverVisible: Bool
+
+  var body: some View {
+    if MenuBarChartRenderingPolicy.shouldRenderCharts(
+      isPopoverVisible: isPopoverVisible,
+      isConnected: appState.connectionState.isConnected
+    ) {
+      SingleMetricSparklineView(
+        samples: appState.globalThroughputHistory.samples,
+        metric: metric,
+        tint: tint,
+        height: 26
+      )
+    } else {
+      Color.clear
+        .frame(height: 26)
+    }
+  }
+}
+
+private struct MenuBarWindowVisibilityObserver: NSViewRepresentable {
+  let onVisibilityChanged: (Bool) -> Void
+
+  @MainActor
+  final class Coordinator: NSObject {
+    var onVisibilityChanged: (Bool) -> Void
+    private weak var observedWindow: NSWindow?
+    private var observers: [NSObjectProtocol] = []
+    private var lastReportedVisibility: Bool?
+
+    init(onVisibilityChanged: @escaping (Bool) -> Void) {
+      self.onVisibilityChanged = onVisibilityChanged
+    }
+
+    func attach(to view: NSView) {
+      let window = view.window
+      if observedWindow !== window {
+        removeObservers()
+        observedWindow = window
+        if let window {
+          let center = NotificationCenter.default
+          let names: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+            NSWindow.willCloseNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+          ]
+          observers = names.map { name in
+            center.addObserver(forName: name, object: window, queue: .main) {
+              [weak self, weak window] _ in
+              Task { @MainActor [weak self, weak window] in
+                guard let self else { return }
+                if name == NSWindow.willCloseNotification {
+                  self.report(false)
+                } else {
+                  self.evaluate(window: window)
+                }
+              }
+            }
+          }
+        }
+      }
+      evaluate(window: window)
+    }
+
+    private func evaluate(window: NSWindow?) {
+      let isVisible =
+        window.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false
+      report(isVisible)
+    }
+
+    private func report(_ visible: Bool) {
+      guard lastReportedVisibility != visible else { return }
+      lastReportedVisibility = visible
+      onVisibilityChanged(visible)
+    }
+
+    func removeObservers() {
+      let center = NotificationCenter.default
+      for observer in observers {
+        center.removeObserver(observer)
+      }
+      observers.removeAll()
+    }
+  }
+
+  static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+    coordinator.removeObservers()
+  }
+
+  func makeCoordinator() -> Coordinator {
+    Coordinator(onVisibilityChanged: onVisibilityChanged)
+  }
+
+  func makeNSView(context: Context) -> NSView {
+    let view = NSView(frame: .zero)
+    DispatchQueue.main.async {
+      context.coordinator.attach(to: view)
+    }
+    return view
+  }
+
+  func updateNSView(_ nsView: NSView, context: Context) {
+    context.coordinator.onVisibilityChanged = onVisibilityChanged
+    DispatchQueue.main.async {
+      context.coordinator.attach(to: nsView)
+    }
+  }
+}
+
 struct MenuBarView: View {
   @Environment(AppState.self) private var appState
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.openWindow) private var openWindow
   @Environment(\.openSettings) private var openSettings
+  @State private var isPopoverVisible: Bool = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -126,7 +247,6 @@ struct MenuBarView: View {
 
       // Live speeds & counts
       if appState.connectionState.isConnected {
-        let historySamples = appState.globalThroughputHistory.samples
         HStack(spacing: 8) {
           speedCard(
             title: "Upload",
@@ -136,7 +256,6 @@ struct MenuBarView: View {
             },
             symbol: "arrow.up",
             tint: ThroughputPalette.upload(for: colorScheme),
-            samples: historySamples,
             metric: .upload
           )
           speedCard(
@@ -147,7 +266,6 @@ struct MenuBarView: View {
             },
             symbol: "arrow.down",
             tint: ThroughputPalette.download(for: colorScheme),
-            samples: historySamples,
             metric: .download
           )
         }
@@ -270,6 +388,20 @@ struct MenuBarView: View {
     }
     .padding(14)
     .frame(width: 280)
+    .background(
+      MenuBarWindowVisibilityObserver { visible in
+        isPopoverVisible = visible
+        appState.setMenuBarPopoverVisible(visible)
+      }
+    )
+    .onAppear {
+      isPopoverVisible = true
+      appState.setMenuBarPopoverVisible(true)
+    }
+    .onDisappear {
+      isPopoverVisible = false
+      appState.setMenuBarPopoverVisible(false)
+    }
   }
 
   private var statusColor: Color {
@@ -384,7 +516,6 @@ struct MenuBarView: View {
     capLabel: String? = nil,
     symbol: String,
     tint: Color,
-    samples: [ThroughputSample],
     metric: ThroughputMetric
   ) -> some View {
     VStack(alignment: .leading, spacing: 4) {
@@ -406,11 +537,10 @@ struct MenuBarView: View {
           .lineLimit(1)
       }
       Spacer(minLength: 0)
-      SingleMetricSparklineView(
-        samples: samples,
+      MenuBarSparklineSlot(
         metric: metric,
         tint: tint,
-        height: 26
+        isPopoverVisible: isPopoverVisible
       )
     }
     .padding(9)
