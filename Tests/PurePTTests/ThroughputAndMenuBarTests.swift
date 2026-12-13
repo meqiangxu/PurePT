@@ -159,11 +159,8 @@ private final class ThroughputMockTransport: RPCTransport, @unchecked Sendable {
 
 @Suite("Throughput History and Menu Bar Tests")
 struct ThroughputAndMenuBarTests {
-  private static func makeIsolatedDefaults() -> (UserDefaults, String) {
-    let suiteName = "PurePTTests.Throughput.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suiteName) ?? .standard
-    defaults.removePersistentDomain(forName: suiteName)
-    return (defaults, suiteName)
+  private static func makeIsolatedDefaults() throws -> (defaults: UserDefaults, suiteName: String) {
+    try TestUserDefaults.makeIsolated(scope: "throughput")
   }
 
   private static func hasVisibleAlphaPixels(in image: NSImage) -> Bool {
@@ -607,9 +604,9 @@ struct ThroughputAndMenuBarTests {
 
   @MainActor
   @Test("AppState persists menu bar display mode and sidebar sparkline preference")
-  func testAppStatePreferencesPersistence() {
-    let (defaults, suiteName) = Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+  func testAppStatePreferencesPersistence() throws {
+    let (defaults, suiteName) = try Self.makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let transport = ThroughputMockTransport()
     let state1 = AppState(
@@ -636,9 +633,9 @@ struct ThroughputAndMenuBarTests {
 
   @MainActor
   @Test("AppState records global and inspected histories and resets on switch or removal")
-  func testAppStateThroughputHistoryLifecycle() async {
-    let (defaults, suiteName) = Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+  func testAppStateThroughputHistoryLifecycle() async throws {
+    let (defaults, suiteName) = try Self.makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let twoTorrentsJSON = """
       [
@@ -803,9 +800,9 @@ struct ThroughputAndMenuBarTests {
 
   @MainActor
   @Test("AppState throttles burst refreshes within half pollingInterval")
-  func testAppStateThrottlesBurstRefreshes() async {
-    let (defaults, suiteName) = Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+  func testAppStateThrottlesBurstRefreshes() async throws {
+    let (defaults, suiteName) = try Self.makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let clock = FakeThroughputClock()
     let transport = ThroughputMockTransport(

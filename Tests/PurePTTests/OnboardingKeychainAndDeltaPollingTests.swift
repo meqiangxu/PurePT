@@ -182,11 +182,8 @@ private final class DeltaMockTransport: RPCTransport, @unchecked Sendable {
 @Suite("Onboarding, Keychain & Delta Polling Tests")
 @MainActor
 struct OnboardingKeychainAndDeltaPollingTests {
-  private func makeIsolatedDefaults() -> UserDefaults {
-    let suiteName = "com.purept.tests.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suiteName) ?? .standard
-    defaults.removePersistentDomain(forName: suiteName)
-    return defaults
+  private func makeIsolatedDefaults() throws -> (defaults: UserDefaults, suiteName: String) {
+    try TestUserDefaults.makeIsolated(scope: "onboarding")
   }
 
   private func makeTorrentJSON(
@@ -271,7 +268,8 @@ struct OnboardingKeychainAndDeltaPollingTests {
 
   @Test("Launch migration moves legacy passwords to CredentialStoring and scrubs UserDefaults")
   func testLaunchMigrationMovesPasswordsToCredentialStore() throws {
-    let defaults = makeIsolatedDefaults()
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let profileID = UUID()
     let legacyJSON = """
       [{
@@ -314,7 +312,8 @@ struct OnboardingKeychainAndDeltaPollingTests {
 
   @Test("Failed Keychain write during migration preserves legacy UserDefaults payload")
   func testFailedMigrationPreservesLegacyPayload() throws {
-    let defaults = makeIsolatedDefaults()
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let profileID = UUID()
     let legacyJSON = """
       [{
@@ -364,7 +363,8 @@ struct OnboardingKeychainAndDeltaPollingTests {
 
   @Test("Keychain load failure surfaces notice and does not delete existing secret on rename")
   func testKeychainLoadFailurePreservesItemOnProfileUpdate() throws {
-    let defaults = makeIsolatedDefaults()
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let profileID = UUID()
     let storedProfile = ServerProfile(
       id: profileID,
@@ -396,8 +396,9 @@ struct OnboardingKeychainAndDeltaPollingTests {
   }
 
   @Test("Profile CRUD keeps CredentialStoring in sync and clears empty passwords")
-  func testProfileCRUDSyncsCredentialStore() {
-    let defaults = makeIsolatedDefaults()
+  func testProfileCRUDSyncsCredentialStore() throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let store = InMemoryCredentialStore()
     let state = AppState(
       profiles: [.defaultLocal],
@@ -434,8 +435,9 @@ struct OnboardingKeychainAndDeltaPollingTests {
   }
 
   @Test("applyOnboardingServerProfile updates selected remote profile and preserves presets")
-  func testApplyOnboardingServerProfileUpdatesSelectedAndPreservesPresets() {
-    let defaults = makeIsolatedDefaults()
+  func testApplyOnboardingServerProfileUpdatesSelectedAndPreservesPresets() throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let remoteA = ServerProfile(
       id: UUID(),
       name: "Remote A",
@@ -475,11 +477,13 @@ struct OnboardingKeychainAndDeltaPollingTests {
   // MARK: - Onboarding & Launch at Login Tests
 
   @Test("First-run detection skips existing users and presents for fresh installs")
-  func testShouldPresentOnboardingOnLaunch() {
-    let freshDefaults = makeIsolatedDefaults()
+  func testShouldPresentOnboardingOnLaunch() throws {
+    let (freshDefaults, freshSuiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: freshDefaults, suiteName: freshSuiteName) }
     #expect(AppState.shouldPresentOnboardingOnLaunch(userDefaults: freshDefaults))
 
-    let existingDefaults = makeIsolatedDefaults()
+    let (existingDefaults, existingSuiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: existingDefaults, suiteName: existingSuiteName) }
     existingDefaults.set(Data("[]".utf8), forKey: "PurePT.serverProfiles")
     #expect(!AppState.shouldPresentOnboardingOnLaunch(userDefaults: existingDefaults))
 
@@ -491,8 +495,9 @@ struct OnboardingKeychainAndDeltaPollingTests {
   }
 
   @Test("Onboarding dismissal and modal sheet state")
-  func testOnboardingDismissalAndModalState() {
-    let defaults = makeIsolatedDefaults()
+  func testOnboardingDismissalAndModalState() throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [.defaultLocal],
       userDefaults: defaults,
@@ -511,8 +516,9 @@ struct OnboardingKeychainAndDeltaPollingTests {
 
   @Test(
     "End-to-end onboarding enforces PT Safe Mode, sets save folder, and enables Launch at Login")
-  func testOnboardingEndToEndConfiguration() async {
-    let defaults = makeIsolatedDefaults()
+  func testOnboardingEndToEndConfiguration() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let transport = DeltaMockTransport()
     transport.setPTSafe(false)
     let store = InMemoryCredentialStore()
@@ -565,8 +571,9 @@ struct OnboardingKeychainAndDeltaPollingTests {
   }
 
   @Test("Offline onboarding completion saves preferences cleanly without blocking")
-  func testOfflineOnboardingCompletion() async {
-    let defaults = makeIsolatedDefaults()
+  func testOfflineOnboardingCompletion() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let transport = DeltaMockTransport()
     transport.setShouldFail(true)
     let launchService = MockLaunchAtLoginService(initialStatus: .requiresApproval)
@@ -595,8 +602,9 @@ struct OnboardingKeychainAndDeltaPollingTests {
   }
 
   @Test("LaunchAtLoginManaging handles unavailable, requiresApproval, and error states")
-  func testLaunchAtLoginServiceTransitions() {
-    let defaults = makeIsolatedDefaults()
+  func testLaunchAtLoginServiceTransitions() throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let unavailableService = MockLaunchAtLoginService(initialStatus: .unavailable)
     let unavailableState = AppState(
       profiles: [.defaultLocal],
@@ -696,8 +704,9 @@ struct OnboardingKeychainAndDeltaPollingTests {
   }
 
   @Test("AppState delta polling sequence, periodic full resync, and on-demand inspector files")
-  func testAppStateDeltaPollingAndOnDemandInspector() async {
-    let defaults = makeIsolatedDefaults()
+  func testAppStateDeltaPollingAndOnDemandInspector() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let transport = DeltaMockTransport()
     let t1 = makeTorrentJSON(id: 1, name: "First")
     let t2 = makeTorrentJSON(id: 2, name: "Second")
@@ -768,8 +777,9 @@ struct OnboardingKeychainAndDeltaPollingTests {
   }
 
   @Test("Closing inspector cancels queued or superseded inspector detail refresh")
-  func testClosingInspectorCancelsQueuedDetailRefresh() async {
-    let defaults = makeIsolatedDefaults()
+  func testClosingInspectorCancelsQueuedDetailRefresh() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let transport = DeltaMockTransport()
     let t1 = makeTorrentJSON(id: 1, name: "First")
     transport.setTorrentGetResponseJSON(
@@ -823,7 +833,7 @@ struct OnboardingKeychainAndDeltaPollingTests {
   }
 
   @Test("PollingBackoffPolicy and AppState currentBackoffDelay follow 1.5s -> 3s -> 6s -> 15s")
-  func testExponentialBackoffPolicyAndReset() async {
+  func testExponentialBackoffPolicyAndReset() async throws {
     var policy = PollingBackoffPolicy()
     #expect(policy.nextDelay(baseInterval: 1.5) == 1.5)
 
@@ -845,7 +855,8 @@ struct OnboardingKeychainAndDeltaPollingTests {
     #expect(policy.nextDelay(baseInterval: 1.5) == 1.5)
 
     // AppState integration
-    let defaults = makeIsolatedDefaults()
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let transport = DeltaMockTransport()
     transport.setShouldFail(true)
     let state = AppState(
@@ -877,22 +888,8 @@ struct OnboardingKeychainAndDeltaPollingTests {
     #expect(!normalConfig.isSmokeTest)
     #expect(normalConfig.smokeDefaultsSuiteName == nil)
 
-    let suiteName = "com.purept.smoke.test.\(UUID().uuidString)"
-    let smokeDefaults = try #require(UserDefaults(suiteName: suiteName))
-    defer {
-      smokeDefaults.removePersistentDomain(forName: suiteName)
-      smokeDefaults.synchronize()
-      if let libraryURL = FileManager.default.urls(
-        for: .libraryDirectory,
-        in: .userDomainMask
-      ).first {
-        let plistURL =
-          libraryURL
-          .appendingPathComponent("Preferences", isDirectory: true)
-          .appendingPathComponent("\(suiteName).plist")
-        try? FileManager.default.removeItem(at: plistURL)
-      }
-    }
+    let (smokeDefaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "smoke")
+    defer { TestUserDefaults.cleanup(defaults: smokeDefaults, suiteName: suiteName) }
 
     let envConfig = AppLaunchConfiguration.from(environment: [
       AppLaunchConfiguration.smokeTestEnvKey: "1",
@@ -901,10 +898,13 @@ struct OnboardingKeychainAndDeltaPollingTests {
     #expect(envConfig.isSmokeTest)
     #expect(envConfig.smokeDefaultsSuiteName == suiteName)
 
-    let smokeState = AppState.makeForLaunch(environment: [
-      AppLaunchConfiguration.smokeTestEnvKey: "1",
-      AppLaunchConfiguration.smokeDefaultsSuiteEnvKey: suiteName,
-    ])
+    let smokeState = AppState.makeForLaunch(
+      environment: [
+        AppLaunchConfiguration.smokeTestEnvKey: "1",
+        AppLaunchConfiguration.smokeDefaultsSuiteEnvKey: suiteName,
+      ],
+      smokeUserDefaults: smokeDefaults
+    )
     defer { smokeState.stopPolling() }
 
     #expect(smokeState.isSmokeIsolatedForTesting)
@@ -935,7 +935,8 @@ struct OnboardingKeychainAndDeltaPollingTests {
 
   @Test("Keychain save failure tracks pending save, avoids UserDefaults leak, and retries")
   func testKeychainSaveFailureTracksPendingAndRetries() throws {
-    let defaults = makeIsolatedDefaults()
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let store = InMemoryCredentialStore(
       forcedSaveError: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
     )
@@ -983,7 +984,8 @@ struct OnboardingKeychainAndDeltaPollingTests {
 
   @Test("Intentional password clearing removes Keychain item after load failure")
   func testIntentionalPasswordClearingAfterKeychainLoadFailure() throws {
-    let defaults = makeIsolatedDefaults()
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let profileID = UUID()
     let storedProfile = ServerProfile(
       id: profileID,
@@ -1041,7 +1043,8 @@ struct OnboardingKeychainAndDeltaPollingTests {
 
   @Test("Failed password clear clears in-memory password and retries deletion on recovery")
   func testFailedClearPasswordRetryDeletesInsteadOfResaving() throws {
-    let defaults = makeIsolatedDefaults()
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let profileID = UUID()
     let storedProfile = ServerProfile(
       id: profileID,
@@ -1141,8 +1144,9 @@ struct OnboardingKeychainAndDeltaPollingTests {
   }
 
   @Test("applyOnboardingServerProfile preserves remotePathMappings and avoids clobbering remotes")
-  func testApplyOnboardingPreservesMappingsAndAvoidsClobbering() {
-    let defaults = makeIsolatedDefaults()
+  func testApplyOnboardingPreservesMappingsAndAvoidsClobbering() throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let mapping = RemotePathMapping(
       remotePrefix: "/volume1/Media", localMountPrefix: "/Volumes/Media")
     let existingRemote = ServerProfile(

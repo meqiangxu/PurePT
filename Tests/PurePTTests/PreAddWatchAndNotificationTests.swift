@@ -174,10 +174,7 @@ struct PreAddWatchAndNotificationTests {
   }
 
   private static func makeUserDefaults() throws -> (UserDefaults, String) {
-    let suite = "com.purept.tests.issue5.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defaults.removePersistentDomain(forName: suite)
-    return (defaults, suite)
+    try TestUserDefaults.makeIsolated(scope: "preAddWatch")
   }
 
   private static func decodeRequestBody(_ request: URLRequest) throws -> [String: Any] {
@@ -422,7 +419,7 @@ struct PreAddWatchAndNotificationTests {
   @MainActor
   func testAppStateWatchFolderSheetQueueAndTrash() async throws {
     let (defaults, suite) = try Self.makeUserDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
     let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(
       "PurePT-SheetQueue-\(UUID().uuidString)",
@@ -487,7 +484,7 @@ struct PreAddWatchAndNotificationTests {
   @MainActor
   func testAppStateWatchFolderAutoAddAndFailurePreservation() async throws {
     let (defaults, suite) = try Self.makeUserDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
     let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(
       "PurePT-AutoAdd-\(UUID().uuidString)",
@@ -907,7 +904,7 @@ struct PreAddWatchAndNotificationTests {
   @MainActor
   func testAppStateNotificationDeliveryAndPersistence() async throws {
     let (defaults, suite) = try Self.makeUserDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
     let phaseBox = PollPhaseBox()
     let transport = Issue5MockRPCTransport { request, _ in

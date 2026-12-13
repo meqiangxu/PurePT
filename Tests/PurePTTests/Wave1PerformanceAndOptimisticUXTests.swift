@@ -305,11 +305,8 @@ private final class LockedBox<Value>: @unchecked Sendable {
   }
 }
 
-private func makeWave1Defaults() -> UserDefaults {
-  let suite = "PurePT.Wave1Tests.\(UUID().uuidString)"
-  let defaults = UserDefaults(suiteName: suite) ?? .standard
-  defaults.removePersistentDomain(forName: suite)
-  return defaults
+private func makeWave1Defaults() throws -> (defaults: UserDefaults, suiteName: String) {
+  try TestUserDefaults.makeIsolated(scope: "wave1")
 }
 
 private func makeSampleTorrent(
@@ -445,7 +442,7 @@ struct Wave1PerformanceAndOptimisticUXTests {
 
   @MainActor
   @Test("Idle delta polling triggers zero @Observable invalidations and keeps isRefreshing false")
-  func idleDeltaZeroObservableInvalidations() async {
+  func idleDeltaZeroObservableInvalidations() async throws {
     let torrentsJSON = """
       [{
         "id":1,"name":"Alpha","status":6,"percentDone":1.0,"totalSize":1000,"leftUntilDone":0,
@@ -457,11 +454,13 @@ struct Wave1PerformanceAndOptimisticUXTests {
     let transport = Wave1MockTransport(torrentsJSON: torrentsJSON)
     let profile = ServerProfile.defaultLocal
     let currentNow = LockedBox(Date(timeIntervalSince1970: 1_700_000_000))
+    let (defaults, suiteName) = try makeWave1Defaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [profile],
       selectedProfileID: profile.id,
       transport: transport,
-      userDefaults: makeWave1Defaults(),
+      userDefaults: defaults,
       autoStartPolling: false,
       nowProvider: { currentNow.value }
     )
@@ -493,7 +492,7 @@ struct Wave1PerformanceAndOptimisticUXTests {
 
   @MainActor
   @Test("Incremental H&R delta updates match full rebuild counts")
-  func incrementalHitAndRunUpdatesOnDelta() async {
+  func incrementalHitAndRunUpdatesOnDelta() async throws {
     let initialJSON = """
       [{
         "id":1,"name":"Protected","status":6,"percentDone":1.0,"totalSize":1000,"leftUntilDone":0,
@@ -504,11 +503,13 @@ struct Wave1PerformanceAndOptimisticUXTests {
       """
     let transport = Wave1MockTransport(torrentsJSON: initialJSON)
     let profile = ServerProfile.defaultLocal
+    let (defaults, suiteName) = try makeWave1Defaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [profile],
       selectedProfileID: profile.id,
       transport: transport,
-      userDefaults: makeWave1Defaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
 
@@ -554,13 +555,15 @@ struct Wave1PerformanceAndOptimisticUXTests {
 
   @MainActor
   @Test("Derived collections cache across selection changes and invalidate only when inputs change")
-  func derivedCollectionCaching() {
+  func derivedCollectionCaching() throws {
     let profile = ServerProfile.defaultLocal
+    let (defaults, suiteName) = try makeWave1Defaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [profile],
       selectedProfileID: profile.id,
       transport: Wave1MockTransport(),
-      userDefaults: makeWave1Defaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
 
@@ -640,7 +643,7 @@ struct Wave1PerformanceAndOptimisticUXTests {
 
   @MainActor
   @Test("Inspector caches static files across ticks and retries empty magnet files")
-  func inspectorStaticFilesCaching() async {
+  func inspectorStaticFilesCaching() async throws {
     let torrentsJSON = """
       [
         {
@@ -663,11 +666,13 @@ struct Wave1PerformanceAndOptimisticUXTests {
       fileStatsJSON: #"[{"bytesCompleted":500,"wanted":true,"priority":0}]"#
     )
     let profile = ServerProfile.defaultLocal
+    let (defaults, suiteName) = try makeWave1Defaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [profile],
       selectedProfileID: profile.id,
       transport: transport,
-      userDefaults: makeWave1Defaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
 
@@ -703,7 +708,7 @@ struct Wave1PerformanceAndOptimisticUXTests {
   @MainActor
   @Test(
     "Optimistic pause deduplicates in-flight calls, survives stale poll, and rolls back on error")
-  func optimisticPauseDeduplicationAndRollback() async {
+  func optimisticPauseDeduplicationAndRollback() async throws {
     let torrentsJSON = """
       [{
         "id":1,"name":"SeedingItem","status":6,"percentDone":1.0,"totalSize":1000,
@@ -714,11 +719,13 @@ struct Wave1PerformanceAndOptimisticUXTests {
       """
     let transport = Wave1MockTransport(torrentsJSON: torrentsJSON)
     let profile = ServerProfile.defaultLocal
+    let (defaults, suiteName) = try makeWave1Defaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [profile],
       selectedProfileID: profile.id,
       transport: transport,
-      userDefaults: makeWave1Defaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
 
@@ -765,7 +772,7 @@ struct Wave1PerformanceAndOptimisticUXTests {
 
   @MainActor
   @Test("H&R confirmation guardrail runs before optimistic pause mutation")
-  func hitAndRunConfirmationBeforeOptimisticPause() async {
+  func hitAndRunConfirmationBeforeOptimisticPause() async throws {
     let torrentsJSON = """
       [{
         "id":1,"name":"ProtectedItem","status":6,"percentDone":1.0,"totalSize":1000,
@@ -776,11 +783,13 @@ struct Wave1PerformanceAndOptimisticUXTests {
       """
     let transport = Wave1MockTransport(torrentsJSON: torrentsJSON)
     let profile = ServerProfile.defaultLocal
+    let (defaults, suiteName) = try makeWave1Defaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [profile],
       selectedProfileID: profile.id,
       transport: transport,
-      userDefaults: makeWave1Defaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
     state.hitAndRunPolicy.confirmBeforePausingProtected = true
@@ -799,7 +808,7 @@ struct Wave1PerformanceAndOptimisticUXTests {
 
   @MainActor
   @Test("Optimistic file wanted/priority, bandwidth, queue, and profile-switch epoch safety")
-  func optimisticFileBandwidthQueueAndProfileSwitch() async {
+  func optimisticFileBandwidthQueueAndProfileSwitch() async throws {
     let torrentsJSON = """
       [
         {
@@ -829,11 +838,13 @@ struct Wave1PerformanceAndOptimisticUXTests {
     )
     let p1 = ServerProfile.defaultLocal
     let p2 = ServerProfile(name: "Remote", host: "10.0.0.2", port: 9091)
+    let (defaults, suiteName) = try makeWave1Defaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [p1, p2],
       selectedProfileID: p1.id,
       transport: transport,
-      userDefaults: makeWave1Defaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
 
@@ -919,7 +930,7 @@ struct Wave1PerformanceAndOptimisticUXTests {
 
   @MainActor
   @Test("Start/pause-all and queue-reorder lock against concurrent overlapping actions")
-  func startStopAllAndQueueReorderMutualExclusion() async {
+  func startStopAllAndQueueReorderMutualExclusion() async throws {
     let torrentsJSON = """
       [
         {
@@ -938,11 +949,13 @@ struct Wave1PerformanceAndOptimisticUXTests {
       """
     let transport = Wave1MockTransport(torrentsJSON: torrentsJSON)
     let profile = ServerProfile.defaultLocal
+    let (defaults, suiteName) = try makeWave1Defaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [profile],
       selectedProfileID: profile.id,
       transport: transport,
-      userDefaults: makeWave1Defaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
 

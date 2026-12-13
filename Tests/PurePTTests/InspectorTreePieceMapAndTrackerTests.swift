@@ -675,10 +675,8 @@ struct InspectorTreePieceMapAndTrackerTests {
       gate: gate
     )
 
-    let suiteName = "PurePT.InspectorTests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    defaults.removePersistentDomain(forName: suiteName)
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "inspector")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let secondProfile = ServerProfile(name: "Secondary", host: "127.0.0.1", port: 9092)
     let state = AppState(

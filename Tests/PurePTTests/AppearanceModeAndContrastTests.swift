@@ -15,10 +15,7 @@ private final class MockAppearanceApplier: AppAppearanceApplying {
 }
 
 private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
-  let suiteName = "com.purept.tests.appearance.\(UUID().uuidString)"
-  let defaults = try #require(UserDefaults(suiteName: suiteName))
-  defaults.removePersistentDomain(forName: suiteName)
-  return (defaults, suiteName)
+  try TestUserDefaults.makeIsolated(scope: "appearance")
 }
 
 private func imageHasVisiblePixels(_ image: NSImage) -> Bool {
@@ -75,7 +72,7 @@ struct AppearanceModeAndContrastTests {
   @MainActor
   func appStatePersistenceAndSynchronization() throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let applier = MockAppearanceApplier()
     let initialState = AppState(

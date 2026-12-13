@@ -33,28 +33,86 @@ Options:
 EOF
 }
 
+resolve_temp_dirs() {
+  local darwin_tmp=""
+  darwin_tmp="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
+  local -a candidates=("${darwin_tmp}" "${TMPDIR:-}")
+  local -a seen=()
+  local candidate
+  local normalized
+  local existing
+  local duplicate
+
+  for candidate in "${candidates[@]}"; do
+    normalized="${candidate%/}"
+    [[ -n "${normalized}" ]] || continue
+    [[ -d "${normalized}" ]] || continue
+    duplicate=0
+    for existing in ${seen[@]+"${seen[@]}"}; do
+      if [[ "${existing}" == "${normalized}" ]]; then
+        duplicate=1
+        break
+      fi
+    done
+    if [[ "${duplicate}" -eq 0 ]]; then
+      seen+=("${normalized}")
+      printf '%s\n' "${normalized}"
+    fi
+  done
+
+  if [[ "${#seen[@]}" -eq 0 ]] && [[ -d "/tmp" ]]; then
+    printf '/tmp\n'
+  fi
+}
+
 cleanup_integration_daemons() {
   local prefix="${PUREPT_IT_PREFIX:-}"
   [[ -n "${prefix}" ]] || return 0
 
-  local tmp_base="${TMPDIR:-/tmp}"
+  local tmp_base
   local dir
-  for dir in "${tmp_base%/}/${prefix}-"*; do
-    [[ -d "${dir}" ]] || continue
-    local pid_file="${dir}/daemon.pid"
-    if [[ -f "${pid_file}" ]]; then
-      local pid
-      pid="$(cat "${pid_file}" 2>/dev/null || true)"
-      if [[ "${pid}" =~ ^[0-9]+$ ]] && kill -0 "${pid}" 2>/dev/null; then
-        kill -TERM "${pid}" 2>/dev/null || true
-        sleep 0.2
-        if kill -0 "${pid}" 2>/dev/null; then
-          kill -KILL "${pid}" 2>/dev/null || true
+  while IFS= read -r tmp_base; do
+    [[ -n "${tmp_base}" ]] || continue
+    for dir in "${tmp_base}/${prefix}-"*; do
+      [[ -d "${dir}" ]] || continue
+      local pid_file="${dir}/daemon.pid"
+      if [[ -f "${pid_file}" ]]; then
+        local pid
+        pid="$(cat "${pid_file}" 2>/dev/null || true)"
+        if [[ "${pid}" =~ ^[0-9]+$ ]] && kill -0 "${pid}" 2>/dev/null; then
+          local comm=""
+          comm="$(ps -p "${pid}" -o comm= 2>/dev/null || true)"
+          if [[ "${comm}" == *transmission-daemon* ]]; then
+            kill -TERM "${pid}" 2>/dev/null || true
+            sleep 0.2
+            if kill -0 "${pid}" 2>/dev/null; then
+              kill -KILL "${pid}" 2>/dev/null || true
+            fi
+          fi
         fi
       fi
-    fi
-    rm -rf "${dir}"
+      rm -rf "${dir}"
+    done
+  done < <(resolve_temp_dirs)
+}
+
+cleanup_test_preferences() {
+  local prefix="${PUREPT_TEST_DEFAULTS_PREFIX:-}"
+  [[ -n "${prefix}" ]] || return 0
+
+  local prefs_dir="${HOME}/Library/Preferences"
+  [[ -d "${prefs_dir}" ]] || return 0
+
+  local plist
+  for plist in "${prefs_dir}/${prefix}."*.plist; do
+    [[ -e "${plist}" ]] || continue
+    rm -f "${plist}"
   done
+}
+
+cleanup_on_exit() {
+  cleanup_integration_daemons
+  cleanup_test_preferences
 }
 
 resolve_compatible_sdk() {
@@ -225,7 +283,10 @@ is_swiftpm_toolchain_failure() {
 
 main() {
   export PUREPT_IT_PREFIX="purept-it-$$"
-  trap cleanup_integration_daemons EXIT
+  export PUREPT_TEST_DEFAULTS_PREFIX="com.purept.tests.run-$$"
+  trap cleanup_on_exit EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 
   local mode="all"
   local require_integration=0

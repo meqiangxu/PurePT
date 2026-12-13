@@ -41,8 +41,7 @@ struct PerformanceWave2Tests {
     localFileOpener: LocalFileOpening = NoopLocalFileOpener()
   ) throws -> (appState: AppState, cleanup: () -> Void) {
     let profile = ServerProfile(name: "Test", host: "127.0.0.1")
-    let suiteName = "PurePT.Wave2Tests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "wave2")
     let appState = AppState(
       profiles: [profile],
       selectedProfileID: profile.id,
@@ -50,7 +49,7 @@ struct PerformanceWave2Tests {
       autoStartPolling: false,
       localFileOpener: localFileOpener
     )
-    return (appState, { defaults.removePersistentDomain(forName: suiteName) })
+    return (appState, { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) })
   }
 
   // MARK: - 1. Precomputed Tracker Hosts

@@ -197,11 +197,10 @@ private final class FeedbackMockTransport: RPCTransport, @unchecked Sendable {
 
 @Suite("Diagnostics & Feedback")
 struct DiagnosticsAndFeedbackTests {
-  private static func makeUserDefaults(suffix: String) -> UserDefaults {
-    let suiteName = "PurePT.DiagnosticsTests.\(suffix).\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suiteName) ?? .standard
-    defaults.removePersistentDomain(forName: suiteName)
-    return defaults
+  private static func makeUserDefaults(
+    suffix: String
+  ) throws -> (defaults: UserDefaults, suiteName: String) {
+    try TestUserDefaults.makeIsolated(scope: "diagnostics.\(suffix)")
   }
 
   private static func makeBaseInput(
@@ -504,11 +503,14 @@ struct DiagnosticsAndFeedbackTests {
         "4.0.6 (https://leak.example.org/announce?passkey=leakkey 10.0.0.55 /Users/alice/secret)"
     )
 
+    let (defaults, suiteName) = try Self.makeUserDefaults(suffix: "privacy")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
     let state = AppState(
       profiles: [profile],
       selectedProfileID: profile.id,
       transport: transport,
-      userDefaults: Self.makeUserDefaults(suffix: "privacy"),
+      userDefaults: defaults,
       autoStartPolling: false,
       notificationDeliverer: NoopNotificationDeliverer(),
       dockTileUpdater: NoopDockTileUpdater(),
@@ -625,7 +627,7 @@ struct DiagnosticsAndFeedbackTests {
 
   @Test("AppState feedback integration: sheet, clipboard, URL opener, and error tracking")
   @MainActor
-  func appStateFeedbackIntegration() async {
+  func appStateFeedbackIntegration() async throws {
     let clipboard = SpyClipboardWriter()
     let opener = SpyExternalURLOpener()
     let transport = FeedbackMockTransport()
@@ -633,11 +635,14 @@ struct DiagnosticsAndFeedbackTests {
     let profileA = ServerProfile.defaultLocal
     let profileB = ServerProfile(name: "NAS", host: "192.168.1.50", port: 9091)
 
+    let (defaults, suiteName) = try Self.makeUserDefaults(suffix: "integration")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
     let state = AppState(
       profiles: [profileA, profileB],
       selectedProfileID: profileA.id,
       transport: transport,
-      userDefaults: Self.makeUserDefaults(suffix: "integration"),
+      userDefaults: defaults,
       autoStartPolling: false,
       notificationDeliverer: NoopNotificationDeliverer(),
       dockTileUpdater: NoopDockTileUpdater(),

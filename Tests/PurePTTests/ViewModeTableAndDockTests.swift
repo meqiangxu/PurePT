@@ -131,11 +131,8 @@ private final class Issue8MockTransport: RPCTransport, @unchecked Sendable {
 @Suite("View Mode, Compact Table, Keyboard Nav & Dock Badge Tests")
 @MainActor
 struct ViewModeTableAndDockTests {
-  private func makeIsolatedDefaults() -> (defaults: UserDefaults, suiteName: String) {
-    let suiteName = "com.purept.tests.issue8.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suiteName) ?? .standard
-    defaults.removePersistentDomain(forName: suiteName)
-    return (defaults, suiteName)
+  private func makeIsolatedDefaults() throws -> (defaults: UserDefaults, suiteName: String) {
+    try TestUserDefaults.makeIsolated(scope: "viewMode")
   }
 
   private func makeTorrent(
@@ -188,9 +185,9 @@ struct ViewModeTableAndDockTests {
   }
 
   @Test("View mode, card density, Dock badge mode, and table column customization persist")
-  func persistenceRoundTripAndReset() {
-    let (defaults, suiteName) = makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+  func persistenceRoundTripAndReset() throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let state1 = AppState(
       userDefaults: defaults,
@@ -231,9 +228,9 @@ struct ViewModeTableAndDockTests {
   }
 
   @Test("TorrentSortComparator and filteredTorrents sort all 11 table columns and break ties")
-  func tableColumnsSortingAndTieBreak() {
-    let (defaults, suiteName) = makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+  func tableColumnsSortingAndTieBreak() throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let state = AppState(
       userDefaults: defaults,
@@ -463,9 +460,9 @@ struct ViewModeTableAndDockTests {
 
   @Test(
     "AppState.moveSelection handles empty, initial, sequential, Shift-range, and context targets")
-  func keyboardNavigationAndContextMenuTargets() {
-    let (defaults, suiteName) = makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+  func keyboardNavigationAndContextMenuTargets() throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let state = AppState(
       userDefaults: defaults,
@@ -652,9 +649,9 @@ struct ViewModeTableAndDockTests {
 
   @Test(
     "AppState Dock lifecycle updates on refresh, completion, disconnect, profile switch, and off")
-  func appStateDockTileLifecycle() async {
-    let (defaults, suiteName) = makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+  func appStateDockTileLifecycle() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let downloadingJSON = """
       [
