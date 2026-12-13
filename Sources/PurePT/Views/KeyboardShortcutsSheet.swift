@@ -43,6 +43,11 @@ enum KeyboardShortcutsCatalog {
       symbolName: "command.square",
       items: [
         KeyboardShortcutItem(
+          id: "create-torrent",
+          titleKey: "Create Torrent...",
+          keycaps: ["⌘", "N"]
+        ),
+        KeyboardShortcutItem(
           id: "add-torrent",
           titleKey: "Add Torrent...",
           keycaps: ["⌘", "O"]

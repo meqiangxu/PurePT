@@ -143,6 +143,58 @@ enum LocalFilePathResolver {
     return URL(fileURLWithPath: normalizedDir, isDirectory: true)
   }
 
+  static func reverseMapLocalDirectory(
+    _ localURL: URL,
+    profile: ServerProfile,
+    homeDirectory: String = NSHomeDirectory()
+  ) -> String? {
+    let standardizedPath = localURL.standardizedFileURL.path
+    guard
+      let localComponents = absolutePathComponents(
+        standardizedPath,
+        expandTilde: true,
+        homeDirectory: homeDirectory
+      )
+    else {
+      return nil
+    }
+
+    var bestMatch: (localCount: Int, remoteComponents: [String])?
+    for mapping in profile.remotePathMappings {
+      guard
+        let mappingLocalComponents = absolutePathComponents(
+          mapping.localMountPrefix,
+          expandTilde: true,
+          homeDirectory: homeDirectory
+        ),
+        let mappingRemoteComponents = absolutePathComponents(
+          mapping.remotePrefix,
+          expandTilde: false,
+          homeDirectory: homeDirectory
+        ),
+        localComponents.starts(with: mappingLocalComponents)
+      else {
+        continue
+      }
+
+      if let currentBest = bestMatch {
+        if mappingLocalComponents.count > currentBest.localCount {
+          bestMatch = (mappingLocalComponents.count, mappingRemoteComponents)
+        }
+      } else {
+        bestMatch = (mappingLocalComponents.count, mappingRemoteComponents)
+      }
+    }
+
+    if let bestMatch {
+      let combined = bestMatch.remoteComponents + localComponents.dropFirst(bestMatch.localCount)
+      return combined.isEmpty ? "/" : "/\(combined.joined(separator: "/"))"
+    }
+
+    guard profile.isLocal else { return nil }
+    return localComponents.isEmpty ? "/" : "/\(localComponents.joined(separator: "/"))"
+  }
+
   struct ResolvedBaseDirectory: Equatable, Sendable {
     let rawURL: URL
     let standardizedURL: URL

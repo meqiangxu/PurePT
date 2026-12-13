@@ -580,6 +580,80 @@ struct TransmissionDaemonIntegrationTests {
 
     try await directClient.removeTorrents(ids: [add1.id, add2.id], deleteLocalData: false)
   }
+
+  @Test(
+    "TorrentCreator generates private .torrent accepted and verified by live transmission-daemon")
+  @MainActor
+  func testTorrentCreatorRoundTripWithLiveDaemon() async throws {
+    let harness = try await TransmissionDaemonHarness.start(initialUnsafeProtocols: true)
+    defer { harness.stop() }
+
+    let (defaults, suiteName) = try makeIsolatedUserDefaults()
+    defer { cleanupUserDefaults(defaults: defaults, suiteName: suiteName) }
+
+    let appState = makeIsolatedAppState(profile: harness.profile, userDefaults: defaults)
+    defer { appState.stopPolling() }
+
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(appState.connectionState.isConnected)
+    await appState.enforcePTSafeModeIfNeeded(announceIfChanged: false)
+    #expect(appState.isPTSafe == true)
+
+    let releaseName = "PurePT.Issue51.Release"
+    let releaseDir = harness.downloadDir.appendingPathComponent(releaseName, isDirectory: true)
+    try FileManager.default.createDirectory(at: releaseDir, withIntermediateDirectories: true)
+    try Data(repeating: 0x5A, count: 40_000).write(
+      to: releaseDir.appendingPathComponent("video.mkv")
+    )
+    try Data("ignored".utf8).write(to: releaseDir.appendingPathComponent(".DS_Store"))
+
+    let inventory = try await TorrentCreator.scanSource(at: releaseDir, excludeHiddenFiles: true)
+    let created = try await TorrentCreator.createTorrent(
+      options: TorrentCreationOptions(
+        inventory: inventory,
+        announceURL: "http://127.0.0.1:65535/announce?passkey=it51secretpasskey",
+        pieceSizeOption: .kib16,
+        isPrivate: true,
+        sourceTag: "PUREPT-IT",
+        comment: "Integration Test"
+      )
+    )
+
+    let torrentFileURL = harness.downloadDir.appendingPathComponent("Issue51.torrent")
+    try TorrentCreator.writeTorrent(created, to: torrentFileURL)
+
+    let parsed = try TorrentFileParser.parse(url: torrentFileURL)
+    #expect(parsed.isPrivate)
+    #expect(parsed.source == "PUREPT-IT")
+    #expect(parsed.comment == "Integration Test")
+    #expect(parsed.infoHash == created.infoHash)
+    #expect(!parsed.files.contains(where: { $0.fileName == ".DS_Store" }))
+
+    let added = try await appState.addTorrent(
+      metainfoBase64: created.metainfoBase64,
+      downloadDir: harness.downloadDir.path,
+      paused: false
+    )
+
+    var verified = false
+    for _ in 0..<40 {
+      await appState.refresh(forceSessionFetch: false, forceFullSync: true)
+      if let live = appState.torrents.first(where: { $0.id == added.id }),
+        live.leftUntilDone == 0,
+        live.percentDone >= 0.9999
+      {
+        #expect(live.hashString.lowercased() == created.infoHash.lowercased())
+        #expect(live.isPrivate)
+        let trackersJoined = live.trackerStats.map { $0.redactedAnnounceURL }.joined(separator: ",")
+        #expect(trackersJoined.contains("passkey=REDACTED"))
+        #expect(!trackersJoined.contains("it51secretpasskey"))
+        verified = true
+        break
+      }
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    #expect(verified)
+  }
 }
 
 @Suite("Transmission Daemon Harness Unit Tests")
