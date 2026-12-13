@@ -329,7 +329,7 @@ enum L10n: Sendable {
     matchedSupportedLocale(identifier) ?? "en"
   }
 
-  /// Resolves the first supported locale (`"zh-Hans"` or `"en"`) from ordered language tags.
+  /// Resolves the first supported locale from ordered language tags.
   static func resolvePreferredLocale(from languages: [String]) -> String {
     for language in languages {
       if let supported = matchedSupportedLocale(language) {
