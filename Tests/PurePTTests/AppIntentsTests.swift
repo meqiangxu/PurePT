@@ -1,4 +1,5 @@
 import AppIntents
+import AppKit
 import Foundation
 import Testing
 
@@ -29,6 +30,8 @@ private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
   private var pausedTorrentCount: Int
   private var totalTorrentCount: Int
   private var torrentsJSON: String
+  private var refusePTSafeModeEnforcement: Bool
+  private var omitSafetyFlagsInSessionGet: Bool
   private var forcedErrorByMethod: [String: Error] = [:]
 
   init(
@@ -45,7 +48,9 @@ private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
     activeTorrentCount: Int = 3,
     pausedTorrentCount: Int = 1,
     totalTorrentCount: Int = 4,
-    torrentsJSON: String = "[]"
+    torrentsJSON: String = "[]",
+    refusePTSafeModeEnforcement: Bool = false,
+    omitSafetyFlagsInSessionGet: Bool = false
   ) {
     self.sessionToken = sessionToken
     self.requireHandshake = requireHandshake
@@ -61,6 +66,8 @@ private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
     self.pausedTorrentCount = pausedTorrentCount
     self.totalTorrentCount = totalTorrentCount
     self.torrentsJSON = torrentsJSON
+    self.refusePTSafeModeEnforcement = refusePTSafeModeEnforcement
+    self.omitSafetyFlagsInSessionGet = omitSafetyFlagsInSessionGet
   }
 
   var calls: [RecordedCall] {
@@ -123,6 +130,16 @@ private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
 
       switch method {
       case "session-get":
+        let safetyFields: String
+        if omitSafetyFlagsInSessionGet {
+          safetyFields = ""
+        } else {
+          safetyFields = """
+            "dht-enabled": \(dhtEnabled),
+            "pex-enabled": \(pexEnabled),
+            "lpd-enabled": \(lpdEnabled),
+            """
+        }
         let payload = """
           {
             "result": "success",
@@ -130,9 +147,7 @@ private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
               "version": "4.0.6",
               "rpc-version": 17,
               "download-dir": "/Volumes/PT/Downloads",
-              "dht-enabled": \(dhtEnabled),
-              "pex-enabled": \(pexEnabled),
-              "lpd-enabled": \(lpdEnabled),
+              \(safetyFields)
               "peer-port": 51413,
               "alt-speed-enabled": \(altSpeedEnabled),
               "alt-speed-down": \(altSpeedDown),
@@ -149,6 +164,17 @@ private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
       case "session-set":
         if let nextAlt = arguments["alt-speed-enabled"] as? Bool {
           altSpeedEnabled = nextAlt
+        }
+        if !refusePTSafeModeEnforcement {
+          if let nextDHT = arguments["dht-enabled"] as? Bool {
+            dhtEnabled = nextDHT
+          }
+          if let nextPEX = arguments["pex-enabled"] as? Bool {
+            pexEnabled = nextPEX
+          }
+          if let nextLPD = arguments["lpd-enabled"] as? Bool {
+            lpdEnabled = nextLPD
+          }
         }
         return .respond(Data(#"{"result":"success","arguments":{}}"#.utf8))
 
@@ -225,7 +251,7 @@ private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
   }
 }
 
-@Suite("App Intents & Shortcuts")
+@Suite("App Intents & Shortcuts", .serialized)
 struct AppIntentsTests {
   private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
     try TestUserDefaults.makeIsolated(scope: "intents")
@@ -732,6 +758,7 @@ struct AppIntentsTests {
       autoStartPolling: false
     )
     PurePTIntentLiveBridge.shared.register(appState)
+    defer { PurePTIntentLiveBridge.shared.unregister(appState) }
 
     let bridgedService = PurePTIntentService(
       profileStore: PurePTIntentProfileStore(
@@ -890,6 +917,8 @@ struct AppIntentsTests {
       "Switched PurePT server to %@ (%@).",
       "No server profiles are configured in PurePT.",
       "Could not reach %@: %@",
+      "Blocked resuming torrents on %@ because PT Safe Mode could not disable %@.",
+      "Watch folder held %@ until PT Safe Mode is verified",
     ]
 
     for key in requiredKeys {
@@ -928,5 +957,574 @@ struct AppIntentsTests {
     #expect(!shortcuts.isEmpty)
     #expect(shortcuts.count <= 10)
     #expect(shortcuts.count == 6)
+  }
+
+  @Test("ResumeAllTorrentsIntent enforces PT Safe Mode and fails closed when unverified")
+  func resumeAllTorrentsPTSafeModeGuardrails() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let profile = ServerProfile.defaultLocal
+    try persistProfiles([profile], selectedID: profile.id, in: defaults)
+
+    // 1. Unsafe daemon with default ptSafeModeEnabled (true): enforces PT Safe Mode before start.
+    let enforceableTransport = MockIntentsRPCTransport(
+      dhtEnabled: true,
+      pexEnabled: false,
+      lpdEnabled: true
+    )
+    let enforceableService = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { enforceableTransport }
+    )
+    try await PurePTIntentRuntime.$current.withValue(enforceableService) {
+      _ = try await ResumeAllTorrentsIntent().perform()
+    }
+    let methods = enforceableTransport.calls.map(\.method)
+    #expect(methods == ["session-get", "session-set", "session-get", "torrent-start"])
+    let setArgs = try enforceableTransport.decodedArguments(at: 1)
+    #expect(setArgs["dht-enabled"] as? Bool == false)
+    #expect(setArgs["pex-enabled"] as? Bool == false)
+    #expect(setArgs["lpd-enabled"] as? Bool == false)
+
+    // 2. Daemon refuses to disable DHT/LPD: fails closed and never calls torrent-start.
+    let refusingTransport = MockIntentsRPCTransport(
+      dhtEnabled: true,
+      pexEnabled: false,
+      lpdEnabled: true,
+      refusePTSafeModeEnforcement: true
+    )
+    let refusingService = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { refusingTransport }
+    )
+    await #expect(
+      throws: PurePTIntentError.ptSafeModeBlocked(
+        profileName: profile.name,
+        unsafeProtocols: ["DHT", "LPD"]
+      )
+    ) {
+      try await refusingService.resumeAllTorrents()
+    }
+    #expect(!refusingTransport.calls.contains { $0.method == "torrent-start" })
+
+    // 3. Omitted peer-discovery flags fail closed and never call torrent-start.
+    let omittedFlagsTransport = MockIntentsRPCTransport(omitSafetyFlagsInSessionGet: true)
+    let omittedFlagsService = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { omittedFlagsTransport }
+    )
+    await #expect(
+      throws: PurePTIntentError.ptSafeModeBlocked(
+        profileName: profile.name,
+        unsafeProtocols: ["DHT", "PEX", "LPD"]
+      )
+    ) {
+      try await omittedFlagsService.resumeAllTorrents()
+    }
+    #expect(!omittedFlagsTransport.calls.contains { $0.method == "torrent-start" })
+
+    // 4. RPC failure during session-get fails closed as .rpcFailed without torrent-start.
+    let errorTransport = MockIntentsRPCTransport()
+    errorTransport.setForcedError(
+      TransmissionRPCError.networkError("Connection refused"),
+      forMethod: "session-get"
+    )
+    let errorService = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { errorTransport }
+    )
+    do {
+      _ = try await errorService.resumeAllTorrents()
+      Issue.record("Expected rpcFailed error")
+    } catch let error as PurePTIntentError {
+      if case .rpcFailed(let name, _) = error {
+        #expect(name == profile.name)
+      } else {
+        Issue.record("Unexpected error: \(error)")
+      }
+    }
+    #expect(!errorTransport.calls.contains { $0.method == "torrent-start" })
+
+    // 5. Explicit ptSafeModeEnabled = false skips session verification and starts directly.
+    defaults.set(false, forKey: AppPersistenceKeys.ptSafeModeEnabled)
+    let disabledTransport = MockIntentsRPCTransport(dhtEnabled: true, pexEnabled: true)
+    let disabledService = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { disabledTransport }
+    )
+    _ = try await disabledService.resumeAllTorrents()
+    #expect(disabledTransport.calls.map(\.method) == ["torrent-start"])
+  }
+
+  @Test("AppState.applyExternalSessionConfig enforces PT Safe Mode when enabled")
+  @MainActor
+  func applyExternalSessionConfigEnforcesPTSafeMode() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let profile = ServerProfile.defaultLocal
+    try persistProfiles([profile], selectedID: profile.id, in: defaults)
+
+    let transport = MockIntentsRPCTransport(dhtEnabled: true, pexEnabled: false, lpdEnabled: true)
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.isOnboardingPresented = false
+    appState.ptSafeModeEnabled = true
+
+    let unsafeConfig = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: true)
+    appState.applyExternalSessionConfig(unsafeConfig)
+
+    for _ in 0..<40 where appState.sessionConfig?.isPTSafe != true {
+      try await Task.sleep(nanoseconds: 20_000_000)
+    }
+    #expect(appState.sessionConfig?.isPTSafe == true)
+    #expect(transport.calls.contains { $0.method == "session-set" })
+
+    // When ptSafeModeEnabled == false, no enforcement RPC is sent.
+    let disabledTransport = MockIntentsRPCTransport(dhtEnabled: true)
+    let disabledState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: disabledTransport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    disabledState.isOnboardingPresented = false
+    disabledState.ptSafeModeEnabled = false
+    disabledState.applyExternalSessionConfig(unsafeConfig)
+    try await Task.sleep(nanoseconds: 50_000_000)
+    #expect(disabledTransport.calls.isEmpty)
+    #expect(disabledState.sessionConfig == unsafeConfig)
+
+    // When onboarding is still presented, enforcement is skipped.
+    let onboardingTransport = MockIntentsRPCTransport(dhtEnabled: true)
+    let onboardingState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: onboardingTransport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    onboardingState.isOnboardingPresented = true
+    onboardingState.ptSafeModeEnabled = true
+    onboardingState.applyExternalSessionConfig(unsafeConfig)
+    try await Task.sleep(nanoseconds: 50_000_000)
+    #expect(onboardingTransport.calls.isEmpty)
+  }
+
+  @Test("PurePTIntentLiveBridge ignores updates during onboarding or deferred headless startup")
+  @MainActor
+  func liveBridgeGuardsOnboardingAndDeferredHeadlessSession() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let firstID = UUID()
+    let secondID = UUID()
+    let profiles = [
+      ServerProfile(id: firstID, name: "One", host: "127.0.0.1", port: 9091),
+      ServerProfile(id: secondID, name: "Two", host: "10.0.0.2", port: 9091),
+    ]
+    let transport = MockIntentsRPCTransport()
+
+    // Deferred headless state: isInteractiveSessionActive == false initially.
+    let deferredState = AppState(
+      profiles: profiles,
+      selectedProfileID: firstID,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true
+    )
+    deferredState.isOnboardingPresented = false
+    #expect(!deferredState.isInteractiveSessionActive)
+    PurePTIntentLiveBridge.shared.register(deferredState)
+    defer { PurePTIntentLiveBridge.shared.unregister(deferredState) }
+
+    let safeConfig = SessionConfig(dhtEnabled: false, pexEnabled: false, lpdEnabled: false)
+    PurePTIntentLiveBridge.shared.syncSessionConfig(safeConfig, forProfileID: firstID)
+    PurePTIntentLiveBridge.shared.syncTorrentsChanged(forProfileID: firstID)
+    PurePTIntentLiveBridge.shared.syncSelectedProfile(secondID)
+    #expect(deferredState.sessionConfig == nil)
+    #expect(deferredState.selectedProfileID == firstID)
+    #expect(PurePTIntentLiveBridge.shared.liveProfile(id: nil) == nil)
+    #expect(PurePTIntentLiveBridge.shared.liveClient(forProfileID: firstID) == nil)
+
+    // Activate interactive session, but keep onboarding presented -> still guarded.
+    deferredState.activateInteractiveSessionIfNeeded()
+    #expect(deferredState.isInteractiveSessionActive)
+    deferredState.isOnboardingPresented = true
+    PurePTIntentLiveBridge.shared.syncSessionConfig(safeConfig, forProfileID: firstID)
+    PurePTIntentLiveBridge.shared.syncTorrentsChanged(forProfileID: firstID)
+    PurePTIntentLiveBridge.shared.syncSelectedProfile(secondID)
+    #expect(deferredState.sessionConfig == nil)
+    #expect(deferredState.selectedProfileID == firstID)
+    #expect(PurePTIntentLiveBridge.shared.liveProfile(id: nil) == nil)
+
+    // Finish onboarding -> live bridge resumes syncing.
+    deferredState.isOnboardingPresented = false
+    PurePTIntentLiveBridge.shared.syncSessionConfig(safeConfig, forProfileID: firstID)
+    #expect(deferredState.sessionConfig == safeConfig)
+    #expect(PurePTIntentLiveBridge.shared.liveProfile(id: nil)?.id == firstID)
+    #expect(PurePTIntentLiveBridge.shared.liveClient(forProfileID: firstID) != nil)
+    PurePTIntentLiveBridge.shared.syncSelectedProfile(secondID)
+    #expect(deferredState.selectedProfileID == secondID)
+  }
+
+  @Test("Promoting deferred headless AppState reconciles SwitchServerProfileIntent selection")
+  @MainActor
+  func promoteDeferredAppStateReconcilesPersistedProfile() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let firstID = UUID()
+    let secondID = UUID()
+    let profiles = [
+      ServerProfile(id: firstID, name: "Alpha", host: "127.0.0.1", port: 9091),
+      ServerProfile(id: secondID, name: "Beta", host: "10.0.0.2", port: 9092),
+    ]
+    try persistProfiles(profiles, selectedID: firstID, in: defaults)
+
+    let transport = MockIntentsRPCTransport()
+    let deferredState = AppState(
+      profiles: profiles,
+      selectedProfileID: firstID,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true
+    )
+    deferredState.isOnboardingPresented = false
+    PurePTIntentLiveBridge.shared.register(deferredState)
+    defer { PurePTIntentLiveBridge.shared.unregister(deferredState) }
+
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { transport },
+      onProfileSelected: { profileID in
+        await MainActor.run {
+          PurePTIntentLiveBridge.shared.syncSelectedProfile(profileID)
+        }
+      }
+    )
+
+    // Switch profile via Shortcut while AppState is still dormant/headless.
+    _ = try await service.switchServerProfile(id: secondID)
+    #expect(deferredState.selectedProfileID == firstID)
+
+    // Promoting to interactive reconciles selectedProfileID and updates the RPC client profile.
+    deferredState.activateInteractiveSessionIfNeeded()
+    #expect(deferredState.isInteractiveSessionActive)
+    #expect(deferredState.selectedProfileID == secondID)
+    #expect(deferredState.connectionState == .connecting)
+
+    for _ in 0..<40 {
+      if await deferredState.liveRPCClientForIntents.currentProfile.id == secondID {
+        break
+      }
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    let clientProfile = await deferredState.liveRPCClientForIntents.currentProfile
+    #expect(clientProfile.id == secondID)
+    #expect(clientProfile.host == "10.0.0.2")
+  }
+
+  @Test("PurePTIntentService reuses live AppState credentials and RPC session")
+  @MainActor
+  func liveAppStateCredentialAndSessionReuse() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let profileID = UUID()
+    let liveProfile = ServerProfile(
+      id: profileID,
+      name: "LiveBox",
+      host: "live.example.org",
+      port: 9091,
+      username: "live-user",
+      password: "in-memory-live-password"
+    )
+    // UserDefaults has no profiles & Keychain would fail if consulted.
+    let transport = MockIntentsRPCTransport(requireHandshake: true)
+    let appState = AppState(
+      profiles: [liveProfile],
+      selectedProfileID: profileID,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.isOnboardingPresented = false
+    PurePTIntentLiveBridge.shared.register(appState)
+    defer { PurePTIntentLiveBridge.shared.unregister(appState) }
+
+    // Pre-negotiate 409 session token on AppState's RPC client.
+    _ = try await appState.liveRPCClientForIntents.getSession()
+    let callsAfterWarmup = transport.calls.count
+    #expect(callsAfterWarmup == 2)
+
+    let failingCredStore = InMemoryCredentialStore(
+      forcedLoadError: KeychainCredentialStoreError.unexpectedStatus(-25308)
+    )
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: failingCredStore
+      ),
+      transportFactory: { transport },
+      liveProfileProvider: { id in
+        await MainActor.run { PurePTIntentLiveBridge.shared.liveProfile(id: id) }
+      },
+      liveClientProvider: { id in
+        await MainActor.run { PurePTIntentLiveBridge.shared.liveClient(forProfileID: id) }
+      },
+      livePTSafeModeProvider: {
+        await MainActor.run { PurePTIntentLiveBridge.shared.livePTSafeModeEnabled() }
+      },
+      liveProfileIDsProvider: {
+        await MainActor.run { PurePTIntentLiveBridge.shared.liveProfileIDs() }
+      }
+    )
+
+    let outcome = try await service.getTransferStatus()
+    #expect(outcome.entity.serverName == "LiveBox")
+    // Reused liveRPCClientForIntents: no second 409 handshake (only session-get + session-stats).
+    #expect(transport.calls.count == callsAfterWarmup + 2)
+    let expectedAuth = try expectedBasicAuth(
+      username: "live-user",
+      password: "in-memory-live-password"
+    )
+    #expect(transport.calls.last?.authorizationHeader == expectedAuth)
+  }
+
+  @Test("TransferStatusEntityQuery resolves profile UUIDs across profile switches")
+  func transferStatusEntityQueryResolvesProfileUUIDs() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let idA = UUID()
+    let idB = UUID()
+    let profileA = ServerProfile(id: idA, name: "Alpha", host: "alpha.example", port: 9091)
+    let profileB = ServerProfile(id: idB, name: "Beta", host: "beta.example", port: 9091)
+    try persistProfiles([profileA, profileB], selectedID: idA, in: defaults)
+
+    let transport = MockIntentsRPCTransport()
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { transport }
+    )
+
+    try await PurePTIntentRuntime.$current.withValue(service) {
+      let query = TransferStatusEntityQuery()
+      let initial = try await service.getTransferStatus()
+      #expect(initial.entity.serverName == "Alpha")
+
+      // Switch active profile to Beta.
+      let profileEntities = ServerProfileEntityQuery()
+      let betaEntity = try #require(try await profileEntities.entities(for: [idB]).first)
+      _ = try await SwitchServerProfileIntent(profile: betaEntity).perform()
+
+      // Resolving Alpha's stored TransferStatusEntity ID still returns Alpha, plus Beta in order.
+      let resolved = try await query.entities(for: [
+        initial.entity.id,
+        "malformed-id",
+        TransferStatusEntity.identifier(for: UUID()),
+        TransferStatusEntity.identifier(for: idB),
+        initial.entity.id,
+      ])
+      #expect(resolved.map(\.serverName) == ["Alpha", "Beta"])
+      #expect(
+        resolved.map(\.id) == [
+          TransferStatusEntity.identifier(for: idA),
+          TransferStatusEntity.identifier(for: idB),
+        ])
+
+      let unknownOnly = try await query.entities(
+        for: [TransferStatusEntity.identifier(for: UUID()), "invalid"]
+      )
+      #expect(unknownOnly.isEmpty)
+    }
+  }
+
+  @Test("PurePTIntentError.localizedStringResource honors AppLanguageMode and redacts passkeys")
+  func intentErrorLocalizedStringResourceRespectsLanguageMode() throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let secretURL =
+      "https://alice:pwsecret@tracker.example/0123456789abcdef/announce?passkey=TOPSECRET99"
+    let rpcError = PurePTIntentError.rpcFailed(profileName: "BoxA", detail: secretURL)
+
+    defaults.set(
+      AppLanguageMode.simplifiedChinese.rawValue, forKey: AppLanguageMode.userDefaultsKey)
+    let zhResource = rpcError.localizedStringResource(userDefaults: defaults)
+    let zhRendered = String(localized: zhResource)
+    #expect(zhRendered.contains("无法连接 BoxA"))
+    #expect(!zhRendered.contains("TOPSECRET99"))
+    #expect(!zhRendered.contains("pwsecret"))
+    #expect(zhRendered.contains("passkey=REDACTED"))
+
+    let blockedError = PurePTIntentError.ptSafeModeBlocked(
+      profileName: "BoxA",
+      unsafeProtocols: ["DHT", "LPD"]
+    )
+    let zhBlocked = String(localized: blockedError.localizedStringResource(userDefaults: defaults))
+    #expect(zhBlocked.contains("已阻止在 BoxA 上恢复种子"))
+    #expect(zhBlocked.contains("DHT, LPD"))
+
+    defaults.set(AppLanguageMode.english.rawValue, forKey: AppLanguageMode.userDefaultsKey)
+    let enBlocked = String(localized: blockedError.localizedStringResource(userDefaults: defaults))
+    #expect(
+      enBlocked
+        == "Blocked resuming torrents on BoxA because PT Safe Mode could not disable DHT, LPD."
+    )
+
+    defaults.set(AppLanguageMode.system.rawValue, forKey: AppLanguageMode.userDefaultsKey)
+    let systemNoProfiles = String(
+      localized: PurePTIntentError.noServerProfiles.localizedStringResource(userDefaults: defaults)
+    )
+    #expect(!systemNoProfiles.isEmpty)
+  }
+
+  @Test("AppLaunchConfiguration classifies headless Shortcut launches and activation policy")
+  func appLaunchConfigurationHeadlessPolicy() {
+    // Unbundled `swift run` dev launch activates as regular GUI.
+    #expect(
+      !AppLaunchConfiguration.isHeadlessBackgroundLaunch(
+        isAppBundle: false,
+        isSmokeTest: false,
+        activationPolicy: .prohibited,
+        launchIsDefault: false,
+        isAppActive: false,
+        hasPendingOpenURLs: false
+      )
+    )
+    #expect(
+      AppLaunchConfiguration.shouldSetRegularActivationPolicyOnLaunch(
+        isAppBundle: false,
+        isSmokeTest: false,
+        activationPolicy: .prohibited,
+        launchIsDefault: false,
+        isAppActive: false,
+        hasPendingOpenURLs: false
+      )
+    )
+
+    // Smoke test always activates as regular GUI.
+    #expect(
+      !AppLaunchConfiguration.isHeadlessBackgroundLaunch(
+        isAppBundle: true,
+        isSmokeTest: true,
+        activationPolicy: .prohibited,
+        launchIsDefault: false,
+        isAppActive: false,
+        hasPendingOpenURLs: false
+      )
+    )
+    #expect(
+      AppLaunchConfiguration.shouldSetRegularActivationPolicyOnLaunch(
+        isAppBundle: true,
+        isSmokeTest: true,
+        activationPolicy: .prohibited,
+        launchIsDefault: false,
+        isAppActive: false,
+        hasPendingOpenURLs: false
+      )
+    )
+
+    // Normal `.app` GUI launch activates normally.
+    #expect(
+      !AppLaunchConfiguration.isHeadlessBackgroundLaunch(
+        isAppBundle: true,
+        isSmokeTest: false,
+        activationPolicy: .regular,
+        launchIsDefault: true,
+        isAppActive: true,
+        hasPendingOpenURLs: false
+      )
+    )
+
+    // Headless `.prohibited` or `.accessory` `.app` launch stays headless.
+    for policy in [NSApplication.ActivationPolicy.prohibited, .accessory] {
+      #expect(
+        AppLaunchConfiguration.isHeadlessBackgroundLaunch(
+          isAppBundle: true,
+          isSmokeTest: false,
+          activationPolicy: policy,
+          launchIsDefault: nil,
+          isAppActive: false,
+          hasPendingOpenURLs: false
+        )
+      )
+      #expect(
+        !AppLaunchConfiguration.shouldSetRegularActivationPolicyOnLaunch(
+          isAppBundle: true,
+          isSmokeTest: false,
+          activationPolicy: policy,
+          launchIsDefault: nil,
+          isAppActive: false,
+          hasPendingOpenURLs: false
+        )
+      )
+    }
+
+    // Non-default inactive launch without open URLs stays headless.
+    #expect(
+      AppLaunchConfiguration.isHeadlessBackgroundLaunch(
+        isAppBundle: true,
+        isSmokeTest: false,
+        activationPolicy: .regular,
+        launchIsDefault: false,
+        isAppActive: false,
+        hasPendingOpenURLs: false
+      )
+    )
+
+    // Pending `.torrent` / `magnet:` open-URL launch promotes to interactive GUI.
+    #expect(
+      !AppLaunchConfiguration.isHeadlessBackgroundLaunch(
+        isAppBundle: true,
+        isSmokeTest: false,
+        activationPolicy: .accessory,
+        launchIsDefault: false,
+        isAppActive: false,
+        hasPendingOpenURLs: true
+      )
+    )
+    #expect(
+      AppLaunchConfiguration.shouldSetRegularActivationPolicyOnLaunch(
+        isAppBundle: true,
+        isSmokeTest: false,
+        activationPolicy: .accessory,
+        launchIsDefault: false,
+        isAppActive: false,
+        hasPendingOpenURLs: true
+      )
+    )
   }
 }

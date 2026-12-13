@@ -18,6 +18,7 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
   case ambiguousProfileName(name: String, matches: [String])
   case credentialLoadFailed(profileName: String, detail: String)
   case rpcFailed(profileName: String, detail: String)
+  case ptSafeModeBlocked(profileName: String, unsafeProtocols: [String])
 
   static func sanitizedCredentialFailure(profileName: String, error: Error) -> PurePTIntentError {
     let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -68,6 +69,15 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
         profileName,
         redacted
       )
+    case .ptSafeModeBlocked(let profileName, let unsafeProtocols):
+      let protocols =
+        unsafeProtocols.isEmpty ? "DHT, PEX, LPD" : unsafeProtocols.joined(separator: ", ")
+      return L10n.format(
+        "Blocked resuming torrents on %@ because PT Safe Mode could not disable %@.",
+        locale: locale,
+        profileName,
+        protocols
+      )
     }
   }
 
@@ -75,24 +85,22 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
     localizedMessage()
   }
 
+  func localizedStringResource(
+    locale: String? = nil,
+    userDefaults: UserDefaults = .standard
+  ) -> LocalizedStringResource {
+    let effectiveLocale =
+      locale
+      ?? L10n.languageMode.localeIdentifier
+      ?? AppLanguageMode.loadPersisted(from: userDefaults).localeIdentifier
+    let message = localizedMessage(locale: effectiveLocale)
+    var resource = LocalizedStringResource("\(message)")
+    resource.locale = L10n.locale(for: effectiveLocale ?? L10n.currentLocale)
+    return resource
+  }
+
   var localizedStringResource: LocalizedStringResource {
-    switch self {
-    case .noServerProfiles:
-      return LocalizedStringResource("No server profiles are configured in PurePT.")
-    case .profileNotFound(let query):
-      return LocalizedStringResource("Could not find a server profile matching \"\(query)\".")
-    case .ambiguousProfileName(let name, let matches):
-      let list = matches.joined(separator: ", ")
-      return LocalizedStringResource("Multiple server profiles match \"\(name)\": \(list).")
-    case .credentialLoadFailed(let profileName, let detail):
-      let redacted = SensitiveTextRedactor.redactSensitiveText(detail)
-      return LocalizedStringResource(
-        "Could not load Keychain credentials for \(profileName): \(redacted)"
-      )
-    case .rpcFailed(let profileName, let detail):
-      let redacted = SensitiveTextRedactor.redactSensitiveText(detail)
-      return LocalizedStringResource("Could not reach \(profileName): \(redacted)")
-    }
+    localizedStringResource(locale: nil)
   }
 }
 
@@ -144,21 +152,48 @@ struct PurePTIntentProfileStore: Sendable {
       throw PurePTIntentError.noServerProfiles
     }
     let activeID = activeProfileID(in: profiles)
-    var profile = profiles.first(where: { $0.id == activeID }) ?? profiles[0]
+    let profile = profiles.first(where: { $0.id == activeID }) ?? profiles[0]
+    return try loadingCredentialIfNeeded(for: profile)
+  }
 
-    if profile.password.isEmpty {
+  func resolveProfile(id: UUID) throws -> ServerProfile {
+    let profiles = loadStoredProfiles()
+    guard !profiles.isEmpty else {
+      throw PurePTIntentError.noServerProfiles
+    }
+    guard let matched = profiles.first(where: { $0.id == id }) else {
+      throw PurePTIntentError.profileNotFound(id.uuidString)
+    }
+    return try loadingCredentialIfNeeded(for: matched)
+  }
+
+  func hasStoredProfile(id: UUID) -> Bool {
+    loadStoredProfiles().contains { $0.id == id }
+  }
+
+  func isPTSafeModeEnabled() -> Bool {
+    defaultsBox.defaults.object(forKey: AppPersistenceKeys.ptSafeModeEnabled) as? Bool ?? true
+  }
+
+  func persistedLanguageMode() -> AppLanguageMode {
+    AppLanguageMode.loadPersisted(from: defaultsBox.defaults)
+  }
+
+  private func loadingCredentialIfNeeded(for profile: ServerProfile) throws -> ServerProfile {
+    var resolved = profile
+    if resolved.password.isEmpty {
       do {
-        if let storedPassword = try credentialStore.loadPassword(for: profile.id) {
-          profile.password = storedPassword
+        if let storedPassword = try credentialStore.loadPassword(for: resolved.id) {
+          resolved.password = storedPassword
         }
       } catch {
         throw PurePTIntentError.sanitizedCredentialFailure(
-          profileName: profile.name,
+          profileName: resolved.name,
           error: error
         )
       }
     }
-    return profile
+    return resolved
   }
 
   func selectProfile(id: UUID, fallbackName: String? = nil) throws -> ServerProfile {
@@ -298,19 +333,71 @@ final class PurePTIntentLiveBridge {
     self.appState = appState
   }
 
+  func unregister(_ appState: AppState) {
+    if self.appState === appState {
+      self.appState = nil
+    }
+  }
+
+  private var activeInteractiveAppState: AppState? {
+    guard let appState, appState.isInteractiveSessionActive, !appState.isOnboardingPresented else {
+      return nil
+    }
+    return appState
+  }
+
   func syncSessionConfig(_ config: SessionConfig, forProfileID profileID: UUID) {
-    guard let appState, appState.selectedProfileID == profileID else { return }
+    guard let appState = activeInteractiveAppState, appState.selectedProfileID == profileID else {
+      return
+    }
     appState.applyExternalSessionConfig(config)
   }
 
   func syncTorrentsChanged(forProfileID profileID: UUID) {
-    guard let appState, appState.selectedProfileID == profileID else { return }
+    guard let appState = activeInteractiveAppState, appState.selectedProfileID == profileID else {
+      return
+    }
     appState.refreshNow()
   }
 
   func syncSelectedProfile(_ profileID: UUID) {
-    guard let appState, appState.selectedProfileID != profileID else { return }
+    guard let appState = activeInteractiveAppState, appState.selectedProfileID != profileID else {
+      return
+    }
     appState.selectProfile(profileID)
+  }
+
+  func liveProfile(id: UUID?) -> ServerProfile? {
+    guard let appState = activeInteractiveAppState else { return nil }
+    let targetProfile: ServerProfile
+    if let id {
+      guard let matched = appState.profiles.first(where: { $0.id == id }) else {
+        return nil
+      }
+      targetProfile = matched
+    } else {
+      targetProfile = appState.selectedProfile
+    }
+    guard !appState.failedCredentialLoadIDs.contains(targetProfile.id) else {
+      return nil
+    }
+    return targetProfile
+  }
+
+  func liveClient(forProfileID profileID: UUID) -> TransmissionRPCClient? {
+    guard let appState = activeInteractiveAppState, appState.selectedProfileID == profileID else {
+      return nil
+    }
+    return appState.liveRPCClientForIntents
+  }
+
+  func livePTSafeModeEnabled() -> Bool? {
+    activeInteractiveAppState?.ptSafeModeEnabled
+  }
+
+  func liveProfileIDs() -> Set<UUID>? {
+    guard let appState = activeInteractiveAppState else { return nil }
+    return Set(appState.profiles.map(\.id))
   }
 }
 
@@ -352,6 +439,10 @@ struct PurePTIntentService: Sendable {
   let onSessionConfigUpdated: (@Sendable (SessionConfig, UUID) async -> Void)?
   let onTorrentsChanged: (@Sendable (UUID) async -> Void)?
   let onProfileSelected: (@Sendable (UUID) async -> Void)?
+  let liveProfileProvider: (@Sendable (UUID?) async -> ServerProfile?)?
+  let liveClientProvider: (@Sendable (UUID) async -> TransmissionRPCClient?)?
+  let livePTSafeModeProvider: (@Sendable () async -> Bool?)?
+  let liveProfileIDsProvider: (@Sendable () async -> Set<UUID>?)?
 
   init(
     profileStore: PurePTIntentProfileStore = PurePTIntentProfileStore(),
@@ -361,7 +452,11 @@ struct PurePTIntentService: Sendable {
     locale: String? = nil,
     onSessionConfigUpdated: (@Sendable (SessionConfig, UUID) async -> Void)? = nil,
     onTorrentsChanged: (@Sendable (UUID) async -> Void)? = nil,
-    onProfileSelected: (@Sendable (UUID) async -> Void)? = nil
+    onProfileSelected: (@Sendable (UUID) async -> Void)? = nil,
+    liveProfileProvider: (@Sendable (UUID?) async -> ServerProfile?)? = nil,
+    liveClientProvider: (@Sendable (UUID) async -> TransmissionRPCClient?)? = nil,
+    livePTSafeModeProvider: (@Sendable () async -> Bool?)? = nil,
+    liveProfileIDsProvider: (@Sendable () async -> Set<UUID>?)? = nil
   ) {
     self.profileStore = profileStore
     self.transportFactory = transportFactory
@@ -369,11 +464,21 @@ struct PurePTIntentService: Sendable {
     self.onSessionConfigUpdated = onSessionConfigUpdated
     self.onTorrentsChanged = onTorrentsChanged
     self.onProfileSelected = onProfileSelected
+    self.liveProfileProvider = liveProfileProvider
+    self.liveClientProvider = liveClientProvider
+    self.livePTSafeModeProvider = livePTSafeModeProvider
+    self.liveProfileIDsProvider = liveProfileIDsProvider
+  }
+
+  private var resolvedLocale: String? {
+    locale
+      ?? L10n.languageMode.localeIdentifier
+      ?? profileStore.persistedLanguageMode().localeIdentifier
   }
 
   func setTurtleMode(_ action: TurtleModeAction) async throws -> TurtleModeIntentOutcome {
-    let profile = try profileStore.resolveActiveProfile()
-    let client = makeClient(for: profile)
+    let profile = try await resolveProfile()
+    let client = await resolveClient(for: profile)
 
     let verified = try await performRPC(for: profile) {
       let targetEnabled: Bool
@@ -395,19 +500,20 @@ struct PurePTIntentService: Sendable {
 
     await onSessionConfigUpdated?(verified, profile.id)
 
+    let activeLocale = resolvedLocale
     let dialogText: String
     if verified.altSpeedEnabled {
       let down = Formatters.speedLimitKBps(verified.altSpeedDown)
       let up = Formatters.speedLimitKBps(verified.altSpeedUp)
       dialogText = L10n.format(
         "Turtle Mode enabled on %@ (↓ %@ · ↑ %@).",
-        locale: locale,
+        locale: activeLocale,
         profile.name,
         down,
         up
       )
     } else {
-      dialogText = L10n.format("Turtle Mode disabled on %@.", locale: locale, profile.name)
+      dialogText = L10n.format("Turtle Mode disabled on %@.", locale: activeLocale, profile.name)
     }
 
     return TurtleModeIntentOutcome(
@@ -422,15 +528,20 @@ struct PurePTIntentService: Sendable {
   func pauseAllTorrents(
     skipHitAndRunProtected: Bool = false
   ) async throws -> PauseAllIntentOutcome {
-    let profile = try profileStore.resolveActiveProfile()
-    let client = makeClient(for: profile)
+    let profile = try await resolveProfile()
+    let client = await resolveClient(for: profile)
+    let activeLocale = resolvedLocale
 
     guard skipHitAndRunProtected else {
       try await performRPC(for: profile) {
         try await client.stopTorrents(ids: nil)
       }
       await onTorrentsChanged?(profile.id)
-      let dialogText = L10n.format("Paused all torrents on %@.", locale: locale, profile.name)
+      let dialogText = L10n.format(
+        "Paused all torrents on %@.",
+        locale: activeLocale,
+        profile.name
+      )
       return PauseAllIntentOutcome(
         pausedCount: nil,
         skippedProtectedOnly: false,
@@ -456,11 +567,15 @@ struct PurePTIntentService: Sendable {
       if skippedProtectedOnly {
         dialogText = L10n.format(
           "All active torrents on %@ are H&R protected; nothing was paused.",
-          locale: locale,
+          locale: activeLocale,
           profile.name
         )
       } else {
-        dialogText = L10n.format("No active torrents to pause on %@.", locale: locale, profile.name)
+        dialogText = L10n.format(
+          "No active torrents to pause on %@.",
+          locale: activeLocale,
+          profile.name
+        )
       }
       return PauseAllIntentOutcome(
         pausedCount: 0,
@@ -479,7 +594,7 @@ struct PurePTIntentService: Sendable {
       nonProtectedIDs.count == 1
       ? "Paused %lld non-H&R torrent on %@."
       : "Paused %lld non-H&R torrents on %@."
-    let dialogText = L10n.format(key, locale: locale, nonProtectedIDs.count, profile.name)
+    let dialogText = L10n.format(key, locale: activeLocale, nonProtectedIDs.count, profile.name)
     return PauseAllIntentOutcome(
       pausedCount: nonProtectedIDs.count,
       skippedProtectedOnly: false,
@@ -489,21 +604,49 @@ struct PurePTIntentService: Sendable {
   }
 
   func resumeAllTorrents() async throws -> ResumeAllIntentOutcome {
-    let profile = try profileStore.resolveActiveProfile()
-    let client = makeClient(for: profile)
+    let profile = try await resolveProfile()
+    let client = await resolveClient(for: profile)
+    let ptSafeEnabled = await resolvePTSafeModeEnabled()
+
+    if ptSafeEnabled {
+      let verifiedConfig = try await performRPC(for: profile) {
+        var config = try await client.getSession()
+        if !config.isPTSafe {
+          try await client.enforcePTSafeMode()
+          config = try await client.getSession()
+        }
+        return config
+      }
+
+      await onSessionConfigUpdated?(verifiedConfig, profile.id)
+
+      guard verifiedConfig.isPTSafe else {
+        throw PurePTIntentError.ptSafeModeBlocked(
+          profileName: profile.name,
+          unsafeProtocols: verifiedConfig.unsafeProtocols
+        )
+      }
+    }
 
     try await performRPC(for: profile) {
       try await client.startTorrents(ids: nil)
     }
     await onTorrentsChanged?(profile.id)
 
-    let dialogText = L10n.format("Resumed all torrents on %@.", locale: locale, profile.name)
+    let dialogText = L10n.format(
+      "Resumed all torrents on %@.",
+      locale: resolvedLocale,
+      profile.name
+    )
     return ResumeAllIntentOutcome(serverName: profile.name, dialogText: dialogText)
   }
 
-  func getTransferStatus() async throws -> TransferStatusIntentOutcome {
-    let profile = try profileStore.resolveActiveProfile()
-    let client = makeClient(for: profile)
+  func getTransferStatus(
+    forProfileID profileID: UUID? = nil
+  ) async throws -> TransferStatusIntentOutcome {
+    let profile = try await resolveProfile(id: profileID)
+    let client = await resolveClient(for: profile)
+    let activeLocale = resolvedLocale
 
     // Sequential RPC calls ensure HTTP 409 session-ID negotiation runs once instead of racing.
     let (config, stats) = try await performRPC(for: profile) {
@@ -525,20 +668,20 @@ struct PurePTIntentService: Sendable {
 
     let ptSafeStatus: String
     if isPTSafe {
-      ptSafeStatus = L10n.string("PT Safe", locale: locale)
+      ptSafeStatus = L10n.string("PT Safe", locale: activeLocale)
     } else {
       let unsafeList = config.unsafeProtocols.joined(separator: ", ")
-      ptSafeStatus = L10n.format("Unsafe (%@)", locale: locale, unsafeList)
+      ptSafeStatus = L10n.format("Unsafe (%@)", locale: activeLocale, unsafeList)
     }
 
     let turtleStatus =
       config.altSpeedEnabled
-      ? L10n.string("Turtle Mode On", locale: locale)
-      : L10n.string("Turtle Mode Off", locale: locale)
+      ? L10n.string("Turtle Mode On", locale: activeLocale)
+      : L10n.string("Turtle Mode Off", locale: activeLocale)
 
     let summary = L10n.format(
       "%@: ↑ %@, ↓ %@ · %lld active, %lld paused · %@ · %@",
-      locale: locale,
+      locale: activeLocale,
       profile.name,
       upSpeed,
       downSpeed,
@@ -549,7 +692,7 @@ struct PurePTIntentService: Sendable {
     )
 
     let entity = TransferStatusEntity(
-      id: "transfer-status-\(profile.id.uuidString)",
+      id: TransferStatusEntity.identifier(for: profile.id),
       serverName: profile.name,
       uploadSpeed: upSpeed,
       downloadSpeed: downSpeed,
@@ -564,6 +707,27 @@ struct PurePTIntentService: Sendable {
       summary: summary
     )
     return TransferStatusIntentOutcome(entity: entity, dialogText: summary)
+  }
+
+  func transferStatusEntities(for identifiers: [String]) async throws -> [TransferStatusEntity] {
+    guard !identifiers.isEmpty else { return [] }
+    let liveIDs = await liveProfileIDsProvider?() ?? []
+    var seenProfileIDs: Set<UUID> = []
+    var entities: [TransferStatusEntity] = []
+
+    for identifier in identifiers {
+      guard let profileID = TransferStatusEntity.profileID(from: identifier) else { continue }
+      guard seenProfileIDs.insert(profileID).inserted else { continue }
+      var knownLive = liveIDs.contains(profileID)
+      if !knownLive {
+        knownLive = await liveProfileProvider?(profileID) != nil
+      }
+      guard knownLive || profileStore.hasStoredProfile(id: profileID) else { continue }
+      let outcome = try await getTransferStatus(forProfileID: profileID)
+      entities.append(outcome.entity)
+    }
+
+    return entities
   }
 
   func allServerProfileEntities() -> [ServerProfileEntity] {
@@ -587,7 +751,7 @@ struct PurePTIntentService: Sendable {
     let entity = profileStore.makeEntity(from: selected, activeProfileID: selected.id)
     let dialogText = L10n.format(
       "Switched PurePT server to %@ (%@).",
-      locale: locale,
+      locale: resolvedLocale,
       selected.name,
       selected.displayAddress
     )
@@ -600,11 +764,37 @@ struct PurePTIntentService: Sendable {
     let entity = profileStore.makeEntity(from: selected, activeProfileID: selected.id)
     let dialogText = L10n.format(
       "Switched PurePT server to %@ (%@).",
-      locale: locale,
+      locale: resolvedLocale,
       selected.name,
       selected.displayAddress
     )
     return SwitchProfileIntentOutcome(entity: entity, dialogText: dialogText)
+  }
+
+  private func resolveProfile(id: UUID? = nil) async throws -> ServerProfile {
+    if let liveProfile = await liveProfileProvider?(id) {
+      return liveProfile
+    }
+    if let id {
+      return try profileStore.resolveProfile(id: id)
+    }
+    return try profileStore.resolveActiveProfile()
+  }
+
+  private func resolveClient(for profile: ServerProfile) async -> TransmissionRPCClient {
+    if let liveClient = await liveClientProvider?(profile.id),
+      await liveClient.currentProfile == profile
+    {
+      return liveClient
+    }
+    return makeClient(for: profile)
+  }
+
+  private func resolvePTSafeModeEnabled() async -> Bool {
+    if let liveValue = await livePTSafeModeProvider?() {
+      return liveValue
+    }
+    return profileStore.isPTSafeModeEnabled()
   }
 
   private func makeClient(for profile: ServerProfile) -> TransmissionRPCClient {
@@ -651,6 +841,26 @@ enum PurePTIntentRuntime: Sendable {
       onProfileSelected: { profileID in
         await MainActor.run {
           PurePTIntentLiveBridge.shared.syncSelectedProfile(profileID)
+        }
+      },
+      liveProfileProvider: { id in
+        await MainActor.run {
+          PurePTIntentLiveBridge.shared.liveProfile(id: id)
+        }
+      },
+      liveClientProvider: { profileID in
+        await MainActor.run {
+          PurePTIntentLiveBridge.shared.liveClient(forProfileID: profileID)
+        }
+      },
+      livePTSafeModeProvider: {
+        await MainActor.run {
+          PurePTIntentLiveBridge.shared.livePTSafeModeEnabled()
+        }
+      },
+      liveProfileIDsProvider: {
+        await MainActor.run {
+          PurePTIntentLiveBridge.shared.liveProfileIDs()
         }
       }
     )

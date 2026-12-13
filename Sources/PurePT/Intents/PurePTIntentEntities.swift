@@ -31,6 +31,17 @@ enum TurtleModeAction: String, AppEnum, Sendable {
 
 /// Live transfer speeds, torrent counts, and PT compliance status exposed to Shortcuts.
 struct TransferStatusEntity: AppEntity, Sendable {
+  static let idPrefix = "transfer-status-"
+
+  static func identifier(for profileID: UUID) -> String {
+    "\(idPrefix)\(profileID.uuidString)"
+  }
+
+  static func profileID(from identifier: String) -> UUID? {
+    guard identifier.hasPrefix(idPrefix) else { return nil }
+    return UUID(uuidString: String(identifier.dropFirst(idPrefix.count)))
+  }
+
   static var typeDisplayRepresentation: TypeDisplayRepresentation {
     TypeDisplayRepresentation(name: "Transfer Status")
   }
@@ -119,10 +130,7 @@ struct TransferStatusEntity: AppEntity, Sendable {
 /// Entity query resolving live `TransferStatusEntity` snapshots by identifier.
 struct TransferStatusEntityQuery: EntityQuery {
   func entities(for identifiers: [String]) async throws -> [TransferStatusEntity] {
-    guard !identifiers.isEmpty else { return [] }
-    let outcome = try await PurePTIntentRuntime.resolvedService().getTransferStatus()
-    guard identifiers.contains(outcome.entity.id) else { return [] }
-    return [outcome.entity]
+    try await PurePTIntentRuntime.resolvedService().transferStatusEntities(for: identifiers)
   }
 }
 
