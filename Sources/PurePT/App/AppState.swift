@@ -176,6 +176,7 @@ enum PendingMainWindowSheet: Equatable, Sendable {
   case feedback(FeedbackReportKind)
   case labelEditor(Set<Int>)
   case moveData(Set<Int>)
+  case diskReclaimer
   case removal(PendingRemovalRequest)
   case pauseConfirmation(PendingPauseConfirmation)
 }
@@ -206,10 +207,16 @@ struct ResolvedPauseConfirmation: Equatable, Sendable {
 struct PendingRemovalRequest: Identifiable, Equatable, Sendable {
   let id: UUID
   let torrentIDs: [Int]
+  let defaultDeleteLocalData: Bool
 
-  init(id: UUID = UUID(), torrentIDs: [Int]) {
+  init(
+    id: UUID = UUID(),
+    torrentIDs: [Int],
+    defaultDeleteLocalData: Bool = false
+  ) {
     self.id = id
     self.torrentIDs = torrentIDs
+    self.defaultDeleteLocalData = defaultDeleteLocalData
   }
 
   var isBatch: Bool { torrentIDs.count > 1 }
@@ -523,6 +530,12 @@ final class AppState {
         invalidateFilteredTorrentsCache()
         reconcileInspectedSelection()
       }
+    }
+  }
+
+  var reclaimCriteria: ReclaimCriteria {
+    didSet {
+      persistReclaimCriteria()
     }
   }
 
@@ -867,6 +880,7 @@ final class AppState {
   var labelEditorTargetIDs: Set<Int> = []
   var isMoveDataSheetPresented: Bool = false
   var moveDataTargetIDs: Set<Int> = []
+  var isDiskReclaimerPresented: Bool = false
   var isUpdateSheetPresented: Bool = false
   var isKeyboardShortcutsPresented: Bool = false
   var feedbackSheetKind: FeedbackReportKind?
@@ -1049,6 +1063,7 @@ final class AppState {
     static let ptSafeModeEnabled = AppPersistenceKeys.ptSafeModeEnabled
     static let confirmBeforeDelete = "PurePT.confirmBeforeDelete"
     static let hitAndRunPolicy = AppPersistenceKeys.hitAndRunPolicy
+    static let reclaimCriteria = "PurePT.reclaimCriteria"
     static let watchFolderSettings = "PurePT.watchFolderSettings"
     static let notificationSettings = "PurePT.notificationSettings"
     static let menuBarDisplayMode = "PurePT.menuBarDisplayMode"
@@ -1211,6 +1226,7 @@ final class AppState {
     self.confirmBeforeDelete =
       userDefaults.object(forKey: Keys.confirmBeforeDelete) as? Bool ?? true
     self.hitAndRunPolicy = Self.loadHitAndRunPolicy(from: userDefaults)
+    self.reclaimCriteria = Self.loadReclaimCriteria(from: userDefaults)
     self.watchFolderSettings = Self.loadWatchFolderSettings(from: userDefaults)
     self.notificationSettings = Self.loadNotificationSettings(from: userDefaults)
     if let rawMode = userDefaults.string(forKey: Keys.menuBarDisplayMode),
@@ -1706,6 +1722,7 @@ final class AppState {
       || pendingPauseConfirmation != nil
       || isLabelEditorPresented
       || isMoveDataSheetPresented
+      || isDiskReclaimerPresented
       || isUpdateSheetPresented
       || isKeyboardShortcutsPresented
       || feedbackSheetKind != nil
@@ -1975,6 +1992,7 @@ final class AppState {
     pendingTorrentFromWatchFolder = false
     isLabelEditorPresented = false
     isMoveDataSheetPresented = false
+    isDiskReclaimerPresented = false
     isUpdateSheetPresented = false
     isKeyboardShortcutsPresented = false
     feedbackSheetKind = nil
@@ -2018,6 +2036,8 @@ final class AppState {
       }
       moveDataTargetIDs = targetIDs
       isMoveDataSheetPresented = true
+    case .diskReclaimer:
+      openDiskReclaimerSheet()
     case .removal(let request):
       pendingRemoval = request
     case .pauseConfirmation(let confirmation):
@@ -2052,6 +2072,46 @@ final class AppState {
     moveDataTargetIDs = targetIDs
     isMoveDataSheetPresented = true
     requestMainWindowFocus()
+  }
+
+  func openDiskReclaimerSheet() {
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .diskReclaimer
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || isDiskReclaimerPresented else { return }
+    isDiskReclaimerPresented = true
+    requestMainWindowFocus()
+  }
+
+  func reclaimReport(
+    criteria: ReclaimCriteria? = nil,
+    now: Date? = nil
+  ) -> ReclaimReport {
+    SeedingReclaimer.evaluate(
+      torrents: torrents,
+      hitAndRunPolicy: hitAndRunPolicy,
+      criteria: criteria ?? reclaimCriteria,
+      now: now ?? nowProvider()
+    )
+  }
+
+  func makeReclaimRemovalRequest(
+    for candidateIDs: Set<Int>,
+    in report: ReclaimReport
+  ) -> PendingRemovalRequest? {
+    let orderedIDs = report.candidates.map(\.id).filter { candidateIDs.contains($0) }
+    guard !orderedIDs.isEmpty else { return nil }
+    let liveTargets = orderedIDs.compactMap { torrentsByID[$0] }
+    guard !liveTargets.isEmpty else { return nil }
+    let requiresWarning = liveTargets.contains {
+      hitAndRunEvaluation(for: $0).requiresRemovalWarning
+    }
+    return PendingRemovalRequest(
+      torrentIDs: liveTargets.map(\.id),
+      defaultDeleteLocalData: !requiresWarning
+    )
   }
 
   private func reconcileInspectedSelection() {
@@ -2655,7 +2715,11 @@ final class AppState {
           if remainingIDs.isEmpty {
             pendingRemoval = nil
           } else if remainingIDs != request.torrentIDs {
-            pendingRemoval = PendingRemovalRequest(id: request.id, torrentIDs: remainingIDs)
+            pendingRemoval = PendingRemovalRequest(
+              id: request.id,
+              torrentIDs: remainingIDs,
+              defaultDeleteLocalData: request.defaultDeleteLocalData
+            )
           }
         }
         if let pendingPause = pendingPauseConfirmation {
@@ -5746,6 +5810,21 @@ final class AppState {
   private func persistHitAndRunPolicy() {
     if let data = try? JSONEncoder().encode(hitAndRunPolicy) {
       userDefaults.set(data, forKey: Keys.hitAndRunPolicy)
+    }
+  }
+
+  private static func loadReclaimCriteria(from userDefaults: UserDefaults) -> ReclaimCriteria {
+    guard let data = userDefaults.data(forKey: Keys.reclaimCriteria),
+      let decoded = try? JSONDecoder().decode(ReclaimCriteria.self, from: data)
+    else {
+      return ReclaimCriteria()
+    }
+    return decoded
+  }
+
+  private func persistReclaimCriteria() {
+    if let data = try? JSONEncoder().encode(reclaimCriteria) {
+      userDefaults.set(data, forKey: Keys.reclaimCriteria)
     }
   }
 

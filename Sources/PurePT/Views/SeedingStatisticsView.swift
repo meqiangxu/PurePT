@@ -9,9 +9,11 @@ struct SeedingStatisticsView: View {
   @State private var sortOption: TrackerAnalyticsSortOption = .seedingFootprint
   @State private var sortAscending: Bool = false
   @State private var trackerSearchQuery: String = ""
+  @State private var isDiskReclaimerPresented: Bool = false
 
   var body: some View {
     let snapshot = appState.seedingAnalytics
+    let reclaimReport = appState.reclaimReport()
 
     VStack(spacing: 0) {
       headerBar(snapshot: snapshot)
@@ -28,6 +30,7 @@ struct SeedingStatisticsView: View {
           VStack(alignment: .leading, spacing: 16) {
             sessionCardsSection(snapshot: snapshot)
             overviewStripSection(snapshot: snapshot)
+            diskReclaimerBannerSection(report: reclaimReport)
             trackerBreakdownSection(snapshot: snapshot)
           }
           .padding(18)
@@ -38,6 +41,12 @@ struct SeedingStatisticsView: View {
     .frame(minWidth: 740, minHeight: 520)
     .onChange(of: sortOption) { _, newOption in
       sortAscending = newOption.defaultAscending
+    }
+    .sheet(isPresented: $isDiskReclaimerPresented) {
+      DiskReclaimerSheet()
+        .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
   }
 
@@ -100,6 +109,16 @@ struct SeedingStatisticsView: View {
       .padding(.horizontal, 10)
       .padding(.vertical, 5)
       .background(Capsule().fill(Color.primary.opacity(0.06)))
+
+      Button {
+        isDiskReclaimerPresented = true
+      } label: {
+        Label("Disk Reclaimer", systemImage: "externaldrive.badge.minus")
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .disabled(!appState.connectionState.isConnected && appState.torrents.isEmpty)
+      .help("Disk Reclaimer")
 
       Button {
         appState.refreshNow()
@@ -328,6 +347,58 @@ struct SeedingStatisticsView: View {
         tint: snapshot.liveUploadSpeed > 0 ? .green : .secondary
       )
     }
+  }
+
+  private func diskReclaimerBannerSection(report: ReclaimReport) -> some View {
+    HStack(spacing: 12) {
+      Image(systemName: "externaldrive.badge.minus")
+        .font(.system(size: 18, weight: .semibold))
+        .foregroundStyle(report.candidates.isEmpty ? Color.secondary : Color.accentColor)
+        .frame(width: 34, height: 34)
+        .background(
+          RoundedRectangle(cornerRadius: 8)
+            .fill(
+              (report.candidates.isEmpty ? Color.secondary : Color.accentColor).opacity(0.12)
+            )
+        )
+
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Disk Reclaimer")
+          .font(.system(size: 13.5, weight: .semibold))
+
+        let summaryText =
+          report.candidates.count == 1
+          ? L10n.format(
+            "1 torrent · %@ reclaimable", Formatters.bytes(report.totalReclaimableBytes))
+          : L10n.format(
+            "%lld torrents · %@ reclaimable",
+            report.candidates.count,
+            Formatters.bytes(report.totalReclaimableBytes)
+          )
+        let excludedText = L10n.format(
+          "%lld H&R excluded",
+          report.exclusions.hitAndRunProtectedCount
+        )
+        Text("\(summaryText) · \(excludedText)")
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+
+      Spacer()
+
+      Button("Open Disk Reclaimer...") {
+        isDiskReclaimerPresented = true
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .disabled(!appState.connectionState.isConnected && appState.torrents.isEmpty)
+    }
+    .padding(12)
+    .background(RoundedRectangle(cornerRadius: 10).fill(ThemePalette.cardFill(for: colorScheme)))
+    .overlay(
+      RoundedRectangle(cornerRadius: 10)
+        .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
+    )
   }
 
   private func overviewTile(
