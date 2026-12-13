@@ -1,5 +1,17 @@
 import SwiftUI
 
+enum PieceMapLayout: Sendable {
+  static func usesDiscreteCells(pieceCount: Int, width: CGFloat) -> Bool {
+    guard pieceCount > 0, pieceCount <= 64, width >= CGFloat(pieceCount) else {
+      return false
+    }
+    let gap: CGFloat = width >= CGFloat(pieceCount * 3) ? 1.0 : 0.5
+    let totalGap = gap * CGFloat(max(0, pieceCount - 1))
+    let cellWidth = (width - totalGap) / CGFloat(pieceCount)
+    return cellWidth >= 1.0
+  }
+}
+
 struct PieceMapBarView: View {
   let pieceMap: TorrentPieceMap
   var accentColor: Color = .blue
@@ -12,12 +24,12 @@ struct PieceMapBarView: View {
       let trackRect = CGRect(origin: .zero, size: size)
       context.fill(Path(trackRect), with: .color(Color.primary.opacity(0.08)))
 
-      if pieceMap.pieceCount <= 64 {
+      if PieceMapLayout.usesDiscreteCells(pieceCount: pieceMap.pieceCount, width: size.width) {
         let buckets = pieceMap.completionBuckets(bucketCount: pieceMap.pieceCount)
         let count = buckets.count
         let gap: CGFloat = size.width >= CGFloat(count * 3) ? 1.0 : 0.5
         let totalGap = gap * CGFloat(max(0, count - 1))
-        let cellWidth = max(1.0, (size.width - totalGap) / CGFloat(count))
+        let cellWidth = (size.width - totalGap) / CGFloat(count)
 
         for (index, fraction) in buckets.enumerated() where fraction > 0 {
           let x = CGFloat(index) * (cellWidth + gap)

@@ -10,8 +10,8 @@ struct OnboardingWizardView: View {
 
     var title: String {
       switch self {
-      case .serverSetup: return "Server Setup"
-      case .safetyAndFolder: return "PT Safety & Save Folder"
+      case .serverSetup: return L10n.string("Server Setup")
+      case .safetyAndFolder: return L10n.string("PT Safety & Save Folder")
       }
     }
   }
@@ -144,14 +144,14 @@ struct OnboardingWizardView: View {
         modeCard(
           mode: .local,
           icon: "desktopmac",
-          title: "Local Mac Setup",
-          subtitle: "Connect to transmission-daemon running on this Mac (127.0.0.1)."
+          title: L10n.string("Local Mac Setup"),
+          subtitle: L10n.string("Connect to transmission-daemon running on this Mac (127.0.0.1).")
         )
         modeCard(
           mode: .remote,
           icon: "server.rack",
-          title: "Remote NAS / Seedbox",
-          subtitle: "Connect over LAN, Tailscale, or HTTPS to a remote daemon."
+          title: L10n.string("Remote NAS / Seedbox"),
+          subtitle: L10n.string("Connect over LAN, Tailscale, or HTTPS to a remote daemon.")
         )
       }
 
@@ -274,7 +274,7 @@ struct OnboardingWizardView: View {
               .background(Color(nsColor: .textBackgroundColor))
               .clipShape(RoundedRectangle(cornerRadius: 6))
 
-            Button(didCopyInstallCommand ? "Copied" : "Copy") {
+            Button(didCopyInstallCommand ? L10n.string("Copied") : L10n.string("Copy")) {
               NSPasteboard.general.clearContents()
               NSPasteboard.general.setString(DaemonManager.installCommand, forType: .string)
               didCopyInstallCommand = true
@@ -346,10 +346,10 @@ struct OnboardingWizardView: View {
   private var localDaemonBadge: some View {
     let (label, color): (String, Color) = {
       switch appState.localDaemonStatus {
-      case .running: return ("Running", .green)
-      case .installedNotRunning: return ("Installed (Stopped)", .orange)
-      case .notInstalled: return ("Not Installed", .secondary)
-      case .unknown: return ("Checking...", .secondary)
+      case .running: return (L10n.string("Running"), .green)
+      case .installedNotRunning: return (L10n.string("Installed (Stopped)"), .orange)
+      case .notInstalled: return (L10n.string("Not Installed"), .secondary)
+      case .unknown: return (L10n.string("Checking..."), .secondary)
       }
     }()
 
@@ -445,14 +445,16 @@ struct OnboardingWizardView: View {
         Image(systemName: "checkmark.circle.fill")
           .foregroundStyle(.green)
         VStack(alignment: .leading, spacing: 2) {
-          let versionLabel = config.version.isEmpty ? "Daemon" : config.version
-          Text("Connected to Transmission \(versionLabel)")
+          let versionLabel = config.version.isEmpty ? L10n.string("Daemon") : config.version
+          Text(L10n.format("Connected to Transmission %@", versionLabel))
             .font(.caption.weight(.semibold))
           Text(
             config.isPTSafe
-              ? "PT Safe Mode verified (DHT, PEX, and LPD are disabled)."
-              : "Warning: \(config.unsafeProtocols.joined(separator: ", ")) currently enabled. "
-                + "You can enforce PT Safe Mode in the next step."
+              ? L10n.string("PT Safe Mode verified (DHT, PEX, and LPD are disabled).")
+              : L10n.format(
+                "Warning: %@ currently enabled. You can enforce PT Safe Mode in the next step.",
+                config.unsafeProtocols.joined(separator: ", ")
+              )
           )
           .font(.caption2)
           .foregroundStyle(.secondary)
@@ -540,7 +542,7 @@ struct OnboardingWizardView: View {
       Image(systemName: disabled ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
         .foregroundStyle(disabled ? .green : .orange)
         .font(.caption2)
-      Text("\(name): \(disabled ? "Off" : "On")")
+      Text("\(name): \(disabled ? L10n.string("Off") : L10n.string("On"))")
         .font(.caption2.weight(.medium))
         .foregroundStyle(disabled ? Color.primary : Color.orange)
     }
@@ -569,7 +571,7 @@ struct OnboardingWizardView: View {
       }
 
       if let freeSpaceBytes {
-        Text("Available disk space: \(Formatters.bytes(freeSpaceBytes))")
+        Text(L10n.format("Available disk space: %@", Formatters.bytes(freeSpaceBytes)))
           .font(.caption)
           .foregroundStyle(.secondary)
       }

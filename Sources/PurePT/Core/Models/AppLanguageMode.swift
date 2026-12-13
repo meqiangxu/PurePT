@@ -32,6 +32,22 @@ enum AppLanguageMode: String, CaseIterable, Codable, Identifiable, Sendable {
     }
   }
 
+  /// Locale used by SwiftUI views so `.system` stays synchronized with `L10n` without relaunch.
+  var effectiveLocale: Locale {
+    effectiveLocale(systemLocale: L10n.currentLocale)
+  }
+
+  func effectiveLocale(systemLocale: String) -> Locale {
+    switch self {
+    case .system:
+      return L10n.locale(for: L10n.normalizeLocale(systemLocale))
+    case .english:
+      return L10n.locale(for: "en")
+    case .simplifiedChinese:
+      return L10n.locale(for: "zh-Hans")
+    }
+  }
+
   var appleLanguagesOverride: [String]? {
     localeIdentifier.map { [$0] }
   }

@@ -14,13 +14,13 @@ enum LaunchAtLoginStatus: Equatable, Sendable {
   var summary: String {
     switch self {
     case .enabled:
-      return "PurePT will launch automatically when you log in."
+      return L10n.string("PurePT will launch automatically when you log in.")
     case .disabled:
-      return "PurePT does not launch automatically at login."
+      return L10n.string("PurePT does not launch automatically at login.")
     case .requiresApproval:
-      return "Approval required in System Settings → General → Login Items."
+      return L10n.string("Approval required in System Settings → General → Login Items.")
     case .unavailable:
-      return "Available when running from the packaged PurePT.app bundle."
+      return L10n.string("Available when running from the packaged PurePT.app bundle.")
     }
   }
 }

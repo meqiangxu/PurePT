@@ -44,6 +44,22 @@ struct TorrentFileTreeNode: Identifiable, Hashable, Sendable {
   }
 }
 
+struct TorrentFileNodeSelectionMetrics: Equatable, Sendable {
+  let state: TorrentFileSelectionState
+  let selectedFileCount: Int
+  let selectedBytes: Int64
+}
+
+struct TorrentFileSelectionSummary: Equatable, Sendable {
+  let metricsByNodeID: [String: TorrentFileNodeSelectionMetrics]
+  let totalSelectedBytes: Int64
+
+  static let empty = TorrentFileSelectionSummary(
+    metricsByNodeID: [:],
+    totalSelectedBytes: 0
+  )
+}
+
 struct FlattenedTorrentFileRow: Identifiable, Hashable, Sendable {
   let node: TorrentFileTreeNode
   let depth: Int
@@ -98,13 +114,22 @@ enum TorrentFileTreeBuilder {
     }
   }
 
+  static func sanitizePathComponents(_ rawComponents: [String]) -> [String] {
+    rawComponents.flatMap { component in
+      component
+        .split(separator: "/", omittingEmptySubsequences: true)
+        .map(String.init)
+        .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+  }
+
   static func buildTree(from files: [TorrentParsedFile]) -> [TorrentFileTreeNode] {
     guard !files.isEmpty else { return [] }
     let root = MutableDirectory(id: "dir:", name: "")
 
     for file in files {
-      let components =
-        file.pathComponents.isEmpty ? ["File \(file.index + 1)"] : file.pathComponents
+      let sanitized = sanitizePathComponents(file.pathComponents)
+      let components = sanitized.isEmpty ? ["File \(file.index + 1)"] : sanitized
       var current = root
       var pathPrefix: [String] = []
 
@@ -237,6 +262,69 @@ enum TorrentFileTreeBuilder {
 
   static func fileIndices(in nodes: [TorrentFileTreeNode]) -> [Int] {
     nodes.flatMap(\.descendantFileIndices)
+  }
+
+  static func selectionSummary(
+    for nodes: [TorrentFileTreeNode],
+    selectedIndices: Set<Int>,
+    fileSizesByIndex: [Int: Int64]
+  ) -> TorrentFileSelectionSummary {
+    var metricsByNodeID: [String: TorrentFileNodeSelectionMetrics] = [:]
+
+    @discardableResult
+    func visit(
+      _ node: TorrentFileTreeNode
+    ) -> (selectedCount: Int, totalCount: Int, selectedBytes: Int64) {
+      if !node.isDirectory {
+        let isSelected = node.fileIndex.map { selectedIndices.contains($0) } ?? false
+        let selectedCount = isSelected ? 1 : 0
+        let selectedBytes: Int64 =
+          isSelected
+          ? max(0, node.fileIndex.flatMap { fileSizesByIndex[$0] } ?? node.sizeBytes)
+          : 0
+        metricsByNodeID[node.id] = TorrentFileNodeSelectionMetrics(
+          state: isSelected ? .all : .none,
+          selectedFileCount: selectedCount,
+          selectedBytes: selectedBytes
+        )
+        return (selectedCount, 1, selectedBytes)
+      }
+
+      var selectedCount = 0
+      var totalCount = 0
+      var selectedBytes: Int64 = 0
+      for child in node.children {
+        let childStats = visit(child)
+        selectedCount += childStats.selectedCount
+        totalCount += childStats.totalCount
+        selectedBytes += childStats.selectedBytes
+      }
+
+      let state: TorrentFileSelectionState
+      if totalCount == 0 || selectedCount == 0 {
+        state = .none
+      } else if selectedCount == totalCount {
+        state = .all
+      } else {
+        state = .some
+      }
+
+      metricsByNodeID[node.id] = TorrentFileNodeSelectionMetrics(
+        state: state,
+        selectedFileCount: selectedCount,
+        selectedBytes: selectedBytes
+      )
+      return (selectedCount, totalCount, selectedBytes)
+    }
+
+    var totalSelectedBytes: Int64 = 0
+    for node in nodes {
+      totalSelectedBytes += visit(node).selectedBytes
+    }
+    return TorrentFileSelectionSummary(
+      metricsByNodeID: metricsByNodeID,
+      totalSelectedBytes: totalSelectedBytes
+    )
   }
 }
 
@@ -442,10 +530,7 @@ enum InspectorFileTreeBuilder {
   }
 
   static func splitPathComponents(_ rawPath: String) -> [String] {
-    rawPath
-      .split(separator: "/", omittingEmptySubsequences: true)
-      .map(String.init)
-      .filter { !$0.isEmpty && $0 != "." }
+    TorrentFileTreeBuilder.sanitizePathComponents([rawPath])
   }
 
   static func buildTree(from entries: [TorrentFileEntry]) -> [InspectorFileTreeNode] {

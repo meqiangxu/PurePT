@@ -242,6 +242,12 @@ enum ThemePalette {
       : Color.red.opacity(0.06)
   }
 
+  static func hoveredErrorCardFill(for colorScheme: ColorScheme) -> Color {
+    colorScheme == .dark
+      ? Color.red.opacity(0.18)
+      : Color.red.opacity(0.10)
+  }
+
   static func errorCardBorder(for colorScheme: ColorScheme) -> Color {
     colorScheme == .dark
       ? Color.red.opacity(0.36)

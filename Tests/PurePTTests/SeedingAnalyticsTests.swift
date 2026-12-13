@@ -80,7 +80,7 @@ struct SeedingAnalyticsTests {
     name: String = "Release",
     status: TorrentStatus = .seed,
     totalSize: Int64 = 1_000_000_000,
-    sizeWhenDone: Int64 = 0,
+    sizeWhenDone: Int64? = nil,
     leftUntilDone: Int64 = 0,
     rateDownload: Int64 = 0,
     rateUpload: Int64 = 0,

@@ -340,8 +340,9 @@ struct BandwidthMoveAndQueueTests {
     #expect(Formatters.speedLimitKBps(0) == "0 KB/s")
     #expect(Formatters.speedLimitKBps(-10) == "0 KB/s")
     #expect(Formatters.speedLimitKBps(500) == "500 KB/s")
-    #expect(Formatters.speedLimitKBps(1_000) == "1 MB/s")
-    #expect(Formatters.speedLimitKBps(2_500) == "2.5 MB/s")
+    #expect(Formatters.speedLimitKBps(1_000) == "1000 KB/s")
+    #expect(Formatters.speedLimitKBps(1_024) == "1 MB/s")
+    #expect(Formatters.speedLimitKBps(2_560) == "2.5 MB/s")
 
     #expect(Formatters.minutesOfDay(0) == "00:00")
     #expect(Formatters.minutesOfDay(540) == "09:00")

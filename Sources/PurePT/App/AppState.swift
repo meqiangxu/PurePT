@@ -4,6 +4,41 @@ import OSLog
 import Observation
 import SwiftUI
 
+struct KeyboardScrollRequest: Equatable, Sendable {
+  let torrentID: Int
+  let token: UInt64
+}
+
+private final class NotificationObserverBag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var tokens: [NSObjectProtocol] = []
+
+  var count: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return tokens.count
+  }
+
+  func replace(with newTokens: [NSObjectProtocol]) {
+    let oldTokens: [NSObjectProtocol]
+    lock.lock()
+    oldTokens = tokens
+    tokens = newTokens
+    lock.unlock()
+    for token in oldTokens {
+      NotificationCenter.default.removeObserver(token)
+    }
+  }
+
+  func removeAll() {
+    replace(with: [])
+  }
+
+  deinit {
+    removeAll()
+  }
+}
+
 @MainActor
 protocol ClipboardWriting: AnyObject {
   func copy(_ text: String) -> Bool
@@ -582,7 +617,12 @@ final class AppState {
   }
   var selectionAnchorID: Int?
   var selectionFocusID: Int?
-  var keyboardScrollTargetID: Int?
+  var keyboardScrollRequest: KeyboardScrollRequest?
+  @ObservationIgnored private var keyboardScrollToken: UInt64 = 0
+
+  var keyboardScrollTargetID: Int? {
+    keyboardScrollRequest?.torrentID
+  }
   var selectedTorrentID: Int? {
     get {
       let visible = selectedTorrents
@@ -780,7 +820,10 @@ final class AppState {
   @ObservationIgnored private var activeOptimisticFilePriority: [Int: [Int: Int]] = [:]
   @ObservationIgnored internal private(set) var derivedSummaryRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal private(set) var filteredTorrentsRecomputeCountForTesting: Int = 0
-  private var activeObservers: [NSObjectProtocol] = []
+  @ObservationIgnored private let lifecycleObserverBag = NotificationObserverBag()
+  @ObservationIgnored private var isUpdateCheckInFlight: Bool = false
+  @ObservationIgnored private var updateCheckWaiters: [CheckedContinuation<Void, Never>] = []
+  internal var activeLifecycleObserverCountForTesting: Int { lifecycleObserverBag.count }
   private var notificationTracker = NotificationEventTracker()
   private var queuedWatchFolderURLs: [URL] = []
   private var pendingAutoAddURLs: [URL] = []
@@ -1006,13 +1049,17 @@ final class AppState {
 
     if !pendingMigrations.isEmpty {
       showNotice(
-        "Could not migrate RPC password to Keychain; preserving legacy credential until "
-          + "Keychain is accessible.",
+        L10n.string(
+          "Could not migrate RPC password to Keychain; preserving legacy credential until "
+            + "Keychain is accessible."
+        ),
         style: .error
       )
     } else if !failedLoads.isEmpty {
       showNotice(
-        "Could not read RPC password from Keychain. Re-enter password or check Keychain access.",
+        L10n.string(
+          "Could not read RPC password from Keychain. Re-enter password or check Keychain access."
+        ),
         style: .error
       )
     }
@@ -1029,9 +1076,9 @@ final class AppState {
       if autoCheckForUpdates {
         startBackgroundUpdateChecks()
       }
-      Task {
-        await checkLocalDaemonStatus()
-        await refreshNotificationAuthorizationState()
+      Task { [weak self] in
+        await self?.checkLocalDaemonStatus()
+        await self?.refreshNotificationAuthorizationState()
       }
     }
   }
@@ -1472,7 +1519,19 @@ final class AppState {
     selectedTorrentIDs = []
     selectionAnchorID = nil
     selectionFocusID = nil
-    keyboardScrollTargetID = nil
+    setKeyboardScrollTarget(nil)
+  }
+
+  private func setKeyboardScrollTarget(_ torrentID: Int?) {
+    guard let torrentID else {
+      keyboardScrollRequest = nil
+      return
+    }
+    keyboardScrollToken &+= 1
+    keyboardScrollRequest = KeyboardScrollRequest(
+      torrentID: torrentID,
+      token: keyboardScrollToken
+    )
   }
 
   @discardableResult
@@ -1490,7 +1549,7 @@ final class AppState {
       selectedTorrentIDs = [targetID]
       selectionAnchorID = targetID
       selectionFocusID = targetID
-      keyboardScrollTargetID = targetID
+      setKeyboardScrollTarget(targetID)
       return targetID
     }
 
@@ -1532,7 +1591,7 @@ final class AppState {
       selectionFocusID = targetID
     }
 
-    keyboardScrollTargetID = targetID
+    setKeyboardScrollTarget(targetID)
     return targetID
   }
 
@@ -1593,7 +1652,7 @@ final class AppState {
     guard let scrollTarget = keyboardScrollTargetID else { return }
     let visibleIDs = Set(filteredTorrents.map(\.id))
     if !visibleIDs.contains(scrollTarget) {
-      keyboardScrollTargetID = nil
+      setKeyboardScrollTarget(nil)
     }
   }
 
@@ -1756,7 +1815,7 @@ final class AppState {
   func startPolling(initialManualRefresh: Bool = false) {
     pollingTask?.cancel()
     pollingTask = Task { [weak self] in
-      guard let self else { return }
+      guard let self, !Task.isCancelled else { return }
       await self.refresh(
         forceSessionFetch: true,
         forceFullSync: true,
@@ -1969,7 +2028,7 @@ final class AppState {
             filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
         }
         if let scrollTarget = keyboardScrollTargetID, torrentsByID[scrollTarget] == nil {
-          keyboardScrollTargetID = nil
+          setKeyboardScrollTarget(nil)
         }
         if !labelEditorTargetIDs.isEmpty {
           labelEditorTargetIDs = labelEditorTargetIDs.filter { torrentsByID[$0] != nil }
@@ -2415,7 +2474,7 @@ final class AppState {
     selectedTorrentIDs = []
     selectionAnchorID = nil
     selectionFocusID = nil
-    keyboardScrollTargetID = nil
+    setKeyboardScrollTarget(nil)
     selectedTorrentFiles = []
     selectedTorrentFileStats = []
     selectedTorrentFilesID = nil
@@ -2628,7 +2687,7 @@ final class AppState {
           try await client.enforcePTSafeMode()
         } catch {
           showNotice(
-            "Failed to enforce PT Safe Mode: \(error.localizedDescription)",
+            L10n.format("Failed to enforce PT Safe Mode: %@", error.localizedDescription),
             style: .error
           )
         }
@@ -2638,7 +2697,7 @@ final class AppState {
           try await client.setSession(SessionUpdate(downloadDir: trimmedDir))
         } catch {
           showNotice(
-            "Could not update default save folder: \(error.localizedDescription)",
+            L10n.format("Could not update default save folder: %@", error.localizedDescription),
             style: .error
           )
         }
@@ -2675,7 +2734,9 @@ final class AppState {
       launchAtLoginStatus = updatedStatus
       if updatedStatus == .requiresApproval {
         showNotice(
-          "Approve PurePT in System Settings → Login Items to finish enabling Launch at Login.",
+          L10n.string(
+            "Approve PurePT in System Settings → Login Items to finish enabling Launch at Login."
+          ),
           style: .info
         )
       }
@@ -2683,7 +2744,7 @@ final class AppState {
     } catch {
       refreshLaunchAtLoginStatus()
       showNotice(
-        "Could not update Launch at Login: \(error.localizedDescription)",
+        L10n.format("Could not update Launch at Login: %@", error.localizedDescription),
         style: .error
       )
       return false
@@ -3083,11 +3144,11 @@ final class AppState {
     if enabled, let config = sessionConfig {
       let down = Formatters.speedLimitKBps(config.altSpeedDown)
       let up = Formatters.speedLimitKBps(config.altSpeedUp)
-      message = "Turtle Mode enabled (↓ \(down) · ↑ \(up))"
+      message = L10n.format("Turtle Mode enabled (↓ %@ · ↑ %@)", down, up)
     } else if enabled {
-      message = "Turtle Mode enabled"
+      message = L10n.string("Turtle Mode enabled")
     } else {
-      message = "Turtle Mode disabled"
+      message = L10n.string("Turtle Mode disabled")
     }
     _ = await updateGlobalBandwidth(update, successMessage: message)
   }
@@ -3496,7 +3557,7 @@ final class AppState {
           filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
       }
       if let scrollTarget = keyboardScrollTargetID, idSet.contains(scrollTarget) {
-        keyboardScrollTargetID = nil
+        setKeyboardScrollTarget(nil)
       }
       if uniqueTargets.count == 1, let first = uniqueTargets.first {
         let key = deleteLocalData ? "Removed %@ and local files" : "Removed %@"
@@ -4365,7 +4426,7 @@ final class AppState {
         "Failed to save RPC credential to Keychain: \(errorDesc, privacy: .public)"
       )
       showNotice(
-        "Could not save RPC password to Keychain: \(error.localizedDescription)",
+        L10n.format("Could not save RPC password to Keychain: %@", error.localizedDescription),
         style: .error
       )
     }
@@ -5095,9 +5156,9 @@ final class AppState {
         self?.updateWindowOcclusionState(triggerRefreshIfVisible: false)
       }
     }
-    activeObservers = [
+    lifecycleObserverBag.replace(with: [
       becomeActive, resignActive, didHide, didUnhide, occlusionChanged, windowClosed,
-    ]
+    ])
   }
 
   private func updateWindowOcclusionState(triggerRefreshIfVisible: Bool) {
@@ -5267,6 +5328,16 @@ final class AppState {
     if presentSheet {
       isUpdateSheetPresented = true
     }
+    if isUpdateCheckInFlight {
+      if isBackgroundCheckingForUpdates || updateCheckState != .checking {
+        activeUpdateCheckIsManual = true
+        updateCheckState = .checking
+      }
+      await withCheckedContinuation { continuation in
+        updateCheckWaiters.append(continuation)
+      }
+      return
+    }
     if updateCheckState == .checking || isBackgroundCheckingForUpdates {
       if isBackgroundCheckingForUpdates {
         activeUpdateCheckIsManual = true
@@ -5278,6 +5349,7 @@ final class AppState {
   }
 
   private func runUpdateCheck(isManual: Bool) async {
+    isUpdateCheckInFlight = true
     activeUpdateCheckIsManual = isManual
     if isManual {
       updateCheckState = .checking
@@ -5288,6 +5360,12 @@ final class AppState {
     defer {
       isBackgroundCheckingForUpdates = false
       activeUpdateCheckIsManual = false
+      isUpdateCheckInFlight = false
+      let waiters = updateCheckWaiters
+      updateCheckWaiters.removeAll()
+      for waiter in waiters {
+        waiter.resume()
+      }
     }
 
     do {

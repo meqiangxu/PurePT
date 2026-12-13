@@ -2016,6 +2016,7 @@ private struct GeneralSettingsTab: View {
     .sheet(item: $settingsFeedbackKind) { kind in
       FeedbackReportSheet(initialKind: kind)
         .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .onAppear {
