@@ -23,7 +23,7 @@ struct PollingBackoffPolicy: Equatable, Sendable {
     isOccluded: Bool = false,
     isIdle: Bool = false
   ) -> TimeInterval {
-    let clampedBase = max(0.5, baseInterval)
+    let clampedBase = AppState.sanitizePollingInterval(baseInterval)
     if consecutiveFailures > 0 {
       let index = min(consecutiveFailures - 1, Self.disconnectedSchedule.count - 1)
       return max(clampedBase, Self.disconnectedSchedule[index])

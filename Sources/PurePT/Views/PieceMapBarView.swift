@@ -7,7 +7,12 @@ struct PieceMapBarView: View {
 
   var body: some View {
     Canvas { context, size in
-      guard size.width > 0, size.height > 0, pieceMap.pieceCount > 0 else { return }
+      guard size.width.isFinite, size.height.isFinite,
+        size.width > 0, size.height > 0,
+        pieceMap.pieceCount > 0
+      else {
+        return
+      }
 
       let trackRect = CGRect(origin: .zero, size: size)
       context.fill(Path(trackRect), with: .color(Color.primary.opacity(0.08)))
@@ -26,7 +31,8 @@ struct PieceMapBarView: View {
           context.fill(Path(rect), with: .color(color))
         }
       } else {
-        let bucketCount = max(1, min(pieceMap.pieceCount, Int(floor(size.width))))
+        let clampedWidth = min(floor(size.width), CGFloat(pieceMap.pieceCount))
+        let bucketCount = max(1, min(pieceMap.pieceCount, Int(clampedWidth)))
         let buckets = pieceMap.completionBuckets(bucketCount: bucketCount)
         let colWidth = size.width / CGFloat(buckets.count)
 
