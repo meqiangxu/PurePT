@@ -43,7 +43,7 @@ jobs:
         run: ./Scripts/run_tests.sh --require-integration
 
       - name: Build & package PurePT.app
-        run: ./Scripts/bundle_app.sh
+        run: ./Scripts/bundle_app.sh --require-appintents
 
       - name: Smoke test PurePT.app bundle
-        run: ./Scripts/smoke_test_app.sh PurePT.app
+        run: ./Scripts/smoke_test_app.sh --require-appintents PurePT.app

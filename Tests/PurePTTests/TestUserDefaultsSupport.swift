@@ -157,6 +157,43 @@ enum TestUserDefaults {
   }
 }
 
+enum TestAsyncWait {
+  static func waitUntil(
+    timeoutNanoseconds: UInt64 = 2_000_000_000,
+    stepNanoseconds: UInt64 = 10_000_000,
+    description: String = "condition",
+    condition: @Sendable () async -> Bool
+  ) async throws {
+    let clock = ContinuousClock()
+    let deadline = clock.now + .nanoseconds(Int64(timeoutNanoseconds))
+    while !(await condition()) {
+      if clock.now >= deadline {
+        Issue.record("Timed out waiting for \(description)")
+        return
+      }
+      try await Task.sleep(nanoseconds: stepNanoseconds)
+    }
+  }
+
+  @MainActor
+  static func waitUntil(
+    timeoutNanoseconds: UInt64 = 2_000_000_000,
+    stepNanoseconds: UInt64 = 10_000_000,
+    description: String = "condition",
+    condition: @MainActor () -> Bool
+  ) async throws {
+    let clock = ContinuousClock()
+    let deadline = clock.now + .nanoseconds(Int64(timeoutNanoseconds))
+    while !condition() {
+      if clock.now >= deadline {
+        Issue.record("Timed out waiting for \(description)")
+        return
+      }
+      try await Task.sleep(nanoseconds: stepNanoseconds)
+    }
+  }
+}
+
 @Suite("Test Hygiene & Isolation")
 struct TestHygieneTests {
   @Test("TestUserDefaults.makeIsolated stays in memory and never creates plist files on disk")

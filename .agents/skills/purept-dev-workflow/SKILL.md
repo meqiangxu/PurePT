@@ -18,9 +18,12 @@ Run these in order to match `.github/workflows/ci.yml`:
 ./Scripts/test_homebrew_tap.sh              # validates Casks/purept.rb & tap sync
 ./Scripts/test_packaging.sh                 # validates bundle/smoke/notarize/package
 ./Scripts/run_tests.sh --require-integration
-./Scripts/bundle_app.sh
-./Scripts/smoke_test_app.sh PurePT.app
+./Scripts/bundle_app.sh                       # add --require-appintents on Xcode/CI
+./Scripts/smoke_test_app.sh PurePT.app        # add --require-appintents on Xcode/CI
 ```
+
+- `--require-appintents` is enforced on `macos-15` CI/Release runners with Xcode
+  and optional on CommandLineTools-only local Macs.
 
 - Fast unit-only iteration: `./Scripts/run_tests.sh --unit-only`
 - Integration-only (requires `transmission-daemon`, override via
@@ -47,13 +50,14 @@ Run these in order to match `.github/workflows/ci.yml`:
 ## 3. Updating Localizations (`Localizable.xcstrings`)
 
 1. Add or update keys in
-   `Sources/PurePT/Resources/Localizable.xcstrings` with **both** `"en"` and
-   `"zh-Hans"` `stringUnit` values.
+   `Sources/PurePT/Resources/Localizable.xcstrings` with **all three** locales
+   (`"en"`, `"es"`, and `"zh-Hans"`) `stringUnit` values.
 2. Keep printf format specifiers identical across locales (validated by
    `StringCatalog.formatSpecifiers(in:)` in unit tests).
-3. Validate that `bundle_app.sh` generates and `plutil -lint`s both
-   `en.lproj/Localizable.strings` and `zh-Hans.lproj/Localizable.strings`, and
-   never leaves a redundant `PurePT_PurePT.bundle` inside `Contents/Resources`.
+3. Validate that `bundle_app.sh` generates and `plutil -lint`s
+   `en.lproj/Localizable.strings`, `es.lproj/Localizable.strings`, and
+   `zh-Hans.lproj/Localizable.strings`, and never leaves a redundant
+   `PurePT_PurePT.bundle` inside `Contents/Resources`.
 
 ## 4. App Bundle, Info.plist, AppIntents & Homebrew Cask Invariants
 
@@ -66,6 +70,11 @@ Run these in order to match `.github/workflows/ci.yml`:
 - **AppIntents Metadata:** `bundle_app.sh` extracts `Metadata.appintents`
   (`extract.actionsdata` + `version.json`) via `appintentsmetadataprocessor`
   when available (enforce with `--require-appintents`).
+- **Resources & Sparkle 2:** `bundle_app.sh` bundles and `smoke_test_app.sh`
+  validates `TrackerErrorDictionary.json` (must be valid JSON with `"entries"`).
+  When `--require-sparkle` is passed, both scripts enforce `otool -L` linkage
+  against `Sparkle.framework`, embedded `Contents/Frameworks/Sparkle.framework`,
+  and `@executable_path/../Frameworks` without `/.build/` rpaths.
 - **Homebrew Cask:** Keep `Casks/purept.rb` aligned with
   `Scripts/render_homebrew_cask.sh` (including `depends_on arch: :arm64` and
   `depends_on macos: ">= :sonoma"`), and verify with `ruby -c Casks/purept.rb`

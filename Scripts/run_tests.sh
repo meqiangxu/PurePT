@@ -169,17 +169,67 @@ require_transmission_daemon() {
   echo "==> Using transmission-daemon: ${daemon_bin}"
 }
 
+resolve_sparkle_framework_dir() {
+  local explicit="${PUREPT_SPARKLE_FRAMEWORK:-}"
+  if [[ -n "${explicit}" ]]; then
+    if [[ -d "${explicit}/Sparkle.framework" ]]; then
+      echo "${explicit}"
+      return 0
+    fi
+    if [[ "${explicit}" == *.framework && -d "${explicit}" ]]; then
+      dirname "${explicit}"
+      return 0
+    fi
+    if [[ "${explicit}" == *.xcframework && -d "${explicit}" ]]; then
+      local slice
+      slice="$(
+        find "${explicit}" -maxdepth 3 -type d -name "Sparkle.framework" \
+          | grep '/macos-' | sort | head -n 1 || true
+      )"
+      if [[ -n "${slice}" ]]; then
+        dirname "${slice}"
+        return 0
+      fi
+    fi
+    return 1
+  fi
+
+  local artifacts_dir="${PROJECT_DIR}/.build/artifacts"
+  if [[ ! -d "${artifacts_dir}" ]]; then
+    return 1
+  fi
+  local found
+  found="$(
+    find "${artifacts_dir}" -maxdepth 6 -type d -name "Sparkle.framework" \
+      | grep '/macos-' | sort | head -n 1 || true
+  )"
+  if [[ -n "${found}" ]]; then
+    dirname "${found}"
+    return 0
+  fi
+  return 1
+}
+
 build_fallback_test_runner() {
   local sdk_path="$1"
   local module_name="$2"
   local tests_dir="$3"
   local output_bin="$4"
+  local sparkle_fw_dir="${5:-}"
 
   local -a test_sources=()
   local file
   while IFS= read -r file; do
     test_sources+=("${file}")
   done < <(find "${tests_dir}" -name '*.swift' | sort)
+
+  local -a sparkle_flags=()
+  if [[ -n "${sparkle_fw_dir}" && -d "${sparkle_fw_dir}" ]]; then
+    sparkle_flags+=(
+      -F "${sparkle_fw_dir}"
+      -Xlinker -rpath -Xlinker "${sparkle_fw_dir}"
+    )
+  fi
 
   swiftc \
     -target arm64-apple-macosx14.0 \
@@ -193,6 +243,7 @@ build_fallback_test_runner() {
     -F "${DEV_FW}" \
     -Xlinker -rpath -Xlinker "${DEV_FW}" \
     -Xlinker -rpath -Xlinker "${DEV_LIB}" \
+    ${sparkle_flags[@]+"${sparkle_flags[@]}"} \
     -plugin-path "${PLUGIN}" \
     -framework Testing \
     -module-name "${module_name}" \
@@ -237,6 +288,17 @@ SWIFT
       -name '*.swift' ! -name 'PurePTApp.swift' | sort
   )
 
+  local sparkle_fw_dir=""
+  sparkle_fw_dir="$(resolve_sparkle_framework_dir || true)"
+  local -a sparkle_lib_flags=()
+  if [[ -n "${sparkle_fw_dir}" && -d "${sparkle_fw_dir}" ]]; then
+    sparkle_lib_flags+=(
+      -F "${sparkle_fw_dir}"
+      -framework Sparkle
+      -Xlinker -rpath -Xlinker "${sparkle_fw_dir}"
+    )
+  fi
+
   swiftc \
     -target arm64-apple-macosx14.0 \
     -sdk "${sdk_path}" \
@@ -246,6 +308,7 @@ SWIFT
     -emit-module \
     -emit-library \
     -module-name PurePT \
+    ${sparkle_lib_flags[@]+"${sparkle_lib_flags[@]}"} \
     -Xlinker -install_name -Xlinker @rpath/libPurePT.dylib \
     -emit-module-path "${VERIFY_DIR}/PurePT.swiftmodule" \
     "${app_sources[@]}" \
@@ -257,7 +320,8 @@ SWIFT
       "${sdk_path}" \
       "PurePTTests" \
       "${PROJECT_DIR}/Tests/PurePTTests" \
-      "${VERIFY_DIR}/PurePTTestRunner"
+      "${VERIFY_DIR}/PurePTTestRunner" \
+      "${sparkle_fw_dir}"
     "${VERIFY_DIR}/PurePTTestRunner"
   fi
 
@@ -267,7 +331,8 @@ SWIFT
       "${sdk_path}" \
       "PurePTIntegrationTests" \
       "${PROJECT_DIR}/Tests/PurePTIntegrationTests" \
-      "${VERIFY_DIR}/PurePTIntegrationTestRunner"
+      "${VERIFY_DIR}/PurePTIntegrationTestRunner" \
+      "${sparkle_fw_dir}"
     "${VERIFY_DIR}/PurePTIntegrationTestRunner"
   fi
 }

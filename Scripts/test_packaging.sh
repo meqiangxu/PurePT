@@ -211,6 +211,47 @@ EOF
 
   "${SMOKE_SCRIPT}" --skip-launch --require-appintents "${built_app}/"
 
+  local short_ver
+  short_ver="$(
+    /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+      "${built_app}/Contents/Info.plist"
+  )"
+  if [[ "${short_ver}" != "1.3.0" ]]; then
+    err "FAIL: Expected default CFBundleShortVersionString 1.3.0, got" \
+      "'${short_ver}'"
+    return 1
+  fi
+
+  local missing_dict="${TEST_TMP_DIR}/NoDict.app"
+  ditto "${built_app}" "${missing_dict}"
+  rm -f "${missing_dict}/Contents/Resources/TrackerErrorDictionary.json"
+  assert_fails "validate_resources fails when TrackerErrorDictionary missing" \
+    bash -c "
+      source '${SMOKE_SCRIPT}'
+      validate_resources '${missing_dict}/Contents/Resources' 0
+    "
+
+  local bad_json_dict="${TEST_TMP_DIR}/BadJsonDict.app"
+  ditto "${built_app}" "${bad_json_dict}"
+  printf '{invalid\n' \
+    >"${bad_json_dict}/Contents/Resources/TrackerErrorDictionary.json"
+  assert_fails "validate_resources fails on malformed TrackerErrorDictionary" \
+    bash -c "
+      source '${SMOKE_SCRIPT}'
+      validate_resources '${bad_json_dict}/Contents/Resources' 0
+    "
+
+  local no_entries_dict="${TEST_TMP_DIR}/NoEntriesDict.app"
+  ditto "${built_app}" "${no_entries_dict}"
+  printf '{"version":1}\n' \
+    >"${no_entries_dict}/Contents/Resources/TrackerErrorDictionary.json"
+  assert_fails \
+    "validate_resources fails when TrackerErrorDictionary lacks entries" \
+    bash -c "
+      source '${SMOKE_SCRIPT}'
+      validate_resources '${no_entries_dict}/Contents/Resources' 0
+    "
+
   local app_exec="${built_app}/Contents/MacOS/PurePT"
   local bin_strings="${TEST_TMP_DIR}/bin-strings.txt"
   strings "${app_exec}" >"${bin_strings}"
@@ -476,6 +517,10 @@ test_workflow_yaml_and_hygiene() {
     return 1
   fi
 
+  assert_contains "${ci_yml}" "--require-appintents" \
+    "ci.yml enforces --require-appintents"
+  assert_contains "${release_yml}" "--require-appintents" \
+    "release.yml enforces --require-appintents"
   assert_contains "${release_yml}" "generate_appcast.sh" \
     "release.yml calls generate_appcast.sh"
   assert_contains "${release_yml}" "--require-sparkle" \
@@ -485,8 +530,8 @@ test_workflow_yaml_and_hygiene() {
 
   local help_out="${TEST_TMP_DIR}/bundle-help.txt"
   "${BUNDLE_SCRIPT}" --help >"${help_out}"
-  assert_contains "${help_out}" "(default: 1.2.0)" \
-    "bundle_app.sh default version 1.2.0"
+  assert_contains "${help_out}" "(default: 1.3.0)" \
+    "bundle_app.sh default version 1.3.0"
 }
 
 test_sparkle_signing_and_plist_validation() {
@@ -645,6 +690,44 @@ EOF
       return 1
     fi
   done
+
+  echo "==> Testing Sparkle otool -L linkage & pre-build discovery ordering..."
+  local unlinked_app="${TEST_TMP_DIR}/UnlinkedSparkle.app"
+  local unlinked_exec="${unlinked_app}/Contents/MacOS/PurePT"
+  local unlinked_fw="${unlinked_app}/Contents/Frameworks/Sparkle.framework"
+  mkdir -p "$(dirname "${unlinked_exec}")" "${unlinked_fw}"
+  clang -arch arm64 -Wl,-rpath,"@executable_path/../Frameworks" \
+    "${rpath_c}" -o "${unlinked_exec}"
+  cp /usr/bin/true "${unlinked_fw}/Sparkle"
+  chmod 755 "${unlinked_fw}/Sparkle"
+
+  assert_fails "smoke_test_app --require-sparkle rejects unlinked binary" \
+    bash -c "
+      source '${SMOKE_SCRIPT}'
+      validate_sparkle_framework '${unlinked_app}' 1
+    "
+
+  assert_fails "embed_sparkle_framework rejects unlinked binary when required" \
+    bash -c "
+      source '${BUNDLE_SCRIPT}'
+      embed_sparkle_framework \
+        '${unlinked_exec}' '${unlinked_app}/Contents/Frameworks' \
+        '${unlinked_exec}' '' 1
+    "
+
+  local prebuild_line build_line
+  prebuild_line="$(
+    grep -n 'prebuild_fw=' "${BUNDLE_SCRIPT}" | head -n 1 | cut -d: -f1
+  )"
+  build_line="$(
+    grep -n 'binary_path="$(build_release_binary' "${BUNDLE_SCRIPT}" \
+      | head -n 1 | cut -d: -f1
+  )"
+  if [[ -z "${prebuild_line}" || -z "${build_line}" \
+    || "${prebuild_line}" -ge "${build_line}" ]]; then
+    err "FAIL: pre-build Sparkle discovery must precede build_release_binary"
+    return 1
+  fi
 }
 
 test_generate_appcast() {

@@ -208,7 +208,9 @@ struct NumericAndParserSafetyTests {
     try deepLists.write(to: deepFile)
     try Self.makeValidSingleFileTorrentData(name: "Healthy.mkv").write(to: validFile)
 
-    try await Task.sleep(nanoseconds: 250_000_000)
+    try await TestAsyncWait.waitUntil(description: "valid.torrent discovery") {
+      discovered.flattened.contains { $0.lastPathComponent == "valid.torrent" }
+    }
 
     let foundNames = discovered.flattened.map(\.lastPathComponent)
     #expect(foundNames == ["valid.torrent"])

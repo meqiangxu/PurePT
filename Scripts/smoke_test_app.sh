@@ -208,6 +208,11 @@ validate_sparkle_framework() {
     links_sparkle=1
   fi
 
+  if [[ "${require_sparkle}" -eq 1 && "${links_sparkle}" -ne 1 ]]; then
+    err "PurePT executable does not link Sparkle.framework (otool -L)."
+    return 1
+  fi
+
   if [[ "${require_sparkle}" -eq 1 || "${links_sparkle}" -eq 1 ]]; then
     if [[ ! -d "${sparkle_fw}" ]]; then
       err "Missing embedded Sparkle.framework: ${sparkle_fw}"
