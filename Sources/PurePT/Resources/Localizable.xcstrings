@@ -1803,6 +1803,23 @@
         }
       }
     },
+    "Accept unencrypted connections first and use encryption only if requested.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accept unencrypted connections first and use encryption only if requested."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优先接受未加密连接，仅在对方请求时使用加密。"
+          }
+        }
+      }
+    },
     "Access forbidden (HTTP 403). Check Transmission's rpc-whitelist configuration.": {
       "extractionState": "manual",
       "localizations": {
@@ -2534,6 +2551,23 @@
         }
       }
     },
+    "Append .part to incomplete files": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Append .part to incomplete files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为未完成文件添加 .part 后缀"
+          }
+        }
+      }
+    },
     "Applied": {
       "extractionState": "manual",
       "localizations": {
@@ -2598,6 +2632,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "应用带宽设置"
+          }
+        }
+      }
+    },
+    "Apply Daemon Settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Daemon Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用后台服务设置"
           }
         }
       }
@@ -2887,6 +2938,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "自动添加后保持暂停状态"
+          }
+        }
+      }
+    },
+    "Automatic in-app updates with EdDSA signature verification are enabled.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic in-app updates with EdDSA signature verification are enabled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用带 EdDSA 签名验证的应用内自动更新。"
           }
         }
       }
@@ -4438,6 +4506,23 @@
         }
       }
     },
+    "Connect to a Transmission daemon to view and configure directories, peer port, encryption, queues, and disk cache.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to a Transmission daemon to view and configure directories, peer port, encryption, queues, and disk cache."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接到 Transmission 后台服务以查看并配置目录、Peer 端口、加密、队列和磁盘缓存。"
+          }
+        }
+      }
+    },
     "Connect to transmission-daemon running on this Mac (127.0.0.1).": {
       "extractionState": "manual",
       "localizations": {
@@ -5628,6 +5713,23 @@
         }
       }
     },
+    "DHT/PEX/LPD locked in PT Safety": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DHT/PEX/LPD locked in PT Safety"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DHT/PEX/LPD 已在 PT 合规中锁定"
+          }
+        }
+      }
+    },
     "Daemon": {
       "extractionState": "manual",
       "localizations": {
@@ -5641,6 +5743,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "后台服务"
+          }
+        }
+      }
+    },
+    "Daemon & Network": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daemon & Network"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台服务与网络"
           }
         }
       }
@@ -5883,6 +6002,23 @@
         }
       }
     },
+    "Default download directory": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default download directory"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认下载目录"
+          }
+        }
+      }
+    },
     "Delete Selected Server Profile": {
       "extractionState": "manual",
       "localizations": {
@@ -6015,6 +6151,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "目标路径不能为空。"
+          }
+        }
+      }
+    },
+    "Directories (%@)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Directories (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目录（%@）"
           }
         }
       }
@@ -6168,6 +6321,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "与 Transmission 连接断开"
+          }
+        }
+      }
+    },
+    "Disk cache size": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disk cache size"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁盘缓存大小"
           }
         }
       }
@@ -6733,6 +6903,23 @@
         }
       }
     },
+    "Enable UPnP / NAT-PMP port forwarding": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable UPnP / NAT-PMP port forwarding"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用 UPnP / NAT-PMP 端口转发"
+          }
+        }
+      }
+    },
     "Enable native macOS notifications": {
       "extractionState": "manual",
       "localizations": {
@@ -6746,6 +6933,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "启用原生 macOS 通知"
+          }
+        }
+      }
+    },
+    "Enable uTP (µTP) peer transport": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable uTP (µTP) peer transport"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用 uTP (µTP) Peer 传输"
           }
         }
       }
@@ -6801,6 +7005,23 @@
         }
       }
     },
+    "Encryption & Peer Limits": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encryption & Peer Limits"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加密与 Peer 限制"
+          }
+        }
+      }
+    },
     "Enforce H&R rule for this tracker (uncheck to exempt)": {
       "extractionState": "manual",
       "localizations": {
@@ -6852,6 +7073,57 @@
         }
       }
     },
+    "Enter a disk cache size between 0 and 4096 MB.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a disk cache size between 0 and 4096 MB."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入 0 到 4096 MB 之间的磁盘缓存大小。"
+          }
+        }
+      }
+    },
+    "Enter a peer limit between 1 and 65535.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a peer limit between 1 and 65535."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入 1 到 65535 之间的 Peer 上限。"
+          }
+        }
+      }
+    },
+    "Enter a peer port between 1 and 65535.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a peer port between 1 and 65535."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入 1 到 65535 之间的 Peer 端口。"
+          }
+        }
+      }
+    },
     "Enter a positive duration up to 87,600 hours.": {
       "extractionState": "manual",
       "localizations": {
@@ -6882,6 +7154,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "请输入大于 0 且不超过 10,000 的分享率。"
+          }
+        }
+      }
+    },
+    "Enter a queue size between 1 and 10000.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a queue size between 1 and 10000."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入 1 到 10000 之间的队列大小。"
+          }
+        }
+      }
+    },
+    "Enter a valid download directory path.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid download directory path."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入有效的下载目录路径。"
+          }
+        }
+      }
+    },
+    "Enter a valid incomplete directory path.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid incomplete directory path."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入有效的未完成下载目录路径。"
           }
         }
       }
@@ -7940,6 +8263,23 @@
         }
       }
     },
+    "Global peer limit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Global peer limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全局 Peer 上限"
+          }
+        }
+      }
+    },
     "H&R": {
       "extractionState": "manual",
       "localizations": {
@@ -8705,6 +9045,23 @@
         }
       }
     },
+    "Incomplete downloads directory": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incomplete downloads directory"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未完成下载目录"
+          }
+        }
+      }
+    },
     "Info": {
       "extractionState": "manual",
       "localizations": {
@@ -9245,6 +9602,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "浅色"
+          }
+        }
+      }
+    },
+    "Limit active downloads": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limit active downloads"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "限制同时下载数"
+          }
+        }
+      }
+    },
+    "Limit active seeds": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limit active seeds"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "限制同时做种数"
           }
         }
       }
@@ -10401,6 +10792,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "净上传盈余"
+          }
+        }
+      }
+    },
+    "Network & Port": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Network & Port"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网络与端口"
           }
         }
       }
@@ -12394,6 +12802,23 @@
         }
       }
     },
+    "Peer Encryption": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Peer Encryption"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Peer 加密"
+          }
+        }
+      }
+    },
     "Peer Port": {
       "extractionState": "manual",
       "localizations": {
@@ -12492,6 +12917,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "各 Tracker 做种明细"
+          }
+        }
+      }
+    },
+    "Per-torrent limit exceeds the global limit; Transmission will cap total connections at the global limit.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-torrent limit exceeds the global limit; Transmission will cap total connections at the global limit."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单种子上限高于全局上限，Transmission 会将总连接数限制在全局上限内。"
+          }
+        }
+      }
+    },
+    "Per-torrent peer limit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-torrent peer limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单种子 Peer 上限"
           }
         }
       }
@@ -12683,6 +13142,40 @@
         }
       }
     },
+    "Prefer encrypted connections, falling back to unencrypted peers when needed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prefer encrypted connections, falling back to unencrypted peers when needed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优先使用加密连接，必要时回退到未加密的 Peer。"
+          }
+        }
+      }
+    },
+    "Preferred": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preferred"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优先加密"
+          }
+        }
+      }
+    },
     "Preset": {
       "extractionState": "manual",
       "localizations": {
@@ -12849,6 +13342,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "PT 合规安全卫士"
+          }
+        }
+      }
+    },
+    "Private trackers prefer a fixed, forwarded port so peers can reconnect reliably across restarts.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Private trackers prefer a fixed, forwarded port so peers can reconnect reliably across restarts."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "私有 Tracker 更偏好固定且已转发的端口，以便重启后 Peer 能稳定重连。"
           }
         }
       }
@@ -13261,6 +13771,23 @@
         }
       }
     },
+    "Queues & Cache": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queues & Cache"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "队列与缓存"
+          }
+        }
+      }
+    },
     "Quick Local Setup (macOS Homebrew)": {
       "extractionState": "manual",
       "localizations": {
@@ -13393,6 +13920,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "RPC 路径"
+          }
+        }
+      }
+    },
+    "Randomize port on daemon start": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Randomize port on daemon start"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台服务启动时随机端口"
           }
         }
       }
@@ -14400,6 +14944,40 @@
         }
       }
     },
+    "Require encrypted peer connections (helps mitigate ISP throttling, may reduce peer pool).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Require encrypted peer connections (helps mitigate ISP throttling, may reduce peer pool)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强制使用加密的 Peer 连接（有助于缓解运营商限速，但可能会减少可连接 Peer 数量）。"
+          }
+        }
+      }
+    },
+    "Required": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Required"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "必须加密"
+          }
+        }
+      }
+    },
     "Requires BOTH 72 hours seeding AND 1.00 share ratio to clear.": {
       "extractionState": "manual",
       "localizations": {
@@ -15042,6 +15620,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "已保存 %@"
+          }
+        }
+      }
+    },
+    "Saved daemon & network settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved daemon & network settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存后台服务与网络设置"
           }
         }
       }
@@ -16882,6 +17477,23 @@
         }
       }
     },
+    "Tolerated": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tolerated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许明文"
+          }
+        }
+      }
+    },
     "Top": {
       "extractionState": "manual",
       "localizations": {
@@ -17252,6 +17864,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "传输状态"
+          }
+        }
+      }
+    },
+    "Transmission %@ · DHT/PEX/LPD locked in PT Safety": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transmission %@ · DHT/PEX/LPD locked in PT Safety"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transmission %@ · DHT/PEX/LPD 已在 PT 合规中锁定"
           }
         }
       }
@@ -18242,6 +18871,23 @@
         }
       }
     },
+    "Use separate folder for incomplete downloads": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use separate folder for incomplete downloads"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为未完成下载使用独立目录"
+          }
+        }
+      }
+    },
     "Username": {
       "extractionState": "manual",
       "localizations": {
@@ -18289,6 +18935,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "用户名为空但仍存在密码。是否在保存前清除已存储的密码？"
+          }
+        }
+      }
+    },
+    "Uses GitHub Releases in browser when signed in-app updates are unavailable.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uses GitHub Releases in browser when signed in-app updates are unavailable."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当签名应用内更新不可用时，将通过浏览器检查 GitHub Releases。"
           }
         }
       }

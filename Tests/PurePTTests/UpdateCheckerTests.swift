@@ -52,6 +52,49 @@ private struct MockUpdateChecker: UpdateChecking {
   }
 }
 
+@MainActor
+private final class MockInAppUpdater: InAppUpdating {
+  var isActive: Bool = false
+  var canCheckForUpdates: Bool = true
+  var automaticallyChecksForUpdates: Bool = true
+  var updateCheckInterval: TimeInterval = 86_400
+  var lastUpdateCheckDate: Date?
+  var onStateChange: (@MainActor () -> Void)?
+
+  var shouldSucceedStart: Bool = true
+  private(set) var startCalls: Int = 0
+  private(set) var checkForUpdatesCalls: Int = 0
+  private(set) var backgroundCheckCalls: Int = 0
+
+  func startIfNeeded() -> Bool {
+    startCalls += 1
+    guard shouldSucceedStart else {
+      isActive = false
+      return false
+    }
+    isActive = true
+    return true
+  }
+
+  func checkForUpdates() {
+    checkForUpdatesCalls += 1
+  }
+
+  func checkForUpdatesInBackground() {
+    backgroundCheckCalls += 1
+  }
+
+  func setCanCheckForUpdates(_ allowed: Bool) {
+    canCheckForUpdates = allowed
+    onStateChange?()
+  }
+
+  func simulateCycleCompletion(at date: Date) {
+    lastUpdateCheckDate = date
+    onStateChange?()
+  }
+}
+
 private final class RequestRecorder: @unchecked Sendable {
   private let lock = NSLock()
   private var captured: [URLRequest] = []
@@ -1453,5 +1496,271 @@ struct UpdateCheckerTests {
       zipHostsInfo.downloadURL.absoluteString
         == "https://objects.githubusercontent.com/PurePT-1.5.0-arm64.zip"
     )
+  }
+
+  @Test("SparkleUpdateConfiguration validates bundle, framework, feed URL, and EdDSA key")
+  func sparkleConfigurationValidation() throws {
+    #expect(UpdateCheckFrequency.onLaunch.sparkleCheckInterval == 86_400)
+    #expect(UpdateCheckFrequency.daily.sparkleCheckInterval == 86_400)
+    #expect(UpdateCheckFrequency.weekly.sparkleCheckInterval == 7 * 86_400)
+
+    let validKey = Data(repeating: 0x2A, count: 32).base64EncodedString()
+    #expect(SparkleUpdateConfiguration.isValidPublicEDKey(validKey))
+    #expect(!SparkleUpdateConfiguration.isValidPublicEDKey(""))
+    #expect(!SparkleUpdateConfiguration.isValidPublicEDKey("   "))
+    #expect(!SparkleUpdateConfiguration.isValidPublicEDKey("not-valid-base64!"))
+    #expect(
+      !SparkleUpdateConfiguration.isValidPublicEDKey(
+        Data(repeating: 0x2A, count: 16).base64EncodedString()
+      )
+    )
+    #expect(
+      !SparkleUpdateConfiguration.isValidPublicEDKey(
+        Data(repeating: 0x2A, count: 64).base64EncodedString()
+      )
+    )
+
+    let allowedFeeds = [
+      "https://github.com/meqiangxu/PurePT/releases/latest/download/appcast.xml",
+      "https://meqiangxu.github.io/PurePT/appcast.xml",
+      "https://github.com:443/meqiangxu/PurePT/releases/latest/download/appcast.xml",
+    ]
+    for feed in allowedFeeds {
+      let url = try #require(URL(string: feed))
+      #expect(SparkleUpdateConfiguration.isAllowedFeedURL(url))
+    }
+
+    let disallowedFeeds = [
+      "http://github.com/meqiangxu/PurePT/releases/latest/download/appcast.xml",
+      "https://evil.example/appcast.xml",
+      "https://github.io/appcast.xml",
+      "https://user@github.com/meqiangxu/PurePT/appcast.xml",
+      "https://github.com:8443/meqiangxu/PurePT/appcast.xml",
+    ]
+    for feed in disallowedFeeds {
+      let url = try #require(URL(string: feed))
+      #expect(!SparkleUpdateConfiguration.isAllowedFeedURL(url))
+    }
+
+    let tempRoot = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-sparkle-cfg-\(UUID().uuidString)")
+    let appURL = tempRoot.appendingPathComponent("Fixture.app")
+    let contentsURL = appURL.appendingPathComponent("Contents")
+    let frameworksURL = contentsURL.appendingPathComponent("Frameworks/Sparkle.framework")
+    try FileManager.default.createDirectory(at: frameworksURL, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+    func writeFixturePlist(feedURL: String?, publicKey: String?) throws {
+      var dict: [String: Any] = [
+        "CFBundleIdentifier": "com.purept.fixture",
+        "CFBundleShortVersionString": "1.2.0",
+        "CFBundleVersion": "1",
+      ]
+      if let feedURL {
+        dict["SUFeedURL"] = feedURL
+      }
+      if let publicKey {
+        dict["SUPublicEDKey"] = publicKey
+      }
+      let data = try PropertyListSerialization.data(
+        fromPropertyList: dict,
+        format: .xml,
+        options: 0
+      )
+      try data.write(to: contentsURL.appendingPathComponent("Info.plist"))
+    }
+
+    try writeFixturePlist(
+      feedURL: SparkleUpdateConfiguration.defaultFeedURLString,
+      publicKey: validKey
+    )
+    let bundle = try #require(Bundle(url: appURL))
+
+    #expect(
+      SparkleUpdateConfiguration.resolve(
+        bundle: bundle,
+        environment: [:],
+        sparkleCompiledIn: false
+      ) == nil
+    )
+    #expect(
+      SparkleUpdateConfiguration.resolve(
+        bundle: bundle,
+        environment: [AppLaunchConfiguration.smokeTestEnvKey: "1"],
+        sparkleCompiledIn: true
+      ) == nil
+    )
+    #expect(
+      SparkleUpdateConfiguration.resolve(
+        bundle: bundle,
+        environment: [:],
+        sparkleCompiledIn: true,
+        frameworkExists: false
+      ) == nil
+    )
+
+    let resolved = try #require(
+      SparkleUpdateConfiguration.resolve(
+        bundle: bundle,
+        environment: [:],
+        sparkleCompiledIn: true
+      )
+    )
+    #expect(resolved.feedURL.absoluteString == SparkleUpdateConfiguration.defaultFeedURLString)
+    #expect(resolved.publicEDKey == validKey)
+
+    try writeFixturePlist(feedURL: SparkleUpdateConfiguration.defaultFeedURLString, publicKey: nil)
+    let missingKeyAppURL = tempRoot.appendingPathComponent("MissingKey.app")
+    try FileManager.default.copyItem(at: appURL, to: missingKeyAppURL)
+    let missingKeyBundle = try #require(Bundle(url: missingKeyAppURL))
+    #expect(
+      SparkleUpdateConfiguration.resolve(
+        bundle: missingKeyBundle,
+        environment: [:],
+        sparkleCompiledIn: true
+      ) == nil
+    )
+
+    try writeFixturePlist(
+      feedURL: "http://github.com/meqiangxu/PurePT/appcast.xml", publicKey: validKey)
+    let insecureFeedAppURL = tempRoot.appendingPathComponent("InsecureFeed.app")
+    try FileManager.default.copyItem(at: appURL, to: insecureFeedAppURL)
+    let insecureBundle = try #require(Bundle(url: insecureFeedAppURL))
+    #expect(
+      SparkleUpdateConfiguration.resolve(
+        bundle: insecureBundle,
+        environment: [:],
+        sparkleCompiledIn: true
+      ) == nil
+    )
+  }
+
+  @Test("AppState delegates to InAppUpdating, syncs preferences, and prevents double polling")
+  @MainActor
+  func appStateInAppUpdaterDelegationAndPreferenceSync() async throws {
+    let fallbackCalls = RequestRecorder()
+    let fallbackChecker = MockUpdateChecker { _ in
+      fallbackCalls.append(
+        URLRequest(url: try #require(URL(string: "https://example.invalid/fallback")))
+      )
+      return .upToDate(
+        currentVersion: SemanticVersion(major: 1, minor: 0, patch: 0),
+        latestVersion: SemanticVersion(major: 1, minor: 0, patch: 0)
+      )
+    }
+    let mockUpdater = MockInAppUpdater()
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let appState = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      updateChecker: fallbackChecker,
+      inAppUpdater: mockUpdater,
+      currentAppVersion: "1.0.0",
+      currentAppBuildNumber: "10"
+    )
+
+    #expect(!appState.isUsingInAppUpdater)
+    let started = appState.startInAppUpdaterIfNeeded()
+    #expect(started)
+    #expect(mockUpdater.startCalls == 1)
+    #expect(appState.isUsingInAppUpdater)
+    #expect(appState.canCheckForUpdates)
+    #expect(mockUpdater.automaticallyChecksForUpdates)
+    #expect(mockUpdater.updateCheckInterval == 86_400)
+    #expect(mockUpdater.backgroundCheckCalls == 0)
+
+    appState.autoCheckForUpdates = false
+    #expect(!mockUpdater.automaticallyChecksForUpdates)
+
+    appState.updateCheckFrequency = .weekly
+    #expect(mockUpdater.updateCheckInterval == 7 * 86_400)
+
+    let didFallbackPoll = await appState.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: true)
+    #expect(!didFallbackPoll)
+    #expect(fallbackCalls.requests.isEmpty)
+
+    await appState.checkForUpdates(presentSheet: true)
+    #expect(mockUpdater.checkForUpdatesCalls == 1)
+    #expect(!appState.isUpdateSheetPresented)
+    #expect(fallbackCalls.requests.isEmpty)
+
+    mockUpdater.setCanCheckForUpdates(false)
+    #expect(!appState.canCheckForUpdates)
+    await appState.checkForUpdates(presentSheet: true)
+    #expect(mockUpdater.checkForUpdatesCalls == 1)
+
+    let completedAt = Date(timeIntervalSince1970: 1_700_005_000)
+    mockUpdater.simulateCycleCompletion(at: completedAt)
+    #expect(appState.lastUpdateCheckAt == completedAt)
+  }
+
+  @Test("AppState triggers Sparkle background check once on launch and falls back on start error")
+  @MainActor
+  func appStateInAppUpdaterOnLaunchAndFallbackOnFailure() async throws {
+    let (launchDefaults, launchSuite) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: launchDefaults, suiteName: launchSuite) }
+    launchDefaults.set(
+      UpdateCheckFrequency.onLaunch.rawValue, forKey: "PurePT.updateCheckFrequency")
+
+    let launchUpdater = MockInAppUpdater()
+    let launchState = AppState(
+      userDefaults: launchDefaults,
+      autoStartPolling: false,
+      inAppUpdater: launchUpdater
+    )
+    #expect(launchState.startInAppUpdaterIfNeeded())
+    #expect(launchUpdater.backgroundCheckCalls == 1)
+    #expect(launchState.startInAppUpdaterIfNeeded())
+    #expect(launchUpdater.backgroundCheckCalls == 1)
+
+    let fallbackCalls = RequestRecorder()
+    let fallbackChecker = MockUpdateChecker { _ in
+      fallbackCalls.append(
+        URLRequest(url: try #require(URL(string: "https://example.invalid/fallback")))
+      )
+      return .upToDate(
+        currentVersion: SemanticVersion(major: 1, minor: 0, patch: 0),
+        latestVersion: SemanticVersion(major: 1, minor: 0, patch: 0)
+      )
+    }
+    let failingUpdater = MockInAppUpdater()
+    failingUpdater.shouldSucceedStart = false
+    let (failDefaults, failSuite) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: failDefaults, suiteName: failSuite) }
+
+    let failState = AppState(
+      userDefaults: failDefaults,
+      autoStartPolling: false,
+      updateChecker: fallbackChecker,
+      inAppUpdater: failingUpdater,
+      currentAppVersion: "1.0.0",
+      currentAppBuildNumber: "1"
+    )
+    #expect(!failState.startInAppUpdaterIfNeeded())
+    #expect(!failState.isUsingInAppUpdater)
+    #expect(failState.canCheckForUpdates)
+
+    await failState.checkForUpdates(presentSheet: false)
+    #expect(fallbackCalls.requests.count == 1)
+  }
+
+  @Test("Sparkle update status captions are localized in en and zh-Hans")
+  func sparkleStatusCaptionsLocalization() {
+    let sparkleEn = "Automatic in-app updates with EdDSA signature verification are enabled."
+    let fallbackEn = "Uses GitHub Releases in browser when signed in-app updates are unavailable."
+
+    L10n.withLanguageMode(.english) {
+      #expect(L10n.string(sparkleEn) == sparkleEn)
+      #expect(L10n.string(fallbackEn) == fallbackEn)
+    }
+    L10n.withLanguageMode(.simplifiedChinese) {
+      #expect(L10n.string(sparkleEn) == "已启用带 EdDSA 签名验证的应用内自动更新。")
+      #expect(
+        L10n.string(fallbackEn)
+          == "当签名应用内更新不可用时，将通过浏览器检查 GitHub Releases。"
+      )
+    }
   }
 }

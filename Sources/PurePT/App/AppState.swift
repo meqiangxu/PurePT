@@ -252,6 +252,7 @@ enum PortReachability: Equatable, Sendable {
 
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   case servers
+  case daemon
   case bandwidth
   case ptSafety
   case general
@@ -261,6 +262,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   var titleKey: String {
     switch self {
     case .servers: return "Servers"
+    case .daemon: return "Daemon"
     case .bandwidth: return "Bandwidth"
     case .ptSafety: return "PT Safety"
     case .general: return "General"
@@ -270,6 +272,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   var symbolName: String {
     switch self {
     case .servers: return "server.rack"
+    case .daemon: return "network"
     case .bandwidth: return "speedometer"
     case .ptSafety: return "checkmark.shield"
     case .general: return "gearshape"
@@ -878,12 +881,14 @@ final class AppState {
   var autoCheckForUpdates: Bool {
     didSet {
       userDefaults.set(autoCheckForUpdates, forKey: Keys.autoCheckForUpdates)
+      syncInAppUpdaterPreferences()
       reconcileBackgroundUpdateScheduler()
     }
   }
   var updateCheckFrequency: UpdateCheckFrequency {
     didSet {
       userDefaults.set(updateCheckFrequency.rawValue, forKey: Keys.updateCheckFrequency)
+      syncInAppUpdaterPreferences()
       reconcileBackgroundUpdateScheduler()
     }
   }
@@ -920,9 +925,18 @@ final class AppState {
     }
   }
   private(set) var isBackgroundCheckingForUpdates: Bool = false
+  private(set) var isUsingInAppUpdater: Bool = false
+  private(set) var canCheckForInAppUpdates: Bool = false
+  var canCheckForUpdates: Bool {
+    if isUsingInAppUpdater {
+      return canCheckForInAppUpdates
+    }
+    return updateCheckState != .checking
+  }
   let currentAppVersion: String
   let currentAppBuildNumber: String
   var isUpdatingGlobalBandwidth: Bool = false
+  var isUpdatingDaemonSettings: Bool = false
   var selectedSettingsTab: SettingsTab = .servers
   var actionNotice: ActionNotice?
   var isAppActive: Bool = true
@@ -944,6 +958,7 @@ final class AppState {
   private let appearanceApplier: any AppAppearanceApplying
   private let languageApplier: any AppLanguageApplying
   private let updateChecker: any UpdateChecking
+  private var inAppUpdater: (any InAppUpdating)?
   private let clipboardWriter: any ClipboardWriting
   private let externalURLOpener: any ExternalURLOpening
   private let localFileOpener: any LocalFileOpening
@@ -1071,6 +1086,7 @@ final class AppState {
     languageApplier: (any AppLanguageApplying)? = nil,
     watchFolderMonitor: WatchFolderMonitor = WatchFolderMonitor(),
     updateChecker: any UpdateChecking = GitHubUpdateChecker(),
+    inAppUpdater: (any InAppUpdating)? = nil,
     clipboardWriter: (any ClipboardWriting)? = nil,
     externalURLOpener: (any ExternalURLOpening)? = nil,
     localFileOpener: (any LocalFileOpening)? = nil,
@@ -1107,6 +1123,9 @@ final class AppState {
       ?? (autoStartPolling ? SystemLanguageController() : NoopLanguageApplier())
     self.watchFolderMonitor = watchFolderMonitor
     self.updateChecker = updateChecker
+    self.inAppUpdater =
+      inAppUpdater
+      ?? (autoStartPolling ? SparkleUpdaterFactory.makeDefaultIfConfigured() : nil)
     self.clipboardWriter =
       clipboardWriter ?? (autoStartPolling ? SystemClipboardWriter() : NoopClipboardWriter())
     self.externalURLOpener =
@@ -1309,6 +1328,7 @@ final class AppState {
       launchAtLoginService: NoopLaunchAtLoginService(),
       appearanceApplier: NoopAppearanceApplier(),
       languageApplier: NoopLanguageApplier(),
+      inAppUpdater: nil,
       clipboardWriter: NoopClipboardWriter(),
       externalURLOpener: NoopExternalURLOpener()
     )
@@ -1322,6 +1342,7 @@ final class AppState {
       && languageApplier is NoopLanguageApplier
       && pollingTask == nil
       && backgroundUpdateCheckTask == nil
+      && !isUsingInAppUpdater
   }
 
   var liveRPCClientForIntents: TransmissionRPCClient {
@@ -1381,7 +1402,8 @@ final class AppState {
     hasStartedInteractiveServices = true
     installApplicationLifecycleObservers()
     reconcileWatchFolderMonitor(forceRestart: true)
-    if autoCheckForUpdates {
+    let usingInAppUpdater = startInAppUpdaterIfNeeded()
+    if !usingInAppUpdater && autoCheckForUpdates {
       startBackgroundUpdateChecks()
     }
     if let reconciledProfile {
@@ -3195,6 +3217,7 @@ final class AppState {
         break
       }
       isUpdatingGlobalBandwidth = false
+      isUpdatingDaemonSettings = false
     }
 
     resetThroughputHistories()
@@ -4064,6 +4087,81 @@ final class AppState {
       recordRPCError(error)
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       showNotice(L10n.format("Could not update bandwidth limits: %@", detail), style: .error)
+      return false
+    }
+  }
+
+  @discardableResult
+  func updateDaemonSettings(_ update: SessionUpdate, successMessage: String? = nil) async -> Bool {
+    guard connectionState.isConnected else { return false }
+
+    // Preserve PT Safe Mode invariant: daemon panel updates never alter DHT/PEX/LPD flags.
+    var sanitized = update
+    sanitized.dhtEnabled = nil
+    sanitized.pexEnabled = nil
+    sanitized.lpdEnabled = nil
+
+    do {
+      try TransmissionRPCClient.validateSessionUpdate(sanitized)
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      showNotice(L10n.format("Failed to update daemon settings: %@", detail), style: .error)
+      return false
+    }
+
+    if let downloadDir = sanitized.downloadDir {
+      sanitized.downloadDir = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    if let incompleteDir = sanitized.incompleteDir {
+      sanitized.incompleteDir = incompleteDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    let epoch = connectionEpoch
+    let previousPeerPort = sessionConfig?.peerPort
+    let previousPortForwarding = sessionConfig?.portForwardingEnabled
+    isUpdatingDaemonSettings = true
+    defer {
+      if epoch == connectionEpoch {
+        isUpdatingDaemonSettings = false
+      }
+    }
+
+    sessionConfigGeneration += 1
+    let mutationGen = sessionConfigGeneration
+
+    do {
+      try await client.setSession(sanitized)
+      guard epoch == connectionEpoch else { return false }
+      let verified = try await client.getSession()
+      guard epoch == connectionEpoch else { return false }
+      if mutationGen == sessionConfigGeneration {
+        sessionConfig = verified
+      }
+
+      if verified.peerPort != previousPeerPort
+        || verified.portForwardingEnabled != previousPortForwarding
+      {
+        resetPortReachability()
+        schedulePortReachabilityCheck()
+      }
+
+      showNotice(
+        successMessage ?? L10n.string("Saved daemon & network settings"),
+        style: .success
+      )
+
+      if ptSafeModeEnabled && !verified.isPTSafe {
+        await enforcePTSafeModeIfNeeded(announceIfChanged: true, requireConnected: false)
+      }
+
+      return true
+    } catch {
+      guard epoch == connectionEpoch else { return false }
+      recordRPCError(error)
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      showNotice(L10n.format("Failed to update daemon settings: %@", detail), style: .error)
       return false
     }
   }
@@ -6549,12 +6647,67 @@ final class AppState {
     }
   }
 
+  @discardableResult
+  func startInAppUpdaterIfNeeded() -> Bool {
+    guard let updater = inAppUpdater else {
+      isUsingInAppUpdater = false
+      canCheckForInAppUpdates = false
+      return false
+    }
+    if isUsingInAppUpdater && updater.isActive {
+      return true
+    }
+    updater.onStateChange = { [weak self] in
+      self?.syncInAppUpdaterState()
+    }
+    updater.automaticallyChecksForUpdates = autoCheckForUpdates
+    updater.updateCheckInterval = updateCheckFrequency.sparkleCheckInterval
+    guard updater.startIfNeeded() else {
+      updater.onStateChange = nil
+      inAppUpdater = nil
+      isUsingInAppUpdater = false
+      canCheckForInAppUpdates = false
+      return false
+    }
+    isUsingInAppUpdater = true
+    syncInAppUpdaterState()
+    stopBackgroundUpdateChecks()
+    if autoCheckForUpdates && updateCheckFrequency == .onLaunch
+      && !hasAttemptedLaunchUpdateCheck
+    {
+      hasAttemptedLaunchUpdateCheck = true
+      updater.checkForUpdatesInBackground()
+    }
+    return true
+  }
+
+  private func syncInAppUpdaterState() {
+    guard let updater = inAppUpdater, updater.isActive else {
+      isUsingInAppUpdater = false
+      canCheckForInAppUpdates = false
+      return
+    }
+    isUsingInAppUpdater = true
+    canCheckForInAppUpdates = updater.canCheckForUpdates
+    if let sparkDate = updater.lastUpdateCheckDate,
+      lastUpdateCheckAt.map({ sparkDate > $0 }) ?? true
+    {
+      lastUpdateCheckAt = sparkDate
+    }
+  }
+
+  private func syncInAppUpdaterPreferences() {
+    guard let updater = inAppUpdater, isUsingInAppUpdater else { return }
+    updater.automaticallyChecksForUpdates = autoCheckForUpdates
+    updater.updateCheckInterval = updateCheckFrequency.sparkleCheckInterval
+  }
+
   func startBackgroundUpdateChecks(
     launchDelay: Duration = UpdateSchedulePolicy.defaultLaunchCheckDelay,
     periodicInterval: Duration = UpdateSchedulePolicy.defaultPeriodicPollInterval
   ) {
     stopBackgroundUpdateChecks()
-    guard autoCheckForUpdates else { return }
+    guard !isUsingInAppUpdater, autoCheckForUpdates else { return }
     backgroundUpdateCheckTask = Task { [weak self] in
       try? await Task.sleep(for: launchDelay)
       guard !Task.isCancelled, let self else { return }
@@ -6575,6 +6728,10 @@ final class AppState {
 
   private func reconcileBackgroundUpdateScheduler() {
     guard backgroundAutomationEnabled, isInteractiveSessionActive else { return }
+    if isUsingInAppUpdater {
+      stopBackgroundUpdateChecks()
+      return
+    }
     if autoCheckForUpdates {
       if backgroundUpdateCheckTask == nil {
         startBackgroundUpdateChecks()
@@ -6586,6 +6743,7 @@ final class AppState {
 
   @discardableResult
   func performBackgroundUpdateCheckIfNeeded(isLaunchCheck: Bool = false) async -> Bool {
+    guard !isUsingInAppUpdater else { return false }
     if isLaunchCheck {
       hasAttemptedLaunchUpdateCheck = true
     }
@@ -6613,8 +6771,14 @@ final class AppState {
     return true
   }
 
-  /// Queries GitHub Releases for a newer version of PurePT and updates sheet state.
+  /// Queries Sparkle or GitHub Releases for a newer version of PurePT.
   func checkForUpdates(presentSheet: Bool = true) async {
+    if isUsingInAppUpdater, let inAppUpdater {
+      if canCheckForUpdates {
+        inAppUpdater.checkForUpdates()
+      }
+      return
+    }
     if presentSheet {
       presentAvailableUpdateSheet()
     }
@@ -6681,7 +6845,9 @@ final class AppState {
       }
     } catch {
       if activeUpdateCheckIsManual {
-        updateCheckState = .failed(error.localizedDescription)
+        updateCheckState = .failed(
+          SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+        )
       }
     }
   }
