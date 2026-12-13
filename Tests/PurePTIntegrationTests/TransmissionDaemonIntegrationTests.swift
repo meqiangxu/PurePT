@@ -334,6 +334,74 @@ struct TransmissionDaemonIntegrationTests {
     #expect(remainingTorrents.isEmpty)
     #expect(!FileManager.default.fileExists(atPath: movedReadmeURL.path))
   }
+
+  @Test("AppState.updateDaemonSettings persists daemon & network settings on live daemon")
+  @MainActor
+  func testAppStateUpdateDaemonSettingsLiveRoundTrip() async throws {
+    let harness = try await TransmissionDaemonHarness.start(initialUnsafeProtocols: true)
+    defer { harness.stop() }
+
+    let (defaults, suiteName) = try makeIsolatedUserDefaults()
+    defer { cleanupUserDefaults(defaults: defaults, suiteName: suiteName) }
+
+    let appState = makeIsolatedAppState(profile: harness.profile, userDefaults: defaults)
+    defer { appState.stopPolling() }
+
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(appState.connectionState == .connected)
+    let initialConfig = try #require(appState.sessionConfig)
+    #expect(initialConfig.isPTSafe)
+
+    let targetIncompleteDir = harness.movedDir.path
+    let update = SessionUpdate(
+      downloadDir: harness.downloadDir.path,
+      peerPort: initialConfig.peerPort,
+      peerPortRandomOnStart: false,
+      portForwardingEnabled: false,
+      utpEnabled: false,
+      encryption: .required,
+      peerLimitGlobal: 180,
+      peerLimitPerTorrent: 45,
+      downloadQueueEnabled: true,
+      downloadQueueSize: 7,
+      seedQueueEnabled: true,
+      seedQueueSize: 15,
+      incompleteDirEnabled: true,
+      incompleteDir: targetIncompleteDir,
+      renamePartialFiles: false,
+      cacheSizeMB: 16
+    )
+
+    let didUpdate = await appState.updateDaemonSettings(update)
+    #expect(didUpdate)
+    #expect(!appState.isUpdatingDaemonSettings)
+    #expect(appState.actionNotice?.style == .success)
+
+    let directClient = TransmissionRPCClient(profile: harness.profile)
+    let persisted = try await directClient.getSession()
+    #expect(persisted.isPTSafe)
+    #expect(!persisted.dhtEnabled)
+    #expect(!persisted.pexEnabled)
+    #expect(!persisted.lpdEnabled)
+    #expect(persisted.peerPort == initialConfig.peerPort)
+    #expect(!persisted.peerPortRandomOnStart)
+    #expect(!persisted.portForwardingEnabled)
+    #expect(!persisted.utpEnabled)
+    #expect(persisted.encryption == .required)
+    #expect(persisted.peerLimitGlobal == 180)
+    #expect(persisted.peerLimitPerTorrent == 45)
+    #expect(persisted.downloadQueueEnabled)
+    #expect(persisted.downloadQueueSize == 7)
+    #expect(persisted.seedQueueEnabled)
+    #expect(persisted.seedQueueSize == 15)
+    #expect(persisted.incompleteDirEnabled)
+    #expect(
+      URL(fileURLWithPath: persisted.incompleteDir).resolvingSymlinksInPath().path
+        == URL(fileURLWithPath: targetIncompleteDir).resolvingSymlinksInPath().path
+    )
+    #expect(!persisted.renamePartialFiles)
+    #expect(persisted.cacheSizeMB == 16)
+  }
 }
 
 @Suite("Transmission Daemon Harness Unit Tests")

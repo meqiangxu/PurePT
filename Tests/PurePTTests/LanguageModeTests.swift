@@ -318,24 +318,31 @@ struct LanguageModeTests {
   @Test("SettingsTab entries keep distinct IDs, icons, and localized titles")
   func settingsTabsHaveDistinctIconsAndLocalizedTitles() throws {
     let tabs = SettingsTab.allCases
-    #expect(tabs == [.servers, .bandwidth, .ptSafety, .general])
-    #expect(tabs.count == 4)
-    #expect(Set(tabs.map(\.id)).count == 4)
-    #expect(Set(tabs.map(\.titleKey)).count == 4)
-    #expect(Set(tabs.map(\.symbolName)).count == 4)
+    #expect(tabs == [.servers, .daemon, .bandwidth, .ptSafety, .general])
+    #expect(tabs.count == 5)
+    #expect(Set(tabs.map(\.id)).count == 5)
+    #expect(Set(tabs.map(\.titleKey)).count == 5)
+    #expect(Set(tabs.map(\.symbolName)).count == 5)
     #expect(
-      tabs.map(\.symbolName) == ["server.rack", "speedometer", "checkmark.shield", "gearshape"])
+      tabs.map(\.symbolName) == [
+        "server.rack",
+        "network",
+        "speedometer",
+        "checkmark.shield",
+        "gearshape",
+      ]
+    )
 
     let englishTitles = tabs.map { $0.localizedTitle(for: .english) }
-    #expect(englishTitles == ["Servers", "Bandwidth", "PT Safety", "General"])
-    #expect(Set(englishTitles).count == 4)
+    #expect(englishTitles == ["Servers", "Daemon", "Bandwidth", "PT Safety", "General"])
+    #expect(Set(englishTitles).count == 5)
 
     let chineseTitles = tabs.map { $0.localizedTitle(for: .simplifiedChinese) }
-    #expect(chineseTitles == ["服务器", "带宽", "PT 合规", "通用"])
-    #expect(Set(chineseTitles).count == 4)
+    #expect(chineseTitles == ["服务器", "后台服务", "带宽", "PT 合规", "通用"])
+    #expect(Set(chineseTitles).count == 5)
 
     let systemTitles = tabs.map { $0.localizedTitle(for: .system) }
-    #expect(Set(systemTitles).count == 4)
+    #expect(Set(systemTitles).count == 5)
     #expect(systemTitles.allSatisfy { !$0.isEmpty })
 
     let catalog = try #require(L10n.cachedCatalog())

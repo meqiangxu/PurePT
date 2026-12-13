@@ -137,6 +137,50 @@ struct AltSpeedScheduleDays: OptionSet, Codable, Hashable, Sendable {
   }
 }
 
+enum PeerEncryptionMode: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+  case required
+  case preferred
+  case tolerated
+
+  var id: String { rawValue }
+
+  var label: String {
+    switch self {
+    case .required:
+      return L10n.string("Required")
+    case .preferred:
+      return L10n.string("Preferred")
+    case .tolerated:
+      return L10n.string("Tolerated")
+    }
+  }
+
+  var subtitle: String {
+    switch self {
+    case .required:
+      return L10n.string(
+        "Require encrypted peer connections (helps mitigate ISP throttling, may reduce peer pool)."
+      )
+    case .preferred:
+      return L10n.string(
+        "Prefer encrypted connections, falling back to unencrypted peers when needed."
+      )
+    case .tolerated:
+      return L10n.string(
+        "Accept unencrypted connections first and use encryption only if requested."
+      )
+    }
+  }
+
+  init(rpcValue: String?) {
+    let normalized =
+      rpcValue?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased() ?? ""
+    self = PeerEncryptionMode(rawValue: normalized) ?? .preferred
+  }
+}
+
 struct SessionConfig: Codable, Hashable, Sendable {
   let version: String
   let rpcVersion: Int
@@ -160,6 +204,20 @@ struct SessionConfig: Codable, Hashable, Sendable {
   let seedRatioLimited: Bool
   let idleSeedingLimit: Int
   let idleSeedingLimitEnabled: Bool
+  let peerPortRandomOnStart: Bool
+  let portForwardingEnabled: Bool
+  let utpEnabled: Bool
+  let encryption: PeerEncryptionMode
+  let peerLimitGlobal: Int
+  let peerLimitPerTorrent: Int
+  let downloadQueueEnabled: Bool
+  let downloadQueueSize: Int
+  let seedQueueEnabled: Bool
+  let seedQueueSize: Int
+  let incompleteDirEnabled: Bool
+  let incompleteDir: String
+  let renamePartialFiles: Bool
+  let cacheSizeMB: Int
 
   enum CodingKeys: String, CodingKey {
     case version
@@ -184,6 +242,20 @@ struct SessionConfig: Codable, Hashable, Sendable {
     case seedRatioLimited
     case idleSeedingLimit = "idle-seeding-limit"
     case idleSeedingLimitEnabled = "idle-seeding-limit-enabled"
+    case peerPortRandomOnStart = "peer-port-random-on-start"
+    case portForwardingEnabled = "port-forwarding-enabled"
+    case utpEnabled = "utp-enabled"
+    case encryption
+    case peerLimitGlobal = "peer-limit-global"
+    case peerLimitPerTorrent = "peer-limit-per-torrent"
+    case downloadQueueEnabled = "download-queue-enabled"
+    case downloadQueueSize = "download-queue-size"
+    case seedQueueEnabled = "seed-queue-enabled"
+    case seedQueueSize = "seed-queue-size"
+    case incompleteDirEnabled = "incomplete-dir-enabled"
+    case incompleteDir = "incomplete-dir"
+    case renamePartialFiles = "rename-partial-files"
+    case cacheSizeMB = "cache-size-mb"
   }
 
   private enum SnakeFallbackKeys: String, CodingKey {
@@ -208,6 +280,19 @@ struct SessionConfig: Codable, Hashable, Sendable {
     case seedRatioLimited = "seed_ratio_limited"
     case idleSeedingLimit = "idle_seeding_limit"
     case idleSeedingLimitEnabled = "idle_seeding_limit_enabled"
+    case peerPortRandomOnStart = "peer_port_random_on_start"
+    case portForwardingEnabled = "port_forwarding_enabled"
+    case utpEnabled = "utp_enabled"
+    case peerLimitGlobal = "peer_limit_global"
+    case peerLimitPerTorrent = "peer_limit_per_torrent"
+    case downloadQueueEnabled = "download_queue_enabled"
+    case downloadQueueSize = "download_queue_size"
+    case seedQueueEnabled = "seed_queue_enabled"
+    case seedQueueSize = "seed_queue_size"
+    case incompleteDirEnabled = "incomplete_dir_enabled"
+    case incompleteDir = "incomplete_dir"
+    case renamePartialFiles = "rename_partial_files"
+    case cacheSizeMB = "cache_size_mb"
   }
 
   init(
@@ -232,7 +317,21 @@ struct SessionConfig: Codable, Hashable, Sendable {
     seedRatioLimit: Double = 2.0,
     seedRatioLimited: Bool = false,
     idleSeedingLimit: Int = 30,
-    idleSeedingLimitEnabled: Bool = false
+    idleSeedingLimitEnabled: Bool = false,
+    peerPortRandomOnStart: Bool = false,
+    portForwardingEnabled: Bool = false,
+    utpEnabled: Bool = true,
+    encryption: PeerEncryptionMode = .preferred,
+    peerLimitGlobal: Int = 200,
+    peerLimitPerTorrent: Int = 50,
+    downloadQueueEnabled: Bool = true,
+    downloadQueueSize: Int = 5,
+    seedQueueEnabled: Bool = false,
+    seedQueueSize: Int = 10,
+    incompleteDirEnabled: Bool = false,
+    incompleteDir: String = "",
+    renamePartialFiles: Bool = true,
+    cacheSizeMB: Int = 4
   ) {
     self.version = version
     self.rpcVersion = rpcVersion
@@ -256,6 +355,20 @@ struct SessionConfig: Codable, Hashable, Sendable {
     self.seedRatioLimited = seedRatioLimited
     self.idleSeedingLimit = idleSeedingLimit
     self.idleSeedingLimitEnabled = idleSeedingLimitEnabled
+    self.peerPortRandomOnStart = peerPortRandomOnStart
+    self.portForwardingEnabled = portForwardingEnabled
+    self.utpEnabled = utpEnabled
+    self.encryption = encryption
+    self.peerLimitGlobal = max(0, peerLimitGlobal)
+    self.peerLimitPerTorrent = max(0, peerLimitPerTorrent)
+    self.downloadQueueEnabled = downloadQueueEnabled
+    self.downloadQueueSize = max(0, downloadQueueSize)
+    self.seedQueueEnabled = seedQueueEnabled
+    self.seedQueueSize = max(0, seedQueueSize)
+    self.incompleteDirEnabled = incompleteDirEnabled
+    self.incompleteDir = incompleteDir
+    self.renamePartialFiles = renamePartialFiles
+    self.cacheSizeMB = max(0, cacheSizeMB)
   }
 
   init(from decoder: Decoder) throws {
@@ -358,6 +471,70 @@ struct SessionConfig: Codable, Hashable, Sendable {
       try c.decodeIfPresent(Bool.self, forKey: .idleSeedingLimitEnabled)
       ?? snake.decodeIfPresent(Bool.self, forKey: .idleSeedingLimitEnabled)
       ?? false
+    peerPortRandomOnStart =
+      try c.decodeIfPresent(Bool.self, forKey: .peerPortRandomOnStart)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .peerPortRandomOnStart)
+      ?? false
+    portForwardingEnabled =
+      try c.decodeIfPresent(Bool.self, forKey: .portForwardingEnabled)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .portForwardingEnabled)
+      ?? false
+    utpEnabled =
+      try c.decodeIfPresent(Bool.self, forKey: .utpEnabled)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .utpEnabled)
+      ?? true
+    let rawEncryption = try c.decodeIfPresent(String.self, forKey: .encryption)
+    encryption = PeerEncryptionMode(rpcValue: rawEncryption)
+    peerLimitGlobal = max(
+      0,
+      try c.decodeIfPresent(Int.self, forKey: .peerLimitGlobal)
+        ?? snake.decodeIfPresent(Int.self, forKey: .peerLimitGlobal)
+        ?? 200
+    )
+    peerLimitPerTorrent = max(
+      0,
+      try c.decodeIfPresent(Int.self, forKey: .peerLimitPerTorrent)
+        ?? snake.decodeIfPresent(Int.self, forKey: .peerLimitPerTorrent)
+        ?? 50
+    )
+    downloadQueueEnabled =
+      try c.decodeIfPresent(Bool.self, forKey: .downloadQueueEnabled)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .downloadQueueEnabled)
+      ?? true
+    downloadQueueSize = max(
+      0,
+      try c.decodeIfPresent(Int.self, forKey: .downloadQueueSize)
+        ?? snake.decodeIfPresent(Int.self, forKey: .downloadQueueSize)
+        ?? 5
+    )
+    seedQueueEnabled =
+      try c.decodeIfPresent(Bool.self, forKey: .seedQueueEnabled)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .seedQueueEnabled)
+      ?? false
+    seedQueueSize = max(
+      0,
+      try c.decodeIfPresent(Int.self, forKey: .seedQueueSize)
+        ?? snake.decodeIfPresent(Int.self, forKey: .seedQueueSize)
+        ?? 10
+    )
+    incompleteDirEnabled =
+      try c.decodeIfPresent(Bool.self, forKey: .incompleteDirEnabled)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .incompleteDirEnabled)
+      ?? false
+    incompleteDir =
+      try c.decodeIfPresent(String.self, forKey: .incompleteDir)
+      ?? snake.decodeIfPresent(String.self, forKey: .incompleteDir)
+      ?? ""
+    renamePartialFiles =
+      try c.decodeIfPresent(Bool.self, forKey: .renamePartialFiles)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .renamePartialFiles)
+      ?? true
+    cacheSizeMB = max(
+      0,
+      try c.decodeIfPresent(Int.self, forKey: .cacheSizeMB)
+        ?? snake.decodeIfPresent(Int.self, forKey: .cacheSizeMB)
+        ?? 4
+    )
   }
 
   var isPTSafe: Bool {
@@ -415,6 +592,21 @@ struct SessionUpdate: Encodable, Equatable, Sendable {
   var altSpeedTimeBegin: Int?
   var altSpeedTimeEnd: Int?
   var altSpeedTimeDay: Int?
+  var peerPort: Int?
+  var peerPortRandomOnStart: Bool?
+  var portForwardingEnabled: Bool?
+  var utpEnabled: Bool?
+  var encryption: PeerEncryptionMode?
+  var peerLimitGlobal: Int?
+  var peerLimitPerTorrent: Int?
+  var downloadQueueEnabled: Bool?
+  var downloadQueueSize: Int?
+  var seedQueueEnabled: Bool?
+  var seedQueueSize: Int?
+  var incompleteDirEnabled: Bool?
+  var incompleteDir: String?
+  var renamePartialFiles: Bool?
+  var cacheSizeMB: Int?
 
   enum CodingKeys: String, CodingKey {
     case dhtEnabled = "dht-enabled"
@@ -432,7 +624,28 @@ struct SessionUpdate: Encodable, Equatable, Sendable {
     case altSpeedTimeBegin = "alt-speed-time-begin"
     case altSpeedTimeEnd = "alt-speed-time-end"
     case altSpeedTimeDay = "alt-speed-time-day"
+    case peerPort = "peer-port"
+    case peerPortRandomOnStart = "peer-port-random-on-start"
+    case portForwardingEnabled = "port-forwarding-enabled"
+    case utpEnabled = "utp-enabled"
+    case encryption
+    case peerLimitGlobal = "peer-limit-global"
+    case peerLimitPerTorrent = "peer-limit-per-torrent"
+    case downloadQueueEnabled = "download-queue-enabled"
+    case downloadQueueSize = "download-queue-size"
+    case seedQueueEnabled = "seed-queue-enabled"
+    case seedQueueSize = "seed-queue-size"
+    case incompleteDirEnabled = "incomplete-dir-enabled"
+    case incompleteDir = "incomplete-dir"
+    case renamePartialFiles = "rename-partial-files"
+    case cacheSizeMB = "cache-size-mb"
   }
+
+  static let peerPortRange = 1...65_535
+  static let peerLimitRange = 1...65_535
+  static let queueSizeRange = 1...10_000
+  static let maxQueueSize = 10_000
+  static let cacheSizeMBRange = 0...4_096
 
   static var ptSafeMode: SessionUpdate {
     SessionUpdate(dhtEnabled: false, pexEnabled: false, lpdEnabled: false)

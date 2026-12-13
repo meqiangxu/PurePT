@@ -264,11 +264,77 @@ actor TransmissionRPCClient {
       throw TransmissionRPCError.invalidArgument(
         "Select at least one active day when scheduled Turtle Mode is enabled.")
     }
+    if let downloadDir = updates.downloadDir {
+      if downloadDir.contains(where: { $0 == "\0" || $0 == "\r" || $0 == "\n" }) {
+        throw TransmissionRPCError.invalidArgument(
+          "Download directory path cannot contain control or newline characters.")
+      }
+      if downloadDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        throw TransmissionRPCError.invalidArgument("Download directory cannot be empty.")
+      }
+    }
+    if let incompleteDir = updates.incompleteDir {
+      if incompleteDir.contains(where: { $0 == "\0" || $0 == "\r" || $0 == "\n" }) {
+        throw TransmissionRPCError.invalidArgument(
+          "Incomplete directory path cannot contain control or newline characters.")
+      }
+      if updates.incompleteDirEnabled == true,
+        incompleteDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      {
+        throw TransmissionRPCError.invalidArgument(
+          "Incomplete directory cannot be empty when incomplete folder is enabled.")
+      }
+    }
+    if let peerPort = updates.peerPort, !SessionUpdate.peerPortRange.contains(peerPort) {
+      throw TransmissionRPCError.invalidArgument("Peer port must be between 1 and 65535.")
+    }
+    if let globalLimit = updates.peerLimitGlobal,
+      !SessionUpdate.peerLimitRange.contains(globalLimit)
+    {
+      throw TransmissionRPCError.invalidArgument("Global peer limit must be between 1 and 65535.")
+    }
+    if let perTorrentLimit = updates.peerLimitPerTorrent,
+      !SessionUpdate.peerLimitRange.contains(perTorrentLimit)
+    {
+      throw TransmissionRPCError.invalidArgument(
+        "Per-torrent peer limit must be between 1 and 65535.")
+    }
+    if let downloadQueueSize = updates.downloadQueueSize {
+      if !(0...SessionUpdate.maxQueueSize).contains(downloadQueueSize) {
+        throw TransmissionRPCError.invalidArgument(
+          "Download queue size must be between 0 and 10000.")
+      }
+      if updates.downloadQueueEnabled == true, downloadQueueSize == 0 {
+        throw TransmissionRPCError.invalidArgument(
+          "Enabled download queue size must be at least 1.")
+      }
+    }
+    if let seedQueueSize = updates.seedQueueSize {
+      if !(0...SessionUpdate.maxQueueSize).contains(seedQueueSize) {
+        throw TransmissionRPCError.invalidArgument("Seed queue size must be between 0 and 10000.")
+      }
+      if updates.seedQueueEnabled == true, seedQueueSize == 0 {
+        throw TransmissionRPCError.invalidArgument("Enabled seed queue size must be at least 1.")
+      }
+    }
+    if let cacheSizeMB = updates.cacheSizeMB,
+      !SessionUpdate.cacheSizeMBRange.contains(cacheSizeMB)
+    {
+      throw TransmissionRPCError.invalidArgument("Disk cache size must be between 0 and 4096 MB.")
+    }
   }
 
   func setSession(_ updates: SessionUpdate) async throws {
     try Self.validateSessionUpdate(updates)
-    _ = try await send(method: "session-set", arguments: updates, responseType: EmptyResponse.self)
+    var normalized = updates
+    if let downloadDir = normalized.downloadDir {
+      normalized.downloadDir = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    if let incompleteDir = normalized.incompleteDir {
+      normalized.incompleteDir = incompleteDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    _ = try await send(
+      method: "session-set", arguments: normalized, responseType: EmptyResponse.self)
   }
 
   func enforcePTSafeMode() async throws {
