@@ -345,6 +345,7 @@ struct ContentView: View {
       isPresented: $state.isRSSManagerPresented,
       onDismiss: {
         Task { @MainActor in
+          appState.clearRSSPreviewCache()
           appState.handleModalSheetDismissed()
         }
       }

@@ -140,9 +140,14 @@ enum TrackerQuotaAlertEvaluator {
     policy: TrackerQuotaAlertPolicy
   ) -> [TrackerQuotaAlert] {
     guard policy.isEnabled else { return [] }
+    let sanitizedMinRatio = TrackerQuotaAlertPolicy.sanitizeRatio(policy.minTrackerWeightedRatio)
+    let sanitizedNoUploadBudget = TrackerQuotaAlertPolicy.sanitizePositiveBytes(
+      policy.maxTorrentDownloadWithoutUploadBytes
+    )
+    guard sanitizedMinRatio != nil || sanitizedNoUploadBudget != nil else { return [] }
 
     var lowRatioAlerts: [(ratio: Double, host: String, alert: TrackerQuotaAlert)] = []
-    if let minRatio = TrackerQuotaAlertPolicy.sanitizeRatio(policy.minTrackerWeightedRatio) {
+    if let minRatio = sanitizedMinRatio {
       let minDownloaded = max(0, policy.minTrackerDownloadedBytesForRatioAlert)
       for row in snapshot.trackerBreakdown {
         guard let rawHost = row.trackerHost, !rawHost.isEmpty else { continue }

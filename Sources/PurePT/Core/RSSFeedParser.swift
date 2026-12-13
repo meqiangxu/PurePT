@@ -51,7 +51,7 @@ enum RSSFeedParser {
     parser.delegate = delegate
 
     let success = parser.parse()
-    if !success {
+    if !success && !delegate.didReachItemLimit {
       if let parserError = parser.parserError {
         throw RSSFeedParserError.invalidXML(parserError.localizedDescription)
       }
@@ -68,31 +68,10 @@ enum RSSFeedParser {
   static func parseRSSDate(_ raw: String) -> Date? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
-
-    let withFractional = ISO8601DateFormatter()
-    withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    let standardISO = ISO8601DateFormatter()
-    standardISO.formatOptions = [.withInternetDateTime]
-    for formatter in [withFractional, standardISO] {
-      if let date = formatter.date(from: trimmed) {
-        return date
-      }
-    }
-
-    for format in rfc2822DateFormats {
-      let formatter = DateFormatter()
-      formatter.locale = Locale(identifier: "en_US_POSIX")
-      formatter.timeZone = TimeZone(secondsFromGMT: 0)
-      formatter.dateFormat = format
-      if let date = formatter.date(from: trimmed) {
-        return date
-      }
-    }
-
-    return nil
+    return RSSDateFormatterCache.shared.parse(trimmed)
   }
 
-  private static let rfc2822DateFormats: [String] = [
+  fileprivate static let rfc2822DateFormats: [String] = [
     "EEE, dd MMM yyyy HH:mm:ss Z",
     "EEE, d MMM yyyy HH:mm:ss Z",
     "EEE, dd MMM yyyy HH:mm:ss zzz",
@@ -103,6 +82,52 @@ enum RSSFeedParser {
     "yyyy-MM-dd HH:mm:ss Z",
     "yyyy-MM-dd HH:mm:ss",
   ]
+}
+
+private final class RSSDateFormatterCache: @unchecked Sendable {
+  static let shared = RSSDateFormatterCache()
+
+  private let lock = NSLock()
+  private let isoWithFractional: ISO8601DateFormatter
+  private let isoStandard: ISO8601DateFormatter
+  private let rfc2822Formatters: [DateFormatter]
+
+  private init() {
+    let withFractional = ISO8601DateFormatter()
+    withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    self.isoWithFractional = withFractional
+
+    let standard = ISO8601DateFormatter()
+    standard.formatOptions = [.withInternetDateTime]
+    self.isoStandard = standard
+
+    let posixLocale = Locale(identifier: "en_US_POSIX")
+    let gmtZone = TimeZone(secondsFromGMT: 0)
+    self.rfc2822Formatters = RSSFeedParser.rfc2822DateFormats.map { format in
+      let formatter = DateFormatter()
+      formatter.locale = posixLocale
+      formatter.timeZone = gmtZone
+      formatter.dateFormat = format
+      return formatter
+    }
+  }
+
+  func parse(_ trimmed: String) -> Date? {
+    lock.withLock {
+      if let date = isoWithFractional.date(from: trimmed) {
+        return date
+      }
+      if let date = isoStandard.date(from: trimmed) {
+        return date
+      }
+      for formatter in rfc2822Formatters {
+        if let date = formatter.date(from: trimmed) {
+          return date
+        }
+      }
+      return nil
+    }
+  }
 }
 
 private final class XMLFeedDelegate: NSObject, XMLParserDelegate {
@@ -128,6 +153,7 @@ private final class XMLFeedDelegate: NSObject, XMLParserDelegate {
 
   let maxItems: Int
   var didRecognizeFeedRoot = false
+  var didReachItemLimit = false
   var feedTitle: String?
   var items: [RSSFeedItem] = []
 
@@ -221,6 +247,10 @@ private final class XMLFeedDelegate: NSObject, XMLParserDelegate {
         if lower == "item", let finished = currentItem {
           appendDraftItem(finished)
           currentItem = nil
+          if items.count >= maxItems {
+            didReachItemLimit = true
+            parser.abortParsing()
+          }
         } else if var item = currentItem {
           handleRSSEndElement(lower: lower, text: trimmed, item: &item)
           currentItem = item
@@ -236,6 +266,10 @@ private final class XMLFeedDelegate: NSObject, XMLParserDelegate {
         if lower == "entry", let finished = currentItem {
           appendDraftItem(finished)
           currentItem = nil
+          if items.count >= maxItems {
+            didReachItemLimit = true
+            parser.abortParsing()
+          }
         } else if var item = currentItem {
           handleAtomEndElement(lower: lower, text: trimmed, item: &item)
           currentItem = item

@@ -694,6 +694,18 @@ struct SeedingStatisticsView: View {
       trimmedQuery.isEmpty
       ? sortedRows
       : sortedRows.filter { $0.displayHost.localizedCaseInsensitiveContains(trimmedQuery) }
+    let lowRatioAlertsByHost: [String: TrackerQuotaAlert]
+    if appState.trackerQuotaAlertPolicy.isEnabled {
+      var byHost: [String: TrackerQuotaAlert] = [:]
+      for alert in appState.activeQuotaAlerts {
+        if case .lowTrackerRatio(let host, _, _, _, _) = alert.kind {
+          byHost[host] = alert
+        }
+      }
+      lowRatioAlertsByHost = byHost
+    } else {
+      lowRatioAlertsByHost = [:]
+    }
 
     return VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 10) {
@@ -766,7 +778,10 @@ struct SeedingStatisticsView: View {
         } else {
           LazyVStack(spacing: 0) {
             ForEach(Array(filteredRows.enumerated()), id: \.element.id) { index, row in
-              trackerRow(row)
+              trackerRow(
+                row,
+                lowRatioAlert: row.trackerHost.flatMap { lowRatioAlertsByHost[$0] }
+              )
               if index < filteredRows.count - 1 {
                 Divider()
                   .padding(.leading, 12)
@@ -805,7 +820,10 @@ struct SeedingStatisticsView: View {
     .background(Color.primary.opacity(0.03))
   }
 
-  private func trackerRow(_ row: TrackerSeedingStats) -> some View {
+  private func trackerRow(
+    _ row: TrackerSeedingStats,
+    lowRatioAlert: TrackerQuotaAlert?
+  ) -> some View {
     HStack(spacing: 10) {
       HStack(spacing: 8) {
         Image(systemName: row.isUnknownTracker ? "questionmark.circle" : "globe")
@@ -835,7 +853,7 @@ struct SeedingStatisticsView: View {
                 )
             }
 
-            if let quotaAlert = lowRatioAlert(for: row.trackerHost) {
+            if let quotaAlert = lowRatioAlert {
               Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 10))
                 .foregroundStyle(quotaAlert.severity == .critical ? Color.red : Color.orange)
@@ -954,16 +972,6 @@ struct SeedingStatisticsView: View {
     return .secondary
   }
 
-  private func lowRatioAlert(for trackerHost: String?) -> TrackerQuotaAlert? {
-    guard let trackerHost, appState.trackerQuotaAlertPolicy.isEnabled else { return nil }
-    return appState.activeQuotaAlerts.first { alert in
-      if case .lowTrackerRatio(let host, _, _, _, _) = alert.kind {
-        return host == trackerHost
-      }
-      return false
-    }
-  }
-
   private func focusTrackerInMainWindow(_ host: String) {
     appState.focusTracker(host)
     openWindow(id: "main")
@@ -987,6 +995,8 @@ struct SeedingStatisticsView: View {
     )
     let response = panel.runModal()
     guard response == .OK, let url = panel.url else { return }
-    appState.exportSeedingReport(scope: scope, format: format, to: url)
+    Task { @MainActor in
+      await appState.exportSeedingReportAsync(scope: scope, format: format, to: url)
+    }
   }
 }

@@ -30,11 +30,19 @@ struct RSSManagerSheet: View {
   @State private var editingRule: RSSFilterRule?
   @State private var isNewRuleSheetPresented: Bool = false
 
+  private struct EvaluationTaskKey: Equatable {
+    let feedID: UUID
+    let rules: [RSSFilterRule]
+    let seenKeys: [String]
+    let previewItems: [RSSFeedItem]
+  }
+
   @State private var settingsName: String = ""
   @State private var settingsReplacementURL: String = ""
   @State private var settingsPollInterval: Int = RSSFeed.defaultPollIntervalMinutes
   @State private var settingsIsEnabled: Bool = true
   @State private var loadedSettingsFeedID: UUID?
+  @State private var evaluatedItems: [RSSItemEvaluation] = []
 
   private var selectedFeed: RSSFeed? {
     if let selectedFeedID, let match = appState.rssFeeds.first(where: { $0.id == selectedFeedID }) {
@@ -62,6 +70,9 @@ struct RSSManagerSheet: View {
     }
     .onChange(of: selectedFeed?.id) { _, _ in
       syncSettingsDraftIfNeeded()
+    }
+    .onDisappear {
+      appState.clearRSSPreviewCache()
     }
     .sheet(isPresented: $isNewFeedSheetPresented) {
       RSSFeedEditorSheet { newFeed, rawURL in
@@ -263,13 +274,23 @@ struct RSSManagerSheet: View {
     }
   }
 
+  private func evaluationTaskKey(for feed: RSSFeed) -> EvaluationTaskKey {
+    EvaluationTaskKey(
+      feedID: feed.id,
+      rules: feed.rules,
+      seenKeys: feed.seenItemKeys,
+      previewItems: appState.rssPreviewItemsByFeedID[feed.id] ?? []
+    )
+  }
+
   private func itemsTab(for feed: RSSFeed) -> some View {
-    let allEvaluations = appState.rssItemEvaluations(forFeedID: feed.id)
+    let allEvaluations = evaluatedItems
     let visibleEvaluations =
       showMatchingOnly
       ? allEvaluations.filter { $0.matchedRule != nil }
       : allEvaluations
     let isBusy = appState.inFlightRSSFeedIDs.contains(feed.id)
+    let taskKey = evaluationTaskKey(for: feed)
 
     return VStack(spacing: 0) {
       HStack(spacing: 10) {
@@ -319,6 +340,17 @@ struct RSSManagerSheet: View {
         }
         .listStyle(.inset)
       }
+    }
+    .task(id: taskKey) {
+      let items = taskKey.previewItems
+      let rules = taskKey.rules
+      let seenSet = Set(taskKey.seenKeys)
+      let evaluated = await Task.detached(priority: .userInitiated) {
+        let compiled = RSSRuleEngine.compileRules(rules)
+        return RSSRuleEngine.evaluateItems(items, compiledRules: compiled, seenKeys: seenSet)
+      }.value
+      guard !Task.isCancelled else { return }
+      evaluatedItems = evaluated
     }
   }
 

@@ -8,6 +8,7 @@ enum TorrentBencodeValue: Equatable, Sendable {
   case string(String)
   case list([TorrentBencodeValue])
   case dictionary([String: TorrentBencodeValue])
+  case preencoded(Data)
 
   func encoded() -> Data {
     var output = Data()
@@ -50,6 +51,9 @@ enum TorrentBencodeValue: Equatable, Sendable {
         value.appendEncoded(to: &output)
       }
       output.append(UInt8(ascii: "e"))
+
+    case .preencoded(let data):
+      output.append(data)
     }
   }
 }
@@ -247,6 +251,7 @@ enum TorrentCreationError: LocalizedError, Equatable, Sendable {
   case emptySource
   case emptyPayload
   case invalidPieceLength
+  case tooManyPieces(count: Int, maxCount: Int)
   case invalidAnnounceURL(String)
   case fileModifiedDuringHashing(String)
   case ioError(String)
@@ -266,6 +271,13 @@ enum TorrentCreationError: LocalizedError, Equatable, Sendable {
       return L10n.string("Cannot create a torrent from an empty (0-byte) payload.")
     case .invalidPieceLength:
       return L10n.string("Piece size must be a power of two between 16 KiB and 64 MiB.")
+    case .tooManyPieces(let count, let maxCount):
+      return L10n.format(
+        "Torrent would require %lld pieces, exceeding the maximum of %lld. "
+          + "Choose a larger piece size.",
+        Int64(count),
+        Int64(maxCount)
+      )
     case .invalidAnnounceURL(let reason):
       return L10n.format(
         "Invalid announce URL: %@",
@@ -287,8 +299,26 @@ enum TorrentCreationError: LocalizedError, Equatable, Sendable {
   }
 }
 
+private final class LockedFlag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value = false
+
+  func setTrue() {
+    lock.withLock { value = true }
+  }
+
+  var isTrue: Bool {
+    lock.withLock { value }
+  }
+}
+
 enum TorrentCreator: Sendable {
+  static let maxPieceCount = 100_000
   private static let hashChunkSize = 262_144  // 256 KiB
+  private static let hashingQueue = DispatchQueue(
+    label: "com.purept.torrent-creator.hash",
+    qos: .userInitiated
+  )
 
   static func scanSource(
     at url: URL,
@@ -408,9 +438,61 @@ enum TorrentCreator: Sendable {
       validatedAnnounce = nil
     }
 
-    let expectedPieceCount = inventory.pieceCount(forPieceLength: pieceLength)
+    let count64 = (inventory.totalSize - 1) / Int64(pieceLength) + 1
+    if count64 > Int64(Self.maxPieceCount) {
+      let clampedCount = Int(min(count64, Int64(Int.max)))
+      throw TorrentCreationError.tooManyPieces(count: clampedCount, maxCount: Self.maxPieceCount)
+    }
+    let expectedPieceCount = Int(count64)
     guard expectedPieceCount > 0 else {
       throw TorrentCreationError.emptyPayload
+    }
+    let pieceBytesCapacity = expectedPieceCount.multipliedReportingOverflow(by: 20)
+    guard !pieceBytesCapacity.overflow else {
+      throw TorrentCreationError.tooManyPieces(
+        count: expectedPieceCount,
+        maxCount: Self.maxPieceCount
+      )
+    }
+
+    let cancelFlag = LockedFlag()
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        hashingQueue.async {
+          do {
+            let result = try createTorrentSync(
+              options: options,
+              inventory: inventory,
+              pieceLength: pieceLength,
+              expectedPieceCount: expectedPieceCount,
+              pieceBytesCapacity: pieceBytesCapacity.partialValue,
+              validatedAnnounce: validatedAnnounce,
+              cancelFlag: cancelFlag,
+              progressHandler: progressHandler
+            )
+            continuation.resume(returning: result)
+          } catch {
+            continuation.resume(throwing: error)
+          }
+        }
+      }
+    } onCancel: {
+      cancelFlag.setTrue()
+    }
+  }
+
+  private static func createTorrentSync(
+    options: TorrentCreationOptions,
+    inventory: TorrentSourceInventory,
+    pieceLength: Int,
+    expectedPieceCount: Int,
+    pieceBytesCapacity: Int,
+    validatedAnnounce: String?,
+    cancelFlag: LockedFlag,
+    progressHandler: (@Sendable (TorrentCreationProgress) -> Void)?
+  ) throws -> TorrentCreationResult {
+    if cancelFlag.isTrue {
+      throw CancellationError()
     }
 
     let didAccessRoot = inventory.rootURL.startAccessingSecurityScopedResource()
@@ -421,7 +503,13 @@ enum TorrentCreator: Sendable {
     }
 
     var piecesData = Data()
-    piecesData.reserveCapacity(expectedPieceCount * 20)
+    piecesData.reserveCapacity(pieceBytesCapacity)
+
+    let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: hashChunkSize, alignment: 16)
+    defer { buffer.deallocate() }
+    guard let baseAddress = buffer.baseAddress else {
+      throw TorrentCreationError.ioError("Failed to allocate hashing buffer")
+    }
 
     var hasher = Insecure.SHA1()
     var currentPieceBytes = 0
@@ -439,71 +527,81 @@ enum TorrentCreator: Sendable {
     )
 
     for entry in inventory.entries {
-      try Task.checkCancellation()
-      let handle: FileHandle
-      do {
-        handle = try FileHandle(forReadingFrom: entry.url)
-      } catch {
-        throw TorrentCreationError.ioError(error.localizedDescription)
+      if cancelFlag.isTrue {
+        throw CancellationError()
       }
-      defer { try? handle.close() }
-
-      var entryReadBytes: Int64 = 0
-      while true {
-        try Task.checkCancellation()
-        let chunk: Data
-        do {
-          chunk = try handle.read(upToCount: hashChunkSize) ?? Data()
-        } catch {
-          throw TorrentCreationError.ioError(error.localizedDescription)
+      try autoreleasepool {
+        let fd = Darwin.open(entry.url.path, O_RDONLY)
+        guard fd >= 0 else {
+          let message = String(cString: strerror(errno))
+          throw TorrentCreationError.ioError(message)
         }
-        if chunk.isEmpty {
-          break
+        defer { Darwin.close(fd) }
+
+        var entryReadBytes: Int64 = 0
+        while true {
+          if cancelFlag.isTrue {
+            throw CancellationError()
+          }
+          let bytesRead = Darwin.read(fd, baseAddress, hashChunkSize)
+          if bytesRead < 0 {
+            if errno == EINTR {
+              continue
+            }
+            let message = String(cString: strerror(errno))
+            throw TorrentCreationError.ioError(message)
+          }
+          if bytesRead == 0 {
+            break
+          }
+
+          entryReadBytes = entryReadBytes.saturatingAdding(Int64(bytesRead))
+          if entryReadBytes > entry.sizeBytes {
+            throw TorrentCreationError.fileModifiedDuringHashing(
+              entry.relativePathComponents.joined(separator: "/")
+            )
+          }
+
+          var offset = 0
+          while offset < bytesRead {
+            let remainingInPiece = pieceLength - currentPieceBytes
+            let takeCount = min(remainingInPiece, bytesRead - offset)
+            let slice = UnsafeRawBufferPointer(
+              start: baseAddress.advanced(by: offset),
+              count: takeCount
+            )
+            hasher.update(bufferPointer: slice)
+            currentPieceBytes += takeCount
+            offset += takeCount
+            hashedBytes = hashedBytes.saturatingAdding(Int64(takeCount))
+
+            if currentPieceBytes == pieceLength {
+              piecesData.append(contentsOf: hasher.finalize())
+              hasher = Insecure.SHA1()
+              currentPieceBytes = 0
+              completedPieces += 1
+            }
+          }
+
+          let now = ContinuousClock.now
+          if now - lastProgressReportTime >= .milliseconds(100) {
+            lastProgressReportTime = now
+            progressHandler?(
+              TorrentCreationProgress(
+                completedPieces: completedPieces,
+                totalPieces: expectedPieceCount,
+                hashedBytes: hashedBytes,
+                totalBytes: inventory.totalSize
+              )
+            )
+          }
         }
 
-        entryReadBytes = entryReadBytes.saturatingAdding(Int64(chunk.count))
-        if entryReadBytes > entry.sizeBytes {
+        if entryReadBytes != entry.sizeBytes {
           throw TorrentCreationError.fileModifiedDuringHashing(
             entry.relativePathComponents.joined(separator: "/")
           )
         }
-
-        var offset = 0
-        while offset < chunk.count {
-          let remainingInPiece = pieceLength - currentPieceBytes
-          let takeCount = min(remainingInPiece, chunk.count - offset)
-          let slice = chunk[chunk.startIndex + offset..<chunk.startIndex + offset + takeCount]
-          hasher.update(data: slice)
-          currentPieceBytes += takeCount
-          offset += takeCount
-          hashedBytes = hashedBytes.saturatingAdding(Int64(takeCount))
-
-          if currentPieceBytes == pieceLength {
-            piecesData.append(contentsOf: hasher.finalize())
-            hasher = Insecure.SHA1()
-            currentPieceBytes = 0
-            completedPieces += 1
-          }
-        }
-
-        let now = ContinuousClock.now
-        if now - lastProgressReportTime >= .milliseconds(100) {
-          lastProgressReportTime = now
-          progressHandler?(
-            TorrentCreationProgress(
-              completedPieces: completedPieces,
-              totalPieces: expectedPieceCount,
-              hashedBytes: hashedBytes,
-              totalBytes: inventory.totalSize
-            )
-          )
-        }
-      }
-
-      if entryReadBytes != entry.sizeBytes {
-        throw TorrentCreationError.fileModifiedDuringHashing(
-          entry.relativePathComponents.joined(separator: "/")
-        )
       }
     }
 
@@ -513,7 +611,7 @@ enum TorrentCreator: Sendable {
     }
 
     guard hashedBytes == inventory.totalSize,
-      piecesData.count == expectedPieceCount * 20
+      piecesData.count == pieceBytesCapacity
     else {
       throw TorrentCreationError.fileModifiedDuringHashing(inventory.name)
     }
@@ -556,14 +654,13 @@ enum TorrentCreator: Sendable {
       infoDict["source"] = .string(normalizedSourceTag)
     }
 
-    let infoValue = TorrentBencodeValue.dictionary(infoDict)
-    let encodedInfo = infoValue.encoded()
+    let encodedInfo = TorrentBencodeValue.dictionary(infoDict).encoded()
     let infoDigest = Insecure.SHA1.hash(data: encodedInfo)
     let infoHash = infoDigest.map { String(format: "%02x", $0) }.joined()
 
     var rootDict: [String: TorrentBencodeValue] = [
       "creation date": .integer(Int64(options.creationDate.timeIntervalSince1970)),
-      "info": infoValue,
+      "info": .preencoded(encodedInfo),
     ]
 
     let trimmedCreatedBy = options.createdBy.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -610,6 +707,22 @@ enum TorrentCreator: Sendable {
       try result.torrentData.write(to: destinationURL, options: .atomic)
     } catch {
       throw TorrentCreationError.ioError(error.localizedDescription)
+    }
+  }
+
+  static func writeTorrentAsync(
+    _ result: TorrentCreationResult,
+    to destinationURL: URL
+  ) async throws {
+    try await withCheckedThrowingContinuation { continuation in
+      hashingQueue.async {
+        do {
+          try writeTorrent(result, to: destinationURL)
+          continuation.resume()
+        } catch {
+          continuation.resume(throwing: error)
+        }
+      }
     }
   }
 

@@ -659,7 +659,7 @@ struct CreateTorrentSheet: View {
           }
         }
         try Task.checkCancellation()
-        try TorrentCreator.writeTorrent(result, to: destinationURL)
+        try await TorrentCreator.writeTorrentAsync(result, to: destinationURL)
 
         // Immediately redact raw passkey from UI state after save.
         announceURLInput = CreateTorrentSheetPolicy.redactedAnnounceAfterSave(rawAnnounce)
@@ -668,8 +668,11 @@ struct CreateTorrentSheet: View {
 
         if shouldAddForSeeding {
           do {
+            let metainfoBase64 = await Task.detached(priority: .userInitiated) {
+              result.metainfoBase64
+            }.value
             _ = try await appState.addTorrent(
-              metainfoBase64: result.metainfoBase64,
+              metainfoBase64: metainfoBase64,
               downloadDir: targetSeedingDir.isEmpty ? nil : targetSeedingDir,
               paused: paused
             )

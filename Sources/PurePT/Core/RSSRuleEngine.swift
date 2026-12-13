@@ -1,5 +1,16 @@
 import Foundation
 
+struct CompiledRSSRule: Sendable {
+  let rule: RSSFilterRule
+  let isValid: Bool
+  let minSizeBytes: Int64?
+  let maxSizeBytes: Int64?
+  let includeClauses: [[String]]
+  let excludeClauses: [[String]]
+  let includeRegex: NSRegularExpression?
+  let excludeRegex: NSRegularExpression?
+}
+
 enum RSSRuleEngine {
   static func validateRule(_ rule: RSSFilterRule) -> RSSRuleValidationError? {
     let trimmedName = rule.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -45,53 +56,174 @@ enum RSSRuleEngine {
     return nil
   }
 
-  static func matches(item: RSSFeedItem, rule: RSSFilterRule) -> Bool {
-    guard rule.isEnabled else { return false }
+  static func compileRule(_ rule: RSSFilterRule) -> CompiledRSSRule {
+    guard rule.isEnabled else {
+      return CompiledRSSRule(
+        rule: rule,
+        isValid: false,
+        minSizeBytes: nil,
+        maxSizeBytes: nil,
+        includeClauses: [],
+        excludeClauses: [],
+        includeRegex: nil,
+        excludeRegex: nil
+      )
+    }
 
     let include = rule.includePattern.trimmingCharacters(in: .whitespacesAndNewlines)
     if include.isEmpty, rule.minSizeBytes == nil, rule.maxSizeBytes == nil {
-      return false
+      return CompiledRSSRule(
+        rule: rule,
+        isValid: false,
+        minSizeBytes: nil,
+        maxSizeBytes: nil,
+        includeClauses: [],
+        excludeClauses: [],
+        includeRegex: nil,
+        excludeRegex: nil
+      )
     }
 
-    if rule.minSizeBytes != nil || rule.maxSizeBytes != nil {
-      if let minSize = rule.minSizeBytes, minSize < 0 { return false }
-      if let maxSize = rule.maxSizeBytes, maxSize < 0 { return false }
-      if let minSize = rule.minSizeBytes, let maxSize = rule.maxSizeBytes, minSize > maxSize {
-        return false
+    if let minSize = rule.minSizeBytes, minSize < 0 {
+      return CompiledRSSRule(
+        rule: rule,
+        isValid: false,
+        minSizeBytes: nil,
+        maxSizeBytes: nil,
+        includeClauses: [],
+        excludeClauses: [],
+        includeRegex: nil,
+        excludeRegex: nil
+      )
+    }
+    if let maxSize = rule.maxSizeBytes, maxSize < 0 {
+      return CompiledRSSRule(
+        rule: rule,
+        isValid: false,
+        minSizeBytes: nil,
+        maxSizeBytes: nil,
+        includeClauses: [],
+        excludeClauses: [],
+        includeRegex: nil,
+        excludeRegex: nil
+      )
+    }
+    if let minSize = rule.minSizeBytes, let maxSize = rule.maxSizeBytes, minSize > maxSize {
+      return CompiledRSSRule(
+        rule: rule,
+        isValid: false,
+        minSizeBytes: nil,
+        maxSizeBytes: nil,
+        includeClauses: [],
+        excludeClauses: [],
+        includeRegex: nil,
+        excludeRegex: nil
+      )
+    }
+
+    let exclude = rule.excludePattern.trimmingCharacters(in: .whitespacesAndNewlines)
+    var includeClauses: [[String]] = []
+    var excludeClauses: [[String]] = []
+    var includeRegex: NSRegularExpression?
+    var excludeRegex: NSRegularExpression?
+
+    switch rule.matchMode {
+    case .keywords:
+      if !include.isEmpty {
+        includeClauses = parseKeywordClauses(include)
+        if includeClauses.isEmpty {
+          return CompiledRSSRule(
+            rule: rule,
+            isValid: false,
+            minSizeBytes: nil,
+            maxSizeBytes: nil,
+            includeClauses: [],
+            excludeClauses: [],
+            includeRegex: nil,
+            excludeRegex: nil
+          )
+        }
       }
+      if !exclude.isEmpty {
+        excludeClauses = parseKeywordClauses(exclude)
+      }
+    case .regex:
+      let options: NSRegularExpression.Options = rule.caseSensitive ? [] : [.caseInsensitive]
+      if !include.isEmpty {
+        guard let regex = try? NSRegularExpression(pattern: include, options: options) else {
+          return CompiledRSSRule(
+            rule: rule,
+            isValid: false,
+            minSizeBytes: nil,
+            maxSizeBytes: nil,
+            includeClauses: [],
+            excludeClauses: [],
+            includeRegex: nil,
+            excludeRegex: nil
+          )
+        }
+        includeRegex = regex
+      }
+      if !exclude.isEmpty {
+        excludeRegex = try? NSRegularExpression(pattern: exclude, options: options)
+      }
+    }
+
+    return CompiledRSSRule(
+      rule: rule,
+      isValid: true,
+      minSizeBytes: rule.minSizeBytes,
+      maxSizeBytes: rule.maxSizeBytes,
+      includeClauses: includeClauses,
+      excludeClauses: excludeClauses,
+      includeRegex: includeRegex,
+      excludeRegex: excludeRegex
+    )
+  }
+
+  static func compileRules(_ rules: [RSSFilterRule]) -> [CompiledRSSRule] {
+    rules.map(compileRule)
+  }
+
+  static func matches(item: RSSFeedItem, compiledRule: CompiledRSSRule) -> Bool {
+    guard compiledRule.isValid else { return false }
+
+    if compiledRule.minSizeBytes != nil || compiledRule.maxSizeBytes != nil {
       guard let itemSize = item.sizeBytes else {
         return false
       }
-      if let minSize = rule.minSizeBytes, itemSize < minSize {
+      if let minSize = compiledRule.minSizeBytes, itemSize < minSize {
         return false
       }
-      if let maxSize = rule.maxSizeBytes, itemSize > maxSize {
+      if let maxSize = compiledRule.maxSizeBytes, itemSize > maxSize {
         return false
       }
     }
 
     let title = item.title
-    if !include.isEmpty {
-      guard
-        patternMatches(
-          pattern: include,
-          in: title,
-          mode: rule.matchMode,
-          caseSensitive: rule.caseSensitive
-        )
-      else {
+    let caseSensitive = compiledRule.rule.caseSensitive
+    switch compiledRule.rule.matchMode {
+    case .keywords:
+      if !compiledRule.includeClauses.isEmpty,
+        !clausesMatch(compiledRule.includeClauses, in: title, caseSensitive: caseSensitive)
+      {
         return false
       }
-    }
-
-    let exclude = rule.excludePattern.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !exclude.isEmpty {
-      if patternMatches(
-        pattern: exclude,
-        in: title,
-        mode: rule.matchMode,
-        caseSensitive: rule.caseSensitive
-      ) {
+      if !compiledRule.excludeClauses.isEmpty,
+        clausesMatch(compiledRule.excludeClauses, in: title, caseSensitive: caseSensitive)
+      {
+        return false
+      }
+    case .regex:
+      let range = NSRange(title.startIndex..., in: title)
+      if let includeRegex = compiledRule.includeRegex,
+        includeRegex.firstMatch(in: title, range: range) == nil
+      {
+        return false
+      }
+      if let excludeRegex = compiledRule.excludeRegex,
+        excludeRegex.firstMatch(in: title, range: range) != nil
+      {
         return false
       }
     }
@@ -99,11 +231,22 @@ enum RSSRuleEngine {
     return true
   }
 
+  static func matches(item: RSSFeedItem, rule: RSSFilterRule) -> Bool {
+    matches(item: item, compiledRule: compileRule(rule))
+  }
+
   static func firstMatchingRule(
     for item: RSSFeedItem,
     in rules: [RSSFilterRule]
   ) -> RSSFilterRule? {
-    rules.first { matches(item: item, rule: $0) }
+    firstMatchingRule(for: item, inCompiled: compileRules(rules))
+  }
+
+  static func firstMatchingRule(
+    for item: RSSFeedItem,
+    inCompiled compiledRules: [CompiledRSSRule]
+  ) -> RSSFilterRule? {
+    compiledRules.first { matches(item: item, compiledRule: $0) }?.rule
   }
 
   static func evaluateItems(
@@ -111,51 +254,47 @@ enum RSSRuleEngine {
     rules: [RSSFilterRule],
     seenKeys: Set<String>
   ) -> [RSSItemEvaluation] {
+    let compiledRules = compileRules(rules)
+    return evaluateItems(items, compiledRules: compiledRules, seenKeys: seenKeys)
+  }
+
+  static func evaluateItems(
+    _ items: [RSSFeedItem],
+    compiledRules: [CompiledRSSRule],
+    seenKeys: Set<String>
+  ) -> [RSSItemEvaluation] {
     items.map { item in
       RSSItemEvaluation(
         item: item,
-        matchedRule: firstMatchingRule(for: item, in: rules),
+        matchedRule: firstMatchingRule(for: item, inCompiled: compiledRules),
         isSeen: seenKeys.contains(item.id)
       )
     }
   }
 
-  private static func patternMatches(
-    pattern: String,
+  private static func parseKeywordClauses(_ pattern: String) -> [[String]] {
+    pattern
+      .components(separatedBy: CharacterSet(charactersIn: ",\n\r"))
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+      .map { clause in
+        clause.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
+      }
+      .filter { !$0.isEmpty }
+  }
+
+  private static func clausesMatch(
+    _ clauses: [[String]],
     in text: String,
-    mode: RSSMatchMode,
     caseSensitive: Bool
   ) -> Bool {
-    switch mode {
-    case .keywords:
-      let clauses =
-        pattern
-        .components(separatedBy: CharacterSet(charactersIn: ",\n\r"))
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty }
-      guard !clauses.isEmpty else { return false }
-
-      return clauses.contains { clause in
-        let terms =
-          clause
-          .components(separatedBy: .whitespaces)
-          .filter { !$0.isEmpty }
-        guard !terms.isEmpty else { return false }
-        return terms.allSatisfy { term in
-          if caseSensitive {
-            return text.contains(term)
-          }
-          return text.localizedCaseInsensitiveContains(term)
+    clauses.contains { terms in
+      terms.allSatisfy { term in
+        if caseSensitive {
+          return text.contains(term)
         }
+        return text.localizedCaseInsensitiveContains(term)
       }
-
-    case .regex:
-      let options: NSRegularExpression.Options = caseSensitive ? [] : [.caseInsensitive]
-      guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else {
-        return false
-      }
-      let range = NSRange(text.startIndex..., in: text)
-      return regex.firstMatch(in: text, range: range) != nil
     }
   }
 }

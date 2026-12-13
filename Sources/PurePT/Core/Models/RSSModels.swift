@@ -187,8 +187,14 @@ struct RSSFeed: Identifiable, Codable, Equatable, Sendable {
   }
 
   mutating func markSeenKeys(_ keys: [String]) {
+    var existing = Set(seenItemKeys)
     for key in keys {
-      recordSeenKey(key)
+      let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty, existing.insert(trimmed).inserted else { continue }
+      seenItemKeys.append(trimmed)
+    }
+    if seenItemKeys.count > Self.maxSeenItemKeys {
+      seenItemKeys.removeFirst(seenItemKeys.count - Self.maxSeenItemKeys)
     }
   }
 }

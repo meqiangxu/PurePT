@@ -117,6 +117,15 @@ struct TransferHistorySnapshot: Codable, Equatable, Hashable, Sendable {
       trackers: trackers
     )
   }
+
+  func hasSameMetrics(as other: TransferHistorySnapshot) -> Bool {
+    bucketStart == other.bucketStart
+      && uploadedBytes == other.uploadedBytes
+      && downloadedBytes == other.downloadedBytes
+      && seedingFootprintBytes == other.seedingFootprintBytes
+      && torrentCount == other.torrentCount
+      && trackers == other.trackers
+  }
 }
 
 struct ServerTransferHistory: Codable, Equatable, Hashable, Sendable {
@@ -154,6 +163,17 @@ struct ServerTransferHistory: Codable, Equatable, Hashable, Sendable {
     at timestamp: Date,
     calendar: Calendar = .current
   ) -> Bool {
+    recordChange(analytics: analytics, at: timestamp, calendar: calendar).insertedBucket
+  }
+
+  /// Records a snapshot into both hourly and daily buckets and reports whether
+  /// a new bucket was inserted or any bucket metrics changed.
+  @discardableResult
+  mutating func recordChange(
+    analytics: SeedingAnalyticsSnapshot,
+    at timestamp: Date,
+    calendar: Calendar = .current
+  ) -> (insertedBucket: Bool, didChange: Bool) {
     let hourStart = Self.alignedHourStart(for: timestamp, calendar: calendar)
     let dayStart = calendar.startOfDay(for: timestamp)
 
@@ -194,20 +214,27 @@ struct ServerTransferHistory: Codable, Equatable, Hashable, Sendable {
       trackers: trackerSnapshots
     )
 
-    let insertedHour = Self.upsert(hourlySnapshot, into: &hourlySnapshots)
-    let insertedDay = Self.upsert(dailySnapshot, into: &dailySnapshots)
+    let hourResult = Self.upsert(hourlySnapshot, into: &hourlySnapshots)
+    let dayResult = Self.upsert(dailySnapshot, into: &dailySnapshots)
 
     let hourCutoff =
       calendar.date(byAdding: .hour, value: -Self.maxHourlyRetentionHours, to: hourStart)
       ?? hourStart.addingTimeInterval(TimeInterval(-Self.maxHourlyRetentionHours * 3_600))
+    let prevHourlyCount = hourlySnapshots.count
     hourlySnapshots.removeAll { $0.bucketStart < hourCutoff }
+    let prunedHourly = hourlySnapshots.count != prevHourlyCount
 
     let dayCutoff =
       calendar.date(byAdding: .day, value: -Self.maxDailyRetentionDays, to: dayStart)
       ?? dayStart.addingTimeInterval(TimeInterval(-Self.maxDailyRetentionDays * 86_400))
+    let prevDailyCount = dailySnapshots.count
     dailySnapshots.removeAll { $0.bucketStart < dayCutoff }
+    let prunedDaily = dailySnapshots.count != prevDailyCount
 
-    return insertedHour || insertedDay
+    return (
+      insertedBucket: hourResult.inserted || dayResult.inserted,
+      didChange: hourResult.changed || dayResult.changed || prunedHourly || prunedDaily
+    )
   }
 
   func availableTrackerHosts(merging analytics: SeedingAnalyticsSnapshot? = nil) -> [String] {
@@ -247,14 +274,33 @@ struct ServerTransferHistory: Codable, Equatable, Hashable, Sendable {
   private static func upsert(
     _ snapshot: TransferHistorySnapshot,
     into array: inout [TransferHistorySnapshot]
-  ) -> Bool {
+  ) -> (inserted: Bool, changed: Bool) {
+    guard let last = array.last else {
+      array.append(snapshot)
+      return (inserted: true, changed: true)
+    }
+    if last.bucketStart == snapshot.bucketStart {
+      if last.hasSameMetrics(as: snapshot) {
+        return (inserted: false, changed: false)
+      }
+      array[array.count - 1] = snapshot
+      return (inserted: false, changed: true)
+    }
+    if last.bucketStart < snapshot.bucketStart {
+      array.append(snapshot)
+      return (inserted: true, changed: true)
+    }
+
     if let index = array.firstIndex(where: { $0.bucketStart == snapshot.bucketStart }) {
+      if array[index].hasSameMetrics(as: snapshot) {
+        return (inserted: false, changed: false)
+      }
       array[index] = snapshot
-      return false
+      return (inserted: false, changed: true)
     }
     array.append(snapshot)
     array.sort { $0.bucketStart < $1.bucketStart }
-    return true
+    return (inserted: true, changed: true)
   }
 }
 

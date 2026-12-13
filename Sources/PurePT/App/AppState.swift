@@ -626,6 +626,9 @@ final class AppState {
   var pushNotificationSettings: PushNotificationSettings {
     didSet {
       persistPushNotificationSettings()
+      if !pushNotificationSettings.hasActiveDeliveryTarget {
+        pushEventTracker.resetActiveServerBaseline()
+      }
     }
   }
 
@@ -637,6 +640,7 @@ final class AppState {
     didSet {
       persistTrackerQuotaAlertPolicy()
       if trackerQuotaAlertPolicy != oldValue {
+        quotaAlertsNeedsRecompute = true
         _ = recomputeQuotaAlerts(deliverNotifications: false)
       }
     }
@@ -1176,8 +1180,16 @@ final class AppState {
   @ObservationIgnored private var notificationTracker = NotificationEventTracker()
   @ObservationIgnored private var pushEventTracker = PushNotificationEventTracker()
   @ObservationIgnored private var lastDiskSpaceAlertCheckAt: Date?
+  @ObservationIgnored private var diskSpaceCheckTask: Task<Void, Never>?
+  @ObservationIgnored private var diskSpaceCheckToken: UUID?
   @ObservationIgnored private var activePushDispatchTasks: [UUID: Task<Void, Never>] = [:]
   @ObservationIgnored private let transferHistoryStore: any TransferHistoryStoring
+  @ObservationIgnored private var transferHistoryLoadTask: Task<Void, Never>?
+  @ObservationIgnored private var lastTransferHistoryRecordedAt: Date?
+  @ObservationIgnored private var lastTransferHistoryHourStart: Date?
+  @ObservationIgnored private var lastTransferHistoryTotalUploaded: Int64?
+  @ObservationIgnored private var lastTransferHistoryTotalDownloaded: Int64?
+  @ObservationIgnored private var quotaAlertsNeedsRecompute: Bool = true
   @ObservationIgnored private var mainWindowOpener: (@MainActor () -> Void)?
   private var queuedAddTorrentRequests: [QueuedAddTorrentSource] = []
   @ObservationIgnored private var pendingAutoAddURLs: [URL] = []
@@ -1259,7 +1271,9 @@ final class AppState {
     self.rpcTransport = transport
     self.transferHistoryStore =
       transferHistoryStore
-      ?? (autoStartPolling ? FileTransferHistoryStore() : InMemoryTransferHistoryStore())
+      ?? (autoStartPolling
+        ? FileTransferHistoryStore(loadSynchronously: false)
+        : InMemoryTransferHistoryStore())
     self.notificationDeliverer =
       notificationDeliverer
       ?? (autoStartPolling ? SystemNotificationDeliverer() : NoopNotificationDeliverer())
@@ -1279,7 +1293,8 @@ final class AppState {
     let resolvedRSSStore = RSSFeedStore(
       userDefaults: userDefaults,
       userDefaultsKey: Keys.rssFeeds,
-      credentialStore: resolvedRSSCredentialStore
+      credentialStore: resolvedRSSCredentialStore,
+      fileURL: autoStartPolling ? RSSFeedStore.defaultFileURL() : nil
     )
     self.rssFeedStore = resolvedRSSStore
     self.rssFeedFetcher = RSSFeedFetcher(
@@ -1486,6 +1501,18 @@ final class AppState {
     syncLanguage(syncAppleLanguages: languageMode != .system)
     relativeDateReferenceMinute = Self.quantizedMinuteDate(nowProvider())
 
+    if autoStartPolling {
+      transferHistoryLoadTask = Task { @MainActor [weak self] in
+        guard let self else { return }
+        await self.transferHistoryStore.loadInitialArchiveIfNeeded()
+        guard !Task.isCancelled else { return }
+        let loaded = self.transferHistoryStore.history(for: self.selectedProfileID)
+        if loaded != self.transferHistory {
+          self.transferHistory = loaded
+        }
+      }
+    }
+
     if autoStartPolling && !deferInteractiveStartup {
       startInteractiveServicesIfNeeded()
     }
@@ -1589,6 +1616,11 @@ final class AppState {
     currentBackoffDelay = nil
     notificationTracker.reset()
     activeQuotaAlerts = []
+    lastTransferHistoryRecordedAt = nil
+    lastTransferHistoryHourStart = nil
+    lastTransferHistoryTotalUploaded = nil
+    lastTransferHistoryTotalDownloaded = nil
+    quotaAlertsNeedsRecompute = true
     torrents = []
     sessionStats = nil
     sessionConfig = nil
@@ -2630,6 +2662,7 @@ final class AppState {
 
   func flushTransferHistory() {
     transferHistoryStore.flush()
+    rssFeedStore.flush()
   }
 
   func makeSeedingReportData(
@@ -2671,10 +2704,55 @@ final class AppState {
   }
 
   @discardableResult
+  func exportSeedingReportAsync(
+    scope: SeedingExportScope,
+    format: SeedingExportFormat,
+    to destinationURL: URL
+  ) async -> Bool {
+    let snapshot = seedingAnalytics
+    let currentTorrents = torrents
+    let profile = selectedProfile
+    let exportedAt = nowProvider()
+
+    do {
+      try await Task.detached(priority: .userInitiated) {
+        let data = try SeedingReportExporter.exportData(
+          scope: scope,
+          format: format,
+          snapshot: snapshot,
+          torrents: currentTorrents,
+          profile: profile,
+          exportedAt: exportedAt
+        )
+        try data.write(to: destinationURL, options: [.atomic])
+      }.value
+      showNotice(
+        L10n.format("Exported seeding report to %@", destinationURL.lastPathComponent),
+        style: .success
+      )
+      return true
+    } catch {
+      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(
+        L10n.format("Could not export seeding report: %@", detail),
+        style: .error
+      )
+      return false
+    }
+  }
+
+  @discardableResult
   private func recomputeQuotaAlerts(
     snapshot: SeedingAnalyticsSnapshot? = nil,
     deliverNotifications: Bool
   ) -> [AppNotificationPayload] {
+    guard trackerQuotaAlertPolicy.isEnabled else {
+      if !activeQuotaAlerts.isEmpty {
+        activeQuotaAlerts = []
+      }
+      quotaAlertsNeedsRecompute = false
+      return []
+    }
     let resolvedSnapshot = snapshot ?? seedingAnalytics
     let alerts = TrackerQuotaAlertEvaluator.evaluate(
       snapshot: resolvedSnapshot,
@@ -2684,6 +2762,7 @@ final class AppState {
     if alerts != activeQuotaAlerts {
       activeQuotaAlerts = alerts
     }
+    quotaAlertsNeedsRecompute = false
     guard deliverNotifications else { return [] }
     return notificationTracker.processQuotaAlerts(
       alerts,
@@ -2864,6 +2943,12 @@ final class AppState {
     rssPollingTask?.cancel()
     rssPollingTask = nil
     stopBackgroundUpdateChecks()
+    transferHistoryLoadTask?.cancel()
+    transferHistoryLoadTask = nil
+    diskSpaceCheckTask?.cancel()
+    diskSpaceCheckTask = nil
+    diskSpaceCheckToken = nil
+    cancelActivePushDispatchTasks()
     cancelInFlightPortTest()
     cancelInFlightInspectorDetailsRefresh()
   }
@@ -3180,7 +3265,10 @@ final class AppState {
       }
       pollTickCount += 1
       notificationTracker.recordConnected()
-      pushEventTracker.recordConnected()
+      let hasPushTarget = pushNotificationSettings.hasActiveDeliveryTarget
+      if hasPushTarget {
+        pushEventTracker.recordConnected()
+      }
       let lifecycleNotifications: [AppNotificationPayload]
       var pushEvents: [PushNotificationEvent] = []
       if usedDelta {
@@ -3190,32 +3278,24 @@ final class AppState {
           profileName: selectedProfile.name,
           settings: notificationSettings
         )
-        pushEvents = pushEventTracker.processTorrentDelta(
-          updated: deltaChangedTorrents,
-          removedIDs: deltaRemovedIDs,
-          serverID: selectedProfile.id,
-          profileName: selectedProfile.name,
-          hitAndRunPolicy: hitAndRunPolicy,
-          settings: pushNotificationSettings,
-          now: now
-        )
+        if hasPushTarget {
+          pushEvents = pushEventTracker.processTorrentDelta(
+            updated: deltaChangedTorrents,
+            removedIDs: deltaRemovedIDs,
+            serverID: selectedProfile.id,
+            profileName: selectedProfile.name,
+            hitAndRunPolicy: hitAndRunPolicy,
+            settings: pushNotificationSettings,
+            now: now
+          )
+        }
       } else if !notificationTracker.hasBaseline || torrentsChanged {
         lifecycleNotifications = notificationTracker.processTorrentSnapshot(
           torrents,
           profileName: selectedProfile.name,
           settings: notificationSettings
         )
-        pushEvents = pushEventTracker.processTorrentSnapshot(
-          torrents,
-          serverID: selectedProfile.id,
-          profileName: selectedProfile.name,
-          hitAndRunPolicy: hitAndRunPolicy,
-          settings: pushNotificationSettings,
-          now: now
-        )
-      } else {
-        lifecycleNotifications = []
-        if !pushEventTracker.hasBaseline {
+        if hasPushTarget {
           pushEvents = pushEventTracker.processTorrentSnapshot(
             torrents,
             serverID: selectedProfile.id,
@@ -3224,26 +3304,102 @@ final class AppState {
             settings: pushNotificationSettings,
             now: now
           )
-        } else {
-          pushEvents = pushEventTracker.evaluatePendingPersistentTrackerErrors(
-            serverID: selectedProfile.id,
-            profileName: selectedProfile.name,
-            settings: pushNotificationSettings,
-            now: now
-          )
+        }
+      } else {
+        lifecycleNotifications = []
+        if hasPushTarget {
+          if !pushEventTracker.hasBaseline {
+            pushEvents = pushEventTracker.processTorrentSnapshot(
+              torrents,
+              serverID: selectedProfile.id,
+              profileName: selectedProfile.name,
+              hitAndRunPolicy: hitAndRunPolicy,
+              settings: pushNotificationSettings,
+              now: now
+            )
+          } else {
+            pushEvents = pushEventTracker.evaluatePendingPersistentTrackerErrors(
+              serverID: selectedProfile.id,
+              profileName: selectedProfile.name,
+              settings: pushNotificationSettings,
+              now: now
+            )
+          }
         }
       }
 
-      let analyticsSnapshot = seedingAnalytics
-      transferHistory = transferHistoryStore.record(
-        analytics: analyticsSnapshot,
-        for: selectedProfileID,
-        at: now
+      let currentHourStart = Calendar.current.dateInterval(of: .hour, for: now)?.start
+      let currentTotalUploaded = max(
+        0,
+        sessionStats?.cumulativeStats.uploadedBytes ?? 0
       )
-      let quotaNotifications = recomputeQuotaAlerts(
-        snapshot: analyticsSnapshot,
-        deliverNotifications: true
+      let currentTotalDownloaded = max(
+        0,
+        sessionStats?.cumulativeStats.downloadedBytes ?? 0
       )
+      let byteDeltaThreshold: Int64 = 10 * 1_048_576
+      let hasSignificantByteDelta: Bool
+      if let prevUp = lastTransferHistoryTotalUploaded,
+        let prevDown = lastTransferHistoryTotalDownloaded
+      {
+        let upDelta =
+          currentTotalUploaded >= prevUp ? (currentTotalUploaded - prevUp) : currentTotalUploaded
+        let downDelta =
+          currentTotalDownloaded >= prevDown
+          ? (currentTotalDownloaded - prevDown)
+          : currentTotalDownloaded
+        hasSignificantByteDelta = upDelta >= byteDeltaThreshold || downDelta >= byteDeltaThreshold
+      } else {
+        hasSignificantByteDelta = false
+      }
+      let shouldRecordHistory: Bool =
+        if let lastRecorded = lastTransferHistoryRecordedAt {
+          isManual
+            || effectiveForceFullSync
+            || abs(now.timeIntervalSince(lastRecorded)) >= 60
+            || currentHourStart != lastTransferHistoryHourStart
+            || hasSignificantByteDelta
+        } else {
+          true
+        }
+      let shouldRecomputeQuota =
+        trackerQuotaAlertPolicy.isEnabled
+        && (quotaAlertsNeedsRecompute || torrentsChanged || statsChanged)
+
+      if !trackerQuotaAlertPolicy.isEnabled {
+        if !activeQuotaAlerts.isEmpty {
+          activeQuotaAlerts = []
+        }
+        quotaAlertsNeedsRecompute = false
+      }
+
+      let analyticsSnapshot: SeedingAnalyticsSnapshot? =
+        (shouldRecordHistory || shouldRecomputeQuota) ? seedingAnalytics : nil
+
+      if shouldRecordHistory, let analyticsSnapshot {
+        let updatedHistory = transferHistoryStore.record(
+          analytics: analyticsSnapshot,
+          for: selectedProfileID,
+          at: now
+        )
+        if updatedHistory != transferHistory {
+          transferHistory = updatedHistory
+        }
+        lastTransferHistoryRecordedAt = now
+        lastTransferHistoryHourStart = currentHourStart
+        lastTransferHistoryTotalUploaded = currentTotalUploaded
+        lastTransferHistoryTotalDownloaded = currentTotalDownloaded
+      }
+
+      let quotaNotifications: [AppNotificationPayload]
+      if shouldRecomputeQuota, let analyticsSnapshot {
+        quotaNotifications = recomputeQuotaAlerts(
+          snapshot: analyticsSnapshot,
+          deliverNotifications: true
+        )
+      } else {
+        quotaNotifications = []
+      }
       let allNotifications = lifecycleNotifications + quotaNotifications
 
       if let config = sessionConfig,
@@ -3261,25 +3417,41 @@ final class AppState {
         pushNotificationSettings.triggers.notifyOnLowDiskSpace,
         let dir = sessionConfig?.downloadDir,
         !dir.isEmpty,
+        diskSpaceCheckTask == nil,
         lastDiskSpaceAlertCheckAt.map({ now.timeIntervalSince($0) >= 60 }) ?? true
       {
         lastDiskSpaceAlertCheckAt = now
-        do {
-          let freeSpace = try await client.getFreeSpace(path: dir)
-          if epoch == connectionEpoch,
-            let diskEvent = pushEventTracker.recordDiskFreeSpace(
-              freeSpace,
-              serverID: selectedProfile.id,
-              profileName: selectedProfile.name,
-              settings: pushNotificationSettings,
-              now: now
-            )
-          {
-            pushEvents.append(diskEvent)
+        let rpcClient = client
+        let serverID = selectedProfile.id
+        let profileName = selectedProfile.name
+        let settingsSnapshot = pushNotificationSettings
+        let checkToken = UUID()
+        diskSpaceCheckToken = checkToken
+        diskSpaceCheckTask = Task { @MainActor [weak self] in
+          guard let self else { return }
+          defer {
+            if self.diskSpaceCheckToken == checkToken {
+              self.diskSpaceCheckTask = nil
+              self.diskSpaceCheckToken = nil
+            }
           }
-        } catch {
-          let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
-          Self.logger.debug("Low disk space check failed: \(redacted, privacy: .public)")
+          do {
+            let freeSpace = try await rpcClient.getFreeSpace(path: dir)
+            guard !Task.isCancelled, epoch == self.connectionEpoch else { return }
+            if let diskEvent = self.pushEventTracker.recordDiskFreeSpace(
+              freeSpace,
+              serverID: serverID,
+              profileName: profileName,
+              settings: settingsSnapshot,
+              now: now
+            ) {
+              self.enqueuePushEvents([diskEvent])
+            }
+          } catch {
+            guard !Task.isCancelled else { return }
+            let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+            Self.logger.debug("Low disk space check failed: \(redacted, privacy: .public)")
+          }
         }
       }
 
@@ -3921,8 +4093,17 @@ final class AppState {
     notificationTracker.reset()
     pushEventTracker.resetActiveServerBaseline()
     lastDiskSpaceAlertCheckAt = nil
+    diskSpaceCheckTask?.cancel()
+    diskSpaceCheckTask = nil
+    diskSpaceCheckToken = nil
+    cancelActivePushDispatchTasks()
     activeQuotaAlerts = []
-    transferHistoryStore.flush()
+    lastTransferHistoryRecordedAt = nil
+    lastTransferHistoryHourStart = nil
+    lastTransferHistoryTotalUploaded = nil
+    lastTransferHistoryTotalDownloaded = nil
+    quotaAlertsNeedsRecompute = true
+    transferHistoryStore.flushAsync()
     transferHistory = transferHistoryStore.history(for: selectedProfileID)
     resetPortReachability()
     lastRPCErrorCategory = .none
@@ -5616,7 +5797,8 @@ final class AppState {
     downloadDir: String?,
     paused: Bool,
     labels: [String] = [],
-    filesUnwanted: [Int] = []
+    filesUnwanted: [Int] = [],
+    refreshAfterAdd: Bool = true
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
     guard await syncClientProfileIfNeeded(for: epoch) else {
@@ -5647,7 +5829,8 @@ final class AppState {
     await finalizeAddedTorrent(
       result,
       pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels,
-      epoch: epoch
+      epoch: epoch,
+      refreshAfterAdd: refreshAfterAdd
     )
     return result
   }
@@ -5656,7 +5839,8 @@ final class AppState {
     filenameOrMagnet: String,
     downloadDir: String?,
     paused: Bool,
-    labels: [String] = []
+    labels: [String] = [],
+    refreshAfterAdd: Bool = true
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
     guard await syncClientProfileIfNeeded(for: epoch) else {
@@ -5686,7 +5870,8 @@ final class AppState {
     await finalizeAddedTorrent(
       result,
       pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels,
-      epoch: epoch
+      epoch: epoch,
+      refreshAfterAdd: refreshAfterAdd
     )
     return result
   }
@@ -5694,7 +5879,8 @@ final class AppState {
   private func finalizeAddedTorrent(
     _ result: AddTorrentResult,
     pendingLabels: [String],
-    epoch: Int
+    epoch: Int,
+    refreshAfterAdd: Bool = true
   ) async {
     guard epoch == connectionEpoch else { return }
     if result.isDuplicate {
@@ -5715,7 +5901,7 @@ final class AppState {
     } else {
       showNotice(L10n.format("Added %@", result.name), style: .success)
     }
-    guard epoch == connectionEpoch else { return }
+    guard refreshAfterAdd, epoch == connectionEpoch else { return }
     refreshGeneration += 1
     await refresh(forceSessionFetch: false)
     guard epoch == connectionEpoch else { return }
@@ -6754,6 +6940,13 @@ final class AppState {
     }
   }
 
+  private func cancelActivePushDispatchTasks() {
+    for task in activePushDispatchTasks.values {
+      task.cancel()
+    }
+    activePushDispatchTasks.removeAll()
+  }
+
   private func enqueuePushEvents(_ events: [PushNotificationEvent]) {
     guard !events.isEmpty, pushNotificationSettings.hasActiveDeliveryTarget else { return }
     let settingsSnapshot = pushNotificationSettings
@@ -6763,6 +6956,7 @@ final class AppState {
       let results = await self.pushDispatcher.dispatch(events, settings: settingsSnapshot)
       await MainActor.run {
         self.activePushDispatchTasks.removeValue(forKey: taskID)
+        guard !Task.isCancelled else { return }
         if let firstFailure = results.first(where: { !$0.succeeded }) {
           self.lastPushDeliveryError = firstFailure.message
         } else if results.contains(where: \.succeeded) {
@@ -6777,6 +6971,9 @@ final class AppState {
   }
 
   func waitForPendingPushDeliveriesForTesting() async {
+    if let diskTask = diskSpaceCheckTask {
+      await diskTask.value
+    }
     let tasks = Array(activePushDispatchTasks.values)
     for task in tasks {
       await task.value
@@ -8849,6 +9046,10 @@ final class AppState {
     persistRSSFeeds()
   }
 
+  func clearRSSPreviewCache() {
+    rssPreviewItemsByFeedID.removeAll()
+  }
+
   func rssItemEvaluations(forFeedID feedID: UUID) -> [RSSItemEvaluation] {
     guard let feed = rssFeeds.first(where: { $0.id == feedID }) else { return [] }
     let items = rssPreviewItemsByFeedID[feedID] ?? []
@@ -8898,7 +9099,9 @@ final class AppState {
     let parsed: RSSParsedFeed
     do {
       parsed = try await fetchParsedRSSFeed(id: feedID)
-      rssPreviewItemsByFeedID[feedID] = parsed.items
+      if isRSSManagerPresented {
+        rssPreviewItemsByFeedID[feedID] = parsed.items
+      }
     } catch {
       let detail = redactedRSSErrorMessage(error)
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
@@ -8985,6 +9188,11 @@ final class AppState {
       rssFeeds[feedIndex].lastFetchedAt = nowProvider()
       rssFeeds[feedIndex].lastErrorMessage = lastItemError
       persistRSSFeeds()
+    }
+
+    if addedCount > 0 {
+      refreshGeneration += 1
+      await refresh(forceSessionFetch: false)
     }
 
     if blockedCount > 0 {
@@ -9119,15 +9327,17 @@ final class AppState {
           filenameOrMagnet: rawDownloadURL,
           downloadDir: targetDir,
           paused: paused,
-          labels: labels
+          labels: labels,
+          refreshAfterAdd: isManual
         )
       } else {
-        let torrentData = try await rssFeedFetcher.downloadTorrentData(url: downloadURL)
+        let metadata = try await rssFeedFetcher.downloadTorrentMetadata(url: downloadURL)
         result = try await addTorrent(
-          metainfoBase64: torrentData.base64EncodedString(),
+          metainfoBase64: metadata.metainfoBase64,
           downloadDir: targetDir,
           paused: paused,
-          labels: labels
+          labels: labels,
+          refreshAfterAdd: isManual
         )
       }
       return result.isDuplicate ? .duplicate : .added(torrentName: result.name)
