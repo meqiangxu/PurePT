@@ -138,8 +138,8 @@ struct KeyboardShortcutsTests {
     #expect(state.isAnyModalSheetPresented)
   }
 
-  @Test("Every shortcut catalog localization key has both en and zh-Hans translations")
-  func localizationKeysPresentInBothLanguages() throws {
+  @Test("Every shortcut catalog localization key has en, es, and zh-Hans translations")
+  func localizationKeysPresentInAllSupportedLanguages() throws {
     let url = try #require(L10n.catalogURL())
     let catalog = try StringCatalog.load(from: url)
 
@@ -155,19 +155,21 @@ struct KeyboardShortcutsTests {
         entry.localizations,
         "Missing localizations dictionary for key: \(key)"
       )
-      let enValue = localizations["en"]?.stringUnit?.value.trimmingCharacters(
-        in: .whitespacesAndNewlines
-      )
-      let zhValue = localizations["zh-Hans"]?.stringUnit?.value.trimmingCharacters(
-        in: .whitespacesAndNewlines
-      )
-
-      #expect(enValue?.isEmpty == false, "Missing en translation for key: \(key)")
-      #expect(zhValue?.isEmpty == false, "Missing zh-Hans translation for key: \(key)")
+      for locale in L10n.supportedLocales {
+        let value = localizations[locale]?.stringUnit?.value.trimmingCharacters(
+          in: .whitespacesAndNewlines
+        )
+        #expect(value?.isEmpty == false, "Missing \(locale) translation for key: \(key)")
+      }
     }
 
     #expect(L10n.string("Keyboard Shortcuts", locale: "en") == "Keyboard Shortcuts")
+    #expect(L10n.string("Keyboard Shortcuts", locale: "es") == "Atajos de teclado")
     #expect(L10n.string("Keyboard Shortcuts", locale: "zh-Hans") == "键盘快捷键")
+    #expect(
+      L10n.string("Toggle Turtle Mode (Alt-Speed)", locale: "es")
+        == "Alternar Modo Tortuga (Alt-Speed)"
+    )
     #expect(
       L10n.string("Toggle Turtle Mode (Alt-Speed)", locale: "zh-Hans")
         == "切换限速模式（乌龟模式）"

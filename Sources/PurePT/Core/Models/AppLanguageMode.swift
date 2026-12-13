@@ -4,6 +4,7 @@ import Foundation
 enum AppLanguageMode: String, CaseIterable, Codable, Identifiable, Sendable {
   case system
   case english = "en"
+  case spanish = "es"
   case simplifiedChinese = "zh-Hans"
 
   static let userDefaultsKey = "PurePT.languageMode"
@@ -16,6 +17,8 @@ enum AppLanguageMode: String, CaseIterable, Codable, Identifiable, Sendable {
       return nil
     case .english:
       return "en"
+    case .spanish:
+      return "es"
     case .simplifiedChinese:
       return "zh-Hans"
     }
@@ -27,6 +30,8 @@ enum AppLanguageMode: String, CaseIterable, Codable, Identifiable, Sendable {
       return .autoupdatingCurrent
     case .english:
       return Locale(identifier: "en")
+    case .spanish:
+      return Locale(identifier: "es")
     case .simplifiedChinese:
       return Locale(identifier: "zh-Hans")
     }
@@ -43,6 +48,8 @@ enum AppLanguageMode: String, CaseIterable, Codable, Identifiable, Sendable {
       return L10n.locale(for: L10n.normalizeLocale(systemLocale))
     case .english:
       return L10n.locale(for: "en")
+    case .spanish:
+      return L10n.locale(for: "es")
     case .simplifiedChinese:
       return L10n.locale(for: "zh-Hans")
     }
@@ -59,6 +66,9 @@ enum AppLanguageMode: String, CaseIterable, Codable, Identifiable, Sendable {
     case .english:
       // Autonym intentionally kept untranslated so users can always switch back to English.
       return "English"
+    case .spanish:
+      // Autonym intentionally kept untranslated so users can always switch to Spanish.
+      return "Español"
     case .simplifiedChinese:
       // Autonym intentionally kept untranslated so users can always switch to Simplified Chinese.
       return "简体中文"
@@ -71,6 +81,8 @@ enum AppLanguageMode: String, CaseIterable, Codable, Identifiable, Sendable {
       return L10n.string("Automatically matches your macOS System Settings language.")
     case .english:
       return L10n.string("Always displays PurePT in English.")
+    case .spanish:
+      return L10n.string("Always displays PurePT in Spanish.")
     case .simplifiedChinese:
       return L10n.string("Always displays PurePT in Simplified Chinese.")
     }

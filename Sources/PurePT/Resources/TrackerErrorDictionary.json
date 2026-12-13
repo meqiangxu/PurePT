@@ -28,6 +28,11 @@
           "explanation": "The tracker rejected the announce credentials (passkey/torrent_pass) or the account is disabled, banned, or parked.",
           "action": "Verify your account status on the tracker site and re-download the .torrent file if your passkey was reset."
         },
+        "es": {
+          "title": "Passkey no válido o cuenta deshabilitada",
+          "explanation": "El tracker rechazó las credenciales de anuncio (passkey/torrent_pass) o la cuenta está deshabilitada, suspendida o estacionada.",
+          "action": "Verifica el estado de tu cuenta en el sitio del tracker y vuelve a descargar el archivo .torrent si tu passkey fue restablecido."
+        },
         "zh-Hans": {
           "title": "Passkey 无效或账号受限",
           "explanation": "Tracker 拒绝了汇报凭据（Passkey / torrent_pass），或账号已被禁用、封禁或处于挂起状态。",
@@ -57,6 +62,11 @@
           "title": "Unregistered or Deleted Torrent",
           "explanation": "The tracker no longer recognizes this info hash. The release may have been deleted, trumped by a proper repack, or rejected.",
           "action": "Check the torrent page or site announcements for a replacement/trump release, and verify you are not violating H&R before removing."
+        },
+        "es": {
+          "title": "Torrent no registrado o eliminado",
+          "explanation": "El tracker ya no reconoce este Info Hash. El lanzamiento puede haber sido eliminado, reemplazado (trumped) por una versión mejorada o rechazado.",
+          "action": "Revisa la página del torrent o los anuncios del sitio para buscar un reemplazo, y verifica que no incumplas reglas de H&R antes de eliminarlo."
         },
         "zh-Hans": {
           "title": "种子未注册或已被删除",
@@ -89,6 +99,11 @@
           "explanation": "This private tracker blocks the current Transmission version or peer_id signature.",
           "action": "Check the tracker's client whitelist rules and upgrade or downgrade transmission-daemon to an approved release."
         },
+        "es": {
+          "title": "Cliente no incluido en la lista blanca",
+          "explanation": "Este tracker privado bloquea la versión actual de Transmission o su firma peer_id.",
+          "action": "Consulta la lista blanca de clientes del tracker y actualiza o cambia transmission-daemon a una versión aprobada."
+        },
         "zh-Hans": {
           "title": "客户端版本未在白名单内",
           "explanation": "该私有站点拦截了当前 Transmission 版本或 peer_id 标识。",
@@ -119,6 +134,11 @@
           "explanation": "The tracker received announces faster than its minimum announce interval allows.",
           "action": "Avoid clicking Reannounce repeatedly; wait for the next scheduled announce interval to clear automatically."
         },
+        "es": {
+          "title": "Límite de frecuencia de anuncios alcanzado",
+          "explanation": "El tracker recibió anuncios más rápido de lo que permite su intervalo mínimo de anuncio.",
+          "action": "Evita hacer clic repetidamente en Reanunciar; espera al siguiente intervalo programado para que se resuelva automáticamente."
+        },
         "zh-Hans": {
           "title": "汇报过于频繁（触发限流）",
           "explanation": "向 Tracker 发送汇报的频率高于站点允许的最小汇报间隔。",
@@ -143,6 +163,11 @@
           "title": "Duplicate Peer or Location Session",
           "explanation": "The tracker sees this torrent active from another client instance, peer_id, or too many simultaneous locations.",
           "action": "Ensure the same torrent is not running on another daemon or seedbox beyond the site's simultaneous seeding limit."
+        },
+        "es": {
+          "title": "Sesión duplicada de peer o ubicación",
+          "explanation": "El tracker detecta este torrent activo desde otra instancia de cliente, peer_id o demasiadas ubicaciones simultáneas.",
+          "action": "Asegúrate de que el mismo torrent no esté ejecutándose en otro daemon o seedbox por encima del límite de siembra simultánea del sitio."
         },
         "zh-Hans": {
           "title": "重复做种会话或节点超限",
@@ -174,6 +199,11 @@
           "explanation": "Your account has reached its active leech/download slot cap, ratio threshold, or outstanding H&R penalty limit.",
           "action": "Keep seeding existing torrents to raise your ratio, finish pending H&Rs, or pause/clear lower-priority downloads first."
         },
+        "es": {
+          "title": "Restricción de cupo de descargas, ratio o H&R",
+          "explanation": "Tu cuenta alcanzó su límite de descargas simultáneas, umbral mínimo de ratio o límite de avisos H&R pendientes.",
+          "action": "Sigue sembrando tus torrents actuales para subir tu ratio, completa los H&R pendientes o pausa primero descargas de menor prioridad."
+        },
         "zh-Hans": {
           "title": "下载槽位、分享率或 H&R 受限",
           "explanation": "账号已达到同时下载槽位上限、最低分享率限制或未清除的 H&R 警告阈值。",
@@ -198,6 +228,11 @@
           "title": "User Class, Wait Time, or Daily Limit",
           "explanation": "The tracker enforces a new-torrent wait period, daily snatch cap, or user-class restriction on this release.",
           "action": "Check your user class privileges and daily snatch quota on the tracker before retrying."
+        },
+        "es": {
+          "title": "Clase de usuario, tiempo de espera o límite diario",
+          "explanation": "El tracker aplica un periodo de espera para nuevos torrents, límite diario de descargas o restricción de clase de usuario en este lanzamiento.",
+          "action": "Verifica los privilegios de tu clase de usuario y tu cuota diaria en el tracker antes de volver a intentarlo."
         },
         "zh-Hans": {
           "title": "用户等级、等待时间或每日限额受限",
@@ -226,6 +261,11 @@
           "explanation": "The tracker rejected your IP count/change or flagged your Transmission peer listening port as invalid or blacklisted.",
           "action": "Check Settings -> PT Safety -> Listening Port, choose a non-privileged port (e.g. 51413), and avoid multi-IP hopping."
         },
+        "es": {
+          "title": "Límite de IP o puerto de peers bloqueado",
+          "explanation": "El tracker rechazó el número o cambio de IP, o marcó el puerto de escucha de Transmission como no válido o en lista negra.",
+          "action": "Revisa Ajustes -> Seguridad PT -> Puerto de escucha, elige un puerto no privilegiado (p. ej. 51413) y evita cambios frecuentes de IP."
+        },
         "zh-Hans": {
           "title": "IP 数量超限或监听端口被屏蔽",
           "explanation": "Tracker 拒绝了当前 IP 数量/变更，或将 Transmission 监听端口判定为无效或黑名单端口。",
@@ -251,6 +291,11 @@
           "title": "Local Storage or Path Error",
           "explanation": "Transmission cannot read or write the payload files at the configured save path (missing files, permissions, or disk space).",
           "action": "Verify the external drive/mount is connected, check folder permissions and free space, or use Relink Location without moving files."
+        },
+        "es": {
+          "title": "Error de almacenamiento o ruta local",
+          "explanation": "Transmission no puede leer ni escribir los archivos en la ruta de guardado configurada (archivos faltantes, permisos o falta de espacio).",
+          "action": "Verifica que el disco externo o montaje esté conectado, revisa permisos y espacio libre, o usa Revincular ubicación sin mover archivos."
         },
         "zh-Hans": {
           "title": "本地存储路径或权限错误",
@@ -282,6 +327,11 @@
           "explanation": "The tracker backend or reverse proxy returned a temporary 5xx server error or is under maintenance.",
           "action": "No local action is needed; keep the torrent running and Transmission will retry automatically once the tracker recovers."
         },
+        "es": {
+          "title": "Error temporal del servidor del tracker (HTTP 5xx)",
+          "explanation": "El servidor del tracker o su proxy inverso devolvió un error temporal 5xx o se encuentra en mantenimiento.",
+          "action": "No se requiere acción local; mantén el torrent activo y Transmission reintentará automáticamente cuando el tracker se recupere."
+        },
         "zh-Hans": {
           "title": "Tracker 服务器临时故障 (HTTP 5xx)",
           "explanation": "站点后端或反向代理返回了 5xx 临时错误，或站点当前正处于维护状态。",
@@ -307,6 +357,11 @@
           "title": "Malformed Tracker Response",
           "explanation": "The tracker returned non-bencoded output (such as an HTML error page, firewall challenge, or empty payload).",
           "action": "Wait for the tracker to recover or check whether a proxy/firewall is intercepting tracker HTTP(S) traffic."
+        },
+        "es": {
+          "title": "Respuesta mal formada del tracker",
+          "explanation": "El tracker devolvió una respuesta que no es bencode válido (como una página HTML de error, un desafío de firewall o una respuesta vacía).",
+          "action": "Espera a que el tracker se recupere o comprueba si algún proxy o firewall está interceptando el tráfico HTTP(S) del tracker."
         },
         "zh-Hans": {
           "title": "Tracker 返回格式异常",
@@ -339,6 +394,11 @@
           "title": "Tracker Connection Failed or Timed Out",
           "explanation": "Transmission could not establish a TCP/TLS connection or resolve the tracker hostname within the timeout window.",
           "action": "Check the daemon host's DNS, proxy, IPv4/IPv6 connectivity, and system CA certificates, then retry."
+        },
+        "es": {
+          "title": "Error o tiempo de espera agotado al conectar con el tracker",
+          "explanation": "Transmission no pudo establecer una conexión TCP/TLS ni resolver el nombre de host del tracker dentro del tiempo de espera.",
+          "action": "Revisa el DNS, proxy, conectividad IPv4/IPv6 y certificados CA del host del daemon, y vuelve a intentarlo."
         },
         "zh-Hans": {
           "title": "Tracker 连接超时或无法访问",

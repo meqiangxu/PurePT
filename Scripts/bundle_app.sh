@@ -474,7 +474,7 @@ let resURL = URL(fileURLWithPath: CommandLine.arguments[2])
 let data = try Data(contentsOf: srcURL)
 let catalog = try JSONDecoder().decode(Catalog.self, from: data)
 
-for locale in ["en", "zh-Hans"] {
+for locale in ["en", "es", "zh-Hans"] {
   let lprojURL = resURL.appendingPathComponent("\(locale).lproj")
   try FileManager.default.createDirectory(
     at: lprojURL,
@@ -504,7 +504,7 @@ SWIFT
   "${BUILD_DIR}/generate_strings" "${xcstrings_src}" "${resources_dir}"
 
   local locale
-  for locale in en zh-Hans; do
+  for locale in en es zh-Hans; do
     plutil -lint "${resources_dir}/${locale}.lproj/Localizable.strings" \
       >/dev/null
   done
@@ -734,6 +734,7 @@ write_info_plist() {
   <key>CFBundleLocalizations</key>
   <array>
     <string>en</string>
+    <string>es</string>
     <string>zh-Hans</string>
   </array>
   <key>CFBundleDisplayName</key>

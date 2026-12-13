@@ -33,7 +33,8 @@ struct StringCatalog: Codable, Equatable, Sendable {
       return nil
     }
     let normalized =
-      (locale == "en" || locale == "zh-Hans") ? locale : L10n.normalizeLocale(locale)
+      (locale == "en" || locale == "es" || locale == "zh-Hans")
+      ? locale : L10n.normalizeLocale(locale)
     if let value = localizations[normalized]?.stringUnit?.value {
       return value
     }
@@ -396,12 +397,13 @@ enum BundleResourceLocator: Sendable {
 
 /// Centralized localization lookup and formatting helper.
 enum L10n: Sendable {
-  static let supportedLocales = ["en", "zh-Hans"]
+  static let supportedLocales = ["en", "es", "zh-Hans"]
 
   @TaskLocal private static var scopedLanguageMode: AppLanguageMode?
 
   private static let logger = Logger(subsystem: "PurePT", category: "Localization")
   private static let enLocale = Locale(identifier: "en")
+  private static let esLocale = Locale(identifier: "es")
   private static let zhHansLocale = Locale(identifier: "zh-Hans")
   private static let loadedCatalog: StringCatalog? = loadCatalogOnce()
   private static let runtime = LocalizationRuntime()
@@ -433,7 +435,8 @@ enum L10n: Sendable {
     try await $scopedLanguageMode.withValue(mode, operation: operation, isolation: isolation)
   }
 
-  /// Normalizes locale identifiers to English or Simplified Chinese.
+  /// Normalizes locale identifiers to a supported PurePT locale
+  /// (English, Spanish, or Simplified Chinese).
   static func normalizeLocale(_ identifier: String) -> String {
     matchedSupportedLocale(identifier) ?? "en"
   }
@@ -464,7 +467,7 @@ enum L10n: Sendable {
   }
 
   private static func matchedSupportedLocale(_ identifier: String) -> String? {
-    if identifier == "en" || identifier == "zh-Hans" {
+    if identifier == "en" || identifier == "es" || identifier == "zh-Hans" {
       return identifier
     }
     let lowered = identifier.lowercased().replacingOccurrences(of: "_", with: "-")
@@ -476,6 +479,9 @@ enum L10n: Sendable {
     if lowered == "en" || lowered.hasPrefix("en-") {
       return "en"
     }
+    if lowered == "es" || lowered.hasPrefix("es-") {
+      return "es"
+    }
     return nil
   }
 
@@ -483,6 +489,8 @@ enum L10n: Sendable {
     switch identifier {
     case "en":
       return enLocale
+    case "es":
+      return esLocale
     case "zh-Hans":
       return zhHansLocale
     default:
@@ -490,10 +498,10 @@ enum L10n: Sendable {
     }
   }
 
-  /// True when running inside a packaged `.app` bundle with `zh-Hans` localization.
+  /// True when running inside a packaged `.app` bundle with non-English localizations.
   static let isRunningInLocalizedAppBundle: Bool =
     Bundle.main.bundleURL.pathExtension == "app"
-    && Bundle.main.localizations.contains("zh-Hans")
+    && supportedLocales.contains { $0 != "en" && Bundle.main.localizations.contains($0) }
 
   static let cachedPreferredLocalizations: [String] = Bundle.main.preferredLocalizations
 

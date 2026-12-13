@@ -266,6 +266,27 @@ struct DiagnosticsAndFeedbackTests {
     )
     #expect(connecting.transmissionFieldValue == "Connecting (Remote profile)")
 
+    let esInput = DiagnosticsInput(
+      appVersion: "1.2.3",
+      appBuildNumber: "45",
+      environment: DiagnosticsEnvironment(
+        macOSVersion: "15.2",
+        cpuArchitecture: "arm64",
+        language: "es-419"
+      ),
+      profileKind: .local,
+      connectionKind: .connected,
+      daemonVersion: "4.0.6",
+      rpcVersion: 17,
+      ptSafeModeEnabled: true,
+      isDaemonPTSafe: true,
+      appearanceMode: .dark,
+      torrentViewMode: .cards,
+      cardDensity: .compact,
+      lastErrorCategory: .none
+    )
+    #expect(DiagnosticsBuilder.build(from: esInput).languageCode == "es")
+
     let disconnected = DiagnosticsBuilder.build(
       from: Self.makeBaseInput(
         profileKind: .local,
@@ -731,7 +752,7 @@ struct DiagnosticsAndFeedbackTests {
     #expect(state.lastRPCErrorCategory == .none)
   }
 
-  @Test("Localization catalog contains all feedback & diagnostics keys in en and zh-Hans")
+  @Test("Localization catalog contains all feedback & diagnostics keys in en, es, and zh-Hans")
   func localizationKeysPresent() throws {
     let url = try #require(L10n.catalogURL())
     let catalog = try StringCatalog.load(from: url)
@@ -762,8 +783,10 @@ struct DiagnosticsAndFeedbackTests {
 
     for key in requiredKeys {
       let en = catalog.localizedString(forKey: key, locale: "en")
+      let es = catalog.localizedString(forKey: key, locale: "es")
       let zh = catalog.localizedString(forKey: key, locale: "zh-Hans")
       #expect(en?.isEmpty == false, "Missing en for \(key)")
+      #expect(es?.isEmpty == false, "Missing es for \(key)")
       #expect(zh?.isEmpty == false, "Missing zh-Hans for \(key)")
     }
   }
