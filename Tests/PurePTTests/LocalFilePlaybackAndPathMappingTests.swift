@@ -22,7 +22,7 @@ private final class MockLocalFileOpener: LocalFileOpening {
     isIINAInstalled ? URL(fileURLWithPath: "/Applications/IINA.app") : nil
   }
 
-  func openWithDefaultApp(_ fileURL: URL) -> Result<Void, LocalFileOpenError> {
+  func openWithDefaultApp(_ fileURL: URL) async -> Result<Void, LocalFileOpenError> {
     openedDefaultAppURLs.append(fileURL)
     return defaultAppResult
   }
@@ -35,7 +35,7 @@ private final class MockLocalFileOpener: LocalFileOpening {
     return iinaResult
   }
 
-  func revealInFinder(_ url: URL) -> Result<Void, LocalFileOpenError> {
+  func revealInFinder(_ url: URL) async -> Result<Void, LocalFileOpenError> {
     revealedFinderURLs.append(url)
     return revealResult
   }
@@ -379,7 +379,7 @@ struct LocalFilePlaybackAndPathMappingTests {
 
     #expect(appState.isIINAInstalled == true)
 
-    appState.openLocalFileWithDefaultApp(fileURL)
+    await appState.openLocalFileWithDefaultApp(fileURL)
     #expect(opener.openedDefaultAppURLs == [fileURL])
     #expect(appState.actionNotice == nil)
 
@@ -388,11 +388,11 @@ struct LocalFilePlaybackAndPathMappingTests {
     #expect(appState.actionNotice == nil)
 
     let torrent = makeTorrent(name: "sample.mkv", downloadDir: tempRoot.path)
-    appState.revealTorrentInFinder(torrent)
+    await appState.revealTorrentInFinder(torrent)
     #expect(opener.revealedFinderURLs.last?.standardizedFileURL == fileURL.standardizedFileURL)
 
     opener.defaultAppResult = .failure(.failedToOpenWithDefaultApp("sample.mkv"))
-    appState.openLocalFileWithDefaultApp(fileURL)
+    await appState.openLocalFileWithDefaultApp(fileURL)
     #expect(appState.actionNotice?.style == .error)
 
     opener.isIINAInstalled = false
@@ -401,7 +401,7 @@ struct LocalFilePlaybackAndPathMappingTests {
     #expect(appState.actionNotice?.style == .error)
 
     let missingTorrent = makeTorrent(name: "missing.mkv", downloadDir: "/nonexistent/mount/path")
-    appState.revealTorrentInFinder(missingTorrent)
+    await appState.revealTorrentInFinder(missingTorrent)
     #expect(appState.actionNotice?.style == .warning)
   }
 }

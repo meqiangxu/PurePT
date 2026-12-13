@@ -47,7 +47,29 @@ struct TrackerMonogramIdentity: Equatable, Hashable, Sendable {
   let palette: TrackerPaletteEntry
 }
 
+private final class TrackerMonogramIdentityCache: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: [String: TrackerMonogramIdentity] = [:]
+  private let maxEntries = 512
+
+  func value(forKey key: String) -> TrackerMonogramIdentity? {
+    lock.lock()
+    defer { lock.unlock() }
+    return storage[key]
+  }
+
+  func setValue(_ value: TrackerMonogramIdentity, forKey key: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    if storage.count >= maxEntries, storage[key] == nil {
+      storage.removeAll(keepingCapacity: true)
+    }
+    storage[key] = value
+  }
+}
+
 enum TrackerMonogramUtility {
+  private static let identityCache = TrackerMonogramIdentityCache()
   private static let twoPartPublicSuffixes: Set<String> = [
     "ac.jp", "ac.uk", "co.in", "co.jp", "co.kr", "co.nz", "co.uk", "co.za",
     "com.au", "com.br", "com.cn", "com.hk", "com.mx", "com.ru", "com.sg",
@@ -202,6 +224,10 @@ enum TrackerMonogramUtility {
   }
 
   static func identity(for rawHostOrURL: String) -> TrackerMonogramIdentity {
+    if let cached = identityCache.value(forKey: rawHostOrURL) {
+      return cached
+    }
+
     let normalized = TrackerHitAndRunOverride.normalizeHost(rawHostOrURL)
     let displayHost: String
     if !normalized.isEmpty {
@@ -216,13 +242,15 @@ enum TrackerMonogramUtility {
     let idx = paletteIndex(forRootDomain: keyDomain, paletteCount: palette.count)
     let entry = palette[idx]
 
-    return TrackerMonogramIdentity(
+    let identity = TrackerMonogramIdentity(
       displayHost: displayHost,
       rootDomain: keyDomain,
       monogram: monogramText,
       paletteIndex: idx,
       palette: entry
     )
+    identityCache.setValue(identity, forKey: rawHostOrURL)
+    return identity
   }
 
   private static func sanitizeFallbackHost(_ raw: String) -> String {
