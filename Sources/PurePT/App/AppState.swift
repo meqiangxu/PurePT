@@ -620,6 +620,18 @@ final class AppState {
     }
   }
 
+  var trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy {
+    didSet {
+      persistTrackerQuotaAlertPolicy()
+      if trackerQuotaAlertPolicy != oldValue {
+        _ = recomputeQuotaAlerts(deliverNotifications: false)
+      }
+    }
+  }
+
+  var transferHistory: ServerTransferHistory = .empty
+  var activeQuotaAlerts: [TrackerQuotaAlert] = []
+
   var menuBarDisplayMode: MenuBarDisplayMode {
     didSet {
       userDefaults.set(menuBarDisplayMode.rawValue, forKey: Keys.menuBarDisplayMode)
@@ -1136,6 +1148,7 @@ final class AppState {
     }
   }
   @ObservationIgnored private var notificationTracker = NotificationEventTracker()
+  @ObservationIgnored private let transferHistoryStore: any TransferHistoryStoring
   @ObservationIgnored private var mainWindowOpener: (@MainActor () -> Void)?
   private var queuedAddTorrentRequests: [QueuedAddTorrentSource] = []
   @ObservationIgnored private var pendingAutoAddURLs: [URL] = []
@@ -1155,6 +1168,7 @@ final class AppState {
     static let reclaimCriteria = "PurePT.reclaimCriteria"
     static let watchFolderSettings = "PurePT.watchFolderSettings"
     static let notificationSettings = "PurePT.notificationSettings"
+    static let trackerQuotaAlertPolicy = "PurePT.trackerQuotaAlertPolicy"
     static let menuBarDisplayMode = "PurePT.menuBarDisplayMode"
     static let appearanceMode = AppAppearanceMode.userDefaultsKey
     static let languageMode = AppLanguageMode.userDefaultsKey
@@ -1202,11 +1216,15 @@ final class AppState {
       try FileManager.default.trashItem(at: url, resultingItemURL: nil)
     },
     nowProvider: @escaping @Sendable () -> Date = Date.init,
-    mainWindowOpener: (@MainActor () -> Void)? = nil
+    mainWindowOpener: (@MainActor () -> Void)? = nil,
+    transferHistoryStore: (any TransferHistoryStoring)? = nil
   ) {
     self.mainWindowOpener = mainWindowOpener
     self.userDefaults = userDefaults
     self.rpcTransport = transport
+    self.transferHistoryStore =
+      transferHistoryStore
+      ?? (autoStartPolling ? FileTransferHistoryStore() : InMemoryTransferHistoryStore())
     self.notificationDeliverer =
       notificationDeliverer
       ?? (autoStartPolling ? SystemNotificationDeliverer() : NoopNotificationDeliverer())
@@ -1318,6 +1336,8 @@ final class AppState {
     self.reclaimCriteria = Self.loadReclaimCriteria(from: userDefaults)
     self.watchFolderSettings = Self.loadWatchFolderSettings(from: userDefaults)
     self.notificationSettings = Self.loadNotificationSettings(from: userDefaults)
+    self.trackerQuotaAlertPolicy = Self.loadTrackerQuotaAlertPolicy(from: userDefaults)
+    self.transferHistory = self.transferHistoryStore.history(for: resolvedProfileID)
     if let rawMode = userDefaults.string(forKey: Keys.menuBarDisplayMode),
       let mode = MenuBarDisplayMode(rawValue: rawMode)
     {
@@ -1435,7 +1455,8 @@ final class AppState {
       languageApplier: NoopLanguageApplier(),
       inAppUpdater: nil,
       clipboardWriter: NoopClipboardWriter(),
-      externalURLOpener: NoopExternalURLOpener()
+      externalURLOpener: NoopExternalURLOpener(),
+      transferHistoryStore: InMemoryTransferHistoryStore()
     )
   }
 
@@ -1445,6 +1466,7 @@ final class AppState {
       && launchAtLoginService is NoopLaunchAtLoginService
       && notificationDeliverer is NoopNotificationDeliverer
       && languageApplier is NoopLanguageApplier
+      && transferHistoryStore is InMemoryTransferHistoryStore
       && pollingTask == nil
       && backgroundUpdateCheckTask == nil
       && !isUsingInAppUpdater
@@ -1493,10 +1515,12 @@ final class AppState {
     pollingBackoff.reset()
     currentBackoffDelay = nil
     notificationTracker.reset()
+    activeQuotaAlerts = []
     torrents = []
     sessionStats = nil
     sessionConfig = nil
     resetPortReachability()
+    transferHistory = transferHistoryStore.history(for: matchedProfile.id)
     connectionState = .connecting
     syncDockTile()
     return matchedProfile
@@ -2488,6 +2512,79 @@ final class AppState {
     sidebarFilter = .tracker(normalized)
   }
 
+  func focusTorrentInMainWindow(_ torrentID: Int) {
+    guard let torrent = torrentsByID[torrentID] else { return }
+    sidebarFilter = .status(.all)
+    selectedTorrentIDs = [torrent.id]
+    selectionAnchorID = torrent.id
+    selectionFocusID = torrent.id
+    setKeyboardScrollTarget(torrent.id)
+  }
+
+  func flushTransferHistory() {
+    transferHistoryStore.flush()
+  }
+
+  func makeSeedingReportData(
+    scope: SeedingExportScope,
+    format: SeedingExportFormat
+  ) throws -> Data {
+    try SeedingReportExporter.exportData(
+      scope: scope,
+      format: format,
+      snapshot: seedingAnalytics,
+      torrents: torrents,
+      profile: selectedProfile,
+      exportedAt: nowProvider()
+    )
+  }
+
+  @discardableResult
+  func exportSeedingReport(
+    scope: SeedingExportScope,
+    format: SeedingExportFormat,
+    to destinationURL: URL
+  ) -> Bool {
+    do {
+      let data = try makeSeedingReportData(scope: scope, format: format)
+      try data.write(to: destinationURL, options: [.atomic])
+      showNotice(
+        L10n.format("Exported seeding report to %@", destinationURL.lastPathComponent),
+        style: .success
+      )
+      return true
+    } catch {
+      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(
+        L10n.format("Could not export seeding report: %@", detail),
+        style: .error
+      )
+      return false
+    }
+  }
+
+  @discardableResult
+  private func recomputeQuotaAlerts(
+    snapshot: SeedingAnalyticsSnapshot? = nil,
+    deliverNotifications: Bool
+  ) -> [AppNotificationPayload] {
+    let resolvedSnapshot = snapshot ?? seedingAnalytics
+    let alerts = TrackerQuotaAlertEvaluator.evaluate(
+      snapshot: resolvedSnapshot,
+      torrents: torrents,
+      policy: trackerQuotaAlertPolicy
+    )
+    if alerts != activeQuotaAlerts {
+      activeQuotaAlerts = alerts
+    }
+    guard deliverNotifications else { return [] }
+    return notificationTracker.processQuotaAlerts(
+      alerts,
+      profileName: selectedProfile.name,
+      settings: notificationSettings
+    )
+  }
+
   var errorCount: Int {
     resolvedDerivedSummary().errorCount
   }
@@ -2992,6 +3089,18 @@ final class AppState {
         lifecycleNotifications = []
       }
 
+      let analyticsSnapshot = seedingAnalytics
+      transferHistory = transferHistoryStore.record(
+        analytics: analyticsSnapshot,
+        for: selectedProfileID,
+        at: now
+      )
+      let quotaNotifications = recomputeQuotaAlerts(
+        snapshot: analyticsSnapshot,
+        deliverNotifications: true
+      )
+      let allNotifications = lifecycleNotifications + quotaNotifications
+
       if let config = sessionConfig,
         portReachability == .unknown || lastTestedPeerPort != config.peerPort,
         portTestTask == nil
@@ -3098,8 +3207,8 @@ final class AppState {
       }
 
       guard epoch == connectionEpoch else { return }
-      if !lifecycleNotifications.isEmpty {
-        await deliverNotifications(lifecycleNotifications)
+      if !allNotifications.isEmpty {
+        await deliverNotifications(allNotifications)
       }
       guard !Task.isCancelled, epoch == connectionEpoch else { return }
       await flushPendingAutoAddTorrentsIfNeeded()
@@ -3610,6 +3719,9 @@ final class AppState {
     pollingBackoff.reset()
     currentBackoffDelay = nil
     notificationTracker.reset()
+    activeQuotaAlerts = []
+    transferHistoryStore.flush()
+    transferHistory = transferHistoryStore.history(for: selectedProfileID)
     resetPortReachability()
     lastRPCErrorCategory = .none
 
@@ -3824,6 +3936,7 @@ final class AppState {
   func deleteProfile(_ id: UUID) {
     guard profiles.count > 1 else { return }
     deleteCredentialFromStore(for: id)
+    transferHistoryStore.removeHistory(for: id)
     profiles.removeAll { $0.id == id }
     if selectedProfileID == id, let first = profiles.first {
       selectProfile(first.id)
@@ -7049,6 +7162,23 @@ final class AppState {
   private func persistNotificationSettings() {
     if let data = try? JSONEncoder().encode(notificationSettings) {
       userDefaults.set(data, forKey: Keys.notificationSettings)
+    }
+  }
+
+  private static func loadTrackerQuotaAlertPolicy(
+    from userDefaults: UserDefaults
+  ) -> TrackerQuotaAlertPolicy {
+    guard let data = userDefaults.data(forKey: Keys.trackerQuotaAlertPolicy),
+      let decoded = try? JSONDecoder().decode(TrackerQuotaAlertPolicy.self, from: data)
+    else {
+      return TrackerQuotaAlertPolicy()
+    }
+    return decoded
+  }
+
+  private func persistTrackerQuotaAlertPolicy() {
+    if let data = try? JSONEncoder().encode(trackerQuotaAlertPolicy) {
+      userDefaults.set(data, forKey: Keys.trackerQuotaAlertPolicy)
     }
   }
 

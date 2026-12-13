@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SeedingStatisticsView: View {
   @Environment(AppState.self) private var appState
@@ -9,28 +10,47 @@ struct SeedingStatisticsView: View {
   @State private var sortOption: TrackerAnalyticsSortOption = .seedingFootprint
   @State private var sortAscending: Bool = false
   @State private var trackerSearchQuery: String = ""
+  @State private var isAlertsPopoverPresented: Bool = false
 
   var body: some View {
     let snapshot = appState.seedingAnalytics
+    let hasPersistedHistory =
+      !appState.transferHistory.hourlySnapshots.isEmpty
+      || !appState.transferHistory.dailySnapshots.isEmpty
+    let isCompletelyEmptyOffline =
+      !appState.connectionState.isConnected
+      && appState.sessionStats == nil
+      && appState.torrents.isEmpty
 
     VStack(spacing: 0) {
       headerBar(snapshot: snapshot)
 
       Divider()
 
-      if !appState.connectionState.isConnected
-        && appState.sessionStats == nil
-        && appState.torrents.isEmpty
-      {
+      if isCompletelyEmptyOffline && !hasPersistedHistory {
         disconnectedView
       } else {
         let reclaimReport = appState.reclaimReport()
         ScrollView {
           VStack(alignment: .leading, spacing: 16) {
-            sessionCardsSection(snapshot: snapshot)
-            overviewStripSection(snapshot: snapshot)
-            diskReclaimerBannerSection(report: reclaimReport)
-            trackerBreakdownSection(snapshot: snapshot)
+            if isCompletelyEmptyOffline {
+              offlineHistoryBanner
+            } else {
+              sessionCardsSection(snapshot: snapshot)
+              overviewStripSection(snapshot: snapshot)
+              quotaAlertsBannerSection
+            }
+
+            TransferHistoryChartSection(
+              history: appState.transferHistory,
+              analytics: snapshot,
+              alertPolicy: appState.trackerQuotaAlertPolicy
+            )
+
+            if !isCompletelyEmptyOffline {
+              diskReclaimerBannerSection(report: reclaimReport)
+              trackerBreakdownSection(snapshot: snapshot)
+            }
           }
           .padding(18)
         }
@@ -104,6 +124,53 @@ struct SeedingStatisticsView: View {
       .background(Capsule().fill(Color.primary.opacity(0.06)))
 
       Button {
+        isAlertsPopoverPresented.toggle()
+      } label: {
+        HStack(spacing: 5) {
+          Label("Alerts", systemImage: "bell.badge")
+          if appState.trackerQuotaAlertPolicy.isEnabled && !appState.activeQuotaAlerts.isEmpty {
+            Text("\(appState.activeQuotaAlerts.count)")
+              .font(.system(size: 10, weight: .bold).monospacedDigit())
+              .foregroundStyle(.white)
+              .padding(.horizontal, 5)
+              .padding(.vertical, 1)
+              .background(Capsule().fill(Color.orange))
+          }
+        }
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .help("Tracker Ratio & Quota Alerts")
+      .popover(isPresented: $isAlertsPopoverPresented, arrowEdge: .bottom) {
+        quotaAlertSettingsPopover
+      }
+
+      Menu {
+        Section("Tracker Statistics") {
+          Button("Export CSV...") {
+            presentExportPanel(scope: .trackerStatistics, format: .csv)
+          }
+          Button("Export JSON...") {
+            presentExportPanel(scope: .trackerStatistics, format: .json)
+          }
+        }
+        Section("Torrent Inventory") {
+          Button("Export CSV...") {
+            presentExportPanel(scope: .torrentInventory, format: .csv)
+          }
+          Button("Export JSON...") {
+            presentExportPanel(scope: .torrentInventory, format: .json)
+          }
+        }
+      } label: {
+        Label("Export", systemImage: "square.and.arrow.up")
+      }
+      .menuStyle(.borderlessButton)
+      .fixedSize()
+      .controlSize(.small)
+      .help("Export Seeding Report")
+
+      Button {
         appState.openDiskReclaimerSheet()
       } label: {
         Label("Disk Reclaimer", systemImage: "externaldrive.badge.minus")
@@ -164,6 +231,193 @@ struct SeedingStatisticsView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .padding(24)
+  }
+
+  private var offlineHistoryBanner: some View {
+    HStack(spacing: 12) {
+      Image(systemName: "bolt.horizontal.circle")
+        .font(.system(size: 18, weight: .semibold))
+        .foregroundStyle(.orange)
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Daemon Disconnected")
+          .font(.system(size: 13, weight: .semibold))
+        Text("Showing locally saved transfer history while offline.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      Spacer()
+      Button {
+        appState.refreshNow()
+      } label: {
+        Label("Retry Connection", systemImage: "arrow.clockwise")
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+    }
+    .padding(12)
+    .background(RoundedRectangle(cornerRadius: 10).fill(ThemePalette.cardFill(for: colorScheme)))
+    .overlay(
+      RoundedRectangle(cornerRadius: 10)
+        .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.75)
+    )
+  }
+
+  @ViewBuilder
+  private var quotaAlertsBannerSection: some View {
+    let alerts = appState.activeQuotaAlerts
+    if appState.trackerQuotaAlertPolicy.isEnabled && !alerts.isEmpty {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 8) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange)
+          Text(
+            alerts.count == 1
+              ? L10n.string("1 Quota & Ratio Alert")
+              : L10n.format("%lld Quota & Ratio Alerts", alerts.count)
+          )
+          .font(.system(size: 13.5, weight: .semibold))
+          Spacer()
+          Button("Configure...") {
+            isAlertsPopoverPresented = true
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+        }
+
+        VStack(spacing: 6) {
+          ForEach(alerts.prefix(5)) { alert in
+            HStack(spacing: 10) {
+              Circle()
+                .fill(alert.severity == .critical ? Color.red : Color.orange)
+                .frame(width: 7, height: 7)
+              VStack(alignment: .leading, spacing: 1) {
+                Text(alert.title)
+                  .font(.system(size: 12, weight: .semibold))
+                  .lineLimit(1)
+                Text("\(alert.subtitle) · \(alert.detail)")
+                  .font(.caption2.monospacedDigit())
+                  .foregroundStyle(.secondary)
+                  .lineLimit(1)
+              }
+              Spacer()
+              switch alert.kind {
+              case .lowTrackerRatio(let host, _, _, _, _):
+                Button("View Tracker") {
+                  focusTrackerInMainWindow(host)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+              case .torrentDownloadWithoutUpload(let torrentID, _, _, _, _, _):
+                Button("View Torrent") {
+                  focusTorrentInMainWindow(torrentID)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+              }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.035)))
+          }
+        }
+      }
+      .padding(12)
+      .background(RoundedRectangle(cornerRadius: 10).fill(ThemePalette.cardFill(for: colorScheme)))
+      .overlay(
+        RoundedRectangle(cornerRadius: 10)
+          .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.75)
+      )
+    }
+  }
+
+  private var quotaAlertSettingsPopover: some View {
+    @Bindable var state = appState
+    let bytesPerGiB: Int64 = 1_073_741_824
+
+    return VStack(alignment: .leading, spacing: 12) {
+      Toggle(
+        "Enable Tracker Ratio & Quota Alerts",
+        isOn: $state.trackerQuotaAlertPolicy.isEnabled
+      )
+      .font(.system(size: 13, weight: .semibold))
+
+      Divider()
+
+      Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+        GridRow {
+          Text("Minimum Tracker Ratio")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          TextField(
+            "1.0",
+            value: Binding(
+              get: { state.trackerQuotaAlertPolicy.minTrackerWeightedRatio ?? 1.0 },
+              set: { newValue in
+                let resolved =
+                  newValue.isFinite
+                  ? max(0.01, newValue)
+                  : TrackerQuotaAlertPolicy.defaultMinTrackerWeightedRatio
+                state.trackerQuotaAlertPolicy.minTrackerWeightedRatio = resolved
+              }
+            ),
+            format: .number.precision(.fractionLength(2))
+          )
+          .textFieldStyle(.roundedBorder)
+          .frame(width: 80)
+          .disabled(!state.trackerQuotaAlertPolicy.isEnabled)
+        }
+
+        GridRow {
+          Text("Min Downloaded (GiB)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          TextField(
+            "1",
+            value: Binding(
+              get: {
+                Double(state.trackerQuotaAlertPolicy.minTrackerDownloadedBytesForRatioAlert)
+                  / Double(bytesPerGiB)
+              },
+              set: { newValue in
+                state.trackerQuotaAlertPolicy.minTrackerDownloadedBytesForRatioAlert =
+                  TrackerQuotaAlertPolicy.bytes(fromGiB: newValue)
+              }
+            ),
+            format: .number.precision(.fractionLength(1))
+          )
+          .textFieldStyle(.roundedBorder)
+          .frame(width: 80)
+          .disabled(!state.trackerQuotaAlertPolicy.isEnabled)
+        }
+
+        GridRow {
+          Text("Zero-Upload Limit (GiB)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          TextField(
+            "10",
+            value: Binding(
+              get: {
+                Double(
+                  state.trackerQuotaAlertPolicy.maxTorrentDownloadWithoutUploadBytes
+                    ?? TrackerQuotaAlertPolicy.defaultMaxTorrentDownloadWithoutUploadBytes
+                ) / Double(bytesPerGiB)
+              },
+              set: { newValue in
+                state.trackerQuotaAlertPolicy.maxTorrentDownloadWithoutUploadBytes =
+                  TrackerQuotaAlertPolicy.bytes(fromGiB: newValue, minimumGiB: 0.1)
+              }
+            ),
+            format: .number.precision(.fractionLength(1))
+          )
+          .textFieldStyle(.roundedBorder)
+          .frame(width: 80)
+          .disabled(!state.trackerQuotaAlertPolicy.isEnabled)
+        }
+      }
+    }
+    .padding(14)
+    .frame(width: 300)
   }
 
   private func sessionCardsSection(snapshot: SeedingAnalyticsSnapshot) -> some View {
@@ -580,6 +834,14 @@ struct SeedingStatisticsView: View {
                   AccessibilityFormatter.trackerErrorDotLabel(errorCount: row.errorCount)
                 )
             }
+
+            if let quotaAlert = lowRatioAlert(for: row.trackerHost) {
+              Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(quotaAlert.severity == .critical ? Color.red : Color.orange)
+                .help("\(quotaAlert.title) — \(quotaAlert.subtitle)")
+                .accessibilityLabel(quotaAlert.title)
+            }
           }
 
           if let host = row.trackerHost {
@@ -692,9 +954,39 @@ struct SeedingStatisticsView: View {
     return .secondary
   }
 
+  private func lowRatioAlert(for trackerHost: String?) -> TrackerQuotaAlert? {
+    guard let trackerHost, appState.trackerQuotaAlertPolicy.isEnabled else { return nil }
+    return appState.activeQuotaAlerts.first { alert in
+      if case .lowTrackerRatio(let host, _, _, _, _) = alert.kind {
+        return host == trackerHost
+      }
+      return false
+    }
+  }
+
   private func focusTrackerInMainWindow(_ host: String) {
     appState.focusTracker(host)
     openWindow(id: "main")
     NSApp.activate(ignoringOtherApps: true)
+  }
+
+  private func focusTorrentInMainWindow(_ torrentID: Int) {
+    appState.focusTorrentInMainWindow(torrentID)
+    openWindow(id: "main")
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
+  private func presentExportPanel(scope: SeedingExportScope, format: SeedingExportFormat) {
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [format.utType]
+    panel.canCreateDirectories = true
+    panel.nameFieldStringValue = SeedingReportExporter.defaultFileName(
+      scope: scope,
+      format: format,
+      profileName: appState.selectedProfile.name
+    )
+    let response = panel.runModal()
+    guard response == .OK, let url = panel.url else { return }
+    appState.exportSeedingReport(scope: scope, format: format, to: url)
   }
 }
