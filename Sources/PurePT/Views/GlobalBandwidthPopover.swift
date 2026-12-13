@@ -1,5 +1,44 @@
 import SwiftUI
 
+enum GlobalBandwidthValidationPolicy: Sendable {
+  static func parsePositiveKBps(_ text: String) -> Int? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let value = Int(trimmed), value >= 1 else { return nil }
+    return value
+  }
+
+  static func draftText(for limitKBps: Int) -> String {
+    limitKBps >= 1 ? "\(limitKBps)" : ""
+  }
+
+  static func isValid(
+    speedLimitDownEnabled: Bool,
+    speedLimitDownText: String,
+    speedLimitUpEnabled: Bool,
+    speedLimitUpText: String,
+    altSpeedDownText: String,
+    altSpeedUpText: String,
+    altSpeedTimeEnabled: Bool,
+    scheduleDays: AltSpeedScheduleDays
+  ) -> Bool {
+    guard parsePositiveKBps(altSpeedDownText) != nil,
+      parsePositiveKBps(altSpeedUpText) != nil
+    else {
+      return false
+    }
+    if speedLimitDownEnabled && parsePositiveKBps(speedLimitDownText) == nil {
+      return false
+    }
+    if speedLimitUpEnabled && parsePositiveKBps(speedLimitUpText) == nil {
+      return false
+    }
+    if altSpeedTimeEnabled && scheduleDays.masked.isEmpty {
+      return false
+    }
+    return true
+  }
+}
+
 struct GlobalBandwidthPopover: View {
   private struct ConfigSyncKey: Equatable {
     let profileID: UUID
@@ -21,9 +60,9 @@ struct GlobalBandwidthPopover: View {
   @Environment(\.dismiss) private var dismiss
 
   @State private var speedLimitDownEnabled: Bool = false
-  @State private var speedLimitDownText: String = "0"
+  @State private var speedLimitDownText: String = ""
   @State private var speedLimitUpEnabled: Bool = false
-  @State private var speedLimitUpText: String = "0"
+  @State private var speedLimitUpText: String = ""
   @State private var altSpeedDownText: String = "50"
   @State private var altSpeedUpText: String = "50"
   @State private var altSpeedTimeEnabled: Bool = false
@@ -139,6 +178,16 @@ struct GlobalBandwidthPopover: View {
         isEnabled: $speedLimitUpEnabled,
         text: $speedLimitUpText
       )
+
+      if (speedLimitDownEnabled
+        && GlobalBandwidthValidationPolicy.parsePositiveKBps(speedLimitDownText) == nil)
+        || (speedLimitUpEnabled
+          && GlobalBandwidthValidationPolicy.parsePositiveKBps(speedLimitUpText) == nil)
+      {
+        Text("Enter at least 1 KB/s (0 KB/s would stall transfers).")
+          .font(.caption2)
+          .foregroundStyle(.orange)
+      }
     }
   }
 
@@ -177,6 +226,14 @@ struct GlobalBandwidthPopover: View {
           .font(.caption2)
           .foregroundStyle(.secondary)
       }
+
+      if GlobalBandwidthValidationPolicy.parsePositiveKBps(altSpeedDownText) == nil
+        || GlobalBandwidthValidationPolicy.parsePositiveKBps(altSpeedUpText) == nil
+      {
+        Text("Enter at least 1 KB/s (0 KB/s would stall transfers).")
+          .font(.caption2)
+          .foregroundStyle(.orange)
+      }
     }
   }
 
@@ -185,24 +242,32 @@ struct GlobalBandwidthPopover: View {
     let endText = Formatters.minutesOfDay(config.altSpeedTimeEnd)
     let daysText = config.altSpeedScheduleDays.summaryLabel
 
-    return HStack(spacing: 8) {
-      VStack(alignment: .leading, spacing: 2) {
-        Toggle("Scheduled Turtle Mode", isOn: $altSpeedTimeEnabled)
-          .font(.caption.weight(.medium))
-        Text("\(beginText) – \(endText) · \(daysText)")
-          .font(.caption2.monospacedDigit())
-          .foregroundStyle(.secondary)
+    return VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 2) {
+          Toggle("Scheduled Turtle Mode", isOn: $altSpeedTimeEnabled)
+            .font(.caption.weight(.medium))
+          Text("\(beginText) – \(endText) · \(daysText)")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+
+        Spacer()
+
+        Button("Schedule...") {
+          appState.selectedSettingsTab = .bandwidth
+          dismiss()
+          openSettings()
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
       }
 
-      Spacer()
-
-      Button("Schedule...") {
-        appState.selectedSettingsTab = .bandwidth
-        dismiss()
-        openSettings()
+      if altSpeedTimeEnabled && config.altSpeedScheduleDays.masked.isEmpty {
+        Text("Select at least one day in Schedule... before enabling.")
+          .font(.caption2)
+          .foregroundStyle(.orange)
       }
-      .buttonStyle(.bordered)
-      .controlSize(.mini)
     }
   }
 
@@ -277,39 +342,38 @@ struct GlobalBandwidthPopover: View {
   }
 
   private var isInputValid: Bool {
-    guard parseNonNegativeInt(altSpeedDownText) != nil,
-      parseNonNegativeInt(altSpeedUpText) != nil
-    else {
-      return false
-    }
-    if speedLimitDownEnabled && parseNonNegativeInt(speedLimitDownText) == nil {
-      return false
-    }
-    if speedLimitUpEnabled && parseNonNegativeInt(speedLimitUpText) == nil {
-      return false
-    }
-    return true
+    guard let config = appState.sessionConfig else { return false }
+    return GlobalBandwidthValidationPolicy.isValid(
+      speedLimitDownEnabled: speedLimitDownEnabled,
+      speedLimitDownText: speedLimitDownText,
+      speedLimitUpEnabled: speedLimitUpEnabled,
+      speedLimitUpText: speedLimitUpText,
+      altSpeedDownText: altSpeedDownText,
+      altSpeedUpText: altSpeedUpText,
+      altSpeedTimeEnabled: altSpeedTimeEnabled,
+      scheduleDays: config.altSpeedScheduleDays
+    )
   }
 
   private func syncDrafts(from config: SessionConfig) {
     speedLimitDownEnabled = config.speedLimitDownEnabled
-    speedLimitDownText = "\(config.speedLimitDown)"
+    speedLimitDownText = GlobalBandwidthValidationPolicy.draftText(for: config.speedLimitDown)
     speedLimitUpEnabled = config.speedLimitUpEnabled
-    speedLimitUpText = "\(config.speedLimitUp)"
-    altSpeedDownText = "\(config.altSpeedDown)"
-    altSpeedUpText = "\(config.altSpeedUp)"
+    speedLimitUpText = GlobalBandwidthValidationPolicy.draftText(for: config.speedLimitUp)
+    altSpeedDownText = GlobalBandwidthValidationPolicy.draftText(for: config.altSpeedDown)
+    altSpeedUpText = GlobalBandwidthValidationPolicy.draftText(for: config.altSpeedUp)
     altSpeedTimeEnabled = config.altSpeedTimeEnabled
   }
 
   private func applyChanges() async {
-    guard let config = appState.sessionConfig,
-      let altDown = parseNonNegativeInt(altSpeedDownText),
-      let altUp = parseNonNegativeInt(altSpeedUpText)
+    guard isInputValid,
+      let altDown = GlobalBandwidthValidationPolicy.parsePositiveKBps(altSpeedDownText),
+      let altUp = GlobalBandwidthValidationPolicy.parsePositiveKBps(altSpeedUpText)
     else {
       return
     }
-    let downLimit = parseNonNegativeInt(speedLimitDownText) ?? config.speedLimitDown
-    let upLimit = parseNonNegativeInt(speedLimitUpText) ?? config.speedLimitUp
+    let downLimit = GlobalBandwidthValidationPolicy.parsePositiveKBps(speedLimitDownText)
+    let upLimit = GlobalBandwidthValidationPolicy.parsePositiveKBps(speedLimitUpText)
 
     let update = SessionUpdate(
       speedLimitDownEnabled: speedLimitDownEnabled,
@@ -324,11 +388,5 @@ struct GlobalBandwidthPopover: View {
     if saved {
       dismiss()
     }
-  }
-
-  private func parseNonNegativeInt(_ text: String) -> Int? {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let value = Int(trimmed), value >= 0 else { return nil }
-    return value
   }
 }

@@ -207,18 +207,42 @@ actor TransmissionRPCClient {
       method: "session-get", arguments: EmptyArguments(), responseType: SessionConfig.self)
   }
 
-  func setSession(_ updates: SessionUpdate) async throws {
+  static func validateSessionUpdate(_ updates: SessionUpdate) throws {
     if let down = updates.speedLimitDown, down < 0 {
       throw TransmissionRPCError.invalidArgument("Download speed limit cannot be negative.")
+    }
+    if updates.speedLimitDownEnabled == true, updates.speedLimitDown == 0 {
+      throw TransmissionRPCError.invalidArgument(
+        "Enabled download speed limit must be at least 1 KB/s."
+      )
     }
     if let up = updates.speedLimitUp, up < 0 {
       throw TransmissionRPCError.invalidArgument("Upload speed limit cannot be negative.")
     }
-    if let altDown = updates.altSpeedDown, altDown < 0 {
-      throw TransmissionRPCError.invalidArgument("Alt-speed download limit cannot be negative.")
+    if updates.speedLimitUpEnabled == true, updates.speedLimitUp == 0 {
+      throw TransmissionRPCError.invalidArgument(
+        "Enabled upload speed limit must be at least 1 KB/s."
+      )
     }
-    if let altUp = updates.altSpeedUp, altUp < 0 {
-      throw TransmissionRPCError.invalidArgument("Alt-speed upload limit cannot be negative.")
+    if let altDown = updates.altSpeedDown {
+      if altDown < 0 {
+        throw TransmissionRPCError.invalidArgument("Alt-speed download limit cannot be negative.")
+      }
+      if altDown == 0 {
+        throw TransmissionRPCError.invalidArgument(
+          "Alt-speed download limit must be at least 1 KB/s."
+        )
+      }
+    }
+    if let altUp = updates.altSpeedUp {
+      if altUp < 0 {
+        throw TransmissionRPCError.invalidArgument("Alt-speed upload limit cannot be negative.")
+      }
+      if altUp == 0 {
+        throw TransmissionRPCError.invalidArgument(
+          "Alt-speed upload limit must be at least 1 KB/s."
+        )
+      }
     }
     if let begin = updates.altSpeedTimeBegin, !(0...1_439).contains(begin) {
       throw TransmissionRPCError.invalidArgument(
@@ -233,6 +257,17 @@ actor TransmissionRPCClient {
       throw TransmissionRPCError.invalidArgument(
         "Alt-speed schedule day bitmask must be between 0 and \(AltSpeedScheduleDays.allMask).")
     }
+    if updates.altSpeedTimeEnabled == true,
+      let dayMask = updates.altSpeedTimeDay,
+      (dayMask & AltSpeedScheduleDays.allMask) == 0
+    {
+      throw TransmissionRPCError.invalidArgument(
+        "Select at least one active day when scheduled Turtle Mode is enabled.")
+    }
+  }
+
+  func setSession(_ updates: SessionUpdate) async throws {
+    try Self.validateSessionUpdate(updates)
     _ = try await send(method: "session-set", arguments: updates, responseType: EmptyResponse.self)
   }
 

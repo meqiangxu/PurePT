@@ -169,28 +169,38 @@ enum TorrentSortOption: String, CaseIterable, Identifiable, Hashable, Sendable {
 }
 
 enum PendingPauseConfirmation: Identifiable, Equatable, Sendable {
-  case single(Torrent)
-  case batch(torrents: [Torrent], protectedCount: Int)
-  case all(protectedCount: Int)
+  case single(torrentID: Int)
+  case batch(torrentIDs: [Int])
+  case all
 
   var id: String {
     switch self {
-    case .single(let torrent):
-      return "single-\(torrent.id)"
-    case .batch(let torrents, _):
-      let joined = torrents.map { String($0.id) }.joined(separator: ",")
-      return "batch-\(joined)"
+    case .single(let torrentID):
+      return "single-\(torrentID)"
+    case .batch:
+      return "batch"
     case .all:
       return "all"
     }
   }
 }
 
-struct PendingRemovalRequest: Identifiable, Equatable, Sendable {
-  let id = UUID()
-  let torrents: [Torrent]
+struct ResolvedPauseConfirmation: Equatable, Sendable {
+  let runningTargets: [Torrent]
+  let protectedTargets: [Torrent]
+  let nonProtectedTargets: [Torrent]
+}
 
-  var isBatch: Bool { torrents.count > 1 }
+struct PendingRemovalRequest: Identifiable, Equatable, Sendable {
+  let id: UUID
+  let torrentIDs: [Int]
+
+  init(id: UUID = UUID(), torrentIDs: [Int]) {
+    self.id = id
+    self.torrentIDs = torrentIDs
+  }
+
+  var isBatch: Bool { torrentIDs.count > 1 }
 }
 
 enum BatchLabelMembership: Equatable, Sendable {
@@ -496,6 +506,7 @@ final class AppState {
       if hitAndRunPolicy != oldValue {
         rebuildHitAndRunEvaluations()
         invalidateFilteredTorrentsCache()
+        reconcileInspectedSelection()
       }
     }
   }
@@ -782,18 +793,61 @@ final class AppState {
   var pendingRemoval: PendingRemovalRequest?
   var torrentPendingRemoval: Torrent? {
     get {
-      guard let pendingRemoval, pendingRemoval.torrents.count == 1 else { return nil }
-      return pendingRemoval.torrents.first
+      guard let pendingRemoval,
+        pendingRemoval.torrentIDs.count == 1,
+        let id = pendingRemoval.torrentIDs.first
+      else {
+        return nil
+      }
+      return torrentsByID[id]
     }
     set {
       if let torrent = newValue {
-        pendingRemoval = PendingRemovalRequest(torrents: [torrent])
+        pendingRemoval = PendingRemovalRequest(torrentIDs: [torrent.id])
       } else {
         pendingRemoval = nil
       }
     }
   }
   var pendingPauseConfirmation: PendingPauseConfirmation?
+
+  func liveTorrents(for request: PendingRemovalRequest) -> [Torrent] {
+    request.torrentIDs.compactMap { torrentsByID[$0] }
+  }
+
+  func resolvePauseConfirmation(_ pending: PendingPauseConfirmation) -> ResolvedPauseConfirmation {
+    let runningTargets: [Torrent]
+    switch pending {
+    case .single(let torrentID):
+      if let torrent = torrentsByID[torrentID], !torrent.status.isPaused {
+        runningTargets = [torrent]
+      } else {
+        runningTargets = []
+      }
+    case .batch(let torrentIDs):
+      runningTargets = torrentIDs.compactMap { id in
+        guard let torrent = torrentsByID[id], !torrent.status.isPaused else { return nil }
+        return torrent
+      }
+    case .all:
+      runningTargets = torrents.filter { !$0.status.isPaused }
+    }
+
+    var protectedTargets: [Torrent] = []
+    var nonProtectedTargets: [Torrent] = []
+    for torrent in runningTargets {
+      if hitAndRunEvaluation(for: torrent).isProtected {
+        protectedTargets.append(torrent)
+      } else {
+        nonProtectedTargets.append(torrent)
+      }
+    }
+    return ResolvedPauseConfirmation(
+      runningTargets: runningTargets,
+      protectedTargets: protectedTargets,
+      nonProtectedTargets: nonProtectedTargets
+    )
+  }
   var isLabelEditorPresented: Bool = false
   var labelEditorTargetIDs: Set<Int> = []
   var isMoveDataSheetPresented: Bool = false
@@ -1522,12 +1576,15 @@ final class AppState {
     return sorted
   }
 
-  private func filteredTorrentIDSet() -> Set<Int> {
+  private func filteredTorrentIDSet(using precomputedFiltered: [Torrent]? = nil) -> Set<Int> {
     if let cached = cachedFilteredTorrentIDSet {
       return cached
     }
-    _ = filteredTorrents
-    return cachedFilteredTorrentIDSet ?? []
+    let visible = precomputedFiltered ?? filteredTorrents
+    if let cached = cachedFilteredTorrentIDSet {
+      return cached
+    }
+    return Set(visible.map(\.id))
   }
 
   var selectedTorrents: [Torrent] {
@@ -1538,7 +1595,9 @@ final class AppState {
       return cached
     }
     if selectedTorrentIDs.count == 1, let singleID = selectedTorrentIDs.first {
-      if filteredTorrentIDSet().contains(singleID), let match = torrentsByID[singleID] {
+      if filteredTorrentIDSet(using: filtered).contains(singleID),
+        let match = torrentsByID[singleID]
+      {
         let result = [match]
         cachedSelectedTorrents = result
         return result
@@ -2435,6 +2494,37 @@ final class AppState {
           moveDataTargetIDs = moveDataTargetIDs.filter { torrentsByID[$0] != nil }
           if moveDataTargetIDs.isEmpty {
             isMoveDataSheetPresented = false
+          }
+        }
+        if let request = pendingRemoval {
+          let remainingIDs = request.torrentIDs.filter { torrentsByID[$0] != nil }
+          if remainingIDs.isEmpty {
+            pendingRemoval = nil
+          } else if remainingIDs != request.torrentIDs {
+            pendingRemoval = PendingRemovalRequest(id: request.id, torrentIDs: remainingIDs)
+          }
+        }
+        if let pendingPause = pendingPauseConfirmation {
+          switch pendingPause {
+          case .single(let id):
+            if let torrent = torrentsByID[id], !torrent.status.isPaused {
+              break
+            }
+            pendingPauseConfirmation = nil
+          case .batch(let ids):
+            let remainingIDs = ids.filter { id in
+              guard let torrent = torrentsByID[id] else { return false }
+              return !torrent.status.isPaused
+            }
+            if remainingIDs.isEmpty {
+              pendingPauseConfirmation = nil
+            } else if remainingIDs != ids {
+              pendingPauseConfirmation = .batch(torrentIDs: remainingIDs)
+            }
+          case .all:
+            if !torrents.contains(where: { !$0.status.isPaused }) {
+              pendingPauseConfirmation = nil
+            }
           }
         }
       }
@@ -3447,12 +3537,9 @@ final class AppState {
       !bypassHitAndRunConfirmation
     {
       if runningTargets.count == 1, let single = runningTargets.first {
-        pendingPauseConfirmation = .single(single)
+        pendingPauseConfirmation = .single(torrentID: single.id)
       } else {
-        pendingPauseConfirmation = .batch(
-          torrents: runningTargets,
-          protectedCount: protectedRunning.count
-        )
+        pendingPauseConfirmation = .batch(torrentIDs: runningTargets.map(\.id))
       }
       return
     }
@@ -3582,7 +3669,7 @@ final class AppState {
       hitAndRunPolicy.confirmBeforePausingProtected,
       !bypassHitAndRunConfirmation
     {
-      pendingPauseConfirmation = .all(protectedCount: protectedRunningCount)
+      pendingPauseConfirmation = .all
       return
     }
 
@@ -3643,7 +3730,16 @@ final class AppState {
 
   func pauseNonProtectedTorrents(from targets: [Torrent]? = nil) async {
     let epoch = connectionEpoch
-    let pool = targets.map(deduplicatedTorrents) ?? torrents
+    let pool: [Torrent]
+    if let targets {
+      var seenIDs = Set<Int>()
+      pool = targets.compactMap { target in
+        guard seenIDs.insert(target.id).inserted else { return nil }
+        return torrentsByID[target.id]
+      }
+    } else {
+      pool = torrents
+    }
     let nonProtectedTargets = pool.filter {
       !$0.status.isPaused && !hitAndRunEvaluation(for: $0).isProtected
     }
@@ -3751,6 +3847,17 @@ final class AppState {
 
   func setTurtleModeEnabled(_ enabled: Bool) async {
     guard connectionState.isConnected else { return }
+    if enabled, let config = sessionConfig,
+      config.altSpeedDown < 1 || config.altSpeedUp < 1
+    {
+      showNotice(
+        L10n.string(
+          "Set Turtle Mode download and upload caps to at least 1 KB/s before enabling."
+        ),
+        style: .error
+      )
+      return
+    }
     let update = SessionUpdate(altSpeedEnabled: enabled)
     let message: String
     if enabled, let config = sessionConfig {
@@ -3768,6 +3875,21 @@ final class AppState {
   @discardableResult
   func updateGlobalBandwidth(_ update: SessionUpdate, successMessage: String? = nil) async -> Bool {
     guard connectionState.isConnected else { return false }
+
+    // Preserve PT Safe Mode invariant: global bandwidth updates never alter DHT/PEX/LPD flags.
+    var sanitized = update
+    sanitized.dhtEnabled = nil
+    sanitized.pexEnabled = nil
+    sanitized.lpdEnabled = nil
+
+    do {
+      try TransmissionRPCClient.validateSessionUpdate(sanitized)
+    } catch {
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      showNotice(L10n.format("Could not update bandwidth limits: %@", detail), style: .error)
+      return false
+    }
+
     let epoch = connectionEpoch
     isUpdatingGlobalBandwidth = true
     defer {
@@ -3775,12 +3897,6 @@ final class AppState {
         isUpdatingGlobalBandwidth = false
       }
     }
-
-    // Preserve PT Safe Mode invariant: global bandwidth updates never alter DHT/PEX/LPD flags.
-    var sanitized = update
-    sanitized.dhtEnabled = nil
-    sanitized.pexEnabled = nil
-    sanitized.lpdEnabled = nil
 
     sessionConfigGeneration += 1
     let mutationGen = sessionConfigGeneration
@@ -4149,7 +4265,7 @@ final class AppState {
       hitAndRunEvaluation(for: $0).requiresRemovalWarning
     }
     if confirmBeforeDelete || requiresWarning {
-      pendingRemoval = PendingRemovalRequest(torrents: uniqueTargets)
+      pendingRemoval = PendingRemovalRequest(torrentIDs: uniqueTargets.map(\.id))
     } else {
       Task { await removeTorrents(uniqueTargets, deleteLocalData: false) }
     }
@@ -5444,6 +5560,7 @@ final class AppState {
       changedTorrents: changedTorrents,
       removedIDs: []
     )
+    reconcileInspectedSelection()
   }
 
   private func resolvedDerivedSummary() -> DerivedTorrentSummary {

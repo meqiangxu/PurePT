@@ -1089,6 +1089,23 @@
         }
       }
     },
+    "%lld running torrent has not yet met configured H&R requirements. Pausing will stop seeding time accrual.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld running torrent has not yet met configured H&R requirements. Pausing will stop seeding time accrual."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个运行中的种子尚未满足 H&R 要求，暂停将停止累计做种时间。"
+          }
+        }
+      }
+    },
     "%lld running torrent has not yet met configured H&R requirements. You can pause only non-H&R torrents to keep required seeds active.": {
       "extractionState": "manual",
       "localizations": {
@@ -1102,6 +1119,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 个运行中的种子尚未满足 H&R 要求。您可以仅暂停非 H&R 种子以保持做种。"
+          }
+        }
+      }
+    },
+    "%lld running torrents have not yet met configured H&R requirements. Pausing will stop seeding time accrual.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld running torrents have not yet met configured H&R requirements. Pausing will stop seeding time accrual."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个运行中的种子尚未满足 H&R 要求，暂停将停止累计做种时间。"
           }
         }
       }
@@ -2088,6 +2122,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "所有公共节点发现协议均已禁用。"
+          }
+        }
+      }
+    },
+    "All targeted running torrents now satisfy configured H&R requirements and can be paused safely.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All targeted running torrents now satisfy configured H&R requirements and can be paused safely."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有目标运行中的种子均已满足 H&R 要求，可以安全暂停。"
+          }
+        }
+      }
+    },
+    "All targeted torrents have now satisfied H&R requirements.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All targeted torrents have now satisfied H&R requirements."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有目标种子均已满足 H&R 要求。"
           }
         }
       }
@@ -3397,6 +3465,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择本地挂载文件夹"
+          }
+        }
+      }
+    },
+    "Choose a different directory from the current location.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a different directory from the current location."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择与当前位置不同的目录。"
           }
         }
       }
@@ -6495,6 +6580,40 @@
         }
       }
     },
+    "Enter a positive duration up to 87,600 hours.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a positive duration up to 87,600 hours."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入大于 0 且不超过 87,600 小时的时长。"
+          }
+        }
+      }
+    },
+    "Enter a positive share ratio up to 10,000.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a positive share ratio up to 10,000."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入大于 0 且不超过 10,000 的分享率。"
+          }
+        }
+      }
+    },
     "Enter at least 1 KB/s (0 KB/s would stall transfers).": {
       "extractionState": "manual",
       "localizations": {
@@ -7647,6 +7766,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "H&R 保护中"
+          }
+        }
+      }
+    },
+    "H&R Requirements Satisfied": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H&R Requirements Satisfied"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已满足 H&R 要求"
           }
         }
       }
@@ -14638,6 +14774,23 @@
         }
       }
     },
+    "Select at least one day in Schedule... before enabling.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select at least one day in Schedule... before enabling."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用前请先在“定时设置...”中至少选择一天。"
+          }
+        }
+      }
+    },
     "Select at least one file to add this torrent.": {
       "extractionState": "manual",
       "localizations": {
@@ -14889,6 +15042,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "设置限速模式"
+          }
+        }
+      }
+    },
+    "Set Turtle Mode download and upload caps to at least 1 KB/s before enabling.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set Turtle Mode download and upload caps to at least 1 KB/s before enabling."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用备用限速前，请先将下载和上传上限设为至少 1 KB/s。"
+          }
+        }
+      }
+    },
+    "Set at least a minimum seeding duration or a target share ratio, or uncheck to exempt this tracker.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set at least a minimum seeding duration or a target share ratio, or uncheck to exempt this tracker."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请至少设置最短做种时长或目标分享率，或取消勾选以豁免该 Tracker。"
           }
         }
       }

@@ -1292,9 +1292,9 @@ private struct BandwidthSettingsTab: View {
   @Environment(AppState.self) private var appState
 
   @State private var speedLimitDownEnabled: Bool = false
-  @State private var speedLimitDownText: String = "0"
+  @State private var speedLimitDownText: String = ""
   @State private var speedLimitUpEnabled: Bool = false
-  @State private var speedLimitUpText: String = "0"
+  @State private var speedLimitUpText: String = ""
   @State private var altSpeedEnabled: Bool = false
   @State private var altSpeedDownText: String = "50"
   @State private var altSpeedUpText: String = "50"
@@ -1333,11 +1333,25 @@ private struct BandwidthSettingsTab: View {
         isOn: $speedLimitDownEnabled,
         text: $speedLimitDownText
       )
+      if speedLimitDownEnabled
+        && GlobalBandwidthValidationPolicy.parsePositiveKBps(speedLimitDownText) == nil
+      {
+        Text("Enter at least 1 KB/s (0 KB/s would stall transfers).")
+          .font(.caption2)
+          .foregroundStyle(.orange)
+      }
       speedLimitToggleRow(
         title: "Limit global upload speed",
         isOn: $speedLimitUpEnabled,
         text: $speedLimitUpText
       )
+      if speedLimitUpEnabled
+        && GlobalBandwidthValidationPolicy.parsePositiveKBps(speedLimitUpText) == nil
+      {
+        Text("Enter at least 1 KB/s (0 KB/s would stall transfers).")
+          .font(.caption2)
+          .foregroundStyle(.orange)
+      }
     }
   }
 
@@ -1356,7 +1370,17 @@ private struct BandwidthSettingsTab: View {
       }
 
       speedLimitFieldRow(title: "Alternative download limit", text: $altSpeedDownText)
+      if GlobalBandwidthValidationPolicy.parsePositiveKBps(altSpeedDownText) == nil {
+        Text("Enter at least 1 KB/s (0 KB/s would stall transfers).")
+          .font(.caption2)
+          .foregroundStyle(.orange)
+      }
       speedLimitFieldRow(title: "Alternative upload limit", text: $altSpeedUpText)
+      if GlobalBandwidthValidationPolicy.parsePositiveKBps(altSpeedUpText) == nil {
+        Text("Enter at least 1 KB/s (0 KB/s would stall transfers).")
+          .font(.caption2)
+          .foregroundStyle(.orange)
+      }
     }
   }
 
@@ -1572,28 +1596,26 @@ private struct BandwidthSettingsTab: View {
   }
 
   private var isInputValid: Bool {
-    guard parseNonNegativeInt(altSpeedDownText) != nil,
-      parseNonNegativeInt(altSpeedUpText) != nil
-    else {
-      return false
-    }
-    if speedLimitDownEnabled && parseNonNegativeInt(speedLimitDownText) == nil {
-      return false
-    }
-    if speedLimitUpEnabled && parseNonNegativeInt(speedLimitUpText) == nil {
-      return false
-    }
-    return true
+    GlobalBandwidthValidationPolicy.isValid(
+      speedLimitDownEnabled: speedLimitDownEnabled,
+      speedLimitDownText: speedLimitDownText,
+      speedLimitUpEnabled: speedLimitUpEnabled,
+      speedLimitUpText: speedLimitUpText,
+      altSpeedDownText: altSpeedDownText,
+      altSpeedUpText: altSpeedUpText,
+      altSpeedTimeEnabled: altSpeedTimeEnabled,
+      scheduleDays: scheduleDays
+    )
   }
 
   private func syncDrafts(from config: SessionConfig) {
     speedLimitDownEnabled = config.speedLimitDownEnabled
-    speedLimitDownText = "\(config.speedLimitDown)"
+    speedLimitDownText = GlobalBandwidthValidationPolicy.draftText(for: config.speedLimitDown)
     speedLimitUpEnabled = config.speedLimitUpEnabled
-    speedLimitUpText = "\(config.speedLimitUp)"
+    speedLimitUpText = GlobalBandwidthValidationPolicy.draftText(for: config.speedLimitUp)
     altSpeedEnabled = config.altSpeedEnabled
-    altSpeedDownText = "\(config.altSpeedDown)"
-    altSpeedUpText = "\(config.altSpeedUp)"
+    altSpeedDownText = GlobalBandwidthValidationPolicy.draftText(for: config.altSpeedDown)
+    altSpeedUpText = GlobalBandwidthValidationPolicy.draftText(for: config.altSpeedUp)
     altSpeedTimeEnabled = config.altSpeedTimeEnabled
     beginHour = config.altSpeedTimeBegin / 60
     beginMinute = config.altSpeedTimeBegin % 60
@@ -1603,14 +1625,14 @@ private struct BandwidthSettingsTab: View {
   }
 
   private func applyChanges() async {
-    guard let config = appState.sessionConfig,
-      let altDown = parseNonNegativeInt(altSpeedDownText),
-      let altUp = parseNonNegativeInt(altSpeedUpText)
+    guard isInputValid,
+      let altDown = GlobalBandwidthValidationPolicy.parsePositiveKBps(altSpeedDownText),
+      let altUp = GlobalBandwidthValidationPolicy.parsePositiveKBps(altSpeedUpText)
     else {
       return
     }
-    let downLimit = parseNonNegativeInt(speedLimitDownText) ?? config.speedLimitDown
-    let upLimit = parseNonNegativeInt(speedLimitUpText) ?? config.speedLimitUp
+    let downLimit = GlobalBandwidthValidationPolicy.parsePositiveKBps(speedLimitDownText)
+    let upLimit = GlobalBandwidthValidationPolicy.parsePositiveKBps(speedLimitUpText)
     let beginMinutes = (beginHour * 60) + beginMinute
     let endMinutes = (endHour * 60) + endMinute
 
@@ -1632,15 +1654,167 @@ private struct BandwidthSettingsTab: View {
       successMessage: L10n.string("Saved global bandwidth and Turtle Mode settings")
     )
   }
-
-  private func parseNonNegativeInt(_ text: String) -> Int? {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let value = Int(trimmed), value >= 0 else { return nil }
-    return value
-  }
 }
 
 // MARK: - PT Safety Tab
+
+struct LoadedOverrideEditorState: Equatable, Sendable {
+  let hoursChoice: Double
+  let customHoursText: String
+  let ratioChoice: Double
+  let customRatioText: String
+}
+
+enum HitAndRunOverrideEditorPolicy: Sendable {
+  static let customSentinel: Double = -1.0
+
+  static func formatHoursInput(_ hours: Double) -> String {
+    let clamped = min(max(hours, 0), HitAndRunRule.maxSeedHours)
+    if clamped.rounded() == clamped {
+      return String(format: "%.0f", clamped)
+    }
+    return String(format: "%.1f", clamped)
+  }
+
+  static func formatRatioInput(_ ratio: Double) -> String {
+    let clamped = min(max(ratio, 0), HitAndRunRule.maxTargetRatio)
+    if abs((clamped * 100).rounded() - (clamped * 100)) < 0.0001 {
+      return String(format: "%.2f", clamped)
+    }
+    return String(clamped)
+  }
+
+  static func parseValidHours(_ text: String) -> Double? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let value = Double(trimmed),
+      value.isFinite,
+      value > 0,
+      value <= HitAndRunRule.maxSeedHours
+    else {
+      return nil
+    }
+    return value
+  }
+
+  static func parseValidRatio(_ text: String) -> Double? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let value = Double(trimmed),
+      value.isFinite,
+      value > 0,
+      value <= HitAndRunRule.maxTargetRatio
+    else {
+      return nil
+    }
+    return value
+  }
+
+  static func loadChoices(
+    from rule: HitAndRunRule,
+    hourPresets: [Double],
+    ratioPresets: [Double]
+  ) -> LoadedOverrideEditorState {
+    let hours = rule.minimumSeedHours ?? 0
+    let hoursChoice: Double
+    let customHoursText: String
+    if hours <= 0 {
+      hoursChoice = 0
+      customHoursText = "72"
+    } else if let matchedHours = hourPresets.first(where: { abs($0 - hours) < 0.001 }) {
+      hoursChoice = matchedHours
+      customHoursText = formatHoursInput(matchedHours)
+    } else {
+      hoursChoice = customSentinel
+      customHoursText = formatHoursInput(hours)
+    }
+
+    let ratio = rule.targetRatio ?? 0
+    let ratioChoice: Double
+    let customRatioText: String
+    if ratio <= 0 {
+      ratioChoice = 0
+      customRatioText = "1.00"
+    } else if let matchedRatio = ratioPresets.first(where: { abs($0 - ratio) < 0.001 }) {
+      ratioChoice = matchedRatio
+      customRatioText = String(format: "%.2f", matchedRatio)
+    } else {
+      ratioChoice = customSentinel
+      customRatioText = formatRatioInput(ratio)
+    }
+
+    return LoadedOverrideEditorState(
+      hoursChoice: hoursChoice,
+      customHoursText: customHoursText,
+      ratioChoice: ratioChoice,
+      customRatioText: customRatioText
+    )
+  }
+
+  static func resolvedRule(
+    isEnabled: Bool,
+    hoursChoice: Double,
+    customHoursText: String,
+    ratioChoice: Double,
+    customRatioText: String,
+    conditionMode: HitAndRunRule.ConditionMode
+  ) -> HitAndRunRule? {
+    guard isEnabled else {
+      return HitAndRunRule(
+        isEnabled: false,
+        minimumSeedHours: nil,
+        targetRatio: nil,
+        conditionMode: conditionMode
+      )
+    }
+
+    let resolvedHours: Double?
+    if hoursChoice < 0 {
+      guard let parsed = parseValidHours(customHoursText) else { return nil }
+      resolvedHours = parsed
+    } else {
+      resolvedHours = hoursChoice > 0 ? hoursChoice : nil
+    }
+
+    let resolvedRatio: Double?
+    if ratioChoice < 0 {
+      guard let parsed = parseValidRatio(customRatioText) else { return nil }
+      resolvedRatio = parsed
+    } else {
+      resolvedRatio = ratioChoice > 0 ? ratioChoice : nil
+    }
+
+    guard resolvedHours != nil || resolvedRatio != nil else {
+      return nil
+    }
+
+    return HitAndRunRule(
+      isEnabled: true,
+      minimumSeedHours: resolvedHours,
+      targetRatio: resolvedRatio,
+      conditionMode: conditionMode
+    )
+  }
+
+  static func canSave(
+    hostText: String,
+    isEnabled: Bool,
+    hoursChoice: Double,
+    customHoursText: String,
+    ratioChoice: Double,
+    customRatioText: String
+  ) -> Bool {
+    guard !TrackerHitAndRunOverride.normalizeHost(hostText).isEmpty else {
+      return false
+    }
+    return resolvedRule(
+      isEnabled: isEnabled,
+      hoursChoice: hoursChoice,
+      customHoursText: customHoursText,
+      ratioChoice: ratioChoice,
+      customRatioText: customRatioText,
+      conditionMode: .either
+    ) != nil
+  }
+}
 
 private struct PTSafetySettingsTab: View {
   private enum CustomRuleField: Hashable {
@@ -1660,7 +1834,9 @@ private struct PTSafetySettingsTab: View {
   @State private var overrideHostText: String = ""
   @State private var overrideEnabled: Bool = true
   @State private var overrideHoursChoice: Double = 120
+  @State private var overrideCustomHoursText: String = "72"
   @State private var overrideRatioChoice: Double = 1.0
+  @State private var overrideCustomRatioText: String = "1.00"
   @State private var overrideConditionMode: HitAndRunRule.ConditionMode = .either
 
   private let hourPresets: [Double] = [0, 24, 48, 72, 96, 120, 168, 336]
@@ -1808,7 +1984,7 @@ private struct PTSafetySettingsTab: View {
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                   Text(item.rule.summaryLabel)
                     .font(.caption2)
-                    .foregroundStyle(item.rule.isEnabled ? .orange : .secondary)
+                    .foregroundStyle(item.rule.hasActiveTargets ? .orange : .secondary)
                 }
 
                 Spacer()
@@ -1862,6 +2038,7 @@ private struct PTSafetySettingsTab: View {
                   ForEach(hourPresets, id: \.self) { hours in
                     Text(hoursPresetLabel(hours, markDefault: false)).tag(hours)
                   }
+                  Text("Custom...").tag(HitAndRunOverrideEditorPolicy.customSentinel)
                 }
                 .controlSize(.small)
 
@@ -1869,11 +2046,60 @@ private struct PTSafetySettingsTab: View {
                   ForEach(ratioPresets, id: \.self) { ratio in
                     Text(ratioPresetLabel(ratio, markDefault: false)).tag(ratio)
                   }
+                  Text("Custom...").tag(HitAndRunOverrideEditorPolicy.customSentinel)
                 }
                 .controlSize(.small)
               }
 
-              if overrideHoursChoice > 0 && overrideRatioChoice > 0 {
+              if overrideHoursChoice < 0 {
+                VStack(alignment: .leading, spacing: 4) {
+                  HStack(spacing: 8) {
+                    Text("Custom Hours (max 87,600)")
+                      .font(.caption)
+                      .foregroundStyle(.secondary)
+                    Spacer()
+                    TextField("Hours", text: $overrideCustomHoursText)
+                      .textFieldStyle(.roundedBorder)
+                      .font(.caption.monospacedDigit())
+                      .frame(width: 80)
+                  }
+                  if HitAndRunOverrideEditorPolicy.parseValidHours(overrideCustomHoursText) == nil {
+                    Text("Enter a positive duration up to 87,600 hours.")
+                      .font(.caption2)
+                      .foregroundStyle(.orange)
+                  }
+                }
+              }
+
+              if overrideRatioChoice < 0 {
+                VStack(alignment: .leading, spacing: 4) {
+                  HStack(spacing: 8) {
+                    Text("Custom Ratio (max 10,000)")
+                      .font(.caption)
+                      .foregroundStyle(.secondary)
+                    Spacer()
+                    TextField("Ratio", text: $overrideCustomRatioText)
+                      .textFieldStyle(.roundedBorder)
+                      .font(.caption.monospacedDigit())
+                      .frame(width: 80)
+                  }
+                  if HitAndRunOverrideEditorPolicy.parseValidRatio(overrideCustomRatioText) == nil {
+                    Text("Enter a positive share ratio up to 10,000.")
+                      .font(.caption2)
+                      .foregroundStyle(.orange)
+                  }
+                }
+              }
+
+              let previewRule = HitAndRunOverrideEditorPolicy.resolvedRule(
+                isEnabled: overrideEnabled,
+                hoursChoice: overrideHoursChoice,
+                customHoursText: overrideCustomHoursText,
+                ratioChoice: overrideRatioChoice,
+                customRatioText: overrideCustomRatioText,
+                conditionMode: overrideConditionMode
+              )
+              if previewRule?.hasBothTargets == true {
                 Picker("Condition", selection: $overrideConditionMode) {
                   ForEach(HitAndRunRule.ConditionMode.allCases) { mode in
                     Text(mode.shortLabel).tag(mode)
@@ -1881,6 +2107,13 @@ private struct PTSafetySettingsTab: View {
                 }
                 .pickerStyle(.segmented)
                 .controlSize(.small)
+              } else if overrideHoursChoice == 0 && overrideRatioChoice == 0 {
+                Text(
+                  "Set at least a minimum seeding duration or a target share ratio, or uncheck to "
+                    + "exempt this tracker."
+                )
+                .font(.caption2)
+                .foregroundStyle(.orange)
               }
             }
 
@@ -1901,7 +2134,16 @@ private struct PTSafetySettingsTab: View {
               }
               .buttonStyle(.borderedProminent)
               .controlSize(.small)
-              .disabled(TrackerHitAndRunOverride.normalizeHost(overrideHostText).isEmpty)
+              .disabled(
+                !HitAndRunOverrideEditorPolicy.canSave(
+                  hostText: overrideHostText,
+                  isEnabled: overrideEnabled,
+                  hoursChoice: overrideHoursChoice,
+                  customHoursText: overrideCustomHoursText,
+                  ratioChoice: overrideRatioChoice,
+                  customRatioText: overrideCustomRatioText
+                )
+              )
             }
           }
           .padding(.vertical, 4)
@@ -2084,26 +2326,33 @@ private struct PTSafetySettingsTab: View {
   }
 
   private func loadOverrideIntoEditor(_ item: TrackerHitAndRunOverride) {
+    let loaded = HitAndRunOverrideEditorPolicy.loadChoices(
+      from: item.rule,
+      hourPresets: hourPresets,
+      ratioPresets: ratioPresets
+    )
     editingOverrideID = item.id
     overrideHostText = item.trackerHost
     overrideEnabled = item.rule.isEnabled
-    let hours = item.rule.minimumSeedHours ?? 0
-    overrideHoursChoice = hourPresets.contains(hours) ? hours : 72
-    let ratio = item.rule.targetRatio ?? 0
-    overrideRatioChoice =
-      ratioPresets.first(where: { abs($0 - ratio) < 0.001 }) ?? 1.0
+    overrideHoursChoice = loaded.hoursChoice
+    overrideCustomHoursText = loaded.customHoursText
+    overrideRatioChoice = loaded.ratioChoice
+    overrideCustomRatioText = loaded.customRatioText
     overrideConditionMode = item.rule.conditionMode
   }
 
   private func saveTrackerOverride() {
     let normalized = TrackerHitAndRunOverride.normalizeHost(overrideHostText)
-    guard !normalized.isEmpty else { return }
-    let rule = HitAndRunRule(
-      isEnabled: overrideEnabled,
-      minimumSeedHours: overrideEnabled && overrideHoursChoice > 0 ? overrideHoursChoice : nil,
-      targetRatio: overrideEnabled && overrideRatioChoice > 0 ? overrideRatioChoice : nil,
-      conditionMode: overrideConditionMode
-    )
+    guard !normalized.isEmpty,
+      let rule = HitAndRunOverrideEditorPolicy.resolvedRule(
+        isEnabled: overrideEnabled,
+        hoursChoice: overrideHoursChoice,
+        customHoursText: overrideCustomHoursText,
+        ratioChoice: overrideRatioChoice,
+        customRatioText: overrideCustomRatioText,
+        conditionMode: overrideConditionMode
+      )
+    else { return }
     let override = TrackerHitAndRunOverride(
       id: editingOverrideID ?? UUID(),
       trackerHost: normalized,
@@ -2118,7 +2367,9 @@ private struct PTSafetySettingsTab: View {
     overrideHostText = ""
     overrideEnabled = true
     overrideHoursChoice = 120
+    overrideCustomHoursText = "72"
     overrideRatioChoice = 1.0
+    overrideCustomRatioText = "1.00"
     overrideConditionMode = .either
   }
 
@@ -2143,35 +2394,15 @@ private struct PTSafetySettingsTab: View {
   }
 
   private func formatHoursInput(_ hours: Double) -> String {
-    let clamped = min(max(hours, 0), HitAndRunRule.maxSeedHours)
-    if clamped.rounded() == clamped {
-      return String(format: "%.0f", clamped)
-    }
-    return String(format: "%.1f", clamped)
+    HitAndRunOverrideEditorPolicy.formatHoursInput(hours)
   }
 
   private func parseValidHours(_ text: String) -> Double? {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let value = Double(trimmed),
-      value.isFinite,
-      value > 0,
-      value <= HitAndRunRule.maxSeedHours
-    else {
-      return nil
-    }
-    return value
+    HitAndRunOverrideEditorPolicy.parseValidHours(text)
   }
 
   private func parseValidRatio(_ text: String) -> Double? {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let value = Double(trimmed),
-      value.isFinite,
-      value > 0,
-      value <= HitAndRunRule.maxTargetRatio
-    else {
-      return nil
-    }
-    return value
+    HitAndRunOverrideEditorPolicy.parseValidRatio(text)
   }
 
   private func protocolRow(title: String, enabled: Bool) -> some View {
@@ -2576,6 +2807,7 @@ private struct GeneralSettingsTab: View {
     }
     .sheet(item: $settingsFeedbackKind) { kind in
       FeedbackReportSheet(initialKind: kind)
+        .id(kind)
         .environment(appState)
         .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)

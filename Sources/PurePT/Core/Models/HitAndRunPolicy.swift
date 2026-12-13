@@ -385,9 +385,12 @@ struct HitAndRunEvaluation: Equatable, Hashable, Sendable {
       )
     }
     if let requiredRatio, !isRatioMet {
-      let delta = String(format: "%.2f", remainingRatio)
       remainingParts.append(
-        L10n.format("+%@ ratio to reach %@", delta, Formatters.ratio(requiredRatio))
+        L10n.format(
+          "+%@ ratio to reach %@",
+          formattedRemainingRatioDelta,
+          Formatters.ratio(requiredRatio)
+        )
       )
     }
 
@@ -399,12 +402,49 @@ struct HitAndRunEvaluation: Equatable, Hashable, Sendable {
     return L10n.format("Needs %@ (rule: %@).", joined, rule.summaryLabel)
   }
 
+  private var ratioDisplayDecimals: Int {
+    guard let requiredRatio,
+      !isRatioMet,
+      currentRatio.isFinite,
+      currentRatio >= 0
+    else {
+      return 2
+    }
+    if String(format: "%.2f", remainingRatio) != "0.00"
+      && String(format: "%.2f", currentRatio) != Formatters.ratio(requiredRatio)
+    {
+      return 2
+    }
+    if String(format: "%.3f", remainingRatio) != "0.000"
+      && String(format: "%.3f", currentRatio) != String(format: "%.3f", requiredRatio)
+    {
+      return 3
+    }
+    return 4
+  }
+
+  var formattedCurrentRatio: String {
+    guard currentRatio.isFinite, currentRatio >= 0 else {
+      return Formatters.ratio(currentRatio)
+    }
+    let decimals = ratioDisplayDecimals
+    if decimals == 2 {
+      return Formatters.ratio(currentRatio)
+    }
+    return String(format: "%.\(decimals)f", currentRatio)
+  }
+
+  var formattedRemainingRatioDelta: String {
+    let decimals = ratioDisplayDecimals
+    return String(format: "%.\(decimals)f", remainingRatio)
+  }
+
   var tooltipText: String {
     guard let rule = appliedRule else {
       return L10n.string("No H&R rule active for this torrent.")
     }
     let seededText = Formatters.hoursDuration(secondsSeeding)
-    let ratioText = Formatters.ratio(currentRatio)
+    let ratioText = formattedCurrentRatio
     switch status {
     case .notApplicable:
       return L10n.string("No H&R rule active for this torrent.")
@@ -536,36 +576,47 @@ struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
       try c.decodeIfPresent([TrackerHitAndRunOverride].self, forKey: .trackerOverrides) ?? []
   }
 
+  private func bestOverride(
+    for host: String,
+    in validOverrides: [TrackerHitAndRunOverride]
+  ) -> TrackerHitAndRunOverride? {
+    if let exact = validOverrides.first(where: { $0.trackerHost == host }) {
+      return exact
+    }
+    guard !TrackerHitAndRunOverride.isIPLiteral(host) else {
+      return nil
+    }
+    var bestSuffixMatch: (override: TrackerHitAndRunOverride, length: Int)?
+    for item in validOverrides {
+      let overrideHost = item.trackerHost
+      // Require multi-label non-IP domain (e.g. "example.org") to prevent TLD or IP suffix hits.
+      guard overrideHost.contains("."),
+        !TrackerHitAndRunOverride.isIPLiteral(overrideHost)
+      else {
+        continue
+      }
+      if host.hasSuffix(".\(overrideHost)") {
+        if bestSuffixMatch == nil || overrideHost.count > (bestSuffixMatch?.length ?? 0) {
+          bestSuffixMatch = (item, overrideHost.count)
+        }
+      }
+    }
+    return bestSuffixMatch?.override
+  }
+
   func matchedOverride(for hosts: [String]) -> TrackerHitAndRunOverride? {
     guard !hosts.isEmpty, !trackerOverrides.isEmpty else { return nil }
 
     let validOverrides = trackerOverrides.filter { !$0.trackerHost.isEmpty }
     guard !validOverrides.isEmpty else { return nil }
 
-    for host in hosts {
-      if let exact = validOverrides.first(where: { $0.trackerHost == host }) {
-        return exact
+    for (index, host) in hosts.enumerated() {
+      guard let match = bestOverride(for: host, in: validOverrides) else { continue }
+      if index == 0 || match.rule.hasActiveTargets {
+        return match
       }
     }
-
-    var bestSuffixMatch: (override: TrackerHitAndRunOverride, length: Int)?
-    for host in hosts where !TrackerHitAndRunOverride.isIPLiteral(host) {
-      for item in validOverrides {
-        let overrideHost = item.trackerHost
-        // Require multi-label non-IP domain (e.g. "example.org") to prevent TLD or IP suffix hits.
-        guard overrideHost.contains("."),
-          !TrackerHitAndRunOverride.isIPLiteral(overrideHost)
-        else {
-          continue
-        }
-        if host.hasSuffix(".\(overrideHost)") {
-          if bestSuffixMatch == nil || overrideHost.count > (bestSuffixMatch?.length ?? 0) {
-            bestSuffixMatch = (item, overrideHost.count)
-          }
-        }
-      }
-    }
-    return bestSuffixMatch?.override
+    return nil
   }
 
   func evaluate(for torrent: Torrent) -> HitAndRunEvaluation {
