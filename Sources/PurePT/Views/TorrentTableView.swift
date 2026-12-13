@@ -69,6 +69,27 @@ enum TorrentTableCellPresentation {
   }
 }
 
+private struct TorrentTableCellContainer<Content: View>: View {
+  let hasVisibleError: Bool
+  let selectionState: TorrentRowSelectionState
+  let alignment: Alignment
+  @ViewBuilder let content: (_ isErrorTinted: Bool, _ isSelected: Bool) -> Content
+
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    let isSelected = selectionState.isSelected
+    let isErrorTinted = hasVisibleError && !isSelected
+    content(isErrorTinted, isSelected)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+      .padding(.horizontal, 4)
+      .background(
+        RoundedRectangle(cornerRadius: 4, style: .continuous)
+          .fill(isErrorTinted ? ThemePalette.tableErrorRowFill(for: colorScheme) : Color.clear)
+      )
+  }
+}
+
 /// High-density native macOS columnar table view for 500–2,000+ torrents.
 struct TorrentTableView<MenuContent: View>: View {
   @Environment(AppState.self) private var appState
@@ -77,7 +98,7 @@ struct TorrentTableView<MenuContent: View>: View {
 
   var body: some View {
     @Bindable var state = appState
-    let referenceNow = appState.lastUpdatedAt ?? Date()
+    let referenceNow = appState.relativeDateReferenceMinute
 
     ScrollViewReader { proxy in
       Table(
@@ -89,8 +110,8 @@ struct TorrentTableView<MenuContent: View>: View {
         // Split 11 columns across two Group blocks to satisfy TableColumnBuilder's 10-child limit.
         Group {
           TableColumn("Name", sortUsing: TorrentSortComparator(column: .name)) { torrent in
-            cellContainer(for: torrent, alignment: .leading) {
-              nameCell(for: torrent)
+            cellContainer(for: torrent, alignment: .leading) { isErrorTinted, _ in
+              nameCell(for: torrent, isErrorTinted: isErrorTinted)
             }
             .help(TorrentTableCellPresentation.errorTooltip(for: torrent) ?? torrent.name)
           }
@@ -98,10 +119,10 @@ struct TorrentTableView<MenuContent: View>: View {
           .customizationID("name")
 
           TableColumn("Size", sortUsing: TorrentSortComparator(column: .size)) { torrent in
-            cellContainer(for: torrent, alignment: .trailing) {
+            cellContainer(for: torrent, alignment: .trailing) { isErrorTinted, _ in
               Text(Formatters.compactBytes(torrent.effectiveTotalBytes))
                 .font(.system(size: 12).monospacedDigit())
-                .foregroundStyle(isErrorTinted(torrent) ? .red : .secondary)
+                .foregroundStyle(isErrorTinted ? .red : .secondary)
                 .lineLimit(1)
             }
             .help(Formatters.bytes(torrent.effectiveTotalBytes))
@@ -110,16 +131,16 @@ struct TorrentTableView<MenuContent: View>: View {
           .customizationID("size")
 
           TableColumn("Progress", sortUsing: TorrentSortComparator(column: .progress)) { torrent in
-            cellContainer(for: torrent, alignment: .trailing) {
-              progressCell(for: torrent)
+            cellContainer(for: torrent, alignment: .trailing) { isErrorTinted, _ in
+              progressCell(for: torrent, isErrorTinted: isErrorTinted)
             }
           }
           .width(min: 92, ideal: 114, max: 160)
           .customizationID("progress")
 
           TableColumn("Status", sortUsing: TorrentSortComparator(column: .status)) { torrent in
-            cellContainer(for: torrent, alignment: .leading) {
-              statusCell(for: torrent)
+            cellContainer(for: torrent, alignment: .leading) { isErrorTinted, _ in
+              statusCell(for: torrent, isErrorTinted: isErrorTinted)
             }
             .help(
               TorrentTableCellPresentation.errorTooltip(for: torrent)
@@ -131,13 +152,19 @@ struct TorrentTableView<MenuContent: View>: View {
 
           TableColumn("Down Speed", sortUsing: TorrentSortComparator(column: .downloadSpeed)) {
             torrent in
-            cellContainer(for: torrent, alignment: .trailing) {
+            cellContainer(for: torrent, alignment: .trailing) { isErrorTinted, isSelected in
               Text(TorrentTableCellPresentation.speedLabel(for: torrent.rateDownload))
                 .font(
                   .system(size: 12, weight: torrent.rateDownload > 0 ? .medium : .regular)
                     .monospacedDigit()
                 )
-                .foregroundStyle(downSpeedColor(for: torrent))
+                .foregroundStyle(
+                  downSpeedColor(
+                    for: torrent,
+                    isErrorTinted: isErrorTinted,
+                    isSelected: isSelected
+                  )
+                )
                 .lineLimit(1)
             }
           }
@@ -146,13 +173,19 @@ struct TorrentTableView<MenuContent: View>: View {
 
           TableColumn("Up Speed", sortUsing: TorrentSortComparator(column: .uploadSpeed)) {
             torrent in
-            cellContainer(for: torrent, alignment: .trailing) {
+            cellContainer(for: torrent, alignment: .trailing) { isErrorTinted, isSelected in
               Text(TorrentTableCellPresentation.speedLabel(for: torrent.rateUpload))
                 .font(
                   .system(size: 12, weight: torrent.rateUpload > 0 ? .medium : .regular)
                     .monospacedDigit()
                 )
-                .foregroundStyle(upSpeedColor(for: torrent))
+                .foregroundStyle(
+                  upSpeedColor(
+                    for: torrent,
+                    isErrorTinted: isErrorTinted,
+                    isSelected: isSelected
+                  )
+                )
                 .lineLimit(1)
             }
           }
@@ -162,10 +195,16 @@ struct TorrentTableView<MenuContent: View>: View {
 
         Group {
           TableColumn("Ratio", sortUsing: TorrentSortComparator(column: .ratio)) { torrent in
-            cellContainer(for: torrent, alignment: .trailing) {
+            cellContainer(for: torrent, alignment: .trailing) { isErrorTinted, isSelected in
               Text(Formatters.ratio(torrent.uploadRatio))
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
-                .foregroundStyle(ratioColor(for: torrent))
+                .foregroundStyle(
+                  ratioColor(
+                    for: torrent,
+                    isErrorTinted: isErrorTinted,
+                    isSelected: isSelected
+                  )
+                )
                 .lineLimit(1)
             }
           }
@@ -173,12 +212,12 @@ struct TorrentTableView<MenuContent: View>: View {
           .customizationID("ratio")
 
           TableColumn("Uploaded", sortUsing: TorrentSortComparator(column: .uploaded)) { torrent in
-            cellContainer(for: torrent, alignment: .trailing) {
+            cellContainer(for: torrent, alignment: .trailing) { isErrorTinted, _ in
               Text(
                 torrent.uploadedEver > 0 ? Formatters.compactBytes(torrent.uploadedEver) : "—"
               )
               .font(.system(size: 12).monospacedDigit())
-              .foregroundStyle(isErrorTinted(torrent) ? .red : .secondary)
+              .foregroundStyle(isErrorTinted ? .red : .secondary)
               .lineLimit(1)
             }
           }
@@ -186,10 +225,10 @@ struct TorrentTableView<MenuContent: View>: View {
           .customizationID("uploaded")
 
           TableColumn("Peers", sortUsing: TorrentSortComparator(column: .peers)) { torrent in
-            cellContainer(for: torrent, alignment: .trailing) {
+            cellContainer(for: torrent, alignment: .trailing) { isErrorTinted, _ in
               Text(TorrentTableCellPresentation.peersLabel(for: torrent))
                 .font(.system(size: 12).monospacedDigit())
-                .foregroundStyle(isErrorTinted(torrent) ? .red : .secondary)
+                .foregroundStyle(isErrorTinted ? .red : .secondary)
                 .lineLimit(1)
             }
             .help(TorrentTableCellPresentation.peersTooltip(for: torrent))
@@ -198,20 +237,20 @@ struct TorrentTableView<MenuContent: View>: View {
           .customizationID("peers")
 
           TableColumn("Tracker", sortUsing: TorrentSortComparator(column: .tracker)) { torrent in
-            cellContainer(for: torrent, alignment: .leading) {
+            cellContainer(for: torrent, alignment: .leading) { isErrorTinted, _ in
               if let host = torrent.primaryTrackerHost {
                 HStack(spacing: 5) {
                   TrackerMonogramBadge(host: host, size: 14)
                   Text(host)
                     .font(.system(size: 12))
-                    .foregroundStyle(isErrorTinted(torrent) ? .red : .secondary)
+                    .foregroundStyle(isErrorTinted ? .red : .secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 }
               } else {
                 Text("—")
                   .font(.system(size: 12))
-                  .foregroundStyle(isErrorTinted(torrent) ? .red : .secondary)
+                  .foregroundStyle(isErrorTinted ? .red : .secondary)
                   .lineLimit(1)
               }
             }
@@ -225,10 +264,10 @@ struct TorrentTableView<MenuContent: View>: View {
           .customizationID("tracker")
 
           TableColumn("Added", sortUsing: TorrentSortComparator(column: .addedDate)) { torrent in
-            cellContainer(for: torrent, alignment: .trailing) {
+            cellContainer(for: torrent, alignment: .trailing) { isErrorTinted, _ in
               Text(Formatters.compactRelativeDate(torrent.addedDate, now: referenceNow))
                 .font(.system(size: 12).monospacedDigit())
-                .foregroundStyle(isErrorTinted(torrent) ? .red : .secondary)
+                .foregroundStyle(isErrorTinted ? .red : .secondary)
                 .lineLimit(1)
             }
             .help(Formatters.absoluteDate(torrent.addedDate))
@@ -293,28 +332,21 @@ struct TorrentTableView<MenuContent: View>: View {
     )
   }
 
-  private func isErrorTinted(_ torrent: Torrent) -> Bool {
-    TorrentTableCellPresentation.hasVisibleError(torrent)
-      && !appState.selectedTorrentIDs.contains(torrent.id)
-  }
-
   @ViewBuilder
   private func cellContainer<Content: View>(
     for torrent: Torrent,
     alignment: Alignment,
-    @ViewBuilder content: () -> Content
+    @ViewBuilder content: @escaping (_ isErrorTinted: Bool, _ isSelected: Bool) -> Content
   ) -> some View {
-    let highlightError = isErrorTinted(torrent)
-    content()
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
-      .padding(.horizontal, 4)
-      .background(
-        RoundedRectangle(cornerRadius: 4, style: .continuous)
-          .fill(highlightError ? ThemePalette.tableErrorRowFill(for: colorScheme) : Color.clear)
-      )
+    TorrentTableCellContainer(
+      hasVisibleError: TorrentTableCellPresentation.hasVisibleError(torrent),
+      selectionState: appState.rowSelectionState(for: torrent.id),
+      alignment: alignment,
+      content: content
+    )
   }
 
-  private func nameCell(for torrent: Torrent) -> some View {
+  private func nameCell(for torrent: Torrent, isErrorTinted: Bool) -> some View {
     let hasError = TorrentTableCellPresentation.hasVisibleError(torrent)
     let isProtected = appState.hitAndRunEvaluation(for: torrent).isProtected
 
@@ -333,7 +365,7 @@ struct TorrentTableView<MenuContent: View>: View {
 
       Text(torrent.name)
         .font(.system(size: 12.5, weight: .medium))
-        .foregroundStyle(isErrorTinted(torrent) ? Color.red : Color.primary)
+        .foregroundStyle(isErrorTinted ? Color.red : Color.primary)
         .lineLimit(1)
         .truncationMode(.middle)
 
@@ -363,26 +395,29 @@ struct TorrentTableView<MenuContent: View>: View {
     }
   }
 
-  private func progressCell(for torrent: Torrent) -> some View {
+  private func progressCell(for torrent: Torrent, isErrorTinted: Bool) -> some View {
     let tint = TorrentTableCellPresentation.statusTint(for: torrent)
     let progress = torrent.displayedProgress
+    let trackWidth: CGFloat = 44
+    let fillWidth = min(
+      trackWidth,
+      max(progress > 0 ? 3 : 0, trackWidth * progress)
+    )
 
     return HStack(spacing: 6) {
-      GeometryReader { geo in
-        ZStack(alignment: .leading) {
-          Capsule()
-            .fill(ThemePalette.subtleTrackFill(for: colorScheme))
-          Capsule()
-            .fill(tint)
-            .frame(width: max(progress > 0 ? 3 : 0, geo.size.width * progress))
-        }
+      ZStack(alignment: .leading) {
+        Capsule()
+          .fill(ThemePalette.subtleTrackFill(for: colorScheme))
+        Capsule()
+          .fill(tint)
+          .frame(width: fillWidth)
       }
-      .frame(width: 44, height: 4)
+      .frame(width: trackWidth, height: 4)
       .accessibilityHidden(true)
 
       Text(Formatters.percent(progress))
         .font(.system(size: 11.5).monospacedDigit())
-        .foregroundStyle(isErrorTinted(torrent) ? .red : .secondary)
+        .foregroundStyle(isErrorTinted ? .red : .secondary)
         .frame(minWidth: 40, alignment: .trailing)
     }
     .accessibilityElement(children: .ignore)
@@ -390,7 +425,7 @@ struct TorrentTableView<MenuContent: View>: View {
     .accessibilityValue(AccessibilityFormatter.progressValue(percentDone: progress))
   }
 
-  private func statusCell(for torrent: Torrent) -> some View {
+  private func statusCell(for torrent: Torrent, isErrorTinted: Bool) -> some View {
     let tint = TorrentTableCellPresentation.statusTint(for: torrent)
     return HStack(spacing: 5) {
       Circle()
@@ -400,26 +435,38 @@ struct TorrentTableView<MenuContent: View>: View {
 
       Text(TorrentTableCellPresentation.statusLabel(for: torrent))
         .font(.system(size: 12))
-        .foregroundStyle(isErrorTinted(torrent) ? Color.red : Color.primary)
+        .foregroundStyle(isErrorTinted ? Color.red : Color.primary)
         .lineLimit(1)
     }
   }
 
-  private func downSpeedColor(for torrent: Torrent) -> Color {
-    if isErrorTinted(torrent) { return .red }
-    if appState.selectedTorrentIDs.contains(torrent.id) { return .primary }
+  private func downSpeedColor(
+    for torrent: Torrent,
+    isErrorTinted: Bool,
+    isSelected: Bool
+  ) -> Color {
+    if isErrorTinted { return .red }
+    if isSelected { return .primary }
     return torrent.rateDownload > 0 ? .blue : .secondary
   }
 
-  private func upSpeedColor(for torrent: Torrent) -> Color {
-    if isErrorTinted(torrent) { return .red }
-    if appState.selectedTorrentIDs.contains(torrent.id) { return .primary }
+  private func upSpeedColor(
+    for torrent: Torrent,
+    isErrorTinted: Bool,
+    isSelected: Bool
+  ) -> Color {
+    if isErrorTinted { return .red }
+    if isSelected { return .primary }
     return torrent.rateUpload > 0 ? .green : .secondary
   }
 
-  private func ratioColor(for torrent: Torrent) -> Color {
-    if isErrorTinted(torrent) { return .red }
-    if appState.selectedTorrentIDs.contains(torrent.id) { return .primary }
+  private func ratioColor(
+    for torrent: Torrent,
+    isErrorTinted: Bool,
+    isSelected: Bool
+  ) -> Color {
+    if isErrorTinted { return .red }
+    if isSelected { return .primary }
     if torrent.uploadRatio >= 1.0 || torrent.uploadRatio == -2 {
       return .green
     }

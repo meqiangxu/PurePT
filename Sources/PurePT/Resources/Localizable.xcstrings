@@ -5968,6 +5968,23 @@
         }
       }
     },
+    "Failed to encode RPC request: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to encode RPC request: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编码 RPC 请求失败：%@"
+          }
+        }
+      }
+    },
     "Failed to parse RPC response: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -9827,6 +9844,23 @@
         }
       }
     },
+    "Parsing .torrent file...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parsing .torrent file..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在解析 .torrent 文件..."
+          }
+        }
+      }
+    },
     "Pause All": {
       "extractionState": "manual",
       "localizations": {
@@ -13172,6 +13206,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "服务器设置"
+          }
+        }
+      }
+    },
+    "Server profile changed while the RPC request was in flight.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server profile changed while the RPC request was in flight."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RPC 请求执行期间服务器配置已切换。"
           }
         }
       }

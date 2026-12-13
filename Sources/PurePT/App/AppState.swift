@@ -274,6 +274,45 @@ struct AppLaunchConfiguration: Equatable, Sendable {
 
 @Observable
 @MainActor
+final class TorrentRowSelectionState {
+  var isSelected: Bool
+
+  init(isSelected: Bool = false) {
+    self.isSelected = isSelected
+  }
+}
+
+@MainActor
+final class TorrentSelectionObservationStore {
+  private var states: [Int: TorrentRowSelectionState] = [:]
+  private var selectedIDs: Set<Int> = []
+
+  func state(for torrentID: Int) -> TorrentRowSelectionState {
+    if let existing = states[torrentID] {
+      return existing
+    }
+    let created = TorrentRowSelectionState(isSelected: selectedIDs.contains(torrentID))
+    states[torrentID] = created
+    return created
+  }
+
+  func updateSelection(oldValue: Set<Int>, newValue: Set<Int>) {
+    selectedIDs = newValue
+    let changed = oldValue.symmetricDifference(newValue)
+    for id in changed {
+      states[id]?.isSelected = newValue.contains(id)
+    }
+  }
+
+  func prune(validIDs: Set<Int>) {
+    selectedIDs = selectedIDs.intersection(validIDs)
+    guard !states.isEmpty else { return }
+    states = states.filter { validIDs.contains($0.key) }
+  }
+}
+
+@Observable
+@MainActor
 final class AppState {
   // MARK: - Persisted Settings
   var profiles: [ServerProfile] {
@@ -404,6 +443,7 @@ final class AppState {
       if !suppressTorrentsDidSetRebuild {
         rebuildTorrentIndexesAndDerivedCaches()
       }
+      selectionObservationStore.prune(validIDs: Set(torrents.map(\.id)))
     }
   }
   var sessionStats: SessionStats?
@@ -423,6 +463,7 @@ final class AppState {
   var isRefreshing: Bool = false
   private(set) var pendingActionTorrentIDs: Set<Int> = []
   var lastUpdatedAt: Date?
+  private(set) var relativeDateReferenceMinute: Date = AppState.quantizedMinuteDate(Date())
   var globalThroughputHistory = ThroughputRingBuffer()
   var inspectedTorrentThroughputHistory = ThroughputRingBuffer()
   private(set) var inspectedTorrentHistoryID: Int?
@@ -467,9 +508,22 @@ final class AppState {
       }
     }
   }
+  @ObservationIgnored
+  let selectionObservationStore = TorrentSelectionObservationStore()
+
+  func rowSelectionState(for torrentID: Int) -> TorrentRowSelectionState {
+    selectionObservationStore.state(for: torrentID)
+  }
+
+  static func quantizedMinuteDate(_ date: Date) -> Date {
+    let seconds = floor(date.timeIntervalSince1970 / 60.0) * 60.0
+    return Date(timeIntervalSince1970: seconds)
+  }
+
   var selectedTorrentIDs: Set<Int> = [] {
     didSet {
       cachedSelectedTorrents = nil
+      selectionObservationStore.updateSelection(oldValue: oldValue, newValue: selectedTorrentIDs)
       let oldSingleID = oldValue.count == 1 ? oldValue.first : nil
       let newSingleID = selectedTorrentIDs.count == 1 ? selectedTorrentIDs.first : nil
       if oldSingleID != newSingleID {
@@ -638,6 +692,8 @@ final class AppState {
   var selectedSettingsTab: SettingsTab = .servers
   var actionNotice: ActionNotice?
   var isAppActive: Bool = true
+  var isMenuBarPopoverVisible: Bool = false
+  var isWindowOccluded: Bool = false
 
   // MARK: - Private Infrastructure
   static let fullResyncIntervalTicks: Int = 20
@@ -917,6 +973,7 @@ final class AppState {
     }
     syncAppearance()
     syncLanguage(syncAppleLanguages: languageMode != .system)
+    relativeDateReferenceMinute = Self.quantizedMinuteDate(nowProvider())
 
     if autoStartPolling {
       installApplicationLifecycleObservers()
@@ -1498,6 +1555,35 @@ final class AppState {
 
   // MARK: - Polling Lifecycle
 
+  var isUIOccluded: Bool {
+    !isMenuBarPopoverVisible && (!isAppActive || isWindowOccluded)
+  }
+
+  var isPollingIdle: Bool {
+    torrents.allSatisfy { torrent in
+      torrent.rateDownload == 0
+        && torrent.rateUpload == 0
+        && torrent.status != .download
+        && torrent.status != .check
+    }
+  }
+
+  var effectivePollingDelay: TimeInterval {
+    pollingBackoff.nextDelay(
+      baseInterval: pollingInterval,
+      isOccluded: isUIOccluded,
+      isIdle: isPollingIdle
+    )
+  }
+
+  func setMenuBarPopoverVisible(_ visible: Bool) {
+    let wasOccluded = isUIOccluded
+    isMenuBarPopoverVisible = visible
+    if visible && wasOccluded {
+      refreshNow()
+    }
+  }
+
   func startPolling(initialManualRefresh: Bool = false) {
     pollingTask?.cancel()
     pollingTask = Task { [weak self] in
@@ -1509,7 +1595,7 @@ final class AppState {
       )
 
       while !Task.isCancelled {
-        let sleepDuration = self.pollingBackoff.nextDelay(baseInterval: self.pollingInterval)
+        let sleepDuration = self.effectivePollingDelay
         try? await Task.sleep(nanoseconds: UInt64(sleepDuration * 1_000_000_000))
         if Task.isCancelled { break }
         if self.pausePollingInBackground && !self.isAppActive {
@@ -1667,6 +1753,10 @@ final class AppState {
         || abs(now.timeIntervalSince(lastUpdatedAt ?? .distantPast)) >= 60
       {
         lastUpdatedAt = now
+      }
+      let quantizedMinute = Self.quantizedMinuteDate(now)
+      if quantizedMinute != relativeDateReferenceMinute {
+        relativeDateReferenceMinute = quantizedMinute
       }
       pollTickCount += 1
       notificationTracker.recordConnected()
@@ -3795,7 +3885,8 @@ final class AppState {
         return true
       case .httpError(let statusCode, _):
         return statusCode == 408 || statusCode == 409 || statusCode == 429 || statusCode >= 500
-      case .invalidURL, .invalidArgument, .unauthorized, .forbidden, .rpcError, .decodingError:
+      case .invalidURL, .invalidArgument, .unauthorized, .forbidden, .rpcError, .encodingError,
+        .decodingError, .profileChanged:
         return false
       }
     }
@@ -3907,8 +3998,8 @@ final class AppState {
     LocalFilePathResolver.resolveTorrentRoot(torrent: torrent, profile: selectedProfile)
   }
 
-  func openLocalFileWithDefaultApp(_ fileURL: URL) {
-    if case .failure(let error) = localFileOpener.openWithDefaultApp(fileURL) {
+  func openLocalFileWithDefaultApp(_ fileURL: URL) async {
+    if case .failure(let error) = await localFileOpener.openWithDefaultApp(fileURL) {
       showNotice(error.localizedDescription, style: .error)
     }
   }
@@ -3919,13 +4010,37 @@ final class AppState {
     }
   }
 
-  func revealLocalURLInFinder(_ url: URL) {
-    if case .failure(let error) = localFileOpener.revealInFinder(url) {
+  func revealLocalURLInFinder(_ url: URL) async {
+    if case .failure(let error) = await localFileOpener.revealInFinder(url) {
       showNotice(error.localizedDescription, style: .warning)
     }
   }
 
-  func revealTorrentInFinder(_ torrent: Torrent) {
+  func openTorrentRootWithDefaultApp(_ url: URL) async {
+    let path = url.path
+    let probe = await Task.detached(priority: .userInitiated) { () -> (exists: Bool, isDir: Bool) in
+      var isDir: ObjCBool = false
+      let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+      return (exists, isDir.boolValue)
+    }.value
+
+    guard probe.exists else {
+      let message =
+        LocalFileOpenError.fileNotFound(url.lastPathComponent).errorDescription
+        ?? L10n.string(
+          "Local path is not accessible. Check that the folder or remote mount is available."
+        )
+      showNotice(message, style: .warning)
+      return
+    }
+    if probe.isDir {
+      await revealLocalURLInFinder(url)
+    } else {
+      await openLocalFileWithDefaultApp(url)
+    }
+  }
+
+  func revealTorrentInFinder(_ torrent: Torrent) async {
     guard let location = resolveTorrentRootLocation(for: torrent) else {
       showNotice(
         L10n.string(
@@ -3936,15 +4051,20 @@ final class AppState {
       return
     }
 
-    if let targetURL = location.targetURL,
-      FileManager.default.fileExists(atPath: targetURL.path)
-    {
-      revealLocalURLInFinder(targetURL)
-      return
-    }
+    let targetPath = location.targetURL?.path
+    let basePath = location.baseDirectory.path
+    let resolvedTarget: URL? = await Task.detached(priority: .userInitiated) {
+      if let targetPath, FileManager.default.fileExists(atPath: targetPath) {
+        return URL(fileURLWithPath: targetPath)
+      }
+      if FileManager.default.fileExists(atPath: basePath) {
+        return URL(fileURLWithPath: basePath)
+      }
+      return nil
+    }.value
 
-    if FileManager.default.fileExists(atPath: location.baseDirectory.path) {
-      revealLocalURLInFinder(location.baseDirectory)
+    if let resolvedTarget {
+      await revealLocalURLInFinder(resolvedTarget)
       return
     }
 
@@ -4741,11 +4861,14 @@ final class AppState {
       Task { @MainActor [weak self] in
         guard let self else { return }
         let wasInactive = !self.isAppActive
+        let wasOccluded = self.isUIOccluded
         self.isAppActive = true
         if wasInactive {
           self.clearExpiredRemindLaterIfNeeded()
           if self.pausePollingInBackground {
             await self.refresh(forceSessionFetch: false)
+          } else if wasOccluded && !self.isUIOccluded && self.pollingTask != nil {
+            self.refreshNow()
           }
           if self.hasAttemptedLaunchUpdateCheck {
             await self.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: false)
@@ -4762,7 +4885,58 @@ final class AppState {
         self?.isAppActive = false
       }
     }
-    activeObservers = [becomeActive, resignActive]
+    let didHide = center.addObserver(
+      forName: NSApplication.didHideNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.isWindowOccluded = true
+      }
+    }
+    let didUnhide = center.addObserver(
+      forName: NSApplication.didUnhideNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.updateWindowOcclusionState(triggerRefreshIfVisible: true)
+      }
+    }
+    let occlusionChanged = center.addObserver(
+      forName: NSWindow.didChangeOcclusionStateNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.updateWindowOcclusionState(triggerRefreshIfVisible: true)
+      }
+    }
+    let windowClosed = center.addObserver(
+      forName: NSWindow.willCloseNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.updateWindowOcclusionState(triggerRefreshIfVisible: false)
+      }
+    }
+    activeObservers = [
+      becomeActive, resignActive, didHide, didUnhide, occlusionChanged, windowClosed,
+    ]
+  }
+
+  private func updateWindowOcclusionState(triggerRefreshIfVisible: Bool) {
+    guard let app = NSApp else { return }
+    let wasOccluded = isUIOccluded
+    let userWindows = app.windows.filter { $0.level == .normal && $0.canBecomeMain }
+    let allOccluded = userWindows.allSatisfy { window in
+      !window.isVisible || !window.occlusionState.contains(.visible)
+    }
+    isWindowOccluded = allOccluded
+    if triggerRefreshIfVisible && wasOccluded && !isUIOccluded && pollingTask != nil {
+      refreshNow()
+    }
   }
 
   private func recordThroughputSample(at timestamp: Date) {
