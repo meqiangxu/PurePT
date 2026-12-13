@@ -1054,4 +1054,162 @@ struct PreAddWatchAndNotificationTests {
     )
     #expect(reloaded.notificationSettings == appState.notificationSettings)
   }
+
+  @Test(
+    "WatchFolder autoAdd holds torrents when PT Safe Mode verification fails and flushes once safe")
+  @MainActor
+  func testWatchFolderAutoAddHoldsUntilPTSafeVerified() async throws {
+    let (defaults, suite) = try Self.makeUserDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "purept-watch-ptsafe-\(UUID().uuidString)",
+      isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let file1 = tempDir.appendingPathComponent("private-release.torrent")
+    try Self.makeSingleFileTorrentData(name: "Private.Release.mkv").write(to: file1)
+
+    // Mode 0: unsafe daemon refusing to disable DHT/LPD.
+    // Mode 1: session-set RPC throws error.
+    // Mode 2: daemon reports PT safe.
+    let modeBox = PollPhaseBox()
+    modeBox.phase = 0
+
+    let transport = Issue5MockRPCTransport { request, _ in
+      let body = try Self.decodeRequestBody(request)
+      let method = body["method"] as? String ?? ""
+      let mode = modeBox.phase
+
+      switch method {
+      case "session-get":
+        let dht = mode < 2 ? "true" : "false"
+        let lpd = mode < 2 ? "true" : "false"
+        let json = """
+          {
+            "result": "success",
+            "arguments": {
+              "version": "4.0.6",
+              "rpc-version": 17,
+              "download-dir": "/Volumes/PT/Downloads",
+              "dht-enabled": \(dht),
+              "pex-enabled": false,
+              "lpd-enabled": \(lpd),
+              "peer-port": 51413
+            }
+          }
+          """
+        return (Data(json.utf8), try Self.makeHTTPResponse())
+      case "session-set":
+        if mode == 1 {
+          throw URLError(.cannotConnectToHost)
+        }
+        return (Data(#"{"result":"success","arguments":{}}"#.utf8), try Self.makeHTTPResponse())
+      case "session-stats":
+        return (Self.makeStatsJSON(), try Self.makeHTTPResponse())
+      case "torrent-get":
+        return (
+          Data(#"{"result":"success","arguments":{"torrents":[]}}"#.utf8),
+          try Self.makeHTTPResponse()
+        )
+      case "torrent-add":
+        return (
+          Data(
+            """
+            {
+              "result": "success",
+              "arguments": {
+                "torrent-added": {
+                  "id": 88,
+                  "name": "Private.Release.mkv",
+                  "hashString": "abc888"
+                }
+              }
+            }
+            """.utf8
+          ),
+          try Self.makeHTTPResponse()
+        )
+      default:
+        return (Data(#"{"result":"success","arguments":{}}"#.utf8), try Self.makeHTTPResponse())
+      }
+    }
+
+    let trashed = RecordedTrashedFiles()
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      notificationDeliverer: MockNotificationDeliverer(),
+      trashFileHandler: { url in
+        trashed.record(url)
+        try FileManager.default.removeItem(at: url)
+      }
+    )
+    defer { appState.stopWatchFolderMonitor() }
+
+    appState.ptSafeModeEnabled = true
+    appState.watchFolderSettings = WatchFolderSettings(
+      isEnabled: true,
+      folderPath: tempDir.path,
+      importMode: .autoAdd,
+      autoAddDownloadDir: "/Volumes/PT/Auto",
+      autoAddPaused: false,
+      moveToTrashAfterImport: true
+    )
+
+    // 1. Direct discovery while connected with unsafe daemon that refuses enforcement:
+    //    torrent must be held pending (no torrent-add, file stays on disk).
+    appState.connectionState = .connected
+    await appState.handleWatchFolderDiscovered([file1])
+    #expect(
+      !transport.requests.contains {
+        (try? Self.decodeRequestBody($0)["method"] as? String) == "torrent-add"
+      })
+    #expect(trashed.all.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: file1.path))
+
+    // 2. Refresh when daemon still refuses PT Safe Mode: held torrent must NOT be added.
+    await appState.refresh(forceSessionFetch: true)
+    #expect(
+      !transport.requests.contains {
+        (try? Self.decodeRequestBody($0)["method"] as? String) == "torrent-add"
+      })
+    #expect(FileManager.default.fileExists(atPath: file1.path))
+
+    // 3. Refresh when session-set fails with RPC error: held torrent must NOT be added.
+    modeBox.phase = 1
+    await appState.refresh(forceSessionFetch: true)
+    #expect(
+      !transport.requests.contains {
+        (try? Self.decodeRequestBody($0)["method"] as? String) == "torrent-add"
+      })
+    #expect(FileManager.default.fileExists(atPath: file1.path))
+
+    // 4. Daemon becomes PT-safe: enforcePTSafeModeNow() verifies safety and auto-flushes.
+    modeBox.phase = 2
+    await appState.enforcePTSafeModeNow()
+    #expect(appState.sessionConfig?.isPTSafe == true)
+    #expect(
+      transport.requests.contains {
+        (try? Self.decodeRequestBody($0)["method"] as? String) == "torrent-add"
+      })
+    #expect(trashed.all.map(\.lastPathComponent) == ["private-release.torrent"])
+    #expect(!FileManager.default.fileExists(atPath: file1.path))
+
+    // 5. When ptSafeModeEnabled == false, autoAdd imports even if daemon has DHT/LPD enabled.
+    modeBox.phase = 0
+    appState.ptSafeModeEnabled = false
+    appState.sessionConfig = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: true)
+    let file2 = tempDir.appendingPathComponent("non-pt-release.torrent")
+    try Self.makeSingleFileTorrentData(name: "NonPT.Release.mkv").write(to: file2)
+    await appState.handleWatchFolderDiscovered([file2])
+    #expect(
+      trashed.all.map(\.lastPathComponent) == [
+        "private-release.torrent",
+        "non-pt-release.torrent",
+      ])
+  }
 }

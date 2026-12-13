@@ -187,6 +187,12 @@ struct SessionConfig: Codable, Hashable, Sendable {
   }
 
   private enum SnakeFallbackKeys: String, CodingKey {
+    case rpcVersion = "rpc_version"
+    case downloadDir = "download_dir"
+    case dhtEnabled = "dht_enabled"
+    case pexEnabled = "pex_enabled"
+    case lpdEnabled = "lpd_enabled"
+    case peerPort = "peer_port"
     case speedLimitDownEnabled = "speed_limit_down_enabled"
     case speedLimitDown = "speed_limit_down"
     case speedLimitUpEnabled = "speed_limit_up_enabled"
@@ -256,12 +262,31 @@ struct SessionConfig: Codable, Hashable, Sendable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     let snake = try decoder.container(keyedBy: SnakeFallbackKeys.self)
     version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
-    rpcVersion = try c.decodeIfPresent(Int.self, forKey: .rpcVersion) ?? 0
-    downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? ""
-    dhtEnabled = try c.decodeIfPresent(Bool.self, forKey: .dhtEnabled) ?? false
-    pexEnabled = try c.decodeIfPresent(Bool.self, forKey: .pexEnabled) ?? false
-    lpdEnabled = try c.decodeIfPresent(Bool.self, forKey: .lpdEnabled) ?? false
-    peerPort = try c.decodeIfPresent(Int.self, forKey: .peerPort) ?? 51413
+    rpcVersion =
+      try c.decodeIfPresent(Int.self, forKey: .rpcVersion)
+      ?? snake.decodeIfPresent(Int.self, forKey: .rpcVersion)
+      ?? 0
+    downloadDir =
+      try c.decodeIfPresent(String.self, forKey: .downloadDir)
+      ?? snake.decodeIfPresent(String.self, forKey: .downloadDir)
+      ?? ""
+    // Fail closed if peer-discovery flags are missing so unknown daemon state is never PT-safe.
+    dhtEnabled =
+      try c.decodeIfPresent(Bool.self, forKey: .dhtEnabled)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .dhtEnabled)
+      ?? true
+    pexEnabled =
+      try c.decodeIfPresent(Bool.self, forKey: .pexEnabled)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .pexEnabled)
+      ?? true
+    lpdEnabled =
+      try c.decodeIfPresent(Bool.self, forKey: .lpdEnabled)
+      ?? snake.decodeIfPresent(Bool.self, forKey: .lpdEnabled)
+      ?? true
+    peerPort =
+      try c.decodeIfPresent(Int.self, forKey: .peerPort)
+      ?? snake.decodeIfPresent(Int.self, forKey: .peerPort)
+      ?? 51413
     speedLimitDownEnabled =
       try c.decodeIfPresent(Bool.self, forKey: .speedLimitDownEnabled)
       ?? snake.decodeIfPresent(Bool.self, forKey: .speedLimitDownEnabled)
