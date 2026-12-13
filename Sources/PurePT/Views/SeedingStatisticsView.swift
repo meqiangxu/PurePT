@@ -547,16 +547,19 @@ struct SeedingStatisticsView: View {
         Text(Formatters.bytes(row.seedingFootprintBytes))
           .font(.system(size: 12, weight: .semibold).monospacedDigit())
 
-        GeometryReader { geo in
-          ZStack(alignment: .trailing) {
-            Capsule()
-              .fill(Color.primary.opacity(0.08))
-            Capsule()
-              .fill(Color.teal.opacity(0.75))
-              .frame(width: max(row.seedingShare > 0 ? 4 : 0, geo.size.width * row.seedingShare))
-          }
+        let trackWidth: CGFloat = 96
+        let fillWidth = min(
+          trackWidth,
+          max(row.seedingShare > 0 ? 4 : 0, trackWidth * row.seedingShare)
+        )
+        ZStack(alignment: .trailing) {
+          Capsule()
+            .fill(Color.primary.opacity(0.08))
+          Capsule()
+            .fill(Color.teal.opacity(0.75))
+            .frame(width: fillWidth)
         }
-        .frame(width: 96, height: 4)
+        .frame(width: trackWidth, height: 4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L10n.string("Seeding Share"))
         .accessibilityValue(Formatters.percent(row.seedingShare))

@@ -3,6 +3,104 @@ import Testing
 
 @testable import PurePT
 
+private final class GatedRPCTransport: RPCTransport, @unchecked Sendable {
+  typealias Handler = @Sendable (URLRequest, Int) async throws -> (Data, HTTPURLResponse)
+
+  private let lock = NSLock()
+  private var recordedRequests: [URLRequest] = []
+  private let handler: Handler
+
+  init(handler: @escaping Handler) {
+    self.handler = handler
+  }
+
+  var requests: [URLRequest] {
+    lock.withLock { recordedRequests }
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    let callIndex: Int = lock.withLock {
+      let idx = recordedRequests.count
+      recordedRequests.append(request)
+      return idx
+    }
+    return try await handler(request, callIndex)
+  }
+}
+
+private final class AsyncGate: @unchecked Sendable {
+  private let lock = NSLock()
+  private var entered = false
+  private var entryContinuation: CheckedContinuation<Void, Never>?
+  private var released = false
+  private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+  func waitUntilEntered() async {
+    let alreadyEntered = lock.withLock { entered }
+    if alreadyEntered { return }
+    await withCheckedContinuation { continuation in
+      let shouldResumeImmediately: Bool = lock.withLock {
+        if entered {
+          return true
+        }
+        entryContinuation = continuation
+        return false
+      }
+      if shouldResumeImmediately {
+        continuation.resume()
+      }
+    }
+  }
+
+  func markEnteredAndWaitForRelease() async {
+    let entryToResume: CheckedContinuation<Void, Never>? = lock.withLock {
+      entered = true
+      let cont = entryContinuation
+      entryContinuation = nil
+      return cont
+    }
+    entryToResume?.resume()
+
+    let alreadyReleased = lock.withLock { released }
+    if alreadyReleased { return }
+    await withCheckedContinuation { continuation in
+      let shouldResumeImmediately: Bool = lock.withLock {
+        if released {
+          return true
+        }
+        releaseContinuation = continuation
+        return false
+      }
+      if shouldResumeImmediately {
+        continuation.resume()
+      }
+    }
+  }
+
+  func release() {
+    let contToResume: CheckedContinuation<Void, Never>? = lock.withLock {
+      released = true
+      let cont = releaseContinuation
+      releaseContinuation = nil
+      return cont
+    }
+    contToResume?.resume()
+  }
+}
+
+private final class RecordedStrings: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: [String] = []
+
+  func append(_ value: String) {
+    lock.withLock { storage.append(value) }
+  }
+
+  var values: [String] {
+    lock.withLock { storage }
+  }
+}
+
 private final class MockRPCTransport: RPCTransport, @unchecked Sendable {
   typealias Handler = @Sendable (URLRequest, Int) throws -> (Data, HTTPURLResponse)
 
@@ -899,5 +997,393 @@ struct TransmissionRPCClientTests {
     #expect(SessionConfig(rpcVersion: 16).supportsLabels)
     #expect(SessionConfig(rpcVersion: 17).supportsLabels)
     #expect(SessionConfig(rpcVersion: 0).supportsLabels)
+  }
+
+  @Test("409 retry does not leak Basic Auth credentials or session ID across profile switch")
+  func test409ProfileSwitchIsolatesBasicAuthAndSessionID() async throws {
+    let serverA = ServerProfile(
+      name: "Server A",
+      host: "192.168.1.10",
+      port: 9091,
+      username: "",
+      password: ""
+    )
+    let serverB = ServerProfile(
+      name: "Server B",
+      host: "remote.example.com",
+      port: 9443,
+      useHTTPS: true,
+      username: "alice",
+      password: "top-secret-password"
+    )
+    let expectedServerBAuth =
+      "Basic " + Data("alice:top-secret-password".utf8).base64EncodedString()
+    let sessionJSON = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "version": "4.0.6",
+          "rpc-version": 17,
+          "download-dir": "/downloads",
+          "dht-enabled": false,
+          "pex-enabled": false,
+          "lpd-enabled": false,
+          "peer-port": 51413
+        }
+      }
+      """.utf8
+    )
+
+    let serverAGate = AsyncGate()
+    let rotatedTokens = RecordedStrings()
+
+    let transport = GatedRPCTransport { request, callIndex in
+      if callIndex == 0 {
+        await serverAGate.markEnteredAndWaitForRelease()
+        return (
+          Data(),
+          try Self.makeHTTPResponse(
+            statusCode: 409,
+            headers: ["X-Transmission-Session-Id": "server-a-session-token"]
+          )
+        )
+      }
+      if callIndex == 1 {
+        return (
+          Data(),
+          try Self.makeHTTPResponse(
+            statusCode: 409,
+            headers: ["X-Transmission-Session-Id": "server-b-session-token"]
+          )
+        )
+      }
+      return (sessionJSON, try Self.makeHTTPResponse(statusCode: 200))
+    }
+
+    let client = TransmissionRPCClient(
+      profile: serverA,
+      transport: transport,
+      onSessionIDRotated: { rotatedTokens.append($0) }
+    )
+
+    let inFlightTask = Task {
+      try await client.getSession()
+    }
+
+    await serverAGate.waitUntilEntered()
+    await client.updateProfile(serverB)
+    serverAGate.release()
+
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      _ = try await inFlightTask.value
+    }
+
+    #expect(transport.requests.count == 1)
+    #expect(transport.requests[0].url?.host == "192.168.1.10")
+    #expect(transport.requests[0].value(forHTTPHeaderField: "Authorization") == nil)
+    #expect(await client.currentSessionID == nil)
+    #expect(rotatedTokens.values.isEmpty)
+
+    let configB = try await client.getSession()
+    #expect(configB.version == "4.0.6")
+    #expect(transport.requests.count == 3)
+    #expect(transport.requests[1].url?.host == "remote.example.com")
+    #expect(transport.requests[1].value(forHTTPHeaderField: "Authorization") == expectedServerBAuth)
+    #expect(transport.requests[2].url?.host == "remote.example.com")
+    #expect(transport.requests[2].value(forHTTPHeaderField: "Authorization") == expectedServerBAuth)
+    #expect(
+      transport.requests[2].value(forHTTPHeaderField: "X-Transmission-Session-Id")
+        == "server-b-session-token"
+    )
+    #expect(await client.currentSessionID == "server-b-session-token")
+    #expect(rotatedTokens.values == ["server-b-session-token"])
+  }
+
+  @Test("Concurrent cold-start requests coalesce into a single HTTP 409 handshake")
+  func testConcurrentColdStartCoalesces409Handshake() async throws {
+    let torrentsJSON = Data(#"{"result":"success","arguments":{"torrents":[]}}"#.utf8)
+    let statsJSON = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "activeTorrentCount": 1,
+          "downloadSpeed": 100,
+          "pausedTorrentCount": 0,
+          "torrentCount": 1,
+          "uploadSpeed": 50,
+          "cumulative-stats": {
+            "uploadedBytes": 1000,
+            "downloadedBytes": 2000,
+            "filesAdded": 1,
+            "sessionCount": 1,
+            "secondsActive": 60
+          },
+          "current-stats": {
+            "uploadedBytes": 100,
+            "downloadedBytes": 200,
+            "filesAdded": 1,
+            "sessionCount": 1,
+            "secondsActive": 10
+          }
+        }
+      }
+      """.utf8
+    )
+    let sessionJSON = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "version": "4.0.6",
+          "rpc-version": 17,
+          "download-dir": "/downloads",
+          "dht-enabled": false,
+          "pex-enabled": false,
+          "lpd-enabled": false,
+          "peer-port": 51413
+        }
+      }
+      """.utf8
+    )
+
+    let handshakeGate = AsyncGate()
+    let rotatedTokens = RecordedStrings()
+
+    let transport = GatedRPCTransport { request, callIndex in
+      if callIndex == 0 {
+        #expect(request.value(forHTTPHeaderField: "X-Transmission-Session-Id") == nil)
+        await handshakeGate.markEnteredAndWaitForRelease()
+        return (
+          Data(),
+          try Self.makeHTTPResponse(
+            statusCode: 409,
+            headers: ["X-Transmission-Session-Id": "coalesced-token"]
+          )
+        )
+      }
+
+      #expect(
+        request.value(forHTTPHeaderField: "X-Transmission-Session-Id") == "coalesced-token"
+      )
+      let body =
+        try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+      let method = body?["method"] as? String ?? ""
+      switch method {
+      case "torrent-get":
+        return (torrentsJSON, try Self.makeHTTPResponse(statusCode: 200))
+      case "session-stats":
+        return (statsJSON, try Self.makeHTTPResponse(statusCode: 200))
+      case "session-get":
+        return (sessionJSON, try Self.makeHTTPResponse(statusCode: 200))
+      default:
+        Issue.record("Unexpected RPC method: \(method)")
+        return (Data(), try Self.makeHTTPResponse(statusCode: 500))
+      }
+    }
+
+    let client = TransmissionRPCClient(
+      profile: .defaultLocal,
+      transport: transport,
+      onSessionIDRotated: { rotatedTokens.append($0) }
+    )
+
+    let torrentsTask = Task { try await client.getTorrents() }
+    await handshakeGate.waitUntilEntered()
+
+    let statsTask = Task { try await client.getSessionStats() }
+    let sessionTask = Task { try await client.getSession() }
+    let cancelledWaiterTask = Task { try await client.getSession() }
+
+    await Task.yield()
+    cancelledWaiterTask.cancel()
+    await #expect(throws: CancellationError.self) {
+      _ = try await cancelledWaiterTask.value
+    }
+
+    handshakeGate.release()
+
+    let torrents = try await torrentsTask.value
+    let stats = try await statsTask.value
+    let session = try await sessionTask.value
+
+    #expect(torrents.isEmpty)
+    #expect(stats.torrentCount == 1)
+    #expect(session.version == "4.0.6")
+    #expect(transport.requests.count == 4)
+    #expect(await client.currentSessionID == "coalesced-token")
+    #expect(await client.sessionIDRotationCount == 1)
+    #expect(rotatedTokens.values == ["coalesced-token"])
+  }
+
+  @Test("TransmissionRPCClient.defaultSession is shared across accesses")
+  func testDefaultSessionIsSharedSingleton() {
+    #expect(TransmissionRPCClient.defaultSession === TransmissionRPCClient.defaultSession)
+  }
+
+  @Test("ServerProfile normalizes IPv6 hosts, local loopback, and rpcPath queries")
+  func testServerProfileIPv6AndQueryPreservation() throws {
+    let unbracketedLocal = ServerProfile(name: "IPv6 Local", host: "::1", port: 9091)
+    #expect(unbracketedLocal.isLocal)
+    #expect(unbracketedLocal.displayAddress == "[::1]:9091")
+    #expect(unbracketedLocal.rpcURL?.absoluteString == "http://[::1]:9091/transmission/rpc")
+
+    let bracketedLocal = ServerProfile(name: "IPv6 Bracketed Local", host: "[::1]", port: 9091)
+    #expect(bracketedLocal.isLocal)
+    #expect(bracketedLocal.displayAddress == "[::1]:9091")
+    #expect(bracketedLocal.rpcURL?.absoluteString == "http://[::1]:9091/transmission/rpc")
+
+    let expandedLocal = ServerProfile(
+      name: "Expanded IPv6 Local",
+      host: "0:0:0:0:0:0:0:1",
+      port: 9091
+    )
+    #expect(expandedLocal.isLocal)
+    #expect(expandedLocal.displayAddress == "[0:0:0:0:0:0:0:1]:9091")
+    #expect(
+      expandedLocal.rpcURL?.absoluteString == "http://[0:0:0:0:0:0:0:1]:9091/transmission/rpc"
+    )
+
+    let expandedBracketed = ServerProfile(
+      name: "Expanded Bracketed IPv6",
+      host: "[0:0:0:0:0:0:0:1]",
+      port: 9091
+    )
+    #expect(expandedBracketed.isLocal)
+    #expect(expandedBracketed.displayAddress == "[0:0:0:0:0:0:0:1]:9091")
+    #expect(
+      expandedBracketed.rpcURL?.absoluteString
+        == "http://[0:0:0:0:0:0:0:1]:9091/transmission/rpc"
+    )
+
+    let mappedLoopback = ServerProfile(
+      name: "IPv4-mapped IPv6 Loopback",
+      host: "::ffff:127.0.0.1",
+      port: 9091
+    )
+    #expect(mappedLoopback.isLocal)
+    #expect(mappedLoopback.rpcURL != nil)
+
+    let unbracketedRemote = ServerProfile(
+      name: "Remote IPv6",
+      host: "2001:db8::1",
+      port: 9443,
+      useHTTPS: true
+    )
+    #expect(!unbracketedRemote.isLocal)
+    #expect(unbracketedRemote.displayAddress == "[2001:db8::1]:9443")
+    #expect(
+      unbracketedRemote.rpcURL?.absoluteString == "https://[2001:db8::1]:9443/transmission/rpc")
+
+    let bracketedRemote = ServerProfile(
+      name: "Remote Bracketed IPv6",
+      host: "[2001:db8::1]",
+      port: 9443,
+      useHTTPS: true
+    )
+    #expect(!bracketedRemote.isLocal)
+    #expect(bracketedRemote.displayAddress == "[2001:db8::1]:9443")
+    #expect(bracketedRemote.rpcURL?.absoluteString == "https://[2001:db8::1]:9443/transmission/rpc")
+
+    let queryProfileA = ServerProfile(
+      name: "Proxy Query",
+      host: "::1",
+      port: 9091,
+      rpcPath: "/transmission/rpc?token=abc&v=2"
+    )
+    #expect(
+      queryProfileA.rpcURL?.absoluteString
+        == "http://[::1]:9091/transmission/rpc?token=abc&v=2"
+    )
+
+    let queryProfileB = ServerProfile(
+      name: "Encoded Query",
+      host: "127.0.0.1",
+      port: 9091,
+      rpcPath: "transmission/rpc?token=a%20b"
+    )
+    #expect(
+      queryProfileB.rpcURL?.absoluteString
+        == "http://127.0.0.1:9091/transmission/rpc?token=a%20b"
+    )
+
+    let injectedPathProfile = ServerProfile(
+      name: "Injected Path",
+      host: "127.0.0.1",
+      port: 9091,
+      rpcPath: "//evil.com/rpc"
+    )
+    #expect(injectedPathProfile.rpcURL?.host == "127.0.0.1")
+
+    for badHost in ["[::1", "::1]", "[]", "[example.com]", "127.0.0.1:9091"] {
+      let invalid = ServerProfile(name: "Bad", host: badHost, port: 9091)
+      #expect(invalid.rpcURL == nil, "Expected nil rpcURL for host: \(badHost)")
+    }
+
+    let resolvedBracketed = LocalFilePathResolver.resolveBaseDirectory(
+      downloadDir: "/tmp/downloads",
+      profile: bracketedLocal
+    )
+    #expect(resolvedBracketed?.path == "/tmp/downloads")
+    let resolvedUnbracketed = LocalFilePathResolver.resolveBaseDirectory(
+      downloadDir: "/tmp/downloads",
+      profile: unbracketedLocal
+    )
+    #expect(resolvedUnbracketed?.path == "/tmp/downloads")
+  }
+
+  @Test("setTorrentSeedingLimits validates ratio/idle limits and encoding errors classify cleanly")
+  func testSeedingLimitsValidationAndErrorClassification() async throws {
+    let okJSON = Data(#"{"result":"success","arguments":{}}"#.utf8)
+    let transport = MockRPCTransport { _, _ in
+      (okJSON, try Self.makeHTTPResponse(statusCode: 200))
+    }
+    let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
+
+    for invalidRatio in [Double.nan, Double.infinity, -Double.infinity, -0.5] {
+      await #expect(
+        throws: TransmissionRPCError.invalidArgument(
+          "Seed ratio limit must be a non-negative finite number.")
+      ) {
+        try await client.setTorrentSeedingLimits(
+          ids: [1],
+          update: TorrentSeedingLimitsUpdate(seedRatioLimit: invalidRatio)
+        )
+      }
+    }
+
+    for invalidIdle in [0, -10] {
+      await #expect(
+        throws: TransmissionRPCError.invalidArgument("Seed idle limit must be at least 1 minute.")
+      ) {
+        try await client.setTorrentSeedingLimits(
+          ids: [1],
+          update: TorrentSeedingLimitsUpdate(seedIdleLimit: invalidIdle)
+        )
+      }
+    }
+
+    try await client.setTorrentSeedingLimits(
+      ids: [1],
+      update: TorrentSeedingLimitsUpdate(seedRatioLimit: 0.0, seedIdleLimit: 1)
+    )
+    try await client.setTorrentSeedingLimits(
+      ids: [1],
+      update: TorrentSeedingLimitsUpdate(seedRatioLimit: 1.75, seedIdleLimit: 45)
+    )
+    #expect(transport.requests.count == 2)
+
+    let encodingError = TransmissionRPCError.encodingError("bad float")
+    #expect(encodingError.localizedDescription.contains("Failed to encode RPC request: bad float"))
+    #expect(!encodingError.localizedDescription.contains("Failed to parse RPC response"))
+    #expect(DiagnosticErrorCategory.classify(encodingError) == .encodingError)
+
+    let profileChangedError = TransmissionRPCError.profileChanged
+    #expect(
+      profileChangedError.localizedDescription
+        == "Server profile changed while the RPC request was in flight."
+    )
+    #expect(DiagnosticErrorCategory.classify(profileChangedError) == .profileChanged)
   }
 }

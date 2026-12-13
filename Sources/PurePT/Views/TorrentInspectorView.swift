@@ -320,7 +320,7 @@ struct TorrentInspectorView: View {
 
           if appState.resolveTorrentRootLocation(for: torrent) != nil {
             Button {
-              appState.revealTorrentInFinder(torrent)
+              Task { await appState.revealTorrentInFinder(torrent) }
             } label: {
               Image(systemName: "folder")
                 .font(.caption)
@@ -761,7 +761,7 @@ struct TorrentInspectorView: View {
             }
 
             Button {
-              appState.openLocalFileWithDefaultApp(localURL)
+              Task { await appState.openLocalFileWithDefaultApp(localURL) }
             } label: {
               Image(systemName: "arrow.up.forward.app")
                 .font(.system(size: 11.5))
@@ -771,7 +771,7 @@ struct TorrentInspectorView: View {
             .accessibilityLabel(L10n.string("Open with Default App"))
 
             Button {
-              appState.revealLocalURLInFinder(localURL)
+              Task { await appState.revealLocalURLInFinder(localURL) }
             } label: {
               Image(systemName: "folder")
                 .font(.system(size: 11.5))
@@ -781,7 +781,7 @@ struct TorrentInspectorView: View {
             .accessibilityLabel(L10n.string("Reveal in Finder"))
           } else if canRevealDirectory {
             Button {
-              appState.revealLocalURLInFinder(localURL)
+              Task { await appState.revealLocalURLInFinder(localURL) }
             } label: {
               Image(systemName: "folder")
                 .font(.system(size: 11.5))
@@ -840,19 +840,19 @@ struct TorrentInspectorView: View {
         }
 
         Button {
-          appState.openLocalFileWithDefaultApp(localURL)
+          Task { await appState.openLocalFileWithDefaultApp(localURL) }
         } label: {
           Label("Open with Default App", systemImage: "arrow.up.forward.app")
         }
 
         Button {
-          appState.revealLocalURLInFinder(localURL)
+          Task { await appState.revealLocalURLInFinder(localURL) }
         } label: {
           Label("Reveal in Finder", systemImage: "folder")
         }
       } else if canRevealDirectory, let localURL {
         Button {
-          appState.revealLocalURLInFinder(localURL)
+          Task { await appState.revealLocalURLInFinder(localURL) }
         } label: {
           Label("Reveal in Finder", systemImage: "folder")
         }
