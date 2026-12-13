@@ -3827,6 +3827,8 @@ private struct GeneralSettingsTab: View {
         }
       }
 
+      PushNotificationSettingsSection()
+
       Section("Local Transmission Daemon") {
         HStack {
           VStack(alignment: .leading, spacing: 2) {
