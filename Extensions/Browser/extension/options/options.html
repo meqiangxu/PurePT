@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PurePT Companion Options</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main class="page">
+    <header class="header">
+      <img src="../icons/icon-48.png" alt="PurePT" class="logo">
+      <div>
+        <h1>PurePT Companion Settings</h1>
+        <p class="subtitle">Least-privilege handoff with zero passkey persistence</p>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2>Handoff Mode</h2>
+      <label class="radio-row">
+        <input type="radio" name="mode" value="local" checked>
+        <span>
+          <strong>Mode 1: Local PurePT (Default)</strong>
+          <small>Zero remote credentials stored. Uses Native Messaging or purept:// URL scheme.</small>
+        </span>
+      </label>
+      <label class="radio-row">
+        <input type="radio" name="mode" value="remote">
+        <span>
+          <strong>Mode 2: Remote Transmission RPC</strong>
+          <small>Direct HTTPS JSON-RPC push. Fetches .torrent bytes in browser so remote server never sees cookies.</small>
+        </span>
+      </label>
+    </section>
+
+    <section id="localSection" class="card">
+      <h2>Mode 1 — Local PurePT Options</h2>
+      <label class="checkbox-row">
+        <input id="localUseNativeHost" type="checkbox">
+        <span>Use Native Messaging Host (<code>com.purept.companion</code>) when installed</span>
+      </label>
+
+      <label class="field-label" for="localTorrentFallback">.torrent Fallback (when Native Host unavailable)</label>
+      <select id="localTorrentFallback">
+        <option value="download">Browser Download (preserves tracker cookies, recommended)</option>
+        <option value="url_scheme">purept://add URL scheme</option>
+      </select>
+
+      <div class="btn-row">
+        <button id="grantNativeBtn" class="btn-secondary" type="button">Grant Native Messaging Permission</button>
+        <button id="grantDownloadsBtn" class="btn-secondary" type="button">Grant Downloads Permission</button>
+        <button id="testNativeBtn" class="btn-secondary" type="button">Test Native Host</button>
+      </div>
+      <div id="nativeStatus" class="inline-status" hidden></div>
+    </section>
+
+    <section id="remoteSection" class="card" hidden>
+      <h2>Mode 2 — Remote Transmission RPC</h2>
+      <div class="grid-2">
+        <div>
+          <label class="field-label" for="remoteUrl">RPC Endpoint URL (https:// required)</label>
+          <input id="remoteUrl" type="url" placeholder="https://seedbox.example.com:9091/transmission/rpc">
+        </div>
+        <div>
+          <label class="field-label" for="remoteUsername">Username</label>
+          <input id="remoteUsername" type="text" autocomplete="off">
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div>
+          <label class="field-label" for="remotePassword">Password (session-only by default)</label>
+          <input id="remotePassword" type="password" autocomplete="new-password" placeholder="Enter to set or update">
+        </div>
+        <div class="align-end">
+          <label class="checkbox-row">
+            <input id="rememberPassword" type="checkbox">
+            <span>Remember password in local storage</span>
+          </label>
+        </div>
+      </div>
+
+      <label class="checkbox-row">
+        <input id="requirePtSafeMode" type="checkbox">
+        <span>Require PT Safe Mode (block unpaused push if DHT, PEX, or LPD is enabled)</span>
+      </label>
+
+      <div class="btn-row">
+        <button id="testRemoteBtn" class="btn-secondary" type="button">Test Remote Connection</button>
+        <button id="clearPasswordBtn" class="btn-secondary" type="button">Clear Stored Password</button>
+      </div>
+      <div id="remoteStatus" class="inline-status" hidden></div>
+    </section>
+
+    <section class="card">
+      <h2>Defaults &amp; Directory Presets</h2>
+      <div class="grid-2">
+        <div>
+          <label class="field-label" for="defaultDownloadDir">Default Download Directory</label>
+          <input id="defaultDownloadDir" type="text" placeholder="/Volumes/Media/Downloads">
+        </div>
+        <div>
+          <label class="field-label" for="defaultLabels">Default Labels (comma-separated)</label>
+          <input id="defaultLabels" type="text" placeholder="pt, hd">
+        </div>
+      </div>
+      <label class="checkbox-row">
+        <input id="defaultPaused" type="checkbox">
+        <span>Add torrents paused by default</span>
+      </label>
+
+      <h3>Context Menu Directory Presets</h3>
+      <div id="presetsList" class="list-box"></div>
+      <div class="grid-3">
+        <input id="newPresetLabel" type="text" placeholder="Label (e.g. Movies)">
+        <input id="newPresetPath" type="text" placeholder="/Volumes/Media/Movies">
+        <button id="addPresetBtn" class="btn-secondary" type="button">Add Preset</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Per-Site Behavior (Opt-In)</h2>
+      <label class="checkbox-row">
+        <input id="interceptLeftClick" type="checkbox">
+        <span>Intercept left-clicks on magnet / .torrent links on approved sites</span>
+      </label>
+      <label class="checkbox-row">
+        <input id="showDuplicateBadges" type="checkbox">
+        <span>Show [PurePT: Seeding/Added] badges next to magnet links on approved sites</span>
+      </label>
+      <h3>Approved Sites</h3>
+      <div id="approvedSitesList" class="list-box"></div>
+    </section>
+
+    <section class="card notice">
+      <h2>Privacy &amp; Security</h2>
+      <p>
+        PurePT Companion requests zero broad site permissions at install time. Handed-off tracker URLs
+        and passkeys are never persisted to extension storage, never synced, and always redacted from
+        status messages.
+      </p>
+    </section>
+
+    <div class="save-bar">
+      <div id="saveStatus" class="inline-status" hidden></div>
+      <button id="saveBtn" class="btn-primary" type="button">Save Settings</button>
+    </div>
+  </main>
+  <script type="module" src="options.js"></script>
+</body>
+</html>
