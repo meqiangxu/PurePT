@@ -320,23 +320,16 @@ struct TrackerStat: Codable, Identifiable, Hashable, Sendable {
     if let url = URL(string: host), let urlHost = url.host, !urlHost.isEmpty {
       return urlHost.lowercased()
     }
-    return host.isEmpty ? redactedAnnounceURL : host
+    return host.isEmpty ? redactedAnnounceURL : SensitiveTextRedactor.redactTrackerURL(host)
   }
 
   var redactedAnnounceURL: String {
-    guard var components = URLComponents(string: announce) else { return announce }
-    if let queryItems = components.queryItems, !queryItems.isEmpty {
-      components.queryItems = queryItems.map { item in
-        let lower = item.name.lowercased()
-        if lower.contains("passkey") || lower.contains("key") || lower.contains("token")
-          || lower.contains("auth")
-        {
-          return URLQueryItem(name: item.name, value: "REDACTED")
-        }
-        return item
-      }
-    }
-    return components.string ?? announce
+    SensitiveTextRedactor.redactTrackerURL(announce)
+  }
+
+  var redactedLastAnnounceResult: String {
+    let trimmed = lastAnnounceResult.trimmingCharacters(in: .whitespacesAndNewlines)
+    return SensitiveTextRedactor.redactSensitiveText(trimmed)
   }
 
   var announceStateLabel: String {
@@ -734,13 +727,13 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
 
   var displayErrorMessage: String? {
     if !trimmedErrorString.isEmpty {
-      return trimmedErrorString
+      return SensitiveTextRedactor.redactSensitiveText(trimmedErrorString)
     }
     if error != 0 {
       if let failingTracker = trackerStats.first(where: {
-        !$0.lastAnnounceSucceeded && !$0.lastAnnounceResult.isEmpty
+        !$0.lastAnnounceSucceeded && !$0.redactedLastAnnounceResult.isEmpty
       }) {
-        return failingTracker.lastAnnounceResult
+        return failingTracker.redactedLastAnnounceResult
       }
       return L10n.format("%@ (code %lld)", errorCategoryLabel, error)
     }

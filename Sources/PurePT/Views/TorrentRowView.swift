@@ -1,5 +1,16 @@
 import SwiftUI
 
+/// Pure presentation helpers for torrent card rows and passkey-safe error banners.
+enum TorrentRowPresentation: Sendable {
+  static func errorBannerText(for torrent: Torrent) -> String? {
+    guard torrent.hasError, let message = torrent.displayErrorMessage else {
+      return nil
+    }
+    let sanitized = SensitiveTextRedactor.redactSensitiveText(message)
+    return "\(torrent.errorCategoryLabel): \(sanitized)"
+  }
+}
+
 struct CapsuleProgressFillShape: Shape {
   let progress: Double
   let minVisibleWidth: CGFloat
@@ -240,13 +251,13 @@ struct TorrentRowView: View, Equatable {
       }
 
       // High-visibility inline Tracker Error Banner
-      if torrent.hasError, let message = torrent.displayErrorMessage {
+      if let bannerText = TorrentRowPresentation.errorBannerText(for: torrent) {
         HStack(alignment: .center, spacing: 7) {
           Image(systemName: "exclamationmark.triangle.fill")
             .font(.system(size: isCompact ? 10.5 : 11.5, weight: .semibold))
             .foregroundStyle(.white)
 
-          Text("\(torrent.errorCategoryLabel): \(message)")
+          Text(bannerText)
             .font(.system(size: isCompact ? 10.5 : 11.5, weight: .medium))
             .foregroundStyle(.white)
             .lineLimit(isCompact ? 1 : 2)
