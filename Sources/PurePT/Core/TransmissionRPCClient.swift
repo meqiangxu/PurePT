@@ -62,6 +62,8 @@ struct TorrentDeltaResponse: Equatable, Sendable {
 }
 
 actor TransmissionRPCClient {
+  static let inspectorStaticFileFields: [String] = ["files"]
+  static let inspectorFileStatFields: [String] = ["fileStats"]
   static let inspectorFileFields: [String] = [
     "files",
     "fileStats",
@@ -229,6 +231,7 @@ actor TransmissionRPCClient {
   func getTorrents(
     ids: [Int]? = nil,
     includeFiles: Bool = false,
+    includeFileStats: Bool? = nil,
     includePeers: Bool = false,
     includePieces: Bool = false
   ) async throws -> [Torrent] {
@@ -236,6 +239,7 @@ actor TransmissionRPCClient {
     let delta = try await getTorrentDelta(
       target: target,
       includeFiles: includeFiles,
+      includeFileStats: includeFileStats,
       includePeers: includePeers,
       includePieces: includePieces
     )
@@ -249,12 +253,17 @@ actor TransmissionRPCClient {
   func getTorrentDelta(
     target: TorrentQueryTarget = .all,
     includeFiles: Bool = false,
+    includeFileStats: Bool? = nil,
     includePeers: Bool = false,
     includePieces: Bool = false
   ) async throws -> TorrentDeltaResponse {
     var fields = Self.standardTorrentFields
+    let shouldIncludeFileStats = includeFileStats ?? includeFiles
     if includeFiles {
-      fields.append(contentsOf: Self.inspectorFileFields)
+      fields.append(contentsOf: Self.inspectorStaticFileFields)
+    }
+    if shouldIncludeFileStats {
+      fields.append(contentsOf: Self.inspectorFileStatFields)
     }
     if includePeers {
       fields.append("peers")
@@ -424,10 +433,7 @@ actor TransmissionRPCClient {
     )
   }
 
-  func setTorrentBandwidth(ids: [Int], update: TorrentBandwidthUpdate) async throws {
-    guard !ids.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
-    }
+  static func validateTorrentBandwidthUpdate(_ update: TorrentBandwidthUpdate) throws {
     if let downloadLimit = update.downloadLimit, downloadLimit < 0 {
       throw TransmissionRPCError.invalidArgument("Download limit cannot be negative.")
     }
@@ -442,6 +448,13 @@ actor TransmissionRPCClient {
       throw TransmissionRPCError.invalidArgument(
         "Enabled upload limit must be at least 1 KB/s.")
     }
+  }
+
+  func setTorrentBandwidth(ids: [Int], update: TorrentBandwidthUpdate) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+    }
+    try Self.validateTorrentBandwidthUpdate(update)
     guard update.hasAnyUpdate else { return }
     let args = TorrentSetBandwidthArguments(
       ids: ids,
@@ -544,22 +557,15 @@ actor TransmissionRPCClient {
 
       switch httpResponse.statusCode {
       case 200...299:
-        let resultEnvelope: RPCResultEnvelope
-        do {
-          resultEnvelope = try decoder.decode(RPCResultEnvelope.self, from: data)
-        } catch {
-          throw TransmissionRPCError.decodingError("\(method): \(error.localizedDescription)")
-        }
-
-        guard resultEnvelope.result == "success" else {
-          throw TransmissionRPCError.rpcError(result: resultEnvelope.result)
-        }
-
         let envelope: RPCResponseEnvelope<Res>
         do {
           envelope = try decoder.decode(RPCResponseEnvelope<Res>.self, from: data)
         } catch {
           throw TransmissionRPCError.decodingError("\(method): \(error.localizedDescription)")
+        }
+
+        guard envelope.result == "success" else {
+          throw TransmissionRPCError.rpcError(result: envelope.result)
         }
 
         if let arguments = envelope.arguments {
@@ -635,13 +641,25 @@ private struct RPCRequestEnvelope<Arguments: Encodable>: Encodable {
   let arguments: Arguments
 }
 
-private struct RPCResultEnvelope: Decodable {
-  let result: String
-}
-
 private struct RPCResponseEnvelope<Arguments: Decodable>: Decodable {
   let result: String
   let arguments: Arguments?
+
+  private enum CodingKeys: String, CodingKey {
+    case result
+    case arguments
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let result = try container.decode(String.self, forKey: .result)
+    self.result = result
+    guard result == "success" else {
+      self.arguments = nil
+      return
+    }
+    self.arguments = try container.decodeIfPresent(Arguments.self, forKey: .arguments)
+  }
 }
 
 private struct EmptyArguments: Encodable {}

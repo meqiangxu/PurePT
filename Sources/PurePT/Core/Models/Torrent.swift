@@ -180,6 +180,54 @@ enum TorrentQueueAction: String, CaseIterable, Identifiable, Hashable, Sendable 
   }
 }
 
+enum TorrentQueueOrderPlanner {
+  static func reorderedQueuePositions(
+    torrents: [Torrent],
+    targetIDs: Set<Int>,
+    action: TorrentQueueAction
+  ) -> [Int: Int] {
+    guard !torrents.isEmpty, !targetIDs.isEmpty else { return [:] }
+    var orderedIDs =
+      torrents
+      .sorted { ($0.queuePosition, $0.id) < ($1.queuePosition, $1.id) }
+      .map(\.id)
+
+    switch action {
+    case .moveToTop:
+      let targets = orderedIDs.filter { targetIDs.contains($0) }
+      let others = orderedIDs.filter { !targetIDs.contains($0) }
+      orderedIDs = targets + others
+    case .moveToBottom:
+      let targets = orderedIDs.filter { targetIDs.contains($0) }
+      let others = orderedIDs.filter { !targetIDs.contains($0) }
+      orderedIDs = others + targets
+    case .moveUp:
+      if orderedIDs.count > 1 {
+        for index in 1..<orderedIDs.count {
+          if targetIDs.contains(orderedIDs[index]) && !targetIDs.contains(orderedIDs[index - 1]) {
+            orderedIDs.swapAt(index - 1, index)
+          }
+        }
+      }
+    case .moveDown:
+      if orderedIDs.count > 1 {
+        for index in stride(from: orderedIDs.count - 2, through: 0, by: -1) {
+          if targetIDs.contains(orderedIDs[index]) && !targetIDs.contains(orderedIDs[index + 1]) {
+            orderedIDs.swapAt(index, index + 1)
+          }
+        }
+      }
+    }
+
+    var positions: [Int: Int] = [:]
+    positions.reserveCapacity(orderedIDs.count)
+    for (index, id) in orderedIDs.enumerated() {
+      positions[id] = index
+    }
+    return positions
+  }
+}
+
 struct TrackerStat: Codable, Identifiable, Hashable, Sendable {
   let id: Int
   let announce: String
@@ -345,6 +393,14 @@ struct TorrentFileStat: Codable, Hashable, Sendable {
     bytesCompleted = try c.decodeIfPresent(Int64.self, forKey: .bytesCompleted) ?? 0
     wanted = try c.decodeIfPresent(Bool.self, forKey: .wanted) ?? true
     priority = try c.decodeIfPresent(Int.self, forKey: .priority) ?? 0
+  }
+
+  func updating(wanted: Bool? = nil, priority: Int? = nil) -> TorrentFileStat {
+    TorrentFileStat(
+      bytesCompleted: bytesCompleted,
+      wanted: wanted ?? self.wanted,
+      priority: priority ?? self.priority
+    )
   }
 }
 
@@ -861,5 +917,69 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
         priority: stat.priority
       )
     }
+  }
+
+  func updatingOptimisticFields(
+    status: TorrentStatus? = nil,
+    rateDownload: Int64? = nil,
+    rateUpload: Int64? = nil,
+    eta: Int64? = nil,
+    fileStats: [TorrentFileStat]? = nil,
+    downloadLimited: Bool? = nil,
+    downloadLimit: Int? = nil,
+    uploadLimited: Bool? = nil,
+    uploadLimit: Int? = nil,
+    honorsSessionLimits: Bool? = nil,
+    bandwidthPriority: TorrentBandwidthPriority? = nil,
+    queuePosition: Int? = nil
+  ) -> Torrent {
+    Torrent(
+      id: id,
+      name: name,
+      status: status ?? self.status,
+      percentDone: percentDone,
+      totalSize: totalSize,
+      leftUntilDone: leftUntilDone,
+      rateDownload: rateDownload ?? self.rateDownload,
+      rateUpload: rateUpload ?? self.rateUpload,
+      uploadRatio: uploadRatio,
+      uploadedEver: uploadedEver,
+      downloadedEver: downloadedEver,
+      eta: eta ?? self.eta,
+      error: error,
+      errorString: errorString,
+      downloadDir: downloadDir,
+      addedDate: addedDate,
+      trackerStats: trackerStats,
+      files: files,
+      fileStats: fileStats ?? self.fileStats,
+      labels: labels,
+      hashString: hashString,
+      isPrivate: isPrivate,
+      sizeWhenDone: sizeWhenDone,
+      recheckProgress: recheckProgress,
+      peersConnected: peersConnected,
+      peersSendingToUs: peersSendingToUs,
+      peersGettingFromUs: peersGettingFromUs,
+      peers: peers,
+      pieces: pieces,
+      pieceCount: pieceCount,
+      pieceSize: pieceSize,
+      secondsSeeding: secondsSeeding,
+      secondsDownloading: secondsDownloading,
+      doneDate: doneDate,
+      activityDate: activityDate,
+      seedRatioLimit: seedRatioLimit,
+      seedRatioMode: seedRatioMode,
+      seedIdleLimit: seedIdleLimit,
+      seedIdleMode: seedIdleMode,
+      downloadLimit: downloadLimit ?? self.downloadLimit,
+      downloadLimited: downloadLimited ?? self.downloadLimited,
+      uploadLimit: uploadLimit ?? self.uploadLimit,
+      uploadLimited: uploadLimited ?? self.uploadLimited,
+      honorsSessionLimits: honorsSessionLimits ?? self.honorsSessionLimits,
+      bandwidthPriority: bandwidthPriority ?? self.bandwidthPriority,
+      queuePosition: queuePosition ?? self.queuePosition
+    )
   }
 }
