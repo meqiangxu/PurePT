@@ -179,6 +179,16 @@ struct PurePTApp: App {
 
         Divider()
 
+        Button("Disk Reclaimer...") {
+          appState.openDiskReclaimerSheet()
+        }
+        .disabled(
+          isModalSheetActive
+            || (!appState.connectionState.isConnected && appState.torrents.isEmpty)
+        )
+
+        Divider()
+
         Button("Select All in Current View") {
           appState.selectAllFilteredTorrents()
         }
