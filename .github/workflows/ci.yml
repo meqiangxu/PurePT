@@ -32,6 +32,9 @@ jobs:
       - name: Validate Homebrew Cask & tap sync scripts
         run: ./Scripts/test_homebrew_tap.sh
 
+      - name: Validate packaging, signing, and notarization scripts
+        run: ./Scripts/test_packaging.sh
+
       - name: Run unit and integration tests
         run: ./Scripts/run_tests.sh --require-integration
 

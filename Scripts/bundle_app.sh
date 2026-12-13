@@ -12,6 +12,7 @@
 #   --arch <arch>             arm64 | x86_64 | universal (env: PUREPT_ARCH)
 #   --sign-identity <id>      Signing identity (env: DEVELOPER_ID_APPLICATION)
 #   --output <path>           Output .app path
+#   --require-appintents      Fail if appintentsmetadataprocessor is missing
 #   -h, --help                Show help
 
 set -euo pipefail
@@ -21,8 +22,31 @@ readonly PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 readonly APP_NAME="PurePT"
 readonly BUILD_DIR="${PROJECT_DIR}/.build/bundle"
 
+RESOLVED_SDK_PATH=""
+
 err() {
   echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: $*" >&2
+}
+
+strip_trailing_slashes() {
+  local path="$1"
+  while [[ "${path}" != "/" && "${path}" == */ ]]; do
+    path="${path%/}"
+  done
+  printf '%s\n' "${path}"
+}
+
+validate_output_app_path() {
+  local path="$1"
+  if [[ -z "${path}" || "${path}" == "/" || "${path}" == "." \
+    || "${path}" == ".." ]]; then
+    err "Invalid --output path '${path}'. Must be a *.app bundle path."
+    return 1
+  fi
+  if [[ "${path}" != *.app || "$(basename "${path}")" == ".app" ]]; then
+    err "Invalid --output path '${path}'. Must end with '.app'."
+    return 1
+  fi
 }
 
 usage() {
@@ -35,6 +59,7 @@ Options:
   --arch <arch>             arm64 | x86_64 | universal (default: arm64)
   --sign-identity <id>      Developer ID identity (default: ad-hoc)
   --output <path>           Output .app bundle path
+  --require-appintents      Fail if appintentsmetadataprocessor is missing
   -h, --help                Show this help message
 EOF
 }
@@ -70,20 +95,82 @@ validate_arch() {
   esac
 }
 
+sdk_supports_swiftui() {
+  local sdk_path="$1"
+  local probe_dir
+  probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/purept-sdk-probe.XXXXXX")"
+  local probe_file="${probe_dir}/probe.swift"
+  cat <<'SWIFT' >"${probe_file}"
+import SwiftUI
+struct ProbeView: View {
+  @State private var value = 0
+  var body: some View { EmptyView() }
+}
+SWIFT
+
+  local status=0
+  swiftc \
+    -typecheck \
+    -target arm64-apple-macosx14.0 \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    "${probe_file}" >/dev/null 2>&1 || status=$?
+  rm -rf "${probe_dir}"
+  return "${status}"
+}
+
 resolve_compatible_sdk() {
-  local candidate
-  for candidate in \
+  if [[ -n "${RESOLVED_SDK_PATH}" && -d "${RESOLVED_SDK_PATH}" ]]; then
+    printf '%s\n' "${RESOLVED_SDK_PATH}"
+    return 0
+  fi
+
+  local active_sdk=""
+  active_sdk="$(xcrun --show-sdk-path 2>/dev/null || true)"
+
+  local -a candidates=()
+  local raw_candidate
+  for raw_candidate in \
+    "${active_sdk}" \
     "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk" \
     "/Library/Developer/CommandLineTools/SDKs/MacOSX15.sdk" \
-    "/Library/Developer/CommandLineTools/SDKs/MacOSX14.4.sdk" \
-    "$(xcrun --show-sdk-path)"; do
-    if [[ -d "${candidate}" ]]; then
-      echo "${candidate}"
+    "/Library/Developer/CommandLineTools/SDKs/MacOSX14.4.sdk"; do
+    [[ -n "${raw_candidate}" && -d "${raw_candidate}" ]] || continue
+    local seen=0
+    local existing
+    for existing in "${candidates[@]+"${candidates[@]}"}"; do
+      if [[ "${existing}" == "${raw_candidate}" ]]; then
+        seen=1
+        break
+      fi
+    done
+    if [[ "${seen}" -eq 0 ]]; then
+      candidates+=("${raw_candidate}")
+    fi
+  done
+
+  if [[ "${#candidates[@]}" -eq 0 ]]; then
+    err "No usable macOS SDK found."
+    return 1
+  fi
+
+  local candidate
+  for candidate in "${candidates[@]}"; do
+    if sdk_supports_swiftui "${candidate}"; then
+      RESOLVED_SDK_PATH="${candidate}"
+      printf '%s\n' "${candidate}"
       return 0
     fi
   done
-  err "No usable macOS SDK found."
-  return 1
+
+  RESOLVED_SDK_PATH="${candidates[0]}"
+  printf '%s\n' "${candidates[0]}"
+}
+
+ensure_compatible_sdk() {
+  if [[ -z "${RESOLVED_SDK_PATH}" || ! -d "${RESOLVED_SDK_PATH}" ]]; then
+    RESOLVED_SDK_PATH="$(resolve_compatible_sdk)"
+  fi
 }
 
 compile_swiftc_arch() {
@@ -99,6 +186,7 @@ compile_swiftc_arch() {
     -sdk "${sdk_path}" \
     -swift-version 6 \
     -parse-as-library \
+    -Xlinker -dead_strip \
     -module-name "${APP_NAME}" \
     "${sources[@]}" \
     -o "${output_bin}"
@@ -119,6 +207,7 @@ build_release_binary() {
   if (
     cd "${PROJECT_DIR}" && \
     swift build -c release "${arch_flags[@]}" \
+      -Xlinker -dead_strip \
       >&2 2>"${BUILD_DIR}/swift-build.log"
   ); then
     bin_dir="$(
@@ -132,8 +221,8 @@ build_release_binary() {
   err "SwiftPM manifest build failed; falling back to direct swiftc build."
   err "(See ${BUILD_DIR}/swift-build.log for SwiftPM diagnostics.)"
 
-  local sdk_path
-  sdk_path="$(resolve_compatible_sdk)"
+  ensure_compatible_sdk
+  local sdk_path="${RESOLVED_SDK_PATH}"
 
   local -a sources=()
   local file
@@ -198,7 +287,6 @@ generate_app_icon() {
 
 bundle_localizations() {
   local resources_dir="$1"
-  local binary_path="$2"
   local xcstrings_src="${PROJECT_DIR}/Sources/PurePT/Resources/Localizable.xcstrings"
 
   if [[ ! -f "${xcstrings_src}" ]]; then
@@ -207,12 +295,6 @@ bundle_localizations() {
   fi
 
   cp "${xcstrings_src}" "${resources_dir}/Localizable.xcstrings"
-
-  local binary_dir
-  binary_dir="$(dirname "${binary_path}")"
-  if [[ -d "${binary_dir}/PurePT_PurePT.bundle" ]]; then
-    cp -R "${binary_dir}/PurePT_PurePT.bundle" "${resources_dir}/"
-  fi
 
   # Mirrors StringCatalog.renderDotStrings(forLocale:) for standalone CLI execution.
   local strings_gen_swift="${BUILD_DIR}/generate_strings.swift"
@@ -277,14 +359,174 @@ for locale in ["en", "zh-Hans"] {
 }
 SWIFT
 
-  local sdk_path
-  sdk_path="$(resolve_compatible_sdk)"
+  ensure_compatible_sdk
+  local sdk_path="${RESOLVED_SDK_PATH}"
   swiftc -sdk "${sdk_path}" "${strings_gen_swift}" -o "${BUILD_DIR}/generate_strings"
   "${BUILD_DIR}/generate_strings" "${xcstrings_src}" "${resources_dir}"
 
   local locale
   for locale in en zh-Hans; do
     plutil -lint "${resources_dir}/${locale}.lproj/Localizable.strings" >/dev/null
+  done
+}
+
+resolve_appintents_processor() {
+  if [[ -n "${PUREPT_APPINTENTS_PROCESSOR:-}" ]]; then
+    if [[ -x "${PUREPT_APPINTENTS_PROCESSOR}" ]]; then
+      printf '%s\n' "${PUREPT_APPINTENTS_PROCESSOR}"
+      return 0
+    fi
+    return 1
+  fi
+  xcrun --find appintentsmetadataprocessor 2>/dev/null || return 1
+}
+
+resolve_toolchain_dir() {
+  local processor_bin="$1"
+  if [[ "${processor_bin}" == *".xctoolchain/usr/bin/"* ]]; then
+    printf '%s\n' "${processor_bin%/usr/bin/*}"
+    return 0
+  fi
+
+  local dev_dir=""
+  dev_dir="$(xcode-select -p 2>/dev/null || true)"
+  if [[ -d "${dev_dir}/Toolchains/XcodeDefault.xctoolchain" ]]; then
+    printf '%s\n' "${dev_dir}/Toolchains/XcodeDefault.xctoolchain"
+    return 0
+  fi
+
+  dirname "$(dirname "${processor_bin}")"
+}
+
+emit_appintents_const_values() {
+  local const_arch="$1"
+  local sdk_path="$2"
+  local protocols_json="$3"
+  local const_vals_file="$4"
+  shift 4
+  local -a sources=("$@")
+
+  cat <<'JSON' >"${protocols_json}"
+[
+  "AppIntent",
+  "AppEntity",
+  "AppEnum",
+  "EntityQuery",
+  "EntityStringQuery",
+  "AppShortcutsProvider",
+  "TransientAppEntity",
+  "IndexedEntity",
+  "DynamicOptionsProvider",
+  "AppIntentsPackage"
+]
+JSON
+
+  rm -f "${const_vals_file}"
+  swiftc \
+    -typecheck \
+    -whole-module-optimization \
+    -target "${const_arch}-apple-macosx14.0" \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -parse-as-library \
+    -module-name "${APP_NAME}" \
+    -Xfrontend -const-gather-protocols-file \
+    -Xfrontend "${protocols_json}" \
+    -emit-const-values-path "${const_vals_file}" \
+    "${sources[@]}" >/dev/null
+
+  if [[ ! -s "${const_vals_file}" ]]; then
+    err "Failed to emit AppIntents const values to ${const_vals_file}"
+    return 1
+  fi
+}
+
+extract_appintents_metadata() {
+  local app_exec="$1"
+  local resources_dir="$2"
+  local arch="$3"
+  local require_appintents="$4"
+
+  local processor_bin=""
+  if ! processor_bin="$(resolve_appintents_processor)"; then
+    if [[ "${require_appintents}" == "1" ]]; then
+      err "appintentsmetadataprocessor not found (--require-appintents)."
+      return 1
+    fi
+    err "Warning: appintentsmetadataprocessor unavailable;" \
+      "skipping Metadata.appintents extraction."
+    return 0
+  fi
+
+  echo "==> Extracting AppIntents metadata..."
+  ensure_compatible_sdk
+  local sdk_path="${RESOLVED_SDK_PATH}"
+
+  local const_arch="${arch}"
+  if [[ "${arch}" == "universal" ]]; then
+    const_arch="arm64"
+  fi
+
+  local protocols_json="${BUILD_DIR}/appintents-protocols.json"
+  local source_list_file="${BUILD_DIR}/appintents-sources.txt"
+  local const_vals_file="${BUILD_DIR}/${APP_NAME}.swiftconstvalues"
+  local const_vals_list_file="${BUILD_DIR}/appintents-const-vals.txt"
+  local staging_dir="${BUILD_DIR}/appintents-out"
+
+  mkdir -p "${BUILD_DIR}"
+  local -a sources=()
+  local file
+  : >"${source_list_file}"
+  while IFS= read -r file; do
+    sources+=("${file}")
+    printf '%s\n' "${file}" >>"${source_list_file}"
+  done < <(find "${PROJECT_DIR}/Sources/PurePT" -name '*.swift' | sort)
+
+  emit_appintents_const_values \
+    "${const_arch}" \
+    "${sdk_path}" \
+    "${protocols_json}" \
+    "${const_vals_file}" \
+    "${sources[@]}"
+  printf '%s\n' "${const_vals_file}" >"${const_vals_list_file}"
+
+  local toolchain_dir
+  toolchain_dir="$(resolve_toolchain_dir "${processor_bin}")"
+
+  rm -rf "${staging_dir}"
+  mkdir -p "${staging_dir}"
+
+  "${processor_bin}" \
+    --compile-time-extraction \
+    --output "${staging_dir}" \
+    --toolchain-dir "${toolchain_dir}" \
+    --module-name "${APP_NAME}" \
+    --sdk-root "${sdk_path}" \
+    --platform-family macOS \
+    --deployment-target 14.0 \
+    --target-triple "${const_arch}-apple-macos14.0" \
+    --binary-file "${app_exec}" \
+    --source-file-list "${source_list_file}" \
+    --swift-const-vals-list "${const_vals_list_file}"
+
+  local dest_dir="${resources_dir}/Metadata.appintents"
+  rm -rf "${dest_dir}"
+  if [[ -f "${staging_dir}/Metadata.appintents/extract.actionsdata" ]]; then
+    cp -R "${staging_dir}/Metadata.appintents" "${dest_dir}"
+  elif [[ -f "${staging_dir}/extract.actionsdata" ]]; then
+    mkdir -p "${dest_dir}"
+    cp -R "${staging_dir}/." "${dest_dir}/"
+  else
+    err "appintentsmetadataprocessor did not produce extract.actionsdata."
+    return 1
+  fi
+
+  local req_file
+  for req_file in extract.actionsdata version.json; do
+    if [[ ! -s "${dest_dir}/${req_file}" ]]; then
+      err "Missing or empty AppIntents metadata: ${dest_dir}/${req_file}"
+      return 1
+    fi
   done
 }
 
@@ -333,8 +575,6 @@ write_info_plist() {
   <string>NSApplication</string>
   <key>NSAppTransportSecurity</key>
   <dict>
-    <key>NSAllowsLocalNetworking</key>
-    <true/>
     <key>NSAllowsArbitraryLoads</key>
     <true/>
   </dict>
@@ -349,10 +589,36 @@ write_info_plist() {
       <string>BitTorrent Document</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Default</string>
       <key>LSItemContentTypes</key>
       <array>
         <string>org.bittorrent.torrent</string>
       </array>
+    </dict>
+  </array>
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+      </array>
+      <key>UTTypeDescription</key>
+      <string>BitTorrent Document</string>
+      <key>UTTypeIdentifier</key>
+      <string>org.bittorrent.torrent</string>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>torrent</string>
+        </array>
+        <key>public.mime-type</key>
+        <array>
+          <string>application/x-bittorrent</string>
+        </array>
+      </dict>
     </dict>
   </array>
   <key>CFBundleURLTypes</key>
@@ -373,25 +639,98 @@ PLIST
   plutil -lint "${plist_path}" >/dev/null
 }
 
-sign_app_bundle() {
-  local app_path="$1"
+codesign_item() {
+  local target="$1"
   local sign_identity="$2"
 
   if [[ -n "${sign_identity}" ]]; then
-    echo "==> Code signing ${app_path} with Developer ID..."
     codesign \
       --force \
-      --deep \
       --options runtime \
       --timestamp \
       --sign "${sign_identity}" \
-      "${app_path}"
-    codesign --verify --deep --strict --verbose=2 "${app_path}"
+      "${target}"
   else
-    echo "==> Ad-hoc signing ${app_path}..."
-    codesign --force --deep --sign - "${app_path}" >/dev/null
-    codesign --verify --deep --strict --verbose=2 "${app_path}"
+    codesign --force --sign - "${target}" >/dev/null
   fi
+}
+
+collect_nested_sign_targets() {
+  local contents_dir="$1"
+  local main_exec="$2"
+
+  local raw_list=""
+  local item
+  while IFS= read -r item; do
+    [[ -n "${item}" ]] && raw_list+="${item}"$'\n'
+  done < <(
+    find "${contents_dir}" \
+      \( -name '*.appintents' -o -name '*.lproj' \) -prune -o \
+      \( -name '*.framework' -o -name '*.xpc' -o -name '*.appex' \
+         -o -name '*.bundle' -o -name '*.app' \) -print
+  )
+
+  while IFS= read -r item; do
+    [[ -n "${item}" ]] && raw_list+="${item}"$'\n'
+  done < <(
+    find "${contents_dir}" \
+      \( -name '*.appintents' -o -name '*.lproj' \) -prune -o \
+      -type f \( -name '*.dylib' -o -name '*.so' \) -print
+  )
+
+  local subdir
+  for subdir in \
+    "${contents_dir}/Frameworks" \
+    "${contents_dir}/PlugIns" \
+    "${contents_dir}/Helpers" \
+    "${contents_dir}/XPCServices" \
+    "${contents_dir}/Library" \
+    "${contents_dir}/Resources" \
+    "${contents_dir}/MacOS"; do
+    [[ -d "${subdir}" ]] || continue
+    while IFS= read -r item; do
+      [[ -n "${item}" && "${item}" != "${main_exec}" ]] || continue
+      if file -b "${item}" 2>/dev/null | grep -q "Mach-O"; then
+        raw_list+="${item}"$'\n'
+      fi
+    done < <(
+      find "${subdir}" \
+        \( -name '*.appintents' -o -name '*.lproj' \) -prune -o \
+        -type f -perm -111 ! -name '*.dylib' ! -name '*.so' -print
+    )
+  done
+
+  if [[ -n "${raw_list}" ]]; then
+    printf '%s' "${raw_list}" \
+      | awk 'NF && !seen[$0]++ { n = split($0, a, "/"); print n "\t" $0 }' \
+      | sort -t$'\t' -k1,1nr -k2,2r \
+      | cut -f2-
+  fi
+}
+
+sign_app_bundle() {
+  local app_path="$1"
+  local sign_identity="$2"
+  local contents_dir="${app_path}/Contents"
+  local main_exec="${contents_dir}/MacOS/${APP_NAME}"
+
+  if [[ -n "${sign_identity}" ]]; then
+    echo "==> Code signing ${app_path} with Developer ID (inside-out)..."
+  else
+    echo "==> Ad-hoc signing ${app_path} (inside-out)..."
+  fi
+
+  local item
+  while IFS= read -r item; do
+    [[ -n "${item}" ]] || continue
+    codesign_item "${item}" "${sign_identity}"
+  done < <(collect_nested_sign_targets "${contents_dir}" "${main_exec}")
+
+  if [[ -e "${main_exec}" ]]; then
+    codesign_item "${main_exec}" "${sign_identity}"
+  fi
+  codesign_item "${app_path}" "${sign_identity}"
+  codesign --verify --deep --strict --verbose=2 "${app_path}"
 }
 
 main() {
@@ -399,6 +738,7 @@ main() {
   local build_number="${PUREPT_BUILD_NUMBER:-1}"
   local arch="${PUREPT_ARCH:-arm64}"
   local sign_identity="${DEVELOPER_ID_APPLICATION:-}"
+  local require_appintents="${PUREPT_REQUIRE_APPINTENTS:-0}"
   local output_app=""
 
   while [[ "$#" -gt 0 ]]; do
@@ -428,6 +768,10 @@ main() {
         output_app="$2"
         shift 2
         ;;
+      --require-appintents)
+        require_appintents=1
+        shift
+        ;;
       -h|--help)
         usage
         exit 0
@@ -451,8 +795,11 @@ main() {
 
   if [[ -z "${output_app}" ]]; then
     output_app="${PROJECT_DIR}/${APP_NAME}.app"
+  else
+    output_app="$(strip_trailing_slashes "${output_app}")"
   fi
 
+  validate_output_app_path "${output_app}"
   validate_version "${version}"
   validate_build_number "${build_number}"
   validate_arch "${arch}"
@@ -465,19 +812,27 @@ main() {
   rm -rf "${output_app}"
   mkdir -p "${output_app}/Contents/MacOS" "${output_app}/Contents/Resources"
 
-  cp "${binary_path}" "${output_app}/Contents/MacOS/${APP_NAME}"
-  chmod +x "${output_app}/Contents/MacOS/${APP_NAME}"
+  local app_exec="${output_app}/Contents/MacOS/${APP_NAME}"
+  cp "${binary_path}" "${app_exec}"
+  chmod +x "${app_exec}"
 
   generate_app_icon "${output_app}/Contents/Resources"
-  bundle_localizations "${output_app}/Contents/Resources" "${binary_path}"
+  bundle_localizations "${output_app}/Contents/Resources"
   write_info_plist \
     "${output_app}/Contents/Info.plist" \
     "${version}" \
     "${build_number}"
+  extract_appintents_metadata \
+    "${app_exec}" \
+    "${output_app}/Contents/Resources" \
+    "${arch}" \
+    "${require_appintents}"
   sign_app_bundle "${output_app}" "${sign_identity}"
 
   echo "✅ Successfully created: ${output_app}"
   echo "   Launch with: open \"${output_app}\""
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
