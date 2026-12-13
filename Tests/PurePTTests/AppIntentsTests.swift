@@ -228,9 +228,7 @@ private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
 @Suite("App Intents & Shortcuts")
 struct AppIntentsTests {
   private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
-    let suiteName = "PurePTTests.Intents.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    return (defaults, suiteName)
+    try TestUserDefaults.makeIsolated(scope: "intents")
   }
 
   private func persistProfiles(
@@ -252,7 +250,7 @@ struct AppIntentsTests {
   @Test("ToggleTurtleModeIntent toggles Alt-Speed, uses Keychain auth, and preserves PT Safe Mode")
   func toggleTurtleModeAndPTSafeInvariant() async throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profileID = UUID()
     let profile = ServerProfile(
@@ -316,7 +314,7 @@ struct AppIntentsTests {
   @Test("SetTurtleModeIntent handles enable, disable, and toggle with alt-speed cap dialogs")
   func setTurtleModeActions() async throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile.defaultLocal
     try persistProfiles([profile], selectedID: profile.id, in: defaults)
@@ -356,7 +354,7 @@ struct AppIntentsTests {
   @Test("PauseAllTorrentsIntent and ResumeAllTorrentsIntent honor skipHitAndRunProtected")
   func pauseAllAndResumeAllTorrents() async throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile.defaultLocal
     try persistProfiles([profile], selectedID: profile.id, in: defaults)
@@ -560,7 +558,7 @@ struct AppIntentsTests {
   @Test("GetTransferStatusIntent negotiates 409 once and reports speeds, counts, and PT Safe state")
   func getTransferStatusSequential409AndPTSafe() async throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile.defaultLocal
     try persistProfiles([profile], selectedID: profile.id, in: defaults)
@@ -627,7 +625,7 @@ struct AppIntentsTests {
   @Test("SwitchServerProfileIntent and ServerProfileEntityQuery switch profiles and credentials")
   func switchServerProfileAndQueries() async throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let localID = UUID()
     let seedboxID = UUID()
@@ -715,7 +713,7 @@ struct AppIntentsTests {
   @MainActor
   func headlessAndLiveBridgeSync() async throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let firstID = UUID()
     let secondID = UUID()
@@ -764,7 +762,7 @@ struct AppIntentsTests {
   @Test("Errors redact tracker passkeys and ServerProfileEntity omits credentials")
   func errorHandlingAndPasskeyRedaction() async throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profileID = UUID()
     let profile = ServerProfile(
@@ -903,7 +901,7 @@ struct AppIntentsTests {
     }
 
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile.defaultLocal
     try persistProfiles([profile], selectedID: profile.id, in: defaults)

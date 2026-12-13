@@ -179,9 +179,7 @@ private final class StatefulDaemonTransport: RPCTransport, @unchecked Sendable {
 @MainActor
 struct AppStatePortReachabilityTests {
   private static func makeIsolatedDefaults() throws -> (UserDefaults, String) {
-    let suiteName = "PurePTTests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    return (defaults, suiteName)
+    try TestUserDefaults.makeIsolated(scope: "portReachability")
   }
 
   private static func waitUntil(
@@ -203,7 +201,7 @@ struct AppStatePortReachabilityTests {
   @Test("Auto-checks port on connect, re-tests on peer-port change, and resets on disconnect")
   func testAutoCheckRetestAndDisconnectReset() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let remoteProfile = ServerProfile(
       name: "NAS",
@@ -247,7 +245,7 @@ struct AppStatePortReachabilityTests {
   @Test("stopPolling cancels in-flight port check without leaving state stuck on testing")
   func testStopPollingRestoresPriorReachabilityInsteadOfStuckTesting() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let gate = AsyncPortTestGate()
     let remoteProfile = ServerProfile(name: "NAS", host: "192.168.1.20", port: 9091)
@@ -284,7 +282,7 @@ struct AppStatePortReachabilityTests {
   @Test("Mid-flight peer-port change is not overwritten by completing check for previous port")
   func testMidFlightPeerPortChangeTriggersFollowUpCheck() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let gate = AsyncPortTestGate()
     let remoteProfile = ServerProfile(name: "NAS", host: "192.168.1.20", port: 9091)
@@ -322,7 +320,7 @@ struct AppStatePortReachabilityTests {
   @Test("Manual testPortReachability supersedes in-flight automatic check")
   func testManualPortCheckSupersedesInFlightAutoCheck() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let gate = AsyncPortTestGate()
     let remoteProfile = ServerProfile(name: "NAS", host: "192.168.1.20", port: 9091)

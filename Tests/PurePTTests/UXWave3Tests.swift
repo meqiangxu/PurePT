@@ -80,10 +80,7 @@ private final class UXWave3MockTransport: RPCTransport, @unchecked Sendable {
 @MainActor
 struct UXWave3Tests {
   private static func makeIsolatedDefaults() throws -> (UserDefaults, String) {
-    let suite = "PurePT.UXWave3Tests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defaults.removePersistentDomain(forName: suite)
-    return (defaults, suite)
+    try TestUserDefaults.makeIsolated(scope: "uxWave3")
   }
 
   private static func makeTorrentJSON(
@@ -160,7 +157,7 @@ struct UXWave3Tests {
   @Test("Volatile sort freezes on hover, updates metrics in-place, and re-sorts on unhover")
   func liveSortFreezeOnHoverAndContextMenu() async throws {
     let (defaults, suite) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
     let t1 = Self.makeTorrentJSON(id: 1, name: "Alpha", rateDownload: 500)
     let t2 = Self.makeTorrentJSON(id: 2, name: "Beta", rateDownload: 200)
@@ -204,7 +201,7 @@ struct UXWave3Tests {
   )
   func liveSortFreezeAppendRemoveAndExplicitSort() async throws {
     let (defaults, suite) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
     let (state, transport) = try Self.makeState(
       defaults: defaults,
@@ -250,7 +247,7 @@ struct UXWave3Tests {
   )
   func nonDestructiveSelectionAndCardContextMenu() async throws {
     let (defaults, suite) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
     let (state, _) = try Self.makeState(
       defaults: defaults,
@@ -303,7 +300,7 @@ struct UXWave3Tests {
   @Test("Keyboard helpers handle search focus, Esc dismiss, and Return Inspector toggle")
   func keyboardFocusDismissAndInspectorToggle() async throws {
     let (defaults, suite) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
     let (state, _) = try Self.makeState(
       defaults: defaults,
@@ -349,7 +346,7 @@ struct UXWave3Tests {
     "ServerProfileDraftPolicy detects diffs and updateProfilePaths persists without disconnecting")
   func settingsDirtyPolicyAndImmediatePathPersistence() async throws {
     let (defaults, suite) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
     let (state, _) = try Self.makeState(defaults: defaults, torrents: [])
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
@@ -486,7 +483,7 @@ struct UXWave3Tests {
   @Test("Tracker and label pill toggles filter case-insensitively and toggle off on second tap")
   func trackerAndLabelPillToggles() throws {
     let (defaults, suite) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
     let (state, _) = try Self.makeState(defaults: defaults, torrents: [])
 
@@ -506,7 +503,7 @@ struct UXWave3Tests {
   @Test("Inspector visibility, active tab, and sidebar disclosure states persist across launches")
   func layoutPersistenceRoundTrip() throws {
     let (defaults, suite) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
     let (state, _) = try Self.makeState(defaults: defaults, torrents: [])
     #expect(!state.isInspectorPresented)

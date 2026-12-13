@@ -175,9 +175,7 @@ private final class BatchMockTransport: RPCTransport, @unchecked Sendable {
 @MainActor
 struct AppStateGroupingAndBatchTests {
   private static func makeIsolatedDefaults() throws -> (UserDefaults, String) {
-    let suiteName = "PurePTTests.Batch.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    return (defaults, suiteName)
+    try TestUserDefaults.makeIsolated(scope: "batch")
   }
 
   private static let sampleTorrentsJSON = """
@@ -338,7 +336,7 @@ struct AppStateGroupingAndBatchTests {
   @Test("Dynamic tracker and label groups auto-populate, redact passkeys, and filter cleanly")
   func testTrackerAndLabelGroupingAndFiltering() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "NAS", host: "192.168.1.30", port: 9091)
     let transport = BatchMockTransport(torrentsJSON: Self.sampleTorrentsJSON)
@@ -395,7 +393,7 @@ struct AppStateGroupingAndBatchTests {
   @Test("Multi-selection supports click, Command-toggle, Shift-range, Select All, and pruning")
   func testMultiSelectionInteractionAndPruning() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "NAS", host: "192.168.1.30", port: 9091)
     let transport = BatchMockTransport(torrentsJSON: Self.sampleTorrentsJSON)
@@ -465,7 +463,7 @@ struct AppStateGroupingAndBatchTests {
   @Test("Batch label operations preserve per-torrent labels and minimize RPC calls")
   func testBatchLabelOperationsPreserveExistingLabels() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "NAS", host: "192.168.1.30", port: 9091)
     let transport = BatchMockTransport(torrentsJSON: Self.sampleTorrentsJSON)
@@ -527,7 +525,7 @@ struct AppStateGroupingAndBatchTests {
   @Test("Batch resume, pause with H&R guardrail, reannounce, verify, and remove send batch RPCs")
   func testBatchTorrentControlActionsAndGuardrails() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "NAS", host: "192.168.1.30", port: 9091)
     let transport = BatchMockTransport(torrentsJSON: Self.sampleTorrentsJSON)
@@ -603,7 +601,7 @@ struct AppStateGroupingAndBatchTests {
   @Test("RPC v16 torrent-add omits labels and applies them via follow-up torrent-set")
   func testRPCv16AddTorrentAppliesLabelsViaFollowUpSet() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     #expect(!SessionConfig(rpcVersion: 15).supportsLabelsOnAdd)
     #expect(!SessionConfig(rpcVersion: 16).supportsLabelsOnAdd)
@@ -668,7 +666,7 @@ struct AppStateGroupingAndBatchTests {
   @Test("RPC < 16 blocks all label mutations with a warning notice and sends no torrent-set")
   func testRPCv15BlocksLabelMutationsWithWarning() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "Legacy", host: "192.168.1.32", port: 9091)
     let transport = BatchMockTransport(torrentsJSON: Self.sampleTorrentsJSON, rpcVersion: 15)
@@ -717,7 +715,7 @@ struct AppStateGroupingAndBatchTests {
   @Test("Live refresh preserves selection across transient filter dips and prunes removed IDs")
   func testRefreshPreservesSelectionUnderActiveFilterDips() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "NAS", host: "192.168.1.30", port: 9091)
     let transport = BatchMockTransport(torrentsJSON: Self.sampleTorrentsJSON)
