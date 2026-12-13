@@ -1500,9 +1500,16 @@ struct UpdateCheckerTests {
 
   @Test("SparkleUpdateConfiguration validates bundle, framework, feed URL, and EdDSA key")
   func sparkleConfigurationValidation() throws {
-    #expect(UpdateCheckFrequency.onLaunch.sparkleCheckInterval == 86_400)
-    #expect(UpdateCheckFrequency.daily.sparkleCheckInterval == 86_400)
-    #expect(UpdateCheckFrequency.weekly.sparkleCheckInterval == 7 * 86_400)
+    #expect(UpdateCheckFrequency.onLaunch.sparkleCheckInterval == nil)
+    #expect(UpdateCheckFrequency.daily.sparkleCheckInterval == 86_400.0)
+    #expect(UpdateCheckFrequency.weekly.sparkleCheckInterval == TimeInterval(7 * 86_400))
+    #expect(
+      !UpdateCheckFrequency.onLaunch.sparkleAutomaticallyChecksForUpdates(autoCheckEnabled: true))
+    #expect(UpdateCheckFrequency.daily.sparkleAutomaticallyChecksForUpdates(autoCheckEnabled: true))
+    #expect(
+      UpdateCheckFrequency.weekly.sparkleAutomaticallyChecksForUpdates(autoCheckEnabled: true))
+    #expect(
+      !UpdateCheckFrequency.daily.sparkleAutomaticallyChecksForUpdates(autoCheckEnabled: false))
 
     let validKey = Data(repeating: 0x2A, count: 32).base64EncodedString()
     #expect(SparkleUpdateConfiguration.isValidPublicEDKey(validKey))
@@ -1711,9 +1718,21 @@ struct UpdateCheckerTests {
       inAppUpdater: launchUpdater
     )
     #expect(launchState.startInAppUpdaterIfNeeded())
+    #expect(!launchUpdater.automaticallyChecksForUpdates)
     #expect(launchUpdater.backgroundCheckCalls == 1)
     #expect(launchState.startInAppUpdaterIfNeeded())
     #expect(launchUpdater.backgroundCheckCalls == 1)
+
+    launchState.updateCheckFrequency = .daily
+    #expect(launchUpdater.automaticallyChecksForUpdates)
+    #expect(launchUpdater.updateCheckInterval == 86_400)
+
+    launchState.updateCheckFrequency = .onLaunch
+    #expect(!launchUpdater.automaticallyChecksForUpdates)
+
+    launchState.updateCheckFrequency = .weekly
+    #expect(launchUpdater.automaticallyChecksForUpdates)
+    #expect(launchUpdater.updateCheckInterval == 7 * 86_400)
 
     let fallbackCalls = RequestRecorder()
     let fallbackChecker = MockUpdateChecker { _ in

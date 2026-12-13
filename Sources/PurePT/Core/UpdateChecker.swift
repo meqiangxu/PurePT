@@ -703,16 +703,14 @@ enum UpdateCheckFrequency: String, CaseIterable, Identifiable, Codable, Sendable
     }
   }
 
+  /// Whether Sparkle 2 should arm its periodic background timer for this frequency.
+  func sparkleAutomaticallyChecksForUpdates(autoCheckEnabled: Bool) -> Bool {
+    autoCheckEnabled && self != .onLaunch
+  }
+
   /// Scheduled check interval used when delegating periodic checks to Sparkle 2.
-  var sparkleCheckInterval: TimeInterval {
-    switch self {
-    case .onLaunch:
-      return 86_400
-    case .daily:
-      return 86_400
-    case .weekly:
-      return 7 * 86_400
-    }
+  var sparkleCheckInterval: TimeInterval? {
+    interval
   }
 
   var label: String {

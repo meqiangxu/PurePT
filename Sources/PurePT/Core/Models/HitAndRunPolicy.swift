@@ -101,7 +101,7 @@ struct HitAndRunRule: Codable, Equatable, Hashable, Sendable {
 
   var effectiveMinimumSeedSeconds: Int64? {
     guard let hours = Self.sanitizeHours(minimumSeedHours) else { return nil }
-    return Int64((hours * 3_600).rounded())
+    return max(1, Int64((hours * 3_600).rounded()))
   }
 
   var effectiveTargetRatio: Double? {
@@ -650,10 +650,11 @@ struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
     let isDurationMet: Bool
     let durationProgress: Double?
 
-    if let requiredSeconds {
+    if let requiredSeconds, requiredSeconds > 0 {
       remainingSeconds = max(0, requiredSeconds - seededSeconds)
       isDurationMet = seededSeconds >= requiredSeconds
-      durationProgress = min(max(Double(seededSeconds) / Double(requiredSeconds), 0), 1)
+      let rawProgress = Double(seededSeconds) / Double(requiredSeconds)
+      durationProgress = rawProgress.isFinite ? min(max(rawProgress, 0), 1) : 0
     } else {
       remainingSeconds = 0
       isDurationMet = true
@@ -678,7 +679,8 @@ struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
       } else {
         remainingRatio = max(0, requiredRatio - normalizedRatio)
         isRatioMet = normalizedRatio + 0.0001 >= requiredRatio
-        ratioProgress = min(max(normalizedRatio / requiredRatio, 0), 1)
+        let rawProgress = normalizedRatio / requiredRatio
+        ratioProgress = rawProgress.isFinite ? min(max(rawProgress, 0), 1) : 0
       }
     } else {
       remainingRatio = 0

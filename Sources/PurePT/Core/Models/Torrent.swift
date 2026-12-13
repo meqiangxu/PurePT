@@ -975,7 +975,8 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     uploadLimit: Int? = nil,
     honorsSessionLimits: Bool? = nil,
     bandwidthPriority: TorrentBandwidthPriority? = nil,
-    queuePosition: Int? = nil
+    queuePosition: Int? = nil,
+    labels: [String]? = nil
   ) -> Torrent {
     Torrent(
       id: id,
@@ -997,7 +998,7 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
       trackerStats: trackerStats,
       files: files,
       fileStats: fileStats ?? self.fileStats,
-      labels: labels,
+      labels: labels ?? self.labels,
       hashString: hashString,
       isPrivate: isPrivate,
       sizeWhenDone: sizeWhenDone,

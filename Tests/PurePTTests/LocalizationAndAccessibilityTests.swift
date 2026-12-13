@@ -679,6 +679,7 @@ struct LocalizationAndAccessibilityTests {
       labels: []
     )
 
+    appState.torrents = [torrent, secondTorrent]
     await L10n.withLanguageMode(.simplifiedChinese) {
       await appState.addLabels(["4K"], to: [torrent])
     }
@@ -711,6 +712,7 @@ struct LocalizationAndAccessibilityTests {
       fileStats: [],
       labels: ["4K"]
     )
+    appState.torrents = [labeledTorrent]
     await L10n.withLanguageMode(.simplifiedChinese) {
       await appState.removeLabel("4K", from: [labeledTorrent])
     }

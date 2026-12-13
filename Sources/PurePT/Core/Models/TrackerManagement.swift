@@ -296,6 +296,7 @@ enum TrackerListBuilder: Sendable {
 
   static func planReplace(
     trackerID: Int,
+    expectedAnnounce: String? = nil,
     newAnnounce: String,
     in existing: [TrackerStat]
   ) throws -> TrackerMutationPlan {
@@ -303,6 +304,14 @@ enum TrackerListBuilder: Sendable {
     guard let target = existing.first(where: { $0.id == trackerID }) else {
       throw TransmissionRPCError.invalidArgument(
         L10n.string("Tracker not found on this torrent.")
+      )
+    }
+    if let expectedAnnounce,
+      target.announce.trimmingCharacters(in: .whitespacesAndNewlines)
+        != expectedAnnounce.trimmingCharacters(in: .whitespacesAndNewlines)
+    {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Tracker is no longer available on this torrent.")
       )
     }
     if target.announce.trimmingCharacters(in: .whitespacesAndNewlines) == normalized {
@@ -350,11 +359,20 @@ enum TrackerListBuilder: Sendable {
 
   static func planRemove(
     trackerID: Int,
+    expectedAnnounce: String? = nil,
     from existing: [TrackerStat]
   ) throws -> TrackerMutationPlan {
-    guard existing.contains(where: { $0.id == trackerID }) else {
+    guard let target = existing.first(where: { $0.id == trackerID }) else {
       throw TransmissionRPCError.invalidArgument(
         L10n.string("Tracker not found on this torrent.")
+      )
+    }
+    if let expectedAnnounce,
+      target.announce.trimmingCharacters(in: .whitespacesAndNewlines)
+        != expectedAnnounce.trimmingCharacters(in: .whitespacesAndNewlines)
+    {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Tracker is no longer available on this torrent.")
       )
     }
     let remaining = existing.filter { $0.id != trackerID }

@@ -157,10 +157,14 @@ actor TransmissionRPCClient {
     self.decoder = JSONDecoder()
   }
 
+  static let defaultResourceTimeoutInterval: TimeInterval = 120
+  static let setLocationTimeoutInterval: TimeInterval = 60
+  static let removeWithLocalDataTimeoutInterval: TimeInterval = 60
+
   static let defaultSession: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = 10
-    config.timeoutIntervalForResource = 30
+    config.timeoutIntervalForResource = defaultResourceTimeoutInterval
     config.waitsForConnectivity = false
     return URLSession(configuration: config)
   }()
@@ -571,7 +575,12 @@ actor TransmissionRPCClient {
 
   func removeTorrents(ids: [Int], deleteLocalData: Bool) async throws {
     let args = TorrentRemoveArguments(ids: ids, deleteLocalData: deleteLocalData)
-    _ = try await send(method: "torrent-remove", arguments: args, responseType: EmptyResponse.self)
+    _ = try await send(
+      method: "torrent-remove",
+      arguments: args,
+      responseType: EmptyResponse.self,
+      timeout: deleteLocalData ? Self.removeWithLocalDataTimeoutInterval : 10
+    )
   }
 
   func setFilesWanted(torrentID: Int, fileIndices: [Int], wanted: Bool) async throws {
@@ -660,7 +669,7 @@ actor TransmissionRPCClient {
       method: "torrent-set-location",
       arguments: args,
       responseType: EmptyResponse.self,
-      timeout: 60
+      timeout: Self.setLocationTimeoutInterval
     )
   }
 

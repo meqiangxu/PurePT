@@ -63,13 +63,19 @@ final class WatchFolderMonitor: @unchecked Sendable {
     let modificationTime: TimeInterval
   }
 
+  private struct PendingParseState {
+    var lastSignature: FileSignature
+    var unchangedAttempts: Int
+    var totalAttempts: Int
+  }
+
   private struct RuntimeState {
     var generation: Int = 0
     var activeDirectoryURL: URL?
     var source: DispatchSourceFileSystemObject?
     var pendingScanWorkItem: DispatchWorkItem?
     var knownSignatures: [String: FileSignature] = [:]
-    var retryCounts: [String: Int] = [:]
+    var pendingParseStates: [String: PendingParseState] = [:]
   }
 
   private let queue: DispatchQueue
@@ -78,12 +84,13 @@ final class WatchFolderMonitor: @unchecked Sendable {
   private let debounceDelay: TimeInterval
   private let retryDelay: TimeInterval
   private let maxParseRetries: Int
+  private var maxTotalParseRetries: Int { max(maxParseRetries * 10, 60) }
   private let parseTorrent: TorrentParser
 
   init(
     debounceDelay: TimeInterval = 0.25,
     retryDelay: TimeInterval = 0.30,
-    maxParseRetries: Int = 5,
+    maxParseRetries: Int = 15,
     parseTorrent: @escaping TorrentParser = { try TorrentFileParser.parse(url: $0) }
   ) {
     self.queue = DispatchQueue(label: "com.purept.watch-folder-monitor", qos: .utility)
@@ -137,9 +144,8 @@ final class WatchFolderMonitor: @unchecked Sendable {
     let generation: Int = lock.withLock {
       state.generation += 1
       state.activeDirectoryURL = standardizedURL
-      state.source = source
       state.knownSignatures = baseline
-      state.retryCounts = [:]
+      state.pendingParseStates = [:]
       return state.generation
     }
 
@@ -168,9 +174,21 @@ final class WatchFolderMonitor: @unchecked Sendable {
       )
     }
 
+    source.resume()
+
+    let published: Bool = lock.withLock {
+      guard state.generation == generation else { return false }
+      state.source = source
+      return true
+    }
+
+    guard published else {
+      source.cancel()
+      return .inactive
+    }
+
     let watching = WatchFolderStatus.watching(standardizedURL.path)
     onStatusChange(watching)
-    source.resume()
     return watching
   }
 
@@ -184,7 +202,7 @@ final class WatchFolderMonitor: @unchecked Sendable {
         state.source = nil
         state.pendingScanWorkItem = nil
         state.knownSignatures = [:]
-        state.retryCounts = [:]
+        state.pendingParseStates = [:]
         return (existingSource, existingWork)
       }
     toCancel.workItem?.cancel()
@@ -218,7 +236,7 @@ final class WatchFolderMonitor: @unchecked Sendable {
         state.source = nil
         state.pendingScanWorkItem = nil
         state.knownSignatures = [:]
-        state.retryCounts = [:]
+        state.pendingParseStates = [:]
         return (true, existingSource, existingWork)
       }
     toCancel.workItem?.cancel()
@@ -262,17 +280,18 @@ final class WatchFolderMonitor: @unchecked Sendable {
     let currentFiles = Self.listTorrentFiles(in: directoryURL)
     let currentPaths = Set(currentFiles.map(\.path))
 
-    let snapshotKnown: [String: FileSignature] = lock.withLock {
-      guard state.generation == generation else { return [:] }
-      state.knownSignatures = state.knownSignatures.filter { currentPaths.contains($0.key) }
-      state.retryCounts = state.retryCounts.filter { currentPaths.contains($0.key) }
-      return state.knownSignatures
-    }
+    let (snapshotKnown, snapshotPending): ([String: FileSignature], [String: PendingParseState]) =
+      lock.withLock {
+        guard state.generation == generation else { return ([:], [:]) }
+        state.knownSignatures = state.knownSignatures.filter { currentPaths.contains($0.key) }
+        state.pendingParseStates = state.pendingParseStates.filter { currentPaths.contains($0.key) }
+        return (state.knownSignatures, state.pendingParseStates)
+      }
 
     var newlyReady: [URL] = []
     var signaturesToRecord: [String: FileSignature] = [:]
-    var retryUpdates: [String: Int] = [:]
-    var retriesToClear: [String] = []
+    var pendingUpdates: [String: PendingParseState] = [:]
+    var pendingToClear: [String] = []
     var needsRetry = false
 
     for entry in currentFiles {
@@ -286,25 +305,37 @@ final class WatchFolderMonitor: @unchecked Sendable {
       )
       if entry.signature.size > maxBytes {
         signaturesToRecord[entry.path] = entry.signature
-        retriesToClear.append(entry.path)
+        pendingToClear.append(entry.path)
         continue
       }
 
       if entry.signature.size > 0, (try? parseTorrent(entry.url)) != nil {
         let postParseSignature = Self.statRegularFileSignature(at: entry.url) ?? entry.signature
         signaturesToRecord[entry.path] = postParseSignature
-        retriesToClear.append(entry.path)
+        pendingToClear.append(entry.path)
         newlyReady.append(entry.url)
       } else {
-        let attempts: Int = lock.withLock {
-          (state.retryCounts[entry.path] ?? 0) + 1
+        let previous = snapshotPending[entry.path]
+        let nextUnchanged: Int
+        let nextTotal: Int
+        if let previous {
+          let signatureChanged = entry.signature != previous.lastSignature
+          nextUnchanged = signatureChanged ? 0 : (previous.unchangedAttempts + 1)
+          nextTotal = previous.totalAttempts + 1
+        } else {
+          nextUnchanged = 1
+          nextTotal = 1
         }
-        if attempts <= maxParseRetries {
-          retryUpdates[entry.path] = attempts
+        if nextUnchanged <= maxParseRetries && nextTotal < maxTotalParseRetries {
+          pendingUpdates[entry.path] = PendingParseState(
+            lastSignature: entry.signature,
+            unchangedAttempts: nextUnchanged,
+            totalAttempts: nextTotal
+          )
           needsRetry = true
         } else {
           signaturesToRecord[entry.path] = entry.signature
-          retriesToClear.append(entry.path)
+          pendingToClear.append(entry.path)
         }
       }
     }
@@ -314,11 +345,11 @@ final class WatchFolderMonitor: @unchecked Sendable {
       for (path, signature) in signaturesToRecord {
         state.knownSignatures[path] = signature
       }
-      for (path, count) in retryUpdates {
-        state.retryCounts[path] = count
+      for (path, pendingState) in pendingUpdates {
+        state.pendingParseStates[path] = pendingState
       }
-      for path in retriesToClear {
-        state.retryCounts.removeValue(forKey: path)
+      for path in pendingToClear {
+        state.pendingParseStates.removeValue(forKey: path)
       }
       return true
     }

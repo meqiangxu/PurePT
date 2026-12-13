@@ -41,6 +41,40 @@ enum AddTorrentPTSafePolicy: Sendable {
   }
 }
 
+enum AddTorrentSheetPolicy {
+  static func resolveCrossSeedCandidate(
+    selectedTorrentID: Int?,
+    candidates: [CrossSeedCandidate]
+  ) -> CrossSeedCandidate? {
+    if let selectedTorrentID,
+      let matched = candidates.first(where: { $0.torrentID == selectedTorrentID })
+    {
+      return matched
+    }
+    return candidates.first
+  }
+
+  static func defaultDownloadDir(
+    sessionDownloadDir: String?,
+    profilePresets: [String]
+  ) -> String {
+    if let sessionDir = sessionDownloadDir?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !sessionDir.isEmpty
+    {
+      return sessionDir
+    }
+    return profilePresets.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+  }
+
+  static func shouldAutoUpdateDownloadDir(
+    currentText: String,
+    lastAutoFilledDir: String
+  ) -> Bool {
+    let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty || trimmed == lastAutoFilledDir
+  }
+}
+
 struct AddTorrentSheet: View {
   enum SourceMode: String, CaseIterable, Identifiable {
     case torrentFile = ".torrent File"
@@ -89,6 +123,7 @@ struct AddTorrentSheet: View {
   @State private var sourceCameFromWatchFolder: Bool = false
   @State private var magnetInput: String = ""
   @State private var downloadDir: String = ""
+  @State private var lastAutoFilledDownloadDir: String = ""
   @State private var labelsInput: String = ""
   @State private var startPaused: Bool = false
   @State private var isSubmitting: Bool = false
@@ -99,7 +134,7 @@ struct AddTorrentSheet: View {
   @State private var errorMessage: String?
   @State private var freeSpaceState: FreeSpaceProbeState = .idle
   @State private var hasCompletedInitialSpaceProbe: Bool = false
-  @State private var selectedCrossSeedCandidateIndex: Int = 0
+  @State private var selectedCrossSeedCandidateID: Int?
   @State private var cachedCrossSeedCandidates: [CrossSeedCandidate] = []
 
   private func rebuildCrossSeedCandidatesCache() {
@@ -280,6 +315,31 @@ struct AddTorrentSheet: View {
     }
     .onChange(of: selectedFileIndices) { _, _ in
       rebuildSelectionSummaryCache()
+    }
+    .onChange(of: appState.selectedProfileID) { _, _ in
+      let defaultDir = AddTorrentSheetPolicy.defaultDownloadDir(
+        sessionDownloadDir: appState.sessionConfig?.downloadDir,
+        profilePresets: appState.selectedProfile.downloadDirPresets
+      )
+      downloadDir = defaultDir
+      lastAutoFilledDownloadDir = defaultDir
+      selectedCrossSeedCandidateID = nil
+      freeSpaceState = .idle
+      hasCompletedInitialSpaceProbe = false
+      errorMessage = nil
+    }
+    .onChange(of: appState.sessionConfig?.downloadDir) { _, newDir in
+      let defaultDir = AddTorrentSheetPolicy.defaultDownloadDir(
+        sessionDownloadDir: newDir,
+        profilePresets: appState.selectedProfile.downloadDirPresets
+      )
+      if AddTorrentSheetPolicy.shouldAutoUpdateDownloadDir(
+        currentText: downloadDir,
+        lastAutoFilledDir: lastAutoFilledDownloadDir
+      ) {
+        downloadDir = defaultDir
+        lastAutoFilledDownloadDir = defaultDir
+      }
     }
   }
 
@@ -993,9 +1053,10 @@ struct AddTorrentSheet: View {
 
   @ViewBuilder
   private func crossSeedMatchBanner(candidates: [CrossSeedCandidate]) -> some View {
-    if !candidates.isEmpty {
-      let safeIndex = min(max(0, selectedCrossSeedCandidateIndex), candidates.count - 1)
-      let candidate = candidates[safeIndex]
+    if let candidate = AddTorrentSheetPolicy.resolveCrossSeedCandidate(
+      selectedTorrentID: selectedCrossSeedCandidateID,
+      candidates: candidates
+    ) {
       let hostText = candidate.primaryTrackerHost ?? L10n.string("Unknown")
       let statusText =
         candidate.isCompleted
@@ -1023,14 +1084,14 @@ struct AddTorrentSheet: View {
           Picker(
             "Matching Folder",
             selection: Binding(
-              get: { min(max(0, selectedCrossSeedCandidateIndex), candidates.count - 1) },
-              set: { selectedCrossSeedCandidateIndex = $0 }
+              get: { candidate.torrentID },
+              set: { selectedCrossSeedCandidateID = $0 }
             )
           ) {
-            ForEach(Array(candidates.enumerated()), id: \.offset) { index, item in
+            ForEach(candidates, id: \.torrentID) { item in
               let itemHost = item.primaryTrackerHost ?? L10n.string("Unknown")
               Text("\(itemHost) — \(item.downloadDir)")
-                .tag(index)
+                .tag(item.torrentID)
             }
           }
           .pickerStyle(.menu)
@@ -1113,10 +1174,12 @@ struct AddTorrentSheet: View {
 
   private func initializeFromPendingState() {
     if downloadDir.isEmpty {
-      downloadDir =
-        appState.sessionConfig?.downloadDir
-        ?? appState.selectedProfile.downloadDirPresets.first
-        ?? ""
+      let defaultDir = AddTorrentSheetPolicy.defaultDownloadDir(
+        sessionDownloadDir: appState.sessionConfig?.downloadDir,
+        profilePresets: appState.selectedProfile.downloadDirPresets
+      )
+      downloadDir = defaultDir
+      lastAutoFilledDownloadDir = defaultDir
     }
 
     if let pendingFile = appState.pendingTorrentFileURL {
@@ -1177,7 +1240,7 @@ struct AddTorrentSheet: View {
         let bundle = try await ParsedTorrentFileLoader.load(url: url)
         guard !Task.isCancelled, generation == torrentParseGeneration else { return }
         parsedMetadata = bundle.metadata
-        selectedCrossSeedCandidateIndex = 0
+        selectedCrossSeedCandidateID = nil
         sourceCameFromWatchFolder = fromWatchFolder
         selectedFileIndices = bundle.selectedFileIndices
         fileSizesByIndex = bundle.fileSizesByIndex
@@ -1191,7 +1254,7 @@ struct AddTorrentSheet: View {
       } catch {
         guard !Task.isCancelled, generation == torrentParseGeneration else { return }
         parsedMetadata = nil
-        selectedCrossSeedCandidateIndex = 0
+        selectedCrossSeedCandidateID = nil
         sourceCameFromWatchFolder = false
         selectedFileIndices = []
         fileSizesByIndex = [:]

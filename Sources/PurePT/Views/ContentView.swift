@@ -26,7 +26,9 @@ enum KeyboardEventPolicy {
   }
 
   static func shouldIgnoreSpace(for firstResponder: NSResponder?) -> Bool {
-    if firstResponder is NSTextView || firstResponder is NSTextField {
+    if firstResponder is NSTextView || firstResponder is NSTextField
+      || firstResponder is NSOutlineView
+    {
       return true
     }
     if firstResponder is NSControl, !(firstResponder is NSTableView) {
