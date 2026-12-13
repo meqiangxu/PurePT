@@ -2,6 +2,7 @@ import Foundation
 
 struct PollingBackoffPolicy: Equatable, Sendable {
   static let disconnectedSchedule: [TimeInterval] = [1.5, 3.0, 6.0, 15.0]
+  static let occludedIdleInterval: TimeInterval = 10.0
 
   private(set) var consecutiveFailures: Int = 0
 
@@ -17,11 +18,20 @@ struct PollingBackoffPolicy: Equatable, Sendable {
     consecutiveFailures = 0
   }
 
-  func nextDelay(baseInterval: TimeInterval) -> TimeInterval {
+  func nextDelay(
+    baseInterval: TimeInterval,
+    isOccluded: Bool = false,
+    isIdle: Bool = false
+  ) -> TimeInterval {
     let clampedBase = max(0.5, baseInterval)
-    guard consecutiveFailures > 0 else { return clampedBase }
-    let index = min(consecutiveFailures - 1, Self.disconnectedSchedule.count - 1)
-    return max(clampedBase, Self.disconnectedSchedule[index])
+    if consecutiveFailures > 0 {
+      let index = min(consecutiveFailures - 1, Self.disconnectedSchedule.count - 1)
+      return max(clampedBase, Self.disconnectedSchedule[index])
+    }
+    if isOccluded && isIdle {
+      return max(clampedBase, Self.occludedIdleInterval)
+    }
+    return clampedBase
   }
 }
 

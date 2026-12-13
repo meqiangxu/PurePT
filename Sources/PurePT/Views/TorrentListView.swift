@@ -1,6 +1,54 @@
 import AppKit
 import SwiftUI
 
+private struct TorrentSelectionCountPill: View {
+  @Environment(AppState.self) private var appState
+
+  var body: some View {
+    let count = appState.selectedTorrents.count
+    if count > 1 {
+      HStack(spacing: 4) {
+        Text(L10n.format("%lld selected", count))
+          .font(.system(size: 11, weight: .semibold).monospacedDigit())
+        Button {
+          appState.clearSelection()
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 10.5))
+        }
+        .buttonStyle(.plain)
+        .help("Clear selection")
+        .accessibilityLabel(L10n.string("Clear selection"))
+      }
+      .padding(.horizontal, 7)
+      .padding(.vertical, 2)
+      .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+      .foregroundStyle(Color.accentColor)
+    }
+  }
+}
+
+private struct TorrentCardRowContainer: View {
+  let torrent: Torrent
+  let hitAndRunEvaluation: HitAndRunEvaluation
+  let selectionState: TorrentRowSelectionState
+  let density: CardDensity
+  let onToggleStartPause: () -> Void
+  let onReannounce: () -> Void
+
+  var body: some View {
+    TorrentRowView(
+      torrent: torrent,
+      hitAndRunEvaluation: hitAndRunEvaluation,
+      isSelected: selectionState.isSelected,
+      density: density,
+      onToggleStartPause: onToggleStartPause,
+      onReannounce: onReannounce
+    )
+    .equatable()
+  }
+}
+
 struct TorrentListView: View {
   @Environment(AppState.self) private var appState
   @Environment(\.colorScheme) private var colorScheme
@@ -70,25 +118,7 @@ struct TorrentListView: View {
             .padding(.vertical, 1)
             .background(Capsule().fill(Color.primary.opacity(0.07)))
 
-          if appState.selectedTorrents.count > 1 {
-            HStack(spacing: 4) {
-              Text(L10n.format("%lld selected", appState.selectedTorrents.count))
-                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-              Button {
-                appState.clearSelection()
-              } label: {
-                Image(systemName: "xmark.circle.fill")
-                  .font(.system(size: 10.5))
-              }
-              .buttonStyle(.plain)
-              .help("Clear selection")
-              .accessibilityLabel(L10n.string("Clear selection"))
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-            .foregroundStyle(Color.accentColor)
-          }
+          TorrentSelectionCountPill()
         }
 
         if appState.connectionState.isConnected {
@@ -237,10 +267,10 @@ struct TorrentListView: View {
       ScrollView {
         LazyVStack(spacing: isCompact ? 5 : 8) {
           ForEach(appState.filteredTorrents) { torrent in
-            TorrentRowView(
+            TorrentCardRowContainer(
               torrent: torrent,
               hitAndRunEvaluation: appState.hitAndRunEvaluation(for: torrent),
-              isSelected: appState.selectedTorrentIDs.contains(torrent.id),
+              selectionState: appState.rowSelectionState(for: torrent.id),
               density: appState.cardDensity,
               onToggleStartPause: {
                 Task { await appState.toggleStartPause(for: torrent) }
@@ -413,40 +443,26 @@ struct TorrentListView: View {
       }
 
       if let rootLocation = appState.resolveTorrentRootLocation(for: torrent) {
-        let targetStatus: (url: URL, isDirectory: Bool)? = rootLocation.targetURL.flatMap { url in
-          var isDir: ObjCBool = false
-          guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
-            return nil
-          }
-          return (url, isDir.boolValue)
-        }
-
-        if torrent.isCompleted, let status = targetStatus {
+        if torrent.isCompleted, let targetURL = rootLocation.targetURL {
           if appState.isIINAInstalled {
             Button {
-              Task { await appState.openLocalFileInIINA(status.url) }
+              Task { await appState.openLocalFileInIINA(targetURL) }
             } label: {
               Label("Open in IINA", systemImage: "play.circle")
             }
           }
 
-          if !status.isDirectory {
-            Button {
-              appState.openLocalFileWithDefaultApp(status.url)
-            } label: {
-              Label("Open with Default App", systemImage: "arrow.up.forward.app")
-            }
+          Button {
+            Task { await appState.openTorrentRootWithDefaultApp(targetURL) }
+          } label: {
+            Label("Open with Default App", systemImage: "arrow.up.forward.app")
           }
         }
 
-        if targetStatus != nil
-          || FileManager.default.fileExists(atPath: rootLocation.baseDirectory.path)
-        {
-          Button {
-            appState.revealTorrentInFinder(torrent)
-          } label: {
-            Label("Reveal in Finder", systemImage: "folder")
-          }
+        Button {
+          Task { await appState.revealTorrentInFinder(torrent) }
+        } label: {
+          Label("Reveal in Finder", systemImage: "folder")
         }
       }
 

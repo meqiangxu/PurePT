@@ -1,13 +1,22 @@
 import SwiftUI
 
 struct TrackerMonogramBadge: View {
-  let host: String
+  let identity: TrackerMonogramIdentity
   var size: CGFloat = 16
 
   @Environment(\.colorScheme) private var colorScheme
 
+  init(identity: TrackerMonogramIdentity, size: CGFloat = 16) {
+    self.identity = identity
+    self.size = size
+  }
+
+  init(host: String, size: CGFloat = 16) {
+    self.identity = TrackerMonogramUtility.identity(for: host)
+    self.size = size
+  }
+
   var body: some View {
-    let identity = TrackerMonogramUtility.identity(for: host)
     let foreground =
       (colorScheme == .dark ? identity.palette.darkForeground : identity.palette.lightForeground)
       .swiftUIColor
@@ -49,7 +58,7 @@ struct TrackerMonogramPill: View {
       .swiftUIColor
 
     HStack(spacing: compact ? 4 : 5) {
-      TrackerMonogramBadge(host: host, size: compact ? 13 : 15)
+      TrackerMonogramBadge(identity: identity, size: compact ? 13 : 15)
 
       Text(identity.displayHost)
         .font(.system(size: compact ? 10 : 11, weight: .medium))
