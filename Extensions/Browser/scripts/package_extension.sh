@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Package Chrome MV3 .zip and Safari staging directory cleanly.
+
+set -euo pipefail
+
+readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly BROWSER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+readonly EXT_DIR="${BROWSER_DIR}/extension"
+readonly SAFARI_MANIFEST="${BROWSER_DIR}/safari/manifest.safari.json"
+
+err() {
+  echo "error: $*" >&2
+}
+
+main() {
+  local out_dir="${BROWSER_DIR}/dist"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --output-dir)
+        out_dir="${2:-}"
+        shift 2
+        ;;
+      *)
+        err "Unknown argument: $1"
+        exit 1
+        ;;
+    esac
+  done
+
+  if [[ -z "${out_dir}" ]]; then
+    err "--output-dir must not be empty"
+    exit 1
+  fi
+
+  local chrome_zip="${out_dir}/purept-companion-chrome-mv3.zip"
+  local safari_stage="${out_dir}/safari-staged"
+
+  mkdir -p "${out_dir}"
+  rm -f "${chrome_zip}"
+  rm -rf "${safari_stage}"
+
+  (cd "${EXT_DIR}" && zip -rq "${chrome_zip}" . -x '*.DS_Store')
+
+  mkdir -p "${safari_stage}"
+  cp -R "${EXT_DIR}/"* "${safari_stage}/"
+  cp "${SAFARI_MANIFEST}" "${safari_stage}/manifest.json"
+
+  echo "Packaged Chrome MV3: ${chrome_zip}"
+  echo "Staged Safari MV3:   ${safari_stage}"
+}
+
+main "$@"
