@@ -2238,12 +2238,14 @@ final class AppState {
 
   var totalDownloadSpeed: Int64 {
     guard connectionState.isConnected else { return 0 }
-    return sessionStats?.downloadSpeed ?? torrents.reduce(0) { $0 + $1.rateDownload }
+    return sessionStats?.downloadSpeed
+      ?? torrents.reduce(Int64(0)) { $0.saturatingAdding(max(0, $1.rateDownload)) }
   }
 
   var totalUploadSpeed: Int64 {
     guard connectionState.isConnected else { return 0 }
-    return sessionStats?.uploadSpeed ?? torrents.reduce(0) { $0 + $1.rateUpload }
+    return sessionStats?.uploadSpeed
+      ?? torrents.reduce(Int64(0)) { $0.saturatingAdding(max(0, $1.rateUpload)) }
   }
 
   var seedingAnalytics: SeedingAnalyticsSnapshot {
@@ -5190,33 +5192,41 @@ final class AppState {
     var failedTorrentCount = 0
     var firstErrorMessage: String?
 
-    for plan in preview.torrentPlans {
-      guard epoch == connectionEpoch else {
-        return BatchTrackerReplaceOutcome(
-          updatedTorrentCount: updatedTorrentCount,
-          updatedTrackerCount: updatedTrackerCount,
-          failedTorrentCount: failedTorrentCount,
-          firstErrorMessage: firstErrorMessage
-        )
+    func recordFailure(_ error: Error, torrentCount: Int) {
+      failedTorrentCount += torrentCount
+      recordRPCError(error)
+      if firstErrorMessage == nil {
+        let redacted = redactedTrackerError(error)
+        let raw = (redacted as? LocalizedError)?.errorDescription ?? redacted.localizedDescription
+        firstErrorMessage = SensitiveTextRedactor.redactSensitiveText(raw)
       }
+    }
+
+    func applySinglePlan(
+      _ plan: BatchTrackerReplacePreview.TorrentPlan,
+      preferTrackerList: Bool
+    ) async -> Bool {
+      guard epoch == connectionEpoch else { return false }
       do {
         try await client.updateTorrentTrackers(
           ids: [plan.torrentID],
           trackerList: plan.trackerList,
           fallbackUpdate: TorrentTrackerUpdate(trackerReplace: plan.replacements),
-          preferTrackerList: supportsTrackerList
+          preferTrackerList: preferTrackerList
         )
-        guard epoch == connectionEpoch else {
-          return BatchTrackerReplaceOutcome(
-            updatedTorrentCount: updatedTorrentCount,
-            updatedTrackerCount: updatedTrackerCount,
-            failedTorrentCount: failedTorrentCount,
-            firstErrorMessage: firstErrorMessage
-          )
-        }
+        guard epoch == connectionEpoch else { return false }
         updatedTorrentCount += 1
         updatedTrackerCount += plan.replacements.count
       } catch {
+        guard epoch == connectionEpoch else { return false }
+        recordFailure(error, torrentCount: 1)
+      }
+      return true
+    }
+
+    if supportsTrackerList {
+      let groups = BatchTrackerReplacePlanner.groupedPlansByTrackerList(preview.torrentPlans)
+      for group in groups {
         guard epoch == connectionEpoch else {
           return BatchTrackerReplaceOutcome(
             updatedTorrentCount: updatedTorrentCount,
@@ -5225,12 +5235,96 @@ final class AppState {
             firstErrorMessage: firstErrorMessage
           )
         }
-        failedTorrentCount += 1
-        recordRPCError(error)
-        if firstErrorMessage == nil {
-          let redacted = redactedTrackerError(error)
-          let raw = (redacted as? LocalizedError)?.errorDescription ?? redacted.localizedDescription
-          firstErrorMessage = SensitiveTextRedactor.redactSensitiveText(raw)
+        if group.plans.count == 1 {
+          guard await applySinglePlan(group.plans[0], preferTrackerList: true) else {
+            return BatchTrackerReplaceOutcome(
+              updatedTorrentCount: updatedTorrentCount,
+              updatedTrackerCount: updatedTrackerCount,
+              failedTorrentCount: failedTorrentCount,
+              firstErrorMessage: firstErrorMessage
+            )
+          }
+          continue
+        }
+
+        do {
+          try await client.setTorrentTrackers(
+            ids: group.plans.map(\.torrentID),
+            update: TorrentTrackerUpdate(trackerList: group.trackerList)
+          )
+          guard epoch == connectionEpoch else {
+            return BatchTrackerReplaceOutcome(
+              updatedTorrentCount: updatedTorrentCount,
+              updatedTrackerCount: updatedTrackerCount,
+              failedTorrentCount: failedTorrentCount,
+              firstErrorMessage: firstErrorMessage
+            )
+          }
+          updatedTorrentCount += group.plans.count
+          updatedTrackerCount += group.plans.reduce(0) { $0 + $1.replacements.count }
+        } catch let error as TransmissionRPCError {
+          guard epoch == connectionEpoch else {
+            return BatchTrackerReplaceOutcome(
+              updatedTorrentCount: updatedTorrentCount,
+              updatedTrackerCount: updatedTrackerCount,
+              failedTorrentCount: failedTorrentCount,
+              firstErrorMessage: firstErrorMessage
+            )
+          }
+          if case .rpcError = error {
+            for plan in group.plans {
+              guard await applySinglePlan(plan, preferTrackerList: true) else {
+                return BatchTrackerReplaceOutcome(
+                  updatedTorrentCount: updatedTorrentCount,
+                  updatedTrackerCount: updatedTrackerCount,
+                  failedTorrentCount: failedTorrentCount,
+                  firstErrorMessage: firstErrorMessage
+                )
+              }
+            }
+          } else {
+            recordFailure(error, torrentCount: group.plans.count)
+          }
+        } catch is TrackerURLValidationError {
+          guard epoch == connectionEpoch else {
+            return BatchTrackerReplaceOutcome(
+              updatedTorrentCount: updatedTorrentCount,
+              updatedTrackerCount: updatedTrackerCount,
+              failedTorrentCount: failedTorrentCount,
+              firstErrorMessage: firstErrorMessage
+            )
+          }
+          for plan in group.plans {
+            guard await applySinglePlan(plan, preferTrackerList: false) else {
+              return BatchTrackerReplaceOutcome(
+                updatedTorrentCount: updatedTorrentCount,
+                updatedTrackerCount: updatedTrackerCount,
+                failedTorrentCount: failedTorrentCount,
+                firstErrorMessage: firstErrorMessage
+              )
+            }
+          }
+        } catch {
+          guard epoch == connectionEpoch else {
+            return BatchTrackerReplaceOutcome(
+              updatedTorrentCount: updatedTorrentCount,
+              updatedTrackerCount: updatedTrackerCount,
+              failedTorrentCount: failedTorrentCount,
+              firstErrorMessage: firstErrorMessage
+            )
+          }
+          recordFailure(error, torrentCount: group.plans.count)
+        }
+      }
+    } else {
+      for plan in preview.torrentPlans {
+        guard await applySinglePlan(plan, preferTrackerList: false) else {
+          return BatchTrackerReplaceOutcome(
+            updatedTorrentCount: updatedTorrentCount,
+            updatedTrackerCount: updatedTrackerCount,
+            failedTorrentCount: failedTorrentCount,
+            firstErrorMessage: firstErrorMessage
+          )
         }
       }
     }

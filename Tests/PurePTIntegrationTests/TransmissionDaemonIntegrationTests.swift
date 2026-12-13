@@ -439,36 +439,81 @@ struct TransmissionDaemonIntegrationTests {
     #expect(afterAdd.trackerStats.count == 2)
     #expect(afterAdd.trackerStats.contains(where: { $0.announce == secondAnnounce }))
 
+    let directClient = TransmissionRPCClient(profile: harness.profile)
+
+    let singleReplacedSecret = "singlereplacedkey777766665555"
+    let singleReplacedAnnounce =
+      "https://backup.tracker.invalid/announce.php?passkey=\(singleReplacedSecret)"
+    let secondTracker = try #require(
+      afterAdd.trackerStats.first(where: { $0.announce == secondAnnounce })
+    )
+    try await appState.replaceTracker(
+      trackerID: secondTracker.id,
+      newAnnounce: singleReplacedAnnounce,
+      in: afterAdd
+    )
+    let replaceNotice = try #require(appState.actionNotice)
+    #expect(!replaceNotice.message.contains(singleReplacedSecret))
+    let liveAfterReplace = try #require(
+      try await directClient.getTorrents(ids: [addResult.id]).first
+    )
+    #expect(
+      liveAfterReplace.trackerStats.contains(where: { $0.announce == singleReplacedAnnounce }))
+
+    let secondFixture = TorrentFixtureBuilder.makePrivateMultiFileFixture(
+      name: "PurePT.Integration.Pack.Two"
+    )
+    let secondMetadata = try TorrentFileParser.parse(data: secondFixture.torrentData)
+    let secondAddResult = try await appState.addTorrent(
+      metainfoBase64: secondMetadata.metainfoBase64,
+      downloadDir: harness.downloadDir.path,
+      paused: true
+    )
+    let secondTorrent = try #require(
+      appState.torrents.first(where: { $0.id == secondAddResult.id })
+    )
+
     let migratedSecret = "migratedtrackerkey111122223333"
+    let firstUpdatedTorrent = try #require(
+      appState.torrents.first(where: { $0.id == addResult.id })
+    )
     let preview = BatchTrackerReplacePlanner.preview(
-      torrents: [afterAdd],
-      find: "passkey=\(secondSecret)",
+      torrents: [firstUpdatedTorrent, secondTorrent],
+      find: "passkey=\(fixture.rawPasskey)",
       replace: "passkey=\(migratedSecret)"
     )
     #expect(preview.canApply)
-    #expect(preview.matchedTrackerCount == 1)
+    #expect(preview.matchedTorrentCount == 2)
+    #expect(preview.matchedTrackerCount == 2)
 
     let outcome = await appState.applyBatchTrackerReplacement(preview)
-    #expect(outcome.updatedTorrentCount == 1)
+    #expect(outcome.updatedTorrentCount == 2)
+    #expect(outcome.updatedTrackerCount == 2)
     #expect(outcome.failedTorrentCount == 0)
 
-    let directClient = TransmissionRPCClient(profile: harness.profile)
-    let liveTorrents = try await directClient.getTorrents(ids: [addResult.id])
-    let liveTorrent = try #require(liveTorrents.first)
+    let liveTorrents = try await directClient.getTorrents(ids: [addResult.id, secondAddResult.id])
+    #expect(liveTorrents.count == 2)
     let expectedUpdatedAnnounce =
-      "https://backup.tracker.invalid/announce.php?passkey=\(migratedSecret)"
-    let updatedTracker = try #require(
-      liveTorrent.trackerStats.first(where: { $0.announce == expectedUpdatedAnnounce })
-    )
-    #expect(!updatedTracker.redactedAnnounceURL.contains(secondSecret))
-    #expect(!updatedTracker.redactedAnnounceURL.contains(migratedSecret))
-    #expect(updatedTracker.redactedAnnounceURL.contains("passkey=REDACTED"))
+      "https://tracker.example.invalid/announce.php?passkey=\(migratedSecret)"
+    for live in liveTorrents {
+      let updatedTracker = try #require(
+        live.trackerStats.first(where: { $0.announce == expectedUpdatedAnnounce })
+      )
+      #expect(!updatedTracker.redactedAnnounceURL.contains(fixture.rawPasskey))
+      #expect(!updatedTracker.redactedAnnounceURL.contains(migratedSecret))
+      #expect(updatedTracker.redactedAnnounceURL.contains("passkey=REDACTED"))
+    }
 
-    await appState.removeTracker(trackerID: updatedTracker.id, from: liveTorrent)
+    let firstLive = try #require(liveTorrents.first(where: { $0.id == addResult.id }))
+    let removableTracker = try #require(
+      firstLive.trackerStats.first(where: { $0.announce == singleReplacedAnnounce })
+    )
+    await appState.removeTracker(trackerID: removableTracker.id, from: firstLive)
     let afterRemove = try #require(appState.torrents.first(where: { $0.id == addResult.id }))
     #expect(afterRemove.trackerStats.count == 1)
 
     await appState.removeTorrent(afterRemove, deleteLocalData: false)
+    await appState.removeTorrent(secondTorrent, deleteLocalData: false)
   }
 
   @Test("getTorrentFileLists RPC & AppState collision check against live transmission-daemon")

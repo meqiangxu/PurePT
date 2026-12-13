@@ -1,6 +1,25 @@
 import SwiftUI
 
 struct BatchTrackerReplaceSheet: View {
+  private struct TrackerFingerprint: Equatable {
+    let id: Int
+    let announce: String
+    let tier: Int
+  }
+
+  private struct TargetTrackerFingerprint: Equatable {
+    let torrentID: Int
+    let name: String
+    let trackers: [TrackerFingerprint]
+  }
+
+  private struct PreviewInputs: Equatable {
+    let targets: [TargetTrackerFingerprint]
+    let findText: String
+    let replaceText: String
+    let caseInsensitive: Bool
+  }
+
   @Environment(AppState.self) private var appState
   @Environment(\.dismiss) private var dismiss
 
@@ -11,47 +30,73 @@ struct BatchTrackerReplaceSheet: View {
   @State private var maskReplaceInput: Bool = false
   @State private var isSubmitting: Bool = false
   @State private var errorMessage: String?
+  @State private var cachedAvailableHosts: [String] = []
+  @State private var cachedPreview = BatchTrackerReplacePreview(
+    totalSelectedTorrents: 0,
+    matchedTorrentCount: 0,
+    matchedTrackerCount: 0,
+    invalidReplacementCount: 0,
+    entries: [],
+    torrentPlans: []
+  )
+  @State private var cachedPreviewInputs: PreviewInputs?
 
-  private var targets: [Torrent] {
-    appState.batchTrackerReplaceTargetTorrents
-  }
-
-  private var availableHosts: [String] {
-    BatchTrackerReplacePlanner.availableHosts(in: targets)
-  }
-
-  private var preview: BatchTrackerReplacePreview {
-    BatchTrackerReplacePlanner.preview(
-      torrents: targets,
-      find: findText,
-      replace: replaceText,
-      caseInsensitive: caseInsensitive
-    )
+  private static func fingerprints(for torrents: [Torrent]) -> [TargetTrackerFingerprint] {
+    torrents.map { torrent in
+      TargetTrackerFingerprint(
+        torrentID: torrent.id,
+        name: torrent.name,
+        trackers: torrent.trackerStats.map {
+          TrackerFingerprint(id: $0.id, announce: $0.announce, tier: $0.tier)
+        }
+      )
+    }
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      headerSection
+    let currentTargets = appState.batchTrackerReplaceTargetTorrents
+    let currentFingerprints = Self.fingerprints(for: currentTargets)
+    let currentInputs = PreviewInputs(
+      targets: currentFingerprints,
+      findText: findText,
+      replaceText: replaceText,
+      caseInsensitive: caseInsensitive
+    )
 
-      if !availableHosts.isEmpty {
-        detectedHostsSection
+    VStack(alignment: .leading, spacing: 14) {
+      headerSection(targets: currentTargets)
+
+      if !cachedAvailableHosts.isEmpty {
+        detectedHostsSection(hosts: cachedAvailableHosts)
       }
 
       inputFieldsSection
 
-      previewSection
+      previewSection(preview: cachedPreview)
 
       if let errorMessage {
         errorBanner(errorMessage)
       }
 
-      actionButtonsRow
+      actionButtonsRow(preview: cachedPreview, targets: currentTargets, inputs: currentInputs)
     }
     .padding(20)
     .frame(width: 580)
+    .onChange(of: currentFingerprints, initial: true) { _, _ in
+      cachedAvailableHosts = BatchTrackerReplacePlanner.availableHosts(in: currentTargets)
+    }
+    .onChange(of: currentInputs, initial: true) { _, newInputs in
+      cachedPreview = BatchTrackerReplacePlanner.preview(
+        torrents: currentTargets,
+        find: newInputs.findText,
+        replace: newInputs.replaceText,
+        caseInsensitive: newInputs.caseInsensitive
+      )
+      cachedPreviewInputs = newInputs
+    }
   }
 
-  private var headerSection: some View {
+  private func headerSection(targets: [Torrent]) -> some View {
     HStack(alignment: .top, spacing: 10) {
       Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
         .font(.system(size: 26))
@@ -73,7 +118,7 @@ struct BatchTrackerReplaceSheet: View {
     }
   }
 
-  private var detectedHostsSection: some View {
+  private func detectedHostsSection(hosts: [String]) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       Text("Detected Trackers")
         .font(.caption.weight(.semibold))
@@ -81,7 +126,7 @@ struct BatchTrackerReplaceSheet: View {
 
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 6) {
-          ForEach(availableHosts, id: \.self) { host in
+          ForEach(hosts, id: \.self) { host in
             let isSelected = findText == host
             Button {
               findText = host
@@ -187,7 +232,7 @@ struct BatchTrackerReplaceSheet: View {
     }
   }
 
-  private var previewSection: some View {
+  private func previewSection(preview: BatchTrackerReplacePreview) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
         Text("Dry-Run Preview")
@@ -195,7 +240,7 @@ struct BatchTrackerReplaceSheet: View {
           .foregroundStyle(.secondary)
         Spacer()
         if !findText.isEmpty && preview.matchedTrackerCount > 0 {
-          Text(summaryText)
+          Text(summaryText(for: preview))
             .font(.caption.weight(.medium).monospacedDigit())
             .foregroundStyle(preview.invalidReplacementCount > 0 ? Color.orange : Color.secondary)
         }
@@ -249,7 +294,7 @@ struct BatchTrackerReplaceSheet: View {
     }
   }
 
-  private var summaryText: String {
+  private func summaryText(for preview: BatchTrackerReplacePreview) -> String {
     if preview.matchedTrackerCount == 1 {
       return L10n.format(
         "Will update %lld tracker across %lld of %lld torrents",
@@ -339,7 +384,11 @@ struct BatchTrackerReplaceSheet: View {
     .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.1)))
   }
 
-  private var actionButtonsRow: some View {
+  private func actionButtonsRow(
+    preview: BatchTrackerReplacePreview,
+    targets: [Torrent],
+    inputs: PreviewInputs
+  ) -> some View {
     HStack {
       Spacer()
       Button("Cancel", role: .cancel) {
@@ -348,14 +397,14 @@ struct BatchTrackerReplaceSheet: View {
       .keyboardShortcut(.cancelAction)
 
       Button {
-        Task { await submit() }
+        Task { await submit(targets: targets, inputs: inputs) }
       } label: {
         if isSubmitting {
           ProgressView()
             .controlSize(.small)
             .frame(width: 110)
         } else {
-          Text(applyButtonTitle)
+          Text(applyButtonTitle(for: preview))
         }
       }
       .buttonStyle(.borderedProminent)
@@ -364,7 +413,7 @@ struct BatchTrackerReplaceSheet: View {
     }
   }
 
-  private var applyButtonTitle: String {
+  private func applyButtonTitle(for preview: BatchTrackerReplacePreview) -> String {
     guard preview.matchedTorrentCount > 0 else {
       return L10n.string("Apply Changes")
     }
@@ -374,12 +423,26 @@ struct BatchTrackerReplaceSheet: View {
     return L10n.format("Apply to %lld Torrents", preview.matchedTorrentCount)
   }
 
-  private func submit() async {
+  private func submit(targets: [Torrent], inputs: PreviewInputs) async {
     errorMessage = nil
     isSubmitting = true
     defer { isSubmitting = false }
 
-    let outcome = await appState.applyBatchTrackerReplacement(preview)
+    let resolvedPreview: BatchTrackerReplacePreview
+    if cachedPreviewInputs == inputs {
+      resolvedPreview = cachedPreview
+    } else {
+      resolvedPreview = BatchTrackerReplacePlanner.preview(
+        torrents: targets,
+        find: inputs.findText,
+        replace: inputs.replaceText,
+        caseInsensitive: inputs.caseInsensitive
+      )
+      cachedPreview = resolvedPreview
+      cachedPreviewInputs = inputs
+    }
+
+    let outcome = await appState.applyBatchTrackerReplacement(resolvedPreview)
     if outcome.failedTorrentCount == 0 && outcome.updatedTorrentCount > 0 {
       closeSheet()
     } else if let firstError = outcome.firstErrorMessage {

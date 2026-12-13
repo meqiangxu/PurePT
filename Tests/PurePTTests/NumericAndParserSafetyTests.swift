@@ -286,6 +286,99 @@ struct NumericAndParserSafetyTests {
     #expect(filteredInspector.first?.completedBytes == Int64.max)
   }
 
+  @Test(
+    "TorrentFileTreeBuilder.selectionSummary, MoveDataPolicy, and AppState speeds saturate Int64")
+  @MainActor
+  func testSaturatingSelectionSummaryMoveDataAndAppStateSpeeds() async throws {
+    let maxMinusTen = Int64.max - 10
+    let parsedFiles = [
+      TorrentParsedFile(index: 0, pathComponents: ["FolderA", "part1.bin"], length: maxMinusTen),
+      TorrentParsedFile(index: 1, pathComponents: ["FolderA", "part2.bin"], length: 5_000),
+      TorrentParsedFile(index: 2, pathComponents: ["FolderB", "part3.bin"], length: Int64.max),
+    ]
+    let selectionTree = TorrentFileTreeBuilder.buildTree(from: parsedFiles)
+    let sizeByIndex = Dictionary(uniqueKeysWithValues: parsedFiles.map { ($0.index, $0.length) })
+    let summary = TorrentFileTreeBuilder.selectionSummary(
+      for: selectionTree,
+      selectedIndices: Set([0, 1, 2]),
+      fileSizesByIndex: sizeByIndex
+    )
+    let folderA = try #require(selectionTree.first(where: { $0.name == "FolderA" }))
+    #expect(summary.metricsByNodeID[folderA.id]?.selectedBytes == Int64.max)
+    #expect(summary.totalSelectedBytes == Int64.max)
+
+    let overflowTorrents = [
+      Torrent(
+        id: 1,
+        name: "OverflowA",
+        status: .seed,
+        percentDone: 1.0,
+        totalSize: maxMinusTen,
+        leftUntilDone: 0,
+        rateDownload: maxMinusTen,
+        rateUpload: maxMinusTen,
+        uploadRatio: 1.0,
+        uploadedEver: 0,
+        downloadedEver: 0,
+        eta: -1,
+        error: 0,
+        errorString: "",
+        downloadDir: "/downloads",
+        addedDate: 0,
+        sizeWhenDone: maxMinusTen
+      ),
+      Torrent(
+        id: 2,
+        name: "OverflowB",
+        status: .seed,
+        percentDone: 1.0,
+        totalSize: 5_000,
+        leftUntilDone: 0,
+        rateDownload: 1_000,
+        rateUpload: 2_000,
+        uploadRatio: 1.0,
+        uploadedEver: 0,
+        downloadedEver: 0,
+        eta: -1,
+        error: 0,
+        errorString: "",
+        downloadDir: "/downloads",
+        addedDate: 0,
+        sizeWhenDone: 5_000
+      ),
+      Torrent(
+        id: 3,
+        name: "NegativeIgnored",
+        status: .seed,
+        percentDone: 1.0,
+        totalSize: -100,
+        leftUntilDone: 0,
+        rateDownload: -500,
+        rateUpload: -500,
+        uploadRatio: 1.0,
+        uploadedEver: 0,
+        downloadedEver: 0,
+        eta: -1,
+        error: 0,
+        errorString: "",
+        downloadDir: "/downloads",
+        addedDate: 0,
+        sizeWhenDone: -100
+      ),
+    ]
+    #expect(MoveDataPolicy.totalDataBytes(for: overflowTorrents) == Int64.max)
+
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "saturatingSpeeds")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let appState = AppState(userDefaults: defaults, autoStartPolling: false)
+    appState.connectionState = .connected
+    appState.sessionStats = nil
+    appState.torrents = overflowTorrents
+    #expect(appState.totalDownloadSpeed == Int64.max)
+    #expect(appState.totalUploadSpeed == Int64.max)
+  }
+
   // MARK: - 5. Empty UTF-8 Fallbacks & BEP 0012 announce-list
 
   @Test("TorrentFileParser falls back from empty utf-8 fields and extracts announce-list")

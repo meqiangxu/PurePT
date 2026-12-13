@@ -28,6 +28,10 @@ enum MoveDataPolicy: Sendable {
     }
     return !isUnchangedDestination(destinationPath, currentDownloadDirs: currentDownloadDirs)
   }
+
+  static func totalDataBytes(for torrents: [Torrent]) -> Int64 {
+    torrents.reduce(Int64(0)) { $0.saturatingAdding(max(0, $1.effectiveTotalBytes)) }
+  }
 }
 
 struct MoveDataSheet: View {
@@ -63,7 +67,7 @@ struct MoveDataSheet: View {
   }
 
   private var totalDataBytes: Int64 {
-    targets.reduce(Int64(0)) { $0 + $1.effectiveTotalBytes }
+    MoveDataPolicy.totalDataBytes(for: targets)
   }
 
   private var distinctCurrentPaths: [String] {

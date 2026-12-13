@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum TrackerURLValidationError: LocalizedError, Equatable, Sendable {
@@ -46,6 +47,33 @@ enum TrackerURLValidator: Sendable {
     else {
       return .failure(.unsupportedScheme)
     }
+    guard trimmed.lowercased().hasPrefix("\(scheme)://") else {
+      return .failure(.invalidFormat)
+    }
+    if components.path.hasPrefix("//") {
+      return .failure(.invalidFormat)
+    }
+
+    let authorityStart = trimmed.index(trimmed.startIndex, offsetBy: scheme.count + 3)
+    let afterScheme = trimmed[authorityStart...]
+    let authorityEnd =
+      afterScheme.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" })
+      ?? afterScheme.endIndex
+    let authority = afterScheme[..<authorityEnd]
+    let hostPort: Substring
+    if let atIndex = authority.lastIndex(of: "@") {
+      hostPort = authority[authority.index(after: atIndex)...]
+    } else {
+      hostPort = authority
+    }
+    guard !hostPort.isEmpty else {
+      return .failure(.missingHost)
+    }
+
+    if let hostPortError = validateHostPort(hostPort) {
+      return .failure(hostPortError)
+    }
+
     guard let host = components.host, !host.isEmpty else {
       return .failure(.missingHost)
     }
@@ -56,6 +84,97 @@ enum TrackerURLValidator: Sendable {
       return .failure(.invalidFormat)
     }
     return .success(trimmed)
+  }
+
+  private static func validateHostPort(_ hostPort: Substring) -> TrackerURLValidationError? {
+    if hostPort.hasPrefix("[") {
+      guard let closeBracket = hostPort.firstIndex(of: "]") else {
+        return .invalidFormat
+      }
+      let ipv6Literal = String(hostPort[hostPort.index(after: hostPort.startIndex)..<closeBracket])
+      let remainder = hostPort[hostPort.index(after: closeBracket)...]
+      if !remainder.isEmpty {
+        guard remainder.hasPrefix(":") else {
+          return .invalidFormat
+        }
+        let portText = remainder.dropFirst()
+        guard isValidPortText(portText) else {
+          return .invalidFormat
+        }
+      }
+      guard !ipv6Literal.isEmpty, isValidIPv6Address(ipv6Literal) else {
+        return .missingHost
+      }
+      return nil
+    }
+
+    guard !hostPort.contains("["), !hostPort.contains("]") else {
+      return .invalidFormat
+    }
+
+    if let colonIndex = hostPort.firstIndex(of: ":") {
+      let rawHost = hostPort[..<colonIndex]
+      let portText = hostPort[hostPort.index(after: colonIndex)...]
+      guard !rawHost.isEmpty else {
+        return .missingHost
+      }
+      guard isValidPortText(portText) else {
+        return .invalidFormat
+      }
+      return isValidHost(String(rawHost)) ? nil : .missingHost
+    }
+
+    return isValidHost(String(hostPort)) ? nil : .missingHost
+  }
+
+  private static func isValidPortText(_ portText: Substring) -> Bool {
+    guard !portText.isEmpty, portText.allSatisfy(isASCIIDigit), let port = Int(portText) else {
+      return false
+    }
+    return (1...65_535).contains(port)
+  }
+
+  private static func isValidHost(_ host: String) -> Bool {
+    guard !host.isEmpty, host.count <= 253, !host.hasPrefix("."), !host.hasSuffix(".") else {
+      return false
+    }
+    let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+    for label in labels {
+      guard (1...63).contains(label.count),
+        !label.hasPrefix("-"),
+        !label.hasSuffix("-"),
+        label.allSatisfy(isValidHostLabelChar)
+      else {
+        return false
+      }
+    }
+    if let lastLabel = labels.last, lastLabel.allSatisfy(isASCIIDigit) {
+      return isValidIPv4Address(host)
+    }
+    return true
+  }
+
+  private static func isASCIIDigit(_ character: Character) -> Bool {
+    guard let ascii = character.asciiValue else { return false }
+    return ascii >= 48 && ascii <= 57
+  }
+
+  private static func isValidHostLabelChar(_ character: Character) -> Bool {
+    guard let ascii = character.asciiValue else { return false }
+    let isLower = ascii >= 97 && ascii <= 122
+    let isUpper = ascii >= 65 && ascii <= 90
+    let isDigit = ascii >= 48 && ascii <= 57
+    return isLower || isUpper || isDigit || ascii == 45
+  }
+
+  private static func isValidIPv4Address(_ host: String) -> Bool {
+    var addr = in_addr()
+    return host.withCString { inet_pton(AF_INET, $0, &addr) == 1 }
+  }
+
+  private static func isValidIPv6Address(_ host: String) -> Bool {
+    var addr = in6_addr()
+    return host.withCString { inet_pton(AF_INET6, $0, &addr) == 1 }
   }
 
   static func validateTrackerList(_ trackerList: String) throws {
@@ -478,6 +597,27 @@ enum BatchTrackerReplacePlanner: Sendable {
       }
     }
     return hosts.sorted()
+  }
+
+  struct TrackerListGroup: Equatable, Sendable {
+    let trackerList: String
+    let plans: [BatchTrackerReplacePreview.TorrentPlan]
+  }
+
+  static func groupedPlansByTrackerList(
+    _ plans: [BatchTrackerReplacePreview.TorrentPlan]
+  ) -> [TrackerListGroup] {
+    var groupOrder: [String] = []
+    var plansByTrackerList: [String: [BatchTrackerReplacePreview.TorrentPlan]] = [:]
+    for plan in plans {
+      if plansByTrackerList[plan.trackerList] == nil {
+        groupOrder.append(plan.trackerList)
+      }
+      plansByTrackerList[plan.trackerList, default: []].append(plan)
+    }
+    return groupOrder.map { trackerList in
+      TrackerListGroup(trackerList: trackerList, plans: plansByTrackerList[trackerList] ?? [])
+    }
   }
 }
 
