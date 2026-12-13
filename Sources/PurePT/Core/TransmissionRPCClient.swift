@@ -361,6 +361,23 @@ actor TransmissionRPCClient {
     )
   }
 
+  /// Fetches lightweight `id` + `files` lists for specific torrent IDs (e.g. collision checks).
+  func getTorrentFileLists(ids: [Int]) async throws -> [Int: [TorrentFile]] {
+    guard !ids.isEmpty else { return [:] }
+    let args = TorrentGetArguments(target: .ids(ids), fields: ["id", "files"])
+    let response = try await send(
+      method: "torrent-get",
+      arguments: args,
+      responseType: TorrentFileListsResponse.self
+    )
+    var result: [Int: [TorrentFile]] = [:]
+    result.reserveCapacity(response.torrents.count)
+    for entry in response.torrents {
+      result[entry.id] = entry.files ?? []
+    }
+    return result
+  }
+
   func addTorrent(
     metainfoBase64: String,
     downloadDir: String? = nil,
@@ -979,6 +996,15 @@ private struct TorrentGetArguments: Encodable {
 private struct TorrentGetResponse: Decodable {
   let torrents: [Torrent]
   let removed: [Int]?
+}
+
+private struct TorrentFileListEntry: Decodable {
+  let id: Int
+  let files: [TorrentFile]?
+}
+
+private struct TorrentFileListsResponse: Decodable {
+  let torrents: [TorrentFileListEntry]
 }
 
 private struct TorrentIDsArguments: Encodable {

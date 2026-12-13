@@ -323,6 +323,77 @@ final class LocalizationRuntime: @unchecked Sendable {
   }
 }
 
+/// Locates bundled static resources across `.app`, SwiftPM `.xctest`, and test bundles without
+/// referencing SwiftPM's generated `Bundle.module` accessor.
+enum BundleResourceLocator: Sendable {
+  static func defaultSearchBundles() -> [Bundle] {
+    [Bundle(for: CatalogBundleMarker.self)] + Bundle.allBundles + Bundle.allFrameworks
+  }
+
+  static func url(
+    forResource name: String,
+    withExtension ext: String,
+    mainBundle: Bundle = .main,
+    bundles: [Bundle] = defaultSearchBundles()
+  ) -> URL? {
+    if let direct = mainBundle.url(forResource: name, withExtension: ext) {
+      return direct
+    }
+
+    let fileName = ext.isEmpty ? name : "\(name).\(ext)"
+    let resourceBundleName = "PurePT_PurePT.bundle"
+    var candidateRoots: [URL] = []
+    if let resourceURL = mainBundle.resourceURL {
+      candidateRoots.append(resourceURL.appendingPathComponent(resourceBundleName))
+    }
+    candidateRoots.append(mainBundle.bundleURL.appendingPathComponent(resourceBundleName))
+    candidateRoots.append(
+      mainBundle.bundleURL.deletingLastPathComponent().appendingPathComponent(resourceBundleName)
+    )
+    if let execDir = mainBundle.executableURL?.deletingLastPathComponent() {
+      candidateRoots.append(execDir.appendingPathComponent(resourceBundleName))
+    }
+
+    for bundle in bundles {
+      if let resourceURL = bundle.resourceURL {
+        candidateRoots.append(resourceURL.appendingPathComponent(resourceBundleName))
+      }
+      candidateRoots.append(bundle.bundleURL.appendingPathComponent(resourceBundleName))
+      candidateRoots.append(
+        bundle.bundleURL.deletingLastPathComponent().appendingPathComponent(resourceBundleName)
+      )
+    }
+
+    for root in candidateRoots {
+      let directFile = root.appendingPathComponent(fileName)
+      if FileManager.default.fileExists(atPath: directFile.path) {
+        return directFile
+      }
+      let nestedResourcesFile =
+        root
+        .appendingPathComponent("Contents")
+        .appendingPathComponent("Resources")
+        .appendingPathComponent(fileName)
+      if FileManager.default.fileExists(atPath: nestedResourcesFile.path) {
+        return nestedResourcesFile
+      }
+      if let nestedBundle = Bundle(url: root),
+        let url = nestedBundle.url(forResource: name, withExtension: ext)
+      {
+        return url
+      }
+    }
+
+    for bundle in bundles {
+      if let url = bundle.url(forResource: name, withExtension: ext) {
+        return url
+      }
+    }
+
+    return nil
+  }
+}
+
 /// Centralized localization lookup and formatting helper.
 enum L10n: Sendable {
   static let supportedLocales = ["en", "zh-Hans"]
@@ -436,63 +507,14 @@ enum L10n: Sendable {
   /// Locates `Localizable.xcstrings` across app, SwiftPM resource bundle, and test bundles.
   static func catalogURL(
     mainBundle: Bundle = .main,
-    bundles: [Bundle] =
-      [Bundle(for: CatalogBundleMarker.self)] + Bundle.allBundles + Bundle.allFrameworks
+    bundles: [Bundle] = BundleResourceLocator.defaultSearchBundles()
   ) -> URL? {
-    if let direct = mainBundle.url(forResource: "Localizable", withExtension: "xcstrings") {
-      return direct
-    }
-
-    let resourceBundleName = "PurePT_PurePT.bundle"
-    var candidateRoots: [URL] = []
-    if let resourceURL = mainBundle.resourceURL {
-      candidateRoots.append(resourceURL.appendingPathComponent(resourceBundleName))
-    }
-    candidateRoots.append(mainBundle.bundleURL.appendingPathComponent(resourceBundleName))
-    candidateRoots.append(
-      mainBundle.bundleURL.deletingLastPathComponent().appendingPathComponent(resourceBundleName)
+    BundleResourceLocator.url(
+      forResource: "Localizable",
+      withExtension: "xcstrings",
+      mainBundle: mainBundle,
+      bundles: bundles
     )
-    if let execDir = mainBundle.executableURL?.deletingLastPathComponent() {
-      candidateRoots.append(execDir.appendingPathComponent(resourceBundleName))
-    }
-
-    for bundle in bundles {
-      if let resourceURL = bundle.resourceURL {
-        candidateRoots.append(resourceURL.appendingPathComponent(resourceBundleName))
-      }
-      candidateRoots.append(bundle.bundleURL.appendingPathComponent(resourceBundleName))
-      candidateRoots.append(
-        bundle.bundleURL.deletingLastPathComponent().appendingPathComponent(resourceBundleName)
-      )
-    }
-
-    for root in candidateRoots {
-      let directFile = root.appendingPathComponent("Localizable.xcstrings")
-      if FileManager.default.fileExists(atPath: directFile.path) {
-        return directFile
-      }
-      let nestedResourcesFile =
-        root
-        .appendingPathComponent("Contents")
-        .appendingPathComponent("Resources")
-        .appendingPathComponent("Localizable.xcstrings")
-      if FileManager.default.fileExists(atPath: nestedResourcesFile.path) {
-        return nestedResourcesFile
-      }
-      if let nestedBundle = Bundle(url: root),
-        let url = nestedBundle.url(forResource: "Localizable", withExtension: "xcstrings")
-      {
-        return url
-      }
-    }
-
-    for bundle in bundles {
-      if let url = bundle.url(forResource: "Localizable", withExtension: "xcstrings") {
-        return url
-      }
-    }
-
-    return nil
   }
 
   static func cachedCatalog() -> StringCatalog? {

@@ -738,3 +738,126 @@ struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
     )
   }
 }
+
+/// Generic PT architecture H&R preset templates (no hardcoded tracker domains).
+struct HitAndRunPreset: Identifiable, Equatable, Hashable, Sendable {
+  let id: String
+  let architecture: String
+  let titleKey: String
+  let detailKey: String
+  let rule: HitAndRunRule
+
+  var title: String {
+    L10n.string(titleKey)
+  }
+
+  var detail: String {
+    L10n.string(detailKey)
+  }
+
+  func matches(_ other: HitAndRunRule) -> Bool {
+    guard other.isEnabled == rule.isEnabled else { return false }
+
+    let hoursMatch: Bool
+    switch (rule.effectiveMinimumSeedSeconds, other.effectiveMinimumSeedSeconds) {
+    case (nil, nil):
+      hoursMatch = true
+    case (let lhs?, let rhs?):
+      hoursMatch = lhs == rhs
+    default:
+      hoursMatch = false
+    }
+
+    let ratioMatch: Bool
+    switch (rule.effectiveTargetRatio, other.effectiveTargetRatio) {
+    case (nil, nil):
+      ratioMatch = true
+    case (let lhs?, let rhs?):
+      ratioMatch = abs(lhs - rhs) < 0.001
+    default:
+      ratioMatch = false
+    }
+
+    let modeMatch = !rule.hasBothTargets || rule.conditionMode == other.conditionMode
+    return hoursMatch && ratioMatch && modeMatch
+  }
+
+  static func matchingPreset(for rule: HitAndRunRule) -> HitAndRunPreset? {
+    builtInPresets.first { $0.matches(rule) }
+  }
+
+  static let builtInPresets: [HitAndRunPreset] = [
+    HitAndRunPreset(
+      id: "nexusphp-standard",
+      architecture: "NexusPHP",
+      titleKey: "NexusPHP Standard (72h or R 1.00)",
+      detailKey: "Common NexusPHP default: 72 hours seeding OR 1.00 share ratio.",
+      rule: HitAndRunRule(
+        isEnabled: true,
+        minimumSeedHours: 72,
+        targetRatio: 1.0,
+        conditionMode: .either
+      )
+    ),
+    HitAndRunPreset(
+      id: "nexusphp-strict",
+      architecture: "NexusPHP",
+      titleKey: "NexusPHP Strict (120h or R 1.00)",
+      detailKey: "Stricter NexusPHP policy: 120 hours (5 days) OR 1.00 share ratio.",
+      rule: HitAndRunRule(
+        isEnabled: true,
+        minimumSeedHours: 120,
+        targetRatio: 1.0,
+        conditionMode: .either
+      )
+    ),
+    HitAndRunPreset(
+      id: "unit3d-standard",
+      architecture: "UNIT3D",
+      titleKey: "UNIT3D Standard (7d / 168h or R 1.00)",
+      detailKey: "Typical UNIT3D tracker: 168 hours (7 days) OR 1.00 share ratio.",
+      rule: HitAndRunRule(
+        isEnabled: true,
+        minimumSeedHours: 168,
+        targetRatio: 1.0,
+        conditionMode: .either
+      )
+    ),
+    HitAndRunPreset(
+      id: "unit3d-strict",
+      architecture: "UNIT3D",
+      titleKey: "UNIT3D Strict (14d / 336h or R 1.00)",
+      detailKey: "Long-term UNIT3D policy: 336 hours (14 days) OR 1.00 share ratio.",
+      rule: HitAndRunRule(
+        isEnabled: true,
+        minimumSeedHours: 336,
+        targetRatio: 1.0,
+        conditionMode: .either
+      )
+    ),
+    HitAndRunPreset(
+      id: "gazelle-ratio",
+      architecture: "Gazelle",
+      titleKey: "Gazelle Ratio-Only (R 1.00)",
+      detailKey: "Music/Gazelle style: clear at 1.00 share ratio without a time cap.",
+      rule: HitAndRunRule(
+        isEnabled: true,
+        minimumSeedHours: nil,
+        targetRatio: 1.0,
+        conditionMode: .either
+      )
+    ),
+    HitAndRunPreset(
+      id: "strict-both",
+      architecture: "Strict",
+      titleKey: "Strict Both (72h AND R 1.00)",
+      detailKey: "Requires BOTH 72 hours seeding AND 1.00 share ratio to clear.",
+      rule: HitAndRunRule(
+        isEnabled: true,
+        minimumSeedHours: 72,
+        targetRatio: 1.0,
+        conditionMode: .both
+      )
+    ),
+  ]
+}

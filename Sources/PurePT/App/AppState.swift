@@ -5347,6 +5347,93 @@ final class AppState {
     LocalFilePathResolver.resolveTorrentRoot(torrent: torrent, profile: selectedProfile)
   }
 
+  // MARK: - Deletion & Hardlink Safety
+
+  func crossSeedCollisions(
+    for targets: [Torrent],
+    extraFilesByTorrentID: [Int: [TorrentFile]] = [:]
+  ) -> CrossSeedCollisionReport {
+    var mergedFiles = extraFilesByTorrentID
+    if let cachedID = selectedTorrentFilesID,
+      !selectedTorrentFiles.isEmpty,
+      let selected = torrentsByID[cachedID],
+      selected.stableIdentityKey == selectedTorrentFilesIdentityKey,
+      mergedFiles[cachedID] == nil
+    {
+      mergedFiles[cachedID] = selectedTorrentFiles
+    }
+    return PayloadCollisionDetector.detectCollisions(
+      targets: targets,
+      allTorrents: torrents,
+      filesByTorrentID: mergedFiles
+    )
+  }
+
+  func fetchCandidateFilesForCollisionCheck(targets: [Torrent]) async -> [Int: [TorrentFile]] {
+    guard connectionState.isConnected else { return [:] }
+    let epoch = connectionEpoch
+    let candidateIDs = PayloadCollisionDetector.candidateSiblingIDsForFileInspection(
+      targets: targets,
+      allTorrents: torrents
+    )
+    guard !candidateIDs.isEmpty else { return [:] }
+    do {
+      let fetched = try await client.getTorrentFileLists(ids: candidateIDs)
+      guard !Task.isCancelled, epoch == connectionEpoch else { return [:] }
+      return fetched
+    } catch {
+      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      Self.logger.warning(
+        "Failed to fetch candidate torrent files for collision check: \(detail, privacy: .public)"
+      )
+      return [:]
+    }
+  }
+
+  func inspectHardlinks(
+    for torrent: Torrent,
+    files: [TorrentFile]? = nil
+  ) async -> HardlinkInspectionSummary {
+    let resolvedFiles: [TorrentFile]?
+    if let files, !files.isEmpty {
+      resolvedFiles = files
+    } else if selectedTorrentFilesID == torrent.id,
+      selectedTorrentFilesIdentityKey == torrent.stableIdentityKey,
+      !selectedTorrentFiles.isEmpty
+    {
+      resolvedFiles = selectedTorrentFiles
+    } else if !torrent.files.isEmpty {
+      resolvedFiles = torrent.files
+    } else {
+      resolvedFiles = nil
+    }
+    return await HardlinkDetector.inspectTorrent(
+      torrent,
+      files: resolvedFiles,
+      profile: selectedProfile
+    )
+  }
+
+  func inspectHardlinks(
+    for torrents: [Torrent],
+    filesByTorrentID: [Int: [TorrentFile]] = [:]
+  ) async -> BatchHardlinkInspectionSummary {
+    var mergedFiles = filesByTorrentID
+    if let cachedID = selectedTorrentFilesID,
+      !selectedTorrentFiles.isEmpty,
+      let selected = torrentsByID[cachedID],
+      selected.stableIdentityKey == selectedTorrentFilesIdentityKey,
+      mergedFiles[cachedID] == nil
+    {
+      mergedFiles[cachedID] = selectedTorrentFiles
+    }
+    return await HardlinkDetector.inspectBatch(
+      torrents: torrents,
+      filesByTorrentID: mergedFiles,
+      profile: selectedProfile
+    )
+  }
+
   func openLocalFileWithDefaultApp(_ fileURL: URL) async {
     if case .failure(let error) = await localFileOpener.openWithDefaultApp(fileURL) {
       showNotice(error.localizedDescription, style: .error)

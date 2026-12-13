@@ -1,0 +1,351 @@
+{
+  "version": "1.0",
+  "entries": [
+    {
+      "id": "passkey_invalid",
+      "category": "auth",
+      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
+      "patterns": [
+        "invalid passkey",
+        "passkey not found",
+        "unknown passkey",
+        "unregistered torrent pass",
+        "invalid torrent_pass",
+        "account disabled",
+        "account is disabled",
+        "account banned",
+        "account parked",
+        "user is banned",
+        "unauthorized"
+      ],
+      "regexPatterns": [
+        "(?i)\\bpasskey\\b.{0,24}\\b(?:invalid|unknown|not\\s+found|disabled|expired)\\b",
+        "(?i)\\btorrent_pass\\b.{0,24}\\b(?:invalid|unknown|not\\s+found|expired)\\b"
+      ],
+      "localizations": {
+        "en": {
+          "title": "Invalid Passkey or Disabled Account",
+          "explanation": "The tracker rejected the announce credentials (passkey/torrent_pass) or the account is disabled, banned, or parked.",
+          "action": "Verify your account status on the tracker site and re-download the .torrent file if your passkey was reset."
+        },
+        "zh-Hans": {
+          "title": "Passkey 无效或账号受限",
+          "explanation": "Tracker 拒绝了汇报凭据（Passkey / torrent_pass），或账号已被禁用、封禁或处于挂起状态。",
+          "action": "请登录站点确认账号状态；若重置过 Passkey，请重新下载种子文件后替换或重新添加。"
+        }
+      }
+    },
+    {
+      "id": "unregistered_torrent",
+      "category": "torrent",
+      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
+      "patterns": [
+        "unregistered torrent",
+        "torrent not registered",
+        "torrent is not registered",
+        "torrent not found",
+        "unknown info_hash",
+        "info_hash not found",
+        "torrent has been deleted",
+        "torrent deleted",
+        "trumped",
+        "nuked",
+        "unregistered"
+      ],
+      "localizations": {
+        "en": {
+          "title": "Unregistered or Deleted Torrent",
+          "explanation": "The tracker no longer recognizes this info hash. The release may have been deleted, trumped by a proper repack, or rejected.",
+          "action": "Check the torrent page or site announcements for a replacement/trump release, and verify you are not violating H&R before removing."
+        },
+        "zh-Hans": {
+          "title": "种子未注册或已被删除",
+          "explanation": "Tracker 已无法识别该种子的 info hash，种子可能已被站点删除、被更佳版本替代（Trumped）或核删（Nuked）。",
+          "action": "请前往站点查看是否有替代版本或删除说明，并在确认不触发 H&R 警告后再移除。"
+        }
+      }
+    },
+    {
+      "id": "client_not_whitelisted",
+      "category": "client",
+      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
+      "patterns": [
+        "client not allowed",
+        "client is not allowed",
+        "client not whitelisted",
+        "client is not whitelisted",
+        "banned client",
+        "blacklisted client",
+        "unsupported client",
+        "client version is banned",
+        "this client is not supported"
+      ],
+      "regexPatterns": [
+        "(?i)\\bclient\\b.{0,24}\\b(?:not\\s+whitelisted|not\\s+allowed|banned|blacklisted|unsupported)\\b"
+      ],
+      "localizations": {
+        "en": {
+          "title": "Client Not Whitelisted",
+          "explanation": "This private tracker blocks the current Transmission version or peer_id signature.",
+          "action": "Check the tracker's client whitelist rules and upgrade or downgrade transmission-daemon to an approved release."
+        },
+        "zh-Hans": {
+          "title": "客户端版本未在白名单内",
+          "explanation": "该私有站点拦截了当前 Transmission 版本或 peer_id 标识。",
+          "action": "请对照站点的客户端白名单规则，将 transmission-daemon 升级或切换至站点允许的版本。"
+        }
+      }
+    },
+    {
+      "id": "duplicate_announce",
+      "category": "rate",
+      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
+      "patterns": [
+        "duplicate announce",
+        "min interval",
+        "minimum interval",
+        "too frequent",
+        "announce interval",
+        "hammering",
+        "too many requests",
+        "rate limit"
+      ],
+      "regexPatterns": [
+        "(?i)(?:http(?:\\s+error)?\\s*:?\\s*|status\\s+|error\\s+)429\\b"
+      ],
+      "localizations": {
+        "en": {
+          "title": "Announce Rate Limited",
+          "explanation": "The tracker received announces faster than its minimum announce interval allows.",
+          "action": "Avoid clicking Reannounce repeatedly; wait for the next scheduled announce interval to clear automatically."
+        },
+        "zh-Hans": {
+          "title": "汇报过于频繁（触发限流）",
+          "explanation": "向 Tracker 发送汇报的频率高于站点允许的最小汇报间隔。",
+          "action": "请勿连续手动点击重新汇报，等待客户端按计划间隔自动重试即可恢复。"
+        }
+      }
+    },
+    {
+      "id": "duplicate_peer_session",
+      "category": "policy",
+      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
+      "patterns": [
+        "already seeding",
+        "already leeching",
+        "duplicate peer_id",
+        "seeding from too many",
+        "multiple locations",
+        "already downloading this torrent"
+      ],
+      "localizations": {
+        "en": {
+          "title": "Duplicate Peer or Location Session",
+          "explanation": "The tracker sees this torrent active from another client instance, peer_id, or too many simultaneous locations.",
+          "action": "Ensure the same torrent is not running on another daemon or seedbox beyond the site's simultaneous seeding limit."
+        },
+        "zh-Hans": {
+          "title": "重复做种会话或节点超限",
+          "explanation": "Tracker 检测到该种子正在另一客户端实例、peer_id 或过多节点同时运行。",
+          "action": "请检查是否在其他设备或盒子上重复挂载了同一种子，并确认未超过站点的多地点做种限制。"
+        }
+      }
+    },
+    {
+      "id": "slot_or_hnr_limit",
+      "category": "policy",
+      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
+      "patterns": [
+        "slot limit",
+        "download slots",
+        "leech slots",
+        "seeding slots",
+        "hit and run",
+        "hit & run",
+        "h&r",
+        "low ratio",
+        "ratio too low",
+        "download privileges",
+        "ratio watch"
+      ],
+      "localizations": {
+        "en": {
+          "title": "Download Slot, Ratio, or H&R Restriction",
+          "explanation": "Your account has reached its active leech/download slot cap, ratio threshold, or outstanding H&R penalty limit.",
+          "action": "Keep seeding existing torrents to raise your ratio, finish pending H&Rs, or pause/clear lower-priority downloads first."
+        },
+        "zh-Hans": {
+          "title": "下载槽位、分享率或 H&R 受限",
+          "explanation": "账号已达到同时下载槽位上限、最低分享率限制或未清除的 H&R 警告阈值。",
+          "action": "请继续做种现有任务以提升分享率、补足 H&R 要求，或先完成/暂停其他下载任务。"
+        }
+      }
+    },
+    {
+      "id": "snatch_or_class_limit",
+      "category": "policy",
+      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
+      "patterns": [
+        "snatch limit",
+        "daily limit",
+        "wait time",
+        "user class",
+        "class restriction",
+        "permission to download"
+      ],
+      "localizations": {
+        "en": {
+          "title": "User Class, Wait Time, or Daily Limit",
+          "explanation": "The tracker enforces a new-torrent wait period, daily snatch cap, or user-class restriction on this release.",
+          "action": "Check your user class privileges and daily snatch quota on the tracker before retrying."
+        },
+        "zh-Hans": {
+          "title": "用户等级、等待时间或每日限额受限",
+          "explanation": "Tracker 对当前账号等级设置了新种等待期、每日下载数上限或用户组权限限制。",
+          "action": "请在站点确认用户等级权限及当日抢种配额，待限制解除后再尝试汇报。"
+        }
+      }
+    },
+    {
+      "id": "ip_or_port_limit",
+      "category": "network",
+      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
+      "patterns": [
+        "ip limit",
+        "too many ips",
+        "different ip",
+        "ip not allowed",
+        "blacklisted port",
+        "port is blacklisted",
+        "invalid port",
+        "port 0"
+      ],
+      "localizations": {
+        "en": {
+          "title": "IP Limit or Blocked Peer Port",
+          "explanation": "The tracker rejected your IP count/change or flagged your Transmission peer listening port as invalid or blacklisted.",
+          "action": "Check Settings -> PT Safety -> Listening Port, choose a non-privileged port (e.g. 51413), and avoid multi-IP hopping."
+        },
+        "zh-Hans": {
+          "title": "IP 数量超限或监听端口被屏蔽",
+          "explanation": "Tracker 拒绝了当前 IP 数量/变更，或将 Transmission 监听端口判定为无效或黑名单端口。",
+          "action": "请在 设置 -> PT 合规 中检查监听端口，避免使用系统保留或常用服务端口，并减少多 IP 切换。"
+        }
+      }
+    },
+    {
+      "id": "local_storage_error",
+      "category": "local",
+      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
+      "patterns": [
+        "no data found",
+        "permission denied",
+        "no space left on device",
+        "read-only file system",
+        "read-only filesystem",
+        "disk full",
+        "input/output error"
+      ],
+      "localizations": {
+        "en": {
+          "title": "Local Storage or Path Error",
+          "explanation": "Transmission cannot read or write the payload files at the configured save path (missing files, permissions, or disk space).",
+          "action": "Verify the external drive/mount is connected, check folder permissions and free space, or use Relink Location without moving files."
+        },
+        "zh-Hans": {
+          "title": "本地存储路径或权限错误",
+          "explanation": "Transmission 无法读写保存路径下的文件，常见原因为文件丢失、挂载盘掉线、权限不足或磁盘空间已满。",
+          "action": "请检查磁盘挂载与剩余空间及目录读写权限；若文件已移动，可使用“重新关联路径”并取消勾选移动文件。"
+        }
+      }
+    },
+    {
+      "id": "tracker_http_5xx",
+      "category": "server",
+      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
+      "patterns": [
+        "bad gateway",
+        "service unavailable",
+        "gateway timeout",
+        "gateway time-out",
+        "internal server error",
+        "cloudflare",
+        "under maintenance",
+        "maintenance mode"
+      ],
+      "regexPatterns": [
+        "(?i)(?:http(?:\\s+error)?\\s*:?\\s*|status\\s+)50[0234]\\b"
+      ],
+      "localizations": {
+        "en": {
+          "title": "Tracker Server Temporary Error (HTTP 5xx)",
+          "explanation": "The tracker backend or reverse proxy returned a temporary 5xx server error or is under maintenance.",
+          "action": "No local action is needed; keep the torrent running and Transmission will retry automatically once the tracker recovers."
+        },
+        "zh-Hans": {
+          "title": "Tracker 服务器临时故障 (HTTP 5xx)",
+          "explanation": "站点后端或反向代理返回了 5xx 临时错误，或站点当前正处于维护状态。",
+          "action": "本地无需修改设置，保持任务运行即可，待站点恢复后 Transmission 会自动重新汇报。"
+        }
+      }
+    },
+    {
+      "id": "tracker_invalid_response",
+      "category": "server",
+      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
+      "patterns": [
+        "invalid response",
+        "malformed",
+        "empty response",
+        "bdecode",
+        "failed to decode",
+        "unexpected response",
+        "not a valid bencoded"
+      ],
+      "localizations": {
+        "en": {
+          "title": "Malformed Tracker Response",
+          "explanation": "The tracker returned non-bencoded output (such as an HTML error page, firewall challenge, or empty payload).",
+          "action": "Wait for the tracker to recover or check whether a proxy/firewall is intercepting tracker HTTP(S) traffic."
+        },
+        "zh-Hans": {
+          "title": "Tracker 返回格式异常",
+          "explanation": "Tracker 返回了非标准 Bencode 数据（例如 HTML 错误页、防火墙拦截页或空响应）。",
+          "action": "请稍后重试，并检查网络代理或防火墙是否拦截了 Tracker 的 HTTP(S) 请求。"
+        }
+      }
+    },
+    {
+      "id": "tracker_timeout_or_unreachable",
+      "category": "network",
+      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
+      "patterns": [
+        "timed out",
+        "timeout",
+        "could not connect",
+        "couldn't connect",
+        "connection refused",
+        "could not resolve",
+        "couldn't resolve",
+        "connection reset",
+        "network is unreachable",
+        "host unreachable",
+        "ssl",
+        "tls",
+        "dns"
+      ],
+      "localizations": {
+        "en": {
+          "title": "Tracker Connection Failed or Timed Out",
+          "explanation": "Transmission could not establish a TCP/TLS connection or resolve the tracker hostname within the timeout window.",
+          "action": "Check the daemon host's DNS, proxy, IPv4/IPv6 connectivity, and system CA certificates, then retry."
+        },
+        "zh-Hans": {
+          "title": "Tracker 连接超时或无法访问",
+          "explanation": "Transmission 在超时时间内无法解析站点域名或建立 TCP/TLS 连接。",
+          "action": "请检查守护进程所在主机的 DNS、代理设置、IPv4/IPv6 连通性及系统根证书状态后重试。"
+        }
+      }
+    }
+  ]
+}

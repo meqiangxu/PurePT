@@ -1889,6 +1889,34 @@ private struct PTSafetySettingsTab: View {
         }
 
         if appState.hitAndRunPolicy.isEnabled {
+          HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Architecture Presets")
+              Text("Apply standard NexusPHP, UNIT3D, or Gazelle H&R templates.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            let matchingPreset = HitAndRunPreset.matchingPreset(
+              for: appState.hitAndRunPolicy.defaultRule
+            )
+            Menu(matchingPreset?.title ?? L10n.string("Choose Preset...")) {
+              ForEach(HitAndRunPreset.builtInPresets) { preset in
+                Button {
+                  appState.hitAndRunPolicy.defaultRule = preset.rule
+                  syncDefaultCustomFields()
+                } label: {
+                  if preset.matches(appState.hitAndRunPolicy.defaultRule) {
+                    Label(preset.title, systemImage: "checkmark")
+                  } else {
+                    Text(preset.title)
+                  }
+                }
+              }
+            }
+            .controlSize(.small)
+          }
+
           Picker("Minimum Seeding Duration", selection: defaultHoursSelectionBinding) {
             ForEach(hourPresets, id: \.self) { hours in
               Text(hoursPresetLabel(hours)).tag(hours)
@@ -2044,6 +2072,21 @@ private struct PTSafetySettingsTab: View {
               .font(.caption)
 
             if overrideEnabled {
+              HStack(spacing: 8) {
+                Text("Quick Preset")
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+                Spacer()
+                Menu("Apply Preset") {
+                  ForEach(HitAndRunPreset.builtInPresets) { preset in
+                    Button(preset.title) {
+                      applyPresetToOverrideEditor(preset)
+                    }
+                  }
+                }
+                .controlSize(.small)
+              }
+
               HStack(spacing: 10) {
                 Picker("Duration", selection: $overrideHoursChoice) {
                   ForEach(hourPresets, id: \.self) { hours in
@@ -2350,6 +2393,20 @@ private struct PTSafetySettingsTab: View {
     overrideRatioChoice = loaded.ratioChoice
     overrideCustomRatioText = loaded.customRatioText
     overrideConditionMode = item.rule.conditionMode
+  }
+
+  private func applyPresetToOverrideEditor(_ preset: HitAndRunPreset) {
+    let loaded = HitAndRunOverrideEditorPolicy.loadChoices(
+      from: preset.rule,
+      hourPresets: hourPresets,
+      ratioPresets: ratioPresets
+    )
+    overrideEnabled = true
+    overrideHoursChoice = loaded.hoursChoice
+    overrideCustomHoursText = loaded.customHoursText
+    overrideRatioChoice = loaded.ratioChoice
+    overrideCustomRatioText = loaded.customRatioText
+    overrideConditionMode = preset.rule.conditionMode
   }
 
   private func saveTrackerOverride() {
