@@ -361,6 +361,26 @@ final class TorrentSelectionObservationStore {
   }
 }
 
+enum CredentialSaveStatus: Equatable, Sendable {
+  case saved
+  case skippedUnchangedDueToLoadFailure
+  case failed(String)
+
+  var isFailure: Bool {
+    if case .failed = self {
+      return true
+    }
+    return false
+  }
+
+  var errorMessage: String? {
+    if case .failed(let message) = self {
+      return message
+    }
+    return nil
+  }
+}
+
 @Observable
 @MainActor
 final class AppState {
@@ -825,7 +845,9 @@ final class AppState {
   private var deltaTicksSinceFullSync: Int = 0
   private var pollingBackoff = PollingBackoffPolicy()
   private var pendingCredentialMigrationIDs: Set<UUID> = []
+  private var pendingCredentialSaveIDs: Set<UUID> = []
   private(set) var failedCredentialLoadIDs: Set<UUID> = []
+  @ObservationIgnored private var suppressPendingCredentialRetryInPersist: Bool = false
   private var portTestGeneration: Int = 0
   private var lastTestedPeerPort: Int?
   private var nonTestingPortReachability: PortReachability = .unknown
@@ -2599,12 +2621,37 @@ final class AppState {
     }
   }
 
-  func updateProfile(_ updated: ServerProfile) {
-    syncCredentialStore(for: updated)
-    if let index = profiles.firstIndex(where: { $0.id == updated.id }) {
-      profiles[index] = updated
-    } else {
-      profiles.append(updated)
+  func hasPendingCredentialSave(for profileID: UUID) -> Bool {
+    pendingCredentialSaveIDs.contains(profileID)
+  }
+
+  func hasFailedCredentialLoad(for profileID: UUID) -> Bool {
+    failedCredentialLoadIDs.contains(profileID)
+  }
+
+  @discardableResult
+  func retryPendingCredentialSaves() -> Bool {
+    retryPendingCredentialSavesInternal()
+    return pendingCredentialSaveIDs.isEmpty
+  }
+
+  @discardableResult
+  func updateProfile(
+    _ updated: ServerProfile,
+    clearStoredPasswordIfEmpty: Bool = false
+  ) -> CredentialSaveStatus {
+    let status = syncCredentialStore(
+      for: updated,
+      clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty
+    )
+    do {
+      suppressPendingCredentialRetryInPersist = true
+      defer { suppressPendingCredentialRetryInPersist = false }
+      if let index = profiles.firstIndex(where: { $0.id == updated.id }) {
+        profiles[index] = updated
+      } else {
+        profiles.append(updated)
+      }
     }
 
     if updated.id == selectedProfileID {
@@ -2627,14 +2674,59 @@ final class AppState {
         await refresh(forceSessionFetch: true, forceFullSync: true)
       }
     }
+    return status
   }
 
-  func addProfile(_ profile: ServerProfile, selectImmediately: Bool = false) {
-    syncCredentialStore(for: profile)
-    profiles.append(profile)
+  @discardableResult
+  func clearStoredPassword(for profileID: UUID) -> CredentialSaveStatus {
+    let status: CredentialSaveStatus
+    do {
+      try credentialStore.deletePassword(for: profileID)
+      pendingCredentialMigrationIDs.remove(profileID)
+      pendingCredentialSaveIDs.remove(profileID)
+      failedCredentialLoadIDs.remove(profileID)
+      status = .saved
+    } catch {
+      pendingCredentialSaveIDs.insert(profileID)
+      let errorDesc = error.localizedDescription
+      Self.logger.error(
+        "Failed to delete RPC credential from Keychain: \(errorDesc, privacy: .public)"
+      )
+      showNotice(
+        "Could not clear RPC password from Keychain: \(error.localizedDescription)",
+        style: .error
+      )
+      status = .failed(errorDesc)
+    }
+
+    if let index = profiles.firstIndex(where: { $0.id == profileID }) {
+      suppressPendingCredentialRetryInPersist = true
+      defer { suppressPendingCredentialRetryInPersist = false }
+      profiles[index].password = ""
+      let updated = profiles[index]
+      if profileID == selectedProfileID {
+        Task {
+          await client.updateProfile(updated)
+        }
+      }
+    }
+
+    return status
+  }
+
+  @discardableResult
+  func addProfile(_ profile: ServerProfile, selectImmediately: Bool = false) -> CredentialSaveStatus
+  {
+    let status = syncCredentialStore(for: profile, clearStoredPasswordIfEmpty: false)
+    do {
+      suppressPendingCredentialRetryInPersist = true
+      defer { suppressPendingCredentialRetryInPersist = false }
+      profiles.append(profile)
+    }
     if selectImmediately {
       selectProfile(profile.id)
     }
+    return status
   }
 
   func deleteProfile(_ id: UUID) {
@@ -2698,14 +2790,22 @@ final class AppState {
     }
   }
 
-  func applyOnboardingServerProfile(_ profile: ServerProfile, isRemote: Bool) {
+  @discardableResult
+  func applyOnboardingServerProfile(
+    _ profile: ServerProfile,
+    isRemote: Bool
+  ) -> CredentialSaveStatus {
     let targetIndex: Int? =
       if selectedProfile.isLocal == !isRemote,
         let selectedIndex = profiles.firstIndex(where: { $0.id == selectedProfileID })
       {
         selectedIndex
+      } else if !isRemote {
+        profiles.firstIndex(where: { $0.isLocal })
       } else {
-        profiles.firstIndex(where: { $0.isLocal == !isRemote })
+        profiles.firstIndex(where: {
+          !$0.isLocal && ($0.id == profile.id || $0.matchesEndpoint(of: profile))
+        })
       }
 
     if let targetIndex {
@@ -2715,15 +2815,20 @@ final class AppState {
       if !existing.downloadDirPresets.isEmpty {
         updated.downloadDirPresets = existing.downloadDirPresets
       }
+      if updated.remotePathMappings.isEmpty && !existing.remotePathMappings.isEmpty {
+        updated.remotePathMappings = existing.remotePathMappings
+      }
       if !isRemote {
         updated.name = existing.name
       }
-      updateProfile(updated)
-      selectProfile(updated.id)
-      return
+      let status = updateProfile(updated)
+      if updated.id != selectedProfileID {
+        selectProfile(updated.id)
+      }
+      return status
     }
 
-    addProfile(profile, selectImmediately: true)
+    return addProfile(profile, selectImmediately: true)
   }
 
   func enforcePTSafeMode(for profile: ServerProfile) async -> Result<
@@ -4539,15 +4644,25 @@ final class AppState {
     return raw.contains { $0["password"] != nil }
   }
 
-  private func syncCredentialStore(for profile: ServerProfile) {
-    if profile.password.isEmpty && failedCredentialLoadIDs.contains(profile.id) {
-      return
+  private func syncCredentialStore(
+    for profile: ServerProfile,
+    clearStoredPasswordIfEmpty: Bool
+  ) -> CredentialSaveStatus {
+    if profile.password.isEmpty
+      && failedCredentialLoadIDs.contains(profile.id)
+      && !clearStoredPasswordIfEmpty
+      && !pendingCredentialSaveIDs.contains(profile.id)
+    {
+      return .skippedUnchangedDueToLoadFailure
     }
     do {
       try credentialStore.savePassword(profile.password, for: profile.id)
       pendingCredentialMigrationIDs.remove(profile.id)
+      pendingCredentialSaveIDs.remove(profile.id)
       failedCredentialLoadIDs.remove(profile.id)
+      return .saved
     } catch {
+      pendingCredentialSaveIDs.insert(profile.id)
       let errorDesc = error.localizedDescription
       Self.logger.error(
         "Failed to save RPC credential to Keychain: \(errorDesc, privacy: .public)"
@@ -4556,11 +4671,13 @@ final class AppState {
         "Could not save RPC password to Keychain: \(error.localizedDescription)",
         style: .error
       )
+      return .failed(errorDesc)
     }
   }
 
   private func deleteCredentialFromStore(for profileID: UUID) {
     pendingCredentialMigrationIDs.remove(profileID)
+    pendingCredentialSaveIDs.remove(profileID)
     failedCredentialLoadIDs.remove(profileID)
     do {
       try credentialStore.deletePassword(for: profileID)
@@ -4572,7 +4689,28 @@ final class AppState {
     }
   }
 
+  private func retryPendingCredentialSavesInternal() {
+    guard !pendingCredentialSaveIDs.isEmpty else { return }
+    for profile in profiles where pendingCredentialSaveIDs.contains(profile.id) {
+      do {
+        try credentialStore.savePassword(profile.password, for: profile.id)
+        pendingCredentialSaveIDs.remove(profile.id)
+        pendingCredentialMigrationIDs.remove(profile.id)
+        failedCredentialLoadIDs.remove(profile.id)
+      } catch {
+        let errorDesc = error.localizedDescription
+        Self.logger.debug(
+          "Retry saving RPC credential to Keychain failed: \(errorDesc, privacy: .public)"
+        )
+      }
+    }
+  }
+
   private func persistProfiles() {
+    if !suppressPendingCredentialRetryInPersist && !pendingCredentialSaveIDs.isEmpty {
+      retryPendingCredentialSavesInternal()
+    }
+
     if !pendingCredentialMigrationIDs.isEmpty {
       for profile in profiles where pendingCredentialMigrationIDs.contains(profile.id) {
         guard !profile.password.isEmpty else {

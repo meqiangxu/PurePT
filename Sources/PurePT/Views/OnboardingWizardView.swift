@@ -1,6 +1,40 @@
 import AppKit
 import SwiftUI
 
+enum OnboardingFreeSpaceState: Equatable, Sendable {
+  case idle
+  case checking
+  case known(Int64)
+  case unknown
+}
+
+enum OnboardingWizardPolicy {
+  static func freeSpaceState(for result: FreeSpaceResult) -> OnboardingFreeSpaceState {
+    result.hasKnownFreeSpace ? .known(result.sizeBytes) : .unknown
+  }
+
+  static func downloadDirAfterModeSwitch(toRemote: Bool, localDefaultDir: String?) -> String {
+    toRemote ? "" : (localDefaultDir ?? "")
+  }
+
+  static func resolvedStep2DownloadDir(
+    current: String,
+    testedDownloadDir: String?,
+    isRemote: Bool,
+    localDefaultDir: String?
+  ) -> String {
+    let trimmedCurrent = current.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedCurrent.isEmpty {
+      return trimmedCurrent
+    }
+    let trimmedTested = testedDownloadDir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !trimmedTested.isEmpty {
+      return trimmedTested
+    }
+    return isRemote ? "" : (localDefaultDir ?? "")
+  }
+}
+
 struct OnboardingWizardView: View {
   @Environment(AppState.self) private var appState
 
@@ -21,6 +55,12 @@ struct OnboardingWizardView: View {
     case remote = "Remote NAS / Seedbox"
 
     var id: String { rawValue }
+  }
+
+  private struct FreeSpaceProbeKey: Equatable {
+    let step: Step
+    let trimmedPath: String
+    let hasTestedSession: Bool
   }
 
   @State private var currentStep: Step = .serverSetup
@@ -45,7 +85,9 @@ struct OnboardingWizardView: View {
 
   @State private var ptSafeMode: Bool = true
   @State private var downloadDir: String = ""
-  @State private var freeSpaceBytes: Int64?
+  @State private var freeSpaceState: OnboardingFreeSpaceState = .idle
+  @State private var step2ErrorMessage: String?
+  @State private var hasCompletedInitialStep2FreeSpaceProbe: Bool = false
   @State private var launchAtLogin: Bool = false
   @State private var isEnforcingPTSafeMode: Bool = false
   @State private var isFinishing: Bool = false
@@ -173,9 +215,7 @@ struct OnboardingWizardView: View {
   ) -> some View {
     let isSelected = setupMode == mode
     return Button {
-      setupMode = mode
-      testedSessionConfig = nil
-      connectionErrorMessage = nil
+      selectSetupMode(mode)
     } label: {
       VStack(alignment: .leading, spacing: 6) {
         HStack {
@@ -317,6 +357,11 @@ struct OnboardingWizardView: View {
             SecureField("Optional (saved in Keychain)", text: $localPassword)
               .textFieldStyle(.roundedBorder)
           }
+          if !isCurrentPortValid {
+            Text("Port must be a number between 1 and 65535.")
+              .font(.caption2)
+              .foregroundStyle(.red)
+          }
         }
         .padding(.top, 6)
       }
@@ -335,7 +380,7 @@ struct OnboardingWizardView: View {
           }
         }
         .buttonStyle(.bordered)
-        .disabled(isTestingConnection)
+        .disabled(!canRunStep1Action)
       }
     }
     .padding(14)
@@ -415,6 +460,12 @@ struct OnboardingWizardView: View {
         }
       }
 
+      if let remoteValidationError {
+        Label(remoteValidationError.localizedMessage, systemImage: "exclamationmark.triangle.fill")
+          .font(.caption2)
+          .foregroundStyle(.red)
+      }
+
       HStack {
         Label("Credentials are stored in macOS Keychain", systemImage: "key.fill")
           .font(.caption2)
@@ -431,7 +482,7 @@ struct OnboardingWizardView: View {
           }
         }
         .buttonStyle(.bordered)
-        .disabled(isTestingConnection || remoteHostTrimmed.isEmpty)
+        .disabled(!canRunStep1Action)
       }
     }
     .padding(14)
@@ -485,9 +536,30 @@ struct OnboardingWizardView: View {
 
   private var step2Content: some View {
     VStack(alignment: .leading, spacing: 14) {
+      step2ErrorBanner
       ptSafeModeCard
       saveFolderCard
       startupCard
+    }
+    .task(id: freeSpaceProbeKey) {
+      await handleStep2FreeSpaceProbeChange()
+    }
+  }
+
+  @ViewBuilder private var step2ErrorBanner: some View {
+    if let step2ErrorMessage {
+      HStack(spacing: 8) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .foregroundStyle(.red)
+        Text(step2ErrorMessage)
+          .font(.caption)
+          .foregroundStyle(.primary)
+        Spacer()
+      }
+      .padding(10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.red.opacity(0.08))
+      .clipShape(RoundedRectangle(cornerRadius: 8))
     }
   }
 
@@ -568,8 +640,23 @@ struct OnboardingWizardView: View {
         }
       }
 
-      if let freeSpaceBytes {
-        Text("Available disk space: \(Formatters.bytes(freeSpaceBytes))")
+      switch freeSpaceState {
+      case .idle:
+        EmptyView()
+      case .checking:
+        HStack(spacing: 6) {
+          ProgressView()
+            .controlSize(.mini)
+          Text("Checking space…")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      case .known(let bytes):
+        Text(L10n.format("Available disk space: %@", Formatters.bytes(bytes)))
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      case .unknown:
+        Text("Available disk space: Unknown")
           .font(.caption)
           .foregroundStyle(.secondary)
       }
@@ -619,7 +706,7 @@ struct OnboardingWizardView: View {
           Task { await continueToStep2() }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(isTestingConnection || (setupMode == .remote && remoteHostTrimmed.isEmpty))
+        .disabled(!canRunStep1Action)
       } else {
         Button("Back") {
           currentStep = .serverSetup
@@ -654,14 +741,64 @@ struct OnboardingWizardView: View {
     remoteHost.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
+  private var existingOrDefaultLocalDownloadDir: String? {
+    let existingLocal = appState.profiles.first(where: { $0.isLocal })?.downloadDirPresets.first
+    return existingLocal ?? ServerProfile.defaultLocal.downloadDirPresets.first
+  }
+
+  private var isCurrentPortValid: Bool {
+    if setupMode == .local {
+      return ServerProfileDraftPolicy.parsePort(localPortText) != nil
+    }
+    return ServerProfileDraftPolicy.parsePort(remotePortText) != nil
+  }
+
+  private var remoteValidationError: ServerProfileValidationError? {
+    guard setupMode == .remote else { return nil }
+    if remoteHostTrimmed.isEmpty && isCurrentPortValid {
+      return nil
+    }
+    return ServerProfileDraftPolicy.validate(buildDraftProfile(), portText: remotePortText)
+  }
+
+  private var canRunStep1Action: Bool {
+    guard !isTestingConnection, isCurrentPortValid else { return false }
+    if setupMode == .local {
+      return true
+    }
+    return !remoteHostTrimmed.isEmpty
+      && ServerProfileDraftPolicy.validate(buildDraftProfile(), portText: remotePortText) == nil
+  }
+
+  private var freeSpaceProbeKey: FreeSpaceProbeKey {
+    FreeSpaceProbeKey(
+      step: currentStep,
+      trimmedPath: downloadDir.trimmingCharacters(in: .whitespacesAndNewlines),
+      hasTestedSession: testedSessionConfig != nil
+    )
+  }
+
+  private func selectSetupMode(_ mode: SetupMode) {
+    guard setupMode != mode else { return }
+    setupMode = mode
+    testedSessionConfig = nil
+    connectionErrorMessage = nil
+    step2ErrorMessage = nil
+    freeSpaceState = .idle
+    downloadDir = OnboardingWizardPolicy.downloadDirAfterModeSwitch(
+      toRemote: mode == .remote,
+      localDefaultDir: existingOrDefaultLocalDownloadDir
+    )
+  }
+
   private func buildDraftProfile() -> ServerProfile {
     if setupMode == .local {
-      let port = Int(localPortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 9091
+      let port = ServerProfileDraftPolicy.parsePort(localPortText) ?? 9091
       let defaultDownloads = ServerProfile.defaultLocal.downloadDirPresets
       return ServerProfile(
         name: "Local Mac",
         host: "127.0.0.1",
-        port: (1...65535).contains(port) ? port : 9091,
+        port: port,
         rpcPath: "/transmission/rpc",
         useHTTPS: false,
         username: localUsername.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -670,12 +807,12 @@ struct OnboardingWizardView: View {
       )
     }
 
-    let port = Int(remotePortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 9091
+    let port = ServerProfileDraftPolicy.parsePort(remotePortText) ?? 9091
     let trimmedName = remoteName.trimmingCharacters(in: .whitespacesAndNewlines)
     return ServerProfile(
       name: trimmedName.isEmpty ? remoteHostTrimmed : trimmedName,
       host: remoteHostTrimmed,
-      port: (1...65535).contains(port) ? port : 9091,
+      port: port,
       rpcPath: remoteRPCPath.trimmingCharacters(in: .whitespacesAndNewlines),
       useHTTPS: remoteUseHTTPS,
       username: remoteUsername.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -742,16 +879,22 @@ struct OnboardingWizardView: View {
   }
 
   private func continueToStep2() async {
+    guard canRunStep1Action else { return }
     let draft = buildDraftProfile()
     if testedSessionConfig == nil {
       await runConnectionTest()
     }
-    appState.applyOnboardingServerProfile(draft, isRemote: setupMode == .remote)
-    if downloadDir.isEmpty {
-      downloadDir =
-        testedSessionConfig?.downloadDir
-        ?? (setupMode == .local ? (ServerProfile.defaultLocal.downloadDirPresets.first ?? "") : "")
+    let saveStatus = appState.applyOnboardingServerProfile(draft, isRemote: setupMode == .remote)
+    step2ErrorMessage = saveStatus.errorMessage.map {
+      L10n.format("Could not save password to Keychain: %@", $0)
     }
+    downloadDir = OnboardingWizardPolicy.resolvedStep2DownloadDir(
+      current: downloadDir,
+      testedDownloadDir: testedSessionConfig?.downloadDir,
+      isRemote: setupMode == .remote,
+      localDefaultDir: existingOrDefaultLocalDownloadDir
+    )
+    hasCompletedInitialStep2FreeSpaceProbe = false
     currentStep = .safetyAndFolder
   }
 
@@ -763,23 +906,50 @@ struct OnboardingWizardView: View {
     switch await appState.enforcePTSafeMode(for: profile) {
     case .success(let config):
       testedSessionConfig = config
-      connectionErrorMessage = nil
+      step2ErrorMessage = nil
     case .failure(let error):
-      connectionErrorMessage = error.errorDescription ?? error.localizedDescription
+      step2ErrorMessage = error.errorDescription ?? error.localizedDescription
     }
+  }
+
+  private func handleStep2FreeSpaceProbeChange() async {
+    guard currentStep == .safetyAndFolder else { return }
+    let trimmed = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      freeSpaceState = .idle
+      return
+    }
+    if !hasCompletedInitialStep2FreeSpaceProbe {
+      hasCompletedInitialStep2FreeSpaceProbe = true
+      if case .known = freeSpaceState {
+        return
+      }
+      if case .unknown = freeSpaceState {
+        return
+      }
+      await refreshFreeSpace(for: buildDraftProfile(), path: trimmed)
+      return
+    }
+    try? await Task.sleep(for: .milliseconds(300))
+    guard !Task.isCancelled else { return }
+    await refreshFreeSpace(for: buildDraftProfile(), path: trimmed)
   }
 
   private func refreshFreeSpace(for profile: ServerProfile, path: String) async {
     let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
-      freeSpaceBytes = nil
+      freeSpaceState = .idle
       return
     }
-    switch await appState.fetchFreeSpace(for: profile, path: trimmed) {
-    case .success(let result):
-      freeSpaceBytes = result.sizeBytes
+    freeSpaceState = .checking
+    let result = await appState.fetchFreeSpace(for: profile, path: trimmed)
+    guard !Task.isCancelled else { return }
+    guard downloadDir.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
+    switch result {
+    case .success(let space):
+      freeSpaceState = OnboardingWizardPolicy.freeSpaceState(for: space)
     case .failure:
-      freeSpaceBytes = nil
+      freeSpaceState = testedSessionConfig == nil ? .idle : .unknown
     }
   }
 
@@ -794,8 +964,6 @@ struct OnboardingWizardView: View {
     }
     if panel.runModal() == .OK, let url = panel.url {
       downloadDir = url.path
-      let profile = buildDraftProfile()
-      Task { await refreshFreeSpace(for: profile, path: url.path) }
     }
   }
 

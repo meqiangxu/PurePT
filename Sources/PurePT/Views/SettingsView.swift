@@ -1,10 +1,66 @@
 import AppKit
 import SwiftUI
 
+enum ServerProfileValidationError: Equatable, Sendable {
+  case emptyHost
+  case invalidPort
+  case invalidRPCURL
+
+  var localizedMessage: String {
+    switch self {
+    case .emptyHost:
+      return L10n.string("Host cannot be empty.")
+    case .invalidPort:
+      return L10n.string("Port must be a number between 1 and 65535.")
+    case .invalidRPCURL:
+      return L10n.string("Host or RPC path does not form a valid URL.")
+    }
+  }
+}
+
+enum PendingPathInputResult: Equatable, Sendable {
+  case committed(profile: ServerProfile, didConsumePreset: Bool, didConsumeMapping: Bool)
+  case incompleteMapping
+  case invalidMappingPath
+}
+
+enum CredentialConfirmationReason: Equatable, Sendable {
+  case hostChanged(oldHost: String, newHost: String)
+  case downgradedToPlaintextHTTP(host: String)
+  case usernameClearedWithPassword
+}
+
 enum ServerProfileDraftPolicy {
   static func hasUnsavedChanges(draft: ServerProfile, saved: ServerProfile?) -> Bool {
     guard let saved else { return false }
     return draft != saved
+  }
+
+  static func hasUnsavedChanges(
+    draft: ServerProfile,
+    saved: ServerProfile?,
+    portText: String,
+    pendingPresetPath: String,
+    pendingRemotePrefix: String,
+    pendingLocalMountPrefix: String,
+    hasPendingCredentialSave: Bool,
+    didRequestClearStoredPassword: Bool
+  ) -> Bool {
+    guard let saved else { return false }
+    if draft != saved {
+      return true
+    }
+    if parsePort(portText) != saved.port {
+      return true
+    }
+    if hasPendingPathInputs(
+      presetPath: pendingPresetPath,
+      remotePrefix: pendingRemotePrefix,
+      localMountPrefix: pendingLocalMountPrefix
+    ) {
+      return true
+    }
+    return hasPendingCredentialSave || didRequestClearStoredPassword
   }
 
   static func hasConnectionFieldChanges(draft: ServerProfile, saved: ServerProfile) -> Bool {
@@ -16,13 +72,162 @@ enum ServerProfileDraftPolicy {
       || draft.username != saved.username
       || draft.password != saved.password
   }
+
+  static func parsePort(_ text: String) -> Int? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, let port = Int(trimmed), (1...65535).contains(port) else {
+      return nil
+    }
+    return port
+  }
+
+  static func validate(
+    _ profile: ServerProfile,
+    portText: String? = nil
+  ) -> ServerProfileValidationError? {
+    let trimmedHost = profile.host.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedHost.isEmpty else {
+      return .emptyHost
+    }
+
+    var candidate = profile
+    candidate.host = trimmedHost
+    if let portText {
+      guard let parsedPort = parsePort(portText) else {
+        return .invalidPort
+      }
+      candidate.port = parsedPort
+    } else if !(1...65535).contains(candidate.port) {
+      return .invalidPort
+    }
+
+    guard candidate.rpcURL != nil else {
+      return .invalidRPCURL
+    }
+    return nil
+  }
+
+  static func normalizedForSave(_ profile: ServerProfile) -> ServerProfile {
+    var normalized = profile
+    let trimmedHost = profile.host.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedName = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedPath = profile.rpcPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    normalized.host = trimmedHost
+    normalized.name = trimmedName.isEmpty ? trimmedHost : trimmedName
+    normalized.rpcPath = trimmedPath.isEmpty ? "/transmission/rpc" : trimmedPath
+    normalized.username = profile.username.trimmingCharacters(in: .whitespacesAndNewlines)
+    return normalized
+  }
+
+  static func hasPendingPathInputs(
+    presetPath: String,
+    remotePrefix: String,
+    localMountPrefix: String
+  ) -> Bool {
+    !presetPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      || !remotePrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      || !localMountPrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  static func applyPendingPathInputs(
+    to profile: ServerProfile,
+    pendingPresetPath: String,
+    pendingRemotePrefix: String,
+    pendingLocalMountPrefix: String
+  ) -> PendingPathInputResult {
+    var updated = profile
+    var didConsumePreset = false
+    var didConsumeMapping = false
+
+    let trimmedPreset = pendingPresetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedPreset.isEmpty {
+      if !updated.downloadDirPresets.contains(trimmedPreset) {
+        updated.downloadDirPresets.append(trimmedPreset)
+      }
+      didConsumePreset = true
+    }
+
+    let trimmedRemote = pendingRemotePrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedLocal = pendingLocalMountPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedRemote.isEmpty || !trimmedLocal.isEmpty {
+      guard !trimmedRemote.isEmpty && !trimmedLocal.isEmpty else {
+        return .incompleteMapping
+      }
+      guard
+        let normalizedRemote = LocalFilePathResolver.normalizePOSIXPath(trimmedRemote),
+        let normalizedLocal = LocalFilePathResolver.normalizePOSIXPath(trimmedLocal)
+      else {
+        return .invalidMappingPath
+      }
+
+      if let existingIndex = updated.remotePathMappings.firstIndex(where: {
+        LocalFilePathResolver.normalizePOSIXPath($0.remotePrefix) == normalizedRemote
+      }) {
+        updated.remotePathMappings[existingIndex].remotePrefix = normalizedRemote
+        updated.remotePathMappings[existingIndex].localMountPrefix = normalizedLocal
+      } else {
+        updated.remotePathMappings.append(
+          RemotePathMapping(remotePrefix: normalizedRemote, localMountPrefix: normalizedLocal)
+        )
+      }
+      didConsumeMapping = true
+    }
+
+    return .committed(
+      profile: updated,
+      didConsumePreset: didConsumePreset,
+      didConsumeMapping: didConsumeMapping
+    )
+  }
+
+  static func syncExternalPaths(
+    into draft: ServerProfile,
+    from saved: ServerProfile?
+  ) -> ServerProfile {
+    guard let saved else { return draft }
+    var merged = draft
+    merged.downloadDirPresets = saved.downloadDirPresets
+    merged.remotePathMappings = saved.remotePathMappings
+    return merged
+  }
+
+  static func credentialConfirmationReason(
+    draft: ServerProfile,
+    saved: ServerProfile?
+  ) -> CredentialConfirmationReason? {
+    guard let saved else { return nil }
+    let trimmedDraftUser = draft.username.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedSavedUser = saved.username.trimmingCharacters(in: .whitespacesAndNewlines)
+    let usernameBecameEmpty = !trimmedSavedUser.isEmpty && trimmedDraftUser.isEmpty
+    let passwordAddedWithoutUser = trimmedDraftUser.isEmpty && draft.password != saved.password
+    if (usernameBecameEmpty || passwordAddedWithoutUser) && !draft.password.isEmpty {
+      return .usernameClearedWithPassword
+    }
+
+    let normalizedDraftHost = draft.host.trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    let normalizedSavedHost = saved.host.trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if normalizedDraftHost != normalizedSavedHost
+      && !draft.password.isEmpty
+      && draft.password == saved.password
+    {
+      return .hostChanged(oldHost: saved.host, newHost: draft.host)
+    }
+
+    if saved.useHTTPS && !draft.useHTTPS && !draft.password.isEmpty && !draft.isLocal {
+      return .downgradedToPlaintextHTTP(host: draft.host)
+    }
+
+    return nil
+  }
 }
 
 struct SettingsView: View {
   @Environment(AppState.self) private var appState
   @State private var serversHasUnsavedChanges = false
   @State private var dirtyServerProfileName: String = ""
-  @State private var commitServersDraftAction: (() -> Void)?
+  @State private var commitServersDraftAction: (() -> Bool)?
   @State private var discardServersDraftAction: (() -> Void)?
   @State private var pendingUnsavedTabSwitch: SettingsTab?
 
@@ -66,8 +271,7 @@ struct SettingsView: View {
       )
     ) {
       Button(L10n.string("Save & Switch")) {
-        commitServersDraftAction?()
-        if let target = pendingUnsavedTabSwitch {
+        if commitServersDraftAction?() == true, let target = pendingUnsavedTabSwitch {
           appState.selectedSettingsTab = target
         }
         pendingUnsavedTabSwitch = nil
@@ -153,14 +357,27 @@ private enum PendingServerSwitchAction: Identifiable {
   }
 }
 
+private struct PendingCredentialSaveConfirmation: Identifiable {
+  let id = UUID()
+  let reason: CredentialConfirmationReason
+  let profile: ServerProfile
+  let didConsumePreset: Bool
+  let didConsumeMapping: Bool
+  let clearStoredPasswordIfEmpty: Bool
+  let postSaveAction: (() -> Void)?
+}
+
 private struct ServersSettingsTab: View {
   @Environment(AppState.self) private var appState
 
-  var onDirtyStateChanged: ((Bool, String, @escaping () -> Void, @escaping () -> Void) -> Void)? =
+  var onDirtyStateChanged: ((Bool, String, @escaping () -> Bool, @escaping () -> Void) -> Void)? =
     nil
 
   @State private var editingProfileID: UUID?
   @State private var draftProfile: ServerProfile = .defaultLocal
+  @State private var draftPortText: String = "9091"
+  @State private var passwordEditedInDraft: Bool = false
+  @State private var didRequestClearStoredPassword: Bool = false
   @State private var newPresetPath: String = ""
   @State private var newRemotePrefix: String = ""
   @State private var newLocalMountPrefix: String = ""
@@ -168,14 +385,28 @@ private struct ServersSettingsTab: View {
   @State private var testStatusMessage: String?
   @State private var testSucceeded: Bool?
   @State private var pendingSwitchAction: PendingServerSwitchAction?
+  @State private var pendingCredentialConfirmation: PendingCredentialSaveConfirmation?
   @State private var settingsWindow: NSWindow?
 
   private var savedProfile: ServerProfile? {
     appState.profiles.first(where: { $0.id == draftProfile.id })
   }
 
+  private var validationError: ServerProfileValidationError? {
+    ServerProfileDraftPolicy.validate(draftProfile, portText: draftPortText)
+  }
+
   private var hasUnsavedChanges: Bool {
-    ServerProfileDraftPolicy.hasUnsavedChanges(draft: draftProfile, saved: savedProfile)
+    ServerProfileDraftPolicy.hasUnsavedChanges(
+      draft: draftProfile,
+      saved: savedProfile,
+      portText: draftPortText,
+      pendingPresetPath: newPresetPath,
+      pendingRemotePrefix: newRemotePrefix,
+      pendingLocalMountPrefix: newLocalMountPrefix,
+      hasPendingCredentialSave: appState.hasPendingCredentialSave(for: draftProfile.id),
+      didRequestClearStoredPassword: didRequestClearStoredPassword
+    )
   }
 
   var body: some View {
@@ -266,20 +497,72 @@ private struct ServersSettingsTab: View {
           Section("Connection") {
             TextField("Profile Name", text: $draftProfile.name)
             TextField("Host", text: $draftProfile.host)
-            TextField("Port", value: $draftProfile.port, format: .number.grouping(.never))
+            TextField("Port", text: $draftPortText)
+              .onChange(of: draftPortText) { _, newValue in
+                if let parsedPort = ServerProfileDraftPolicy.parsePort(newValue) {
+                  draftProfile.port = parsedPort
+                }
+              }
             TextField("RPC Path", text: $draftProfile.rpcPath)
             Toggle("Use HTTPS", isOn: $draftProfile.useHTTPS)
+            if let validationError {
+              Label(
+                validationError.localizedMessage,
+                systemImage: "exclamationmark.triangle.fill"
+              )
+              .font(.caption)
+              .foregroundStyle(.red)
+            }
           }
 
           Section("Authentication (Optional)") {
             TextField("Username", text: $draftProfile.username)
             SecureField("Password", text: $draftProfile.password)
+              .onChange(of: draftProfile.password) { _, newValue in
+                if newValue != (savedProfile?.password ?? "") {
+                  passwordEditedInDraft = true
+                }
+              }
             Label(
               "Password is stored securely in macOS Keychain, never in UserDefaults.",
               systemImage: "key.fill"
             )
             .font(.caption)
             .foregroundStyle(.secondary)
+
+            if appState.hasFailedCredentialLoad(for: draftProfile.id)
+              && draftProfile.password.isEmpty
+            {
+              if didRequestClearStoredPassword {
+                Text("Stored Keychain password will be cleared when you save.")
+                  .font(.caption)
+                  .foregroundStyle(.orange)
+              } else {
+                HStack(spacing: 8) {
+                  Text(
+                    "Existing Keychain password could not be loaded. Save preserves it unless "
+                      + "cleared."
+                  )
+                  .font(.caption)
+                  .foregroundStyle(.orange)
+                  Spacer()
+                  Button("Clear Stored Password", role: .destructive) {
+                    didRequestClearStoredPassword = true
+                  }
+                  .buttonStyle(.bordered)
+                  .controlSize(.small)
+                }
+              }
+            }
+
+            if appState.hasPendingCredentialSave(for: draftProfile.id) {
+              Label(
+                "Password has not yet been saved to macOS Keychain. Save again to retry.",
+                systemImage: "exclamationmark.triangle.fill"
+              )
+              .font(.caption)
+              .foregroundStyle(.red)
+            }
           }
 
           Section("Download Directory Presets") {
@@ -288,14 +571,11 @@ private struct ServersSettingsTab: View {
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12, design: .monospaced))
-              Button("Add") {
-                let trimmed = newPresetPath.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { return }
-                if !draftProfile.downloadDirPresets.contains(trimmed) {
-                  draftProfile.downloadDirPresets.append(trimmed)
-                  persistDraftPathsImmediately()
+                .onSubmit {
+                  addDownloadDirPresetDraft()
                 }
-                newPresetPath = ""
+              Button("Add") {
+                addDownloadDirPresetDraft()
               }
               .buttonStyle(.bordered)
               .disabled(newPresetPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -349,6 +629,9 @@ private struct ServersSettingsTab: View {
                   )
                   .textFieldStyle(.roundedBorder)
                   .font(.system(size: 12, design: .monospaced))
+                  .onSubmit {
+                    addRemotePathMapping()
+                  }
 
                   Button {
                     chooseLocalMountFolder()
@@ -373,6 +656,10 @@ private struct ServersSettingsTab: View {
                   )
                   .font(.caption2)
                   .foregroundStyle(.orange)
+                } else if hasIncompleteMappingInput {
+                  Text("Enter both Remote Path Prefix and Local Mount Path before saving.")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
                 }
               }
 
@@ -433,7 +720,7 @@ private struct ServersSettingsTab: View {
             }
           }
           .buttonStyle(.bordered)
-          .disabled(isTestingConnection)
+          .disabled(isTestingConnection || validationError != nil)
 
           if hasUnsavedChanges {
             Text("Unsaved changes")
@@ -455,19 +742,20 @@ private struct ServersSettingsTab: View {
 
           if draftProfile.id != appState.selectedProfileID {
             Button("Save & Connect") {
-              saveDraftProfile()
-              appState.selectProfile(draftProfile.id)
+              let targetID = draftProfile.id
+              _ = attemptSaveDraftProfile {
+                appState.selectProfile(targetID)
+              }
             }
             .buttonStyle(.bordered)
+            .disabled(validationError != nil)
           }
 
           Button("Save Changes") {
-            saveDraftProfile()
-            testSucceeded = true
-            testStatusMessage = L10n.format("Saved %@", draftProfile.name)
+            _ = attemptSaveDraftProfile(postSaveAction: nil)
           }
           .buttonStyle(.borderedProminent)
-          .disabled(!hasUnsavedChanges)
+          .disabled(!hasUnsavedChanges || validationError != nil)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -492,16 +780,32 @@ private struct ServersSettingsTab: View {
       }
       notifyDirtyState()
     }
+    .onChange(of: savedProfile?.downloadDirPresets) { _, newPresets in
+      if let newPresets, newPresets != draftProfile.downloadDirPresets {
+        draftProfile.downloadDirPresets = newPresets
+      }
+    }
+    .onChange(of: savedProfile?.remotePathMappings) { _, newMappings in
+      if let newMappings, newMappings != draftProfile.remotePathMappings {
+        draftProfile.remotePathMappings = newMappings
+      }
+    }
     .onChange(of: hasUnsavedChanges) { _, isDirty in
       settingsWindow?.isDocumentEdited = isDirty
       notifyDirtyState()
     }
     .onDisappear {
       let dirty = hasUnsavedChanges
+      let currentPortText = draftPortText
+      let pendingPreset = newPresetPath
+      let pendingRemote = newRemotePrefix
+      let pendingLocal = newLocalMountPrefix
+      let shouldClearPassword = passwordEditedInDraft || didRequestClearStoredPassword
       let snapshot = draftProfile
+      let currentSaved = savedProfile
       let window = settingsWindow
       window?.isDocumentEdited = false
-      onDirtyStateChanged?(false, "", {}, {})
+      onDirtyStateChanged?(false, "", { false }, {})
 
       if dirty, !appState.isSmokeIsolatedForTesting, window != nil {
         DispatchQueue.main.async {
@@ -515,7 +819,47 @@ private struct ServersSettingsTab: View {
           alert.addButton(withTitle: L10n.string("Save Changes"))
           alert.addButton(withTitle: L10n.string("Discard Changes"))
           if alert.runModal() == .alertFirstButtonReturn {
-            appState.updateProfile(snapshot)
+            if let validationError = ServerProfileDraftPolicy.validate(
+              snapshot,
+              portText: currentPortText
+            ) {
+              appState.showNotice(validationError.localizedMessage, style: .error)
+              return
+            }
+            var prepared = snapshot
+            if let parsedPort = ServerProfileDraftPolicy.parsePort(currentPortText) {
+              prepared.port = parsedPort
+            }
+            prepared = ServerProfileDraftPolicy.syncExternalPaths(
+              into: prepared,
+              from: currentSaved
+            )
+            switch ServerProfileDraftPolicy.applyPendingPathInputs(
+              to: prepared,
+              pendingPresetPath: pendingPreset,
+              pendingRemotePrefix: pendingRemote,
+              pendingLocalMountPrefix: pendingLocal
+            ) {
+            case .committed(let withPaths, _, _):
+              prepared = withPaths
+            case .incompleteMapping:
+              appState.showNotice(
+                L10n.string("Enter both Remote Path Prefix and Local Mount Path before saving."),
+                style: .error
+              )
+              return
+            case .invalidMappingPath:
+              appState.showNotice(
+                L10n.string(
+                  "Both paths must be absolute POSIX paths starting with / and cannot contain "
+                    + "'..'."
+                ),
+                style: .error
+              )
+              return
+            }
+            let normalized = ServerProfileDraftPolicy.normalizedForSave(prepared)
+            appState.updateProfile(normalized, clearStoredPasswordIfEmpty: shouldClearPassword)
           }
         }
       }
@@ -532,8 +876,11 @@ private struct ServersSettingsTab: View {
       )
     ) {
       Button(L10n.string("Save & Switch")) {
-        saveDraftProfile()
-        performPendingSwitchAction()
+        let action = pendingSwitchAction
+        pendingSwitchAction = nil
+        _ = attemptSaveDraftProfile {
+          executeSwitchAction(action)
+        }
       }
       Button(L10n.string("Discard Changes"), role: .destructive) {
         performPendingSwitchAction()
@@ -548,6 +895,51 @@ private struct ServersSettingsTab: View {
           draftProfile.name
         )
       )
+    }
+    .alert(
+      credentialConfirmationTitle(for: pendingCredentialConfirmation?.reason),
+      isPresented: Binding(
+        get: { pendingCredentialConfirmation != nil },
+        set: { isPresented in
+          if !isPresented {
+            pendingCredentialConfirmation = nil
+          }
+        }
+      )
+    ) {
+      if let confirmation = pendingCredentialConfirmation {
+        Button(L10n.string("Clear Password & Save"), role: .destructive) {
+          var cleared = confirmation.profile
+          cleared.password = ""
+          pendingCredentialConfirmation = nil
+          _ = commitValidatedProfile(
+            cleared,
+            didConsumePreset: confirmation.didConsumePreset,
+            didConsumeMapping: confirmation.didConsumeMapping,
+            clearStoredPasswordIfEmpty: true,
+            postSaveAction: confirmation.postSaveAction
+          )
+        }
+        if confirmation.reason != .usernameClearedWithPassword {
+          Button(L10n.string("Keep Password & Save")) {
+            pendingCredentialConfirmation = nil
+            _ = commitValidatedProfile(
+              confirmation.profile,
+              didConsumePreset: confirmation.didConsumePreset,
+              didConsumeMapping: confirmation.didConsumeMapping,
+              clearStoredPasswordIfEmpty: confirmation.clearStoredPasswordIfEmpty,
+              postSaveAction: confirmation.postSaveAction
+            )
+          }
+        }
+        Button(L10n.string("Cancel"), role: .cancel) {
+          pendingCredentialConfirmation = nil
+        }
+      }
+    } message: {
+      if let confirmation = pendingCredentialConfirmation {
+        Text(credentialConfirmationMessage(for: confirmation.reason))
+      }
     }
   }
 
@@ -578,8 +970,13 @@ private struct ServersSettingsTab: View {
   }
 
   private func performPendingSwitchAction() {
-    guard let action = pendingSwitchAction else { return }
+    let action = pendingSwitchAction
     pendingSwitchAction = nil
+    executeSwitchAction(action)
+  }
+
+  private func executeSwitchAction(_ action: PendingServerSwitchAction?) {
+    guard let action else { return }
     switch action {
     case .selectProfile(let id):
       editingProfileID = id
@@ -589,9 +986,147 @@ private struct ServersSettingsTab: View {
     }
   }
 
-  private func saveDraftProfile() {
-    appState.updateProfile(draftProfile)
+  private func attemptSaveDraftProfile(postSaveAction: (() -> Void)?) -> Bool {
+    if let validationError {
+      testSucceeded = false
+      testStatusMessage = validationError.localizedMessage
+      return false
+    }
+
+    var prepared = draftProfile
+    if let parsedPort = ServerProfileDraftPolicy.parsePort(draftPortText) {
+      prepared.port = parsedPort
+    }
+    prepared = ServerProfileDraftPolicy.syncExternalPaths(into: prepared, from: savedProfile)
+
+    let didConsumePreset: Bool
+    let didConsumeMapping: Bool
+    switch ServerProfileDraftPolicy.applyPendingPathInputs(
+      to: prepared,
+      pendingPresetPath: newPresetPath,
+      pendingRemotePrefix: newRemotePrefix,
+      pendingLocalMountPrefix: newLocalMountPrefix
+    ) {
+    case .committed(let withPaths, let presetConsumed, let mappingConsumed):
+      prepared = withPaths
+      didConsumePreset = presetConsumed
+      didConsumeMapping = mappingConsumed
+    case .incompleteMapping:
+      testSucceeded = false
+      testStatusMessage = L10n.string(
+        "Enter both Remote Path Prefix and Local Mount Path before saving."
+      )
+      return false
+    case .invalidMappingPath:
+      testSucceeded = false
+      testStatusMessage = L10n.string(
+        "Both paths must be absolute POSIX paths starting with / and cannot contain '..'."
+      )
+      return false
+    }
+
+    let normalized = ServerProfileDraftPolicy.normalizedForSave(prepared)
+    let clearStoredPasswordIfEmpty = passwordEditedInDraft || didRequestClearStoredPassword
+
+    if let reason = ServerProfileDraftPolicy.credentialConfirmationReason(
+      draft: normalized,
+      saved: savedProfile
+    ) {
+      pendingCredentialConfirmation = PendingCredentialSaveConfirmation(
+        reason: reason,
+        profile: normalized,
+        didConsumePreset: didConsumePreset,
+        didConsumeMapping: didConsumeMapping,
+        clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty,
+        postSaveAction: postSaveAction
+      )
+      return false
+    }
+
+    return commitValidatedProfile(
+      normalized,
+      didConsumePreset: didConsumePreset,
+      didConsumeMapping: didConsumeMapping,
+      clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty,
+      postSaveAction: postSaveAction
+    )
+  }
+
+  @discardableResult
+  private func commitValidatedProfile(
+    _ profile: ServerProfile,
+    didConsumePreset: Bool,
+    didConsumeMapping: Bool,
+    clearStoredPasswordIfEmpty: Bool,
+    postSaveAction: (() -> Void)?
+  ) -> Bool {
+    let status = appState.updateProfile(
+      profile,
+      clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty
+    )
+    if didConsumePreset {
+      newPresetPath = ""
+    }
+    if didConsumeMapping {
+      newRemotePrefix = ""
+      newLocalMountPrefix = ""
+    }
+    draftProfile = profile
+    draftPortText = "\(profile.port)"
+
+    if status.isFailure {
+      notifyDirtyState()
+      testSucceeded = false
+      testStatusMessage = L10n.format(
+        "Could not save password to Keychain: %@",
+        status.errorMessage ?? ""
+      )
+      return false
+    }
+
+    passwordEditedInDraft = false
+    didRequestClearStoredPassword = false
     notifyDirtyState()
+
+    testSucceeded = true
+    testStatusMessage = L10n.format("Saved %@", profile.name)
+    postSaveAction?()
+    return true
+  }
+
+  private func credentialConfirmationTitle(for reason: CredentialConfirmationReason?) -> String {
+    switch reason {
+    case .hostChanged:
+      return L10n.string("Host Changed")
+    case .downgradedToPlaintextHTTP:
+      return L10n.string("Switched to Unencrypted HTTP")
+    case .usernameClearedWithPassword:
+      return L10n.string("Username Cleared")
+    case nil:
+      return ""
+    }
+  }
+
+  private func credentialConfirmationMessage(for reason: CredentialConfirmationReason) -> String {
+    switch reason {
+    case .hostChanged(let oldHost, let newHost):
+      return L10n.format(
+        "You changed the host from %@ to %@. Keep the existing password or clear it before saving?",
+        oldHost,
+        newHost
+      )
+    case .downgradedToPlaintextHTTP(let host):
+      return L10n.format(
+        "HTTPS is now disabled for %@. Credentials will be sent without TLS encryption. Keep the "
+          + "existing password or clear it?",
+        host
+      )
+    case .usernameClearedWithPassword:
+      return L10n.string(
+        "Username is empty while a password is still present. Clear the stored password before "
+          + "saving?"
+      )
+    }
   }
 
   private func persistDraftPathsImmediately() {
@@ -607,7 +1142,7 @@ private struct ServersSettingsTab: View {
     onDirtyStateChanged?(
       hasUnsavedChanges,
       draftProfile.name,
-      { saveDraftProfile() },
+      { attemptSaveDraftProfile(postSaveAction: nil) },
       {
         if let id = editingProfileID {
           loadDraft(for: id)
@@ -619,11 +1154,26 @@ private struct ServersSettingsTab: View {
   private func loadDraft(for id: UUID) {
     if let profile = appState.profiles.first(where: { $0.id == id }) {
       draftProfile = profile
+      draftPortText = "\(profile.port)"
+      passwordEditedInDraft = false
+      didRequestClearStoredPassword = false
+      pendingCredentialConfirmation = nil
+      newPresetPath = ""
       newRemotePrefix = ""
       newLocalMountPrefix = ""
       testStatusMessage = nil
       testSucceeded = nil
     }
+  }
+
+  private func addDownloadDirPresetDraft() {
+    let trimmed = newPresetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    if !draftProfile.downloadDirPresets.contains(trimmed) {
+      draftProfile.downloadDirPresets.append(trimmed)
+      persistDraftPathsImmediately()
+    }
+    newPresetPath = ""
   }
 
   private var trimmedRemotePrefix: String {
@@ -637,6 +1187,10 @@ private struct ServersSettingsTab: View {
   private var canAddRemotePathMapping: Bool {
     LocalFilePathResolver.normalizePOSIXPath(trimmedRemotePrefix) != nil
       && LocalFilePathResolver.normalizePOSIXPath(trimmedLocalMountPrefix) != nil
+  }
+
+  private var hasIncompleteMappingInput: Bool {
+    trimmedRemotePrefix.isEmpty != trimmedLocalMountPrefix.isEmpty
   }
 
   private var hasInvalidMappingInput: Bool {
@@ -685,12 +1239,19 @@ private struct ServersSettingsTab: View {
   }
 
   private func runConnectionTest() async {
+    if let validationError {
+      testSucceeded = false
+      testStatusMessage = validationError.localizedMessage
+      return
+    }
+
     isTestingConnection = true
     testStatusMessage = nil
     testSucceeded = nil
     defer { isTestingConnection = false }
 
-    let result = await appState.testConnection(for: draftProfile)
+    let candidate = ServerProfileDraftPolicy.normalizedForSave(draftProfile)
+    let result = await appState.testConnection(for: candidate)
     switch result {
     case .success(let config):
       testSucceeded = true

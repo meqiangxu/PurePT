@@ -2568,6 +2568,40 @@
         }
       }
     },
+    "Available disk space: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Available disk space: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用磁盘空间：%@"
+          }
+        }
+      }
+    },
+    "Available disk space: Unknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Available disk space: Unknown"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用磁盘空间：未知"
+          }
+        }
+      }
+    },
     "Bandwidth": {
       "extractionState": "manual",
       "localizations": {
@@ -3231,6 +3265,23 @@
         }
       }
     },
+    "Clear Password & Save": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Password & Save"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除密码并保存"
+          }
+        }
+      }
+    },
     "Clear Search / Deselect All": {
       "extractionState": "manual",
       "localizations": {
@@ -3244,6 +3295,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "清空搜索 / 取消全选"
+          }
+        }
+      }
+    },
+    "Clear Stored Password": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Stored Password"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除已存储密码"
           }
         }
       }
@@ -4366,6 +4434,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法请求通知权限：%@"
+          }
+        }
+      }
+    },
+    "Could not save password to Keychain: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not save password to Keychain: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将密码保存到钥匙串：%@"
           }
         }
       }
@@ -5934,6 +6019,23 @@
         }
       }
     },
+    "Enter both Remote Path Prefix and Local Mount Path before saving.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter both Remote Path Prefix and Local Mount Path before saving."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存前请同时填写远程路径前缀和本地挂载路径。"
+          }
+        }
+      }
+    },
     "Error": {
       "extractionState": "manual",
       "localizations": {
@@ -6015,6 +6117,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "豁免（关闭）"
+          }
+        }
+      }
+    },
+    "Existing Keychain password could not be loaded. Save preserves it unless cleared.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Existing Keychain password could not be loaded. Save preserves it unless cleared."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载现有钥匙串密码。除非清除，否则保存时将保留原密码。"
           }
         }
       }
@@ -7073,6 +7192,23 @@
         }
       }
     },
+    "HTTPS is now disabled for %@. Credentials will be sent without TLS encryption. Keep the existing password or clear it?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTPS is now disabled for %@. Credentials will be sent without TLS encryption. Keep the existing password or clear it?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已禁用 HTTPS，凭据将以未加密方式传输。要保留现有密码还是将其清除？"
+          }
+        }
+      }
+    },
     "Hash": {
       "extractionState": "manual",
       "localizations": {
@@ -7205,6 +7341,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "主机"
+          }
+        }
+      }
+    },
+    "Host Changed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host Changed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机已更改"
+          }
+        }
+      }
+    },
+    "Host cannot be empty.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host cannot be empty."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机地址不能为空。"
+          }
+        }
+      }
+    },
+    "Host or RPC path does not form a valid URL.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host or RPC path does not form a valid URL."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机地址或 RPC 路径无法构成有效的 URL。"
           }
         }
       }
@@ -7613,6 +7800,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "刚刚"
+          }
+        }
+      }
+    },
+    "Keep Password & Save": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Password & Save"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留密码并保存"
           }
         }
       }
@@ -9929,6 +10133,23 @@
         }
       }
     },
+    "Parsing .torrent file...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parsing .torrent file..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在解析 .torrent 文件..."
+          }
+        }
+      }
+    },
     "Partial": {
       "extractionState": "manual",
       "localizations": {
@@ -9976,6 +10197,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "密码"
+          }
+        }
+      }
+    },
+    "Password has not yet been saved to macOS Keychain. Save again to retry.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Password has not yet been saved to macOS Keychain. Save again to retry."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密码尚未保存到 macOS 钥匙串。请再次保存以重试。"
           }
         }
       }
@@ -10078,23 +10316,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂停 / 继续所选"
-          }
-        }
-      }
-    },
-    "Parsing .torrent file...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Parsing .torrent file..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在解析 .torrent 文件..."
           }
         }
       }
@@ -10928,6 +11149,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "端口检测出错：%@"
+          }
+        }
+      }
+    },
+    "Port must be a number between 1 and 65535.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Port must be a number between 1 and 65535."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端口必须是 1 到 65535 之间的数字。"
           }
         }
       }
@@ -14162,6 +14400,23 @@
         }
       }
     },
+    "Stored Keychain password will be cleared when you save.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stored Keychain password will be cleared when you save."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存时将清除已存储的钥匙串密码。"
+          }
+        }
+      }
+    },
     "Sun": {
       "extractionState": "manual",
       "localizations": {
@@ -14243,6 +14498,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "已将 PurePT 服务器切换为 %@（%@）。"
+          }
+        }
+      }
+    },
+    "Switched to Unencrypted HTTP": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switched to Unencrypted HTTP"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已切换为未加密的 HTTP"
           }
         }
       }
@@ -15947,6 +16219,40 @@
         }
       }
     },
+    "Username Cleared": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Username Cleared"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用户名已清空"
+          }
+        }
+      }
+    },
+    "Username is empty while a password is still present. Clear the stored password before saving?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Username is empty while a password is still present. Clear the stored password before saving?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用户名为空但仍存在密码。是否在保存前清除已存储的密码？"
+          }
+        }
+      }
+    },
     "Verify": {
       "extractionState": "manual",
       "localizations": {
@@ -16504,6 +16810,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "您当前运行的已是最新版本的 PurePT。"
+          }
+        }
+      }
+    },
+    "You changed the host from %@ to %@. Keep the existing password or clear it before saving?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You changed the host from %@ to %@. Keep the existing password or clear it before saving?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您已将主机从 %@ 更改为 %@。保存前要保留现有密码还是将其清除？"
           }
         }
       }
