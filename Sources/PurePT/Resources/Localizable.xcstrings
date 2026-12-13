@@ -2653,6 +2653,23 @@
         }
       }
     },
+    "Blocked resuming torrents on %@ because PT Safe Mode could not disable %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blocked resuming torrents on %@ because PT Safe Mode could not disable %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已阻止在 %@ 上恢复种子，因为 PT 合规保护模式未能关闭 %@。"
+          }
+        }
+      }
+    },
     "Both (AND)": {
       "extractionState": "manual",
       "localizations": {
@@ -16266,6 +16283,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "监控文件夹中的新 .torrent 文件"
+          }
+        }
+      }
+    },
+    "Watch folder held %@ until PT Safe Mode is verified": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Watch folder held %@ until PT Safe Mode is verified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "监控文件夹已暂缓添加 %@，等待确认 PT 合规保护状态"
           }
         }
       }
