@@ -1,0 +1,72 @@
+---
+name: purept-dev-workflow
+description: >-
+  Run PurePT's full build, lint, unit/integration test, smoke test,
+  localization catalog, and release/Homebrew Cask workflows. Use when adding
+  tests, editing Localizable.xcstrings, modifying bundle/release/Cask scripts,
+  or running CI-parity verification in PurePT.
+---
+
+# PurePT Development & Verification Workflow
+
+## 1. CI-Parity Verification Matrix
+
+Run these in order to match `.github/workflows/ci.yml`:
+
+```bash
+./Scripts/lint.sh                           # or --fix to auto-format Swift
+./Scripts/test_homebrew_tap.sh              # validates Casks/purept.rb & tap sync
+./Scripts/test_packaging.sh                 # validates bundle/smoke/notarize/package
+./Scripts/run_tests.sh --require-integration
+./Scripts/bundle_app.sh
+./Scripts/smoke_test_app.sh PurePT.app
+```
+
+- Fast unit-only iteration: `./Scripts/run_tests.sh --unit-only`
+- Integration-only (requires `transmission-daemon`, override via
+  `PUREPT_TRANSMISSION_DAEMON`): `./Scripts/run_tests.sh --integration-only`
+- Static bundle check without GUI launch:
+  `./Scripts/smoke_test_app.sh --skip-launch PurePT.app`
+
+## 2. Writing Parallel-Safe Swift Tests
+
+1. **Isolated `UserDefaults`:** Use `TestUserDefaults.makeIsolated(scope:)`
+   (backed by `InMemoryUserDefaults`, never writes plists to disk) and clean up
+   with `defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }`.
+2. **Isolated `AppState`:** Initialize with
+   `AppState(userDefaults: defaults, autoStartPolling: false)` so polling does
+   not start and notification delivery defaults to Noop.
+3. **Isolated Locale Tests:** Use `L10n.withLanguageMode(.simplifiedChinese) { ... }`
+   (or async overload) instead of mutating `L10n.setLanguageMode(...)`, because
+   Swift Testing runs suites in parallel.
+4. **Integration Tests:** Place daemon-backed tests in
+   `Tests/PurePTIntegrationTests/` using `TransmissionDaemonHarness`.
+   `Scripts/run_tests.sh` exports `PUREPT_IT_PREFIX` and reaps temp daemon dirs
+   on exit.
+
+## 3. Updating Localizations (`Localizable.xcstrings`)
+
+1. Add or update keys in
+   `Sources/PurePT/Resources/Localizable.xcstrings` with **both** `"en"` and
+   `"zh-Hans"` `stringUnit` values.
+2. Keep printf format specifiers identical across locales (validated by
+   `StringCatalog.formatSpecifiers(in:)` in unit tests).
+3. Validate that `bundle_app.sh` generates and `plutil -lint`s both
+   `en.lproj/Localizable.strings` and `zh-Hans.lproj/Localizable.strings`, and
+   never leaves a redundant `PurePT_PurePT.bundle` inside `Contents/Resources`.
+
+## 4. App Bundle, Info.plist, AppIntents & Homebrew Cask Invariants
+
+- **ATS (`Info.plist`):** Keep `NSAllowsArbitraryLoads = true` and **do not**
+  add `NSAllowsLocalNetworking` (their combination blocks remote HTTP RPC
+  servers on macOS; asserted by `smoke_test_app.sh`).
+- **Document & URL Handling:** Preserve `org.bittorrent.torrent`
+  (`UTImportedTypeDeclarations` + `CFBundleDocumentTypes` with
+  `LSHandlerRank = Default`) and the `magnet` URL scheme.
+- **AppIntents Metadata:** `bundle_app.sh` extracts `Metadata.appintents`
+  (`extract.actionsdata` + `version.json`) via `appintentsmetadataprocessor`
+  when available (enforce with `--require-appintents`).
+- **Homebrew Cask:** Keep `Casks/purept.rb` aligned with
+  `Scripts/render_homebrew_cask.sh` (including `depends_on arch: :arm64` and
+  `depends_on macos: ">= :sonoma"`), and verify with `ruby -c Casks/purept.rb`
+  and `./Scripts/test_homebrew_tap.sh`.
