@@ -302,9 +302,15 @@ enum UpdateCheckError: LocalizedError, Equatable, Sendable {
     case .insecureReleaseURL:
       return L10n.string("GitHub release metadata contained an insecure download URL.")
     case .decodingError(let detail):
-      return L10n.format("Could not parse GitHub release metadata: %@", detail)
+      return L10n.format(
+        "Could not parse GitHub release metadata: %@",
+        SensitiveTextRedactor.redactSensitiveText(detail)
+      )
     case .networkError(let detail):
-      return L10n.format("Unable to reach GitHub Releases: %@", detail)
+      return L10n.format(
+        "Unable to reach GitHub Releases: %@",
+        SensitiveTextRedactor.redactSensitiveText(detail)
+      )
     }
   }
 }
@@ -690,6 +696,18 @@ enum UpdateCheckFrequency: String, CaseIterable, Identifiable, Codable, Sendable
     switch self {
     case .onLaunch:
       return nil
+    case .daily:
+      return 86_400
+    case .weekly:
+      return 7 * 86_400
+    }
+  }
+
+  /// Scheduled check interval used when delegating periodic checks to Sparkle 2.
+  var sparkleCheckInterval: TimeInterval {
+    switch self {
+    case .onLaunch:
+      return 86_400
     case .daily:
       return 86_400
     case .weekly:

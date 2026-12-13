@@ -7,13 +7,17 @@
 #   ./Scripts/bundle_app.sh [options] [output_app_path]
 #
 # Options:
-#   --version <semver>        CFBundleShortVersionString (env: PUREPT_VERSION)
-#   --build <num>             CFBundleVersion (env: PUREPT_BUILD_NUMBER)
-#   --arch <arch>             arm64 | x86_64 | universal (env: PUREPT_ARCH)
-#   --sign-identity <id>      Signing identity (env: DEVELOPER_ID_APPLICATION)
-#   --output <path>           Output .app path
-#   --require-appintents      Fail if appintentsmetadataprocessor is missing
-#   -h, --help                Show help
+#   --version <semver>             CFBundleShortVersionString
+#   --build <num>                  CFBundleVersion
+#   --arch <arch>                  arm64 | x86_64 | universal
+#   --sign-identity <id>           Signing identity
+#   --output <path>                Output .app path
+#   --require-appintents           Fail if appintentsmetadataprocessor missing
+#   --sparkle-framework <path>     Sparkle.framework or .xcframework path
+#   --sparkle-feed-url <url>       HTTPS SUFeedURL for Sparkle appcast
+#   --sparkle-public-ed-key <key>  32-byte base64 SUPublicEDKey
+#   --require-sparkle              Fail if Sparkle.framework cannot be embedded
+#   -h, --help                     Show help
 
 set -euo pipefail
 
@@ -21,8 +25,13 @@ readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 readonly APP_NAME="PurePT"
 readonly BUILD_DIR="${PROJECT_DIR}/.build/bundle"
+DEFAULT_SPARKLE_FEED_URL="https://github.com/meqiangxu/PurePT"
+DEFAULT_SPARKLE_FEED_URL="${DEFAULT_SPARKLE_FEED_URL}/releases/latest/download"
+DEFAULT_SPARKLE_FEED_URL="${DEFAULT_SPARKLE_FEED_URL}/appcast.xml"
+readonly DEFAULT_SPARKLE_FEED_URL
 
 RESOLVED_SDK_PATH=""
+SPARKLE_FRAMEWORK_SEARCH_DIR=""
 
 err() {
   echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: $*" >&2
@@ -54,14 +63,126 @@ usage() {
 Usage: $0 [options] [output_app_path]
 
 Options:
-  --version <semver>        Bundle short version (default: 1.2.0)
-  --build <num>             Bundle build number (default: 1)
-  --arch <arch>             arm64 | x86_64 | universal (default: arm64)
-  --sign-identity <id>      Developer ID identity (default: ad-hoc)
-  --output <path>           Output .app bundle path
-  --require-appintents      Fail if appintentsmetadataprocessor is missing
-  -h, --help                Show this help message
+  --version <semver>             Bundle short version (default: 1.2.0)
+  --build <num>                  Bundle build number (default: 1)
+  --arch <arch>                  arm64 | x86_64 | universal (default: arm64)
+  --sign-identity <id>           Developer ID identity (default: ad-hoc)
+  --output <path>                Output .app bundle path
+  --require-appintents           Fail if appintentsmetadataprocessor missing
+  --sparkle-framework <path>     Sparkle.framework or .xcframework path
+  --sparkle-feed-url <url>       HTTPS SUFeedURL for Sparkle appcast
+  --sparkle-public-ed-key <key>  32-byte base64 SUPublicEDKey
+  --require-sparkle              Fail if Sparkle.framework cannot be embedded
+  -h, --help                     Show this help message
 EOF
+}
+
+validate_sparkle_feed_url() {
+  local url="$1"
+  local pattern='^https://[^/:@[:space:]?#]+(:443)?(/.*)?$'
+  if [[ -z "${url}" ]] || printf '%s' "${url}" | LC_ALL=C grep -q '[[:cntrl:]]'
+  then
+    err "Invalid --sparkle-feed-url: empty or contains control characters."
+    return 1
+  fi
+  if [[ ! "${url}" =~ ${pattern} ]]; then
+    err "Invalid --sparkle-feed-url '${url}'. Expected https:// URL."
+    return 1
+  fi
+}
+
+validate_sparkle_public_ed_key() {
+  local key="$1"
+  if [[ -z "${key}" ]]; then
+    return 0
+  fi
+  local pattern='^[A-Za-z0-9+/]+=*$'
+  if [[ ! "${key}" =~ ${pattern} ]]; then
+    err "Invalid --sparkle-public-ed-key: malformed base64."
+    return 1
+  fi
+  local decoded_bytes
+  if ! decoded_bytes="$(
+    printf '%s' "${key}" | base64 --decode 2>/dev/null | wc -c | tr -d ' '
+  )"; then
+    err "Invalid --sparkle-public-ed-key: base64 decode failed."
+    return 1
+  fi
+  if [[ "${decoded_bytes}" -ne 32 ]]; then
+    err "Invalid --sparkle-public-ed-key: expected 32 decoded bytes, got" \
+      "${decoded_bytes}."
+    return 1
+  fi
+}
+
+xml_escape() {
+  local raw="$1"
+  raw="${raw//&/&amp;}"
+  raw="${raw//</&lt;}"
+  raw="${raw//>/&gt;}"
+  raw="${raw//\"/&quot;}"
+  raw="${raw//\'/&apos;}"
+  printf '%s' "${raw}"
+}
+
+normalize_sparkle_framework_path() {
+  local raw_path="$1"
+  [[ -n "${raw_path}" ]] || return 1
+  raw_path="$(strip_trailing_slashes "${raw_path}")"
+  if [[ "${raw_path}" == *.xcframework && -d "${raw_path}" ]]; then
+    local candidate=""
+    candidate="$(
+      find "${raw_path}" -maxdepth 2 -type d -name "Sparkle.framework" \
+        2>/dev/null | grep '/macos-' | sort | head -n 1 || true
+    )"
+    if [[ -n "${candidate}" && -d "${candidate}" ]]; then
+      printf '%s\n' "${candidate}"
+      return 0
+    fi
+    return 1
+  fi
+  if [[ "${raw_path}" == *.framework && -d "${raw_path}" ]]; then
+    printf '%s\n' "${raw_path}"
+    return 0
+  fi
+  return 1
+}
+
+resolve_sparkle_framework() {
+  local explicit_path="$1"
+  local binary_path="${2:-}"
+
+  if [[ -n "${explicit_path}" ]]; then
+    if ! normalize_sparkle_framework_path "${explicit_path}"; then
+      err "Invalid --sparkle-framework path: ${explicit_path}"
+      return 1
+    fi
+    return 0
+  fi
+
+  if [[ -n "${binary_path}" ]]; then
+    local adjacent_fw
+    adjacent_fw="$(dirname "${binary_path}")/Sparkle.framework"
+    if [[ -d "${adjacent_fw}" ]]; then
+      printf '%s\n' "${adjacent_fw}"
+      return 0
+    fi
+  fi
+
+  if [[ -d "${PROJECT_DIR}/.build/artifacts" ]]; then
+    local artifact_fw=""
+    artifact_fw="$(
+      find "${PROJECT_DIR}/.build/artifacts" -maxdepth 6 -type d \
+        -name "Sparkle.framework" 2>/dev/null | grep '/macos-' \
+        | sort | head -n 1 || true
+    )"
+    if [[ -n "${artifact_fw}" && -d "${artifact_fw}" ]]; then
+      printf '%s\n' "${artifact_fw}"
+      return 0
+    fi
+  fi
+
+  return 1
 }
 
 validate_version() {
@@ -179,6 +300,16 @@ compile_swiftc_arch() {
   local output_bin="$3"
   shift 3
   local -a sources=("$@")
+  local -a framework_flags=()
+  if [[ -n "${SPARKLE_FRAMEWORK_SEARCH_DIR}" \
+    && -d "${SPARKLE_FRAMEWORK_SEARCH_DIR}" ]]; then
+    framework_flags=(
+      -F "${SPARKLE_FRAMEWORK_SEARCH_DIR}"
+      -framework Sparkle
+      -Xlinker -rpath
+      -Xlinker "@executable_path/../Frameworks"
+    )
+  fi
 
   swiftc \
     -O \
@@ -188,6 +319,7 @@ compile_swiftc_arch() {
     -parse-as-library \
     -Xlinker -dead_strip \
     -module-name "${APP_NAME}" \
+    ${framework_flags[@]+"${framework_flags[@]}"} \
     "${sources[@]}" \
     -o "${output_bin}"
 }
@@ -429,6 +561,12 @@ emit_appintents_const_values() {
 ]
 JSON
 
+  local -a framework_flags=()
+  if [[ -n "${SPARKLE_FRAMEWORK_SEARCH_DIR}" \
+    && -d "${SPARKLE_FRAMEWORK_SEARCH_DIR}" ]]; then
+    framework_flags=(-F "${SPARKLE_FRAMEWORK_SEARCH_DIR}")
+  fi
+
   rm -f "${const_vals_file}"
   swiftc \
     -typecheck \
@@ -438,6 +576,7 @@ JSON
     -swift-version 6 \
     -parse-as-library \
     -module-name "${APP_NAME}" \
+    ${framework_flags[@]+"${framework_flags[@]}"} \
     -Xfrontend -const-gather-protocols-file \
     -Xfrontend "${protocols_json}" \
     -emit-const-values-path "${const_vals_file}" \
@@ -555,6 +694,20 @@ write_info_plist() {
   local plist_path="$1"
   local version="$2"
   local build_number="$3"
+  local feed_url="${4:-${DEFAULT_SPARKLE_FEED_URL}}"
+  local public_ed_key="${5:-}"
+
+  local esc_version esc_build esc_feed_url esc_public_key
+  esc_version="$(xml_escape "${version}")"
+  esc_build="$(xml_escape "${build_number}")"
+  esc_feed_url="$(xml_escape "${feed_url}")"
+  esc_public_key="$(xml_escape "${public_ed_key}")"
+
+  local sparkle_key_xml=""
+  if [[ -n "${public_ed_key}" ]]; then
+    sparkle_key_xml=$'  <key>SUPublicEDKey</key>\n'
+    sparkle_key_xml+="  <string>${esc_public_key}</string>"
+  fi
 
   cat <<PLIST >"${plist_path}"
 <?xml version="1.0" encoding="UTF-8"?>
@@ -584,9 +737,9 @@ write_info_plist() {
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>${version}</string>
+  <string>${esc_version}</string>
   <key>CFBundleVersion</key>
-  <string>${build_number}</string>
+  <string>${esc_build}</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key>
@@ -595,6 +748,13 @@ write_info_plist() {
   <true/>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
+  <key>SUFeedURL</key>
+  <string>${esc_feed_url}</string>
+  <key>SUEnableAutomaticChecks</key>
+  <true/>
+  <key>SUScheduledCheckInterval</key>
+  <integer>86400</integer>
+${sparkle_key_xml}
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoads</key>
@@ -661,19 +821,141 @@ PLIST
   plutil -lint "${plist_path}" >/dev/null
 }
 
+sanitize_thin_binary_rpaths() {
+  local thin_exec="$1"
+  local ensure_frameworks_rpath="${2:-0}"
+
+  local -a current_rpaths=()
+  local rpath_line
+  while IFS= read -r rpath_line; do
+    [[ -n "${rpath_line}" ]] && current_rpaths+=("${rpath_line}")
+  done < <(
+    otool -l "${thin_exec}" 2>/dev/null | awk '
+      /cmd LC_RPATH/ { in_rpath=1; next }
+      in_rpath && /^[[:space:]]*path / {
+        line=$0
+        sub(/^[[:space:]]*path /, "", line)
+        sub(/ \(offset [0-9]+\)$/, "", line)
+        print line
+        in_rpath=0
+      }
+    ' | sort -u
+  )
+
+  local has_frameworks_rpath=0
+  local rpath
+  for rpath in ${current_rpaths[@]+"${current_rpaths[@]}"}; do
+    if [[ "${rpath}" == "@executable_path/../Frameworks" ]]; then
+      has_frameworks_rpath=1
+    fi
+    if [[ "${rpath}" == *"/.build/"* || "${rpath}" == "${PROJECT_DIR}"* ]]; then
+      install_name_tool -delete_rpath "${rpath}" "${thin_exec}"
+    fi
+  done
+
+  if [[ "${ensure_frameworks_rpath}" -eq 1 \
+    && "${has_frameworks_rpath}" -eq 0 ]]; then
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "${thin_exec}"
+  fi
+}
+
+sanitize_binary_rpaths() {
+  local app_exec="$1"
+  local ensure_frameworks_rpath="${2:-0}"
+
+  local archs_raw=""
+  archs_raw="$(lipo -archs "${app_exec}" 2>/dev/null || true)"
+  local -a arch_list=()
+  if [[ -n "${archs_raw}" ]]; then
+    read -r -a arch_list <<<"${archs_raw}"
+  fi
+
+  if [[ "${#arch_list[@]}" -le 1 ]]; then
+    sanitize_thin_binary_rpaths "${app_exec}" "${ensure_frameworks_rpath}"
+    return 0
+  fi
+
+  (
+    local lipo_tmp=""
+    lipo_tmp="$(mktemp -d "${TMPDIR:-/tmp}/purept-rpath.XXXXXX")"
+    trap 'rm -rf "${lipo_tmp}"' EXIT
+
+    local -a thin_files=()
+    local slice_arch
+    for slice_arch in "${arch_list[@]}"; do
+      local thin_bin="${lipo_tmp}/PurePT-${slice_arch}"
+      lipo "${app_exec}" -thin "${slice_arch}" -output "${thin_bin}"
+      sanitize_thin_binary_rpaths "${thin_bin}" "${ensure_frameworks_rpath}"
+      thin_files+=("${thin_bin}")
+    done
+
+    local rebuilt_bin="${lipo_tmp}/PurePT-universal"
+    lipo -create "${thin_files[@]}" -output "${rebuilt_bin}"
+    cp "${rebuilt_bin}" "${app_exec}"
+  )
+}
+
+embed_sparkle_framework() {
+  local app_exec="$1"
+  local frameworks_dir="$2"
+  local binary_path="$3"
+  local explicit_sparkle_fw="$4"
+  local require_sparkle="$5"
+
+  local links_sparkle=0
+  if otool -L "${app_exec}" 2>/dev/null | grep -q 'Sparkle\.framework'; then
+    links_sparkle=1
+  fi
+
+  local need_sparkle=0
+  if [[ "${links_sparkle}" -eq 1 || -n "${explicit_sparkle_fw}" \
+    || "${require_sparkle}" -eq 1 ]]; then
+    need_sparkle=1
+  fi
+
+  if [[ "${need_sparkle}" -eq 0 ]]; then
+    sanitize_binary_rpaths "${app_exec}" 0
+    return 0
+  fi
+
+  local resolved_fw=""
+  if ! resolved_fw="$(
+    resolve_sparkle_framework "${explicit_sparkle_fw}" "${binary_path}"
+  )"; then
+    err "Sparkle.framework not found (required when linked/requested)."
+    return 1
+  fi
+
+  echo "==> Embedding Sparkle.framework from ${resolved_fw}..."
+  mkdir -p "${frameworks_dir}"
+  rm -rf "${frameworks_dir}/Sparkle.framework"
+  ditto "${resolved_fw}" "${frameworks_dir}/Sparkle.framework"
+  sanitize_binary_rpaths "${app_exec}" 1
+}
+
 codesign_item() {
   local target="$1"
   local sign_identity="$2"
+  local -a extra_flags=()
+
+  if [[ "${target}" == */Downloader.xpc ]]; then
+    extra_flags+=(--preserve-metadata=entitlements)
+  fi
 
   if [[ -n "${sign_identity}" ]]; then
     codesign \
       --force \
       --options runtime \
       --timestamp \
+      ${extra_flags[@]+"${extra_flags[@]}"} \
       --sign "${sign_identity}" \
       "${target}"
   else
-    codesign --force --sign - "${target}" >/dev/null
+    codesign \
+      --force \
+      ${extra_flags[@]+"${extra_flags[@]}"} \
+      --sign - \
+      "${target}" >/dev/null
   fi
 }
 
@@ -712,6 +994,14 @@ collect_nested_sign_targets() {
     [[ -d "${subdir}" ]] || continue
     while IFS= read -r item; do
       [[ -n "${item}" && "${item}" != "${main_exec}" ]] || continue
+      case "${item}" in
+        *.xpc/Contents/MacOS/*|*.app/Contents/MacOS/*|*.appex/Contents/MacOS/*)
+          continue
+          ;;
+        *.framework/Versions/*/Sparkle)
+          continue
+          ;;
+      esac
       if file -b "${item}" 2>/dev/null | grep -q "Mach-O"; then
         raw_list+="${item}"$'\n'
       fi
@@ -761,6 +1051,15 @@ main() {
   local arch="${PUREPT_ARCH:-arm64}"
   local sign_identity="${DEVELOPER_ID_APPLICATION:-}"
   local require_appintents="${PUREPT_REQUIRE_APPINTENTS:-0}"
+  local sparkle_framework="${PUREPT_SPARKLE_FRAMEWORK:-}"
+  local sparkle_feed_url=""
+  sparkle_feed_url="${PUREPT_SPARKLE_FEED_URL:-${DEFAULT_SPARKLE_FEED_URL}}"
+  local sparkle_public_ed_key=""
+  sparkle_public_ed_key="${PUREPT_SPARKLE_PUBLIC_ED_KEY:-}"
+  if [[ -z "${sparkle_public_ed_key}" ]]; then
+    sparkle_public_ed_key="${SPARKLE_EDDSA_PUBLIC_KEY:-}"
+  fi
+  local require_sparkle="${PUREPT_REQUIRE_SPARKLE:-0}"
   local output_app=""
 
   while [[ "$#" -gt 0 ]]; do
@@ -794,6 +1093,34 @@ main() {
         require_appintents=1
         shift
         ;;
+      --sparkle-framework)
+        [[ "$#" -ge 2 ]] || {
+          err "--sparkle-framework requires a value."
+          exit 2
+        }
+        sparkle_framework="$2"
+        shift 2
+        ;;
+      --sparkle-feed-url)
+        [[ "$#" -ge 2 ]] || {
+          err "--sparkle-feed-url requires a value."
+          exit 2
+        }
+        sparkle_feed_url="$2"
+        shift 2
+        ;;
+      --sparkle-public-ed-key)
+        [[ "$#" -ge 2 ]] || {
+          err "--sparkle-public-ed-key requires a value."
+          exit 2
+        }
+        sparkle_public_ed_key="$2"
+        shift 2
+        ;;
+      --require-sparkle)
+        require_sparkle=1
+        shift
+        ;;
       -h|--help)
         usage
         exit 0
@@ -825,10 +1152,29 @@ main() {
   validate_version "${version}"
   validate_build_number "${build_number}"
   validate_arch "${arch}"
+  validate_sparkle_feed_url "${sparkle_feed_url}"
+  validate_sparkle_public_ed_key "${sparkle_public_ed_key}"
+
+  if [[ -n "${sparkle_framework}" ]]; then
+    local resolved_explicit_fw
+    resolved_explicit_fw="$(
+      resolve_sparkle_framework "${sparkle_framework}" ""
+    )"
+    SPARKLE_FRAMEWORK_SEARCH_DIR="$(dirname "${resolved_explicit_fw}")"
+  fi
 
   echo "==> Building ${APP_NAME} ${version} (${build_number}) [${arch}]..."
   local binary_path
   binary_path="$(build_release_binary "${arch}")"
+
+  if [[ -z "${SPARKLE_FRAMEWORK_SEARCH_DIR}" ]]; then
+    local discovered_fw=""
+    if discovered_fw="$(
+      resolve_sparkle_framework "" "${binary_path}" 2>/dev/null || true
+    )" && [[ -n "${discovered_fw}" ]]; then
+      SPARKLE_FRAMEWORK_SEARCH_DIR="$(dirname "${discovered_fw}")"
+    fi
+  fi
 
   echo "==> Packaging ${output_app}..."
   rm -rf "${output_app}"
@@ -838,12 +1184,21 @@ main() {
   cp "${binary_path}" "${app_exec}"
   chmod +x "${app_exec}"
 
+  embed_sparkle_framework \
+    "${app_exec}" \
+    "${output_app}/Contents/Frameworks" \
+    "${binary_path}" \
+    "${sparkle_framework}" \
+    "${require_sparkle}"
+
   generate_app_icon "${output_app}/Contents/Resources"
   bundle_localizations "${output_app}/Contents/Resources"
   write_info_plist \
     "${output_app}/Contents/Info.plist" \
     "${version}" \
-    "${build_number}"
+    "${build_number}" \
+    "${sparkle_feed_url}" \
+    "${sparkle_public_ed_key}"
   extract_appintents_metadata \
     "${app_exec}" \
     "${output_app}/Contents/Resources" \

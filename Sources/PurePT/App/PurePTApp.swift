@@ -40,7 +40,7 @@ struct PurePTApp: App {
         Button("Check for Updates...") {
           Task { await appState.checkForUpdates(presentSheet: true) }
         }
-        .disabled(appState.updateCheckState == .checking)
+        .disabled(!appState.canCheckForUpdates)
       }
 
       CommandGroup(replacing: .newItem) {

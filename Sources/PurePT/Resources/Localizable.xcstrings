@@ -2704,6 +2704,23 @@
         }
       }
     },
+    "Automatic in-app updates with EdDSA signature verification are enabled.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic in-app updates with EdDSA signature verification are enabled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用带 EdDSA 签名验证的应用内自动更新。"
+          }
+        }
+      }
+    },
     "Automatically check for updates": {
       "extractionState": "manual",
       "localizations": {
@@ -17592,6 +17609,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "用户名为空但仍存在密码。是否在保存前清除已存储的密码？"
+          }
+        }
+      }
+    },
+    "Uses GitHub Releases in browser when signed in-app updates are unavailable.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uses GitHub Releases in browser when signed in-app updates are unavailable."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当签名应用内更新不可用时，将通过浏览器检查 GitHub Releases。"
           }
         }
       }

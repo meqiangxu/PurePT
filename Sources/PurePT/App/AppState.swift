@@ -878,12 +878,14 @@ final class AppState {
   var autoCheckForUpdates: Bool {
     didSet {
       userDefaults.set(autoCheckForUpdates, forKey: Keys.autoCheckForUpdates)
+      syncInAppUpdaterPreferences()
       reconcileBackgroundUpdateScheduler()
     }
   }
   var updateCheckFrequency: UpdateCheckFrequency {
     didSet {
       userDefaults.set(updateCheckFrequency.rawValue, forKey: Keys.updateCheckFrequency)
+      syncInAppUpdaterPreferences()
       reconcileBackgroundUpdateScheduler()
     }
   }
@@ -920,6 +922,14 @@ final class AppState {
     }
   }
   private(set) var isBackgroundCheckingForUpdates: Bool = false
+  private(set) var isUsingInAppUpdater: Bool = false
+  private(set) var canCheckForInAppUpdates: Bool = false
+  var canCheckForUpdates: Bool {
+    if isUsingInAppUpdater {
+      return canCheckForInAppUpdates
+    }
+    return updateCheckState != .checking
+  }
   let currentAppVersion: String
   let currentAppBuildNumber: String
   var isUpdatingGlobalBandwidth: Bool = false
@@ -944,6 +954,7 @@ final class AppState {
   private let appearanceApplier: any AppAppearanceApplying
   private let languageApplier: any AppLanguageApplying
   private let updateChecker: any UpdateChecking
+  private var inAppUpdater: (any InAppUpdating)?
   private let clipboardWriter: any ClipboardWriting
   private let externalURLOpener: any ExternalURLOpening
   private let localFileOpener: any LocalFileOpening
@@ -1071,6 +1082,7 @@ final class AppState {
     languageApplier: (any AppLanguageApplying)? = nil,
     watchFolderMonitor: WatchFolderMonitor = WatchFolderMonitor(),
     updateChecker: any UpdateChecking = GitHubUpdateChecker(),
+    inAppUpdater: (any InAppUpdating)? = nil,
     clipboardWriter: (any ClipboardWriting)? = nil,
     externalURLOpener: (any ExternalURLOpening)? = nil,
     localFileOpener: (any LocalFileOpening)? = nil,
@@ -1107,6 +1119,9 @@ final class AppState {
       ?? (autoStartPolling ? SystemLanguageController() : NoopLanguageApplier())
     self.watchFolderMonitor = watchFolderMonitor
     self.updateChecker = updateChecker
+    self.inAppUpdater =
+      inAppUpdater
+      ?? (autoStartPolling ? SparkleUpdaterFactory.makeDefaultIfConfigured() : nil)
     self.clipboardWriter =
       clipboardWriter ?? (autoStartPolling ? SystemClipboardWriter() : NoopClipboardWriter())
     self.externalURLOpener =
@@ -1309,6 +1324,7 @@ final class AppState {
       launchAtLoginService: NoopLaunchAtLoginService(),
       appearanceApplier: NoopAppearanceApplier(),
       languageApplier: NoopLanguageApplier(),
+      inAppUpdater: nil,
       clipboardWriter: NoopClipboardWriter(),
       externalURLOpener: NoopExternalURLOpener()
     )
@@ -1322,6 +1338,7 @@ final class AppState {
       && languageApplier is NoopLanguageApplier
       && pollingTask == nil
       && backgroundUpdateCheckTask == nil
+      && !isUsingInAppUpdater
   }
 
   var liveRPCClientForIntents: TransmissionRPCClient {
@@ -1381,7 +1398,8 @@ final class AppState {
     hasStartedInteractiveServices = true
     installApplicationLifecycleObservers()
     reconcileWatchFolderMonitor(forceRestart: true)
-    if autoCheckForUpdates {
+    let usingInAppUpdater = startInAppUpdaterIfNeeded()
+    if !usingInAppUpdater && autoCheckForUpdates {
       startBackgroundUpdateChecks()
     }
     if let reconciledProfile {
@@ -6462,12 +6480,67 @@ final class AppState {
     }
   }
 
+  @discardableResult
+  func startInAppUpdaterIfNeeded() -> Bool {
+    guard let updater = inAppUpdater else {
+      isUsingInAppUpdater = false
+      canCheckForInAppUpdates = false
+      return false
+    }
+    if isUsingInAppUpdater && updater.isActive {
+      return true
+    }
+    updater.onStateChange = { [weak self] in
+      self?.syncInAppUpdaterState()
+    }
+    updater.automaticallyChecksForUpdates = autoCheckForUpdates
+    updater.updateCheckInterval = updateCheckFrequency.sparkleCheckInterval
+    guard updater.startIfNeeded() else {
+      updater.onStateChange = nil
+      inAppUpdater = nil
+      isUsingInAppUpdater = false
+      canCheckForInAppUpdates = false
+      return false
+    }
+    isUsingInAppUpdater = true
+    syncInAppUpdaterState()
+    stopBackgroundUpdateChecks()
+    if autoCheckForUpdates && updateCheckFrequency == .onLaunch
+      && !hasAttemptedLaunchUpdateCheck
+    {
+      hasAttemptedLaunchUpdateCheck = true
+      updater.checkForUpdatesInBackground()
+    }
+    return true
+  }
+
+  private func syncInAppUpdaterState() {
+    guard let updater = inAppUpdater, updater.isActive else {
+      isUsingInAppUpdater = false
+      canCheckForInAppUpdates = false
+      return
+    }
+    isUsingInAppUpdater = true
+    canCheckForInAppUpdates = updater.canCheckForUpdates
+    if let sparkDate = updater.lastUpdateCheckDate,
+      lastUpdateCheckAt.map({ sparkDate > $0 }) ?? true
+    {
+      lastUpdateCheckAt = sparkDate
+    }
+  }
+
+  private func syncInAppUpdaterPreferences() {
+    guard let updater = inAppUpdater, isUsingInAppUpdater else { return }
+    updater.automaticallyChecksForUpdates = autoCheckForUpdates
+    updater.updateCheckInterval = updateCheckFrequency.sparkleCheckInterval
+  }
+
   func startBackgroundUpdateChecks(
     launchDelay: Duration = UpdateSchedulePolicy.defaultLaunchCheckDelay,
     periodicInterval: Duration = UpdateSchedulePolicy.defaultPeriodicPollInterval
   ) {
     stopBackgroundUpdateChecks()
-    guard autoCheckForUpdates else { return }
+    guard !isUsingInAppUpdater, autoCheckForUpdates else { return }
     backgroundUpdateCheckTask = Task { [weak self] in
       try? await Task.sleep(for: launchDelay)
       guard !Task.isCancelled, let self else { return }
@@ -6488,6 +6561,10 @@ final class AppState {
 
   private func reconcileBackgroundUpdateScheduler() {
     guard backgroundAutomationEnabled, isInteractiveSessionActive else { return }
+    if isUsingInAppUpdater {
+      stopBackgroundUpdateChecks()
+      return
+    }
     if autoCheckForUpdates {
       if backgroundUpdateCheckTask == nil {
         startBackgroundUpdateChecks()
@@ -6499,6 +6576,7 @@ final class AppState {
 
   @discardableResult
   func performBackgroundUpdateCheckIfNeeded(isLaunchCheck: Bool = false) async -> Bool {
+    guard !isUsingInAppUpdater else { return false }
     if isLaunchCheck {
       hasAttemptedLaunchUpdateCheck = true
     }
@@ -6526,8 +6604,14 @@ final class AppState {
     return true
   }
 
-  /// Queries GitHub Releases for a newer version of PurePT and updates sheet state.
+  /// Queries Sparkle or GitHub Releases for a newer version of PurePT.
   func checkForUpdates(presentSheet: Bool = true) async {
+    if isUsingInAppUpdater, let inAppUpdater {
+      if canCheckForUpdates {
+        inAppUpdater.checkForUpdates()
+      }
+      return
+    }
     if presentSheet {
       presentAvailableUpdateSheet()
     }
@@ -6594,7 +6678,9 @@ final class AppState {
       }
     } catch {
       if activeUpdateCheckIsManual {
-        updateCheckState = .failed(error.localizedDescription)
+        updateCheckState = .failed(
+          SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+        )
       }
     }
   }

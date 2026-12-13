@@ -137,6 +137,7 @@ git push origin v1.2.0
 Configure these repository secrets to enable Developer ID signing & Apple notarization (omitting them falls back to ad-hoc signing):
 - **Signing:** `DEVELOPER_ID_APPLICATION`, `APPLE_DEVELOPER_ID_CERTIFICATE_BASE64`, `APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD`
 - **Notarization (API Key):** `APPLE_NOTARY_KEY_BASE64`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID` *(or Apple ID: `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_SPECIFIC_PASSWORD`)*
+- **Sparkle 2 In-App Auto-Updates (optional):** `SPARKLE_EDDSA_PRIVATE_KEY` (base64 Ed25519 private key used to sign the release `.zip` and generate `appcast.xml`, plus derive `SUPublicEDKey` for `Info.plist`) and optional `SPARKLE_EDDSA_PUBLIC_KEY` (cross-checked against the private key when set). Omitting them falls back cleanly to GitHub Releases in-browser update prompts.
 - **Homebrew Tap Sync (optional):** `HOMEBREW_TAP_TOKEN` — fine-grained PAT with `Contents: Read and write` (and `Pull requests: Read and write` if using `--mode pr`) on `meqiangxu/homebrew-tap`. Non-prerelease GitHub Releases automatically sync `Casks/purept.rb`; omitting the secret skips the sync step cleanly.
 
 Local Apple Silicon (`arm64`) release packaging:

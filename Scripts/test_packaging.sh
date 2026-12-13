@@ -14,6 +14,7 @@ readonly BUNDLE_SCRIPT="${SCRIPT_DIR}/bundle_app.sh"
 readonly SMOKE_SCRIPT="${SCRIPT_DIR}/smoke_test_app.sh"
 readonly NOTARIZE_SCRIPT="${SCRIPT_DIR}/notarize_app.sh"
 readonly PACKAGE_SCRIPT="${SCRIPT_DIR}/package_release.sh"
+readonly APPCAST_SCRIPT="${SCRIPT_DIR}/generate_appcast.sh"
 readonly LINT_SCRIPT="${SCRIPT_DIR}/lint.sh"
 readonly INSTALL_HOOKS_SCRIPT="${SCRIPT_DIR}/install_hooks.sh"
 
@@ -469,10 +470,312 @@ test_workflow_yaml_and_hygiene() {
     return 1
   fi
 
+  assert_contains "${release_yml}" "generate_appcast.sh" \
+    "release.yml calls generate_appcast.sh"
+  assert_contains "${release_yml}" "--require-sparkle" \
+    "release.yml enforces --require-sparkle"
+  assert_contains "${release_yml}" "SPARKLE_SIGNING_CONFIGURED" \
+    "release.yml tracks SPARKLE_SIGNING_CONFIGURED"
+
   local help_out="${TEST_TMP_DIR}/bundle-help.txt"
   "${BUNDLE_SCRIPT}" --help >"${help_out}"
   assert_contains "${help_out}" "(default: 1.2.0)" \
     "bundle_app.sh default version 1.2.0"
+}
+
+test_sparkle_signing_and_plist_validation() {
+  echo "==> Testing Sparkle inside-out signing and Info.plist validation..."
+  local fixture_app="${TEST_TMP_DIR}/SparkleFixture.app"
+  local fw_dir="${fixture_app}/Contents/Frameworks/Sparkle.framework"
+  local ver_dir="${fw_dir}/Versions/B"
+  local xpc_dir="${ver_dir}/XPCServices"
+  local dl_exec="${xpc_dir}/Downloader.xpc/Contents/MacOS/Downloader"
+  local inst_exec="${xpc_dir}/Installer.xpc/Contents/MacOS/Installer"
+  local upd_exec="${ver_dir}/Updater.app/Contents/MacOS/Updater"
+  local auto_exec="${ver_dir}/Autoupdate"
+  local fw_bin="${ver_dir}/Sparkle"
+  local main_exec="${fixture_app}/Contents/MacOS/PurePT"
+
+  mkdir -p \
+    "$(dirname "${dl_exec}")" \
+    "$(dirname "${inst_exec}")" \
+    "$(dirname "${upd_exec}")" \
+    "$(dirname "${main_exec}")"
+  cp /usr/bin/true "${dl_exec}"
+  cp /usr/bin/true "${inst_exec}"
+  cp /usr/bin/true "${upd_exec}"
+  cp /usr/bin/true "${auto_exec}"
+  cp /usr/bin/true "${fw_bin}"
+  cp /usr/bin/true "${main_exec}"
+  chmod 755 \
+    "${dl_exec}" "${inst_exec}" "${upd_exec}" \
+    "${auto_exec}" "${fw_bin}" "${main_exec}"
+
+  local stub_bin="${TEST_TMP_DIR}/stub-sparkle-codesign"
+  local sign_log="${TEST_TMP_DIR}/sparkle-codesign.log"
+  mkdir -p "${stub_bin}"
+  : >"${sign_log}"
+  cat <<EOF >"${stub_bin}/codesign"
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"${sign_log}"
+exit 0
+EOF
+  chmod 755 "${stub_bin}/codesign"
+
+  PATH="${stub_bin}:${PATH}" \
+    bash -c \
+    'source "$1"; sign_app_bundle "$2" "Developer ID Application: Test"' \
+    _ "${BUNDLE_SCRIPT}" "${fixture_app}"
+
+  local dl_line=""
+  dl_line="$(grep -F "${ver_dir}/XPCServices/Downloader.xpc" "${sign_log}" \
+    | head -n 1 || true)"
+  if [[ -z "${dl_line}" \
+    || "${dl_line}" != *"--preserve-metadata=entitlements"* ]]; then
+    err "FAIL: Downloader.xpc missing --preserve-metadata=entitlements"
+    return 1
+  fi
+
+  local forbidden
+  for forbidden in "${dl_exec}" "${inst_exec}" "${upd_exec}" "${fw_bin}"; do
+    if grep -Fq " ${forbidden}" "${sign_log}"; then
+      err "FAIL: nested bundle executable pre-signed directly: ${forbidden}"
+      return 1
+    fi
+  done
+
+  local -a targets=()
+  local line
+  while IFS= read -r line; do
+    [[ "${line}" == --verify* ]] && continue
+    targets+=("${line##* }")
+  done <"${sign_log}"
+
+  assert_eq "7" "${#targets[@]}" "Sparkle fixture sign target count"
+  assert_eq "${fw_dir}" "${targets[4]}" "5th signed: Sparkle.framework"
+  assert_eq "${main_exec}" "${targets[5]}" "6th signed: main executable"
+  assert_eq "${fixture_app}" "${targets[6]}" "7th signed: outer app"
+
+  local valid_pub_key
+  valid_pub_key="$(openssl rand -base64 32)"
+  local built_app="${TEST_TMP_DIR}/PurePT.app"
+  if [[ -d "${built_app}" ]]; then
+    local no_sparkle_app="${TEST_TMP_DIR}/NoSparkle.app"
+    rm -rf "${no_sparkle_app}"
+    ditto "${built_app}" "${no_sparkle_app}"
+    rm -rf "${no_sparkle_app}/Contents/Frameworks/Sparkle.framework"
+    assert_fails "smoke_test_app --require-sparkle fails without framework" \
+      "${SMOKE_SCRIPT}" --skip-launch --require-sparkle "${no_sparkle_app}"
+
+    if [[ -d "${built_app}/Contents/Frameworks/Sparkle.framework" ]]; then
+      "${SMOKE_SCRIPT}" --skip-launch --require-sparkle "${built_app}"
+    fi
+
+    local plist_copy="${TEST_TMP_DIR}/SparkleTest.app"
+    rm -rf "${plist_copy}"
+    ditto "${built_app}" "${plist_copy}"
+    local test_plist="${plist_copy}/Contents/Info.plist"
+    local test_feed="https://github.com/meqiangxu/PurePT"
+    test_feed="${test_feed}/releases/latest/download/appcast.xml"
+    bash -c "
+      source '${BUNDLE_SCRIPT}'
+      write_info_plist '${test_plist}' '1.2.3' '9' \
+        '${test_feed}' \
+        '${valid_pub_key}'
+    "
+    /usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" "${test_plist}" \
+      >/dev/null
+    bash -c "
+      source '${SMOKE_SCRIPT}'
+      validate_info_plist '${test_plist}'
+    "
+
+    /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey invalid-key" "${test_plist}"
+    assert_fails "smoke_test_app rejects malformed SUPublicEDKey" \
+      bash -c "source '${SMOKE_SCRIPT}'; validate_info_plist '${test_plist}'"
+
+    /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey ${valid_pub_key}" \
+      "${test_plist}"
+    local bad_port_feed="https://github.com:8443/meqiangxu/PurePT/appcast.xml"
+    /usr/libexec/PlistBuddy -c "Set :SUFeedURL ${bad_port_feed}" \
+      "${test_plist}"
+    assert_fails "smoke_test_app rejects non-443 SUFeedURL port" \
+      bash -c "source '${SMOKE_SCRIPT}'; validate_info_plist '${test_plist}'"
+
+    assert_fails "bundle_app rejects http:// sparkle feed URL" \
+      "${BUNDLE_SCRIPT}" --sparkle-feed-url "http://example.com/appcast.xml"
+    assert_fails "bundle_app rejects non-443 sparkle feed URL port" \
+      "${BUNDLE_SCRIPT}" --sparkle-feed-url "${bad_port_feed}"
+    assert_fails "bundle_app rejects non-32-byte sparkle public key" \
+      "${BUNDLE_SCRIPT}" --sparkle-public-ed-key "$(openssl rand -base64 16)"
+  fi
+
+  echo "==> Testing universal-binary LC_RPATH sanitization..."
+  local rpath_c="${TEST_TMP_DIR}/rpath_main.c"
+  local arm64_bin="${TEST_TMP_DIR}/rpath_arm64"
+  local x86_bin="${TEST_TMP_DIR}/rpath_x86_64"
+  local univ_bin="${TEST_TMP_DIR}/rpath_universal"
+  printf 'int main(void) { return 0; }\n' >"${rpath_c}"
+  clang -arch arm64 -Wl,-rpath,"/.build/arm64-apple-macosx/release" \
+    "${rpath_c}" -o "${arm64_bin}"
+  clang -arch x86_64 -Wl,-rpath,"/.build/x86_64-apple-macosx/release" \
+    "${rpath_c}" -o "${x86_bin}"
+  lipo -create "${arm64_bin}" "${x86_bin}" -output "${univ_bin}"
+
+  bash -c "source '${BUNDLE_SCRIPT}'; sanitize_binary_rpaths '${univ_bin}' 1"
+
+  local slice
+  for slice in arm64 x86_64; do
+    local slice_bin="${TEST_TMP_DIR}/check_${slice}"
+    lipo "${univ_bin}" -thin "${slice}" -output "${slice_bin}"
+    local slice_rpaths
+    slice_rpaths="$(otool -l "${slice_bin}" | grep -A 2 "cmd LC_RPATH" || true)"
+    if grep -Fq "/.build/" <<<"${slice_rpaths}"; then
+      err "FAIL: ${slice} slice still contains /.build/ rpath"
+      return 1
+    fi
+    if ! grep -Fq "@executable_path/../Frameworks" <<<"${slice_rpaths}"; then
+      err "FAIL: ${slice} slice missing @executable_path/../Frameworks rpath"
+      return 1
+    fi
+  done
+}
+
+test_generate_appcast() {
+  echo "==> Testing generate_appcast.sh EdDSA signing & XML validation..."
+  local priv_key
+  priv_key="$(openssl rand -base64 32)"
+  local pub_key
+  pub_key="$(
+    SPARKLE_EDDSA_PRIVATE_KEY="${priv_key}" \
+      "${APPCAST_SCRIPT}" --print-public-key
+  )"
+
+  local decoded_pub_len
+  decoded_pub_len="$(
+    printf '%s' "${pub_key}" | base64 --decode | wc -c | tr -d ' '
+  )"
+  assert_eq "32" "${decoded_pub_len}" "derived SUPublicEDKey length"
+
+  local dummy_zip="${TEST_TMP_DIR}/PurePT-1.2.3-macOS.zip"
+  printf 'dummy-release-archive-bytes\n' >"${dummy_zip}"
+  local appcast_out="${TEST_TMP_DIR}/appcast.xml"
+
+  local skip_msg
+  skip_msg="$(
+    env -u SPARKLE_EDDSA_PRIVATE_KEY \
+      "${APPCAST_SCRIPT}" \
+      --archive "${dummy_zip}" \
+      --version "1.2.3" \
+      --build "42" \
+      --output "${appcast_out}"
+  )"
+  assert_contains <(printf '%s\n' "${skip_msg}") \
+    "Sparkle EdDSA signing skipped" "skip without private key"
+
+  assert_fails "generate_appcast --require-signing fails without key" \
+    env -u SPARKLE_EDDSA_PRIVATE_KEY \
+    "${APPCAST_SCRIPT}" \
+    --archive "${dummy_zip}" \
+    --version "1.2.3" \
+    --build "42" \
+    --output "${appcast_out}" \
+    --require-signing
+
+  local legacy_96_key
+  legacy_96_key="$(openssl rand -base64 96 | tr -d '\n')"
+  assert_fails "generate_appcast --print-public-key rejects 96-byte key" \
+    env SPARKLE_EDDSA_PRIVATE_KEY="${legacy_96_key}" \
+    "${APPCAST_SCRIPT}" --print-public-key
+
+  local bad_dl_url="https://github.com:8443/meqiangxu/PurePT/PurePT.zip"
+  assert_fails "generate_appcast rejects non-443 download URL port" \
+    env SPARKLE_EDDSA_PRIVATE_KEY="${priv_key}" \
+    "${APPCAST_SCRIPT}" \
+    --archive "${dummy_zip}" \
+    --version "1.2.3" \
+    --build "42" \
+    --download-url "${bad_dl_url}" \
+    --output "${appcast_out}" \
+    --require-signing
+
+  local query_dl_url="https://github.com/meqiangxu/PurePT/releases/download"
+  query_dl_url="${query_dl_url}/v1.2.3/PurePT-1.2.3-macOS.zip?a=1&b=2"
+  SPARKLE_EDDSA_PRIVATE_KEY="${priv_key}" \
+    "${APPCAST_SCRIPT}" \
+    --archive "${dummy_zip}" \
+    --version "1.2.3" \
+    --build "42" \
+    --download-url "${query_dl_url}" \
+    --output "${appcast_out}" \
+    --require-signing
+
+  xmllint --noout "${appcast_out}"
+  assert_contains "${appcast_out}" "<sparkle:version>42</sparkle:version>" \
+    "appcast build number"
+  assert_contains "${appcast_out}" \
+    "<sparkle:shortVersionString>1.2.3</sparkle:shortVersionString>" \
+    "appcast short version"
+  assert_contains "${appcast_out}" "a=1&amp;b=2" \
+    "XML-escaped query ampersand"
+
+  local extracted_sig
+  extracted_sig="$(
+    sed -nE 's/.*sparkle:edSignature="([^"]+)".*/\1/p' "${appcast_out}" \
+      | head -n 1
+  )"
+  if [[ -z "${extracted_sig}" ]]; then
+    err "FAIL: missing sparkle:edSignature in ${appcast_out}"
+    return 1
+  fi
+
+  local verify_swift="${TEST_TMP_DIR}/verify_eddsa.swift"
+  cat <<'SWIFT' >"${verify_swift}"
+import CryptoKit
+import Foundation
+
+let args = CommandLine.arguments
+let pubData = Data(base64Encoded: args[1])!
+let sigData = Data(base64Encoded: args[2])!
+let archiveData = try Data(contentsOf: URL(fileURLWithPath: args[3]))
+let pubKey = try Curve25519.Signing.PublicKey(rawRepresentation: pubData)
+guard pubKey.isValidSignature(sigData, for: archiveData) else {
+  fputs("EdDSA signature verification failed\n", stderr)
+  exit(1)
+}
+SWIFT
+  swift "${verify_swift}" "${pub_key}" "${extracted_sig}" "${dummy_zip}"
+
+  local stub_sign="${TEST_TMP_DIR}/stub-sign-update"
+  local argv_log="${TEST_TMP_DIR}/sign-update-argv.log"
+  local fake_sig
+  fake_sig="$(openssl rand -base64 64 | tr -d '\n')"
+  cat <<EOF >"${stub_sign}"
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >"${argv_log}"
+cat >/dev/null
+printf '%s\n' "${fake_sig}"
+EOF
+  chmod 755 "${stub_sign}"
+
+  local stub_appcast="${TEST_TMP_DIR}/stub-appcast.xml"
+  SPARKLE_EDDSA_PRIVATE_KEY="${priv_key}" \
+    "${APPCAST_SCRIPT}" \
+    --archive "${dummy_zip}" \
+    --version "1.2.4" \
+    --build "43" \
+    --sign-update-bin "${stub_sign}" \
+    --output "${stub_appcast}" \
+    --require-signing
+
+  assert_contains "${argv_log}" "--ed-key-file -" \
+    "sign_update reads key from stdin"
+  if grep -Fq "${priv_key}" "${argv_log}"; then
+    err "FAIL: SPARKLE_EDDSA_PRIVATE_KEY leaked into sign_update argv"
+    return 1
+  fi
+  assert_contains "${stub_appcast}" "sparkle:edSignature=\"${fake_sig}\"" \
+    "appcast uses sign_update signature"
 }
 
 main() {
@@ -488,6 +791,8 @@ main() {
   test_lint_script_hygiene
   test_install_hooks_in_repo_and_worktree
   test_workflow_yaml_and_hygiene
+  test_sparkle_signing_and_plist_validation
+  test_generate_appcast
 
   echo "✅ All packaging, signing, and notarization tests passed."
 }

@@ -2739,7 +2739,7 @@ private struct GeneralSettingsTab: View {
           }
           .buttonStyle(.bordered)
           .controlSize(.small)
-          .disabled(appState.updateCheckState == .checking)
+          .disabled(!appState.canCheckForUpdates)
         }
 
         Toggle("Automatically check for updates", isOn: $state.autoCheckForUpdates)
@@ -2751,7 +2751,19 @@ private struct GeneralSettingsTab: View {
         }
         .disabled(!appState.autoCheckForUpdates)
 
-        if let skipped = appState.skippedUpdateVersion {
+        Text(
+          appState.isUsingInAppUpdater
+            ? L10n.string(
+              "Automatic in-app updates with EdDSA signature verification are enabled."
+            )
+            : L10n.string(
+              "Uses GitHub Releases in browser when signed in-app updates are unavailable."
+            )
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+
+        if !appState.isUsingInAppUpdater, let skipped = appState.skippedUpdateVersion {
           HStack {
             Text(L10n.format("Skipped version: v%@", skipped))
               .font(.caption)
