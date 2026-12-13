@@ -876,7 +876,8 @@ struct OnboardingWizardView: View {
       await refreshFreeSpace(for: profile, path: downloadDir)
     case .failure(let error):
       testedSessionConfig = nil
-      connectionErrorMessage = error.errorDescription ?? error.localizedDescription
+      let detail = error.errorDescription ?? error.localizedDescription
+      connectionErrorMessage = SensitiveTextRedactor.redactSensitiveText(detail)
     }
   }
 
@@ -888,7 +889,10 @@ struct OnboardingWizardView: View {
     }
     let saveStatus = appState.applyOnboardingServerProfile(draft, isRemote: setupMode == .remote)
     step2ErrorMessage = saveStatus.errorMessage.map {
-      L10n.format("Could not save password to Keychain: %@", $0)
+      L10n.format(
+        "Could not save password to Keychain: %@",
+        SensitiveTextRedactor.redactSensitiveText($0)
+      )
     }
     downloadDir = OnboardingWizardPolicy.resolvedStep2DownloadDir(
       current: downloadDir,
@@ -910,7 +914,8 @@ struct OnboardingWizardView: View {
       testedSessionConfig = config
       step2ErrorMessage = nil
     case .failure(let error):
-      step2ErrorMessage = error.errorDescription ?? error.localizedDescription
+      let detail = error.errorDescription ?? error.localizedDescription
+      step2ErrorMessage = SensitiveTextRedactor.redactSensitiveText(detail)
     }
   }
 

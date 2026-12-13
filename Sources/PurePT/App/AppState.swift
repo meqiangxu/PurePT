@@ -9,6 +9,25 @@ struct KeyboardScrollRequest: Equatable, Sendable {
   let token: UInt64
 }
 
+enum PTSafeModeGuardError: LocalizedError, Equatable, Sendable {
+  case blockedAdd(unsafeProtocols: [String])
+
+  var errorDescription: String? {
+    switch self {
+    case .blockedAdd(let unsafeProtocols):
+      if unsafeProtocols.isEmpty {
+        return L10n.string(
+          "Blocked adding unpaused torrent because PT Safe Mode could not be verified."
+        )
+      }
+      return L10n.format(
+        "Blocked adding unpaused torrent because PT Safe Mode could not disable %@.",
+        unsafeProtocols.joined(separator: ", ")
+      )
+    }
+  }
+}
+
 private final class NotificationObserverBag: @unchecked Sendable {
   private let lock = NSLock()
   private let center: NotificationCenter
@@ -1627,7 +1646,11 @@ final class AppState {
       guard !query.isEmpty else { return true }
       if torrent.name.localizedCaseInsensitiveContains(query) { return true }
       if torrent.downloadDir.localizedCaseInsensitiveContains(query) { return true }
-      if torrent.trimmedErrorString.localizedCaseInsensitiveContains(query) { return true }
+      if let displayError = torrent.displayErrorMessage,
+        displayError.localizedCaseInsensitiveContains(query)
+      {
+        return true
+      }
       if let host = torrent.primaryTrackerHost, host.localizedCaseInsensitiveContains(query) {
         return true
       }
@@ -3191,6 +3214,23 @@ final class AppState {
     }
   }
 
+  private func verifyOrEnforcePTSafeModeForActiveTransfer(epoch: Int) async -> Bool {
+    guard ptSafeModeEnabled else { return true }
+    let isSafe = await enforcePTSafeModeIfNeeded(announceIfChanged: false, requireConnected: false)
+    guard epoch == connectionEpoch else { return false }
+    return isSafe
+  }
+
+  private func blockedResumeNoticeMessage() -> String {
+    if let unsafe = sessionConfig?.unsafeProtocols, !unsafe.isEmpty {
+      return L10n.format(
+        "Blocked resuming torrents because PT Safe Mode could not disable %@.",
+        unsafe.joined(separator: ", ")
+      )
+    }
+    return L10n.string("Blocked resuming torrents because PT Safe Mode could not be verified.")
+  }
+
   func enforcePTSafeModeNow() async {
     let epoch = connectionEpoch
     sessionConfigGeneration += 1
@@ -3299,7 +3339,8 @@ final class AppState {
       guard !Task.isCancelled, epoch == connectionEpoch, generation == portTestGeneration else {
         return
       }
-      let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let rawMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let message = SensitiveTextRedactor.redactSensitiveText(rawMessage)
       recordRPCError(error)
       let resolved: PortReachability = .failed(message)
       lastTestedPeerPort = checkedPort
@@ -3825,6 +3866,16 @@ final class AppState {
     }
     syncPendingActionTorrentIDs()
 
+    if ptSafeModeEnabled {
+      let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
+      guard epoch == connectionEpoch else { return }
+      if !isSafe {
+        clearStartStopOptimisticState(for: ids, keys: keys)
+        showNotice(blockedResumeNoticeMessage(), style: .warning)
+        return
+      }
+    }
+
     var snapshotsByID: [Int: Torrent] = [:]
     var optimisticByID: [Int: Torrent] = [:]
     for target in eligibleTargets {
@@ -3964,6 +4015,16 @@ final class AppState {
       inFlightActionKeys.insert(key)
     }
     syncPendingActionTorrentIDs()
+
+    if ptSafeModeEnabled {
+      let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
+      guard epoch == connectionEpoch else { return }
+      if !isSafe {
+        clearStartStopOptimisticState(for: ids, keys: keys)
+        showNotice(blockedResumeNoticeMessage(), style: .warning)
+        return
+      }
+    }
 
     var snapshotsByID: [Int: Torrent] = [:]
     var optimisticByID: [Int: Torrent] = [:]
@@ -4896,6 +4957,19 @@ final class AppState {
     filesUnwanted: [Int] = []
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
+    if !paused, ptSafeModeEnabled {
+      let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
+      guard epoch == connectionEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
+      if !isSafe {
+        let error = PTSafeModeGuardError.blockedAdd(
+          unsafeProtocols: sessionConfig?.unsafeProtocols ?? []
+        )
+        showNotice(error.errorDescription ?? error.localizedDescription, style: .warning)
+        throw error
+      }
+    }
     let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
     let result = try await client.addTorrent(
@@ -4920,6 +4994,19 @@ final class AppState {
     labels: [String] = []
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
+    if !paused, ptSafeModeEnabled {
+      let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
+      guard epoch == connectionEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
+      if !isSafe {
+        let error = PTSafeModeGuardError.blockedAdd(
+          unsafeProtocols: sessionConfig?.unsafeProtocols ?? []
+        )
+        showNotice(error.errorDescription ?? error.localizedDescription, style: .warning)
+        throw error
+      }
+    }
     let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
     let result = try await client.addTorrent(
@@ -5766,6 +5853,17 @@ final class AppState {
       }
     } catch {
       guard epoch == connectionEpoch else { return }
+      if error is PTSafeModeGuardError {
+        enqueuePendingAutoAdd(standardized)
+        showNotice(
+          L10n.format(
+            "Watch folder held %@ until PT Safe Mode is verified",
+            standardized.lastPathComponent
+          ),
+          style: .warning
+        )
+        return
+      }
       if let rpcError = error as? TransmissionRPCError, rpcError == .profileChanged {
         return
       }
@@ -6200,13 +6298,14 @@ final class AppState {
   // MARK: - Notices
 
   func showNotice(_ message: String, style: ActionNotice.Style) {
+    let redactedMessage = SensitiveTextRedactor.redactSensitiveText(message)
     noticeDismissTask?.cancel()
     let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     if reduceMotion {
-      actionNotice = ActionNotice(message: message, style: style)
+      actionNotice = ActionNotice(message: redactedMessage, style: style)
     } else {
       withAnimation(.easeOut(duration: 0.2)) {
-        actionNotice = ActionNotice(message: message, style: style)
+        actionNotice = ActionNotice(message: redactedMessage, style: style)
       }
     }
     noticeDismissTask = Task { [weak self] in

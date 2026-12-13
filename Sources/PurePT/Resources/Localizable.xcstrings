@@ -31211,6 +31211,167 @@
           }
         }
       }
+    },
+    "Blocked adding unpaused torrent because PT Safe Mode could not be verified.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blocked adding unpaused torrent because PT Safe Mode could not be verified."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se bloqueó la adición del torrent sin pausar porque no se pudo verificar el Modo Seguro PT."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已阻止以非暂停状态添加种子，因为无法验证 PT 安全模式。"
+          }
+        }
+      }
+    },
+    "Blocked adding unpaused torrent because PT Safe Mode could not disable %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blocked adding unpaused torrent because PT Safe Mode could not disable %@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se bloqueó la adición del torrent sin pausar porque el Modo Seguro PT no pudo desactivar %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已阻止以非暂停状态添加种子，因为 PT 安全模式无法禁用 %@。"
+          }
+        }
+      }
+    },
+    "Blocked resuming torrents because PT Safe Mode could not be verified.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blocked resuming torrents because PT Safe Mode could not be verified."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se bloqueó la reanudación de los torrents porque no se pudo verificar el Modo Seguro PT."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已阻止恢复种子，因为无法验证 PT 安全模式。"
+          }
+        }
+      }
+    },
+    "Blocked resuming torrents because PT Safe Mode could not disable %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blocked resuming torrents because PT Safe Mode could not disable %@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se bloqueó la reanudación de los torrents porque el Modo Seguro PT no pudo desactivar %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已阻止恢复种子，因为 PT 安全模式无法禁用 %@。"
+          }
+        }
+      }
+    },
+    "Cannot add unpaused until PT Safe Mode is verified. Connect and verify the daemon, or enable Add in paused state.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot add unpaused until PT Safe Mode is verified. Connect and verify the daemon, or enable Add in paused state."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede añadir sin pausar hasta que se verifique el Modo Seguro PT. Conecta y verifica el demonio, o activa Añadir en estado pausado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在验证 PT 安全模式前无法以非暂停状态添加。请连接并验证守护进程，或启用“以暂停状态添加”。"
+          }
+        }
+      }
+    },
+    "Cannot add unpaused while %@ enabled. Enforce PT Safe Mode or enable Add in paused state.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot add unpaused while %@ enabled. Enforce PT Safe Mode or enable Add in paused state."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede añadir sin pausar mientras %@ esté activado. Aplica el Modo Seguro PT o activa Añadir en estado pausado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当 %@ 已启用时无法以非暂停状态添加。请强制启用 PT 安全模式，或启用“以暂停状态添加”。"
+          }
+        }
+      }
+    },
+    "PT Safe Mode Guard Active": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT Safe Mode Guard Active"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protección de Modo Seguro PT activa"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT 安全模式保护已激活"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

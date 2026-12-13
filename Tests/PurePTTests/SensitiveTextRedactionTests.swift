@@ -353,6 +353,11 @@ struct SensitiveTextRedactionTests {
       "GET /announce/unit3dSecretToken999 failed; Authorization: Bearer secretJwt123; pid=42",
       "user:pass@tracker.example.org/announce/secret99?torrent_pass=tp99",
       "超过连接数限制！您只可同时从一处下载",
+      "tracker.example.org/0123456789abcdef0123456789abcdef/announce",
+      "Invalid passkey: 0123456789abcdef0123456789abcdef",
+      "{\"passkey\":\"0123456789abcdef\",\"pid\":123456,\"ok\":true}",
+      "Invalid passkey 0123456789abcdef0123456789abcdef",
+      "passkey=\"secret123\"",
     ]
 
     for input in inputs {
@@ -363,6 +368,77 @@ struct SensitiveTextRedactionTests {
       let onceText = SensitiveTextRedactor.redactSensitiveText(input)
       let twiceText = SensitiveTextRedactor.redactSensitiveText(onceText)
       #expect(onceText == twiceText)
+    }
+  }
+
+  @Test("Schemeless host/path URLs redact tracker tokens while preserving benign paths")
+  func schemelessHostURLRedaction() {
+    let gazelle =
+      "Failed to connect to tracker.example.org/0123456789abcdef0123456789abcdef/announce"
+    let redactedGazelle = SensitiveTextRedactor.redactSensitiveText(gazelle)
+    #expect(!redactedGazelle.contains("0123456789abcdef0123456789abcdef"))
+    #expect(redactedGazelle.contains("tracker.example.org/REDACTED/announce"))
+
+    let unit3d = "Error from unit3d.example.org:8443/announce/unit3dSecretToken999."
+    let redactedUnit3d = SensitiveTextRedactor.redactSensitiveText(unit3d)
+    #expect(!redactedUnit3d.contains("unit3dSecretToken999"))
+    #expect(redactedUnit3d.contains("unit3d.example.org:8443/announce/REDACTED."))
+
+    let mam = "Rejected by t.myanonamouse.example/tracker.php/mamSecretHex123456/announce"
+    let redactedMAM = SensitiveTextRedactor.redactSensitiveText(mam)
+    #expect(!redactedMAM.contains("mamSecretHex123456"))
+    #expect(redactedMAM.contains("t.myanonamouse.example/tracker.php/REDACTED/announce"))
+
+    let ipv4 = "Timeout on 192.168.1.50:8080/0123456789abcdef0123456789abcdef/announce"
+    let redactedIPv4 = SensitiveTextRedactor.redactSensitiveText(ipv4)
+    #expect(!redactedIPv4.contains("0123456789abcdef0123456789abcdef"))
+    #expect(redactedIPv4.contains("192.168.1.50:8080/REDACTED/announce"))
+
+    let benign = "Missing file release.2026.mkv/sample.mkv on disk"
+    #expect(SensitiveTextRedactor.redactSensitiveText(benign) == benign)
+  }
+
+  @Test("Colon, JSON, space, and quoted-equals secrets redact without prose false positives")
+  func structuredAndProseSecretRedaction() {
+    let colonHex = "Invalid passkey: 0123456789abcdef0123456789abcdef"
+    let redactedColon = SensitiveTextRedactor.redactSensitiveText(colonHex)
+    #expect(redactedColon == "Invalid passkey: REDACTED")
+
+    let jsonPayload =
+      "{\"passkey\":\"0123456789abcdef\",\"torrent_pass\":\"tpSecret99\","
+      + "\"pid\":123456,\"ok\":true}"
+    let redactedJSON = SensitiveTextRedactor.redactSensitiveText(jsonPayload)
+    #expect(!redactedJSON.contains("0123456789abcdef"))
+    #expect(!redactedJSON.contains("tpSecret99"))
+    #expect(!redactedJSON.contains("123456"))
+    #expect(redactedJSON.contains("\"passkey\":\"REDACTED\""))
+    #expect(redactedJSON.contains("\"torrent_pass\":\"REDACTED\""))
+    #expect(redactedJSON.contains("\"pid\":REDACTED"))
+    #expect(redactedJSON.contains("\"ok\":true"))
+
+    let spaceHex = "Invalid passkey 0123456789abcdef0123456789abcdef"
+    #expect(SensitiveTextRedactor.redactSensitiveText(spaceHex) == "Invalid passkey REDACTED")
+
+    let spaceQuoted = "Invalid passkey 'mysecret'"
+    #expect(SensitiveTextRedactor.redactSensitiveText(spaceQuoted) == "Invalid passkey 'REDACTED'")
+
+    let quotedEquals = "passkey=\"secret123\"&ok=1"
+    #expect(SensitiveTextRedactor.redactSensitiveText(quotedEquals) == "passkey=\"REDACTED\"&ok=1")
+
+    let benignInputs = [
+      "Authentication failed (HTTP 401). Check your RPC username and password in Settings.",
+      "Invalid passkey provided",
+      "Passkey not found",
+      "Passkey: invalid",
+      "Secret Release",
+      "Unregistered torrent pass",
+      "Authorization: Bearer secretJwt123".replacingOccurrences(
+        of: "secretJwt123",
+        with: "REDACTED"
+      ),
+    ]
+    for benign in benignInputs {
+      #expect(SensitiveTextRedactor.redactSensitiveText(benign) == benign)
     }
   }
 }

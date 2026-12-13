@@ -91,6 +91,14 @@ enum SensitiveTextRedactor: Sendable {
     return try? NSRegularExpression(pattern: pattern)
   }()
 
+  private static let schemelessHostURLRegex: NSRegularExpression? = {
+    let host =
+      #"(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}"#
+      + #"|(?:\d{1,3}\.){3}\d{1,3}|localhost|\[[0-9a-fA-F:]+\])"#
+    let pattern = #"(?<![A-Za-z0-9._~:/@-])"# + host + #"(?::\d{1,5})?/[^\s'"<>]+"#
+    return try? NSRegularExpression(pattern: pattern)
+  }()
+
   private static let schemelessPathRegex: NSRegularExpression? = {
     let pattern = #"(?<![A-Za-z0-9._~:/-])/(?:[^\s'"<>?#)]+)"#
     return try? NSRegularExpression(pattern: pattern)
@@ -106,10 +114,67 @@ enum SensitiveTextRedactor: Sendable {
     return try? NSRegularExpression(pattern: pattern)
   }()
 
-  private static let keyValueRegex: NSRegularExpression? = {
-    let pattern = #"(?i)((?:^|[?&\s,(;\[{])([a-z0-9_-]+)=)([^&\s"',);\]{}#]+)"#
+  private static let jsonKeyValueRegex: NSRegularExpression? = {
+    let pattern =
+      #"(?i)(["'])([a-z0-9_-]+)\1(\s*:\s*)(?:(["'])((?:\\.|(?!\4).)*)\4|([A-Za-z0-9._~+/=-]+))"#
     return try? NSRegularExpression(pattern: pattern)
   }()
+
+  private static let colonKeyValueRegex: NSRegularExpression? = {
+    let pattern =
+      #"(?:^|(?<=[\s(\[{"',;]))([a-zA-Z0-9_-]+)(\s*:\s*)"#
+      + #"(?:(['"])((?:\\.|(?!\3).)+)\3|([^\s"',);\]{}#]+))"#
+    return try? NSRegularExpression(pattern: pattern)
+  }()
+
+  private static let spaceKeyValueRegex: NSRegularExpression? = {
+    let pattern =
+      #"(?:^|(?<=[\s(\[{"',;]))([a-zA-Z0-9_-]+)([ \t]+)"#
+      + #"(?:(['"])((?:\\.|(?!\3).)+)\3|([^\s"',);\]{}#:=]+))"#
+    return try? NSRegularExpression(pattern: pattern)
+  }()
+
+  private static let keyValueRegex: NSRegularExpression? = {
+    let pattern =
+      #"(?i)((?:^|[?&\s,(;\[{])([a-z0-9_-]+)\s*=\s*)"#
+      + #"(?:(['"])((?:\\.|(?!\3).)*)\3|([^&\s"',);\]{}#]+))"#
+    return try? NSRegularExpression(pattern: pattern)
+  }()
+
+  private static let benignSecretStatusWords: Set<String> = [
+    "invalid",
+    "unknown",
+    "missing",
+    "expired",
+    "disabled",
+    "enabled",
+    "required",
+    "failed",
+    "error",
+    "denied",
+    "rejected",
+    "blocked",
+    "banned",
+    "unregistered",
+    "unauthorized",
+    "forbidden",
+    "not",
+    "none",
+    "null",
+    "nil",
+    "empty",
+    "true",
+    "false",
+    "ok",
+    "valid",
+    "redacted",
+    "please",
+    "check",
+    "reset",
+    "mismatch",
+    "bearer",
+    "basic",
+  ]
 
   private static let uuidRegex: NSRegularExpression? = {
     let pattern = #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"#
@@ -143,9 +208,13 @@ enum SensitiveTextRedactor: Sendable {
 
     var result = redactEmbeddedURLs(in: text)
     result = redactSchemelessUserinfoURLs(in: result)
+    result = redactSchemelessHostURLs(in: result)
     result = redactSchemelessPaths(in: result)
     result = replaceRegex(authHeaderRegex, in: result, template: "$1REDACTED")
     result = replaceRegex(bearerTokenRegex, in: result, template: "$1REDACTED")
+    result = redactJSONKeyValuePairs(in: result)
+    result = redactColonKeyValuePairs(in: result)
+    result = redactSpaceDelimitedSecrets(in: result)
     result = redactKeyValuePairs(in: result)
     return result
   }
@@ -429,24 +498,22 @@ enum SensitiveTextRedactor: Sendable {
   // MARK: - Free-Text Redaction Helpers
 
   private static func redactEmbeddedURLs(in text: String) -> String {
-    guard let regex = urlMatchRegex else { return text }
-    let nsText = text as NSString
-    let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
-    guard !matches.isEmpty else { return text }
-
-    var output = text
-    for match in matches.reversed() {
-      guard let range = Range(match.range, in: output) else { continue }
-      let rawCandidate = String(output[range])
-      let (urlPart, trailing) = splitTrailingPunctuation(rawCandidate)
-      let redacted = redactURL(urlPart, isKnownTrackerURL: false) + trailing
-      output.replaceSubrange(range, with: redacted)
-    }
-    return output
+    redactMatchedURLs(in: text, using: urlMatchRegex)
   }
 
   private static func redactSchemelessUserinfoURLs(in text: String) -> String {
-    guard let regex = schemelessUserinfoURLRegex else { return text }
+    redactMatchedURLs(in: text, using: schemelessUserinfoURLRegex)
+  }
+
+  private static func redactSchemelessHostURLs(in text: String) -> String {
+    redactMatchedURLs(in: text, using: schemelessHostURLRegex)
+  }
+
+  private static func redactMatchedURLs(
+    in text: String,
+    using regex: NSRegularExpression?
+  ) -> String {
+    guard let regex else { return text }
     let nsText = text as NSString
     let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
     guard !matches.isEmpty else { return text }
@@ -457,7 +524,9 @@ enum SensitiveTextRedactor: Sendable {
       let rawCandidate = String(output[range])
       let (urlPart, trailing) = splitTrailingPunctuation(rawCandidate)
       let redacted = redactURL(urlPart, isKnownTrackerURL: false) + trailing
-      output.replaceSubrange(range, with: redacted)
+      if redacted != rawCandidate {
+        output.replaceSubrange(range, with: redacted)
+      }
     }
     return output
   }
@@ -481,6 +550,154 @@ enum SensitiveTextRedactor: Sendable {
     return output
   }
 
+  private static func redactJSONKeyValuePairs(in text: String) -> String {
+    guard let regex = jsonKeyValueRegex else { return text }
+    let nsText = text as NSString
+    let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+    guard !matches.isEmpty else { return text }
+
+    var output = text
+    for match in matches.reversed() {
+      guard match.numberOfRanges >= 7,
+        let keyQuoteRange = Range(match.range(at: 1), in: output),
+        let keyRange = Range(match.range(at: 2), in: output),
+        let sepRange = Range(match.range(at: 3), in: output),
+        let fullRange = Range(match.range, in: output)
+      else {
+        continue
+      }
+      let key = String(output[keyRange])
+      guard isSensitiveParamName(key) else { continue }
+      let keyQuote = String(output[keyQuoteRange])
+      let sep = String(output[sepRange])
+
+      if let valQuoteRange = Range(match.range(at: 4), in: output),
+        let valRange = Range(match.range(at: 5), in: output)
+      {
+        let value = String(output[valRange])
+        guard !value.isEmpty, value.caseInsensitiveCompare("REDACTED") != .orderedSame else {
+          continue
+        }
+        let valQuote = String(output[valQuoteRange])
+        output.replaceSubrange(
+          fullRange,
+          with: "\(keyQuote)\(key)\(keyQuote)\(sep)\(valQuote)REDACTED\(valQuote)"
+        )
+      } else if let unquotedRange = Range(match.range(at: 6), in: output) {
+        let value = String(output[unquotedRange])
+        let lower = value.lowercased()
+        guard lower != "null", lower != "true", lower != "false", lower != "redacted" else {
+          continue
+        }
+        output.replaceSubrange(
+          fullRange,
+          with: "\(keyQuote)\(key)\(keyQuote)\(sep)REDACTED"
+        )
+      }
+    }
+    return output
+  }
+
+  private static func redactColonKeyValuePairs(in text: String) -> String {
+    guard let regex = colonKeyValueRegex else { return text }
+    let nsText = text as NSString
+    var matches: [NSTextCheckingResult] = []
+    var searchLocation = 0
+    while searchLocation < nsText.length {
+      let searchRange = NSRange(location: searchLocation, length: nsText.length - searchLocation)
+      guard let match = regex.firstMatch(in: text, range: searchRange) else { break }
+      if match.numberOfRanges >= 6,
+        let keyRange = Range(match.range(at: 1), in: text),
+        isSensitiveParamName(String(text[keyRange]))
+      {
+        matches.append(match)
+        searchLocation = max(match.range.upperBound, searchLocation + 1)
+      } else {
+        searchLocation = max(match.range(at: 1).upperBound, searchLocation + 1)
+      }
+    }
+    guard !matches.isEmpty else { return text }
+
+    var output = text
+    for match in matches.reversed() {
+      guard match.numberOfRanges >= 6,
+        let keyRange = Range(match.range(at: 1), in: output),
+        let sepRange = Range(match.range(at: 2), in: output),
+        let fullRange = Range(match.range, in: output)
+      else {
+        continue
+      }
+      let key = String(output[keyRange])
+      let sep = String(output[sepRange])
+
+      if let quoteRange = Range(match.range(at: 3), in: output),
+        let valRange = Range(match.range(at: 4), in: output)
+      {
+        let value = String(output[valRange])
+        guard value.caseInsensitiveCompare("REDACTED") != .orderedSame else { continue }
+        let quote = String(output[quoteRange])
+        output.replaceSubrange(fullRange, with: "\(key)\(sep)\(quote)REDACTED\(quote)")
+      } else if let valRange = Range(match.range(at: 5), in: output) {
+        let value = String(output[valRange])
+        let lower = value.lowercased()
+        guard lower != "redacted", !benignSecretStatusWords.contains(lower) else { continue }
+        output.replaceSubrange(fullRange, with: "\(key)\(sep)REDACTED")
+      }
+    }
+    return output
+  }
+
+  private static func redactSpaceDelimitedSecrets(in text: String) -> String {
+    guard let regex = spaceKeyValueRegex else { return text }
+    let nsText = text as NSString
+    var matches: [NSTextCheckingResult] = []
+    var searchLocation = 0
+    while searchLocation < nsText.length {
+      let searchRange = NSRange(location: searchLocation, length: nsText.length - searchLocation)
+      guard let match = regex.firstMatch(in: text, range: searchRange) else { break }
+      if match.numberOfRanges >= 6,
+        let keyRange = Range(match.range(at: 1), in: text),
+        isSensitiveParamName(String(text[keyRange]))
+      {
+        matches.append(match)
+        searchLocation = max(match.range.upperBound, searchLocation + 1)
+      } else {
+        searchLocation = max(match.range(at: 1).upperBound, searchLocation + 1)
+      }
+    }
+    guard !matches.isEmpty else { return text }
+
+    var output = text
+    for match in matches.reversed() {
+      guard match.numberOfRanges >= 6,
+        let keyRange = Range(match.range(at: 1), in: output),
+        let sepRange = Range(match.range(at: 2), in: output),
+        let fullRange = Range(match.range, in: output)
+      else {
+        continue
+      }
+      let key = String(output[keyRange])
+      let sep = String(output[sepRange])
+
+      if let quoteRange = Range(match.range(at: 3), in: output),
+        let valRange = Range(match.range(at: 4), in: output)
+      {
+        let value = String(output[valRange])
+        let lower = value.lowercased()
+        guard !value.isEmpty, lower != "redacted", !benignSecretStatusWords.contains(lower) else {
+          continue
+        }
+        let quote = String(output[quoteRange])
+        output.replaceSubrange(fullRange, with: "\(key)\(sep)\(quote)REDACTED\(quote)")
+      } else if let valRange = Range(match.range(at: 5), in: output) {
+        let value = String(output[valRange])
+        guard isLikelySpaceDelimitedSecretToken(value) else { continue }
+        output.replaceSubrange(fullRange, with: "\(key)\(sep)REDACTED")
+      }
+    }
+    return output
+  }
+
   private static func redactKeyValuePairs(in text: String) -> String {
     guard let regex = keyValueRegex else { return text }
     let nsText = text as NSString
@@ -489,7 +706,7 @@ enum SensitiveTextRedactor: Sendable {
 
     var output = text
     for match in matches.reversed() {
-      guard match.numberOfRanges >= 4,
+      guard match.numberOfRanges >= 6,
         let prefixRange = Range(match.range(at: 1), in: output),
         let keyRange = Range(match.range(at: 2), in: output),
         let fullRange = Range(match.range, in: output)
@@ -499,7 +716,21 @@ enum SensitiveTextRedactor: Sendable {
       let key = String(output[keyRange])
       guard isSensitiveParamName(key) else { continue }
       let prefix = String(output[prefixRange])
-      output.replaceSubrange(fullRange, with: "\(prefix)REDACTED")
+
+      if let quoteRange = Range(match.range(at: 3), in: output),
+        let valRange = Range(match.range(at: 4), in: output)
+      {
+        let value = String(output[valRange])
+        guard !value.isEmpty, value.caseInsensitiveCompare("REDACTED") != .orderedSame else {
+          continue
+        }
+        let quote = String(output[quoteRange])
+        output.replaceSubrange(fullRange, with: "\(prefix)\(quote)REDACTED\(quote)")
+      } else if let valRange = Range(match.range(at: 5), in: output) {
+        let value = String(output[valRange])
+        guard value.caseInsensitiveCompare("REDACTED") != .orderedSame else { continue }
+        output.replaceSubrange(fullRange, with: "\(prefix)REDACTED")
+      }
     }
     return output
   }
@@ -579,6 +810,48 @@ enum SensitiveTextRedactor: Sendable {
 
   private static func hasScriptExtension(_ lowerSegment: String) -> Bool {
     scriptExtensions.contains { lowerSegment.hasSuffix($0) }
+  }
+
+  private static func isLikelySpaceDelimitedSecretToken(_ value: String) -> Bool {
+    let lower = value.lowercased()
+    guard !value.isEmpty, lower != "redacted", !benignSecretStatusWords.contains(lower) else {
+      return false
+    }
+    if isHighEntropyToken(value) {
+      return true
+    }
+
+    var allDigits = true
+    var hasDigit = false
+    var hasUpper = false
+    var hasLower = false
+    var hasTokenPunct = false
+    let tokenPunct: Set<Unicode.Scalar> = ["_", "-", "+", "/", "=", "."]
+
+    for scalar in value.unicodeScalars {
+      if CharacterSet.decimalDigits.contains(scalar) {
+        hasDigit = true
+      } else {
+        allDigits = false
+        if scalar.value >= 65 && scalar.value <= 90 {
+          hasUpper = true
+        } else if scalar.value >= 97 && scalar.value <= 122 {
+          hasLower = true
+        } else if tokenPunct.contains(scalar) {
+          hasTokenPunct = true
+        } else {
+          return false
+        }
+      }
+    }
+
+    if allDigits && value.count >= 4 {
+      return true
+    }
+    if value.count >= 6 && hasDigit {
+      return true
+    }
+    return value.count >= 12 && ((hasUpper && hasLower) || hasTokenPunct)
   }
 
   private static func isHighEntropyToken(_ segment: String) -> Bool {

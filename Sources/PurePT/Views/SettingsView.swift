@@ -1089,7 +1089,7 @@ private struct ServersSettingsTab: View {
       testSucceeded = false
       testStatusMessage = L10n.format(
         "Could not save password to Keychain: %@",
-        status.errorMessage ?? ""
+        SensitiveTextRedactor.redactSensitiveText(status.errorMessage ?? "")
       )
       return false
     }
@@ -1287,7 +1287,9 @@ private struct ServersSettingsTab: View {
       )
     case .failure(let error):
       testSucceeded = false
-      testStatusMessage = error.errorDescription ?? L10n.string("Connection failed.")
+      testStatusMessage = SensitiveTextRedactor.redactSensitiveText(
+        error.errorDescription ?? L10n.string("Connection failed.")
+      )
     }
   }
 }

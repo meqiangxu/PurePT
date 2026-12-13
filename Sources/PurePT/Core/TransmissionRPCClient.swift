@@ -22,9 +22,12 @@ enum TransmissionRPCError: LocalizedError, Equatable, Sendable {
   var errorDescription: String? {
     switch self {
     case .invalidURL(let address):
-      return L10n.format("Invalid RPC URL for %@.", address)
+      return L10n.format(
+        "Invalid RPC URL for %@.",
+        SensitiveTextRedactor.redactSensitiveText(address)
+      )
     case .invalidArgument(let detail):
-      return detail
+      return SensitiveTextRedactor.redactSensitiveText(detail)
     case .unauthorized:
       return L10n.string(
         "Authentication failed (HTTP 401). Check your RPC username and password in Settings."
@@ -39,17 +42,30 @@ enum TransmissionRPCError: LocalizedError, Equatable, Sendable {
       )
     case .httpError(let code, let message):
       if let message, !message.isEmpty {
-        return L10n.format("HTTP %lld: %@", code, message)
+        return L10n.format(
+          "HTTP %lld: %@",
+          code,
+          SensitiveTextRedactor.redactSensitiveText(message)
+        )
       }
       return L10n.format("Unexpected HTTP status %lld.", code)
     case .rpcError(let result):
-      return L10n.format("Transmission RPC error: %@", result)
+      return L10n.format(
+        "Transmission RPC error: %@",
+        SensitiveTextRedactor.redactSensitiveText(result)
+      )
     case .encodingError(let detail):
-      return L10n.format("Failed to encode RPC request: %@", detail)
+      return L10n.format(
+        "Failed to encode RPC request: %@",
+        SensitiveTextRedactor.redactSensitiveText(detail)
+      )
     case .decodingError(let detail):
-      return L10n.format("Failed to parse RPC response: %@", detail)
+      return L10n.format(
+        "Failed to parse RPC response: %@",
+        SensitiveTextRedactor.redactSensitiveText(detail)
+      )
     case .networkError(let detail):
-      return detail
+      return SensitiveTextRedactor.redactSensitiveText(detail)
     case .profileChanged:
       return L10n.string("Server profile changed while the RPC request was in flight.")
     }
