@@ -133,11 +133,16 @@ private final class FeedbackMockTransport: RPCTransport, @unchecked Sendable {
               "uploadRatio": 2.5,
               "addedDate": 1_700_000_000,
               "downloadDir": "/Users/alice/Downloads/Private",
-              "trackers": [
+              "trackerStats": [
                 [
                   "id": 1,
                   "announce": "https://secret-tracker.example.org/announce?passkey=supersecret999",
                   "host": "secret-tracker.example.org",
+                  "hasAnnounced": true,
+                  "lastAnnounceSucceeded": false,
+                  "lastAnnounceResult":
+                    "Announce failed at "
+                    + "https://secret-tracker.example.org/announce?passkey=supersecret999",
                 ]
               ],
             ]
@@ -407,16 +412,26 @@ struct DiagnosticsAndFeedbackTests {
   func sanitizerScrubsSecretsAndPreservesSemVer() {
     let raw = """
       4.0.6 https://tracker.secret.org/announce?passkey=abc123def \
+      ws://tracker.example.org/announce?passkey=wssecret \
+      wss://tracker.example.org/0123456789abcdef0123456789abcdef/announce \
       Authorization: Bearer my-secret-jwt-token \
       authkey=secret99 token=xyz789 password=letmein user_passkey=prefixedsecret \
       my-token=hyphensecret client_api_key:colonsecret \
+      pid=pidsecret pk=pksecret pwd=pwdsecret sig=sigsecret sign=signsecret rapid=1 design=2 \
       192.168.1.42:9091 [2001:db8::1]:9091 fe80::1 \
-      /Users/alice/Downloads /Volumes/PT_Drive/Media ~/Private/Keys C:\\Users\\alice\\seed
+      [fe80::1%en0]:9091 [fe80::1%25en0]:9091 fe80::1%en0 \
+      /Users/alice/Downloads /Volumes/PT_Drive/Media ~/Private/Keys C:\\Users\\alice\\seed \
+      /Volumes/External Raid/Private Movie (2026)/Movie.mkv \
+      ~/My Private Folder/Keys C:\\Users\\alice\\My Downloads\\Private Movie
       """
     let sanitized = DiagnosticsSanitizer.sanitize(raw)
 
     #expect(sanitized.contains("4.0.6"))
+    #expect(sanitized.contains("rapid=1"))
+    #expect(sanitized.contains("design=2"))
     #expect(!sanitized.contains("tracker.secret.org"))
+    #expect(!sanitized.contains("wssecret"))
+    #expect(!sanitized.contains("0123456789abcdef0123456789abcdef"))
     #expect(!sanitized.contains("abc123def"))
     #expect(!sanitized.contains("my-secret-jwt-token"))
     #expect(!sanitized.contains("secret99"))
@@ -425,17 +440,38 @@ struct DiagnosticsAndFeedbackTests {
     #expect(!sanitized.contains("prefixedsecret"))
     #expect(!sanitized.contains("hyphensecret"))
     #expect(!sanitized.contains("colonsecret"))
+    #expect(!sanitized.contains("pidsecret"))
+    #expect(!sanitized.contains("pksecret"))
+    #expect(!sanitized.contains("pwdsecret"))
+    #expect(!sanitized.contains("sigsecret"))
+    #expect(!sanitized.contains("signsecret"))
     #expect(!sanitized.contains("192.168.1.42"))
     #expect(!sanitized.contains("2001:db8::1"))
     #expect(!sanitized.contains("fe80::1"))
+    #expect(!sanitized.contains("%en0"))
+    #expect(!sanitized.contains("%25en0"))
+    #expect(!sanitized.contains("[[REDACTED_IP]"))
     #expect(!sanitized.contains("/Users/alice"))
     #expect(!sanitized.contains("/Volumes/PT_Drive"))
     #expect(!sanitized.contains("~/Private"))
     #expect(!sanitized.contains("C:\\Users\\alice"))
+    #expect(!sanitized.contains("External Raid"))
+    #expect(!sanitized.contains("Private Movie"))
+    #expect(!sanitized.contains("Movie.mkv"))
+    #expect(!sanitized.contains("My Private Folder"))
+    #expect(!sanitized.contains("My Downloads"))
     #expect(sanitized.contains("[REDACTED_URL]"))
     #expect(sanitized.contains("[REDACTED]"))
     #expect(sanitized.contains("[REDACTED_IP]"))
     #expect(sanitized.contains("[REDACTED_PATH]"))
+
+    let spacedPath = DiagnosticsSanitizer.sanitize("/Volumes/External Raid/Private Movie")
+    #expect(spacedPath == "[REDACTED_PATH]")
+
+    let parenContext = DiagnosticsSanitizer.sanitize(
+      "4.0.6 (https://leak.example.org/announce?passkey=k 10.0.0.55 /Users/alice/secret)"
+    )
+    #expect(parenContext == "4.0.6 ([REDACTED_URL] [REDACTED_IP] [REDACTED_PATH])")
 
     let singleLine = DiagnosticsSanitizer.sanitizeSingleLine("4.0.6\nline2\r\n\tline3")
     #expect(singleLine == "4.0.6 line2 line3")
@@ -489,6 +525,7 @@ struct DiagnosticsAndFeedbackTests {
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
     #expect(state.connectionState.isConnected)
     #expect(state.torrents.count == 1)
+    #expect(!state.torrents[0].trackerStats.isEmpty)
 
     // Simulate a subsequent disconnect carrying sensitive strings in the error message.
     transport.setError(

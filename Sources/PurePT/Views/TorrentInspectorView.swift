@@ -1,6 +1,26 @@
 import AppKit
 import SwiftUI
 
+/// Pure presentation helpers for the Torrent Inspector with strict passkey/credential redaction.
+enum TorrentInspectorPresentation: Sendable {
+  static func overviewErrorMessage(for torrent: Torrent) -> String? {
+    guard torrent.hasError, let message = torrent.displayErrorMessage else {
+      return nil
+    }
+    let sanitized = SensitiveTextRedactor.redactSensitiveText(message)
+    return sanitized.isEmpty ? nil : sanitized
+  }
+
+  static func trackerAnnounceURL(for tracker: TrackerStat) -> String {
+    tracker.redactedAnnounceURL
+  }
+
+  static func trackerAnnounceResult(for tracker: TrackerStat) -> String? {
+    let sanitized = tracker.redactedLastAnnounceResult
+    return sanitized.isEmpty ? nil : sanitized
+  }
+}
+
 struct TorrentInspectorView: View {
   enum InspectorTab: String, CaseIterable, Identifiable {
     case overview = "Overview"
@@ -213,7 +233,7 @@ struct TorrentInspectorView: View {
 
   private func overviewTab(for torrent: Torrent) -> some View {
     VStack(alignment: .leading, spacing: 14) {
-      if torrent.hasError, let msg = torrent.displayErrorMessage {
+      if let msg = TorrentInspectorPresentation.overviewErrorMessage(for: torrent) {
         VStack(alignment: .leading, spacing: 5) {
           HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -484,13 +504,15 @@ struct TorrentInspectorView: View {
               trackerStatusBadge(tracker)
             }
 
-            Text(tracker.redactedAnnounceURL)
+            Text(TorrentInspectorPresentation.trackerAnnounceURL(for: tracker))
               .font(.system(size: 10.5, design: .monospaced))
               .foregroundStyle(.secondary)
               .lineLimit(2)
               .textSelection(.enabled)
 
-            if !tracker.lastAnnounceResult.isEmpty {
+            if let announceResult = TorrentInspectorPresentation.trackerAnnounceResult(
+              for: tracker
+            ) {
               HStack(alignment: .top, spacing: 5) {
                 Image(
                   systemName: tracker.lastAnnounceSucceeded
@@ -498,7 +520,7 @@ struct TorrentInspectorView: View {
                 )
                 .font(.caption)
                 .foregroundStyle(tracker.lastAnnounceSucceeded ? Color.green : Color.red)
-                Text(tracker.lastAnnounceResult)
+                Text(announceResult)
                   .font(.caption)
                   .foregroundStyle(tracker.lastAnnounceSucceeded ? Color.secondary : Color.red)
                   .textSelection(.enabled)
