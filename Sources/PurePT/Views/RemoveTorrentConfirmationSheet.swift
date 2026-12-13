@@ -20,6 +20,9 @@ struct RemoveTorrentConfirmationSheet: View {
   @State private var deleteLocalData: Bool
   @State private var fetchedCollisionFiles: [Int: [TorrentFile]] = [:]
   @State private var hardlinkSummary: BatchHardlinkInspectionSummary = .empty
+  @State private var isProbingSafety: Bool = true
+  @State private var collisionFetchResult: CollisionFileFetchResult?
+  @State private var probeGeneration: Int = 0
 
   init(
     request: PendingRemovalRequest,
@@ -60,19 +63,71 @@ struct RemoveTorrentConfirmationSheet: View {
     !protectedEvaluations.isEmpty
   }
 
-  private var totalReclaimableBytes: Int64 {
-    torrents.reduce(Int64(0)) { total, torrent in
-      SeedingAnalyticsBuilder.saturatingAdd(total, max(0, torrent.completedBytes))
+  private var collisionProbeDidFail: Bool {
+    collisionFetchResult?.didFailClosed ?? false
+  }
+
+  private var collisionProbeTruncated: Bool {
+    collisionFetchResult?.truncatedSiblings ?? false
+  }
+
+  private var protectedCollidingSiblings: [CrossSeedCollision] {
+    collisionReport.collisions.filter {
+      appState.hitAndRunEvaluation(for: $0.siblingTorrent).requiresRemovalWarning
     }
+  }
+
+  private var hasProtectedCollidingSiblings: Bool {
+    !protectedCollidingSiblings.isEmpty
+  }
+
+  private var totalReclaimableBytes: Int64 {
+    SeedingReclaimer.estimatedReclaimableBytes(
+      for: torrents,
+      allTorrents: appState.torrents,
+      filesByTorrentID: fetchedCollisionFiles
+    )
   }
 
   private var collisionReport: CrossSeedCollisionReport {
     appState.crossSeedCollisions(for: torrents, extraFilesByTorrentID: fetchedCollisionFiles)
   }
 
+  private var allTargetsSatisfied: Bool {
+    !evaluations.isEmpty && evaluations.allSatisfy { $0.evaluation.status == .satisfied }
+  }
+
+  private var showGreenReclaimClearedBanner: Bool {
+    RemovalConfirmationPolicy.shouldShowGreenReclaimClearedBanner(
+      defaultDeleteLocalData: request.defaultDeleteLocalData,
+      deleteLocalData: deleteLocalData,
+      allTargetsSatisfied: allTargetsSatisfied,
+      requiresRemovalWarning: requiresRemovalWarning,
+      hasCollisions: collisionReport.hasCollisions,
+      hasProtectedCollidingSiblings: hasProtectedCollidingSiblings,
+      collisionProbeDidFail: collisionProbeDidFail,
+      isProbingSafety: isProbingSafety,
+      hasExternalHardlinks: hardlinkSummary.hasHardlinks
+    )
+  }
+
+  private var showReclaimEstimateBanner: Bool {
+    request.defaultDeleteLocalData
+      && deleteLocalData
+      && !isProbingSafety
+      && !collisionProbeDidFail
+      && !collisionReport.hasCollisions
+      && !hasProtectedCollidingSiblings
+      && totalReclaimableBytes > 0
+  }
+
   private var hasAnyWarningBanner: Bool {
-    requiresRemovalWarning
-      || request.defaultDeleteLocalData
+    isProbingSafety
+      || collisionProbeDidFail
+      || collisionProbeTruncated
+      || requiresRemovalWarning
+      || showGreenReclaimClearedBanner
+      || showReclaimEstimateBanner
       || (singleTorrent != nil && evaluations.first?.evaluation.status == .satisfied)
       || collisionReport.hasCollisions
       || hardlinkSummary.hasHardlinks
@@ -101,7 +156,9 @@ struct RemoveTorrentConfirmationSheet: View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 10) {
         Image(
-          systemName: (requiresRemovalWarning || collisionReport.hasCollisions)
+          systemName: (requiresRemovalWarning
+            || collisionReport.hasCollisions
+            || collisionProbeDidFail)
             ? "exclamationmark.shield.fill" : "trash.circle.fill"
         )
         .font(.system(size: 28))
@@ -155,7 +212,12 @@ struct RemoveTorrentConfirmationSheet: View {
         Spacer()
         Button("Cancel", role: .cancel, action: onCancel)
           .keyboardShortcut(.cancelAction)
-        if requiresRemovalWarning || collisionReport.hasCollisions || deleteLocalData {
+        if isProbingSafety
+          || collisionProbeDidFail
+          || requiresRemovalWarning
+          || collisionReport.hasCollisions
+          || deleteLocalData
+        {
           removeActionButton
         } else {
           removeActionButton
@@ -169,7 +231,11 @@ struct RemoveTorrentConfirmationSheet: View {
       await runSafetyProbes()
     }
     .onAppear {
-      if (requiresRemovalWarning || collisionReport.hasCollisions) && deleteLocalData {
+      if RemovalConfirmationPolicy.shouldAutoDisableDeleteLocalData(
+        requiresRemovalWarning: requiresRemovalWarning,
+        hasCollisions: collisionReport.hasCollisions,
+        collisionProbeDidFail: collisionProbeDidFail
+      ) && deleteLocalData {
         deleteLocalData = false
       }
     }
@@ -183,18 +249,25 @@ struct RemoveTorrentConfirmationSheet: View {
         deleteLocalData = false
       }
     }
+    .onChange(of: collisionProbeDidFail) { _, didFail in
+      if didFail && deleteLocalData {
+        deleteLocalData = false
+      }
+    }
   }
 
   private var safetyBannersStack: some View {
     VStack(alignment: .leading, spacing: 10) {
+      if isProbingSafety {
+        probingSafetyBanner
+      }
+
       if requiresRemovalWarning {
         hitAndRunAlertBanner
-      } else if request.defaultDeleteLocalData {
-        if !evaluations.isEmpty && evaluations.allSatisfy({ $0.evaluation.status == .satisfied }) {
-          reclaimClearedBanner
-        } else {
-          reclaimEstimateBanner
-        }
+      } else if showGreenReclaimClearedBanner {
+        reclaimClearedBanner
+      } else if showReclaimEstimateBanner {
+        reclaimEstimateBanner
       } else if let single = singleTorrent,
         let eval = evaluations.first?.evaluation,
         eval.status == .satisfied
@@ -208,8 +281,16 @@ struct RemoveTorrentConfirmationSheet: View {
         )
       }
 
+      if collisionProbeDidFail {
+        collisionProbeFailedBanner
+      }
+
       if collisionReport.hasCollisions {
         crossSeedAlertBanner(for: collisionReport)
+      }
+
+      if collisionProbeTruncated {
+        siblingCapTruncatedBanner
       }
 
       if hardlinkSummary.hasHardlinks {
@@ -220,10 +301,15 @@ struct RemoveTorrentConfirmationSheet: View {
           Image(systemName: "info.circle")
             .foregroundStyle(.secondary)
           Text(
-            L10n.string(
-              "No external hardlinks detected on the local path — deleting local files removes "
-                + "the sole copy on disk."
-            )
+            (hardlinkSummary.truncated || hardlinkSummary.hasUnavailableTargets)
+              ? L10n.string(
+                "No external hardlinks detected in the inspected files, but inspection was "
+                  + "incomplete (file limit reached or some target paths were unavailable locally)."
+              )
+              : L10n.string(
+                "No external hardlinks detected on the local path — deleting local files removes "
+                  + "the sole copy on disk."
+              )
           )
           .font(.caption)
           .foregroundStyle(.secondary)
@@ -237,10 +323,18 @@ struct RemoveTorrentConfirmationSheet: View {
   }
 
   private func runSafetyProbes() async {
+    probeGeneration += 1
+    let generation = probeGeneration
+    isProbingSafety = true
+    collisionFetchResult = nil
+
     let currentTorrents = torrents
     guard !currentTorrents.isEmpty else {
       fetchedCollisionFiles = [:]
       hardlinkSummary = .empty
+      if generation == probeGeneration {
+        isProbingSafety = false
+      }
       return
     }
 
@@ -249,23 +343,37 @@ struct RemoveTorrentConfirmationSheet: View {
     )
     async let hardlinksTask = appState.inspectHardlinks(for: currentTorrents)
 
-    let (fetchedFiles, initialHardlinks) = await (fetchedFilesTask, hardlinksTask)
-    guard !Task.isCancelled else { return }
-    fetchedCollisionFiles = fetchedFiles
+    let (fetchResult, initialHardlinks) = await (fetchedFilesTask, hardlinksTask)
+    guard !Task.isCancelled, generation == probeGeneration else { return }
+    collisionFetchResult = fetchResult
+    fetchedCollisionFiles = fetchResult.filesByTorrentID
 
     let targetNeedsFetchedHardlinkCheck = currentTorrents.contains { target in
-      target.files.isEmpty && (fetchedFiles[target.id]?.isEmpty == false)
+      target.files.isEmpty && (fetchResult.filesByTorrentID[target.id]?.isEmpty == false)
     }
     if targetNeedsFetchedHardlinkCheck {
       let refinedHardlinks = await appState.inspectHardlinks(
         for: currentTorrents,
-        filesByTorrentID: fetchedFiles
+        filesByTorrentID: fetchResult.filesByTorrentID
       )
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, generation == probeGeneration else { return }
       hardlinkSummary = refinedHardlinks
     } else {
       hardlinkSummary = initialHardlinks
     }
+
+    let latestCollisions = appState.crossSeedCollisions(
+      for: currentTorrents,
+      extraFilesByTorrentID: fetchResult.filesByTorrentID
+    )
+    if RemovalConfirmationPolicy.shouldAutoDisableDeleteLocalData(
+      requiresRemovalWarning: requiresRemovalWarning,
+      hasCollisions: latestCollisions.hasCollisions,
+      collisionProbeDidFail: fetchResult.didFailClosed
+    ) && deleteLocalData {
+      deleteLocalData = false
+    }
+    isProbingSafety = false
   }
 
   private var reclaimClearedBanner: some View {
@@ -333,11 +441,19 @@ struct RemoveTorrentConfirmationSheet: View {
     }
     .buttonStyle(.borderedProminent)
     .tint(removeButtonTint)
-    .disabled(torrents.isEmpty)
+    .disabled(
+      RemovalConfirmationPolicy.isConfirmDisabled(
+        torrentCount: torrents.count,
+        deleteLocalData: deleteLocalData,
+        isProbingSafety: isProbingSafety
+      )
+    )
   }
 
   private var removeButtonTint: Color {
-    if (requiresRemovalWarning || collisionReport.hasCollisions) && !deleteLocalData {
+    if (requiresRemovalWarning || collisionReport.hasCollisions || collisionProbeDidFail)
+      && !deleteLocalData
+    {
       return .orange
     }
     return .red
@@ -345,11 +461,26 @@ struct RemoveTorrentConfirmationSheet: View {
 
   private var headerIconTint: Color {
     if deleteLocalData { return .red }
-    if requiresRemovalWarning || collisionReport.hasCollisions { return .orange }
+    if requiresRemovalWarning || collisionReport.hasCollisions || collisionProbeDidFail {
+      return .orange
+    }
     return .red
   }
 
   private var deleteDataCaption: String {
+    if isProbingSafety && deleteLocalData {
+      return L10n.string("Checking cross-seed collisions & hardlinks…")
+    }
+    if collisionProbeDidFail {
+      return deleteLocalData
+        ? L10n.string(
+          "Warning: cross-seed file verification could not complete; deleting files may affect "
+            + "uninspected siblings."
+        )
+        : L10n.string(
+          "Recommended: keep local files until cross-seed file verification succeeds."
+        )
+    }
     if collisionReport.hasCollisions {
       return deleteLocalData
         ? L10n.string(
@@ -418,9 +549,21 @@ struct RemoveTorrentConfirmationSheet: View {
               .font(.caption)
               .foregroundStyle(tint)
             VStack(alignment: .leading, spacing: 1) {
-              Text(collision.siblingTorrent.name)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
+              HStack(spacing: 5) {
+                Text(collision.siblingTorrent.name)
+                  .font(.caption.weight(.medium))
+                  .lineLimit(1)
+                if appState.hitAndRunEvaluation(for: collision.siblingTorrent)
+                  .requiresRemovalWarning
+                {
+                  Text("H&R Protected")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.red.opacity(0.14)))
+                }
+              }
               let reasonText =
                 collision.reasons.map(\.localizedBadgeLabel).joined(separator: " · ")
               let hostSuffix =
@@ -497,6 +640,18 @@ struct RemoveTorrentConfirmationSheet: View {
           .foregroundStyle(.secondary)
           .lineLimit(1)
       }
+
+      if hardlinkSummary.truncated || hardlinkSummary.hasUnavailableTargets {
+        Text(
+          L10n.string(
+            "Inspection was partial (file limit reached or some target paths were unavailable "
+              + "locally); other files in this selection may not have external hardlinks."
+          )
+        )
+        .font(.caption2)
+        .foregroundStyle(.orange)
+        .fixedSize(horizontal: false, vertical: true)
+      }
     }
     .padding(10)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -505,6 +660,94 @@ struct RemoveTorrentConfirmationSheet: View {
       RoundedRectangle(cornerRadius: 9)
         .strokeBorder(Color.teal.opacity(0.32), lineWidth: 0.85)
     )
+  }
+
+  private var probingSafetyBanner: some View {
+    HStack(spacing: 8) {
+      ProgressView()
+        .controlSize(.small)
+      Text("Checking cross-seed collisions & hardlinks…")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+    .padding(9)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+  }
+
+  private var collisionProbeFailedBanner: some View {
+    let tint: Color = deleteLocalData ? .red : .orange
+    let failureDetail: String? = {
+      if case .failed(let detail) = collisionFetchResult?.status, !detail.isEmpty {
+        return detail
+      }
+      return nil
+    }()
+
+    return VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 6) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .foregroundStyle(tint)
+        Text("Cross-Seed Verification Incomplete — Local Deletion Disabled")
+          .font(.callout.weight(.semibold))
+          .foregroundStyle(tint)
+      }
+
+      Text(
+        L10n.string(
+          "Could not fetch sibling file lists to verify cross-seed safety. Keep local files "
+            + "unless you are certain no other torrent shares this payload."
+        )
+      )
+      .font(.caption)
+      .foregroundStyle(.primary)
+      .fixedSize(horizontal: false, vertical: true)
+
+      if let failureDetail {
+        Text(failureDetail)
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+          .lineLimit(2)
+      }
+
+      if deleteLocalData {
+        Button {
+          deleteLocalData = false
+        } label: {
+          Label("Keep Files (Recommended)", systemImage: "checkmark.shield")
+            .font(.caption.weight(.semibold))
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.orange)
+        .controlSize(.small)
+      }
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 9).fill(tint.opacity(0.12)))
+    .overlay(
+      RoundedRectangle(cornerRadius: 9)
+        .strokeBorder(tint.opacity(0.4), lineWidth: 0.9)
+    )
+  }
+
+  private var siblingCapTruncatedBanner: some View {
+    HStack(alignment: .top, spacing: 7) {
+      Image(systemName: "info.circle.fill")
+        .foregroundStyle(.orange)
+      Text(
+        L10n.string(
+          "Sibling file inspection reached the cap; only the highest-priority siblings were "
+            + "checked."
+        )
+      )
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(9)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.08)))
   }
 
   private var hitAndRunAlertBanner: some View {

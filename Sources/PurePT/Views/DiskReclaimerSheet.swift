@@ -231,10 +231,16 @@ struct DiskReclaimerSheet: View {
       summaryCard(
         title: "Safety Guardrails",
         value: L10n.format("%lld protected", report.exclusions.hitAndRunProtectedCount),
-        subtitle: L10n.format(
-          "%lld downloading/verifying",
-          report.exclusions.downloadingOrVerifyingCount
-        ),
+        subtitle: report.crossSeedCandidateCount > 0
+          ? L10n.format(
+            "%lld downloading/verifying · %lld cross-seeded",
+            report.exclusions.downloadingOrVerifyingCount,
+            report.crossSeedCandidateCount
+          )
+          : L10n.format(
+            "%lld downloading/verifying",
+            report.exclusions.downloadingOrVerifyingCount
+          ),
         symbol: "checkmark.shield.fill",
         tint: report.exclusions.hitAndRunProtectedCount > 0 ? .orange : .green
       )
@@ -590,6 +596,35 @@ struct DiskReclaimerSheet: View {
             .help(candidate.torrent.name)
 
           candidateStatusBadge(for: candidate.hitAndRunEvaluation)
+
+          if candidate.hasProtectedCrossSeedSibling {
+            Text("H&R Sibling")
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(.red)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 2)
+              .background(Capsule().fill(Color.red.opacity(0.14)))
+              .help(
+                L10n.string(
+                  "A cross-seeded sibling sharing this payload is H&R-protected. Deleting local "
+                    + "files would break it."
+                )
+              )
+          } else if candidate.hasCrossSeedSiblings {
+            Text(L10n.format("Cross-Seed (%lld)", candidate.crossSeedSiblingCount))
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(.orange)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 2)
+              .background(Capsule().fill(Color.orange.opacity(0.14)))
+              .help(
+                L10n.format(
+                  "%lld sibling torrent(s) share this payload. Disk space is reclaimed only when "
+                    + "all siblings are removed.",
+                  candidate.crossSeedSiblingCount
+                )
+              )
+          }
         }
 
         HStack(spacing: 8) {
@@ -806,6 +841,22 @@ struct DiskReclaimerSheet: View {
                 .font(.caption.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.green)
             }
+          }
+
+          let selectedCandidates = report.candidates.filter {
+            activeSelectedIDs.contains($0.id)
+          }
+          if selectedCandidates.contains(where: \.hasProtectedCrossSeedSibling) {
+            Text("Selection shares files with an H&R-protected sibling.")
+              .font(.caption2)
+              .foregroundStyle(.red)
+          } else if selectedCandidates.contains(where: \.hasCrossSeedSiblings),
+            selectedBytes == 0
+              || selectedCandidates.contains(where: { $0.nonCandidateSiblingCount > 0 })
+          {
+            Text("Shared cross-seed files won't be freed while unselected siblings remain.")
+              .font(.caption2)
+              .foregroundStyle(.orange)
           }
         }
       }

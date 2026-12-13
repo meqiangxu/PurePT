@@ -88,9 +88,11 @@ struct SyntheticTorrentFixture: Sendable {
 }
 
 enum TorrentFixtureBuilder {
-  static func makePrivateMultiFileFixture() -> SyntheticTorrentFixture {
-    let name = "PurePT.Integration.Pack"
-    let rawPasskey = "supersecretptkey123456"
+  static func makePrivateMultiFileFixture(
+    name: String = "PurePT.Integration.Pack",
+    passkey: String = "supersecretptkey123456"
+  ) -> SyntheticTorrentFixture {
+    let rawPasskey = passkey
     let announceURL = "https://tracker.example.invalid/announce.php?passkey=\(rawPasskey)"
     let pieceLength = 16_384
 
