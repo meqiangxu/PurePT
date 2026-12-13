@@ -544,8 +544,10 @@ private struct ServersSettingsTab: View {
               } else {
                 HStack(spacing: 8) {
                   Text(
-                    "Existing Keychain password could not be loaded. Save preserves it unless "
-                      + "cleared."
+                    L10n.string(
+                      "Existing Keychain password could not be loaded. Save preserves it unless "
+                        + "cleared."
+                    )
                   )
                   .font(.caption)
                   .foregroundStyle(.orange)
@@ -609,9 +611,11 @@ private struct ServersSettingsTab: View {
           if !draftProfile.isLocal || !draftProfile.remotePathMappings.isEmpty {
             Section("Remote Path Mappings (Optional)") {
               Text(
-                "Map remote daemon paths (e.g. /volume1/Media) to local SMB/NFS mounts "
-                  + "(e.g. /Volumes/Media) to enable Open in IINA, Default App, and "
-                  + "Reveal in Finder."
+                L10n.string(
+                  "Map remote daemon paths (e.g. /volume1/Media) to local SMB/NFS mounts "
+                    + "(e.g. /Volumes/Media) to enable Open in IINA, Default App, and "
+                    + "Reveal in Finder."
+                )
               )
               .font(.caption)
               .foregroundStyle(.secondary)
@@ -655,8 +659,10 @@ private struct ServersSettingsTab: View {
 
                 if hasInvalidMappingInput {
                   Text(
-                    "Both paths must be absolute POSIX paths starting with / and "
-                      + "cannot contain '..'."
+                    L10n.string(
+                      "Both paths must be absolute POSIX paths starting with / and "
+                        + "cannot contain '..'."
+                    )
                   )
                   .font(.caption2)
                   .foregroundStyle(.orange)
@@ -1993,8 +1999,9 @@ private struct BandwidthSettingsTab: View {
   }
 
   private var turtleModeSection: some View {
-    let description =
+    let description = L10n.string(
       "Temporarily cap global speeds during calls or gaming without pausing active seeding."
+    )
     return Section("Turtle Mode (Alternative Speed Limits)") {
       Toggle(isOn: $altSpeedEnabled) {
         VStack(alignment: .leading, spacing: 2) {
@@ -2134,9 +2141,10 @@ private struct BandwidthSettingsTab: View {
   }
 
   private var disconnectedSection: some View {
-    let message =
+    let message = L10n.string(
       "Connect to a Transmission daemon to view and configure global speed limits and "
-      + "scheduled Turtle Mode."
+        + "scheduled Turtle Mode."
+    )
     return Section("Bandwidth & Turtle Mode") {
       Text(message)
         .font(.callout)
@@ -2489,8 +2497,10 @@ private struct PTSafetySettingsTab: View {
             Text("PT Safe Mode (Recommended)")
               .font(.headline)
             Text(
-              "Automatically sends session-set on connect to disable DHT, PEX, and LPD for "
-                + "full compliance with NexusPHP, Gazelle, and UNIT3D private trackers."
+              L10n.string(
+                "Automatically sends session-set on connect to disable DHT, PEX, and LPD for "
+                  + "full compliance with NexusPHP, Gazelle, and UNIT3D private trackers."
+              )
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -2506,8 +2516,10 @@ private struct PTSafetySettingsTab: View {
             Text("H&R Seeding Guardrails (Recommended)")
               .font(.headline)
             Text(
-              "Master switch for tracking per-torrent seeding time and warning before pausing "
-                + "or removing torrents under default or per-tracker H&R rules."
+              L10n.string(
+                "Master switch for tracking per-torrent seeding time and warning before pausing "
+                  + "or removing torrents under default or per-tracker H&R rules."
+              )
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -2620,8 +2632,10 @@ private struct PTSafetySettingsTab: View {
             VStack(alignment: .leading, spacing: 2) {
               Text("Confirm before pausing H&R-protected torrents")
               Text(
-                "When off, pausing an H&R-protected torrent proceeds immediately with an "
-                  + "amber warning toast."
+                L10n.string(
+                  "When off, pausing an H&R-protected torrent proceeds immediately with an "
+                    + "amber warning toast."
+                )
               )
               .font(.caption)
               .foregroundStyle(.secondary)
@@ -2636,8 +2650,10 @@ private struct PTSafetySettingsTab: View {
         Section("Per-Tracker H&R Overrides") {
           if appState.hitAndRunPolicy.trackerOverrides.isEmpty {
             Text(
-              "No tracker overrides yet. Add a tracker host below to enforce stricter hours "
-                + "(e.g. 120h / 168h) or exempt a no-H&R tracker."
+              L10n.string(
+                "No tracker overrides yet. Add a tracker host below to enforce stricter hours "
+                  + "(e.g. 120h / 168h) or exempt a no-H&R tracker."
+              )
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -2789,8 +2805,10 @@ private struct PTSafetySettingsTab: View {
                 .controlSize(.small)
               } else if overrideHoursChoice == 0 && overrideRatioChoice == 0 {
                 Text(
-                  "Set at least a minimum seeding duration or a target share ratio, or uncheck to "
-                    + "exempt this tracker."
+                  L10n.string(
+                    "Set at least a minimum seeding duration or a target share ratio, "
+                      + "or uncheck to exempt this tracker."
+                  )
                 )
                 .font(.caption2)
                 .foregroundStyle(.orange)
@@ -3273,8 +3291,10 @@ private struct GeneralSettingsTab: View {
             Text("Watch folder for new .torrent files")
               .font(.headline)
             Text(
-              "Automatically detects newly downloaded .torrent files without re-importing "
-                + "existing files in the folder."
+              L10n.string(
+                "Automatically detects newly downloaded .torrent files without re-importing "
+                  + "existing files in the folder."
+              )
             )
             .font(.caption)
             .foregroundStyle(.secondary)

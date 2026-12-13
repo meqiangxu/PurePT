@@ -413,4 +413,686 @@ struct LocalizationAndAccessibilityTests {
     #expect(!tooltip.contains("supersecret99"))
     #expect(tooltip.contains("passkey=REDACTED"))
   }
+
+  @Test("No SwiftUI Text/Label/Button/Toggle/Section string concatenation bypasses")
+  func noSwiftUIStringConcatenationBypasses() throws {
+    let files = try Self.purePTSourceFiles()
+    #expect(!files.isEmpty)
+
+    var violations: [String] = []
+    for fileURL in files {
+      let content = try String(contentsOf: fileURL, encoding: .utf8)
+      let stripped = SwiftLocalizationScanner.stripComments(from: content)
+      let found = SwiftLocalizationScanner.findSwiftUIStringConcatenationBypasses(
+        in: stripped,
+        fileName: fileURL.lastPathComponent
+      )
+      violations.append(contentsOf: found)
+    }
+
+    #expect(
+      violations.isEmpty,
+      Comment(
+        rawValue: "Found SwiftUI localization bypasses:\n\(violations.joined(separator: "\n"))")
+    )
+  }
+
+  @Test("Every static L10n.string and L10n.format key exists in Localizable.xcstrings")
+  func allStaticL10nKeysExistInCatalog() throws {
+    let url = try #require(L10n.catalogURL())
+    let catalog = try StringCatalog.load(from: url)
+    let files = try Self.purePTSourceFiles()
+
+    var extractedKeys: Set<String> = []
+    var missing: [String] = []
+    for fileURL in files {
+      let content = try String(contentsOf: fileURL, encoding: .utf8)
+      let stripped = SwiftLocalizationScanner.stripComments(from: content)
+      let keys = SwiftLocalizationScanner.extractStaticL10nKeys(in: stripped)
+      for key in keys {
+        extractedKeys.insert(key)
+        if catalog.strings[key] == nil {
+          missing.append("\(fileURL.lastPathComponent): \(key)")
+        }
+      }
+    }
+
+    #expect(extractedKeys.count >= 500)
+    #expect(
+      missing.isEmpty,
+      Comment(
+        rawValue: "Missing keys in Localizable.xcstrings:\n\(missing.joined(separator: "\n"))")
+    )
+  }
+
+  @Test("Issue #109 multiline UI keys and newly added UI keys translate in es and zh-Hans")
+  func issue109UIKeysTranslated() throws {
+    let url = try #require(L10n.catalogURL())
+    let catalog = try StringCatalog.load(from: url)
+
+    let keys = [
+      "PT-Safe Privacy Guarantee: Server hosts, IPs, credentials, local paths, "
+        + "torrent names, and tracker URLs are never included.",
+      "Existing Keychain password could not be loaded. Save preserves it unless cleared.",
+      "Map remote daemon paths (e.g. /volume1/Media) to local SMB/NFS mounts "
+        + "(e.g. /Volumes/Media) to enable Open in IINA, Default App, and Reveal in Finder.",
+      "Both paths must be absolute POSIX paths starting with / and cannot contain '..'.",
+      "Automatically sends session-set on connect to disable DHT, PEX, and LPD for "
+        + "full compliance with NexusPHP, Gazelle, and UNIT3D private trackers.",
+      "Master switch for tracking per-torrent seeding time and warning before pausing "
+        + "or removing torrents under default or per-tracker H&R rules.",
+      "When off, pausing an H&R-protected torrent proceeds immediately with an "
+        + "amber warning toast.",
+      "No tracker overrides yet. Add a tracker host below to enforce stricter hours "
+        + "(e.g. 120h / 168h) or exempt a no-H&R tracker.",
+      "Set at least a minimum seeding duration or a target share ratio, or uncheck to "
+        + "exempt this tracker.",
+      "Automatically detects newly downloaded .torrent files without re-importing "
+        + "existing files in the folder.",
+      "Private trackers require DHT, PEX, and LPD disabled to protect passkeys and prevent "
+        + "tracker bans.",
+      "PurePT communicates with transmission-daemon on 127.0.0.1:9091 for 100% "
+        + "tracker whitelist compliance. Run this in Terminal:",
+      "Setup Wizard",
+      "Cumulative across all daemon sessions",
+      "Since last daemon launch",
+      "Temporarily cap global speeds during calls or gaming without pausing active seeding.",
+      "Connect to a Transmission daemon to view and configure global speed limits and "
+        + "scheduled Turtle Mode.",
+    ]
+
+    for key in keys {
+      let en = catalog.localizedString(forKey: key, locale: "en")
+      let es = try #require(catalog.localizedString(forKey: key, locale: "es"))
+      let zh = try #require(catalog.localizedString(forKey: key, locale: "zh-Hans"))
+      #expect(en == key)
+      #expect(!es.isEmpty && es != en)
+      #expect(!zh.isEmpty && zh != en)
+    }
+  }
+
+  @Test("TransmissionRPCClient validation and network errors localize across languages")
+  func rpcErrorsLocalizeAcrossLanguages() async {
+    L10n.withLanguageMode(.english) {
+      do {
+        try TransmissionRPCClient.validateSessionUpdate(SessionUpdate(speedLimitDown: -1))
+        Issue.record("Expected invalidArgument error")
+      } catch let error as TransmissionRPCError {
+        #expect(error == .invalidArgument("Download speed limit cannot be negative."))
+      } catch {
+        Issue.record("Unexpected error: \(error)")
+      }
+    }
+
+    L10n.withLanguageMode(.spanish) {
+      do {
+        try TransmissionRPCClient.validateTorrentBandwidthUpdate(
+          TorrentBandwidthUpdate(downloadLimit: -1)
+        )
+        Issue.record("Expected invalidArgument error")
+      } catch let error as TransmissionRPCError {
+        #expect(
+          error == .invalidArgument("El límite de descarga no puede ser negativo.")
+        )
+      } catch {
+        Issue.record("Unexpected error: \(error)")
+      }
+    }
+
+    L10n.withLanguageMode(.simplifiedChinese) {
+      do {
+        try TransmissionRPCClient.validateTorrentTrackerUpdate(
+          TorrentTrackerUpdate(trackerAdd: [])
+        )
+        Issue.record("Expected invalidArgument error")
+      } catch let error as TransmissionRPCError {
+        #expect(error == .invalidArgument("要添加的 Tracker 列表不能为空。"))
+      } catch {
+        Issue.record("Unexpected error: \(error)")
+      }
+    }
+
+    let timeoutClient = TransmissionRPCClient(
+      profile: ServerProfile(name: "Local", host: "127.0.0.1", port: 9091),
+      transport: LocalizationMockRPCTransport(error: URLError(.timedOut))
+    )
+    await L10n.withLanguageMode(.simplifiedChinese) {
+      do {
+        _ = try await timeoutClient.getSession()
+        Issue.record("Expected networkError")
+      } catch let error as TransmissionRPCError {
+        guard case .networkError(let message) = error else {
+          Issue.record("Expected networkError, got \(error)")
+          return
+        }
+        #expect(message.contains("超时"))
+      } catch {
+        Issue.record("Unexpected error: \(error)")
+      }
+    }
+
+    let offlineClient = TransmissionRPCClient(
+      profile: ServerProfile(name: "Local", host: "127.0.0.1", port: 9091),
+      transport: LocalizationMockRPCTransport(error: URLError(.notConnectedToInternet))
+    )
+    await L10n.withLanguageMode(.spanish) {
+      do {
+        _ = try await offlineClient.getSession()
+        Issue.record("Expected networkError")
+      } catch let error as TransmissionRPCError {
+        #expect(error == .networkError("La red parece estar sin conexión."))
+      } catch {
+        Issue.record("Unexpected error: \(error)")
+      }
+    }
+  }
+
+  @Test("NotificationEventTracker, DaemonManager, and AppState notices localize")
+  @MainActor
+  func runtimeNoticesLocalize() async throws {
+    let failingStat = TrackerStat(
+      id: 1,
+      announce: "https://tracker.example.com/announce",
+      host: "tracker.example.com",
+      lastAnnounceSucceeded: false,
+      lastAnnounceResult: "",
+      hasAnnounced: true
+    )
+    let torrent = Torrent(
+      id: 1,
+      name: "Ubuntu.iso",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 1_000,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 1.0,
+      uploadedEver: 1_000,
+      downloadedEver: 1_000,
+      eta: -1,
+      error: 2,
+      errorString: "",
+      downloadDir: "/tmp",
+      addedDate: 1_700_000_000,
+      trackerStats: [failingStat],
+      files: [],
+      fileStats: [],
+      labels: []
+    )
+
+    let esTrackerMsg = L10n.withLanguageMode(.spanish) {
+      NotificationEventTracker.trackerErrorMessage(for: torrent)
+    }
+    #expect(esTrackerMsg == "Falló el anuncio al tracker (tracker.example.com)")
+
+    let zhTrackerMsg = L10n.withLanguageMode(.simplifiedChinese) {
+      NotificationEventTracker.trackerErrorMessage(for: torrent)
+    }
+    #expect(zhTrackerMsg == "Tracker 汇报失败（tracker.example.com）")
+
+    let brewKey = "Homebrew (brew) was not found in /opt/homebrew/bin or /usr/local/bin."
+    let zhBrewMsg = L10n.withLanguageMode(.simplifiedChinese) { L10n.string(brewKey) }
+    #expect(zhBrewMsg == "未在 /opt/homebrew/bin 或 /usr/local/bin 中找到 Homebrew (brew)。")
+    let esBrewMsg = L10n.withLanguageMode(.spanish) { L10n.string(brewKey) }
+    #expect(
+      esBrewMsg == "No se encontró Homebrew (brew) en /opt/homebrew/bin ni en /usr/local/bin.")
+
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue109-l10n")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: LocalizationMockRPCTransport(error: nil),
+      userDefaults: defaults,
+      autoStartPolling: false,
+      credentialStore: FailingDeleteCredentialStore()
+    )
+
+    L10n.withLanguageMode(.simplifiedChinese) {
+      _ = appState.clearStoredPassword(for: profile.id)
+    }
+    #expect(appState.actionNotice?.message.hasPrefix("无法从钥匙串清除 RPC 密码：") == true)
+
+    let secondTorrent = Torrent(
+      id: 2,
+      name: "Debian.iso",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 1_000,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 1.0,
+      uploadedEver: 1_000,
+      downloadedEver: 1_000,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/tmp",
+      addedDate: 1_700_000_000,
+      trackerStats: [],
+      files: [],
+      fileStats: [],
+      labels: []
+    )
+
+    await L10n.withLanguageMode(.simplifiedChinese) {
+      await appState.addLabels(["4K"], to: [torrent])
+    }
+    #expect(appState.actionNotice?.message == "已为 Ubuntu.iso 添加标签 4K")
+
+    await L10n.withLanguageMode(.spanish) {
+      await appState.addLabels(["4K"], to: [torrent, secondTorrent])
+    }
+    #expect(appState.actionNotice?.message == "Se agregó la etiqueta 4K a 2 torrents")
+
+    let labeledTorrent = Torrent(
+      id: 1,
+      name: "Ubuntu.iso",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 1_000,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 1.0,
+      uploadedEver: 1_000,
+      downloadedEver: 1_000,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/tmp",
+      addedDate: 1_700_000_000,
+      trackerStats: [],
+      files: [],
+      fileStats: [],
+      labels: ["4K"]
+    )
+    await L10n.withLanguageMode(.simplifiedChinese) {
+      await appState.removeLabel("4K", from: [labeledTorrent])
+    }
+    #expect(appState.actionNotice?.message == "已从 Ubuntu.iso 移除标签 4K")
+  }
+
+  private static func purePTSourceFiles() throws -> [URL] {
+    let sourcesDir = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("Sources/PurePT")
+    let enumerator = FileManager.default.enumerator(
+      at: sourcesDir,
+      includingPropertiesForKeys: [.isRegularFileKey],
+      options: [.skipsHiddenFiles]
+    )
+    var files: [URL] = []
+    while let url = enumerator?.nextObject() as? URL {
+      if url.pathExtension == "swift" {
+        files.append(url)
+      }
+    }
+    return files.sorted { $0.path < $1.path }
+  }
+}
+
+private struct FailingDeleteCredentialStore: CredentialStoring {
+  func loadPassword(for profileID: UUID) throws -> String? { nil }
+  func savePassword(_ password: String, for profileID: UUID) throws {}
+  func deletePassword(for profileID: UUID) throws {
+    throw KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+  }
+}
+
+private final class LocalizationMockRPCTransport: RPCTransport, @unchecked Sendable {
+  private let error: Error?
+
+  init(error: Error?) {
+    self.error = error
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    if let error {
+      throw error
+    }
+    guard
+      let url = request.url ?? URL(string: "http://127.0.0.1:9091/transmission/rpc"),
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: 200,
+        httpVersion: "HTTP/1.1",
+        headerFields: nil
+      )
+    else {
+      throw URLError(.badServerResponse)
+    }
+    let data = Data(#"{"result":"success","arguments":{}}"#.utf8)
+    return (data, response)
+  }
+}
+
+private enum SwiftLocalizationScanner {
+  static func stripComments(from source: String) -> String {
+    let chars = Array(source)
+    var result: [Character] = []
+    result.reserveCapacity(chars.count)
+
+    var i = 0
+    var inString = false
+    var escaped = false
+
+    while i < chars.count {
+      let c = chars[i]
+      if inString {
+        result.append(c)
+        if escaped {
+          escaped = false
+        } else if c == "\\" {
+          escaped = true
+        } else if c == "\"" {
+          inString = false
+        }
+        i += 1
+        continue
+      }
+
+      if c == "\"" {
+        inString = true
+        result.append(c)
+        i += 1
+        continue
+      }
+
+      if c == "/", i + 1 < chars.count {
+        if chars[i + 1] == "/" {
+          i += 2
+          while i < chars.count, chars[i] != "\n" {
+            i += 1
+          }
+          continue
+        }
+        if chars[i + 1] == "*" {
+          i += 2
+          var depth = 1
+          while i < chars.count, depth > 0 {
+            if chars[i] == "/", i + 1 < chars.count, chars[i + 1] == "*" {
+              depth += 1
+              i += 2
+            } else if chars[i] == "*", i + 1 < chars.count, chars[i + 1] == "/" {
+              depth -= 1
+              i += 2
+            } else {
+              if chars[i] == "\n" {
+                result.append("\n")
+              }
+              i += 1
+            }
+          }
+          continue
+        }
+      }
+
+      result.append(c)
+      i += 1
+    }
+
+    return String(result)
+  }
+
+  static func findSwiftUIStringConcatenationBypasses(
+    in source: String,
+    fileName: String
+  ) -> [String] {
+    let targets = ["Text(", "Label(", "Button(", "Toggle(", "Section("]
+    let chars = Array(source)
+    var violations: [String] = []
+    var i = 0
+    var inString = false
+    var escaped = false
+
+    while i < chars.count {
+      let c = chars[i]
+      if inString {
+        if escaped {
+          escaped = false
+        } else if c == "\\" {
+          escaped = true
+        } else if c == "\"" {
+          inString = false
+        }
+        i += 1
+        continue
+      }
+
+      if c == "\"" {
+        inString = true
+        i += 1
+        continue
+      }
+
+      var matchedTarget: String?
+      for target in targets {
+        let targetChars = Array(target)
+        if i + targetChars.count <= chars.count,
+          Array(chars[i..<(i + targetChars.count)]) == targetChars
+        {
+          if i == 0 || (!chars[i - 1].isLetter && !chars[i - 1].isNumber && chars[i - 1] != "_") {
+            matchedTarget = target
+            break
+          }
+        }
+      }
+
+      if let target = matchedTarget {
+        let argStart = i + target.count
+        if let firstArg = extractFirstArgument(chars: chars, from: argStart) {
+          if isPureStringLiteralConcatenation(firstArg) {
+            let line = source[..<source.index(source.startIndex, offsetBy: i)]
+              .reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+            violations.append("\(fileName):\(line) \(target)...)")
+          }
+        }
+        i = argStart
+        continue
+      }
+
+      i += 1
+    }
+
+    return violations
+  }
+
+  static func extractStaticL10nKeys(in source: String) -> [String] {
+    let targets = ["L10n.string(", "L10n.format("]
+    let chars = Array(source)
+    var keys: [String] = []
+    var i = 0
+    var inString = false
+    var escaped = false
+
+    while i < chars.count {
+      let c = chars[i]
+      if inString {
+        if escaped {
+          escaped = false
+        } else if c == "\\" {
+          escaped = true
+        } else if c == "\"" {
+          inString = false
+        }
+        i += 1
+        continue
+      }
+
+      if c == "\"" {
+        inString = true
+        i += 1
+        continue
+      }
+
+      var matchedTarget: String?
+      for target in targets {
+        let targetChars = Array(target)
+        if i + targetChars.count <= chars.count,
+          Array(chars[i..<(i + targetChars.count)]) == targetChars
+        {
+          matchedTarget = target
+          break
+        }
+      }
+
+      if let target = matchedTarget {
+        let argStart = i + target.count
+        if let firstArg = extractFirstArgument(chars: chars, from: argStart),
+          let decoded = decodeStaticStringExpression(firstArg)
+        {
+          keys.append(decoded)
+        }
+        i = argStart
+        continue
+      }
+
+      i += 1
+    }
+
+    return keys
+  }
+
+  private static func extractFirstArgument(chars: [Character], from start: Int) -> String? {
+    var i = start
+    var parenDepth = 0
+    var bracketDepth = 0
+    var braceDepth = 0
+    var inString = false
+    var escaped = false
+    var collected: [Character] = []
+
+    while i < chars.count {
+      let c = chars[i]
+      if inString {
+        collected.append(c)
+        if escaped {
+          escaped = false
+        } else if c == "\\" {
+          escaped = true
+        } else if c == "\"" {
+          inString = false
+        }
+        i += 1
+        continue
+      }
+
+      if c == "\"" {
+        inString = true
+        collected.append(c)
+        i += 1
+        continue
+      }
+
+      if c == "(" {
+        parenDepth += 1
+      } else if c == ")" {
+        if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
+          return String(collected).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        parenDepth -= 1
+      } else if c == "[" {
+        bracketDepth += 1
+      } else if c == "]" {
+        bracketDepth -= 1
+      } else if c == "{" {
+        braceDepth += 1
+      } else if c == "}" {
+        braceDepth -= 1
+      } else if c == "," && parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
+        return String(collected).trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+
+      collected.append(c)
+      i += 1
+    }
+
+    return nil
+  }
+
+  private static func isPureStringLiteralConcatenation(_ expr: String) -> Bool {
+    guard let parts = parseStringLiteralConcatenationParts(expr) else {
+      return false
+    }
+    return parts.count >= 2
+  }
+
+  private static func decodeStaticStringExpression(_ expr: String) -> String? {
+    guard let parts = parseStringLiteralConcatenationParts(expr), !parts.isEmpty else {
+      return nil
+    }
+    return parts.joined()
+  }
+
+  private static func parseStringLiteralConcatenationParts(_ expr: String) -> [String]? {
+    let chars = Array(expr.trimmingCharacters(in: .whitespacesAndNewlines))
+    var i = 0
+    var parts: [String] = []
+
+    while i < chars.count {
+      while i < chars.count, chars[i].isWhitespace {
+        i += 1
+      }
+      guard i < chars.count, chars[i] == "\"" else {
+        return nil
+      }
+      // Exclude multiline string literals """..."""
+      if i + 2 < chars.count, chars[i + 1] == "\"", chars[i + 2] == "\"" {
+        return nil
+      }
+      i += 1
+      var current: [Character] = []
+      var closed = false
+      while i < chars.count {
+        let c = chars[i]
+        if c == "\\" {
+          guard i + 1 < chars.count else { return nil }
+          let next = chars[i + 1]
+          if next == "(" {
+            return nil
+          }
+          switch next {
+          case "\"": current.append("\"")
+          case "\\": current.append("\\")
+          case "n": current.append("\n")
+          case "r": current.append("\r")
+          case "t": current.append("\t")
+          default:
+            return nil
+          }
+          i += 2
+          continue
+        }
+        if c == "\"" {
+          closed = true
+          i += 1
+          break
+        }
+        current.append(c)
+        i += 1
+      }
+      guard closed else { return nil }
+      parts.append(String(current))
+
+      while i < chars.count, chars[i].isWhitespace {
+        i += 1
+      }
+      if i == chars.count {
+        break
+      }
+      guard chars[i] == "+" else {
+        return nil
+      }
+      i += 1
+    }
+
+    return parts
+  }
 }

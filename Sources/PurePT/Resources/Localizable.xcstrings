@@ -29486,6 +29486,1386 @@
           }
         }
       }
+    },
+    "Setup Wizard": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Setup Wizard"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Asistente de configuración"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置向导"
+          }
+        }
+      }
+    },
+    "Cumulative across all daemon sessions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cumulative across all daemon sessions"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acumulado de todas las sesiones del daemon"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有后台服务会话的累计数据"
+          }
+        }
+      }
+    },
+    "Since last daemon launch": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Since last daemon launch"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desde el último inicio del daemon"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自上次后台服务启动以来"
+          }
+        }
+      }
+    },
+    "Temporarily cap global speeds during calls or gaming without pausing active seeding.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Temporarily cap global speeds during calls or gaming without pausing active seeding."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limita temporalmente las velocidades globales durante llamadas o juegos sin pausar la siembra activa."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在通话或游戏期间临时限制全局速度，无需暂停正在进行的做种。"
+          }
+        }
+      }
+    },
+    "Connect to a Transmission daemon to view and configure global speed limits and scheduled Turtle Mode.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to a Transmission daemon to view and configure global speed limits and scheduled Turtle Mode."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conéctate a un daemon de Transmission para ver y configurar los límites de velocidad globales y el Modo Tortuga programado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接到 Transmission 后台服务以查看和配置全局限速及定时乌龟模式。"
+          }
+        }
+      }
+    },
+    "Could not clear RPC password from Keychain: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not clear RPC password from Keychain: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo borrar la contraseña RPC del Llavero: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法从钥匙串清除 RPC 密码：%@"
+          }
+        }
+      }
+    },
+    "Added label %@ to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added label %@ to %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se agregó la etiqueta %@ a %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已为 %2$@ 添加标签 %1$@"
+          }
+        }
+      }
+    },
+    "Added label %@ to %lld torrents": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added label %@ to %lld torrents"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se agregó la etiqueta %@ a %lld torrents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已为 %2$lld 个种子添加标签 %1$@"
+          }
+        }
+      }
+    },
+    "Removed label %@ from %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed label %@ from %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se quitó la etiqueta %@ de %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从 %2$@ 移除标签 %1$@"
+          }
+        }
+      }
+    },
+    "Removed label %@ from %lld torrents": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed label %@ from %lld torrents"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se quitó la etiqueta %@ de %lld torrents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从 %2$lld 个种子移除标签 %1$@"
+          }
+        }
+      }
+    },
+    "Homebrew (brew) was not found in /opt/homebrew/bin or /usr/local/bin.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew (brew) was not found in /opt/homebrew/bin or /usr/local/bin."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se encontró Homebrew (brew) en /opt/homebrew/bin ni en /usr/local/bin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在 /opt/homebrew/bin 或 /usr/local/bin 中找到 Homebrew (brew)。"
+          }
+        }
+      }
+    },
+    "Download speed limit cannot be negative.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download speed limit cannot be negative."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de velocidad de descarga no puede ser negativo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载速度限制不能为负数。"
+          }
+        }
+      }
+    },
+    "Enabled download speed limit must be at least 1 KB/s.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled download speed limit must be at least 1 KB/s."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de velocidad de descarga habilitado debe ser de al menos 1 KB/s."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用的下载速度限制必须至少为 1 KB/s。"
+          }
+        }
+      }
+    },
+    "Upload speed limit cannot be negative.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload speed limit cannot be negative."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de velocidad de subida no puede ser negativo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传速度限制不能为负数。"
+          }
+        }
+      }
+    },
+    "Enabled upload speed limit must be at least 1 KB/s.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled upload speed limit must be at least 1 KB/s."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de velocidad de subida habilitado debe ser de al menos 1 KB/s."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用的上传速度限制必须至少为 1 KB/s。"
+          }
+        }
+      }
+    },
+    "Alt-speed download limit cannot be negative.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alt-speed download limit cannot be negative."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de descarga alternativa no puede ser negativo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备用下载速度限制不能为负数。"
+          }
+        }
+      }
+    },
+    "Alt-speed download limit must be at least 1 KB/s.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alt-speed download limit must be at least 1 KB/s."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de descarga alternativa debe ser de al menos 1 KB/s."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备用下载速度限制必须至少为 1 KB/s。"
+          }
+        }
+      }
+    },
+    "Alt-speed upload limit cannot be negative.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alt-speed upload limit cannot be negative."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de subida alternativa no puede ser negativo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备用上传速度限制不能为负数。"
+          }
+        }
+      }
+    },
+    "Alt-speed upload limit must be at least 1 KB/s.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alt-speed upload limit must be at least 1 KB/s."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de subida alternativa debe ser de al menos 1 KB/s."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备用上传速度限制必须至少为 1 KB/s。"
+          }
+        }
+      }
+    },
+    "Alt-speed start time must be between 0 and 1439 minutes.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alt-speed start time must be between 0 and 1439 minutes."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La hora de inicio de velocidad alternativa debe estar entre 0 y 1439 minutos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备用速度开始时间必须在 0 到 1439 分钟之间。"
+          }
+        }
+      }
+    },
+    "Alt-speed end time must be between 0 and 1439 minutes.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alt-speed end time must be between 0 and 1439 minutes."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La hora de fin de velocidad alternativa debe estar entre 0 y 1439 minutos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备用速度结束时间必须在 0 到 1439 分钟之间。"
+          }
+        }
+      }
+    },
+    "Alt-speed schedule day bitmask must be between 0 and %lld.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alt-speed schedule day bitmask must be between 0 and %lld."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La máscara de bits de días programados debe estar entre 0 y %lld."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备用速度计划日期位掩码必须在 0 到 %lld 之间。"
+          }
+        }
+      }
+    },
+    "Select at least one active day when scheduled Turtle Mode is enabled.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select at least one active day when scheduled Turtle Mode is enabled."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selecciona al menos un día activo cuando el Modo Tortuga programado esté habilitado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用定时乌龟模式时，请至少选择一个有效日。"
+          }
+        }
+      }
+    },
+    "Download directory path cannot contain control or newline characters.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download directory path cannot contain control or newline characters."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La ruta del directorio de descarga no puede contener caracteres de control ni saltos de línea."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载目录路径不能包含控制字符或换行符。"
+          }
+        }
+      }
+    },
+    "Download directory cannot be empty.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download directory cannot be empty."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El directorio de descarga no puede estar vacío."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载目录不能为空。"
+          }
+        }
+      }
+    },
+    "Incomplete directory path cannot contain control or newline characters.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incomplete directory path cannot contain control or newline characters."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La ruta del directorio incompleto no puede contener caracteres de control ni saltos de línea."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未完成目录路径不能包含控制字符或换行符。"
+          }
+        }
+      }
+    },
+    "Incomplete directory cannot be empty when incomplete folder is enabled.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incomplete directory cannot be empty when incomplete folder is enabled."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El directorio incompleto no puede estar vacío cuando la carpeta de incompletos está habilitada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用未完成文件夹时，未完成目录不能为空。"
+          }
+        }
+      }
+    },
+    "Peer port must be between 1 and 65535.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Peer port must be between 1 and 65535."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El puerto de pares debe estar entre 1 y 65535."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Peer 端口必须在 1 到 65535 之间。"
+          }
+        }
+      }
+    },
+    "Global peer limit must be between 1 and 65535.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Global peer limit must be between 1 and 65535."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite global de pares debe estar entre 1 y 65535."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全局 Peer 限制必须在 1 到 65535 之间。"
+          }
+        }
+      }
+    },
+    "Per-torrent peer limit must be between 1 and 65535.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-torrent peer limit must be between 1 and 65535."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de pares por torrent debe estar entre 1 y 65535."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单种子 Peer 限制必须在 1 到 65535 之间。"
+          }
+        }
+      }
+    },
+    "Download queue size must be between 0 and 10000.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download queue size must be between 0 and 10000."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El tamaño de la cola de descargas debe estar entre 0 y 10000."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载队列大小必须在 0 到 10000 之间。"
+          }
+        }
+      }
+    },
+    "Enabled download queue size must be at least 1.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled download queue size must be at least 1."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El tamaño de la cola de descargas habilitada debe ser de al menos 1."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用的下载队列大小必须至少为 1。"
+          }
+        }
+      }
+    },
+    "Seed queue size must be between 0 and 10000.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seed queue size must be between 0 and 10000."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El tamaño de la cola de siembra debe estar entre 0 y 10000."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做种队列大小必须在 0 到 10000 之间。"
+          }
+        }
+      }
+    },
+    "Enabled seed queue size must be at least 1.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled seed queue size must be at least 1."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El tamaño de la cola de siembra habilitada debe ser de al menos 1."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用的做种队列大小必须至少为 1。"
+          }
+        }
+      }
+    },
+    "Disk cache size must be between 0 and 4096 MB.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disk cache size must be between 0 and 4096 MB."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El tamaño de la caché de disco debe estar entre 0 y 4096 MB."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁盘缓存大小必须在 0 到 4096 MB 之间。"
+          }
+        }
+      }
+    },
+    "Path cannot be empty.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Path cannot be empty."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La ruta no puede estar vacía."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "路径不能为空。"
+          }
+        }
+      }
+    },
+    "File indices cannot be empty.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File indices cannot be empty."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los índices de archivo no pueden estar vacíos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件索引不能为空。"
+          }
+        }
+      }
+    },
+    "Seed ratio limit must be a non-negative finite number.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seed ratio limit must be a non-negative finite number."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de ratio de siembra debe ser un número finito no negativo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做种分享率限制必须是非负有限数字。"
+          }
+        }
+      }
+    },
+    "Seed idle limit must be at least 1 minute.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seed idle limit must be at least 1 minute."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de inactividad de siembra debe ser de al menos 1 minuto."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做种空闲时间限制必须至少为 1 分钟。"
+          }
+        }
+      }
+    },
+    "Torrent IDs cannot be empty.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Torrent IDs cannot be empty."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los ID de torrent no pueden estar vacíos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "种子 ID 不能为空。"
+          }
+        }
+      }
+    },
+    "Download limit cannot be negative.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download limit cannot be negative."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de descarga no puede ser negativo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载限制不能为负数。"
+          }
+        }
+      }
+    },
+    "Upload limit cannot be negative.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload limit cannot be negative."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de subida no puede ser negativo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传限制不能为负数。"
+          }
+        }
+      }
+    },
+    "Enabled download limit must be at least 1 KB/s.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled download limit must be at least 1 KB/s."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de descarga habilitado debe ser de al menos 1 KB/s."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用的下载限制必须至少为 1 KB/s。"
+          }
+        }
+      }
+    },
+    "Enabled upload limit must be at least 1 KB/s.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled upload limit must be at least 1 KB/s."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El límite de subida habilitado debe ser de al menos 1 KB/s."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用的上传限制必须至少为 1 KB/s。"
+          }
+        }
+      }
+    },
+    "Tracker add list cannot be empty.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tracker add list cannot be empty."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La lista de trackers para agregar no puede estar vacía."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要添加的 Tracker 列表不能为空。"
+          }
+        }
+      }
+    },
+    "Tracker remove IDs cannot be empty.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tracker remove IDs cannot be empty."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los ID de tracker para eliminar no pueden estar vacíos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要移除的 Tracker ID 不能为空。"
+          }
+        }
+      }
+    },
+    "Tracker IDs cannot be negative.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tracker IDs cannot be negative."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los ID de tracker no pueden ser negativos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tracker ID 不能为负数。"
+          }
+        }
+      }
+    },
+    "Tracker replace list cannot be empty.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tracker replace list cannot be empty."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La lista de trackers para reemplazar no puede estar vacía."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要替换的 Tracker 列表不能为空。"
+          }
+        }
+      }
+    },
+    "File indices cannot be negative.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File indices cannot be negative."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los índices de archivo no pueden ser negativos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件索引不能为负数。"
+          }
+        }
+      }
+    },
+    "Label cannot be empty.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Label cannot be empty."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La etiqueta no puede estar vacía."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标签不能为空。"
+          }
+        }
+      }
+    },
+    "Labels cannot contain commas.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Labels cannot contain commas."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las etiquetas no pueden contener comas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标签不能包含逗号。"
+          }
+        }
+      }
+    },
+    "Received non-HTTP response from %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Received non-HTTP response from %@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se recibió una respuesta no HTTP de %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收到来自 %@ 的非 HTTP 响应。"
+          }
+        }
+      }
+    },
+    "Missing arguments payload in %@ response.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing arguments payload in %@ response."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falta la carga útil de argumentos en la respuesta de %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 响应中缺少 arguments 参数负载。"
+          }
+        }
+      }
+    },
+    "Session handshake failed after retries.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Session handshake failed after retries."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El protocolo de enlace de sesión falló después de los reintentos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试后会话握手仍然失败。"
+          }
+        }
+      }
+    },
+    "RPC request did not complete.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RPC request did not complete."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La solicitud RPC no se completó."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RPC 请求未能完成。"
+          }
+        }
+      }
+    },
+    "Cannot connect to %@. Make sure transmission-daemon is running.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot connect to %@. Make sure transmission-daemon is running."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede conectar a %@. Asegúrate de que transmission-daemon esté en ejecución."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接到 %@。请确保 transmission-daemon 正在运行。"
+          }
+        }
+      }
+    },
+    "Connection to %@ timed out.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection to %@ timed out."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se agotó el tiempo de conexión con %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接到 %@ 超时。"
+          }
+        }
+      }
+    },
+    "Connection to %@ was lost.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection to %@ was lost."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se perdió la conexión con %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与 %@ 的连接已断开。"
+          }
+        }
+      }
+    },
+    "Network appears to be offline.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Network appears to be offline."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La red parece estar sin conexión."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网络似乎已离线。"
+          }
+        }
+      }
+    },
+    "Expected torrent-added or torrent-duplicate in torrent-add response.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expected torrent-added or torrent-duplicate in torrent-add response."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se esperaba torrent-added o torrent-duplicate en la respuesta de torrent-add."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "torrent-add 响应中应包含 torrent-added 或 torrent-duplicate。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

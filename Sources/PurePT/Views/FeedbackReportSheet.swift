@@ -136,8 +136,10 @@ struct FeedbackReportSheet: View {
         .accessibilityHidden(true)
 
       Text(
-        "PT-Safe Privacy Guarantee: Server hosts, IPs, credentials, local paths, "
-          + "torrent names, and tracker URLs are never included."
+        L10n.string(
+          "PT-Safe Privacy Guarantee: Server hosts, IPs, credentials, local paths, "
+            + "torrent names, and tracker URLs are never included."
+        )
       )
       .font(.caption)
       .foregroundStyle(.secondary)

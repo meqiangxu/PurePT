@@ -3489,7 +3489,10 @@ final class AppState {
         "Failed to delete RPC credential from Keychain: \(errorDesc, privacy: .public)"
       )
       showNotice(
-        "Could not clear RPC password from Keychain: \(error.localizedDescription)",
+        L10n.format(
+          "Could not clear RPC password from Keychain: %@",
+          SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+        ),
         style: .error
       )
       status = .failed(errorDesc)
@@ -4579,8 +4582,8 @@ final class AppState {
     let labelSummary = normalized.joined(separator: ", ")
     let successMessage =
       uniqueTargets.count == 1
-      ? "Added label \(labelSummary) to \(uniqueTargets[0].name)"
-      : "Added label \(labelSummary) to \(uniqueTargets.count) torrents"
+      ? L10n.format("Added label %@ to %@", labelSummary, uniqueTargets[0].name)
+      : L10n.format("Added label %@ to %lld torrents", labelSummary, uniqueTargets.count)
     await applyGroupedLabelUpdates(updates, successMessage: successMessage)
   }
 
@@ -4597,8 +4600,8 @@ final class AppState {
 
     let successMessage =
       uniqueTargets.count == 1
-      ? "Removed label \(normalized) from \(uniqueTargets[0].name)"
-      : "Removed label \(normalized) from \(uniqueTargets.count) torrents"
+      ? L10n.format("Removed label %@ from %@", normalized, uniqueTargets[0].name)
+      : L10n.format("Removed label %@ from %lld torrents", normalized, uniqueTargets.count)
     await applyGroupedLabelUpdates(updates, successMessage: successMessage)
   }
 
