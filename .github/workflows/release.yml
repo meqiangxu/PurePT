@@ -170,24 +170,57 @@ jobs:
           security list-keychains -d user -s "${keychain_path}" ${existing_keychains[@]+"${existing_keychains[@]}"}
           echo "SIGNING_CONFIGURED=true" >>"${GITHUB_ENV}"
 
+      - name: Configure Sparkle EdDSA signing (optional)
+        env:
+          SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY }}
+          SPARKLE_EDDSA_PUBLIC_KEY_SECRET: ${{ secrets.SPARKLE_EDDSA_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SPARKLE_EDDSA_PRIVATE_KEY}" ]]; then
+            echo "Sparkle EdDSA private key not configured; building with GitHub Releases fallback."
+            {
+              echo "SPARKLE_SIGNING_CONFIGURED=false"
+              echo "SPARKLE_EDDSA_PUBLIC_KEY="
+            } >>"${GITHUB_ENV}"
+            exit 0
+          fi
+
+          derived_pub="$(./Scripts/generate_appcast.sh --print-public-key)"
+          if [[ -n "${SPARKLE_EDDSA_PUBLIC_KEY_SECRET}" \
+            && "${SPARKLE_EDDSA_PUBLIC_KEY_SECRET}" != "${derived_pub}" ]]; then
+            echo "Error: SPARKLE_EDDSA_PUBLIC_KEY secret does not match SPARKLE_EDDSA_PRIVATE_KEY." >&2
+            exit 1
+          fi
+
+          {
+            echo "SPARKLE_SIGNING_CONFIGURED=true"
+            echo "SPARKLE_EDDSA_PUBLIC_KEY=${derived_pub}"
+          } >>"${GITHUB_ENV}"
+
       - name: Build and sign PurePT.app
         env:
           SIGN_IDENTITY_SECRET: ${{ secrets.DEVELOPER_ID_APPLICATION }}
         run: |
           set -euo pipefail
-          sign_args=()
+          bundle_args=()
           if [[ "${SIGNING_CONFIGURED:-false}" == "true" ]]; then
-            sign_args=(--sign-identity "${SIGN_IDENTITY_SECRET}")
+            bundle_args+=(--sign-identity "${SIGN_IDENTITY_SECRET}")
           fi
+          if [[ -n "${SPARKLE_EDDSA_PUBLIC_KEY:-}" ]]; then
+            bundle_args+=(--sparkle-public-ed-key "${SPARKLE_EDDSA_PUBLIC_KEY}")
+          fi
+          feed_url="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml"
           ./Scripts/bundle_app.sh \
             --version "${VERSION}" \
             --build "${BUILD_NUMBER}" \
             --arch "${ARCH}" \
             --output "dist/PurePT.app" \
-            ${sign_args[@]+"${sign_args[@]}"}
+            --require-sparkle \
+            --sparkle-feed-url "${feed_url}" \
+            ${bundle_args[@]+"${bundle_args[@]}"}
 
       - name: Smoke test signed PurePT.app
-        run: ./Scripts/smoke_test_app.sh dist/PurePT.app
+        run: ./Scripts/smoke_test_app.sh --require-sparkle dist/PurePT.app
 
       - name: Package DMG, ZIP, and SHA256SUMS
         env:
@@ -217,6 +250,19 @@ jobs:
           cd dist
           shasum -a 256 -c SHA256SUMS.txt
 
+      - name: Generate Sparkle appcast.xml (optional)
+        if: env.SPARKLE_SIGNING_CONFIGURED == 'true'
+        env:
+          SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY }}
+        run: |
+          ./Scripts/generate_appcast.sh \
+            --archive "dist/PurePT-${VERSION}-macOS.zip" \
+            --version "${VERSION}" \
+            --build "${BUILD_NUMBER}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --output "dist/appcast.xml" \
+            --require-signing
+
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -225,6 +271,14 @@ jobs:
             dist/PurePT-${{ env.VERSION }}.dmg
             dist/PurePT-${{ env.VERSION }}-macOS.zip
             dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Upload Sparkle appcast artifact (optional)
+        if: env.SPARKLE_SIGNING_CONFIGURED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PurePT-${{ env.VERSION }}-appcast
+          path: dist/appcast.xml
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -237,10 +291,14 @@ jobs:
           dmg_file="dist/PurePT-${VERSION}.dmg"
           zip_file="dist/PurePT-${VERSION}-macOS.zip"
           sums_file="dist/SHA256SUMS.txt"
+          release_files=("${dmg_file}" "${zip_file}" "${sums_file}")
+          if [[ -f "dist/appcast.xml" ]]; then
+            release_files+=("dist/appcast.xml")
+          fi
 
           if gh release view "${tag_name}" >/dev/null 2>&1; then
             gh release upload "${tag_name}" \
-              "${dmg_file}" "${zip_file}" "${sums_file}" \
+              ${release_files[@]+"${release_files[@]}"} \
               --clobber
             is_draft="$(gh release view "${tag_name}" --json isDraft --jq '.isDraft')"
             if [[ "${is_draft}" == "true" ]]; then
@@ -255,7 +313,7 @@ jobs:
               prerelease_flag=(--prerelease)
             fi
             gh release create "${tag_name}" \
-              "${dmg_file}" "${zip_file}" "${sums_file}" \
+              ${release_files[@]+"${release_files[@]}"} \
               --title "PurePT v${VERSION}" \
               --target "${GITHUB_SHA}" \
               --generate-notes \

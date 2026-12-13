@@ -10,6 +10,7 @@
 #   --launch-seconds <sec>  Seconds to wait before SIGTERM (default: 3)
 #   --skip-launch           Run static bundle & codesign checks only
 #   --require-appintents    Require Contents/Resources/Metadata.appintents
+#   --require-sparkle       Require embedded Sparkle.framework & metadata
 #   -h, --help              Show this help message
 
 set -euo pipefail
@@ -42,6 +43,7 @@ Options:
   --launch-seconds <sec>  Stability window in seconds (default: 3)
   --skip-launch           Run static bundle and signature checks only
   --require-appintents    Require Contents/Resources/Metadata.appintents
+  --require-sparkle       Require embedded Sparkle.framework & metadata
   -h, --help              Show this help message
 EOF
 }
@@ -163,6 +165,84 @@ validate_info_plist() {
     "application/x-bittorrent"
   assert_plist_contains "${plist_path}" ":CFBundleLocalizations" "en"
   assert_plist_contains "${plist_path}" ":CFBundleLocalizations" "zh-Hans"
+
+  local feed_url
+  feed_url="$(plist_print "${plist_path}" ":SUFeedURL")"
+  local feed_pattern='^https://[^/:@[:space:]?#]+(:443)?(/.*)?$'
+  if [[ ! "${feed_url}" =~ ${feed_pattern} ]]; then
+    err "Info.plist :SUFeedURL must be https:// (got '${feed_url}')."
+    return 1
+  fi
+  assert_plist_equals "${plist_path}" ":SUEnableAutomaticChecks" "true"
+  assert_plist_equals "${plist_path}" ":SUScheduledCheckInterval" "86400"
+
+  if plist_print "${plist_path}" ":SUPublicEDKey" >/dev/null 2>&1; then
+    local pub_key
+    pub_key="$(plist_print "${plist_path}" ":SUPublicEDKey")"
+    local b64_pattern='^[A-Za-z0-9+/]+=*$'
+    if [[ ! "${pub_key}" =~ ${b64_pattern} ]]; then
+      err "Info.plist :SUPublicEDKey is not valid base64."
+      return 1
+    fi
+    local decoded_len
+    decoded_len="$(
+      printf '%s' "${pub_key}" | base64 --decode 2>/dev/null | wc -c | tr -d ' '
+    )"
+    if [[ "${decoded_len}" -ne 32 ]]; then
+      err "Info.plist :SUPublicEDKey must decode to 32 bytes" \
+        "(got ${decoded_len})."
+      return 1
+    fi
+  fi
+}
+
+validate_sparkle_framework() {
+  local app_path="$1"
+  local require_sparkle="${2:-0}"
+  local app_exec="${app_path}/Contents/MacOS/PurePT"
+  local sparkle_fw="${app_path}/Contents/Frameworks/Sparkle.framework"
+
+  local links_sparkle=0
+  if otool -L "${app_exec}" 2>/dev/null | grep -q 'Sparkle\.framework'; then
+    links_sparkle=1
+  fi
+
+  if [[ "${require_sparkle}" -eq 1 || "${links_sparkle}" -eq 1 ]]; then
+    if [[ ! -d "${sparkle_fw}" ]]; then
+      err "Missing embedded Sparkle.framework: ${sparkle_fw}"
+      return 1
+    fi
+  fi
+
+  if [[ -d "${sparkle_fw}" || "${links_sparkle}" -eq 1 ]]; then
+    echo "==> Validating embedded Sparkle.framework and rpaths..."
+    if [[ ! -e "${sparkle_fw}/Sparkle" ]]; then
+      err "Embedded Sparkle.framework missing binary:" \
+        "${sparkle_fw}/Sparkle"
+      return 1
+    fi
+    local rpaths
+    rpaths="$(
+      otool -l "${app_exec}" 2>/dev/null | awk '
+        /cmd LC_RPATH/ { in_rpath=1; next }
+        in_rpath && /^[[:space:]]*path / {
+          line=$0
+          sub(/^[[:space:]]*path /, "", line)
+          sub(/ \(offset [0-9]+\)$/, "", line)
+          print line
+          in_rpath=0
+        }
+      '
+    )"
+    if ! grep -Fxq "@executable_path/../Frameworks" <<<"${rpaths}"; then
+      err "PurePT executable missing @executable_path/../Frameworks LC_RPATH."
+      return 1
+    fi
+    if grep -Fq "/.build/" <<<"${rpaths}"; then
+      err "PurePT executable contains forbidden /.build/ LC_RPATH."
+      return 1
+    fi
+  fi
 }
 
 validate_appintents_metadata() {
@@ -321,6 +401,7 @@ main() {
   local launch_seconds=3
   local skip_launch=0
   local require_appintents=0
+  local require_sparkle=0
   local app_path=""
 
   while [[ "$#" -gt 0 ]]; do
@@ -344,6 +425,10 @@ main() {
         ;;
       --require-appintents)
         require_appintents=1
+        shift
+        ;;
+      --require-sparkle)
+        require_sparkle=1
         shift
         ;;
       -h|--help)
@@ -375,6 +460,7 @@ main() {
 
   validate_bundle_structure "${app_path}"
   validate_info_plist "${app_path}/Contents/Info.plist"
+  validate_sparkle_framework "${app_path}" "${require_sparkle}"
   validate_resources "${app_path}/Contents/Resources" "${require_appintents}"
 
   if [[ "${skip_launch}" -eq 0 ]]; then
@@ -387,4 +473,6 @@ main() {
   echo "✅ PurePT.app smoke test passed: ${app_path}"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
