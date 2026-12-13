@@ -106,7 +106,7 @@ struct PortStatusBadge: View {
     }
   }
 
-  private var tooltipText: String {
+  var tooltipText: String {
     let targetPort =
       peerPort.map { L10n.format("incoming peer port %lld", $0) }
       ?? L10n.string("the incoming peer port")
@@ -140,7 +140,11 @@ struct PortStatusBadge: View {
         targetPort
       )
     case .failed(let reason):
-      base = L10n.format("Could not verify reachability of %@: %@", targetPort, reason)
+      base = L10n.format(
+        "Could not verify reachability of %@: %@",
+        targetPort,
+        SensitiveTextRedactor.redactSensitiveText(reason)
+      )
     }
 
     guard let lastTestedAt else { return base }

@@ -697,4 +697,47 @@ struct Issue83SafetyAndTrackerDictionaryTests {
       )
     )
   }
+
+  @Test("TrackerErrorDictionary disambiguates SSL/TLS/DNS and unregistered variants")
+  func trackerErrorDictionaryDisambiguation() {
+    let dict = TrackerErrorDictionary.shared
+    #expect(dict.diagnose(rawError: "Only lossless FLAC releases allowed", locale: "en") == nil)
+    #expect(dict.diagnose(rawError: "No results returned", locale: "en") == nil)
+
+    for networkMsg in [
+      "SSL connect error",
+      "TLS handshake failed",
+      "TLSv1.3 handshake alert",
+      "OpenSSL SSL_connect",
+      "DNS resolution failed",
+    ] {
+      #expect(
+        dict.diagnose(rawError: networkMsg, locale: "en")?.entryID
+          == "tracker_timeout_or_unreachable",
+        "Expected tracker_timeout_or_unreachable for \(networkMsg)"
+      )
+    }
+
+    #expect(
+      dict.diagnose(rawError: "Unregistered passkey", locale: "en")?.entryID == "passkey_invalid")
+    #expect(
+      dict.diagnose(rawError: "Passkey is unregistered", locale: "en")?.entryID == "passkey_invalid"
+    )
+
+    #expect(
+      dict.diagnose(rawError: "Unregistered client", locale: "en")?.entryID
+        == "client_not_whitelisted"
+    )
+    #expect(
+      dict.diagnose(rawError: "Client is unregistered", locale: "en")?.entryID
+        == "client_not_whitelisted"
+    )
+
+    for torrentMsg in ["Unregistered", "Unregistered torrent", "Torrent is unregistered"] {
+      #expect(
+        dict.diagnose(rawError: torrentMsg, locale: "en")?.entryID == "unregistered_torrent",
+        "Expected unregistered_torrent for \(torrentMsg)"
+      )
+    }
+  }
 }

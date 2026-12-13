@@ -463,7 +463,7 @@ struct MoveDataSheet: View {
     } catch {
       guard !Task.isCancelled else { return }
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-      freeSpaceState = .unavailable(detail)
+      freeSpaceState = .unavailable(SensitiveTextRedactor.redactSensitiveText(detail))
     }
   }
 
@@ -504,7 +504,8 @@ struct MoveDataSheet: View {
       try await appState.moveTorrents(targets, to: destinationPath, move: moveExistingData)
       closeSheet()
     } catch {
-      errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      errorMessage = SensitiveTextRedactor.redactSensitiveText(detail)
     }
   }
 

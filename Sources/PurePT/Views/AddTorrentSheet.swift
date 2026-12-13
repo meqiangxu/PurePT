@@ -31,6 +31,16 @@ enum ParsedTorrentFileLoader {
   }
 }
 
+enum AddTorrentPTSafePolicy: Sendable {
+  static func isUnpausedAddBlocked(
+    ptSafeModeEnabled: Bool,
+    startPaused: Bool,
+    isPTSafe: Bool?
+  ) -> Bool {
+    ptSafeModeEnabled && !startPaused && isPTSafe != true
+  }
+}
+
 struct AddTorrentSheet: View {
   enum SourceMode: String, CaseIterable, Identifiable {
     case torrentFile = ".torrent File"
@@ -144,6 +154,10 @@ struct AddTorrentSheet: View {
       Toggle("Add in paused state (verify settings before announcing)", isOn: $startPaused)
         .font(.callout)
 
+      if isBlockedByPTSafeMode {
+        ptSafeModeWarningBanner
+      }
+
       if let warning = insufficientSpaceWarning {
         HStack(alignment: .top, spacing: 8) {
           Image(systemName: "exclamationmark.triangle.fill")
@@ -211,7 +225,7 @@ struct AddTorrentSheet: View {
           }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(!canSubmit || isSubmitting || isParsingTorrentFile)
+        .disabled(!canSubmit || isSubmitting || isParsingTorrentFile || isBlockedByPTSafeMode)
         .keyboardShortcut(.defaultAction)
       }
     }
@@ -256,6 +270,64 @@ struct AddTorrentSheet: View {
     .onChange(of: selectedFileIndices) { _, _ in
       rebuildSelectionSummaryCache()
     }
+  }
+
+  private var isBlockedByPTSafeMode: Bool {
+    AddTorrentPTSafePolicy.isUnpausedAddBlocked(
+      ptSafeModeEnabled: appState.ptSafeModeEnabled,
+      startPaused: startPaused,
+      isPTSafe: appState.isPTSafe
+    )
+  }
+
+  @ViewBuilder
+  private var ptSafeModeWarningBanner: some View {
+    HStack(alignment: .top, spacing: 8) {
+      Image(systemName: "shield.lefthalf.filled")
+        .foregroundStyle(.orange)
+      VStack(alignment: .leading, spacing: 4) {
+        Text("PT Safe Mode Guard Active")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.orange)
+        Text(ptSafeModeWarningDetail)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+        if appState.connectionState.isConnected {
+          Button("Enforce PT Safe Mode Now") {
+            Task { await appState.enforcePTSafeModeNow() }
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+      }
+      Spacer()
+    }
+    .padding(10)
+    .background(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .fill(Color.orange.opacity(0.11))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .strokeBorder(Color.orange.opacity(0.3), lineWidth: 0.75)
+    )
+  }
+
+  private var ptSafeModeWarningDetail: String {
+    if appState.isPTSafe == false,
+      let unsafe = appState.sessionConfig?.unsafeProtocols,
+      !unsafe.isEmpty
+    {
+      return L10n.format(
+        "Cannot add unpaused while %@ enabled. Enforce PT Safe Mode or enable Add in paused state.",
+        unsafe.joined(separator: ", ")
+      )
+    }
+    return L10n.string(
+      "Cannot add unpaused until PT Safe Mode is verified. Connect and verify the daemon, "
+        + "or enable Add in paused state."
+    )
   }
 
   private var torrentFileSection: some View {
@@ -1025,7 +1097,7 @@ struct AddTorrentSheet: View {
     } catch {
       guard !Task.isCancelled else { return }
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-      freeSpaceState = .unavailable(detail)
+      freeSpaceState = .unavailable(SensitiveTextRedactor.redactSensitiveText(detail))
     }
   }
 

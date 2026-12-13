@@ -9,6 +9,8 @@
         "invalid passkey",
         "passkey not found",
         "unknown passkey",
+        "unregistered passkey",
+        "unregistered torrent_pass",
         "unregistered torrent pass",
         "invalid torrent_pass",
         "account disabled",
@@ -19,8 +21,9 @@
         "unauthorized"
       ],
       "regexPatterns": [
-        "(?i)\\bpasskey\\b.{0,24}\\b(?:invalid|unknown|not\\s+found|disabled|expired)\\b",
-        "(?i)\\btorrent_pass\\b.{0,24}\\b(?:invalid|unknown|not\\s+found|expired)\\b"
+        "(?i)\\bpasskey\\b(?!\\s*=).{0,24}\\b(?:invalid|unknown|not\\s+found|disabled|expired|unregistered)\\b",
+        "(?i)\\btorrent_pass\\b(?!\\s*=).{0,24}\\b(?:invalid|unknown|not\\s+found|expired|unregistered)\\b",
+        "(?i)\\bunregistered\\b.{0,16}\\b(?:passkey|torrent_pass|torrent\\s+pass)\\b"
       ],
       "localizations": {
         "en": {
@@ -41,41 +44,6 @@
       }
     },
     {
-      "id": "unregistered_torrent",
-      "category": "torrent",
-      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
-      "patterns": [
-        "unregistered torrent",
-        "torrent not registered",
-        "torrent is not registered",
-        "torrent not found",
-        "unknown info_hash",
-        "info_hash not found",
-        "torrent has been deleted",
-        "torrent deleted",
-        "trumped",
-        "nuked",
-        "unregistered"
-      ],
-      "localizations": {
-        "en": {
-          "title": "Unregistered or Deleted Torrent",
-          "explanation": "The tracker no longer recognizes this info hash. The release may have been deleted, trumped by a proper repack, or rejected.",
-          "action": "Check the torrent page or site announcements for a replacement/trump release, and verify you are not violating H&R before removing."
-        },
-        "es": {
-          "title": "Torrent no registrado o eliminado",
-          "explanation": "El tracker ya no reconoce este Info Hash. El lanzamiento puede haber sido eliminado, reemplazado (trumped) por una versión mejorada o rechazado.",
-          "action": "Revisa la página del torrent o los anuncios del sitio para buscar un reemplazo, y verifica que no incumplas reglas de H&R antes de eliminarlo."
-        },
-        "zh-Hans": {
-          "title": "种子未注册或已被删除",
-          "explanation": "Tracker 已无法识别该种子的 info hash，种子可能已被站点删除、被更佳版本替代（Trumped）或核删（Nuked）。",
-          "action": "请前往站点查看是否有替代版本或删除说明，并在确认不触发 H&R 警告后再移除。"
-        }
-      }
-    },
-    {
       "id": "client_not_whitelisted",
       "category": "client",
       "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
@@ -84,6 +52,7 @@
         "client is not allowed",
         "client not whitelisted",
         "client is not whitelisted",
+        "unregistered client",
         "banned client",
         "blacklisted client",
         "unsupported client",
@@ -91,7 +60,8 @@
         "this client is not supported"
       ],
       "regexPatterns": [
-        "(?i)\\bclient\\b.{0,24}\\b(?:not\\s+whitelisted|not\\s+allowed|banned|blacklisted|unsupported)\\b"
+        "(?i)\\bclient\\b.{0,24}\\b(?:not\\s+whitelisted|not\\s+allowed|banned|blacklisted|unsupported|unregistered)\\b",
+        "(?i)\\bunregistered\\b.{0,16}\\bclient\\b"
       ],
       "localizations": {
         "en": {
@@ -108,6 +78,43 @@
           "title": "客户端版本未在白名单内",
           "explanation": "该私有站点拦截了当前 Transmission 版本或 peer_id 标识。",
           "action": "请对照站点的客户端白名单规则，将 transmission-daemon 升级或切换至站点允许的版本。"
+        }
+      }
+    },
+    {
+      "id": "unregistered_torrent",
+      "category": "torrent",
+      "architectures": ["NexusPHP", "Gazelle", "UNIT3D"],
+      "patterns": [
+        "unregistered torrent",
+        "torrent not registered",
+        "torrent is not registered",
+        "torrent not found",
+        "unknown info_hash",
+        "info_hash not found",
+        "torrent has been deleted",
+        "torrent deleted",
+        "trumped",
+        "nuked"
+      ],
+      "regexPatterns": [
+        "(?i)\\bunregistered\\b(?!\\s+(?:passkey|torrent_pass|torrent\\s+pass|client|user|account)\\b)"
+      ],
+      "localizations": {
+        "en": {
+          "title": "Unregistered or Deleted Torrent",
+          "explanation": "The tracker no longer recognizes this info hash. The release may have been deleted, trumped by a proper repack, or rejected.",
+          "action": "Check the torrent page or site announcements for a replacement/trump release, and verify you are not violating H&R before removing."
+        },
+        "es": {
+          "title": "Torrent no registrado o eliminado",
+          "explanation": "El tracker ya no reconoce este Info Hash. El lanzamiento puede haber sido eliminado, reemplazado (trumped) por una versión mejorada o rechazado.",
+          "action": "Revisa la página del torrent o los anuncios del sitio para buscar un reemplazo, y verifica que no incumplas reglas de H&R antes de eliminarlo."
+        },
+        "zh-Hans": {
+          "title": "种子未注册或已被删除",
+          "explanation": "Tracker 已无法识别该种子的 info hash，种子可能已被站点删除、被更佳版本替代（Trumped）或核删（Nuked）。",
+          "action": "请前往站点查看是否有替代版本或删除说明，并在确认不触发 H&R 警告后再移除。"
         }
       }
     },
@@ -384,10 +391,10 @@
         "couldn't resolve",
         "connection reset",
         "network is unreachable",
-        "host unreachable",
-        "ssl",
-        "tls",
-        "dns"
+        "host unreachable"
+      ],
+      "regexPatterns": [
+        "(?i)(?:\\b(?:ssl|tls|dns|openssl|gnutls)\\b|\\b(?:ssl|tls)_[a-z0-9_]+|\\btlsv\\d)"
       ],
       "localizations": {
         "en": {
