@@ -57,12 +57,14 @@ enum MenuBarStatusImageRenderer {
     return NSSize(width: width, height: 18)
   }()
 
-  static let offlineSize: NSSize = {
-    let font = NSFont.systemFont(ofSize: 12.0, weight: .medium)
-    let textWidth = ("Offline" as NSString).size(withAttributes: [.font: font]).width
+  static func offlineSize(for text: String = L10n.string("Offline")) -> NSSize {
+    let font = offlineFont
+    let textWidth = (text as NSString).size(withAttributes: [.font: font]).width
     let width = max(62, ceil(textWidth) + 21)
     return NSSize(width: width, height: 18)
-  }()
+  }
+
+  static let offlineSize: NSSize = offlineSize(for: "Offline")
 
   private enum LayoutStyle: Hashable {
     case stacked
@@ -162,8 +164,9 @@ enum MenuBarStatusImageRenderer {
 
     if !spec.isConnected {
       layoutStyle = .offline
-      logicalSize = offlineSize
-      primaryText = "Offline"
+      let offlineText = L10n.string("Offline")
+      logicalSize = offlineSize(for: offlineText)
+      primaryText = offlineText
       secondaryText = ""
     } else if spec.mode != .inlineMonospaced {
       layoutStyle = .stacked

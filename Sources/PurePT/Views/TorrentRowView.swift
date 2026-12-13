@@ -45,6 +45,7 @@ struct TorrentRowView: View, Equatable {
   let onReannounce: () -> Void
   var onFilterTracker: ((String) -> Void)? = nil
   var onFilterLabel: ((String) -> Void)? = nil
+  var onSelect: (() -> Void)? = nil
 
   nonisolated static func == (lhs: TorrentRowView, rhs: TorrentRowView) -> Bool {
     lhs.torrent == rhs.torrent
@@ -315,6 +316,11 @@ struct TorrentRowView: View, Equatable {
       }
     }
     .accessibilityElement(children: .contain)
+    .accessibilityLabel(torrent.name)
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
+    .accessibilityAction(named: L10n.string("Select")) {
+      onSelect?()
+    }
   }
 
   private var customSpeedLimitTooltip: String {
@@ -330,7 +336,7 @@ struct TorrentRowView: View, Equatable {
 
   private var sizeAndStatusText: some View {
     Group {
-      if torrent.percentDone >= 0.9999 && torrent.leftUntilDone == 0 {
+      if torrent.isCompleted {
         Text("\(Formatters.bytes(torrent.effectiveTotalBytes)) · \(torrent.status.label)")
       } else {
         let completed = Formatters.bytes(torrent.completedBytes)
@@ -435,7 +441,7 @@ struct TorrentRowView: View, Equatable {
     }
     if torrent.hasError {
       return isHovered
-        ? ThemePalette.errorCardFill(for: colorScheme).opacity(1.25)
+        ? ThemePalette.hoveredErrorCardFill(for: colorScheme)
         : ThemePalette.errorCardFill(for: colorScheme)
     }
     if isHovered {

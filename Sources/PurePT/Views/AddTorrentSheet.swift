@@ -68,6 +68,14 @@ struct AddTorrentSheet: View {
   @State private var expandedDirectoryIDs: Set<String> = []
   @State private var isFileListExpanded: Bool = false
   @State private var fileSearchQuery: String = ""
+  @State private var cachedAllDirectoryIDs: Set<String> = []
+  @State private var cachedDisplayedNodes: [TorrentFileTreeNode] = []
+  @State private var cachedEffectiveExpandedIDs: Set<String> = []
+  @State private var cachedVisibleRows: [FlattenedTorrentFileRow] = []
+  @State private var cachedMatchingIndices: [Int] = []
+  @State private var cachedMatchingSelectedCount: Int = 0
+  @State private var cachedSelectionSummary: TorrentFileSelectionSummary = .empty
+  @State private var cachedSelectedTotalSize: Int64 = 0
   @State private var sourceCameFromWatchFolder: Bool = false
   @State private var magnetInput: String = ""
   @State private var downloadDir: String = ""
@@ -215,6 +223,18 @@ struct AddTorrentSheet: View {
         mode = .torrentFile
         loadTorrentFile(url: newURL, fromWatchFolder: appState.pendingTorrentFromWatchFolder)
       }
+    }
+    .onChange(of: fileTreeNodes) { _, _ in
+      rebuildTreeStructureCache()
+    }
+    .onChange(of: fileSearchQuery) { _, _ in
+      rebuildDisplayedTreeCache()
+    }
+    .onChange(of: expandedDirectoryIDs) { _, _ in
+      rebuildVisibleRowsCache()
+    }
+    .onChange(of: selectedFileIndices) { _, _ in
+      rebuildSelectionSummaryCache()
     }
   }
 
@@ -529,10 +549,7 @@ struct AddTorrentSheet: View {
   private var selectedTotalSize: Int64 {
     guard let meta = parsedMetadata else { return 0 }
     guard !meta.files.isEmpty else { return meta.totalSize }
-    return TorrentFileTreeBuilder.selectedSizeBytes(
-      for: meta.files,
-      selectedIndices: selectedFileIndices
-    )
+    return cachedSelectedTotalSize
   }
 
   private var unwantedFileIndices: [Int] {
@@ -543,28 +560,66 @@ struct AddTorrentSheet: View {
     )
   }
 
+  private func rebuildTreeStructureCache() {
+    cachedAllDirectoryIDs = TorrentFileTreeBuilder.allDirectoryIDs(in: fileTreeNodes)
+    rebuildDisplayedTreeCache()
+  }
+
+  private func rebuildDisplayedTreeCache() {
+    let trimmedQuery = fileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isFiltering = !trimmedQuery.isEmpty
+    cachedDisplayedNodes =
+      isFiltering
+      ? TorrentFileTreeBuilder.filterTree(fileTreeNodes, query: trimmedQuery)
+      : fileTreeNodes
+    cachedMatchingIndices = TorrentFileTreeBuilder.fileIndices(in: cachedDisplayedNodes)
+    rebuildVisibleRowsCache()
+    rebuildSelectionSummaryCache()
+  }
+
+  private func rebuildVisibleRowsCache() {
+    let isFiltering = !fileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    cachedEffectiveExpandedIDs =
+      isFiltering
+      ? TorrentFileTreeBuilder.allDirectoryIDs(in: cachedDisplayedNodes)
+      : expandedDirectoryIDs
+    cachedVisibleRows = TorrentFileTreeBuilder.flattenedVisibleRows(
+      from: cachedDisplayedNodes,
+      expandedDirectoryIDs: cachedEffectiveExpandedIDs
+    )
+  }
+
+  private func rebuildSelectionSummaryCache() {
+    cachedSelectionSummary = TorrentFileTreeBuilder.selectionSummary(
+      for: cachedDisplayedNodes,
+      selectedIndices: selectedFileIndices,
+      fileSizesByIndex: fileSizesByIndex
+    )
+    let matchingIndexSet = Set(cachedMatchingIndices)
+    cachedMatchingSelectedCount = selectedFileIndices.intersection(matchingIndexSet).count
+    if let meta = parsedMetadata, !meta.files.isEmpty {
+      cachedSelectedTotalSize = TorrentFileTreeBuilder.selectedSizeBytes(
+        for: meta.files,
+        selectedIndices: selectedFileIndices
+      )
+    } else {
+      cachedSelectedTotalSize = parsedMetadata?.totalSize ?? 0
+    }
+  }
+
   private func fileSelectionSection(for meta: TorrentFileMetadata) -> some View {
     let allSelected = selectedFileIndices.count == meta.files.count
     let noneSelected = selectedFileIndices.isEmpty
     let selectedBytes = selectedTotalSize
     let trimmedQuery = fileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     let isFiltering = !trimmedQuery.isEmpty
-    let displayedNodes =
-      isFiltering
-      ? TorrentFileTreeBuilder.filterTree(fileTreeNodes, query: trimmedQuery)
-      : fileTreeNodes
-    let allDirIDs = TorrentFileTreeBuilder.allDirectoryIDs(in: fileTreeNodes)
-    let effectiveExpandedIDs =
-      isFiltering
-      ? TorrentFileTreeBuilder.allDirectoryIDs(in: displayedNodes)
-      : expandedDirectoryIDs
-    let visibleRows = TorrentFileTreeBuilder.flattenedVisibleRows(
-      from: displayedNodes,
-      expandedDirectoryIDs: effectiveExpandedIDs
-    )
-    let matchingIndices = TorrentFileTreeBuilder.fileIndices(in: displayedNodes)
-    let matchingIndexSet = Set(matchingIndices)
-    let matchingSelectedCount = selectedFileIndices.intersection(matchingIndexSet).count
+    let displayedNodes = cachedDisplayedNodes
+    let allDirIDs = cachedAllDirectoryIDs
+    let effectiveExpandedIDs = cachedEffectiveExpandedIDs
+    let visibleRows = cachedVisibleRows
+    let matchingIndices = cachedMatchingIndices
+    let matchingSelectedCount = cachedMatchingSelectedCount
+    let selectionSummary = cachedSelectionSummary
 
     return VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
@@ -708,14 +763,21 @@ struct AddTorrentSheet: View {
           ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
               ForEach(visibleRows) { row in
+                let metrics =
+                  selectionSummary.metricsByNodeID[row.node.id]
+                  ?? TorrentFileNodeSelectionMetrics(
+                    state: .none,
+                    selectedFileCount: 0,
+                    selectedBytes: 0
+                  )
                 TorrentFileTreeNodeRows(
                   node: row.node,
                   depth: row.depth,
                   isExpandedOverride: effectiveExpandedIDs.contains(row.node.id),
                   isFilterActive: isFiltering,
+                  selectionMetrics: metrics,
                   selectedFileIndices: $selectedFileIndices,
-                  expandedDirectoryIDs: $expandedDirectoryIDs,
-                  fileSizesByIndex: fileSizesByIndex
+                  expandedDirectoryIDs: $expandedDirectoryIDs
                 )
               }
             }
@@ -932,6 +994,7 @@ struct AddTorrentSheet: View {
         fileSearchQuery = ""
         isFileListExpanded = bundle.metadata.files.count > 1
         isParsingTorrentFile = false
+        rebuildTreeStructureCache()
       } catch {
         guard !Task.isCancelled, generation == torrentParseGeneration else { return }
         parsedMetadata = nil
@@ -943,6 +1006,7 @@ struct AddTorrentSheet: View {
         fileSearchQuery = ""
         isFileListExpanded = false
         isParsingTorrentFile = false
+        rebuildTreeStructureCache()
         errorMessage = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       }
     }
@@ -1033,12 +1097,12 @@ private struct TorrentFileTreeNodeRows: View {
   let depth: Int
   let isExpandedOverride: Bool
   let isFilterActive: Bool
+  let selectionMetrics: TorrentFileNodeSelectionMetrics
   @Binding var selectedFileIndices: Set<Int>
   @Binding var expandedDirectoryIDs: Set<String>
-  let fileSizesByIndex: [Int: Int64]
 
   var body: some View {
-    let selectionState = node.selectionState(in: selectedFileIndices)
+    let selectionState = selectionMetrics.state
     let isExpanded = isExpandedOverride
 
     HStack(spacing: 6) {
@@ -1119,10 +1183,7 @@ private struct TorrentFileTreeNodeRows: View {
     guard node.isDirectory, state == .some else {
       return Formatters.bytes(node.sizeBytes)
     }
-    let selected = node.selectedSizeBytes(
-      in: selectedFileIndices,
-      fileSizesByIndex: fileSizesByIndex
-    )
-    return "\(Formatters.bytes(selected)) / \(Formatters.bytes(node.sizeBytes))"
+    return
+      "\(Formatters.bytes(selectionMetrics.selectedBytes)) / \(Formatters.bytes(node.sizeBytes))"
   }
 }

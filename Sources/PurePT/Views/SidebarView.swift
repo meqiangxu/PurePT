@@ -165,7 +165,7 @@ struct SidebarView: View {
   }
 
   private func labelRow(for group: LabelGroup) -> some View {
-    let tint = LabelPalette.tint(for: group.name)
+    let tint = LabelPalette.tint(for: group.name, colorScheme: colorScheme)
     return HStack(spacing: 8) {
       Image(systemName: "tag.fill")
         .font(.system(size: 11.5, weight: .medium))
@@ -502,7 +502,7 @@ struct SidebarView: View {
     .popover(isPresented: $showingBandwidthPopover, arrowEdge: .top) {
       GlobalBandwidthPopover()
         .environment(appState)
-        .environment(\.locale, appState.languageMode.locale)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
   }
@@ -572,7 +572,7 @@ struct SidebarView: View {
         .accessibilityValue(AccessibilityFormatter.ptSafetyValue(isConnected: true, isPTSafe: true))
         .popover(isPresented: $showingPTSafetyPopover, arrowEdge: .top) {
           ptSafetyPopoverContent
-            .environment(\.locale, appState.languageMode.locale)
+            .environment(\.locale, appState.languageMode.effectiveLocale)
             .preferredColorScheme(appState.appearanceMode.colorScheme)
         }
       } else {
@@ -599,7 +599,7 @@ struct SidebarView: View {
           )
           .popover(isPresented: $showingPTSafetyPopover, arrowEdge: .top) {
             ptSafetyPopoverContent
-              .environment(\.locale, appState.languageMode.locale)
+              .environment(\.locale, appState.languageMode.effectiveLocale)
               .preferredColorScheme(appState.appearanceMode.colorScheme)
           }
 

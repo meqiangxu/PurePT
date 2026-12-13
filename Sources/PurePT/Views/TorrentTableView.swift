@@ -307,9 +307,9 @@ struct TorrentTableView<MenuContent: View>: View {
         appState.selectSingleTorrent(singleID)
         appState.isInspectorPresented = true
       }
-      .onChange(of: appState.keyboardScrollTargetID) { _, targetID in
-        guard let targetID else { return }
-        proxy.scrollTo(targetID)
+      .onChange(of: appState.keyboardScrollRequest) { _, request in
+        guard let request else { return }
+        proxy.scrollTo(request.torrentID)
       }
       .onHover { hovering in
         appState.setTorrentListHovered(hovering)

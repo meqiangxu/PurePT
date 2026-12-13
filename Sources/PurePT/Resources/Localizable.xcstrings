@@ -1276,6 +1276,108 @@
         }
       }
     },
+    "%lldd ago": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lldd ago"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld天前"
+          }
+        }
+      }
+    },
+    "%lldh ago": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lldh ago"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld小时前"
+          }
+        }
+      }
+    },
+    "%lldm ago": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lldm ago"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld分钟前"
+          }
+        }
+      }
+    },
+    "%lldmo ago": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lldmo ago"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld个月前"
+          }
+        }
+      }
+    },
+    "%lldw ago": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lldw ago"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld周前"
+          }
+        }
+      }
+    },
+    "%lldy ago": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lldy ago"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld年前"
+          }
+        }
+      }
+    },
     "(partial)": {
       "extractionState": "manual",
       "localizations": {
@@ -1361,6 +1463,23 @@
         }
       }
     },
+    "/path/to/downloads": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/path/to/downloads"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/下载路径"
+          }
+        }
+      }
+    },
     "1.00 (Default)": {
       "extractionState": "manual",
       "localizations": {
@@ -1425,6 +1544,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "168 小时（7 天）"
+          }
+        }
+      }
+    },
+    "192.168.1.100 or nas.local": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "192.168.1.100 or nas.local"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "192.168.1.100 或 nas.local"
           }
         }
       }
@@ -2296,6 +2432,40 @@
         }
       }
     },
+    "Approval required in System Settings → General → Login Items.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approval required in System Settings → General → Login Items."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要在“系统设置 → 通用 → 登录项”中批准。"
+          }
+        }
+      }
+    },
+    "Approve PurePT in System Settings → Login Items to finish enabling Launch at Login.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve PurePT in System Settings → Login Items to finish enabling Launch at Login."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在“系统设置 → 登录项”中批准 PurePT 以完成启用登录时启动。"
+          }
+        }
+      }
+    },
     "Assign / Edit Labels...": {
       "extractionState": "manual",
       "localizations": {
@@ -2598,6 +2768,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "可用磁盘空间：未知"
+          }
+        }
+      }
+    },
+    "Available when running from the packaged PurePT.app bundle.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Available when running from the packaged PurePT.app bundle."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在通过打包的 PurePT.app 运行时可用。"
+          }
+        }
+      }
+    },
+    "Back": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返回"
           }
         }
       }
@@ -3095,6 +3299,23 @@
         }
       }
     },
+    "Checking...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查..."
+          }
+        }
+      }
+    },
     "Choose .torrent File...": {
       "extractionState": "manual",
       "localizations": {
@@ -3193,6 +3414,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "请选择用于监控 .torrent 文件的文件夹。"
+          }
+        }
+      }
+    },
+    "Choose how you connect to Transmission:": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose how you connect to Transmission:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择连接到 Transmission 的方式："
           }
         }
       }
@@ -3809,6 +4047,23 @@
         }
       }
     },
+    "Connect over LAN, Tailscale, or HTTPS to a remote daemon.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect over LAN, Tailscale, or HTTPS to a remote daemon."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过局域网、Tailscale 或 HTTPS 连接到远程后台。"
+          }
+        }
+      }
+    },
     "Connect to a Transmission daemon to configure global speed limits and Turtle Mode.": {
       "extractionState": "manual",
       "localizations": {
@@ -3860,6 +4115,23 @@
         }
       }
     },
+    "Connect to transmission-daemon running on this Mac (127.0.0.1).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to transmission-daemon running on this Mac (127.0.0.1)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接到本机运行的 transmission-daemon（127.0.0.1）。"
+          }
+        }
+      }
+    },
     "Connect to your Transmission daemon to view lifetime and per-tracker analytics.": {
       "extractionState": "manual",
       "localizations": {
@@ -3907,6 +4179,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前服务 RPC 版本为 v%lld。种子标签需要 Transmission 3.0+（RPC v16+）。"
+          }
+        }
+      }
+    },
+    "Connected to Transmission %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected to Transmission %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接到 Transmission %@"
           }
         }
       }
@@ -4030,6 +4319,23 @@
         }
       }
     },
+    "Connection check failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection check failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接检查失败"
+          }
+        }
+      }
+    },
     "Connection failed.": {
       "extractionState": "manual",
       "localizations": {
@@ -4043,6 +4349,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "连接失败。"
+          }
+        }
+      }
+    },
+    "Continue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continue"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续"
           }
         }
       }
@@ -4302,6 +4625,23 @@
         }
       }
     },
+    "Could not migrate RPC password to Keychain; preserving legacy credential until Keychain is accessible.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not migrate RPC password to Keychain; preserving legacy credential until Keychain is accessible."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将 RPC 密码迁移至钥匙串；在钥匙串可用前将暂时保留旧凭据。"
+          }
+        }
+      }
+    },
     "Could not open %@ with the default app.": {
       "extractionState": "manual",
       "localizations": {
@@ -4421,6 +4761,23 @@
         }
       }
     },
+    "Could not read RPC password from Keychain. Re-enter password or check Keychain access.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read RPC password from Keychain. Re-enter password or check Keychain access."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法从钥匙串读取 RPC 密码。请重新输入密码或检查钥匙串访问权限。"
+          }
+        }
+      }
+    },
     "Could not request notification permission: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -4434,6 +4791,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法请求通知权限：%@"
+          }
+        }
+      }
+    },
+    "Could not save RPC password to Keychain: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not save RPC password to Keychain: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将 RPC 密码保存至钥匙串：%@"
           }
         }
       }
@@ -4472,6 +4846,23 @@
         }
       }
     },
+    "Could not update Launch at Login: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not update Launch at Login: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法更新登录时启动设置：%@"
+          }
+        }
+      }
+    },
     "Could not update bandwidth limits: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -4485,6 +4876,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法更新带宽限制：%@"
+          }
+        }
+      }
+    },
+    "Could not update default save folder: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not update default save folder: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法更新默认保存目录：%@"
           }
         }
       }
@@ -4604,6 +5012,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法验证 %@ 的连通性：%@"
+          }
+        }
+      }
+    },
+    "Credentials are stored in macOS Keychain": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Credentials are stored in macOS Keychain"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "凭据保存在 macOS 钥匙串中"
           }
         }
       }
@@ -4744,6 +5169,23 @@
         }
       }
     },
+    "Custom Local Port & Credentials": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom Local Port & Credentials"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义本地端口与凭据"
+          }
+        }
+      }
+    },
     "Custom Ratio (max 10,000)": {
       "extractionState": "manual",
       "localizations": {
@@ -4842,6 +5284,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "DHT · PEX · LPD 已关闭"
+          }
+        }
+      }
+    },
+    "Daemon": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daemon"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台服务"
           }
         }
       }
@@ -4948,6 +5407,23 @@
         }
       }
     },
+    "Daemon is currently offline — PT Safe Mode will be enforced on first connect.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daemon is currently offline — PT Safe Mode will be enforced on first connect."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台当前离线 —— 首次连接时将自动强制开启 PT 合规保护。"
+          }
+        }
+      }
+    },
     "Daemon reported unknown free space for %@.": {
       "extractionState": "manual",
       "localizations": {
@@ -5046,6 +5522,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "默认 PT 规则"
+          }
+        }
+      }
+    },
+    "Default Save Folder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default Save Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认保存目录"
           }
         }
       }
@@ -5968,6 +6461,23 @@
         }
       }
     },
+    "Enforce PT Safe Mode Now": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enforce PT Safe Mode Now"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即强制开启 PT 合规保护"
+          }
+        }
+      }
+    },
     "Enforce PT Safe Now": {
       "extractionState": "manual",
       "localizations": {
@@ -6274,6 +6784,23 @@
         }
       }
     },
+    "Failed to enforce PT Safe Mode: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to enforce PT Safe Mode: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强制开启 PT 合规保护模式失败：%@"
+          }
+        }
+      }
+    },
     "Failed to parse RPC response: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -6427,6 +6954,23 @@
         }
       }
     },
+    "File Actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File Actions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件操作"
+          }
+        }
+      }
+    },
     "File Priority": {
       "extractionState": "manual",
       "localizations": {
@@ -6474,6 +7018,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地未找到文件：%@"
+          }
+        }
+      }
+    },
+    "Files": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件"
           }
         }
       }
@@ -6610,6 +7171,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "筛选 Tracker..."
+          }
+        }
+      }
+    },
+    "Finish Setup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish Setup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成设置"
           }
         }
       }
@@ -7753,6 +8331,57 @@
         }
       }
     },
+    "Install Transmission daemon via Homebrew, or skip and install later:": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install Transmission daemon via Homebrew, or skip and install later:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 Homebrew 安装 Transmission 后台服务，或跳过稍后安装："
+          }
+        }
+      }
+    },
+    "Installed (Stopped)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed (Stopped)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装（已停止）"
+          }
+        }
+      }
+    },
+    "Installed via Homebrew, currently stopped.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed via Homebrew, currently stopped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已通过 Homebrew 安装，当前已停止。"
+          }
+        }
+      }
+    },
     "Insufficient Disk Space on Target Path": {
       "extractionState": "manual",
       "localizations": {
@@ -7851,6 +8480,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "保持程序坞图标简洁，不显示下载角标或进度条。"
+          }
+        }
+      }
+    },
+    "Keeps DHT, PEX, and Local Peer Discovery (LPD) disabled to protect PT accounts.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keeps DHT, PEX, and Local Peer Discovery (LPD) disabled to protect PT accounts."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保持禁用 DHT、PEX 和本地节点发现（LPD），以保护 PT 账号安全。"
           }
         }
       }
@@ -8038,6 +8684,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "GitHub 最新发布标签（%@）不是有效的版本号。"
+          }
+        }
+      }
+    },
+    "Launch PurePT at Login": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launch PurePT at Login"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录时启动 PurePT"
           }
         }
       }
@@ -8280,6 +8943,23 @@
         }
       }
     },
+    "Loading file list...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading file list..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载文件列表..."
+          }
+        }
+      }
+    },
     "Loading peer details...": {
       "extractionState": "manual",
       "localizations": {
@@ -8314,6 +8994,23 @@
         }
       }
     },
+    "Local Daemon Status": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Daemon Status"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地后台状态"
+          }
+        }
+      }
+    },
     "Local Error": {
       "extractionState": "manual",
       "localizations": {
@@ -8327,6 +9024,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地错误"
+          }
+        }
+      }
+    },
+    "Local Mac Setup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Mac Setup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 Mac 设置"
           }
         }
       }
@@ -9555,6 +10269,23 @@
         }
       }
     },
+    "Not Installed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未安装"
+          }
+        }
+      }
+    },
     "Not attached to URL": {
       "extractionState": "manual",
       "localizations": {
@@ -9708,6 +10439,23 @@
         }
       }
     },
+    "On": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启"
+          }
+        }
+      }
+    },
     "On Launch": {
       "extractionState": "manual",
       "localizations": {
@@ -9742,6 +10490,23 @@
         }
       }
     },
+    "Onboarding": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Onboarding"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "初始设置"
+          }
+        }
+      }
+    },
     "Open Add Torrent Sheet": {
       "extractionState": "manual",
       "localizations": {
@@ -9772,6 +10537,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开 GitHub Issue..."
+          }
+        }
+      }
+    },
+    "Open Login Items Settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Login Items Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开登录项设置"
           }
         }
       }
@@ -9857,6 +10639,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开“添加种子”窗口并自动解析元数据与下载目录预设"
+          }
+        }
+      }
+    },
+    "Optional": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选"
+          }
+        }
+      }
+    },
+    "Optional (saved in Keychain)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional (saved in Keychain)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选（保存在钥匙串中）"
           }
         }
       }
@@ -10048,6 +10864,23 @@
         }
       }
     },
+    "PT Safe Mode verified (DHT, PEX, and LPD are disabled).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT Safe Mode verified (DHT, PEX, and LPD are disabled)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT 合规保护模式已验证（DHT、PEX 和 LPD 均已禁用）。"
+          }
+        }
+      }
+    },
     "PT Safe Status": {
       "extractionState": "manual",
       "localizations": {
@@ -10078,6 +10911,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "PT 合规"
+          }
+        }
+      }
+    },
+    "PT Safety & Save Folder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT Safety & Save Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT 合规与保存目录"
           }
         }
       }
@@ -10214,6 +11064,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "密码尚未保存到 macOS 钥匙串。请再次保存以重试。"
+          }
+        }
+      }
+    },
+    "Password is stored securely in macOS Keychain, never in UserDefaults.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Password is stored securely in macOS Keychain, never in UserDefaults."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密码安全保存在 macOS 钥匙串中，绝不存入 UserDefaults。"
           }
         }
       }
@@ -11357,6 +12224,23 @@
         }
       }
     },
+    "Private-tracker-safe Transmission client for macOS": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Private-tracker-safe Transmission client for macOS"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "专为 PT 站合规设计的 macOS Transmission 客户端"
+          }
+        }
+      }
+    },
     "Profile Name": {
       "extractionState": "manual",
       "localizations": {
@@ -11493,6 +12377,23 @@
         }
       }
     },
+    "PurePT does not launch automatically at login.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT does not launch automatically at login."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录时不会自动启动 PurePT。"
+          }
+        }
+      }
+    },
     "PurePT is Up to Date": {
       "extractionState": "manual",
       "localizations": {
@@ -11506,6 +12407,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "PurePT 已是最新版本"
+          }
+        }
+      }
+    },
+    "PurePT will launch automatically when you log in.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT will launch automatically when you log in."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录 macOS 时将自动启动 PurePT。"
           }
         }
       }
@@ -12207,6 +13125,23 @@
         }
       }
     },
+    "Remote NAS / Seedbox": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote NAS / Seedbox"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程 NAS / 种子盒子"
+          }
+        }
+      }
+    },
     "Remote Path Mappings (Optional)": {
       "extractionState": "manual",
       "localizations": {
@@ -12237,6 +13172,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "远程路径前缀"
+          }
+        }
+      }
+    },
+    "Remote Seedbox": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Seedbox"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程种子盒子"
           }
         }
       }
@@ -13057,6 +14009,23 @@
         }
       }
     },
+    "Retrying automatically in %.1fs (exponential backoff)...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retrying automatically in %.1fs (exponential backoff)..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将在 %.1f 秒后自动重试（指数退避）..."
+          }
+        }
+      }
+    },
     "Reveal in Finder": {
       "extractionState": "manual",
       "localizations": {
@@ -13104,6 +14073,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "请在打开 GitHub 前核对已脱敏的环境摘要。"
+          }
+        }
+      }
+    },
+    "Run Setup Wizard...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run Setup Wizard..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行设置向导..."
+          }
+        }
+      }
+    },
+    "Running": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中"
           }
         }
       }
@@ -13533,6 +14536,23 @@
         }
       }
     },
+    "Select": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择"
+          }
+        }
+      }
+    },
     "Select All": {
       "extractionState": "manual",
       "localizations": {
@@ -13778,6 +14798,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Server Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器设置"
+          }
+        }
+      }
+    },
+    "Server Setup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server Setup"
           }
         },
         "zh-Hans": {
@@ -14128,6 +15165,23 @@
         }
       }
     },
+    "Skip Setup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip Setup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过向导"
+          }
+        }
+      }
+    },
     "Skip This Version": {
       "extractionState": "manual",
       "localizations": {
@@ -14349,6 +15403,23 @@
         }
       }
     },
+    "Startup & Setup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startup & Setup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动与设置"
+          }
+        }
+      }
+    },
     "Statistics": {
       "extractionState": "manual",
       "localizations": {
@@ -14413,6 +15484,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "保存时将清除已存储的钥匙串密码。"
+          }
+        }
+      }
+    },
+    "Stored securely in macOS Keychain": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stored securely in macOS Keychain"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全保存在 macOS 钥匙串中"
           }
         }
       }
@@ -15556,6 +16644,23 @@
         }
       }
     },
+    "Turtle Mode disabled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turtle Mode disabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭限速模式"
+          }
+        }
+      }
+    },
     "Turtle Mode disabled on %@.": {
       "extractionState": "manual",
       "localizations": {
@@ -15569,6 +16674,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "已在 %@ 关闭限速模式。"
+          }
+        }
+      }
+    },
+    "Turtle Mode enabled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turtle Mode enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启限速模式"
+          }
+        }
+      }
+    },
+    "Turtle Mode enabled (↓ %@ · ↑ %@)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turtle Mode enabled (↓ %@ · ↑ %@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启限速模式（↓ %@ · ↑ %@）"
           }
         }
       }
@@ -16525,6 +17664,23 @@
         }
       }
     },
+    "Warning: %@ currently enabled. You can enforce PT Safe Mode in the next step.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warning: %@ currently enabled. You can enforce PT Safe Mode in the next step."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "警告：当前启用了 %@。可在下一步强制开启 PT 合规保护模式。"
+          }
+        }
+      }
+    },
     "Warning: %@ still enabled.": {
       "extractionState": "manual",
       "localizations": {
@@ -16776,6 +17932,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "加权分享率 = 当前列表中所有种子的 总上传量 / 总下载量"
+          }
+        }
+      }
+    },
+    "Welcome to PurePT": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Welcome to PurePT"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "欢迎使用 PurePT"
           }
         }
       }
@@ -17167,6 +18340,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地未安装 transmission-daemon"
+          }
+        }
+      }
+    },
+    "transmission-daemon is running on this Mac and ready to connect.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "transmission-daemon is running on this Mac and ready to connect."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "transmission-daemon 正在本机运行，可随时连接。"
           }
         }
       }

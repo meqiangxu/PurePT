@@ -128,7 +128,7 @@ struct PurePTApp: App {
       ContentView()
         .id(appState.languageMode)
         .environment(appState)
-        .environment(\.locale, appState.languageMode.locale)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
         .onAppear {
           if appState.isInteractiveSessionActive {
@@ -361,7 +361,7 @@ struct PurePTApp: App {
     Settings {
       SettingsView()
         .environment(appState)
-        .environment(\.locale, appState.languageMode.locale)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
         .onAppear {
           if appState.isInteractiveSessionActive {
@@ -374,7 +374,7 @@ struct PurePTApp: App {
       SeedingStatisticsView()
         .id(appState.languageMode)
         .environment(appState)
-        .environment(\.locale, appState.languageMode.locale)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
         .onAppear {
           if appState.isInteractiveSessionActive {
@@ -389,13 +389,13 @@ struct PurePTApp: App {
       MenuBarView()
         .id(appState.languageMode)
         .environment(appState)
-        .environment(\.locale, appState.languageMode.locale)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     } label: {
       MenuBarLabelView()
         .id(appState.languageMode)
         .environment(appState)
-        .environment(\.locale, appState.languageMode.locale)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
     }
     .menuBarExtraStyle(.window)
   }

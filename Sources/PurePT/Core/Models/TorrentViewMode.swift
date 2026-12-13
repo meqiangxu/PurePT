@@ -101,6 +101,14 @@ struct TorrentSortComparator: SortComparator, Hashable, Sendable {
   }
 
   func compare(_ lhs: Torrent, _ rhs: Torrent) -> ComparisonResult {
+    if column == .tracker {
+      let lhsHost = lhs.primaryTrackerHost ?? ""
+      let rhsHost = rhs.primaryTrackerHost ?? ""
+      if lhsHost.isEmpty != rhsHost.isEmpty {
+        return lhsHost.isEmpty ? .orderedDescending : .orderedAscending
+      }
+    }
+
     let baseResult = compareBase(lhs, rhs)
     if baseResult == .orderedSame {
       if lhs.id == rhs.id {

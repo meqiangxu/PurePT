@@ -354,15 +354,15 @@ struct TorrentFile: Codable, Hashable, Sendable {
 
   init(name: String, length: Int64, bytesCompleted: Int64) {
     self.name = name
-    self.length = length
-    self.bytesCompleted = bytesCompleted
+    self.length = max(0, length)
+    self.bytesCompleted = max(0, bytesCompleted)
   }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-    length = try c.decodeIfPresent(Int64.self, forKey: .length) ?? 0
-    bytesCompleted = try c.decodeIfPresent(Int64.self, forKey: .bytesCompleted) ?? 0
+    length = max(0, try c.decodeIfPresent(Int64.self, forKey: .length) ?? 0)
+    bytesCompleted = max(0, try c.decodeIfPresent(Int64.self, forKey: .bytesCompleted) ?? 0)
   }
 }
 
@@ -376,14 +376,14 @@ struct TorrentFileStat: Codable, Hashable, Sendable {
   }
 
   init(bytesCompleted: Int64 = 0, wanted: Bool = true, priority: Int = 0) {
-    self.bytesCompleted = bytesCompleted
+    self.bytesCompleted = max(0, bytesCompleted)
     self.wanted = wanted
     self.priority = priority
   }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
-    bytesCompleted = try c.decodeIfPresent(Int64.self, forKey: .bytesCompleted) ?? 0
+    bytesCompleted = max(0, try c.decodeIfPresent(Int64.self, forKey: .bytesCompleted) ?? 0)
     wanted = try c.decodeIfPresent(Bool.self, forKey: .wanted) ?? true
     priority = try c.decodeIfPresent(Int.self, forKey: .priority) ?? 0
   }
@@ -430,7 +430,14 @@ struct TorrentPeer: Codable, Identifiable, Hashable, Sendable {
   let isEncrypted: Bool
   let isUTP: Bool
 
-  var id: String { "\(address):\(port)" }
+  var formattedEndpoint: String {
+    if address.contains(":"), !address.hasPrefix("[") {
+      return "[\(address)]:\(port)"
+    }
+    return "\(address):\(port)"
+  }
+
+  var id: String { "\(formattedEndpoint)-\(isUTP ? "utp" : "tcp")" }
 
   enum CodingKeys: String, CodingKey {
     case address, port, clientName, progress, rateToClient, rateToPeer, flagStr, isEncrypted, isUTP
@@ -448,11 +455,11 @@ struct TorrentPeer: Codable, Identifiable, Hashable, Sendable {
     isUTP: Bool = false
   ) {
     self.address = address
-    self.port = port
+    self.port = max(0, port)
     self.clientName = clientName
-    self.progress = progress
-    self.rateToClient = rateToClient
-    self.rateToPeer = rateToPeer
+    self.progress = progress.isFinite ? min(max(progress, 0), 1) : 0
+    self.rateToClient = max(0, rateToClient)
+    self.rateToPeer = max(0, rateToPeer)
     self.flagStr = flagStr
     self.isEncrypted = isEncrypted
     self.isUTP = isUTP
@@ -461,11 +468,12 @@ struct TorrentPeer: Codable, Identifiable, Hashable, Sendable {
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     address = try c.decodeIfPresent(String.self, forKey: .address) ?? ""
-    port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 0
+    port = max(0, try c.decodeIfPresent(Int.self, forKey: .port) ?? 0)
     clientName = try c.decodeIfPresent(String.self, forKey: .clientName) ?? "Unknown"
-    progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
-    rateToClient = try c.decodeIfPresent(Int64.self, forKey: .rateToClient) ?? 0
-    rateToPeer = try c.decodeIfPresent(Int64.self, forKey: .rateToPeer) ?? 0
+    let rawProgress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+    progress = rawProgress.isFinite ? min(max(rawProgress, 0), 1) : 0
+    rateToClient = max(0, try c.decodeIfPresent(Int64.self, forKey: .rateToClient) ?? 0)
+    rateToPeer = max(0, try c.decodeIfPresent(Int64.self, forKey: .rateToPeer) ?? 0)
     flagStr = try c.decodeIfPresent(String.self, forKey: .flagStr) ?? ""
     isEncrypted = try c.decodeIfPresent(Bool.self, forKey: .isEncrypted) ?? false
     isUTP = try c.decodeIfPresent(Bool.self, forKey: .isUTP) ?? false
@@ -567,7 +575,7 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     labels: [String] = [],
     hashString: String = "",
     isPrivate: Bool = false,
-    sizeWhenDone: Int64 = 0,
+    sizeWhenDone: Int64? = nil,
     recheckProgress: Double = 0,
     peersConnected: Int = 0,
     peersSendingToUs: Int = 0,
@@ -595,41 +603,42 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     self.id = id
     self.name = name
     self.status = status
-    self.percentDone = percentDone
-    self.totalSize = totalSize
-    self.leftUntilDone = leftUntilDone
-    self.rateDownload = rateDownload
-    self.rateUpload = rateUpload
+    self.percentDone = percentDone.isFinite ? min(max(percentDone, 0), 1) : 0
+    let clampedTotalSize = max(0, totalSize)
+    self.totalSize = clampedTotalSize
+    self.leftUntilDone = max(0, leftUntilDone)
+    self.rateDownload = max(0, rateDownload)
+    self.rateUpload = max(0, rateUpload)
     self.uploadRatio = uploadRatio
-    self.uploadedEver = uploadedEver
-    self.downloadedEver = downloadedEver
+    self.uploadedEver = max(0, uploadedEver)
+    self.downloadedEver = max(0, downloadedEver)
     self.eta = eta
     self.error = error
     self.errorString = errorString
     self.downloadDir = downloadDir
-    self.addedDate = addedDate
+    self.addedDate = addedDate.isFinite ? max(0, addedDate) : 0
     self.trackerStats = trackerStats
     self.files = files
     self.fileStats = fileStats
     self.labels = TorrentLabelUtility.normalizeList(labels)
     self.hashString = hashString
     self.isPrivate = isPrivate
-    self.sizeWhenDone = sizeWhenDone
-    self.recheckProgress = recheckProgress
-    self.peersConnected = peersConnected
-    self.peersSendingToUs = peersSendingToUs
-    self.peersGettingFromUs = peersGettingFromUs
+    self.sizeWhenDone = max(0, sizeWhenDone ?? clampedTotalSize)
+    self.recheckProgress = recheckProgress.isFinite ? min(max(recheckProgress, 0), 1) : 0
+    self.peersConnected = max(0, peersConnected)
+    self.peersSendingToUs = max(0, peersSendingToUs)
+    self.peersGettingFromUs = max(0, peersGettingFromUs)
     self.peers = peers
     self.pieces = pieces
     self.pieceCount = max(0, pieceCount)
     self.pieceSize = max(0, pieceSize)
-    self.secondsSeeding = secondsSeeding
-    self.secondsDownloading = secondsDownloading
-    self.doneDate = doneDate
-    self.activityDate = activityDate
+    self.secondsSeeding = max(0, secondsSeeding)
+    self.secondsDownloading = max(0, secondsDownloading)
+    self.doneDate = doneDate.isFinite ? max(0, doneDate) : 0
+    self.activityDate = activityDate.isFinite ? max(0, activityDate) : 0
     self.seedRatioLimit = seedRatioLimit
     self.seedRatioMode = seedRatioMode
-    self.seedIdleLimit = seedIdleLimit
+    self.seedIdleLimit = max(0, seedIdleLimit)
     self.seedIdleMode = seedIdleMode
     self.downloadLimit = max(0, downloadLimit)
     self.downloadLimited = downloadLimited
@@ -648,19 +657,22 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     id = try c.decode(Int.self, forKey: .id)
     name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Untitled Torrent"
     status = try c.decodeIfPresent(TorrentStatus.self, forKey: .status) ?? .stopped
-    percentDone = try c.decodeIfPresent(Double.self, forKey: .percentDone) ?? 0
-    totalSize = try c.decodeIfPresent(Int64.self, forKey: .totalSize) ?? 0
-    leftUntilDone = try c.decodeIfPresent(Int64.self, forKey: .leftUntilDone) ?? 0
-    rateDownload = try c.decodeIfPresent(Int64.self, forKey: .rateDownload) ?? 0
-    rateUpload = try c.decodeIfPresent(Int64.self, forKey: .rateUpload) ?? 0
+    let rawPercentDone = try c.decodeIfPresent(Double.self, forKey: .percentDone) ?? 0
+    percentDone = rawPercentDone.isFinite ? min(max(rawPercentDone, 0), 1) : 0
+    let decodedTotalSize = max(0, try c.decodeIfPresent(Int64.self, forKey: .totalSize) ?? 0)
+    totalSize = decodedTotalSize
+    leftUntilDone = max(0, try c.decodeIfPresent(Int64.self, forKey: .leftUntilDone) ?? 0)
+    rateDownload = max(0, try c.decodeIfPresent(Int64.self, forKey: .rateDownload) ?? 0)
+    rateUpload = max(0, try c.decodeIfPresent(Int64.self, forKey: .rateUpload) ?? 0)
     uploadRatio = try c.decodeIfPresent(Double.self, forKey: .uploadRatio) ?? 0
-    uploadedEver = try c.decodeIfPresent(Int64.self, forKey: .uploadedEver) ?? 0
-    downloadedEver = try c.decodeIfPresent(Int64.self, forKey: .downloadedEver) ?? 0
+    uploadedEver = max(0, try c.decodeIfPresent(Int64.self, forKey: .uploadedEver) ?? 0)
+    downloadedEver = max(0, try c.decodeIfPresent(Int64.self, forKey: .downloadedEver) ?? 0)
     eta = try c.decodeIfPresent(Int64.self, forKey: .eta) ?? -1
     error = try c.decodeIfPresent(Int.self, forKey: .error) ?? 0
     errorString = try c.decodeIfPresent(String.self, forKey: .errorString) ?? ""
     downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? ""
-    addedDate = try c.decodeIfPresent(TimeInterval.self, forKey: .addedDate) ?? 0
+    let rawAddedDate = try c.decodeIfPresent(TimeInterval.self, forKey: .addedDate) ?? 0
+    addedDate = rawAddedDate.isFinite ? max(0, rawAddedDate) : 0
     trackerStats = try c.decodeIfPresent([TrackerStat].self, forKey: .trackerStats) ?? []
     files = try c.decodeIfPresent([TorrentFile].self, forKey: .files) ?? []
     fileStats = try c.decodeIfPresent([TorrentFileStat].self, forKey: .fileStats) ?? []
@@ -668,22 +680,26 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     labels = TorrentLabelUtility.normalizeList(rawLabels)
     hashString = try c.decodeIfPresent(String.self, forKey: .hashString) ?? ""
     isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
-    sizeWhenDone = try c.decodeIfPresent(Int64.self, forKey: .sizeWhenDone) ?? 0
-    recheckProgress = try c.decodeIfPresent(Double.self, forKey: .recheckProgress) ?? 0
-    peersConnected = try c.decodeIfPresent(Int.self, forKey: .peersConnected) ?? 0
-    peersSendingToUs = try c.decodeIfPresent(Int.self, forKey: .peersSendingToUs) ?? 0
-    peersGettingFromUs = try c.decodeIfPresent(Int.self, forKey: .peersGettingFromUs) ?? 0
+    let decodedSizeWhenDone = try c.decodeIfPresent(Int64.self, forKey: .sizeWhenDone)
+    sizeWhenDone = max(0, decodedSizeWhenDone ?? decodedTotalSize)
+    let rawRecheck = try c.decodeIfPresent(Double.self, forKey: .recheckProgress) ?? 0
+    recheckProgress = rawRecheck.isFinite ? min(max(rawRecheck, 0), 1) : 0
+    peersConnected = max(0, try c.decodeIfPresent(Int.self, forKey: .peersConnected) ?? 0)
+    peersSendingToUs = max(0, try c.decodeIfPresent(Int.self, forKey: .peersSendingToUs) ?? 0)
+    peersGettingFromUs = max(0, try c.decodeIfPresent(Int.self, forKey: .peersGettingFromUs) ?? 0)
     peers = try c.decodeIfPresent([TorrentPeer].self, forKey: .peers) ?? []
     pieces = try c.decodeIfPresent(String.self, forKey: .pieces)
     pieceCount = max(0, try c.decodeIfPresent(Int.self, forKey: .pieceCount) ?? 0)
     pieceSize = max(0, try c.decodeIfPresent(Int64.self, forKey: .pieceSize) ?? 0)
-    secondsSeeding = try c.decodeIfPresent(Int64.self, forKey: .secondsSeeding) ?? 0
-    secondsDownloading = try c.decodeIfPresent(Int64.self, forKey: .secondsDownloading) ?? 0
-    doneDate = try c.decodeIfPresent(TimeInterval.self, forKey: .doneDate) ?? 0
-    activityDate = try c.decodeIfPresent(TimeInterval.self, forKey: .activityDate) ?? 0
+    secondsSeeding = max(0, try c.decodeIfPresent(Int64.self, forKey: .secondsSeeding) ?? 0)
+    secondsDownloading = max(0, try c.decodeIfPresent(Int64.self, forKey: .secondsDownloading) ?? 0)
+    let rawDoneDate = try c.decodeIfPresent(TimeInterval.self, forKey: .doneDate) ?? 0
+    doneDate = rawDoneDate.isFinite ? max(0, rawDoneDate) : 0
+    let rawActivityDate = try c.decodeIfPresent(TimeInterval.self, forKey: .activityDate) ?? 0
+    activityDate = rawActivityDate.isFinite ? max(0, rawActivityDate) : 0
     seedRatioLimit = try c.decodeIfPresent(Double.self, forKey: .seedRatioLimit) ?? 2.0
     seedRatioMode = try c.decodeIfPresent(SeedLimitMode.self, forKey: .seedRatioMode) ?? .global
-    seedIdleLimit = try c.decodeIfPresent(Int.self, forKey: .seedIdleLimit) ?? 30
+    seedIdleLimit = max(0, try c.decodeIfPresent(Int.self, forKey: .seedIdleLimit) ?? 30)
     seedIdleMode = try c.decodeIfPresent(SeedLimitMode.self, forKey: .seedIdleMode) ?? .global
     downloadLimit = max(0, try c.decodeIfPresent(Int.self, forKey: .downloadLimit) ?? 0)
     downloadLimited = try c.decodeIfPresent(Bool.self, forKey: .downloadLimited) ?? false
@@ -711,7 +727,7 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
   }
 
   var hasError: Bool {
-    error != 0 || !trimmedErrorString.isEmpty
+    error != 0 || !trimmedErrorString.isEmpty || hasTrackerAnnounceError
   }
 
   var hasTrackerAnnounceError: Bool {
@@ -737,6 +753,18 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     if !trimmedErrorString.isEmpty {
       return SensitiveTextRedactor.redactSensitiveText(trimmedErrorString)
     }
+    if error == 3 {
+      return L10n.format("%@ (code %lld)", errorCategoryLabel, error)
+    }
+    if let failingTracker = trackerStats.first(where: {
+      $0.hasAnnounced && !$0.lastAnnounceSucceeded
+    }) {
+      let message = failingTracker.redactedLastAnnounceResult
+      if !message.isEmpty {
+        return message
+      }
+      return L10n.format("Tracker announce failed (%@)", failingTracker.displayHost)
+    }
     if error != 0 {
       if let failingTracker = trackerStats.first(where: {
         !$0.lastAnnounceSucceeded && !$0.redactedLastAnnounceResult.isEmpty
@@ -752,7 +780,13 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     rateDownload > 0 || rateUpload > 0
   }
 
+  var hasAllFilesUnwanted: Bool {
+    (totalSize > 0 && sizeWhenDone == 0)
+      || (!fileStats.isEmpty && fileStats.allSatisfy { !$0.wanted })
+  }
+
   var completedBytes: Int64 {
+    if hasAllFilesUnwanted { return 0 }
     let target = sizeWhenDone > 0 ? sizeWhenDone : totalSize
     if target > 0 {
       return max(0, target - leftUntilDone)
@@ -761,14 +795,17 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
   }
 
   var effectiveTotalBytes: Int64 {
-    sizeWhenDone > 0 ? sizeWhenDone : totalSize
+    if hasAllFilesUnwanted { return 0 }
+    return sizeWhenDone > 0 ? sizeWhenDone : totalSize
   }
 
   var displayedProgress: Double {
-    if status == .check {
-      return min(max(recheckProgress, 0), 1)
+    let raw = status == .check ? recheckProgress : percentDone
+    guard raw.isFinite else { return 0 }
+    if status != .check && hasAllFilesUnwanted {
+      return 0
     }
-    return min(max(percentDone, 0), 1)
+    return min(max(raw, 0), 1)
   }
 
   func hasLabel(_ label: String) -> Bool {
@@ -792,11 +829,13 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
   }
 
   var isCompleted: Bool {
-    guard leftUntilDone == 0 else { return false }
+    guard !hasAllFilesUnwanted, sizeWhenDone > 0, leftUntilDone == 0 else {
+      return false
+    }
     if doneDate > 0 || status.isSeedingGroup {
       return true
     }
-    return percentDone >= 0.9999 && effectiveTotalBytes > 0
+    return percentDone >= 0.9999
   }
 
   func effectiveSeedRatioTarget(session: SessionConfig?) -> Double? {

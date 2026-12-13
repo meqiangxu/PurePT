@@ -24,8 +24,9 @@ private final class FormatterCache: @unchecked Sendable {
     return byteCountFormatter?.string(fromByteCount: count) ?? "\(count) B"
   }
 
-  func formatAbsoluteDate(_ date: Date) -> String {
-    let key = "\(Locale.current.identifier)|\(TimeZone.current.identifier)"
+  func formatAbsoluteDate(_ date: Date, locale: String) -> String {
+    let resolvedLocale = L10n.locale(for: locale)
+    let key = "\(locale)|\(resolvedLocale.identifier)|\(TimeZone.current.identifier)"
     lock.lock()
     defer { lock.unlock() }
     let formatter: DateFormatter
@@ -38,18 +39,19 @@ private final class FormatterCache: @unchecked Sendable {
       let created = DateFormatter()
       created.dateStyle = .medium
       created.timeStyle = .short
+      created.locale = resolvedLocale
       absoluteDateFormatters[key] = created
       formatter = created
     }
     return formatter.string(from: date)
   }
 
-  func formatAbbreviatedRelativeDate(_ date: Date, relativeTo now: Date) -> String {
-    let key = Locale.current.identifier
+  func formatAbbreviatedRelativeDate(_ date: Date, relativeTo now: Date, locale: String) -> String {
+    let resolvedLocale = L10n.locale(for: locale)
     lock.lock()
     defer { lock.unlock() }
     let formatter: RelativeDateTimeFormatter
-    if let cached = abbreviatedRelativeFormatters[key] {
+    if let cached = abbreviatedRelativeFormatters[locale] {
       formatter = cached
     } else {
       if abbreviatedRelativeFormatters.count >= maxEntries {
@@ -57,7 +59,8 @@ private final class FormatterCache: @unchecked Sendable {
       }
       let created = RelativeDateTimeFormatter()
       created.unitsStyle = .abbreviated
-      abbreviatedRelativeFormatters[key] = created
+      created.locale = resolvedLocale
+      abbreviatedRelativeFormatters[locale] = created
       formatter = created
     }
     return formatter.localizedString(for: date, relativeTo: now)
@@ -91,47 +94,10 @@ enum Formatters {
     return cache.formatBytes(count)
   }
 
-  /// Allocation-free binary byte formatter suited for high-density table cells.
   static func compactBytes(_ count: Int64) -> String {
     if count <= 0 { return "0 B" }
-    let value = Double(count)
-    let kb = 1024.0
-    let mb = kb * 1024.0
-    let gb = mb * 1024.0
-    let tb = gb * 1024.0
-    let pb = tb * 1024.0
-
-    if value >= pb {
-      let scaled = value / pb
-      if scaled >= 100 { return String(format: "%.0f PB", scaled) }
-      if scaled >= 10 { return String(format: "%.1f PB", scaled) }
-      return String(format: "%.2f PB", scaled)
-    }
-    if value >= tb {
-      let scaled = value / tb
-      if scaled >= 100 { return String(format: "%.0f TB", scaled) }
-      if scaled >= 10 { return String(format: "%.1f TB", scaled) }
-      return String(format: "%.2f TB", scaled)
-    }
-    if value >= gb {
-      let scaled = value / gb
-      return scaled >= 100
-        ? String(format: "%.0f GB", scaled)
-        : String(format: "%.1f GB", scaled)
-    }
-    if value >= mb {
-      let scaled = value / mb
-      return scaled >= 100
-        ? String(format: "%.0f MB", scaled)
-        : String(format: "%.1f MB", scaled)
-    }
-    if value >= kb {
-      let scaled = value / kb
-      return scaled >= 100
-        ? String(format: "%.0f KB", scaled)
-        : String(format: "%.1f KB", scaled)
-    }
-    return "\(count) B"
+    return formatBinaryValue(
+      Double(count), wholeBytes: count, suffix: "", includeTerabytePlus: true)
   }
 
   static func speed(_ bytesPerSecond: Int64) -> String {
@@ -141,60 +107,68 @@ enum Formatters {
 
   static func compactSpeed(_ bytesPerSecond: Int64) -> String {
     if bytesPerSecond <= 0 { return "0 B/s" }
-    let value = Double(bytesPerSecond)
-    let kb = 1024.0
-    let mb = kb * 1024.0
-    let gb = mb * 1024.0
-
-    if value >= gb {
-      return String(format: "%.2f GB/s", value / gb)
-    } else if value >= mb {
-      let scaled = value / mb
-      return scaled >= 100
-        ? String(format: "%.0f MB/s", scaled)
-        : String(format: "%.1f MB/s", scaled)
-    } else if value >= kb {
-      let scaled = value / kb
-      return scaled >= 100
-        ? String(format: "%.0f KB/s", scaled)
-        : String(format: "%.1f KB/s", scaled)
-    } else {
-      return "\(bytesPerSecond) B/s"
-    }
+    return formatBinaryValue(
+      Double(bytesPerSecond),
+      wholeBytes: bytesPerSecond,
+      suffix: "/s",
+      includeTerabytePlus: false
+    )
   }
 
   static func menuBarSpeed(_ bytesPerSecond: Int64) -> String {
-    if bytesPerSecond <= 0 { return "0 B/s" }
-    let value = Double(bytesPerSecond)
+    compactSpeed(bytesPerSecond)
+  }
+
+  private static func formatBinaryValue(
+    _ value: Double,
+    wholeBytes: Int64,
+    suffix: String,
+    includeTerabytePlus: Bool
+  ) -> String {
     let kb = 1024.0
     let mb = kb * 1024.0
     let gb = mb * 1024.0
+    let tb = gb * 1024.0
+    let pb = tb * 1024.0
 
-    if value >= gb {
-      let scaled = value / gb
-      if scaled >= 99.95 {
-        return String(format: "%.0f GB/s", scaled)
+    if includeTerabytePlus {
+      if value >= pb || (value >= tb && value / tb >= 1023.5) {
+        return formatHighPrecisionBinaryUnit(value / pb, unit: "PB\(suffix)")
       }
-      if scaled >= 9.995 {
-        return String(format: "%.1f GB/s", scaled)
+      if value >= tb || (value >= gb && value / gb >= 1023.5) {
+        return formatHighPrecisionBinaryUnit(value / tb, unit: "TB\(suffix)")
       }
-      return String(format: "%.2f GB/s", scaled)
     }
-    if value >= mb {
-      let scaled = value / mb
-      if scaled >= 99.95 {
-        return String(format: "%.0f MB/s", scaled)
+    if value >= gb || (value >= mb && value / mb >= 1023.5) {
+      if includeTerabytePlus {
+        return formatStandardBinaryUnit(value / gb, unit: "GB\(suffix)")
       }
-      return String(format: "%.1f MB/s", scaled)
+      return formatHighPrecisionBinaryUnit(value / gb, unit: "GB\(suffix)")
+    }
+    if value >= mb || (value >= kb && value / kb >= 1023.5) {
+      return formatStandardBinaryUnit(value / mb, unit: "MB\(suffix)")
     }
     if value >= kb {
-      let scaled = value / kb
-      if scaled >= 99.95 {
-        return String(format: "%.0f KB/s", scaled)
-      }
-      return String(format: "%.1f KB/s", scaled)
+      return formatStandardBinaryUnit(value / kb, unit: "KB\(suffix)")
     }
-    return "\(bytesPerSecond) B/s"
+    return "\(wholeBytes) B\(suffix)"
+  }
+
+  private static func formatHighPrecisionBinaryUnit(_ scaled: Double, unit: String) -> String {
+    if scaled >= 99.95 {
+      return String(format: "%.0f %@", scaled, unit)
+    }
+    if scaled >= 9.995 {
+      return String(format: "%.1f %@", scaled, unit)
+    }
+    return String(format: "%.2f %@", scaled, unit)
+  }
+
+  private static func formatStandardBinaryUnit(_ scaled: Double, unit: String) -> String {
+    if scaled >= 99.95 {
+      return String(format: "%.0f %@", scaled, unit)
+    }
+    return String(format: "%.1f %@", scaled, unit)
   }
 
   static func fixedWidthSpeed(_ bytesPerSecond: Int64, width: Int = 9) -> String {
@@ -206,11 +180,14 @@ enum Formatters {
 
   static func speedLimitKBps(_ kbPerSecond: Int) -> String {
     let clamped = max(0, kbPerSecond)
-    if clamped >= 1_000 {
-      if clamped.isMultiple(of: 1_000) {
-        return "\(clamped / 1_000) MB/s"
+    if clamped >= 1_024 {
+      if clamped.isMultiple(of: 1_024) {
+        return "\(clamped / 1_024) MB/s"
       }
-      return String(format: "%.1f MB/s", Double(clamped) / 1_000.0)
+      let scaled = Double(clamped) / 1_024.0
+      return scaled >= 99.95
+        ? String(format: "%.0f MB/s", scaled)
+        : String(format: "%.1f MB/s", scaled)
     }
     return "\(clamped) KB/s"
   }
@@ -233,7 +210,12 @@ enum Formatters {
   }
 
   static func percent(_ progress: Double) -> String {
-    guard !progress.isNaN else { return "0.0%" }
+    if progress.isNaN || progress == -.infinity {
+      return "0.0%"
+    }
+    if progress == .infinity {
+      return "100%"
+    }
     let clamped = min(max(progress, 0), 1) * 100
     if clamped >= 99.95 {
       return "100%"
@@ -334,49 +316,61 @@ enum Formatters {
     return String(format: "%.1fh", clamped)
   }
 
-  static func absoluteDate(_ timestamp: TimeInterval) -> String {
+  static func absoluteDate(_ timestamp: TimeInterval, locale: String? = nil) -> String {
     guard timestamp.isFinite, timestamp > 0 else { return "—" }
     let date = Date(timeIntervalSince1970: timestamp)
-    return cache.formatAbsoluteDate(date)
+    return cache.formatAbsoluteDate(date, locale: locale ?? L10n.currentLocale)
   }
 
-  static func relativeDate(_ timestamp: TimeInterval, now: Date = Date()) -> String {
+  static func relativeDate(
+    _ timestamp: TimeInterval,
+    now: Date = Date(),
+    locale: String? = nil
+  ) -> String {
     guard timestamp.isFinite, timestamp > 0, now.timeIntervalSince1970.isFinite else {
       return "—"
     }
     let date = Date(timeIntervalSince1970: timestamp)
-    return cache.formatAbbreviatedRelativeDate(date, relativeTo: now)
+    return cache.formatAbbreviatedRelativeDate(
+      date,
+      relativeTo: now,
+      locale: locale ?? L10n.currentLocale
+    )
   }
 
   /// Allocation-free relative timestamp formatter suited for high-density table cells.
-  static func compactRelativeDate(_ timestamp: TimeInterval, now: Date = Date()) -> String {
+  static func compactRelativeDate(
+    _ timestamp: TimeInterval,
+    now: Date = Date(),
+    locale: String? = nil
+  ) -> String {
     let nowTimestamp = now.timeIntervalSince1970
     guard timestamp.isFinite, timestamp > 0, nowTimestamp.isFinite else { return "—" }
     let rawElapsed = nowTimestamp - timestamp
     guard rawElapsed.isFinite else { return "—" }
-    if rawElapsed < 60 { return L10n.string("Just now") }
+    if rawElapsed < 60 { return L10n.string("Just now", locale: locale) }
 
     // Double(Int64.max) equals 2^63 which exceeds Int64.max; clamp below nextDown.
     let maxConvertibleSeconds = Double(Int64.max).nextDown
     let elapsed = rawElapsed >= maxConvertibleSeconds ? Int64.max : Int64(rawElapsed)
 
     let minutes = elapsed / 60
-    if minutes < 60 { return "\(minutes)m ago" }
+    if minutes < 60 { return L10n.format("%lldm ago", locale: locale, minutes) }
 
     let hours = elapsed / 3_600
-    if hours < 24 { return "\(hours)h ago" }
+    if hours < 24 { return L10n.format("%lldh ago", locale: locale, hours) }
 
     let days = elapsed / 86_400
-    if days < 7 { return "\(days)d ago" }
+    if days < 7 { return L10n.format("%lldd ago", locale: locale, days) }
 
     let weeks = days / 7
-    if days < 30 { return "\(weeks)w ago" }
+    if days < 30 { return L10n.format("%lldw ago", locale: locale, weeks) }
 
     let months = max(1, days / 30)
-    if days < 365 { return "\(months)mo ago" }
+    if days < 365 { return L10n.format("%lldmo ago", locale: locale, months) }
 
     let years = max(1, days / 365)
-    return "\(years)y ago"
+    return L10n.format("%lldy ago", locale: locale, years)
   }
 
   static func lastCheckedDescription(

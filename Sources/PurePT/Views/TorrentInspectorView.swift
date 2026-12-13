@@ -106,10 +106,10 @@ struct TorrentInspectorView: View {
   @State private var bandwidthDraftTorrent: Torrent?
   @FocusState private var focusedBandwidthField: BandwidthField?
   @State private var existingLocalURLsByNodeID: [String: URL] = [:]
-  @State private var hoveredFileNodeID: String?
   @State private var fileSearchQuery: String = ""
   @State private var expandedFileDirIDs: Set<String> = []
   @State private var expandedFileDirTorrentID: Int?
+  @State private var fileTreeCache = InspectorFileTreeCache()
 
   var body: some View {
     @Bindable var state = appState
@@ -635,31 +635,33 @@ struct TorrentInspectorView: View {
 
   private func filesTab(for torrent: Torrent) -> some View {
     let entries = torrent.fileEntries
-    let treeNodes = InspectorFileTreeBuilder.buildTree(from: entries)
-    let allIndices = entries.map(\.id)
-    let wantedEntries = entries.filter(\.wanted)
-    let wantedBytes = wantedEntries.reduce(Int64(0)) { $0 + max(0, $1.length) }
-    let totalBytes = entries.reduce(Int64(0)) { $0 + max(0, $1.length) }
+    let activeCache =
+      fileTreeCache.matchesView(
+        torrentID: torrent.id,
+        entries: entries,
+        searchQuery: fileSearchQuery,
+        expandedDirIDs: expandedFileDirIDs
+      )
+      ? fileTreeCache
+      : InspectorFileTreeCache.build(
+        torrentID: torrent.id,
+        entries: entries,
+        searchQuery: fileSearchQuery,
+        expandedDirIDs: expandedFileDirIDs
+      )
+    let treeNodes = activeCache.treeNodes
+    let allIndices = activeCache.allIndices
+    let wantedCount = activeCache.wantedCount
+    let wantedBytes = activeCache.wantedBytes
+    let totalBytes = activeCache.totalBytes
     let trimmedQuery = fileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     let isFiltering = !trimmedQuery.isEmpty
-    let displayedTreeNodes =
-      isFiltering
-      ? InspectorFileTreeBuilder.filterTree(treeNodes, query: trimmedQuery)
-      : treeNodes
-    let allDirIDs = InspectorFileTreeBuilder.allDirectoryIDs(in: treeNodes)
-    let effectiveExpandedIDs =
-      isFiltering
-      ? InspectorFileTreeBuilder.allDirectoryIDs(in: displayedTreeNodes)
-      : expandedFileDirIDs
-    let visibleRows = InspectorFileTreeBuilder.flattenedVisibleRows(
-      from: displayedTreeNodes,
-      expandedDirectoryIDs: effectiveExpandedIDs
-    )
-    let matchingIndices = InspectorFileTreeBuilder.fileIndices(in: displayedTreeNodes)
-    let matchingIndexSet = Set(matchingIndices)
-    let matchingWantedCount = entries.filter {
-      matchingIndexSet.contains($0.id) && $0.wanted
-    }.count
+    let displayedTreeNodes = activeCache.displayedTreeNodes
+    let allDirIDs = activeCache.allDirIDs
+    let effectiveExpandedIDs = activeCache.effectiveExpandedIDs
+    let visibleRows = activeCache.visibleRows
+    let matchingIndices = activeCache.matchingIndices
+    let matchingWantedCount = activeCache.matchingWantedCount
 
     return VStack(alignment: .leading, spacing: 8) {
       if entries.isEmpty && appState.isLoadingSelectedTorrentFiles {
@@ -675,7 +677,7 @@ struct TorrentInspectorView: View {
       } else {
         VStack(alignment: .leading, spacing: 6) {
           HStack(spacing: 6) {
-            Text(L10n.format("%lld / %lld wanted", wantedEntries.count, entries.count))
+            Text(L10n.format("%lld / %lld wanted", wantedCount, entries.count))
               .font(.caption.weight(.semibold).monospacedDigit())
             if isFiltering {
               Text("·")
@@ -762,7 +764,7 @@ struct TorrentInspectorView: View {
               }
               .buttonStyle(.bordered)
               .controlSize(.mini)
-              .disabled(wantedEntries.count == entries.count)
+              .disabled(wantedCount == entries.count)
 
               Button("Deselect All") {
                 Task {
@@ -775,7 +777,7 @@ struct TorrentInspectorView: View {
               }
               .buttonStyle(.bordered)
               .controlSize(.mini)
-              .disabled(wantedEntries.isEmpty)
+              .disabled(wantedCount == 0)
             }
 
             Spacer()
@@ -819,12 +821,50 @@ struct TorrentInspectorView: View {
         } else {
           LazyVStack(alignment: .leading, spacing: 4) {
             ForEach(visibleRows) { row in
-              inspectorFileRow(
+              InspectorFileRowView(
                 node: row.node,
                 depth: row.depth,
-                torrentID: torrent.id,
                 isExpanded: effectiveExpandedIDs.contains(row.node.id),
-                isFilterActive: isFiltering
+                isFilterActive: isFiltering,
+                localURL: existingLocalURLsByNodeID[row.node.id],
+                isIINAInstalled: appState.isIINAInstalled,
+                onToggleExpand: {
+                  guard !isFiltering else { return }
+                  if expandedFileDirIDs.contains(row.node.id) {
+                    expandedFileDirIDs.remove(row.node.id)
+                  } else {
+                    expandedFileDirIDs.insert(row.node.id)
+                  }
+                },
+                onToggleWanted: {
+                  let targetWanted = InspectorFileTreeBuilder.targetWantedValue(
+                    forToggling: row.node)
+                  Task {
+                    await appState.setFilesWanted(
+                      torrentID: torrent.id,
+                      fileIndices: row.node.descendantFileIndices,
+                      wanted: targetWanted
+                    )
+                  }
+                },
+                onSetPriority: { priority in
+                  Task {
+                    await appState.setFilesPriority(
+                      torrentID: torrent.id,
+                      fileIndices: row.node.descendantFileIndices,
+                      priority: priority
+                    )
+                  }
+                },
+                onOpenInIINA: { url in
+                  Task { await appState.openLocalFileInIINA(url) }
+                },
+                onOpenWithDefaultApp: { url in
+                  Task { await appState.openLocalFileWithDefaultApp(url) }
+                },
+                onRevealInFinder: { url in
+                  Task { await appState.revealLocalURLInFinder(url) }
+                }
               )
             }
           }
@@ -836,20 +876,45 @@ struct TorrentInspectorView: View {
         }
       }
     }
+    .onAppear {
+      syncFileTreeCache(
+        for: torrent,
+        forceEntriesRebuild: !fileTreeCache.matchesEntries(torrentID: torrent.id, entries: entries)
+      )
+    }
     .onChange(of: torrent.id) { _, _ in
       fileSearchQuery = ""
       expandedFileDirTorrentID = nil
       expandedFileDirIDs = []
+      syncFileTreeCache(for: torrent, forceEntriesRebuild: true)
     }
-    .task(id: "\(torrent.id)-\(entries.count)") {
-      if expandedFileDirTorrentID != torrent.id, !treeNodes.isEmpty {
-        expandedFileDirTorrentID = torrent.id
-        expandedFileDirIDs = InspectorFileTreeBuilder.topLevelDirectoryIDs(in: treeNodes)
-      }
+    .onChange(of: entries) { _, _ in
+      syncFileTreeCache(for: torrent, forceEntriesRebuild: true)
+    }
+    .onChange(of: fileSearchQuery) { _, _ in
+      syncFileTreeCache(for: torrent, forceEntriesRebuild: false)
+    }
+    .onChange(of: expandedFileDirIDs) { _, _ in
+      syncFileTreeCache(for: torrent, forceEntriesRebuild: false)
     }
     .task(id: localFilesKey(for: torrent)) {
       await refreshExistingLocalFiles(for: torrent, treeNodes: treeNodes)
     }
+  }
+
+  private func syncFileTreeCache(for torrent: Torrent, forceEntriesRebuild: Bool) {
+    let entries = torrent.fileEntries
+    if forceEntriesRebuild || !fileTreeCache.matchesEntries(torrentID: torrent.id, entries: entries)
+    {
+      fileTreeCache.updateEntries(torrentID: torrent.id, entries: entries)
+      if expandedFileDirTorrentID != torrent.id, !fileTreeCache.treeNodes.isEmpty {
+        expandedFileDirTorrentID = torrent.id
+        expandedFileDirIDs = InspectorFileTreeBuilder.topLevelDirectoryIDs(
+          in: fileTreeCache.treeNodes
+        )
+      }
+    }
+    fileTreeCache.updateView(searchQuery: fileSearchQuery, expandedDirIDs: expandedFileDirIDs)
   }
 
   private func localFilesKey(for torrent: Torrent) -> InspectorLocalFilesKey {
@@ -915,270 +980,6 @@ struct TorrentInspectorView: View {
 
     guard !Task.isCancelled else { return }
     existingLocalURLsByNodeID = resolved
-  }
-
-  private func inspectorFileRow(
-    node: InspectorFileTreeNode,
-    depth: Int,
-    torrentID: Int,
-    isExpanded: Bool,
-    isFilterActive: Bool
-  ) -> some View {
-    let localURL = existingLocalURLsByNodeID[node.id]
-    let canPlayFile = !node.isDirectory && node.isCompleted && localURL != nil
-    let canRevealDirectory = node.isDirectory && localURL != nil
-
-    return VStack(alignment: .leading, spacing: 3) {
-      HStack(alignment: .center, spacing: 6) {
-        if node.isDirectory {
-          Button {
-            guard !isFilterActive else { return }
-            if isExpanded {
-              expandedFileDirIDs.remove(node.id)
-            } else {
-              expandedFileDirIDs.insert(node.id)
-            }
-          } label: {
-            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-              .font(.system(size: 9.5, weight: .semibold))
-              .foregroundStyle(.secondary)
-              .frame(width: 12, height: 12)
-          }
-          .buttonStyle(.plain)
-        } else {
-          Color.clear
-            .frame(width: 12, height: 12)
-        }
-
-        Button {
-          let targetWanted = InspectorFileTreeBuilder.targetWantedValue(forToggling: node)
-          Task {
-            await appState.setFilesWanted(
-              torrentID: torrentID,
-              fileIndices: node.descendantFileIndices,
-              wanted: targetWanted
-            )
-          }
-        } label: {
-          Image(systemName: fileCheckboxSymbol(for: node.wantedState))
-            .font(.system(size: 13))
-            .foregroundStyle(node.wantedState == .none ? Color.secondary : Color.accentColor)
-        }
-        .buttonStyle(.plain)
-        .help(
-          node.wantedState == .all
-            ? L10n.string(node.isDirectory ? "Skip folder" : "Skip file")
-            : L10n.string(node.isDirectory ? "Download folder" : "Download file")
-        )
-        .accessibilityLabel(node.name)
-        .accessibilityValue(
-          AccessibilityFormatter.fileSelectionStateValue(
-            wantedCount: node.wantedFileCount,
-            totalCount: node.totalFileCount
-          )
-        )
-
-        Image(systemName: node.isDirectory ? "folder.fill" : node.fileCategory.symbolName)
-          .font(.system(size: 11.5, weight: .medium))
-          .foregroundStyle(fileIconColor(for: node))
-          .frame(width: 14)
-
-        Text(node.name)
-          .font(.system(size: 11.5, weight: node.isDirectory ? .semibold : .medium))
-          .foregroundStyle(node.wantedState == .none ? .secondary : .primary)
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .help(node.name)
-
-        Spacer(minLength: 4)
-
-        if hoveredFileNodeID == node.id, let localURL {
-          if canPlayFile {
-            if appState.isIINAInstalled {
-              Button {
-                Task { await appState.openLocalFileInIINA(localURL) }
-              } label: {
-                Image(systemName: "play.circle")
-                  .font(.system(size: 12))
-              }
-              .buttonStyle(.plain)
-              .help("Open in IINA")
-              .accessibilityLabel(L10n.string("Open in IINA"))
-            }
-
-            Button {
-              Task { await appState.openLocalFileWithDefaultApp(localURL) }
-            } label: {
-              Image(systemName: "arrow.up.forward.app")
-                .font(.system(size: 11.5))
-            }
-            .buttonStyle(.plain)
-            .help("Open with Default App")
-            .accessibilityLabel(L10n.string("Open with Default App"))
-
-            Button {
-              Task { await appState.revealLocalURLInFinder(localURL) }
-            } label: {
-              Image(systemName: "folder")
-                .font(.system(size: 11.5))
-            }
-            .buttonStyle(.plain)
-            .help("Reveal in Finder")
-            .accessibilityLabel(L10n.string("Reveal in Finder"))
-          } else if canRevealDirectory {
-            Button {
-              Task { await appState.revealLocalURLInFinder(localURL) }
-            } label: {
-              Image(systemName: "folder")
-                .font(.system(size: 11.5))
-            }
-            .buttonStyle(.plain)
-            .help("Reveal in Finder")
-            .accessibilityLabel(L10n.string("Reveal in Finder"))
-          }
-        }
-
-        filePriorityMenu(for: node, torrentID: torrentID)
-      }
-
-      HStack(spacing: 6) {
-        if node.isDirectory {
-          Text(
-            "\(node.wantedFileCount)/\(node.totalFileCount) · "
-              + "\(Formatters.compactBytes(node.completedBytes)) / "
-              + "\(Formatters.compactBytes(node.totalBytes))"
-          )
-        } else {
-          Text(
-            "\(Formatters.compactBytes(node.completedBytes)) / "
-              + "\(Formatters.compactBytes(node.totalBytes))"
-          )
-        }
-        Spacer(minLength: 4)
-        Text(Formatters.percent(node.progress))
-      }
-      .font(.caption2.monospacedDigit())
-      .foregroundStyle(.secondary)
-      .padding(.leading, 20)
-
-      ProgressView(value: node.progress)
-        .controlSize(.mini)
-        .tint(node.wantedState == .none ? .secondary : .accentColor)
-        .padding(.leading, 20)
-    }
-    .padding(.vertical, 3)
-    .contentShape(Rectangle())
-    .onHover { isHovering in
-      if isHovering {
-        hoveredFileNodeID = node.id
-      } else if hoveredFileNodeID == node.id {
-        hoveredFileNodeID = nil
-      }
-    }
-    .padding(.leading, CGFloat(depth) * 14)
-    .contextMenu {
-      if canPlayFile, let localURL {
-        if appState.isIINAInstalled {
-          Button {
-            Task { await appState.openLocalFileInIINA(localURL) }
-          } label: {
-            Label("Open in IINA", systemImage: "play.circle")
-          }
-        }
-
-        Button {
-          Task { await appState.openLocalFileWithDefaultApp(localURL) }
-        } label: {
-          Label("Open with Default App", systemImage: "arrow.up.forward.app")
-        }
-
-        Button {
-          Task { await appState.revealLocalURLInFinder(localURL) }
-        } label: {
-          Label("Reveal in Finder", systemImage: "folder")
-        }
-      } else if canRevealDirectory, let localURL {
-        Button {
-          Task { await appState.revealLocalURLInFinder(localURL) }
-        } label: {
-          Label("Reveal in Finder", systemImage: "folder")
-        }
-      }
-    }
-  }
-
-  private func filePriorityMenu(for node: InspectorFileTreeNode, torrentID: Int) -> some View {
-    let tint = filePriorityTint(for: node.priorityState)
-    return Menu {
-      ForEach(TorrentFilePriority.allCases) { priority in
-        Button {
-          Task {
-            await appState.setFilesPriority(
-              torrentID: torrentID,
-              fileIndices: node.descendantFileIndices,
-              priority: priority
-            )
-          }
-        } label: {
-          if node.priorityState == .uniform(priority) {
-            Label(priority.label, systemImage: "checkmark")
-          } else {
-            Text(priority.label)
-          }
-        }
-      }
-    } label: {
-      HStack(spacing: 2.5) {
-        Text(node.priorityState.label)
-          .font(.system(size: 9.5, weight: .semibold))
-        Image(systemName: "chevron.up.chevron.down")
-          .font(.system(size: 7.5, weight: .semibold))
-      }
-      .foregroundStyle(tint)
-      .padding(.horizontal, 5.5)
-      .padding(.vertical, 2)
-      .background(Capsule().fill(tint.opacity(0.12)))
-    }
-    .menuStyle(.borderlessButton)
-    .fixedSize()
-    .help(L10n.format("Priority: %@", node.priorityState.label))
-    .accessibilityLabel(L10n.string("File Priority"))
-    .accessibilityValue(node.priorityState.label)
-  }
-
-  private func fileCheckboxSymbol(for state: TorrentFileSelectionState) -> String {
-    switch state {
-    case .all: return "checkmark.square.fill"
-    case .some: return "minus.square.fill"
-    case .none: return "square"
-    }
-  }
-
-  private func fileIconColor(for node: InspectorFileTreeNode) -> Color {
-    if node.wantedState == .none {
-      return .secondary
-    }
-    if node.isDirectory {
-      return Color.accentColor.opacity(0.85)
-    }
-    switch node.fileCategory {
-    case .video: return .blue
-    case .audio: return .purple
-    case .subtitle: return .teal
-    case .archive: return .orange
-    case .textNFO: return .secondary
-    case .image: return .pink
-    case .other: return .secondary
-    }
-  }
-
-  private func filePriorityTint(for state: InspectorFilePriorityState) -> Color {
-    switch state {
-    case .uniform(.high): return .orange
-    case .uniform(.normal): return .secondary
-    case .uniform(.low): return .blue
-    case .mixed: return .purple
-    }
   }
 
   // MARK: - Peers Tab
@@ -1251,7 +1052,7 @@ struct TorrentInspectorView: View {
             }
 
             HStack {
-              Text("\(peer.address):\(peer.port)")
+              Text(peer.formattedEndpoint)
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(.secondary)
               Spacer()
@@ -2455,6 +2256,393 @@ struct TorrentInspectorView: View {
       savePathFreeSpace = nil
       loadedFreeSpaceQueryPath = nil
       isLoadingFreeSpace = false
+    }
+  }
+}
+
+private struct InspectorFileTreeCache: Equatable {
+  var torrentID: Int?
+  var entries: [TorrentFileEntry] = []
+  var treeNodes: [InspectorFileTreeNode] = []
+  var allIndices: [Int] = []
+  var allDirIDs: Set<String> = []
+  var wantedCount: Int = 0
+  var wantedBytes: Int64 = 0
+  var totalBytes: Int64 = 0
+
+  var searchQuery: String = ""
+  var expandedDirIDs: Set<String> = []
+  var displayedTreeNodes: [InspectorFileTreeNode] = []
+  var effectiveExpandedIDs: Set<String> = []
+  var visibleRows: [FlattenedInspectorFileRow] = []
+  var matchingIndices: [Int] = []
+  var matchingWantedCount: Int = 0
+
+  static func build(
+    torrentID: Int,
+    entries: [TorrentFileEntry],
+    searchQuery: String,
+    expandedDirIDs: Set<String>
+  ) -> InspectorFileTreeCache {
+    var cache = InspectorFileTreeCache()
+    cache.updateEntries(torrentID: torrentID, entries: entries)
+    cache.updateView(searchQuery: searchQuery, expandedDirIDs: expandedDirIDs)
+    return cache
+  }
+
+  func matchesEntries(torrentID: Int, entries: [TorrentFileEntry]) -> Bool {
+    self.torrentID == torrentID && self.entries == entries
+  }
+
+  func matchesView(
+    torrentID: Int,
+    entries: [TorrentFileEntry],
+    searchQuery: String,
+    expandedDirIDs: Set<String>
+  ) -> Bool {
+    matchesEntries(torrentID: torrentID, entries: entries)
+      && self.searchQuery == searchQuery
+      && self.expandedDirIDs == expandedDirIDs
+  }
+
+  mutating func updateEntries(torrentID: Int, entries: [TorrentFileEntry]) {
+    self.torrentID = torrentID
+    self.entries = entries
+    self.treeNodes = InspectorFileTreeBuilder.buildTree(from: entries)
+    self.allIndices = entries.map(\.id)
+    self.allDirIDs = InspectorFileTreeBuilder.allDirectoryIDs(in: treeNodes)
+    var wantedCount = 0
+    var wantedBytes: Int64 = 0
+    var totalBytes: Int64 = 0
+    for entry in entries {
+      let safeLength = max(0, entry.length)
+      totalBytes += safeLength
+      if entry.wanted {
+        wantedCount += 1
+        wantedBytes += safeLength
+      }
+    }
+    self.wantedCount = wantedCount
+    self.wantedBytes = wantedBytes
+    self.totalBytes = totalBytes
+  }
+
+  mutating func updateView(searchQuery: String, expandedDirIDs: Set<String>) {
+    self.searchQuery = searchQuery
+    self.expandedDirIDs = expandedDirIDs
+    let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isFiltering = !trimmedQuery.isEmpty
+    self.displayedTreeNodes =
+      isFiltering
+      ? InspectorFileTreeBuilder.filterTree(treeNodes, query: trimmedQuery)
+      : treeNodes
+    self.effectiveExpandedIDs =
+      isFiltering
+      ? InspectorFileTreeBuilder.allDirectoryIDs(in: displayedTreeNodes)
+      : expandedDirIDs
+    self.visibleRows = InspectorFileTreeBuilder.flattenedVisibleRows(
+      from: displayedTreeNodes,
+      expandedDirectoryIDs: effectiveExpandedIDs
+    )
+    self.matchingIndices = InspectorFileTreeBuilder.fileIndices(in: displayedTreeNodes)
+    let matchingIndexSet = Set(matchingIndices)
+    self.matchingWantedCount = entries.reduce(0) { partial, entry in
+      partial + (entry.wanted && matchingIndexSet.contains(entry.id) ? 1 : 0)
+    }
+  }
+}
+
+private struct InspectorFileRowView: View {
+  let node: InspectorFileTreeNode
+  let depth: Int
+  let isExpanded: Bool
+  let isFilterActive: Bool
+  let localURL: URL?
+  let isIINAInstalled: Bool
+  let onToggleExpand: () -> Void
+  let onToggleWanted: () -> Void
+  let onSetPriority: (TorrentFilePriority) -> Void
+  let onOpenInIINA: (URL) -> Void
+  let onOpenWithDefaultApp: (URL) -> Void
+  let onRevealInFinder: (URL) -> Void
+
+  @State private var isHovered = false
+
+  private var canPlayFile: Bool {
+    !node.isDirectory && node.isCompleted && localURL != nil
+  }
+
+  private var canRevealDirectory: Bool {
+    node.isDirectory && localURL != nil
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      HStack(alignment: .center, spacing: 6) {
+        if node.isDirectory {
+          Button(action: onToggleExpand) {
+            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+              .font(.system(size: 9.5, weight: .semibold))
+              .foregroundStyle(.secondary)
+              .frame(width: 12, height: 12)
+          }
+          .buttonStyle(.plain)
+          .disabled(isFilterActive)
+        } else {
+          Color.clear
+            .frame(width: 12, height: 12)
+        }
+
+        Button(action: onToggleWanted) {
+          Image(systemName: fileCheckboxSymbol(for: node.wantedState))
+            .font(.system(size: 13))
+            .foregroundStyle(node.wantedState == .none ? Color.secondary : Color.accentColor)
+        }
+        .buttonStyle(.plain)
+        .help(
+          node.wantedState == .all
+            ? L10n.string(node.isDirectory ? "Skip folder" : "Skip file")
+            : L10n.string(node.isDirectory ? "Download folder" : "Download file")
+        )
+        .accessibilityLabel(node.name)
+        .accessibilityValue(
+          AccessibilityFormatter.fileSelectionStateValue(
+            wantedCount: node.wantedFileCount,
+            totalCount: node.totalFileCount
+          )
+        )
+
+        Image(systemName: node.isDirectory ? "folder.fill" : node.fileCategory.symbolName)
+          .font(.system(size: 11.5, weight: .medium))
+          .foregroundStyle(fileIconColor)
+          .frame(width: 14)
+
+        Text(node.name)
+          .font(.system(size: 11.5, weight: node.isDirectory ? .semibold : .medium))
+          .foregroundStyle(node.wantedState == .none ? .secondary : .primary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+          .help(node.name)
+
+        Spacer(minLength: 4)
+
+        if isHovered, let localURL {
+          hoverQuickActions(for: localURL)
+        }
+
+        if let localURL, canPlayFile || canRevealDirectory {
+          Menu {
+            fileActionMenuItems(for: localURL)
+          } label: {
+            Image(systemName: "ellipsis.circle")
+              .font(.system(size: 11.5))
+              .foregroundStyle(.secondary)
+          }
+          .menuStyle(.borderlessButton)
+          .fixedSize()
+          .help(L10n.string("File Actions"))
+          .accessibilityLabel(L10n.string("File Actions"))
+        }
+
+        filePriorityMenu
+      }
+
+      HStack(spacing: 6) {
+        if node.isDirectory {
+          Text(
+            "\(node.wantedFileCount)/\(node.totalFileCount) · "
+              + "\(Formatters.compactBytes(node.completedBytes)) / "
+              + "\(Formatters.compactBytes(node.totalBytes))"
+          )
+        } else {
+          Text(
+            "\(Formatters.compactBytes(node.completedBytes)) / "
+              + "\(Formatters.compactBytes(node.totalBytes))"
+          )
+        }
+        Spacer(minLength: 4)
+        Text(Formatters.percent(node.progress))
+      }
+      .font(.caption2.monospacedDigit())
+      .foregroundStyle(.secondary)
+      .padding(.leading, 20)
+
+      ProgressView(value: node.progress)
+        .controlSize(.mini)
+        .tint(node.wantedState == .none ? .secondary : .accentColor)
+        .padding(.leading, 20)
+    }
+    .padding(.vertical, 3)
+    .contentShape(Rectangle())
+    .onHover { isHovering in
+      isHovered = isHovering
+    }
+    .padding(.leading, CGFloat(depth) * 14)
+    .contextMenu {
+      if let localURL, canPlayFile || canRevealDirectory {
+        fileActionMenuItems(for: localURL)
+      }
+    }
+    .accessibilityAction(named: L10n.string("Open in IINA")) {
+      if canPlayFile, isIINAInstalled, let localURL {
+        onOpenInIINA(localURL)
+      }
+    }
+    .accessibilityAction(named: L10n.string("Open with Default App")) {
+      if canPlayFile, let localURL {
+        onOpenWithDefaultApp(localURL)
+      }
+    }
+    .accessibilityAction(named: L10n.string("Reveal in Finder")) {
+      if canPlayFile || canRevealDirectory, let localURL {
+        onRevealInFinder(localURL)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func hoverQuickActions(for localURL: URL) -> some View {
+    if canPlayFile {
+      if isIINAInstalled {
+        Button {
+          onOpenInIINA(localURL)
+        } label: {
+          Image(systemName: "play.circle")
+            .font(.system(size: 12))
+        }
+        .buttonStyle(.plain)
+        .help("Open in IINA")
+        .accessibilityLabel(L10n.string("Open in IINA"))
+      }
+
+      Button {
+        onOpenWithDefaultApp(localURL)
+      } label: {
+        Image(systemName: "arrow.up.forward.app")
+          .font(.system(size: 11.5))
+      }
+      .buttonStyle(.plain)
+      .help("Open with Default App")
+      .accessibilityLabel(L10n.string("Open with Default App"))
+
+      Button {
+        onRevealInFinder(localURL)
+      } label: {
+        Image(systemName: "folder")
+          .font(.system(size: 11.5))
+      }
+      .buttonStyle(.plain)
+      .help("Reveal in Finder")
+      .accessibilityLabel(L10n.string("Reveal in Finder"))
+    } else if canRevealDirectory {
+      Button {
+        onRevealInFinder(localURL)
+      } label: {
+        Image(systemName: "folder")
+          .font(.system(size: 11.5))
+      }
+      .buttonStyle(.plain)
+      .help("Reveal in Finder")
+      .accessibilityLabel(L10n.string("Reveal in Finder"))
+    }
+  }
+
+  @ViewBuilder
+  private func fileActionMenuItems(for localURL: URL) -> some View {
+    if canPlayFile {
+      if isIINAInstalled {
+        Button {
+          onOpenInIINA(localURL)
+        } label: {
+          Label("Open in IINA", systemImage: "play.circle")
+        }
+      }
+
+      Button {
+        onOpenWithDefaultApp(localURL)
+      } label: {
+        Label("Open with Default App", systemImage: "arrow.up.forward.app")
+      }
+
+      Button {
+        onRevealInFinder(localURL)
+      } label: {
+        Label("Reveal in Finder", systemImage: "folder")
+      }
+    } else if canRevealDirectory {
+      Button {
+        onRevealInFinder(localURL)
+      } label: {
+        Label("Reveal in Finder", systemImage: "folder")
+      }
+    }
+  }
+
+  private var filePriorityMenu: some View {
+    let tint = filePriorityTint(for: node.priorityState)
+    return Menu {
+      ForEach(TorrentFilePriority.allCases) { priority in
+        Button {
+          onSetPriority(priority)
+        } label: {
+          if node.priorityState == .uniform(priority) {
+            Label(priority.label, systemImage: "checkmark")
+          } else {
+            Text(priority.label)
+          }
+        }
+      }
+    } label: {
+      HStack(spacing: 2.5) {
+        Text(node.priorityState.label)
+          .font(.system(size: 9.5, weight: .semibold))
+        Image(systemName: "chevron.up.chevron.down")
+          .font(.system(size: 7.5, weight: .semibold))
+      }
+      .foregroundStyle(tint)
+      .padding(.horizontal, 5.5)
+      .padding(.vertical, 2)
+      .background(Capsule().fill(tint.opacity(0.12)))
+    }
+    .menuStyle(.borderlessButton)
+    .fixedSize()
+    .help(L10n.format("Priority: %@", node.priorityState.label))
+    .accessibilityLabel(L10n.string("File Priority"))
+    .accessibilityValue(node.priorityState.label)
+  }
+
+  private func fileCheckboxSymbol(for state: TorrentFileSelectionState) -> String {
+    switch state {
+    case .all: return "checkmark.square.fill"
+    case .some: return "minus.square.fill"
+    case .none: return "square"
+    }
+  }
+
+  private var fileIconColor: Color {
+    if node.wantedState == .none {
+      return .secondary
+    }
+    if node.isDirectory {
+      return Color.accentColor.opacity(0.85)
+    }
+    switch node.fileCategory {
+    case .video: return .blue
+    case .audio: return .purple
+    case .subtitle: return .teal
+    case .archive: return .orange
+    case .textNFO: return .secondary
+    case .image: return .pink
+    case .other: return .secondary
+    }
+  }
+
+  private func filePriorityTint(for state: InspectorFilePriorityState) -> Color {
+    switch state {
+    case .uniform(.high): return .orange
+    case .uniform(.normal): return .secondary
+    case .uniform(.low): return .blue
+    case .mixed: return .purple
     }
   }
 }

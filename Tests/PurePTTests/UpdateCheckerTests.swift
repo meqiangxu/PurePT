@@ -482,8 +482,11 @@ struct UpdateCheckerTests {
     #expect(appState.isUpdateSheetPresented)
     #expect(appState.isAnyModalSheetPresented)
 
-    // A second concurrent check while `.checking` must be ignored.
-    await appState.checkForUpdates(presentSheet: true)
+    // A second concurrent check while `.checking` deduplicates and awaits completion.
+    let secondTask = Task {
+      await appState.checkForUpdates(presentSheet: true)
+    }
+    await Task.yield()
     #expect(await gate.calls == 1)
 
     let expectedRelease = UpdateReleaseInfo(
@@ -501,6 +504,7 @@ struct UpdateCheckerTests {
     )
     await gate.resolve(with: .success(.updateAvailable(expectedRelease)))
     await firstTask.value
+    await secondTask.value
 
     #expect(appState.updateCheckState == .updateAvailable(expectedRelease))
 
@@ -942,13 +946,17 @@ struct UpdateCheckerTests {
     await gate.waitForCall()
     #expect(appState.isBackgroundCheckingForUpdates)
 
-    await appState.checkForUpdates(presentSheet: true)
+    let promotedCheckTask = Task {
+      await appState.checkForUpdates(presentSheet: true)
+    }
+    await Task.yield()
     #expect(await gate.calls == 2)
     #expect(appState.isUpdateSheetPresented)
     #expect(appState.updateCheckState == .checking)
 
     await gate.resolve(with: .failure(UpdateCheckError.noPublishedRelease))
     _ = await promotedBgTask.value
+    await promotedCheckTask.value
 
     #expect(
       appState.updateCheckState

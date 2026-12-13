@@ -1,6 +1,47 @@
 import AppKit
 import SwiftUI
 
+enum CardClickAction: Equatable, Sendable {
+  case openInspector
+  case updateSelection(isCommandPressed: Bool, isShiftPressed: Bool)
+}
+
+enum CardClickResolver {
+  static func resolve(
+    clickCount: Int,
+    isCommandPressed: Bool,
+    isShiftPressed: Bool
+  ) -> CardClickAction {
+    if clickCount >= 2, !isCommandPressed, !isShiftPressed {
+      return .openInspector
+    }
+    return .updateSelection(isCommandPressed: isCommandPressed, isShiftPressed: isShiftPressed)
+  }
+}
+
+struct CardClickSnapshot: Equatable {
+  let torrentID: Int
+  let clickCount: Int
+  let modifierFlags: NSEvent.ModifierFlags
+  let timestamp: TimeInterval
+}
+
+@MainActor
+final class CardClickTracker {
+  private var latestSnapshot: CardClickSnapshot?
+
+  func record(_ snapshot: CardClickSnapshot) {
+    latestSnapshot = snapshot
+  }
+
+  func consume(for torrentID: Int) -> CardClickSnapshot? {
+    guard let snapshot = latestSnapshot else { return nil }
+    latestSnapshot = nil
+    guard snapshot.torrentID == torrentID else { return nil }
+    return snapshot
+  }
+}
+
 private struct TorrentSelectionCountPill: View {
   @Environment(AppState.self) private var appState
 
@@ -37,8 +78,9 @@ private struct TorrentCardRowContainer: View {
   let activeSidebarFilter: SidebarFilter
   let onToggleStartPause: () -> Void
   let onReannounce: () -> Void
-  let onFilterTracker: (String) -> Void
-  let onFilterLabel: (String) -> Void
+  var onFilterTracker: ((String) -> Void)? = nil
+  var onFilterLabel: ((String) -> Void)? = nil
+  var onSelect: (() -> Void)? = nil
 
   var body: some View {
     TorrentRowView(
@@ -51,7 +93,8 @@ private struct TorrentCardRowContainer: View {
       onToggleStartPause: onToggleStartPause,
       onReannounce: onReannounce,
       onFilterTracker: onFilterTracker,
-      onFilterLabel: onFilterLabel
+      onFilterLabel: onFilterLabel,
+      onSelect: onSelect
     )
     .equatable()
   }
@@ -65,7 +108,8 @@ struct TorrentListView: View {
   @State private var copiedInstallCommand = false
   @FocusState private var isSearchFocused: Bool
   @State private var cardFrameRegistry = CardFrameRegistry()
-  @State private var cardContextMouseMonitor: Any?
+  @State private var cardClickTracker = CardClickTracker()
+  @State private var cardMouseMonitor: Any?
 
   var body: some View {
     VStack(spacing: 0) {
@@ -123,10 +167,10 @@ struct TorrentListView: View {
       appState.endCardContextMenu()
     }
     .onAppear {
-      installCardContextMouseMonitor()
+      installCardMouseMonitor()
     }
     .onDisappear {
-      removeCardContextMouseMonitor()
+      removeCardMouseMonitor()
       appState.setTorrentListHovered(false)
       appState.endCardContextMenu()
     }
@@ -145,7 +189,7 @@ struct TorrentListView: View {
           } else if case .label(let activeLabel) = appState.sidebarFilter {
             Image(systemName: "tag.fill")
               .font(.system(size: 11.5, weight: .semibold))
-              .foregroundStyle(LabelPalette.tint(for: activeLabel))
+              .foregroundStyle(LabelPalette.tint(for: activeLabel, colorScheme: colorScheme))
           }
 
           Text(appState.sidebarFilter.title)
@@ -332,32 +376,15 @@ struct TorrentListView: View {
               },
               onFilterLabel: { label in
                 appState.toggleLabelFilter(label)
+              },
+              onSelect: {
+                appState.selectSingleTorrent(torrent.id)
               }
             )
             .background(CardHitTargetView(torrentID: torrent.id, registry: cardFrameRegistry))
             .id(torrent.id)
-            .onTapGesture(count: 2) {
-              clearStaleTableFirstResponder()
-              let modifiers = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
-              if modifiers.contains(.command) || modifiers.contains(.shift) {
-                appState.handleTorrentSelectionClick(
-                  torrentID: torrent.id,
-                  isCommandPressed: modifiers.contains(.command),
-                  isShiftPressed: modifiers.contains(.shift)
-                )
-                return
-              }
-              appState.selectSingleTorrent(torrent.id)
-              appState.isInspectorPresented = true
-            }
             .onTapGesture {
-              clearStaleTableFirstResponder()
-              let modifiers = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
-              appState.handleTorrentSelectionClick(
-                torrentID: torrent.id,
-                isCommandPressed: modifiers.contains(.command),
-                isShiftPressed: modifiers.contains(.shift)
-              )
+              handleCardTap(for: torrent.id)
             }
             .contextMenu {
               torrentContextMenu(forTargets: appState.contextMenuTargetTorrents(for: torrent))
@@ -366,10 +393,10 @@ struct TorrentListView: View {
         }
         .padding(isCompact ? 10 : 14)
       }
-      .onChange(of: appState.keyboardScrollTargetID) { _, targetID in
-        guard let targetID else { return }
+      .onChange(of: appState.keyboardScrollRequest) { _, request in
+        guard let request else { return }
         withAnimation(MotionPolicy.scrollAnimation(reduceMotion: reduceMotion)) {
-          proxy.scrollTo(targetID)
+          proxy.scrollTo(request.torrentID)
         }
       }
       .onHover { hovering in
@@ -378,6 +405,43 @@ struct TorrentListView: View {
       .onDisappear {
         appState.setTorrentListHovered(false)
       }
+    }
+  }
+
+  private func handleCardTap(for torrentID: Int) {
+    clearStaleTableFirstResponder()
+    let snapshot = cardClickTracker.consume(for: torrentID)
+    let fallbackEvent = NSApp?.currentEvent
+    let fallbackFlags: NSEvent.ModifierFlags
+    let fallbackClickCount: Int
+    if let fallbackEvent,
+      fallbackEvent.type == .leftMouseDown || fallbackEvent.type == .leftMouseUp
+        || fallbackEvent.type == .leftMouseDragged
+    {
+      fallbackFlags = fallbackEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+      fallbackClickCount = max(1, fallbackEvent.clickCount)
+    } else {
+      fallbackFlags = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+      fallbackClickCount = 1
+    }
+
+    let flags = snapshot?.modifierFlags ?? fallbackFlags
+    let clickCount = snapshot?.clickCount ?? fallbackClickCount
+    let action = CardClickResolver.resolve(
+      clickCount: clickCount,
+      isCommandPressed: flags.contains(.command),
+      isShiftPressed: flags.contains(.shift)
+    )
+    switch action {
+    case .openInspector:
+      appState.selectSingleTorrent(torrentID)
+      appState.isInspectorPresented = true
+    case .updateSelection(let isCommandPressed, let isShiftPressed):
+      appState.handleTorrentSelectionClick(
+        torrentID: torrentID,
+        isCommandPressed: isCommandPressed,
+        isShiftPressed: isShiftPressed
+      )
     }
   }
 
@@ -712,8 +776,8 @@ struct TorrentListView: View {
 
         if let backoff = appState.currentBackoffDelay {
           Text(
-            String(
-              format: "Retrying automatically in %.1fs (exponential backoff)...",
+            L10n.format(
+              "Retrying automatically in %.1fs (exponential backoff)...",
               backoff
             )
           )
@@ -844,9 +908,9 @@ struct TorrentListView: View {
     NSPasteboard.general.setString(text, forType: .string)
   }
 
-  private func installCardContextMouseMonitor() {
-    guard cardContextMouseMonitor == nil else { return }
-    cardContextMouseMonitor = NSEvent.addLocalMonitorForEvents(
+  private func installCardMouseMonitor() {
+    guard cardMouseMonitor == nil else { return }
+    cardMouseMonitor = NSEvent.addLocalMonitorForEvents(
       matching: [.rightMouseDown, .leftMouseDown]
     ) { event in
       guard appState.torrentViewMode == .cards,
@@ -859,21 +923,38 @@ struct TorrentListView: View {
       let isContextClick =
         event.type == .rightMouseDown
         || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
-      guard isContextClick else { return event }
-      if let torrentID = cardFrameRegistry.torrentID(
-        at: event.locationInWindow,
-        in: eventWindow
-      ) {
-        appState.prepareCardContextMenu(for: torrentID)
+      if isContextClick {
+        if let torrentID = cardFrameRegistry.torrentID(
+          at: event.locationInWindow,
+          in: eventWindow
+        ) {
+          appState.prepareCardContextMenu(for: torrentID)
+        }
+        return event
+      }
+      if event.type == .leftMouseDown,
+        let torrentID = cardFrameRegistry.torrentID(
+          at: event.locationInWindow,
+          in: eventWindow
+        )
+      {
+        cardClickTracker.record(
+          CardClickSnapshot(
+            torrentID: torrentID,
+            clickCount: max(1, event.clickCount),
+            modifierFlags: event.modifierFlags.intersection(.deviceIndependentFlagsMask),
+            timestamp: event.timestamp
+          )
+        )
       }
       return event
     }
   }
 
-  private func removeCardContextMouseMonitor() {
-    if let monitor = cardContextMouseMonitor {
+  private func removeCardMouseMonitor() {
+    if let monitor = cardMouseMonitor {
       NSEvent.removeMonitor(monitor)
-      cardContextMouseMonitor = nil
+      cardMouseMonitor = nil
     }
   }
 }
