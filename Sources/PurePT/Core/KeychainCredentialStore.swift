@@ -38,15 +38,19 @@ struct KeychainOperations: Sendable {
 
 struct KeychainCredentialStore: CredentialStoring {
   static let defaultService = "com.purept.app.rpc-credentials"
+  static let rssFeedURLService = "com.purept.app.rss-feed-urls"
 
   private let service: String
+  private let itemLabel: String
   private let operations: KeychainOperations
 
   init(
     service: String = KeychainCredentialStore.defaultService,
+    itemLabel: String = "PurePT Server RPC Password",
     operations: KeychainOperations = .live
   ) {
     self.service = service
+    self.itemLabel = itemLabel
     self.operations = operations
   }
 
@@ -87,7 +91,7 @@ struct KeychainCredentialStore: CredentialStoring {
     ]
     let updateAttributes: [CFString: Any] = [
       kSecValueData: data,
-      kSecAttrLabel: "PurePT Server RPC Password",
+      kSecAttrLabel: itemLabel,
     ]
     let updateStatus = operations.update(query as CFDictionary, updateAttributes as CFDictionary)
     if updateStatus == errSecSuccess {
@@ -105,7 +109,7 @@ struct KeychainCredentialStore: CredentialStoring {
     }
 
     var addAttributes = query
-    addAttributes[kSecAttrLabel] = "PurePT Server RPC Password"
+    addAttributes[kSecAttrLabel] = itemLabel
     addAttributes[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlock
     addAttributes[kSecValueData] = data
     let addStatus = operations.add(addAttributes as CFDictionary, nil)

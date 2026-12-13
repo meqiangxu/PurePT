@@ -1,0 +1,209 @@
+import Foundation
+
+protocol RSSHTTPTransport: Sendable {
+  func data(for request: URLRequest) async throws -> (Data, URLResponse)
+}
+
+extension URLSession: RSSHTTPTransport {}
+
+enum RSSFeedStoreError: LocalizedError, Equatable, Sendable {
+  case invalidURL(RSSFeedURLValidationError)
+  case missingFeedURL
+  case httpError(statusCode: Int)
+  case invalidResponse
+  case responseTooLarge(maxBytes: Int)
+  case invalidTorrentPayload(String)
+
+  var errorDescription: String? {
+    switch self {
+    case .invalidURL(let validationError):
+      return validationError.errorDescription
+    case .missingFeedURL:
+      return L10n.string("No RSS feed URL is stored in Keychain for this feed.")
+    case .httpError(let statusCode):
+      return L10n.format("RSS request failed with HTTP %d.", statusCode)
+    case .invalidResponse:
+      return L10n.string("Received an invalid HTTP response from the RSS server.")
+    case .responseTooLarge(let maxBytes):
+      return L10n.format(
+        "The downloaded file exceeded the maximum allowed size (%@).",
+        Formatters.bytes(Int64(maxBytes))
+      )
+    case .invalidTorrentPayload(let detail):
+      return L10n.format(
+        "Downloaded payload is not a valid .torrent file: %@",
+        SensitiveTextRedactor.redactSensitiveText(detail)
+      )
+    }
+  }
+}
+
+struct RSSFeedLoadResult: Equatable, Sendable {
+  let feeds: [RSSFeed]
+  let loadErrorMessage: String?
+}
+
+private struct LossyRSSFeed: Decodable {
+  let feed: RSSFeed?
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    feed = try? container.decode(RSSFeed.self)
+  }
+}
+
+struct RSSFeedStore {
+  private let userDefaults: UserDefaults
+  private let userDefaultsKey: String
+  private let credentialStore: any CredentialStoring
+
+  init(
+    userDefaults: UserDefaults,
+    userDefaultsKey: String,
+    credentialStore: any CredentialStoring
+  ) {
+    self.userDefaults = userDefaults
+    self.userDefaultsKey = userDefaultsKey
+    self.credentialStore = credentialStore
+  }
+
+  static func validateFeedURL(_ rawURL: String) -> Result<URL, RSSFeedURLValidationError> {
+    let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      return .failure(.emptyURL)
+    }
+    guard let url = URL(string: trimmed),
+      let scheme = url.scheme?.lowercased(),
+      let host = url.host,
+      !host.isEmpty
+    else {
+      return .failure(.invalidURL)
+    }
+    guard scheme == "http" || scheme == "https" else {
+      return .failure(.unsupportedScheme)
+    }
+    return .success(url)
+  }
+
+  func loadFeedsResult() -> RSSFeedLoadResult {
+    guard let data = userDefaults.data(forKey: userDefaultsKey) else {
+      return RSSFeedLoadResult(feeds: [], loadErrorMessage: nil)
+    }
+    do {
+      let decoded = try JSONDecoder().decode([LossyRSSFeed].self, from: data)
+      let validFeeds = decoded.compactMap(\.feed)
+      if validFeeds.count < decoded.count {
+        return RSSFeedLoadResult(
+          feeds: validFeeds,
+          loadErrorMessage: L10n.string(
+            "Some saved RSS feed entries could not be decoded and were skipped."
+          )
+        )
+      }
+      return RSSFeedLoadResult(feeds: validFeeds, loadErrorMessage: nil)
+    } catch {
+      return RSSFeedLoadResult(
+        feeds: [],
+        loadErrorMessage: L10n.string(
+          "Could not read saved RSS feeds; preserving existing data until a valid save."
+        )
+      )
+    }
+  }
+
+  func loadFeeds() -> [RSSFeed] {
+    loadFeedsResult().feeds
+  }
+
+  func saveFeeds(_ feeds: [RSSFeed]) throws {
+    let data = try JSONEncoder().encode(feeds)
+    userDefaults.set(data, forKey: userDefaultsKey)
+  }
+
+  func loadFeedURL(for feedID: UUID) throws -> String? {
+    try credentialStore.loadPassword(for: feedID)
+  }
+
+  func saveFeedURL(_ rawURL: String, for feedID: UUID) throws -> String {
+    let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch Self.validateFeedURL(trimmed) {
+    case .success:
+      try credentialStore.savePassword(trimmed, for: feedID)
+      return SensitiveTextRedactor.redactTrackerURL(trimmed)
+    case .failure(let error):
+      throw RSSFeedStoreError.invalidURL(error)
+    }
+  }
+
+  func deleteFeedURL(for feedID: UUID) throws {
+    try credentialStore.deletePassword(for: feedID)
+  }
+}
+
+struct RSSFeedFetcher: Sendable {
+  private let transport: any RSSHTTPTransport
+
+  init(transport: any RSSHTTPTransport = RSSFeedFetcher.makeDefaultTransport()) {
+    self.transport = transport
+  }
+
+  static func makeDefaultTransport() -> URLSession {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.httpCookieAcceptPolicy = .never
+    configuration.httpShouldSetCookies = false
+    configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+    configuration.urlCache = nil
+    configuration.timeoutIntervalForRequest = 30
+    configuration.timeoutIntervalForResource = 60
+    return URLSession(configuration: configuration)
+  }
+
+  func fetchFeed(url: URL) async throws -> RSSParsedFeed {
+    let data = try await performGET(url: url, maxBytes: RSSFeedParser.maxFeedBytes)
+    return try RSSFeedParser.parse(data: data)
+  }
+
+  func downloadTorrentData(url: URL) async throws -> Data {
+    let data = try await performGET(url: url, maxBytes: TorrentFileParser.maxTorrentFileBytes)
+    do {
+      _ = try TorrentFileParser.parse(
+        data: data,
+        sourceURL: url,
+        maxBytes: TorrentFileParser.maxTorrentFileBytes
+      )
+    } catch {
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      throw RSSFeedStoreError.invalidTorrentPayload(detail)
+    }
+    return data
+  }
+
+  private func performGET(url: URL, maxBytes: Int) async throws -> Data {
+    guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+      throw RSSFeedStoreError.invalidURL(.unsupportedScheme)
+    }
+
+    var request = URLRequest(url: url)
+    request.httpMethod = "GET"
+    request.cachePolicy = .reloadIgnoringLocalCacheData
+    request.timeoutInterval = 30
+    request.httpShouldHandleCookies = false
+
+    let (data, response) = try await transport.data(for: request)
+    guard let httpResponse = response as? HTTPURLResponse else {
+      throw RSSFeedStoreError.invalidResponse
+    }
+    guard (200...299).contains(httpResponse.statusCode) else {
+      throw RSSFeedStoreError.httpError(statusCode: httpResponse.statusCode)
+    }
+    if httpResponse.expectedContentLength > 0,
+      httpResponse.expectedContentLength > Int64(maxBytes)
+    {
+      throw RSSFeedStoreError.responseTooLarge(maxBytes: maxBytes)
+    }
+    guard data.count <= maxBytes else {
+      throw RSSFeedStoreError.responseTooLarge(maxBytes: maxBytes)
+    }
+    return data
+  }
+}

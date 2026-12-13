@@ -3822,6 +3822,10 @@ private struct GeneralSettingsTab: View {
             "Daemon Disconnected",
             isOn: $state.notificationSettings.notifyOnDaemonDisconnected
           )
+          Toggle(
+            "RSS Rule Auto-Added Torrent",
+            isOn: $state.notificationSettings.notifyOnRSSAutoAdd
+          )
 
           notificationAuthorizationRow
         }

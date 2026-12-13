@@ -6,10 +6,49 @@ struct NotificationSettings: Codable, Equatable, Sendable {
   var notifyOnDownloadCompleted: Bool = true
   var notifyOnTrackerError: Bool = true
   var notifyOnDaemonDisconnected: Bool = true
+  var notifyOnRSSAutoAdd: Bool = true
+
+  private enum CodingKeys: String, CodingKey {
+    case isEnabled
+    case notifyOnDownloadCompleted
+    case notifyOnTrackerError
+    case notifyOnDaemonDisconnected
+    case notifyOnRSSAutoAdd
+  }
+
+  init(
+    isEnabled: Bool = false,
+    notifyOnDownloadCompleted: Bool = true,
+    notifyOnTrackerError: Bool = true,
+    notifyOnDaemonDisconnected: Bool = true,
+    notifyOnRSSAutoAdd: Bool = true
+  ) {
+    self.isEnabled = isEnabled
+    self.notifyOnDownloadCompleted = notifyOnDownloadCompleted
+    self.notifyOnTrackerError = notifyOnTrackerError
+    self.notifyOnDaemonDisconnected = notifyOnDaemonDisconnected
+    self.notifyOnRSSAutoAdd = notifyOnRSSAutoAdd
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+    notifyOnDownloadCompleted =
+      try container.decodeIfPresent(Bool.self, forKey: .notifyOnDownloadCompleted) ?? true
+    notifyOnTrackerError =
+      try container.decodeIfPresent(Bool.self, forKey: .notifyOnTrackerError) ?? true
+    notifyOnDaemonDisconnected =
+      try container.decodeIfPresent(Bool.self, forKey: .notifyOnDaemonDisconnected) ?? true
+    notifyOnRSSAutoAdd =
+      try container.decodeIfPresent(Bool.self, forKey: .notifyOnRSSAutoAdd) ?? true
+  }
 
   var hasAnyEnabledEvent: Bool {
     isEnabled
-      && (notifyOnDownloadCompleted || notifyOnTrackerError || notifyOnDaemonDisconnected)
+      && (notifyOnDownloadCompleted
+        || notifyOnTrackerError
+        || notifyOnDaemonDisconnected
+        || notifyOnRSSAutoAdd)
   }
 }
 
@@ -17,6 +56,7 @@ enum AppNotificationCategory: String, Equatable, Hashable, Sendable {
   case downloadCompleted = "download-completed"
   case trackerError = "tracker-error"
   case daemonDisconnected = "daemon-disconnected"
+  case rssAutoAdded = "rss-auto-added"
 }
 
 struct AppNotificationPayload: Equatable, Hashable, Sendable {
@@ -377,6 +417,25 @@ struct NotificationEventTracker: Equatable, Sendable {
     }
 
     return redactSensitiveText(rawMessage)
+  }
+
+  static func rssAutoAddedPayload(
+    torrentName: String,
+    feedName: String,
+    ruleName: String,
+    settings: NotificationSettings
+  ) -> AppNotificationPayload? {
+    guard settings.isEnabled, settings.notifyOnRSSAutoAdd else { return nil }
+    let safeTorrentName = redactSensitiveText(torrentName)
+    let safeFeedName = redactSensitiveText(feedName)
+    let safeRuleName = redactSensitiveText(ruleName)
+    return AppNotificationPayload(
+      identifier: "rss-auto-added-\(UUID().uuidString)",
+      category: .rssAutoAdded,
+      title: L10n.string("RSS Rule Auto-Added Torrent"),
+      subtitle: "\(safeFeedName) · \(safeRuleName)",
+      body: safeTorrentName
+    )
   }
 
   static func redactSensitiveText(_ text: String) -> String {
