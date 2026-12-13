@@ -6,9 +6,13 @@ struct TorrentRowView: View {
   let torrent: Torrent
   let hitAndRunEvaluation: HitAndRunEvaluation
   let isSelected: Bool
+  var isContextMenuTargeted: Bool = false
   var density: CardDensity = .comfortable
+  var activeSidebarFilter: SidebarFilter = .status(.all)
   let onToggleStartPause: () -> Void
   let onReannounce: () -> Void
+  var onFilterTracker: ((String) -> Void)? = nil
+  var onFilterLabel: ((String) -> Void)? = nil
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var isHovered = false
@@ -166,7 +170,18 @@ struct TorrentRowView: View {
         Spacer(minLength: 6)
 
         if let host = torrent.primaryTrackerHost {
-          TrackerMonogramPill(host: host, compact: isCompact)
+          let isActiveTracker: Bool = {
+            if case .tracker(let activeHost) = activeSidebarFilter {
+              return activeHost.caseInsensitiveCompare(host) == .orderedSame
+            }
+            return false
+          }()
+          TrackerMonogramPill(
+            host: host,
+            compact: isCompact,
+            isActiveFilter: isActiveTracker,
+            onTap: onFilterTracker.map { callback in { callback(host) } }
+          )
         }
       }
 
@@ -174,7 +189,18 @@ struct TorrentRowView: View {
         let maxLabels = isCompact ? 3 : 6
         HStack(spacing: isCompact ? 4 : 5) {
           ForEach(Array(torrent.labels.prefix(maxLabels)), id: \.self) { label in
-            TorrentLabelChip(label: label, compact: true)
+            let isActiveLabel: Bool = {
+              if case .label(let activeLabel) = activeSidebarFilter {
+                return activeLabel.caseInsensitiveCompare(label) == .orderedSame
+              }
+              return false
+            }()
+            TorrentLabelChip(
+              label: label,
+              compact: true,
+              isActiveFilter: isActiveLabel,
+              onTap: onFilterLabel.map { callback in { callback(label) } }
+            )
           }
           if torrent.labels.count > maxLabels {
             Text("+\(torrent.labels.count - maxLabels)")
@@ -241,7 +267,10 @@ struct TorrentRowView: View {
     )
     .overlay(
       RoundedRectangle(cornerRadius: isCompact ? 8 : 10, style: .continuous)
-        .strokeBorder(rowBorder, lineWidth: isSelected ? 1.25 : 0.75)
+        .strokeBorder(
+          rowBorder,
+          lineWidth: (isSelected || isContextMenuTargeted) ? 1.5 : 0.75
+        )
     )
     .contentShape(RoundedRectangle(cornerRadius: isCompact ? 8 : 10, style: .continuous))
     .onHover { hovering in
@@ -380,6 +409,9 @@ struct TorrentRowView: View {
   }
 
   private var rowBorder: Color {
+    if isContextMenuTargeted {
+      return Color.accentColor
+    }
     if isSelected {
       return ThemePalette.selectedCardBorder(for: colorScheme)
     }

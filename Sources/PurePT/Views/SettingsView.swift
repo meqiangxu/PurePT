@@ -1,16 +1,44 @@
 import AppKit
 import SwiftUI
 
+enum ServerProfileDraftPolicy {
+  static func hasUnsavedChanges(draft: ServerProfile, saved: ServerProfile?) -> Bool {
+    guard let saved else { return false }
+    return draft != saved
+  }
+
+  static func hasConnectionFieldChanges(draft: ServerProfile, saved: ServerProfile) -> Bool {
+    draft.name != saved.name
+      || draft.host != saved.host
+      || draft.port != saved.port
+      || draft.rpcPath != saved.rpcPath
+      || draft.useHTTPS != saved.useHTTPS
+      || draft.username != saved.username
+      || draft.password != saved.password
+  }
+}
+
 struct SettingsView: View {
   @Environment(AppState.self) private var appState
+  @State private var serversHasUnsavedChanges = false
+  @State private var dirtyServerProfileName: String = ""
+  @State private var commitServersDraftAction: (() -> Void)?
+  @State private var discardServersDraftAction: (() -> Void)?
+  @State private var pendingUnsavedTabSwitch: SettingsTab?
 
   var body: some View {
-    @Bindable var state = appState
     let languageMode = appState.languageMode
 
-    TabView(selection: $state.selectedSettingsTab) {
+    TabView(selection: tabSelectionBinding) {
       settingsTabItem(.servers, languageMode: languageMode) {
-        ServersSettingsTab()
+        ServersSettingsTab(
+          onDirtyStateChanged: { isDirty, profileName, commit, discard in
+            serversHasUnsavedChanges = isDirty
+            dirtyServerProfileName = profileName
+            commitServersDraftAction = commit
+            discardServersDraftAction = discard
+          }
+        )
       }
 
       settingsTabItem(.bandwidth, languageMode: languageMode) {
@@ -26,6 +54,56 @@ struct SettingsView: View {
       }
     }
     .frame(width: 660, height: 580)
+    .alert(
+      L10n.string("Unsaved Server Changes"),
+      isPresented: Binding(
+        get: { pendingUnsavedTabSwitch != nil },
+        set: { isPresented in
+          if !isPresented {
+            pendingUnsavedTabSwitch = nil
+          }
+        }
+      )
+    ) {
+      Button(L10n.string("Save & Switch")) {
+        commitServersDraftAction?()
+        if let target = pendingUnsavedTabSwitch {
+          appState.selectedSettingsTab = target
+        }
+        pendingUnsavedTabSwitch = nil
+      }
+      Button(L10n.string("Discard Changes"), role: .destructive) {
+        discardServersDraftAction?()
+        if let target = pendingUnsavedTabSwitch {
+          appState.selectedSettingsTab = target
+        }
+        pendingUnsavedTabSwitch = nil
+      }
+      Button(L10n.string("Cancel"), role: .cancel) {
+        pendingUnsavedTabSwitch = nil
+      }
+    } message: {
+      Text(
+        L10n.format(
+          "You have unsaved changes to %@. Would you like to save them before switching?",
+          dirtyServerProfileName.isEmpty ? appState.selectedProfile.name : dirtyServerProfileName
+        )
+      )
+    }
+  }
+
+  private var tabSelectionBinding: Binding<SettingsTab> {
+    Binding(
+      get: { appState.selectedSettingsTab },
+      set: { newTab in
+        guard newTab != appState.selectedSettingsTab else { return }
+        if appState.selectedSettingsTab == .servers && serversHasUnsavedChanges {
+          pendingUnsavedTabSwitch = newTab
+          return
+        }
+        appState.selectedSettingsTab = newTab
+      }
+    )
   }
 
   private func settingsTabItem<Content: View>(
@@ -61,8 +139,25 @@ private struct LocalizedSettingsTabContent<Content: View>: View {
 
 // MARK: - Servers Tab
 
+private enum PendingServerSwitchAction: Identifiable {
+  case selectProfile(UUID)
+  case addNewProfile
+
+  var id: String {
+    switch self {
+    case .selectProfile(let id):
+      return "select-\(id.uuidString)"
+    case .addNewProfile:
+      return "add-new"
+    }
+  }
+}
+
 private struct ServersSettingsTab: View {
   @Environment(AppState.self) private var appState
+
+  var onDirtyStateChanged: ((Bool, String, @escaping () -> Void, @escaping () -> Void) -> Void)? =
+    nil
 
   @State private var editingProfileID: UUID?
   @State private var draftProfile: ServerProfile = .defaultLocal
@@ -72,12 +167,22 @@ private struct ServersSettingsTab: View {
   @State private var isTestingConnection = false
   @State private var testStatusMessage: String?
   @State private var testSucceeded: Bool?
+  @State private var pendingSwitchAction: PendingServerSwitchAction?
+  @State private var settingsWindow: NSWindow?
+
+  private var savedProfile: ServerProfile? {
+    appState.profiles.first(where: { $0.id == draftProfile.id })
+  }
+
+  private var hasUnsavedChanges: Bool {
+    ServerProfileDraftPolicy.hasUnsavedChanges(draft: draftProfile, saved: savedProfile)
+  }
 
   var body: some View {
     HStack(spacing: 0) {
       // Left profile list
       VStack(spacing: 0) {
-        List(selection: $editingProfileID) {
+        List(selection: profileSelectionBinding) {
           ForEach(appState.profiles) { profile in
             HStack(spacing: 8) {
               Circle()
@@ -88,8 +193,16 @@ private struct ServersSettingsTab: View {
                 .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
               VStack(alignment: .leading, spacing: 1) {
-                Text(profile.name)
-                  .font(.system(size: 12.5, weight: .medium))
+                HStack(spacing: 5) {
+                  Text(profile.name)
+                    .font(.system(size: 12.5, weight: .medium))
+                  if profile.id == draftProfile.id && hasUnsavedChanges {
+                    Circle()
+                      .fill(Color.orange)
+                      .frame(width: 6, height: 6)
+                      .help(L10n.string("Unsaved changes"))
+                  }
+                }
                 Text(profile.displayAddress)
                   .font(.caption2.monospacedDigit())
                   .foregroundStyle(.secondary)
@@ -111,14 +224,11 @@ private struct ServersSettingsTab: View {
 
         HStack(spacing: 4) {
           Button {
-            let newProfile = ServerProfile(
-              name: "Remote Mac mini",
-              host: "192.168.1.100",
-              port: 9091
-            )
-            appState.addProfile(newProfile, selectImmediately: false)
-            editingProfileID = newProfile.id
-            loadDraft(for: newProfile.id)
+            if hasUnsavedChanges {
+              pendingSwitchAction = .addNewProfile
+            } else {
+              createAndSelectNewProfile()
+            }
           } label: {
             Image(systemName: "plus")
           }
@@ -183,6 +293,7 @@ private struct ServersSettingsTab: View {
                 guard !trimmed.isEmpty else { return }
                 if !draftProfile.downloadDirPresets.contains(trimmed) {
                   draftProfile.downloadDirPresets.append(trimmed)
+                  persistDraftPathsImmediately()
                 }
                 newPresetPath = ""
               }
@@ -199,6 +310,7 @@ private struct ServersSettingsTab: View {
                 Spacer()
                 Button {
                   draftProfile.downloadDirPresets.removeAll { $0 == preset }
+                  persistDraftPathsImmediately()
                 } label: {
                   Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.secondary)
@@ -273,6 +385,7 @@ private struct ServersSettingsTab: View {
                   Spacer()
                   Button {
                     draftProfile.remotePathMappings.removeAll { $0.id == mapping.id }
+                    persistDraftPathsImmediately()
                   } label: {
                     Image(systemName: "xmark.circle.fill")
                       .foregroundStyle(.secondary)
@@ -322,36 +435,185 @@ private struct ServersSettingsTab: View {
           .buttonStyle(.bordered)
           .disabled(isTestingConnection)
 
+          if hasUnsavedChanges {
+            Text("Unsaved changes")
+              .font(.caption.weight(.medium))
+              .foregroundStyle(.orange)
+              .padding(.horizontal, 8)
+              .padding(.vertical, 3)
+              .background(Capsule().fill(Color.orange.opacity(0.14)))
+
+            Button("Revert") {
+              if let id = editingProfileID {
+                loadDraft(for: id)
+              }
+            }
+            .buttonStyle(.bordered)
+          }
+
           Spacer()
 
           if draftProfile.id != appState.selectedProfileID {
             Button("Save & Connect") {
-              appState.updateProfile(draftProfile)
+              saveDraftProfile()
               appState.selectProfile(draftProfile.id)
             }
             .buttonStyle(.bordered)
           }
 
           Button("Save Changes") {
-            appState.updateProfile(draftProfile)
+            saveDraftProfile()
             testSucceeded = true
             testStatusMessage = L10n.format("Saved %@", draftProfile.name)
           }
           .buttonStyle(.borderedProminent)
+          .disabled(!hasUnsavedChanges)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
       }
     }
+    .background(
+      SettingsWindowAccessor { window in
+        if settingsWindow !== window {
+          settingsWindow = window
+          window?.isDocumentEdited = hasUnsavedChanges
+        }
+      }
+    )
     .onAppear {
       editingProfileID = appState.selectedProfileID
       loadDraft(for: appState.selectedProfileID)
+      notifyDirtyState()
     }
     .onChange(of: editingProfileID) { _, newID in
-      if let newID {
+      if let newID, newID != draftProfile.id {
         loadDraft(for: newID)
       }
+      notifyDirtyState()
     }
+    .onChange(of: hasUnsavedChanges) { _, isDirty in
+      settingsWindow?.isDocumentEdited = isDirty
+      notifyDirtyState()
+    }
+    .onDisappear {
+      let dirty = hasUnsavedChanges
+      let snapshot = draftProfile
+      let window = settingsWindow
+      window?.isDocumentEdited = false
+      onDirtyStateChanged?(false, "", {}, {})
+
+      if dirty, !appState.isSmokeIsolatedForTesting, window != nil {
+        DispatchQueue.main.async {
+          let alert = NSAlert()
+          alert.messageText = L10n.string("Unsaved Server Changes")
+          alert.informativeText = L10n.format(
+            "You have unsaved changes to %@. Would you like to save them before closing?",
+            snapshot.name
+          )
+          alert.alertStyle = .warning
+          alert.addButton(withTitle: L10n.string("Save Changes"))
+          alert.addButton(withTitle: L10n.string("Discard Changes"))
+          if alert.runModal() == .alertFirstButtonReturn {
+            appState.updateProfile(snapshot)
+          }
+        }
+      }
+    }
+    .alert(
+      L10n.string("Unsaved Server Changes"),
+      isPresented: Binding(
+        get: { pendingSwitchAction != nil },
+        set: { isPresented in
+          if !isPresented {
+            pendingSwitchAction = nil
+          }
+        }
+      )
+    ) {
+      Button(L10n.string("Save & Switch")) {
+        saveDraftProfile()
+        performPendingSwitchAction()
+      }
+      Button(L10n.string("Discard Changes"), role: .destructive) {
+        performPendingSwitchAction()
+      }
+      Button(L10n.string("Cancel"), role: .cancel) {
+        pendingSwitchAction = nil
+      }
+    } message: {
+      Text(
+        L10n.format(
+          "You have unsaved changes to %@. Would you like to save them before switching?",
+          draftProfile.name
+        )
+      )
+    }
+  }
+
+  private var profileSelectionBinding: Binding<UUID?> {
+    Binding(
+      get: { editingProfileID },
+      set: { newID in
+        guard let newID, newID != editingProfileID else { return }
+        if hasUnsavedChanges {
+          pendingSwitchAction = .selectProfile(newID)
+          return
+        }
+        editingProfileID = newID
+        loadDraft(for: newID)
+      }
+    )
+  }
+
+  private func createAndSelectNewProfile() {
+    let newProfile = ServerProfile(
+      name: "Remote Mac mini",
+      host: "192.168.1.100",
+      port: 9091
+    )
+    appState.addProfile(newProfile, selectImmediately: false)
+    editingProfileID = newProfile.id
+    loadDraft(for: newProfile.id)
+  }
+
+  private func performPendingSwitchAction() {
+    guard let action = pendingSwitchAction else { return }
+    pendingSwitchAction = nil
+    switch action {
+    case .selectProfile(let id):
+      editingProfileID = id
+      loadDraft(for: id)
+    case .addNewProfile:
+      createAndSelectNewProfile()
+    }
+  }
+
+  private func saveDraftProfile() {
+    appState.updateProfile(draftProfile)
+    notifyDirtyState()
+  }
+
+  private func persistDraftPathsImmediately() {
+    appState.updateProfilePaths(
+      id: draftProfile.id,
+      downloadDirPresets: draftProfile.downloadDirPresets,
+      remotePathMappings: draftProfile.remotePathMappings
+    )
+    notifyDirtyState()
+  }
+
+  private func notifyDirtyState() {
+    onDirtyStateChanged?(
+      hasUnsavedChanges,
+      draftProfile.name,
+      { saveDraftProfile() },
+      {
+        if let id = editingProfileID {
+          loadDraft(for: id)
+        }
+      }
+    )
   }
 
   private func loadDraft(for id: UUID) {
@@ -408,6 +670,7 @@ private struct ServersSettingsTab: View {
 
     newRemotePrefix = ""
     newLocalMountPrefix = ""
+    persistDraftPathsImmediately()
   }
 
   private func chooseLocalMountFolder() {
@@ -1864,5 +2127,23 @@ private struct GeneralSettingsTab: View {
       return
     }
     NSWorkspace.shared.open(url)
+  }
+}
+
+private struct SettingsWindowAccessor: NSViewRepresentable {
+  let onWindowResolved: (NSWindow?) -> Void
+
+  func makeNSView(context: Context) -> NSView {
+    let view = NSView(frame: .zero)
+    DispatchQueue.main.async {
+      onWindowResolved(view.window)
+    }
+    return view
+  }
+
+  func updateNSView(_ nsView: NSView, context: Context) {
+    DispatchQueue.main.async {
+      onWindowResolved(nsView.window)
+    }
   }
 }

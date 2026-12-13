@@ -117,6 +117,15 @@ enum TorrentSortOption: String, CaseIterable, Identifiable, Hashable, Sendable {
       return false
     }
   }
+
+  var isLiveVolatile: Bool {
+    switch self {
+    case .downloadSpeed, .uploadSpeed, .peers, .progress, .ratio, .uploaded, .seedingTime:
+      return true
+    case .addedDate, .name, .size, .status, .tracker, .queuePosition:
+      return false
+    }
+  }
 }
 
 enum PendingPauseConfirmation: Identifiable, Equatable, Sendable {
@@ -423,7 +432,9 @@ final class AppState {
   var sidebarFilter: SidebarFilter = .status(.all) {
     didSet {
       if sidebarFilter != oldValue {
-        pruneSelectionToFilteredTorrents()
+        updateFrozenSortOrder(forceRecompute: true)
+        clearKeyboardScrollTargetIfHidden()
+        reconcileInspectedSelection()
       }
     }
   }
@@ -439,29 +450,37 @@ final class AppState {
   var searchQuery: String = "" {
     didSet {
       if searchQuery != oldValue {
-        pruneSelectionToFilteredTorrents()
+        updateFrozenSortOrder(forceRecompute: true)
+        clearKeyboardScrollTargetIfHidden()
+        reconcileInspectedSelection()
       }
     }
   }
-  var sortOption: TorrentSortOption = .addedDate
-  var sortAscending: Bool = false
+  var sortOption: TorrentSortOption = .addedDate {
+    didSet {
+      if sortOption != oldValue {
+        updateFrozenSortOrder(forceRecompute: true)
+      }
+    }
+  }
+  var sortAscending: Bool = false {
+    didSet {
+      if sortAscending != oldValue {
+        updateFrozenSortOrder(forceRecompute: true)
+      }
+    }
+  }
+  private(set) var isTorrentListHovered: Bool = false
+  private(set) var isTorrentContextMenuOpen: Bool = false
+  private var frozenTorrentOrderIDs: [Int]?
+  private var lastInspectedTorrentID: Int?
+  var contextMenuHighlightedTorrentID: Int?
+  var searchFocusRequestID: Int = 0
+  var isSearchFieldFocused: Bool = false
   var selectedTorrentIDs: Set<Int> = [] {
     didSet {
-      let oldSingleID = oldValue.count == 1 ? oldValue.first : nil
-      let newSingleID = selectedTorrentIDs.count == 1 ? selectedTorrentIDs.first : nil
-      if oldSingleID != newSingleID {
-        cancelInFlightInspectorDetailsRefresh()
-        selectedTorrentFiles = []
-        selectedTorrentFileStats = []
-        selectedTorrentFilesID = nil
-        selectedTorrentPeers = []
-        selectedTorrentPieceMap = nil
-        syncInspectedTorrentHistorySelection()
-        if isInspectorPresented, newSingleID != nil {
-          scheduleSelectedTorrentInspectorDetailsRefresh()
-        }
-      }
-      if selectedTorrentIDs.isEmpty {
+      reconcileInspectedSelection()
+      if selectedTorrents.isEmpty {
         selectionAnchorID = nil
         selectionFocusID = nil
       } else if selectedTorrentIDs.count == 1, let singleID = selectedTorrentIDs.first {
@@ -499,8 +518,8 @@ final class AppState {
   var keyboardScrollTargetID: Int?
   var selectedTorrentID: Int? {
     get {
-      guard selectedTorrentIDs.count == 1 else { return nil }
-      return selectedTorrentIDs.first
+      let visible = selectedTorrents
+      return visible.count == 1 ? visible.first?.id : nil
     }
     set {
       if let id = newValue {
@@ -517,13 +536,32 @@ final class AppState {
   var isInspectorPresented: Bool = false {
     didSet {
       guard isInspectorPresented != oldValue else { return }
+      userDefaults.set(isInspectorPresented, forKey: Keys.isInspectorPresented)
       if isInspectorPresented {
-        if selectedTorrentIDs.count == 1 {
+        if selectedTorrentID != nil {
           scheduleSelectedTorrentInspectorDetailsRefresh()
         }
       } else {
         cancelInFlightInspectorDetailsRefresh()
       }
+    }
+  }
+  var selectedInspectorTab: InspectorTab = .overview {
+    didSet {
+      guard selectedInspectorTab != oldValue else { return }
+      userDefaults.set(selectedInspectorTab.rawValue, forKey: Keys.selectedInspectorTab)
+    }
+  }
+  var isSidebarTrackersExpanded: Bool = true {
+    didSet {
+      guard isSidebarTrackersExpanded != oldValue else { return }
+      userDefaults.set(isSidebarTrackersExpanded, forKey: Keys.isSidebarTrackersExpanded)
+    }
+  }
+  var isSidebarLabelsExpanded: Bool = true {
+    didSet {
+      guard isSidebarLabelsExpanded != oldValue else { return }
+      userDefaults.set(isSidebarLabelsExpanded, forKey: Keys.isSidebarLabelsExpanded)
     }
   }
   var isOnboardingPresented: Bool = false
@@ -681,6 +719,10 @@ final class AppState {
     static let appearanceMode = AppAppearanceMode.userDefaultsKey
     static let languageMode = AppLanguageMode.userDefaultsKey
     static let isSidebarSparklineExpanded = "PurePT.isSidebarSparklineExpanded"
+    static let isInspectorPresented = "PurePT.isInspectorPresented"
+    static let selectedInspectorTab = "PurePT.selectedInspectorTab"
+    static let isSidebarTrackersExpanded = "PurePT.isSidebarTrackersExpanded"
+    static let isSidebarLabelsExpanded = "PurePT.isSidebarLabelsExpanded"
     static let torrentViewMode = "PurePT.torrentViewMode"
     static let cardDensity = "PurePT.cardDensity"
     static let dockBadgeMode = "PurePT.dockBadgeMode"
@@ -834,6 +876,19 @@ final class AppState {
     self.languageMode = AppLanguageMode.loadPersisted(from: userDefaults)
     self.isSidebarSparklineExpanded =
       userDefaults.object(forKey: Keys.isSidebarSparklineExpanded) as? Bool ?? true
+    self.isInspectorPresented =
+      userDefaults.object(forKey: Keys.isInspectorPresented) as? Bool ?? false
+    if let rawInspectorTab = userDefaults.string(forKey: Keys.selectedInspectorTab),
+      let inspectorTab = InspectorTab(rawValue: rawInspectorTab)
+    {
+      self.selectedInspectorTab = inspectorTab
+    } else {
+      self.selectedInspectorTab = .overview
+    }
+    self.isSidebarTrackersExpanded =
+      userDefaults.object(forKey: Keys.isSidebarTrackersExpanded) as? Bool ?? true
+    self.isSidebarLabelsExpanded =
+      userDefaults.object(forKey: Keys.isSidebarLabelsExpanded) as? Bool ?? true
     if let rawViewMode = userDefaults.string(forKey: Keys.torrentViewMode),
       let viewMode = TorrentViewMode(rawValue: rawViewMode)
     {
@@ -956,10 +1011,136 @@ final class AppState {
     profiles.first(where: { $0.id == selectedProfileID }) ?? profiles.first ?? .defaultLocal
   }
 
+  var isLiveSortOrderFrozen: Bool {
+    sortOption.isLiveVolatile && (isTorrentListHovered || isTorrentContextMenuOpen)
+  }
+
+  func setTorrentListHovered(_ hovering: Bool) {
+    guard isTorrentListHovered != hovering else { return }
+    isTorrentListHovered = hovering
+    updateFrozenSortOrder(forceRecompute: false)
+  }
+
+  func setTorrentContextMenuOpen(_ open: Bool) {
+    guard isTorrentContextMenuOpen != open else { return }
+    isTorrentContextMenuOpen = open
+    updateFrozenSortOrder(forceRecompute: false)
+  }
+
+  private func updateFrozenSortOrder(forceRecompute: Bool) {
+    if isLiveSortOrderFrozen {
+      if forceRecompute || frozenTorrentOrderIDs == nil {
+        frozenTorrentOrderIDs = computeSortedFilteredTorrents().map(\.id)
+      }
+    } else {
+      frozenTorrentOrderIDs = nil
+    }
+  }
+
+  func prepareCardContextMenu(for torrentID: Int) {
+    setTorrentContextMenuOpen(true)
+    contextMenuHighlightedTorrentID = torrentID
+    if !selectedTorrentIDs.contains(torrentID) {
+      selectSingleTorrent(torrentID)
+    }
+  }
+
+  func endCardContextMenu() {
+    contextMenuHighlightedTorrentID = nil
+    setTorrentContextMenuOpen(false)
+  }
+
+  func requestSearchFieldFocus() {
+    guard !isAnyModalSheetPresented else { return }
+    searchFocusRequestID += 1
+  }
+
+  @discardableResult
+  func dismissSearchField() -> Bool {
+    guard isSearchFieldFocused || !searchQuery.isEmpty else { return false }
+    searchQuery = ""
+    isSearchFieldFocused = false
+    return true
+  }
+
+  @discardableResult
+  func toggleInspectorForSelection() -> Bool {
+    guard !isAnyModalSheetPresented, !selectedTorrents.isEmpty else { return false }
+    isInspectorPresented.toggle()
+    return true
+  }
+
+  func toggleTrackerFilter(_ host: String) {
+    let normalized = TrackerHitAndRunOverride.normalizeHost(host)
+    guard !normalized.isEmpty else { return }
+    if case .tracker(let activeHost) = sidebarFilter,
+      activeHost.caseInsensitiveCompare(normalized) == .orderedSame
+    {
+      sidebarFilter = .status(.all)
+    } else {
+      sidebarFilter = .tracker(normalized)
+    }
+  }
+
+  func toggleLabelFilter(_ label: String) {
+    guard let normalized = TorrentLabelUtility.normalizeSingleLabel(label), !normalized.isEmpty
+    else {
+      return
+    }
+    if case .label(let activeLabel) = sidebarFilter,
+      activeLabel.caseInsensitiveCompare(normalized) == .orderedSame
+    {
+      sidebarFilter = .status(.all)
+    } else {
+      sidebarFilter = .label(normalized)
+    }
+  }
+
+  func updateProfilePaths(
+    id: UUID,
+    downloadDirPresets: [String],
+    remotePathMappings: [RemotePathMapping]
+  ) {
+    guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+    profiles[index].downloadDirPresets = downloadDirPresets
+    profiles[index].remotePathMappings = remotePathMappings
+    persistProfiles()
+  }
+
   var filteredTorrents: [Torrent] {
+    if isLiveSortOrderFrozen, let frozenIDs = frozenTorrentOrderIDs {
+      let filtered = computeFilteredTorrents()
+      let byID = Dictionary(uniqueKeysWithValues: filtered.map { ($0.id, $0) })
+      var ordered: [Torrent] = []
+      ordered.reserveCapacity(filtered.count)
+      var seenIDs = Set<Int>()
+      seenIDs.reserveCapacity(frozenIDs.count)
+
+      for id in frozenIDs {
+        if let torrent = byID[id] {
+          ordered.append(torrent)
+          seenIDs.insert(id)
+        }
+      }
+
+      let newlyMatching = filtered.filter { !seenIDs.contains($0.id) }
+      if !newlyMatching.isEmpty {
+        let comparator = TorrentSortComparator(
+          column: sortOption,
+          order: sortAscending ? .forward : .reverse
+        )
+        ordered.append(contentsOf: newlyMatching.sorted(using: comparator))
+      }
+      return ordered
+    }
+
+    return computeSortedFilteredTorrents()
+  }
+
+  private func computeFilteredTorrents() -> [Torrent] {
     let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
 
-    let filtered = torrents.filter { torrent in
+    return torrents.filter { torrent in
       let matchesFilter: Bool
       switch sidebarFilter {
       case .status(.hitAndRun):
@@ -984,12 +1165,14 @@ final class AppState {
       }
       return false
     }
+  }
 
+  private func computeSortedFilteredTorrents() -> [Torrent] {
     let comparator = TorrentSortComparator(
       column: sortOption,
       order: sortAscending ? .forward : .reverse
     )
-    return filtered.sorted(using: comparator)
+    return computeFilteredTorrents().sorted(using: comparator)
   }
 
   var selectedTorrents: [Torrent] {
@@ -998,17 +1181,8 @@ final class AppState {
   }
 
   var selectedTorrent: Torrent? {
-    let base: Torrent?
-    if selectedTorrents.count == 1 {
-      base = selectedTorrents.first
-    } else if selectedTorrents.isEmpty,
-      selectedTorrentIDs.count == 1,
-      let singleID = selectedTorrentIDs.first
-    {
-      base = torrents.first(where: { $0.id == singleID })
-    } else {
-      base = nil
-    }
+    let visible = selectedTorrents
+    let base = visible.count == 1 ? visible.first : nil
     guard let base else { return nil }
     let hasCachedFiles = selectedTorrentFilesID == base.id && !selectedTorrentFiles.isEmpty
     let resolvedFiles = hasCachedFiles && base.files.isEmpty ? selectedTorrentFiles : base.files
@@ -1210,7 +1384,7 @@ final class AppState {
     let orderedIDs = filteredTorrents.map(\.id)
     guard !orderedIDs.isEmpty else { return nil }
 
-    if selectedTorrentIDs.isEmpty {
+    if selectedTorrents.isEmpty {
       guard let targetID = (direction == .down ? orderedIDs.first : orderedIDs.last) else {
         return nil
       }
@@ -1300,19 +1474,26 @@ final class AppState {
     isMoveDataSheetPresented = true
   }
 
-  private func pruneSelectionToFilteredTorrents() {
+  private func reconcileInspectedSelection() {
+    let newSingleID = selectedTorrentID
+    guard newSingleID != lastInspectedTorrentID else { return }
+    lastInspectedTorrentID = newSingleID
+    cancelInFlightInspectorDetailsRefresh()
+    selectedTorrentFiles = []
+    selectedTorrentFileStats = []
+    selectedTorrentFilesID = nil
+    selectedTorrentPeers = []
+    selectedTorrentPieceMap = nil
+    syncInspectedTorrentHistorySelection()
+    if isInspectorPresented, newSingleID != nil {
+      scheduleSelectedTorrentInspectorDetailsRefresh()
+    }
+  }
+
+  private func clearKeyboardScrollTargetIfHidden() {
+    guard let scrollTarget = keyboardScrollTargetID else { return }
     let visibleIDs = Set(filteredTorrents.map(\.id))
-    let pruned = selectedTorrentIDs.intersection(visibleIDs)
-    if pruned != selectedTorrentIDs {
-      selectedTorrentIDs = pruned
-    }
-    if let anchor = selectionAnchorID, !visibleIDs.contains(anchor) {
-      selectionAnchorID = filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
-    }
-    if let focus = selectionFocusID, !visibleIDs.contains(focus) {
-      selectionFocusID = filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
-    }
-    if let scrollTarget = keyboardScrollTargetID, !visibleIDs.contains(scrollTarget) {
+    if !visibleIDs.contains(scrollTarget) {
       keyboardScrollTargetID = nil
     }
   }
@@ -1575,6 +1756,7 @@ final class AppState {
       if let scrollTarget = keyboardScrollTargetID, !validIDs.contains(scrollTarget) {
         keyboardScrollTargetID = nil
       }
+      reconcileInspectedSelection()
       if !labelEditorTargetIDs.isEmpty {
         labelEditorTargetIDs.formIntersection(validIDs)
         if labelEditorTargetIDs.isEmpty {
@@ -1594,7 +1776,7 @@ final class AppState {
         await enforcePTSafeModeIfNeeded(announceIfChanged: true)
       }
 
-      if isInspectorPresented, selectedTorrentIDs.count == 1 {
+      if isInspectorPresented, selectedTorrentID != nil {
         await refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false)
       }
 
@@ -1658,7 +1840,7 @@ final class AppState {
     inspectorDetailsTask?.cancel()
     inspectorDetailsGeneration += 1
     let generation = inspectorDetailsGeneration
-    guard isInspectorPresented, selectedTorrentIDs.count == 1 else {
+    guard isInspectorPresented, selectedTorrentID != nil else {
       inspectorDetailsTask = nil
       return
     }
@@ -1666,7 +1848,7 @@ final class AppState {
       guard let self, !Task.isCancelled, generation == self.inspectorDetailsGeneration else {
         return
       }
-      guard self.isInspectorPresented, self.selectedTorrentIDs.count == 1 else { return }
+      guard self.isInspectorPresented, self.selectedTorrentID != nil else { return }
       await self.performSelectedTorrentInspectorDetailsRefresh(
         forcePiecesFetch: false,
         generation: generation
@@ -1942,6 +2124,10 @@ final class AppState {
     sessionConfig = nil
     resetPortReachability()
     cancelInFlightInspectorDetailsRefresh()
+    frozenTorrentOrderIDs = nil
+    isTorrentContextMenuOpen = false
+    contextMenuHighlightedTorrentID = nil
+    lastInspectedTorrentID = nil
     sidebarFilter = .status(.all)
     selectedTorrentIDs = []
     selectionAnchorID = nil
@@ -3774,7 +3960,7 @@ final class AppState {
   }
 
   private func syncInspectedTorrentHistorySelection() {
-    let singleID = selectedTorrentIDs.count == 1 ? selectedTorrentIDs.first : nil
+    let singleID = selectedTorrentID
     guard singleID != inspectedTorrentHistoryID else { return }
 
     inspectedTorrentHistoryID = singleID
@@ -3960,7 +4146,7 @@ final class AppState {
   private func resetThroughputHistories() {
     globalThroughputHistory.reset()
     inspectedTorrentThroughputHistory.reset()
-    inspectedTorrentHistoryID = selectedTorrentIDs.count == 1 ? selectedTorrentIDs.first : nil
+    inspectedTorrentHistoryID = selectedTorrentID
   }
 
   // MARK: - Feedback & Sanitized Diagnostics

@@ -44,6 +44,20 @@ struct TorrentFileTreeNode: Identifiable, Hashable, Sendable {
   }
 }
 
+struct FlattenedTorrentFileRow: Identifiable, Hashable, Sendable {
+  let node: TorrentFileTreeNode
+  let depth: Int
+
+  var id: String { node.id }
+}
+
+struct FlattenedInspectorFileRow: Identifiable, Hashable, Sendable {
+  let node: InspectorFileTreeNode
+  let depth: Int
+
+  var id: String { node.id }
+}
+
 enum TorrentFileTreeBuilder {
   private final class MutableDirectory {
     let id: String
@@ -170,6 +184,59 @@ enum TorrentFileTreeBuilder {
       updated.formUnion(node.descendantFileIndices)
     }
     return updated
+  }
+
+  static func filterTree(_ nodes: [TorrentFileTreeNode], query: String) -> [TorrentFileTreeNode] {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nodes }
+
+    var result: [TorrentFileTreeNode] = []
+    for node in nodes {
+      if node.name.localizedCaseInsensitiveContains(trimmed) {
+        result.append(node)
+        continue
+      }
+      if node.isDirectory {
+        let filteredChildren = filterTree(node.children, query: trimmed)
+        if !filteredChildren.isEmpty {
+          let totalSize = filteredChildren.reduce(Int64(0)) { $0 + $1.sizeBytes }
+          let indices = filteredChildren.flatMap(\.descendantFileIndices)
+          result.append(
+            TorrentFileTreeNode(
+              id: node.id,
+              name: node.name,
+              isDirectory: true,
+              fileIndex: nil,
+              sizeBytes: totalSize,
+              descendantFileIndices: indices,
+              children: filteredChildren
+            )
+          )
+        }
+      }
+    }
+    return result
+  }
+
+  static func flattenedVisibleRows(
+    from nodes: [TorrentFileTreeNode],
+    expandedDirectoryIDs: Set<String>
+  ) -> [FlattenedTorrentFileRow] {
+    var rows: [FlattenedTorrentFileRow] = []
+    func visit(_ list: [TorrentFileTreeNode], depth: Int) {
+      for node in list {
+        rows.append(FlattenedTorrentFileRow(node: node, depth: depth))
+        if node.isDirectory, expandedDirectoryIDs.contains(node.id) {
+          visit(node.children, depth: depth + 1)
+        }
+      }
+    }
+    visit(nodes, depth: 0)
+    return rows
+  }
+
+  static func fileIndices(in nodes: [TorrentFileTreeNode]) -> [Int] {
+    nodes.flatMap(\.descendantFileIndices)
   }
 }
 
@@ -339,7 +406,7 @@ enum InspectorFileTreeBuilder {
         wantedState = .some
       }
 
-      let priorityState = Self.aggregatePriorityState(for: sortedChildren)
+      let priorityState = InspectorFileTreeBuilder.aggregatePriorityState(for: sortedChildren)
 
       return InspectorFileTreeNode(
         id: id,
@@ -357,23 +424,6 @@ enum InspectorFileTreeBuilder {
         descendantFileIndices: indices,
         children: sortedChildren
       )
-    }
-
-    private static func aggregatePriorityState(
-      for children: [InspectorFileTreeNode]
-    ) -> InspectorFilePriorityState {
-      guard let first = children.first else { return .uniform(.normal) }
-      guard case .uniform(let firstPriority) = first.priorityState else {
-        return .mixed
-      }
-      for child in children.dropFirst() {
-        guard case .uniform(let childPriority) = child.priorityState,
-          childPriority == firstPriority
-        else {
-          return .mixed
-        }
-      }
-      return .uniform(firstPriority)
     }
 
     private static func compareNodes(
@@ -454,5 +504,116 @@ enum InspectorFileTreeBuilder {
 
   static func targetWantedValue(forToggling node: InspectorFileTreeNode) -> Bool {
     node.wantedState != .all
+  }
+
+  static func topLevelDirectoryIDs(in nodes: [InspectorFileTreeNode]) -> Set<String> {
+    Set(nodes.filter(\.isDirectory).map(\.id))
+  }
+
+  static func allDirectoryIDs(in nodes: [InspectorFileTreeNode]) -> Set<String> {
+    var ids = Set<String>()
+    func visit(_ list: [InspectorFileTreeNode]) {
+      for node in list where node.isDirectory {
+        ids.insert(node.id)
+        visit(node.children)
+      }
+    }
+    visit(nodes)
+    return ids
+  }
+
+  static func filterTree(
+    _ nodes: [InspectorFileTreeNode],
+    query: String
+  ) -> [InspectorFileTreeNode] {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nodes }
+
+    var result: [InspectorFileTreeNode] = []
+    for node in nodes {
+      if node.name.localizedCaseInsensitiveContains(trimmed)
+        || node.relativePath.localizedCaseInsensitiveContains(trimmed)
+      {
+        result.append(node)
+        continue
+      }
+      if node.isDirectory {
+        let filteredChildren = filterTree(node.children, query: trimmed)
+        if !filteredChildren.isEmpty {
+          let totalBytes = filteredChildren.reduce(Int64(0)) { $0 + $1.totalBytes }
+          let completedBytes = filteredChildren.reduce(Int64(0)) { $0 + $1.completedBytes }
+          let wantedCount = filteredChildren.reduce(0) { $0 + $1.wantedFileCount }
+          let totalCount = filteredChildren.reduce(0) { $0 + $1.totalFileCount }
+          let indices = filteredChildren.flatMap(\.descendantFileIndices)
+
+          let wantedState: TorrentFileSelectionState
+          if totalCount == 0 || wantedCount == 0 {
+            wantedState = .none
+          } else if wantedCount == totalCount {
+            wantedState = .all
+          } else {
+            wantedState = .some
+          }
+
+          result.append(
+            InspectorFileTreeNode(
+              id: node.id,
+              name: node.name,
+              relativePath: node.relativePath,
+              isDirectory: true,
+              fileIndex: nil,
+              fileCategory: .other,
+              totalBytes: totalBytes,
+              completedBytes: completedBytes,
+              wantedState: wantedState,
+              wantedFileCount: wantedCount,
+              totalFileCount: totalCount,
+              priorityState: aggregatePriorityState(for: filteredChildren),
+              descendantFileIndices: indices,
+              children: filteredChildren
+            )
+          )
+        }
+      }
+    }
+    return result
+  }
+
+  static func flattenedVisibleRows(
+    from nodes: [InspectorFileTreeNode],
+    expandedDirectoryIDs: Set<String>
+  ) -> [FlattenedInspectorFileRow] {
+    var rows: [FlattenedInspectorFileRow] = []
+    func visit(_ list: [InspectorFileTreeNode], depth: Int) {
+      for node in list {
+        rows.append(FlattenedInspectorFileRow(node: node, depth: depth))
+        if node.isDirectory, expandedDirectoryIDs.contains(node.id) {
+          visit(node.children, depth: depth + 1)
+        }
+      }
+    }
+    visit(nodes, depth: 0)
+    return rows
+  }
+
+  static func fileIndices(in nodes: [InspectorFileTreeNode]) -> [Int] {
+    nodes.flatMap(\.descendantFileIndices)
+  }
+
+  fileprivate static func aggregatePriorityState(
+    for children: [InspectorFileTreeNode]
+  ) -> InspectorFilePriorityState {
+    guard let first = children.first else { return .uniform(.normal) }
+    guard case .uniform(let firstPriority) = first.priorityState else {
+      return .mixed
+    }
+    for child in children.dropFirst() {
+      guard case .uniform(let childPriority) = child.priorityState,
+        childPriority == firstPriority
+      else {
+        return .mixed
+      }
+    }
+    return .uniform(firstPriority)
   }
 }

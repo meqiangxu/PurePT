@@ -1,14 +1,35 @@
 import AppKit
 import SwiftUI
 
-struct TorrentInspectorView: View {
-  enum InspectorTab: String, CaseIterable, Identifiable {
-    case overview = "Overview"
-    case trackers = "Trackers"
-    case files = "Files"
-    case peers = "Peers"
+enum InspectorSpeedLimitPolicy {
+  static func parsePositiveKBps(_ text: String) -> Int? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let value = Int(trimmed), value >= 1 else { return nil }
+    return value
+  }
 
-    var id: String { rawValue }
+  static func autoApplyValueOnToggleOn(draftText: String) -> Int? {
+    parsePositiveKBps(draftText)
+  }
+
+  static func autoApplyValueOnCommit(
+    isLimited: Bool,
+    draftText: String,
+    appliedLimited: Bool,
+    appliedLimit: Int
+  ) -> Int? {
+    guard isLimited, let parsed = parsePositiveKBps(draftText) else { return nil }
+    if !appliedLimited || parsed != appliedLimit {
+      return parsed
+    }
+    return nil
+  }
+}
+
+struct TorrentInspectorView: View {
+  private enum BandwidthField: Hashable {
+    case downloadLimit
+    case uploadLimit
   }
 
   private struct InspectorFreeSpaceKey: Equatable {
@@ -47,7 +68,6 @@ struct TorrentInspectorView: View {
 
   @Environment(AppState.self) private var appState
   @Environment(\.colorScheme) private var colorScheme
-  @State private var selectedTab: InspectorTab = .overview
   @State private var savePathFreeSpace: FreeSpaceResult?
   @State private var loadedFreeSpaceQueryPath: String?
   @State private var isLoadingFreeSpace: Bool = false
@@ -63,15 +83,22 @@ struct TorrentInspectorView: View {
   @State private var draftHonorsSessionLimits: Bool = true
   @State private var draftBandwidthPriority: TorrentBandwidthPriority = .normal
   @State private var isSavingBandwidth: Bool = false
+  @State private var bandwidthDraftTorrent: Torrent?
+  @FocusState private var focusedBandwidthField: BandwidthField?
   @State private var existingLocalURLsByNodeID: [String: URL] = [:]
   @State private var hoveredFileNodeID: String?
+  @State private var fileSearchQuery: String = ""
+  @State private var expandedFileDirIDs: Set<String> = []
+  @State private var expandedFileDirTorrentID: Int?
 
   var body: some View {
+    @Bindable var state = appState
+
     if let torrent = appState.selectedTorrent {
       VStack(spacing: 0) {
         inspectorHeader(for: torrent)
 
-        Picker("Inspector Section", selection: $selectedTab) {
+        Picker("Inspector Section", selection: $state.selectedInspectorTab) {
           ForEach(InspectorTab.allCases) { tab in
             Text(tabTitle(tab, for: torrent)).tag(tab)
           }
@@ -81,13 +108,13 @@ struct TorrentInspectorView: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
         .accessibilityLabel(L10n.string("Inspector Section"))
-        .accessibilityValue(tabTitle(selectedTab, for: torrent))
+        .accessibilityValue(tabTitle(appState.selectedInspectorTab, for: torrent))
 
         Divider()
 
         ScrollView {
           Group {
-            switch selectedTab {
+            switch appState.selectedInspectorTab {
             case .overview:
               overviewTab(for: torrent)
             case .trackers:
@@ -109,7 +136,39 @@ struct TorrentInspectorView: View {
         syncLimitDrafts(from: torrent)
       }
       .task(id: bandwidthSyncKey(for: torrent)) {
+        if let previous = bandwidthDraftTorrent, previous.id != torrent.id {
+          commitPendingBandwidthDrafts(for: previous)
+        }
+        bandwidthDraftTorrent = torrent
         syncBandwidthDrafts(from: torrent)
+      }
+      .onDisappear {
+        if let current = bandwidthDraftTorrent {
+          commitPendingBandwidthDrafts(for: current)
+          bandwidthDraftTorrent = nil
+        }
+      }
+      .onChange(of: focusedBandwidthField) { oldField, newField in
+        guard let torrent = bandwidthDraftTorrent, !isSavingBandwidth else { return }
+        if oldField == .downloadLimit && newField != .downloadLimit {
+          if InspectorSpeedLimitPolicy.autoApplyValueOnCommit(
+            isLimited: draftDownloadLimited,
+            draftText: draftDownloadLimitText,
+            appliedLimited: torrent.downloadLimited,
+            appliedLimit: torrent.downloadLimit
+          ) != nil {
+            submitDownloadLimit(for: torrent)
+          }
+        } else if oldField == .uploadLimit && newField != .uploadLimit {
+          if InspectorSpeedLimitPolicy.autoApplyValueOnCommit(
+            isLimited: draftUploadLimited,
+            draftText: draftUploadLimitText,
+            appliedLimited: torrent.uploadLimited,
+            appliedLimit: torrent.uploadLimit
+          ) != nil {
+            submitUploadLimit(for: torrent)
+          }
+        }
       }
     } else if appState.selectedTorrents.count > 1 {
       batchSelectionSummaryView(for: appState.selectedTorrents)
@@ -560,6 +619,26 @@ struct TorrentInspectorView: View {
     let wantedEntries = entries.filter(\.wanted)
     let wantedBytes = wantedEntries.reduce(Int64(0)) { $0 + max(0, $1.length) }
     let totalBytes = entries.reduce(Int64(0)) { $0 + max(0, $1.length) }
+    let trimmedQuery = fileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isFiltering = !trimmedQuery.isEmpty
+    let displayedTreeNodes =
+      isFiltering
+      ? InspectorFileTreeBuilder.filterTree(treeNodes, query: trimmedQuery)
+      : treeNodes
+    let allDirIDs = InspectorFileTreeBuilder.allDirectoryIDs(in: treeNodes)
+    let effectiveExpandedIDs =
+      isFiltering
+      ? InspectorFileTreeBuilder.allDirectoryIDs(in: displayedTreeNodes)
+      : expandedFileDirIDs
+    let visibleRows = InspectorFileTreeBuilder.flattenedVisibleRows(
+      from: displayedTreeNodes,
+      expandedDirectoryIDs: effectiveExpandedIDs
+    )
+    let matchingIndices = InspectorFileTreeBuilder.fileIndices(in: displayedTreeNodes)
+    let matchingIndexSet = Set(matchingIndices)
+    let matchingWantedCount = entries.filter {
+      matchingIndexSet.contains($0.id) && $0.wanted
+    }.count
 
     return VStack(alignment: .leading, spacing: 8) {
       if entries.isEmpty && appState.isLoadingSelectedTorrentFiles {
@@ -577,6 +656,14 @@ struct TorrentInspectorView: View {
           HStack(spacing: 6) {
             Text(L10n.format("%lld / %lld wanted", wantedEntries.count, entries.count))
               .font(.caption.weight(.semibold).monospacedDigit())
+            if isFiltering {
+              Text("·")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+              Text(L10n.format("%lld of %lld files", matchingIndices.count, entries.count))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
             Spacer()
             Text("\(Formatters.compactBytes(wantedBytes)) / \(Formatters.compactBytes(totalBytes))")
               .font(.caption2.monospacedDigit())
@@ -584,47 +671,159 @@ struct TorrentInspectorView: View {
           }
 
           HStack(spacing: 6) {
-            Button("Select All") {
-              Task {
-                await appState.setFilesWanted(
-                  torrentID: torrent.id,
-                  fileIndices: allIndices,
-                  wanted: true
-                )
+            HStack(spacing: 4) {
+              Image(systemName: "magnifyingglass")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+              TextField("Filter files...", text: $fileSearchQuery)
+                .textFieldStyle(.plain)
+                .font(.caption)
+              if !fileSearchQuery.isEmpty {
+                Button {
+                  fileSearchQuery = ""
+                } label: {
+                  Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Clear")
               }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .disabled(wantedEntries.count == entries.count)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3.5)
+            .background(
+              RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+            )
+            .overlay(
+              RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            )
+          }
 
-            Button("Deselect All") {
-              Task {
-                await appState.setFilesWanted(
-                  torrentID: torrent.id,
-                  fileIndices: allIndices,
-                  wanted: false
-                )
+          HStack(spacing: 6) {
+            if isFiltering {
+              Button("Select Matching") {
+                Task {
+                  await appState.setFilesWanted(
+                    torrentID: torrent.id,
+                    fileIndices: matchingIndices,
+                    wanted: true
+                  )
+                }
               }
+              .buttonStyle(.bordered)
+              .controlSize(.mini)
+              .disabled(matchingIndices.isEmpty || matchingWantedCount == matchingIndices.count)
+
+              Button("Deselect Matching") {
+                Task {
+                  await appState.setFilesWanted(
+                    torrentID: torrent.id,
+                    fileIndices: matchingIndices,
+                    wanted: false
+                  )
+                }
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.mini)
+              .disabled(matchingWantedCount == 0)
+            } else {
+              Button("Select All") {
+                Task {
+                  await appState.setFilesWanted(
+                    torrentID: torrent.id,
+                    fileIndices: allIndices,
+                    wanted: true
+                  )
+                }
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.mini)
+              .disabled(wantedEntries.count == entries.count)
+
+              Button("Deselect All") {
+                Task {
+                  await appState.setFilesWanted(
+                    torrentID: torrent.id,
+                    fileIndices: allIndices,
+                    wanted: false
+                  )
+                }
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.mini)
+              .disabled(wantedEntries.isEmpty)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .disabled(wantedEntries.isEmpty)
 
             Spacer()
+
+            if !allDirIDs.isEmpty && !isFiltering {
+              Button("Expand All") {
+                expandedFileDirIDs = allDirIDs
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.mini)
+              .disabled(allDirIDs.isSubset(of: expandedFileDirIDs))
+
+              Button("Collapse All") {
+                expandedFileDirIDs.removeAll()
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.mini)
+              .disabled(expandedFileDirIDs.isEmpty)
+            }
           }
         }
         .padding(9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
 
-        VStack(alignment: .leading, spacing: 4) {
-          OutlineGroup(treeNodes, children: \.optionalChildren) { node in
-            inspectorFileRow(node: node, torrentID: torrent.id)
+        if displayedTreeNodes.isEmpty {
+          HStack(spacing: 6) {
+            Text(L10n.format("No files matching \"%@\"", trimmedQuery))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            Button("Clear") {
+              fileSearchQuery = ""
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
           }
+          .frame(maxWidth: .infinity, alignment: .center)
+          .padding(14)
+          .background(
+            RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
+        } else {
+          LazyVStack(alignment: .leading, spacing: 4) {
+            ForEach(visibleRows) { row in
+              inspectorFileRow(
+                node: row.node,
+                depth: row.depth,
+                torrentID: torrent.id,
+                isExpanded: effectiveExpandedIDs.contains(row.node.id),
+                isFilterActive: isFiltering
+              )
+            }
+          }
+          .padding(8)
+          .background(
+            RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme))
+          )
+          .id(torrent.id)
         }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
-        .id(torrent.id)
+      }
+    }
+    .onChange(of: torrent.id) { _, _ in
+      fileSearchQuery = ""
+      expandedFileDirTorrentID = nil
+      expandedFileDirIDs = []
+    }
+    .task(id: "\(torrent.id)-\(entries.count)") {
+      if expandedFileDirTorrentID != torrent.id, !treeNodes.isEmpty {
+        expandedFileDirTorrentID = torrent.id
+        expandedFileDirIDs = InspectorFileTreeBuilder.topLevelDirectoryIDs(in: treeNodes)
       }
     }
     .task(id: localFilesKey(for: torrent)) {
@@ -646,7 +845,7 @@ struct TorrentInspectorView: View {
       profileID: appState.selectedProfile.id,
       isLocalProfile: appState.selectedProfile.isLocal,
       remotePathMappings: appState.selectedProfile.remotePathMappings,
-      selectedTab: selectedTab,
+      selectedTab: appState.selectedInspectorTab,
       fileCompletionSignature: hasher.finalize()
     )
   }
@@ -655,7 +854,7 @@ struct TorrentInspectorView: View {
     for torrent: Torrent,
     treeNodes: [InspectorFileTreeNode]
   ) async {
-    guard selectedTab == .files,
+    guard appState.selectedInspectorTab == .files,
       let baseDirectory = appState.resolveLocalBaseDirectory(for: torrent)
     else {
       existingLocalURLsByNodeID = [:]
@@ -697,13 +896,39 @@ struct TorrentInspectorView: View {
     existingLocalURLsByNodeID = resolved
   }
 
-  private func inspectorFileRow(node: InspectorFileTreeNode, torrentID: Int) -> some View {
+  private func inspectorFileRow(
+    node: InspectorFileTreeNode,
+    depth: Int,
+    torrentID: Int,
+    isExpanded: Bool,
+    isFilterActive: Bool
+  ) -> some View {
     let localURL = existingLocalURLsByNodeID[node.id]
     let canPlayFile = !node.isDirectory && node.isCompleted && localURL != nil
     let canRevealDirectory = node.isDirectory && localURL != nil
 
     return VStack(alignment: .leading, spacing: 3) {
       HStack(alignment: .center, spacing: 6) {
+        if node.isDirectory {
+          Button {
+            guard !isFilterActive else { return }
+            if isExpanded {
+              expandedFileDirIDs.remove(node.id)
+            } else {
+              expandedFileDirIDs.insert(node.id)
+            }
+          } label: {
+            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+              .font(.system(size: 9.5, weight: .semibold))
+              .foregroundStyle(.secondary)
+              .frame(width: 12, height: 12)
+          }
+          .buttonStyle(.plain)
+        } else {
+          Color.clear
+            .frame(width: 12, height: 12)
+        }
+
         Button {
           let targetWanted = InspectorFileTreeBuilder.targetWantedValue(forToggling: node)
           Task {
@@ -829,6 +1054,7 @@ struct TorrentInspectorView: View {
         hoveredFileNodeID = nil
       }
     }
+    .padding(.leading, CGFloat(depth) * 14)
     .contextMenu {
       if canPlayFile, let localURL {
         if appState.isIINAInstalled {
@@ -1420,6 +1646,14 @@ struct TorrentInspectorView: View {
                 successMessage: L10n.format("Removed download limit for %@", torrent.name)
               )
             }
+          } else if isLimited && !torrent.downloadLimited {
+            if InspectorSpeedLimitPolicy.autoApplyValueOnToggleOn(
+              draftText: draftDownloadLimitText
+            ) != nil {
+              submitDownloadLimit(for: torrent)
+            } else {
+              focusedBandwidthField = .downloadLimit
+            }
           }
         }
       Spacer()
@@ -1427,6 +1661,7 @@ struct TorrentInspectorView: View {
         .textFieldStyle(.roundedBorder)
         .font(.caption.monospacedDigit())
         .frame(width: 68)
+        .focused($focusedBandwidthField, equals: .downloadLimit)
         .disabled(!draftDownloadLimited || isSavingBandwidth)
         .onSubmit {
           if draftDownloadLimited {
@@ -1452,7 +1687,7 @@ struct TorrentInspectorView: View {
           .font(.caption2)
           .foregroundStyle(.orange)
       } else if !torrent.downloadLimited || parsedLimit != torrent.downloadLimit {
-        Text("Click Apply to enforce download cap.")
+        Text("Press Return or click Apply to enforce download cap.")
           .font(.caption2)
           .foregroundStyle(.secondary)
       }
@@ -1475,6 +1710,14 @@ struct TorrentInspectorView: View {
                 successMessage: L10n.format("Removed upload limit for %@", torrent.name)
               )
             }
+          } else if isLimited && !torrent.uploadLimited {
+            if InspectorSpeedLimitPolicy.autoApplyValueOnToggleOn(
+              draftText: draftUploadLimitText
+            ) != nil {
+              submitUploadLimit(for: torrent)
+            } else {
+              focusedBandwidthField = .uploadLimit
+            }
           }
         }
       Spacer()
@@ -1482,6 +1725,7 @@ struct TorrentInspectorView: View {
         .textFieldStyle(.roundedBorder)
         .font(.caption.monospacedDigit())
         .frame(width: 68)
+        .focused($focusedBandwidthField, equals: .uploadLimit)
         .disabled(!draftUploadLimited || isSavingBandwidth)
         .onSubmit {
           if draftUploadLimited {
@@ -1507,7 +1751,7 @@ struct TorrentInspectorView: View {
           .font(.caption2)
           .foregroundStyle(.orange)
       } else if !torrent.uploadLimited || parsedLimit != torrent.uploadLimit {
-        Text("Click Apply to enforce upload cap.")
+        Text("Press Return or click Apply to enforce upload cap.")
           .font(.caption2)
           .foregroundStyle(.secondary)
       }
@@ -1980,6 +2224,38 @@ struct TorrentInspectorView: View {
     )
   }
 
+  private func commitPendingBandwidthDrafts(for previous: Torrent) {
+    guard !isSavingBandwidth else { return }
+    let pendingDownload = InspectorSpeedLimitPolicy.autoApplyValueOnCommit(
+      isLimited: draftDownloadLimited,
+      draftText: draftDownloadLimitText,
+      appliedLimited: previous.downloadLimited,
+      appliedLimit: previous.downloadLimit
+    )
+    let pendingUpload = InspectorSpeedLimitPolicy.autoApplyValueOnCommit(
+      isLimited: draftUploadLimited,
+      draftText: draftUploadLimitText,
+      appliedLimited: previous.uploadLimited,
+      appliedLimit: previous.uploadLimit
+    )
+    guard pendingDownload != nil || pendingUpload != nil else { return }
+
+    isSavingBandwidth = true
+    let update = TorrentBandwidthUpdate(
+      downloadLimited: pendingDownload != nil ? true : nil,
+      downloadLimit: pendingDownload,
+      uploadLimited: pendingUpload != nil ? true : nil,
+      uploadLimit: pendingUpload
+    )
+    Task {
+      await saveBandwidth(
+        for: previous,
+        update: update,
+        successMessage: L10n.format("Updated bandwidth limits for %@", previous.name)
+      )
+    }
+  }
+
   private func syncBandwidthDrafts(from torrent: Torrent) {
     draftDownloadLimited = torrent.downloadLimited
     draftDownloadLimitText = "\(torrent.downloadLimit)"
@@ -1990,7 +2266,8 @@ struct TorrentInspectorView: View {
   }
 
   private func submitDownloadLimit(for torrent: Torrent) {
-    guard let value = parsePositiveInt(draftDownloadLimitText) else { return }
+    guard !isSavingBandwidth, let value = parsePositiveInt(draftDownloadLimitText) else { return }
+    isSavingBandwidth = true
     Task {
       await saveBandwidth(
         for: torrent,
@@ -2005,7 +2282,8 @@ struct TorrentInspectorView: View {
   }
 
   private func submitUploadLimit(for torrent: Torrent) {
-    guard let value = parsePositiveInt(draftUploadLimitText) else { return }
+    guard !isSavingBandwidth, let value = parsePositiveInt(draftUploadLimitText) else { return }
+    isSavingBandwidth = true
     Task {
       await saveBandwidth(
         for: torrent,

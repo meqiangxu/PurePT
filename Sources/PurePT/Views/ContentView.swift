@@ -410,15 +410,28 @@ struct ContentView: View {
       guard let hostWindow, event.window === hostWindow, !hostWindow.isSheet else {
         return event
       }
-      if hostWindow.firstResponder is NSTextView {
-        return event
-      }
       guard !appState.isAnyModalSheetPresented else {
         return event
       }
 
       let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
       let relevantModifiers = flags.intersection([.command, .option, .control, .shift])
+
+      if flags.isEmpty, event.keyCode == 53, appState.isSearchFieldFocused {
+        _ = appState.dismissSearchField()
+        hostWindow.makeFirstResponder(nil)
+        return nil
+      }
+
+      if hostWindow.firstResponder is NSTextView {
+        return event
+      }
+
+      if event.keyCode == 36 || event.keyCode == 76, relevantModifiers.isEmpty {
+        if appState.toggleInspectorForSelection() {
+          return nil
+        }
+      }
       if event.keyCode == 126 || event.keyCode == 125 {
         if hostWindow.firstResponder is NSTableView {
           return event
@@ -434,7 +447,7 @@ struct ContentView: View {
         appState.selectAllFilteredTorrents()
         return nil
       }
-      if flags.isEmpty, event.keyCode == 53, !appState.selectedTorrentIDs.isEmpty {
+      if flags.isEmpty, event.keyCode == 53, !appState.selectedTorrents.isEmpty {
         appState.clearSelection()
         return nil
       }

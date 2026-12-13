@@ -7,8 +7,6 @@ struct SidebarView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var showingPTSafetyPopover = false
   @State private var showingBandwidthPopover = false
-  @State private var isTrackersExpanded = true
-  @State private var isLabelsExpanded = true
 
   var body: some View {
     @Bindable var state = appState
@@ -23,7 +21,7 @@ struct SidebarView: View {
         }
 
         if shouldShowTrackersSection {
-          Section(isExpanded: $isTrackersExpanded) {
+          Section(isExpanded: $state.isSidebarTrackersExpanded) {
             ForEach(displayedTrackerGroups) { group in
               trackerRow(for: group)
                 .tag(SidebarFilter.tracker(group.host))
@@ -34,7 +32,7 @@ struct SidebarView: View {
         }
 
         if shouldShowLabelsSection {
-          Section(isExpanded: $isLabelsExpanded) {
+          Section(isExpanded: $state.isSidebarLabelsExpanded) {
             if displayedLabelGroups.isEmpty {
               Text("No labels yet")
                 .font(.caption)

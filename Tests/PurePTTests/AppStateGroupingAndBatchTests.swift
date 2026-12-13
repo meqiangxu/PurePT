@@ -440,16 +440,22 @@ struct AppStateGroupingAndBatchTests {
     #expect(state.contextMenuTargetTorrents(for: torrent20).map(\.id) == [20, 40])
     #expect(state.contextMenuTargetTorrents(for: torrent30).map(\.id) == [30])
 
-    // Select All selects every torrent in current filter
+    // Switching sidebar filter preserves selectedTorrentIDs while scoping visible selection
     state.sidebarFilter = .tracker("alpha.tracker.example")
-    // Switching filter pruned 40 (not on alpha tracker) and kept 20
-    #expect(state.selectedTorrentIDs == [20])
+    #expect(state.selectedTorrentIDs == [20, 40])
+    #expect(state.selectedTorrents.map(\.id) == [20])
+    #expect(state.selectedTorrentID == 20)
+    #expect(state.selectedTorrent?.id == 20)
     state.selectAllFilteredTorrents()
     #expect(state.selectedTorrentIDs == [10, 20])
 
-    // Search query prunes selection to visible rows
+    // Search query narrows visible selection without destroying underlying selection
     state.searchQuery = "Movie"
-    #expect(state.selectedTorrentIDs == [10])
+    #expect(state.selectedTorrentIDs == [10, 20])
+    #expect(state.selectedTorrents.map(\.id) == [10])
+    #expect(state.selectedTorrentID == 10)
+    state.searchQuery = ""
+    #expect(state.selectedTorrents.map(\.id).sorted() == [10, 20])
 
     state.clearSelection()
     #expect(state.selectedTorrentIDs.isEmpty)

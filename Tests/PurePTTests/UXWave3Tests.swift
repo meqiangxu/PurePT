@@ -1,0 +1,532 @@
+import Foundation
+import Testing
+
+@testable import PurePT
+
+private final class UXWave3MockTransport: RPCTransport, @unchecked Sendable {
+  private let lock = NSLock()
+  private var torrentsPayloadJSON: Data
+
+  init(torrentsJSON: String) {
+    self.torrentsPayloadJSON = Data(
+      #"{"result":"success","arguments":{"torrents":\#(torrentsJSON)}}"#.utf8
+    )
+  }
+
+  func setTorrentsJSON(_ torrentsJSON: String) {
+    lock.withLock {
+      torrentsPayloadJSON = Data(
+        #"{"result":"success","arguments":{"torrents":\#(torrentsJSON)}}"#.utf8
+      )
+    }
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    let bodyObj =
+      try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+    let method = bodyObj?["method"] as? String ?? ""
+    let payload = lock.withLock { torrentsPayloadJSON }
+
+    guard let url = request.url,
+      let response = HTTPURLResponse(
+        url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)
+    else {
+      throw URLError(.badServerResponse)
+    }
+
+    switch method {
+    case "torrent-get":
+      return (payload, response)
+    case "session-get":
+      let json = Data(
+        """
+        {
+          "result": "success",
+          "arguments": {
+            "version": "4.0.5",
+            "download-dir": "/downloads",
+            "dht-enabled": false,
+            "pex-enabled": false,
+            "lpd-enabled": false,
+            "peer-port": 51413
+          }
+        }
+        """.utf8
+      )
+      return (json, response)
+    case "session-stats":
+      let json = Data(
+        """
+        {
+          "result": "success",
+          "arguments": {
+            "activeTorrentCount": 2,
+            "pausedTorrentCount": 0,
+            "torrentCount": 2,
+            "downloadSpeed": 0,
+            "uploadSpeed": 0
+          }
+        }
+        """.utf8
+      )
+      return (json, response)
+    default:
+      return (Data(#"{"result":"success","arguments":{}}"#.utf8), response)
+    }
+  }
+}
+
+@Suite("UX Wave 3")
+@MainActor
+struct UXWave3Tests {
+  private static func makeIsolatedDefaults() throws -> (UserDefaults, String) {
+    let suite = "PurePT.UXWave3Tests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defaults.removePersistentDomain(forName: suite)
+    return (defaults, suite)
+  }
+
+  private static func makeTorrentJSON(
+    id: Int,
+    name: String,
+    rateDownload: Int64 = 0,
+    rateUpload: Int64 = 0,
+    addedDate: Int64 = 1_700_000_000,
+    trackerHost: String = "alpha.tracker.example",
+    labels: [String] = []
+  ) -> [String: Any] {
+    [
+      "id": id,
+      "name": name,
+      "status": 6,
+      "percentDone": 1.0,
+      "totalSize": 1_000_000,
+      "sizeWhenDone": 1_000_000,
+      "leftUntilDone": 0,
+      "rateDownload": rateDownload,
+      "rateUpload": rateUpload,
+      "uploadRatio": 1.5,
+      "uploadedEver": 1_500_000,
+      "downloadedEver": 1_000_000,
+      "eta": -1,
+      "addedDate": addedDate,
+      "error": 0,
+      "errorString": "",
+      "downloadDir": "/downloads",
+      "isFinished": true,
+      "isPrivate": true,
+      "secondsSeeding": 7200,
+      "queuePosition": id,
+      "labels": labels,
+      "trackerStats": [
+        [
+          "id": 1,
+          "announce": "https://\(trackerHost)/announce",
+          "host": trackerHost,
+          "hasAnnounced": true,
+          "lastAnnounceSucceeded": true,
+          "lastAnnounceResult": "Success",
+          "seederCount": 10,
+          "leecherCount": 2,
+        ]
+      ],
+    ]
+  }
+
+  private static func encodeTorrentsJSON(_ items: [[String: Any]]) throws -> String {
+    let data = try JSONSerialization.data(withJSONObject: items)
+    return try #require(String(data: data, encoding: .utf8))
+  }
+
+  private static func makeState(
+    defaults: UserDefaults,
+    torrents: [[String: Any]] = []
+  ) throws -> (AppState, UXWave3MockTransport) {
+    let json = try encodeTorrentsJSON(torrents)
+    let transport = UXWave3MockTransport(torrentsJSON: json)
+    let profile = ServerProfile(name: "NAS", host: "192.168.1.50", port: 9091)
+    let state = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    return (state, transport)
+  }
+
+  // MARK: - 1. Live-Sort Freeze
+
+  @Test("Volatile sort freezes on hover, updates metrics in-place, and re-sorts on unhover")
+  func liveSortFreezeOnHoverAndContextMenu() async throws {
+    let (defaults, suite) = try Self.makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let t1 = Self.makeTorrentJSON(id: 1, name: "Alpha", rateDownload: 500)
+    let t2 = Self.makeTorrentJSON(id: 2, name: "Beta", rateDownload: 200)
+    let (state, transport) = try Self.makeState(defaults: defaults, torrents: [t1, t2])
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+
+    state.sortOption = .downloadSpeed
+    state.sortAscending = false
+    #expect(state.filteredTorrents.map(\.id) == [1, 2])
+    #expect(!state.isLiveSortOrderFrozen)
+
+    // Hover freezes order
+    state.setTorrentListHovered(true)
+    #expect(state.isLiveSortOrderFrozen)
+
+    // Speed flips on poll tick, but order remains [1, 2] while hovered and metrics update in-place
+    transport.setTorrentsJSON(
+      try Self.encodeTorrentsJSON([
+        Self.makeTorrentJSON(id: 1, name: "Alpha", rateDownload: 100),
+        Self.makeTorrentJSON(id: 2, name: "Beta", rateDownload: 900),
+      ])
+    )
+    await state.refresh(forceFullSync: true)
+    #expect(state.filteredTorrents.map(\.id) == [1, 2])
+    #expect(state.filteredTorrents.first(where: { $0.id == 2 })?.rateDownload == 900)
+
+    // Open context menu keeps order frozen even when hover ends
+    state.setTorrentContextMenuOpen(true)
+    state.setTorrentListHovered(false)
+    #expect(state.isLiveSortOrderFrozen)
+    #expect(state.filteredTorrents.map(\.id) == [1, 2])
+
+    // Closing context menu unfreezes and re-sorts immediately
+    state.endCardContextMenu()
+    #expect(!state.isLiveSortOrderFrozen)
+    #expect(state.filteredTorrents.map(\.id) == [2, 1])
+  }
+
+  @Test(
+    "Frozen sort appends newly matching torrents, drops removed, and re-sorts on sort change"
+  )
+  func liveSortFreezeAppendRemoveAndExplicitSort() async throws {
+    let (defaults, suite) = try Self.makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let (state, transport) = try Self.makeState(
+      defaults: defaults,
+      torrents: [
+        Self.makeTorrentJSON(id: 1, name: "Alpha", rateUpload: 500),
+        Self.makeTorrentJSON(id: 2, name: "Beta", rateUpload: 200),
+      ]
+    )
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+
+    state.sortOption = .uploadSpeed
+    state.sortAscending = false
+    state.setTorrentListHovered(true)
+    #expect(state.filteredTorrents.map(\.id) == [1, 2])
+
+    // Remove id 1, add id 3 with highest speed -> id 3 appends after id 2 without jumping ahead
+    transport.setTorrentsJSON(
+      try Self.encodeTorrentsJSON([
+        Self.makeTorrentJSON(id: 2, name: "Beta", rateUpload: 200),
+        Self.makeTorrentJSON(id: 3, name: "Gamma", rateUpload: 999),
+      ])
+    )
+    await state.refresh(forceFullSync: true)
+    #expect(state.filteredTorrents.map(\.id) == [2, 3])
+
+    // Explicit sort direction flip re-sorts immediately even while hovered
+    state.sortAscending = true
+    #expect(state.filteredTorrents.map(\.id) == [2, 3])
+    state.sortAscending = false
+    #expect(state.filteredTorrents.map(\.id) == [3, 2])
+
+    // Non-volatile columns do not freeze
+    state.sortOption = .name
+    #expect(!state.isLiveSortOrderFrozen)
+    state.sortOption = .addedDate
+    #expect(!state.isLiveSortOrderFrozen)
+  }
+
+  // MARK: - 2. Non-Destructive Selection & Card Right-Click
+
+  @Test(
+    "Search typos preserve multi-selection and single visible torrent updates Inspector target"
+  )
+  func nonDestructiveSelectionAndCardContextMenu() async throws {
+    let (defaults, suite) = try Self.makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let (state, _) = try Self.makeState(
+      defaults: defaults,
+      torrents: [
+        Self.makeTorrentJSON(id: 10, name: "Linux ISO"),
+        Self.makeTorrentJSON(id: 20, name: "Ubuntu Server"),
+        Self.makeTorrentJSON(id: 30, name: "Debian Live"),
+      ]
+    )
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+
+    state.selectedTorrentIDs = [10, 20]
+    #expect(state.selectedTorrentID == nil)
+
+    // Search typo hides everything without wiping selectedTorrentIDs
+    state.searchQuery = "zzz"
+    #expect(state.selectedTorrentIDs == [10, 20])
+    #expect(state.selectedTorrents.isEmpty)
+    #expect(state.selectedTorrentID == nil)
+    #expect(state.selectedTorrent == nil)
+
+    // Narrowing to single visible item resolves selectedTorrentID and selectedTorrent
+    state.searchQuery = "Linux"
+    #expect(state.selectedTorrentIDs == [10, 20])
+    #expect(state.selectedTorrents.map(\.id) == [10])
+    #expect(state.selectedTorrentID == 10)
+    #expect(state.selectedTorrent?.id == 10)
+
+    // Clearing search restores full multi-selection
+    state.searchQuery = ""
+    #expect(state.selectedTorrents.map(\.id).sorted() == [10, 20])
+
+    // Right-clicking unselected card selects it and sets contextMenuHighlightedTorrentID
+    state.prepareCardContextMenu(for: 30)
+    #expect(state.selectedTorrentIDs == [30])
+    #expect(state.contextMenuHighlightedTorrentID == 30)
+    state.endCardContextMenu()
+    #expect(state.contextMenuHighlightedTorrentID == nil)
+
+    // Right-clicking already-selected card preserves multi-selection
+    state.selectedTorrentIDs = [10, 20]
+    state.prepareCardContextMenu(for: 20)
+    #expect(state.selectedTorrentIDs == [10, 20])
+    #expect(state.contextMenuHighlightedTorrentID == 20)
+    state.endCardContextMenu()
+  }
+
+  // MARK: - 3. Keyboard Flow
+
+  @Test("Keyboard helpers handle search focus, Esc dismiss, and Return Inspector toggle")
+  func keyboardFocusDismissAndInspectorToggle() async throws {
+    let (defaults, suite) = try Self.makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let (state, _) = try Self.makeState(
+      defaults: defaults,
+      torrents: [Self.makeTorrentJSON(id: 10, name: "Linux ISO")]
+    )
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+
+    let initialReq = state.searchFocusRequestID
+    state.requestSearchFieldFocus()
+    #expect(state.searchFocusRequestID == initialReq + 1)
+
+    state.isAddTorrentSheetPresented = true
+    state.requestSearchFieldFocus()
+    #expect(state.searchFocusRequestID == initialReq + 1)
+    #expect(!state.toggleInspectorForSelection())
+    state.isAddTorrentSheetPresented = false
+
+    // Esc inside search clears query without clearing torrent selection
+    state.selectedTorrentIDs = [10]
+    state.searchQuery = "Linux"
+    state.isSearchFieldFocused = true
+    #expect(state.dismissSearchField())
+    #expect(state.searchQuery.isEmpty)
+    #expect(!state.isSearchFieldFocused)
+    #expect(state.selectedTorrentIDs == [10])
+    #expect(!state.dismissSearchField())
+
+    // Return toggles Inspector when visible selection exists
+    #expect(!state.isInspectorPresented)
+    #expect(state.toggleInspectorForSelection())
+    #expect(state.isInspectorPresented)
+    #expect(state.toggleInspectorForSelection())
+    #expect(!state.isInspectorPresented)
+
+    // Hidden selection does not toggle Inspector
+    state.searchQuery = "zzz"
+    #expect(!state.toggleInspectorForSelection())
+  }
+
+  // MARK: - 4. Settings Dirty-State & Non-Disconnecting Path Persistence
+
+  @Test(
+    "ServerProfileDraftPolicy detects diffs and updateProfilePaths persists without disconnecting")
+  func settingsDirtyPolicyAndImmediatePathPersistence() async throws {
+    let (defaults, suite) = try Self.makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let (state, _) = try Self.makeState(defaults: defaults, torrents: [])
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(state.connectionState.isConnected)
+
+    let saved = state.selectedProfile
+    var draft = saved
+    #expect(!ServerProfileDraftPolicy.hasUnsavedChanges(draft: draft, saved: saved))
+    #expect(!ServerProfileDraftPolicy.hasConnectionFieldChanges(draft: draft, saved: saved))
+
+    draft.host = "10.0.0.5"
+    #expect(ServerProfileDraftPolicy.hasUnsavedChanges(draft: draft, saved: saved))
+    #expect(ServerProfileDraftPolicy.hasConnectionFieldChanges(draft: draft, saved: saved))
+
+    let mapping = RemotePathMapping(remotePrefix: "/data", localMountPrefix: "/Volumes/data")
+    state.updateProfilePaths(
+      id: saved.id,
+      downloadDirPresets: ["/downloads/movies"],
+      remotePathMappings: [mapping]
+    )
+    #expect(state.connectionState.isConnected)
+    #expect(state.selectedProfile.downloadDirPresets == ["/downloads/movies"])
+    #expect(state.selectedProfile.remotePathMappings == [mapping])
+
+    let reloaded = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      credentialStore: InMemoryCredentialStore()
+    )
+    #expect(reloaded.selectedProfile.downloadDirPresets == ["/downloads/movies"])
+    #expect(reloaded.selectedProfile.remotePathMappings == [mapping])
+  }
+
+  // MARK: - 5. Inspector Speed-Limit Auto-Apply Policy
+
+  @Test("InspectorSpeedLimitPolicy validates >= 1 KB/s and suppresses redundant or 0 KB/s RPCs")
+  func inspectorSpeedLimitPolicy() {
+    #expect(InspectorSpeedLimitPolicy.parsePositiveKBps("500") == 500)
+    #expect(InspectorSpeedLimitPolicy.parsePositiveKBps(" 42 ") == 42)
+    #expect(InspectorSpeedLimitPolicy.parsePositiveKBps("0") == nil)
+    #expect(InspectorSpeedLimitPolicy.parsePositiveKBps("-5") == nil)
+    #expect(InspectorSpeedLimitPolicy.parsePositiveKBps("abc") == nil)
+
+    #expect(InspectorSpeedLimitPolicy.autoApplyValueOnToggleOn(draftText: "250") == 250)
+    #expect(InspectorSpeedLimitPolicy.autoApplyValueOnToggleOn(draftText: "0") == nil)
+
+    #expect(
+      InspectorSpeedLimitPolicy.autoApplyValueOnCommit(
+        isLimited: true,
+        draftText: "250",
+        appliedLimited: true,
+        appliedLimit: 250
+      ) == nil
+    )
+    #expect(
+      InspectorSpeedLimitPolicy.autoApplyValueOnCommit(
+        isLimited: true,
+        draftText: "300",
+        appliedLimited: true,
+        appliedLimit: 250
+      ) == 300
+    )
+    #expect(
+      InspectorSpeedLimitPolicy.autoApplyValueOnCommit(
+        isLimited: true,
+        draftText: "300",
+        appliedLimited: false,
+        appliedLimit: 300
+      ) == 300
+    )
+    #expect(
+      InspectorSpeedLimitPolicy.autoApplyValueOnCommit(
+        isLimited: false,
+        draftText: "300",
+        appliedLimited: false,
+        appliedLimit: 300
+      ) == nil
+    )
+  }
+
+  // MARK: - 6. File Tree Filtering & Flattened Virtualization
+
+  @Test("File tree filtering and flattened row virtualization work for AddTorrent and Inspector")
+  func fileTreeFilteringAndFlattening() {
+    let parsedFiles = [
+      TorrentParsedFile(index: 0, pathComponents: ["Season 1", "Ep01.mkv"], length: 1_000),
+      TorrentParsedFile(index: 1, pathComponents: ["Season 1", "Subs", "Ep01.srt"], length: 50),
+      TorrentParsedFile(index: 2, pathComponents: ["Extras", "Trailer.mkv"], length: 300),
+    ]
+    let addTree = TorrentFileTreeBuilder.buildTree(from: parsedFiles)
+    #expect(
+      TorrentFileTreeBuilder.flattenedVisibleRows(from: addTree, expandedDirectoryIDs: []).count
+        == 2
+    )
+    #expect(
+      TorrentFileTreeBuilder.flattenedVisibleRows(
+        from: addTree,
+        expandedDirectoryIDs: TorrentFileTreeBuilder.allDirectoryIDs(in: addTree)
+      ).count == 6
+    )
+
+    let filteredAdd = TorrentFileTreeBuilder.filterTree(addTree, query: "srt")
+    #expect(filteredAdd.count == 1)
+    #expect(filteredAdd[0].sizeBytes == 50)
+    #expect(TorrentFileTreeBuilder.fileIndices(in: filteredAdd) == [1])
+    #expect(TorrentFileTreeBuilder.filterTree(addTree, query: "nonexistent").isEmpty)
+
+    let inspectorEntries = [
+      TorrentFileEntry(
+        id: 0, name: "Season 1/Ep01.mkv", length: 1_000, bytesCompleted: 1_000,
+        wanted: true, priority: 0
+      ),
+      TorrentFileEntry(
+        id: 1, name: "Season 1/Subs/Ep01.srt", length: 50, bytesCompleted: 0,
+        wanted: false, priority: -1
+      ),
+      TorrentFileEntry(
+        id: 2, name: "Extras/Trailer.mkv", length: 300, bytesCompleted: 300,
+        wanted: true, priority: 1
+      ),
+    ]
+    let inspectorTree = InspectorFileTreeBuilder.buildTree(from: inspectorEntries)
+    #expect(InspectorFileTreeBuilder.topLevelDirectoryIDs(in: inspectorTree).count == 2)
+    #expect(InspectorFileTreeBuilder.allDirectoryIDs(in: inspectorTree).count == 3)
+
+    let filteredInspector = InspectorFileTreeBuilder.filterTree(inspectorTree, query: "Extras")
+    #expect(filteredInspector.count == 1)
+    #expect(filteredInspector[0].totalBytes == 300)
+    #expect(InspectorFileTreeBuilder.fileIndices(in: filteredInspector) == [2])
+  }
+
+  // MARK: - 7. Clickable Tracker / Label Pill Toggles
+
+  @Test("Tracker and label pill toggles filter case-insensitively and toggle off on second tap")
+  func trackerAndLabelPillToggles() throws {
+    let (defaults, suite) = try Self.makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let (state, _) = try Self.makeState(defaults: defaults, torrents: [])
+
+    state.toggleTrackerFilter("Alpha.Tracker.Example")
+    #expect(state.sidebarFilter == .tracker("alpha.tracker.example"))
+    state.toggleTrackerFilter("ALPHA.TRACKER.EXAMPLE")
+    #expect(state.sidebarFilter == .status(.all))
+
+    state.toggleLabelFilter("  Movies ")
+    #expect(state.sidebarFilter == .label("Movies"))
+    state.toggleLabelFilter("movies")
+    #expect(state.sidebarFilter == .status(.all))
+  }
+
+  // MARK: - 8. Layout Persistence
+
+  @Test("Inspector visibility, active tab, and sidebar disclosure states persist across launches")
+  func layoutPersistenceRoundTrip() throws {
+    let (defaults, suite) = try Self.makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let (state, _) = try Self.makeState(defaults: defaults, torrents: [])
+    #expect(!state.isInspectorPresented)
+    #expect(state.selectedInspectorTab == .overview)
+    #expect(state.isSidebarTrackersExpanded)
+    #expect(state.isSidebarLabelsExpanded)
+
+    state.isInspectorPresented = true
+    state.selectedInspectorTab = .files
+    state.isSidebarTrackersExpanded = false
+    state.isSidebarLabelsExpanded = false
+
+    let reloaded = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      credentialStore: InMemoryCredentialStore()
+    )
+    #expect(reloaded.isInspectorPresented)
+    #expect(reloaded.selectedInspectorTab == .files)
+    #expect(!reloaded.isSidebarTrackersExpanded)
+    #expect(!reloaded.isSidebarLabelsExpanded)
+  }
+}
