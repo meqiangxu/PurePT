@@ -53,7 +53,7 @@ Private trackers (NexusPHP, Gazelle, UNIT3D) strictly enforce client whitelists 
 ```mermaid
 flowchart LR
   UI["🖥️ PurePT.app\nSwiftUI · Keychain · Sparklines"]
-  RPC["🔐 JSON-RPC 2.0\n409 Session-ID + Basic Auth"]
+  RPC["🔐 Transmission JSON-RPC\n409 Session-ID + Basic Auth"]
   Daemon["⚙️ transmission-daemon\nLocal Mac · NAS · Seedbox"]
   PT["🛡️ Private Trackers\nDHT/PEX/LPD Off · Whitelisted"]
 
@@ -74,7 +74,7 @@ flowchart LR
 
 ### 📋 Requirements
 
-- **macOS 14.0 (Sonoma)** or later (Apple Silicon & Universal)
+- **macOS 14.0 (Sonoma)** or later (Apple Silicon `arm64`)
 - **`transmission-daemon`** (local via Homebrew or remote NAS / Linux / Docker)
 
 ### 📦 Installation
@@ -130,8 +130,8 @@ open ./PurePT.app
 Tagged releases (`v*`) run `.github/workflows/release.yml` on `macos-15` to lint, test, bundle, optionally sign/notarize, and publish `.dmg`, `.zip`, and `SHA256SUMS.txt` to GitHub Releases:
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.2.0
+git push origin v1.2.0
 ```
 
 Configure these repository secrets to enable Developer ID signing & Apple notarization (omitting them falls back to ad-hoc signing):
@@ -139,15 +139,15 @@ Configure these repository secrets to enable Developer ID signing & Apple notari
 - **Notarization (API Key):** `APPLE_NOTARY_KEY_BASE64`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID` *(or Apple ID: `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_SPECIFIC_PASSWORD`)*
 - **Homebrew Tap Sync (optional):** `HOMEBREW_TAP_TOKEN` — fine-grained PAT with `Contents: Read and write` (and `Pull requests: Read and write` if using `--mode pr`) on `meqiangxu/homebrew-tap`. Non-prerelease GitHub Releases automatically sync `Casks/purept.rb`; omitting the secret skips the sync step cleanly.
 
-Local universal release packaging:
+Local Apple Silicon (`arm64`) release packaging:
 ```bash
-./Scripts/bundle_app.sh --version 1.0.0 --build 1 --arch universal --output dist/PurePT.app
-./Scripts/package_release.sh --app dist/PurePT.app --version 1.0.0 --output-dir dist --notarize
+./Scripts/bundle_app.sh --version 1.2.0 --build 1 --arch arm64 --output dist/PurePT.app
+./Scripts/package_release.sh --app dist/PurePT.app --version 1.2.0 --output-dir dist --notarize
 ```
 
 Manual Homebrew Tap sync (after publishing a release):
 ```bash
-HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 1.0.0 --checksums dist/SHA256SUMS.txt
+HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 1.2.0 --checksums dist/SHA256SUMS.txt
 ```
 
 </details>

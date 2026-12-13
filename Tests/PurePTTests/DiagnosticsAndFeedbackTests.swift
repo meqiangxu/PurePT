@@ -405,6 +405,30 @@ struct DiagnosticsAndFeedbackTests {
       !DiagnosticsBuilder.isAllowedIssueURL(try #require(URL(string: "file:///etc/passwd"))))
     #expect(
       !DiagnosticsBuilder.isAllowedIssueURL(try #require(URL(string: "javascript:alert(1)"))))
+    #expect(
+      !DiagnosticsBuilder.isAllowedIssueURL(
+        try #require(URL(string: "https://github.com:8443/a/b"))))
+    #expect(
+      !DiagnosticsBuilder.isAllowedIssueURL(
+        try #require(URL(string: "https://user@github.com/a/b"))))
+
+    let invalidRepos = [
+      "",
+      "onlyowner",
+      "a/b/c",
+      "../evil",
+      "owner/repo?x=1",
+      "owner/..",
+    ]
+    for repo in invalidRepos {
+      #expect(
+        DiagnosticsBuilder.issueURL(
+          for: .bugReport,
+          diagnostics: diagnostics,
+          repository: repo
+        ) == nil
+      )
+    }
   }
 
   @Test("DiagnosticsSanitizer scrubs URLs, credentials, IPs, and paths while preserving SemVer")

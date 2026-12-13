@@ -149,6 +149,7 @@ cask "purept" do
   end
 
   depends_on macos: ">= :sonoma"
+  depends_on arch: :arm64
   depends_on formula: "transmission-cli"
 
   app "PurePT.app"
@@ -156,6 +157,7 @@ cask "purept" do
   zap trash: [
     "~/Library/Application Support/PurePT",
     "~/Library/Caches/com.purept.app",
+    "~/Library/HTTPStorages/com.purept.app",
     "~/Library/Preferences/com.purept.app.plist",
     "${state_path}",
   ]

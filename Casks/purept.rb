@@ -1,6 +1,6 @@
 cask "purept" do
-  version "1.0.0"
-  sha256 "913051fdb821bb72fafb9a77b34113377b3fc31b91e8a4a32e0498b525e3f1e9"
+  version "1.2.0"
+  sha256 "3b6bfeb7a33c7c1a3e0e59fdd8c0c064f29ecc21934fbde2a8f143ae764a0bf1"
 
   url "https://github.com/meqiangxu/PurePT/releases/download/v#{version}/PurePT-#{version}.dmg"
   name "PurePT"
@@ -13,6 +13,7 @@ cask "purept" do
   end
 
   depends_on macos: ">= :sonoma"
+  depends_on arch: :arm64
   depends_on formula: "transmission-cli"
 
   app "PurePT.app"
@@ -20,6 +21,7 @@ cask "purept" do
   zap trash: [
     "~/Library/Application Support/PurePT",
     "~/Library/Caches/com.purept.app",
+    "~/Library/HTTPStorages/com.purept.app",
     "~/Library/Preferences/com.purept.app.plist",
     "~/Library/Saved Application State/com.purept.app.savedState",
   ]

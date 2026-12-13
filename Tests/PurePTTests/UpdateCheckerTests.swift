@@ -86,6 +86,110 @@ private final class MutableClock: @unchecked Sendable {
   }
 }
 
+private final class RedirectTestURLProtocol: URLProtocol, @unchecked Sendable {
+  private struct ScenarioResponse: Sendable {
+    let statusCode: Int
+    let headers: [String: String]
+    let body: Data
+  }
+
+  private final class Storage: @unchecked Sendable {
+    private let lock = NSLock()
+    private var responses: [String: ScenarioResponse] = [:]
+    private var requestedURLs: [String] = []
+
+    func register(url: String, statusCode: Int, headers: [String: String], body: Data) {
+      lock.withLock {
+        responses[url] = ScenarioResponse(statusCode: statusCode, headers: headers, body: body)
+      }
+    }
+
+    func recordAndLookup(url: String) -> ScenarioResponse? {
+      lock.withLock {
+        requestedURLs.append(url)
+        return responses[url]
+      }
+    }
+
+    func recordedURLs() -> [String] {
+      lock.withLock { requestedURLs }
+    }
+
+    func reset() {
+      lock.withLock {
+        responses.removeAll()
+        requestedURLs.removeAll()
+      }
+    }
+  }
+
+  private static let storage = Storage()
+
+  static func register(
+    url: String,
+    statusCode: Int,
+    headers: [String: String] = [:],
+    body: Data = Data()
+  ) {
+    storage.register(url: url, statusCode: statusCode, headers: headers, body: body)
+  }
+
+  static func recordedURLs() -> [String] {
+    storage.recordedURLs()
+  }
+
+  static func reset() {
+    storage.reset()
+  }
+
+  override class func canInit(with request: URLRequest) -> Bool {
+    true
+  }
+
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+    request
+  }
+
+  override func startLoading() {
+    guard let url = request.url else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+      return
+    }
+    guard let scenario = Self.storage.recordAndLookup(url: url.absoluteString) else {
+      client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist))
+      return
+    }
+    guard
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: scenario.statusCode,
+        httpVersion: "HTTP/1.1",
+        headerFields: scenario.headers
+      )
+    else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+      return
+    }
+
+    if [301, 302, 303, 307, 308].contains(scenario.statusCode),
+      let location = scenario.headers["Location"],
+      let redirectURL = URL(string: location, relativeTo: url)?.absoluteURL
+    {
+      var redirectedRequest = URLRequest(url: redirectURL)
+      redirectedRequest.httpMethod = request.httpMethod
+      client?.urlProtocol(self, wasRedirectedTo: redirectedRequest, redirectResponse: response)
+    }
+
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    if !scenario.body.isEmpty {
+      client?.urlProtocol(self, didLoad: scenario.body)
+    }
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
+}
+
 @Suite("Update Checker & Release Versioning")
 struct UpdateCheckerTests {
   private func makeIsolatedDefaults() throws -> (defaults: UserDefaults, suiteName: String) {
@@ -145,10 +249,44 @@ struct UpdateCheckerTests {
       "1.2.3+",
       "1.2.3-beta..1",
       "1.2.3+build..1",
+      "01.2.3",
+      "1.02.3",
+      "1.2.03",
+      "1.0.0-01",
+      "1.0.0-00",
+      "1.0.0-alpha.01",
     ]
     for input in invalidInputs {
       #expect(SemanticVersion(input) == nil, "Expected nil for invalid SemVer '\(input)'")
     }
+
+    let zeroCore = try #require(SemanticVersion("0.0.0"))
+    #expect(zeroCore.description == "0.0.0")
+    let zeroPre = try #require(SemanticVersion("1.0.0-0"))
+    #expect(zeroPre.prerelease == [.numeric(0)])
+    let zeroAlphaPre = try #require(SemanticVersion("1.0.0-01a"))
+    #expect(zeroAlphaPre.prerelease == [.alphanumeric("01a")])
+    let leadingZeroBuild = try #require(SemanticVersion("1.0.0+001"))
+    #expect(leadingZeroBuild.description == "1.0.0")
+  }
+
+  @Test("SemanticVersion handles arbitrary-precision numeric pre-release identifiers")
+  func semanticVersionLargeNumericPrerelease() throws {
+    let maxInt64 = try #require(SemanticVersion("1.0.0-9223372036854775807"))
+    let aboveInt64 = try #require(SemanticVersion("1.0.0-9223372036854775808"))
+    let hugeA = try #require(SemanticVersion("1.0.0-99999999999999999999"))
+    let hugeB = try #require(SemanticVersion("1.0.0-100000000000000000000"))
+    let ultraHuge = try #require(SemanticVersion("1.0.0-99999999999999999999999999"))
+    let alpha = try #require(SemanticVersion("1.0.0-alpha"))
+    let alpha1a = try #require(SemanticVersion("1.0.0-1a"))
+
+    #expect(maxInt64 < aboveInt64)
+    #expect(aboveInt64 < hugeA)
+    #expect(hugeA < hugeB)
+    #expect(hugeB < ultraHuge)
+    #expect(ultraHuge < alpha)
+    #expect(ultraHuge < alpha1a)
+    #expect(alpha1a < alpha)
   }
 
   @Test("SemanticVersion follows SemVer 2.0.0 precedence and ignores build metadata")
@@ -1007,5 +1145,313 @@ struct UpdateCheckerTests {
       smokeUserDefaults: smokeDefaults
     )
     #expect(smokeState.isSmokeIsolatedForTesting)
+  }
+
+  @Test("GitHubUpdateChecker rejects invalid repositories before invoking dataLoader")
+  func repositoryValidationBeforeNetwork() async {
+    let invalidRepos = [
+      "",
+      "onlyowner",
+      "a/b/c",
+      "../evil",
+      "owner/..",
+      "owner/repo?x=1",
+      "owner/repo#frag",
+    ]
+
+    for repo in invalidRepos {
+      let recorder = RequestRecorder()
+      let checker = GitHubUpdateChecker(repository: repo) { request in
+        recorder.append(request)
+        throw URLError(.badURL)
+      }
+      do {
+        _ = try await checker.checkForUpdates(currentVersion: "1.0.0")
+        Issue.record("Expected networkError for invalid repository '\(repo)'")
+      } catch let error as UpdateCheckError {
+        guard case .networkError = error else {
+          Issue.record("Expected networkError for '\(repo)', got \(error)")
+          return
+        }
+      } catch {
+        Issue.record("Unexpected error for '\(repo)': \(error)")
+      }
+      #expect(recorder.requests.isEmpty)
+    }
+  }
+
+  @Test("GitHubUpdateChecker enforces HTTPS GitHub host allowlist and blocks redirects")
+  func redirectGuardAndHostAllowlist() async throws {
+    let allowed = [
+      "https://api.github.com/repos/meqiangxu/PurePT/releases/latest",
+      "https://github.com/meqiangxu/PurePT/releases/tag/v1.2.0",
+      "https://objects.githubusercontent.com/github-production-release-asset/1.dmg",
+      "https://release-assets.githubusercontent.com/1/PurePT-1.2.0.dmg",
+    ]
+    for urlString in allowed {
+      let url = try #require(URL(string: urlString))
+      #expect(GitHubUpdateChecker.isAllowedGitHubURL(url))
+    }
+
+    let disallowed = [
+      "http://api.github.com/repos/meqiangxu/PurePT/releases/latest",
+      "https:///repos/meqiangxu/PurePT/releases/latest",
+      "https://evil.example/PurePT.dmg",
+      "https://github.com.evil.example/PurePT.dmg",
+      "https://github.com:8443/meqiangxu/PurePT",
+      "https://user@github.com/meqiangxu/PurePT",
+    ]
+    for urlString in disallowed {
+      let url = try #require(URL(string: urlString))
+      #expect(!GitHubUpdateChecker.isAllowedGitHubURL(url))
+    }
+
+    let delegate = GitHubRedirectGuardDelegate()
+    let allowedReq = URLRequest(
+      url: try #require(URL(string: "https://api.github.com/repos/a/b/releases/latest"))
+    )
+    let blockedHTTPReq = URLRequest(
+      url: try #require(URL(string: "http://api.github.com/repos/a/b/releases/latest"))
+    )
+    let blockedHostReq = URLRequest(
+      url: try #require(URL(string: "https://evil.example/releases/latest"))
+    )
+    #expect(GitHubRedirectGuardDelegate.allowedRedirectRequest(for: allowedReq) != nil)
+    #expect(GitHubRedirectGuardDelegate.allowedRedirectRequest(for: blockedHTTPReq) == nil)
+    #expect(GitHubRedirectGuardDelegate.allowedRedirectRequest(for: blockedHostReq) == nil)
+
+    RedirectTestURLProtocol.reset()
+    defer { RedirectTestURLProtocol.reset() }
+
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [RedirectTestURLProtocol.self]
+    let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+
+    // 1. 302 to http://api.github.com/... is blocked and maps to .insecureReleaseURL.
+    let httpStart = "https://api.github.com/repos/test-owner/redirect-http/releases/latest"
+    let httpTarget = "http://api.github.com/repos/test-owner/redirect-http-target"
+    RedirectTestURLProtocol.register(
+      url: httpStart,
+      statusCode: 302,
+      headers: ["Location": httpTarget]
+    )
+    RedirectTestURLProtocol.register(url: httpTarget, statusCode: 200)
+    let httpChecker = GitHubUpdateChecker(repository: "test-owner/redirect-http") { request in
+      try await session.data(for: request)
+    }
+    await #expect(throws: UpdateCheckError.insecureReleaseURL) {
+      _ = try await httpChecker.checkForUpdates(currentVersion: "1.0.0")
+    }
+    #expect(!RedirectTestURLProtocol.recordedURLs().contains(httpTarget))
+
+    // 2. 302 to https://evil.example/... is blocked and maps to .insecureReleaseURL.
+    let evilStart = "https://api.github.com/repos/test-owner/redirect-evil/releases/latest"
+    let evilTarget = "https://evil.example/releases/latest"
+    RedirectTestURLProtocol.register(
+      url: evilStart,
+      statusCode: 302,
+      headers: ["Location": evilTarget]
+    )
+    RedirectTestURLProtocol.register(url: evilTarget, statusCode: 200)
+    let evilChecker = GitHubUpdateChecker(repository: "test-owner/redirect-evil") { request in
+      try await session.data(for: request)
+    }
+    await #expect(throws: UpdateCheckError.insecureReleaseURL) {
+      _ = try await evilChecker.checkForUpdates(currentVersion: "1.0.0")
+    }
+    #expect(!RedirectTestURLProtocol.recordedURLs().contains(evilTarget))
+
+    // 3. 302 to https://api.github.com/... is followed and succeeds.
+    let okStart = "https://api.github.com/repos/test-owner/redirect-ok/releases/latest"
+    let okTarget = "https://api.github.com/repos/test-owner/redirect-ok-target"
+    let okJSON = """
+      {
+        "tag_name": "v2.0.0",
+        "html_url": "https://github.com/meqiangxu/PurePT/releases/tag/v2.0.0",
+        "draft": false,
+        "prerelease": false,
+        "assets": []
+      }
+      """
+    RedirectTestURLProtocol.register(
+      url: okStart,
+      statusCode: 302,
+      headers: ["Location": okTarget]
+    )
+    RedirectTestURLProtocol.register(
+      url: okTarget,
+      statusCode: 200,
+      body: Data(okJSON.utf8)
+    )
+    let okChecker = GitHubUpdateChecker(repository: "test-owner/redirect-ok") { request in
+      try await session.data(for: request)
+    }
+    let okResult = try await okChecker.checkForUpdates(currentVersion: "1.0.0")
+    guard case .updateAvailable(let okInfo) = okResult else {
+      Issue.record("Expected .updateAvailable after allowed redirect, got \(okResult)")
+      return
+    }
+    #expect(okInfo.latestVersion == SemanticVersion(major: 2, minor: 0, patch: 0))
+    #expect(RedirectTestURLProtocol.recordedURLs().contains(okTarget))
+
+    // 4. httpResponse.url with untrusted host or HTTP on 200 -> .insecureReleaseURL.
+    let untrustedResp = try makeHTTPResponse(
+      urlString: "https://evil.example/releases/latest",
+      statusCode: 200
+    )
+    let untrustedChecker = GitHubUpdateChecker { _ in (Data(okJSON.utf8), untrustedResp) }
+    await #expect(throws: UpdateCheckError.insecureReleaseURL) {
+      _ = try await untrustedChecker.checkForUpdates(currentVersion: "1.0.0")
+    }
+
+    // 5. Hostless and non-GitHub html_url -> .insecureReleaseURL.
+    let okResp = try makeHTTPResponse(statusCode: 200)
+    for badHTMLURL in ["https:///releases/tag/v2.0.0", "https://evil.example/tag/v2.0.0"] {
+      let badHTMLJSON = """
+        {
+          "tag_name": "v2.0.0",
+          "html_url": "\(badHTMLURL)",
+          "draft": false,
+          "prerelease": false,
+          "assets": []
+        }
+        """
+      let badHTMLChecker = GitHubUpdateChecker { _ in (Data(badHTMLJSON.utf8), okResp) }
+      await #expect(throws: UpdateCheckError.insecureReleaseURL) {
+        _ = try await badHTMLChecker.checkForUpdates(currentVersion: "1.0.0")
+      }
+    }
+  }
+
+  @Test("GitHubUpdateChecker filters auxiliary/Intel assets and prefers arm64 DMG")
+  func assetFilteringAndArchitecturePreference() async throws {
+    let okResponse = try makeHTTPResponse(statusCode: 200)
+    let pageURL = "https://github.com/meqiangxu/PurePT/releases/tag/v1.5.0"
+    let dlBase = "https://github.com/meqiangxu/PurePT/releases/download/v1.5.0"
+    let relAssets = "https://release-assets.githubusercontent.com"
+
+    // Only auxiliary archives -> falls back to releasePageURL.
+    let auxiliaryJSON = """
+      {
+        "tag_name": "v1.5.0",
+        "html_url": "\(pageURL)",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "PurePT-1.5.0.dSYM.zip",
+            "browser_download_url": "\(dlBase)/PurePT-1.5.0.dSYM.zip"
+          },
+          {
+            "name": "PurePT-1.5.0-symbols.zip",
+            "browser_download_url": "\(dlBase)/PurePT-1.5.0-symbols.zip"
+          },
+          {
+            "name": "PurePT-1.5.0-source.zip",
+            "browser_download_url": "\(dlBase)/PurePT-1.5.0-source.zip"
+          },
+          {
+            "name": "PurePT-1.5.0-checksums.zip",
+            "browser_download_url": "\(dlBase)/PurePT-1.5.0-checksums.zip"
+          }
+        ]
+      }
+      """
+    let auxChecker = GitHubUpdateChecker { _ in (Data(auxiliaryJSON.utf8), okResponse) }
+    guard
+      case .updateAvailable(let auxInfo) = try await auxChecker.checkForUpdates(
+        currentVersion: "1.0.0"
+      )
+    else {
+      Issue.record("Expected .updateAvailable")
+      return
+    }
+    #expect(auxInfo.downloadURL.absoluteString == pageURL)
+
+    // Prefers arm64 over universal over generic, and DMG over ZIP; excludes Intel-only.
+    let rankedJSON = """
+      {
+        "tag_name": "v1.5.0",
+        "html_url": "\(pageURL)",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "PurePT-1.5.0-x86_64.dmg",
+            "browser_download_url": "\(dlBase)/PurePT-1.5.0-x86_64.dmg"
+          },
+          {
+            "name": "PurePT-1.5.0-intel.dmg",
+            "browser_download_url": "\(dlBase)/PurePT-1.5.0-intel.dmg"
+          },
+          {
+            "name": "PurePT-1.5.0.dmg",
+            "browser_download_url": "https://objects.githubusercontent.com/PurePT-1.5.0.dmg"
+          },
+          {
+            "name": "PurePT-1.5.0-universal.dmg",
+            "browser_download_url": "\(relAssets)/PurePT-1.5.0-universal.dmg"
+          },
+          {
+            "name": "PurePT-1.5.0-arm64.dmg",
+            "browser_download_url": "\(relAssets)/PurePT-1.5.0-arm64.dmg"
+          }
+        ]
+      }
+      """
+    let rankedChecker = GitHubUpdateChecker { _ in (Data(rankedJSON.utf8), okResponse) }
+    guard
+      case .updateAvailable(let rankedInfo) = try await rankedChecker.checkForUpdates(
+        currentVersion: "1.0.0"
+      )
+    else {
+      Issue.record("Expected .updateAvailable")
+      return
+    }
+    #expect(
+      rankedInfo.downloadURL.absoluteString
+        == "https://release-assets.githubusercontent.com/PurePT-1.5.0-arm64.dmg"
+    )
+
+    // Intel-only DMG is excluded so arm64.zip is chosen; non-GitHub/hostless assets are rejected.
+    let zipAndHostsJSON = """
+      {
+        "tag_name": "v1.5.0",
+        "html_url": "\(pageURL)",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "PurePT-1.5.0-arm64.dmg",
+            "browser_download_url": "https://evil.example/PurePT-1.5.0-arm64.dmg"
+          },
+          {
+            "name": "PurePT-1.5.0-universal.dmg",
+            "browser_download_url": "https:///PurePT-1.5.0-universal.dmg"
+          },
+          {
+            "name": "PurePT-1.5.0-x86_64.dmg",
+            "browser_download_url": "\(dlBase)/PurePT-1.5.0-x86_64.dmg"
+          },
+          {
+            "name": "PurePT-1.5.0-arm64.zip",
+            "browser_download_url": "https://objects.githubusercontent.com/PurePT-1.5.0-arm64.zip"
+          }
+        ]
+      }
+      """
+    let zipHostsChecker = GitHubUpdateChecker { _ in (Data(zipAndHostsJSON.utf8), okResponse) }
+    guard
+      case .updateAvailable(let zipHostsInfo) = try await zipHostsChecker.checkForUpdates(
+        currentVersion: "1.0.0"
+      )
+    else {
+      Issue.record("Expected .updateAvailable")
+      return
+    }
+    #expect(
+      zipHostsInfo.downloadURL.absoluteString
+        == "https://objects.githubusercontent.com/PurePT-1.5.0-arm64.zip"
+    )
   }
 }

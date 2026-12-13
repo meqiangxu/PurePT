@@ -2,15 +2,45 @@ import Foundation
 
 /// SemVer 2.0.0 representation for comparing app and release versions.
 struct SemanticVersion: Comparable, Equatable, Hashable, Sendable, CustomStringConvertible {
+  /// Arbitrary-precision non-negative numeric pre-release identifier without leading zeros.
+  struct NumericIdentifier:
+    Comparable, Equatable, Hashable, Sendable, CustomStringConvertible, ExpressibleByIntegerLiteral
+  {
+    let rawValue: String
+
+    var description: String { rawValue }
+
+    init(integerLiteral value: Int) {
+      self.rawValue = String(max(0, value))
+    }
+
+    init?(parsing slice: Substring) {
+      guard !slice.isEmpty, slice.allSatisfy({ $0 >= "0" && $0 <= "9" }) else {
+        return nil
+      }
+      guard slice.count == 1 || slice.first != "0" else {
+        return nil
+      }
+      self.rawValue = String(slice)
+    }
+
+    static func < (lhs: NumericIdentifier, rhs: NumericIdentifier) -> Bool {
+      if lhs.rawValue.count != rhs.rawValue.count {
+        return lhs.rawValue.count < rhs.rawValue.count
+      }
+      return lhs.rawValue.utf8.lexicographicallyPrecedes(rhs.rawValue.utf8)
+    }
+  }
+
   /// Pre-release dot-separated identifier per SemVer 2.0.0 precedence rules.
   enum PrereleaseIdentifier: Comparable, Equatable, Hashable, Sendable, CustomStringConvertible {
-    case numeric(Int)
+    case numeric(NumericIdentifier)
     case alphanumeric(String)
 
     var description: String {
       switch self {
       case .numeric(let value):
-        return String(value)
+        return value.description
       case .alphanumeric(let value):
         return value
       }
@@ -21,7 +51,7 @@ struct SemanticVersion: Comparable, Equatable, Hashable, Sendable, CustomStringC
       case (.numeric(let lhsNum), .numeric(let rhsNum)):
         return lhsNum < rhsNum
       case (.alphanumeric(let lhsText), .alphanumeric(let rhsText)):
-        return lhsText < rhsText
+        return lhsText.utf8.lexicographicallyPrecedes(rhsText.utf8)
       case (.numeric, .alphanumeric):
         return true
       case (.alphanumeric, .numeric):
@@ -129,8 +159,12 @@ struct SemanticVersion: Comparable, Equatable, Hashable, Sendable, CustomStringC
     return lhs.prerelease.count < rhs.prerelease.count
   }
 
+  private static func isAllASCIIDigits(_ slice: Substring) -> Bool {
+    !slice.isEmpty && slice.allSatisfy { $0 >= "0" && $0 <= "9" }
+  }
+
   private static func parseASCIINonNegativeInt(_ slice: Substring) -> Int? {
-    guard !slice.isEmpty, slice.allSatisfy({ $0 >= "0" && $0 <= "9" }) else {
+    guard isAllASCIIDigits(slice), slice.count == 1 || slice.first != "0" else {
       return nil
     }
     return Int(slice)
@@ -150,7 +184,8 @@ struct SemanticVersion: Comparable, Equatable, Hashable, Sendable, CustomStringC
 
     for part in parts {
       guard isValidIdentifier(part) else { return nil }
-      if let numeric = parseASCIINonNegativeInt(part) {
+      if isAllASCIIDigits(part) {
+        guard let numeric = NumericIdentifier(parsing: part) else { return nil }
         parsed.append(.numeric(numeric))
       } else {
         parsed.append(.alphanumeric(String(part)))
@@ -279,17 +314,48 @@ protocol UpdateChecking: Sendable {
   func checkForUpdates(currentVersion: String) async throws -> UpdateCheckResult
 }
 
+/// Rejects HTTP downgrades and non-GitHub redirect targets on update checks.
+final class GitHubRedirectGuardDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+  static func allowedRedirectRequest(for request: URLRequest) -> URLRequest? {
+    guard let url = request.url, GitHubUpdateChecker.isAllowedGitHubURL(url) else {
+      return nil
+    }
+    return request
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) {
+    completionHandler(Self.allowedRedirectRequest(for: request))
+  }
+}
+
 /// Queries GitHub Releases to check whether a newer version of PurePT is available.
 struct GitHubUpdateChecker: UpdateChecking, Sendable {
   typealias DataLoader = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
   static let defaultRepository = "meqiangxu/PurePT"
+  static let allowedGitHubHosts: Set<String> = [
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+  ]
 
+  private static let redirectGuardDelegate = GitHubRedirectGuardDelegate()
   private static let defaultSession: URLSession = {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.timeoutIntervalForRequest = 15
     configuration.timeoutIntervalForResource = 20
-    return URLSession(configuration: configuration)
+    return URLSession(
+      configuration: configuration,
+      delegate: redirectGuardDelegate,
+      delegateQueue: nil
+    )
   }()
 
   let repository: String
@@ -307,16 +373,58 @@ struct GitHubUpdateChecker: UpdateChecking, Sendable {
       }
   }
 
+  static func normalizedRepository(_ raw: String) -> String? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+    guard segments.count == 2 else { return nil }
+    for segment in segments {
+      guard !segment.isEmpty, segment != ".", segment != ".." else { return nil }
+      let validChars = segment.allSatisfy { char in
+        (char >= "A" && char <= "Z")
+          || (char >= "a" && char <= "z")
+          || (char >= "0" && char <= "9")
+          || char == "."
+          || char == "_"
+          || char == "-"
+      }
+      guard validChars else { return nil }
+    }
+    return trimmed
+  }
+
+  static func isValidRepository(_ raw: String) -> Bool {
+    normalizedRepository(raw) != nil
+  }
+
+  static func isAllowedGitHubURL(_ url: URL) -> Bool {
+    guard
+      url.scheme?.lowercased() == "https",
+      let host = url.host?.lowercased(),
+      !host.isEmpty,
+      allowedGitHubHosts.contains(host),
+      url.user == nil,
+      url.password == nil,
+      url.port == nil || url.port == 443
+    else {
+      return false
+    }
+    return true
+  }
+
   func checkForUpdates(currentVersion: String) async throws -> UpdateCheckResult {
     guard let localVersion = SemanticVersion(currentVersion) else {
       throw UpdateCheckError.invalidCurrentVersion(currentVersion)
     }
 
-    guard
-      let endpointURL = URL(
-        string: "https://api.github.com/repos/\(repository)/releases/latest"
-      )
-    else {
+    guard let validatedRepo = Self.normalizedRepository(repository) else {
+      throw UpdateCheckError.networkError("Invalid repository URL.")
+    }
+
+    var endpointComponents = URLComponents()
+    endpointComponents.scheme = "https"
+    endpointComponents.host = "api.github.com"
+    endpointComponents.path = "/repos/\(validatedRepo)/releases/latest"
+    guard let endpointURL = endpointComponents.url else {
       throw UpdateCheckError.networkError("Invalid repository URL.")
     }
 
@@ -339,6 +447,10 @@ struct GitHubUpdateChecker: UpdateChecking, Sendable {
       throw UpdateCheckError.networkError("Unexpected non-HTTP response.")
     }
 
+    guard let finalURL = httpResponse.url, Self.isAllowedGitHubURL(finalURL) else {
+      throw UpdateCheckError.insecureReleaseURL
+    }
+
     try validateHTTPStatus(httpResponse)
 
     let release = try decodeRelease(from: data)
@@ -352,7 +464,7 @@ struct GitHubUpdateChecker: UpdateChecking, Sendable {
 
     guard
       let releasePageURL = URL(string: release.htmlURL),
-      releasePageURL.scheme?.lowercased() == "https"
+      Self.isAllowedGitHubURL(releasePageURL)
     else {
       throw UpdateCheckError.insecureReleaseURL
     }
@@ -381,6 +493,19 @@ struct GitHubUpdateChecker: UpdateChecking, Sendable {
 
   private func validateHTTPStatus(_ response: HTTPURLResponse) throws {
     let status = response.statusCode
+    if [301, 302, 303, 307, 308].contains(status) {
+      let location = response.value(forHTTPHeaderField: "Location")?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      guard
+        let location,
+        !location.isEmpty,
+        let resolvedURL = URL(string: location, relativeTo: response.url)?.absoluteURL,
+        Self.isAllowedGitHubURL(resolvedURL)
+      else {
+        throw UpdateCheckError.insecureReleaseURL
+      }
+      throw UpdateCheckError.httpError(statusCode: status)
+    }
     if status == 404 {
       throw UpdateCheckError.noPublishedRelease
     }
@@ -438,31 +563,103 @@ struct GitHubUpdateChecker: UpdateChecking, Sendable {
     return standard.date(from: raw)
   }
 
+  private static let excludedAssetTokens: [String] = [
+    "dsym", "symbols", "source", "sources", "src", "sbom",
+    "checksum", "checksums", "sha256", "sha512", "metadata",
+    "debug", "docs", "doc", "test", "tests",
+  ]
+
+  private static let intelArchMarkers: [String] = [
+    "x86-64", "x64", "amd64", "intel", "i386",
+  ]
+
+  private static let appleSiliconArchMarkers: [String] = [
+    "arm64", "aarch64", "apple-silicon", "applesilicon",
+  ]
+
+  private struct RankedAssetCandidate {
+    let url: URL
+    let formatRank: Int
+    let archRank: Int
+    let originalIndex: Int
+  }
+
   private func preferredDownloadURL(
     from assets: [GitHubRelease.Asset],
     fallback: URL
   ) -> URL {
-    if let dmgURL = firstHTTPSAssetURL(in: assets, matchingExtension: ".dmg") {
-      return dmgURL
+    let candidates = assets.enumerated().compactMap { index, asset -> RankedAssetCandidate? in
+      rankedCandidate(for: asset, originalIndex: index)
     }
-    if let zipURL = firstHTTPSAssetURL(in: assets, matchingExtension: ".zip") {
-      return zipURL
+    let best = candidates.min { lhs, rhs in
+      if lhs.formatRank != rhs.formatRank { return lhs.formatRank < rhs.formatRank }
+      if lhs.archRank != rhs.archRank { return lhs.archRank < rhs.archRank }
+      return lhs.originalIndex < rhs.originalIndex
     }
-    return fallback
+    return best?.url ?? fallback
   }
 
-  private func firstHTTPSAssetURL(
-    in assets: [GitHubRelease.Asset],
-    matchingExtension ext: String
-  ) -> URL? {
-    for asset in assets where asset.name.lowercased().hasSuffix(ext) {
-      if let url = URL(string: asset.browserDownloadURL),
-        url.scheme?.lowercased() == "https"
-      {
-        return url
-      }
+  private func rankedCandidate(
+    for asset: GitHubRelease.Asset,
+    originalIndex: Int
+  ) -> RankedAssetCandidate? {
+    guard
+      let url = URL(string: asset.browserDownloadURL),
+      Self.isAllowedGitHubURL(url)
+    else {
+      return nil
     }
-    return nil
+
+    let lowercased = asset.name.lowercased()
+    let formatRank: Int
+    if lowercased.hasSuffix(".dmg") {
+      formatRank = 0
+    } else if lowercased.hasSuffix(".zip") {
+      formatRank = 1
+    } else {
+      return nil
+    }
+
+    let normalized = Self.normalizedDelimitedAssetName(lowercased)
+    if lowercased.contains(".dsym")
+      || Self.excludedAssetTokens.contains(where: { normalized.contains("-\($0)-") })
+    {
+      return nil
+    }
+
+    let hasAppleSilicon = Self.appleSiliconArchMarkers.contains { normalized.contains("-\($0)-") }
+    let hasUniversal = normalized.contains("-universal-")
+    let hasIntel = Self.intelArchMarkers.contains { normalized.contains("-\($0)-") }
+
+    if hasIntel && !hasAppleSilicon && !hasUniversal {
+      return nil
+    }
+
+    let archRank: Int
+    if hasAppleSilicon {
+      archRank = 0
+    } else if hasUniversal {
+      archRank = 1
+    } else {
+      archRank = 2
+    }
+
+    return RankedAssetCandidate(
+      url: url,
+      formatRank: formatRank,
+      archRank: archRank,
+      originalIndex: originalIndex
+    )
+  }
+
+  private static func normalizedDelimitedAssetName(_ lowercasedName: String) -> String {
+    let replaced = lowercasedName.map { char -> Character in
+      if char == "." || char == "_" || char == " " {
+        return "-"
+      }
+      return char
+    }
+    return "-\(String(replaced))-"
   }
 }
 

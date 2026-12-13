@@ -511,13 +511,14 @@ enum DiagnosticsBuilder: Sendable {
     repository: String = defaultRepository,
     includeDiagnosticsInFeatureRequest: Bool = false
   ) -> URL? {
-    let trimmedRepo = repository.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmedRepo.isEmpty else { return nil }
+    guard let validatedRepo = GitHubUpdateChecker.normalizedRepository(repository) else {
+      return nil
+    }
 
     var components = URLComponents()
     components.scheme = "https"
     components.host = "github.com"
-    components.path = "/\(trimmedRepo)/issues/new"
+    components.path = "/\(validatedRepo)/issues/new"
 
     var rawItems: [(name: String, value: String)] = [
       ("template", kind.templateFilename)
@@ -549,8 +550,15 @@ enum DiagnosticsBuilder: Sendable {
   }
 
   static func isAllowedIssueURL(_ url: URL) -> Bool {
-    guard url.scheme?.lowercased() == "https" else { return false }
-    guard url.host?.lowercased() == "github.com" else { return false }
+    guard
+      url.scheme?.lowercased() == "https",
+      url.host?.lowercased() == "github.com",
+      url.user == nil,
+      url.password == nil,
+      url.port == nil || url.port == 443
+    else {
+      return false
+    }
     return true
   }
 
