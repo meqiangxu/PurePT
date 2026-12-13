@@ -301,18 +301,24 @@ struct SanitizedDiagnostics: Equatable, Sendable {
 }
 
 enum DiagnosticsSanitizer: Sendable {
+  private static let pathTokenPattern =
+    #"(?:[^\s'"<>:;,()]|\([^()\r\n'"<>:;,]*\))+"#
+  private static let nextPathBoundaryPattern =
+    #"(?!(?:/|~/|[A-Za-z]:\\|\[REDACTED|(?:https?|wss?|udp|ftp)://|magnet:\?))"#
+
   private static let compiledRedactionRules: [(regex: NSRegularExpression, replacement: String)] =
     [
-      // URLs (http, https, udp, ftp, magnet)
-      (#"(?i)\b(?:https?|udp|ftp)://[^\s'"<>]+"#, "[REDACTED_URL]"),
+      // URLs (http, https, ws, wss, udp, ftp, magnet)
+      (#"(?i)\b(?:https?|wss?|udp|ftp)://[^\s'"<>]+"#, "[REDACTED_URL]"),
       (#"(?i)\bmagnet:\?[^\s'"<>]+"#, "[REDACTED_URL]"),
       // Authorization headers and bearer/basic tokens
       (#"(?i)\bauthorization\s*:\s*(?:(?:bearer|basic|token)\s+)?[^\s,;\"']+"#, "[REDACTED]"),
       (#"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+"#, "[REDACTED]"),
-      // Credential / token key-value pairs (including prefixed keys like user_passkey=...)
+      // Credential / token key-value pairs (including prefixed keys and delimited short keys)
       (
-        #"(?i)\b[A-Za-z0-9_-]*(?:passkey|authkey|auth|token|torrent_pass|password|"#
-          + #"passwd|secret|api_key|apikey|key)\s*[:=]\s*[^\s&;,"']+"#,
+        #"(?i)\b(?:[A-Za-z0-9_-]*(?:passkey|authkey|auth|token|torrent_pass|password|"#
+          + #"passwd|secret|api_key|apikey)|(?:[A-Za-z0-9_-]+[_-])?"#
+          + #"(?:pid|pk|pwd|sig|sign|key))\s*[:=]\s*[^\s&;,"']+"#,
         "[REDACTED]"
       ),
       // IPv4 addresses (4 octets, optional :port) without matching 3-part SemVer (e.g. 4.0.6)
@@ -321,23 +327,36 @@ enum DiagnosticsSanitizer: Sendable {
           + #"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?::\d{1,5})?(?![\d.])"#,
         "[REDACTED_IP]"
       ),
-      // Bracketed IPv6 addresses (e.g. [::1]:9091 or [2001:db8::1])
-      (#"\[[0-9A-Fa-f:]+\](?::\d{1,5})?"#, "[REDACTED_IP]"),
-      // Unbracketed IPv6 addresses (at least two colons)
+      // Bracketed IPv6 addresses with optional zone ID (e.g. [::1]:9091 or [fe80::1%en0]:9091)
       (
-        #"(?<![A-Za-z0-9_])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![A-Za-z0-9_])"#,
+        #"\[[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*(?:%(?:25)?[A-Za-z0-9_.-]+)?\]"#
+          + #"(?::\d{1,5})?"#,
         "[REDACTED_IP]"
       ),
-      // Home-relative paths (~/...)
-      (#"~(?:/[^\s'"<>]+)+"#, "[REDACTED_PATH]"),
-      // Unix / macOS root filesystem paths
+      // Unbracketed IPv6 addresses (at least two colons) with optional zone ID
       (
-        #"(?<![A-Za-z0-9_])/(?:Users|Volumes|home|private|var|tmp|mnt|media|"#
-          + #"opt|srv|root|Library|Applications)(?:/[^\s'"<>]*)?"#,
+        #"(?<![A-Za-z0-9_])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}"#
+          + #"(?:%(?:25)?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)?(?![A-Za-z0-9_])"#,
+        "[REDACTED_IP]"
+      ),
+      // Home-relative paths (~/...) including space-separated segments
+      (
+        #"~/"# + pathTokenPattern + #"(?: +"# + nextPathBoundaryPattern + pathTokenPattern + #")*"#,
         "[REDACTED_PATH]"
       ),
-      // Windows paths (e.g. C:\Users\...)
-      (#"(?<![A-Za-z0-9_])[A-Za-z]:\\[^\s'"<>]+"#, "[REDACTED_PATH]"),
+      // Unix / macOS root filesystem paths including space-separated segments
+      (
+        #"(?<![A-Za-z0-9_])/(?:Users|Volumes|home|private|var|tmp|mnt|media|"#
+          + #"opt|srv|root|Library|Applications)(?:/"# + pathTokenPattern
+          + #"(?: +"# + nextPathBoundaryPattern + pathTokenPattern + #")*)?"#,
+        "[REDACTED_PATH]"
+      ),
+      // Windows paths (e.g. C:\Users\...) including space-separated segments
+      (
+        #"(?<![A-Za-z0-9_])[A-Za-z]:\\"# + pathTokenPattern
+          + #"(?: +"# + nextPathBoundaryPattern + pathTokenPattern + #")*"#,
+        "[REDACTED_PATH]"
+      ),
     ].compactMap { pattern, replacement in
       guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
       return (regex: regex, replacement: replacement)

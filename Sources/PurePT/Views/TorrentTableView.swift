@@ -9,17 +9,16 @@ enum TorrentTableCellPresentation {
 
   static func errorTooltip(for torrent: Torrent) -> String? {
     if torrent.hasError, let message = torrent.displayErrorMessage {
-      let sanitized = NotificationEventTracker.redactSensitiveText(message)
+      let sanitized = SensitiveTextRedactor.redactSensitiveText(message)
       return "\(torrent.errorCategoryLabel): \(sanitized)"
     }
     if let failingTracker = torrent.trackerStats.first(where: {
       $0.hasAnnounced && !$0.lastAnnounceSucceeded
     }) {
       let host = failingTracker.displayHost
-      let result = failingTracker.lastAnnounceResult.trimmingCharacters(in: .whitespacesAndNewlines)
+      let result = failingTracker.redactedLastAnnounceResult
       if !result.isEmpty {
-        let sanitized = NotificationEventTracker.redactSensitiveText(result)
-        return "\(host): \(sanitized)"
+        return "\(host): \(result)"
       }
       return L10n.format("Tracker announce failed (%@)", host)
     }

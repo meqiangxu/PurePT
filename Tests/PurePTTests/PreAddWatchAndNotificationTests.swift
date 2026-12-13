@@ -836,6 +836,71 @@ struct PreAddWatchAndNotificationTests {
       settings: settings
     )
     #expect(disconnect2?.category == .daemonDisconnected)
+
+    // Verify Gazelle/UNIT3D path passkeys, query credentials, and userinfo are redacted in
+    // tracker error and disconnect notifications.
+    let secretTrackerTorrent = Torrent(
+      id: 99,
+      name: "Secret.Release.mkv",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 5_000,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 1.0,
+      uploadedEver: 5_000,
+      downloadedEver: 5_000,
+      eta: -1,
+      error: 2,
+      errorString:
+        "Announce failed: https://alice:pwsecret99@pt.example.org/0123456789abcdef0123456789abcdef"
+        + "/announce?torrent_pass=tpsecret88&pid=pidsecret77&password=pwval66&secret=secval55",
+      downloadDir: "/Volumes/PT",
+      addedDate: 1_700_000_300,
+      trackerStats: [
+        TrackerStat(
+          id: 0,
+          announce: "https://pt.example.org/announce/unit3dsecret44332211",
+          lastAnnounceSucceeded: false,
+          lastAnnounceResult: "Failed",
+          hasAnnounced: true
+        )
+      ]
+    )
+    let secretAlerts = tracker.processTorrentSnapshot(
+      [changedErrorText, alreadyCompleted, verifiedCrossSeed, secretTrackerTorrent],
+      profileName: "Local",
+      settings: settings
+    )
+    let secretTrackerAlert = secretAlerts.first { $0.category == .trackerError }
+    #expect(secretTrackerAlert != nil)
+    let alertBody = secretTrackerAlert?.body ?? ""
+    for leaked in [
+      "pwsecret99", "0123456789abcdef0123456789abcdef", "tpsecret88", "pidsecret77", "pwval66",
+      "secval55",
+    ] {
+      #expect(!alertBody.contains(leaked))
+    }
+    #expect(alertBody.contains("REDACTED:REDACTED@pt.example.org/REDACTED/announce"))
+    #expect(alertBody.contains("torrent_pass=REDACTED"))
+    #expect(alertBody.contains("pid=REDACTED"))
+
+    freshTracker.recordConnected()
+    let secretDisconnect = freshTracker.recordDisconnected(
+      profileName: "Remote",
+      address: "pt.example.org:9091",
+      errorMessage:
+        "HTTP 401 for https://bob:discpw99@rpc.example.org/announce/unit3dtoken99887766"
+        + "?secret=discsec11",
+      settings: settings
+    )
+    let disconnectBody = secretDisconnect?.body ?? ""
+    #expect(!disconnectBody.contains("discpw99"))
+    #expect(!disconnectBody.contains("unit3dtoken99887766"))
+    #expect(!disconnectBody.contains("discsec11"))
+    #expect(disconnectBody.contains("REDACTED:REDACTED@rpc.example.org/announce/REDACTED"))
+    #expect(disconnectBody.contains("secret=REDACTED"))
   }
 
   @Test("AppState delivers lifecycle notifications on poll transitions and persists settings")

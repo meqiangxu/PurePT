@@ -1849,7 +1849,8 @@ final class AppState {
       selectedTorrentFilesID = nil
       selectedTorrentPeers = []
       selectedTorrentPieceMap = nil
-      let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let rawMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let message = SensitiveTextRedactor.redactSensitiveText(rawMessage)
       recordRPCError(error)
       connectionState = .disconnected(message)
       syncDockTile()
