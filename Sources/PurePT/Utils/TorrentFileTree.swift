@@ -298,7 +298,7 @@ enum TorrentFileTreeBuilder {
         let childStats = visit(child)
         selectedCount += childStats.selectedCount
         totalCount += childStats.totalCount
-        selectedBytes += childStats.selectedBytes
+        selectedBytes = selectedBytes.saturatingAdding(childStats.selectedBytes)
       }
 
       let state: TorrentFileSelectionState
@@ -320,7 +320,7 @@ enum TorrentFileTreeBuilder {
 
     var totalSelectedBytes: Int64 = 0
     for node in nodes {
-      totalSelectedBytes += visit(node).selectedBytes
+      totalSelectedBytes = totalSelectedBytes.saturatingAdding(visit(node).selectedBytes)
     }
     return TorrentFileSelectionSummary(
       metricsByNodeID: metricsByNodeID,

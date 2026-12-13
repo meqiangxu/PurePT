@@ -730,7 +730,7 @@ struct TrackerManagementAndCrossSeedTests {
       switch method {
       case "torrent-set":
         let ids = args["ids"] as? [Int] ?? []
-        if ids == [2] {
+        if ids.contains(2) {
           return (
             Data(#"{"result":"failed for passkey=\#(newSecret)","arguments":{}}"#.utf8),
             200
@@ -899,5 +899,404 @@ struct TrackerManagementAndCrossSeedTests {
       #expect(L10n.string("Use Existing Folder & Add Paused") == "使用已有目录并暂停添加")
       #expect(L10n.string("Redacted secret / passkey changed") == "已脱敏的密钥 / Passkey 已更改")
     }
+  }
+
+  // MARK: - Issue #106 Hardening & Batch RPC Tests
+
+  @Test("TrackerURLValidator rejects malformed schemes, ports, and hosts without leaking passkeys")
+  func testTrackerURLValidatorHardening() {
+    let secret = "supersecretvalidator9999"
+    let invalidCases: [(String, TrackerURLValidationError)] = [
+      ("https://https://new.tracker.org/announce?passkey=\(secret)", .invalidFormat),
+      ("http://http://tracker.org/announce?passkey=\(secret)", .invalidFormat),
+      ("https://https://new.tracker.org", .invalidFormat),
+      ("https://tracker.example.org//announce?passkey=\(secret)", .invalidFormat),
+      ("https:tracker.example.org/announce?passkey=\(secret)", .invalidFormat),
+      ("https://tracker.example.org:/announce?passkey=\(secret)", .invalidFormat),
+      ("https://tracker.example.org:", .invalidFormat),
+      ("https://tracker.example.org:?passkey=\(secret)", .invalidFormat),
+      ("https://user:pass@tracker.example.org:/announce?passkey=\(secret)", .invalidFormat),
+      ("https://[::1]:/announce?passkey=\(secret)", .invalidFormat),
+      ("https://[::1]:", .invalidFormat),
+      ("https://tracker.example.org:0/announce", .invalidFormat),
+      ("https://tracker.example.org:65536/announce", .invalidFormat),
+      ("https://[::1]:0/announce", .invalidFormat),
+      ("https://./announce", .missingHost),
+      ("https://../announce", .missingHost),
+      ("https://.tracker.org/announce", .missingHost),
+      ("https://tracker.org./announce", .missingHost),
+      ("https://tracker..org/announce", .missingHost),
+      ("https://-tracker.org/announce", .missingHost),
+      ("https://tracker-.org/announce", .missingHost),
+      ("https://bad_host.org/announce", .missingHost),
+      ("https://999.999.999.999/announce", .missingHost),
+      ("https://[not-ipv6]/announce", .missingHost),
+      ("https://[]/announce", .missingHost),
+      ("https://user:pass@/announce?passkey=\(secret)", .missingHost),
+    ]
+
+    for (rawURL, expectedError) in invalidCases {
+      let result = TrackerURLValidator.normalizeAndValidate(rawURL)
+      #expect(result == .failure(expectedError), "Expected \(expectedError) for \(rawURL)")
+      if case .failure(let error) = result {
+        let description = error.errorDescription ?? ""
+        #expect(!description.contains(secret))
+        #expect(!description.contains("tracker.example.org"))
+      }
+    }
+
+    let validCases = [
+      "https://tracker.example.org/announce?passkey=\(secret)",
+      "http://localhost:8080/announce",
+      "udp://127.0.0.1:6969/announce",
+      "https://[::1]:8443/announce",
+      "https://[2001:db8::1]/announce",
+      "https://user:pass@tracker.example.org:8443/announce",
+      "https://xn--bcher-kva.example/announce",
+    ]
+
+    for rawURL in validCases {
+      #expect(TrackerURLValidator.normalizeAndValidate(rawURL) == .success(rawURL))
+    }
+  }
+
+  @Test("BatchTrackerReplacePlanner rejects full-URL host replacement and intra-torrent collisions")
+  func testBatchTrackerReplaceValidationAndDuplicates() {
+    let secret = "batchsecret1234567890"
+    let torrent = makeTestTorrent(
+      id: 1,
+      name: "Dup.Test",
+      trackers: [
+        makeTrackerStat(
+          id: 0,
+          announce: "https://old.tracker.org/announce?passkey=\(secret)",
+          tier: 0
+        ),
+        makeTrackerStat(
+          id: 1,
+          announce: "https://new.tracker.org/announce?passkey=\(secret)",
+          tier: 1
+        ),
+      ]
+    )
+
+    let fullURLMistake = BatchTrackerReplacePlanner.preview(
+      torrents: [torrent],
+      find: "old.tracker.org",
+      replace: "https://new.tracker.org"
+    )
+    #expect(fullURLMistake.invalidReplacementCount == 1)
+    #expect(!fullURLMistake.canApply)
+    #expect(!(fullURLMistake.entries.first?.redactedUpdated.contains(secret) ?? true))
+
+    let collisionWithUntouched = BatchTrackerReplacePlanner.preview(
+      torrents: [torrent],
+      find: "old.tracker.org",
+      replace: "new.tracker.org"
+    )
+    #expect(collisionWithUntouched.invalidReplacementCount == 1)
+    #expect(!collisionWithUntouched.canApply)
+    #expect(
+      collisionWithUntouched.entries.first?.validationError
+        == TrackerURLValidationError.duplicateURL.localizedDescription
+    )
+
+    let caseTorrent = makeTestTorrent(
+      id: 2,
+      name: "CaseDup.Test",
+      trackers: [
+        makeTrackerStat(id: 0, announce: "https://a.example.org/announce", tier: 0),
+        makeTrackerStat(id: 1, announce: "https://A.EXAMPLE.ORG/announce", tier: 1),
+      ]
+    )
+    let bothCollide = BatchTrackerReplacePlanner.preview(
+      torrents: [caseTorrent],
+      find: "a.example.org",
+      replace: "b.example.org",
+      caseInsensitive: true
+    )
+    #expect(bothCollide.invalidReplacementCount == 2)
+    #expect(!bothCollide.canApply)
+    #expect(
+      bothCollide.entries.allSatisfy {
+        $0.validationError == TrackerURLValidationError.duplicateURL.localizedDescription
+      }
+    )
+  }
+
+  @Test("TrackerListBuilder throws on missing tracker IDs and duplicate replacement URLs")
+  func testTrackerListBuilderErrorPaths() throws {
+    let trackers = [
+      makeTrackerStat(id: 0, announce: "https://one.example.org/announce", tier: 0),
+      makeTrackerStat(id: 1, announce: "https://two.example.org/announce", tier: 1),
+    ]
+
+    #expect(throws: TransmissionRPCError.self) {
+      try TrackerListBuilder.planReplace(
+        trackerID: 999,
+        newAnnounce: "https://three.example.org/announce",
+        in: trackers
+      )
+    }
+
+    #expect(throws: TransmissionRPCError.self) {
+      try TrackerListBuilder.planRemove(trackerID: 999, from: trackers)
+    }
+
+    #expect(throws: TrackerURLValidationError.duplicateURL) {
+      try TrackerListBuilder.planReplace(
+        trackerID: 0,
+        newAnnounce: "https://two.example.org/announce",
+        in: trackers
+      )
+    }
+  }
+
+  @Test("BatchTrackerReplacePlanner groups identical trackerLists deterministically")
+  func testGroupedPlansByTrackerList() {
+    let plans = [
+      BatchTrackerReplacePreview.TorrentPlan(
+        torrentID: 1,
+        torrentName: "One",
+        replacements: [TorrentTrackerReplacement(id: 0, announce: "https://a/announce")],
+        trackerList: "https://a/announce",
+        invalidEntryCount: 0
+      ),
+      BatchTrackerReplacePreview.TorrentPlan(
+        torrentID: 2,
+        torrentName: "Two",
+        replacements: [TorrentTrackerReplacement(id: 0, announce: "https://b/announce")],
+        trackerList: "https://b/announce",
+        invalidEntryCount: 0
+      ),
+      BatchTrackerReplacePreview.TorrentPlan(
+        torrentID: 3,
+        torrentName: "Three",
+        replacements: [TorrentTrackerReplacement(id: 0, announce: "https://a/announce")],
+        trackerList: "https://a/announce",
+        invalidEntryCount: 0
+      ),
+    ]
+
+    let groups = BatchTrackerReplacePlanner.groupedPlansByTrackerList(plans)
+    #expect(groups.count == 2)
+    #expect(groups[0].trackerList == "https://a/announce")
+    #expect(groups[0].plans.map(\.torrentID) == [1, 3])
+    #expect(groups[1].trackerList == "https://b/announce")
+    #expect(groups[1].plans.map(\.torrentID) == [2])
+  }
+
+  @Test("AppState batches identical trackerList RPCs and falls back cleanly on errors")
+  @MainActor
+  func testAppStateBatchedTrackerListAndFallbacks() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "batchedTrackerRPC")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let oldSecret = "batchOldSecret1111"
+    let newSecret = "batchNewSecret2222"
+
+    let t1JSON = try torrentJSONString(
+      id: 1,
+      name: "Shared.One",
+      downloadDir: "/downloads",
+      trackers: [(0, "https://shared.example.org/announce?passkey=\(oldSecret)", 0)]
+    )
+    let t2JSON = try torrentJSONString(
+      id: 2,
+      name: "Distinct.Two",
+      downloadDir: "/downloads",
+      trackers: [(0, "https://other.example.org/announce?passkey=\(oldSecret)", 0)]
+    )
+    let t3JSON = try torrentJSONString(
+      id: 3,
+      name: "Shared.Three",
+      downloadDir: "/downloads",
+      trackers: [(0, "https://shared.example.org/announce?passkey=\(oldSecret)", 0)]
+    )
+    let threeJSON =
+      "[" + String(t1JSON.dropFirst().dropLast()) + ","
+      + String(t2JSON.dropFirst().dropLast()) + ","
+      + String(t3JSON.dropFirst().dropLast()) + "]"
+
+    final class RecordedSetCallsBox: @unchecked Sendable {
+      private let lock = NSLock()
+      private var calls: [([Int], Bool, Bool)] = []
+
+      func append(_ call: ([Int], Bool, Bool)) {
+        lock.lock()
+        defer { lock.unlock() }
+        calls.append(call)
+      }
+
+      func snapshot() -> [([Int], Bool, Bool)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return calls
+      }
+
+      func reset() {
+        lock.lock()
+        defer { lock.unlock() }
+        calls.removeAll()
+      }
+    }
+
+    let recordedSetCalls = RecordedSetCallsBox()
+
+    let transport = TrackerMockTransport { method, args, _ in
+      switch method {
+      case "session-get":
+        let session: [String: Any] = [
+          "version": "4.0.6",
+          "rpc-version": 17,
+          "download-dir": "/downloads",
+          "dht-enabled": false,
+          "pex-enabled": false,
+          "lpd-enabled": false,
+        ]
+        let data = try JSONSerialization.data(
+          withJSONObject: ["result": "success", "arguments": session]
+        )
+        return (data, 200)
+      case "torrent-get":
+        return (Data(#"{"result":"success","arguments":{"torrents":\#(threeJSON)}}"#.utf8), 200)
+      case "torrent-set":
+        let ids = args["ids"] as? [Int] ?? []
+        let hasTrackerList = args["trackerList"] != nil
+        let hasTrackerReplace = args["trackerReplace"] != nil
+        recordedSetCalls.append((ids, hasTrackerList, hasTrackerReplace))
+        return (Data(#"{"result":"success","arguments":{}}"#.utf8), 200)
+      default:
+        return (Data(#"{"result":"success","arguments":{}}"#.utf8), 200)
+      }
+    }
+
+    let profile = makeTestProfile(name: "Batch Mock", port: 9091)
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(appState.supportsTrackerList)
+
+    let batchPreview = BatchTrackerReplacePlanner.preview(
+      torrents: appState.torrents,
+      find: "passkey=\(oldSecret)",
+      replace: "passkey=\(newSecret)"
+    )
+    let batchOutcome = await appState.applyBatchTrackerReplacement(batchPreview)
+    #expect(batchOutcome.updatedTorrentCount == 3)
+    #expect(batchOutcome.updatedTrackerCount == 3)
+    #expect(batchOutcome.failedTorrentCount == 0)
+    let batchCalls = recordedSetCalls.snapshot()
+    #expect(batchCalls.count == 2)
+    #expect(batchCalls[0].0 == [1, 3])
+    #expect(batchCalls[0].1 == true)
+    #expect(batchCalls[1].0 == [2])
+    #expect(batchCalls[1].1 == true)
+
+    // Batched .unauthorized does not retry per-torrent
+    recordedSetCalls.reset()
+    transport.setHandler { method, args, _ in
+      switch method {
+      case "torrent-set":
+        let ids = args["ids"] as? [Int] ?? []
+        recordedSetCalls.append((ids, args["trackerList"] != nil, args["trackerReplace"] != nil))
+        return (Data(), 401)
+      case "torrent-get":
+        return (Data(#"{"result":"success","arguments":{"torrents":\#(threeJSON)}}"#.utf8), 200)
+      default:
+        return (Data(#"{"result":"success","arguments":{}}"#.utf8), 200)
+      }
+    }
+    let sharedOnlyPreview = BatchTrackerReplacePlanner.preview(
+      torrents: appState.torrents.filter { $0.id == 1 || $0.id == 3 },
+      find: "passkey=\(oldSecret)",
+      replace: "passkey=\(newSecret)"
+    )
+    let authOutcome = await appState.applyBatchTrackerReplacement(sharedOnlyPreview)
+    #expect(authOutcome.updatedTorrentCount == 0)
+    #expect(authOutcome.failedTorrentCount == 2)
+    let authCalls = recordedSetCalls.snapshot()
+    #expect(authCalls.count == 1)
+    #expect(authCalls[0].0 == [1, 3])
+
+    // Shared untouched ftp:// tracker triggers TrackerURLValidationError ->
+    // per-torrent legacy fallback
+    let ftpT1 = makeTestTorrent(
+      id: 10,
+      name: "LegacyOne",
+      trackers: [
+        makeTrackerStat(id: 0, announce: "https://old.example.org/announce", tier: 0),
+        makeTrackerStat(id: 1, announce: "ftp://legacy.example.org/announce", tier: 1),
+      ]
+    )
+    let ftpT2 = makeTestTorrent(
+      id: 11,
+      name: "LegacyTwo",
+      trackers: [
+        makeTrackerStat(id: 0, announce: "https://old.example.org/announce", tier: 0),
+        makeTrackerStat(id: 1, announce: "ftp://legacy.example.org/announce", tier: 1),
+      ]
+    )
+    recordedSetCalls.reset()
+    transport.setHandler { method, args, _ in
+      if method == "torrent-set" {
+        let ids = args["ids"] as? [Int] ?? []
+        recordedSetCalls.append((ids, args["trackerList"] != nil, args["trackerReplace"] != nil))
+        return (Data(#"{"result":"success","arguments":{}}"#.utf8), 200)
+      }
+      return (Data(#"{"result":"success","arguments":{"torrents":[]}}"#.utf8), 200)
+    }
+    let ftpPreview = BatchTrackerReplacePlanner.preview(
+      torrents: [ftpT1, ftpT2],
+      find: "old.example.org",
+      replace: "new.example.org"
+    )
+    let ftpOutcome = await appState.applyBatchTrackerReplacement(ftpPreview)
+    #expect(ftpOutcome.updatedTorrentCount == 2)
+    #expect(ftpOutcome.failedTorrentCount == 0)
+    let ftpCalls = recordedSetCalls.snapshot()
+    #expect(ftpCalls.count == 2)
+    #expect(ftpCalls.allSatisfy { !$0.1 && $0.2 })
+
+    // Legacy daemon (rpc-version 16) uses per-torrent trackerReplace without trackerList batching
+    transport.setHandler { method, args, _ in
+      switch method {
+      case "session-get":
+        let session: [String: Any] = [
+          "version": "3.00",
+          "rpc-version": 16,
+          "download-dir": "/downloads",
+          "dht-enabled": false,
+          "pex-enabled": false,
+          "lpd-enabled": false,
+        ]
+        let data = try JSONSerialization.data(
+          withJSONObject: ["result": "success", "arguments": session]
+        )
+        return (data, 200)
+      case "torrent-get":
+        return (Data(#"{"result":"success","arguments":{"torrents":\#(threeJSON)}}"#.utf8), 200)
+      case "torrent-set":
+        let ids = args["ids"] as? [Int] ?? []
+        recordedSetCalls.append((ids, args["trackerList"] != nil, args["trackerReplace"] != nil))
+        return (Data(#"{"result":"success","arguments":{}}"#.utf8), 200)
+      default:
+        return (Data(#"{"result":"success","arguments":{}}"#.utf8), 200)
+      }
+    }
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(!appState.supportsTrackerList)
+    recordedSetCalls.reset()
+    let legacyOutcome = await appState.applyBatchTrackerReplacement(sharedOnlyPreview)
+    #expect(legacyOutcome.updatedTorrentCount == 2)
+    let legacyCalls = recordedSetCalls.snapshot()
+    #expect(legacyCalls.count == 2)
+    #expect(legacyCalls.allSatisfy { $0.0.count == 1 && !$0.1 && $0.2 })
   }
 }
