@@ -4,46 +4,55 @@ import SwiftUI
 struct MenuBarLabelView: View {
   @Environment(AppState.self) private var appState
   @Environment(\.displayScale) private var displayScale
+  @Environment(\.openWindow) private var openWindow
 
   var body: some View {
-    let isConnected = appState.connectionState.isConnected
-    let uploadSpeed = appState.totalUploadSpeed
-    let downloadSpeed = appState.totalDownloadSpeed
-    let symbolName = MenuBarStatusImageRenderer.symbolName(
-      isConnected: isConnected,
-      isPTSafe: appState.isPTSafe,
-      isTurtleModeEnabled: appState.isTurtleModeEnabled
-    )
-    let summary = MenuBarStatusImageRenderer.accessibilitySummary(
-      isConnected: isConnected,
-      uploadSpeed: uploadSpeed,
-      downloadSpeed: downloadSpeed,
-      isPTSafe: appState.isPTSafe,
-      isTurtleModeEnabled: appState.isTurtleModeEnabled
-    )
-
-    if MenuBarStatusImageRenderer.shouldCollapseToIconOnly(
-      mode: appState.menuBarDisplayMode,
-      isConnected: isConnected,
-      uploadSpeed: uploadSpeed,
-      downloadSpeed: downloadSpeed
-    ) {
-      Image(systemName: symbolName)
-        .renderingMode(.template)
-        .accessibilityLabel(summary)
-    } else {
-      let spec = MenuBarRenderSpec(
-        mode: appState.menuBarDisplayMode,
+    Group {
+      let isConnected = appState.connectionState.isConnected
+      let uploadSpeed = appState.totalUploadSpeed
+      let downloadSpeed = appState.totalDownloadSpeed
+      let symbolName = MenuBarStatusImageRenderer.symbolName(
+        isConnected: isConnected,
+        isPTSafe: appState.isPTSafe,
+        isTurtleModeEnabled: appState.isTurtleModeEnabled
+      )
+      let summary = MenuBarStatusImageRenderer.accessibilitySummary(
         isConnected: isConnected,
         uploadSpeed: uploadSpeed,
         downloadSpeed: downloadSpeed,
         isPTSafe: appState.isPTSafe,
-        isTurtleModeEnabled: appState.isTurtleModeEnabled,
-        backingScale: displayScale
+        isTurtleModeEnabled: appState.isTurtleModeEnabled
       )
-      Image(nsImage: MenuBarStatusImageRenderer.renderImage(for: spec))
-        .renderingMode(.template)
-        .accessibilityLabel(summary)
+
+      if MenuBarStatusImageRenderer.shouldCollapseToIconOnly(
+        mode: appState.menuBarDisplayMode,
+        isConnected: isConnected,
+        uploadSpeed: uploadSpeed,
+        downloadSpeed: downloadSpeed
+      ) {
+        Image(systemName: symbolName)
+          .renderingMode(.template)
+          .accessibilityLabel(summary)
+      } else {
+        let spec = MenuBarRenderSpec(
+          mode: appState.menuBarDisplayMode,
+          isConnected: isConnected,
+          uploadSpeed: uploadSpeed,
+          downloadSpeed: downloadSpeed,
+          isPTSafe: appState.isPTSafe,
+          isTurtleModeEnabled: appState.isTurtleModeEnabled,
+          backingScale: displayScale
+        )
+        Image(nsImage: MenuBarStatusImageRenderer.renderImage(for: spec))
+          .renderingMode(.template)
+          .accessibilityLabel(summary)
+      }
+    }
+    .onAppear {
+      appState.registerMainWindowOpener {
+        openWindow(id: "main")
+        NSApp.activate(ignoringOtherApps: true)
+      }
     }
   }
 }
@@ -207,7 +216,6 @@ struct MenuBarView: View {
 
       if let availableUpdate = appState.visibleAvailableUpdate {
         Button {
-          openMainWindow()
           appState.presentAvailableUpdateSheet()
         } label: {
           HStack(spacing: 6) {
@@ -300,7 +308,7 @@ struct MenuBarView: View {
           Button {
             Task {
               await appState.pauseAllTorrents()
-              if appState.pendingPauseConfirmation != nil {
+              if appState.pendingPauseConfirmation != nil || appState.hasPendingMainWindowSheet {
                 openMainWindow()
               }
             }
@@ -356,7 +364,6 @@ struct MenuBarView: View {
       // Navigation & App actions
       VStack(spacing: 4) {
         menuActionButton(title: "Add Torrent...", symbol: "plus.circle", shortcut: "⌘O") {
-          openMainWindow()
           appState.openAddTorrentSheet()
         }
 
@@ -397,6 +404,10 @@ struct MenuBarView: View {
     .onAppear {
       isPopoverVisible = true
       appState.setMenuBarPopoverVisible(true)
+      appState.registerMainWindowOpener {
+        openWindow(id: "main")
+        NSApp.activate(ignoringOtherApps: true)
+      }
     }
     .onDisappear {
       isPopoverVisible = false

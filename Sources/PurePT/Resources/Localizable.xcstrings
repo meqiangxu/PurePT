@@ -3027,6 +3027,23 @@
         }
       }
     },
+    "Blocked opening executable or script \"%@\" for safety. Use Reveal in Finder to inspect it first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blocked opening executable or script \"%@\" for safety. Use Reveal in Finder to inspect it first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为安全起见，已阻止直接打开可执行文件或脚本“%@”。请先使用“在访达中显示”检查该文件。"
+          }
+        }
+      }
+    },
     "Bottom": {
       "extractionState": "manual",
       "localizations": {

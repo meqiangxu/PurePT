@@ -243,6 +243,9 @@ struct ContentView: View {
       isPresented: $state.isOnboardingPresented,
       onDismiss: {
         appState.dismissOnboarding()
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
       }
     ) {
       OnboardingWizardView()
@@ -267,6 +270,9 @@ struct ContentView: View {
       isPresented: $state.isLabelEditorPresented,
       onDismiss: {
         appState.labelEditorTargetIDs = []
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
       }
     ) {
       LabelAssignmentSheet()
@@ -278,6 +284,9 @@ struct ContentView: View {
       isPresented: $state.isMoveDataSheetPresented,
       onDismiss: {
         appState.moveDataTargetIDs = []
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
       }
     ) {
       MoveDataSheet()
@@ -285,25 +294,53 @@ struct ContentView: View {
         .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
-    .sheet(isPresented: $state.isUpdateSheetPresented) {
+    .sheet(
+      isPresented: $state.isUpdateSheetPresented,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) {
       UpdateCheckSheet()
         .environment(appState)
         .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
-    .sheet(isPresented: $state.isKeyboardShortcutsPresented) {
+    .sheet(
+      isPresented: $state.isKeyboardShortcutsPresented,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) {
       KeyboardShortcutsSheet()
         .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
-    .sheet(item: $state.feedbackSheetKind) { kind in
+    .sheet(
+      item: $state.feedbackSheetKind,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) { kind in
       FeedbackReportSheet(initialKind: kind)
         .id(kind)
         .environment(appState)
         .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
-    .sheet(item: $state.pendingRemoval) { request in
+    .sheet(
+      item: $state.pendingRemoval,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) { request in
       RemoveTorrentConfirmationSheet(
         request: request,
         onCancel: {
@@ -321,7 +358,14 @@ struct ContentView: View {
       .environment(\.locale, appState.languageMode.effectiveLocale)
       .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
-    .sheet(item: $state.pendingPauseConfirmation) { pending in
+    .sheet(
+      item: $state.pendingPauseConfirmation,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) { pending in
       PauseHitAndRunConfirmationSheet(
         pending: pending,
         onCancel: {
@@ -359,13 +403,22 @@ struct ContentView: View {
       .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .background(
-      MainWindowAccessor { window in
-        if hostWindow !== window {
-          hostWindow = window
+      MainWindowAccessor(
+        onResolve: { window in
+          if hostWindow !== window {
+            hostWindow = window
+          }
+        },
+        onWindowStateChanged: { isOpen in
+          appState.setMainWindowOpen(isOpen)
         }
-      }
+      )
     )
     .onAppear {
+      appState.registerMainWindowOpener {
+        openWindow(id: "main")
+        NSApp.activate(ignoringOtherApps: true)
+      }
       installKeyboardMonitor()
     }
     .onDisappear {
@@ -572,7 +625,30 @@ struct ContentView: View {
     }
     guard !matching.isEmpty else { return false }
 
-    for provider in matching {
+    Task { @MainActor in
+      let urls = await DroppedTorrentFileLoader.loadTorrentURLs(from: matching)
+      if !urls.isEmpty {
+        _ = appState.handleDroppedFileURLs(urls)
+      }
+    }
+    return true
+  }
+}
+
+@MainActor
+enum DroppedTorrentFileLoader {
+  static func loadTorrentURLs(from providers: [NSItemProvider]) async -> [URL] {
+    var urls: [URL] = []
+    for provider in providers {
+      if let url = await loadTorrentURL(from: provider) {
+        urls.append(url)
+      }
+    }
+    return urls
+  }
+
+  private static func loadTorrentURL(from provider: NSItemProvider) async -> URL? {
+    await withCheckedContinuation { continuation in
       provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
         let url: URL?
         if let data = item as? Data {
@@ -585,30 +661,114 @@ struct ContentView: View {
           url = nil
         }
 
-        guard let url, url.pathExtension.lowercased() == "torrent" else { return }
-        Task { @MainActor in
-          _ = appState.handleDroppedFileURLs([url])
+        if let url, url.pathExtension.lowercased() == "torrent" {
+          continuation.resume(returning: url)
+        } else {
+          continuation.resume(returning: nil)
         }
       }
     }
-    return true
   }
 }
 
-private struct MainWindowAccessor: NSViewRepresentable {
+struct MainWindowAccessor: NSViewRepresentable {
   let onResolve: (NSWindow?) -> Void
+  let onWindowStateChanged: @MainActor (Bool) -> Void
+
+  @MainActor
+  final class Coordinator: NSObject {
+    var onWindowStateChanged: @MainActor (Bool) -> Void
+    private weak var observedWindow: NSWindow?
+    private var observers: [NSObjectProtocol] = []
+    private var isClosingWindow: Bool = false
+
+    init(onWindowStateChanged: @escaping @MainActor (Bool) -> Void) {
+      self.onWindowStateChanged = onWindowStateChanged
+    }
+
+    func attach(to view: NSView) {
+      let window = view.window
+      if observedWindow !== window {
+        removeObservers()
+        observedWindow = window
+        isClosingWindow = false
+        if let window {
+          let center = NotificationCenter.default
+          let callback = onWindowStateChanged
+          let closeObserver = center.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+          ) { [weak self] _ in
+            MainActor.assumeIsolated {
+              self?.isClosingWindow = true
+              callback(false)
+            }
+          }
+          observers.append(closeObserver)
+
+          let showNames: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didBecomeMainNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+          ]
+          for name in showNames {
+            let observer = center.addObserver(
+              forName: name,
+              object: window,
+              queue: .main
+            ) { [weak self, weak window] _ in
+              MainActor.assumeIsolated {
+                guard let window, window.isVisible else { return }
+                self?.isClosingWindow = false
+                callback(true)
+              }
+            }
+            observers.append(observer)
+          }
+        }
+      }
+
+      if let window {
+        if window.isVisible && !isClosingWindow {
+          onWindowStateChanged(true)
+        } else {
+          onWindowStateChanged(false)
+        }
+      }
+    }
+
+    func removeObservers() {
+      let center = NotificationCenter.default
+      for observer in observers {
+        center.removeObserver(observer)
+      }
+      observers.removeAll()
+    }
+  }
+
+  static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+    coordinator.removeObservers()
+  }
+
+  func makeCoordinator() -> Coordinator {
+    Coordinator(onWindowStateChanged: onWindowStateChanged)
+  }
 
   func makeNSView(context: Context) -> NSView {
     let view = NSView()
     DispatchQueue.main.async {
       onResolve(view.window)
+      context.coordinator.attach(to: view)
     }
     return view
   }
 
   func updateNSView(_ nsView: NSView, context: Context) {
+    context.coordinator.onWindowStateChanged = onWindowStateChanged
     DispatchQueue.main.async {
       onResolve(nsView.window)
+      context.coordinator.attach(to: nsView)
     }
   }
 }

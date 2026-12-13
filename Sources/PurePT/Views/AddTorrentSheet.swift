@@ -224,6 +224,17 @@ struct AddTorrentSheet: View {
         loadTorrentFile(url: newURL, fromWatchFolder: appState.pendingTorrentFromWatchFolder)
       }
     }
+    .onChange(of: appState.pendingMagnetURL) { _, newMagnet in
+      if let newMagnet, !newMagnet.isEmpty {
+        torrentParseTask?.cancel()
+        torrentParseTask = nil
+        isParsingTorrentFile = false
+        sourceCameFromWatchFolder = false
+        mode = .magnetOrURL
+        magnetInput = newMagnet
+        errorMessage = nil
+      }
+    }
     .onChange(of: fileTreeNodes) { _, _ in
       rebuildTreeStructureCache()
     }
@@ -965,8 +976,8 @@ struct AddTorrentSheet: View {
     panel.allowsMultipleSelection = false
     panel.canCreateDirectories = true
     panel.prompt = L10n.string("Choose Folder")
-    if !downloadDir.isEmpty {
-      panel.directoryURL = URL(fileURLWithPath: downloadDir)
+    if let directoryURL = LocalFilePathResolver.expandedLocalDirectoryURL(downloadDir) {
+      panel.directoryURL = directoryURL
     }
 
     if panel.runModal() == .OK, let url = panel.url {
@@ -1072,20 +1083,19 @@ struct AddTorrentSheet: View {
     let matching = providers.filter {
       $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
     }
-    guard let provider = matching.first else { return false }
+    guard !matching.isEmpty else { return false }
 
-    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-      let url: URL?
-      if let data = item as? Data {
-        url = URL(dataRepresentation: data, relativeTo: nil)
-      } else if let directURL = item as? URL {
-        url = directURL
+    Task { @MainActor in
+      let urls = await DroppedTorrentFileLoader.loadTorrentURLs(from: matching)
+      guard let first = urls.first else { return }
+      if appState.pendingTorrentFileURL == first {
+        loadTorrentFile(url: first, fromWatchFolder: false)
       } else {
-        url = nil
+        appState.openAddTorrentSheet(fileURL: first, fromWatchFolder: false)
       }
-      guard let url, url.pathExtension.lowercased() == "torrent" else { return }
-      Task { @MainActor in
-        loadTorrentFile(url: url, fromWatchFolder: false)
+      let remaining = Array(urls.dropFirst())
+      if !remaining.isEmpty {
+        _ = appState.handleDroppedFileURLs(remaining)
       }
     }
     return true

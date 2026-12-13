@@ -961,8 +961,8 @@ struct OnboardingWizardView: View {
     panel.canChooseFiles = false
     panel.canCreateDirectories = true
     panel.allowsMultipleSelection = false
-    if !downloadDir.isEmpty {
-      panel.directoryURL = URL(fileURLWithPath: downloadDir)
+    if let directoryURL = LocalFilePathResolver.expandedLocalDirectoryURL(downloadDir) {
+      panel.directoryURL = directoryURL
     }
     if panel.runModal() == .OK, let url = panel.url {
       downloadDir = url.path

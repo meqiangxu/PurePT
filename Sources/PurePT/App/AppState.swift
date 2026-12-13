@@ -168,6 +168,18 @@ enum TorrentSortOption: String, CaseIterable, Identifiable, Hashable, Sendable {
   }
 }
 
+enum PendingMainWindowSheet: Equatable, Sendable {
+  case addTorrent
+  case onboarding
+  case updateCheck
+  case keyboardShortcuts
+  case feedback(FeedbackReportKind)
+  case labelEditor(Set<Int>)
+  case moveData(Set<Int>)
+  case removal(PendingRemovalRequest)
+  case pauseConfirmation(PendingPauseConfirmation)
+}
+
 enum PendingPauseConfirmation: Identifiable, Equatable, Sendable {
   case single(torrentID: Int)
   case batch(torrentIDs: [Int])
@@ -855,6 +867,12 @@ final class AppState {
   var isUpdateSheetPresented: Bool = false
   var isKeyboardShortcutsPresented: Bool = false
   var feedbackSheetKind: FeedbackReportKind?
+  private(set) var isMainWindowOpen: Bool = true
+  private var pendingMainWindowSheet: PendingMainWindowSheet?
+  var hasPendingMainWindowSheet: Bool {
+    pendingMainWindowSheet != nil || !queuedAddTorrentRequests.isEmpty
+  }
+  var queuedAddTorrentCount: Int { queuedAddTorrentRequests.count }
   private(set) var lastRPCErrorCategory: DiagnosticErrorCategory = .none
   var updateCheckState: UpdateCheckState = .idle
   var autoCheckForUpdates: Bool {
@@ -989,8 +1007,19 @@ final class AppState {
   @ObservationIgnored private var isUpdateCheckInFlight: Bool = false
   @ObservationIgnored private var updateCheckWaiters: [CheckedContinuation<Void, Never>] = []
   internal var activeLifecycleObserverCountForTesting: Int { lifecycleObserverBag.count }
+
+  private enum QueuedAddTorrentSource: Equatable {
+    case torrentFile(url: URL, fromWatchFolder: Bool)
+    case magnet(String)
+
+    var isFromWatchFolder: Bool {
+      if case .torrentFile(_, let fromWatchFolder) = self { return fromWatchFolder }
+      return false
+    }
+  }
   private var notificationTracker = NotificationEventTracker()
-  private var queuedWatchFolderURLs: [URL] = []
+  @ObservationIgnored private var mainWindowOpener: (@MainActor () -> Void)?
+  private var queuedAddTorrentRequests: [QueuedAddTorrentSource] = []
   private var pendingAutoAddURLs: [URL] = []
   private var autoAddRetryCounts: [String: Int] = [:]
   private var isFlushingPendingAutoAdds: Bool = false
@@ -1052,8 +1081,10 @@ final class AppState {
     trashFileHandler: @escaping @Sendable (URL) throws -> Void = { url in
       try FileManager.default.trashItem(at: url, resultingItemURL: nil)
     },
-    nowProvider: @escaping @Sendable () -> Date = Date.init
+    nowProvider: @escaping @Sendable () -> Date = Date.init,
+    mainWindowOpener: (@MainActor () -> Void)? = nil
   ) {
+    self.mainWindowOpener = mainWindowOpener
     self.userDefaults = userDefaults
     self.rpcTransport = transport
     self.notificationDeliverer =
@@ -1887,17 +1918,118 @@ final class AppState {
     userDefaults.removeObject(forKey: Keys.tableColumnCustomization)
   }
 
+  func registerMainWindowOpener(_ opener: @escaping @MainActor () -> Void) {
+    mainWindowOpener = opener
+  }
+
+  func requestMainWindowFocus() {
+    mainWindowOpener?()
+    if SystemNotificationDeliverer.isRunningInAppBundle, !isAppActive {
+      NSApp?.activate(ignoringOtherApps: true)
+    }
+  }
+
+  func setMainWindowOpen(_ isOpen: Bool) {
+    if isOpen {
+      guard !isMainWindowOpen else { return }
+      isMainWindowOpen = true
+      flushPendingMainWindowSheetIfNeeded()
+    } else {
+      guard isMainWindowOpen else { return }
+      isMainWindowOpen = false
+      resetModalSheetPresentationState()
+    }
+  }
+
+  func handleModalSheetDismissed() {
+    flushPendingMainWindowSheetIfNeeded()
+  }
+
+  private func resetModalSheetPresentationState() {
+    isOnboardingPresented = false
+    isAddTorrentSheetPresented = false
+    pendingTorrentFileURL = nil
+    pendingMagnetURL = nil
+    pendingTorrentFromWatchFolder = false
+    isLabelEditorPresented = false
+    isMoveDataSheetPresented = false
+    isUpdateSheetPresented = false
+    isKeyboardShortcutsPresented = false
+    feedbackSheetKind = nil
+    pendingRemoval = nil
+    pendingPauseConfirmation = nil
+  }
+
+  private func flushPendingMainWindowSheetIfNeeded() {
+    guard isMainWindowOpen, !isAnyModalSheetPresented else { return }
+    if let pending = pendingMainWindowSheet {
+      pendingMainWindowSheet = nil
+      presentDeferredSheet(pending)
+      return
+    }
+    presentNextQueuedAddTorrentIfNeeded()
+  }
+
+  private func presentDeferredSheet(_ sheet: PendingMainWindowSheet) {
+    switch sheet {
+    case .addTorrent:
+      openAddTorrentSheet()
+    case .onboarding:
+      openOnboardingWizard()
+    case .updateCheck:
+      presentAvailableUpdateSheet()
+    case .keyboardShortcuts:
+      openKeyboardShortcutsSheet()
+    case .feedback(let kind):
+      openFeedbackSheet(kind: kind)
+    case .labelEditor(let targetIDs):
+      guard ensureLabelsSupported(), !targetIDs.isEmpty else {
+        presentNextQueuedAddTorrentIfNeeded()
+        return
+      }
+      labelEditorTargetIDs = targetIDs
+      isLabelEditorPresented = true
+    case .moveData(let targetIDs):
+      guard !targetIDs.isEmpty else {
+        presentNextQueuedAddTorrentIfNeeded()
+        return
+      }
+      moveDataTargetIDs = targetIDs
+      isMoveDataSheetPresented = true
+    case .removal(let request):
+      pendingRemoval = request
+    case .pauseConfirmation(let confirmation):
+      pendingPauseConfirmation = confirmation
+    }
+  }
+
   func openLabelEditor(for targets: [Torrent]) {
     guard ensureLabelsSupported(), !targets.isEmpty else { return }
-    labelEditorTargetIDs = Set(targets.map(\.id))
+    let targetIDs = Set(targets.map(\.id))
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .labelEditor(targetIDs)
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || isLabelEditorPresented else { return }
+    labelEditorTargetIDs = targetIDs
     isLabelEditorPresented = true
+    requestMainWindowFocus()
   }
 
   func openMoveDataSheet(for targets: [Torrent]) {
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
-    moveDataTargetIDs = Set(uniqueTargets.map(\.id))
+    let targetIDs = Set(uniqueTargets.map(\.id))
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .moveData(targetIDs)
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || isMoveDataSheetPresented else { return }
+    moveDataTargetIDs = targetIDs
     isMoveDataSheetPresented = true
+    requestMainWindowFocus()
   }
 
   private func reconcileInspectedSelection() {
@@ -3056,6 +3188,12 @@ final class AppState {
       labelEditorTargetIDs = []
       isMoveDataSheetPresented = false
       moveDataTargetIDs = []
+      switch pendingMainWindowSheet {
+      case .labelEditor, .moveData, .removal, .pauseConfirmation:
+        pendingMainWindowSheet = nil
+      default:
+        break
+      }
       isUpdatingGlobalBandwidth = false
     }
 
@@ -3250,7 +3388,14 @@ final class AppState {
 
   func openOnboardingWizard() {
     refreshLaunchAtLoginStatus()
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .onboarding
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || isOnboardingPresented else { return }
     isOnboardingPresented = true
+    requestMainWindowFocus()
   }
 
   func dismissOnboarding() {
@@ -3351,7 +3496,7 @@ final class AppState {
       addDownloadDirPreset(trimmedDir)
     }
 
-    if launchAtLoginStatus != .unavailable {
+    if launchAtLoginStatus != .unavailable, launchAtLogin != isLaunchAtLoginEnabled {
       setLaunchAtLogin(launchAtLogin)
     }
 
@@ -3537,9 +3682,9 @@ final class AppState {
       !bypassHitAndRunConfirmation
     {
       if runningTargets.count == 1, let single = runningTargets.first {
-        pendingPauseConfirmation = .single(torrentID: single.id)
+        presentPauseConfirmation(.single(torrentID: single.id))
       } else {
-        pendingPauseConfirmation = .batch(torrentIDs: runningTargets.map(\.id))
+        presentPauseConfirmation(.batch(torrentIDs: runningTargets.map(\.id)))
       }
       return
     }
@@ -3669,7 +3814,7 @@ final class AppState {
       hitAndRunPolicy.confirmBeforePausingProtected,
       !bypassHitAndRunConfirmation
     {
-      pendingPauseConfirmation = .all
+      presentPauseConfirmation(.all)
       return
     }
 
@@ -4265,10 +4410,29 @@ final class AppState {
       hitAndRunEvaluation(for: $0).requiresRemovalWarning
     }
     if confirmBeforeDelete || requiresWarning {
-      pendingRemoval = PendingRemovalRequest(torrentIDs: uniqueTargets.map(\.id))
+      let request = PendingRemovalRequest(torrentIDs: uniqueTargets.map(\.id))
+      if !isMainWindowOpen {
+        pendingMainWindowSheet = .removal(request)
+        requestMainWindowFocus()
+        return
+      }
+      guard !isAnyModalSheetPresented || pendingRemoval != nil else { return }
+      pendingRemoval = request
+      requestMainWindowFocus()
     } else {
       Task { await removeTorrents(uniqueTargets, deleteLocalData: false) }
     }
+  }
+
+  private func presentPauseConfirmation(_ confirmation: PendingPauseConfirmation) {
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .pauseConfirmation(confirmation)
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || pendingPauseConfirmation != nil else { return }
+    pendingPauseConfirmation = confirmation
+    requestMainWindowFocus()
   }
 
   func removeTorrent(_ torrent: Torrent, deleteLocalData: Bool) async {
@@ -4633,10 +4797,36 @@ final class AppState {
     magnetURL: String? = nil,
     fromWatchFolder: Bool = false
   ) {
+    if !isMainWindowOpen {
+      if let fileURL {
+        enqueueUniqueAddTorrentRequest(
+          .torrentFile(url: fileURL.standardizedFileURL, fromWatchFolder: fromWatchFolder)
+        )
+      } else if let magnetURL, !magnetURL.isEmpty {
+        enqueueUniqueAddTorrentRequest(.magnet(magnetURL))
+      } else {
+        pendingMainWindowSheet = .addTorrent
+      }
+      requestMainWindowFocus()
+      return
+    }
+
+    if isAnyModalSheetPresented && !isAddTorrentSheetPresented {
+      if let fileURL {
+        enqueueUniqueAddTorrentRequest(
+          .torrentFile(url: fileURL.standardizedFileURL, fromWatchFolder: fromWatchFolder)
+        )
+      } else if let magnetURL, !magnetURL.isEmpty {
+        enqueueUniqueAddTorrentRequest(.magnet(magnetURL))
+      }
+      return
+    }
+
     pendingTorrentFromWatchFolder = fromWatchFolder
     pendingTorrentFileURL = fileURL
     pendingMagnetURL = magnetURL
     isAddTorrentSheetPresented = true
+    requestMainWindowFocus()
   }
 
   func finishWatchFolderSheetAdd(for sourceURL: URL?, fromWatchFolder: Bool) {
@@ -4654,7 +4844,7 @@ final class AppState {
     pendingTorrentFileURL = nil
     pendingMagnetURL = nil
     pendingTorrentFromWatchFolder = false
-    presentNextQueuedWatchFolderTorrentIfNeeded()
+    flushPendingMainWindowSheetIfNeeded()
   }
 
   func reconcileWatchFolderMonitor(forceRestart: Bool = false) {
@@ -4664,7 +4854,7 @@ final class AppState {
       watchFolderMonitor.stop()
       lastConfiguredWatchFolderPath = nil
       watchFolderStatus = .inactive
-      queuedWatchFolderURLs.removeAll()
+      queuedAddTorrentRequests.removeAll { $0.isFromWatchFolder }
       pendingAutoAddURLs.removeAll()
       autoAddRetryCounts.removeAll()
       return
@@ -4687,7 +4877,7 @@ final class AppState {
       watchFolderStatus.isWatching
     {
       if watchFolderSettings.importMode == .autoAdd {
-        queuedWatchFolderURLs.removeAll()
+        queuedAddTorrentRequests.removeAll { $0.isFromWatchFolder }
       } else {
         pendingAutoAddURLs.removeAll()
         autoAddRetryCounts.removeAll()
@@ -4698,7 +4888,7 @@ final class AppState {
     watchFolderGeneration += 1
     let generation = watchFolderGeneration
     lastConfiguredWatchFolderPath = folderURL.path
-    queuedWatchFolderURLs.removeAll()
+    queuedAddTorrentRequests.removeAll { $0.isFromWatchFolder }
     pendingAutoAddURLs.removeAll()
     autoAddRetryCounts.removeAll()
 
@@ -4727,7 +4917,7 @@ final class AppState {
     watchFolderMonitor.stop()
     lastConfiguredWatchFolderPath = nil
     watchFolderStatus = .inactive
-    queuedWatchFolderURLs.removeAll()
+    queuedAddTorrentRequests.removeAll { $0.isFromWatchFolder }
     pendingAutoAddURLs.removeAll()
     autoAddRetryCounts.removeAll()
   }
@@ -4737,16 +4927,7 @@ final class AppState {
 
     switch watchFolderSettings.importMode {
     case .openAddSheet:
-      let activePath = pendingTorrentFileURL?.standardizedFileURL.path
-      var queuedPaths = Set(queuedWatchFolderURLs.map { $0.standardizedFileURL.path })
-      for url in urls {
-        let standardized = url.standardizedFileURL
-        if standardized.path == activePath || !queuedPaths.insert(standardized.path).inserted {
-          continue
-        }
-        queuedWatchFolderURLs.append(standardized)
-      }
-      presentNextQueuedWatchFolderTorrentIfNeeded()
+      enqueueTorrentFileURLs(urls, fromWatchFolder: true)
 
     case .autoAdd:
       let epoch = connectionEpoch
@@ -4761,16 +4942,89 @@ final class AppState {
   }
 
   func presentNextQueuedWatchFolderTorrentIfNeeded() {
-    guard !isAddTorrentSheetPresented else { return }
-    while !queuedWatchFolderURLs.isEmpty {
-      let nextURL = queuedWatchFolderURLs.removeFirst()
-      guard FileManager.default.fileExists(atPath: nextURL.path) else { continue }
-      openAddTorrentSheet(fileURL: nextURL, fromWatchFolder: true)
-      if SystemNotificationDeliverer.isRunningInAppBundle, !isAppActive {
-        NSApp?.activate(ignoringOtherApps: true)
-      }
+    presentNextQueuedAddTorrentIfNeeded()
+  }
+
+  func presentNextQueuedAddTorrentIfNeeded() {
+    guard !isAnyModalSheetPresented else { return }
+    guard !queuedAddTorrentRequests.isEmpty else { return }
+    guard isMainWindowOpen else {
+      requestMainWindowFocus()
       return
     }
+
+    while !queuedAddTorrentRequests.isEmpty {
+      let nextRequest = queuedAddTorrentRequests.removeFirst()
+      switch nextRequest {
+      case .torrentFile(let nextURL, let fromWatchFolder):
+        guard FileManager.default.fileExists(atPath: nextURL.path) else { continue }
+        openAddTorrentSheet(fileURL: nextURL, fromWatchFolder: fromWatchFolder)
+        return
+      case .magnet(let magnetURL):
+        openAddTorrentSheet(magnetURL: magnetURL)
+        return
+      }
+    }
+  }
+
+  private func isDuplicateQueuedRequest(_ request: QueuedAddTorrentSource) -> Bool {
+    switch request {
+    case .torrentFile(let url, _):
+      let path = url.standardizedFileURL.path
+      if isAddTorrentSheetPresented, pendingTorrentFileURL?.standardizedFileURL.path == path {
+        return true
+      }
+      return queuedAddTorrentRequests.contains { entry in
+        if case .torrentFile(let existingURL, _) = entry {
+          return existingURL.standardizedFileURL.path == path
+        }
+        return false
+      }
+    case .magnet(let magnetURL):
+      if isAddTorrentSheetPresented, pendingMagnetURL == magnetURL {
+        return true
+      }
+      return queuedAddTorrentRequests.contains { entry in
+        if case .magnet(let existingMagnet) = entry {
+          return existingMagnet == magnetURL
+        }
+        return false
+      }
+    }
+  }
+
+  private func enqueueUniqueAddTorrentRequest(_ request: QueuedAddTorrentSource) {
+    guard !isDuplicateQueuedRequest(request) else { return }
+    queuedAddTorrentRequests.append(request)
+  }
+
+  private func enqueueTorrentFileURLs(_ urls: [URL], fromWatchFolder: Bool) {
+    var added: [URL] = []
+    for url in urls {
+      let standardized = url.standardizedFileURL
+      let candidate = QueuedAddTorrentSource.torrentFile(
+        url: standardized,
+        fromWatchFolder: fromWatchFolder
+      )
+      guard !isDuplicateQueuedRequest(candidate) else { continue }
+      queuedAddTorrentRequests.append(candidate)
+      added.append(standardized)
+    }
+    guard !added.isEmpty else { return }
+
+    if isMainWindowOpen,
+      isAddTorrentSheetPresented,
+      pendingTorrentFileURL == nil,
+      pendingMagnetURL == nil,
+      queuedAddTorrentRequests.count == added.count,
+      case .torrentFile(let firstURL, let firstFromWatchFolder) = queuedAddTorrentRequests.first
+    {
+      queuedAddTorrentRequests.removeFirst()
+      openAddTorrentSheet(fileURL: firstURL, fromWatchFolder: firstFromWatchFolder)
+      return
+    }
+
+    presentNextQueuedAddTorrentIfNeeded()
   }
 
   private var isDaemonVerifiedPTSafeForAutoAdd: Bool {
@@ -4987,20 +5241,68 @@ final class AppState {
     }
   }
 
+  @discardableResult
   func handleDroppedFileURLs(_ urls: [URL]) -> Bool {
-    if let torrentURL = urls.first(where: { $0.pathExtension.lowercased() == "torrent" }) {
-      openAddTorrentSheet(fileURL: torrentURL)
-      return true
-    }
-    return false
+    let torrentURLs = urls.filter { $0.pathExtension.lowercased() == "torrent" }
+    guard !torrentURLs.isEmpty else { return false }
+    enqueueTorrentFileURLs(torrentURLs, fromWatchFolder: false)
+    return true
   }
 
   func handleIncomingURL(_ url: URL) {
-    if url.scheme?.lowercased() == "magnet" {
-      openAddTorrentSheet(magnetURL: url.absoluteString)
-    } else if url.isFileURL && url.pathExtension.lowercased() == "torrent" {
-      openAddTorrentSheet(fileURL: url)
+    handleIncomingURLs([url])
+  }
+
+  func handleIncomingURLs(_ urls: [URL]) {
+    guard !urls.isEmpty else { return }
+
+    let hadOpenAddSheet = isMainWindowOpen && isAddTorrentSheetPresented
+    let hadEmptyQueue = queuedAddTorrentRequests.isEmpty
+    var didHotSwapMagnet = false
+
+    for url in urls {
+      if url.scheme?.lowercased() == "magnet" {
+        let magnetString = url.absoluteString
+        guard !magnetString.isEmpty else { continue }
+        let candidate = QueuedAddTorrentSource.magnet(magnetString)
+        guard !isDuplicateQueuedRequest(candidate) else { continue }
+
+        if hadOpenAddSheet, hadEmptyQueue, !didHotSwapMagnet {
+          didHotSwapMagnet = true
+          if pendingTorrentFromWatchFolder, let displacedFile = pendingTorrentFileURL {
+            let displaced = QueuedAddTorrentSource.torrentFile(
+              url: displacedFile.standardizedFileURL,
+              fromWatchFolder: true
+            )
+            if !queuedAddTorrentRequests.contains(displaced) {
+              queuedAddTorrentRequests.insert(displaced, at: 0)
+            }
+          }
+          openAddTorrentSheet(magnetURL: magnetString)
+        } else {
+          queuedAddTorrentRequests.append(candidate)
+        }
+      } else if url.isFileURL && url.pathExtension.lowercased() == "torrent" {
+        let candidate = QueuedAddTorrentSource.torrentFile(
+          url: url.standardizedFileURL,
+          fromWatchFolder: false
+        )
+        guard !isDuplicateQueuedRequest(candidate) else { continue }
+        if hadOpenAddSheet,
+          hadEmptyQueue,
+          !didHotSwapMagnet,
+          pendingTorrentFileURL == nil,
+          pendingMagnetURL == nil,
+          queuedAddTorrentRequests.isEmpty
+        {
+          openAddTorrentSheet(fileURL: url.standardizedFileURL, fromWatchFolder: false)
+        } else {
+          queuedAddTorrentRequests.append(candidate)
+        }
+      }
     }
+
+    presentNextQueuedAddTorrentIfNeeded()
   }
 
   // MARK: - Local Daemon Helpers
@@ -6126,7 +6428,14 @@ final class AppState {
   }
 
   func presentAvailableUpdateSheet() {
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .updateCheck
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || isUpdateSheetPresented else { return }
     isUpdateSheetPresented = true
+    requestMainWindowFocus()
   }
 
   func skipUpdateVersion(_ version: SemanticVersion) {
@@ -6220,7 +6529,7 @@ final class AppState {
   /// Queries GitHub Releases for a newer version of PurePT and updates sheet state.
   func checkForUpdates(presentSheet: Bool = true) async {
     if presentSheet {
-      isUpdateSheetPresented = true
+      presentAvailableUpdateSheet()
     }
     if isUpdateCheckInFlight {
       if isBackgroundCheckingForUpdates || updateCheckState != .checking {
@@ -6350,12 +6659,25 @@ final class AppState {
   }
 
   func openFeedbackSheet(kind: FeedbackReportKind) {
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .feedback(kind)
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || feedbackSheetKind != nil else { return }
     feedbackSheetKind = kind
+    requestMainWindowFocus()
   }
 
   func openKeyboardShortcutsSheet() {
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .keyboardShortcuts
+      requestMainWindowFocus()
+      return
+    }
     guard !isAnyModalSheetPresented || isKeyboardShortcutsPresented else { return }
     isKeyboardShortcutsPresented = true
+    requestMainWindowFocus()
   }
 
   func toggleKeyboardShortcutsSheet() {
@@ -6363,8 +6685,14 @@ final class AppState {
       isKeyboardShortcutsPresented = false
       return
     }
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .keyboardShortcuts
+      requestMainWindowFocus()
+      return
+    }
     guard !isAnyModalSheetPresented else { return }
     isKeyboardShortcutsPresented = true
+    requestMainWindowFocus()
   }
 
   @discardableResult

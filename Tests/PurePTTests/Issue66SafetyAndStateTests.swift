@@ -617,8 +617,7 @@ struct Issue66SafetyAndStateTests {
     let t1 = try #require(state.torrents.first(where: { $0.id == 1 }))
     let t2 = try #require(state.torrents.first(where: { $0.id == 2 }))
 
-    state.requestRemoveTorrents([t1, t2])
-    let originalRequestID = try #require(state.pendingRemoval?.id)
+    // Test pause confirmation pruning on external removal/pause (one modal sheet at a time).
     await state.pauseTorrents([t1, t2])
     #expect(state.pendingPauseConfirmation == .batch(torrentIDs: [1, 2]))
 
@@ -651,11 +650,22 @@ struct Issue66SafetyAndStateTests {
       """
     transport.setTorrentsJSON(onePausedJSON, removedIDs: [2])
     await state.refresh(forceSessionFetch: false)
+    #expect(state.pendingPauseConfirmation == nil)
 
-    // pendingRemoval preserves request ID and narrows to [1]; pause confirmation clears
+    // Restore both torrents and verify pendingRemoval narrows without changing request ID.
+    transport.setTorrentsJSON(twoTorrentsJSON)
+    await state.refresh(forceSessionFetch: false, forceFullSync: true)
+    let restoredT1 = try #require(state.torrents.first(where: { $0.id == 1 }))
+    let restoredT2 = try #require(state.torrents.first(where: { $0.id == 2 }))
+    state.requestRemoveTorrents([restoredT1, restoredT2])
+    let originalRequestID = try #require(state.pendingRemoval?.id)
+
+    transport.setTorrentsJSON(onePausedJSON, removedIDs: [2])
+    await state.refresh(forceSessionFetch: false)
+
+    // pendingRemoval preserves request ID and narrows to [1]
     #expect(state.pendingRemoval?.id == originalRequestID)
     #expect(state.pendingRemoval?.torrentIDs == [1])
-    #expect(state.pendingPauseConfirmation == nil)
 
     // Deleting remaining torrent clears pendingRemoval to nil
     transport.setTorrentsJSON("[]", removedIDs: [1])

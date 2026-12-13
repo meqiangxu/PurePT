@@ -481,9 +481,8 @@ struct MoveDataSheet: View {
     panel.allowsMultipleSelection = false
     panel.canCreateDirectories = true
     panel.prompt = L10n.string("Choose Destination")
-    let trimmed = destinationPath.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !trimmed.isEmpty {
-      panel.directoryURL = URL(fileURLWithPath: trimmed)
+    if let directoryURL = LocalFilePathResolver.expandedLocalDirectoryURL(destinationPath) {
+      panel.directoryURL = directoryURL
     }
 
     if panel.runModal() == .OK, let url = panel.url {

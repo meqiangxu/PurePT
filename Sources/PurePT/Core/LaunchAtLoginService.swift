@@ -33,28 +33,50 @@ protocol LaunchAtLoginManaging: Sendable {
 
 struct SystemLaunchAtLoginService: LaunchAtLoginManaging {
   private let isAppBundleProvider: @Sendable () -> Bool
+  private let statusProvider: @Sendable () -> SMAppService.Status
+  private let registerHandler: @Sendable () throws -> Void
+  private let unregisterHandler: @Sendable () throws -> Void
 
   init(
     isAppBundleProvider: @escaping @Sendable () -> Bool = {
       SystemNotificationDeliverer.isRunningInAppBundle
+    },
+    statusProvider: @escaping @Sendable () -> SMAppService.Status = {
+      SMAppService.mainApp.status
+    },
+    registerHandler: @escaping @Sendable () throws -> Void = {
+      try SMAppService.mainApp.register()
+    },
+    unregisterHandler: @escaping @Sendable () throws -> Void = {
+      try SMAppService.mainApp.unregister()
     }
   ) {
     self.isAppBundleProvider = isAppBundleProvider
+    self.statusProvider = statusProvider
+    self.registerHandler = registerHandler
+    self.unregisterHandler = unregisterHandler
   }
 
   var status: LaunchAtLoginStatus {
     guard isAppBundleProvider() else { return .unavailable }
-    return Self.mapStatus(SMAppService.mainApp.status)
+    return Self.mapStatus(statusProvider())
   }
 
   func setEnabled(_ enabled: Bool) throws -> LaunchAtLoginStatus {
     guard isAppBundleProvider() else { return .unavailable }
+    let currentStatus = Self.mapStatus(statusProvider())
     if enabled {
-      try SMAppService.mainApp.register()
+      if currentStatus == .enabled {
+        return currentStatus
+      }
+      try registerHandler()
     } else {
-      try SMAppService.mainApp.unregister()
+      if currentStatus == .disabled {
+        return currentStatus
+      }
+      try unregisterHandler()
     }
-    return Self.mapStatus(SMAppService.mainApp.status)
+    return Self.mapStatus(statusProvider())
   }
 
   func openSystemSettingsLoginItems() {

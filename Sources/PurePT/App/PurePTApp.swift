@@ -1,112 +1,6 @@
 import AppKit
 import SwiftUI
 
-@MainActor
-final class PurePTAppDelegate: NSObject, NSApplicationDelegate {
-  private static weak var boundAppState: AppState?
-  private static var boundLaunchConfig: AppLaunchConfiguration?
-
-  var onOpenURLs: (([URL]) -> Void)?
-  var onWillTerminate: (@MainActor () -> Void)?
-  private var isHeadlessBackgroundSession = false
-  private var receivedOpenURLs = false
-
-  static func bindAppState(_ appState: AppState, launchConfig: AppLaunchConfiguration) {
-    boundAppState = appState
-    boundLaunchConfig = launchConfig
-  }
-
-  func applicationDidFinishLaunching(_ notification: Notification) {
-    let launchConfig = Self.boundLaunchConfig ?? AppLaunchConfiguration.from()
-    if launchConfig.isSmokeTest {
-      NSApp.setActivationPolicy(.regular)
-      NSApp.appearance = nil
-      return
-    }
-
-    L10n.setLanguageMode(AppLanguageMode.loadPersisted(from: .standard))
-
-    let isAppBundle = Bundle.main.bundleURL.pathExtension == "app"
-    let launchIsDefault = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool
-    let activationPolicy = NSApp.activationPolicy()
-    let isAppActive = NSApp.isActive
-
-    if AppLaunchConfiguration.isHeadlessBackgroundLaunch(
-      isAppBundle: isAppBundle,
-      isSmokeTest: false,
-      activationPolicy: activationPolicy,
-      launchIsDefault: launchIsDefault,
-      isAppActive: isAppActive,
-      hasPendingOpenURLs: receivedOpenURLs
-    ) {
-      isHeadlessBackgroundSession = true
-      for window in NSApp.windows where window.canBecomeMain {
-        window.orderOut(nil)
-      }
-      return
-    }
-
-    if AppLaunchConfiguration.shouldSetRegularActivationPolicyOnLaunch(
-      isAppBundle: isAppBundle,
-      isSmokeTest: false,
-      activationPolicy: activationPolicy,
-      launchIsDefault: launchIsDefault,
-      isAppActive: isAppActive,
-      hasPendingOpenURLs: receivedOpenURLs
-    ) {
-      NSApp.setActivationPolicy(.regular)
-    }
-    NSApp.appearance = AppAppearanceMode.loadPersisted(from: .standard).nsAppearance
-    Self.boundAppState?.activateInteractiveSessionIfNeeded()
-  }
-
-  func application(_ application: NSApplication, open urls: [URL]) {
-    receivedOpenURLs = true
-    promoteToInteractiveGUIIfNeeded()
-    if let onOpenURLs {
-      onOpenURLs(urls)
-    } else if let appState = Self.boundAppState {
-      for url in urls {
-        appState.handleIncomingURL(url)
-      }
-    }
-  }
-
-  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
-  {
-    promoteToInteractiveGUIIfNeeded()
-    return true
-  }
-
-  func applicationDidBecomeActive(_ notification: Notification) {
-    promoteToInteractiveGUIIfNeeded()
-  }
-
-  func applicationWillTerminate(_ notification: Notification) {
-    onWillTerminate?()
-  }
-
-  func handleIncomingURL(_ url: URL, fallbackAppState: AppState? = nil) {
-    receivedOpenURLs = true
-    promoteToInteractiveGUIIfNeeded()
-    (Self.boundAppState ?? fallbackAppState)?.handleIncomingURL(url)
-  }
-
-  func promoteToInteractiveGUIIfNeeded() {
-    guard isHeadlessBackgroundSession else { return }
-    isHeadlessBackgroundSession = false
-    if NSApp.activationPolicy() != .regular {
-      NSApp.setActivationPolicy(.regular)
-    }
-    NSApp.appearance = AppAppearanceMode.loadPersisted(from: .standard).nsAppearance
-    Self.boundAppState?.activateInteractiveSessionIfNeeded()
-    for window in NSApp.windows where window.canBecomeMain {
-      window.makeKeyAndOrderFront(nil)
-    }
-    NSApp.activate(ignoringOtherApps: true)
-  }
-}
-
 @main
 struct PurePTApp: App {
   @NSApplicationDelegateAdaptor(PurePTAppDelegate.self) private var appDelegate
@@ -124,7 +18,7 @@ struct PurePTApp: App {
   }
 
   var body: some Scene {
-    WindowGroup("PurePT", id: "main") {
+    Window("PurePT", id: "main") {
       ContentView()
         .id(appState.languageMode)
         .environment(appState)
@@ -134,16 +28,7 @@ struct PurePTApp: App {
           if appState.isInteractiveSessionActive {
             appState.syncAppearance()
           }
-          appDelegate.onOpenURLs = { urls in
-            Task { @MainActor in
-              for url in urls {
-                appState.handleIncomingURL(url)
-              }
-            }
-          }
-          appDelegate.onWillTerminate = {
-            appState.resetDockTile()
-          }
+          configureAppDelegateHandlers()
         }
         .onOpenURL { url in
           appDelegate.handleIncomingURL(url, fallbackAppState: appState)
@@ -163,6 +48,7 @@ struct PurePTApp: App {
           appState.openAddTorrentSheet()
         }
         .keyboardShortcut("o", modifiers: .command)
+        .disabled(appState.isAnyModalSheetPresented)
       }
 
       CommandGroup(after: .textEditing) {
@@ -345,10 +231,12 @@ struct PurePTApp: App {
         Button("Report a Bug...") {
           appState.openFeedbackSheet(kind: .bugReport)
         }
+        .disabled(appState.isAnyModalSheetPresented && appState.feedbackSheetKind == nil)
 
         Button("Request a Feature...") {
           appState.openFeedbackSheet(kind: .featureRequest)
         }
+        .disabled(appState.isAnyModalSheetPresented && appState.feedbackSheetKind == nil)
 
         Divider()
 
@@ -396,7 +284,25 @@ struct PurePTApp: App {
         .id(appState.languageMode)
         .environment(appState)
         .environment(\.locale, appState.languageMode.effectiveLocale)
+        .onAppear {
+          configureAppDelegateHandlers()
+        }
     }
     .menuBarExtraStyle(.window)
+  }
+
+  @MainActor
+  private func configureAppDelegateHandlers() {
+    appDelegate.onOpenURLs = { urls in
+      appState.handleIncomingURLs(urls)
+    }
+    appDelegate.onWillTerminate = {
+      appState.resetDockTile()
+    }
+    appDelegate.onReopen = {
+      if !appState.isMainWindowOpen {
+        appState.requestMainWindowFocus()
+      }
+    }
   }
 }
