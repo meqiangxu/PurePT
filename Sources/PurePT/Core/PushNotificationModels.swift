@@ -1,0 +1,1285 @@
+import Foundation
+
+enum PushProviderKind: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+  case bark
+  case telegram
+  case ntfy
+  case pushover
+  case genericWebhook
+
+  var id: String { rawValue }
+
+  var displayName: String {
+    switch self {
+    case .bark:
+      return L10n.string("Bark")
+    case .telegram:
+      return L10n.string("Telegram Bot")
+    case .ntfy:
+      return L10n.string("ntfy")
+    case .pushover:
+      return L10n.string("Pushover")
+    case .genericWebhook:
+      return L10n.string("Generic Webhook")
+    }
+  }
+
+  var symbolName: String {
+    switch self {
+    case .bark:
+      return "bell.badge.fill"
+    case .telegram:
+      return "paperplane.fill"
+    case .ntfy:
+      return "antenna.radiowaves.left.and.right"
+    case .pushover:
+      return "iphone.radiowaves.left.and.right"
+    case .genericWebhook:
+      return "network"
+    }
+  }
+}
+
+enum BarkNotificationLevel: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+  case active
+  case timeSensitive
+  case passive
+
+  var id: String { rawValue }
+
+  var apiValue: String {
+    switch self {
+    case .active: return "active"
+    case .timeSensitive: return "timeSensitive"
+    case .passive: return "passive"
+    }
+  }
+
+  var displayName: String {
+    switch self {
+    case .active:
+      return L10n.string("Active (Bark Level)")
+    case .timeSensitive:
+      return L10n.string("Time Sensitive")
+    case .passive:
+      return L10n.string("Passive")
+    }
+  }
+}
+
+enum TelegramParseMode: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+  case html
+  case markdownV2
+
+  var id: String { rawValue }
+
+  var apiValue: String {
+    switch self {
+    case .html: return "HTML"
+    case .markdownV2: return "MarkdownV2"
+    }
+  }
+
+  var displayName: String {
+    switch self {
+    case .html: return "HTML"
+    case .markdownV2: return "MarkdownV2"
+    }
+  }
+}
+
+enum NtfyPriority: Int, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+  case min = 1
+  case low = 2
+  case `default` = 3
+  case high = 4
+  case urgent = 5
+
+  var id: Int { rawValue }
+
+  var headerValue: String { String(rawValue) }
+
+  var displayName: String {
+    switch self {
+    case .min:
+      return L10n.string("Min (1)")
+    case .low:
+      return L10n.string("Low (2)")
+    case .default:
+      return L10n.string("Default (3)")
+    case .high:
+      return L10n.string("High (4)")
+    case .urgent:
+      return L10n.string("Urgent (5)")
+    }
+  }
+}
+
+enum NtfyAuthMode: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+  case none
+  case bearer
+  case basic
+
+  var id: String { rawValue }
+
+  var displayName: String {
+    switch self {
+    case .none:
+      return L10n.string("None")
+    case .bearer:
+      return L10n.string("Bearer Token")
+    case .basic:
+      return L10n.string("Basic Auth")
+    }
+  }
+}
+
+enum PushoverPriority: Int, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+  case normal = 0
+  case high = 1
+
+  var id: Int { rawValue }
+
+  var displayName: String {
+    switch self {
+    case .normal:
+      return L10n.string("Normal (0)")
+    case .high:
+      return L10n.string("High (1)")
+    }
+  }
+}
+
+enum GenericWebhookPreset: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+  case standard
+  case wecom
+  case feishu
+  case dingtalk
+  case discord
+  case homeAssistant
+
+  var id: String { rawValue }
+
+  var displayName: String {
+    switch self {
+    case .standard:
+      return L10n.string("Standard JSON")
+    case .wecom:
+      return L10n.string("WeCom")
+    case .feishu:
+      return L10n.string("Feishu")
+    case .dingtalk:
+      return L10n.string("DingTalk")
+    case .discord:
+      return L10n.string("Discord")
+    case .homeAssistant:
+      return L10n.string("Home Assistant")
+    }
+  }
+
+  var defaultPayloadTemplate: String {
+    switch self {
+    case .standard:
+      return ""
+    case .wecom:
+      return """
+        {"msgtype":"markdown","markdown":{"content":"**{{title}}**\\n> {{subtitle}}\\n{{body}}"}}
+        """
+    case .feishu:
+      return """
+        {"msg_type":"text","content":{"text":"[{{server}}] {{title}}\\n{{subtitle}}\\n{{body}}"}}
+        """
+    case .dingtalk:
+      return """
+        {"msgtype":"text","text":{"content":"[{{server}}] {{title}}\\n{{subtitle}}\\n{{body}}"}}
+        """
+    case .discord:
+      return """
+        {"content":"**{{title}}** ({{server}})\\n{{subtitle}}\\n{{body}}"}
+        """
+    case .homeAssistant:
+      return """
+        {"event":"{{event}}","title":"{{title}}","subtitle":"{{subtitle}}",\
+        "message":"{{body}}","server":"{{server}}","severity":"{{severity}}"}
+        """
+    }
+  }
+}
+
+struct PushWebhookHeader: Codable, Equatable, Hashable, Identifiable, Sendable {
+  var id: UUID
+  var name: String
+  var value: String
+
+  init(id: UUID = UUID(), name: String = "", value: String = "") {
+    self.id = id
+    self.name = name
+    self.value = value
+  }
+}
+
+/// Non-secret metadata for a push/webhook channel persisted in UserDefaults.
+///
+/// All URLs, tokens, keys, topics, and custom headers live exclusively in Keychain.
+struct PushChannelConfig: Codable, Equatable, Hashable, Identifiable, Sendable {
+  var id: UUID
+  var name: String
+  var kind: PushProviderKind
+  var isEnabled: Bool
+
+  // Bark non-secret options
+  var barkSound: String
+  var barkGroup: String
+  var barkLevel: BarkNotificationLevel
+
+  // Telegram non-secret options
+  var telegramParseMode: TelegramParseMode
+  var telegramDisableNotification: Bool
+
+  // ntfy non-secret options
+  var ntfyPriority: NtfyPriority
+  var ntfyAuthMode: NtfyAuthMode
+  var ntfyTags: String
+
+  // Pushover non-secret options
+  var pushoverPriority: PushoverPriority
+
+  // Generic Webhook non-secret options
+  var webhookPreset: GenericWebhookPreset
+  var webhookPayloadTemplate: String
+
+  init(
+    id: UUID = UUID(),
+    name: String = "",
+    kind: PushProviderKind = .bark,
+    isEnabled: Bool = true,
+    barkSound: String = "",
+    barkGroup: String = "PurePT",
+    barkLevel: BarkNotificationLevel = .active,
+    telegramParseMode: TelegramParseMode = .html,
+    telegramDisableNotification: Bool = false,
+    ntfyPriority: NtfyPriority = .default,
+    ntfyAuthMode: NtfyAuthMode = .none,
+    ntfyTags: String = "",
+    pushoverPriority: PushoverPriority = .normal,
+    webhookPreset: GenericWebhookPreset = .standard,
+    webhookPayloadTemplate: String = ""
+  ) {
+    self.id = id
+    self.name = name
+    self.kind = kind
+    self.isEnabled = isEnabled
+    self.barkSound = barkSound
+    self.barkGroup = barkGroup
+    self.barkLevel = barkLevel
+    self.telegramParseMode = telegramParseMode
+    self.telegramDisableNotification = telegramDisableNotification
+    self.ntfyPriority = ntfyPriority
+    self.ntfyAuthMode = ntfyAuthMode
+    self.ntfyTags = ntfyTags
+    self.pushoverPriority = pushoverPriority
+    self.webhookPreset = webhookPreset
+    self.webhookPayloadTemplate = webhookPayloadTemplate
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id
+    case name
+    case kind
+    case isEnabled
+    case barkSound
+    case barkGroup
+    case barkLevel
+    case telegramParseMode
+    case telegramDisableNotification
+    case ntfyPriority
+    case ntfyAuthMode
+    case ntfyTags
+    case pushoverPriority
+    case webhookPreset
+    case webhookPayloadTemplate
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+    name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+    kind = try container.decodeIfPresent(PushProviderKind.self, forKey: .kind) ?? .bark
+    isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+    barkSound = try container.decodeIfPresent(String.self, forKey: .barkSound) ?? ""
+    barkGroup = try container.decodeIfPresent(String.self, forKey: .barkGroup) ?? "PurePT"
+    barkLevel =
+      try container.decodeIfPresent(BarkNotificationLevel.self, forKey: .barkLevel) ?? .active
+    telegramParseMode =
+      try container.decodeIfPresent(TelegramParseMode.self, forKey: .telegramParseMode) ?? .html
+    telegramDisableNotification =
+      try container.decodeIfPresent(Bool.self, forKey: .telegramDisableNotification) ?? false
+    ntfyPriority =
+      try container.decodeIfPresent(NtfyPriority.self, forKey: .ntfyPriority) ?? .default
+    ntfyAuthMode = try container.decodeIfPresent(NtfyAuthMode.self, forKey: .ntfyAuthMode) ?? .none
+    ntfyTags = try container.decodeIfPresent(String.self, forKey: .ntfyTags) ?? ""
+    pushoverPriority =
+      try container.decodeIfPresent(PushoverPriority.self, forKey: .pushoverPriority) ?? .normal
+    webhookPreset =
+      try container.decodeIfPresent(GenericWebhookPreset.self, forKey: .webhookPreset) ?? .standard
+    webhookPayloadTemplate =
+      try container.decodeIfPresent(String.self, forKey: .webhookPayloadTemplate) ?? ""
+  }
+}
+
+enum PushValidationError: LocalizedError, Equatable, Sendable {
+  case missingChannelName
+  case invalidURL(String)
+  case missingBarkDeviceKey
+  case invalidTelegramBotToken
+  case missingTelegramChatID
+  case invalidNtfyTopic
+  case missingNtfyAuthCredentials
+  case missingPushoverAppToken
+  case missingPushoverUserKey
+  case invalidWebhookTemplate
+
+  var errorDescription: String? {
+    switch self {
+    case .missingChannelName:
+      return L10n.string("Enter a channel name.")
+    case .invalidURL(let field):
+      return L10n.format("Enter a valid http:// or https:// URL for %@.", field)
+    case .missingBarkDeviceKey:
+      return L10n.string("Enter a Bark device key.")
+    case .invalidTelegramBotToken:
+      return L10n.string("Enter a valid Telegram bot token.")
+    case .missingTelegramChatID:
+      return L10n.string("Enter a Telegram chat ID.")
+    case .invalidNtfyTopic:
+      return L10n.string("Enter a valid ntfy topic without slashes.")
+    case .missingNtfyAuthCredentials:
+      return L10n.string("Enter authentication credentials for ntfy.")
+    case .missingPushoverAppToken:
+      return L10n.string("Enter a Pushover application API token.")
+    case .missingPushoverUserKey:
+      return L10n.string("Enter a Pushover user or group key.")
+    case .invalidWebhookTemplate:
+      return L10n.string("Webhook payload template must produce valid JSON.")
+    }
+  }
+}
+
+struct PushChannelSecrets: Codable, Equatable, Sendable, CustomStringConvertible,
+  CustomDebugStringConvertible
+{
+  var barkServerURL: String
+  var barkDeviceKey: String
+  var telegramBotToken: String
+  var telegramChatID: String
+  var ntfyServerURL: String
+  var ntfyTopic: String
+  var ntfyUsername: String
+  var ntfyPasswordOrToken: String
+  var pushoverAppToken: String
+  var pushoverUserKey: String
+  var webhookURL: String
+  var webhookCustomHeaders: [PushWebhookHeader]
+
+  init(
+    barkServerURL: String = "https://api.day.app",
+    barkDeviceKey: String = "",
+    telegramBotToken: String = "",
+    telegramChatID: String = "",
+    ntfyServerURL: String = "https://ntfy.sh",
+    ntfyTopic: String = "",
+    ntfyUsername: String = "",
+    ntfyPasswordOrToken: String = "",
+    pushoverAppToken: String = "",
+    pushoverUserKey: String = "",
+    webhookURL: String = "",
+    webhookCustomHeaders: [PushWebhookHeader] = []
+  ) {
+    self.barkServerURL = barkServerURL
+    self.barkDeviceKey = barkDeviceKey
+    self.telegramBotToken = telegramBotToken
+    self.telegramChatID = telegramChatID
+    self.ntfyServerURL = ntfyServerURL
+    self.ntfyTopic = ntfyTopic
+    self.ntfyUsername = ntfyUsername
+    self.ntfyPasswordOrToken = ntfyPasswordOrToken
+    self.pushoverAppToken = pushoverAppToken
+    self.pushoverUserKey = pushoverUserKey
+    self.webhookURL = webhookURL
+    self.webhookCustomHeaders = webhookCustomHeaders
+  }
+
+  var description: String { "[REDACTED]" }
+  var debugDescription: String { "[REDACTED]" }
+
+  var nonEmptySecretValues: [String] {
+    var values: [String] = [
+      barkServerURL,
+      barkDeviceKey,
+      telegramBotToken,
+      telegramChatID,
+      ntfyServerURL,
+      ntfyTopic,
+      ntfyUsername,
+      ntfyPasswordOrToken,
+      pushoverAppToken,
+      pushoverUserKey,
+      webhookURL,
+    ]
+    for header in webhookCustomHeaders {
+      values.append(header.value)
+    }
+    return
+      values
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+      .sorted { $0.count > $1.count }
+  }
+
+  func validate(
+    for kind: PushProviderKind,
+    ntfyAuthMode: NtfyAuthMode = .none
+  ) -> PushValidationError? {
+    switch kind {
+    case .bark:
+      if !Self.isValidHTTPURL(barkServerURL) {
+        return .invalidURL(L10n.string("Bark Server URL"))
+      }
+      if barkDeviceKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return .missingBarkDeviceKey
+      }
+      return nil
+
+    case .telegram:
+      let token = telegramBotToken.trimmingCharacters(in: .whitespacesAndNewlines)
+      let hasInvalidTokenChars =
+        token.isEmpty
+        || token.contains(where: { $0.isWhitespace || $0 == "/" || $0 == "?" || $0 == "#" })
+      if hasInvalidTokenChars {
+        return .invalidTelegramBotToken
+      }
+      if telegramChatID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return .missingTelegramChatID
+      }
+      return nil
+
+    case .ntfy:
+      if !Self.isValidHTTPURL(ntfyServerURL) {
+        return .invalidURL(L10n.string("ntfy Server URL"))
+      }
+      let topic = ntfyTopic.trimmingCharacters(in: .whitespacesAndNewlines)
+      if topic.isEmpty || topic.contains("/") || topic.contains("?") || topic.contains("#") {
+        return .invalidNtfyTopic
+      }
+      switch ntfyAuthMode {
+      case .none:
+        break
+      case .bearer:
+        if ntfyPasswordOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          return .missingNtfyAuthCredentials
+        }
+      case .basic:
+        let user = ntfyUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pass = ntfyPasswordOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if user.isEmpty || pass.isEmpty {
+          return .missingNtfyAuthCredentials
+        }
+      }
+      return nil
+
+    case .pushover:
+      if pushoverAppToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return .missingPushoverAppToken
+      }
+      if pushoverUserKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return .missingPushoverUserKey
+      }
+      return nil
+
+    case .genericWebhook:
+      if !Self.isValidHTTPURL(webhookURL) {
+        return .invalidURL(L10n.string("Webhook URL"))
+      }
+      return nil
+    }
+  }
+
+  static func isValidHTTPURL(_ raw: String) -> Bool {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard
+      let components = URLComponents(string: trimmed),
+      let scheme = components.scheme?.lowercased(),
+      scheme == "http" || scheme == "https",
+      let host = components.host,
+      !host.isEmpty
+    else {
+      return false
+    }
+    return true
+  }
+}
+
+enum PushEventType: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+  case downloadCompleted = "download_completed"
+  case persistentTrackerError = "persistent_tracker_error"
+  case portUnreachable = "port_unreachable"
+  case lowDiskSpace = "low_disk_space"
+  case hitAndRunSatisfied = "hr_satisfied"
+  case daemonDisconnected = "daemon_disconnected"
+
+  var id: String { rawValue }
+}
+
+enum PushEventSeverity: String, Codable, Equatable, Hashable, Sendable {
+  case info
+  case warning
+  case critical
+}
+
+struct PushEventTriggers: Codable, Equatable, Sendable {
+  var notifyOnDownloadCompleted: Bool
+  var notifyOnPersistentTrackerError: Bool
+  var trackerErrorGraceMinutes: Int
+  var notifyOnPortUnreachable: Bool
+  var notifyOnLowDiskSpace: Bool
+  var lowDiskSpaceThresholdGB: Double
+  var notifyOnHitAndRunSatisfied: Bool
+  var notifyOnDaemonDisconnected: Bool
+
+  init(
+    notifyOnDownloadCompleted: Bool = true,
+    notifyOnPersistentTrackerError: Bool = true,
+    trackerErrorGraceMinutes: Int = 5,
+    notifyOnPortUnreachable: Bool = true,
+    notifyOnLowDiskSpace: Bool = true,
+    lowDiskSpaceThresholdGB: Double = 20,
+    notifyOnHitAndRunSatisfied: Bool = true,
+    notifyOnDaemonDisconnected: Bool = true
+  ) {
+    self.notifyOnDownloadCompleted = notifyOnDownloadCompleted
+    self.notifyOnPersistentTrackerError = notifyOnPersistentTrackerError
+    self.trackerErrorGraceMinutes = min(max(trackerErrorGraceMinutes, 0), 120)
+    self.notifyOnPortUnreachable = notifyOnPortUnreachable
+    self.notifyOnLowDiskSpace = notifyOnLowDiskSpace
+    if lowDiskSpaceThresholdGB.isFinite {
+      self.lowDiskSpaceThresholdGB = min(max(lowDiskSpaceThresholdGB, 1), 10_000)
+    } else {
+      self.lowDiskSpaceThresholdGB = 20
+    }
+    self.notifyOnHitAndRunSatisfied = notifyOnHitAndRunSatisfied
+    self.notifyOnDaemonDisconnected = notifyOnDaemonDisconnected
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case notifyOnDownloadCompleted
+    case notifyOnPersistentTrackerError
+    case trackerErrorGraceMinutes
+    case notifyOnPortUnreachable
+    case notifyOnLowDiskSpace
+    case lowDiskSpaceThresholdGB
+    case notifyOnHitAndRunSatisfied
+    case notifyOnDaemonDisconnected
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let download =
+      try container.decodeIfPresent(Bool.self, forKey: .notifyOnDownloadCompleted) ?? true
+    let tracker =
+      try container.decodeIfPresent(Bool.self, forKey: .notifyOnPersistentTrackerError) ?? true
+    let grace = try container.decodeIfPresent(Int.self, forKey: .trackerErrorGraceMinutes) ?? 5
+    let port = try container.decodeIfPresent(Bool.self, forKey: .notifyOnPortUnreachable) ?? true
+    let disk = try container.decodeIfPresent(Bool.self, forKey: .notifyOnLowDiskSpace) ?? true
+    let diskGB = try container.decodeIfPresent(Double.self, forKey: .lowDiskSpaceThresholdGB) ?? 20
+    let hr = try container.decodeIfPresent(Bool.self, forKey: .notifyOnHitAndRunSatisfied) ?? true
+    let disconnect =
+      try container.decodeIfPresent(Bool.self, forKey: .notifyOnDaemonDisconnected) ?? true
+    self.init(
+      notifyOnDownloadCompleted: download,
+      notifyOnPersistentTrackerError: tracker,
+      trackerErrorGraceMinutes: grace,
+      notifyOnPortUnreachable: port,
+      notifyOnLowDiskSpace: disk,
+      lowDiskSpaceThresholdGB: diskGB,
+      notifyOnHitAndRunSatisfied: hr,
+      notifyOnDaemonDisconnected: disconnect
+    )
+  }
+}
+
+struct PushNotificationSettings: Codable, Equatable, Sendable {
+  var isEnabled: Bool
+  var channels: [PushChannelConfig]
+  var triggers: PushEventTriggers
+  var cooldownMinutes: Int
+
+  init(
+    isEnabled: Bool = false,
+    channels: [PushChannelConfig] = [],
+    triggers: PushEventTriggers = PushEventTriggers(),
+    cooldownMinutes: Int = 15
+  ) {
+    self.isEnabled = isEnabled
+    self.channels = channels
+    self.triggers = triggers
+    self.cooldownMinutes = min(max(cooldownMinutes, 0), 1_440)
+  }
+
+  var hasActiveDeliveryTarget: Bool {
+    isEnabled && channels.contains(where: \.isEnabled)
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case isEnabled
+    case channels
+    case triggers
+    case cooldownMinutes
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+    let channels = try container.decodeIfPresent([PushChannelConfig].self, forKey: .channels) ?? []
+    let triggers =
+      try container.decodeIfPresent(PushEventTriggers.self, forKey: .triggers)
+      ?? PushEventTriggers()
+    let cooldown = try container.decodeIfPresent(Int.self, forKey: .cooldownMinutes) ?? 15
+    self.init(
+      isEnabled: isEnabled,
+      channels: channels,
+      triggers: triggers,
+      cooldownMinutes: cooldown
+    )
+  }
+}
+
+struct PushNotificationEvent: Equatable, Hashable, Sendable {
+  let id: UUID
+  let eventType: PushEventType
+  let severity: PushEventSeverity
+  let serverID: UUID
+  let serverName: String
+  let torrentHash: String
+  let torrentName: String
+  let trackerHost: String
+  let title: String
+  let subtitle: String
+  let body: String
+  let timestamp: Date
+
+  init(
+    id: UUID = UUID(),
+    eventType: PushEventType,
+    severity: PushEventSeverity,
+    serverID: UUID,
+    serverName: String,
+    torrentHash: String = "",
+    torrentName: String = "",
+    trackerHost: String = "",
+    title: String,
+    subtitle: String,
+    body: String,
+    timestamp: Date = Date()
+  ) {
+    self.id = id
+    self.eventType = eventType
+    self.severity = severity
+    self.serverID = serverID
+    self.serverName = serverName
+    self.torrentHash = torrentHash
+    self.torrentName = torrentName
+    self.trackerHost = trackerHost
+    self.title = title
+    self.subtitle = subtitle
+    self.body = body
+    self.timestamp = timestamp
+  }
+}
+
+/// Compile-time redaction gate: push adapters only accept `RedactedPushEvent`.
+struct RedactedPushEvent: Equatable, Hashable, Sendable {
+  let id: UUID
+  let eventType: PushEventType
+  let severity: PushEventSeverity
+  let serverID: UUID
+  let serverName: String
+  let torrentHash: String
+  let torrentName: String
+  let trackerHost: String
+  let title: String
+  let subtitle: String
+  let body: String
+  let timestamp: Date
+
+  init(sanitizing raw: PushNotificationEvent) {
+    self.id = raw.id
+    self.eventType = raw.eventType
+    self.severity = raw.severity
+    self.serverID = raw.serverID
+    self.serverName = NotificationEventTracker.redactSensitiveText(raw.serverName)
+    self.torrentHash = raw.torrentHash
+    self.torrentName = NotificationEventTracker.redactSensitiveText(raw.torrentName)
+    self.trackerHost = NotificationEventTracker.redactSensitiveText(raw.trackerHost)
+    self.title = NotificationEventTracker.redactSensitiveText(raw.title)
+    self.subtitle = NotificationEventTracker.redactSensitiveText(raw.subtitle)
+    self.body = NotificationEventTracker.redactSensitiveText(raw.body)
+    self.timestamp = raw.timestamp
+  }
+}
+
+struct PushCooldownKey: Hashable, Sendable {
+  let serverID: UUID
+  let torrentHash: String
+  let eventType: PushEventType
+}
+
+struct PushNotificationEventTracker: Equatable, Sendable {
+  private struct TrackedTorrentState: Equatable, Sendable {
+    let isCompleted: Bool
+    let wasVerifying: Bool
+    let hasTrackerError: Bool
+    let hitAndRunStatus: HitAndRunStatus
+  }
+
+  private struct ActiveTrackerErrorEpisode: Equatable, Sendable {
+    let firstSeenAt: Date
+    let torrentHash: String
+    let torrentName: String
+    let trackerHost: String
+    let errorMessage: String
+    var hasEmitted: Bool
+  }
+
+  private static let maxCooldownEntries = 1_000
+
+  private var hasTorrentBaseline: Bool = false
+  private var previousTorrentsByKey: [String: TrackedTorrentState] = [:]
+  private var identityKeyByTorrentID: [Int: String] = [:]
+  private var activeTrackerErrorsByKey: [String: ActiveTrackerErrorEpisode] = [:]
+  private var hasBeenConnected: Bool = false
+  private var didNotifyCurrentDisconnect: Bool = false
+  private var lastPortClosedNotified: Bool = false
+  private var activeLowDiskPaths: Set<String> = []
+  private var lastEmittedAt: [PushCooldownKey: Date] = [:]
+
+  var hasBaseline: Bool {
+    hasTorrentBaseline
+  }
+
+  mutating func resetActiveServerBaseline() {
+    hasTorrentBaseline = false
+    previousTorrentsByKey = [:]
+    identityKeyByTorrentID = [:]
+    activeTrackerErrorsByKey = [:]
+    hasBeenConnected = false
+    didNotifyCurrentDisconnect = false
+    lastPortClosedNotified = false
+    activeLowDiskPaths = []
+  }
+
+  mutating func rebaselineHitAndRunStatuses(
+    _ torrents: [Torrent],
+    policy: HitAndRunPolicy
+  ) {
+    for torrent in torrents {
+      let key = torrent.stableIdentityKey
+      guard let existing = previousTorrentsByKey[key] else { continue }
+      let updatedStatus = policy.evaluate(for: torrent).status
+      previousTorrentsByKey[key] = TrackedTorrentState(
+        isCompleted: existing.isCompleted,
+        wasVerifying: existing.wasVerifying,
+        hasTrackerError: existing.hasTrackerError,
+        hitAndRunStatus: updatedStatus
+      )
+    }
+  }
+
+  mutating func removeTorrents(_ torrents: [Torrent]) {
+    for torrent in torrents {
+      let key = torrent.stableIdentityKey
+      previousTorrentsByKey.removeValue(forKey: key)
+      activeTrackerErrorsByKey.removeValue(forKey: key)
+      if let mappedKey = identityKeyByTorrentID[torrent.id], mappedKey == key {
+        identityKeyByTorrentID.removeValue(forKey: torrent.id)
+      }
+    }
+  }
+
+  mutating func recordConnected() {
+    hasBeenConnected = true
+    didNotifyCurrentDisconnect = false
+  }
+
+  mutating func recordDisconnected(
+    serverID: UUID,
+    profileName: String,
+    address: String,
+    errorMessage: String,
+    settings: PushNotificationSettings,
+    now: Date = Date()
+  ) -> PushNotificationEvent? {
+    guard hasBeenConnected, !didNotifyCurrentDisconnect else {
+      return nil
+    }
+    didNotifyCurrentDisconnect = true
+
+    guard settings.hasActiveDeliveryTarget, settings.triggers.notifyOnDaemonDisconnected else {
+      return nil
+    }
+    let key = PushCooldownKey(
+      serverID: serverID,
+      torrentHash: "__daemon__",
+      eventType: .daemonDisconnected
+    )
+    guard shouldEmit(key: key, settings: settings, now: now) else {
+      return nil
+    }
+
+    let sanitizedBody = NotificationEventTracker.redactSensitiveText(
+      errorMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+    )
+    let body =
+      sanitizedBody.isEmpty
+      ? L10n.format("Lost connection to %@.", address)
+      : sanitizedBody
+    return PushNotificationEvent(
+      eventType: .daemonDisconnected,
+      severity: .critical,
+      serverID: serverID,
+      serverName: profileName,
+      torrentHash: "__daemon__",
+      title: L10n.string("Daemon Disconnected"),
+      subtitle: "\(profileName) (\(address))",
+      body: body,
+      timestamp: now
+    )
+  }
+
+  mutating func processTorrentSnapshot(
+    _ torrents: [Torrent],
+    serverID: UUID,
+    profileName: String,
+    hitAndRunPolicy: HitAndRunPolicy,
+    settings: PushNotificationSettings,
+    now: Date = Date()
+  ) -> [PushNotificationEvent] {
+    var nextStates: [String: TrackedTorrentState] = [:]
+    nextStates.reserveCapacity(torrents.count)
+    var nextIdentityKeysByID: [Int: String] = [:]
+    nextIdentityKeysByID.reserveCapacity(torrents.count)
+    var seenKeys: Set<String> = []
+    seenKeys.reserveCapacity(torrents.count)
+
+    var events: [PushNotificationEvent] = []
+
+    for torrent in torrents {
+      let key = torrent.stableIdentityKey
+      seenKeys.insert(key)
+      let currentState = TrackedTorrentState(
+        isCompleted: torrent.isCompleted,
+        wasVerifying: torrent.status == .check || torrent.status == .checkWait,
+        hasTrackerError: torrent.hasTrackerAnnounceError,
+        hitAndRunStatus: hitAndRunPolicy.evaluate(for: torrent).status
+      )
+      nextStates[key] = currentState
+      nextIdentityKeysByID[torrent.id] = key
+
+      updateTrackerErrorEpisode(
+        for: torrent, key: key, hasError: currentState.hasTrackerError, now: now)
+
+      guard hasTorrentBaseline else { continue }
+      let previous = previousTorrentsByKey[key]
+      evaluateImmediateTransitions(
+        for: torrent,
+        previous: previous,
+        current: currentState,
+        serverID: serverID,
+        profileName: profileName,
+        settings: settings,
+        now: now,
+        into: &events
+      )
+    }
+
+    for key in Array(activeTrackerErrorsByKey.keys) where !seenKeys.contains(key) {
+      activeTrackerErrorsByKey.removeValue(forKey: key)
+    }
+
+    previousTorrentsByKey = nextStates
+    identityKeyByTorrentID = nextIdentityKeysByID
+    hasTorrentBaseline = true
+
+    if hasTorrentBaseline {
+      events.append(
+        contentsOf: evaluatePendingPersistentTrackerErrors(
+          serverID: serverID,
+          profileName: profileName,
+          settings: settings,
+          now: now
+        )
+      )
+    }
+
+    return events
+  }
+
+  mutating func processTorrentDelta(
+    updated: [Torrent],
+    removedIDs: [Int],
+    serverID: UUID,
+    profileName: String,
+    hitAndRunPolicy: HitAndRunPolicy,
+    settings: PushNotificationSettings,
+    now: Date = Date()
+  ) -> [PushNotificationEvent] {
+    for id in removedIDs {
+      if let key = identityKeyByTorrentID.removeValue(forKey: id) {
+        previousTorrentsByKey.removeValue(forKey: key)
+        activeTrackerErrorsByKey.removeValue(forKey: key)
+      }
+    }
+
+    var events: [PushNotificationEvent] = []
+
+    for torrent in updated {
+      let key = torrent.stableIdentityKey
+      let currentState = TrackedTorrentState(
+        isCompleted: torrent.isCompleted,
+        wasVerifying: torrent.status == .check || torrent.status == .checkWait,
+        hasTrackerError: torrent.hasTrackerAnnounceError,
+        hitAndRunStatus: hitAndRunPolicy.evaluate(for: torrent).status
+      )
+      let previous = previousTorrentsByKey[key]
+      previousTorrentsByKey[key] = currentState
+      identityKeyByTorrentID[torrent.id] = key
+
+      updateTrackerErrorEpisode(
+        for: torrent, key: key, hasError: currentState.hasTrackerError, now: now)
+
+      guard hasTorrentBaseline else { continue }
+      evaluateImmediateTransitions(
+        for: torrent,
+        previous: previous,
+        current: currentState,
+        serverID: serverID,
+        profileName: profileName,
+        settings: settings,
+        now: now,
+        into: &events
+      )
+    }
+
+    if hasTorrentBaseline {
+      events.append(
+        contentsOf: evaluatePendingPersistentTrackerErrors(
+          serverID: serverID,
+          profileName: profileName,
+          settings: settings,
+          now: now
+        )
+      )
+    }
+
+    return events
+  }
+
+  mutating func evaluatePendingPersistentTrackerErrors(
+    serverID: UUID,
+    profileName: String,
+    settings: PushNotificationSettings,
+    now: Date = Date()
+  ) -> [PushNotificationEvent] {
+    guard
+      hasTorrentBaseline,
+      settings.hasActiveDeliveryTarget,
+      settings.triggers.notifyOnPersistentTrackerError
+    else {
+      return []
+    }
+
+    let graceInterval = TimeInterval(max(0, settings.triggers.trackerErrorGraceMinutes) * 60)
+    var events: [PushNotificationEvent] = []
+
+    for key in activeTrackerErrorsByKey.keys.sorted() {
+      guard var episode = activeTrackerErrorsByKey[key], !episode.hasEmitted else { continue }
+      guard now.timeIntervalSince(episode.firstSeenAt) >= graceInterval else { continue }
+
+      episode.hasEmitted = true
+      activeTrackerErrorsByKey[key] = episode
+
+      let cooldownKey = PushCooldownKey(
+        serverID: serverID,
+        torrentHash: episode.torrentHash,
+        eventType: .persistentTrackerError
+      )
+      guard shouldEmit(key: cooldownKey, settings: settings, now: now) else { continue }
+
+      let subtitle = episode.trackerHost.isEmpty ? profileName : episode.trackerHost
+      events.append(
+        PushNotificationEvent(
+          eventType: .persistentTrackerError,
+          severity: .warning,
+          serverID: serverID,
+          serverName: profileName,
+          torrentHash: episode.torrentHash,
+          torrentName: episode.torrentName,
+          trackerHost: episode.trackerHost,
+          title: L10n.string("Persistent Tracker Error"),
+          subtitle: subtitle,
+          body: "\(episode.torrentName): \(episode.errorMessage)",
+          timestamp: now
+        )
+      )
+    }
+
+    return events
+  }
+
+  mutating func recordPortReachability(
+    _ reachability: PortReachability,
+    peerPort: Int?,
+    serverID: UUID,
+    profileName: String,
+    settings: PushNotificationSettings,
+    now: Date = Date()
+  ) -> PushNotificationEvent? {
+    switch reachability {
+    case .open:
+      lastPortClosedNotified = false
+      return nil
+    case .closed:
+      guard !lastPortClosedNotified else { return nil }
+      lastPortClosedNotified = true
+
+      guard settings.hasActiveDeliveryTarget, settings.triggers.notifyOnPortUnreachable else {
+        return nil
+      }
+      let key = PushCooldownKey(
+        serverID: serverID,
+        torrentHash: "__port__",
+        eventType: .portUnreachable
+      )
+      guard shouldEmit(key: key, settings: settings, now: now) else {
+        return nil
+      }
+
+      let body: String
+      if let peerPort, peerPort > 0 {
+        body = L10n.format("Peer listening port %lld is not reachable from peers.", Int64(peerPort))
+      } else {
+        body = L10n.string("Peer listening port is not reachable from peers.")
+      }
+      return PushNotificationEvent(
+        eventType: .portUnreachable,
+        severity: .warning,
+        serverID: serverID,
+        serverName: profileName,
+        torrentHash: "__port__",
+        title: L10n.string("Port Unreachable"),
+        subtitle: profileName,
+        body: body,
+        timestamp: now
+      )
+    case .unknown, .testing, .failed:
+      return nil
+    }
+  }
+
+  mutating func recordDiskFreeSpace(
+    _ freeSpace: FreeSpaceResult,
+    serverID: UUID,
+    profileName: String,
+    settings: PushNotificationSettings,
+    now: Date = Date()
+  ) -> PushNotificationEvent? {
+    let thresholdGB = settings.triggers.lowDiskSpaceThresholdGB
+    let effectiveThresholdGB =
+      thresholdGB.isFinite && thresholdGB > 0 ? min(max(thresholdGB, 1), 10_000) : 20
+    let thresholdBytes = Int64(effectiveThresholdGB * 1_073_741_824.0)
+    let pathKey = freeSpace.path.isEmpty ? "__default__" : freeSpace.path
+
+    if freeSpace.sizeBytes >= thresholdBytes {
+      activeLowDiskPaths.remove(pathKey)
+      return nil
+    }
+
+    guard !activeLowDiskPaths.contains(pathKey) else {
+      return nil
+    }
+    activeLowDiskPaths.insert(pathKey)
+
+    guard settings.hasActiveDeliveryTarget, settings.triggers.notifyOnLowDiskSpace else {
+      return nil
+    }
+    let key = PushCooldownKey(
+      serverID: serverID,
+      torrentHash: "__disk__:\(pathKey)",
+      eventType: .lowDiskSpace
+    )
+    guard shouldEmit(key: key, settings: settings, now: now) else {
+      return nil
+    }
+
+    let availableText = Formatters.bytes(max(0, freeSpace.sizeBytes))
+    let thresholdText = Formatters.bytes(thresholdBytes)
+    let rawComponent = URL(fileURLWithPath: pathKey).lastPathComponent
+    let displayLocation = rawComponent.isEmpty ? "/" : rawComponent
+    return PushNotificationEvent(
+      eventType: .lowDiskSpace,
+      severity: .critical,
+      serverID: serverID,
+      serverName: profileName,
+      torrentHash: "__disk__",
+      title: L10n.string("Low Disk Space"),
+      subtitle: profileName,
+      body: L10n.format(
+        "Available space %@ is below threshold %@ (%@).",
+        availableText,
+        thresholdText,
+        displayLocation
+      ),
+      timestamp: now
+    )
+  }
+
+  private mutating func updateTrackerErrorEpisode(
+    for torrent: Torrent,
+    key: String,
+    hasError: Bool,
+    now: Date
+  ) {
+    guard hasError, let errorMessage = NotificationEventTracker.trackerErrorMessage(for: torrent)
+    else {
+      activeTrackerErrorsByKey.removeValue(forKey: key)
+      return
+    }
+    if let existing = activeTrackerErrorsByKey[key] {
+      activeTrackerErrorsByKey[key] = ActiveTrackerErrorEpisode(
+        firstSeenAt: existing.firstSeenAt,
+        torrentHash: torrent.stableIdentityKey,
+        torrentName: torrent.name,
+        trackerHost: torrent.primaryTrackerHost ?? "",
+        errorMessage: errorMessage,
+        hasEmitted: existing.hasEmitted
+      )
+    } else {
+      activeTrackerErrorsByKey[key] = ActiveTrackerErrorEpisode(
+        firstSeenAt: now,
+        torrentHash: torrent.stableIdentityKey,
+        torrentName: torrent.name,
+        trackerHost: torrent.primaryTrackerHost ?? "",
+        errorMessage: errorMessage,
+        hasEmitted: false
+      )
+    }
+  }
+
+  private mutating func evaluateImmediateTransitions(
+    for torrent: Torrent,
+    previous: TrackedTorrentState?,
+    current: TrackedTorrentState,
+    serverID: UUID,
+    profileName: String,
+    settings: PushNotificationSettings,
+    now: Date,
+    into events: inout [PushNotificationEvent]
+  ) {
+    guard settings.hasActiveDeliveryTarget else { return }
+
+    if settings.triggers.notifyOnDownloadCompleted,
+      current.isCompleted,
+      !current.wasVerifying,
+      torrent.downloadedEver > 0
+    {
+      let transitionedFromIncomplete: Bool
+      if let previous {
+        transitionedFromIncomplete = !previous.isCompleted && !previous.wasVerifying
+      } else {
+        transitionedFromIncomplete = true
+      }
+      if transitionedFromIncomplete {
+        let key = PushCooldownKey(
+          serverID: serverID,
+          torrentHash: torrent.stableIdentityKey,
+          eventType: .downloadCompleted
+        )
+        if shouldEmit(key: key, settings: settings, now: now) {
+          let sizeLabel =
+            torrent.effectiveTotalBytes > 0
+            ? " (\(Formatters.bytes(torrent.effectiveTotalBytes)))" : ""
+          events.append(
+            PushNotificationEvent(
+              eventType: .downloadCompleted,
+              severity: .info,
+              serverID: serverID,
+              serverName: profileName,
+              torrentHash: torrent.stableIdentityKey,
+              torrentName: torrent.name,
+              trackerHost: torrent.primaryTrackerHost ?? "",
+              title: L10n.string("Download Completed"),
+              subtitle: profileName,
+              body: "\(torrent.name)\(sizeLabel)",
+              timestamp: now
+            )
+          )
+        }
+      }
+    }
+
+    if settings.triggers.notifyOnHitAndRunSatisfied,
+      current.hitAndRunStatus == .satisfied,
+      let previous,
+      previous.hitAndRunStatus == .protected
+    {
+      let key = PushCooldownKey(
+        serverID: serverID,
+        torrentHash: torrent.stableIdentityKey,
+        eventType: .hitAndRunSatisfied
+      )
+      if shouldEmit(key: key, settings: settings, now: now) {
+        events.append(
+          PushNotificationEvent(
+            eventType: .hitAndRunSatisfied,
+            severity: .info,
+            serverID: serverID,
+            serverName: profileName,
+            torrentHash: torrent.stableIdentityKey,
+            torrentName: torrent.name,
+            trackerHost: torrent.primaryTrackerHost ?? "",
+            title: L10n.string("H&R Requirement Satisfied"),
+            subtitle: profileName,
+            body: L10n.format("%@ has met its H&R seeding requirement.", torrent.name),
+            timestamp: now
+          )
+        )
+      }
+    }
+  }
+
+  private mutating func shouldEmit(
+    key: PushCooldownKey,
+    settings: PushNotificationSettings,
+    now: Date
+  ) -> Bool {
+    let cooldownSeconds = TimeInterval(max(0, settings.cooldownMinutes) * 60)
+    if cooldownSeconds > 0, let previous = lastEmittedAt[key] {
+      if now.timeIntervalSince(previous) < cooldownSeconds {
+        return false
+      }
+    }
+    lastEmittedAt[key] = now
+    if lastEmittedAt.count > Self.maxCooldownEntries {
+      pruneOldestCooldownEntries()
+    }
+    return true
+  }
+
+  private mutating func pruneOldestCooldownEntries() {
+    let excess = lastEmittedAt.count - Self.maxCooldownEntries
+    guard excess > 0 else { return }
+    let sortedKeys = lastEmittedAt.sorted { $0.value < $1.value }.prefix(excess).map(\.key)
+    for key in sortedKeys {
+      lastEmittedAt.removeValue(forKey: key)
+    }
+  }
+}
