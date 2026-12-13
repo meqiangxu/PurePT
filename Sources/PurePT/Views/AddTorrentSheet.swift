@@ -89,6 +89,12 @@ struct AddTorrentSheet: View {
   @State private var errorMessage: String?
   @State private var freeSpaceState: FreeSpaceProbeState = .idle
   @State private var hasCompletedInitialSpaceProbe: Bool = false
+  @State private var selectedCrossSeedCandidateIndex: Int = 0
+
+  private var crossSeedCandidates: [CrossSeedCandidate] {
+    guard mode == .torrentFile, let meta = parsedMetadata else { return [] }
+    return CrossSeedMatcher.findCandidates(for: meta, in: appState.torrents)
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
@@ -118,6 +124,9 @@ struct AddTorrentSheet: View {
       // Source content
       if mode == .torrentFile {
         torrentFileSection
+        if !crossSeedCandidates.isEmpty {
+          crossSeedMatchBanner
+        }
       } else {
         magnetSection
       }
@@ -899,6 +908,94 @@ struct AddTorrentSheet: View {
     return L10n.format("%@ available on %@", Formatters.bytes(space.sizeBytes), space.path)
   }
 
+  @ViewBuilder
+  private var crossSeedMatchBanner: some View {
+    let candidates = crossSeedCandidates
+    if !candidates.isEmpty {
+      let safeIndex = min(max(0, selectedCrossSeedCandidateIndex), candidates.count - 1)
+      let candidate = candidates[safeIndex]
+      let hostText = candidate.primaryTrackerHost ?? L10n.string("Unknown")
+      let statusText =
+        candidate.isCompleted
+        ? L10n.string("Seeding / Complete")
+        : L10n.format("%.0f%% complete", candidate.percentDone * 100)
+
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
+          Image(systemName: "arrow.triangle.branch")
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(Color.accentColor)
+
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Possible Cross-Seed Match")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(Color.accentColor)
+            Text(L10n.format("Matches existing torrent (%@ · %@)", hostText, statusText))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+        }
+
+        if candidates.count > 1 {
+          Picker(
+            "Matching Folder",
+            selection: Binding(
+              get: { min(max(0, selectedCrossSeedCandidateIndex), candidates.count - 1) },
+              set: { selectedCrossSeedCandidateIndex = $0 }
+            )
+          ) {
+            ForEach(Array(candidates.enumerated()), id: \.offset) { index, item in
+              let itemHost = item.primaryTrackerHost ?? L10n.string("Unknown")
+              Text("\(itemHost) — \(item.downloadDir)")
+                .tag(index)
+            }
+          }
+          .pickerStyle(.menu)
+          .font(.caption)
+        }
+
+        Text(candidate.downloadDir)
+          .font(.system(size: 11.5, design: .monospaced))
+          .foregroundStyle(.secondary)
+          .lineLimit(2)
+          .textSelection(.enabled)
+
+        HStack(spacing: 8) {
+          Spacer()
+          Button("Use Folder") {
+            downloadDir = candidate.downloadDir
+            startPaused = true
+            errorMessage = nil
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+
+          Button("Use Existing Folder & Add Paused") {
+            let chosenDir = candidate.downloadDir
+            downloadDir = chosenDir
+            startPaused = true
+            Task {
+              await submit(downloadDirOverride: chosenDir, pausedOverride: true)
+            }
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+          .disabled(!canSubmit || isSubmitting || isParsingTorrentFile)
+        }
+      }
+      .padding(10)
+      .background(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(Color.accentColor.opacity(0.08))
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.75)
+      )
+    }
+  }
+
   private func queryFreeSpace(for key: FreeSpaceQueryKey) async {
     guard key.isConnected, !key.path.isEmpty else {
       freeSpaceState = .idle
@@ -997,6 +1094,7 @@ struct AddTorrentSheet: View {
         let bundle = try await ParsedTorrentFileLoader.load(url: url)
         guard !Task.isCancelled, generation == torrentParseGeneration else { return }
         parsedMetadata = bundle.metadata
+        selectedCrossSeedCandidateIndex = 0
         sourceCameFromWatchFolder = fromWatchFolder
         selectedFileIndices = bundle.selectedFileIndices
         fileSizesByIndex = bundle.fileSizesByIndex
@@ -1009,6 +1107,7 @@ struct AddTorrentSheet: View {
       } catch {
         guard !Task.isCancelled, generation == torrentParseGeneration else { return }
         parsedMetadata = nil
+        selectedCrossSeedCandidateIndex = 0
         sourceCameFromWatchFolder = false
         selectedFileIndices = []
         fileSizesByIndex = [:]
@@ -1023,12 +1122,18 @@ struct AddTorrentSheet: View {
     }
   }
 
-  private func submit() async {
+  private func submit(
+    downloadDirOverride: String? = nil,
+    pausedOverride: Bool? = nil
+  ) async {
+    guard !isSubmitting else { return }
     errorMessage = nil
     isSubmitting = true
     defer { isSubmitting = false }
 
-    let targetDir = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    let targetDir = (downloadDirOverride ?? downloadDir)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let effectivePaused = pausedOverride ?? startPaused
     let dirArg = targetDir.isEmpty ? nil : targetDir
     let parsedLabels = appState.supportsLabels ? TorrentLabelUtility.parseInput(labelsInput) : []
 
@@ -1039,7 +1144,7 @@ struct AddTorrentSheet: View {
         _ = try await appState.addTorrent(
           metainfoBase64: meta.metainfoBase64,
           downloadDir: dirArg,
-          paused: startPaused,
+          paused: effectivePaused,
           labels: parsedLabels,
           filesUnwanted: unwantedFileIndices
         )
@@ -1053,7 +1158,7 @@ struct AddTorrentSheet: View {
         _ = try await appState.addTorrent(
           filenameOrMagnet: input,
           downloadDir: dirArg,
-          paused: startPaused,
+          paused: effectivePaused,
           labels: parsedLabels
         )
       }

@@ -319,6 +319,34 @@ struct ContentView: View {
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(
+      item: $state.trackerEditorRequest,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) { request in
+      TrackerEditorSheet(request: request)
+        .id(request.id)
+        .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
+    .sheet(
+      isPresented: $state.isBatchTrackerReplaceSheetPresented,
+      onDismiss: {
+        appState.batchTrackerReplaceTargetIDs = []
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) {
+      BatchTrackerReplaceSheet()
+        .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
+    .sheet(
       isPresented: $state.isUpdateSheetPresented,
       onDismiss: {
         Task { @MainActor in
