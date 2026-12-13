@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct TorrentParsedFile: Identifiable, Hashable, Sendable {
@@ -27,6 +28,48 @@ struct TorrentFileMetadata: Hashable, Sendable {
   let isPrivate: Bool
   let torrentFileBytes: Int64
   let metainfoBase64: String
+  let pieceLength: Int64?
+  let pieceCount: Int
+  let source: String?
+  let comment: String?
+  let createdBy: String?
+  let infoHash: String?
+
+  init(
+    sourceURL: URL?,
+    name: String,
+    totalSize: Int64,
+    fileCount: Int,
+    files: [TorrentParsedFile],
+    announceURL: String?,
+    trackerHost: String?,
+    isPrivate: Bool,
+    torrentFileBytes: Int64,
+    metainfoBase64: String,
+    pieceLength: Int64? = nil,
+    pieceCount: Int = 0,
+    source: String? = nil,
+    comment: String? = nil,
+    createdBy: String? = nil,
+    infoHash: String? = nil
+  ) {
+    self.sourceURL = sourceURL
+    self.name = name
+    self.totalSize = totalSize
+    self.fileCount = fileCount
+    self.files = files
+    self.announceURL = announceURL
+    self.trackerHost = trackerHost
+    self.isPrivate = isPrivate
+    self.torrentFileBytes = torrentFileBytes
+    self.metainfoBase64 = metainfoBase64
+    self.pieceLength = pieceLength
+    self.pieceCount = pieceCount
+    self.source = source
+    self.comment = comment
+    self.createdBy = createdBy
+    self.infoHash = infoHash
+  }
 }
 
 enum TorrentFileParser {
@@ -122,6 +165,23 @@ enum TorrentFileParser {
       ?? fallbackName
 
     let isPrivate = (info["private"]?.intValue ?? 0) == 1
+    let pieceLength = info["piece length"]?.intValue
+    let pieceCount: Int
+    if case .bytes(let piecesData) = info["pieces"] {
+      pieceCount = piecesData.count / 20
+    } else {
+      pieceCount = 0
+    }
+    let source = nonEmptyString(info["source"]?.stringValue)
+    let comment = nonEmptyString(root["comment"]?.stringValue)
+    let createdBy = nonEmptyString(root["created by"]?.stringValue)
+    let infoHash: String?
+    if let infoRange = parser.infoRawRange {
+      let digest = Insecure.SHA1.hash(data: data[infoRange])
+      infoHash = digest.map { String(format: "%02x", $0) }.joined()
+    } else {
+      infoHash = nil
+    }
 
     let totalSize: Int64
     let parsedFiles: [TorrentParsedFile]
@@ -163,7 +223,13 @@ enum TorrentFileParser {
       trackerHost: trackerHost,
       isPrivate: isPrivate,
       torrentFileBytes: Int64(data.count),
-      metainfoBase64: data.base64EncodedString()
+      metainfoBase64: data.base64EncodedString(),
+      pieceLength: pieceLength,
+      pieceCount: pieceCount,
+      source: source,
+      comment: comment,
+      createdBy: createdBy,
+      infoHash: infoHash
     )
   }
 
@@ -245,6 +311,7 @@ private struct BencodeDecoder {
   var index: Data.Index
   let endIndex: Data.Index
   let maxDepth: Int
+  private(set) var infoRawRange: Range<Data.Index>?
 
   init(data: Data, maxDepth: Int = TorrentFileParser.maxBencodeDepth) {
     self.data = data
@@ -343,7 +410,11 @@ private struct BencodeDecoder {
         String(data: keyData, encoding: .utf8)
         ?? String(data: keyData, encoding: .isoLatin1)
         ?? ""
+      let valueStart = index
       let value = try decodeValue(depth: depth + 1)
+      if depth == 0 && key == "info" {
+        infoRawRange = valueStart..<index
+      }
       dict[key] = value
     }
     guard index < endIndex else { throw TorrentFileParser.ParseError.invalidBencode }

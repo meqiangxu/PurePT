@@ -85,7 +85,8 @@ enum SensitiveTextRedactor: Sendable {
   ]
 
   private static let urlMatchRegex: NSRegularExpression? = {
-    let pattern = #"(?i)(?:\b(?:https?|wss?|udp|ftp)://[^\s'"<>]+|\bmagnet:\?[^\s'"<>]+)"#
+    let pattern =
+      #"(?i)(?:\b(?:https?|wss?|udp|ftp|purept)://[^\s'"<>]+|\bmagnet:\?[^\s'"<>]+)"#
     return try? NSRegularExpression(pattern: pattern)
   }()
 
@@ -248,9 +249,19 @@ enum SensitiveTextRedactor: Sendable {
       }
 
       if let queryItems = components.queryItems, !queryItems.isEmpty {
+        let isPurePTScheme = components.scheme?.lowercased() == "purept"
         components.queryItems = queryItems.map { item in
           if isSensitiveParamName(item.name) {
             return URLQueryItem(name: item.name, value: "REDACTED")
+          }
+          let lowerName = item.name.lowercased()
+          if isPurePTScheme,
+            lowerName == "url" || lowerName == "uri" || lowerName == "magnet",
+            let value = item.value,
+            !value.isEmpty
+          {
+            let redactedTarget = redactURL(value, isKnownTrackerURL: false)
+            return URLQueryItem(name: item.name, value: redactedTarget)
           }
           return item
         }

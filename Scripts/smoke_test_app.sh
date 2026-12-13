@@ -143,6 +143,7 @@ validate_info_plist() {
   assert_plist_absent \
     "${plist_path}" ":NSAppTransportSecurity:NSAllowsLocalNetworking"
   assert_plist_contains "${plist_path}" ":CFBundleURLTypes" "magnet"
+  assert_plist_contains "${plist_path}" ":CFBundleURLTypes" "purept"
   assert_plist_contains "${plist_path}" ":CFBundleDocumentTypes" "torrent"
   assert_plist_contains \
     "${plist_path}" ":CFBundleDocumentTypes" "org.bittorrent.torrent"

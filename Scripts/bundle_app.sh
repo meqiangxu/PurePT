@@ -828,6 +828,14 @@ ${sparkle_key_xml}
         <string>magnet</string>
       </array>
     </dict>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>PurePT Action Link</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>purept</string>
+      </array>
+    </dict>
   </array>
 </dict>
 </plist>

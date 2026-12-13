@@ -298,6 +298,11 @@ struct AddTorrentSheet: View {
         rebuildCrossSeedCandidatesCache()
       }
     }
+    .onChange(of: appState.pendingAddTorrentPrefill) { _, newPrefill in
+      if let newPrefill {
+        applyURLPrefill(newPrefill)
+      }
+    }
     .onChange(of: mode) { _, _ in
       rebuildCrossSeedCandidatesCache()
     }
@@ -1185,6 +1190,8 @@ struct AddTorrentSheet: View {
     if let pendingFile = appState.pendingTorrentFileURL {
       mode = .torrentFile
       loadTorrentFile(url: pendingFile, fromWatchFolder: appState.pendingTorrentFromWatchFolder)
+    } else if let prefill = appState.pendingAddTorrentPrefill {
+      applyURLPrefill(prefill)
     } else if let pendingMagnet = appState.pendingMagnetURL, !pendingMagnet.isEmpty {
       mode = .magnetOrURL
       magnetInput = pendingMagnet
@@ -1195,6 +1202,29 @@ struct AddTorrentSheet: View {
     {
       magnetInput = clipboard
     }
+  }
+
+  private func applyURLPrefill(_ prefill: AddTorrentURLPrefill) {
+    torrentParseTask?.cancel()
+    torrentParseTask = nil
+    isParsingTorrentFile = false
+    sourceCameFromWatchFolder = false
+    mode = .magnetOrURL
+    if let sourceURL = prefill.sourceURL, !sourceURL.isEmpty {
+      magnetInput = sourceURL
+    }
+    if let dir = prefill.downloadDir, !dir.isEmpty {
+      downloadDir = dir
+      lastAutoFilledDownloadDir = ""
+    }
+    if !prefill.labels.isEmpty && appState.supportsLabels {
+      labelsInput = prefill.labels.joined(separator: ", ")
+    }
+    if let paused = prefill.startPaused {
+      startPaused = paused
+    }
+    errorMessage = nil
+    rebuildCrossSeedCandidatesCache()
   }
 
   private func chooseTorrentFile() {
@@ -1320,6 +1350,7 @@ struct AddTorrentSheet: View {
   private func clearPendingAndDismiss() {
     appState.pendingTorrentFileURL = nil
     appState.pendingMagnetURL = nil
+    appState.pendingAddTorrentPrefill = nil
     appState.pendingTorrentFromWatchFolder = false
     dismiss()
   }

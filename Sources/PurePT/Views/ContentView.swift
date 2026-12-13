@@ -329,6 +329,19 @@ struct ContentView: View {
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(
+      isPresented: $state.isCreateTorrentSheetPresented,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) {
+      CreateTorrentSheet()
+        .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
+    .sheet(
       isPresented: $state.isRSSManagerPresented,
       onDismiss: {
         Task { @MainActor in

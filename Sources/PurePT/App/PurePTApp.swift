@@ -44,6 +44,12 @@ struct PurePTApp: App {
       }
 
       CommandGroup(replacing: .newItem) {
+        Button("Create Torrent...") {
+          appState.openCreateTorrentSheet()
+        }
+        .keyboardShortcut("n", modifiers: .command)
+        .disabled(appState.isAnyModalSheetPresented)
+
         Button("Add Torrent...") {
           appState.openAddTorrentSheet()
         }

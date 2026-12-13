@@ -50,6 +50,7 @@ struct KeyboardShortcutsTests {
     }
 
     let expectedKeycaps: Set<String> = [
+      "⌘+N",
       "⌘+O",
       "⌘+,",
       "⌘+/",

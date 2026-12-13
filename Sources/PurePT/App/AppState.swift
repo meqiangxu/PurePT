@@ -196,6 +196,7 @@ enum PendingMainWindowSheet: Equatable, Sendable {
   case labelEditor(Set<Int>)
   case moveData(Set<Int>)
   case diskReclaimer
+  case createTorrent
   case rssManager
   case trackerEditor(TrackerEditorRequest)
   case batchTrackerReplace(Set<Int>)
@@ -908,6 +909,7 @@ final class AppState {
   var pendingTorrentFileURL: URL?
   var pendingTorrentFromWatchFolder: Bool = false
   var pendingMagnetURL: String?
+  var pendingAddTorrentPrefill: AddTorrentURLPrefill?
   var watchFolderStatus: WatchFolderStatus = .inactive
   var notificationAuthorizationState: NotificationAuthorizationState = .notDetermined
   var pendingRemoval: PendingRemovalRequest?
@@ -973,6 +975,7 @@ final class AppState {
   var isMoveDataSheetPresented: Bool = false
   var moveDataTargetIDs: Set<Int> = []
   var isDiskReclaimerPresented: Bool = false
+  var isCreateTorrentSheetPresented: Bool = false
   var isRSSManagerPresented: Bool = false
   var rssFeeds: [RSSFeed] = []
   var rssPreviewItemsByFeedID: [UUID: [RSSFeedItem]] = [:]
@@ -1163,6 +1166,7 @@ final class AppState {
   private enum QueuedAddTorrentSource: Equatable {
     case torrentFile(url: URL, fromWatchFolder: Bool)
     case magnet(String)
+    case urlPrefill(AddTorrentURLPrefill)
 
     var isFromWatchFolder: Bool {
       if case .torrentFile(_, let fromWatchFolder) = self { return fromWatchFolder }
@@ -1942,6 +1946,7 @@ final class AppState {
       || isLabelEditorPresented
       || isMoveDataSheetPresented
       || isDiskReclaimerPresented
+      || isCreateTorrentSheetPresented
       || isRSSManagerPresented
       || trackerEditorRequest != nil
       || isBatchTrackerReplaceSheetPresented
@@ -2283,12 +2288,14 @@ final class AppState {
     isAddTorrentSheetPresented = false
     pendingTorrentFileURL = nil
     pendingMagnetURL = nil
+    pendingAddTorrentPrefill = nil
     pendingTorrentFromWatchFolder = false
     isLabelEditorPresented = false
     labelEditorTargetIDs = []
     isMoveDataSheetPresented = false
     moveDataTargetIDs = []
     isDiskReclaimerPresented = false
+    isCreateTorrentSheetPresented = false
     isRSSManagerPresented = false
     trackerEditorRequest = nil
     isBatchTrackerReplaceSheetPresented = false
@@ -2338,6 +2345,8 @@ final class AppState {
       isMoveDataSheetPresented = true
     case .diskReclaimer:
       openDiskReclaimerSheet()
+    case .createTorrent:
+      openCreateTorrentSheet()
     case .rssManager:
       openRSSManagerSheet()
     case .trackerEditor(let request):
@@ -2397,6 +2406,17 @@ final class AppState {
     }
     guard !isAnyModalSheetPresented || isDiskReclaimerPresented else { return }
     isDiskReclaimerPresented = true
+    requestMainWindowFocus()
+  }
+
+  func openCreateTorrentSheet() {
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .createTorrent
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || isCreateTorrentSheetPresented else { return }
+    isCreateTorrentSheetPresented = true
     requestMainWindowFocus()
   }
 
@@ -6225,6 +6245,7 @@ final class AppState {
   func openAddTorrentSheet(
     fileURL: URL? = nil,
     magnetURL: String? = nil,
+    urlPrefill: AddTorrentURLPrefill? = nil,
     fromWatchFolder: Bool = false
   ) {
     if !isMainWindowOpen {
@@ -6232,6 +6253,8 @@ final class AppState {
         enqueueUniqueAddTorrentRequest(
           .torrentFile(url: fileURL.standardizedFileURL, fromWatchFolder: fromWatchFolder)
         )
+      } else if let urlPrefill {
+        enqueueUniqueAddTorrentRequest(.urlPrefill(urlPrefill))
       } else if let magnetURL, !magnetURL.isEmpty {
         enqueueUniqueAddTorrentRequest(.magnet(magnetURL))
       } else {
@@ -6246,6 +6269,8 @@ final class AppState {
         enqueueUniqueAddTorrentRequest(
           .torrentFile(url: fileURL.standardizedFileURL, fromWatchFolder: fromWatchFolder)
         )
+      } else if let urlPrefill {
+        enqueueUniqueAddTorrentRequest(.urlPrefill(urlPrefill))
       } else if let magnetURL, !magnetURL.isEmpty {
         enqueueUniqueAddTorrentRequest(.magnet(magnetURL))
       }
@@ -6254,7 +6279,8 @@ final class AppState {
 
     pendingTorrentFromWatchFolder = fromWatchFolder
     pendingTorrentFileURL = fileURL
-    pendingMagnetURL = magnetURL
+    pendingAddTorrentPrefill = urlPrefill
+    pendingMagnetURL = urlPrefill?.sourceURL ?? magnetURL
     isAddTorrentSheetPresented = true
     requestMainWindowFocus()
   }
@@ -6273,6 +6299,7 @@ final class AppState {
     guard !isAddTorrentSheetPresented else { return }
     pendingTorrentFileURL = nil
     pendingMagnetURL = nil
+    pendingAddTorrentPrefill = nil
     pendingTorrentFromWatchFolder = false
     flushPendingMainWindowSheetIfNeeded()
   }
@@ -6393,6 +6420,9 @@ final class AppState {
       case .magnet(let magnetURL):
         openAddTorrentSheet(magnetURL: magnetURL)
         return
+      case .urlPrefill(let prefill):
+        openAddTorrentSheet(urlPrefill: prefill)
+        return
       }
     }
   }
@@ -6417,6 +6447,16 @@ final class AppState {
       return queuedAddTorrentRequests.contains { entry in
         if case .magnet(let existingMagnet) = entry {
           return existingMagnet == magnetURL
+        }
+        return false
+      }
+    case .urlPrefill(let prefill):
+      if isAddTorrentSheetPresented, pendingAddTorrentPrefill == prefill {
+        return true
+      }
+      return queuedAddTorrentRequests.contains { entry in
+        if case .urlPrefill(let existingPrefill) = entry {
+          return existingPrefill == prefill
         }
         return false
       }
@@ -6851,7 +6891,42 @@ final class AppState {
     var didHotSwapMagnet = false
 
     for url in urls {
-      if url.scheme?.lowercased() == "magnet" {
+      if url.scheme?.lowercased() == PurePTURLRouter.scheme {
+        switch PurePTURLRouter.parse(url) {
+        case .success(.openMainWindow):
+          requestMainWindowFocus()
+
+        case .success(.openCreateTorrent):
+          openCreateTorrentSheet()
+
+        case .success(.openAddTorrent(let prefill)):
+          let candidate = QueuedAddTorrentSource.urlPrefill(prefill)
+          guard !isDuplicateQueuedRequest(candidate) else { continue }
+          if hadOpenAddSheet, hadEmptyQueue, !didHotSwapMagnet {
+            didHotSwapMagnet = true
+            if pendingTorrentFromWatchFolder, let displacedFile = pendingTorrentFileURL {
+              let displaced = QueuedAddTorrentSource.torrentFile(
+                url: displacedFile.standardizedFileURL,
+                fromWatchFolder: true
+              )
+              if !queuedAddTorrentRequests.contains(displaced) {
+                queuedAddTorrentRequests.insert(displaced, at: 0)
+              }
+            }
+            openAddTorrentSheet(urlPrefill: prefill)
+          } else {
+            queuedAddTorrentRequests.append(candidate)
+          }
+
+        case .failure(let error):
+          let detail =
+            (error as LocalizedError).errorDescription ?? error.localizedDescription
+          showNotice(
+            SensitiveTextRedactor.redactSensitiveText(detail),
+            style: .warning
+          )
+        }
+      } else if url.scheme?.lowercased() == "magnet" {
         let magnetString = url.absoluteString
         guard !magnetString.isEmpty else { continue }
         let candidate = QueuedAddTorrentSource.magnet(magnetString)
