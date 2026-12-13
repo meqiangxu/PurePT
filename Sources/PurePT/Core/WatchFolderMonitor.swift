@@ -274,6 +274,12 @@ final class WatchFolderMonitor: @unchecked Sendable {
         continue
       }
 
+      if entry.signature.size > Int64(TorrentFileParser.maxTorrentFileBytes) {
+        signaturesToRecord[entry.path] = entry.signature
+        retriesToClear.append(entry.path)
+        continue
+      }
+
       if entry.signature.size > 0, (try? TorrentFileParser.parse(url: entry.url)) != nil {
         signaturesToRecord[entry.path] = entry.signature
         retriesToClear.append(entry.path)

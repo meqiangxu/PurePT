@@ -1386,4 +1386,105 @@ struct TransmissionRPCClientTests {
     )
     #expect(DiagnosticErrorCategory.classify(profileChangedError) == .profileChanged)
   }
+
+  @Test("SessionConfig decodes snake_case safety/session keys and fails closed when omitted")
+  func testSessionConfigSnakeCaseAndFailClosedDecoding() throws {
+    let safeSnakeJSON = Data(
+      """
+      {
+        "version": "4.1.0",
+        "rpc_version": 18,
+        "download_dir": "/tank/pt",
+        "dht_enabled": false,
+        "pex_enabled": false,
+        "lpd_enabled": false,
+        "peer_port": 51414
+      }
+      """.utf8
+    )
+    let safeSnake = try JSONDecoder().decode(SessionConfig.self, from: safeSnakeJSON)
+    #expect(safeSnake.rpcVersion == 18)
+    #expect(safeSnake.downloadDir == "/tank/pt")
+    #expect(safeSnake.peerPort == 51414)
+    #expect(!safeSnake.dhtEnabled)
+    #expect(!safeSnake.pexEnabled)
+    #expect(!safeSnake.lpdEnabled)
+    #expect(safeSnake.isPTSafe)
+    #expect(safeSnake.unsafeProtocols.isEmpty)
+
+    let unsafeSnakeJSON = Data(
+      """
+      {
+        "version": "4.1.0",
+        "rpc_version": 18,
+        "download_dir": "/tank/pt",
+        "dht_enabled": true,
+        "pex_enabled": false,
+        "lpd_enabled": true,
+        "peer_port": 51415
+      }
+      """.utf8
+    )
+    let unsafeSnake = try JSONDecoder().decode(SessionConfig.self, from: unsafeSnakeJSON)
+    #expect(!unsafeSnake.isPTSafe)
+    #expect(unsafeSnake.unsafeProtocols == ["DHT", "LPD"])
+
+    // Missing all peer-discovery keys must fail closed (never report isPTSafe == true).
+    let missingAllFlags = try JSONDecoder().decode(
+      SessionConfig.self,
+      from: Data(#"{"version":"4.1.0"}"#.utf8)
+    )
+    #expect(missingAllFlags.dhtEnabled)
+    #expect(missingAllFlags.pexEnabled)
+    #expect(missingAllFlags.lpdEnabled)
+    #expect(!missingAllFlags.isPTSafe)
+    #expect(missingAllFlags.unsafeProtocols == ["DHT", "PEX", "LPD"])
+
+    // Missing a single peer-discovery flag must also fail closed and name the unverified protocol.
+    let missingLPDJSON = Data(
+      """
+      {
+        "version": "4.1.0",
+        "dht-enabled": false,
+        "pex-enabled": false
+      }
+      """.utf8
+    )
+    let missingLPD = try JSONDecoder().decode(SessionConfig.self, from: missingLPDJSON)
+    #expect(!missingLPD.dhtEnabled)
+    #expect(!missingLPD.pexEnabled)
+    #expect(missingLPD.lpdEnabled)
+    #expect(!missingLPD.isPTSafe)
+    #expect(missingLPD.unsafeProtocols == ["LPD"])
+
+    // Hyphenated keys take precedence over snake_case fallbacks when both appear.
+    let mixedPrecedenceJSON = Data(
+      """
+      {
+        "version": "4.1.0",
+        "rpc-version": 17,
+        "rpc_version": 18,
+        "download-dir": "/hyphen/path",
+        "download_dir": "/snake/path",
+        "dht-enabled": false,
+        "dht_enabled": true,
+        "pex-enabled": true,
+        "pex_enabled": false,
+        "lpd-enabled": false,
+        "lpd_enabled": true,
+        "peer-port": 50001,
+        "peer_port": 50002
+      }
+      """.utf8
+    )
+    let mixed = try JSONDecoder().decode(SessionConfig.self, from: mixedPrecedenceJSON)
+    #expect(mixed.rpcVersion == 17)
+    #expect(mixed.downloadDir == "/hyphen/path")
+    #expect(mixed.peerPort == 50001)
+    #expect(!mixed.dhtEnabled)
+    #expect(mixed.pexEnabled)
+    #expect(!mixed.lpdEnabled)
+    #expect(!mixed.isPTSafe)
+    #expect(mixed.unsafeProtocols == ["PEX"])
+  }
 }
