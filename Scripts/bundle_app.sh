@@ -54,7 +54,7 @@ usage() {
 Usage: $0 [options] [output_app_path]
 
 Options:
-  --version <semver>        Bundle short version (default: 1.0.0)
+  --version <semver>        Bundle short version (default: 1.2.0)
   --build <num>             Bundle build number (default: 1)
   --arch <arch>             arm64 | x86_64 | universal (default: arm64)
   --sign-identity <id>      Developer ID identity (default: ad-hoc)
@@ -287,7 +287,8 @@ generate_app_icon() {
 
 bundle_localizations() {
   local resources_dir="$1"
-  local xcstrings_src="${PROJECT_DIR}/Sources/PurePT/Resources/Localizable.xcstrings"
+  local xcstrings_src
+  xcstrings_src="${PROJECT_DIR}/Sources/PurePT/Resources/Localizable.xcstrings"
 
   if [[ ! -f "${xcstrings_src}" ]]; then
     err "Missing String Catalog at ${xcstrings_src}"
@@ -296,7 +297,7 @@ bundle_localizations() {
 
   cp "${xcstrings_src}" "${resources_dir}/Localizable.xcstrings"
 
-  # Mirrors StringCatalog.renderDotStrings(forLocale:) for standalone CLI execution.
+  # Mirrors StringCatalog.renderDotStrings(forLocale:) for standalone CLI use.
   local strings_gen_swift="${BUILD_DIR}/generate_strings.swift"
   cat <<'SWIFT' >"${strings_gen_swift}"
 import Foundation
@@ -343,7 +344,10 @@ let catalog = try JSONDecoder().decode(Catalog.self, from: data)
 
 for locale in ["en", "zh-Hans"] {
   let lprojURL = resURL.appendingPathComponent("\(locale).lproj")
-  try FileManager.default.createDirectory(at: lprojURL, withIntermediateDirectories: true)
+  try FileManager.default.createDirectory(
+    at: lprojURL,
+    withIntermediateDirectories: true
+  )
   var lines: [String] = []
   lines.reserveCapacity(catalog.strings.count)
   for key in catalog.strings.keys.sorted() {
@@ -351,7 +355,9 @@ for locale in ["en", "zh-Hans"] {
     let value = entry?.localizations?[locale]?.stringUnit?.value
       ?? entry?.localizations?[catalog.sourceLanguage]?.stringUnit?.value
       ?? key
-    lines.append("\"\(escapeDotStrings(key))\" = \"\(escapeDotStrings(value))\";")
+    let escapedKey = escapeDotStrings(key)
+    let escapedValue = escapeDotStrings(value)
+    lines.append("\"\(escapedKey)\" = \"\(escapedValue)\";")
   }
   let outURL = lprojURL.appendingPathComponent("Localizable.strings")
   let content = lines.joined(separator: "\n") + "\n"
@@ -361,12 +367,14 @@ SWIFT
 
   ensure_compatible_sdk
   local sdk_path="${RESOLVED_SDK_PATH}"
-  swiftc -sdk "${sdk_path}" "${strings_gen_swift}" -o "${BUILD_DIR}/generate_strings"
+  swiftc -sdk "${sdk_path}" "${strings_gen_swift}" \
+    -o "${BUILD_DIR}/generate_strings"
   "${BUILD_DIR}/generate_strings" "${xcstrings_src}" "${resources_dir}"
 
   local locale
   for locale in en zh-Hans; do
-    plutil -lint "${resources_dir}/${locale}.lproj/Localizable.strings" >/dev/null
+    plutil -lint "${resources_dir}/${locale}.lproj/Localizable.strings" \
+      >/dev/null
   done
 }
 
@@ -550,7 +558,8 @@ write_info_plist() {
 
   cat <<PLIST >"${plist_path}"
 <?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key>
@@ -747,7 +756,7 @@ sign_app_bundle() {
 }
 
 main() {
-  local version="${PUREPT_VERSION:-1.0.0}"
+  local version="${PUREPT_VERSION:-1.2.0}"
   local build_number="${PUREPT_BUILD_NUMBER:-1}"
   local arch="${PUREPT_ARCH:-arm64}"
   local sign_identity="${DEVELOPER_ID_APPLICATION:-}"

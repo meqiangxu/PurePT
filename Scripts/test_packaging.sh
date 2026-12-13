@@ -9,10 +9,13 @@
 set -euo pipefail
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 readonly BUNDLE_SCRIPT="${SCRIPT_DIR}/bundle_app.sh"
 readonly SMOKE_SCRIPT="${SCRIPT_DIR}/smoke_test_app.sh"
 readonly NOTARIZE_SCRIPT="${SCRIPT_DIR}/notarize_app.sh"
 readonly PACKAGE_SCRIPT="${SCRIPT_DIR}/package_release.sh"
+readonly LINT_SCRIPT="${SCRIPT_DIR}/lint.sh"
+readonly INSTALL_HOOKS_SCRIPT="${SCRIPT_DIR}/install_hooks.sh"
 
 TEST_TMP_DIR=""
 
@@ -354,6 +357,124 @@ test_package_release_safeguards() {
       --output-dir "${dist_dir}" --notarize
 }
 
+test_lint_script_hygiene() {
+  echo "==> Testing lint.sh UTF-8 column count, CLI args, and temp cleanup..."
+  local utf8_dir="${TEST_TMP_DIR}/utf8-lint"
+  local ok_ascii="${utf8_dir}/ok_ascii.sh"
+  local ok_utf8="${utf8_dir}/ok_utf8.sh"
+  local bad_ascii="${utf8_dir}/bad_ascii.sh"
+  local bad_utf8="${utf8_dir}/bad_utf8.sh"
+  mkdir -p "${utf8_dir}"
+
+  printf '%080d\n' 0 | tr '0' 'a' >"${ok_ascii}"
+  printf '%081d\n' 0 | tr '0' 'a' >"${bad_ascii}"
+  python3 -c 'print("中" * 50)' >"${ok_utf8}"
+  python3 -c 'print("中" * 81)' >"${bad_utf8}"
+
+  bash -c 'source "$1"; check_line_length 80 "Test" "$2"' \
+    _ "${LINT_SCRIPT}" "${ok_ascii}"
+  bash -c 'source "$1"; check_line_length 80 "Test" "$2"' \
+    _ "${LINT_SCRIPT}" "${ok_utf8}"
+  assert_fails "81 ASCII chars exceeds 80-col limit" \
+    bash -c 'source "$1"; check_line_length 80 "Test" "$2"' \
+    _ "${LINT_SCRIPT}" "${bad_ascii}"
+  assert_fails "81 UTF-8 chars exceeds 80-col limit" \
+    bash -c 'source "$1"; check_line_length 80 "Test" "$2"' \
+    _ "${LINT_SCRIPT}" "${bad_utf8}"
+
+  assert_fails "lint.sh rejects --fix --bogus" \
+    "${LINT_SCRIPT}" --fix --bogus
+  assert_fails "lint.sh rejects --unknown" \
+    "${LINT_SCRIPT}" --unknown
+  assert_fails "lint.sh rejects empty arg" \
+    "${LINT_SCRIPT}" ""
+
+  local custom_tmp="${TEST_TMP_DIR}/custom-lint-tmp"
+  mkdir -p "${custom_tmp}"
+  TMPDIR="${custom_tmp}" "${LINT_SCRIPT}" >/dev/null
+  local leaked
+  leaked="$(find "${custom_tmp}" -mindepth 1)"
+  assert_eq "" "${leaked}" "lint.sh leaves no temp files in TMPDIR"
+}
+
+test_install_hooks_in_repo_and_worktree() {
+  echo "==> Testing install_hooks.sh in standard repo and Git worktree..."
+  local std_repo="${TEST_TMP_DIR}/hooks-std-repo"
+  local wt_repo="${TEST_TMP_DIR}/hooks-worktree"
+  local non_repo="${TEST_TMP_DIR}/hooks-non-repo"
+  mkdir -p "${std_repo}/Scripts" "${non_repo}/Scripts"
+
+  cp "${INSTALL_HOOKS_SCRIPT}" "${std_repo}/Scripts/install_hooks.sh"
+  cp "${INSTALL_HOOKS_SCRIPT}" "${non_repo}/Scripts/install_hooks.sh"
+  chmod 755 "${std_repo}/Scripts/install_hooks.sh" \
+    "${non_repo}/Scripts/install_hooks.sh"
+
+  git init "${std_repo}" >/dev/null
+  git -C "${std_repo}" config user.name "Test"
+  git -C "${std_repo}" config user.email "test@example.com"
+  git -C "${std_repo}" add Scripts/install_hooks.sh
+  git -C "${std_repo}" commit -m "init" >/dev/null
+
+  "${std_repo}/Scripts/install_hooks.sh" >/dev/null
+  if [[ ! -x "${std_repo}/.git/hooks/pre-push" ]]; then
+    err "FAIL: pre-push hook missing in standard repo"
+    return 1
+  fi
+
+  git -C "${std_repo}" worktree add -b wt-branch "${wt_repo}" >/dev/null 2>&1
+  "${wt_repo}/Scripts/install_hooks.sh" >/dev/null
+  local wt_hooks_dir
+  wt_hooks_dir="$(git -C "${wt_repo}" rev-parse --git-path hooks)"
+  if [[ "${wt_hooks_dir}" != /* ]]; then
+    wt_hooks_dir="${wt_repo}/${wt_hooks_dir}"
+  fi
+  if [[ ! -x "${wt_hooks_dir}/pre-push" ]]; then
+    err "FAIL: pre-push hook missing in worktree (${wt_hooks_dir})"
+    return 1
+  fi
+
+  assert_fails "install_hooks.sh fails outside Git repo" \
+    "${non_repo}/Scripts/install_hooks.sh"
+  assert_fails "install_hooks.sh rejects unknown arg" \
+    "${std_repo}/Scripts/install_hooks.sh" --bogus
+}
+
+test_workflow_yaml_and_hygiene() {
+  echo "==> Testing workflow YAML, concurrency, and bundle_app defaults..."
+  local ci_yml="${PROJECT_DIR}/.github/workflows/ci.yml"
+  local release_yml="${PROJECT_DIR}/.github/workflows/release.yml"
+
+  ruby -ryaml -e '
+    ci = YAML.load_file(ARGV[0])
+    rel_text = File.read(ARGV[1])
+    rel = YAML.safe_load(rel_text)
+    raise "ci.yml missing concurrency" unless ci["concurrency"].is_a?(Hash)
+    unless rel["concurrency"].is_a?(Hash)
+      raise "release.yml missing concurrency"
+    end
+    if rel.dig("concurrency", "cancel-in-progress") != false
+      raise "release.yml must set cancel-in-progress: false"
+    end
+    rel_text.each_line do |line|
+      if line.include?("${existing_keychains[@]}") &&
+          !line.include?("${existing_keychains[@]+")
+        raise "release.yml contains unguarded existing_keychains[@]"
+      end
+    end
+  ' "${ci_yml}" "${release_yml}"
+
+  if grep -Fq 'mktemp' "${release_yml}" \
+    && grep -Fq '.XXXXXX.p12' "${release_yml}"; then
+    err "FAIL: release.yml contains BSD-incompatible mktemp .p12 suffix"
+    return 1
+  fi
+
+  local help_out="${TEST_TMP_DIR}/bundle-help.txt"
+  "${BUNDLE_SCRIPT}" --help >"${help_out}"
+  assert_contains "${help_out}" "(default: 1.2.0)" \
+    "bundle_app.sh default version 1.2.0"
+}
+
 main() {
   trap cleanup EXIT
   TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/purept-pkg-test.XXXXXX")"
@@ -364,6 +485,9 @@ main() {
   test_bundle_appintents_and_trailing_slash
   test_notarize_app_safeguards
   test_package_release_safeguards
+  test_lint_script_hygiene
+  test_install_hooks_in_repo_and_worktree
+  test_workflow_yaml_and_hygiene
 
   echo "✅ All packaging, signing, and notarization tests passed."
 }
