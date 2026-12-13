@@ -549,6 +549,10 @@ struct SessionConfig: Codable, Hashable, Sendable {
     rpcVersion == 0 || rpcVersion >= 17
   }
 
+  var supportsTrackerList: Bool {
+    rpcVersion >= 17
+  }
+
   var altSpeedScheduleDays: AltSpeedScheduleDays {
     AltSpeedScheduleDays(rawValue: altSpeedTimeDay).masked
   }

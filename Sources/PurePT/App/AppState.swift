@@ -177,6 +177,8 @@ enum PendingMainWindowSheet: Equatable, Sendable {
   case labelEditor(Set<Int>)
   case moveData(Set<Int>)
   case diskReclaimer
+  case trackerEditor(TrackerEditorRequest)
+  case batchTrackerReplace(Set<Int>)
   case removal(PendingRemovalRequest)
   case pauseConfirmation(PendingPauseConfirmation)
 }
@@ -881,6 +883,9 @@ final class AppState {
   var isMoveDataSheetPresented: Bool = false
   var moveDataTargetIDs: Set<Int> = []
   var isDiskReclaimerPresented: Bool = false
+  var trackerEditorRequest: TrackerEditorRequest?
+  var isBatchTrackerReplaceSheetPresented: Bool = false
+  var batchTrackerReplaceTargetIDs: Set<Int> = []
   var isUpdateSheetPresented: Bool = false
   var isKeyboardShortcutsPresented: Bool = false
   var feedbackSheetKind: FeedbackReportKind?
@@ -1723,6 +1728,8 @@ final class AppState {
       || isLabelEditorPresented
       || isMoveDataSheetPresented
       || isDiskReclaimerPresented
+      || trackerEditorRequest != nil
+      || isBatchTrackerReplaceSheetPresented
       || isUpdateSheetPresented
       || isKeyboardShortcutsPresented
       || feedbackSheetKind != nil
@@ -1735,6 +1742,15 @@ final class AppState {
       return visible
     }
     return torrents.filter { moveDataTargetIDs.contains($0.id) }
+  }
+
+  var batchTrackerReplaceTargetTorrents: [Torrent] {
+    guard !batchTrackerReplaceTargetIDs.isEmpty else { return selectedTorrents }
+    let visible = filteredTorrents.filter { batchTrackerReplaceTargetIDs.contains($0.id) }
+    if visible.count == batchTrackerReplaceTargetIDs.count {
+      return visible
+    }
+    return torrents.filter { batchTrackerReplaceTargetIDs.contains($0.id) }
   }
 
   var isTurtleModeEnabled: Bool {
@@ -1768,6 +1784,10 @@ final class AppState {
 
   var supportsLabelsOnAdd: Bool {
     sessionConfig?.supportsLabelsOnAdd ?? true
+  }
+
+  var supportsTrackerList: Bool {
+    sessionConfig?.supportsTrackerList ?? false
   }
 
   func labelMembership(_ label: String, in targets: [Torrent]) -> BatchLabelMembership {
@@ -1993,6 +2013,9 @@ final class AppState {
     isLabelEditorPresented = false
     isMoveDataSheetPresented = false
     isDiskReclaimerPresented = false
+    trackerEditorRequest = nil
+    isBatchTrackerReplaceSheetPresented = false
+    batchTrackerReplaceTargetIDs = []
     isUpdateSheetPresented = false
     isKeyboardShortcutsPresented = false
     feedbackSheetKind = nil
@@ -2038,6 +2061,19 @@ final class AppState {
       isMoveDataSheetPresented = true
     case .diskReclaimer:
       openDiskReclaimerSheet()
+    case .trackerEditor(let request):
+      guard isTrackerEditorRequestValid(request) else {
+        presentNextQueuedAddTorrentIfNeeded()
+        return
+      }
+      trackerEditorRequest = request
+    case .batchTrackerReplace(let targetIDs):
+      guard !targetIDs.isEmpty else {
+        presentNextQueuedAddTorrentIfNeeded()
+        return
+      }
+      batchTrackerReplaceTargetIDs = targetIDs
+      isBatchTrackerReplaceSheetPresented = true
     case .removal(let request):
       pendingRemoval = request
     case .pauseConfirmation(let confirmation):
@@ -2112,6 +2148,55 @@ final class AppState {
       torrentIDs: liveTargets.map(\.id),
       defaultDeleteLocalData: !requiresWarning
     )
+  }
+
+  func openAddTrackerEditor(for torrent: Torrent) {
+    let request = TrackerEditorRequest.add(torrentID: torrent.id)
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .trackerEditor(request)
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || trackerEditorRequest != nil else { return }
+    trackerEditorRequest = request
+    requestMainWindowFocus()
+  }
+
+  func openEditTrackerEditor(for torrent: Torrent, tracker: TrackerStat) {
+    let request = TrackerEditorRequest.edit(torrentID: torrent.id, trackerID: tracker.id)
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .trackerEditor(request)
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || trackerEditorRequest != nil else { return }
+    trackerEditorRequest = request
+    requestMainWindowFocus()
+  }
+
+  func openBatchTrackerReplaceSheet(for targets: [Torrent]) {
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    let targetIDs = Set(uniqueTargets.map(\.id))
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .batchTrackerReplace(targetIDs)
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || isBatchTrackerReplaceSheetPresented else { return }
+    batchTrackerReplaceTargetIDs = targetIDs
+    isBatchTrackerReplaceSheetPresented = true
+    requestMainWindowFocus()
+  }
+
+  private func isTrackerEditorRequestValid(_ request: TrackerEditorRequest) -> Bool {
+    guard let torrent = torrentsByID[request.torrentID] else { return false }
+    switch request {
+    case .add:
+      return true
+    case .edit(_, let trackerID):
+      return torrent.trackerStats.contains(where: { $0.id == trackerID })
+    }
   }
 
   private func reconcileInspectedSelection() {
@@ -2710,6 +2795,17 @@ final class AppState {
             isMoveDataSheetPresented = false
           }
         }
+        if !batchTrackerReplaceTargetIDs.isEmpty {
+          batchTrackerReplaceTargetIDs = batchTrackerReplaceTargetIDs.filter {
+            torrentsByID[$0] != nil
+          }
+          if batchTrackerReplaceTargetIDs.isEmpty {
+            isBatchTrackerReplaceSheetPresented = false
+          }
+        }
+        if let request = trackerEditorRequest, !isTrackerEditorRequestValid(request) {
+          trackerEditorRequest = nil
+        }
         if let request = pendingRemoval {
           let remainingIDs = request.torrentIDs.filter { torrentsByID[$0] != nil }
           if remainingIDs.isEmpty {
@@ -3274,8 +3370,12 @@ final class AppState {
       labelEditorTargetIDs = []
       isMoveDataSheetPresented = false
       moveDataTargetIDs = []
+      trackerEditorRequest = nil
+      isBatchTrackerReplaceSheetPresented = false
+      batchTrackerReplaceTargetIDs = []
       switch pendingMainWindowSheet {
-      case .labelEditor, .moveData, .removal, .pauseConfirmation:
+      case .labelEditor, .moveData, .trackerEditor, .batchTrackerReplace, .removal,
+        .pauseConfirmation:
         pendingMainWindowSheet = nil
       default:
         break
@@ -4950,6 +5050,269 @@ final class AppState {
 
     refreshGeneration += 1
     await refresh(forceSessionFetch: false)
+  }
+
+  // MARK: - Tracker Mutations
+
+  func addTracker(announce: String, to torrent: Torrent) async throws {
+    let liveTorrent = torrentsByID[torrent.id] ?? torrent
+    let plan = try TrackerListBuilder.planAdd(announce: announce, to: liveTorrent.trackerStats)
+    let epoch = connectionEpoch
+
+    do {
+      try await client.updateTorrentTrackers(
+        ids: [liveTorrent.id],
+        trackerList: plan.trackerList,
+        fallbackUpdate: plan.legacyUpdate,
+        preferTrackerList: supportsTrackerList
+      )
+    } catch {
+      if epoch == connectionEpoch {
+        recordRPCError(error)
+        let redacted = redactedTrackerError(error)
+        let detail =
+          (redacted as? LocalizedError)?.errorDescription ?? redacted.localizedDescription
+        showNotice(SensitiveTextRedactor.redactSensitiveText(detail), style: .error)
+        throw redacted
+      }
+      throw redactedTrackerError(error)
+    }
+
+    guard epoch == connectionEpoch else { return }
+    let addedURL = plan.legacyUpdate.trackerAdd?.first ?? announce
+    let redactedURL = SensitiveTextRedactor.redactTrackerURL(addedURL)
+    showNotice(
+      L10n.format("Added tracker (%@) to %@", redactedURL, liveTorrent.name),
+      style: .success
+    )
+    refreshGeneration += 1
+    await refresh(forceSessionFetch: false)
+  }
+
+  func replaceTracker(trackerID: Int, newAnnounce: String, in torrent: Torrent) async throws {
+    let liveTorrent = torrentsByID[torrent.id] ?? torrent
+    let plan = try TrackerListBuilder.planReplace(
+      trackerID: trackerID,
+      newAnnounce: newAnnounce,
+      in: liveTorrent.trackerStats
+    )
+    guard !plan.isNoOp else { return }
+    let epoch = connectionEpoch
+
+    do {
+      try await client.updateTorrentTrackers(
+        ids: [liveTorrent.id],
+        trackerList: plan.trackerList,
+        fallbackUpdate: plan.legacyUpdate,
+        preferTrackerList: supportsTrackerList
+      )
+    } catch {
+      if epoch == connectionEpoch {
+        recordRPCError(error)
+        let redacted = redactedTrackerError(error)
+        let detail =
+          (redacted as? LocalizedError)?.errorDescription ?? redacted.localizedDescription
+        showNotice(SensitiveTextRedactor.redactSensitiveText(detail), style: .error)
+        throw redacted
+      }
+      throw redactedTrackerError(error)
+    }
+
+    guard epoch == connectionEpoch else { return }
+    let updatedURL = plan.legacyUpdate.trackerReplace?.first?.announce ?? newAnnounce
+    let redactedURL = SensitiveTextRedactor.redactTrackerURL(updatedURL)
+    showNotice(
+      L10n.format("Updated tracker (%@) on %@", redactedURL, liveTorrent.name),
+      style: .success
+    )
+    refreshGeneration += 1
+    await refresh(forceSessionFetch: false)
+  }
+
+  func removeTracker(trackerID: Int, from torrent: Torrent) async {
+    let liveTorrent = torrentsByID[torrent.id] ?? torrent
+    let targetTracker = liveTorrent.trackerStats.first(where: { $0.id == trackerID })
+    let epoch = connectionEpoch
+
+    do {
+      let plan = try TrackerListBuilder.planRemove(
+        trackerID: trackerID,
+        from: liveTorrent.trackerStats
+      )
+      try await client.updateTorrentTrackers(
+        ids: [liveTorrent.id],
+        trackerList: plan.trackerList,
+        fallbackUpdate: plan.legacyUpdate,
+        preferTrackerList: supportsTrackerList
+      )
+      guard epoch == connectionEpoch else { return }
+      let redactedURL =
+        targetTracker?.redactedAnnounceURL ?? targetTracker?.displayHost ?? L10n.string("Tracker")
+      showNotice(
+        L10n.format("Removed tracker (%@) from %@", redactedURL, liveTorrent.name),
+        style: .success
+      )
+      refreshGeneration += 1
+      await refresh(forceSessionFetch: false)
+    } catch {
+      guard epoch == connectionEpoch else { return }
+      recordRPCError(error)
+      let redacted = redactedTrackerError(error)
+      let detail = (redacted as? LocalizedError)?.errorDescription ?? redacted.localizedDescription
+      showNotice(
+        L10n.format(
+          "Could not remove tracker: %@", SensitiveTextRedactor.redactSensitiveText(detail)),
+        style: .error
+      )
+    }
+  }
+
+  @discardableResult
+  func applyBatchTrackerReplacement(
+    _ preview: BatchTrackerReplacePreview
+  ) async -> BatchTrackerReplaceOutcome {
+    guard preview.canApply else {
+      return BatchTrackerReplaceOutcome(
+        updatedTorrentCount: 0,
+        updatedTrackerCount: 0,
+        failedTorrentCount: 0,
+        firstErrorMessage: nil
+      )
+    }
+
+    let epoch = connectionEpoch
+    var updatedTorrentCount = 0
+    var updatedTrackerCount = 0
+    var failedTorrentCount = 0
+    var firstErrorMessage: String?
+
+    for plan in preview.torrentPlans {
+      guard epoch == connectionEpoch else {
+        return BatchTrackerReplaceOutcome(
+          updatedTorrentCount: updatedTorrentCount,
+          updatedTrackerCount: updatedTrackerCount,
+          failedTorrentCount: failedTorrentCount,
+          firstErrorMessage: firstErrorMessage
+        )
+      }
+      do {
+        try await client.updateTorrentTrackers(
+          ids: [plan.torrentID],
+          trackerList: plan.trackerList,
+          fallbackUpdate: TorrentTrackerUpdate(trackerReplace: plan.replacements),
+          preferTrackerList: supportsTrackerList
+        )
+        guard epoch == connectionEpoch else {
+          return BatchTrackerReplaceOutcome(
+            updatedTorrentCount: updatedTorrentCount,
+            updatedTrackerCount: updatedTrackerCount,
+            failedTorrentCount: failedTorrentCount,
+            firstErrorMessage: firstErrorMessage
+          )
+        }
+        updatedTorrentCount += 1
+        updatedTrackerCount += plan.replacements.count
+      } catch {
+        guard epoch == connectionEpoch else {
+          return BatchTrackerReplaceOutcome(
+            updatedTorrentCount: updatedTorrentCount,
+            updatedTrackerCount: updatedTrackerCount,
+            failedTorrentCount: failedTorrentCount,
+            firstErrorMessage: firstErrorMessage
+          )
+        }
+        failedTorrentCount += 1
+        recordRPCError(error)
+        if firstErrorMessage == nil {
+          let redacted = redactedTrackerError(error)
+          let raw = (redacted as? LocalizedError)?.errorDescription ?? redacted.localizedDescription
+          firstErrorMessage = SensitiveTextRedactor.redactSensitiveText(raw)
+        }
+      }
+    }
+
+    guard epoch == connectionEpoch else {
+      return BatchTrackerReplaceOutcome(
+        updatedTorrentCount: updatedTorrentCount,
+        updatedTrackerCount: updatedTrackerCount,
+        failedTorrentCount: failedTorrentCount,
+        firstErrorMessage: firstErrorMessage
+      )
+    }
+
+    if failedTorrentCount == 0 && updatedTorrentCount > 0 {
+      showNotice(
+        L10n.format(
+          "Updated %lld trackers across %lld torrents",
+          updatedTrackerCount,
+          updatedTorrentCount
+        ),
+        style: .success
+      )
+    } else if updatedTorrentCount > 0 && failedTorrentCount > 0 {
+      showNotice(
+        L10n.format(
+          "Updated %lld of %lld torrents (%lld failed): %@",
+          updatedTorrentCount,
+          preview.torrentPlans.count,
+          failedTorrentCount,
+          firstErrorMessage ?? ""
+        ),
+        style: .warning
+      )
+    } else if let firstErrorMessage {
+      showNotice(
+        L10n.format("Failed to update trackers: %@", firstErrorMessage),
+        style: .error
+      )
+    }
+
+    if updatedTorrentCount > 0 {
+      refreshGeneration += 1
+      await refresh(forceSessionFetch: false)
+    }
+
+    return BatchTrackerReplaceOutcome(
+      updatedTorrentCount: updatedTorrentCount,
+      updatedTrackerCount: updatedTrackerCount,
+      failedTorrentCount: failedTorrentCount,
+      firstErrorMessage: firstErrorMessage
+    )
+  }
+
+  private func redactedTrackerError(_ error: Error) -> Error {
+    if let rpcError = error as? TransmissionRPCError {
+      switch rpcError {
+      case .rpcError(let result):
+        return TransmissionRPCError.rpcError(
+          result: SensitiveTextRedactor.redactSensitiveText(result)
+        )
+      case .httpError(let code, let message):
+        return TransmissionRPCError.httpError(
+          statusCode: code,
+          message: message.map(SensitiveTextRedactor.redactSensitiveText)
+        )
+      case .networkError(let detail):
+        return TransmissionRPCError.networkError(
+          SensitiveTextRedactor.redactSensitiveText(detail)
+        )
+      case .invalidArgument(let detail):
+        return TransmissionRPCError.invalidArgument(
+          SensitiveTextRedactor.redactSensitiveText(detail)
+        )
+      case .encodingError(let detail):
+        return TransmissionRPCError.encodingError(
+          SensitiveTextRedactor.redactSensitiveText(detail)
+        )
+      case .decodingError(let detail):
+        return TransmissionRPCError.decodingError(
+          SensitiveTextRedactor.redactSensitiveText(detail)
+        )
+      case .invalidURL, .unauthorized, .forbidden, .missingSessionID, .profileChanged:
+        return rpcError
+      }
+    }
+    return error
   }
 
   // MARK: - Drag & Drop / External Open / Watch Folder

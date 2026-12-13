@@ -153,6 +153,11 @@ struct PurePTApp: App {
         .keyboardShortcut("m", modifiers: [.command, .shift])
         .disabled(!hasSelection || isModalSheetActive)
 
+        Button("Batch Replace Tracker URL...") {
+          appState.openBatchTrackerReplaceSheet(for: selected)
+        }
+        .disabled(!hasSelection || isModalSheetActive)
+
         Menu("Bandwidth Priority") {
           ForEach(TorrentBandwidthPriority.allCases.reversed()) { priority in
             Button(priority.label) {

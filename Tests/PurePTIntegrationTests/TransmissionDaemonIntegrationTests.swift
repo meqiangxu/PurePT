@@ -402,6 +402,74 @@ struct TransmissionDaemonIntegrationTests {
     #expect(!persisted.renamePartialFiles)
     #expect(persisted.cacheSizeMB == 16)
   }
+
+  @Test(
+    "Tracker add, replace, batch passkey migration, and remove against live transmission-daemon")
+  @MainActor
+  func testTrackerLifecycleAddReplaceBatchAndRemove() async throws {
+    let harness = try await TransmissionDaemonHarness.start(initialUnsafeProtocols: true)
+    defer { harness.stop() }
+
+    let (defaults, suiteName) = try makeIsolatedUserDefaults()
+    defer { cleanupUserDefaults(defaults: defaults, suiteName: suiteName) }
+
+    let appState = makeIsolatedAppState(profile: harness.profile, userDefaults: defaults)
+    defer { appState.stopPolling() }
+
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(appState.connectionState == .connected)
+
+    let fixture = TorrentFixtureBuilder.makePrivateMultiFileFixture()
+    let metadata = try TorrentFileParser.parse(data: fixture.torrentData)
+    let addResult = try await appState.addTorrent(
+      metainfoBase64: metadata.metainfoBase64,
+      downloadDir: harness.downloadDir.path,
+      paused: true
+    )
+
+    let initialTorrent = try #require(appState.torrents.first(where: { $0.id == addResult.id }))
+    #expect(initialTorrent.trackerStats.count == 1)
+
+    let secondSecret = "secondtrackerkey999988887777"
+    let secondAnnounce =
+      "https://backup.tracker.invalid/announce.php?passkey=\(secondSecret)"
+    try await appState.addTracker(announce: secondAnnounce, to: initialTorrent)
+
+    let afterAdd = try #require(appState.torrents.first(where: { $0.id == addResult.id }))
+    #expect(afterAdd.trackerStats.count == 2)
+    #expect(afterAdd.trackerStats.contains(where: { $0.announce == secondAnnounce }))
+
+    let migratedSecret = "migratedtrackerkey111122223333"
+    let preview = BatchTrackerReplacePlanner.preview(
+      torrents: [afterAdd],
+      find: "passkey=\(secondSecret)",
+      replace: "passkey=\(migratedSecret)"
+    )
+    #expect(preview.canApply)
+    #expect(preview.matchedTrackerCount == 1)
+
+    let outcome = await appState.applyBatchTrackerReplacement(preview)
+    #expect(outcome.updatedTorrentCount == 1)
+    #expect(outcome.failedTorrentCount == 0)
+
+    let directClient = TransmissionRPCClient(profile: harness.profile)
+    let liveTorrents = try await directClient.getTorrents(ids: [addResult.id])
+    let liveTorrent = try #require(liveTorrents.first)
+    let expectedUpdatedAnnounce =
+      "https://backup.tracker.invalid/announce.php?passkey=\(migratedSecret)"
+    let updatedTracker = try #require(
+      liveTorrent.trackerStats.first(where: { $0.announce == expectedUpdatedAnnounce })
+    )
+    #expect(!updatedTracker.redactedAnnounceURL.contains(secondSecret))
+    #expect(!updatedTracker.redactedAnnounceURL.contains(migratedSecret))
+    #expect(updatedTracker.redactedAnnounceURL.contains("passkey=REDACTED"))
+
+    await appState.removeTracker(trackerID: updatedTracker.id, from: liveTorrent)
+    let afterRemove = try #require(appState.torrents.first(where: { $0.id == addResult.id }))
+    #expect(afterRemove.trackerStats.count == 1)
+
+    await appState.removeTorrent(afterRemove, deleteLocalData: false)
+  }
 }
 
 @Suite("Transmission Daemon Harness Unit Tests")

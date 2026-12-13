@@ -502,6 +502,12 @@ struct TorrentListView: View {
         )
       }
 
+      Button {
+        appState.openBatchTrackerReplaceSheet(for: targets)
+      } label: {
+        Label("Batch Replace Tracker URL...", systemImage: "arrow.triangle.2.circlepath")
+      }
+
       priorityContextSubmenu(for: targets)
       queueContextSubmenu(for: targets)
 
@@ -554,6 +560,14 @@ struct TorrentListView: View {
         appState.openMoveDataSheet(for: [torrent])
       } label: {
         Label("Move Data...", systemImage: "folder.badge.gearshape")
+      }
+
+      if !torrent.trackerStats.isEmpty {
+        Button {
+          appState.openBatchTrackerReplaceSheet(for: [torrent])
+        } label: {
+          Label("Replace Tracker URL...", systemImage: "arrow.triangle.2.circlepath")
+        }
       }
 
       priorityContextSubmenu(for: [torrent])
