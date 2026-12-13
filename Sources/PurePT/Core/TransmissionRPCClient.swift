@@ -661,6 +661,131 @@ actor TransmissionRPCClient {
     )
   }
 
+  static func validateTorrentTrackerUpdate(_ update: TorrentTrackerUpdate) throws {
+    if update.hasMixedListAndLegacy {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Tracker list cannot be combined with add, remove, or replace actions.")
+      )
+    }
+    if let trackerList = update.trackerList {
+      try TrackerURLValidator.validateTrackerList(trackerList)
+    }
+    if let trackerAdd = update.trackerAdd {
+      guard !trackerAdd.isEmpty else {
+        throw TransmissionRPCError.invalidArgument("Tracker add list cannot be empty.")
+      }
+      for raw in trackerAdd {
+        if case .failure(let error) = TrackerURLValidator.normalizeAndValidate(raw) {
+          throw error
+        }
+      }
+    }
+    if let trackerRemove = update.trackerRemove {
+      guard !trackerRemove.isEmpty else {
+        throw TransmissionRPCError.invalidArgument("Tracker remove IDs cannot be empty.")
+      }
+      guard trackerRemove.allSatisfy({ $0 >= 0 }) else {
+        throw TransmissionRPCError.invalidArgument("Tracker IDs cannot be negative.")
+      }
+    }
+    if let trackerReplace = update.trackerReplace {
+      guard !trackerReplace.isEmpty else {
+        throw TransmissionRPCError.invalidArgument("Tracker replace list cannot be empty.")
+      }
+      for item in trackerReplace {
+        guard item.id >= 0 else {
+          throw TransmissionRPCError.invalidArgument("Tracker IDs cannot be negative.")
+        }
+        if case .failure(let error) = TrackerURLValidator.normalizeAndValidate(item.announce) {
+          throw error
+        }
+      }
+    }
+  }
+
+  func setTorrentTrackers(ids: [Int], update: TorrentTrackerUpdate) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+    }
+    try Self.validateTorrentTrackerUpdate(update)
+    guard update.hasAnyUpdate else { return }
+
+    var normalizedAdd: [String]?
+    if let trackerAdd = update.trackerAdd {
+      var seen = Set<String>()
+      var unique: [String] = []
+      for raw in trackerAdd {
+        if case .success(let normalized) = TrackerURLValidator.normalizeAndValidate(raw),
+          seen.insert(normalized).inserted
+        {
+          unique.append(normalized)
+        }
+      }
+      normalizedAdd = unique
+    }
+
+    let normalizedRemove = update.trackerRemove.map { Array(Set($0)).sorted() }
+
+    var normalizedReplace: [TorrentTrackerReplacement]?
+    if let trackerReplace = update.trackerReplace {
+      normalizedReplace = trackerReplace.compactMap { item in
+        if case .success(let normalized) = TrackerURLValidator.normalizeAndValidate(item.announce) {
+          return TorrentTrackerReplacement(id: item.id, announce: normalized)
+        }
+        return nil
+      }
+    }
+
+    let args = TorrentSetTrackersArguments(
+      ids: ids,
+      trackerAdd: normalizedAdd,
+      trackerRemove: normalizedRemove,
+      trackerReplace: normalizedReplace.map(TrackerReplacePairsEnvelope.init),
+      trackerList: update.trackerList
+    )
+    _ = try await send(method: "torrent-set", arguments: args, responseType: EmptyResponse.self)
+  }
+
+  func updateTorrentTrackers(
+    ids: [Int],
+    trackerList: String?,
+    fallbackUpdate: TorrentTrackerUpdate,
+    preferTrackerList: Bool
+  ) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+    }
+    if preferTrackerList, let trackerList {
+      do {
+        try await setTorrentTrackers(
+          ids: ids,
+          update: TorrentTrackerUpdate(trackerList: trackerList)
+        )
+        return
+      } catch let error as TransmissionRPCError {
+        guard case .rpcError = error, fallbackUpdate.hasLegacyMutations else {
+          throw error
+        }
+        try await setTorrentTrackers(ids: ids, update: fallbackUpdate)
+        return
+      } catch let error as TrackerURLValidationError {
+        guard fallbackUpdate.hasLegacyMutations else {
+          throw error
+        }
+        try await setTorrentTrackers(ids: ids, update: fallbackUpdate)
+        return
+      }
+    }
+    if fallbackUpdate.hasLegacyMutations {
+      try await setTorrentTrackers(ids: ids, update: fallbackUpdate)
+    } else if let trackerList {
+      try await setTorrentTrackers(
+        ids: ids,
+        update: TorrentTrackerUpdate(trackerList: trackerList)
+      )
+    }
+  }
+
   private func validateFileIndices(_ indices: [Int]) throws -> [Int] {
     for index in indices where index < 0 {
       throw TransmissionRPCError.invalidArgument("File indices cannot be negative.")
@@ -1165,6 +1290,26 @@ private struct TorrentSetBandwidthArguments: Encodable {
   let uploadLimit: Int?
   let honorsSessionLimits: Bool?
   let bandwidthPriority: Int?
+}
+
+private struct TrackerReplacePairsEnvelope: Encodable {
+  let replacements: [TorrentTrackerReplacement]
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.unkeyedContainer()
+    for item in replacements {
+      try container.encode(item.id)
+      try container.encode(item.announce)
+    }
+  }
+}
+
+private struct TorrentSetTrackersArguments: Encodable {
+  let ids: [Int]
+  let trackerAdd: [String]?
+  let trackerRemove: [Int]?
+  let trackerReplace: TrackerReplacePairsEnvelope?
+  let trackerList: String?
 }
 
 private struct TorrentAddArguments: Encodable {

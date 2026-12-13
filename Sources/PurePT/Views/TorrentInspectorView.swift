@@ -196,6 +196,13 @@ struct TorrentInspectorView: View {
   @State private var expandedFileDirIDs: Set<String> = []
   @State private var expandedFileDirTorrentID: Int?
   @State private var fileTreeCache = InspectorFileTreeCache()
+  @State private var pendingTrackerRemoval: PendingTrackerRemoval?
+
+  private struct PendingTrackerRemoval: Identifiable {
+    let torrent: Torrent
+    let tracker: TrackerStat
+    var id: String { "\(torrent.id)-\(tracker.id)" }
+  }
 
   var body: some View {
     @Bindable var state = appState
@@ -266,6 +273,36 @@ struct TorrentInspectorView: View {
         bandwidthDraftTorrent = nil
         syncedBandwidthTorrentID = nil
         syncedLimitTorrentID = nil
+        pendingTrackerRemoval = nil
+      }
+      .onChange(of: torrent.id) { _, _ in
+        pendingTrackerRemoval = nil
+      }
+      .confirmationDialog(
+        L10n.string("Remove Tracker?"),
+        isPresented: Binding(
+          get: { pendingTrackerRemoval != nil },
+          set: { if !$0 { pendingTrackerRemoval = nil } }
+        ),
+        presenting: pendingTrackerRemoval
+      ) { item in
+        Button("Remove Tracker", role: .destructive) {
+          pendingTrackerRemoval = nil
+          Task {
+            await appState.removeTracker(trackerID: item.tracker.id, from: item.torrent)
+          }
+        }
+        Button("Cancel", role: .cancel) {
+          pendingTrackerRemoval = nil
+        }
+      } message: { item in
+        Text(
+          L10n.format(
+            "Remove tracker %@ from %@?",
+            item.tracker.redactedAnnounceURL,
+            item.torrent.name
+          )
+        )
       }
       .onChange(of: focusedBandwidthField) { oldField, newField in
         guard let owner = bandwidthDraftTorrent,
@@ -681,6 +718,30 @@ struct TorrentInspectorView: View {
 
   private func trackersTab(for torrent: Torrent) -> some View {
     VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 8) {
+        Button {
+          appState.openAddTrackerEditor(for: torrent)
+        } label: {
+          Label("Add Tracker", systemImage: "plus")
+            .font(.caption)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+
+        if !torrent.trackerStats.isEmpty {
+          Button {
+            appState.openBatchTrackerReplaceSheet(for: [torrent])
+          } label: {
+            Label("Replace URL...", systemImage: "arrow.triangle.2.circlepath")
+              .font(.caption)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+
+        Spacer()
+      }
+
       if torrent.trackerStats.isEmpty {
         Text("No tracker statistics reported by daemon.")
           .font(.caption)
@@ -689,7 +750,7 @@ struct TorrentInspectorView: View {
       } else {
         ForEach(torrent.trackerStats) { tracker in
           VStack(alignment: .leading, spacing: 7) {
-            HStack {
+            HStack(spacing: 6) {
               TrackerMonogramPill(host: tracker.displayHost, compact: false)
               Spacer()
               Text(L10n.format("Tier %lld", tracker.tier))
@@ -700,6 +761,26 @@ struct TorrentInspectorView: View {
                 .background(Capsule().fill(Color.primary.opacity(0.06)))
 
               trackerStatusBadge(tracker)
+
+              Button {
+                appState.openEditTrackerEditor(for: torrent, tracker: tracker)
+              } label: {
+                Image(systemName: "pencil")
+                  .font(.caption)
+              }
+              .buttonStyle(.borderless)
+              .help(L10n.string("Edit Tracker"))
+              .accessibilityLabel(L10n.string("Edit Tracker"))
+
+              Button(role: .destructive) {
+                pendingTrackerRemoval = PendingTrackerRemoval(torrent: torrent, tracker: tracker)
+              } label: {
+                Image(systemName: "trash")
+                  .font(.caption)
+              }
+              .buttonStyle(.borderless)
+              .help(L10n.string("Remove Tracker"))
+              .accessibilityLabel(L10n.string("Remove Tracker"))
             }
 
             Text(TorrentInspectorPresentation.trackerAnnounceURL(for: tracker))
@@ -1430,11 +1511,22 @@ struct TorrentInspectorView: View {
 
           batchBandwidthAndQueueCard(for: selected)
 
-          if !trackerHosts.isEmpty {
+          let hasAnyTrackers = selected.contains { !$0.trackerStats.isEmpty }
+          if !trackerHosts.isEmpty || hasAnyTrackers {
             VStack(alignment: .leading, spacing: 6) {
-              Text(L10n.format("Trackers (%lld)", trackerHosts.count))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+              HStack {
+                Text(L10n.format("Trackers (%lld)", trackerHosts.count))
+                  .font(.caption.weight(.semibold))
+                  .foregroundStyle(.secondary)
+                Spacer()
+                if hasAnyTrackers {
+                  Button("Replace URL...") {
+                    appState.openBatchTrackerReplaceSheet(for: selected)
+                  }
+                  .buttonStyle(.bordered)
+                  .controlSize(.mini)
+                }
+              }
 
               ForEach(trackerHosts.prefix(8), id: \.self) { host in
                 let hostCount = selected.filter {
