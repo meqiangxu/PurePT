@@ -233,6 +233,7 @@ enum Formatters {
   }
 
   static func percent(_ progress: Double) -> String {
+    guard !progress.isNaN else { return "0.0%" }
     let clamped = min(max(progress, 0), 1) * 100
     if clamped >= 99.95 {
       return "100%"
@@ -334,22 +335,30 @@ enum Formatters {
   }
 
   static func absoluteDate(_ timestamp: TimeInterval) -> String {
-    guard timestamp > 0 else { return "—" }
+    guard timestamp.isFinite, timestamp > 0 else { return "—" }
     let date = Date(timeIntervalSince1970: timestamp)
     return cache.formatAbsoluteDate(date)
   }
 
   static func relativeDate(_ timestamp: TimeInterval, now: Date = Date()) -> String {
-    guard timestamp > 0 else { return "—" }
+    guard timestamp.isFinite, timestamp > 0, now.timeIntervalSince1970.isFinite else {
+      return "—"
+    }
     let date = Date(timeIntervalSince1970: timestamp)
     return cache.formatAbbreviatedRelativeDate(date, relativeTo: now)
   }
 
   /// Allocation-free relative timestamp formatter suited for high-density table cells.
   static func compactRelativeDate(_ timestamp: TimeInterval, now: Date = Date()) -> String {
-    guard timestamp.isFinite, timestamp > 0 else { return "—" }
-    let elapsed = max(0, Int64(now.timeIntervalSince1970 - timestamp))
-    if elapsed < 60 { return L10n.string("Just now") }
+    let nowTimestamp = now.timeIntervalSince1970
+    guard timestamp.isFinite, timestamp > 0, nowTimestamp.isFinite else { return "—" }
+    let rawElapsed = nowTimestamp - timestamp
+    guard rawElapsed.isFinite else { return "—" }
+    if rawElapsed < 60 { return L10n.string("Just now") }
+
+    // Double(Int64.max) equals 2^63 which exceeds Int64.max; clamp below nextDown.
+    let maxConvertibleSeconds = Double(Int64.max).nextDown
+    let elapsed = rawElapsed >= maxConvertibleSeconds ? Int64.max : Int64(rawElapsed)
 
     let minutes = elapsed / 60
     if minutes < 60 { return "\(minutes)m ago" }
