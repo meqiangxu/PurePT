@@ -586,24 +586,32 @@ struct BandwidthMoveAndQueueTests {
         ids: [1], update: TorrentBandwidthUpdate(downloadLimited: true, downloadLimit: 0))
     }
     await #expect(
-      throws: TransmissionRPCError.invalidArgument(
-        "Enabled download limit must be at least 1 KB/s.")
-    ) {
-      try await client.setTorrentBandwidth(
-        ids: [1], update: TorrentBandwidthUpdate(downloadLimited: true))
-    }
-    await #expect(
       throws: TransmissionRPCError.invalidArgument("Enabled upload limit must be at least 1 KB/s.")
     ) {
       try await client.setTorrentBandwidth(
         ids: [1], update: TorrentBandwidthUpdate(uploadLimited: true, uploadLimit: 0))
     }
-    await #expect(
-      throws: TransmissionRPCError.invalidArgument("Enabled upload limit must be at least 1 KB/s.")
-    ) {
-      try await client.setTorrentBandwidth(
-        ids: [1], update: TorrentBandwidthUpdate(uploadLimited: true))
-    }
+
+    // Partial updates enabling speed caps without overwriting existing numeric limits succeed
+    transport.resetCalls()
+    try await client.setTorrentBandwidth(
+      ids: [1],
+      update: TorrentBandwidthUpdate(downloadLimited: true)
+    )
+    let partialDownloadCall = try #require(
+      transport.calls.first(where: { $0.method == "torrent-set" }))
+    #expect(partialDownloadCall.arguments["downloadLimited"] as? Bool == true)
+    #expect(partialDownloadCall.arguments["downloadLimit"] == nil)
+
+    transport.resetCalls()
+    try await client.setTorrentBandwidth(
+      ids: [1],
+      update: TorrentBandwidthUpdate(uploadLimited: true)
+    )
+    let partialUploadCall = try #require(
+      transport.calls.first(where: { $0.method == "torrent-set" }))
+    #expect(partialUploadCall.arguments["uploadLimited"] as? Bool == true)
+    #expect(partialUploadCall.arguments["uploadLimit"] == nil)
 
     // Disabling a per-torrent speed cap succeeds without providing a numeric limit
     transport.resetCalls()

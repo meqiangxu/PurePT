@@ -3884,7 +3884,8 @@ final class AppState {
         return true
       case .httpError(let statusCode, _):
         return statusCode == 408 || statusCode == 409 || statusCode == 429 || statusCode >= 500
-      case .invalidURL, .invalidArgument, .unauthorized, .forbidden, .rpcError, .decodingError:
+      case .invalidURL, .invalidArgument, .unauthorized, .forbidden, .rpcError, .encodingError,
+        .decodingError, .profileChanged:
         return false
       }
     }

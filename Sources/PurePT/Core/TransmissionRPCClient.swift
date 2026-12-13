@@ -14,8 +14,10 @@ enum TransmissionRPCError: LocalizedError, Equatable, Sendable {
   case missingSessionID
   case httpError(statusCode: Int, message: String?)
   case rpcError(result: String)
+  case encodingError(String)
   case decodingError(String)
   case networkError(String)
+  case profileChanged
 
   var errorDescription: String? {
     switch self {
@@ -42,10 +44,14 @@ enum TransmissionRPCError: LocalizedError, Equatable, Sendable {
       return L10n.format("Unexpected HTTP status %lld.", code)
     case .rpcError(let result):
       return L10n.format("Transmission RPC error: %@", result)
+    case .encodingError(let detail):
+      return L10n.format("Failed to encode RPC request: %@", detail)
     case .decodingError(let detail):
       return L10n.format("Failed to parse RPC response: %@", detail)
     case .networkError(let detail):
       return detail
+    case .profileChanged:
+      return L10n.string("Server profile changed while the RPC request was in flight.")
     }
   }
 }
@@ -114,24 +120,34 @@ actor TransmissionRPCClient {
 
   private var profile: ServerProfile
   private var sessionID: String?
+  private var profileEpoch: UInt64 = 0
+  private var coldStartCompletedEpoch: UInt64?
+  private var activeColdStartHandshake: ColdStartHandshake?
+  private var sessionRotationCount = 0
   private let transport: any RPCTransport
+  private let onSessionIDRotated: (@Sendable (String) -> Void)?
   private let encoder: JSONEncoder
   private let decoder: JSONDecoder
 
-  init(profile: ServerProfile, transport: any RPCTransport = TransmissionRPCClient.defaultSession) {
+  init(
+    profile: ServerProfile,
+    transport: any RPCTransport = TransmissionRPCClient.defaultSession,
+    onSessionIDRotated: (@Sendable (String) -> Void)? = nil
+  ) {
     self.profile = profile
     self.transport = transport
+    self.onSessionIDRotated = onSessionIDRotated
     self.encoder = JSONEncoder()
     self.decoder = JSONDecoder()
   }
 
-  static var defaultSession: URLSession {
+  static let defaultSession: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = 10
     config.timeoutIntervalForResource = 30
     config.waitsForConnectivity = false
     return URLSession(configuration: config)
-  }
+  }()
 
   var currentSessionID: String? {
     sessionID
@@ -141,17 +157,38 @@ actor TransmissionRPCClient {
     profile
   }
 
+  var currentProfileEpoch: UInt64 {
+    profileEpoch
+  }
+
+  var sessionIDRotationCount: Int {
+    sessionRotationCount
+  }
+
   func updateProfile(_ newProfile: ServerProfile) {
-    if profile.rpcURL != newProfile.rpcURL || profile.username != newProfile.username
+    let connectionOrCredentialsChanged =
+      profile.id != newProfile.id
+      || profile.rpcURL != newProfile.rpcURL
+      || profile.host != newProfile.host
+      || profile.port != newProfile.port
+      || profile.rpcPath != newProfile.rpcPath
+      || profile.useHTTPS != newProfile.useHTTPS
+      || profile.username != newProfile.username
       || profile.password != newProfile.password
-    {
+
+    if connectionOrCredentialsChanged {
+      profileEpoch &+= 1
       sessionID = nil
+      coldStartCompletedEpoch = nil
+      releaseColdStartHandshake()
     }
     profile = newProfile
   }
 
   func clearSessionID() {
     sessionID = nil
+    coldStartCompletedEpoch = nil
+    releaseColdStartHandshake()
   }
 
   // MARK: - Session Methods
@@ -392,10 +429,26 @@ actor TransmissionRPCClient {
     _ = try await send(method: "torrent-set", arguments: args, responseType: EmptyResponse.self)
   }
 
+  static func validateTorrentSeedingLimitsUpdate(_ update: TorrentSeedingLimitsUpdate) throws {
+    if let ratioLimit = update.seedRatioLimit {
+      guard ratioLimit.isFinite && ratioLimit >= 0 else {
+        throw TransmissionRPCError.invalidArgument(
+          "Seed ratio limit must be a non-negative finite number.")
+      }
+    }
+    if let idleLimit = update.seedIdleLimit {
+      guard idleLimit > 0 else {
+        throw TransmissionRPCError.invalidArgument(
+          "Seed idle limit must be at least 1 minute.")
+      }
+    }
+  }
+
   func setTorrentSeedingLimits(ids: [Int], update: TorrentSeedingLimitsUpdate) async throws {
     guard !ids.isEmpty else {
       throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
     }
+    try Self.validateTorrentSeedingLimitsUpdate(update)
     guard update.hasAnyUpdate else { return }
     let args = TorrentSetSeedingLimitsArguments(
       ids: ids,
@@ -440,11 +493,13 @@ actor TransmissionRPCClient {
     if let uploadLimit = update.uploadLimit, uploadLimit < 0 {
       throw TransmissionRPCError.invalidArgument("Upload limit cannot be negative.")
     }
-    if update.downloadLimited == true, (update.downloadLimit ?? 0) <= 0 {
+    if update.downloadLimited == true, let downloadLimit = update.downloadLimit,
+      downloadLimit <= 0
+    {
       throw TransmissionRPCError.invalidArgument(
         "Enabled download limit must be at least 1 KB/s.")
     }
-    if update.uploadLimited == true, (update.uploadLimit ?? 0) <= 0 {
+    if update.uploadLimited == true, let uploadLimit = update.uploadLimit, uploadLimit <= 0 {
       throw TransmissionRPCError.invalidArgument(
         "Enabled upload limit must be at least 1 KB/s.")
     }
@@ -507,6 +562,93 @@ actor TransmissionRPCClient {
 
   // MARK: - Core JSON-RPC + 409 Session-ID Handshake
 
+  private struct RequestSnapshot: Sendable {
+    let epoch: UInt64
+    let url: URL
+    let displayAddress: String
+    let authHeader: String?
+  }
+
+  private enum ColdStartWaiterState {
+    case cancelled
+    case waiting(CheckedContinuation<Void, Never>)
+  }
+
+  private struct ColdStartHandshake {
+    let id = UUID()
+    let epoch: UInt64
+    var waiters: [UUID: ColdStartWaiterState] = [:]
+  }
+
+  private func applyRotatedSessionID(
+    _ newSessionID: String,
+    sentSessionID: String?,
+    expectedEpoch: UInt64
+  ) -> String? {
+    guard profileEpoch == expectedEpoch else { return nil }
+    if sessionID == nil || sessionID == sentSessionID {
+      let changed = sessionID != newSessionID
+      sessionID = newSessionID
+      if changed {
+        sessionRotationCount += 1
+        onSessionIDRotated?(newSessionID)
+      }
+    }
+    return sessionID ?? newSessionID
+  }
+
+  private func waitForColdStartHandshake(handshakeID: UUID) async throws {
+    try Task.checkCancellation()
+    let waiterID = UUID()
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        guard var handshake = activeColdStartHandshake, handshake.id == handshakeID else {
+          continuation.resume()
+          return
+        }
+        if case .cancelled = handshake.waiters.removeValue(forKey: waiterID) {
+          activeColdStartHandshake = handshake
+          continuation.resume()
+          return
+        }
+        handshake.waiters[waiterID] = .waiting(continuation)
+        activeColdStartHandshake = handshake
+      }
+    } onCancel: {
+      Task {
+        await self.cancelColdStartWaiter(waiterID, handshakeID: handshakeID)
+      }
+    }
+    try Task.checkCancellation()
+  }
+
+  private func cancelColdStartWaiter(_ waiterID: UUID, handshakeID: UUID) {
+    guard var handshake = activeColdStartHandshake, handshake.id == handshakeID else {
+      return
+    }
+    switch handshake.waiters.removeValue(forKey: waiterID) {
+    case .waiting(let continuation):
+      activeColdStartHandshake = handshake
+      continuation.resume()
+    case .cancelled, nil:
+      handshake.waiters[waiterID] = .cancelled
+      activeColdStartHandshake = handshake
+    }
+  }
+
+  private func releaseColdStartHandshake(forHandshakeID handshakeID: UUID? = nil) {
+    guard let handshake = activeColdStartHandshake else { return }
+    if let handshakeID, handshake.id != handshakeID {
+      return
+    }
+    activeColdStartHandshake = nil
+    for state in handshake.waiters.values {
+      if case .waiting(let continuation) = state {
+        continuation.resume()
+      }
+    }
+  }
+
   private func send<Args: Encodable, Res: Decodable>(
     method: String,
     arguments: Args,
@@ -516,29 +658,60 @@ actor TransmissionRPCClient {
     guard let url = profile.rpcURL else {
       throw TransmissionRPCError.invalidURL(profile.displayAddress)
     }
+    let snapshot = RequestSnapshot(
+      epoch: profileEpoch,
+      url: url,
+      displayAddress: profile.displayAddress,
+      authHeader: profile.basicAuthHeaderValue
+    )
 
     let rpcPayload = RPCRequestEnvelope(method: method, arguments: arguments)
     let bodyData: Data
     do {
       bodyData = try encoder.encode(rpcPayload)
     } catch {
-      throw TransmissionRPCError.decodingError(
-        "Failed to encode \(method) request: \(error.localizedDescription)")
+      throw TransmissionRPCError.encodingError("\(method): \(error.localizedDescription)")
+    }
+
+    var leaderHandshakeID: UUID?
+    defer {
+      if let leaderHandshakeID {
+        releaseColdStartHandshake(forHandshakeID: leaderHandshakeID)
+      }
+    }
+
+    while sessionID == nil && coldStartCompletedEpoch != snapshot.epoch {
+      guard let activeHandshake = activeColdStartHandshake, activeHandshake.epoch == snapshot.epoch
+      else {
+        let newHandshake = ColdStartHandshake(epoch: snapshot.epoch)
+        activeColdStartHandshake = newHandshake
+        leaderHandshakeID = newHandshake.id
+        break
+      }
+      try await waitForColdStartHandshake(handshakeID: activeHandshake.id)
+      guard profileEpoch == snapshot.epoch else {
+        throw TransmissionRPCError.profileChanged
+      }
     }
 
     let maxSessionRetries = 2
     for attempt in 0...maxSessionRetries {
-      var request = URLRequest(url: url)
+      guard profileEpoch == snapshot.epoch else {
+        throw TransmissionRPCError.profileChanged
+      }
+
+      var request = URLRequest(url: snapshot.url)
       request.httpMethod = "POST"
       request.httpBody = bodyData
       request.timeoutInterval = timeout
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-      if let sessionID, !sessionID.isEmpty {
-        request.setValue(sessionID, forHTTPHeaderField: "X-Transmission-Session-Id")
+      let sentSessionID = self.sessionID
+      if let sentSessionID, !sentSessionID.isEmpty {
+        request.setValue(sentSessionID, forHTTPHeaderField: "X-Transmission-Session-Id")
       }
-      if let authHeader = profile.basicAuthHeaderValue {
+      if let authHeader = snapshot.authHeader {
         request.setValue(authHeader, forHTTPHeaderField: "Authorization")
       }
 
@@ -547,16 +720,24 @@ actor TransmissionRPCClient {
       do {
         (data, response) = try await transport.data(for: request)
       } catch {
-        throw mapNetworkError(error)
+        throw mapNetworkError(error, displayAddress: snapshot.displayAddress)
       }
 
       guard let httpResponse = response as? HTTPURLResponse else {
         throw TransmissionRPCError.networkError(
-          "Received non-HTTP response from \(profile.displayAddress).")
+          "Received non-HTTP response from \(snapshot.displayAddress).")
       }
 
       switch httpResponse.statusCode {
       case 200...299:
+        if profileEpoch == snapshot.epoch {
+          coldStartCompletedEpoch = snapshot.epoch
+        }
+        if let handshakeID = leaderHandshakeID {
+          leaderHandshakeID = nil
+          releaseColdStartHandshake(forHandshakeID: handshakeID)
+        }
+
         let envelope: RPCResponseEnvelope<Res>
         do {
           envelope = try decoder.decode(RPCResponseEnvelope<Res>.self, from: data)
@@ -577,13 +758,28 @@ actor TransmissionRPCClient {
         throw TransmissionRPCError.decodingError("Missing arguments payload in \(method) response.")
 
       case 409:
+        guard profileEpoch == snapshot.epoch else {
+          throw TransmissionRPCError.profileChanged
+        }
         guard
           let newSessionID = httpResponse.value(forHTTPHeaderField: "X-Transmission-Session-Id"),
           !newSessionID.isEmpty
         else {
           throw TransmissionRPCError.missingSessionID
         }
-        self.sessionID = newSessionID
+        guard
+          applyRotatedSessionID(
+            newSessionID,
+            sentSessionID: sentSessionID,
+            expectedEpoch: snapshot.epoch
+          ) != nil
+        else {
+          throw TransmissionRPCError.profileChanged
+        }
+        if let handshakeID = leaderHandshakeID {
+          leaderHandshakeID = nil
+          releaseColdStartHandshake(forHandshakeID: handshakeID)
+        }
         if attempt == maxSessionRetries {
           throw TransmissionRPCError.httpError(
             statusCode: 409, message: "Session handshake failed after retries.")
@@ -610,7 +806,10 @@ actor TransmissionRPCClient {
     throw TransmissionRPCError.networkError("RPC request did not complete.")
   }
 
-  private func mapNetworkError(_ error: Error) -> TransmissionRPCError {
+  private func mapNetworkError(
+    _ error: Error,
+    displayAddress: String
+  ) -> TransmissionRPCError {
     if let rpcError = error as? TransmissionRPCError {
       return rpcError
     }
@@ -619,11 +818,11 @@ actor TransmissionRPCClient {
       switch nsError.code {
       case NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost:
         return .networkError(
-          "Cannot connect to \(profile.displayAddress). Make sure transmission-daemon is running.")
+          "Cannot connect to \(displayAddress). Make sure transmission-daemon is running.")
       case NSURLErrorTimedOut:
-        return .networkError("Connection to \(profile.displayAddress) timed out.")
+        return .networkError("Connection to \(displayAddress) timed out.")
       case NSURLErrorNetworkConnectionLost:
-        return .networkError("Connection to \(profile.displayAddress) was lost.")
+        return .networkError("Connection to \(displayAddress) was lost.")
       case NSURLErrorNotConnectedToInternet:
         return .networkError("Network appears to be offline.")
       default:
