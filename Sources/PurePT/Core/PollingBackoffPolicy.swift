@@ -25,12 +25,36 @@ struct PollingBackoffPolicy: Equatable, Sendable {
   }
 }
 
+struct TorrentDeltaMergeResult: Equatable, Sendable {
+  let torrents: [Torrent]
+  let didChange: Bool
+  let changedTorrents: [Torrent]
+  let actuallyRemovedIDs: [Int]
+}
+
 enum TorrentDeltaMerger {
   static func merge(
     current: [Torrent],
     updated: [Torrent],
     removedIDs: [Int]
   ) -> [Torrent] {
+    mergeWithDiff(current: current, updated: updated, removedIDs: removedIDs).torrents
+  }
+
+  static func mergeWithDiff(
+    current: [Torrent],
+    updated: [Torrent],
+    removedIDs: [Int]
+  ) -> TorrentDeltaMergeResult {
+    guard !updated.isEmpty || !removedIDs.isEmpty else {
+      return TorrentDeltaMergeResult(
+        torrents: current,
+        didChange: false,
+        changedTorrents: [],
+        actuallyRemovedIDs: []
+      )
+    }
+
     let removedSet = Set(removedIDs)
     var updatedByID: [Int: Torrent] = [:]
     updatedByID.reserveCapacity(updated.count)
@@ -41,13 +65,19 @@ enum TorrentDeltaMerger {
     var result: [Torrent] = []
     result.reserveCapacity(current.count + updated.count)
     var seenIDs = Set<Int>()
+    var changedTorrents: [Torrent] = []
+    var actuallyRemovedIDs: [Int] = []
 
     for existing in current {
       if removedSet.contains(existing.id) {
+        actuallyRemovedIDs.append(existing.id)
         continue
       }
       if let replacement = updatedByID[existing.id] {
         result.append(replacement)
+        if replacement != existing {
+          changedTorrents.append(replacement)
+        }
       } else {
         result.append(existing)
       }
@@ -57,9 +87,16 @@ enum TorrentDeltaMerger {
     for candidate in updated
     where !removedSet.contains(candidate.id) && !seenIDs.contains(candidate.id) {
       result.append(candidate)
+      changedTorrents.append(candidate)
       seenIDs.insert(candidate.id)
     }
 
-    return result
+    let didChange = !actuallyRemovedIDs.isEmpty || !changedTorrents.isEmpty
+    return TorrentDeltaMergeResult(
+      torrents: didChange ? result : current,
+      didChange: didChange,
+      changedTorrents: changedTorrents,
+      actuallyRemovedIDs: actuallyRemovedIDs
+    )
   }
 }
