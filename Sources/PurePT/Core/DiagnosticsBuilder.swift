@@ -71,6 +71,7 @@ enum DiagnosticErrorCategory: Equatable, Sendable {
   case missingSessionID
   case httpStatusError(Int)
   case rpcError
+  case encodingError
   case decodingError
   case timeout
   case networkUnreachable
@@ -78,6 +79,7 @@ enum DiagnosticErrorCategory: Equatable, Sendable {
   case connectionLost
   case tlsError
   case networkError
+  case profileChanged
   case unknown
 
   var diagnosticLabel: String {
@@ -98,6 +100,8 @@ enum DiagnosticErrorCategory: Equatable, Sendable {
       return "HTTP Error (\(code))"
     case .rpcError:
       return "Transmission RPC Error"
+    case .encodingError:
+      return "RPC Request Encoding Error"
     case .decodingError:
       return "RPC Response Decoding Error"
     case .timeout:
@@ -112,6 +116,8 @@ enum DiagnosticErrorCategory: Equatable, Sendable {
       return "TLS / Certificate Error"
     case .networkError:
       return "Network Error"
+    case .profileChanged:
+      return "Server Profile Changed"
     case .unknown:
       return "Unknown Error"
     }
@@ -134,11 +140,15 @@ enum DiagnosticErrorCategory: Equatable, Sendable {
         return .httpStatusError(statusCode)
       case .rpcError:
         return .rpcError
+      case .encodingError:
+        return .encodingError
       case .decodingError:
         return .decodingError
       case .networkError(let detail):
         let classified = classify(errorMessage: detail)
         return classified == .none ? .networkError : classified
+      case .profileChanged:
+        return .profileChanged
       }
     }
 

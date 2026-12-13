@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(Darwin)
+  import Darwin
+#endif
+
 struct RemotePathMapping: Codable, Identifiable, Hashable, Sendable {
   var id: UUID
   var remotePrefix: String
@@ -104,34 +108,134 @@ struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
   }
 
   var isLocal: Bool {
-    let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    return normalized == "127.0.0.1" || normalized == "localhost" || normalized == "::1"
+    var normalized = host.trimmingCharacters(in: .whitespacesAndNewlines)
+    if normalized.hasPrefix("[") && normalized.hasSuffix("]") && normalized.count > 2 {
+      normalized = String(normalized.dropFirst().dropLast())
+    }
+    let lowered = normalized.lowercased()
+    if lowered == "127.0.0.1" || lowered == "localhost" {
+      return true
+    }
+    if let ipv6 = Self.parseIPv6Address(normalized) {
+      return Self.isLoopbackIPv6(ipv6)
+    }
+    return false
   }
 
   var displayAddress: String {
     let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedHost.hasPrefix("[") && !trimmedHost.hasSuffix("]")
+      && trimmedHost.contains(":") && Self.parseIPv6Address(trimmedHost) != nil
+    {
+      return "[\(trimmedHost)]:\(port)"
+    }
     return "\(trimmedHost):\(port)"
   }
 
   var rpcURL: URL? {
-    let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmedHost.isEmpty, (1...65535).contains(port) else { return nil }
+    guard let normalizedHost = Self.normalizedHostForURL(host), (1...65535).contains(port) else {
+      return nil
+    }
 
     var components = URLComponents()
     components.scheme = useHTTPS ? "https" : "http"
-    components.host = trimmedHost
+    components.host = normalizedHost
     components.port = port
 
     let trimmedPath = rpcPath.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmedPath.isEmpty {
-      components.path = "/transmission/rpc"
-    } else if trimmedPath.hasPrefix("/") {
-      components.path = trimmedPath
+    let rawPath: String
+    let rawQuery: String?
+    if let querySeparator = trimmedPath.firstIndex(of: "?") {
+      rawPath = String(trimmedPath[..<querySeparator])
+      let afterQuestion = String(trimmedPath[trimmedPath.index(after: querySeparator)...])
+      rawQuery = afterQuestion.isEmpty ? nil : afterQuestion
     } else {
-      components.path = "/\(trimmedPath)"
+      rawPath = trimmedPath
+      rawQuery = nil
+    }
+
+    if rawPath.isEmpty {
+      components.path = "/transmission/rpc"
+    } else if rawPath.hasPrefix("/") {
+      components.path = rawPath
+    } else {
+      components.path = "/\(rawPath)"
+    }
+
+    if let rawQuery {
+      if let queryComponents = URLComponents(string: "http://example.invalid/p?\(rawQuery)"),
+        let percentEncodedQuery = queryComponents.percentEncodedQuery
+      {
+        components.percentEncodedQuery = percentEncodedQuery
+      } else {
+        components.query = rawQuery
+      }
     }
 
     return components.url
+  }
+
+  private static func parseIPv6Address(_ literal: String) -> in6_addr? {
+    let addrPart: String
+    if let percentIndex = literal.firstIndex(of: "%") {
+      let zonePart = literal[literal.index(after: percentIndex)...]
+      guard !zonePart.isEmpty, !zonePart.contains(where: \.isWhitespace) else { return nil }
+      addrPart = String(literal[..<percentIndex])
+    } else {
+      addrPart = literal
+    }
+
+    guard !addrPart.isEmpty else { return nil }
+    var addr = in6_addr()
+    let parsed = addrPart.withCString { cString in
+      inet_pton(AF_INET6, cString, &addr)
+    }
+    return parsed == 1 ? addr : nil
+  }
+
+  private static func normalizedHostForURL(_ rawHost: String) -> String? {
+    let trimmed = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace) else { return nil }
+
+    if trimmed.hasPrefix("[") || trimmed.hasSuffix("]") {
+      guard trimmed.hasPrefix("[") && trimmed.hasSuffix("]") && trimmed.count > 2 else {
+        return nil
+      }
+      let inner = String(trimmed.dropFirst().dropLast())
+      guard !inner.isEmpty, !inner.contains("["), !inner.contains("]"),
+        parseIPv6Address(inner) != nil
+      else {
+        return nil
+      }
+      return "[\(inner)]"
+    }
+
+    if trimmed.contains(":") {
+      guard parseIPv6Address(trimmed) != nil else { return nil }
+      return "[\(trimmed)]"
+    }
+
+    return trimmed
+  }
+
+  private static func isLoopbackIPv6(_ addr: in6_addr) -> Bool {
+    let bytes = withUnsafeBytes(of: addr) { Array($0) }
+    guard bytes.count == 16 else { return false }
+
+    let isExactLoopback = bytes.prefix(15).allSatisfy { $0 == 0 } && bytes[15] == 1
+    if isExactLoopback {
+      return true
+    }
+
+    let isIPv4MappedLoopback =
+      bytes.prefix(10).allSatisfy { $0 == 0 }
+      && bytes[10] == 0xff
+      && bytes[11] == 0xff
+      && bytes[12] == 127
+      && bytes[13] == 0
+      && bytes[14] == 0
+      && bytes[15] == 1
+    return isIPv4MappedLoopback
   }
 
   var basicAuthHeaderValue: String? {
