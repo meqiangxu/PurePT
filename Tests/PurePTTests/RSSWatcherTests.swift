@@ -1,0 +1,616 @@
+import Foundation
+import Testing
+
+@testable import PurePT
+
+private final class MockRSSHTTPTransport: RSSHTTPTransport, @unchecked Sendable {
+  typealias Handler = @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)
+
+  private let lock = NSLock()
+  private var recordedURLs: [URL] = []
+  private let handler: Handler
+
+  init(handler: @escaping Handler) {
+    self.handler = handler
+  }
+
+  var requestedURLs: [URL] {
+    lock.withLock { recordedURLs }
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    if let url = request.url {
+      lock.withLock { recordedURLs.append(url) }
+    }
+    return try handler(request)
+  }
+}
+
+private final class MockRSSRPCTransport: RPCTransport, @unchecked Sendable {
+  typealias Handler = @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)
+
+  private let lock = NSLock()
+  private var recordedMethods: [String] = []
+  private var recordedPayloads: [[String: Any]] = []
+  private let handler: Handler
+
+  init(handler: @escaping Handler) {
+    self.handler = handler
+  }
+
+  var methods: [String] {
+    lock.withLock { recordedMethods }
+  }
+
+  var payloads: [[String: Any]] {
+    lock.withLock { recordedPayloads }
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    if let body = request.httpBody,
+      let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+    {
+      lock.withLock {
+        recordedMethods.append(json["method"] as? String ?? "")
+        recordedPayloads.append(json)
+      }
+    }
+    return try handler(request)
+  }
+}
+
+private final class MockRSSNotificationDeliverer: UserNotificationDelivering, @unchecked Sendable {
+  private let lock = NSLock()
+  private var delivered: [AppNotificationPayload] = []
+
+  var payloads: [AppNotificationPayload] {
+    lock.withLock { delivered }
+  }
+
+  func authorizationStatus() async -> NotificationAuthorizationState { .authorized }
+  func requestAuthorization() async throws -> Bool { true }
+  func deliver(_ payload: AppNotificationPayload) async throws {
+    lock.withLock { delivered.append(payload) }
+  }
+}
+
+@Suite("RSS Watcher", .serialized)
+struct RSSWatcherTests {
+  private static func makeHTTPResponse(url: URL, statusCode: Int = 200) -> HTTPURLResponse {
+    HTTPURLResponse(
+      url: url,
+      statusCode: statusCode,
+      httpVersion: "HTTP/1.1",
+      headerFields: nil
+    ) ?? HTTPURLResponse()
+  }
+
+  private static func makeMinimalTorrentData(name: String = "Ubuntu.24.04") -> Data {
+    let announce = "https://tracker.example.org/announce"
+    let info =
+      "d6:lengthi1024e4:name\(name.utf8.count):\(name)"
+      + "12:piece lengthi16384e6:pieces20:12345678901234567890e"
+    let root = "d8:announce\(announce.utf8.count):\(announce)4:info\(info)e"
+    return Data(root.utf8)
+  }
+
+  private static func makeSessionJSON(ptSafe: Bool) -> Data {
+    let flag = ptSafe ? "false" : "true"
+    let json = """
+      {
+        "result": "success",
+        "arguments": {
+          "download-dir": "/Volumes/PT/Downloads",
+          "dht-enabled": \(flag),
+          "pex-enabled": \(flag),
+          "lpd-enabled": \(flag),
+          "encryption": "required",
+          "utp-enabled": true,
+          "peer-port": 51413
+        }
+      }
+      """
+    return Data(json.utf8)
+  }
+
+  @Test("RSSFeedParser parses RSS 2.0 and Atom feeds and rejects unsafe/invalid payloads")
+  func testXMLParsingAndHardening() throws {
+    let rssXML = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0"
+           xmlns:torrent="http://xmlns.ezrss.it/0.1/"
+           xmlns:torznab="http://torznab.com/schemas/2015/feed">
+        <channel>
+          <title>Example PT Feed</title>
+          <item>
+            <title>Movie.2026.2160p.WEB-DL</title>
+            <guid>https://tracker.example.org/details.php?id=101&amp;passkey=secret123</guid>
+            <link>https://tracker.example.org/details.php?id=101&amp;passkey=secret123</link>
+            <enclosure
+              url="https://tracker.example.org/download.php?id=101&amp;passkey=secret123"
+              length="0"
+              type="application/x-bittorrent" />
+            <torznab:attr name="size" value="4294967296" />
+            <pubDate>Sun, 13 Dec 2026 12:00:00 +0000</pubDate>
+            <category>Movies</category>
+          </item>
+          <item>
+            <title>Show.S01E01.1080p</title>
+            <guid>show-1</guid>
+            <enclosure
+              url="https://tracker.example.org/dl/show-1.torrent"
+              length="1073741824"
+              type="application/x-bittorrent" />
+            <torrent:contentLength>2147483648</torrent:contentLength>
+          </item>
+        </channel>
+      </rss>
+      """
+    let parsedRSS = try RSSFeedParser.parse(data: Data(rssXML.utf8))
+    #expect(parsedRSS.title == "Example PT Feed")
+    #expect(parsedRSS.items.count == 2)
+    #expect(parsedRSS.items[0].sizeBytes == 4_294_967_296)
+    #expect(parsedRSS.items[0].categories == ["Movies"])
+    #expect(parsedRSS.items[0].publishedAt != nil)
+    #expect(parsedRSS.items[1].sizeBytes == 2_147_483_648)
+
+    let atomXML = """
+      <?xml version="1.0" encoding="utf-8"?>
+      <feed xmlns="http://www.w3.org/2005/Atom">
+        <title>Atom Tracker</title>
+        <entry>
+          <id>atom-entry-1</id>
+          <title>Linux.ISO.2026</title>
+          <updated>2026-12-13T10:00:00Z</updated>
+          <category term="Linux" />
+          <link rel="alternate" href="https://tracker.example.org/item/1" />
+          <link
+            rel="enclosure"
+            type="application/x-bittorrent"
+            href="https://tracker.example.org/item/1.torrent"
+            length="734003200" />
+        </entry>
+      </feed>
+      """
+    let parsedAtom = try RSSFeedParser.parse(data: Data(atomXML.utf8))
+    #expect(parsedAtom.title == "Atom Tracker")
+    #expect(parsedAtom.items.count == 1)
+    #expect(parsedAtom.items[0].downloadURL == "https://tracker.example.org/item/1.torrent")
+    #expect(parsedAtom.items[0].sizeBytes == 734_003_200)
+    #expect(parsedAtom.items[0].categories == ["Linux"])
+
+    let xxeXML = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+      <rss version="2.0"><channel><item>
+        <title>Safe &xxe; Item</title>
+        <link>https://example.org/1.torrent</link>
+      </item></channel></rss>
+      """
+    let parsedXXE = try RSSFeedParser.parse(data: Data(xxeXML.utf8))
+    #expect(parsedXXE.items.count == 1)
+    #expect(!parsedXXE.items[0].title.contains("root:"))
+
+    #expect(throws: RSSFeedParserError.emptyData) {
+      _ = try RSSFeedParser.parse(data: Data())
+    }
+    #expect(throws: RSSFeedParserError.feedTooLarge(maxBytes: 10)) {
+      _ = try RSSFeedParser.parse(data: Data(rssXML.utf8), maxBytes: 10)
+    }
+    #expect(throws: RSSFeedParserError.unsupportedFormat) {
+      _ = try RSSFeedParser.parse(data: Data("<html><body>not rss</body></html>".utf8))
+    }
+  }
+
+  @Test("RSSRuleEngine evaluates keywords, regex, size bounds, and priority order")
+  func testRuleEngineMatchingAndValidation() {
+    let item = RSSFeedItem(
+      title: "Movie.2026.2160p.WEB-DL.H265",
+      downloadURL: "https://tracker.example.org/1.torrent",
+      sizeBytes: 5 * 1024 * 1024 * 1024
+    )
+
+    let keywordRule = RSSFilterRule(
+      name: "4K Movies",
+      matchMode: .keywords,
+      includePattern: "2160p WEB-DL, REMUX",
+      excludePattern: "CAM, TS",
+      minSizeBytes: 1 * 1024 * 1024 * 1024,
+      maxSizeBytes: 20 * 1024 * 1024 * 1024
+    )
+    #expect(RSSRuleEngine.matches(item: item, rule: keywordRule))
+
+    let caseSensitiveMiss = RSSFilterRule(
+      name: "Case Sensitive",
+      matchMode: .keywords,
+      includePattern: "web-dl",
+      caseSensitive: true
+    )
+    #expect(!RSSRuleEngine.matches(item: item, rule: caseSensitiveMiss))
+
+    let regexRule = RSSFilterRule(
+      name: "Regex Match",
+      matchMode: .regex,
+      includePattern: #"2160p.*H265"#,
+      excludePattern: #"\bCAM\b"#
+    )
+    #expect(RSSRuleEngine.matches(item: item, rule: regexRule))
+
+    let unknownSizeItem = RSSFeedItem(
+      title: "Movie.2026.2160p.WEB-DL",
+      downloadURL: "https://tracker.example.org/2.torrent",
+      sizeBytes: nil
+    )
+    #expect(!RSSRuleEngine.matches(item: unknownSizeItem, rule: keywordRule))
+
+    let disabledRule = RSSFilterRule(name: "Disabled", isEnabled: false, includePattern: "2160p")
+    let winner = RSSRuleEngine.firstMatchingRule(
+      for: item, in: [disabledRule, keywordRule, regexRule])
+    #expect(winner?.id == keywordRule.id)
+
+    let invalidRegexRule = RSSFilterRule(
+      name: "Bad Regex",
+      matchMode: .regex,
+      includePattern: "[unclosed"
+    )
+    if case .invalidIncludeRegex = RSSRuleEngine.validateRule(invalidRegexRule) {
+      // Expected
+    } else {
+      Issue.record("Expected invalidIncludeRegex validation error")
+    }
+    #expect(!RSSRuleEngine.matches(item: item, rule: invalidRegexRule))
+
+    let badSizeRule = RSSFilterRule(
+      name: "Bad Size",
+      includePattern: "2160p",
+      minSizeBytes: 200,
+      maxSizeBytes: 100
+    )
+    #expect(RSSRuleEngine.validateRule(badSizeRule) == .minSizeExceedsMaxSize)
+
+    let emptyCriteriaRule = RSSFilterRule(name: "Empty Criteria")
+    #expect(RSSRuleEngine.validateRule(emptyCriteriaRule) == .emptyMatchCriteria)
+    #expect(!RSSRuleEngine.matches(item: item, rule: emptyCriteriaRule))
+  }
+
+  @Test("RSSFeedStore isolates secret URLs in CredentialStore and dedupe survives passkey rotation")
+  @MainActor
+  func testKeychainIsolationAndDedupeKeyStability() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-privacy")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let credStore = InMemoryCredentialStore()
+    let store = RSSFeedStore(
+      userDefaults: defaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: credStore
+    )
+
+    let feedID = UUID()
+    let secretURL =
+      "https://tracker.example.org/rss.php?passkey=supersecret999&rsskey=rk888&dlkey=dk777&cat=1"
+    let preview = try store.saveFeedURL(secretURL, for: feedID)
+    #expect(!preview.contains("supersecret999"))
+    #expect(!preview.contains("rk888"))
+    #expect(!preview.contains("dk777"))
+    #expect(preview.contains("cat=1"))
+
+    var feed = RSSFeed(id: feedID, name: "My PT", redactedURLPreview: preview)
+    for i in 0..<(RSSFeed.maxSeenItemKeys + 50) {
+      feed.recordSeenKey("key-\(i)")
+    }
+    #expect(feed.seenItemKeys.count == RSSFeed.maxSeenItemKeys)
+    #expect(!feed.seenItemKeys.contains("key-0"))
+
+    try store.saveFeeds([feed])
+    let serialized = defaults.data(forKey: "PurePT.rssFeeds") ?? Data()
+    let serializedString = String(data: serialized, encoding: .utf8) ?? ""
+    #expect(!serializedString.contains("supersecret999"))
+    #expect(!serializedString.contains("rk888"))
+    #expect(!serializedString.contains("dk777"))
+
+    // Tolerant decoding of partial/legacy JSON with unknown keys and unknown matchMode
+    let partialJSON = """
+      [
+        {
+          "name": "Legacy Feed",
+          "unknownField": 123,
+          "rules": [
+            {
+              "name": "Legacy Rule",
+              "matchMode": "future_mode",
+              "includePattern": "2160p"
+            }
+          ]
+        }
+      ]
+      """
+    defaults.set(Data(partialJSON.utf8), forKey: "PurePT.rssFeeds.tolerant")
+    let tolerantStore = RSSFeedStore(
+      userDefaults: defaults,
+      userDefaultsKey: "PurePT.rssFeeds.tolerant",
+      credentialStore: credStore
+    )
+    let tolerantResult = tolerantStore.loadFeedsResult()
+    #expect(tolerantResult.loadErrorMessage == nil)
+    #expect(tolerantResult.feeds.count == 1)
+    #expect(tolerantResult.feeds[0].rules[0].matchMode == .keywords)
+
+    // Corrupt top-level JSON surfaces loadErrorMessage instead of silently wiping
+    defaults.set(Data("not-json".utf8), forKey: "PurePT.rssFeeds.corrupt")
+    let corruptStore = RSSFeedStore(
+      userDefaults: defaults,
+      userDefaultsKey: "PurePT.rssFeeds.corrupt",
+      credentialStore: credStore
+    )
+    let corruptResult = corruptStore.loadFeedsResult()
+    #expect(corruptResult.feeds.isEmpty)
+    #expect(corruptResult.loadErrorMessage != nil)
+
+    let keyA = RSSFeedItem.makeDedupeKey(
+      guid: "https://tracker.example.org/details.php?id=42&passkey=oldpasskey111",
+      downloadURL: nil,
+      link: nil,
+      title: "Release"
+    )
+    let keyB = RSSFeedItem.makeDedupeKey(
+      guid: "https://tracker.example.org/details.php?id=42&passkey=newpasskey222",
+      downloadURL: nil,
+      link: nil,
+      title: "Release"
+    )
+    #expect(keyA == keyB)
+
+    let failingLoadCredStore = InMemoryCredentialStore(
+      initialPasswords: [feedID: secretURL],
+      forcedLoadError: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    )
+    let localhostURL = try #require(URL(string: "http://localhost"))
+    let appState = AppState(
+      transport: MockRSSRPCTransport { _ in
+        (Self.makeSessionJSON(ptSafe: true), Self.makeHTTPResponse(url: localhostURL))
+      },
+      userDefaults: defaults,
+      autoStartPolling: false,
+      rssCredentialStore: failingLoadCredStore
+    )
+    var editedFeed = appState.rssFeeds[0]
+    editedFeed.name = "Renamed PT"
+    #expect(appState.saveRSSFeed(editedFeed, rawURL: nil))
+    #expect(appState.rssFeeds[0].name == "Renamed PT")
+
+    appState.deleteRSSFeed(id: feedID)
+    #expect(appState.rssFeeds.isEmpty)
+  }
+
+  @Test("AppState RSS poll auto-adds .torrent & magnet, enforces PT Safe Mode, and notifies safely")
+  @MainActor
+  func testEndToEndRSSPollPTSafeModeAndNotifications() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-e2e")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let torrentBytes = Self.makeMinimalTorrentData(name: "Debian.13.ISO")
+
+    final class ModeBox: @unchecked Sendable {
+      var ptSafe = true
+      var returnHTMLForTorrent = false
+      var includeSecondBatch = false
+    }
+    let modeBox = ModeBox()
+
+    let rssXMLBatch2 = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0">
+        <channel>
+          <title>PT Feed</title>
+          <item>
+            <title>Backlog.Item.2160p</title>
+            <guid>item-backlog</guid>
+            <enclosure
+              url="https://tracker.example.org/dl/backlog.torrent"
+              length="1024000000"
+              type="application/x-bittorrent" />
+          </item>
+          <item>
+            <title>Debian.13.ISO.2160p</title>
+            <guid>item-debian-13</guid>
+            <enclosure
+              url="https://tracker.example.org/dl/debian13.torrent?passkey=secretabc"
+              length="2048000000"
+              type="application/x-bittorrent" />
+          </item>
+          <item>
+            <title>Ubuntu.Magnet.2160p</title>
+            <guid>item-ubuntu-magnet</guid>
+            <magnetURI>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567</magnetURI>
+          </item>
+        </channel>
+      </rss>
+      """
+
+    let rssXMLBaseline = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0">
+        <channel>
+          <title>PT Feed</title>
+          <item>
+            <title>Backlog.Item.2160p</title>
+            <guid>item-backlog</guid>
+            <enclosure
+              url="https://tracker.example.org/dl/backlog.torrent"
+              length="1024000000"
+              type="application/x-bittorrent" />
+          </item>
+        </channel>
+      </rss>
+      """
+
+    let rssTransport = MockRSSHTTPTransport { request in
+      let fallbackURL = URL(fileURLWithPath: "/")
+      let url = request.url ?? fallbackURL
+      if url.path.contains("rss.php") {
+        let xml = modeBox.includeSecondBatch ? rssXMLBatch2 : rssXMLBaseline
+        return (Data(xml.utf8), Self.makeHTTPResponse(url: url))
+      }
+      if modeBox.returnHTMLForTorrent {
+        return (Data("<html>Cloudflare Login</html>".utf8), Self.makeHTTPResponse(url: url))
+      }
+      return (torrentBytes, Self.makeHTTPResponse(url: url))
+    }
+
+    let rpcTransport = MockRSSRPCTransport { request in
+      let fallbackURL = URL(fileURLWithPath: "/")
+      let url = request.url ?? fallbackURL
+      let body =
+        (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        ?? [:]
+      let method = body["method"] as? String ?? ""
+      switch method {
+      case "session-get":
+        return (Self.makeSessionJSON(ptSafe: modeBox.ptSafe), Self.makeHTTPResponse(url: url))
+      case "session-set":
+        if !modeBox.ptSafe {
+          return (Data(#"{"result":"permission denied"}"#.utf8), Self.makeHTTPResponse(url: url))
+        }
+        return (Data(#"{"result":"success"}"#.utf8), Self.makeHTTPResponse(url: url))
+      case "torrent-add":
+        let addPayload =
+          #"{"result":"success","arguments":{"torrent-added":"#
+          + #"{"id":77,"name":"Debian.13.ISO","hashString":"abc"}}}"#
+        return (
+          Data(addPayload.utf8),
+          Self.makeHTTPResponse(url: url)
+        )
+      default:
+        return (
+          Data(#"{"result":"success","arguments":{"torrents":[]}}"#.utf8),
+          Self.makeHTTPResponse(url: url)
+        )
+      }
+    }
+
+    let notifier = MockRSSNotificationDeliverer()
+    let rssCreds = InMemoryCredentialStore()
+    let appState = AppState(
+      transport: rpcTransport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      notificationDeliverer: notifier,
+      rssCredentialStore: rssCreds,
+      rssHTTPTransport: rssTransport
+    )
+    appState.notificationSettings = NotificationSettings(isEnabled: true, notifyOnRSSAutoAdd: true)
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    #expect(appState.connectionState.isConnected)
+
+    let feed = RSSFeed(
+      name: "Tracker RSS",
+      redactedURLPreview: "https://tracker.example.org/rss.php?passkey=***",
+      rules: [
+        RSSFilterRule(
+          name: "4K Releases",
+          includePattern: "2160p",
+          downloadDir: "/Volumes/PT/4K",
+          labels: ["rss", "4k"],
+          addPaused: false
+        )
+      ]
+    )
+    #expect(
+      appState.saveRSSFeed(feed, rawURL: "https://tracker.example.org/rss.php?passkey=secretabc"))
+
+    // 0. Fetch & Preview followed by first poll still baselines without auto-adding backlog
+    let previewItems = await appState.testFetchRSSFeed(id: feed.id)
+    #expect(previewItems.count == 1)
+    #expect(appState.rssFeeds[0].lastFetchedAt != nil)
+    #expect(!appState.rssFeeds[0].hasCompletedInitialBaseline)
+
+    let baselineResult = await appState.pollRSSFeed(id: feed.id)
+    #expect(baselineResult?.fetchedCount == 1)
+    #expect(baselineResult?.addedCount == 0)
+    #expect(appState.rssFeeds[0].hasCompletedInitialBaseline)
+    #expect(appState.rssFeeds[0].seenItemKeys.count == 1)
+
+    // 1. HTML response fails cleanly without marking seen
+    modeBox.includeSecondBatch = true
+    modeBox.returnHTMLForTorrent = true
+    let htmlResult = await appState.pollRSSFeed(id: feed.id)
+    #expect(htmlResult?.failedCount == 1)
+    #expect(htmlResult?.addedCount == 1)
+    #expect(appState.rssFeeds[0].seenItemKeys.count == 2)
+
+    // 2. PT Safe Mode fail-closed blocks unpaused add when daemon is unsafe
+    modeBox.returnHTMLForTorrent = false
+    modeBox.ptSafe = false
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    let blockedResult = await appState.pollRSSFeed(id: feed.id)
+    #expect(blockedResult?.blockedCount == 1)
+    #expect(blockedResult?.addedCount == 0)
+    #expect(appState.rssFeeds[0].seenItemKeys.count == 2)
+
+    // 3. Once daemon is PT-safe, unseen .torrent item is auto-added and notified
+    modeBox.ptSafe = true
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    let okResult = await appState.pollRSSFeed(id: feed.id)
+    #expect(okResult?.addedCount == 1)
+    #expect(appState.rssFeeds[0].seenItemKeys.count == 3)
+    #expect(notifier.payloads.count == 2)
+    #expect(notifier.payloads.allSatisfy { !$0.body.contains("secretabc") })
+
+    // 4. Second poll skips already-seen items (zero new torrent-add calls)
+    let addCallsBefore = rpcTransport.methods.filter { $0 == "torrent-add" }.count
+    let repeatResult = await appState.pollRSSFeed(id: feed.id)
+    let addCallsAfter = rpcTransport.methods.filter { $0 == "torrent-add" }.count
+    #expect(repeatResult?.addedCount == 0)
+    #expect(addCallsBefore == addCallsAfter)
+
+    // 5. Backward-compatible NotificationSettings decoding
+    let legacyJSON = Data(#"{"isEnabled":true,"notifyOnDownloadCompleted":true}"#.utf8)
+    let decodedLegacy = try JSONDecoder().decode(NotificationSettings.self, from: legacyJSON)
+    #expect(decodedLegacy.notifyOnRSSAutoAdd == true)
+
+    // 6. Localization check across all 3 locales
+    for mode in [AppLanguageMode.english, .spanish, .simplifiedChinese] {
+      L10n.withLanguageMode(mode) {
+        #expect(!L10n.string("RSS Watcher").isEmpty)
+        #expect(!L10n.string("RSS Rule Auto-Added Torrent").isEmpty)
+      }
+    }
+  }
+
+  @Test("RSS background scheduler stays active across server profile switches")
+  @MainActor
+  func testSchedulerSurvivesProfileSwitch() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-scheduler")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let profileA = ServerProfile(name: "Server A", host: "127.0.0.1", port: 9091)
+    let profileB = ServerProfile(name: "Server B", host: "127.0.0.1", port: 9092)
+    let localhostURL = try #require(URL(string: "http://localhost"))
+    let appState = AppState(
+      profiles: [profileA, profileB],
+      selectedProfileID: profileA.id,
+      transport: MockRSSRPCTransport { _ in
+        (Self.makeSessionJSON(ptSafe: true), Self.makeHTTPResponse(url: localhostURL))
+      },
+      userDefaults: defaults,
+      autoStartPolling: true,
+      deferInteractiveStartup: false,
+      notificationDeliverer: NoopNotificationDeliverer(),
+      dockTileUpdater: NoopDockTileUpdater(),
+      credentialStore: InMemoryCredentialStore(),
+      rssCredentialStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener(),
+      localFileOpener: NoopLocalFileOpener()
+    )
+    defer { appState.stopPolling() }
+
+    #expect(appState.isRSSSchedulerRunning)
+    appState.selectProfile(profileB.id)
+    #expect(appState.isRSSSchedulerRunning)
+  }
+}

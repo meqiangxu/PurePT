@@ -198,6 +198,11 @@ struct PurePTApp: App {
             || (!appState.connectionState.isConnected && appState.torrents.isEmpty)
         )
 
+        Button("RSS Watcher...") {
+          appState.openRSSManagerSheet()
+        }
+        .disabled(isModalSheetActive)
+
         Divider()
 
         Button("Select All in Current View") {
@@ -318,6 +323,7 @@ struct PurePTApp: App {
       appState.handleIncomingURLs(urls)
     }
     appDelegate.onWillTerminate = {
+      appState.flushTransferHistory()
       appState.resetDockTile()
     }
     appDelegate.onReopen = {

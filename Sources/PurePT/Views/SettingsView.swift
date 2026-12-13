@@ -3822,10 +3822,20 @@ private struct GeneralSettingsTab: View {
             "Daemon Disconnected",
             isOn: $state.notificationSettings.notifyOnDaemonDisconnected
           )
+          Toggle(
+            "RSS Rule Auto-Added Torrent",
+            isOn: $state.notificationSettings.notifyOnRSSAutoAdd
+          )
+          Toggle(
+            "Tracker Ratio & Quota Alerts",
+            isOn: $state.notificationSettings.notifyOnQuotaAlert
+          )
 
           notificationAuthorizationRow
         }
       }
+
+      PushNotificationSettingsSection()
 
       Section("Local Transmission Daemon") {
         HStack {

@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PurePT Companion</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <div class="brand">
+        <img src="../icons/icon-32.png" alt="PurePT" class="logo">
+        <div>
+          <h1>PurePT Companion</h1>
+          <p id="modeBadge" class="subtitle">Mode 1: Local PurePT</p>
+        </div>
+      </div>
+      <button id="openOptionsBtn" class="btn-secondary btn-sm" type="button">Options</button>
+    </header>
+
+    <section class="card">
+      <div class="row-between">
+        <div>
+          <div class="label">Current Site</div>
+          <div id="siteOrigin" class="mono muted">Unavailable</div>
+        </div>
+        <button id="toggleSiteBtn" class="btn-secondary btn-sm" type="button" disabled>
+          Enable on Site
+        </button>
+      </div>
+    </section>
+
+    <section class="card">
+      <label class="field-label" for="quickUrl">Quick Magnet / .torrent URL</label>
+      <input
+        id="quickUrl"
+        type="text"
+        placeholder="magnet:?xt=urn:btih:... or https://..."
+        autocomplete="off"
+        spellcheck="false"
+      >
+
+      <div class="grid-2">
+        <div>
+          <label class="field-label" for="presetSelect">Directory Preset</label>
+          <select id="presetSelect">
+            <option value="">Default Directory</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="labelsInput">Labels (comma-separated)</label>
+          <input id="labelsInput" type="text" placeholder="movies, hd">
+        </div>
+      </div>
+
+      <div class="row-between actions-row">
+        <label class="checkbox">
+          <input id="pausedCheck" type="checkbox">
+          <span>Add paused</span>
+        </label>
+        <button id="sendBtn" class="btn-primary" type="button">Send to PurePT</button>
+      </div>
+    </section>
+
+    <section class="quick-actions">
+      <button id="openAppBtn" class="btn-secondary" type="button">Open PurePT</button>
+      <button id="createTorrentBtn" class="btn-secondary" type="button">Create Torrent</button>
+    </section>
+
+    <footer id="statusBar" class="status-bar" hidden></footer>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
