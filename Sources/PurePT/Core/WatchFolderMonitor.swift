@@ -54,6 +54,9 @@ enum WatchFolderStatus: Equatable, Sendable {
 final class WatchFolderMonitor: @unchecked Sendable {
   typealias DiscoveryHandler = @Sendable ([URL]) -> Void
   typealias StatusHandler = @Sendable (WatchFolderStatus) -> Void
+  typealias TorrentParser = @Sendable (URL) throws -> TorrentFileMetadata
+
+  private static let maxTorrentFileSizeBytes: Int64 = 64 * 1024 * 1024
 
   private struct FileSignature: Equatable {
     let size: Int64
@@ -75,16 +78,19 @@ final class WatchFolderMonitor: @unchecked Sendable {
   private let debounceDelay: TimeInterval
   private let retryDelay: TimeInterval
   private let maxParseRetries: Int
+  private let parseTorrent: TorrentParser
 
   init(
     debounceDelay: TimeInterval = 0.25,
     retryDelay: TimeInterval = 0.30,
-    maxParseRetries: Int = 5
+    maxParseRetries: Int = 5,
+    parseTorrent: @escaping TorrentParser = { try TorrentFileParser.parse(url: $0) }
   ) {
     self.queue = DispatchQueue(label: "com.purept.watch-folder-monitor", qos: .utility)
     self.debounceDelay = max(0.01, debounceDelay)
     self.retryDelay = max(0.02, retryDelay)
     self.maxParseRetries = max(0, maxParseRetries)
+    self.parseTorrent = parseTorrent
   }
 
   deinit {
@@ -162,9 +168,9 @@ final class WatchFolderMonitor: @unchecked Sendable {
       )
     }
 
-    source.resume()
     let watching = WatchFolderStatus.watching(standardizedURL.path)
     onStatusChange(watching)
+    source.resume()
     return watching
   }
 
@@ -274,14 +280,19 @@ final class WatchFolderMonitor: @unchecked Sendable {
         continue
       }
 
-      if entry.signature.size > Int64(TorrentFileParser.maxTorrentFileBytes) {
+      let maxBytes = min(
+        Int64(TorrentFileParser.maxTorrentFileBytes),
+        Self.maxTorrentFileSizeBytes
+      )
+      if entry.signature.size > maxBytes {
         signaturesToRecord[entry.path] = entry.signature
         retriesToClear.append(entry.path)
         continue
       }
 
-      if entry.signature.size > 0, (try? TorrentFileParser.parse(url: entry.url)) != nil {
-        signaturesToRecord[entry.path] = entry.signature
+      if entry.signature.size > 0, (try? parseTorrent(entry.url)) != nil {
+        let postParseSignature = Self.statRegularFileSignature(at: entry.url) ?? entry.signature
+        signaturesToRecord[entry.path] = postParseSignature
         retriesToClear.append(entry.path)
         newlyReady.append(entry.url)
       } else {
@@ -340,16 +351,22 @@ final class WatchFolderMonitor: @unchecked Sendable {
     return result
   }
 
+  private static func statRegularFileSignature(at url: URL) -> FileSignature? {
+    var statInfo = stat()
+    guard stat(url.path, &statInfo) == 0 else { return nil }
+    guard (statInfo.st_mode & S_IFMT) == S_IFREG else { return nil }
+    let size = Int64(statInfo.st_size)
+    let modTime =
+      TimeInterval(statInfo.st_mtimespec.tv_sec)
+      + TimeInterval(statInfo.st_mtimespec.tv_nsec) / 1_000_000_000
+    return FileSignature(size: size, modificationTime: modTime)
+  }
+
   private static func listTorrentFiles(in directoryURL: URL) -> [ScannedTorrentFile] {
-    let keys: Set<URLResourceKey> = [
-      .isRegularFileKey,
-      .fileSizeKey,
-      .contentModificationDateKey,
-    ]
     guard
       let urls = try? FileManager.default.contentsOfDirectory(
         at: directoryURL,
-        includingPropertiesForKeys: Array(keys),
+        includingPropertiesForKeys: nil,
         options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
       )
     else {
@@ -363,19 +380,15 @@ final class WatchFolderMonitor: @unchecked Sendable {
       else {
         continue
       }
-      guard let values = try? url.resourceValues(forKeys: keys),
-        values.isRegularFile == true
-      else {
+      guard let signature = statRegularFileSignature(at: url) else {
         continue
       }
       let standardized = url.standardizedFileURL
-      let size = Int64(values.fileSize ?? 0)
-      let modTime = values.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0
       files.append(
         ScannedTorrentFile(
           url: standardized,
           path: standardized.path,
-          signature: FileSignature(size: size, modificationTime: modTime)
+          signature: signature
         )
       )
     }

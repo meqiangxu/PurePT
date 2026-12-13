@@ -1185,8 +1185,9 @@ private struct ServersSettingsTab: View {
   }
 
   private var canAddRemotePathMapping: Bool {
-    LocalFilePathResolver.normalizePOSIXPath(trimmedRemotePrefix) != nil
-      && LocalFilePathResolver.normalizePOSIXPath(trimmedLocalMountPrefix) != nil
+    LocalFilePathResolver.normalizePOSIXPath(trimmedRemotePrefix, expandTilde: false) != nil
+      && LocalFilePathResolver.normalizePOSIXPath(trimmedLocalMountPrefix, expandTilde: true)
+        != nil
   }
 
   private var hasIncompleteMappingInput: Bool {
@@ -1196,23 +1197,30 @@ private struct ServersSettingsTab: View {
   private var hasInvalidMappingInput: Bool {
     let remoteInvalid =
       !trimmedRemotePrefix.isEmpty
-      && LocalFilePathResolver.normalizePOSIXPath(trimmedRemotePrefix) == nil
+      && LocalFilePathResolver.normalizePOSIXPath(trimmedRemotePrefix, expandTilde: false) == nil
     let localInvalid =
       !trimmedLocalMountPrefix.isEmpty
-      && LocalFilePathResolver.normalizePOSIXPath(trimmedLocalMountPrefix) == nil
+      && LocalFilePathResolver.normalizePOSIXPath(trimmedLocalMountPrefix, expandTilde: true) == nil
     return remoteInvalid || localInvalid
   }
 
   private func addRemotePathMapping() {
     guard
-      let normalizedRemote = LocalFilePathResolver.normalizePOSIXPath(trimmedRemotePrefix),
-      let normalizedLocal = LocalFilePathResolver.normalizePOSIXPath(trimmedLocalMountPrefix)
+      let normalizedRemote = LocalFilePathResolver.normalizePOSIXPath(
+        trimmedRemotePrefix,
+        expandTilde: false
+      ),
+      let normalizedLocal = LocalFilePathResolver.normalizePOSIXPath(
+        trimmedLocalMountPrefix,
+        expandTilde: true
+      )
     else {
       return
     }
 
     if let existingIndex = draftProfile.remotePathMappings.firstIndex(where: {
-      LocalFilePathResolver.normalizePOSIXPath($0.remotePrefix) == normalizedRemote
+      LocalFilePathResolver.normalizePOSIXPath($0.remotePrefix, expandTilde: false)
+        == normalizedRemote
     }) {
       draftProfile.remotePathMappings[existingIndex].remotePrefix = normalizedRemote
       draftProfile.remotePathMappings[existingIndex].localMountPrefix = normalizedLocal
@@ -1233,6 +1241,9 @@ private struct ServersSettingsTab: View {
     panel.canChooseFiles = false
     panel.allowsMultipleSelection = false
     panel.prompt = L10n.string("Choose Folder")
+    if let directoryURL = LocalFilePathResolver.expandedLocalDirectoryURL(trimmedLocalMountPrefix) {
+      panel.directoryURL = directoryURL
+    }
     if panel.runModal() == .OK, let url = panel.url {
       newLocalMountPrefix = url.path
     }
@@ -2420,6 +2431,7 @@ private struct PTSafetySettingsTab: View {
 
 private struct GeneralSettingsTab: View {
   @Environment(AppState.self) private var appState
+  @Environment(\.openWindow) private var openWindow
 
   @State private var settingsFeedbackKind: FeedbackReportKind?
   @State private var didCopyDiagnostics: Bool = false
@@ -2813,6 +2825,10 @@ private struct GeneralSettingsTab: View {
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .onAppear {
+      appState.registerMainWindowOpener {
+        openWindow(id: "main")
+        NSApp.activate(ignoringOtherApps: true)
+      }
       Task { await appState.refreshNotificationAuthorizationState() }
     }
   }
@@ -2906,8 +2922,10 @@ private struct GeneralSettingsTab: View {
     panel.allowsMultipleSelection = false
     panel.canCreateDirectories = true
     panel.prompt = L10n.string("Choose Folder")
-    if let existing = appState.watchFolderSettings.trimmedAutoAddDownloadDir {
-      panel.directoryURL = URL(fileURLWithPath: existing)
+    if let existing = appState.watchFolderSettings.trimmedAutoAddDownloadDir,
+      let directoryURL = LocalFilePathResolver.expandedLocalDirectoryURL(existing)
+    {
+      panel.directoryURL = directoryURL
     }
     if panel.runModal() == .OK, let url = panel.url {
       appState.watchFolderSettings.autoAddDownloadDir = url.path

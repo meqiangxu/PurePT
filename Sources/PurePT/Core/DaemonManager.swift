@@ -46,25 +46,40 @@ struct DaemonManager: Sendable {
         return (false, "Homebrew (brew) was not found in /opt/homebrew/bin or /usr/local/bin.")
       }
 
-      let process = Process()
-      process.executableURL = URL(fileURLWithPath: brewPath)
-      process.arguments = ["services", "start", "transmission-cli"]
-
-      let pipe = Pipe()
-      process.standardOutput = pipe
-      process.standardError = pipe
-
-      do {
-        try process.run()
-        process.waitUntilExit()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let output =
-          String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return (process.terminationStatus == 0, output)
-      } catch {
-        return (false, error.localizedDescription)
-      }
+      return Self.runProcess(
+        executableURL: URL(fileURLWithPath: brewPath),
+        arguments: ["services", "start", "transmission-cli"]
+      )
     }.value
+  }
+
+  static func runProcess(
+    executableURL: URL,
+    arguments: [String]
+  ) -> (success: Bool, output: String) {
+    let process = Process()
+    process.executableURL = executableURL
+    process.arguments = arguments
+
+    let pipe = Pipe()
+    process.standardInput = FileHandle.nullDevice
+    process.standardOutput = pipe
+    process.standardError = pipe
+
+    do {
+      try process.run()
+      try? pipe.fileHandleForWriting.close()
+      let data = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
+      try? pipe.fileHandleForReading.close()
+      process.waitUntilExit()
+      let output =
+        String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      return (process.terminationStatus == 0, output)
+    } catch {
+      try? pipe.fileHandleForWriting.close()
+      try? pipe.fileHandleForReading.close()
+      return (false, error.localizedDescription)
+    }
   }
 
   private static func findTransmissionDaemonBinary() -> String? {
@@ -94,8 +109,9 @@ struct DaemonManager: Sendable {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
     process.arguments = ["-x", "transmission-daemon"]
-    process.standardOutput = Pipe()
-    process.standardError = Pipe()
+    process.standardInput = FileHandle.nullDevice
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
 
     do {
       try process.run()

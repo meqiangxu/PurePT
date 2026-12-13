@@ -1,25 +1,69 @@
+import Darwin
 import Foundation
 
 enum LocalFilePathResolver {
-  static func normalizePOSIXPath(_ rawPath: String) -> String? {
-    guard let components = absolutePathComponents(rawPath) else { return nil }
+  static func expandingTildePath(
+    _ rawPath: String,
+    homeDirectory: String = NSHomeDirectory()
+  ) -> String {
+    guard !rawPath.contains("\0") else { return rawPath }
+    if rawPath == "~" {
+      return homeDirectory
+    }
+    if rawPath.hasPrefix("~/") {
+      let normalizedHome =
+        homeDirectory.count > 1 && homeDirectory.hasSuffix("/")
+        ? String(homeDirectory.dropLast())
+        : homeDirectory
+      if normalizedHome == "/" {
+        return String(rawPath.dropFirst())
+      }
+      return normalizedHome + String(rawPath.dropFirst())
+    }
+    return rawPath
+  }
+
+  static func normalizePOSIXPath(
+    _ rawPath: String,
+    expandTilde: Bool = false,
+    homeDirectory: String = NSHomeDirectory()
+  ) -> String? {
+    guard
+      let components = absolutePathComponents(
+        rawPath,
+        expandTilde: expandTilde,
+        homeDirectory: homeDirectory
+      )
+    else {
+      return nil
+    }
     return components.isEmpty ? "/" : "/\(components.joined(separator: "/"))"
   }
 
-  static func absolutePathComponents(_ rawPath: String) -> [String]? {
+  static func absolutePathComponents(
+    _ rawPath: String,
+    expandTilde: Bool = false,
+    homeDirectory: String = NSHomeDirectory()
+  ) -> [String]? {
     guard !rawPath.isEmpty,
-      !rawPath.contains("\0"),
-      rawPath.hasPrefix("/")
+      !rawPath.contains("\0")
     else {
       return nil
     }
 
-    if containsParentTraversal(rawPath) {
+    let candidatePath =
+      expandTilde
+      ? expandingTildePath(rawPath, homeDirectory: homeDirectory)
+      : rawPath
+
+    guard candidatePath.hasPrefix("/"),
+      !containsParentTraversal(candidatePath)
+    else {
       return nil
     }
 
     let components =
-      rawPath
+      candidatePath
       .split(separator: "/", omittingEmptySubsequences: true)
       .map(String.init)
       .filter { !$0.isEmpty && $0 != "." }
@@ -27,13 +71,51 @@ enum LocalFilePathResolver {
     return components
   }
 
-  static func resolveBaseDirectory(downloadDir: String, profile: ServerProfile) -> URL? {
-    guard let dirComponents = absolutePathComponents(downloadDir) else { return nil }
+  static func expandedLocalDirectoryURL(
+    _ rawPath: String,
+    homeDirectory: String = NSHomeDirectory()
+  ) -> URL? {
+    let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty,
+      let normalized = normalizePOSIXPath(
+        trimmed,
+        expandTilde: true,
+        homeDirectory: homeDirectory
+      )
+    else {
+      return nil
+    }
+    return URL(fileURLWithPath: normalized, isDirectory: true)
+  }
+
+  static func resolveBaseDirectory(
+    downloadDir: String,
+    profile: ServerProfile,
+    homeDirectory: String = NSHomeDirectory()
+  ) -> URL? {
+    guard
+      let dirComponents = absolutePathComponents(
+        downloadDir,
+        expandTilde: profile.isLocal,
+        homeDirectory: homeDirectory
+      )
+    else {
+      return nil
+    }
 
     var bestMatch: (remoteCount: Int, localPath: String)?
     for mapping in profile.remotePathMappings {
-      guard let remoteComponents = absolutePathComponents(mapping.remotePrefix),
-        let localNormalized = normalizePOSIXPath(mapping.localMountPrefix),
+      guard
+        let remoteComponents = absolutePathComponents(
+          mapping.remotePrefix,
+          expandTilde: false,
+          homeDirectory: homeDirectory
+        ),
+        let localNormalized = normalizePOSIXPath(
+          mapping.localMountPrefix,
+          expandTilde: true,
+          homeDirectory: homeDirectory
+        ),
         dirComponents.starts(with: remoteComponents)
       else {
         continue
@@ -95,8 +177,78 @@ enum LocalFilePathResolver {
   static func isStrictDescendant(_ candidate: URL, of base: URL) -> Bool {
     let candidateComponents = candidate.standardizedFileURL.pathComponents
     let baseComponents = base.standardizedFileURL.pathComponents
-    return candidateComponents.count > baseComponents.count
-      && candidateComponents.starts(with: baseComponents)
+    guard candidateComponents.count > baseComponents.count,
+      candidateComponents.starts(with: baseComponents)
+    else {
+      return false
+    }
+
+    guard let resolvedCandidate = resolveCanonicalURLResolvingSymlinks(candidate),
+      let resolvedBase = resolveCanonicalURLResolvingSymlinks(base)
+    else {
+      return false
+    }
+
+    let resolvedCandidateComponents = resolvedCandidate.pathComponents
+    let resolvedBaseComponents = resolvedBase.pathComponents
+    return resolvedCandidateComponents.count > resolvedBaseComponents.count
+      && resolvedCandidateComponents.starts(with: resolvedBaseComponents)
+  }
+
+  static func resolveCanonicalURLResolvingSymlinks(
+    _ url: URL,
+    maxSymlinkHops: Int = 40
+  ) -> URL? {
+    let standardized = url.standardizedFileURL
+    let rawComponents = standardized.pathComponents
+    guard rawComponents.first == "/" else { return nil }
+
+    var resolvedComponents: [String] = []
+    var pending = Array(rawComponents.dropFirst())
+    var hops = 0
+
+    while !pending.isEmpty {
+      let component = pending.removeFirst()
+      if component.isEmpty || component == "." {
+        continue
+      }
+      if component == ".." {
+        if !resolvedComponents.isEmpty {
+          resolvedComponents.removeLast()
+        }
+        continue
+      }
+
+      let probePath =
+        resolvedComponents.isEmpty
+        ? "/\(component)"
+        : "/\(resolvedComponents.joined(separator: "/"))/\(component)"
+
+      var statInfo = stat()
+      if lstat(probePath, &statInfo) == 0, (statInfo.st_mode & S_IFMT) == S_IFLNK {
+        hops += 1
+        guard hops <= maxSymlinkHops else { return nil }
+        guard
+          let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: probePath)
+        else {
+          return nil
+        }
+        if destination.hasPrefix("/") {
+          resolvedComponents.removeAll()
+        }
+        let targetComponents =
+          destination
+          .split(separator: "/", omittingEmptySubsequences: true)
+          .map(String.init)
+        pending = targetComponents + pending
+      } else {
+        resolvedComponents.append(component)
+      }
+    }
+
+    let finalPath =
+      resolvedComponents.isEmpty ? "/" : "/\(resolvedComponents.joined(separator: "/"))"
+    return URL(fileURLWithPath: finalPath, isDirectory: url.hasDirectoryPath).standardizedFileURL
   }
 
   static func resolveFileURL(

@@ -1,8 +1,10 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 enum LocalFileOpenError: LocalizedError, Equatable, Sendable {
   case fileNotFound(String)
+  case unsafeExecutableBlocked(String)
   case iinaNotInstalled
   case failedToOpenWithDefaultApp(String)
   case failedToOpenInIINA(String)
@@ -11,6 +13,12 @@ enum LocalFileOpenError: LocalizedError, Equatable, Sendable {
     switch self {
     case .fileNotFound(let name):
       return L10n.format("File not found locally: %@", name)
+    case .unsafeExecutableBlocked(let name):
+      return L10n.format(
+        "Blocked opening executable or script \"%@\" for safety. Use Reveal in Finder to "
+          + "inspect it first.",
+        name
+      )
     case .iinaNotInstalled:
       return L10n.string("IINA is not installed on this Mac.")
     case .failedToOpenWithDefaultApp(let name):
@@ -34,9 +42,16 @@ protocol LocalFileOpening: AnyObject {
 final class SystemLocalFileOpener: LocalFileOpening {
   static let iinaBundleIdentifier = "com.colliderli.iina"
   static let iinaCacheTTL: TimeInterval = 60
+  nonisolated static let blockedExecutableExtensions: Set<String> = [
+    "app", "command", "terminal", "term", "tool", "pkg", "mpkg", "workflow", "action",
+    "scpt", "scptd", "applescript", "sh", "bash", "zsh", "csh", "ksh", "fish", "jar",
+    "jnlp", "inetloc", "fileloc", "mobileconfig", "prefpane", "saver", "service", "xpc",
+    "kext", "plugin", "bundle", "appex",
+  ]
 
   private let nowProvider: () -> Date
   private let urlResolver: () -> URL?
+  private let workspaceOpener: (URL) -> Bool
   private var cachedIINAURL: URL?
   private var iinaCacheTimestamp: Date?
 
@@ -44,10 +59,12 @@ final class SystemLocalFileOpener: LocalFileOpening {
     nowProvider: @escaping () -> Date = Date.init,
     urlResolver: @escaping () -> URL? = {
       NSWorkspace.shared.urlForApplication(withBundleIdentifier: iinaBundleIdentifier)
-    }
+    },
+    workspaceOpener: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }
   ) {
     self.nowProvider = nowProvider
     self.urlResolver = urlResolver
+    self.workspaceOpener = workspaceOpener
   }
 
   var isIINAInstalled: Bool {
@@ -78,11 +95,71 @@ final class SystemLocalFileOpener: LocalFileOpening {
     }.value
   }
 
+  private static func isBlockedExecutableOffMainActor(_ fileURL: URL) async -> Bool {
+    await Task.detached(priority: .userInitiated) {
+      isBlockedExecutable(fileURL)
+    }.value
+  }
+
+  nonisolated static func isBlockedExecutable(_ fileURL: URL) -> Bool {
+    if blockedExecutableExtensions.contains(fileURL.pathExtension.lowercased()) {
+      return true
+    }
+
+    do {
+      let linkValues = try fileURL.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey])
+      if linkValues.isAliasFile == true && linkValues.isSymbolicLink != true {
+        return true
+      }
+    } catch {
+      return true
+    }
+
+    let resolvedURL = fileURL.resolvingSymlinksInPath()
+    if blockedExecutableExtensions.contains(resolvedURL.pathExtension.lowercased()) {
+      return true
+    }
+
+    let values: URLResourceValues
+    do {
+      values = try resolvedURL.resourceValues(
+        forKeys: [.isApplicationKey, .isAliasFileKey, .contentTypeKey]
+      )
+    } catch {
+      return true
+    }
+
+    if values.isApplication == true || values.isAliasFile == true {
+      return true
+    }
+
+    if let contentType = values.contentType {
+      let blockedTypes: [UTType] = [
+        .application,
+        .executable,
+        .unixExecutable,
+        .script,
+        .shellScript,
+        .appleScript,
+        .osaScript,
+        .osaScriptBundle,
+      ]
+      if blockedTypes.contains(where: { contentType.conforms(to: $0) }) {
+        return true
+      }
+    }
+
+    return false
+  }
+
   func openWithDefaultApp(_ fileURL: URL) async -> Result<Void, LocalFileOpenError> {
     guard await Self.fileExistsOffMainActor(fileURL.path) else {
       return .failure(.fileNotFound(fileURL.lastPathComponent))
     }
-    if NSWorkspace.shared.open(fileURL) {
+    if await Self.isBlockedExecutableOffMainActor(fileURL) {
+      return .failure(.unsafeExecutableBlocked(fileURL.lastPathComponent))
+    }
+    if workspaceOpener(fileURL) {
       return .success(())
     }
     return .failure(.failedToOpenWithDefaultApp(fileURL.lastPathComponent))

@@ -20,8 +20,8 @@ struct RemotePathMapping: Codable, Identifiable, Hashable, Sendable {
   }
 
   var isValid: Bool {
-    LocalFilePathResolver.normalizePOSIXPath(remotePrefix) != nil
-      && LocalFilePathResolver.normalizePOSIXPath(localMountPrefix) != nil
+    LocalFilePathResolver.normalizePOSIXPath(remotePrefix, expandTilde: false) != nil
+      && LocalFilePathResolver.normalizePOSIXPath(localMountPrefix, expandTilde: true) != nil
   }
 }
 
