@@ -529,4 +529,256 @@ struct UXWave3Tests {
     #expect(!reloaded.isSidebarTrackersExpanded)
     #expect(!reloaded.isSidebarLabelsExpanded)
   }
+
+  // MARK: - 9. ServerProfileDraftPolicy Validation, Pending Paths & Credential Guards
+
+  @Test("ServerProfileDraftPolicy validates host, port, and RPC URL strictly")
+  func serverProfileDraftValidation() {
+    let validIPv4 = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    #expect(ServerProfileDraftPolicy.validate(validIPv4, portText: "9091") == nil)
+
+    let validHostname = ServerProfile(name: "NAS", host: "nas.example.com", port: 443)
+    #expect(ServerProfileDraftPolicy.validate(validHostname, portText: "443") == nil)
+
+    let validIPv6 = ServerProfile(name: "IPv6", host: "::1", port: 9091)
+    #expect(ServerProfileDraftPolicy.validate(validIPv6, portText: "9091") == nil)
+
+    let bracketedIPv6 = ServerProfile(name: "IPv6", host: "[fe80::1]", port: 65535)
+    #expect(ServerProfileDraftPolicy.validate(bracketedIPv6, portText: "65535") == nil)
+
+    var emptyHost = validIPv4
+    emptyHost.host = "   "
+    #expect(ServerProfileDraftPolicy.validate(emptyHost, portText: "9091") == .emptyHost)
+
+    #expect(ServerProfileDraftPolicy.validate(validIPv4, portText: "0") == .invalidPort)
+    #expect(ServerProfileDraftPolicy.validate(validIPv4, portText: "-1") == .invalidPort)
+    #expect(ServerProfileDraftPolicy.validate(validIPv4, portText: "65536") == .invalidPort)
+    #expect(ServerProfileDraftPolicy.validate(validIPv4, portText: "99999") == .invalidPort)
+    #expect(ServerProfileDraftPolicy.validate(validIPv4, portText: "abc") == .invalidPort)
+    #expect(ServerProfileDraftPolicy.validate(validIPv4, portText: "") == .invalidPort)
+
+    var badPortModel = validIPv4
+    badPortModel.port = 0
+    #expect(ServerProfileDraftPolicy.validate(badPortModel) == .invalidPort)
+
+    var badURL = validIPv4
+    badURL.host = "bad host"
+    #expect(ServerProfileDraftPolicy.validate(badURL, portText: "9091") == .invalidRPCURL)
+  }
+
+  @Test("ServerProfileDraftPolicy commits valid pending paths and rejects incomplete mappings")
+  func serverProfileDraftPendingPaths() {
+    let base = ServerProfile(
+      name: "NAS",
+      host: "nas.local",
+      port: 9091,
+      downloadDirPresets: ["/volume1/Existing"]
+    )
+
+    let validResult = ServerProfileDraftPolicy.applyPendingPathInputs(
+      to: base,
+      pendingPresetPath: "  /volume1/Movies  ",
+      pendingRemotePrefix: "/volume1/Media/",
+      pendingLocalMountPrefix: "/Volumes/Media/"
+    )
+    guard case .committed(let updated, let didPreset, let didMapping) = validResult else {
+      Issue.record("Expected committed pending path result")
+      return
+    }
+    #expect(didPreset)
+    #expect(didMapping)
+    #expect(updated.downloadDirPresets == ["/volume1/Existing", "/volume1/Movies"])
+    #expect(updated.remotePathMappings.count == 1)
+    #expect(updated.remotePathMappings.first?.remotePrefix == "/volume1/Media")
+    #expect(updated.remotePathMappings.first?.localMountPrefix == "/Volumes/Media")
+
+    // Deduplicates existing preset and updates existing mapping for same remote prefix
+    let updateResult = ServerProfileDraftPolicy.applyPendingPathInputs(
+      to: updated,
+      pendingPresetPath: "/volume1/Movies",
+      pendingRemotePrefix: "/volume1/Media",
+      pendingLocalMountPrefix: "/Volumes/NASMedia"
+    )
+    guard case .committed(let updated2, _, _) = updateResult else {
+      Issue.record("Expected committed update result")
+      return
+    }
+    #expect(updated2.downloadDirPresets == ["/volume1/Existing", "/volume1/Movies"])
+    #expect(updated2.remotePathMappings.count == 1)
+    #expect(updated2.remotePathMappings.first?.localMountPrefix == "/Volumes/NASMedia")
+
+    #expect(
+      ServerProfileDraftPolicy.applyPendingPathInputs(
+        to: base,
+        pendingPresetPath: "",
+        pendingRemotePrefix: "/volume1/Media",
+        pendingLocalMountPrefix: ""
+      ) == .incompleteMapping
+    )
+
+    #expect(
+      ServerProfileDraftPolicy.applyPendingPathInputs(
+        to: base,
+        pendingPresetPath: "",
+        pendingRemotePrefix: "relative/path",
+        pendingLocalMountPrefix: "/Volumes/Media"
+      ) == .invalidMappingPath
+    )
+
+    #expect(
+      ServerProfileDraftPolicy.applyPendingPathInputs(
+        to: base,
+        pendingPresetPath: "",
+        pendingRemotePrefix: "/volume1/../etc",
+        pendingLocalMountPrefix: "/Volumes/Media"
+      ) == .invalidMappingPath
+    )
+  }
+
+  @Test("ServerProfileDraftPolicy syncExternalPaths preserves external paths and draft edits")
+  func serverProfileDraftSyncExternalPaths() {
+    let mapping = RemotePathMapping(remotePrefix: "/data", localMountPrefix: "/Volumes/Data")
+    let saved = ServerProfile(
+      name: "NAS",
+      host: "nas.local",
+      port: 9091,
+      downloadDirPresets: ["/data/downloads", "/data/added-from-sheet"],
+      remotePathMappings: [mapping]
+    )
+    var draft = ServerProfile(
+      id: saved.id,
+      name: "NAS Edited",
+      host: "10.0.0.10",
+      port: 9443,
+      downloadDirPresets: ["/data/downloads"],
+      remotePathMappings: []
+    )
+
+    draft = ServerProfileDraftPolicy.syncExternalPaths(into: draft, from: saved)
+    #expect(draft.name == "NAS Edited")
+    #expect(draft.host == "10.0.0.10")
+    #expect(draft.port == 9443)
+    #expect(draft.downloadDirPresets == ["/data/downloads", "/data/added-from-sheet"])
+    #expect(draft.remotePathMappings == [mapping])
+  }
+
+  @Test("ServerProfileDraftPolicy detects host change, HTTP downgrade, and cleared username")
+  func serverProfileDraftCredentialConfirmation() {
+    let savedRemote = ServerProfile(
+      name: "Seedbox",
+      host: "old.example.com",
+      port: 443,
+      useHTTPS: true,
+      username: "pt",
+      password: "secret"
+    )
+
+    var hostChanged = savedRemote
+    hostChanged.host = "new.example.com"
+    #expect(
+      ServerProfileDraftPolicy.credentialConfirmationReason(
+        draft: hostChanged,
+        saved: savedRemote
+      ) == .hostChanged(oldHost: "old.example.com", newHost: "new.example.com")
+    )
+
+    hostChanged.password = "brand-new-secret"
+    #expect(
+      ServerProfileDraftPolicy.credentialConfirmationReason(
+        draft: hostChanged,
+        saved: savedRemote
+      ) == nil
+    )
+
+    var downgradedRemote = savedRemote
+    downgradedRemote.useHTTPS = false
+    #expect(
+      ServerProfileDraftPolicy.credentialConfirmationReason(
+        draft: downgradedRemote,
+        saved: savedRemote
+      ) == .downgradedToPlaintextHTTP(host: "old.example.com")
+    )
+
+    let savedLocal = ServerProfile(
+      name: "Local",
+      host: "127.0.0.1",
+      port: 9091,
+      useHTTPS: true,
+      username: "pt",
+      password: "secret"
+    )
+    var downgradedLocal = savedLocal
+    downgradedLocal.useHTTPS = false
+    #expect(
+      ServerProfileDraftPolicy.credentialConfirmationReason(
+        draft: downgradedLocal,
+        saved: savedLocal
+      ) == nil
+    )
+
+    var clearedUser = savedRemote
+    clearedUser.username = ""
+    #expect(
+      ServerProfileDraftPolicy.credentialConfirmationReason(
+        draft: clearedUser,
+        saved: savedRemote
+      ) == .usernameClearedWithPassword
+    )
+  }
+
+  @Test("ServerProfileDraftPolicy dirty state tracks port text, pending paths, and Keychain retry")
+  func serverProfileDraftExtendedDirtyState() {
+    let saved = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    #expect(
+      !ServerProfileDraftPolicy.hasUnsavedChanges(
+        draft: saved,
+        saved: saved,
+        portText: "9091",
+        pendingPresetPath: "",
+        pendingRemotePrefix: "",
+        pendingLocalMountPrefix: "",
+        hasPendingCredentialSave: false,
+        didRequestClearStoredPassword: false
+      )
+    )
+
+    #expect(
+      ServerProfileDraftPolicy.hasUnsavedChanges(
+        draft: saved,
+        saved: saved,
+        portText: "99999",
+        pendingPresetPath: "",
+        pendingRemotePrefix: "",
+        pendingLocalMountPrefix: "",
+        hasPendingCredentialSave: false,
+        didRequestClearStoredPassword: false
+      )
+    )
+
+    #expect(
+      ServerProfileDraftPolicy.hasUnsavedChanges(
+        draft: saved,
+        saved: saved,
+        portText: "9091",
+        pendingPresetPath: "/Volumes/PT/New",
+        pendingRemotePrefix: "",
+        pendingLocalMountPrefix: "",
+        hasPendingCredentialSave: false,
+        didRequestClearStoredPassword: false
+      )
+    )
+
+    #expect(
+      ServerProfileDraftPolicy.hasUnsavedChanges(
+        draft: saved,
+        saved: saved,
+        portText: "9091",
+        pendingPresetPath: "",
+        pendingRemotePrefix: "",
+        pendingLocalMountPrefix: "",
+        hasPendingCredentialSave: true,
+        didRequestClearStoredPassword: false
+      )
+    )
+  }
 }

@@ -314,6 +314,47 @@ struct AppLaunchConfiguration: Equatable, Sendable {
     suiteDefaults.removePersistentDomain(forName: smokeDefaultsSuiteName)
     return suiteDefaults
   }
+
+  /// Returns true when macOS launched the `.app` bundle for a background/headless action
+  /// (for example Shortcuts with `openAppWhenRun = false`), unless a file/URL open is pending.
+  static func isHeadlessBackgroundLaunch(
+    isAppBundle: Bool,
+    isSmokeTest: Bool,
+    activationPolicy: NSApplication.ActivationPolicy,
+    launchIsDefault: Bool?,
+    isAppActive: Bool,
+    hasPendingOpenURLs: Bool
+  ) -> Bool {
+    guard isAppBundle, !isSmokeTest, !hasPendingOpenURLs else {
+      return false
+    }
+    return activationPolicy != .regular || (launchIsDefault == false && !isAppActive)
+  }
+
+  /// Returns true when launch should promote the process to `.regular` Dock/menu activation.
+  static func shouldSetRegularActivationPolicyOnLaunch(
+    isAppBundle: Bool,
+    isSmokeTest: Bool,
+    activationPolicy: NSApplication.ActivationPolicy,
+    launchIsDefault: Bool?,
+    isAppActive: Bool,
+    hasPendingOpenURLs: Bool
+  ) -> Bool {
+    if isSmokeTest || !isAppBundle {
+      return true
+    }
+    if isHeadlessBackgroundLaunch(
+      isAppBundle: isAppBundle,
+      isSmokeTest: isSmokeTest,
+      activationPolicy: activationPolicy,
+      launchIsDefault: launchIsDefault,
+      isAppActive: isAppActive,
+      hasPendingOpenURLs: hasPendingOpenURLs
+    ) {
+      return false
+    }
+    return activationPolicy != .regular
+  }
 }
 
 @Observable
@@ -355,6 +396,26 @@ final class TorrentSelectionObservationStore {
   }
 }
 
+enum CredentialSaveStatus: Equatable, Sendable {
+  case saved
+  case skippedUnchangedDueToLoadFailure
+  case failed(String)
+
+  var isFailure: Bool {
+    if case .failed = self {
+      return true
+    }
+    return false
+  }
+
+  var errorMessage: String? {
+    if case .failed(let message) = self {
+      return message
+    }
+    return nil
+  }
+}
+
 @Observable
 @MainActor
 final class AppState {
@@ -369,11 +430,25 @@ final class AppState {
     }
   }
 
+  nonisolated static let defaultPollingInterval: Double = 1.5
+  nonisolated static let minPollingInterval: Double = 0.5
+  nonisolated static let maxPollingInterval: Double = 30.0
+
+  nonisolated static func sanitizePollingInterval(_ interval: Double) -> Double {
+    guard interval.isFinite else { return defaultPollingInterval }
+    return min(max(interval, minPollingInterval), maxPollingInterval)
+  }
+
+  nonisolated static func pollingSleepNanoseconds(for delay: TimeInterval) -> UInt64 {
+    let safeDelay = sanitizePollingInterval(delay)
+    return UInt64((safeDelay * 1_000_000_000).rounded())
+  }
+
   var pollingInterval: Double {
     didSet {
-      let clamped = min(max(pollingInterval, 0.5), 30.0)
-      if clamped != pollingInterval {
-        pollingInterval = clamped
+      let sanitized = Self.sanitizePollingInterval(pollingInterval)
+      if pollingInterval != sanitized {
+        pollingInterval = sanitized
         return
       }
       userDefaults.set(pollingInterval, forKey: Keys.pollingInterval)
@@ -389,8 +464,17 @@ final class AppState {
   var ptSafeModeEnabled: Bool {
     didSet {
       userDefaults.set(ptSafeModeEnabled, forKey: Keys.ptSafeModeEnabled)
-      if ptSafeModeEnabled && connectionState.isConnected {
-        Task { await enforcePTSafeModeIfNeeded(announceIfChanged: true) }
+      guard connectionState.isConnected else { return }
+      if ptSafeModeEnabled {
+        Task {
+          if await enforcePTSafeModeIfNeeded(announceIfChanged: true) {
+            await flushPendingAutoAddTorrentsIfNeeded()
+          }
+        }
+      } else {
+        Task {
+          await flushPendingAutoAddTorrentsIfNeeded()
+        }
       }
     }
   }
@@ -784,6 +868,8 @@ final class AppState {
   private let trashFileHandler: @Sendable (URL) throws -> Void
   private let nowProvider: @Sendable () -> Date
   private let backgroundAutomationEnabled: Bool
+  private(set) var isInteractiveSessionActive: Bool
+  private var hasStartedInteractiveServices: Bool = false
   private var pollingTask: Task<Void, Never>?
   private var backgroundUpdateCheckTask: Task<Void, Never>?
   private var portTestTask: Task<Void, Never>?
@@ -799,7 +885,9 @@ final class AppState {
   private var deltaTicksSinceFullSync: Int = 0
   private var pollingBackoff = PollingBackoffPolicy()
   private var pendingCredentialMigrationIDs: Set<UUID> = []
-  private var failedCredentialLoadIDs: Set<UUID> = []
+  private var pendingCredentialSaveIDs: Set<UUID> = []
+  private(set) var failedCredentialLoadIDs: Set<UUID> = []
+  @ObservationIgnored private var suppressPendingCredentialRetryInPersist: Bool = false
   private var portTestGeneration: Int = 0
   private var lastTestedPeerPort: Int?
   private var nonTestingPortReachability: PortReachability = .unknown
@@ -868,6 +956,7 @@ final class AppState {
     transport: (any RPCTransport)? = nil,
     userDefaults: UserDefaults = .standard,
     autoStartPolling: Bool = true,
+    deferInteractiveStartup: Bool = false,
     notificationDeliverer: any UserNotificationDelivering = SystemNotificationDeliverer(),
     dockTileUpdater: (any DockTileUpdating)? = nil,
     credentialStore: (any CredentialStoring)? = nil,
@@ -922,6 +1011,7 @@ final class AppState {
     self.trashFileHandler = trashFileHandler
     self.nowProvider = nowProvider
     self.backgroundAutomationEnabled = autoStartPolling
+    self.isInteractiveSessionActive = !deferInteractiveStartup
     self.autoCheckForUpdates =
       userDefaults.object(forKey: Keys.autoCheckForUpdates) as? Bool ?? true
     if let rawFrequency = userDefaults.string(forKey: Keys.updateCheckFrequency),
@@ -981,7 +1071,9 @@ final class AppState {
     self.selectedProfileID = resolvedProfileID
 
     let storedInterval = userDefaults.object(forKey: Keys.pollingInterval) as? Double
-    self.pollingInterval = storedInterval ?? 1.5
+    self.pollingInterval = Self.sanitizePollingInterval(
+      storedInterval ?? Self.defaultPollingInterval
+    )
 
     self.pausePollingInBackground =
       userDefaults.object(forKey: Keys.pausePollingInBackground) as? Bool ?? false
@@ -1063,32 +1155,24 @@ final class AppState {
         style: .error
       )
     }
-    syncAppearance()
+    if !deferInteractiveStartup {
+      syncAppearance()
+    }
     syncLanguage(syncAppleLanguages: languageMode != .system)
     relativeDateReferenceMinute = Self.quantizedMinuteDate(nowProvider())
 
-    if autoStartPolling {
-      installApplicationLifecycleObservers()
-      if !isOnboardingPresented {
-        startPolling()
-      }
-      reconcileWatchFolderMonitor(forceRestart: true)
-      if autoCheckForUpdates {
-        startBackgroundUpdateChecks()
-      }
-      Task { [weak self] in
-        await self?.checkLocalDaemonStatus()
-        await self?.refreshNotificationAuthorizationState()
-      }
+    if autoStartPolling && !deferInteractiveStartup {
+      startInteractiveServicesIfNeeded()
     }
   }
 
   static func makeForLaunch(
-    environment: [String: String] = ProcessInfo.processInfo.environment
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    deferInteractiveStartup: Bool = false
   ) -> AppState {
     let config = AppLaunchConfiguration.from(environment: environment)
     guard config.isSmokeTest else {
-      return AppState()
+      return AppState(deferInteractiveStartup: deferInteractiveStartup)
     }
 
     let isolatedProfile = ServerProfile(
@@ -1127,6 +1211,89 @@ final class AppState {
       && languageApplier is NoopLanguageApplier
       && pollingTask == nil
       && backgroundUpdateCheckTask == nil
+  }
+
+  var liveRPCClientForIntents: TransmissionRPCClient {
+    client
+  }
+
+  /// Promotes a deferred headless process into a full interactive GUI session.
+  func activateInteractiveSessionIfNeeded() {
+    let wasDeferred = !isInteractiveSessionActive
+    if wasDeferred {
+      isInteractiveSessionActive = true
+    }
+    let reconciledProfile =
+      wasDeferred ? reconcilePersistedSelectedProfileIfNeeded() : nil
+    syncAppearance()
+    if backgroundAutomationEnabled {
+      startInteractiveServicesIfNeeded(reconciledProfile: reconciledProfile)
+    } else if let reconciledProfile {
+      let epoch = connectionEpoch
+      Task {
+        await client.updateProfile(reconciledProfile)
+        guard epoch == connectionEpoch else { return }
+      }
+    }
+  }
+
+  private func reconcilePersistedSelectedProfileIfNeeded() -> ServerProfile? {
+    guard
+      let persistedID = userDefaults.string(forKey: Keys.selectedProfileID)
+        .flatMap(UUID.init(uuidString:)),
+      persistedID != selectedProfileID,
+      let matchedProfile = profiles.first(where: { $0.id == persistedID })
+    else {
+      return nil
+    }
+    selectedProfileID = matchedProfile.id
+    connectionEpoch += 1
+    sessionConfigGeneration += 1
+    clearInFlightActionsAndOverlays()
+    pollTickCount = 0
+    hasCompletedFullTorrentSync = false
+    deltaTicksSinceFullSync = 0
+    pollingBackoff.reset()
+    currentBackoffDelay = nil
+    notificationTracker.reset()
+    torrents = []
+    sessionStats = nil
+    sessionConfig = nil
+    resetPortReachability()
+    connectionState = .connecting
+    syncDockTile()
+    return matchedProfile
+  }
+
+  private func startInteractiveServicesIfNeeded(reconciledProfile: ServerProfile? = nil) {
+    guard !hasStartedInteractiveServices else { return }
+    hasStartedInteractiveServices = true
+    installApplicationLifecycleObservers()
+    reconcileWatchFolderMonitor(forceRestart: true)
+    if autoCheckForUpdates {
+      startBackgroundUpdateChecks()
+    }
+    if let reconciledProfile {
+      let epoch = connectionEpoch
+      Task { [weak self] in
+        guard let self else { return }
+        await client.updateProfile(reconciledProfile)
+        guard epoch == connectionEpoch else { return }
+        if !isOnboardingPresented {
+          startPolling()
+        }
+        await checkLocalDaemonStatus()
+        await refreshNotificationAuthorizationState()
+      }
+    } else {
+      if !isOnboardingPresented {
+        startPolling()
+      }
+      Task { [weak self] in
+        await self?.checkLocalDaemonStatus()
+        await self?.refreshNotificationAuthorizationState()
+      }
+    }
   }
 
   // MARK: - Computed Properties
@@ -1824,7 +1991,7 @@ final class AppState {
 
       while !Task.isCancelled {
         let sleepDuration = self.effectivePollingDelay
-        try? await Task.sleep(nanoseconds: UInt64(sleepDuration * 1_000_000_000))
+        try? await Task.sleep(nanoseconds: Self.pollingSleepNanoseconds(for: sleepDuration))
         if Task.isCancelled { break }
         if self.pausePollingInBackground && !self.isAppActive {
           continue
@@ -2046,7 +2213,7 @@ final class AppState {
 
       recordThroughputSample(at: now)
 
-      if ptSafeModeEnabled, let config = sessionConfig, !config.isPTSafe {
+      if ptSafeModeEnabled, sessionConfig?.isPTSafe != true {
         await enforcePTSafeModeIfNeeded(announceIfChanged: true)
       }
 
@@ -2272,19 +2439,27 @@ final class AppState {
 
   // MARK: - PT Safe Mode Guard
 
-  func enforcePTSafeModeIfNeeded(announceIfChanged: Bool = true) async {
-    guard connectionState.isConnected else { return }
+  @discardableResult
+  func enforcePTSafeModeIfNeeded(
+    announceIfChanged: Bool = true,
+    requireConnected: Bool = true
+  ) async -> Bool {
+    if requireConnected {
+      guard connectionState.isConnected else { return false }
+    }
     let epoch = connectionEpoch
     do {
       let currentConfig = try await client.getSession()
-      guard epoch == connectionEpoch else { return }
+      guard epoch == connectionEpoch else { return false }
+      sessionConfigGeneration += 1
       sessionConfig = currentConfig
 
       if !currentConfig.isPTSafe {
         let previouslyEnabled = currentConfig.unsafeProtocols
         try await client.enforcePTSafeMode()
         let verified = try await client.getSession()
-        guard epoch == connectionEpoch else { return }
+        guard epoch == connectionEpoch else { return false }
+        sessionConfigGeneration += 1
         sessionConfig = verified
 
         if announceIfChanged {
@@ -2306,9 +2481,11 @@ final class AppState {
             )
           }
         }
+        return verified.isPTSafe
       }
+      return true
     } catch {
-      guard epoch == connectionEpoch else { return }
+      guard epoch == connectionEpoch else { return false }
       recordRPCError(error)
       if announceIfChanged {
         showNotice(
@@ -2316,6 +2493,7 @@ final class AppState {
           style: .error
         )
       }
+      return false
     }
   }
 
@@ -2325,12 +2503,14 @@ final class AppState {
       try await client.enforcePTSafeMode()
       let verified = try await client.getSession()
       guard epoch == connectionEpoch else { return }
+      sessionConfigGeneration += 1
       sessionConfig = verified
       if verified.isPTSafe {
         showNotice(
           L10n.string("PT Safe Mode active: DHT, PEX, and LPD are disabled."),
           style: .success
         )
+        await flushPendingAutoAddTorrentsIfNeeded()
       } else {
         showNotice(
           L10n.format(
@@ -2501,12 +2681,37 @@ final class AppState {
     }
   }
 
-  func updateProfile(_ updated: ServerProfile) {
-    syncCredentialStore(for: updated)
-    if let index = profiles.firstIndex(where: { $0.id == updated.id }) {
-      profiles[index] = updated
-    } else {
-      profiles.append(updated)
+  func hasPendingCredentialSave(for profileID: UUID) -> Bool {
+    pendingCredentialSaveIDs.contains(profileID)
+  }
+
+  func hasFailedCredentialLoad(for profileID: UUID) -> Bool {
+    failedCredentialLoadIDs.contains(profileID)
+  }
+
+  @discardableResult
+  func retryPendingCredentialSaves() -> Bool {
+    retryPendingCredentialSavesInternal()
+    return pendingCredentialSaveIDs.isEmpty
+  }
+
+  @discardableResult
+  func updateProfile(
+    _ updated: ServerProfile,
+    clearStoredPasswordIfEmpty: Bool = false
+  ) -> CredentialSaveStatus {
+    let status = syncCredentialStore(
+      for: updated,
+      clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty
+    )
+    do {
+      suppressPendingCredentialRetryInPersist = true
+      defer { suppressPendingCredentialRetryInPersist = false }
+      if let index = profiles.firstIndex(where: { $0.id == updated.id }) {
+        profiles[index] = updated
+      } else {
+        profiles.append(updated)
+      }
     }
 
     if updated.id == selectedProfileID {
@@ -2529,14 +2734,59 @@ final class AppState {
         await refresh(forceSessionFetch: true, forceFullSync: true)
       }
     }
+    return status
   }
 
-  func addProfile(_ profile: ServerProfile, selectImmediately: Bool = false) {
-    syncCredentialStore(for: profile)
-    profiles.append(profile)
+  @discardableResult
+  func clearStoredPassword(for profileID: UUID) -> CredentialSaveStatus {
+    let status: CredentialSaveStatus
+    do {
+      try credentialStore.deletePassword(for: profileID)
+      pendingCredentialMigrationIDs.remove(profileID)
+      pendingCredentialSaveIDs.remove(profileID)
+      failedCredentialLoadIDs.remove(profileID)
+      status = .saved
+    } catch {
+      pendingCredentialSaveIDs.insert(profileID)
+      let errorDesc = error.localizedDescription
+      Self.logger.error(
+        "Failed to delete RPC credential from Keychain: \(errorDesc, privacy: .public)"
+      )
+      showNotice(
+        "Could not clear RPC password from Keychain: \(error.localizedDescription)",
+        style: .error
+      )
+      status = .failed(errorDesc)
+    }
+
+    if let index = profiles.firstIndex(where: { $0.id == profileID }) {
+      suppressPendingCredentialRetryInPersist = true
+      defer { suppressPendingCredentialRetryInPersist = false }
+      profiles[index].password = ""
+      let updated = profiles[index]
+      if profileID == selectedProfileID {
+        Task {
+          await client.updateProfile(updated)
+        }
+      }
+    }
+
+    return status
+  }
+
+  @discardableResult
+  func addProfile(_ profile: ServerProfile, selectImmediately: Bool = false) -> CredentialSaveStatus
+  {
+    let status = syncCredentialStore(for: profile, clearStoredPasswordIfEmpty: false)
+    do {
+      suppressPendingCredentialRetryInPersist = true
+      defer { suppressPendingCredentialRetryInPersist = false }
+      profiles.append(profile)
+    }
     if selectImmediately {
       selectProfile(profile.id)
     }
+    return status
   }
 
   func deleteProfile(_ id: UUID) {
@@ -2600,14 +2850,22 @@ final class AppState {
     }
   }
 
-  func applyOnboardingServerProfile(_ profile: ServerProfile, isRemote: Bool) {
+  @discardableResult
+  func applyOnboardingServerProfile(
+    _ profile: ServerProfile,
+    isRemote: Bool
+  ) -> CredentialSaveStatus {
     let targetIndex: Int? =
       if selectedProfile.isLocal == !isRemote,
         let selectedIndex = profiles.firstIndex(where: { $0.id == selectedProfileID })
       {
         selectedIndex
+      } else if !isRemote {
+        profiles.firstIndex(where: { $0.isLocal })
       } else {
-        profiles.firstIndex(where: { $0.isLocal == !isRemote })
+        profiles.firstIndex(where: {
+          !$0.isLocal && ($0.id == profile.id || $0.matchesEndpoint(of: profile))
+        })
       }
 
     if let targetIndex {
@@ -2617,15 +2875,20 @@ final class AppState {
       if !existing.downloadDirPresets.isEmpty {
         updated.downloadDirPresets = existing.downloadDirPresets
       }
+      if updated.remotePathMappings.isEmpty && !existing.remotePathMappings.isEmpty {
+        updated.remotePathMappings = existing.remotePathMappings
+      }
       if !isRemote {
         updated.name = existing.name
       }
-      updateProfile(updated)
-      selectProfile(updated.id)
-      return
+      let status = updateProfile(updated)
+      if updated.id != selectedProfileID {
+        selectProfile(updated.id)
+      }
+      return status
     }
 
-    addProfile(profile, selectImmediately: true)
+    return addProfile(profile, selectImmediately: true)
   }
 
   func enforcePTSafeMode(for profile: ServerProfile) async -> Result<
@@ -3131,6 +3394,11 @@ final class AppState {
   func applyExternalSessionConfig(_ config: SessionConfig) {
     sessionConfigGeneration += 1
     sessionConfig = config
+    if ptSafeModeEnabled && !config.isPTSafe && !isOnboardingPresented {
+      Task { [weak self] in
+        await self?.enforcePTSafeModeIfNeeded(announceIfChanged: true, requireConnected: false)
+      }
+    }
   }
 
   func toggleTurtleMode() async {
@@ -3889,6 +4157,7 @@ final class AppState {
   }
 
   func reconcileWatchFolderMonitor(forceRestart: Bool = false) {
+    guard isInteractiveSessionActive else { return }
     guard watchFolderSettings.isEnabled else {
       watchFolderGeneration += 1
       watchFolderMonitor.stop()
@@ -3979,8 +4248,11 @@ final class AppState {
       presentNextQueuedWatchFolderTorrentIfNeeded()
 
     case .autoAdd:
+      if connectionState.isConnected && ptSafeModeEnabled && sessionConfig?.isPTSafe != true {
+        await enforcePTSafeModeIfNeeded(announceIfChanged: true)
+      }
       for url in urls {
-        await autoImportWatchedTorrent(at: url)
+        await autoImportWatchedTorrent(at: url, attemptPTSafeEnforcement: false)
       }
     }
   }
@@ -3998,6 +4270,10 @@ final class AppState {
     }
   }
 
+  private var isDaemonVerifiedPTSafeForAutoAdd: Bool {
+    !ptSafeModeEnabled || (sessionConfig?.isPTSafe == true)
+  }
+
   private func enqueuePendingAutoAdd(_ url: URL) {
     let standardized = url.standardizedFileURL
     let alreadyQueued = pendingAutoAddURLs.contains {
@@ -4010,6 +4286,7 @@ final class AppState {
 
   private func flushPendingAutoAddTorrentsIfNeeded() async {
     guard connectionState.isConnected,
+      isDaemonVerifiedPTSafeForAutoAdd,
       !isFlushingPendingAutoAdds,
       !pendingAutoAddURLs.isEmpty,
       watchFolderSettings.isEnabled,
@@ -4028,17 +4305,20 @@ final class AppState {
       guard watchFolderSettings.isEnabled, watchFolderSettings.importMode == .autoAdd else {
         break
       }
-      guard connectionState.isConnected else {
+      guard connectionState.isConnected, isDaemonVerifiedPTSafeForAutoAdd else {
         for remaining in batch[index...] {
           enqueuePendingAutoAdd(remaining)
         }
         break
       }
-      await autoImportWatchedTorrent(at: url)
+      await autoImportWatchedTorrent(at: url, attemptPTSafeEnforcement: false)
     }
   }
 
-  private func autoImportWatchedTorrent(at url: URL) async {
+  private func autoImportWatchedTorrent(
+    at url: URL,
+    attemptPTSafeEnforcement: Bool = true
+  ) async {
     let standardized = url.standardizedFileURL
     guard FileManager.default.fileExists(atPath: standardized.path) else {
       autoAddRetryCounts.removeValue(forKey: standardized.path)
@@ -4048,6 +4328,20 @@ final class AppState {
       enqueuePendingAutoAdd(standardized)
       showNotice(
         L10n.format("Watch folder queued %@ until daemon connects", standardized.lastPathComponent),
+        style: .warning
+      )
+      return
+    }
+    if ptSafeModeEnabled && sessionConfig?.isPTSafe != true && attemptPTSafeEnforcement {
+      await enforcePTSafeModeIfNeeded(announceIfChanged: true)
+    }
+    guard isDaemonVerifiedPTSafeForAutoAdd else {
+      enqueuePendingAutoAdd(standardized)
+      showNotice(
+        L10n.format(
+          "Watch folder held %@ until PT Safe Mode is verified",
+          standardized.lastPathComponent
+        ),
         style: .warning
       )
       return
@@ -4412,15 +4706,25 @@ final class AppState {
     return raw.contains { $0["password"] != nil }
   }
 
-  private func syncCredentialStore(for profile: ServerProfile) {
-    if profile.password.isEmpty && failedCredentialLoadIDs.contains(profile.id) {
-      return
+  private func syncCredentialStore(
+    for profile: ServerProfile,
+    clearStoredPasswordIfEmpty: Bool
+  ) -> CredentialSaveStatus {
+    if profile.password.isEmpty
+      && failedCredentialLoadIDs.contains(profile.id)
+      && !clearStoredPasswordIfEmpty
+      && !pendingCredentialSaveIDs.contains(profile.id)
+    {
+      return .skippedUnchangedDueToLoadFailure
     }
     do {
       try credentialStore.savePassword(profile.password, for: profile.id)
       pendingCredentialMigrationIDs.remove(profile.id)
+      pendingCredentialSaveIDs.remove(profile.id)
       failedCredentialLoadIDs.remove(profile.id)
+      return .saved
     } catch {
+      pendingCredentialSaveIDs.insert(profile.id)
       let errorDesc = error.localizedDescription
       Self.logger.error(
         "Failed to save RPC credential to Keychain: \(errorDesc, privacy: .public)"
@@ -4429,11 +4733,13 @@ final class AppState {
         L10n.format("Could not save RPC password to Keychain: %@", error.localizedDescription),
         style: .error
       )
+      return .failed(errorDesc)
     }
   }
 
   private func deleteCredentialFromStore(for profileID: UUID) {
     pendingCredentialMigrationIDs.remove(profileID)
+    pendingCredentialSaveIDs.remove(profileID)
     failedCredentialLoadIDs.remove(profileID)
     do {
       try credentialStore.deletePassword(for: profileID)
@@ -4445,7 +4751,28 @@ final class AppState {
     }
   }
 
+  private func retryPendingCredentialSavesInternal() {
+    guard !pendingCredentialSaveIDs.isEmpty else { return }
+    for profile in profiles where pendingCredentialSaveIDs.contains(profile.id) {
+      do {
+        try credentialStore.savePassword(profile.password, for: profile.id)
+        pendingCredentialSaveIDs.remove(profile.id)
+        pendingCredentialMigrationIDs.remove(profile.id)
+        failedCredentialLoadIDs.remove(profile.id)
+      } catch {
+        let errorDesc = error.localizedDescription
+        Self.logger.debug(
+          "Retry saving RPC credential to Keychain failed: \(errorDesc, privacy: .public)"
+        )
+      }
+    }
+  }
+
   private func persistProfiles() {
+    if !suppressPendingCredentialRetryInPersist && !pendingCredentialSaveIDs.isEmpty {
+      retryPendingCredentialSavesInternal()
+    }
+
     if !pendingCredentialMigrationIDs.isEmpty {
       for profile in profiles where pendingCredentialMigrationIDs.contains(profile.id) {
         guard !profile.password.isEmpty else {
@@ -5284,7 +5611,7 @@ final class AppState {
   }
 
   private func reconcileBackgroundUpdateScheduler() {
-    guard backgroundAutomationEnabled else { return }
+    guard backgroundAutomationEnabled, isInteractiveSessionActive else { return }
     if autoCheckForUpdates {
       if backgroundUpdateCheckTask == nil {
         startBackgroundUpdateChecks()

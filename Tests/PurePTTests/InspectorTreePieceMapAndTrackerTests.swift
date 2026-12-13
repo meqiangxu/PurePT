@@ -381,18 +381,13 @@ struct InspectorTreePieceMapAndTrackerTests {
     #expect(TorrentPieceMap(torrentID: 1, piecesBase64: "", pieceCount: 8) == nil)
     #expect(TorrentPieceMap(torrentID: 1, piecesBase64: "not-valid-base64!", pieceCount: 8) == nil)
 
-    // Truncated: 16 pieces expected (2 bytes) but only 1 byte delivered
-    let truncated = try #require(
-      TorrentPieceMap(
-        torrentID: 1,
-        piecesBase64: Data([0x80]).base64EncodedString(),
-        pieceCount: 16
-      )
+    // Truncated: 16 pieces expected (2 bytes) but only 1 byte delivered -> rejected
+    let truncated = TorrentPieceMap(
+      torrentID: 1,
+      piecesBase64: Data([0x80]).base64EncodedString(),
+      pieceCount: 16
     )
-    #expect(truncated.completedCount == 1)
-    #expect(truncated.hasPiece(at: 0))
-    #expect(!truncated.hasPiece(at: 8))
-    #expect(!truncated.hasPiece(at: 15))
+    #expect(truncated == nil)
   }
 
   @Test("Piece map completionBuckets supports exact 1:1 and large downsampling")

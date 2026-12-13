@@ -1,26 +1,109 @@
 import AppKit
 import SwiftUI
 
+@MainActor
 final class PurePTAppDelegate: NSObject, NSApplicationDelegate {
+  private static weak var boundAppState: AppState?
+  private static var boundLaunchConfig: AppLaunchConfiguration?
+
   var onOpenURLs: (([URL]) -> Void)?
   var onWillTerminate: (@MainActor () -> Void)?
+  private var isHeadlessBackgroundSession = false
+  private var receivedOpenURLs = false
+
+  static func bindAppState(_ appState: AppState, launchConfig: AppLaunchConfiguration) {
+    boundAppState = appState
+    boundLaunchConfig = launchConfig
+  }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    NSApp.setActivationPolicy(.regular)
-    if AppLaunchConfiguration.from().isSmokeTest {
+    let launchConfig = Self.boundLaunchConfig ?? AppLaunchConfiguration.from()
+    if launchConfig.isSmokeTest {
+      NSApp.setActivationPolicy(.regular)
       NSApp.appearance = nil
-    } else {
-      NSApp.appearance = AppAppearanceMode.loadPersisted(from: .standard).nsAppearance
-      L10n.setLanguageMode(AppLanguageMode.loadPersisted(from: .standard))
+      return
     }
+
+    L10n.setLanguageMode(AppLanguageMode.loadPersisted(from: .standard))
+
+    let isAppBundle = Bundle.main.bundleURL.pathExtension == "app"
+    let launchIsDefault = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool
+    let activationPolicy = NSApp.activationPolicy()
+    let isAppActive = NSApp.isActive
+
+    if AppLaunchConfiguration.isHeadlessBackgroundLaunch(
+      isAppBundle: isAppBundle,
+      isSmokeTest: false,
+      activationPolicy: activationPolicy,
+      launchIsDefault: launchIsDefault,
+      isAppActive: isAppActive,
+      hasPendingOpenURLs: receivedOpenURLs
+    ) {
+      isHeadlessBackgroundSession = true
+      for window in NSApp.windows where window.canBecomeMain {
+        window.orderOut(nil)
+      }
+      return
+    }
+
+    if AppLaunchConfiguration.shouldSetRegularActivationPolicyOnLaunch(
+      isAppBundle: isAppBundle,
+      isSmokeTest: false,
+      activationPolicy: activationPolicy,
+      launchIsDefault: launchIsDefault,
+      isAppActive: isAppActive,
+      hasPendingOpenURLs: receivedOpenURLs
+    ) {
+      NSApp.setActivationPolicy(.regular)
+    }
+    NSApp.appearance = AppAppearanceMode.loadPersisted(from: .standard).nsAppearance
+    Self.boundAppState?.activateInteractiveSessionIfNeeded()
   }
 
   func application(_ application: NSApplication, open urls: [URL]) {
-    onOpenURLs?(urls)
+    receivedOpenURLs = true
+    promoteToInteractiveGUIIfNeeded()
+    if let onOpenURLs {
+      onOpenURLs(urls)
+    } else if let appState = Self.boundAppState {
+      for url in urls {
+        appState.handleIncomingURL(url)
+      }
+    }
+  }
+
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
+  {
+    promoteToInteractiveGUIIfNeeded()
+    return true
+  }
+
+  func applicationDidBecomeActive(_ notification: Notification) {
+    promoteToInteractiveGUIIfNeeded()
   }
 
   func applicationWillTerminate(_ notification: Notification) {
     onWillTerminate?()
+  }
+
+  func handleIncomingURL(_ url: URL, fallbackAppState: AppState? = nil) {
+    receivedOpenURLs = true
+    promoteToInteractiveGUIIfNeeded()
+    (Self.boundAppState ?? fallbackAppState)?.handleIncomingURL(url)
+  }
+
+  func promoteToInteractiveGUIIfNeeded() {
+    guard isHeadlessBackgroundSession else { return }
+    isHeadlessBackgroundSession = false
+    if NSApp.activationPolicy() != .regular {
+      NSApp.setActivationPolicy(.regular)
+    }
+    NSApp.appearance = AppAppearanceMode.loadPersisted(from: .standard).nsAppearance
+    Self.boundAppState?.activateInteractiveSessionIfNeeded()
+    for window in NSApp.windows where window.canBecomeMain {
+      window.makeKeyAndOrderFront(nil)
+    }
+    NSApp.activate(ignoringOtherApps: true)
   }
 }
 
@@ -31,8 +114,9 @@ struct PurePTApp: App {
 
   init() {
     let launchConfig = AppLaunchConfiguration.from()
-    let state = AppState.makeForLaunch()
+    let state = AppState.makeForLaunch(deferInteractiveStartup: !launchConfig.isSmokeTest)
     _appState = State(initialValue: state)
+    PurePTAppDelegate.bindAppState(state, launchConfig: launchConfig)
     if !launchConfig.isSmokeTest {
       PurePTIntentLiveBridge.shared.register(state)
       PurePTAppShortcuts.updateAppShortcutParameters()
@@ -47,7 +131,9 @@ struct PurePTApp: App {
         .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
         .onAppear {
-          appState.syncAppearance()
+          if appState.isInteractiveSessionActive {
+            appState.syncAppearance()
+          }
           appDelegate.onOpenURLs = { urls in
             Task { @MainActor in
               for url in urls {
@@ -60,7 +146,7 @@ struct PurePTApp: App {
           }
         }
         .onOpenURL { url in
-          appState.handleIncomingURL(url)
+          appDelegate.handleIncomingURL(url, fallbackAppState: appState)
         }
     }
     .defaultSize(width: 1080, height: 680)
@@ -278,7 +364,9 @@ struct PurePTApp: App {
         .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
         .onAppear {
-          appState.syncAppearance()
+          if appState.isInteractiveSessionActive {
+            appState.syncAppearance()
+          }
         }
     }
 
@@ -289,7 +377,9 @@ struct PurePTApp: App {
         .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
         .onAppear {
-          appState.syncAppearance()
+          if appState.isInteractiveSessionActive {
+            appState.syncAppearance()
+          }
         }
     }
     .defaultSize(width: 860, height: 640)

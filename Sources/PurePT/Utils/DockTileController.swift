@@ -31,7 +31,8 @@ final class SystemDockTileController: DockTileUpdating {
         badgeView = existing
       } else {
         let size =
-          dockTile.size.width > 0 && dockTile.size.height > 0
+          dockTile.size.width.isFinite && dockTile.size.height.isFinite
+            && dockTile.size.width > 0 && dockTile.size.height > 0
           ? dockTile.size
           : NSSize(width: 128, height: 128)
         badgeView = DockTileBadgeView(frame: NSRect(origin: .zero, size: size))
@@ -64,6 +65,10 @@ final class SystemDockTileController: DockTileUpdating {
 /// Pure AppKit view rendered inside `NSDockTile.contentView` (never NSHostingView).
 @MainActor
 final class DockTileBadgeView: NSView {
+  static let maxPreviewDimensionPoints: CGFloat = 1_024
+  static let maxPreviewScale: CGFloat = 4.0
+  static let maxPreviewPixelDimension: Int = 4_096
+
   var baseIcon: NSImage?
   var presentation: DockTilePresentation = .cleared
 
@@ -71,7 +76,11 @@ final class DockTileBadgeView: NSView {
     super.draw(dirtyRect)
 
     let boundsRect = bounds
-    guard boundsRect.width > 0, boundsRect.height > 0 else { return }
+    guard boundsRect.width.isFinite, boundsRect.height.isFinite,
+      boundsRect.width > 0, boundsRect.height > 0
+    else {
+      return
+    }
 
     if let baseIcon {
       baseIcon.draw(in: boundsRect, from: .zero, operation: .sourceOver, fraction: 1.0)
@@ -108,7 +117,7 @@ final class DockTileBadgeView: NSView {
     trackPath.lineWidth = max(1.0, barRect.height * 0.1)
     trackPath.stroke()
 
-    let clamped = min(max(progress, 0), 1)
+    let clamped = progress.isFinite ? min(max(progress, 0), 1) : 0
     guard clamped > 0 else { return }
 
     let inset = max(1.5, barRect.height * 0.14)
@@ -197,9 +206,25 @@ final class DockTileBadgeView: NSView {
     size: NSSize = NSSize(width: 128, height: 128),
     scale: CGFloat = 2.0
   ) -> NSImage {
-    let clampedScale = max(1.0, scale)
-    let pixelsWide = max(1, Int((size.width * clampedScale).rounded()))
-    let pixelsHigh = max(1, Int((size.height * clampedScale).rounded()))
+    guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+      return NSImage(size: .zero)
+    }
+
+    let safeSize = NSSize(
+      width: min(size.width, Self.maxPreviewDimensionPoints),
+      height: min(size.height, Self.maxPreviewDimensionPoints)
+    )
+    let safeScale = scale.isFinite ? min(max(scale, 1.0), Self.maxPreviewScale) : 1.0
+    let rawWide = (safeSize.width * safeScale).rounded()
+    let rawHigh = (safeSize.height * safeScale).rounded()
+    let pixelsWide =
+      rawWide.isFinite
+      ? min(Self.maxPreviewPixelDimension, max(1, Int(rawWide)))
+      : Self.maxPreviewPixelDimension
+    let pixelsHigh =
+      rawHigh.isFinite
+      ? min(Self.maxPreviewPixelDimension, max(1, Int(rawHigh)))
+      : Self.maxPreviewPixelDimension
 
     guard
       let rep = NSBitmapImageRep(
@@ -215,11 +240,11 @@ final class DockTileBadgeView: NSView {
         bitsPerPixel: 0
       )
     else {
-      return NSImage(size: size)
+      return NSImage(size: safeSize)
     }
-    rep.size = size
+    rep.size = safeSize
 
-    let badgeView = DockTileBadgeView(frame: NSRect(origin: .zero, size: size))
+    let badgeView = DockTileBadgeView(frame: NSRect(origin: .zero, size: safeSize))
     badgeView.baseIcon = baseIcon
     badgeView.presentation = presentation
 
@@ -232,7 +257,7 @@ final class DockTileBadgeView: NSView {
     }
     NSGraphicsContext.restoreGraphicsState()
 
-    let image = NSImage(size: size)
+    let image = NSImage(size: safeSize)
     image.addRepresentation(rep)
     return image
   }

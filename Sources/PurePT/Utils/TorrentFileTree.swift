@@ -39,7 +39,7 @@ struct TorrentFileTreeNode: Identifiable, Hashable, Sendable {
   func selectedSizeBytes(in selectedIndices: Set<Int>, fileSizesByIndex: [Int: Int64]) -> Int64 {
     descendantFileIndices.reduce(0) { partial, index in
       guard selectedIndices.contains(index) else { return partial }
-      return partial + (fileSizesByIndex[index] ?? 0)
+      return partial.saturatingAdding(max(0, fileSizesByIndex[index] ?? 0))
     }
   }
 }
@@ -89,7 +89,7 @@ enum TorrentFileTreeBuilder {
     func freeze() -> TorrentFileTreeNode {
       let childDirs = subdirectories.values.map { $0.freeze() }
       let sortedChildren = (childDirs + files).sorted(by: Self.compareNodes)
-      let totalSize = sortedChildren.reduce(Int64(0)) { $0 + $1.sizeBytes }
+      let totalSize = sortedChildren.reduce(Int64(0)) { $0.saturatingAdding($1.sizeBytes) }
       let indices = sortedChildren.flatMap(\.descendantFileIndices)
       return TorrentFileTreeNode(
         id: id,
@@ -184,7 +184,8 @@ enum TorrentFileTreeBuilder {
     selectedIndices: Set<Int>
   ) -> Int64 {
     files.reduce(0) { partial, file in
-      selectedIndices.contains(file.index) ? partial + max(0, file.length) : partial
+      selectedIndices.contains(file.index)
+        ? partial.saturatingAdding(max(0, file.length)) : partial
     }
   }
 
@@ -224,7 +225,7 @@ enum TorrentFileTreeBuilder {
       if node.isDirectory {
         let filteredChildren = filterTree(node.children, query: trimmed)
         if !filteredChildren.isEmpty {
-          let totalSize = filteredChildren.reduce(Int64(0)) { $0 + $1.sizeBytes }
+          let totalSize = filteredChildren.reduce(Int64(0)) { $0.saturatingAdding($1.sizeBytes) }
           let indices = filteredChildren.flatMap(\.descendantFileIndices)
           result.append(
             TorrentFileTreeNode(
@@ -479,8 +480,10 @@ enum InspectorFileTreeBuilder {
     func freeze() -> InspectorFileTreeNode {
       let childDirs = subdirectories.values.map { $0.freeze() }
       let sortedChildren = (childDirs + files).sorted(by: Self.compareNodes)
-      let totalBytes = sortedChildren.reduce(Int64(0)) { $0 + $1.totalBytes }
-      let completedBytes = sortedChildren.reduce(Int64(0)) { $0 + $1.completedBytes }
+      let totalBytes = sortedChildren.reduce(Int64(0)) { $0.saturatingAdding($1.totalBytes) }
+      let completedBytes = sortedChildren.reduce(Int64(0)) {
+        $0.saturatingAdding($1.completedBytes)
+      }
       let wantedCount = sortedChildren.reduce(0) { $0 + $1.wantedFileCount }
       let totalCount = sortedChildren.reduce(0) { $0 + $1.totalFileCount }
       let indices = sortedChildren.flatMap(\.descendantFileIndices)
@@ -625,8 +628,10 @@ enum InspectorFileTreeBuilder {
       if node.isDirectory {
         let filteredChildren = filterTree(node.children, query: trimmed)
         if !filteredChildren.isEmpty {
-          let totalBytes = filteredChildren.reduce(Int64(0)) { $0 + $1.totalBytes }
-          let completedBytes = filteredChildren.reduce(Int64(0)) { $0 + $1.completedBytes }
+          let totalBytes = filteredChildren.reduce(Int64(0)) { $0.saturatingAdding($1.totalBytes) }
+          let completedBytes = filteredChildren.reduce(Int64(0)) {
+            $0.saturatingAdding($1.completedBytes)
+          }
           let wantedCount = filteredChildren.reduce(0) { $0 + $1.wantedFileCount }
           let totalCount = filteredChildren.reduce(0) { $0 + $1.totalFileCount }
           let indices = filteredChildren.flatMap(\.descendantFileIndices)

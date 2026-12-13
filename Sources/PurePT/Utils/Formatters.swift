@@ -317,7 +317,7 @@ enum Formatters {
   }
 
   static func absoluteDate(_ timestamp: TimeInterval, locale: String? = nil) -> String {
-    guard timestamp > 0 else { return "—" }
+    guard timestamp.isFinite, timestamp > 0 else { return "—" }
     let date = Date(timeIntervalSince1970: timestamp)
     return cache.formatAbsoluteDate(date, locale: locale ?? L10n.currentLocale)
   }
@@ -327,7 +327,9 @@ enum Formatters {
     now: Date = Date(),
     locale: String? = nil
   ) -> String {
-    guard timestamp > 0 else { return "—" }
+    guard timestamp.isFinite, timestamp > 0, now.timeIntervalSince1970.isFinite else {
+      return "—"
+    }
     let date = Date(timeIntervalSince1970: timestamp)
     return cache.formatAbbreviatedRelativeDate(
       date,
@@ -342,9 +344,15 @@ enum Formatters {
     now: Date = Date(),
     locale: String? = nil
   ) -> String {
-    guard timestamp.isFinite, timestamp > 0 else { return "—" }
-    let elapsed = max(0, Int64(now.timeIntervalSince1970 - timestamp))
-    if elapsed < 60 { return L10n.string("Just now", locale: locale) }
+    let nowTimestamp = now.timeIntervalSince1970
+    guard timestamp.isFinite, timestamp > 0, nowTimestamp.isFinite else { return "—" }
+    let rawElapsed = nowTimestamp - timestamp
+    guard rawElapsed.isFinite else { return "—" }
+    if rawElapsed < 60 { return L10n.string("Just now", locale: locale) }
+
+    // Double(Int64.max) equals 2^63 which exceeds Int64.max; clamp below nextDown.
+    let maxConvertibleSeconds = Double(Int64.max).nextDown
+    let elapsed = rawElapsed >= maxConvertibleSeconds ? Int64.max : Int64(rawElapsed)
 
     let minutes = elapsed / 60
     if minutes < 60 { return L10n.format("%lldm ago", locale: locale, minutes) }

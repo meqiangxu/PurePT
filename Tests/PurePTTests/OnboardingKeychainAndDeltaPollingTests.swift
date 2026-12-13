@@ -930,4 +930,319 @@ struct OnboardingKeychainAndDeltaPollingTests {
       #expect(!standardString.contains(uniqueMarker))
     }
   }
+
+  // MARK: - Issue #67 Regression Tests
+
+  @Test("Keychain save failure tracks pending save, avoids UserDefaults leak, and retries")
+  func testKeychainSaveFailureTracksPendingAndRetries() throws {
+    let defaults = makeIsolatedDefaults()
+    let store = InMemoryCredentialStore(
+      forcedSaveError: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    )
+    let state = AppState(
+      profiles: [.defaultLocal],
+      userDefaults: defaults,
+      autoStartPolling: false,
+      credentialStore: store
+    )
+
+    let remote = ServerProfile(
+      id: UUID(),
+      name: "NAS",
+      host: "nas.example.com",
+      port: 9091,
+      username: "pt",
+      password: "never-leak-to-userdefaults"
+    )
+    let addStatus = state.addProfile(remote, selectImmediately: false)
+    #expect(addStatus.isFailure)
+    #expect(state.hasPendingCredentialSave(for: remote.id))
+    #expect(store.snapshot()[remote.id] == nil)
+
+    let persistedData = try #require(defaults.data(forKey: "PurePT.serverProfiles"))
+    let persistedString = String(decoding: persistedData, as: UTF8.self)
+    #expect(!persistedString.contains("never-leak-to-userdefaults"))
+
+    var edited = remote
+    edited.password = "updated-secret-never-leak"
+    let updateStatus = state.updateProfile(edited)
+    #expect(updateStatus.isFailure)
+    #expect(state.hasPendingCredentialSave(for: remote.id))
+    #expect(store.snapshot()[remote.id] == nil)
+
+    let persistedAfterUpdate = try #require(defaults.data(forKey: "PurePT.serverProfiles"))
+    let stringAfterUpdate = String(decoding: persistedAfterUpdate, as: UTF8.self)
+    #expect(!stringAfterUpdate.contains("updated-secret-never-leak"))
+
+    // Once Keychain recovers, retryPendingCredentialSaves and persistProfiles sync the credential
+    store.setForcedSaveError(nil)
+    #expect(state.retryPendingCredentialSaves())
+    #expect(!state.hasPendingCredentialSave(for: remote.id))
+    #expect(store.snapshot()[remote.id] == "updated-secret-never-leak")
+  }
+
+  @Test("Intentional password clearing removes Keychain item after load failure")
+  func testIntentionalPasswordClearingAfterKeychainLoadFailure() throws {
+    let defaults = makeIsolatedDefaults()
+    let profileID = UUID()
+    let storedProfile = ServerProfile(
+      id: profileID,
+      name: "NAS",
+      host: "nas.local",
+      username: "admin",
+      password: ""
+    )
+    defaults.set(try JSONEncoder().encode([storedProfile]), forKey: "PurePT.serverProfiles")
+
+    let store = InMemoryCredentialStore(
+      initialPasswords: [profileID: "valid-secret"],
+      forcedLoadError: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    )
+    let state = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      credentialStore: store
+    )
+    #expect(state.hasFailedCredentialLoad(for: profileID))
+
+    // Default update preserves item
+    var renamed = try #require(state.profiles.first)
+    renamed.name = "NAS 2"
+    let defaultStatus = state.updateProfile(renamed)
+    #expect(defaultStatus == .skippedUnchangedDueToLoadFailure)
+    #expect(store.snapshot()[profileID] == "valid-secret")
+    #expect(state.hasFailedCredentialLoad(for: profileID))
+
+    // Explicit clearStoredPasswordIfEmpty deletes item
+    let explicitStatus = state.updateProfile(renamed, clearStoredPasswordIfEmpty: true)
+    #expect(explicitStatus == .saved)
+    #expect(store.snapshot()[profileID] == nil)
+    #expect(!state.hasFailedCredentialLoad(for: profileID))
+
+    // Also verify clearStoredPassword(for:) directly
+    let secondID = UUID()
+    let secondStored = ServerProfile(id: secondID, name: "Box", host: "box.local", username: "u")
+    defaults.set(try JSONEncoder().encode([secondStored]), forKey: "PurePT.serverProfiles")
+    let secondStore = InMemoryCredentialStore(
+      initialPasswords: [secondID: "secret-two"],
+      forcedLoadError: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    )
+    let secondState = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      credentialStore: secondStore
+    )
+    #expect(secondState.hasFailedCredentialLoad(for: secondID))
+    let clearResult = secondState.clearStoredPassword(for: secondID)
+    #expect(clearResult == .saved)
+    #expect(secondStore.snapshot()[secondID] == nil)
+    #expect(!secondState.hasFailedCredentialLoad(for: secondID))
+  }
+
+  @Test("Failed password clear clears in-memory password and retries deletion on recovery")
+  func testFailedClearPasswordRetryDeletesInsteadOfResaving() throws {
+    let defaults = makeIsolatedDefaults()
+    let profileID = UUID()
+    let storedProfile = ServerProfile(
+      id: profileID,
+      name: "NAS",
+      host: "nas.local",
+      username: "admin",
+      password: ""
+    )
+    defaults.set(try JSONEncoder().encode([storedProfile]), forKey: "PurePT.serverProfiles")
+
+    let store = InMemoryCredentialStore(
+      initialPasswords: [profileID: "stale-secret"],
+      forcedDeleteError: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    )
+    let state = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      credentialStore: store
+    )
+    #expect(state.profiles.first?.password == "stale-secret")
+
+    // clearStoredPassword fails on Keychain delete -> clears in-memory password and marks pending
+    let failedClear = state.clearStoredPassword(for: profileID)
+    #expect(failedClear.isFailure)
+    #expect(state.profiles.first?.password == "")
+    #expect(state.hasPendingCredentialSave(for: profileID))
+    #expect(store.snapshot()[profileID] == "stale-secret")
+
+    // Once Keychain recovers, retry deletes the stale secret instead of re-saving it
+    store.setForcedDeleteError(nil)
+    #expect(state.retryPendingCredentialSaves())
+    #expect(!state.hasPendingCredentialSave(for: profileID))
+    #expect(store.snapshot()[profileID] == nil)
+
+    // Also test failed clear after Keychain load failure followed by retry via updateProfile
+    let loadFailID = UUID()
+    let loadFailStored = ServerProfile(
+      id: loadFailID,
+      name: "Box",
+      host: "box.local",
+      username: "admin",
+      password: ""
+    )
+    defaults.set(try JSONEncoder().encode([loadFailStored]), forKey: "PurePT.serverProfiles")
+    let loadFailStore = InMemoryCredentialStore(
+      initialPasswords: [loadFailID: "locked-secret"],
+      forcedLoadError: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed),
+      forcedSaveError: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    )
+    let loadFailState = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      credentialStore: loadFailStore
+    )
+    #expect(loadFailState.hasFailedCredentialLoad(for: loadFailID))
+
+    let draft = try #require(loadFailState.profiles.first)
+    let firstClearAttempt = loadFailState.updateProfile(draft, clearStoredPasswordIfEmpty: true)
+    #expect(firstClearAttempt.isFailure)
+    #expect(loadFailState.hasPendingCredentialSave(for: loadFailID))
+    #expect(loadFailStore.snapshot()[loadFailID] == "locked-secret")
+
+    // Retrying updateProfile (even with clearStoredPasswordIfEmpty: false) must execute delete
+    loadFailStore.setForcedSaveError(nil)
+    let retryAttempt = loadFailState.updateProfile(draft, clearStoredPasswordIfEmpty: false)
+    #expect(retryAttempt == .saved)
+    #expect(!loadFailState.hasPendingCredentialSave(for: loadFailID))
+    #expect(!loadFailState.hasFailedCredentialLoad(for: loadFailID))
+    #expect(loadFailStore.snapshot()[loadFailID] == nil)
+  }
+
+  @Test("ServerProfile.basicAuthHeaderValue rejects empty or whitespace usernames")
+  func testBasicAuthHeaderRequiresUsername() {
+    let emptyUser = ServerProfile(
+      name: "Test",
+      host: "example.com",
+      username: "",
+      password: "secret"
+    )
+    #expect(emptyUser.basicAuthHeaderValue == nil)
+
+    let whitespaceUser = ServerProfile(
+      name: "Test",
+      host: "example.com",
+      username: "   ",
+      password: "secret"
+    )
+    #expect(whitespaceUser.basicAuthHeaderValue == nil)
+
+    let validUser = ServerProfile(
+      name: "Test",
+      host: "example.com",
+      username: "ptuser",
+      password: "secret"
+    )
+    #expect(validUser.basicAuthHeaderValue == "Basic cHR1c2VyOnNlY3JldA==")
+  }
+
+  @Test("applyOnboardingServerProfile preserves remotePathMappings and avoids clobbering remotes")
+  func testApplyOnboardingPreservesMappingsAndAvoidsClobbering() {
+    let defaults = makeIsolatedDefaults()
+    let mapping = RemotePathMapping(
+      remotePrefix: "/volume1/Media", localMountPrefix: "/Volumes/Media")
+    let existingRemote = ServerProfile(
+      id: UUID(),
+      name: "Existing NAS",
+      host: "nas.example.com",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      downloadDirPresets: ["/volume1/Media/PT"],
+      remotePathMappings: [mapping]
+    )
+    let state = AppState(
+      profiles: [.defaultLocal, existingRemote],
+      selectedProfileID: ServerProfile.defaultLocal.id,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      credentialStore: InMemoryCredentialStore()
+    )
+
+    // Local selected -> Onboarding a new remote host appends instead of overwriting Existing NAS
+    let newRemote = ServerProfile(
+      name: "Seedbox",
+      host: "seedbox.example.com",
+      port: 9091,
+      username: "seed",
+      password: "pw"
+    )
+    state.applyOnboardingServerProfile(newRemote, isRemote: true)
+    #expect(state.profiles.count == 3)
+    #expect(state.profiles[1].id == existingRemote.id)
+    #expect(state.profiles[1].remotePathMappings == [mapping])
+    #expect(state.selectedProfile.host == "seedbox.example.com")
+
+    // Re-running onboarding on the existing remote preserves remotePathMappings & presets
+    let editedExisting = ServerProfile(
+      name: "Existing NAS Updated",
+      host: "nas.example.com",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "admin",
+      password: "pw2",
+      downloadDirPresets: [],
+      remotePathMappings: []
+    )
+    state.selectProfile(ServerProfile.defaultLocal.id)
+    state.applyOnboardingServerProfile(editedExisting, isRemote: true)
+    #expect(state.profiles.count == 3)
+    #expect(state.selectedProfile.id == existingRemote.id)
+    #expect(state.selectedProfile.name == "Existing NAS Updated")
+    #expect(state.selectedProfile.downloadDirPresets == ["/volume1/Media/PT"])
+    #expect(state.selectedProfile.remotePathMappings == [mapping])
+  }
+
+  @Test("OnboardingWizardPolicy maps free space and mode-switch downloadDir safely")
+  func testOnboardingWizardPolicy() {
+    #expect(
+      OnboardingWizardPolicy.freeSpaceState(
+        for: FreeSpaceResult(path: "/x", sizeBytes: -1)
+      ) == .unknown
+    )
+    #expect(
+      OnboardingWizardPolicy.freeSpaceState(
+        for: FreeSpaceResult(path: "/x", sizeBytes: 0)
+      ) == .known(0)
+    )
+    #expect(
+      OnboardingWizardPolicy.freeSpaceState(
+        for: FreeSpaceResult(path: "/x", sizeBytes: 1024)
+      ) == .known(1024)
+    )
+
+    #expect(
+      OnboardingWizardPolicy.downloadDirAfterModeSwitch(
+        toRemote: true,
+        localDefaultDir: "/Users/test/Downloads"
+      ) == ""
+    )
+    #expect(
+      OnboardingWizardPolicy.downloadDirAfterModeSwitch(
+        toRemote: false,
+        localDefaultDir: "/Users/test/Downloads"
+      ) == "/Users/test/Downloads"
+    )
+    #expect(
+      OnboardingWizardPolicy.resolvedStep2DownloadDir(
+        current: "",
+        testedDownloadDir: nil,
+        isRemote: true,
+        localDefaultDir: "/Users/test/Downloads"
+      ) == ""
+    )
+    #expect(
+      OnboardingWizardPolicy.resolvedStep2DownloadDir(
+        current: "",
+        testedDownloadDir: nil,
+        isRemote: false,
+        localDefaultDir: "/Users/test/Downloads"
+      ) == "/Users/test/Downloads"
+    )
+  }
 }

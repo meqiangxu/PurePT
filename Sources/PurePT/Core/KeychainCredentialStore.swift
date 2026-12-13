@@ -22,13 +22,32 @@ enum KeychainCredentialStoreError: LocalizedError, Equatable, Sendable {
   }
 }
 
+struct KeychainOperations: Sendable {
+  let copyMatching: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+  let update: @Sendable (CFDictionary, CFDictionary) -> OSStatus
+  let add: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+  let delete: @Sendable (CFDictionary) -> OSStatus
+
+  static let live = KeychainOperations(
+    copyMatching: { query, result in SecItemCopyMatching(query, result) },
+    update: { query, attributes in SecItemUpdate(query, attributes) },
+    add: { attributes, result in SecItemAdd(attributes, result) },
+    delete: { query in SecItemDelete(query) }
+  )
+}
+
 struct KeychainCredentialStore: CredentialStoring {
   static let defaultService = "com.purept.app.rpc-credentials"
 
   private let service: String
+  private let operations: KeychainOperations
 
-  init(service: String = KeychainCredentialStore.defaultService) {
+  init(
+    service: String = KeychainCredentialStore.defaultService,
+    operations: KeychainOperations = .live
+  ) {
     self.service = service
+    self.operations = operations
   }
 
   func loadPassword(for profileID: UUID) throws -> String? {
@@ -40,7 +59,7 @@ struct KeychainCredentialStore: CredentialStoring {
       kSecMatchLimit: kSecMatchLimitOne,
     ]
     var item: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    let status = operations.copyMatching(query as CFDictionary, &item)
     if status == errSecItemNotFound {
       return nil
     }
@@ -70,24 +89,31 @@ struct KeychainCredentialStore: CredentialStoring {
       kSecValueData: data,
       kSecAttrLabel: "PurePT Server RPC Password",
     ]
-    let updateStatus = SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary)
+    let updateStatus = operations.update(query as CFDictionary, updateAttributes as CFDictionary)
     if updateStatus == errSecSuccess {
       return
     }
-    guard updateStatus == errSecItemNotFound else {
-      throw KeychainCredentialStoreError.unexpectedStatus(updateStatus)
+    if updateStatus == errSecAuthFailed || updateStatus == errSecInteractionNotAllowed {
+      let deleteStatus = operations.delete(query as CFDictionary)
+      guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
+        throw KeychainCredentialStoreError.unexpectedStatus(updateStatus)
+      }
+    } else {
+      guard updateStatus == errSecItemNotFound else {
+        throw KeychainCredentialStoreError.unexpectedStatus(updateStatus)
+      }
     }
 
     var addAttributes = query
     addAttributes[kSecAttrLabel] = "PurePT Server RPC Password"
     addAttributes[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlock
     addAttributes[kSecValueData] = data
-    let addStatus = SecItemAdd(addAttributes as CFDictionary, nil)
+    let addStatus = operations.add(addAttributes as CFDictionary, nil)
     if addStatus == errSecSuccess {
       return
     }
     if addStatus == errSecDuplicateItem {
-      let retryStatus = SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary)
+      let retryStatus = operations.update(query as CFDictionary, updateAttributes as CFDictionary)
       guard retryStatus == errSecSuccess else {
         throw KeychainCredentialStoreError.unexpectedStatus(retryStatus)
       }
@@ -102,7 +128,7 @@ struct KeychainCredentialStore: CredentialStoring {
       kSecAttrService: service,
       kSecAttrAccount: profileID.uuidString,
     ]
-    let status = SecItemDelete(query as CFDictionary)
+    let status = operations.delete(query as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else {
       throw KeychainCredentialStoreError.unexpectedStatus(status)
     }
@@ -163,6 +189,12 @@ final class InMemoryCredentialStore: CredentialStoring, @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     forcedSaveError = error
+  }
+
+  func setForcedDeleteError(_ error: Error?) {
+    lock.lock()
+    defer { lock.unlock() }
+    forcedDeleteError = error
   }
 
   func snapshot() -> [UUID: String] {
