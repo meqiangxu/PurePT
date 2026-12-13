@@ -782,7 +782,7 @@ struct TorrentListView: View {
           Button {
             appState.openOnboardingWizard()
           } label: {
-            Label("Setup Wizard", systemImage: "wand.and.stars")
+            Label(L10n.string("Setup Wizard"), systemImage: "wand.and.stars")
           }
           .buttonStyle(.bordered)
           .controlSize(.large)
@@ -813,8 +813,10 @@ struct TorrentListView: View {
             }
 
             Text(
-              "PurePT communicates with transmission-daemon on 127.0.0.1:9091 for 100% "
-                + "tracker whitelist compliance. Run this in Terminal:"
+              L10n.string(
+                "PurePT communicates with transmission-daemon on 127.0.0.1:9091 for 100% "
+                  + "tracker whitelist compliance. Run this in Terminal:"
+              )
             )
             .font(.caption)
             .foregroundStyle(.secondary)

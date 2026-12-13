@@ -43,7 +43,10 @@ struct DaemonManager: Sendable {
   static func startLocalServiceViaBrew() async -> (success: Bool, output: String) {
     await Task.detached(priority: .userInitiated) {
       guard let brewPath = findBrewBinary() else {
-        return (false, "Homebrew (brew) was not found in /opt/homebrew/bin or /usr/local/bin.")
+        return (
+          false,
+          L10n.string("Homebrew (brew) was not found in /opt/homebrew/bin or /usr/local/bin.")
+        )
       }
 
       return Self.runProcess(

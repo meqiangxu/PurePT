@@ -366,7 +366,10 @@ struct NotificationEventTracker: Equatable, Sendable {
       $0.hasAnnounced && !$0.lastAnnounceSucceeded
     }) {
       let result = failing.redactedLastAnnounceResult
-      rawMessage = result.isEmpty ? "Tracker announce failed (\(failing.displayHost))" : result
+      rawMessage =
+        result.isEmpty
+        ? L10n.format("Tracker announce failed (%@)", failing.displayHost)
+        : result
     } else if let fallback = torrent.displayErrorMessage, !fallback.isEmpty {
       rawMessage = fallback
     } else {

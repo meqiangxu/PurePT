@@ -668,8 +668,10 @@ struct SidebarView: View {
       }
 
       Text(
-        "Private trackers require DHT, PEX, and LPD disabled to protect passkeys and prevent "
-          + "tracker bans."
+        L10n.string(
+          "Private trackers require DHT, PEX, and LPD disabled to protect passkeys and prevent "
+            + "tracker bans."
+        )
       )
       .font(.caption)
       .foregroundStyle(.secondary)

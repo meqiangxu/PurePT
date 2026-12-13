@@ -209,118 +209,151 @@ actor TransmissionRPCClient {
 
   static func validateSessionUpdate(_ updates: SessionUpdate) throws {
     if let down = updates.speedLimitDown, down < 0 {
-      throw TransmissionRPCError.invalidArgument("Download speed limit cannot be negative.")
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Download speed limit cannot be negative.")
+      )
     }
     if updates.speedLimitDownEnabled == true, updates.speedLimitDown == 0 {
       throw TransmissionRPCError.invalidArgument(
-        "Enabled download speed limit must be at least 1 KB/s."
+        L10n.string("Enabled download speed limit must be at least 1 KB/s.")
       )
     }
     if let up = updates.speedLimitUp, up < 0 {
-      throw TransmissionRPCError.invalidArgument("Upload speed limit cannot be negative.")
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Upload speed limit cannot be negative.")
+      )
     }
     if updates.speedLimitUpEnabled == true, updates.speedLimitUp == 0 {
       throw TransmissionRPCError.invalidArgument(
-        "Enabled upload speed limit must be at least 1 KB/s."
+        L10n.string("Enabled upload speed limit must be at least 1 KB/s.")
       )
     }
     if let altDown = updates.altSpeedDown {
       if altDown < 0 {
-        throw TransmissionRPCError.invalidArgument("Alt-speed download limit cannot be negative.")
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Alt-speed download limit cannot be negative.")
+        )
       }
       if altDown == 0 {
         throw TransmissionRPCError.invalidArgument(
-          "Alt-speed download limit must be at least 1 KB/s."
+          L10n.string("Alt-speed download limit must be at least 1 KB/s.")
         )
       }
     }
     if let altUp = updates.altSpeedUp {
       if altUp < 0 {
-        throw TransmissionRPCError.invalidArgument("Alt-speed upload limit cannot be negative.")
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Alt-speed upload limit cannot be negative.")
+        )
       }
       if altUp == 0 {
         throw TransmissionRPCError.invalidArgument(
-          "Alt-speed upload limit must be at least 1 KB/s."
+          L10n.string("Alt-speed upload limit must be at least 1 KB/s.")
         )
       }
     }
     if let begin = updates.altSpeedTimeBegin, !(0...1_439).contains(begin) {
       throw TransmissionRPCError.invalidArgument(
-        "Alt-speed start time must be between 0 and 1439 minutes.")
+        L10n.string("Alt-speed start time must be between 0 and 1439 minutes.")
+      )
     }
     if let end = updates.altSpeedTimeEnd, !(0...1_439).contains(end) {
       throw TransmissionRPCError.invalidArgument(
-        "Alt-speed end time must be between 0 and 1439 minutes.")
+        L10n.string("Alt-speed end time must be between 0 and 1439 minutes.")
+      )
     }
     if let dayMask = updates.altSpeedTimeDay, !(0...AltSpeedScheduleDays.allMask).contains(dayMask)
     {
       throw TransmissionRPCError.invalidArgument(
-        "Alt-speed schedule day bitmask must be between 0 and \(AltSpeedScheduleDays.allMask).")
+        L10n.format(
+          "Alt-speed schedule day bitmask must be between 0 and %lld.",
+          AltSpeedScheduleDays.allMask
+        )
+      )
     }
     if updates.altSpeedTimeEnabled == true,
       let dayMask = updates.altSpeedTimeDay,
       (dayMask & AltSpeedScheduleDays.allMask) == 0
     {
       throw TransmissionRPCError.invalidArgument(
-        "Select at least one active day when scheduled Turtle Mode is enabled.")
+        L10n.string("Select at least one active day when scheduled Turtle Mode is enabled.")
+      )
     }
     if let downloadDir = updates.downloadDir {
       if downloadDir.contains(where: { $0 == "\0" || $0 == "\r" || $0 == "\n" }) {
         throw TransmissionRPCError.invalidArgument(
-          "Download directory path cannot contain control or newline characters.")
+          L10n.string("Download directory path cannot contain control or newline characters.")
+        )
       }
       if downloadDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        throw TransmissionRPCError.invalidArgument("Download directory cannot be empty.")
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Download directory cannot be empty.")
+        )
       }
     }
     if let incompleteDir = updates.incompleteDir {
       if incompleteDir.contains(where: { $0 == "\0" || $0 == "\r" || $0 == "\n" }) {
         throw TransmissionRPCError.invalidArgument(
-          "Incomplete directory path cannot contain control or newline characters.")
+          L10n.string("Incomplete directory path cannot contain control or newline characters.")
+        )
       }
       if updates.incompleteDirEnabled == true,
         incompleteDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       {
         throw TransmissionRPCError.invalidArgument(
-          "Incomplete directory cannot be empty when incomplete folder is enabled.")
+          L10n.string("Incomplete directory cannot be empty when incomplete folder is enabled.")
+        )
       }
     }
     if let peerPort = updates.peerPort, !SessionUpdate.peerPortRange.contains(peerPort) {
-      throw TransmissionRPCError.invalidArgument("Peer port must be between 1 and 65535.")
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Peer port must be between 1 and 65535.")
+      )
     }
     if let globalLimit = updates.peerLimitGlobal,
       !SessionUpdate.peerLimitRange.contains(globalLimit)
     {
-      throw TransmissionRPCError.invalidArgument("Global peer limit must be between 1 and 65535.")
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Global peer limit must be between 1 and 65535.")
+      )
     }
     if let perTorrentLimit = updates.peerLimitPerTorrent,
       !SessionUpdate.peerLimitRange.contains(perTorrentLimit)
     {
       throw TransmissionRPCError.invalidArgument(
-        "Per-torrent peer limit must be between 1 and 65535.")
+        L10n.string("Per-torrent peer limit must be between 1 and 65535.")
+      )
     }
     if let downloadQueueSize = updates.downloadQueueSize {
       if !(0...SessionUpdate.maxQueueSize).contains(downloadQueueSize) {
         throw TransmissionRPCError.invalidArgument(
-          "Download queue size must be between 0 and 10000.")
+          L10n.string("Download queue size must be between 0 and 10000.")
+        )
       }
       if updates.downloadQueueEnabled == true, downloadQueueSize == 0 {
         throw TransmissionRPCError.invalidArgument(
-          "Enabled download queue size must be at least 1.")
+          L10n.string("Enabled download queue size must be at least 1.")
+        )
       }
     }
     if let seedQueueSize = updates.seedQueueSize {
       if !(0...SessionUpdate.maxQueueSize).contains(seedQueueSize) {
-        throw TransmissionRPCError.invalidArgument("Seed queue size must be between 0 and 10000.")
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Seed queue size must be between 0 and 10000.")
+        )
       }
       if updates.seedQueueEnabled == true, seedQueueSize == 0 {
-        throw TransmissionRPCError.invalidArgument("Enabled seed queue size must be at least 1.")
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Enabled seed queue size must be at least 1.")
+        )
       }
     }
     if let cacheSizeMB = updates.cacheSizeMB,
       !SessionUpdate.cacheSizeMBRange.contains(cacheSizeMB)
     {
-      throw TransmissionRPCError.invalidArgument("Disk cache size must be between 0 and 4096 MB.")
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Disk cache size must be between 0 and 4096 MB.")
+      )
     }
   }
 
@@ -359,7 +392,7 @@ actor TransmissionRPCClient {
   func getFreeSpace(path: String) async throws -> FreeSpaceResult {
     let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("Path cannot be empty.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("Path cannot be empty."))
     }
     let result = try await send(
       method: "free-space",
@@ -528,7 +561,7 @@ actor TransmissionRPCClient {
   func setFilesWanted(torrentID: Int, fileIndices: [Int], wanted: Bool) async throws {
     let normalized = try validateFileIndices(fileIndices)
     guard !normalized.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("File indices cannot be empty.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("File indices cannot be empty."))
     }
     let args = TorrentSetFilesArguments(
       ids: [torrentID],
@@ -545,7 +578,7 @@ actor TransmissionRPCClient {
   ) async throws {
     let normalized = try validateFileIndices(fileIndices)
     guard !normalized.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("File indices cannot be empty.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("File indices cannot be empty."))
     }
     let args = TorrentSetFilePriorityArguments(
       ids: [torrentID],
@@ -560,20 +593,22 @@ actor TransmissionRPCClient {
     if let ratioLimit = update.seedRatioLimit {
       guard ratioLimit.isFinite && ratioLimit >= 0 else {
         throw TransmissionRPCError.invalidArgument(
-          "Seed ratio limit must be a non-negative finite number.")
+          L10n.string("Seed ratio limit must be a non-negative finite number.")
+        )
       }
     }
     if let idleLimit = update.seedIdleLimit {
       guard idleLimit > 0 else {
         throw TransmissionRPCError.invalidArgument(
-          "Seed idle limit must be at least 1 minute.")
+          L10n.string("Seed idle limit must be at least 1 minute.")
+        )
       }
     }
   }
 
   func setTorrentSeedingLimits(ids: [Int], update: TorrentSeedingLimitsUpdate) async throws {
     guard !ids.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
     }
     try Self.validateTorrentSeedingLimitsUpdate(update)
     guard update.hasAnyUpdate else { return }
@@ -589,7 +624,7 @@ actor TransmissionRPCClient {
 
   func setTorrentLabels(ids: [Int], labels: [String]) async throws {
     guard !ids.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
     }
     let normalized = try validateOutgoingLabels(labels)
     let args = TorrentSetLabelsArguments(ids: ids, labels: normalized)
@@ -598,11 +633,11 @@ actor TransmissionRPCClient {
 
   func setLocation(ids: [Int], location: String, move: Bool) async throws {
     guard !ids.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
     }
     let trimmed = location.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("Destination path cannot be empty.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("Destination path cannot be empty."))
     }
     let args = TorrentSetLocationArguments(ids: ids, location: trimmed, move: move)
     _ = try await send(
@@ -615,26 +650,32 @@ actor TransmissionRPCClient {
 
   static func validateTorrentBandwidthUpdate(_ update: TorrentBandwidthUpdate) throws {
     if let downloadLimit = update.downloadLimit, downloadLimit < 0 {
-      throw TransmissionRPCError.invalidArgument("Download limit cannot be negative.")
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Download limit cannot be negative.")
+      )
     }
     if let uploadLimit = update.uploadLimit, uploadLimit < 0 {
-      throw TransmissionRPCError.invalidArgument("Upload limit cannot be negative.")
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Upload limit cannot be negative.")
+      )
     }
     if update.downloadLimited == true, let downloadLimit = update.downloadLimit,
       downloadLimit <= 0
     {
       throw TransmissionRPCError.invalidArgument(
-        "Enabled download limit must be at least 1 KB/s.")
+        L10n.string("Enabled download limit must be at least 1 KB/s.")
+      )
     }
     if update.uploadLimited == true, let uploadLimit = update.uploadLimit, uploadLimit <= 0 {
       throw TransmissionRPCError.invalidArgument(
-        "Enabled upload limit must be at least 1 KB/s.")
+        L10n.string("Enabled upload limit must be at least 1 KB/s.")
+      )
     }
   }
 
   func setTorrentBandwidth(ids: [Int], update: TorrentBandwidthUpdate) async throws {
     guard !ids.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
     }
     try Self.validateTorrentBandwidthUpdate(update)
     guard update.hasAnyUpdate else { return }
@@ -652,7 +693,7 @@ actor TransmissionRPCClient {
 
   func moveTorrentQueue(ids: [Int], action: TorrentQueueAction) async throws {
     guard !ids.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
     }
     _ = try await send(
       method: action.rawValue,
@@ -672,7 +713,9 @@ actor TransmissionRPCClient {
     }
     if let trackerAdd = update.trackerAdd {
       guard !trackerAdd.isEmpty else {
-        throw TransmissionRPCError.invalidArgument("Tracker add list cannot be empty.")
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Tracker add list cannot be empty.")
+        )
       }
       for raw in trackerAdd {
         if case .failure(let error) = TrackerURLValidator.normalizeAndValidate(raw) {
@@ -682,19 +725,27 @@ actor TransmissionRPCClient {
     }
     if let trackerRemove = update.trackerRemove {
       guard !trackerRemove.isEmpty else {
-        throw TransmissionRPCError.invalidArgument("Tracker remove IDs cannot be empty.")
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Tracker remove IDs cannot be empty.")
+        )
       }
       guard trackerRemove.allSatisfy({ $0 >= 0 }) else {
-        throw TransmissionRPCError.invalidArgument("Tracker IDs cannot be negative.")
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Tracker IDs cannot be negative.")
+        )
       }
     }
     if let trackerReplace = update.trackerReplace {
       guard !trackerReplace.isEmpty else {
-        throw TransmissionRPCError.invalidArgument("Tracker replace list cannot be empty.")
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Tracker replace list cannot be empty.")
+        )
       }
       for item in trackerReplace {
         guard item.id >= 0 else {
-          throw TransmissionRPCError.invalidArgument("Tracker IDs cannot be negative.")
+          throw TransmissionRPCError.invalidArgument(
+            L10n.string("Tracker IDs cannot be negative.")
+          )
         }
         if case .failure(let error) = TrackerURLValidator.normalizeAndValidate(item.announce) {
           throw error
@@ -705,7 +756,7 @@ actor TransmissionRPCClient {
 
   func setTorrentTrackers(ids: [Int], update: TorrentTrackerUpdate) async throws {
     guard !ids.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
     }
     try Self.validateTorrentTrackerUpdate(update)
     guard update.hasAnyUpdate else { return }
@@ -753,7 +804,7 @@ actor TransmissionRPCClient {
     preferTrackerList: Bool
   ) async throws {
     guard !ids.isEmpty else {
-      throw TransmissionRPCError.invalidArgument("Torrent IDs cannot be empty.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
     }
     if preferTrackerList, let trackerList {
       do {
@@ -788,7 +839,7 @@ actor TransmissionRPCClient {
 
   private func validateFileIndices(_ indices: [Int]) throws -> [Int] {
     for index in indices where index < 0 {
-      throw TransmissionRPCError.invalidArgument("File indices cannot be negative.")
+      throw TransmissionRPCError.invalidArgument(L10n.string("File indices cannot be negative."))
     }
     return Array(Set(indices)).sorted()
   }
@@ -799,10 +850,12 @@ actor TransmissionRPCClient {
     for raw in labels {
       let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !trimmed.isEmpty else {
-        throw TransmissionRPCError.invalidArgument("Label cannot be empty.")
+        throw TransmissionRPCError.invalidArgument(L10n.string("Label cannot be empty."))
       }
       guard !trimmed.contains(",") else {
-        throw TransmissionRPCError.invalidArgument("Labels cannot contain commas.")
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Labels cannot contain commas.")
+        )
       }
       let key = trimmed.lowercased()
       if seenKeys.insert(key).inserted {
@@ -981,7 +1034,8 @@ actor TransmissionRPCClient {
 
       guard let httpResponse = response as? HTTPURLResponse else {
         throw TransmissionRPCError.networkError(
-          "Received non-HTTP response from \(snapshot.displayAddress).")
+          L10n.format("Received non-HTTP response from %@.", snapshot.displayAddress)
+        )
       }
 
       switch httpResponse.statusCode {
@@ -1011,7 +1065,9 @@ actor TransmissionRPCClient {
         if let empty = EmptyResponse() as? Res {
           return empty
         }
-        throw TransmissionRPCError.decodingError("Missing arguments payload in \(method) response.")
+        throw TransmissionRPCError.decodingError(
+          L10n.format("Missing arguments payload in %@ response.", method)
+        )
 
       case 409:
         guard profileEpoch == snapshot.epoch else {
@@ -1038,7 +1094,9 @@ actor TransmissionRPCClient {
         }
         if attempt == maxSessionRetries {
           throw TransmissionRPCError.httpError(
-            statusCode: 409, message: "Session handshake failed after retries.")
+            statusCode: 409,
+            message: L10n.string("Session handshake failed after retries.")
+          )
         }
         continue
 
@@ -1059,7 +1117,7 @@ actor TransmissionRPCClient {
       }
     }
 
-    throw TransmissionRPCError.networkError("RPC request did not complete.")
+    throw TransmissionRPCError.networkError(L10n.string("RPC request did not complete."))
   }
 
   private static func isCancellationError(_ error: Error) -> Bool {
@@ -1085,13 +1143,17 @@ actor TransmissionRPCClient {
       switch nsError.code {
       case NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost:
         return .networkError(
-          "Cannot connect to \(displayAddress). Make sure transmission-daemon is running.")
+          L10n.format(
+            "Cannot connect to %@. Make sure transmission-daemon is running.",
+            displayAddress
+          )
+        )
       case NSURLErrorTimedOut:
-        return .networkError("Connection to \(displayAddress) timed out.")
+        return .networkError(L10n.format("Connection to %@ timed out.", displayAddress))
       case NSURLErrorNetworkConnectionLost:
-        return .networkError("Connection to \(displayAddress) was lost.")
+        return .networkError(L10n.format("Connection to %@ was lost.", displayAddress))
       case NSURLErrorNotConnectedToInternet:
-        return .networkError("Network appears to be offline.")
+        return .networkError(L10n.string("Network appears to be offline."))
       default:
         return .networkError(nsError.localizedDescription)
       }
@@ -1355,6 +1417,7 @@ private struct TorrentAddResponse: Decodable {
         id: dup.id, name: dup.name, hashString: dup.hashString, isDuplicate: true)
     }
     throw TransmissionRPCError.decodingError(
-      "Expected torrent-added or torrent-duplicate in torrent-add response.")
+      L10n.string("Expected torrent-added or torrent-duplicate in torrent-add response.")
+    )
   }
 }
