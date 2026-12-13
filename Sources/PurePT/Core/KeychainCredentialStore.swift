@@ -7,6 +7,12 @@ protocol CredentialStoring: Sendable {
   func deletePassword(for profileID: UUID) throws
 }
 
+protocol PushSecretStoring: Sendable {
+  func loadSecret(forKey key: String) throws -> String?
+  func saveSecret(_ secret: String, forKey key: String) throws
+  func deleteSecret(forKey key: String) throws
+}
+
 enum KeychainCredentialStoreError: LocalizedError, Equatable, Sendable {
   case unexpectedStatus(OSStatus)
   case invalidData
@@ -36,9 +42,10 @@ struct KeychainOperations: Sendable {
   )
 }
 
-struct KeychainCredentialStore: CredentialStoring {
+struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
   static let defaultService = "com.purept.app.rpc-credentials"
   static let rssFeedURLService = "com.purept.app.rss-feed-urls"
+  static let pushWebhookService = "com.purept.app.push-credentials"
 
   private let service: String
   private let itemLabel: String
@@ -55,10 +62,22 @@ struct KeychainCredentialStore: CredentialStoring {
   }
 
   func loadPassword(for profileID: UUID) throws -> String? {
+    try loadSecret(forKey: profileID.uuidString)
+  }
+
+  func savePassword(_ password: String, for profileID: UUID) throws {
+    try saveSecret(password, forKey: profileID.uuidString)
+  }
+
+  func deletePassword(for profileID: UUID) throws {
+    try deleteSecret(forKey: profileID.uuidString)
+  }
+
+  func loadSecret(forKey key: String) throws -> String? {
     let query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: service,
-      kSecAttrAccount: profileID.uuidString,
+      kSecAttrAccount: key,
       kSecReturnData: true,
       kSecMatchLimit: kSecMatchLimitOne,
     ]
@@ -70,24 +89,24 @@ struct KeychainCredentialStore: CredentialStoring {
     guard status == errSecSuccess else {
       throw KeychainCredentialStoreError.unexpectedStatus(status)
     }
-    guard let data = item as? Data, let password = String(data: data, encoding: .utf8) else {
+    guard let data = item as? Data, let secret = String(data: data, encoding: .utf8) else {
       throw KeychainCredentialStoreError.invalidData
     }
-    return password
+    return secret
   }
 
-  func savePassword(_ password: String, for profileID: UUID) throws {
-    if password.isEmpty {
-      try deletePassword(for: profileID)
+  func saveSecret(_ secret: String, forKey key: String) throws {
+    if secret.isEmpty {
+      try deleteSecret(forKey: key)
       return
     }
-    guard let data = password.data(using: .utf8) else {
+    guard let data = secret.data(using: .utf8) else {
       throw KeychainCredentialStoreError.invalidData
     }
     let query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: service,
-      kSecAttrAccount: profileID.uuidString,
+      kSecAttrAccount: key,
     ]
     let updateAttributes: [CFString: Any] = [
       kSecValueData: data,
@@ -126,11 +145,11 @@ struct KeychainCredentialStore: CredentialStoring {
     throw KeychainCredentialStoreError.unexpectedStatus(addStatus)
   }
 
-  func deletePassword(for profileID: UUID) throws {
+  func deleteSecret(forKey key: String) throws {
     let query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: service,
-      kSecAttrAccount: profileID.uuidString,
+      kSecAttrAccount: key,
     ]
     let status = operations.delete(query as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else {
@@ -139,20 +158,23 @@ struct KeychainCredentialStore: CredentialStoring {
   }
 }
 
-final class InMemoryCredentialStore: CredentialStoring, @unchecked Sendable {
+final class InMemoryCredentialStore: CredentialStoring, PushSecretStoring, @unchecked Sendable {
   private let lock = NSLock()
   private var storage: [UUID: String]
+  private var secretsStorage: [String: String]
   private var forcedLoadError: Error?
   private var forcedSaveError: Error?
   private var forcedDeleteError: Error?
 
   init(
     initialPasswords: [UUID: String] = [:],
+    initialSecrets: [String: String] = [:],
     forcedLoadError: Error? = nil,
     forcedSaveError: Error? = nil,
     forcedDeleteError: Error? = nil
   ) {
     self.storage = initialPasswords
+    self.secretsStorage = initialSecrets
     self.forcedLoadError = forcedLoadError
     self.forcedSaveError = forcedSaveError
     self.forcedDeleteError = forcedDeleteError
@@ -205,5 +227,42 @@ final class InMemoryCredentialStore: CredentialStoring, @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     return storage
+  }
+
+  func loadSecret(forKey key: String) throws -> String? {
+    lock.lock()
+    defer { lock.unlock() }
+    if let forcedLoadError {
+      throw forcedLoadError
+    }
+    return secretsStorage[key]
+  }
+
+  func saveSecret(_ secret: String, forKey key: String) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    if let forcedSaveError {
+      throw forcedSaveError
+    }
+    if secret.isEmpty {
+      secretsStorage.removeValue(forKey: key)
+    } else {
+      secretsStorage[key] = secret
+    }
+  }
+
+  func deleteSecret(forKey key: String) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    if let forcedDeleteError {
+      throw forcedDeleteError
+    }
+    secretsStorage.removeValue(forKey: key)
+  }
+
+  func secretSnapshot() -> [String: String] {
+    lock.lock()
+    defer { lock.unlock() }
+    return secretsStorage
   }
 }

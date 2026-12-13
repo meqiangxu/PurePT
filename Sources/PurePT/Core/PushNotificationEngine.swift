@@ -1,0 +1,652 @@
+import Foundation
+
+protocol PushHTTPTransport: Sendable {
+  func data(for request: URLRequest) async throws -> (Data, URLResponse)
+}
+
+final class LivePushHTTPTransport: NSObject, PushHTTPTransport, URLSessionTaskDelegate,
+  @unchecked Sendable
+{
+  private lazy var session: URLSession = {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.timeoutIntervalForRequest = 15
+    configuration.timeoutIntervalForResource = 20
+    configuration.httpShouldSetCookies = false
+    configuration.httpCookieAcceptPolicy = .never
+    configuration.urlCache = nil
+    return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+  }()
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    try await session.data(for: request)
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    completionHandler(
+      Self.redirectedRequest(original: task.originalRequest?.url, proposed: request)
+    )
+  }
+
+  static func redirectedRequest(original: URL?, proposed request: URLRequest) -> URLRequest? {
+    guard
+      let original,
+      let targetURL = request.url,
+      let scheme = targetURL.scheme?.lowercased(),
+      scheme == "http" || scheme == "https",
+      isSameOrigin(original, targetURL)
+    else {
+      return nil
+    }
+    return request
+  }
+
+  private static func isSameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
+    lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
+      && lhs.host?.lowercased() == rhs.host?.lowercased()
+      && effectivePort(for: lhs) == effectivePort(for: rhs)
+  }
+
+  private static func effectivePort(for url: URL) -> Int? {
+    if let port = url.port {
+      return port
+    }
+    switch url.scheme?.lowercased() {
+    case "http": return 80
+    case "https": return 443
+    default: return nil
+    }
+  }
+}
+
+enum PushDeliveryError: LocalizedError, Equatable, Sendable {
+  case invalidConfiguration(String)
+  case invalidResponse
+  case httpStatus(Int, String)
+  case providerRejected(String)
+  case missingSecrets
+
+  var errorDescription: String? {
+    switch self {
+    case .invalidConfiguration(let detail):
+      return detail
+    case .invalidResponse:
+      return L10n.string("Received an invalid HTTP response from push provider.")
+    case .httpStatus(let code, let detail):
+      if detail.isEmpty {
+        return L10n.format("Push provider returned HTTP %lld.", Int64(code))
+      }
+      return L10n.format("Push provider returned HTTP %lld: %@", Int64(code), detail)
+    case .providerRejected(let detail):
+      return detail
+    case .missingSecrets:
+      return L10n.string("Push channel credentials could not be loaded from Keychain.")
+    }
+  }
+}
+
+struct PushDeliveryResult: Equatable, Sendable {
+  let channelID: UUID
+  let channelName: String
+  let provider: PushProviderKind
+  let succeeded: Bool
+  let message: String
+  let timestamp: Date
+}
+
+enum PushAdapterBuilder {
+  static func buildRequest(
+    for event: RedactedPushEvent,
+    config: PushChannelConfig,
+    secrets: PushChannelSecrets
+  ) throws -> URLRequest {
+    if let validationError = secrets.validate(for: config.kind, ntfyAuthMode: config.ntfyAuthMode) {
+      throw PushDeliveryError.invalidConfiguration(
+        validationError.localizedDescription
+      )
+    }
+
+    switch config.kind {
+    case .bark:
+      return try buildBarkRequest(for: event, config: config, secrets: secrets)
+    case .telegram:
+      return try buildTelegramRequest(for: event, config: config, secrets: secrets)
+    case .ntfy:
+      return try buildNtfyRequest(for: event, config: config, secrets: secrets)
+    case .pushover:
+      return try buildPushoverRequest(for: event, config: config, secrets: secrets)
+    case .genericWebhook:
+      return try buildGenericWebhookRequest(for: event, config: config, secrets: secrets)
+    }
+  }
+
+  static func validateResponse(
+    data: Data,
+    response: URLResponse,
+    kind: PushProviderKind,
+    secrets: PushChannelSecrets
+  ) throws {
+    guard let httpResponse = response as? HTTPURLResponse else {
+      throw PushDeliveryError.invalidResponse
+    }
+    let bodyText = String(data: data, encoding: .utf8) ?? ""
+    guard (200...299).contains(httpResponse.statusCode) else {
+      let detail = sanitizeErrorMessage(bodyText, secrets: secrets)
+      throw PushDeliveryError.httpStatus(httpResponse.statusCode, String(detail.prefix(240)))
+    }
+
+    guard !data.isEmpty,
+      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    else {
+      return
+    }
+
+    switch kind {
+    case .bark:
+      if let code = json["code"] as? Int, code != 200 {
+        let message = sanitizeErrorMessage(json["message"] as? String ?? "", secrets: secrets)
+        throw PushDeliveryError.providerRejected(
+          message.isEmpty ? L10n.format("Bark rejected request (code %lld).", Int64(code)) : message
+        )
+      }
+    case .telegram:
+      if let ok = json["ok"] as? Bool, !ok {
+        let description = sanitizeErrorMessage(
+          json["description"] as? String ?? "",
+          secrets: secrets
+        )
+        throw PushDeliveryError.providerRejected(
+          description.isEmpty ? L10n.string("Telegram API rejected request.") : description
+        )
+      }
+    case .pushover:
+      if let status = json["status"] as? Int, status != 1 {
+        let errors = (json["errors"] as? [String])?.joined(separator: "; ") ?? ""
+        let sanitized = sanitizeErrorMessage(errors, secrets: secrets)
+        throw PushDeliveryError.providerRejected(
+          sanitized.isEmpty ? L10n.string("Pushover API rejected request.") : sanitized
+        )
+      }
+    case .ntfy, .genericWebhook:
+      break
+    }
+  }
+
+  static func sanitizeErrorMessage(_ raw: String, secrets: PushChannelSecrets) -> String {
+    var scrubbed = raw
+    for secret in secrets.nonEmptySecretValues {
+      scrubbed = scrubbed.replacingOccurrences(of: secret, with: "REDACTED")
+    }
+    return SensitiveTextRedactor.redactSensitiveText(scrubbed)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  // MARK: - Bark
+
+  private static func buildBarkRequest(
+    for event: RedactedPushEvent,
+    config: PushChannelConfig,
+    secrets: PushChannelSecrets
+  ) throws -> URLRequest {
+    let endpoint = try normalizedEndpointURL(
+      base: secrets.barkServerURL,
+      appendingPathComponentIfMissing: "push"
+    )
+    var payload: [String: Any] = [
+      "device_key": secrets.barkDeviceKey.trimmingCharacters(in: .whitespacesAndNewlines),
+      "title": event.title,
+      "body": event.body,
+      "level": config.barkLevel.apiValue,
+    ]
+    if !event.subtitle.isEmpty {
+      payload["subtitle"] = event.subtitle
+    }
+    let group = config.barkGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !group.isEmpty {
+      payload["group"] = group
+    }
+    let sound = config.barkSound.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !sound.isEmpty {
+      payload["sound"] = sound
+    }
+
+    var request = URLRequest(url: endpoint)
+    request.httpMethod = "POST"
+    request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+    return request
+  }
+
+  // MARK: - Telegram
+
+  private static func buildTelegramRequest(
+    for event: RedactedPushEvent,
+    config: PushChannelConfig,
+    secrets: PushChannelSecrets
+  ) throws -> URLRequest {
+    let token = secrets.telegramBotToken.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard
+      let url = URL(string: "https://api.telegram.org/bot\(token)/sendMessage")
+    else {
+      throw PushDeliveryError.invalidConfiguration(
+        PushValidationError.invalidTelegramBotToken.localizedDescription
+      )
+    }
+
+    let text = formattedTelegramText(for: event, parseMode: config.telegramParseMode)
+    let payload: [String: Any] = [
+      "chat_id": secrets.telegramChatID.trimmingCharacters(in: .whitespacesAndNewlines),
+      "text": text,
+      "parse_mode": config.telegramParseMode.apiValue,
+      "disable_notification": config.telegramDisableNotification,
+    ]
+
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+    return request
+  }
+
+  static func formattedTelegramText(
+    for event: RedactedPushEvent,
+    parseMode: TelegramParseMode
+  ) -> String {
+    switch parseMode {
+    case .html:
+      let title = escapeHTML(event.title)
+      let subtitle = escapeHTML(event.subtitle)
+      let body = escapeHTML(event.body)
+      if subtitle.isEmpty {
+        return "<b>\(title)</b>\n\(body)"
+      }
+      return "<b>\(title)</b>\n<i>\(subtitle)</i>\n\(body)"
+    case .markdownV2:
+      let title = escapeMarkdownV2(event.title)
+      let subtitle = escapeMarkdownV2(event.subtitle)
+      let body = escapeMarkdownV2(event.body)
+      if subtitle.isEmpty {
+        return "*\(title)*\n\(body)"
+      }
+      return "*\(title)*\n_\(subtitle)_\n\(body)"
+    }
+  }
+
+  static func escapeHTML(_ text: String) -> String {
+    text
+      .replacingOccurrences(of: "&", with: "&amp;")
+      .replacingOccurrences(of: "<", with: "&lt;")
+      .replacingOccurrences(of: ">", with: "&gt;")
+  }
+
+  static func escapeMarkdownV2(_ text: String) -> String {
+    let reserved: Set<Character> = [
+      "_", "*", "[", "]", "(", ")", "~", "`", ">", "#", "+", "-", "=", "|", "{", "}", ".", "!",
+      "\\",
+    ]
+    var result = ""
+    result.reserveCapacity(text.count)
+    for character in text {
+      if reserved.contains(character) {
+        result.append("\\")
+      }
+      result.append(character)
+    }
+    return result
+  }
+
+  // MARK: - ntfy
+
+  private static func buildNtfyRequest(
+    for event: RedactedPushEvent,
+    config: PushChannelConfig,
+    secrets: PushChannelSecrets
+  ) throws -> URLRequest {
+    let topic = secrets.ntfyTopic.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard
+      let baseURL = URL(
+        string: secrets.ntfyServerURL.trimmingCharacters(in: .whitespacesAndNewlines))
+    else {
+      throw PushDeliveryError.invalidConfiguration(
+        PushValidationError.invalidURL(L10n.string("ntfy Server URL")).localizedDescription
+      )
+    }
+    let endpoint = baseURL.appendingPathComponent(topic, isDirectory: false)
+
+    var request = URLRequest(url: endpoint)
+    request.httpMethod = "POST"
+    request.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
+    request.setValue(encodeHeaderTitle(event.title), forHTTPHeaderField: "Title")
+    request.setValue(config.ntfyPriority.headerValue, forHTTPHeaderField: "Priority")
+
+    let tags = stripCRLF(config.ntfyTags).trimmingCharacters(in: .whitespacesAndNewlines)
+    if !tags.isEmpty {
+      request.setValue(tags, forHTTPHeaderField: "Tags")
+    }
+
+    switch config.ntfyAuthMode {
+    case .none:
+      break
+    case .bearer:
+      let token = stripCRLF(secrets.ntfyPasswordOrToken)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    case .basic:
+      let user = stripCRLF(secrets.ntfyUsername).trimmingCharacters(in: .whitespacesAndNewlines)
+      let pass = stripCRLF(secrets.ntfyPasswordOrToken)
+      let rawCreds = Data("\(user):\(pass)".utf8).base64EncodedString()
+      request.setValue("Basic \(rawCreds)", forHTTPHeaderField: "Authorization")
+    }
+
+    let bodyString = event.subtitle.isEmpty ? event.body : "\(event.subtitle)\n\(event.body)"
+    request.httpBody = Data(bodyString.utf8)
+    return request
+  }
+
+  static func encodeHeaderTitle(_ rawTitle: String) -> String {
+    let singleLine = stripCRLF(rawTitle).trimmingCharacters(in: .whitespacesAndNewlines)
+    let isASCII = singleLine.utf8.allSatisfy { $0 < 0x80 }
+    if isASCII {
+      return singleLine
+    }
+    let base64 = Data(singleLine.utf8).base64EncodedString()
+    return "=?UTF-8?B?\(base64)?="
+  }
+
+  // MARK: - Pushover
+
+  private static func buildPushoverRequest(
+    for event: RedactedPushEvent,
+    config: PushChannelConfig,
+    secrets: PushChannelSecrets
+  ) throws -> URLRequest {
+    guard let url = URL(string: "https://api.pushover.net/1/messages.json") else {
+      throw PushDeliveryError.invalidConfiguration("Invalid Pushover endpoint.")
+    }
+    let message = event.subtitle.isEmpty ? event.body : "\(event.subtitle)\n\(event.body)"
+    let payload: [String: Any] = [
+      "token": secrets.pushoverAppToken.trimmingCharacters(in: .whitespacesAndNewlines),
+      "user": secrets.pushoverUserKey.trimmingCharacters(in: .whitespacesAndNewlines),
+      "title": event.title,
+      "message": message,
+      "priority": config.pushoverPriority.rawValue,
+      "timestamp": Int(event.timestamp.timeIntervalSince1970),
+    ]
+
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+    return request
+  }
+
+  // MARK: - Generic Webhook
+
+  private static func buildGenericWebhookRequest(
+    for event: RedactedPushEvent,
+    config: PushChannelConfig,
+    secrets: PushChannelSecrets
+  ) throws -> URLRequest {
+    let trimmedURL = secrets.webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let url = URL(string: trimmedURL) else {
+      throw PushDeliveryError.invalidConfiguration(
+        PushValidationError.invalidURL(L10n.string("Webhook URL")).localizedDescription
+      )
+    }
+
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+
+    var hasContentType = false
+    for header in secrets.webhookCustomHeaders {
+      let cleanName = stripCRLF(header.name).trimmingCharacters(in: .whitespacesAndNewlines)
+      let cleanValue = stripCRLF(header.value).trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !cleanName.isEmpty else { continue }
+      if cleanName.caseInsensitiveCompare("Content-Type") == .orderedSame {
+        hasContentType = true
+      }
+      request.setValue(cleanValue, forHTTPHeaderField: cleanName)
+    }
+    if !hasContentType {
+      request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+    }
+
+    let customTemplate = config.webhookPayloadTemplate.trimmingCharacters(
+      in: .whitespacesAndNewlines
+    )
+    let template =
+      customTemplate.isEmpty ? config.webhookPreset.defaultPayloadTemplate : customTemplate
+
+    if template.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      let payload: [String: Any] = [
+        "event": event.eventType.rawValue,
+        "severity": event.severity.rawValue,
+        "title": event.title,
+        "subtitle": event.subtitle,
+        "body": event.body,
+        "server": event.serverName,
+        "torrent": event.torrentName,
+        "torrentHash": event.torrentHash,
+        "trackerHost": event.trackerHost,
+        "timestamp": ISO8601DateFormatter().string(from: event.timestamp),
+      ]
+      request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+    } else {
+      let rendered = renderWebhookTemplate(template, event: event)
+      let data = Data(rendered.utf8)
+      guard (try? JSONSerialization.jsonObject(with: data)) != nil else {
+        throw PushDeliveryError.invalidConfiguration(
+          PushValidationError.invalidWebhookTemplate.localizedDescription
+        )
+      }
+      request.httpBody = data
+    }
+
+    return request
+  }
+
+  static func renderWebhookTemplate(_ template: String, event: RedactedPushEvent) -> String {
+    let isoTimestamp = ISO8601DateFormatter().string(from: event.timestamp)
+    let replacements: [(String, String)] = [
+      ("{{title}}", jsonEscapedStringContent(event.title)),
+      ("{{subtitle}}", jsonEscapedStringContent(event.subtitle)),
+      ("{{body}}", jsonEscapedStringContent(event.body)),
+      ("{{event}}", jsonEscapedStringContent(event.eventType.rawValue)),
+      ("{{server}}", jsonEscapedStringContent(event.serverName)),
+      ("{{torrent}}", jsonEscapedStringContent(event.torrentName)),
+      ("{{torrentHash}}", jsonEscapedStringContent(event.torrentHash)),
+      ("{{trackerHost}}", jsonEscapedStringContent(event.trackerHost)),
+      ("{{timestamp}}", jsonEscapedStringContent(isoTimestamp)),
+      ("{{severity}}", jsonEscapedStringContent(event.severity.rawValue)),
+    ]
+    var rendered = template
+    for (token, value) in replacements {
+      rendered = rendered.replacingOccurrences(of: token, with: value)
+    }
+    return rendered
+  }
+
+  static func jsonEscapedStringContent(_ value: String) -> String {
+    var escaped = ""
+    escaped.reserveCapacity(value.count)
+    for scalar in value.unicodeScalars {
+      switch scalar.value {
+      case 0x22: escaped.append("\\\"")
+      case 0x5C: escaped.append("\\\\")
+      case 0x08: escaped.append("\\b")
+      case 0x0C: escaped.append("\\f")
+      case 0x0A: escaped.append("\\n")
+      case 0x0D: escaped.append("\\r")
+      case 0x09: escaped.append("\\t")
+      case 0x00...0x1F:
+        escaped.append(String(format: "\\u%04X", scalar.value))
+      default:
+        escaped.unicodeScalars.append(scalar)
+      }
+    }
+    return escaped
+  }
+
+  // MARK: - Helpers
+
+  private static func normalizedEndpointURL(
+    base: String,
+    appendingPathComponentIfMissing suffix: String
+  ) throws -> URL {
+    let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard var url = URL(string: trimmed) else {
+      throw PushDeliveryError.invalidConfiguration(
+        PushValidationError.invalidURL(L10n.string("Bark Server URL")).localizedDescription
+      )
+    }
+    let cleanLast = url.lastPathComponent.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    if cleanLast.caseInsensitiveCompare(suffix) != .orderedSame {
+      url.appendPathComponent(suffix, isDirectory: false)
+    }
+    return url
+  }
+
+  private static func stripCRLF(_ value: String) -> String {
+    value.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+  }
+}
+
+actor PushNotificationDispatcher {
+  private let transport: any PushHTTPTransport
+  private let secretStore: any PushSecretStoring
+
+  init(
+    transport: any PushHTTPTransport = LivePushHTTPTransport(),
+    secretStore: any PushSecretStoring
+  ) {
+    self.transport = transport
+    self.secretStore = secretStore
+  }
+
+  func dispatch(
+    _ events: [PushNotificationEvent],
+    settings: PushNotificationSettings
+  ) async -> [PushDeliveryResult] {
+    guard settings.hasActiveDeliveryTarget, !events.isEmpty else {
+      return []
+    }
+
+    let enabledChannels = settings.channels.filter(\.isEnabled)
+    let redactedEvents = events.map { RedactedPushEvent(sanitizing: $0) }
+    var results: [PushDeliveryResult] = []
+
+    for event in redactedEvents {
+      let batchResults = await withTaskGroup(of: PushDeliveryResult.self) { group in
+        for channel in enabledChannels {
+          group.addTask {
+            await self.deliver(event: event, config: channel)
+          }
+        }
+        var collected: [PushDeliveryResult] = []
+        for await result in group {
+          collected.append(result)
+        }
+        return collected
+      }
+      results.append(contentsOf: batchResults)
+    }
+
+    return results
+  }
+
+  func sendTestNotification(
+    config: PushChannelConfig,
+    secrets: PushChannelSecrets,
+    serverName: String,
+    now: Date = Date()
+  ) async -> PushDeliveryResult {
+    let rawEvent = PushNotificationEvent(
+      eventType: .downloadCompleted,
+      severity: .info,
+      serverID: UUID(),
+      serverName: serverName,
+      torrentName: "PurePT.Test.Notification",
+      title: L10n.string("PurePT Test Notification"),
+      subtitle: serverName,
+      body: L10n.string("Your push notification channel is configured correctly."),
+      timestamp: now
+    )
+    let event = RedactedPushEvent(sanitizing: rawEvent)
+    return await deliver(event: event, config: config, preloadedSecrets: secrets)
+  }
+
+  private func deliver(
+    event: RedactedPushEvent,
+    config: PushChannelConfig,
+    preloadedSecrets: PushChannelSecrets? = nil
+  ) async -> PushDeliveryResult {
+    let secrets: PushChannelSecrets
+    if let preloadedSecrets {
+      secrets = preloadedSecrets
+    } else {
+      do {
+        guard
+          let rawJSON = try secretStore.loadSecret(forKey: config.id.uuidString),
+          let data = rawJSON.data(using: .utf8)
+        else {
+          return PushDeliveryResult(
+            channelID: config.id,
+            channelName: config.name,
+            provider: config.kind,
+            succeeded: false,
+            message: PushDeliveryError.missingSecrets.localizedDescription,
+            timestamp: event.timestamp
+          )
+        }
+        secrets = try JSONDecoder().decode(PushChannelSecrets.self, from: data)
+      } catch {
+        return PushDeliveryResult(
+          channelID: config.id,
+          channelName: config.name,
+          provider: config.kind,
+          succeeded: false,
+          message: SensitiveTextRedactor.redactSensitiveText(error.localizedDescription),
+          timestamp: event.timestamp
+        )
+      }
+    }
+
+    do {
+      let request = try PushAdapterBuilder.buildRequest(
+        for: event, config: config, secrets: secrets)
+      let (data, response) = try await transport.data(for: request)
+      try PushAdapterBuilder.validateResponse(
+        data: data,
+        response: response,
+        kind: config.kind,
+        secrets: secrets
+      )
+      return PushDeliveryResult(
+        channelID: config.id,
+        channelName: config.name,
+        provider: config.kind,
+        succeeded: true,
+        message: L10n.string("Delivered"),
+        timestamp: event.timestamp
+      )
+    } catch {
+      let sanitized = PushAdapterBuilder.sanitizeErrorMessage(
+        error.localizedDescription,
+        secrets: secrets
+      )
+      return PushDeliveryResult(
+        channelID: config.id,
+        channelName: config.name,
+        provider: config.kind,
+        succeeded: false,
+        message: sanitized.isEmpty ? L10n.string("Push delivery failed.") : sanitized,
+        timestamp: event.timestamp
+      )
+    }
+  }
+}

@@ -590,6 +590,7 @@ final class AppState {
         rebuildHitAndRunEvaluations()
         invalidateFilteredTorrentsCache()
         reconcileInspectedSelection()
+        pushEventTracker.rebaselineHitAndRunStatuses(torrents, policy: hitAndRunPolicy)
       }
     }
   }
@@ -620,6 +621,28 @@ final class AppState {
       }
     }
   }
+
+  var pushNotificationSettings: PushNotificationSettings {
+    didSet {
+      persistPushNotificationSettings()
+    }
+  }
+
+  var pushTestResultsByChannelID: [UUID: PushDeliveryResult] = [:]
+  var pushTestingChannelIDs: Set<UUID> = []
+  var lastPushDeliveryError: String?
+
+  var trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy {
+    didSet {
+      persistTrackerQuotaAlertPolicy()
+      if trackerQuotaAlertPolicy != oldValue {
+        _ = recomputeQuotaAlerts(deliverNotifications: false)
+      }
+    }
+  }
+
+  var transferHistory: ServerTransferHistory = .empty
+  var activeQuotaAlerts: [TrackerQuotaAlert] = []
 
   var menuBarDisplayMode: MenuBarDisplayMode {
     didSet {
@@ -1041,6 +1064,8 @@ final class AppState {
   private let client: TransmissionRPCClient
   private let userDefaults: UserDefaults
   private let credentialStore: any CredentialStoring
+  private let pushSecretStore: any PushSecretStoring
+  private let pushDispatcher: PushNotificationDispatcher
   private let launchAtLoginService: any LaunchAtLoginManaging
   private let rpcTransport: (any RPCTransport)?
   private let watchFolderMonitor: WatchFolderMonitor
@@ -1145,6 +1170,10 @@ final class AppState {
     }
   }
   @ObservationIgnored private var notificationTracker = NotificationEventTracker()
+  @ObservationIgnored private var pushEventTracker = PushNotificationEventTracker()
+  @ObservationIgnored private var lastDiskSpaceAlertCheckAt: Date?
+  @ObservationIgnored private var activePushDispatchTasks: [UUID: Task<Void, Never>] = [:]
+  @ObservationIgnored private let transferHistoryStore: any TransferHistoryStoring
   @ObservationIgnored private var mainWindowOpener: (@MainActor () -> Void)?
   private var queuedAddTorrentRequests: [QueuedAddTorrentSource] = []
   @ObservationIgnored private var pendingAutoAddURLs: [URL] = []
@@ -1165,6 +1194,8 @@ final class AppState {
     static let watchFolderSettings = "PurePT.watchFolderSettings"
     static let rssFeeds = "PurePT.rssFeeds"
     static let notificationSettings = "PurePT.notificationSettings"
+    static let pushNotificationSettings = "PurePT.pushNotificationSettings"
+    static let trackerQuotaAlertPolicy = "PurePT.trackerQuotaAlertPolicy"
     static let menuBarDisplayMode = "PurePT.menuBarDisplayMode"
     static let appearanceMode = AppAppearanceMode.userDefaultsKey
     static let languageMode = AppLanguageMode.userDefaultsKey
@@ -1197,6 +1228,8 @@ final class AppState {
     credentialStore: (any CredentialStoring)? = nil,
     rssCredentialStore: (any CredentialStoring)? = nil,
     rssHTTPTransport: (any RSSHTTPTransport)? = nil,
+    pushSecretStore: (any PushSecretStoring)? = nil,
+    pushTransport: (any PushHTTPTransport)? = nil,
     launchAtLoginService: (any LaunchAtLoginManaging)? = nil,
     appearanceApplier: (any AppAppearanceApplying)? = nil,
     languageApplier: (any AppLanguageApplying)? = nil,
@@ -1214,11 +1247,15 @@ final class AppState {
       try FileManager.default.trashItem(at: url, resultingItemURL: nil)
     },
     nowProvider: @escaping @Sendable () -> Date = Date.init,
-    mainWindowOpener: (@MainActor () -> Void)? = nil
+    mainWindowOpener: (@MainActor () -> Void)? = nil,
+    transferHistoryStore: (any TransferHistoryStoring)? = nil
   ) {
     self.mainWindowOpener = mainWindowOpener
     self.userDefaults = userDefaults
     self.rpcTransport = transport
+    self.transferHistoryStore =
+      transferHistoryStore
+      ?? (autoStartPolling ? FileTransferHistoryStore() : InMemoryTransferHistoryStore())
     self.notificationDeliverer =
       notificationDeliverer
       ?? (autoStartPolling ? SystemNotificationDeliverer() : NoopNotificationDeliverer())
@@ -1246,6 +1283,19 @@ final class AppState {
     )
     let rssLoadResult = resolvedRSSStore.loadFeedsResult()
     self.rssFeeds = rssLoadResult.feeds
+    let resolvedPushSecretStore =
+      pushSecretStore
+      ?? (autoStartPolling
+        ? KeychainCredentialStore(
+          service: KeychainCredentialStore.pushWebhookService,
+          itemLabel: "PurePT Push Webhook Secret"
+        )
+        : (resolvedCredentialStore as? any PushSecretStoring) ?? InMemoryCredentialStore())
+    self.pushSecretStore = resolvedPushSecretStore
+    self.pushDispatcher = PushNotificationDispatcher(
+      transport: pushTransport ?? LivePushHTTPTransport(),
+      secretStore: resolvedPushSecretStore
+    )
     let resolvedLaunchService =
       launchAtLoginService
       ?? (autoStartPolling ? SystemLaunchAtLoginService() : NoopLaunchAtLoginService())
@@ -1349,6 +1399,9 @@ final class AppState {
     self.reclaimCriteria = Self.loadReclaimCriteria(from: userDefaults)
     self.watchFolderSettings = Self.loadWatchFolderSettings(from: userDefaults)
     self.notificationSettings = Self.loadNotificationSettings(from: userDefaults)
+    self.pushNotificationSettings = Self.loadPushNotificationSettings(from: userDefaults)
+    self.trackerQuotaAlertPolicy = Self.loadTrackerQuotaAlertPolicy(from: userDefaults)
+    self.transferHistory = self.transferHistoryStore.history(for: resolvedProfileID)
     if let rawMode = userDefaults.string(forKey: Keys.menuBarDisplayMode),
       let mode = MenuBarDisplayMode(rawValue: rawMode)
     {
@@ -1464,21 +1517,25 @@ final class AppState {
       notificationDeliverer: NoopNotificationDeliverer(),
       dockTileUpdater: NoopDockTileUpdater(),
       credentialStore: InMemoryCredentialStore(),
+      pushSecretStore: InMemoryCredentialStore(),
       launchAtLoginService: NoopLaunchAtLoginService(),
       appearanceApplier: NoopAppearanceApplier(),
       languageApplier: NoopLanguageApplier(),
       inAppUpdater: nil,
       clipboardWriter: NoopClipboardWriter(),
-      externalURLOpener: NoopExternalURLOpener()
+      externalURLOpener: NoopExternalURLOpener(),
+      transferHistoryStore: InMemoryTransferHistoryStore()
     )
   }
 
   var isSmokeIsolatedForTesting: Bool {
     credentialStore is InMemoryCredentialStore
+      && pushSecretStore is InMemoryCredentialStore
       && dockTileUpdater is NoopDockTileUpdater
       && launchAtLoginService is NoopLaunchAtLoginService
       && notificationDeliverer is NoopNotificationDeliverer
       && languageApplier is NoopLanguageApplier
+      && transferHistoryStore is InMemoryTransferHistoryStore
       && pollingTask == nil
       && backgroundUpdateCheckTask == nil
       && !isUsingInAppUpdater
@@ -1527,10 +1584,12 @@ final class AppState {
     pollingBackoff.reset()
     currentBackoffDelay = nil
     notificationTracker.reset()
+    activeQuotaAlerts = []
     torrents = []
     sessionStats = nil
     sessionConfig = nil
     resetPortReachability()
+    transferHistory = transferHistoryStore.history(for: matchedProfile.id)
     connectionState = .connecting
     syncDockTile()
     return matchedProfile
@@ -2540,6 +2599,79 @@ final class AppState {
     sidebarFilter = .tracker(normalized)
   }
 
+  func focusTorrentInMainWindow(_ torrentID: Int) {
+    guard let torrent = torrentsByID[torrentID] else { return }
+    sidebarFilter = .status(.all)
+    selectedTorrentIDs = [torrent.id]
+    selectionAnchorID = torrent.id
+    selectionFocusID = torrent.id
+    setKeyboardScrollTarget(torrent.id)
+  }
+
+  func flushTransferHistory() {
+    transferHistoryStore.flush()
+  }
+
+  func makeSeedingReportData(
+    scope: SeedingExportScope,
+    format: SeedingExportFormat
+  ) throws -> Data {
+    try SeedingReportExporter.exportData(
+      scope: scope,
+      format: format,
+      snapshot: seedingAnalytics,
+      torrents: torrents,
+      profile: selectedProfile,
+      exportedAt: nowProvider()
+    )
+  }
+
+  @discardableResult
+  func exportSeedingReport(
+    scope: SeedingExportScope,
+    format: SeedingExportFormat,
+    to destinationURL: URL
+  ) -> Bool {
+    do {
+      let data = try makeSeedingReportData(scope: scope, format: format)
+      try data.write(to: destinationURL, options: [.atomic])
+      showNotice(
+        L10n.format("Exported seeding report to %@", destinationURL.lastPathComponent),
+        style: .success
+      )
+      return true
+    } catch {
+      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(
+        L10n.format("Could not export seeding report: %@", detail),
+        style: .error
+      )
+      return false
+    }
+  }
+
+  @discardableResult
+  private func recomputeQuotaAlerts(
+    snapshot: SeedingAnalyticsSnapshot? = nil,
+    deliverNotifications: Bool
+  ) -> [AppNotificationPayload] {
+    let resolvedSnapshot = snapshot ?? seedingAnalytics
+    let alerts = TrackerQuotaAlertEvaluator.evaluate(
+      snapshot: resolvedSnapshot,
+      torrents: torrents,
+      policy: trackerQuotaAlertPolicy
+    )
+    if alerts != activeQuotaAlerts {
+      activeQuotaAlerts = alerts
+    }
+    guard deliverNotifications else { return [] }
+    return notificationTracker.processQuotaAlerts(
+      alerts,
+      profileName: selectedProfile.name,
+      settings: notificationSettings
+    )
+  }
+
   var errorCount: Int {
     resolvedDerivedSummary().errorCount
   }
@@ -3028,7 +3160,9 @@ final class AppState {
       }
       pollTickCount += 1
       notificationTracker.recordConnected()
+      pushEventTracker.recordConnected()
       let lifecycleNotifications: [AppNotificationPayload]
+      var pushEvents: [PushNotificationEvent] = []
       if usedDelta {
         lifecycleNotifications = notificationTracker.processTorrentDelta(
           updated: deltaChangedTorrents,
@@ -3036,21 +3170,97 @@ final class AppState {
           profileName: selectedProfile.name,
           settings: notificationSettings
         )
+        pushEvents = pushEventTracker.processTorrentDelta(
+          updated: deltaChangedTorrents,
+          removedIDs: deltaRemovedIDs,
+          serverID: selectedProfile.id,
+          profileName: selectedProfile.name,
+          hitAndRunPolicy: hitAndRunPolicy,
+          settings: pushNotificationSettings,
+          now: now
+        )
       } else if !notificationTracker.hasBaseline || torrentsChanged {
         lifecycleNotifications = notificationTracker.processTorrentSnapshot(
           torrents,
           profileName: selectedProfile.name,
           settings: notificationSettings
         )
+        pushEvents = pushEventTracker.processTorrentSnapshot(
+          torrents,
+          serverID: selectedProfile.id,
+          profileName: selectedProfile.name,
+          hitAndRunPolicy: hitAndRunPolicy,
+          settings: pushNotificationSettings,
+          now: now
+        )
       } else {
         lifecycleNotifications = []
+        if !pushEventTracker.hasBaseline {
+          pushEvents = pushEventTracker.processTorrentSnapshot(
+            torrents,
+            serverID: selectedProfile.id,
+            profileName: selectedProfile.name,
+            hitAndRunPolicy: hitAndRunPolicy,
+            settings: pushNotificationSettings,
+            now: now
+          )
+        } else {
+          pushEvents = pushEventTracker.evaluatePendingPersistentTrackerErrors(
+            serverID: selectedProfile.id,
+            profileName: selectedProfile.name,
+            settings: pushNotificationSettings,
+            now: now
+          )
+        }
       }
 
+      let analyticsSnapshot = seedingAnalytics
+      transferHistory = transferHistoryStore.record(
+        analytics: analyticsSnapshot,
+        for: selectedProfileID,
+        at: now
+      )
+      let quotaNotifications = recomputeQuotaAlerts(
+        snapshot: analyticsSnapshot,
+        deliverNotifications: true
+      )
+      let allNotifications = lifecycleNotifications + quotaNotifications
+
       if let config = sessionConfig,
-        portReachability == .unknown || lastTestedPeerPort != config.peerPort,
+        portReachability == .unknown
+          || lastTestedPeerPort != config.peerPort
+          || (pushNotificationSettings.hasActiveDeliveryTarget
+            && pushNotificationSettings.triggers.notifyOnPortUnreachable
+            && lastPortTestedAt.map { now.timeIntervalSince($0) >= 900 } ?? false),
         portTestTask == nil
       {
         schedulePortReachabilityCheck()
+      }
+
+      if pushNotificationSettings.hasActiveDeliveryTarget,
+        pushNotificationSettings.triggers.notifyOnLowDiskSpace,
+        let dir = sessionConfig?.downloadDir,
+        !dir.isEmpty,
+        lastDiskSpaceAlertCheckAt.map({ now.timeIntervalSince($0) >= 60 }) ?? true
+      {
+        lastDiskSpaceAlertCheckAt = now
+        do {
+          let freeSpace = try await client.getFreeSpace(path: dir)
+          if epoch == connectionEpoch,
+            let diskEvent = pushEventTracker.recordDiskFreeSpace(
+              freeSpace,
+              serverID: selectedProfile.id,
+              profileName: selectedProfile.name,
+              settings: pushNotificationSettings,
+              now: now
+            )
+          {
+            pushEvents.append(diskEvent)
+          }
+        } catch {
+          let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+          Self.logger.debug("Low disk space check failed: \(redacted, privacy: .public)")
+        }
       }
 
       if torrentsChanged {
@@ -3152,8 +3362,11 @@ final class AppState {
       }
 
       guard epoch == connectionEpoch else { return }
-      if !lifecycleNotifications.isEmpty {
-        await deliverNotifications(lifecycleNotifications)
+      if !allNotifications.isEmpty {
+        await deliverNotifications(allNotifications)
+      }
+      if !pushEvents.isEmpty {
+        enqueuePushEvents(pushEvents)
       }
       guard !Task.isCancelled, epoch == connectionEpoch else { return }
       await flushPendingAutoAddTorrentsIfNeeded()
@@ -3187,12 +3400,23 @@ final class AppState {
         errorMessage: message,
         settings: notificationSettings
       )
+      let disconnectPushEvent = pushEventTracker.recordDisconnected(
+        serverID: selectedProfile.id,
+        profileName: selectedProfile.name,
+        address: selectedProfile.displayAddress,
+        errorMessage: message,
+        settings: pushNotificationSettings,
+        now: nowProvider()
+      )
       if selectedProfile.isLocal {
         await checkLocalDaemonStatus()
       }
       guard epoch == connectionEpoch else { return }
       if let disconnectPayload {
         await deliverNotifications([disconnectPayload])
+      }
+      if let disconnectPushEvent {
+        enqueuePushEvents([disconnectPushEvent])
       }
     }
   }
@@ -3604,10 +3828,21 @@ final class AppState {
         return
       }
       let resolved: PortReachability = isOpen ? .open : .closed
+      let now = nowProvider()
       lastTestedPeerPort = checkedPort
-      lastPortTestedAt = Date()
+      lastPortTestedAt = now
       nonTestingPortReachability = resolved
       portReachability = resolved
+      if let portEvent = pushEventTracker.recordPortReachability(
+        resolved,
+        peerPort: checkedPort,
+        serverID: selectedProfile.id,
+        profileName: selectedProfile.name,
+        settings: pushNotificationSettings,
+        now: now
+      ) {
+        enqueuePushEvents([portEvent])
+      }
     } catch {
       guard !Task.isCancelled, epoch == connectionEpoch, generation == portTestGeneration else {
         return
@@ -3664,6 +3899,11 @@ final class AppState {
     pollingBackoff.reset()
     currentBackoffDelay = nil
     notificationTracker.reset()
+    pushEventTracker.resetActiveServerBaseline()
+    lastDiskSpaceAlertCheckAt = nil
+    activeQuotaAlerts = []
+    transferHistoryStore.flush()
+    transferHistory = transferHistoryStore.history(for: selectedProfileID)
     resetPortReachability()
     lastRPCErrorCategory = .none
 
@@ -3878,6 +4118,7 @@ final class AppState {
   func deleteProfile(_ id: UUID) {
     guard profiles.count > 1 else { return }
     deleteCredentialFromStore(for: id)
+    transferHistoryStore.removeHistory(for: id)
     profiles.removeAll { $0.id == id }
     if selectedProfileID == id, let first = profiles.first {
       selectProfile(first.id)
@@ -5179,6 +5420,7 @@ final class AppState {
       refreshGeneration += 1
       torrents.removeAll { idSet.contains($0.id) }
       notificationTracker.removeTorrents(uniqueTargets)
+      pushEventTracker.removeTorrents(uniqueTargets)
       selectedTorrentIDs.subtract(idSet)
       if let anchor = selectionAnchorID, idSet.contains(anchor) {
         selectionAnchorID =
@@ -6472,6 +6714,123 @@ final class AppState {
     }
   }
 
+  private func enqueuePushEvents(_ events: [PushNotificationEvent]) {
+    guard !events.isEmpty, pushNotificationSettings.hasActiveDeliveryTarget else { return }
+    let settingsSnapshot = pushNotificationSettings
+    let taskID = UUID()
+    let task = Task { [weak self] in
+      guard let self else { return }
+      let results = await self.pushDispatcher.dispatch(events, settings: settingsSnapshot)
+      await MainActor.run {
+        self.activePushDispatchTasks.removeValue(forKey: taskID)
+        if let firstFailure = results.first(where: { !$0.succeeded }) {
+          self.lastPushDeliveryError = firstFailure.message
+        } else if results.contains(where: \.succeeded) {
+          self.lastPushDeliveryError = nil
+        }
+        for result in results {
+          self.pushTestResultsByChannelID[result.channelID] = result
+        }
+      }
+    }
+    activePushDispatchTasks[taskID] = task
+  }
+
+  func waitForPendingPushDeliveriesForTesting() async {
+    let tasks = Array(activePushDispatchTasks.values)
+    for task in tasks {
+      await task.value
+    }
+  }
+
+  func loadPushChannelSecrets(for channelID: UUID) throws -> PushChannelSecrets {
+    guard let rawJSON = try pushSecretStore.loadSecret(forKey: channelID.uuidString),
+      let data = rawJSON.data(using: .utf8)
+    else {
+      return PushChannelSecrets()
+    }
+    return try JSONDecoder().decode(PushChannelSecrets.self, from: data)
+  }
+
+  func savePushChannel(_ config: PushChannelConfig, secrets: PushChannelSecrets) throws {
+    let encodedData = try JSONEncoder().encode(secrets)
+    guard let encodedString = String(data: encodedData, encoding: .utf8) else {
+      throw KeychainCredentialStoreError.invalidData
+    }
+    try pushSecretStore.saveSecret(encodedString, forKey: config.id.uuidString)
+
+    var nextSettings = pushNotificationSettings
+    if let existingIndex = nextSettings.channels.firstIndex(where: { $0.id == config.id }) {
+      nextSettings.channels[existingIndex] = config
+    } else {
+      nextSettings.channels.append(config)
+    }
+    pushNotificationSettings = nextSettings
+  }
+
+  func deletePushChannel(id: UUID) throws {
+    try pushSecretStore.deleteSecret(forKey: id.uuidString)
+    var nextSettings = pushNotificationSettings
+    nextSettings.channels.removeAll { $0.id == id }
+    pushNotificationSettings = nextSettings
+    pushTestResultsByChannelID.removeValue(forKey: id)
+    pushTestingChannelIDs.remove(id)
+  }
+
+  func setPushChannelEnabled(_ isEnabled: Bool, id: UUID) {
+    var nextSettings = pushNotificationSettings
+    guard let index = nextSettings.channels.firstIndex(where: { $0.id == id }) else { return }
+    nextSettings.channels[index].isEnabled = isEnabled
+    pushNotificationSettings = nextSettings
+  }
+
+  @discardableResult
+  func sendTestPushNotification(for channelID: UUID) async -> PushDeliveryResult {
+    guard let config = pushNotificationSettings.channels.first(where: { $0.id == channelID })
+    else {
+      return PushDeliveryResult(
+        channelID: channelID,
+        channelName: "",
+        provider: .genericWebhook,
+        succeeded: false,
+        message: L10n.string("Push channel not found."),
+        timestamp: nowProvider()
+      )
+    }
+    do {
+      let secrets = try loadPushChannelSecrets(for: channelID)
+      return await sendTestPushNotification(config: config, secrets: secrets)
+    } catch {
+      let result = PushDeliveryResult(
+        channelID: config.id,
+        channelName: config.name,
+        provider: config.kind,
+        succeeded: false,
+        message: SensitiveTextRedactor.redactSensitiveText(error.localizedDescription),
+        timestamp: nowProvider()
+      )
+      pushTestResultsByChannelID[config.id] = result
+      return result
+    }
+  }
+
+  @discardableResult
+  func sendTestPushNotification(
+    config: PushChannelConfig,
+    secrets: PushChannelSecrets
+  ) async -> PushDeliveryResult {
+    pushTestingChannelIDs.insert(config.id)
+    defer { pushTestingChannelIDs.remove(config.id) }
+    let result = await pushDispatcher.sendTestNotification(
+      config: config,
+      secrets: secrets,
+      serverName: selectedProfile.name,
+      now: nowProvider()
+    )
+    pushTestResultsByChannelID[config.id] = result
+    return result
+  }
+
   @discardableResult
   func handleDroppedFileURLs(_ urls: [URL]) -> Bool {
     let torrentURLs = urls.filter { $0.pathExtension.lowercased() == "torrent" }
@@ -7103,6 +7462,40 @@ final class AppState {
   private func persistNotificationSettings() {
     if let data = try? JSONEncoder().encode(notificationSettings) {
       userDefaults.set(data, forKey: Keys.notificationSettings)
+    }
+  }
+
+  private static func loadPushNotificationSettings(
+    from userDefaults: UserDefaults
+  ) -> PushNotificationSettings {
+    guard let data = userDefaults.data(forKey: Keys.pushNotificationSettings),
+      let decoded = try? JSONDecoder().decode(PushNotificationSettings.self, from: data)
+    else {
+      return PushNotificationSettings()
+    }
+    return decoded
+  }
+
+  private static func loadTrackerQuotaAlertPolicy(
+    from userDefaults: UserDefaults
+  ) -> TrackerQuotaAlertPolicy {
+    guard let data = userDefaults.data(forKey: Keys.trackerQuotaAlertPolicy),
+      let decoded = try? JSONDecoder().decode(TrackerQuotaAlertPolicy.self, from: data)
+    else {
+      return TrackerQuotaAlertPolicy()
+    }
+    return decoded
+  }
+
+  private func persistPushNotificationSettings() {
+    if let data = try? JSONEncoder().encode(pushNotificationSettings) {
+      userDefaults.set(data, forKey: Keys.pushNotificationSettings)
+    }
+  }
+
+  private func persistTrackerQuotaAlertPolicy() {
+    if let data = try? JSONEncoder().encode(trackerQuotaAlertPolicy) {
+      userDefaults.set(data, forKey: Keys.trackerQuotaAlertPolicy)
     }
   }
 

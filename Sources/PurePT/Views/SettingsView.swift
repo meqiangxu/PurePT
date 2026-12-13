@@ -3826,10 +3826,16 @@ private struct GeneralSettingsTab: View {
             "RSS Rule Auto-Added Torrent",
             isOn: $state.notificationSettings.notifyOnRSSAutoAdd
           )
+          Toggle(
+            "Tracker Ratio & Quota Alerts",
+            isOn: $state.notificationSettings.notifyOnQuotaAlert
+          )
 
           notificationAuthorizationRow
         }
       }
+
+      PushNotificationSettingsSection()
 
       Section("Local Transmission Daemon") {
         HStack {

@@ -7,6 +7,7 @@ struct NotificationSettings: Codable, Equatable, Sendable {
   var notifyOnTrackerError: Bool = true
   var notifyOnDaemonDisconnected: Bool = true
   var notifyOnRSSAutoAdd: Bool = true
+  var notifyOnQuotaAlert: Bool = true
 
   private enum CodingKeys: String, CodingKey {
     case isEnabled
@@ -14,6 +15,7 @@ struct NotificationSettings: Codable, Equatable, Sendable {
     case notifyOnTrackerError
     case notifyOnDaemonDisconnected
     case notifyOnRSSAutoAdd
+    case notifyOnQuotaAlert
   }
 
   init(
@@ -21,26 +23,30 @@ struct NotificationSettings: Codable, Equatable, Sendable {
     notifyOnDownloadCompleted: Bool = true,
     notifyOnTrackerError: Bool = true,
     notifyOnDaemonDisconnected: Bool = true,
-    notifyOnRSSAutoAdd: Bool = true
+    notifyOnRSSAutoAdd: Bool = true,
+    notifyOnQuotaAlert: Bool = true
   ) {
     self.isEnabled = isEnabled
     self.notifyOnDownloadCompleted = notifyOnDownloadCompleted
     self.notifyOnTrackerError = notifyOnTrackerError
     self.notifyOnDaemonDisconnected = notifyOnDaemonDisconnected
     self.notifyOnRSSAutoAdd = notifyOnRSSAutoAdd
+    self.notifyOnQuotaAlert = notifyOnQuotaAlert
   }
 
-  init(from decoder: Decoder) throws {
+  init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
-    isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
-    notifyOnDownloadCompleted =
+    self.isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+    self.notifyOnDownloadCompleted =
       try container.decodeIfPresent(Bool.self, forKey: .notifyOnDownloadCompleted) ?? true
-    notifyOnTrackerError =
+    self.notifyOnTrackerError =
       try container.decodeIfPresent(Bool.self, forKey: .notifyOnTrackerError) ?? true
-    notifyOnDaemonDisconnected =
+    self.notifyOnDaemonDisconnected =
       try container.decodeIfPresent(Bool.self, forKey: .notifyOnDaemonDisconnected) ?? true
-    notifyOnRSSAutoAdd =
+    self.notifyOnRSSAutoAdd =
       try container.decodeIfPresent(Bool.self, forKey: .notifyOnRSSAutoAdd) ?? true
+    self.notifyOnQuotaAlert =
+      try container.decodeIfPresent(Bool.self, forKey: .notifyOnQuotaAlert) ?? true
   }
 
   var hasAnyEnabledEvent: Bool {
@@ -48,7 +54,8 @@ struct NotificationSettings: Codable, Equatable, Sendable {
       && (notifyOnDownloadCompleted
         || notifyOnTrackerError
         || notifyOnDaemonDisconnected
-        || notifyOnRSSAutoAdd)
+        || notifyOnRSSAutoAdd
+        || notifyOnQuotaAlert)
   }
 }
 
@@ -57,6 +64,7 @@ enum AppNotificationCategory: String, Equatable, Hashable, Sendable {
   case trackerError = "tracker-error"
   case daemonDisconnected = "daemon-disconnected"
   case rssAutoAdded = "rss-auto-added"
+  case trackerQuotaAlert = "tracker-quota-alert"
 }
 
 struct AppNotificationPayload: Equatable, Hashable, Sendable {
@@ -202,6 +210,7 @@ struct NotificationEventTracker: Equatable, Sendable {
   private var identityKeyByTorrentID: [Int: String] = [:]
   private var hasBeenConnected: Bool = false
   private var didNotifyCurrentDisconnect: Bool = false
+  private var activeQuotaAlertIDs: Set<String> = []
 
   var hasBaseline: Bool {
     hasTorrentBaseline
@@ -213,6 +222,7 @@ struct NotificationEventTracker: Equatable, Sendable {
     identityKeyByTorrentID = [:]
     hasBeenConnected = false
     didNotifyCurrentDisconnect = false
+    activeQuotaAlertIDs = []
   }
 
   mutating func removeTorrents(_ torrents: [Torrent]) {
@@ -392,6 +402,33 @@ struct NotificationEventTracker: Equatable, Sendable {
           subtitle: subtitle,
           body: "\(torrent.name): \(errorMessage)"
         )
+      )
+    }
+  }
+
+  mutating func processQuotaAlerts(
+    _ alerts: [TrackerQuotaAlert],
+    profileName: String,
+    settings: NotificationSettings
+  ) -> [AppNotificationPayload] {
+    let currentIDs = Set(alerts.map(\.id))
+    let newlyTriggered = alerts.filter { !activeQuotaAlertIDs.contains($0.id) }
+    activeQuotaAlertIDs = currentIDs
+
+    guard settings.isEnabled, settings.notifyOnQuotaAlert, !newlyTriggered.isEmpty else {
+      return []
+    }
+
+    let safeProfile = Self.redactSensitiveText(profileName)
+    return newlyTriggered.map { alert in
+      let safeSubtitle = Self.redactSensitiveText(alert.subtitle)
+      let safeDetail = Self.redactSensitiveText(alert.detail)
+      return AppNotificationPayload(
+        identifier: "tracker-quota-alert-\(alert.id)-\(UUID().uuidString)",
+        category: .trackerQuotaAlert,
+        title: Self.redactSensitiveText(alert.title),
+        subtitle: "\(safeProfile) · \(safeSubtitle)",
+        body: safeDetail
       )
     }
   }
