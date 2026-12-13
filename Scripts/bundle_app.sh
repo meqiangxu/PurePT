@@ -63,7 +63,7 @@ usage() {
 Usage: $0 [options] [output_app_path]
 
 Options:
-  --version <semver>             Bundle short version (default: 1.2.0)
+  --version <semver>             Bundle short version (default: 1.3.0)
   --build <num>                  Bundle build number (default: 1)
   --arch <arch>                  arm64 | x86_64 | universal (default: arm64)
   --sign-identity <id>           Developer ID identity (default: ad-hoc)
@@ -922,6 +922,12 @@ embed_sparkle_framework() {
     links_sparkle=1
   fi
 
+  if [[ "${require_sparkle}" -eq 1 && "${links_sparkle}" -ne 1 ]]; then
+    err "PurePT binary does not link Sparkle.framework" \
+      "(required by --require-sparkle)."
+    return 1
+  fi
+
   local need_sparkle=0
   if [[ "${links_sparkle}" -eq 1 || -n "${explicit_sparkle_fw}" \
     || "${require_sparkle}" -eq 1 ]]; then
@@ -1061,7 +1067,7 @@ sign_app_bundle() {
 }
 
 main() {
-  local version="${PUREPT_VERSION:-1.2.0}"
+  local version="${PUREPT_VERSION:-1.3.0}"
   local build_number="${PUREPT_BUILD_NUMBER:-1}"
   local arch="${PUREPT_ARCH:-arm64}"
   local sign_identity="${DEVELOPER_ID_APPLICATION:-}"
@@ -1176,6 +1182,13 @@ main() {
       resolve_sparkle_framework "${sparkle_framework}" ""
     )"
     SPARKLE_FRAMEWORK_SEARCH_DIR="$(dirname "${resolved_explicit_fw}")"
+  else
+    local prebuild_fw=""
+    if prebuild_fw="$(
+      resolve_sparkle_framework "" "" 2>/dev/null || true
+    )" && [[ -n "${prebuild_fw}" ]]; then
+      SPARKLE_FRAMEWORK_SEARCH_DIR="$(dirname "${prebuild_fw}")"
+    fi
   fi
 
   echo "==> Building ${APP_NAME} ${version} (${build_number}) [${arch}]..."

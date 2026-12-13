@@ -366,11 +366,8 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
   }
 }
 
-private func makeConcurrencyDefaults() -> UserDefaults {
-  let suite = "PurePT.ConcurrencyTests.\(UUID().uuidString)"
-  let defaults = UserDefaults(suiteName: suite) ?? .standard
-  defaults.removePersistentDomain(forName: suite)
-  return defaults
+private func makeConcurrencyDefaults() throws -> (defaults: UserDefaults, suiteName: String) {
+  try TestUserDefaults.makeIsolated(scope: "concurrency")
 }
 
 private func makeTorrentJSON(
@@ -452,7 +449,7 @@ private func makeTorrentModel(
 struct AppStateConcurrencyAndDeltaResyncTests {
 
   @Test("Profile switch cancels pollingTask, syncs client before polling, and drops late replies")
-  func profileSwitchPollingRaceAndLateResponse() async {
+  func profileSwitchPollingRaceAndLateResponse() async throws {
     let torrentA = makeTorrentJSON(id: 1, name: "ServerA.ISO", hashString: "hash-a")
     let torrentB = makeTorrentJSON(id: 9, name: "ServerB.ISO", hashString: "hash-b")
     let transport = ConcurrencyMockTransport(
@@ -474,11 +471,13 @@ struct AppStateConcurrencyAndDeltaResyncTests {
 
     let profileA = ServerProfile(name: "Server A", host: "server-a.local", port: 9091)
     let profileB = ServerProfile(name: "Server B", host: "server-b.local", port: 9092)
+    let (defaults, suiteName) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [profileA, profileB],
       selectedProfileID: profileA.id,
       transport: transport,
-      userDefaults: makeConcurrencyDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
     defer { state.stopPolling() }
@@ -513,7 +512,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
   }
 
   @Test("Active updateProfile endpoint edit clears stale UI state and discards in-flight details")
-  func activeProfileEndpointEditClearsState() async {
+  func activeProfileEndpointEditClearsState() async throws {
     let t1 = makeTorrentJSON(id: 1, name: "OldServer.ISO", hashString: "hash-old")
     let transport = ConcurrencyMockTransport(
       datasetsByHost: [
@@ -531,11 +530,13 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     )
 
     let profile = ServerProfile(name: "Primary", host: "old.local", port: 9091)
+    let (defaults, suiteName) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [profile],
       selectedProfileID: profile.id,
       transport: transport,
-      userDefaults: makeConcurrencyDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
 
@@ -610,11 +611,13 @@ struct AppStateConcurrencyAndDeltaResyncTests {
 
     let profileA = ServerProfile(name: "A", host: "host-a.local", port: 9091)
     let profileB = ServerProfile(name: "B", host: "host-b.local", port: 9092)
+    let (defaults, suiteName) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [profileA, profileB],
       selectedProfileID: profileA.id,
       transport: transport,
-      userDefaults: makeConcurrencyDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
     state.ptSafeModeEnabled = false
@@ -728,7 +731,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
   }
 
   @Test("Silent HTTP 409 rotation forces immediate full torrent-get, session-get, and PT Safe Mode")
-  func silent409SessionRotationForcesFullResyncAndPTSafeMode() async {
+  func silent409SessionRotationForcesFullResyncAndPTSafeMode() async throws {
     let t1 = makeTorrentJSON(id: 1, name: "Alpha", hashString: "hash-alpha")
     let t2 = makeTorrentJSON(id: 2, name: "Beta", hashString: "hash-beta")
     let transport = ConcurrencyMockTransport(
@@ -741,10 +744,12 @@ struct AppStateConcurrencyAndDeltaResyncTests {
         )
       ]
     )
+    let (defaults, suiteName) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [.defaultLocal],
       transport: transport,
-      userDefaults: makeConcurrencyDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
 
@@ -790,7 +795,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
 
   @Test(
     "Delta staleness (>45s), didBecomeActive, didWake, count mismatch, and hash mismatch resync")
-  func deltaStalenessLifecycleAndMismatchResync() async {
+  func deltaStalenessLifecycleAndMismatchResync() async throws {
     let clock = ControlledClock()
     let t1 = makeTorrentJSON(id: 1, name: "Alpha", hashString: "hash-alpha")
     let t2 = makeTorrentJSON(id: 2, name: "Beta", hashString: "hash-beta")
@@ -803,10 +808,12 @@ struct AppStateConcurrencyAndDeltaResyncTests {
         )
       ]
     )
+    let (defaults, suiteName) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [.defaultLocal],
       transport: transport,
-      userDefaults: makeConcurrencyDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false,
       nowProvider: { clock.now() }
     )
@@ -893,7 +900,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
   }
 
   @Test("Task and URLError cancellations never disconnect, increment backoff, or fire alerts")
-  func cancellationDoesNotDisconnectOrNotify() async {
+  func cancellationDoesNotDisconnectOrNotify() async throws {
     let deliverer = RecordingNotificationDeliverer()
     let t1 = makeTorrentJSON(id: 1, name: "Alpha", hashString: "hash-alpha")
     let transport = ConcurrencyMockTransport(
@@ -914,10 +921,12 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     }
     transport.setSimulatedError(nil, forKey: "session-get")
 
+    let (defaults, suiteName) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [.defaultLocal],
       transport: transport,
-      userDefaults: makeConcurrencyDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false,
       notificationDeliverer: deliverer
     )
@@ -971,7 +980,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
   }
 
   @Test("Overlapping refresh cannot resurrect deleted torrents or lose sticky forced resync")
-  func overlappingRefreshCannotResurrectDeletedTorrents() async {
+  func overlappingRefreshCannotResurrectDeletedTorrents() async throws {
     let t1 = makeTorrentJSON(id: 1, name: "Keep", hashString: "hash-1")
     let t2 = makeTorrentJSON(id: 2, name: "DeleteMe", hashString: "hash-2")
     let transport = ConcurrencyMockTransport(
@@ -983,10 +992,12 @@ struct AppStateConcurrencyAndDeltaResyncTests {
         )
       ]
     )
+    let (defaults, suiteName) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [.defaultLocal],
       transport: transport,
-      userDefaults: makeConcurrencyDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
 
@@ -1164,7 +1175,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
   }
 
   @Test("Inspector caches reject stale hash swaps and global speeds return 0 while disconnected")
-  func inspectorIdentityCachesAndDisconnectedSpeeds() async {
+  func inspectorIdentityCachesAndDisconnectedSpeeds() async throws {
     let t1 = makeTorrentJSON(
       id: 1,
       name: "Original",
@@ -1188,10 +1199,12 @@ struct AppStateConcurrencyAndDeltaResyncTests {
       ]
     )
 
+    let (defaults, suiteName) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [.defaultLocal],
       transport: transport,
-      userDefaults: makeConcurrencyDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
 
@@ -1275,11 +1288,13 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let profileA = ServerProfile(name: "A", host: "host-a.local", port: 9091)
     let profileB = ServerProfile(name: "B", host: "host-b.local", port: 9092)
     let trashedFiles = LockedURLBox()
+    let (defaults, suiteName) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [profileA, profileB],
       selectedProfileID: profileA.id,
       transport: transport,
-      userDefaults: makeConcurrencyDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false,
       trashFileHandler: { url in
         trashedFiles.append(url)
@@ -1384,7 +1399,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
   }
 
   @Test("Switching to local profile during active polling still checks local daemon status")
-  func localProfileSwitchDuringActivePollingChecksDaemonStatus() async {
+  func localProfileSwitchDuringActivePollingChecksDaemonStatus() async throws {
     let t1 = makeTorrentJSON(id: 1, name: "Alpha", hashString: "hash-a")
     let transport = ConcurrencyMockTransport(
       datasetsByHost: [
@@ -1403,11 +1418,13 @@ struct AppStateConcurrencyAndDeltaResyncTests {
 
     let remoteProfile = ServerProfile(name: "Remote", host: "remote.local", port: 9091)
     let localProfile = ServerProfile.defaultLocal
+    let (defaults, suiteName) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [remoteProfile, localProfile],
       selectedProfileID: remoteProfile.id,
       transport: transport,
-      userDefaults: makeConcurrencyDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false
     )
     defer { state.stopPolling() }
@@ -1426,7 +1443,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
   }
 
   @Test("Committed lifecycle notifications survive refreshGeneration bump during PT enforcement")
-  func committedNotificationsSurviveRefreshGenerationBump() async {
+  func committedNotificationsSurviveRefreshGenerationBump() async throws {
     let deliverer = RecordingNotificationDeliverer()
     let downloading = makeTorrentJSON(
       id: 1,
@@ -1457,10 +1474,12 @@ struct AppStateConcurrencyAndDeltaResyncTests {
       ]
     )
 
+    let (defaults, suiteName) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let state = AppState(
       profiles: [.defaultLocal],
       transport: transport,
-      userDefaults: makeConcurrencyDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false,
       notificationDeliverer: deliverer
     )

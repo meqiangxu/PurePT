@@ -44,7 +44,7 @@ Powered by `transmission-daemon` JSON-RPC for **100% tracker whitelist complianc
 
 ### 💡 Why PurePT?
 
-Private trackers (NexusPHP, Gazelle, UNIT3D) strictly enforce client whitelists and ban modified or unverified BitTorrent engines. Instead of re-implementing a BT engine, **PurePT** is a **zero-dependency, native SwiftUI + Swift 6** frontend for **`transmission-daemon`** over its official JSON-RPC API:
+Private trackers (NexusPHP, Gazelle, UNIT3D) strictly enforce client whitelists and ban modified or unverified BitTorrent engines. Instead of re-implementing a BT engine, **PurePT** is a **native SwiftUI + Swift 6** frontend for **`transmission-daemon`** over its official JSON-RPC API (with **Sparkle 2** as its sole SwiftPM dependency for EdDSA-signed in-app auto-updates):
 
 - **100% Whitelist Safe:** All peer wire traffic and tracker announces come from stock `transmission-daemon` — zero ban risk.
 - **Zero-Blocker Native Performance:** Pure SwiftUI + `@Observable` + `actor` concurrency (~85 MB RAM, instant Dark/Light/Follow System switching, `.monospacedDigit()` telemetry).
@@ -66,11 +66,12 @@ flowchart LR
 | :--- | :--- |
 | 🛡️ **PT Compliance & Safety** | **PT Safe Mode** auto-disables `DHT`, `PEX`, and `LPD` on connect with a live green/amber shield; automatic `passkey` / `authkey` / `token` redaction in UI; live **Port Reachability (`port-test`)** badge & disk **free-space** preflight. |
 | ⏳ **H&R Guardrails** | Tracks per-torrent seeding duration & share ratio with configurable default and per-tracker rules, warning before pausing or removing H&R-protected torrents. |
-| 🚨 **Tracker Error Diagnostics** | High-visibility inline red error banner directly on affected torrent rows (`error != 0` or `errorString`) with one-click **Reannounce (Retry)**. |
+| 🚨 **Tracker Error Diagnostics** | High-visibility inline red error banner directly on affected torrent rows (`error != 0` or `errorString`) with a **Static Tracker Error Dictionary** providing actionable guidance and one-click **Reannounce (Retry)**. |
 | 📊 **Analytics & Sparklines** | Live 60-sample Swift Charts throughput sparklines, **Seeding Statistics** window (`⌘⇧S`) with lifetime/session totals & per-tracker seeding footprint, and a **zero-jitter** Menu Bar speed monitor. |
-| 🗂️ **Power Organization** | Dynamic **Trackers** & **Labels** sidebar auto-grouping, **Cards** vs. **Compact Table** view (`⌘1` / `⌘2`), multi-select batch actions (`⌘A`, `⇧`-click, `⌘`-click), and **Move Data** (`torrent-set-location`). |
+| 🗂️ **Power Organization** | Dynamic **Trackers** & **Labels** sidebar auto-grouping, **Cards** vs. **Compact Table** view (`⌘1` / `⌘2`), multi-select batch actions (`⌘A`, `⇧`-click, `⌘`-click), **Move Data** (`torrent-set-location`), **Tracker Editor**, **Batch Passkey/Domain Replacement**, and **Cross-Seed Directory Matching**. |
 | 🔍 **Rich Inspector** | Collapsible hierarchical **Files** tree with priority & wanted toggles, **Piece Map** completion bar, **Trackers** health cards, and live **Peers** list (`ENC` / `uTP`). |
-| ⚡ **Automation & Polish** | Drag & drop `.torrent` parsing with pre-add file selection & directory presets, optional **Watch Folder** auto-import, native **macOS Notifications**, **Turtle Mode** (`⌘⇧T`), **EN / 简体中文** localization, and **Check for Updates**. |
+| ⚙️ **Daemon & Disk Safety** | **Daemon & Network Preferences** (peer port, encryption, speed schedules, queue & bandwidth caps), **H&R-Safe Seeding Disk Reclaimer**, and **Hardlink & Cross-Seed Deletion Guardrail**. |
+| ⚡ **Automation & Polish** | Drag & drop `.torrent` parsing with pre-add file selection & directory presets, optional **Watch Folder** auto-import, **macOS Shortcuts / App Intents**, native **macOS Notifications**, **Turtle Mode** (`⌘⇧T`), **EN / ES / 简体中文** localization, and **Sparkle 2** EdDSA-signed in-app auto-updates (with GitHub Releases fallback). |
 
 ### 📋 Requirements
 
@@ -130,8 +131,8 @@ open ./PurePT.app
 Tagged releases (`v*`) run `.github/workflows/release.yml` on `macos-15` to lint, test, bundle, optionally sign/notarize, and publish `.dmg`, `.zip`, and `SHA256SUMS.txt` to GitHub Releases:
 
 ```bash
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 Configure these repository secrets to enable Developer ID signing & Apple notarization (omitting them falls back to ad-hoc signing):
@@ -142,13 +143,13 @@ Configure these repository secrets to enable Developer ID signing & Apple notari
 
 Local Apple Silicon (`arm64`) release packaging:
 ```bash
-./Scripts/bundle_app.sh --version 1.2.0 --build 1 --arch arm64 --output dist/PurePT.app
-./Scripts/package_release.sh --app dist/PurePT.app --version 1.2.0 --output-dir dist --notarize
+./Scripts/bundle_app.sh --version 1.3.0 --build 1 --arch arm64 --output dist/PurePT.app
+./Scripts/package_release.sh --app dist/PurePT.app --version 1.3.0 --output-dir dist --notarize
 ```
 
 Manual Homebrew Tap sync (after publishing a release):
 ```bash
-HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 1.2.0 --checksums dist/SHA256SUMS.txt
+HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 1.3.0 --checksums dist/SHA256SUMS.txt
 ```
 
 </details>
@@ -162,18 +163,19 @@ HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 1.2.0 --checks
 为了避免自研或魔改 BT 内核在私有站点被识别为非白名单客户端甚至封号，**PurePT** 选择作为 `transmission-daemon` 官方 **JSON-RPC API** 的纯原生 macOS SwiftUI 前端：
 
 - **100% 过白名单：** 底层完全由原版 `transmission-daemon` 负责做种与汇报，通用于 NexusPHP、Gazelle、UNIT3D 等各大私有站点。
-- **原生轻量体验：** 纯 Swift 6 + SwiftUI + Observation 构建，零第三方依赖，支持 **跟随系统 / 浅色 / 深色模式** 即时切换与等宽数字排版。
+- **原生轻量体验：** 纯 Swift 6 + SwiftUI + Observation 构建，零自定义 BT 内核依赖（仅引入 **Sparkle 2** 用于 EdDSA 签名应用内自动更新），支持 **跟随系统 / 浅色 / 深色模式** 即时切换与等宽数字排版。
 - **本地与远程统一管理：** 支持一键检测/启动本机 Homebrew 守护进程，也可管理多台远程 NAS / Seedbox / Mac mini，密码安全存储于 **macOS 钥匙串（Keychain）**。
 
 ### ✨ 核心特性
 
 - **🛡️ PT 合规保护锁（PT Safe Mode）**：默认开启，连接后自动下发 `session-set` 关闭 `DHT / PEX / LPD`；侧边栏底部实时展示绿色安全盾牌、公网端口连通性检测（`port-test`）及目标磁盘可用空间预检。
 - **⏳ H&R（Hit & Run）防误删保护**：自动统计做种时长与分享率，支持全局及分站 H&R 规则配置，在暂停或删除未达标种子前弹出明确风险提示。
-- **🚨 行内 Tracker 错误强提示**：一旦发生连接数超限、未注册种子等异常，直接在任务行内弹出高可见度红色横幅，支持一键重新汇报（Retry）。
+- **🚨 行内 Tracker 错误强提示与静态错误字典**：一旦发生连接数超限、未注册种子等异常，直接在任务行内弹出高可见度红色横幅，内置常见 PT Tracker 错误字典提供可操作排查建议，并支持一键重新汇报（Retry）。
 - **📊 实时速率折线图与做种统计**：侧边栏、菜单栏与检查器均内嵌 60 采样实时吞吐 Sparkline；独立「做种统计」窗口（`⌘⇧S`）按站点汇总做种体积、上传量与加权分享率；顶部菜单栏采用零抖动固定宽度速率图标。
-- **🗂️ 多维度组织与双视图**：支持按 Tracker 域名与自定义标签（Labels）自动分组，支持 **卡片视图 / 紧凑表格视图**（`⌘1` / `⌘2`）一键切换、多选批量操作以及 **迁移数据目录（Move Data）**。
+- **🗂️ 多维度组织与双视图**：支持按 Tracker 域名与自定义标签（Labels）自动分组，支持 **卡片视图 / 紧凑表格视图**（`⌘1` / `⌘2`）一键切换、多选批量操作、**迁移数据目录（Move Data）**、**Tracker 编辑器**、**批量替换 Passkey/域名** 及 **辅种目录智能匹配（Cross-Seed）**。
+- **⚙️ 守护进程与磁盘安全护栏**：支持 **守护进程与网络偏好设置**（对等端口、加密策略、分时段限速计划、队列与带宽上限）、**H&R 安全的做种空间回收器（Seeding Disk Reclaimer）** 以及 **硬链接与辅种删除防误删护栏**。
 - **🔍 深度检查器**：支持树形折叠文件列表与优先级调节、分块分布图（Piece Map）、自动脱敏（`passkey=REDACTED`）的 Tracker 详情以及实时 Peer 列表。
-- **⚡ 效率与本地化**：支持拖拽 `.torrent` 预选文件、监控目录自动导入、原生 macOS 通知、限速龟速模式（`⌘⇧T`）、**英文 / 简体中文** 双语界面及应用内更新检查。
+- **⚡ 效率与本地化**：支持拖拽 `.torrent` 预选文件、监控目录自动导入、**macOS 快捷指令（Shortcuts / App Intents）**、原生 macOS 通知、限速龟速模式（`⌘⇧T`）、**英文 / 西班牙语 / 简体中文** 三语界面，以及基于 **Sparkle 2** 的 EdDSA 签名应用内自动更新（支持 GitHub Releases 回退）。
 
 ### 📦 安装使用
 

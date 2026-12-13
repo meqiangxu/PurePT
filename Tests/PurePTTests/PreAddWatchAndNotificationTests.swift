@@ -384,19 +384,23 @@ struct PreAddWatchAndNotificationTests {
     #expect(status == .watching(tempDir.standardizedFileURL.path))
 
     // Simulate partial write: create empty .torrent first, then write full bencode shortly after.
+    // Brief settle window asserts non-emission for partial/empty data.
     let delayedFile = tempDir.appendingPathComponent("new-release.torrent")
     try Data().write(to: delayedFile)
     try await Task.sleep(nanoseconds: 60_000_000)
     #expect(discoveredBox.flattened.isEmpty)
 
     try Self.makeSingleFileTorrentData(name: "New.Release.mkv").write(to: delayedFile)
-    try await Task.sleep(nanoseconds: 250_000_000)
+    try await TestAsyncWait.waitUntil(description: "watch folder discovery") {
+      !discoveredBox.flattened.isEmpty
+    }
 
     let firstBatch = discoveredBox.flattened
     #expect(firstBatch.count == 1)
     #expect(firstBatch.first?.lastPathComponent == "new-release.torrent")
 
     // Triggering another scan without changes must not duplicate discovery.
+    // Brief settle window asserts no duplicate emission occurs.
     monitor.triggerManualScanForTesting { urls in discoveredBox.append(urls) }
     try await Task.sleep(nanoseconds: 80_000_000)
     #expect(discoveredBox.flattened.count == 1)

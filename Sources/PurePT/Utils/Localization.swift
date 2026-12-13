@@ -359,9 +359,12 @@ enum BundleResourceLocator: Sendable {
       if let resourceURL = bundle.resourceURL {
         candidateRoots.append(resourceURL.appendingPathComponent(resourceBundleName))
       }
-      candidateRoots.append(bundle.bundleURL.appendingPathComponent(resourceBundleName))
+      let bundlePath = bundle.bundlePath
+      guard !bundlePath.isEmpty else { continue }
+      let bundleURL = URL(fileURLWithPath: bundlePath)
+      candidateRoots.append(bundleURL.appendingPathComponent(resourceBundleName))
       candidateRoots.append(
-        bundle.bundleURL.deletingLastPathComponent().appendingPathComponent(resourceBundleName)
+        bundleURL.deletingLastPathComponent().appendingPathComponent(resourceBundleName)
       )
     }
 

@@ -691,9 +691,13 @@ struct Issue65WindowLifecycleAndHardeningTests {
     )
 
     monitor.triggerManualScanForTesting { urls in discovered.append(urls) }
-    try await Task.sleep(nanoseconds: 150_000_000)
+    try await TestAsyncWait.waitUntil(description: "toctou and post-start discovery") {
+      let names = Set(discovered.all.flatMap { $0 }.map(\.lastPathComponent))
+      return names.contains("toctou.torrent") && names.contains("post-start.torrent")
+    }
 
     // Second manual scan must NOT re-emit toctou.torrent even though its size changed mid-parse.
+    // Brief settle window asserts no duplicate emission occurs.
     monitor.triggerManualScanForTesting { urls in discovered.append(urls) }
     try await Task.sleep(nanoseconds: 120_000_000)
 
@@ -706,7 +710,12 @@ struct Issue65WindowLifecycleAndHardeningTests {
 
     // 3. Status ordering: .watching must appear before .unavailable when folder is deleted.
     try FileManager.default.removeItem(at: watchDir)
-    try await Task.sleep(nanoseconds: 150_000_000)
+    try await TestAsyncWait.waitUntil(description: "watch folder unavailable status") {
+      statuses.all.contains {
+        if case .unavailable = $0 { return true }
+        return false
+      }
+    }
 
     let recordedStatuses = statuses.all
     #expect(recordedStatuses.first == .watching(watchDir.standardizedFileURL.path))

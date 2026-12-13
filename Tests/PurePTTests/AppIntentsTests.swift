@@ -1094,7 +1094,7 @@ struct AppIntentsTests {
   @MainActor
   func applyExternalSessionConfigEnforcesPTSafeMode() async throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile.defaultLocal
     try persistProfiles([profile], selectedID: profile.id, in: defaults)
@@ -1113,8 +1113,9 @@ struct AppIntentsTests {
     let unsafeConfig = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: true)
     appState.applyExternalSessionConfig(unsafeConfig)
 
-    for _ in 0..<40 where appState.sessionConfig?.isPTSafe != true {
-      try await Task.sleep(nanoseconds: 20_000_000)
+    try await TestAsyncWait.waitUntil(description: "PT Safe Mode enforcement") {
+      appState.sessionConfig?.isPTSafe == true
+        && transport.calls.contains { $0.method == "session-set" }
     }
     #expect(appState.sessionConfig?.isPTSafe == true)
     #expect(transport.calls.contains { $0.method == "session-set" })
@@ -1131,7 +1132,7 @@ struct AppIntentsTests {
     disabledState.isOnboardingPresented = false
     disabledState.ptSafeModeEnabled = false
     disabledState.applyExternalSessionConfig(unsafeConfig)
-    try await Task.sleep(nanoseconds: 50_000_000)
+    for _ in 0..<5 { await Task.yield() }
     #expect(disabledTransport.calls.isEmpty)
     #expect(disabledState.sessionConfig == unsafeConfig)
 
@@ -1147,7 +1148,7 @@ struct AppIntentsTests {
     onboardingState.isOnboardingPresented = true
     onboardingState.ptSafeModeEnabled = true
     onboardingState.applyExternalSessionConfig(unsafeConfig)
-    try await Task.sleep(nanoseconds: 50_000_000)
+    for _ in 0..<5 { await Task.yield() }
     #expect(onboardingTransport.calls.isEmpty)
   }
 
@@ -1155,7 +1156,7 @@ struct AppIntentsTests {
   @MainActor
   func liveBridgeGuardsOnboardingAndDeferredHeadlessSession() async throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let firstID = UUID()
     let secondID = UUID()
@@ -1213,7 +1214,7 @@ struct AppIntentsTests {
   @MainActor
   func promoteDeferredAppStateReconcilesPersistedProfile() async throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let firstID = UUID()
     let secondID = UUID()
@@ -1259,11 +1260,8 @@ struct AppIntentsTests {
     #expect(deferredState.selectedProfileID == secondID)
     #expect(deferredState.connectionState == .connecting)
 
-    for _ in 0..<40 {
-      if await deferredState.liveRPCClientForIntents.currentProfile.id == secondID {
-        break
-      }
-      try await Task.sleep(nanoseconds: 10_000_000)
+    try await TestAsyncWait.waitUntil(description: "deferred AppState profile sync") {
+      await deferredState.liveRPCClientForIntents.currentProfile.id == secondID
     }
     let clientProfile = await deferredState.liveRPCClientForIntents.currentProfile
     #expect(clientProfile.id == secondID)
@@ -1274,7 +1272,7 @@ struct AppIntentsTests {
   @MainActor
   func liveAppStateCredentialAndSessionReuse() async throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profileID = UUID()
     let liveProfile = ServerProfile(

@@ -1746,7 +1746,143 @@ struct UpdateCheckerTests {
     #expect(fallbackCalls.requests.count == 1)
   }
 
-  @Test("Sparkle update status captions are localized in en and zh-Hans")
+  @Test("SparkleUpdaterFactory returns nil when unconfigured and constructs updater when valid")
+  @MainActor
+  func sparkleUpdaterFactoryConfigurationGuards() throws {
+    #expect(SparkleUpdaterFactory.makeDefaultIfConfigured(bundle: .main, environment: [:]) == nil)
+
+    let tempRoot = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-sparkle-factory-\(UUID().uuidString)")
+    let appURL = tempRoot.appendingPathComponent("FactoryFixture.app")
+    let contentsURL = appURL.appendingPathComponent("Contents")
+    let frameworksURL = contentsURL.appendingPathComponent("Frameworks/Sparkle.framework")
+    try FileManager.default.createDirectory(at: frameworksURL, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+    func writeInfoPlist(feedURL: String?, publicKey: String?) throws {
+      var dict: [String: Any] = [
+        "CFBundleIdentifier": "com.purept.factoryfixture",
+        "CFBundleShortVersionString": "1.3.0",
+        "CFBundleVersion": "1",
+      ]
+      if let feedURL { dict["SUFeedURL"] = feedURL }
+      if let publicKey { dict["SUPublicEDKey"] = publicKey }
+      let data = try PropertyListSerialization.data(
+        fromPropertyList: dict,
+        format: .xml,
+        options: 0
+      )
+      try data.write(to: contentsURL.appendingPathComponent("Info.plist"))
+    }
+
+    let validKey = Data(repeating: 0x3B, count: 32).base64EncodedString()
+    try writeInfoPlist(
+      feedURL: SparkleUpdateConfiguration.defaultFeedURLString,
+      publicKey: validKey
+    )
+    let validBundle = try #require(Bundle(url: appURL))
+
+    #expect(
+      SparkleUpdaterFactory.makeDefaultIfConfigured(
+        bundle: validBundle,
+        environment: [AppLaunchConfiguration.smokeTestEnvKey: "1"]
+      ) == nil
+    )
+
+    let noKeyAppURL = tempRoot.appendingPathComponent("NoKey.app")
+    try FileManager.default.copyItem(at: appURL, to: noKeyAppURL)
+    let noKeyPlist: [String: Any] = [
+      "CFBundleIdentifier": "com.purept.nokey",
+      "CFBundleShortVersionString": "1.3.0",
+      "CFBundleVersion": "1",
+      "SUFeedURL": SparkleUpdateConfiguration.defaultFeedURLString,
+    ]
+    let noKeyData = try PropertyListSerialization.data(
+      fromPropertyList: noKeyPlist,
+      format: .xml,
+      options: 0
+    )
+    try noKeyData.write(to: noKeyAppURL.appendingPathComponent("Contents/Info.plist"))
+    let noKeyBundle = try #require(Bundle(url: noKeyAppURL))
+    #expect(
+      SparkleUpdaterFactory.makeDefaultIfConfigured(bundle: noKeyBundle, environment: [:]) == nil
+    )
+
+    let httpAppURL = tempRoot.appendingPathComponent("InsecureFeed.app")
+    try FileManager.default.copyItem(at: appURL, to: httpAppURL)
+    let httpPlist: [String: Any] = [
+      "CFBundleIdentifier": "com.purept.http",
+      "CFBundleShortVersionString": "1.3.0",
+      "CFBundleVersion": "1",
+      "SUFeedURL": "http://github.com/meqiangxu/PurePT/appcast.xml",
+      "SUPublicEDKey": validKey,
+    ]
+    let httpData = try PropertyListSerialization.data(
+      fromPropertyList: httpPlist,
+      format: .xml,
+      options: 0
+    )
+    try httpData.write(to: httpAppURL.appendingPathComponent("Contents/Info.plist"))
+    let httpBundle = try #require(Bundle(url: httpAppURL))
+    #expect(
+      SparkleUpdaterFactory.makeDefaultIfConfigured(bundle: httpBundle, environment: [:]) == nil
+    )
+
+    let noFwAppURL = tempRoot.appendingPathComponent("NoFramework.app")
+    try FileManager.default.copyItem(at: appURL, to: noFwAppURL)
+    try FileManager.default.removeItem(
+      at: noFwAppURL.appendingPathComponent("Contents/Frameworks/Sparkle.framework")
+    )
+    let noFwBundle = try #require(Bundle(url: noFwAppURL))
+    #expect(
+      SparkleUpdaterFactory.makeDefaultIfConfigured(bundle: noFwBundle, environment: [:]) == nil
+    )
+
+    let result = SparkleUpdaterFactory.makeDefaultIfConfigured(
+      bundle: validBundle,
+      environment: [:]
+    )
+    #if canImport(Sparkle)
+      let updater = try #require(result as? SparkleInAppUpdater)
+      #expect(!updater.isActive)
+      #expect(!updater.canCheckForUpdates)
+    #else
+      #expect(result == nil)
+    #endif
+  }
+
+  #if canImport(Sparkle)
+    @Test("SparkleInAppUpdater guards inactive checks and fails gracefully outside app bundle")
+    @MainActor
+    func sparkleInAppUpdaterInactiveAndIdempotentStartGuards() throws {
+      let feedURL = try #require(URL(string: SparkleUpdateConfiguration.defaultFeedURLString))
+      let validKey = Data(repeating: 0x4C, count: 32).base64EncodedString()
+      let config = SparkleUpdateConfiguration(feedURL: feedURL, publicEDKey: validKey)
+      let updater = SparkleInAppUpdater(configuration: config)
+
+      #expect(!updater.isActive)
+      #expect(!updater.canCheckForUpdates)
+
+      updater.checkForUpdates()
+      updater.checkForUpdatesInBackground()
+      #expect(!updater.isActive)
+
+      var stateChangeCount = 0
+      updater.onStateChange = { stateChangeCount += 1 }
+
+      let firstStart = updater.startIfNeeded()
+      #expect(!firstStart)
+      #expect(!updater.isActive)
+      #expect(!updater.canCheckForUpdates)
+      #expect(stateChangeCount == 1)
+
+      let secondStart = updater.startIfNeeded()
+      #expect(!secondStart)
+      #expect(stateChangeCount == 1)
+    }
+  #endif
+
+  @Test("Sparkle update status captions are localized in en, es, and zh-Hans")
   func sparkleStatusCaptionsLocalization() {
     let sparkleEn = "Automatic in-app updates with EdDSA signature verification are enabled."
     let fallbackEn = "Uses GitHub Releases in browser when signed in-app updates are unavailable."
@@ -1754,6 +1890,16 @@ struct UpdateCheckerTests {
     L10n.withLanguageMode(.english) {
       #expect(L10n.string(sparkleEn) == sparkleEn)
       #expect(L10n.string(fallbackEn) == fallbackEn)
+    }
+    L10n.withLanguageMode(.spanish) {
+      let sparkleEs =
+        "Las actualizaciones automáticas en la app con verificación de firma EdDSA "
+        + "están activadas."
+      let fallbackEs =
+        "Usa GitHub Releases en el navegador cuando las actualizaciones firmadas en la app "
+        + "no están disponibles."
+      #expect(L10n.string(sparkleEn) == sparkleEs)
+      #expect(L10n.string(fallbackEn) == fallbackEs)
     }
     L10n.withLanguageMode(.simplifiedChinese) {
       #expect(L10n.string(sparkleEn) == "已启用带 EdDSA 签名验证的应用内自动更新。")
