@@ -553,7 +553,9 @@ struct AppStateGroupingAndBatchTests {
     transport.resetCalls()
     state.hitAndRunPolicy.confirmBeforePausingProtected = true
     await state.pauseTorrents([t10, t20, t30])
-    #expect(state.pendingPauseConfirmation == .batch(torrents: [t10, t20], protectedCount: 1))
+    let pendingPause = try #require(state.pendingPauseConfirmation)
+    #expect(pendingPause == .batch(torrentIDs: [10, 20]))
+    #expect(state.resolvePauseConfirmation(pendingPause).protectedTargets.map(\.id) == [10])
     #expect(transport.calls.filter { $0.method == "torrent-stop" }.isEmpty)
 
     // Pausing non-protected subset stops only t20
@@ -584,8 +586,10 @@ struct AppStateGroupingAndBatchTests {
     // Batch removal with confirmBeforeDelete off still warns when any torrent is H&R protected
     state.confirmBeforeDelete = false
     state.requestRemoveTorrents([t10, t20])
-    #expect(state.pendingRemoval?.torrents.map(\.id) == [10, 20])
-    #expect(state.pendingRemoval?.isBatch == true)
+    let pendingRemoval = try #require(state.pendingRemoval)
+    #expect(pendingRemoval.torrentIDs == [10, 20])
+    #expect(state.liveTorrents(for: pendingRemoval).map(\.id) == [10, 20])
+    #expect(pendingRemoval.isBatch == true)
     state.pendingRemoval = nil
 
     // Direct batch removal sends delete-local-data and clears removed IDs from selection

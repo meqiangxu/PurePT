@@ -402,7 +402,8 @@ struct AppStateHitAndRunTests {
     // Confirmation mode: id=1 is running & protected, id=3 is ALREADY paused & protected -> count 1
     state.hitAndRunPolicy.confirmBeforePausingProtected = true
     await state.pauseAllTorrents()
-    #expect(state.pendingPauseConfirmation == .all(protectedCount: 1))
+    #expect(state.pendingPauseConfirmation == .all)
+    #expect(state.resolvePauseConfirmation(.all).protectedTargets.count == 1)
     #expect(transport.calls.filter { $0.method == "torrent-stop" }.count == stopCountAfterDefault)
 
     // pauseNonProtectedTorrents stops running non-protected ids [2, 4], skipping running id=1

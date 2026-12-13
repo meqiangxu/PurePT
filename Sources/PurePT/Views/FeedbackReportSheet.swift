@@ -4,12 +4,15 @@ struct FeedbackReportSheet: View {
   @Environment(AppState.self) private var appState
   @Environment(\.dismiss) private var dismiss
 
+  let initialKind: FeedbackReportKind
+
   @State private var selectedKind: FeedbackReportKind
   @State private var includeDiagnosticsInFeatureRequest: Bool = false
   @State private var didCopyDiagnostics: Bool = false
   @State private var errorMessage: String?
 
   init(initialKind: FeedbackReportKind = .bugReport) {
+    self.initialKind = initialKind
     _selectedKind = State(initialValue: initialKind)
   }
 
@@ -95,6 +98,11 @@ struct FeedbackReportSheet: View {
     }
     .padding(20)
     .frame(width: 540)
+    .onChange(of: initialKind) { _, newKind in
+      selectedKind = newKind
+      didCopyDiagnostics = false
+      errorMessage = nil
+    }
     .onChange(of: selectedKind) { _, _ in
       errorMessage = nil
     }

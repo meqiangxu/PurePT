@@ -41,7 +41,6 @@ struct ContentView: View {
   @Environment(\.openWindow) private var openWindow
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var isDropTargeted = false
-  @State private var deleteLocalDataOnConfirm = false
   @State private var hostWindow: NSWindow?
   @State private var keyMonitor: Any?
 
@@ -264,7 +263,12 @@ struct ContentView: View {
         .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
-    .sheet(isPresented: $state.isLabelEditorPresented) {
+    .sheet(
+      isPresented: $state.isLabelEditorPresented,
+      onDismiss: {
+        appState.labelEditorTargetIDs = []
+      }
+    ) {
       LabelAssignmentSheet()
         .environment(appState)
         .environment(\.locale, appState.languageMode.effectiveLocale)
@@ -294,59 +298,55 @@ struct ContentView: View {
     }
     .sheet(item: $state.feedbackSheetKind) { kind in
       FeedbackReportSheet(initialKind: kind)
+        .id(kind)
         .environment(appState)
         .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(item: $state.pendingRemoval) { request in
       RemoveTorrentConfirmationSheet(
-        torrents: request.torrents,
-        evaluationProvider: { torrent in
-          appState.hitAndRunEvaluation(for: torrent)
-        },
-        deleteLocalData: $deleteLocalDataOnConfirm,
+        request: request,
         onCancel: {
-          deleteLocalDataOnConfirm = false
           appState.pendingRemoval = nil
         },
         onConfirm: { deleteFiles in
-          deleteLocalDataOnConfirm = false
+          let liveTargets = appState.liveTorrents(for: request)
           appState.pendingRemoval = nil
-          Task { await appState.removeTorrents(request.torrents, deleteLocalData: deleteFiles) }
+          guard !liveTargets.isEmpty else { return }
+          Task { await appState.removeTorrents(liveTargets, deleteLocalData: deleteFiles) }
         }
       )
+      .id(request.id)
+      .environment(appState)
       .environment(\.locale, appState.languageMode.effectiveLocale)
       .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(item: $state.pendingPauseConfirmation) { pending in
       PauseHitAndRunConfirmationSheet(
         pending: pending,
-        evaluationProvider: { torrent in
-          appState.hitAndRunEvaluation(for: torrent)
-        },
         onCancel: {
           appState.pendingPauseConfirmation = nil
         },
         onPauseAnyway: {
+          let liveTargets = appState.resolvePauseConfirmation(pending).runningTargets
           appState.pendingPauseConfirmation = nil
           switch pending {
-          case .single(let torrent):
+          case .single, .batch:
+            guard !liveTargets.isEmpty else { return }
             Task {
-              await appState.toggleStartPause(for: torrent, bypassHitAndRunConfirmation: true)
-            }
-          case .batch(let torrents, _):
-            Task {
-              await appState.pauseTorrents(torrents, bypassHitAndRunConfirmation: true)
+              await appState.pauseTorrents(liveTargets, bypassHitAndRunConfirmation: true)
             }
           case .all:
             Task { await appState.pauseAllTorrents(bypassHitAndRunConfirmation: true) }
           }
         },
         onPauseNonProtectedOnly: {
+          let liveTargets = appState.resolvePauseConfirmation(pending).runningTargets
           appState.pendingPauseConfirmation = nil
           switch pending {
-          case .batch(let torrents, _):
-            Task { await appState.pauseNonProtectedTorrents(from: torrents) }
+          case .batch:
+            guard !liveTargets.isEmpty else { return }
+            Task { await appState.pauseNonProtectedTorrents(from: liveTargets) }
           case .all:
             Task { await appState.pauseNonProtectedTorrents() }
           case .single:
@@ -354,6 +354,7 @@ struct ContentView: View {
           }
         }
       )
+      .environment(appState)
       .environment(\.locale, appState.languageMode.effectiveLocale)
       .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
@@ -613,11 +614,17 @@ private struct MainWindowAccessor: NSViewRepresentable {
 }
 
 private struct RemoveTorrentConfirmationSheet: View {
-  let torrents: [Torrent]
-  let evaluationProvider: (Torrent) -> HitAndRunEvaluation
-  @Binding var deleteLocalData: Bool
+  @Environment(AppState.self) private var appState
+
+  let request: PendingRemovalRequest
   let onCancel: () -> Void
   let onConfirm: (Bool) -> Void
+
+  @State private var deleteLocalData: Bool = false
+
+  private var torrents: [Torrent] {
+    appState.liveTorrents(for: request)
+  }
 
   private var isBatch: Bool {
     torrents.count > 1
@@ -628,7 +635,7 @@ private struct RemoveTorrentConfirmationSheet: View {
   }
 
   private var evaluations: [(torrent: Torrent, evaluation: HitAndRunEvaluation)] {
-    torrents.map { ($0, evaluationProvider($0)) }
+    torrents.map { ($0, appState.hitAndRunEvaluation(for: $0)) }
   }
 
   private var protectedEvaluations: [(torrent: Torrent, evaluation: HitAndRunEvaluation)] {
@@ -715,7 +722,7 @@ private struct RemoveTorrentConfirmationSheet: View {
         Spacer()
         Button("Cancel", role: .cancel, action: onCancel)
           .keyboardShortcut(.cancelAction)
-        if requiresRemovalWarning {
+        if requiresRemovalWarning || deleteLocalData {
           removeActionButton
         } else {
           removeActionButton
@@ -744,6 +751,7 @@ private struct RemoveTorrentConfirmationSheet: View {
     }
     .buttonStyle(.borderedProminent)
     .tint(removeButtonTint)
+    .disabled(torrents.isEmpty)
   }
 
   private var removeButtonTint: Color {
@@ -813,7 +821,7 @@ private struct RemoveTorrentConfirmationSheet: View {
           L10n.format(
             "Seeded %@ · Ratio %@ · %@",
             Formatters.hoursDuration(first.torrent.secondsSeeding),
-            Formatters.ratio(first.torrent.uploadRatio),
+            first.evaluation.formattedCurrentRatio,
             first.evaluation.ruleSourceLabel
           )
         )
@@ -843,33 +851,35 @@ private struct RemoveTorrentConfirmationSheet: View {
 }
 
 private struct PauseHitAndRunConfirmationSheet: View {
+  @Environment(AppState.self) private var appState
+
   let pending: PendingPauseConfirmation
-  let evaluationProvider: (Torrent) -> HitAndRunEvaluation
   let onCancel: () -> Void
   let onPauseAnyway: () -> Void
   let onPauseNonProtectedOnly: () -> Void
 
-  private var showsPauseNonProtectedButton: Bool {
+  private func showsPauseNonProtectedButton(for resolved: ResolvedPauseConfirmation) -> Bool {
     switch pending {
-    case .all:
-      return true
-    case .batch(let torrents, let protectedCount):
-      return torrents.count > protectedCount
     case .single:
       return false
+    case .batch, .all:
+      return !resolved.nonProtectedTargets.isEmpty
     }
   }
 
   var body: some View {
+    let resolved = appState.resolvePauseConfirmation(pending)
+    let hasProtected = !resolved.protectedTargets.isEmpty
+
     VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 10) {
         Image(systemName: "pause.circle.fill")
           .font(.system(size: 28))
-          .foregroundStyle(.orange)
+          .foregroundStyle(hasProtected ? Color.orange : Color.accentColor)
         VStack(alignment: .leading, spacing: 2) {
-          Text(title)
+          Text(title(for: resolved))
             .font(.headline)
-          Text(subtitle)
+          Text(subtitle(for: resolved))
             .font(.caption)
             .foregroundStyle(.secondary)
             .lineLimit(2)
@@ -878,23 +888,32 @@ private struct PauseHitAndRunConfirmationSheet: View {
 
       VStack(alignment: .leading, spacing: 5) {
         HStack(spacing: 6) {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .foregroundStyle(.orange)
-          Text("H&R Guardrail Active")
-            .font(.callout.weight(.semibold))
-            .foregroundStyle(.orange)
+          Image(
+            systemName: hasProtected
+              ? "exclamationmark.triangle.fill" : "checkmark.shield.fill"
+          )
+          .foregroundStyle(hasProtected ? .orange : .green)
+          Text(
+            hasProtected
+              ? L10n.string("H&R Guardrail Active") : L10n.string("H&R Requirements Satisfied")
+          )
+          .font(.callout.weight(.semibold))
+          .foregroundStyle(hasProtected ? .orange : .green)
         }
-        Text(detailMessage)
+        Text(detailMessage(for: resolved))
           .font(.caption)
           .foregroundStyle(.primary)
           .fixedSize(horizontal: false, vertical: true)
       }
       .padding(10)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(RoundedRectangle(cornerRadius: 9).fill(Color.orange.opacity(0.12)))
+      .background(
+        RoundedRectangle(cornerRadius: 9)
+          .fill((hasProtected ? Color.orange : Color.green).opacity(0.12))
+      )
       .overlay(
         RoundedRectangle(cornerRadius: 9)
-          .strokeBorder(Color.orange.opacity(0.38), lineWidth: 0.9)
+          .strokeBorder((hasProtected ? Color.orange : Color.green).opacity(0.38), lineWidth: 0.9)
       )
 
       HStack(spacing: 8) {
@@ -902,68 +921,78 @@ private struct PauseHitAndRunConfirmationSheet: View {
         Button("Cancel", role: .cancel, action: onCancel)
           .keyboardShortcut(.cancelAction)
 
-        if showsPauseNonProtectedButton {
+        if showsPauseNonProtectedButton(for: resolved) {
           Button("Pause Non-H&R Only", action: onPauseNonProtectedOnly)
             .buttonStyle(.bordered)
         }
 
         Button(confirmButtonTitle, action: onPauseAnyway)
           .buttonStyle(.borderedProminent)
-          .tint(.orange)
+          .tint(hasProtected ? .orange : .accentColor)
           .keyboardShortcut(.defaultAction)
+          .disabled(resolved.runningTargets.isEmpty)
       }
     }
     .padding(20)
     .frame(width: 440)
   }
 
-  private var title: String {
+  private func title(for resolved: ResolvedPauseConfirmation) -> String {
     switch pending {
     case .single:
       return L10n.string("Pause H&R-Protected Torrent?")
-    case .batch(let torrents, _):
-      return L10n.format("Pause %lld Selected Torrents?", torrents.count)
+    case .batch:
+      return L10n.format("Pause %lld Selected Torrents?", resolved.runningTargets.count)
     case .all:
       return L10n.string("Pause All Torrents?")
     }
   }
 
-  private var subtitle: String {
+  private func subtitle(for resolved: ResolvedPauseConfirmation) -> String {
+    let protectedCount = resolved.protectedTargets.count
+    if protectedCount == 0 {
+      return L10n.string("All targeted torrents have now satisfied H&R requirements.")
+    }
     switch pending {
-    case .single(let torrent):
-      return torrent.name
-    case .batch(_, let protectedCount):
+    case .single:
+      return resolved.runningTargets.first?.name ?? ""
+    case .batch, .all:
       let key =
         protectedCount == 1
         ? "%lld active H&R-protected torrent will stop accumulating seeding time."
         : "%lld active H&R-protected torrents will stop accumulating seeding time."
       return L10n.format(key, protectedCount)
-    case .all(let count):
-      let key =
-        count == 1
-        ? "%lld active H&R-protected torrent will stop accumulating seeding time."
-        : "%lld active H&R-protected torrents will stop accumulating seeding time."
-      return L10n.format(key, count)
     }
   }
 
-  private var detailMessage: String {
-    switch pending {
-    case .single(let torrent):
-      let eval = evaluationProvider(torrent)
-      return L10n.format(
-        "Pausing stops seeding time accrual. %@",
-        eval.detailedRemainingDescription
+  private func detailMessage(for resolved: ResolvedPauseConfirmation) -> String {
+    let protectedCount = resolved.protectedTargets.count
+    if protectedCount == 0 {
+      return L10n.string(
+        "All targeted running torrents now satisfy configured H&R requirements and can be paused "
+          + "safely."
       )
-    case .batch(let torrents, let protectedCount):
-      if torrents.count > protectedCount {
+    }
+    switch pending {
+    case .single:
+      if let target = resolved.runningTargets.first {
+        let eval = appState.hitAndRunEvaluation(for: target)
+        return L10n.format(
+          "Pausing stops seeding time accrual. %@",
+          eval.detailedRemainingDescription
+        )
+      }
+      return ""
+    case .batch:
+      let totalCount = resolved.runningTargets.count
+      if !resolved.nonProtectedTargets.isEmpty {
         let key =
           protectedCount == 1
           ? "%lld of %lld selected running torrent has not yet met configured H&R requirements. "
             + "You can pause only non-H&R torrents to keep required seeds active."
           : "%lld of %lld selected running torrents have not yet met configured H&R requirements. "
             + "You can pause only non-H&R torrents to keep required seeds active."
-        return L10n.format(key, protectedCount, torrents.count)
+        return L10n.format(key, protectedCount, totalCount)
       }
       let key =
         protectedCount == 1
@@ -972,14 +1001,23 @@ private struct PauseHitAndRunConfirmationSheet: View {
         : "%lld selected running torrents have not yet met configured H&R requirements. Pausing "
           + "will stop seeding time accrual."
       return L10n.format(key, protectedCount)
-    case .all(let count):
+    case .all:
+      if !resolved.nonProtectedTargets.isEmpty {
+        let key =
+          protectedCount == 1
+          ? "%lld running torrent has not yet met configured H&R requirements. You can pause "
+            + "only non-H&R torrents to keep required seeds active."
+          : "%lld running torrents have not yet met configured H&R requirements. You can pause "
+            + "only non-H&R torrents to keep required seeds active."
+        return L10n.format(key, protectedCount)
+      }
       let key =
-        count == 1
-        ? "%lld running torrent has not yet met configured H&R requirements. You can pause only "
-          + "non-H&R torrents to keep required seeds active."
-        : "%lld running torrents have not yet met configured H&R requirements. You can pause only "
-          + "non-H&R torrents to keep required seeds active."
-      return L10n.format(key, count)
+        protectedCount == 1
+        ? "%lld running torrent has not yet met configured H&R requirements. Pausing will stop "
+          + "seeding time accrual."
+        : "%lld running torrents have not yet met configured H&R requirements. Pausing will stop "
+          + "seeding time accrual."
+      return L10n.format(key, protectedCount)
     }
   }
 

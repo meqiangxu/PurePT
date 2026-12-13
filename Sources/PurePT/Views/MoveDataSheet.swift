@@ -1,6 +1,35 @@
 import AppKit
 import SwiftUI
 
+enum MoveDataPolicy: Sendable {
+  static func normalizedPath(_ raw: String) -> String {
+    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    while trimmed.count > 1 && trimmed.hasSuffix("/") {
+      trimmed.removeLast()
+    }
+    return trimmed
+  }
+
+  static func isUnchangedDestination(
+    _ destinationPath: String,
+    currentDownloadDirs: [String]
+  ) -> Bool {
+    let normalizedDestination = normalizedPath(destinationPath)
+    guard !currentDownloadDirs.isEmpty, !normalizedDestination.isEmpty else {
+      return false
+    }
+    return currentDownloadDirs.allSatisfy { normalizedPath($0) == normalizedDestination }
+  }
+
+  static func canSubmit(destinationPath: String, currentDownloadDirs: [String]) -> Bool {
+    let normalizedDestination = normalizedPath(destinationPath)
+    guard !currentDownloadDirs.isEmpty, !normalizedDestination.isEmpty else {
+      return false
+    }
+    return !isUnchangedDestination(destinationPath, currentDownloadDirs: currentDownloadDirs)
+  }
+}
+
 struct MoveDataSheet: View {
   private enum FreeSpaceProbeState: Equatable {
     case idle
@@ -283,6 +312,15 @@ struct MoveDataSheet: View {
         }
       }
 
+      if MoveDataPolicy.isUnchangedDestination(
+        destinationPath,
+        currentDownloadDirs: targets.map(\.downloadDir)
+      ) {
+        Text("Choose a different directory from the current location.")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+      }
+
       let presets = appState.downloadDirPresetsForActiveServer
       if !presets.isEmpty {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -325,7 +363,10 @@ struct MoveDataSheet: View {
   }
 
   private var canSubmit: Bool {
-    !targets.isEmpty && !destinationPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    MoveDataPolicy.canSubmit(
+      destinationPath: destinationPath,
+      currentDownloadDirs: targets.map(\.downloadDir)
+    )
   }
 
   private var effectiveQueryPath: String {

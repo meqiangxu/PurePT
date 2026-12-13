@@ -815,9 +815,16 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
   }
 
   private static func extractTrackerHosts(from trackerStats: [TrackerStat]) -> [String] {
+    let sortedStats = trackerStats.enumerated().sorted { lhs, rhs in
+      if lhs.element.tier != rhs.element.tier {
+        return lhs.element.tier < rhs.element.tier
+      }
+      return lhs.offset < rhs.offset
+    }.map(\.element)
+
     var seen = Set<String>()
     var hosts: [String] = []
-    for stat in trackerStats {
+    for stat in sortedStats {
       let fromAnnounce = TrackerHitAndRunOverride.normalizeHost(stat.announce)
       let candidate =
         !fromAnnounce.isEmpty ? fromAnnounce : TrackerHitAndRunOverride.normalizeHost(stat.host)

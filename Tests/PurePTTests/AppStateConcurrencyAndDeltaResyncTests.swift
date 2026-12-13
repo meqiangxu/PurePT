@@ -547,8 +547,8 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     #expect(state.selectedTorrentPieceMap != nil)
 
     if let torrent = state.torrent(withID: 1) {
-      state.pendingRemoval = PendingRemovalRequest(torrents: [torrent])
-      state.pendingPauseConfirmation = .single(torrent)
+      state.pendingRemoval = PendingRemovalRequest(torrentIDs: [torrent.id])
+      state.pendingPauseConfirmation = .single(torrentID: torrent.id)
       state.openLabelEditor(for: [torrent])
       state.openMoveDataSheet(for: [torrent])
     }
