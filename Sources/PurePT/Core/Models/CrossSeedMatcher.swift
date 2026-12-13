@@ -30,7 +30,6 @@ enum CrossSeedMatcher: Sendable {
     let hasIncomingHost = incomingHost.map { !$0.isEmpty } ?? false
 
     var matched: [(candidate: CrossSeedCandidate, normalizedDir: String)] = []
-    matched.reserveCapacity(existingTorrents.count)
 
     for torrent in existingTorrents {
       guard torrent.totalSize == metadata.totalSize,

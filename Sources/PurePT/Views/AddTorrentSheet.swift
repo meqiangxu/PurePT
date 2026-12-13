@@ -100,10 +100,14 @@ struct AddTorrentSheet: View {
   @State private var freeSpaceState: FreeSpaceProbeState = .idle
   @State private var hasCompletedInitialSpaceProbe: Bool = false
   @State private var selectedCrossSeedCandidateIndex: Int = 0
+  @State private var cachedCrossSeedCandidates: [CrossSeedCandidate] = []
 
-  private var crossSeedCandidates: [CrossSeedCandidate] {
-    guard mode == .torrentFile, let meta = parsedMetadata else { return [] }
-    return CrossSeedMatcher.findCandidates(for: meta, in: appState.torrents)
+  private func rebuildCrossSeedCandidatesCache() {
+    guard mode == .torrentFile, let meta = parsedMetadata else {
+      cachedCrossSeedCandidates = []
+      return
+    }
+    cachedCrossSeedCandidates = CrossSeedMatcher.findCandidates(for: meta, in: appState.torrents)
   }
 
   var body: some View {
@@ -134,8 +138,8 @@ struct AddTorrentSheet: View {
       // Source content
       if mode == .torrentFile {
         torrentFileSection
-        if !crossSeedCandidates.isEmpty {
-          crossSeedMatchBanner
+        if !cachedCrossSeedCandidates.isEmpty {
+          crossSeedMatchBanner(candidates: cachedCrossSeedCandidates)
         }
       } else {
         magnetSection
@@ -256,7 +260,14 @@ struct AddTorrentSheet: View {
         mode = .magnetOrURL
         magnetInput = newMagnet
         errorMessage = nil
+        rebuildCrossSeedCandidatesCache()
       }
+    }
+    .onChange(of: mode) { _, _ in
+      rebuildCrossSeedCandidatesCache()
+    }
+    .onChange(of: appState.torrents) { _, _ in
+      rebuildCrossSeedCandidatesCache()
     }
     .onChange(of: fileTreeNodes) { _, _ in
       rebuildTreeStructureCache()
@@ -981,8 +992,7 @@ struct AddTorrentSheet: View {
   }
 
   @ViewBuilder
-  private var crossSeedMatchBanner: some View {
-    let candidates = crossSeedCandidates
+  private func crossSeedMatchBanner(candidates: [CrossSeedCandidate]) -> some View {
     if !candidates.isEmpty {
       let safeIndex = min(max(0, selectedCrossSeedCandidateIndex), candidates.count - 1)
       let candidate = candidates[safeIndex]
@@ -1115,6 +1125,7 @@ struct AddTorrentSheet: View {
     } else if let pendingMagnet = appState.pendingMagnetURL, !pendingMagnet.isEmpty {
       mode = .magnetOrURL
       magnetInput = pendingMagnet
+      rebuildCrossSeedCandidatesCache()
     } else if let clipboard = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(
       in: .whitespacesAndNewlines),
       clipboard.lowercased().hasPrefix("magnet:?")
@@ -1176,6 +1187,7 @@ struct AddTorrentSheet: View {
         isFileListExpanded = bundle.metadata.files.count > 1
         isParsingTorrentFile = false
         rebuildTreeStructureCache()
+        rebuildCrossSeedCandidatesCache()
       } catch {
         guard !Task.isCancelled, generation == torrentParseGeneration else { return }
         parsedMetadata = nil
@@ -1189,6 +1201,7 @@ struct AddTorrentSheet: View {
         isFileListExpanded = false
         isParsingTorrentFile = false
         rebuildTreeStructureCache()
+        rebuildCrossSeedCandidatesCache()
         errorMessage = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       }
     }

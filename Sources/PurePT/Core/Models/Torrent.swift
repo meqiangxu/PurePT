@@ -766,10 +766,11 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
       return L10n.format("Tracker announce failed (%@)", failingTracker.displayHost)
     }
     if error != 0 {
-      if let failingTracker = trackerStats.first(where: {
-        !$0.lastAnnounceSucceeded && !$0.redactedLastAnnounceResult.isEmpty
-      }) {
-        return failingTracker.redactedLastAnnounceResult
+      for tracker in trackerStats where !tracker.lastAnnounceSucceeded {
+        let message = tracker.redactedLastAnnounceResult
+        if !message.isEmpty {
+          return message
+        }
       }
       return L10n.format("%@ (code %lld)", errorCategoryLabel, error)
     }

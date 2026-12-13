@@ -429,6 +429,7 @@ final class TorrentRowSelectionState {
 final class TorrentSelectionObservationStore {
   private var states: [Int: TorrentRowSelectionState] = [:]
   private var selectedIDs: Set<Int> = []
+  internal private(set) var pruneMutationCountForTesting: Int = 0
 
   func state(for torrentID: Int) -> TorrentRowSelectionState {
     if let existing = states[torrentID] {
@@ -447,10 +448,47 @@ final class TorrentSelectionObservationStore {
     }
   }
 
+  func prune(removedIDs: [Int]) {
+    guard !removedIDs.isEmpty else { return }
+    var mutated = false
+    for id in removedIDs {
+      if selectedIDs.remove(id) != nil {
+        mutated = true
+      }
+      if states.removeValue(forKey: id) != nil {
+        mutated = true
+      }
+    }
+    if mutated {
+      pruneMutationCountForTesting += 1
+    }
+  }
+
+  func prune(retaining isValid: (Int) -> Bool) {
+    var mutated = false
+    if !selectedIDs.isEmpty {
+      let staleSelected = selectedIDs.filter { !isValid($0) }
+      if !staleSelected.isEmpty {
+        selectedIDs.subtract(staleSelected)
+        mutated = true
+      }
+    }
+    if !states.isEmpty {
+      let staleKeys = states.keys.filter { !isValid($0) }
+      if !staleKeys.isEmpty {
+        for key in staleKeys {
+          states.removeValue(forKey: key)
+        }
+        mutated = true
+      }
+    }
+    if mutated {
+      pruneMutationCountForTesting += 1
+    }
+  }
+
   func prune(validIDs: Set<Int>) {
-    selectedIDs = selectedIDs.intersection(validIDs)
-    guard !states.isEmpty else { return }
-    states = states.filter { validIDs.contains($0.key) }
+    prune(retaining: { validIDs.contains($0) })
   }
 }
 
@@ -547,6 +585,7 @@ final class AppState {
     didSet {
       persistHitAndRunPolicy()
       if hitAndRunPolicy != oldValue {
+        cachedReclaimReport = nil
         rebuildHitAndRunEvaluations()
         invalidateFilteredTorrentsCache()
         reconcileInspectedSelection()
@@ -557,6 +596,9 @@ final class AppState {
   var reclaimCriteria: ReclaimCriteria {
     didSet {
       persistReclaimCriteria()
+      if reclaimCriteria != oldValue {
+        cachedReclaimReport = nil
+      }
     }
   }
 
@@ -636,10 +678,15 @@ final class AppState {
       if !suppressTorrentsDidSetRebuild {
         rebuildTorrentIndexesAndDerivedCaches()
       }
-      selectionObservationStore.prune(validIDs: Set(torrents.map(\.id)))
     }
   }
-  var sessionStats: SessionStats?
+  var sessionStats: SessionStats? {
+    didSet {
+      if sessionStats != oldValue {
+        cachedSeedingAnalytics = nil
+      }
+    }
+  }
   var sessionConfig: SessionConfig?
   var portReachability: PortReachability = .unknown
   var lastPortTestedAt: Date?
@@ -713,8 +760,8 @@ final class AppState {
   }
   private(set) var isTorrentListHovered: Bool = false
   private(set) var isTorrentContextMenuOpen: Bool = false
-  private var frozenTorrentOrderIDs: [Int]?
-  private var lastInspectedTorrentID: Int?
+  @ObservationIgnored private var frozenTorrentOrderIDs: [Int]?
+  @ObservationIgnored private var lastInspectedTorrentID: Int?
   @ObservationIgnored private var lastInspectedTorrentIdentityKey: String?
   var contextMenuHighlightedTorrentID: Int?
   var searchFocusRequestID: Int = 0
@@ -1005,8 +1052,8 @@ final class AppState {
   private let nowProvider: @Sendable () -> Date
   private let backgroundAutomationEnabled: Bool
   private(set) var isInteractiveSessionActive: Bool
-  private var hasStartedInteractiveServices: Bool = false
-  private var pollingTask: Task<Void, Never>?
+  @ObservationIgnored private var hasStartedInteractiveServices: Bool = false
+  @ObservationIgnored private var pollingTask: Task<Void, Never>?
   @ObservationIgnored private var profileSwitchTask: Task<Void, Never>?
   @ObservationIgnored private var isPollingDesired: Bool = false
   @ObservationIgnored private var syncedClientProfileEpoch: Int = 0
@@ -1016,30 +1063,43 @@ final class AppState {
   @ObservationIgnored private var pendingForceSessionFetch: Bool = false
   @ObservationIgnored private var lastSuccessfulSyncAt: Date?
   @ObservationIgnored private var lastSyncedSessionState: TransmissionRPCClient.SessionSyncState?
-  private var backgroundUpdateCheckTask: Task<Void, Never>?
-  private var portTestTask: Task<Void, Never>?
-  private var inspectorDetailsTask: Task<Void, Never>?
-  private var noticeDismissTask: Task<Void, Never>?
-  private var hasAttemptedLaunchUpdateCheck: Bool = false
-  private var activeUpdateCheckIsManual: Bool = false
-  private var connectionEpoch: Int = 0
-  private var sessionConfigGeneration: Int = 0
-  private var inspectorDetailsGeneration: Int = 0
-  private var pollTickCount: Int = 0
-  private var hasCompletedFullTorrentSync: Bool = false
-  private var deltaTicksSinceFullSync: Int = 0
-  private var pollingBackoff = PollingBackoffPolicy()
-  private var pendingCredentialMigrationIDs: Set<UUID> = []
-  private var pendingCredentialSaveIDs: Set<UUID> = []
+  @ObservationIgnored private var backgroundUpdateCheckTask: Task<Void, Never>?
+  @ObservationIgnored private var portTestTask: Task<Void, Never>?
+  @ObservationIgnored private var inspectorDetailsTask: Task<Void, Never>?
+  @ObservationIgnored private var noticeDismissTask: Task<Void, Never>?
+  @ObservationIgnored private var hasAttemptedLaunchUpdateCheck: Bool = false
+  @ObservationIgnored private var activeUpdateCheckIsManual: Bool = false
+  @ObservationIgnored private var connectionEpoch: Int = 0
+  @ObservationIgnored private var sessionConfigGeneration: Int = 0
+  @ObservationIgnored private var inspectorDetailsGeneration: Int = 0
+  @ObservationIgnored private var pollTickCount: Int = 0
+  @ObservationIgnored private var hasCompletedFullTorrentSync: Bool = false
+  @ObservationIgnored private var deltaTicksSinceFullSync: Int = 0
+  @ObservationIgnored private var pollingBackoff = PollingBackoffPolicy()
+  @ObservationIgnored private var pendingCredentialMigrationIDs: Set<UUID> = []
+  @ObservationIgnored private var pendingCredentialSaveIDs: Set<UUID> = []
   private(set) var failedCredentialLoadIDs: Set<UUID> = []
   @ObservationIgnored private var suppressPendingCredentialRetryInPersist: Bool = false
-  private var portTestGeneration: Int = 0
-  private var lastTestedPeerPort: Int?
-  private var nonTestingPortReachability: PortReachability = .unknown
+  @ObservationIgnored private var portTestGeneration: Int = 0
+  @ObservationIgnored private var lastTestedPeerPort: Int?
+  @ObservationIgnored private var nonTestingPortReachability: PortReachability = .unknown
   @ObservationIgnored private var torrentsByID: [Int: Torrent] = [:]
   @ObservationIgnored private var hitAndRunEvaluationsByID: [Int: HitAndRunEvaluation] = [:]
   private var cachedProtectedTorrentCount: Int = 0
+  private struct CachedReclaimReport {
+    let criteria: ReclaimCriteria
+    let referenceNow: Date
+    let report: ReclaimReport
+  }
+
+  private struct CachedSeedingAnalytics {
+    let locale: String
+    let snapshot: SeedingAnalyticsSnapshot
+  }
+
   @ObservationIgnored private var cachedDerivedSummary: DerivedTorrentSummary?
+  @ObservationIgnored private var cachedReclaimReport: CachedReclaimReport?
+  @ObservationIgnored private var cachedSeedingAnalytics: CachedSeedingAnalytics?
   @ObservationIgnored private var cachedFilteredTorrents: [Torrent]?
   @ObservationIgnored private var cachedFilteredTorrentIDSet: Set<Int>?
   @ObservationIgnored private var cachedSelectedTorrents: [Torrent]?
@@ -1053,6 +1113,8 @@ final class AppState {
   @ObservationIgnored private var activeOptimisticFilePriority: [Int: [Int: Int]] = [:]
   @ObservationIgnored internal private(set) var derivedSummaryRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal private(set) var filteredTorrentsRecomputeCountForTesting: Int = 0
+  @ObservationIgnored internal private(set) var reclaimReportRecomputeCountForTesting: Int = 0
+  @ObservationIgnored internal private(set) var seedingAnalyticsRecomputeCountForTesting: Int = 0
   @ObservationIgnored private let lifecycleObserverBag = NotificationObserverBag()
   @ObservationIgnored private let workspaceObserverBag = NotificationObserverBag(
     center: NSWorkspace.shared.notificationCenter
@@ -1070,14 +1132,14 @@ final class AppState {
       return false
     }
   }
-  private var notificationTracker = NotificationEventTracker()
+  @ObservationIgnored private var notificationTracker = NotificationEventTracker()
   @ObservationIgnored private var mainWindowOpener: (@MainActor () -> Void)?
   private var queuedAddTorrentRequests: [QueuedAddTorrentSource] = []
-  private var pendingAutoAddURLs: [URL] = []
-  private var autoAddRetryCounts: [String: Int] = [:]
-  private var isFlushingPendingAutoAdds: Bool = false
-  private var watchFolderGeneration: Int = 0
-  private var lastConfiguredWatchFolderPath: String?
+  @ObservationIgnored private var pendingAutoAddURLs: [URL] = []
+  @ObservationIgnored private var autoAddRetryCounts: [String: Int] = [:]
+  @ObservationIgnored private var isFlushingPendingAutoAdds: Bool = false
+  @ObservationIgnored private var watchFolderGeneration: Int = 0
+  @ObservationIgnored private var lastConfiguredWatchFolderPath: String?
 
   private enum Keys {
     static let profiles = AppPersistenceKeys.profiles
@@ -1511,10 +1573,15 @@ final class AppState {
   private func updateFrozenSortOrder(forceRecompute: Bool) {
     if isLiveSortOrderFrozen {
       if forceRecompute || frozenTorrentOrderIDs == nil {
-        frozenTorrentOrderIDs = computeSortedFilteredTorrents().map(\.id)
+        if !forceRecompute, let cached = cachedFilteredTorrents {
+          frozenTorrentOrderIDs = cached.map(\.id)
+        } else {
+          frozenTorrentOrderIDs = computeSortedFilteredTorrents().map(\.id)
+        }
       }
-    } else {
+    } else if frozenTorrentOrderIDs != nil {
       frozenTorrentOrderIDs = nil
+      invalidateFilteredTorrentsCache()
     }
   }
 
@@ -1595,36 +1662,43 @@ final class AppState {
     _ = sortOption
     _ = sortAscending
     _ = hitAndRunPolicy
-    if isLiveSortOrderFrozen, let frozenIDs = frozenTorrentOrderIDs {
-      let filtered = computeFilteredTorrents()
-      let byID = Dictionary(uniqueKeysWithValues: filtered.map { ($0.id, $0) })
-      var ordered: [Torrent] = []
-      ordered.reserveCapacity(filtered.count)
-      var seenIDs = Set<Int>()
-      seenIDs.reserveCapacity(frozenIDs.count)
-
-      for id in frozenIDs {
-        if let torrent = byID[id] {
-          ordered.append(torrent)
-          seenIDs.insert(id)
-        }
-      }
-
-      let newlyMatching = filtered.filter { !seenIDs.contains($0.id) }
-      if !newlyMatching.isEmpty {
-        let comparator = TorrentSortComparator(
-          column: sortOption,
-          order: sortAscending ? .forward : .reverse
-        )
-        ordered.append(contentsOf: newlyMatching.sorted(using: comparator))
-      }
-      return ordered
-    }
-
+    let isFrozen = isLiveSortOrderFrozen
     if let cached = cachedFilteredTorrents {
       return cached
     }
+    if isFrozen, let frozenIDs = frozenTorrentOrderIDs {
+      return computeFrozenFilteredTorrents(using: frozenIDs)
+    }
     return computeSortedFilteredTorrents()
+  }
+
+  private func computeFrozenFilteredTorrents(using frozenIDs: [Int]) -> [Torrent] {
+    let filtered = computeFilteredTorrents()
+    let byID = Dictionary(uniqueKeysWithValues: filtered.map { ($0.id, $0) })
+    var ordered: [Torrent] = []
+    ordered.reserveCapacity(filtered.count)
+    var seenIDs = Set<Int>()
+    seenIDs.reserveCapacity(frozenIDs.count)
+
+    for id in frozenIDs {
+      if let torrent = byID[id] {
+        ordered.append(torrent)
+        seenIDs.insert(id)
+      }
+    }
+
+    let newlyMatching = filtered.filter { !seenIDs.contains($0.id) }
+    if !newlyMatching.isEmpty {
+      let comparator = TorrentSortComparator(
+        column: sortOption,
+        order: sortAscending ? .forward : .reverse
+      )
+      ordered.append(contentsOf: newlyMatching.sorted(using: comparator))
+    }
+    cachedFilteredTorrents = ordered
+    cachedFilteredTorrentIDSet = Set(ordered.map(\.id))
+    filteredTorrentsRecomputeCountForTesting += 1
+    return ordered
   }
 
   private func computeFilteredTorrents() -> [Torrent] {
@@ -1684,13 +1758,31 @@ final class AppState {
     return Set(visible.map(\.id))
   }
 
+  var visibleFilteredTorrentIDs: Set<Int> {
+    _ = torrents
+    _ = sidebarFilter
+    _ = searchQuery
+    _ = sortOption
+    _ = sortAscending
+    _ = hitAndRunPolicy
+    _ = isLiveSortOrderFrozen
+    return filteredTorrentIDSet()
+  }
+
   var selectedTorrents: [Torrent] {
     _ = selectedTorrentIDs
     guard !selectedTorrentIDs.isEmpty else { return [] }
-    let filtered = filteredTorrents
+    _ = torrents
+    _ = sidebarFilter
+    _ = searchQuery
+    _ = sortOption
+    _ = sortAscending
+    _ = hitAndRunPolicy
+    _ = isLiveSortOrderFrozen
     if let cached = cachedSelectedTorrents {
       return cached
     }
+    let filtered = filteredTorrents
     if selectedTorrentIDs.count == 1, let singleID = selectedTorrentIDs.first {
       if filteredTorrentIDSet(using: filtered).contains(singleID),
         let match = torrentsByID[singleID]
@@ -2148,12 +2240,36 @@ final class AppState {
     criteria: ReclaimCriteria? = nil,
     now: Date? = nil
   ) -> ReclaimReport {
-    SeedingReclaimer.evaluate(
+    _ = torrents
+    _ = hitAndRunPolicy
+    _ = reclaimCriteria
+    if now == nil {
+      _ = relativeDateReferenceMinute
+    }
+
+    let effectiveCriteria = criteria ?? reclaimCriteria
+    let effectiveNow = now ?? Self.quantizedMinuteDate(nowProvider())
+    if let cached = cachedReclaimReport,
+      cached.criteria == effectiveCriteria,
+      cached.referenceNow == effectiveNow
+    {
+      return cached.report
+    }
+
+    let report = SeedingReclaimer.evaluate(
       torrents: torrents,
       hitAndRunPolicy: hitAndRunPolicy,
-      criteria: criteria ?? reclaimCriteria,
-      now: now ?? nowProvider()
+      criteria: effectiveCriteria,
+      now: effectiveNow,
+      hitAndRunEvaluationsByID: hitAndRunEvaluationsByID
     )
+    cachedReclaimReport = CachedReclaimReport(
+      criteria: effectiveCriteria,
+      referenceNow: effectiveNow,
+      report: report
+    )
+    reclaimReportRecomputeCountForTesting += 1
+    return report
   }
 
   func makeReclaimRemovalRequest(
@@ -2272,7 +2388,17 @@ final class AppState {
   }
 
   var seedingAnalytics: SeedingAnalyticsSnapshot {
-    SeedingAnalyticsBuilder.build(sessionStats: sessionStats, torrents: torrents)
+    _ = sessionStats
+    _ = torrents
+    _ = languageMode
+    let currentLocale = L10n.currentLocale
+    if let cached = cachedSeedingAnalytics, cached.locale == currentLocale {
+      return cached.snapshot
+    }
+    let snapshot = SeedingAnalyticsBuilder.build(sessionStats: sessionStats, torrents: torrents)
+    cachedSeedingAnalytics = CachedSeedingAnalytics(locale: currentLocale, snapshot: snapshot)
+    seedingAnalyticsRecomputeCountForTesting += 1
+    return snapshot
   }
 
   func focusTracker(_ host: String) {
@@ -6706,8 +6832,11 @@ final class AppState {
     }
     torrentsByID = index
     cachedDerivedSummary = nil
+    cachedReclaimReport = nil
+    cachedSeedingAnalytics = nil
     invalidateFilteredTorrentsCache()
     rebuildHitAndRunEvaluations()
+    selectionObservationStore.prune(retaining: { torrentsByID[$0] != nil })
   }
 
   private func applyDeltaTorrents(
@@ -6725,7 +6854,12 @@ final class AppState {
       torrentsByID[torrent.id] = torrent
     }
     applyIncrementalHitAndRunUpdate(updated: changedTorrents, removedIDs: removedIDs)
+    if !removedIDs.isEmpty {
+      selectionObservationStore.prune(removedIDs: removedIDs)
+    }
     cachedDerivedSummary = nil
+    cachedReclaimReport = nil
+    cachedSeedingAnalytics = nil
     invalidateFilteredTorrentsCache()
   }
 

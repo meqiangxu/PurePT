@@ -194,8 +194,8 @@ struct TorrentInspectorView: View {
   @State private var hardlinkSummaryProfileID: UUID?
   @State private var fileSearchQuery: String = ""
   @State private var expandedFileDirIDs: Set<String> = []
-  @State private var expandedFileDirTorrentID: Int?
-  @State private var fileTreeCache = InspectorFileTreeCache()
+  @State private var expandedFileDirIdentityKey: String?
+  @State private var fileTreeCache = InspectorFileTreeCacheStore()
   @State private var pendingTrackerRemoval: PendingTrackerRemoval?
 
   private struct PendingTrackerRemoval: Identifiable {
@@ -505,7 +505,7 @@ struct TorrentInspectorView: View {
         accentColor: torrent.hasError ? .red : (torrent.status == .seed ? .green : .blue)
       )
 
-      throughputSparklineCard(for: torrent)
+      InspectorThroughputSparklineCard(torrent: torrent)
 
       LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
         metricTile(title: "Total Size", value: Formatters.bytes(torrent.effectiveTotalBytes))
@@ -636,82 +636,6 @@ struct TorrentInspectorView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
     }
-  }
-
-  private func throughputSparklineCard(for torrent: Torrent) -> some View {
-    let samples = inspectedSamples(for: torrent)
-    let peakUpload = samples.reduce(Int64(0)) { max($0, $1.uploadSpeed) }
-    let peakDownload = samples.reduce(Int64(0)) { max($0, $1.downloadSpeed) }
-
-    return VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
-        Text("Live Throughput")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.secondary)
-
-        Spacer()
-
-        HStack(spacing: 8) {
-          HStack(spacing: 3) {
-            Image(systemName: "arrow.up")
-              .font(.system(size: 9, weight: .bold))
-              .foregroundStyle(ThroughputPalette.upload(for: colorScheme))
-            Text(Formatters.compactSpeed(torrent.rateUpload))
-              .font(.system(size: 11, weight: .semibold).monospacedDigit())
-          }
-
-          HStack(spacing: 3) {
-            Image(systemName: "arrow.down")
-              .font(.system(size: 9, weight: .bold))
-              .foregroundStyle(ThroughputPalette.download(for: colorScheme))
-            Text(Formatters.compactSpeed(torrent.rateDownload))
-              .font(.system(size: 11, weight: .semibold).monospacedDigit())
-          }
-        }
-      }
-
-      DualThroughputSparklineView(samples: samples, height: 54)
-
-      HStack {
-        if samples.count >= 2 {
-          Text(
-            L10n.format(
-              "Peak ↑ %@ · ↓ %@",
-              Formatters.compactSpeed(peakUpload),
-              Formatters.compactSpeed(peakDownload)
-            )
-          )
-          .font(.system(size: 10, weight: .medium).monospacedDigit())
-          .foregroundStyle(.secondary)
-        } else {
-          Text("Collecting samples...")
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(.tertiary)
-        }
-        Spacer()
-      }
-    }
-    .padding(10)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
-  }
-
-  private func inspectedSamples(for torrent: Torrent) -> [ThroughputSample] {
-    if appState.inspectedTorrentHistoryIdentityKey == torrent.stableIdentityKey {
-      let recorded = appState.inspectedTorrentThroughputHistory.samples
-      if !recorded.isEmpty {
-        return recorded
-      }
-    }
-    guard appState.connectionState.isConnected else { return [] }
-    return [
-      ThroughputSample(
-        id: 0,
-        timestamp: appState.lastUpdatedAt ?? Date(),
-        uploadSpeed: torrent.rateUpload,
-        downloadSpeed: torrent.rateDownload
-      )
-    ]
   }
 
   // MARK: - Trackers Tab
@@ -873,42 +797,38 @@ struct TorrentInspectorView: View {
   // MARK: - Files Tab
 
   private func filesTab(for torrent: Torrent) -> some View {
-    let entries = torrent.fileEntries
-    let activeCache =
-      fileTreeCache.matchesView(
-        torrentID: torrent.id,
-        entries: entries,
-        searchQuery: fileSearchQuery,
-        expandedDirIDs: expandedFileDirIDs
-      )
-      ? fileTreeCache
-      : InspectorFileTreeCache.build(
-        torrentID: torrent.id,
-        entries: entries,
-        searchQuery: fileSearchQuery,
-        expandedDirIDs: expandedFileDirIDs
-      )
-    let treeNodes = activeCache.treeNodes
-    let allIndices = activeCache.allIndices
-    let wantedCount = activeCache.wantedCount
-    let wantedBytes = activeCache.wantedBytes
-    let totalBytes = activeCache.totalBytes
+    let effectiveInputExpandedIDs =
+      expandedFileDirIdentityKey == torrent.stableIdentityKey
+      ? expandedFileDirIDs
+      : []
+    let snapshot = fileTreeCache.resolve(
+      identityKey: torrent.stableIdentityKey,
+      files: torrent.files,
+      fileStats: torrent.fileStats,
+      searchQuery: fileSearchQuery,
+      expandedDirIDs: effectiveInputExpandedIDs
+    )
+    let fileCount = torrent.files.count
+    let allIndices = snapshot.topology.allIndices
+    let wantedCount = snapshot.stats.wantedCount
+    let wantedBytes = snapshot.stats.wantedBytes
+    let totalBytes = snapshot.stats.totalBytes
     let trimmedQuery = fileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     let isFiltering = !trimmedQuery.isEmpty
-    let displayedTreeNodes = activeCache.displayedTreeNodes
-    let allDirIDs = activeCache.allDirIDs
-    let effectiveExpandedIDs = activeCache.effectiveExpandedIDs
-    let visibleRows = activeCache.visibleRows
-    let matchingIndices = activeCache.matchingIndices
-    let matchingWantedCount = activeCache.matchingWantedCount
+    let displayedTreeNodes = snapshot.displayedTreeNodes
+    let allDirIDs = snapshot.topology.allDirIDs
+    let effectiveExpandedIDs = snapshot.effectiveExpandedIDs
+    let visibleRows = snapshot.visibleRows
+    let matchingIndices = snapshot.matchingIndices
+    let matchingWantedCount = snapshot.stats.matchingWantedCount
 
     return VStack(alignment: .leading, spacing: 8) {
-      if entries.isEmpty && appState.isLoadingSelectedTorrentFiles {
+      if fileCount == 0 && appState.isLoadingSelectedTorrentFiles {
         ProgressView("Loading file list...")
           .controlSize(.small)
           .frame(maxWidth: .infinity, alignment: .center)
           .padding(.vertical, 20)
-      } else if entries.isEmpty {
+      } else if fileCount == 0 {
         Text("File list not yet available (waiting for torrent metadata).")
           .font(.caption)
           .foregroundStyle(.secondary)
@@ -916,13 +836,13 @@ struct TorrentInspectorView: View {
       } else {
         VStack(alignment: .leading, spacing: 6) {
           HStack(spacing: 6) {
-            Text(L10n.format("%lld / %lld wanted", wantedCount, entries.count))
+            Text(L10n.format("%lld / %lld wanted", wantedCount, fileCount))
               .font(.caption.weight(.semibold).monospacedDigit())
             if isFiltering {
               Text("·")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
-              Text(L10n.format("%lld of %lld files", matchingIndices.count, entries.count))
+              Text(L10n.format("%lld of %lld files", matchingIndices.count, fileCount))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
             }
@@ -1003,7 +923,7 @@ struct TorrentInspectorView: View {
               }
               .buttonStyle(.bordered)
               .controlSize(.mini)
-              .disabled(wantedCount == entries.count)
+              .disabled(wantedCount == fileCount)
 
               Button("Deselect All") {
                 Task {
@@ -1060,8 +980,10 @@ struct TorrentInspectorView: View {
         } else {
           LazyVStack(alignment: .leading, spacing: 4) {
             ForEach(visibleRows) { row in
+              let rowMetrics = snapshot.stats.metricsByNodeID[row.node.id] ?? .empty
               InspectorFileRowView(
                 node: row.node,
+                metrics: rowMetrics,
                 depth: row.depth,
                 isExpanded: effectiveExpandedIDs.contains(row.node.id),
                 isFilterActive: isFiltering,
@@ -1078,7 +1000,7 @@ struct TorrentInspectorView: View {
                 },
                 onToggleWanted: {
                   let targetWanted = InspectorFileTreeBuilder.targetWantedValue(
-                    forToggling: row.node)
+                    forToggling: rowMetrics)
                   Task {
                     await appState.setFilesWanted(
                       torrentID: torrent.id,
@@ -1117,53 +1039,61 @@ struct TorrentInspectorView: View {
       }
     }
     .onAppear {
-      syncFileTreeCache(
-        for: torrent,
-        forceEntriesRebuild: !fileTreeCache.matchesEntries(torrentID: torrent.id, entries: entries)
+      initializeExpandedDirectoriesIfNeeded(
+        identityKey: torrent.stableIdentityKey,
+        topLevelDirIDs: snapshot.topology.topLevelDirIDs
       )
     }
-    .onChange(of: torrent.id) { _, _ in
+    .onChange(of: torrent.stableIdentityKey) { _, newKey in
       fileSearchQuery = ""
-      expandedFileDirTorrentID = nil
+      expandedFileDirIdentityKey = nil
       expandedFileDirIDs = []
-      syncFileTreeCache(for: torrent, forceEntriesRebuild: true)
+      initializeExpandedDirectoriesIfNeeded(
+        identityKey: newKey,
+        topLevelDirIDs: snapshot.topology.topLevelDirIDs
+      )
     }
-    .onChange(of: entries) { _, _ in
-      syncFileTreeCache(for: torrent, forceEntriesRebuild: true)
+    .onChange(of: torrent.files.count) { _, _ in
+      initializeExpandedDirectoriesIfNeeded(
+        identityKey: torrent.stableIdentityKey,
+        topLevelDirIDs: snapshot.topology.topLevelDirIDs
+      )
     }
-    .onChange(of: fileSearchQuery) { _, _ in
-      syncFileTreeCache(for: torrent, forceEntriesRebuild: false)
-    }
-    .onChange(of: expandedFileDirIDs) { _, _ in
-      syncFileTreeCache(for: torrent, forceEntriesRebuild: false)
-    }
-    .task(id: localFilesKey(for: torrent)) {
-      await refreshExistingLocalFiles(for: torrent, treeNodes: treeNodes)
+    .task(
+      id: localFilesKey(
+        for: torrent,
+        visibleRows: visibleRows,
+        metricsByNodeID: snapshot.stats.metricsByNodeID
+      )
+    ) {
+      await refreshExistingLocalFiles(
+        for: torrent,
+        visibleRows: visibleRows,
+        metricsByNodeID: snapshot.stats.metricsByNodeID
+      )
     }
   }
 
-  private func syncFileTreeCache(for torrent: Torrent, forceEntriesRebuild: Bool) {
-    let entries = torrent.fileEntries
-    if forceEntriesRebuild || !fileTreeCache.matchesEntries(torrentID: torrent.id, entries: entries)
-    {
-      fileTreeCache.updateEntries(torrentID: torrent.id, entries: entries)
-      if expandedFileDirTorrentID != torrent.id, !fileTreeCache.treeNodes.isEmpty {
-        expandedFileDirTorrentID = torrent.id
-        expandedFileDirIDs = InspectorFileTreeBuilder.topLevelDirectoryIDs(
-          in: fileTreeCache.treeNodes
-        )
-      }
-    }
-    fileTreeCache.updateView(searchQuery: fileSearchQuery, expandedDirIDs: expandedFileDirIDs)
+  private func initializeExpandedDirectoriesIfNeeded(
+    identityKey: String,
+    topLevelDirIDs: Set<String>
+  ) {
+    guard expandedFileDirIdentityKey != identityKey, !topLevelDirIDs.isEmpty else { return }
+    expandedFileDirIdentityKey = identityKey
+    expandedFileDirIDs = topLevelDirIDs
   }
 
-  private func localFilesKey(for torrent: Torrent) -> InspectorLocalFilesKey {
+  private func localFilesKey(
+    for torrent: Torrent,
+    visibleRows: [FlattenedInspectorTopologyRow],
+    metricsByNodeID: [String: InspectorFileNodeMetrics]
+  ) -> InspectorLocalFilesKey {
     var hasher = Hasher()
-    hasher.combine(torrent.fileEntries.count)
-    for entry in torrent.fileEntries {
-      hasher.combine(entry.id)
-      hasher.combine(entry.isCompleted)
-      hasher.combine(entry.name)
+    let cappedRows = visibleRows.prefix(InspectorLocalFileScanner.defaultMaxProbedNodes)
+    hasher.combine(cappedRows.count)
+    for row in cappedRows {
+      hasher.combine(row.id)
+      hasher.combine(metricsByNodeID[row.id]?.isCompleted ?? false)
     }
     return InspectorLocalFilesKey(
       torrentID: torrent.id,
@@ -1179,7 +1109,8 @@ struct TorrentInspectorView: View {
 
   private func refreshExistingLocalFiles(
     for torrent: Torrent,
-    treeNodes: [InspectorFileTreeNode]
+    visibleRows: [FlattenedInspectorTopologyRow],
+    metricsByNodeID: [String: InspectorFileNodeMetrics]
   ) async {
     let baseDirectory = appState.resolveLocalBaseDirectory(for: torrent)
     guard
@@ -1198,38 +1129,11 @@ struct TorrentInspectorView: View {
     }
 
     let resolved = await Task.detached(priority: .utility) {
-      var urls: [String: URL] = [:]
-      var linkCounts: [String: Int] = [:]
-      let fileManager = FileManager.default
-
-      func visit(_ nodes: [InspectorFileTreeNode]) {
-        for node in nodes {
-          if Task.isCancelled { return }
-          if node.isDirectory {
-            if let url = LocalFilePathResolver.resolveRelativePath(
-              node.relativePath,
-              within: baseDirectory
-            ), fileManager.fileExists(atPath: url.path) {
-              urls[node.id] = url
-            }
-            visit(node.children)
-          } else if node.isCompleted,
-            let url = LocalFilePathResolver.resolveRelativePath(
-              node.relativePath,
-              within: baseDirectory
-            ),
-            fileManager.fileExists(atPath: url.path)
-          {
-            urls[node.id] = url
-            if let links = HardlinkDetector.regularFileLinkCount(atPath: url.path), links > 1 {
-              linkCounts[node.id] = links
-            }
-          }
-        }
-      }
-
-      visit(treeNodes)
-      return (urls: urls, linkCounts: linkCounts)
+      InspectorLocalFileScanner.scan(
+        rows: visibleRows,
+        metricsByNodeID: metricsByNodeID,
+        baseDirectory: baseDirectory
+      )
     }.value
 
     guard !Task.isCancelled else { return }
@@ -2836,100 +2740,9 @@ struct TorrentInspectorView: View {
   }
 }
 
-private struct InspectorFileTreeCache: Equatable {
-  var torrentID: Int?
-  var entries: [TorrentFileEntry] = []
-  var treeNodes: [InspectorFileTreeNode] = []
-  var allIndices: [Int] = []
-  var allDirIDs: Set<String> = []
-  var wantedCount: Int = 0
-  var wantedBytes: Int64 = 0
-  var totalBytes: Int64 = 0
-
-  var searchQuery: String = ""
-  var expandedDirIDs: Set<String> = []
-  var displayedTreeNodes: [InspectorFileTreeNode] = []
-  var effectiveExpandedIDs: Set<String> = []
-  var visibleRows: [FlattenedInspectorFileRow] = []
-  var matchingIndices: [Int] = []
-  var matchingWantedCount: Int = 0
-
-  static func build(
-    torrentID: Int,
-    entries: [TorrentFileEntry],
-    searchQuery: String,
-    expandedDirIDs: Set<String>
-  ) -> InspectorFileTreeCache {
-    var cache = InspectorFileTreeCache()
-    cache.updateEntries(torrentID: torrentID, entries: entries)
-    cache.updateView(searchQuery: searchQuery, expandedDirIDs: expandedDirIDs)
-    return cache
-  }
-
-  func matchesEntries(torrentID: Int, entries: [TorrentFileEntry]) -> Bool {
-    self.torrentID == torrentID && self.entries == entries
-  }
-
-  func matchesView(
-    torrentID: Int,
-    entries: [TorrentFileEntry],
-    searchQuery: String,
-    expandedDirIDs: Set<String>
-  ) -> Bool {
-    matchesEntries(torrentID: torrentID, entries: entries)
-      && self.searchQuery == searchQuery
-      && self.expandedDirIDs == expandedDirIDs
-  }
-
-  mutating func updateEntries(torrentID: Int, entries: [TorrentFileEntry]) {
-    self.torrentID = torrentID
-    self.entries = entries
-    self.treeNodes = InspectorFileTreeBuilder.buildTree(from: entries)
-    self.allIndices = entries.map(\.id)
-    self.allDirIDs = InspectorFileTreeBuilder.allDirectoryIDs(in: treeNodes)
-    var wantedCount = 0
-    var wantedBytes: Int64 = 0
-    var totalBytes: Int64 = 0
-    for entry in entries {
-      let safeLength = max(0, entry.length)
-      totalBytes += safeLength
-      if entry.wanted {
-        wantedCount += 1
-        wantedBytes += safeLength
-      }
-    }
-    self.wantedCount = wantedCount
-    self.wantedBytes = wantedBytes
-    self.totalBytes = totalBytes
-  }
-
-  mutating func updateView(searchQuery: String, expandedDirIDs: Set<String>) {
-    self.searchQuery = searchQuery
-    self.expandedDirIDs = expandedDirIDs
-    let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-    let isFiltering = !trimmedQuery.isEmpty
-    self.displayedTreeNodes =
-      isFiltering
-      ? InspectorFileTreeBuilder.filterTree(treeNodes, query: trimmedQuery)
-      : treeNodes
-    self.effectiveExpandedIDs =
-      isFiltering
-      ? InspectorFileTreeBuilder.allDirectoryIDs(in: displayedTreeNodes)
-      : expandedDirIDs
-    self.visibleRows = InspectorFileTreeBuilder.flattenedVisibleRows(
-      from: displayedTreeNodes,
-      expandedDirectoryIDs: effectiveExpandedIDs
-    )
-    self.matchingIndices = InspectorFileTreeBuilder.fileIndices(in: displayedTreeNodes)
-    let matchingIndexSet = Set(matchingIndices)
-    self.matchingWantedCount = entries.reduce(0) { partial, entry in
-      partial + (entry.wanted && matchingIndexSet.contains(entry.id) ? 1 : 0)
-    }
-  }
-}
-
 private struct InspectorFileRowView: View {
-  let node: InspectorFileTreeNode
+  let node: InspectorFileTopologyNode
+  let metrics: InspectorFileNodeMetrics
   let depth: Int
   let isExpanded: Bool
   let isFilterActive: Bool
@@ -2946,7 +2759,7 @@ private struct InspectorFileRowView: View {
   @State private var isHovered = false
 
   private var canPlayFile: Bool {
-    !node.isDirectory && node.isCompleted && localURL != nil
+    !node.isDirectory && metrics.isCompleted && localURL != nil
   }
 
   private var canRevealDirectory: Bool {
@@ -2971,21 +2784,21 @@ private struct InspectorFileRowView: View {
         }
 
         Button(action: onToggleWanted) {
-          Image(systemName: fileCheckboxSymbol(for: node.wantedState))
+          Image(systemName: fileCheckboxSymbol(for: metrics.wantedState))
             .font(.system(size: 13))
-            .foregroundStyle(node.wantedState == .none ? Color.secondary : Color.accentColor)
+            .foregroundStyle(metrics.wantedState == .none ? Color.secondary : Color.accentColor)
         }
         .buttonStyle(.plain)
         .help(
-          node.wantedState == .all
+          metrics.wantedState == .all
             ? L10n.string(node.isDirectory ? "Skip folder" : "Skip file")
             : L10n.string(node.isDirectory ? "Download folder" : "Download file")
         )
         .accessibilityLabel(node.name)
         .accessibilityValue(
           AccessibilityFormatter.fileSelectionStateValue(
-            wantedCount: node.wantedFileCount,
-            totalCount: node.totalFileCount
+            wantedCount: metrics.wantedFileCount,
+            totalCount: metrics.totalFileCount
           )
         )
 
@@ -2996,7 +2809,7 @@ private struct InspectorFileRowView: View {
 
         Text(node.name)
           .font(.system(size: 11.5, weight: node.isDirectory ? .semibold : .medium))
-          .foregroundStyle(node.wantedState == .none ? .secondary : .primary)
+          .foregroundStyle(metrics.wantedState == .none ? .secondary : .primary)
           .lineLimit(1)
           .truncationMode(.middle)
           .help(node.name)
@@ -3046,26 +2859,26 @@ private struct InspectorFileRowView: View {
       HStack(spacing: 6) {
         if node.isDirectory {
           Text(
-            "\(node.wantedFileCount)/\(node.totalFileCount) · "
-              + "\(Formatters.compactBytes(node.completedBytes)) / "
-              + "\(Formatters.compactBytes(node.totalBytes))"
+            "\(metrics.wantedFileCount)/\(metrics.totalFileCount) · "
+              + "\(Formatters.compactBytes(metrics.completedBytes)) / "
+              + "\(Formatters.compactBytes(metrics.totalBytes))"
           )
         } else {
           Text(
-            "\(Formatters.compactBytes(node.completedBytes)) / "
-              + "\(Formatters.compactBytes(node.totalBytes))"
+            "\(Formatters.compactBytes(metrics.completedBytes)) / "
+              + "\(Formatters.compactBytes(metrics.totalBytes))"
           )
         }
         Spacer(minLength: 4)
-        Text(Formatters.percent(node.progress))
+        Text(Formatters.percent(metrics.progress))
       }
       .font(.caption2.monospacedDigit())
       .foregroundStyle(.secondary)
       .padding(.leading, 20)
 
-      ProgressView(value: node.progress)
+      ProgressView(value: metrics.progress)
         .controlSize(.mini)
-        .tint(node.wantedState == .none ? .secondary : .accentColor)
+        .tint(metrics.wantedState == .none ? .secondary : .accentColor)
         .padding(.leading, 20)
     }
     .padding(.vertical, 3)
@@ -3175,13 +2988,13 @@ private struct InspectorFileRowView: View {
   }
 
   private var filePriorityMenu: some View {
-    let tint = filePriorityTint(for: node.priorityState)
+    let tint = filePriorityTint(for: metrics.priorityState)
     return Menu {
       ForEach(TorrentFilePriority.allCases) { priority in
         Button {
           onSetPriority(priority)
         } label: {
-          if node.priorityState == .uniform(priority) {
+          if metrics.priorityState == .uniform(priority) {
             Label(priority.label, systemImage: "checkmark")
           } else {
             Text(priority.label)
@@ -3190,7 +3003,7 @@ private struct InspectorFileRowView: View {
       }
     } label: {
       HStack(spacing: 2.5) {
-        Text(node.priorityState.label)
+        Text(metrics.priorityState.label)
           .font(.system(size: 9.5, weight: .semibold))
         Image(systemName: "chevron.up.chevron.down")
           .font(.system(size: 7.5, weight: .semibold))
@@ -3202,9 +3015,9 @@ private struct InspectorFileRowView: View {
     }
     .menuStyle(.borderlessButton)
     .fixedSize()
-    .help(L10n.format("Priority: %@", node.priorityState.label))
+    .help(L10n.format("Priority: %@", metrics.priorityState.label))
     .accessibilityLabel(L10n.string("File Priority"))
-    .accessibilityValue(node.priorityState.label)
+    .accessibilityValue(metrics.priorityState.label)
   }
 
   private func fileCheckboxSymbol(for state: TorrentFileSelectionState) -> String {
@@ -3216,7 +3029,7 @@ private struct InspectorFileRowView: View {
   }
 
   private var fileIconColor: Color {
-    if node.wantedState == .none {
+    if metrics.wantedState == .none {
       return .secondary
     }
     if node.isDirectory {
@@ -3240,5 +3053,88 @@ private struct InspectorFileRowView: View {
     case .uniform(.low): return .blue
     case .mixed: return .purple
     }
+  }
+}
+
+private struct InspectorThroughputSparklineCard: View {
+  let torrent: Torrent
+
+  @Environment(AppState.self) private var appState
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    let samples = inspectedSamples(for: torrent)
+    let peakUpload = samples.reduce(Int64(0)) { max($0, $1.uploadSpeed) }
+    let peakDownload = samples.reduce(Int64(0)) { max($0, $1.downloadSpeed) }
+
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        Text("Live Throughput")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+
+        Spacer()
+
+        HStack(spacing: 8) {
+          HStack(spacing: 3) {
+            Image(systemName: "arrow.up")
+              .font(.system(size: 9, weight: .bold))
+              .foregroundStyle(ThroughputPalette.upload(for: colorScheme))
+            Text(Formatters.compactSpeed(torrent.rateUpload))
+              .font(.system(size: 11, weight: .semibold).monospacedDigit())
+          }
+
+          HStack(spacing: 3) {
+            Image(systemName: "arrow.down")
+              .font(.system(size: 9, weight: .bold))
+              .foregroundStyle(ThroughputPalette.download(for: colorScheme))
+            Text(Formatters.compactSpeed(torrent.rateDownload))
+              .font(.system(size: 11, weight: .semibold).monospacedDigit())
+          }
+        }
+      }
+
+      DualThroughputSparklineView(samples: samples, height: 54)
+
+      HStack {
+        if samples.count >= 2 {
+          Text(
+            L10n.format(
+              "Peak ↑ %@ · ↓ %@",
+              Formatters.compactSpeed(peakUpload),
+              Formatters.compactSpeed(peakDownload)
+            )
+          )
+          .font(.system(size: 10, weight: .medium).monospacedDigit())
+          .foregroundStyle(.secondary)
+        } else {
+          Text("Collecting samples...")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.tertiary)
+        }
+        Spacer()
+      }
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
+  }
+
+  private func inspectedSamples(for torrent: Torrent) -> [ThroughputSample] {
+    if appState.inspectedTorrentHistoryIdentityKey == torrent.stableIdentityKey {
+      let recorded = appState.inspectedTorrentThroughputHistory.samples
+      if !recorded.isEmpty {
+        return recorded
+      }
+    }
+    guard appState.connectionState.isConnected else { return [] }
+    return [
+      ThroughputSample(
+        id: 0,
+        timestamp: appState.lastUpdatedAt ?? Date(),
+        uploadSpeed: torrent.rateUpload,
+        downloadSpeed: torrent.rateDownload
+      )
+    ]
   }
 }

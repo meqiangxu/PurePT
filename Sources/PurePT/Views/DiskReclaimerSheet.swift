@@ -29,57 +29,16 @@ struct DiskReclaimerSheet: View {
   @State private var pendingRemovalRequest: PendingRemovalRequest?
   @State private var isRemoving: Bool = false
 
-  private var report: ReclaimReport {
-    appState.reclaimReport()
-  }
-
-  private var sortedCandidates: [ReclaimCandidate] {
-    report.sortedCandidates(by: sortOption, ascending: sortAscending)
-  }
-
-  private var trimmedSearchQuery: String {
-    searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
-  private var visibleCandidates: [ReclaimCandidate] {
-    let query = trimmedSearchQuery
-    guard !query.isEmpty else { return sortedCandidates }
-    return sortedCandidates.filter { candidate in
-      if candidate.torrent.name.localizedCaseInsensitiveContains(query) { return true }
-      if let host = candidate.displayTrackerHost,
-        host.localizedCaseInsensitiveContains(query)
-      {
-        return true
-      }
-      if candidate.torrent.downloadDir.localizedCaseInsensitiveContains(query) { return true }
-      return false
-    }
-  }
-
-  private var primaryStoragePath: String? {
-    SeedingReclaimer.primaryStoragePath(
-      sessionDownloadDir: appState.sessionConfig?.downloadDir,
-      torrents: appState.torrents,
-      presets: appState.downloadDirPresetsForActiveServer
-    )
-  }
-
-  private var freeSpaceQueryKey: FreeSpaceQueryKey {
-    FreeSpaceQueryKey(
-      profileID: appState.selectedProfileID,
-      isConnected: appState.connectionState.isConnected,
-      path: primaryStoragePath ?? "",
-      nonce: freeSpaceProbeNonce
-    )
-  }
-
-  private var activeSelectedIDs: Set<Int> {
-    let validVisibleIDs = Set(visibleCandidates.map(\.id))
-    return selectedCandidateIDs.intersection(validVisibleIDs)
-  }
-
-  private var selectedBytes: Int64 {
-    report.selectedReclaimableBytes(for: activeSelectedIDs)
+  private struct SheetSnapshot {
+    let report: ReclaimReport
+    let trimmedSearchQuery: String
+    let sortedCandidates: [ReclaimCandidate]
+    let visibleCandidates: [ReclaimCandidate]
+    let activeSelectedIDs: Set<Int>
+    let selectedBytes: Int64
+    let currentFreeBytes: Int64?
+    let projectedFreeBytes: Int64?
+    let primaryStoragePath: String?
   }
 
   private var currentFreeBytes: Int64? {
@@ -89,38 +48,100 @@ struct DiskReclaimerSheet: View {
     return nil
   }
 
-  private var projectedFreeBytes: Int64? {
-    guard !activeSelectedIDs.isEmpty else { return nil }
-    return report.projectedFreeSpaceBytes(
-      currentFreeBytes: currentFreeBytes,
-      selectedIDs: activeSelectedIDs
+  private func makeSnapshot() -> SheetSnapshot {
+    let report = appState.reclaimReport()
+    let sortedCandidates = report.sortedCandidates(by: sortOption, ascending: sortAscending)
+    let trimmedSearchQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    let visibleCandidates: [ReclaimCandidate]
+    if trimmedSearchQuery.isEmpty {
+      visibleCandidates = sortedCandidates
+    } else {
+      visibleCandidates = sortedCandidates.filter { candidate in
+        if candidate.torrent.name.localizedCaseInsensitiveContains(trimmedSearchQuery) {
+          return true
+        }
+        if let host = candidate.displayTrackerHost,
+          host.localizedCaseInsensitiveContains(trimmedSearchQuery)
+        {
+          return true
+        }
+        if candidate.torrent.downloadDir.localizedCaseInsensitiveContains(trimmedSearchQuery) {
+          return true
+        }
+        return false
+      }
+    }
+
+    let validVisibleIDs = Set(visibleCandidates.map(\.id))
+    let activeSelectedIDs = selectedCandidateIDs.intersection(validVisibleIDs)
+    let selectedBytes = report.selectedReclaimableBytes(for: activeSelectedIDs)
+    let freeBytes = currentFreeBytes
+    let projectedFreeBytes: Int64?
+    if activeSelectedIDs.isEmpty {
+      projectedFreeBytes = nil
+    } else if let freeBytes, freeBytes >= 0 {
+      projectedFreeBytes = SeedingAnalyticsBuilder.saturatingAdd(freeBytes, selectedBytes)
+    } else {
+      projectedFreeBytes = nil
+    }
+
+    let primaryStoragePath = SeedingReclaimer.primaryStoragePath(
+      sessionDownloadDir: appState.sessionConfig?.downloadDir,
+      torrents: appState.torrents,
+      presets: appState.downloadDirPresetsForActiveServer
+    )
+
+    return SheetSnapshot(
+      report: report,
+      trimmedSearchQuery: trimmedSearchQuery,
+      sortedCandidates: sortedCandidates,
+      visibleCandidates: visibleCandidates,
+      activeSelectedIDs: activeSelectedIDs,
+      selectedBytes: selectedBytes,
+      currentFreeBytes: freeBytes,
+      projectedFreeBytes: projectedFreeBytes,
+      primaryStoragePath: primaryStoragePath
+    )
+  }
+
+  private func freeSpaceQueryKey(primaryStoragePath: String?) -> FreeSpaceQueryKey {
+    FreeSpaceQueryKey(
+      profileID: appState.selectedProfileID,
+      isConnected: appState.connectionState.isConnected,
+      path: primaryStoragePath ?? "",
+      nonce: freeSpaceProbeNonce
     )
   }
 
   var body: some View {
     @Bindable var state = appState
+    let snapshot = makeSnapshot()
+    let queryKey = freeSpaceQueryKey(primaryStoragePath: snapshot.primaryStoragePath)
 
     VStack(spacing: 0) {
       headerBar
       Divider()
 
       VStack(alignment: .leading, spacing: 12) {
-        summaryStrip
-        filterControlsSection(state: $state)
-        candidateListSection
-        if !report.lockedHitAndRun.isEmpty {
-          lockedHitAndRunSection
+        summaryStrip(snapshot: snapshot)
+        filterControlsSection(
+          state: $state,
+          availableTrackerHosts: snapshot.report.availableTrackerHosts
+        )
+        candidateListSection(snapshot: snapshot)
+        if !snapshot.report.lockedHitAndRun.isEmpty {
+          lockedHitAndRunSection(report: snapshot.report)
         }
       }
       .padding(16)
 
       Divider()
-      footerBar
+      footerBar(snapshot: snapshot)
     }
     .frame(minWidth: 820, idealWidth: 880, minHeight: 620, idealHeight: 680)
     .background(Color(nsColor: .windowBackgroundColor))
-    .task(id: freeSpaceQueryKey) {
-      await queryFreeSpace(for: freeSpaceQueryKey)
+    .task(id: queryKey) {
+      await queryFreeSpace(for: queryKey)
     }
     .onChange(of: sortOption) { _, newOption in
       sortAscending = newOption.defaultAscending
@@ -209,53 +230,53 @@ struct DiskReclaimerSheet: View {
     .padding(.vertical, 12)
   }
 
-  private var summaryStrip: some View {
+  private func summaryStrip(snapshot: SheetSnapshot) -> some View {
     HStack(spacing: 10) {
       summaryCard(
         title: "Reclaimable Space",
-        value: Formatters.bytes(report.totalReclaimableBytes),
-        subtitle: reclaimableCardSubtitle,
+        value: Formatters.bytes(snapshot.report.totalReclaimableBytes),
+        subtitle: reclaimableCardSubtitle(snapshot: snapshot),
         symbol: "externaldrive.fill.badge.minus",
-        tint: report.totalReclaimableBytes > 0 ? .accentColor : .secondary
+        tint: snapshot.report.totalReclaimableBytes > 0 ? .accentColor : .secondary
       )
 
       summaryCard(
         title: "Disk Free Space",
         value: freeSpaceCardValue,
-        subtitle: freeSpaceCardSubtitle,
+        subtitle: freeSpaceCardSubtitle(snapshot: snapshot),
         symbol: "internaldrive",
-        tint: projectedFreeBytes != nil ? .green : .blue,
+        tint: snapshot.projectedFreeBytes != nil ? .green : .blue,
         helpText: freeSpaceErrorTooltip
       )
 
       summaryCard(
         title: "Safety Guardrails",
-        value: L10n.format("%lld protected", report.exclusions.hitAndRunProtectedCount),
-        subtitle: report.crossSeedCandidateCount > 0
+        value: L10n.format("%lld protected", snapshot.report.exclusions.hitAndRunProtectedCount),
+        subtitle: snapshot.report.crossSeedCandidateCount > 0
           ? L10n.format(
             "%lld downloading/verifying · %lld cross-seeded",
-            report.exclusions.downloadingOrVerifyingCount,
-            report.crossSeedCandidateCount
+            snapshot.report.exclusions.downloadingOrVerifyingCount,
+            snapshot.report.crossSeedCandidateCount
           )
           : L10n.format(
             "%lld downloading/verifying",
-            report.exclusions.downloadingOrVerifyingCount
+            snapshot.report.exclusions.downloadingOrVerifyingCount
           ),
         symbol: "checkmark.shield.fill",
-        tint: report.exclusions.hitAndRunProtectedCount > 0 ? .orange : .green
+        tint: snapshot.report.exclusions.hitAndRunProtectedCount > 0 ? .orange : .green
       )
     }
   }
 
-  private var reclaimableCardSubtitle: String {
-    let count = activeSelectedIDs.count
+  private func reclaimableCardSubtitle(snapshot: SheetSnapshot) -> String {
+    let count = snapshot.activeSelectedIDs.count
     if count > 0 {
-      return L10n.format("%lld selected (%@)", count, Formatters.bytes(selectedBytes))
+      return L10n.format("%lld selected (%@)", count, Formatters.bytes(snapshot.selectedBytes))
     }
-    if report.candidates.count == 1 {
+    if snapshot.report.candidates.count == 1 {
       return L10n.string("1 eligible torrent")
     }
-    return L10n.format("%lld eligible torrents", report.candidates.count)
+    return L10n.format("%lld eligible torrents", snapshot.report.candidates.count)
   }
 
   private var freeSpaceCardValue: String {
@@ -269,20 +290,20 @@ struct DiskReclaimerSheet: View {
     }
   }
 
-  private var freeSpaceCardSubtitle: String {
+  private func freeSpaceCardSubtitle(snapshot: SheetSnapshot) -> String {
     switch freeSpaceState {
     case .idle, .checking:
-      return primaryStoragePath ?? L10n.string("Daemon storage path")
+      return snapshot.primaryStoragePath ?? L10n.string("Daemon storage path")
     case .loaded(let space):
-      if let projectedFreeBytes {
+      if let projectedFreeBytes = snapshot.projectedFreeBytes {
         return L10n.format("→ %@ free", Formatters.bytes(projectedFreeBytes))
       }
       if let totalSize = space.totalSize {
         return L10n.format("of %@ total", Formatters.bytes(totalSize))
       }
-      return space.path.isEmpty ? (primaryStoragePath ?? "") : space.path
+      return space.path.isEmpty ? (snapshot.primaryStoragePath ?? "") : space.path
     case .unavailable:
-      return primaryStoragePath ?? L10n.string("Unable to query daemon disk space")
+      return snapshot.primaryStoragePath ?? L10n.string("Unable to query daemon disk space")
     }
   }
 
@@ -329,7 +350,10 @@ struct DiskReclaimerSheet: View {
     .help(helpText ?? "")
   }
 
-  private func filterControlsSection(state: Bindable<AppState>) -> some View {
+  private func filterControlsSection(
+    state: Bindable<AppState>,
+    availableTrackerHosts: [String]
+  ) -> some View {
     let trackerSelection = Binding<String>(
       get: { appState.reclaimCriteria.trackerHostFilter ?? "" },
       set: { newValue in
@@ -405,7 +429,7 @@ struct DiskReclaimerSheet: View {
       HStack(spacing: 10) {
         Picker("Tracker", selection: trackerSelection) {
           Text("All Trackers").tag("")
-          ForEach(report.availableTrackerHosts, id: \.self) { host in
+          ForEach(availableTrackerHosts, id: \.self) { host in
             Text(host).tag(host)
           }
         }
@@ -474,31 +498,31 @@ struct DiskReclaimerSheet: View {
     }
   }
 
-  private var candidateListSection: some View {
+  private func candidateListSection(snapshot: SheetSnapshot) -> some View {
     VStack(spacing: 0) {
       HStack(spacing: 8) {
         Button("Select All") {
-          selectedCandidateIDs.formUnion(visibleCandidates.map(\.id))
+          selectedCandidateIDs.formUnion(snapshot.visibleCandidates.map(\.id))
         }
         .buttonStyle(.bordered)
         .controlSize(.mini)
-        .disabled(visibleCandidates.isEmpty)
+        .disabled(snapshot.visibleCandidates.isEmpty)
 
         Button("Deselect All") {
           selectedCandidateIDs.removeAll()
         }
         .buttonStyle(.bordered)
         .controlSize(.mini)
-        .disabled(activeSelectedIDs.isEmpty)
+        .disabled(snapshot.activeSelectedIDs.isEmpty)
 
         Spacer()
 
         Text(
           L10n.format(
             "%lld of %lld selected · %@",
-            activeSelectedIDs.count,
-            visibleCandidates.count,
-            Formatters.bytes(selectedBytes)
+            snapshot.activeSelectedIDs.count,
+            snapshot.visibleCandidates.count,
+            Formatters.bytes(snapshot.selectedBytes)
           )
         )
         .font(.caption.monospacedDigit())
@@ -510,14 +534,18 @@ struct DiskReclaimerSheet: View {
 
       Divider()
 
-      if visibleCandidates.isEmpty {
-        emptyCandidatesView
+      if snapshot.visibleCandidates.isEmpty {
+        emptyCandidatesView(snapshot: snapshot)
       } else {
         ScrollView {
           LazyVStack(spacing: 0) {
-            ForEach(Array(visibleCandidates.enumerated()), id: \.element.id) { index, candidate in
-              candidateRow(candidate)
-              if index < visibleCandidates.count - 1 {
+            ForEach(Array(snapshot.visibleCandidates.enumerated()), id: \.element.id) {
+              index, candidate in
+              candidateRow(
+                candidate,
+                isSelected: snapshot.activeSelectedIDs.contains(candidate.id)
+              )
+              if index < snapshot.visibleCandidates.count - 1 {
                 Divider()
                   .padding(.leading, 36)
               }
@@ -535,24 +563,24 @@ struct DiskReclaimerSheet: View {
     )
   }
 
-  private var emptyCandidatesView: some View {
+  private func emptyCandidatesView(snapshot: SheetSnapshot) -> some View {
     VStack(spacing: 8) {
       Image(systemName: "checkmark.circle")
         .font(.system(size: 26, weight: .light))
         .foregroundStyle(.secondary)
       Text(
-        report.candidates.isEmpty
+        snapshot.report.candidates.isEmpty
           ? L10n.string("No torrents match the current cleanup filters.")
-          : L10n.format("No candidates match \"%@\".", trimmedSearchQuery)
+          : L10n.format("No candidates match \"%@\".", snapshot.trimmedSearchQuery)
       )
       .font(.callout.weight(.medium))
 
       Text(
         L10n.format(
           "%lld H&R protected · %lld downloading/verifying · %lld filtered out",
-          report.exclusions.hitAndRunProtectedCount,
-          report.exclusions.downloadingOrVerifyingCount,
-          report.exclusions.filteredOutCount
+          snapshot.report.exclusions.hitAndRunProtectedCount,
+          snapshot.report.exclusions.downloadingOrVerifyingCount,
+          snapshot.report.exclusions.filteredOutCount
         )
       )
       .font(.caption.monospacedDigit())
@@ -568,8 +596,7 @@ struct DiskReclaimerSheet: View {
     .padding(24)
   }
 
-  private func candidateRow(_ candidate: ReclaimCandidate) -> some View {
-    let isSelected = activeSelectedIDs.contains(candidate.id)
+  private func candidateRow(_ candidate: ReclaimCandidate, isSelected: Bool) -> some View {
     let toggleBinding = Binding<Bool>(
       get: { isSelected },
       set: { checked in
@@ -725,7 +752,7 @@ struct DiskReclaimerSheet: View {
       .frame(width: 72, alignment: .trailing)
   }
 
-  private var lockedHitAndRunSection: some View {
+  private func lockedHitAndRunSection(report: ReclaimReport) -> some View {
     DisclosureGroup(isExpanded: $isLockedSectionExpanded) {
       VStack(alignment: .leading, spacing: 8) {
         HStack(spacing: 7) {
@@ -818,10 +845,10 @@ struct DiskReclaimerSheet: View {
     .help(locked.hitAndRunEvaluation.tooltipText)
   }
 
-  private var footerBar: some View {
+  private func footerBar(snapshot: SheetSnapshot) -> some View {
     HStack(spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
-        if activeSelectedIDs.isEmpty {
+        if snapshot.activeSelectedIDs.isEmpty {
           Text("Select torrents to reclaim disk space.")
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -830,28 +857,28 @@ struct DiskReclaimerSheet: View {
             Text(
               L10n.format(
                 "%lld selected · %@ reclaimable",
-                activeSelectedIDs.count,
-                Formatters.bytes(selectedBytes)
+                snapshot.activeSelectedIDs.count,
+                Formatters.bytes(snapshot.selectedBytes)
               )
             )
             .font(.callout.weight(.medium).monospacedDigit())
 
-            if let projectedFreeBytes {
+            if let projectedFreeBytes = snapshot.projectedFreeBytes {
               Text(L10n.format("→ %@ free", Formatters.bytes(projectedFreeBytes)))
                 .font(.caption.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.green)
             }
           }
 
-          let selectedCandidates = report.candidates.filter {
-            activeSelectedIDs.contains($0.id)
+          let selectedCandidates = snapshot.report.candidates.filter {
+            snapshot.activeSelectedIDs.contains($0.id)
           }
           if selectedCandidates.contains(where: \.hasProtectedCrossSeedSibling) {
             Text("Selection shares files with an H&R-protected sibling.")
               .font(.caption2)
               .foregroundStyle(.red)
           } else if selectedCandidates.contains(where: \.hasCrossSeedSiblings),
-            selectedBytes == 0
+            snapshot.selectedBytes == 0
               || selectedCandidates.contains(where: { $0.nonCandidateSiblingCount > 0 })
           {
             Text("Shared cross-seed files won't be freed while unselected siblings remain.")
@@ -870,13 +897,13 @@ struct DiskReclaimerSheet: View {
 
       Button("Remove Selected...", role: .destructive) {
         pendingRemovalRequest = appState.makeReclaimRemovalRequest(
-          for: activeSelectedIDs,
-          in: report
+          for: snapshot.activeSelectedIDs,
+          in: snapshot.report
         )
       }
       .buttonStyle(.borderedProminent)
       .tint(.red)
-      .disabled(activeSelectedIDs.isEmpty || isRemoving)
+      .disabled(snapshot.activeSelectedIDs.isEmpty || isRemoving)
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 12)
@@ -905,15 +932,17 @@ struct DiskReclaimerSheet: View {
   }
 
   private func pruneSelectionsAndPendingRequest() {
+    var currentReport = appState.reclaimReport()
     if let hostFilter = appState.reclaimCriteria.trackerHostFilter,
-      !report.availableTrackerHosts.contains(where: {
+      !currentReport.availableTrackerHosts.contains(where: {
         $0.caseInsensitiveCompare(hostFilter) == .orderedSame
       })
     {
       appState.reclaimCriteria.trackerHostFilter = nil
+      currentReport = appState.reclaimReport()
     }
 
-    let validIDs = Set(report.candidates.map(\.id))
+    let validIDs = Set(currentReport.candidates.map(\.id))
     selectedCandidateIDs.formIntersection(validIDs)
 
     if let request = pendingRemovalRequest {

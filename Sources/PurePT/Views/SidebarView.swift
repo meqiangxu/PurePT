@@ -371,7 +371,7 @@ struct SidebarView: View {
       }
 
       if appState.isSidebarSparklineExpanded && appState.connectionState.isConnected {
-        sidebarSparklineCard
+        SidebarSparklineCardView()
       }
 
       if appState.connectionState.isConnected {
@@ -387,36 +387,6 @@ struct SidebarView: View {
     .padding(.horizontal, 12)
     .padding(.vertical, 10)
     .background(.ultraThinMaterial)
-  }
-
-  private var sidebarSparklineCard: some View {
-    let history = appState.globalThroughputHistory
-    let peakUp = Formatters.compactSpeed(history.peakUploadSpeed)
-    let peakDown = Formatters.compactSpeed(history.peakDownloadSpeed)
-
-    return VStack(alignment: .leading, spacing: 4) {
-      DualThroughputSparklineView(samples: history.samples, height: 42)
-      HStack(spacing: 4) {
-        Text("Peak")
-          .font(.system(size: 9.5, weight: .medium))
-          .foregroundStyle(.tertiary)
-        Spacer(minLength: 2)
-        Text("↑ \(peakUp) · ↓ \(peakDown)")
-          .font(.system(size: 9.5, weight: .medium).monospacedDigit())
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-      }
-    }
-    .padding(.horizontal, 7)
-    .padding(.vertical, 6)
-    .background(
-      RoundedRectangle(cornerRadius: 7, style: .continuous)
-        .fill(Color.primary.opacity(0.04))
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: 7, style: .continuous)
-        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
-    )
   }
 
   private var sidebarBandwidthRow: some View {
@@ -753,5 +723,39 @@ struct SidebarView: View {
         .font(.caption.weight(.semibold))
         .foregroundStyle(isEnabled ? .orange : .green)
     }
+  }
+}
+
+private struct SidebarSparklineCardView: View {
+  @Environment(AppState.self) private var appState
+
+  var body: some View {
+    let history = appState.globalThroughputHistory
+    let peakUp = Formatters.compactSpeed(history.peakUploadSpeed)
+    let peakDown = Formatters.compactSpeed(history.peakDownloadSpeed)
+
+    VStack(alignment: .leading, spacing: 4) {
+      DualThroughputSparklineView(samples: history.samples, height: 42)
+      HStack(spacing: 4) {
+        Text("Peak")
+          .font(.system(size: 9.5, weight: .medium))
+          .foregroundStyle(.tertiary)
+        Spacer(minLength: 2)
+        Text("↑ \(peakUp) · ↓ \(peakDown)")
+          .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+      }
+    }
+    .padding(.horizontal, 7)
+    .padding(.vertical, 6)
+    .background(
+      RoundedRectangle(cornerRadius: 7, style: .continuous)
+        .fill(Color.primary.opacity(0.04))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 7, style: .continuous)
+        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+    )
   }
 }

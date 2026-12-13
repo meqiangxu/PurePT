@@ -12,11 +12,12 @@ enum TorrentTableCellPresentation {
     dictionary: TrackerErrorDictionary = .shared,
     locale: String = L10n.currentLocale
   ) -> String? {
+    guard hasVisibleError(torrent) else { return nil }
+
     let baseMessage: String
     let diagnosisSource: String
     if torrent.hasError, let message = torrent.displayErrorMessage {
-      let sanitized = SensitiveTextRedactor.redactSensitiveText(message)
-      baseMessage = "\(torrent.errorCategoryLabel): \(sanitized)"
+      baseMessage = "\(torrent.errorCategoryLabel): \(message)"
       diagnosisSource = message
     } else if let failingTracker = torrent.trackerStats.first(where: {
       $0.hasAnnounced && !$0.lastAnnounceSucceeded
@@ -103,15 +104,89 @@ private struct TorrentTableCellContainer<Content: View>: View {
   }
 }
 
+@MainActor
+final class TorrentTableErrorTooltipCache {
+  private struct Key: Equatable {
+    let error: Int
+    let errorString: String
+    let failingTrackerResult: String?
+    let failingTrackerHost: String?
+    let locale: String
+  }
+
+  private var entries: [Int: (key: Key, tooltip: String?)] = [:]
+  internal private(set) var computeCountForTesting: Int = 0
+
+  func tooltip(
+    for torrent: Torrent,
+    locale: String = L10n.currentLocale,
+    maxEntries: Int = 256,
+    dictionary: TrackerErrorDictionary = .shared
+  ) -> String? {
+    guard TorrentTableCellPresentation.hasVisibleError(torrent) else { return nil }
+
+    let failingTracker: TrackerStat?
+    if torrent.hasError {
+      if !torrent.trimmedErrorString.isEmpty || torrent.error == 3 {
+        failingTracker = nil
+      } else {
+        failingTracker =
+          torrent.trackerStats.first(where: {
+            $0.hasAnnounced && !$0.lastAnnounceSucceeded
+          })
+          ?? torrent.trackerStats.first(where: {
+            !$0.lastAnnounceSucceeded
+              && !$0.lastAnnounceResult.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          })
+      }
+    } else {
+      failingTracker = torrent.trackerStats.first(where: {
+        $0.hasAnnounced && !$0.lastAnnounceSucceeded
+      })
+    }
+    let key = Key(
+      error: torrent.error,
+      errorString: torrent.errorString,
+      failingTrackerResult: failingTracker?.lastAnnounceResult,
+      failingTrackerHost: failingTracker?.displayHost,
+      locale: locale
+    )
+
+    if let cached = entries[torrent.id], cached.key == key {
+      return cached.tooltip
+    }
+
+    if entries.count >= max(1, maxEntries) {
+      entries.removeAll(keepingCapacity: true)
+    }
+
+    let computed = TorrentTableCellPresentation.errorTooltip(
+      for: torrent,
+      dictionary: dictionary,
+      locale: locale
+    )
+    entries[torrent.id] = (key: key, tooltip: computed)
+    computeCountForTesting += 1
+    return computed
+  }
+
+  func reset() {
+    entries.removeAll()
+  }
+}
+
 /// High-density native macOS columnar table view for 500–2,000+ torrents.
 struct TorrentTableView<MenuContent: View>: View {
   @Environment(AppState.self) private var appState
   @Environment(\.colorScheme) private var colorScheme
+  @State private var errorTooltipCache = TorrentTableErrorTooltipCache()
   @ViewBuilder let contextMenuBuilder: ([Torrent]) -> MenuContent
 
   var body: some View {
     @Bindable var state = appState
     let referenceNow = appState.relativeDateReferenceMinute
+    let currentLocale = L10n.currentLocale
+    let tooltipCap = max(256, appState.filteredTorrents.count * 2)
 
     ScrollViewReader { proxy in
       Table(
@@ -126,7 +201,10 @@ struct TorrentTableView<MenuContent: View>: View {
             cellContainer(for: torrent, alignment: .leading) { isErrorTinted, _ in
               nameCell(for: torrent, isErrorTinted: isErrorTinted)
             }
-            .help(TorrentTableCellPresentation.errorTooltip(for: torrent) ?? torrent.name)
+            .help(
+              errorTooltip(for: torrent, locale: currentLocale, maxEntries: tooltipCap)
+                ?? torrent.name
+            )
           }
           .width(min: 180, ideal: 280)
           .customizationID("name")
@@ -156,7 +234,7 @@ struct TorrentTableView<MenuContent: View>: View {
               statusCell(for: torrent, isErrorTinted: isErrorTinted)
             }
             .help(
-              TorrentTableCellPresentation.errorTooltip(for: torrent)
+              errorTooltip(for: torrent, locale: currentLocale, maxEntries: tooltipCap)
                 ?? TorrentTableCellPresentation.statusLabel(for: torrent)
             )
           }
@@ -268,7 +346,7 @@ struct TorrentTableView<MenuContent: View>: View {
               }
             }
             .help(
-              TorrentTableCellPresentation.errorTooltip(for: torrent)
+              errorTooltip(for: torrent, locale: currentLocale, maxEntries: tooltipCap)
                 ?? torrent.primaryTrackerHost
                 ?? L10n.string("No Tracker")
             )
@@ -324,6 +402,9 @@ struct TorrentTableView<MenuContent: View>: View {
         guard let request else { return }
         proxy.scrollTo(request.torrentID)
       }
+      .onChange(of: appState.selectedProfileID) { _, _ in
+        errorTooltipCache.reset()
+      }
       .onHover { hovering in
         appState.setTorrentListHovered(hovering)
       }
@@ -333,14 +414,22 @@ struct TorrentTableView<MenuContent: View>: View {
     }
   }
 
+  private func errorTooltip(
+    for torrent: Torrent,
+    locale: String,
+    maxEntries: Int
+  ) -> String? {
+    errorTooltipCache.tooltip(for: torrent, locale: locale, maxEntries: maxEntries)
+  }
+
   private var visibleSelectionBinding: Binding<Set<Torrent.ID>> {
     Binding(
       get: {
-        let visibleIDs = Set(appState.filteredTorrents.map(\.id))
+        let visibleIDs = appState.visibleFilteredTorrentIDs
         return appState.selectedTorrentIDs.intersection(visibleIDs)
       },
       set: { newValue in
-        let visibleIDs = Set(appState.filteredTorrents.map(\.id))
+        let visibleIDs = appState.visibleFilteredTorrentIDs
         let currentVisible = appState.selectedTorrentIDs.intersection(visibleIDs)
         guard newValue != currentVisible else { return }
         appState.selectedTorrentIDs = newValue
