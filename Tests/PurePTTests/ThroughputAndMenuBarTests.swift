@@ -94,6 +94,7 @@ private final class ThroughputMockTransport: RPCTransport, @unchecked Sendable {
 
     switch method {
     case "session-stats":
+      let torrentCount = Self.parseTorrentsArray(torrentsStr).count
       let json = Data(
         """
         {
@@ -102,7 +103,7 @@ private final class ThroughputMockTransport: RPCTransport, @unchecked Sendable {
             "activeTorrentCount": 1,
             "downloadSpeed": \(down),
             "pausedTorrentCount": 0,
-            "torrentCount": 2,
+            "torrentCount": \(torrentCount),
             "uploadSpeed": \(up),
             "cumulative-stats": {
               "uploadedBytes": 0,

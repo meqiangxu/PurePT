@@ -149,8 +149,17 @@ actor TransmissionRPCClient {
     return URLSession(configuration: config)
   }()
 
+  struct SessionSyncState: Equatable, Sendable {
+    let sessionID: String?
+    let rotationCount: Int
+  }
+
   var currentSessionID: String? {
     sessionID
+  }
+
+  var sessionSyncState: SessionSyncState {
+    SessionSyncState(sessionID: sessionID, rotationCount: sessionRotationCount)
   }
 
   var currentProfile: ServerProfile {
@@ -696,6 +705,7 @@ actor TransmissionRPCClient {
 
     let maxSessionRetries = 2
     for attempt in 0...maxSessionRetries {
+      try Task.checkCancellation()
       guard profileEpoch == snapshot.epoch else {
         throw TransmissionRPCError.profileChanged
       }
@@ -720,6 +730,9 @@ actor TransmissionRPCClient {
       do {
         (data, response) = try await transport.data(for: request)
       } catch {
+        if Self.isCancellationError(error) || Task.isCancelled {
+          throw CancellationError()
+        }
         throw mapNetworkError(error, displayAddress: snapshot.displayAddress)
       }
 
@@ -804,6 +817,17 @@ actor TransmissionRPCClient {
     }
 
     throw TransmissionRPCError.networkError("RPC request did not complete.")
+  }
+
+  private static func isCancellationError(_ error: Error) -> Bool {
+    if error is CancellationError {
+      return true
+    }
+    if let urlError = error as? URLError, urlError.code == .cancelled {
+      return true
+    }
+    let nsError = error as NSError
+    return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
   }
 
   private func mapNetworkError(
