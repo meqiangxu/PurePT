@@ -159,10 +159,92 @@ struct StringCatalog: Codable, Equatable, Sendable {
 
 private final class CatalogBundleMarker {}
 
+/// Thread-safe cache for macOS system preferred languages, invalidated on locale changes.
+final class SystemPreferredLanguageCache: @unchecked Sendable {
+  private let lock = NSLock()
+  private let notificationCenter: NotificationCenter
+  private let resolver: @Sendable () -> [String]
+  private var cachedLanguages: [String]?
+  private var cachedResolvedLocale: String?
+  private var generation: UInt64 = 0
+  private var observer: NSObjectProtocol?
+
+  init(
+    notificationCenter: NotificationCenter = .default,
+    resolver: @escaping @Sendable () -> [String]
+  ) {
+    self.notificationCenter = notificationCenter
+    self.resolver = resolver
+    self.observer = notificationCenter.addObserver(
+      forName: NSLocale.currentLocaleDidChangeNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      self?.invalidate()
+    }
+  }
+
+  deinit {
+    if let observer {
+      notificationCenter.removeObserver(observer)
+    }
+  }
+
+  func preferredLanguages() -> [String] {
+    lock.lock()
+    if let cachedLanguages {
+      lock.unlock()
+      return cachedLanguages
+    }
+    let capturedGeneration = generation
+    lock.unlock()
+
+    let resolved = resolver()
+    lock.lock()
+    if generation == capturedGeneration, cachedLanguages == nil {
+      cachedLanguages = resolved
+    }
+    lock.unlock()
+    return resolved
+  }
+
+  func resolvedLocale() -> String {
+    lock.lock()
+    if let cachedResolvedLocale {
+      lock.unlock()
+      return cachedResolvedLocale
+    }
+    let capturedGeneration = generation
+    lock.unlock()
+
+    let languages = preferredLanguages()
+    let locale = L10n.resolvePreferredLocale(from: languages)
+    lock.lock()
+    if generation == capturedGeneration, cachedResolvedLocale == nil {
+      cachedResolvedLocale = locale
+    }
+    lock.unlock()
+    return locale
+  }
+
+  func invalidate() {
+    lock.lock()
+    generation &+= 1
+    cachedLanguages = nil
+    cachedResolvedLocale = nil
+    lock.unlock()
+  }
+}
+
 /// Thread-safe runtime state for in-app language overrides and locale resolution.
 final class LocalizationRuntime: @unchecked Sendable {
   private let lock = NSLock()
+  private let systemLocaleResolver: @Sendable () -> String
   private var storedLanguageMode: AppLanguageMode = .system
+
+  init(systemLocaleResolver: @escaping @Sendable () -> String = L10n.cachedSystemResolvedLocale) {
+    self.systemLocaleResolver = systemLocaleResolver
+  }
 
   var languageMode: AppLanguageMode {
     get {
@@ -193,13 +275,13 @@ final class LocalizationRuntime: @unchecked Sendable {
     explicitLocale: String? = nil,
     overrideMode: AppLanguageMode? = nil,
     isLocalizedAppBundle: Bool = L10n.isRunningInLocalizedAppBundle,
-    preferredLocalizations: [String] = L10n.systemPreferredLanguages()
+    preferredLocalizations: [String]? = nil
   ) -> String {
     let activeOverride = effectiveOverrideLocale(
       explicitLocale: explicitLocale,
       overrideMode: overrideMode
     )
-    return Self.resolveTargetLocale(
+    return resolveTargetLocale(
       explicitLocale: explicitLocale,
       activeOverride: activeOverride,
       isLocalizedAppBundle: isLocalizedAppBundle,
@@ -213,20 +295,26 @@ final class LocalizationRuntime: @unchecked Sendable {
     overrideMode: AppLanguageMode? = nil,
     catalog: StringCatalog? = L10n.cachedCatalog(),
     isLocalizedAppBundle: Bool = L10n.isRunningInLocalizedAppBundle,
-    preferredLocalizations: [String] = L10n.systemPreferredLanguages(),
+    preferredLocalizations: [String]? = nil,
     bundleLookup: ((String) -> String?)? = nil
   ) -> String {
     let activeOverride = effectiveOverrideLocale(
       explicitLocale: locale,
       overrideMode: overrideMode
     )
+    let targetLocale = resolveTargetLocale(
+      explicitLocale: locale,
+      activeOverride: activeOverride,
+      isLocalizedAppBundle: isLocalizedAppBundle,
+      preferredLocalizations: preferredLocalizations
+    )
     return lookupString(
       key,
       locale: locale,
       activeOverride: activeOverride,
+      targetLocale: targetLocale,
       catalog: catalog,
       isLocalizedAppBundle: isLocalizedAppBundle,
-      preferredLocalizations: preferredLocalizations,
       bundleLookup: bundleLookup
     )
   }
@@ -237,14 +325,14 @@ final class LocalizationRuntime: @unchecked Sendable {
     overrideMode: AppLanguageMode? = nil,
     catalog: StringCatalog? = L10n.cachedCatalog(),
     isLocalizedAppBundle: Bool = L10n.isRunningInLocalizedAppBundle,
-    preferredLocalizations: [String] = L10n.systemPreferredLanguages(),
+    preferredLocalizations: [String]? = nil,
     arguments: [CVarArg]
   ) -> String {
     let activeOverride = effectiveOverrideLocale(
       explicitLocale: locale,
       overrideMode: overrideMode
     )
-    let targetLocale = Self.resolveTargetLocale(
+    let targetLocale = resolveTargetLocale(
       explicitLocale: locale,
       activeOverride: activeOverride,
       isLocalizedAppBundle: isLocalizedAppBundle,
@@ -254,9 +342,9 @@ final class LocalizationRuntime: @unchecked Sendable {
       key,
       locale: locale,
       activeOverride: activeOverride,
+      targetLocale: targetLocale,
       catalog: catalog,
       isLocalizedAppBundle: isLocalizedAppBundle,
-      preferredLocalizations: preferredLocalizations,
       bundleLookup: nil
     )
     return String(
@@ -266,11 +354,11 @@ final class LocalizationRuntime: @unchecked Sendable {
     )
   }
 
-  private static func resolveTargetLocale(
+  private func resolveTargetLocale(
     explicitLocale: String?,
     activeOverride: String?,
     isLocalizedAppBundle: Bool,
-    preferredLocalizations: [String]
+    preferredLocalizations: [String]?
   ) -> String {
     if let explicitLocale {
       return L10n.normalizeLocale(explicitLocale)
@@ -279,7 +367,10 @@ final class LocalizationRuntime: @unchecked Sendable {
       return L10n.normalizeLocale(activeOverride)
     }
     if isLocalizedAppBundle {
-      return L10n.resolvePreferredLocale(from: preferredLocalizations)
+      if let preferredLocalizations {
+        return L10n.resolvePreferredLocale(from: preferredLocalizations)
+      }
+      return systemLocaleResolver()
     }
     return "en"
   }
@@ -288,31 +379,21 @@ final class LocalizationRuntime: @unchecked Sendable {
     _ key: String,
     locale: String?,
     activeOverride: String?,
+    targetLocale: String,
     catalog: StringCatalog?,
     isLocalizedAppBundle: Bool,
-    preferredLocalizations: [String],
     bundleLookup: ((String) -> String?)?
   ) -> String {
-    let targetLocale = Self.resolveTargetLocale(
-      explicitLocale: locale,
-      activeOverride: activeOverride,
-      isLocalizedAppBundle: isLocalizedAppBundle,
-      preferredLocalizations: preferredLocalizations
-    )
-
     if locale == nil && activeOverride == nil && isLocalizedAppBundle {
       if let bundleLookup {
         if let localized = bundleLookup(key) {
           return localized
         }
-      } else {
-        let bundleLocale = Bundle.main.preferredLocalizations.first.map(L10n.normalizeLocale)
-        if bundleLocale == targetLocale {
-          let sentinel = "__PUREPT_MISSING_KEY__"
-          let localized = Bundle.main.localizedString(forKey: key, value: sentinel, table: nil)
-          if localized != sentinel {
-            return localized
-          }
+      } else if L10n.cachedMainBundleLocale == targetLocale {
+        let sentinel = "__PUREPT_MISSING_KEY__"
+        let localized = Bundle.main.localizedString(forKey: key, value: sentinel, table: nil)
+        if localized != sentinel {
+          return localized
         }
       }
     }
@@ -454,11 +535,33 @@ enum L10n: Sendable {
     return "en"
   }
 
+  private static let systemLanguageCache = SystemPreferredLanguageCache {
+    readSystemPreferredLanguagesUncached()
+  }
+
+  private static func readSystemPreferredLanguagesUncached() -> [String] {
+    systemPreferredLanguages(
+      globalDomain: UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain),
+      localePreferredLanguages: Locale.preferredLanguages
+    )
+  }
+
+  /// Returns cached macOS global preferred languages without app-domain `AppleLanguages` overrides.
+  static func systemPreferredLanguages() -> [String] {
+    systemLanguageCache.preferredLanguages()
+  }
+
+  static func cachedSystemResolvedLocale() -> String {
+    systemLanguageCache.resolvedLocale()
+  }
+
+  static func invalidateSystemLanguageCache() {
+    systemLanguageCache.invalidate()
+  }
+
   /// Reads macOS global preferred languages without app-domain `AppleLanguages` overrides.
   static func systemPreferredLanguages(
-    globalDomain: [String: Any]? = UserDefaults.standard.persistentDomain(
-      forName: UserDefaults.globalDomain
-    ),
+    globalDomain: [String: Any]?,
     localePreferredLanguages: [String] = Locale.preferredLanguages
   ) -> [String] {
     if let globalLanguages = globalDomain?["AppleLanguages"] as? [String],
@@ -507,6 +610,8 @@ enum L10n: Sendable {
     && supportedLocales.contains { $0 != "en" && Bundle.main.localizations.contains($0) }
 
   static let cachedPreferredLocalizations: [String] = Bundle.main.preferredLocalizations
+  static let cachedMainBundleLocale: String? = cachedPreferredLocalizations.first.map(
+    normalizeLocale)
 
   /// Active locale for lookups when no explicit locale is passed.
   ///

@@ -345,7 +345,8 @@ enum SeedingReclaimer {
     torrents: [Torrent],
     hitAndRunPolicy: HitAndRunPolicy,
     criteria: ReclaimCriteria = ReclaimCriteria(),
-    now: Date = Date()
+    now: Date = Date(),
+    hitAndRunEvaluationsByID: [Int: HitAndRunEvaluation]? = nil
   ) -> ReclaimReport {
     struct DraftCandidate {
       let torrent: Torrent
@@ -394,7 +395,15 @@ enum SeedingReclaimer {
       }
 
       // Fail-closed H&R protection: any protected or pendingCompletion torrent is locked out.
-      let hnrEvaluation = hitAndRunPolicy.evaluate(for: torrent)
+      let hnrEvaluation: HitAndRunEvaluation
+      if let cached = hitAndRunEvaluationsByID?[torrent.id],
+        cached.secondsSeeding == max(0, torrent.secondsSeeding),
+        cached.currentRatio.bitPattern == torrent.uploadRatio.bitPattern
+      {
+        hnrEvaluation = cached
+      } else {
+        hnrEvaluation = hitAndRunPolicy.evaluate(for: torrent)
+      }
       if hnrEvaluation.requiresRemovalWarning
         || hnrEvaluation.status == .protected
         || hnrEvaluation.status == .pendingCompletion

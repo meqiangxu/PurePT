@@ -13,7 +13,6 @@ struct SeedingStatisticsView: View {
 
   var body: some View {
     let snapshot = appState.seedingAnalytics
-    let reclaimReport = appState.reclaimReport()
 
     VStack(spacing: 0) {
       headerBar(snapshot: snapshot)
@@ -26,6 +25,7 @@ struct SeedingStatisticsView: View {
       {
         disconnectedView
       } else {
+        let reclaimReport = appState.reclaimReport()
         ScrollView {
           VStack(alignment: .leading, spacing: 16) {
             sessionCardsSection(snapshot: snapshot)

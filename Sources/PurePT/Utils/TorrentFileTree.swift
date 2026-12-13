@@ -707,3 +707,604 @@ enum InspectorFileTreeBuilder {
     return .uniform(firstPriority)
   }
 }
+
+struct InspectorFileTopologyNode: Identifiable, Hashable, Sendable {
+  let id: String
+  let name: String
+  let relativePath: String
+  let isDirectory: Bool
+  let fileIndex: Int?
+  let fileCategory: TorrentFileCategory
+  let totalBytes: Int64
+  let totalFileCount: Int
+  let descendantFileIndices: [Int]
+  let children: [InspectorFileTopologyNode]
+}
+
+struct InspectorFileTreeTopology: Equatable, Sendable {
+  let roots: [InspectorFileTopologyNode]
+  let allIndices: [Int]
+  let allDirIDs: Set<String>
+  let topLevelDirIDs: Set<String>
+  let totalBytes: Int64
+  let fileCount: Int
+
+  static let empty = InspectorFileTreeTopology(
+    roots: [],
+    allIndices: [],
+    allDirIDs: [],
+    topLevelDirIDs: [],
+    totalBytes: 0,
+    fileCount: 0
+  )
+}
+
+struct FlattenedInspectorTopologyRow: Identifiable, Hashable, Sendable {
+  let node: InspectorFileTopologyNode
+  let depth: Int
+
+  var id: String { node.id }
+}
+
+struct InspectorFileNodeMetrics: Equatable, Hashable, Sendable {
+  let completedBytes: Int64
+  let totalBytes: Int64
+  let wantedState: TorrentFileSelectionState
+  let wantedFileCount: Int
+  let totalFileCount: Int
+  let priorityState: InspectorFilePriorityState
+
+  var progress: Double {
+    guard totalBytes > 0 else { return 1.0 }
+    return min(max(Double(completedBytes) / Double(totalBytes), 0), 1)
+  }
+
+  var isCompleted: Bool {
+    totalBytes >= 0 && completedBytes >= totalBytes
+  }
+
+  static let empty = InspectorFileNodeMetrics(
+    completedBytes: 0,
+    totalBytes: 0,
+    wantedState: .none,
+    wantedFileCount: 0,
+    totalFileCount: 0,
+    priorityState: .uniform(.normal)
+  )
+}
+
+struct InspectorFileStatsSnapshot: Equatable, Sendable {
+  let metricsByNodeID: [String: InspectorFileNodeMetrics]
+  let wantedCount: Int
+  let wantedBytes: Int64
+  let totalBytes: Int64
+  let matchingWantedCount: Int
+
+  static let empty = InspectorFileStatsSnapshot(
+    metricsByNodeID: [:],
+    wantedCount: 0,
+    wantedBytes: 0,
+    totalBytes: 0,
+    matchingWantedCount: 0
+  )
+}
+
+extension InspectorFileTreeBuilder {
+  private final class MutableTopologyDirectory {
+    let id: String
+    let name: String
+    let relativePath: String
+    var subdirectories: [String: MutableTopologyDirectory] = [:]
+    var files: [InspectorFileTopologyNode] = []
+
+    init(id: String, name: String, relativePath: String) {
+      self.id = id
+      self.name = name
+      self.relativePath = relativePath
+    }
+
+    func freeze(collectingDirIDs allDirIDs: inout Set<String>) -> InspectorFileTopologyNode {
+      let childDirs = subdirectories.values.map { $0.freeze(collectingDirIDs: &allDirIDs) }
+      let sortedChildren = (childDirs + files).sorted(by: Self.compareNodes)
+      let totalBytes = sortedChildren.reduce(Int64(0)) { $0.saturatingAdding($1.totalBytes) }
+      let totalCount = sortedChildren.reduce(0) { $0 + $1.totalFileCount }
+      let indices = sortedChildren.flatMap(\.descendantFileIndices)
+
+      if !id.isEmpty, id != "dir:" {
+        allDirIDs.insert(id)
+      }
+
+      return InspectorFileTopologyNode(
+        id: id,
+        name: name,
+        relativePath: relativePath,
+        isDirectory: true,
+        fileIndex: nil,
+        fileCategory: .other,
+        totalBytes: totalBytes,
+        totalFileCount: totalCount,
+        descendantFileIndices: indices,
+        children: sortedChildren
+      )
+    }
+
+    private static func compareNodes(
+      _ lhs: InspectorFileTopologyNode,
+      _ rhs: InspectorFileTopologyNode
+    ) -> Bool {
+      if lhs.isDirectory != rhs.isDirectory {
+        return lhs.isDirectory
+      }
+      let nameOrder = lhs.name.localizedStandardCompare(rhs.name)
+      if nameOrder != .orderedSame {
+        return nameOrder == .orderedAscending
+      }
+      return lhs.id < rhs.id
+    }
+  }
+
+  static func buildTopology(from files: [TorrentFile]) -> InspectorFileTreeTopology {
+    guard !files.isEmpty else { return .empty }
+    let root = MutableTopologyDirectory(id: "dir:", name: "", relativePath: "")
+    var allIndices: [Int] = []
+    allIndices.reserveCapacity(files.count)
+    var totalBytes: Int64 = 0
+
+    for (index, file) in files.enumerated() {
+      allIndices.append(index)
+      let safeLength = max(0, file.length)
+      totalBytes = totalBytes.saturatingAdding(safeLength)
+
+      let parsed = splitPathComponents(file.name)
+      let components = parsed.isEmpty ? ["File \(index + 1)"] : parsed
+      var current = root
+      var pathPrefix: [String] = []
+
+      if components.count > 1 {
+        for folderName in components.dropLast() {
+          pathPrefix.append(folderName)
+          let folderRelativePath = pathPrefix.joined(separator: "/")
+          let folderID = "dir:\(folderRelativePath)"
+          if let existing = current.subdirectories[folderName] {
+            current = existing
+          } else {
+            let next = MutableTopologyDirectory(
+              id: folderID,
+              name: folderName,
+              relativePath: folderRelativePath
+            )
+            current.subdirectories[folderName] = next
+            current = next
+          }
+        }
+      }
+
+      let fileName = components.last ?? "File \(index + 1)"
+      let fileNode = InspectorFileTopologyNode(
+        id: "file:\(index)",
+        name: fileName,
+        relativePath: file.name,
+        isDirectory: false,
+        fileIndex: index,
+        fileCategory: TorrentFileCategory.detect(forFileName: fileName),
+        totalBytes: safeLength,
+        totalFileCount: 1,
+        descendantFileIndices: [index],
+        children: []
+      )
+      current.files.append(fileNode)
+    }
+
+    var allDirIDs = Set<String>()
+    let frozenRoot = root.freeze(collectingDirIDs: &allDirIDs)
+    let topLevelDirIDs = Set(frozenRoot.children.filter(\.isDirectory).map(\.id))
+    return InspectorFileTreeTopology(
+      roots: frozenRoot.children,
+      allIndices: allIndices,
+      allDirIDs: allDirIDs,
+      topLevelDirIDs: topLevelDirIDs,
+      totalBytes: totalBytes,
+      fileCount: files.count
+    )
+  }
+
+  static func targetWantedValue(forToggling metrics: InspectorFileNodeMetrics) -> Bool {
+    metrics.wantedState != .all
+  }
+
+  static func allDirectoryIDs(in nodes: [InspectorFileTopologyNode]) -> Set<String> {
+    var ids = Set<String>()
+    func visit(_ list: [InspectorFileTopologyNode]) {
+      for node in list where node.isDirectory {
+        ids.insert(node.id)
+        visit(node.children)
+      }
+    }
+    visit(nodes)
+    return ids
+  }
+
+  static func filterTopology(
+    _ nodes: [InspectorFileTopologyNode],
+    query: String
+  ) -> [InspectorFileTopologyNode] {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nodes }
+
+    var result: [InspectorFileTopologyNode] = []
+    for node in nodes {
+      if node.name.localizedCaseInsensitiveContains(trimmed)
+        || node.relativePath.localizedCaseInsensitiveContains(trimmed)
+      {
+        result.append(node)
+        continue
+      }
+      if node.isDirectory {
+        let filteredChildren = filterTopology(node.children, query: trimmed)
+        if !filteredChildren.isEmpty {
+          let totalBytes = filteredChildren.reduce(Int64(0)) { $0.saturatingAdding($1.totalBytes) }
+          let totalCount = filteredChildren.reduce(0) { $0 + $1.totalFileCount }
+          let indices = filteredChildren.flatMap(\.descendantFileIndices)
+
+          result.append(
+            InspectorFileTopologyNode(
+              id: node.id,
+              name: node.name,
+              relativePath: node.relativePath,
+              isDirectory: true,
+              fileIndex: nil,
+              fileCategory: .other,
+              totalBytes: totalBytes,
+              totalFileCount: totalCount,
+              descendantFileIndices: indices,
+              children: filteredChildren
+            )
+          )
+        }
+      }
+    }
+    return result
+  }
+
+  static func flattenedVisibleTopologyRows(
+    from nodes: [InspectorFileTopologyNode],
+    expandedDirectoryIDs: Set<String>
+  ) -> [FlattenedInspectorTopologyRow] {
+    var rows: [FlattenedInspectorTopologyRow] = []
+    func visit(_ list: [InspectorFileTopologyNode], depth: Int) {
+      for node in list {
+        rows.append(FlattenedInspectorTopologyRow(node: node, depth: depth))
+        if node.isDirectory, expandedDirectoryIDs.contains(node.id) {
+          visit(node.children, depth: depth + 1)
+        }
+      }
+    }
+    visit(nodes, depth: 0)
+    return rows
+  }
+
+  static func fileIndices(in nodes: [InspectorFileTopologyNode]) -> [Int] {
+    nodes.flatMap(\.descendantFileIndices)
+  }
+
+  static func computeStats(
+    for displayedNodes: [InspectorFileTopologyNode],
+    files: [TorrentFile],
+    fileStats: [TorrentFileStat],
+    matchingIndices: [Int]
+  ) -> InspectorFileStatsSnapshot {
+    guard !files.isEmpty else { return .empty }
+
+    var wantedCount = 0
+    var wantedBytes: Int64 = 0
+    var totalBytes: Int64 = 0
+    for index in files.indices {
+      let safeLength = max(0, files[index].length)
+      totalBytes = totalBytes.saturatingAdding(safeLength)
+      let wanted = index < fileStats.count ? fileStats[index].wanted : true
+      if wanted {
+        wantedCount += 1
+        wantedBytes = wantedBytes.saturatingAdding(safeLength)
+      }
+    }
+
+    var matchingWantedCount = 0
+    for index in matchingIndices where index >= 0 && index < files.count {
+      let wanted = index < fileStats.count ? fileStats[index].wanted : true
+      if wanted {
+        matchingWantedCount += 1
+      }
+    }
+
+    var metricsByNodeID: [String: InspectorFileNodeMetrics] = [:]
+    metricsByNodeID.reserveCapacity(displayedNodes.count)
+
+    @discardableResult
+    func visit(_ node: InspectorFileTopologyNode) -> InspectorFileNodeMetrics {
+      if !node.isDirectory, let fileIndex = node.fileIndex,
+        fileIndex >= 0, fileIndex < files.count
+      {
+        let file = files[fileIndex]
+        let stat =
+          fileIndex < fileStats.count
+          ? fileStats[fileIndex] : TorrentFileStat(bytesCompleted: file.bytesCompleted)
+        let safeTotal = max(0, file.length)
+        let rawCompleted = max(file.bytesCompleted, stat.bytesCompleted)
+        let safeCompleted = min(max(0, rawCompleted), safeTotal)
+        let priority = TorrentFilePriority(rawValue: stat.priority) ?? .normal
+        let metrics = InspectorFileNodeMetrics(
+          completedBytes: safeCompleted,
+          totalBytes: safeTotal,
+          wantedState: stat.wanted ? .all : .none,
+          wantedFileCount: stat.wanted ? 1 : 0,
+          totalFileCount: 1,
+          priorityState: .uniform(priority)
+        )
+        metricsByNodeID[node.id] = metrics
+        return metrics
+      }
+
+      var dirTotalBytes: Int64 = 0
+      var dirCompletedBytes: Int64 = 0
+      var dirWantedCount = 0
+      var dirTotalCount = 0
+      var firstPriority: TorrentFilePriority?
+      var isMixedPriority = false
+
+      for child in node.children {
+        let childMetrics = visit(child)
+        dirTotalBytes = dirTotalBytes.saturatingAdding(childMetrics.totalBytes)
+        dirCompletedBytes = dirCompletedBytes.saturatingAdding(childMetrics.completedBytes)
+        dirWantedCount += childMetrics.wantedFileCount
+        dirTotalCount += childMetrics.totalFileCount
+        if !isMixedPriority {
+          switch childMetrics.priorityState {
+          case .mixed:
+            isMixedPriority = true
+          case .uniform(let p):
+            if let existing = firstPriority {
+              if existing != p {
+                isMixedPriority = true
+              }
+            } else {
+              firstPriority = p
+            }
+          }
+        }
+      }
+
+      let wantedState: TorrentFileSelectionState
+      if dirTotalCount == 0 || dirWantedCount == 0 {
+        wantedState = .none
+      } else if dirWantedCount == dirTotalCount {
+        wantedState = .all
+      } else {
+        wantedState = .some
+      }
+
+      let priorityState: InspectorFilePriorityState =
+        isMixedPriority ? .mixed : .uniform(firstPriority ?? .normal)
+
+      let metrics = InspectorFileNodeMetrics(
+        completedBytes: dirCompletedBytes,
+        totalBytes: dirTotalBytes,
+        wantedState: wantedState,
+        wantedFileCount: dirWantedCount,
+        totalFileCount: dirTotalCount,
+        priorityState: priorityState
+      )
+      metricsByNodeID[node.id] = metrics
+      return metrics
+    }
+
+    for node in displayedNodes {
+      visit(node)
+    }
+
+    return InspectorFileStatsSnapshot(
+      metricsByNodeID: metricsByNodeID,
+      wantedCount: wantedCount,
+      wantedBytes: wantedBytes,
+      totalBytes: totalBytes,
+      matchingWantedCount: matchingWantedCount
+    )
+  }
+}
+
+@MainActor
+final class InspectorFileTreeCacheStore {
+  struct Snapshot: Equatable {
+    let topology: InspectorFileTreeTopology
+    let displayedTreeNodes: [InspectorFileTopologyNode]
+    let effectiveExpandedIDs: Set<String>
+    let visibleRows: [FlattenedInspectorTopologyRow]
+    let matchingIndices: [Int]
+    let stats: InspectorFileStatsSnapshot
+  }
+
+  private struct TopologyKey: Equatable {
+    let identityKey: String
+    let fileCount: Int
+    let firstFileName: String?
+    let lastFileName: String?
+    let totalLengthSignature: Int64
+  }
+
+  private struct ViewKey: Equatable {
+    let topologyGeneration: Int
+    let searchQuery: String
+    let expandedDirIDs: Set<String>
+  }
+
+  private struct StatsKey: Equatable {
+    let viewGeneration: Int
+    let fileStats: [TorrentFileStat]
+    let filesBytesSignature: Int
+  }
+
+  private var topologyKey: TopologyKey?
+  private var topology: InspectorFileTreeTopology = .empty
+  private var topologyGeneration: Int = 0
+
+  private var viewKey: ViewKey?
+  private var displayedTreeNodes: [InspectorFileTopologyNode] = []
+  private var effectiveExpandedIDs: Set<String> = []
+  private var visibleRows: [FlattenedInspectorTopologyRow] = []
+  private var matchingIndices: [Int] = []
+  private var viewGeneration: Int = 0
+
+  private var statsKey: StatsKey?
+  private var stats: InspectorFileStatsSnapshot = .empty
+
+  internal private(set) var topologyBuildCountForTesting: Int = 0
+  internal private(set) var viewBuildCountForTesting: Int = 0
+  internal private(set) var statsBuildCountForTesting: Int = 0
+
+  func resolve(
+    identityKey: String,
+    files: [TorrentFile],
+    fileStats: [TorrentFileStat],
+    searchQuery: String,
+    expandedDirIDs: Set<String>
+  ) -> Snapshot {
+    let lengthSig = files.reduce(into: Int64(0)) { $0 &+= $1.length }
+    let nextTopologyKey = TopologyKey(
+      identityKey: identityKey,
+      fileCount: files.count,
+      firstFileName: files.first?.name,
+      lastFileName: files.last?.name,
+      totalLengthSignature: lengthSig
+    )
+
+    if topologyKey != nextTopologyKey {
+      topologyKey = nextTopologyKey
+      topology = InspectorFileTreeBuilder.buildTopology(from: files)
+      topologyGeneration += 1
+      topologyBuildCountForTesting += 1
+    }
+
+    let nextViewKey = ViewKey(
+      topologyGeneration: topologyGeneration,
+      searchQuery: searchQuery,
+      expandedDirIDs: expandedDirIDs
+    )
+    if viewKey != nextViewKey {
+      viewKey = nextViewKey
+      let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+      let isFiltering = !trimmedQuery.isEmpty
+      displayedTreeNodes =
+        isFiltering
+        ? InspectorFileTreeBuilder.filterTopology(topology.roots, query: trimmedQuery)
+        : topology.roots
+      effectiveExpandedIDs =
+        isFiltering
+        ? InspectorFileTreeBuilder.allDirectoryIDs(in: displayedTreeNodes)
+        : expandedDirIDs
+      visibleRows = InspectorFileTreeBuilder.flattenedVisibleTopologyRows(
+        from: displayedTreeNodes,
+        expandedDirectoryIDs: effectiveExpandedIDs
+      )
+      matchingIndices =
+        isFiltering
+        ? InspectorFileTreeBuilder.fileIndices(in: displayedTreeNodes)
+        : topology.allIndices
+      viewGeneration += 1
+      viewBuildCountForTesting += 1
+    }
+
+    var hasher = Hasher()
+    hasher.combine(files.count)
+    for file in files {
+      hasher.combine(file.bytesCompleted)
+    }
+    let nextStatsKey = StatsKey(
+      viewGeneration: viewGeneration,
+      fileStats: fileStats,
+      filesBytesSignature: hasher.finalize()
+    )
+    if statsKey != nextStatsKey {
+      statsKey = nextStatsKey
+      stats = InspectorFileTreeBuilder.computeStats(
+        for: displayedTreeNodes,
+        files: files,
+        fileStats: fileStats,
+        matchingIndices: matchingIndices
+      )
+      statsBuildCountForTesting += 1
+    }
+
+    return Snapshot(
+      topology: topology,
+      displayedTreeNodes: displayedTreeNodes,
+      effectiveExpandedIDs: effectiveExpandedIDs,
+      visibleRows: visibleRows,
+      matchingIndices: matchingIndices,
+      stats: stats
+    )
+  }
+}
+
+struct InspectorLocalFileScanResult: Equatable, Sendable {
+  let urls: [String: URL]
+  let linkCounts: [String: Int]
+  let probedNodeCount: Int
+  let truncated: Bool
+}
+
+enum InspectorLocalFileScanner: Sendable {
+  static let defaultMaxProbedNodes = 500
+
+  static func scan(
+    rows: [FlattenedInspectorTopologyRow],
+    metricsByNodeID: [String: InspectorFileNodeMetrics],
+    baseDirectory: URL,
+    maxNodes: Int = defaultMaxProbedNodes
+  ) -> InspectorLocalFileScanResult {
+    let cap = max(0, maxNodes)
+    var urls: [String: URL] = [:]
+    var linkCounts: [String: Int] = [:]
+    var probedNodeCount = 0
+    var truncated = false
+    let fileManager = FileManager.default
+
+    for row in rows {
+      if Task.isCancelled { break }
+      let node = row.node
+      if node.isDirectory {
+        guard probedNodeCount < cap else {
+          truncated = true
+          break
+        }
+        probedNodeCount += 1
+        if let url = LocalFilePathResolver.resolveRelativePath(
+          node.relativePath,
+          within: baseDirectory
+        ), fileManager.fileExists(atPath: url.path) {
+          urls[node.id] = url
+        }
+      } else if metricsByNodeID[node.id]?.isCompleted == true {
+        guard probedNodeCount < cap else {
+          truncated = true
+          break
+        }
+        probedNodeCount += 1
+        if let url = LocalFilePathResolver.resolveRelativePath(
+          node.relativePath,
+          within: baseDirectory
+        ), fileManager.fileExists(atPath: url.path) {
+          urls[node.id] = url
+          if let links = HardlinkDetector.regularFileLinkCount(atPath: url.path), links > 1 {
+            linkCounts[node.id] = links
+          }
+        }
+      }
+    }
+
+    return InspectorLocalFileScanResult(
+      urls: urls,
+      linkCounts: linkCounts,
+      probedNodeCount: probedNodeCount,
+      truncated: truncated
+    )
+  }
+}
