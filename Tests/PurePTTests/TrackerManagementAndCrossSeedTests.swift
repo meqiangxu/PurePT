@@ -876,8 +876,22 @@ struct TrackerManagementAndCrossSeedTests {
 
   // MARK: - Localization
 
-  @Test("Tracker management and cross-seed strings resolve cleanly in zh-Hans")
+  @Test("Tracker management and cross-seed strings resolve cleanly in es and zh-Hans")
   func testTrackerAndCrossSeedLocalization() {
+    L10n.withLanguageMode(.spanish) {
+      #expect(L10n.string("Add Tracker") == "Agregar tracker")
+      #expect(L10n.string("Batch Replace Tracker URL") == "Reemplazar URL de tracker por lotes")
+      #expect(L10n.string("Possible Cross-Seed Match") == "Posible coincidencia de cross-seed")
+      #expect(
+        L10n.string("Use Existing Folder & Add Paused")
+          == "Usar carpeta existente y agregar pausado"
+      )
+      #expect(
+        L10n.string("Redacted secret / passkey changed")
+          == "Secreto / passkey censurado modificado"
+      )
+    }
+
     L10n.withLanguageMode(.simplifiedChinese) {
       #expect(L10n.string("Add Tracker") == "添加 Tracker")
       #expect(L10n.string("Batch Replace Tracker URL") == "批量替换 Tracker 地址")

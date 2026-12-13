@@ -164,6 +164,7 @@ validate_info_plist() {
     ":UTImportedTypeDeclarations:0:UTTypeTagSpecification:public.mime-type" \
     "application/x-bittorrent"
   assert_plist_contains "${plist_path}" ":CFBundleLocalizations" "en"
+  assert_plist_contains "${plist_path}" ":CFBundleLocalizations" "es"
   assert_plist_contains "${plist_path}" ":CFBundleLocalizations" "zh-Hans"
 
   local feed_url
@@ -307,7 +308,7 @@ validate_resources() {
   fi
 
   local locale
-  for locale in en zh-Hans; do
+  for locale in en es zh-Hans; do
     local strings_file="${resources_dir}/${locale}.lproj/Localizable.strings"
     if [[ ! -s "${strings_file}" ]]; then
       err "Missing or empty localization file: ${strings_file}"

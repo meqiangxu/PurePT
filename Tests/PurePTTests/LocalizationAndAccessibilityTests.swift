@@ -5,8 +5,9 @@ import Testing
 
 @Suite("Localization & Accessibility")
 struct LocalizationAndAccessibilityTests {
-  @Test("StringCatalog decodes and has 100% en and zh-Hans coverage")
+  @Test("StringCatalog decodes and has 100% en, es, and zh-Hans coverage")
   func catalogCompleteness() throws {
+    #expect(L10n.supportedLocales == ["en", "es", "zh-Hans"])
     let url = try #require(L10n.catalogURL(), "Localizable.xcstrings must be discoverable")
     let catalog = try StringCatalog.load(from: url)
 
@@ -19,28 +20,27 @@ struct LocalizationAndAccessibilityTests {
         entry.localizations,
         "Missing localizations dictionary for key: \(key)"
       )
-      let enValue = localizations["en"]?.stringUnit?.value.trimmingCharacters(
-        in: .whitespacesAndNewlines
+      let enRaw = try #require(
+        localizations["en"]?.stringUnit?.value,
+        "Missing en localization for key: \(key)"
       )
-      let zhValue = localizations["zh-Hans"]?.stringUnit?.value.trimmingCharacters(
-        in: .whitespacesAndNewlines
-      )
+      let enSpecifiers = StringCatalog.formatSpecifiers(in: enRaw)
 
-      #expect(enValue?.isEmpty == false, "Missing en translation for key: \(key)")
-      #expect(zhValue?.isEmpty == false, "Missing zh-Hans translation for key: \(key)")
+      for locale in L10n.supportedLocales {
+        let raw = localizations[locale]?.stringUnit?.value
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(trimmed?.isEmpty == false, "Missing \(locale) translation for key: \(key)")
 
-      if let enRaw = localizations["en"]?.stringUnit?.value,
-        let zhRaw = localizations["zh-Hans"]?.stringUnit?.value
-      {
-        let enSpecifiers = StringCatalog.formatSpecifiers(in: enRaw)
-        let zhSpecifiers = StringCatalog.formatSpecifiers(in: zhRaw)
-        #expect(
-          enSpecifiers == zhSpecifiers,
-          Comment(
-            rawValue: "Format specifier mismatch for key '\(key)': "
-              + "en=\(enSpecifiers) vs zh-Hans=\(zhSpecifiers)"
+        if let raw {
+          let specifiers = StringCatalog.formatSpecifiers(in: raw)
+          #expect(
+            enSpecifiers == specifiers,
+            Comment(
+              rawValue: "Format specifier mismatch for key '\(key)': "
+                + "en=\(enSpecifiers) vs \(locale)=\(specifiers)"
+            )
           )
-        )
+        }
       }
     }
   }
@@ -75,6 +75,39 @@ struct LocalizationAndAccessibilityTests {
 
     for (key, expectedZh) in expected {
       #expect(catalog.localizedString(forKey: key, locale: "zh-Hans") == expectedZh)
+    }
+  }
+
+  @Test("Core PT Spanish terminology and UI keys are translated accurately")
+  func coreSpanishPTTerminology() throws {
+    let url = try #require(L10n.catalogURL())
+    let catalog = try StringCatalog.load(from: url)
+
+    let expected: [(String, String)] = [
+      ("PT Safe", "PT Seguro"),
+      ("PT Safe Mode (Recommended)", "Modo PT Seguro (Recomendado)"),
+      ("Reannounce", "Reanunciar"),
+      ("Reannounce to Tracker", "Reanunciar al tracker"),
+      ("Verify Local Data", "Verificar datos locales"),
+      ("Share Ratio", "Ratio de compartición"),
+      ("Seeding", "Sembrando"),
+      ("Downloading", "Descargando"),
+      ("Paused", "Pausado"),
+      ("Verifying", "Verificando"),
+      ("Queued", "En cola"),
+      ("H&R Protected", "Protegido por H&R"),
+      ("Piece Map", "Mapa de piezas"),
+      ("Tracker Warning", "Advertencia del tracker"),
+      ("Tracker Error", "Error del tracker"),
+      ("Local Error", "Error local"),
+      ("Servers", "Servidores"),
+      ("Bandwidth", "Ancho de banda"),
+      ("PT Safety", "Seguridad PT"),
+      ("General", "General"),
+    ]
+
+    for (key, expectedEs) in expected {
+      #expect(catalog.localizedString(forKey: key, locale: "es") == expectedEs)
     }
   }
 
@@ -114,15 +147,28 @@ struct LocalizationAndAccessibilityTests {
     #expect(L10n.normalizeLocale("zh_Hans_SG") == "zh-Hans")
     #expect(L10n.normalizeLocale("en") == "en")
     #expect(L10n.normalizeLocale("en-US") == "en")
+    #expect(L10n.normalizeLocale("es") == "es")
+    #expect(L10n.normalizeLocale("es-419") == "es")
+    #expect(L10n.normalizeLocale("es-MX") == "es")
+    #expect(L10n.normalizeLocale("es-US") == "es")
+    #expect(L10n.normalizeLocale("es-ES") == "es")
+    #expect(L10n.normalizeLocale("es_419") == "es")
+    #expect(L10n.normalizeLocale("ES_MX") == "es")
+    #expect(L10n.normalizeLocale("et-EE") == "en")
     #expect(L10n.normalizeLocale("ja-JP") == "en")
+    #expect(L10n.resolvePreferredLocale(from: ["fr-FR", "es-419", "en-US"]) == "es")
 
     #expect(L10n.string("PT Safe", locale: "en") == "PT Safe")
+    #expect(L10n.string("PT Safe", locale: "es") == "PT Seguro")
     #expect(L10n.string("PT Safe", locale: "zh-Hans") == "PT 合规保护")
+    #expect(L10n.string("__nonexistent_key__", locale: "es") == "__nonexistent_key__")
     #expect(L10n.string("__nonexistent_key__", locale: "zh-Hans") == "__nonexistent_key__")
 
     let enFormatted = L10n.format("%@ available on %@", locale: "en", "12 GB", "/Volumes/PT")
+    let esFormatted = L10n.format("%@ available on %@", locale: "es", "12 GB", "/Volumes/PT")
     let zhFormatted = L10n.format("%@ available on %@", locale: "zh-Hans", "12 GB", "/Volumes/PT")
     #expect(enFormatted == "12 GB available on /Volumes/PT")
+    #expect(esFormatted == "12 GB disponibles en /Volumes/PT")
     #expect(zhFormatted == "/Volumes/PT 上可用 12 GB")
   }
 
@@ -269,6 +315,71 @@ struct LocalizationAndAccessibilityTests {
     #expect(
       AccessibilityFormatter.trackerErrorDotLabel(errorCount: 3, locale: "zh-Hans")
         == "3 个种子存在 Tracker 错误"
+    )
+
+    #expect(
+      AccessibilityFormatter.torrentPauseResumeLabel(
+        isPaused: true,
+        torrentName: "Ubuntu.iso",
+        locale: "es"
+      ) == "Reanudar Ubuntu.iso"
+    )
+    #expect(
+      AccessibilityFormatter.torrentPauseResumeLabel(
+        isPaused: false,
+        torrentName: "Ubuntu.iso",
+        locale: "es"
+      ) == "Pausar Ubuntu.iso"
+    )
+    #expect(
+      AccessibilityFormatter.progressValue(percentDone: 0.75, locale: "es") == "75.0% completado"
+    )
+    #expect(
+      AccessibilityFormatter.connectionStatusValue(
+        isActiveProfile: true,
+        isConnected: true,
+        isConnecting: false,
+        locale: "es"
+      ) == "Conectado"
+    )
+    #expect(
+      AccessibilityFormatter.connectionStatusValue(
+        isActiveProfile: true,
+        isConnected: false,
+        isConnecting: true,
+        locale: "es"
+      ) == "Conectando"
+    )
+    #expect(
+      AccessibilityFormatter.connectionStatusValue(
+        isActiveProfile: false,
+        isConnected: true,
+        isConnecting: false,
+        locale: "es"
+      ) == "Inactivo"
+    )
+    #expect(
+      AccessibilityFormatter.ptSafetyValue(isConnected: true, isPTSafe: true, locale: "es")
+        == "PT Seguro"
+    )
+    #expect(
+      AccessibilityFormatter.ptSafetyValue(isConnected: false, isPTSafe: nil, locale: "es")
+        == "No conectado"
+    )
+    #expect(
+      AccessibilityFormatter.fileSelectionStateValue(wantedCount: 2, totalCount: 5, locale: "es")
+        == "Parcialmente seleccionado"
+    )
+    #expect(
+      AccessibilityFormatter.pieceMapLabel(
+        pieceCount: 128,
+        completionFraction: 0.5,
+        locale: "es"
+      ) == "Mapa de disponibilidad de piezas, 128 piezas, 50.0% descargado"
+    )
+    #expect(
+      AccessibilityFormatter.trackerErrorDotLabel(errorCount: 3, locale: "es")
+        == "3 torrents con errores del tracker"
     )
   }
 

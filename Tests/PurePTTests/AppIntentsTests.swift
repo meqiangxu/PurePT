@@ -889,7 +889,7 @@ struct AppIntentsTests {
     #expect(credMessage.contains("passwd=REDACTED"))
   }
 
-  @Test("Localization keys, Chinese dialogs, and PurePTAppShortcuts coverage")
+  @Test("Localization keys, Spanish/Chinese dialogs, and PurePTAppShortcuts coverage")
   func localizationAndShortcutsProvider() async throws {
     let url = try #require(L10n.catalogURL())
     let catalog = try StringCatalog.load(from: url)
@@ -923,8 +923,11 @@ struct AppIntentsTests {
 
     for key in requiredKeys {
       let en = catalog.localizedString(forKey: key, locale: "en")
+      let es = catalog.localizedString(forKey: key, locale: "es")
       let zh = catalog.localizedString(forKey: key, locale: "zh-Hans")
       #expect(en != nil, "Missing en entry for \(key)")
+      #expect(es != nil, "Missing es entry for \(key)")
+      #expect(es?.isEmpty == false, "Empty es entry for \(key)")
       #expect(zh != nil, "Missing zh-Hans entry for \(key)")
       #expect(zh?.isEmpty == false, "Empty zh-Hans entry for \(key)")
     }
@@ -952,6 +955,21 @@ struct AppIntentsTests {
 
     let errorMessage = PurePTIntentError.noServerProfiles.localizedMessage(locale: "zh-Hans")
     #expect(errorMessage == "PurePT 中尚未配置服务器。")
+
+    let esService = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { transport },
+      locale: "es"
+    )
+    let esOutcome = try await esService.setTurtleMode(.enable)
+    #expect(esOutcome.dialogText.contains("Modo Tortuga"))
+    #expect(esOutcome.dialogText.contains("Local Mac"))
+
+    let esErrorMessage = PurePTIntentError.noServerProfiles.localizedMessage(locale: "es")
+    #expect(esErrorMessage == "No hay perfiles de servidor configurados en PurePT.")
 
     let shortcuts = PurePTAppShortcuts.appShortcuts
     #expect(!shortcuts.isEmpty)
@@ -1396,6 +1414,17 @@ struct AppIntentsTests {
     let zhBlocked = String(localized: blockedError.localizedStringResource(userDefaults: defaults))
     #expect(zhBlocked.contains("已阻止在 BoxA 上恢复种子"))
     #expect(zhBlocked.contains("DHT, LPD"))
+
+    defaults.set(AppLanguageMode.spanish.rawValue, forKey: AppLanguageMode.userDefaultsKey)
+    let esRendered = String(localized: rpcError.localizedStringResource(userDefaults: defaults))
+    #expect(esRendered.contains("No se pudo conectar con BoxA"))
+    #expect(!esRendered.contains("TOPSECRET99"))
+    #expect(!esRendered.contains("pwsecret"))
+    #expect(esRendered.contains("passkey=REDACTED"))
+
+    let esBlocked = String(localized: blockedError.localizedStringResource(userDefaults: defaults))
+    #expect(esBlocked.contains("Se bloqueó la reanudación de torrents en BoxA"))
+    #expect(esBlocked.contains("DHT, LPD"))
 
     defaults.set(AppLanguageMode.english.rawValue, forKey: AppLanguageMode.userDefaultsKey)
     let enBlocked = String(localized: blockedError.localizedStringResource(userDefaults: defaults))
