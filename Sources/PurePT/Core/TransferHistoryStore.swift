@@ -121,7 +121,7 @@ final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked Sendabl
     for serverID: UUID,
     at timestamp: Date
   ) -> ServerTransferHistory {
-    let (updatedHistory, shouldSchedulePersist) = stateLock.withLock {
+    let updatedHistory = stateLock.withLock {
       var serverHistory = archive.servers[serverID.uuidString] ?? .empty
       let insertedNewBucket = serverHistory.record(analytics: analytics, at: timestamp)
       archive.servers[serverID.uuidString] = serverHistory
@@ -136,50 +136,43 @@ final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked Sendabl
       let shouldPersist = insertedNewBucket || intervalElapsed
       if shouldPersist {
         lastPersistedAt = timestamp
-      }
-      return (serverHistory, shouldPersist)
-    }
-
-    if shouldSchedulePersist {
-      let snapshot = stateLock.withLock {
         hasPendingChanges = false
-        return archive
+        let snapshot = archive
+        writeQueue.async { [fileURL] in
+          Self.writeArchive(snapshot, to: fileURL)
+        }
       }
-      writeQueue.async { [fileURL] in
-        Self.writeArchive(snapshot, to: fileURL)
-      }
+      return serverHistory
     }
 
     return updatedHistory
   }
 
   func removeHistory(for serverID: UUID) {
-    let removedSnapshot: TransferHistoryArchive? = stateLock.withLock {
+    stateLock.withLock {
       guard archive.servers.removeValue(forKey: serverID.uuidString) != nil else {
-        return nil
+        return
       }
       hasPendingChanges = false
       lastPersistedAt = Date()
-      return archive
-    }
-    guard let removedSnapshot else { return }
-    writeQueue.async { [fileURL] in
-      Self.writeArchive(removedSnapshot, to: fileURL)
+      let snapshot = archive
+      writeQueue.async { [fileURL] in
+        Self.writeArchive(snapshot, to: fileURL)
+      }
     }
   }
 
   func flush() {
-    let snapshotToWrite: TransferHistoryArchive? = stateLock.withLock {
-      guard hasPendingChanges else { return nil }
+    stateLock.withLock {
+      guard hasPendingChanges else { return }
       hasPendingChanges = false
       lastPersistedAt = Date()
-      return archive
-    }
-    writeQueue.sync { [fileURL] in
-      if let snapshotToWrite {
+      let snapshotToWrite = archive
+      writeQueue.async { [fileURL] in
         Self.writeArchive(snapshotToWrite, to: fileURL)
       }
     }
+    writeQueue.sync {}
   }
 
   private static func loadArchive(from fileURL: URL) -> TransferHistoryArchive {
@@ -195,7 +188,27 @@ final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked Sendabl
     } catch {
       let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       logger.error("Failed to load transfer history archive: \(errorDesc, privacy: .public)")
+      backupCorruptArchive(at: fileURL, fileManager: fileManager)
       return TransferHistoryArchive()
+    }
+  }
+
+  private static func backupCorruptArchive(at fileURL: URL, fileManager: FileManager) {
+    let directory = fileURL.deletingLastPathComponent()
+    let baseName = fileURL.deletingPathExtension().lastPathComponent
+    let ext = fileURL.pathExtension.isEmpty ? "json" : fileURL.pathExtension
+    let timestamp = Int(Date().timeIntervalSince1970)
+    var backupURL = directory.appendingPathComponent("\(baseName).corrupt-\(timestamp).\(ext)")
+    if fileManager.fileExists(atPath: backupURL.path) {
+      backupURL = directory.appendingPathComponent(
+        "\(baseName).corrupt-\(timestamp)-\(UUID().uuidString).\(ext)"
+      )
+    }
+    do {
+      try fileManager.moveItem(at: fileURL, to: backupURL)
+    } catch {
+      let backupError = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      logger.error("Failed to back up corrupt transfer history: \(backupError, privacy: .public)")
     }
   }
 

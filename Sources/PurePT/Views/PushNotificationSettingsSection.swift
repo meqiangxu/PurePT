@@ -144,7 +144,7 @@ struct PushNotificationSettingsSection: View {
         .buttonStyle(.bordered)
         .controlSize(.small)
 
-        Button("Delete", role: .destructive) {
+        Button("Remove", role: .destructive) {
           do {
             channelErrorMessage = nil
             try appState.deletePushChannel(id: channel.id)

@@ -370,7 +370,10 @@ private final class XMLFeedDelegate: NSObject, XMLParserDelegate {
       ?? draft.magnetURI
       ?? draft.link
 
-    let resolvedTitle = draft.title.isEmpty ? (resolvedDownloadURL ?? "Untitled") : draft.title
+    let resolvedTitle =
+      draft.title.isEmpty
+      ? (resolvedDownloadURL.map { SensitiveTextRedactor.redactTrackerURL($0) } ?? "Untitled")
+      : draft.title
     let resolvedSize =
       draft.torrentContentLength
       ?? draft.torznabSize
@@ -396,6 +399,11 @@ private final class XMLFeedDelegate: NSObject, XMLParserDelegate {
       scheme == "http" || scheme == "https" || scheme == "magnet"
     else {
       return nil
+    }
+    if scheme == "http" || scheme == "https" {
+      guard let host = url.host, !host.isEmpty else {
+        return nil
+      }
     }
     return trimmed
   }
