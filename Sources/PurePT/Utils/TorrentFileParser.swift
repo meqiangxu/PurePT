@@ -30,9 +30,13 @@ struct TorrentFileMetadata: Hashable, Sendable {
 }
 
 enum TorrentFileParser {
-  enum ParseError: LocalizedError {
+  static let maxTorrentFileBytes: Int = 64 * 1024 * 1024
+  static let maxBencodeDepth: Int = 64
+
+  enum ParseError: LocalizedError, Equatable {
     case unreadableFile(String)
     case invalidBencode
+    case fileTooLarge(maxBytes: Int)
 
     var errorDescription: String? {
       switch self {
@@ -40,11 +44,17 @@ enum TorrentFileParser {
         return L10n.format("Could not read .torrent file: %@", msg)
       case .invalidBencode:
         return L10n.string("The selected file is not a valid BitTorrent (.torrent) file.")
+      case .fileTooLarge(let maxBytes):
+        return L10n.format(
+          "The .torrent file exceeds the maximum supported size of %@.",
+          Formatters.compactBytes(Int64(maxBytes))
+        )
       }
     }
   }
 
-  static func parse(url: URL) throws -> TorrentFileMetadata {
+  static func parse(url: URL, maxBytes: Int = maxTorrentFileBytes) throws -> TorrentFileMetadata {
+    let safeMaxBytes = max(0, maxBytes)
     let didAccess = url.startAccessingSecurityScopedResource()
     defer {
       if didAccess {
@@ -52,37 +62,63 @@ enum TorrentFileParser {
       }
     }
 
+    if let fileSize = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+      fileSize > safeMaxBytes
+    {
+      throw ParseError.fileTooLarge(maxBytes: safeMaxBytes)
+    }
+
     let data: Data
     do {
-      data = try Data(contentsOf: url)
+      let handle = try FileHandle(forReadingFrom: url)
+      defer { try? handle.close() }
+      let readLimit = safeMaxBytes < Int.max ? safeMaxBytes + 1 : Int.max
+      data = try handle.read(upToCount: readLimit) ?? Data()
     } catch {
       throw ParseError.unreadableFile(error.localizedDescription)
     }
 
-    return try parse(data: data, sourceURL: url)
+    guard data.count <= safeMaxBytes else {
+      throw ParseError.fileTooLarge(maxBytes: safeMaxBytes)
+    }
+
+    return try parse(data: data, sourceURL: url, maxBytes: safeMaxBytes)
   }
 
-  static func parse(data: Data, sourceURL: URL? = nil) throws -> TorrentFileMetadata {
-    var parser = BencodeDecoder(data: data)
-    guard case .dictionary(let root) = try parser.decodeValue() else {
+  static func parse(
+    data: Data,
+    sourceURL: URL? = nil,
+    maxBytes: Int = maxTorrentFileBytes,
+    maxDepth: Int = maxBencodeDepth
+  ) throws -> TorrentFileMetadata {
+    let safeMaxBytes = max(0, maxBytes)
+    guard data.count <= safeMaxBytes else {
+      throw ParseError.fileTooLarge(maxBytes: safeMaxBytes)
+    }
+
+    var parser = BencodeDecoder(data: data, maxDepth: maxDepth)
+    guard case .dictionary(let root) = try parser.decodeValue(depth: 0) else {
       throw ParseError.invalidBencode
     }
 
-    let announce = root["announce"]?.stringValue
-    let trackerHost: String? = {
-      guard let announce, let url = URL(string: announce) else { return nil }
-      return url.host
-    }()
+    let announceCandidates = extractAnnounceCandidates(from: root)
+    let announce = announceCandidates.first
+    let trackerHost: String? = announceCandidates.lazy.compactMap { candidate in
+      guard let host = URL(string: candidate)?.host, !host.isEmpty else { return nil }
+      return host
+    }.first
 
-    let fallbackName = sourceURL?.deletingPathExtension().lastPathComponent ?? "Untitled Torrent"
+    let fallbackName =
+      nonEmptyString(sourceURL?.deletingPathExtension().lastPathComponent)
+      ?? "Untitled Torrent"
 
     guard case .dictionary(let info) = root["info"] else {
       throw ParseError.invalidBencode
     }
 
     let name =
-      info["name.utf-8"]?.stringValue
-      ?? info["name"]?.stringValue
+      nonEmptyString(info["name.utf-8"]?.stringValue)
+      ?? nonEmptyString(info["name"]?.stringValue)
       ?? fallbackName
 
     let isPrivate = (info["private"]?.intValue ?? 0) == 1
@@ -104,7 +140,7 @@ enum TorrentFileParser {
           throw ParseError.invalidBencode
         }
         let safeLength = max(0, fileDict["length"]?.intValue ?? 0)
-        sum += safeLength
+        sum = sum.saturatingAdding(safeLength)
         let components = extractPathComponents(from: fileDict, fallbackIndex: idx)
         extracted.append(
           TorrentParsedFile(index: idx, pathComponents: components, length: safeLength)
@@ -131,30 +167,57 @@ enum TorrentFileParser {
     )
   }
 
+  private static func nonEmptyString(_ value: String?) -> String? {
+    guard let value else { return nil }
+    return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
+  }
+
+  private static func cleanedPathComponents(from value: BencodeValue?) -> [String]? {
+    guard case .list(let entries) = value else { return nil }
+    let cleaned = entries.compactMap { nonEmptyString($0.stringValue) }
+    return cleaned.isEmpty ? nil : cleaned
+  }
+
+  private static func extractAnnounceCandidates(from root: [String: BencodeValue]) -> [String] {
+    var candidates: [String] = []
+    if let rawAnnounce = root["announce"]?.stringValue {
+      let trimmed = rawAnnounce.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty {
+        candidates.append(trimmed)
+      }
+    }
+    if case .list(let tiers) = root["announce-list"] {
+      for tier in tiers {
+        guard case .list(let entries) = tier else { continue }
+        for entry in entries {
+          guard let raw = entry.stringValue else { continue }
+          let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !trimmed.isEmpty {
+            candidates.append(trimmed)
+          }
+        }
+      }
+    }
+    return candidates
+  }
+
   private static func extractPathComponents(
     from fileDict: [String: BencodeValue],
     fallbackIndex: Int
   ) -> [String] {
-    let rawList: [BencodeValue]?
-    if case .list(let utf8Path) = fileDict["path.utf-8"] {
-      rawList = utf8Path
-    } else if case .list(let asciiPath) = fileDict["path"] {
-      rawList = asciiPath
-    } else {
-      rawList = nil
-    }
+    cleanedPathComponents(from: fileDict["path.utf-8"])
+      ?? cleanedPathComponents(from: fileDict["path"])
+      ?? ["File \(fallbackIndex + 1)"]
+  }
+}
 
-    if let rawList {
-      let cleaned = rawList.compactMap { entry -> String? in
-        guard let str = entry.stringValue else { return nil }
-        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : str
-      }
-      if !cleaned.isEmpty {
-        return cleaned
-      }
+extension Int64 {
+  func saturatingAdding(_ rhs: Int64) -> Int64 {
+    let (sum, overflow) = addingReportingOverflow(rhs)
+    if overflow {
+      return rhs >= 0 ? Int64.max : Int64.min
     }
-    return ["File \(fallbackIndex + 1)"]
+    return sum
   }
 }
 
@@ -178,25 +241,30 @@ private enum BencodeValue {
 }
 
 private struct BencodeDecoder {
-  let bytes: [UInt8]
-  var index: Int = 0
+  let data: Data
+  var index: Data.Index
+  let endIndex: Data.Index
+  let maxDepth: Int
 
-  init(data: Data) {
-    self.bytes = Array(data)
+  init(data: Data, maxDepth: Int = TorrentFileParser.maxBencodeDepth) {
+    self.data = data
+    self.index = data.startIndex
+    self.endIndex = data.endIndex
+    self.maxDepth = max(1, maxDepth)
   }
 
-  mutating func decodeValue() throws -> BencodeValue {
-    guard index < bytes.count else {
+  mutating func decodeValue(depth: Int = 0) throws -> BencodeValue {
+    guard index < endIndex else {
       throw TorrentFileParser.ParseError.invalidBencode
     }
 
-    switch bytes[index] {
+    switch data[index] {
     case UInt8(ascii: "i"):
       return try decodeInteger()
     case UInt8(ascii: "l"):
-      return try decodeList()
+      return try decodeList(depth: depth)
     case UInt8(ascii: "d"):
-      return try decodeDictionary()
+      return try decodeDictionary(depth: depth)
     case UInt8(ascii: "0")...UInt8(ascii: "9"):
       return try .bytes(decodeBytes())
     default:
@@ -207,14 +275,17 @@ private struct BencodeDecoder {
   private mutating func decodeInteger() throws -> BencodeValue {
     index += 1  // skip 'i'
     let start = index
-    while index < bytes.count && bytes[index] != UInt8(ascii: "e") {
+    while index < endIndex && data[index] != UInt8(ascii: "e") {
       index += 1
     }
-    guard index < bytes.count else { throw TorrentFileParser.ParseError.invalidBencode }
-    let slice = bytes[start..<index]
+    guard index < endIndex else { throw TorrentFileParser.ParseError.invalidBencode }
+    let slice = data[start..<index]
     index += 1  // skip 'e'
 
-    guard let str = String(bytes: slice, encoding: .ascii), let value = Int64(str) else {
+    guard !slice.isEmpty,
+      let str = String(data: slice, encoding: .ascii),
+      let value = Int64(str)
+    else {
       throw TorrentFileParser.ParseError.invalidBencode
     }
     return .integer(value)
@@ -222,48 +293,60 @@ private struct BencodeDecoder {
 
   private mutating func decodeBytes() throws -> Data {
     let start = index
-    while index < bytes.count && bytes[index] != UInt8(ascii: ":") {
+    while index < endIndex && data[index] != UInt8(ascii: ":") {
       index += 1
     }
-    guard index < bytes.count else { throw TorrentFileParser.ParseError.invalidBencode }
-    let lenSlice = bytes[start..<index]
+    guard index < endIndex else { throw TorrentFileParser.ParseError.invalidBencode }
+    let lenSlice = data[start..<index]
     index += 1  // skip ':'
 
-    guard let lenStr = String(bytes: lenSlice, encoding: .ascii),
+    guard !lenSlice.isEmpty,
+      lenSlice.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }),
+      let lenStr = String(data: lenSlice, encoding: .ascii),
       let length = Int(lenStr),
       length >= 0,
-      index + length <= bytes.count
+      // Check remaining bytes via subtraction so large lengths cannot overflow `index + length`.
+      length <= endIndex - index
     else {
       throw TorrentFileParser.ParseError.invalidBencode
     }
 
-    let data = Data(bytes[index..<(index + length)])
-    index += length
-    return data
+    let sliceEnd = index + length
+    let slice = data[index..<sliceEnd]
+    index = sliceEnd
+    return slice
   }
 
-  private mutating func decodeList() throws -> BencodeValue {
+  private mutating func decodeList(depth: Int) throws -> BencodeValue {
+    guard depth < maxDepth else {
+      throw TorrentFileParser.ParseError.invalidBencode
+    }
     index += 1  // skip 'l'
     var items: [BencodeValue] = []
-    while index < bytes.count && bytes[index] != UInt8(ascii: "e") {
-      items.append(try decodeValue())
+    while index < endIndex && data[index] != UInt8(ascii: "e") {
+      items.append(try decodeValue(depth: depth + 1))
     }
-    guard index < bytes.count else { throw TorrentFileParser.ParseError.invalidBencode }
+    guard index < endIndex else { throw TorrentFileParser.ParseError.invalidBencode }
     index += 1  // skip 'e'
     return .list(items)
   }
 
-  private mutating func decodeDictionary() throws -> BencodeValue {
+  private mutating func decodeDictionary(depth: Int) throws -> BencodeValue {
+    guard depth < maxDepth else {
+      throw TorrentFileParser.ParseError.invalidBencode
+    }
     index += 1  // skip 'd'
     var dict: [String: BencodeValue] = [:]
-    while index < bytes.count && bytes[index] != UInt8(ascii: "e") {
+    while index < endIndex && data[index] != UInt8(ascii: "e") {
       let keyData = try decodeBytes()
       let key =
-        String(data: keyData, encoding: .utf8) ?? String(data: keyData, encoding: .isoLatin1) ?? ""
-      let value = try decodeValue()
+        String(data: keyData, encoding: .utf8)
+        ?? String(data: keyData, encoding: .isoLatin1)
+        ?? ""
+      let value = try decodeValue(depth: depth + 1)
       dict[key] = value
     }
-    guard index < bytes.count else { throw TorrentFileParser.ParseError.invalidBencode }
+    guard index < endIndex else { throw TorrentFileParser.ParseError.invalidBencode }
     index += 1  // skip 'e'
     return .dictionary(dict)
   }
