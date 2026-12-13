@@ -3,6 +3,80 @@ import Testing
 
 @testable import PurePT
 
+private final class InMemoryIntegrationUserDefaults: UserDefaults, @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: [String: Any] = [:]
+  private let suiteName: String
+
+  override init?(suiteName: String?) {
+    self.suiteName = suiteName ?? ""
+    super.init(suiteName: nil)
+  }
+
+  override func object(forKey defaultName: String) -> Any? {
+    lock.withLock { storage[defaultName] }
+  }
+
+  override func set(_ value: Any?, forKey defaultName: String) {
+    lock.withLock {
+      if let value {
+        storage[defaultName] = value
+      } else {
+        storage[defaultName] = nil
+      }
+    }
+  }
+
+  override func set(_ value: Bool, forKey defaultName: String) {
+    set(value as Any, forKey: defaultName)
+  }
+
+  override func set(_ value: Int, forKey defaultName: String) {
+    set(value as Any, forKey: defaultName)
+  }
+
+  override func set(_ value: Double, forKey defaultName: String) {
+    set(value as Any, forKey: defaultName)
+  }
+
+  override func set(_ value: Float, forKey defaultName: String) {
+    set(value as Any, forKey: defaultName)
+  }
+
+  override func removeObject(forKey defaultName: String) {
+    lock.withLock {
+      storage[defaultName] = nil
+    }
+  }
+
+  override func dictionaryRepresentation() -> [String: Any] {
+    lock.withLock { storage }
+  }
+
+  override func persistentDomain(forName domainName: String) -> [String: Any]? {
+    guard domainName == suiteName else { return nil }
+    return lock.withLock { storage }
+  }
+
+  override func setPersistentDomain(_ domain: [String: Any], forName domainName: String) {
+    guard domainName == suiteName else { return }
+    lock.withLock {
+      storage = domain
+    }
+  }
+
+  override func removePersistentDomain(forName domainName: String) {
+    guard domainName == suiteName else { return }
+    lock.withLock {
+      storage.removeAll()
+    }
+  }
+
+  override func synchronize() -> Bool {
+    true
+  }
+}
+
 @Suite(
   "Transmission Daemon Integration Tests",
   .serialized,
@@ -31,10 +105,22 @@ struct TransmissionDaemonIntegrationTests {
   }
 
   private func makeIsolatedUserDefaults() throws -> (UserDefaults, String) {
-    let suiteName = "com.purept.integration.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    let envPrefix = ProcessInfo.processInfo.environment["PUREPT_TEST_DEFAULTS_PREFIX"]?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let prefix: String
+    if let envPrefix, !envPrefix.isEmpty {
+      prefix = envPrefix
+    } else {
+      prefix = "com.purept.tests.pid-\(ProcessInfo.processInfo.processIdentifier)"
+    }
+    let suiteName = "\(prefix).integration.\(UUID().uuidString)"
+    let defaults = try #require(InMemoryIntegrationUserDefaults(suiteName: suiteName))
     defaults.removePersistentDomain(forName: suiteName)
     return (defaults, suiteName)
+  }
+
+  private func cleanupUserDefaults(defaults: UserDefaults, suiteName: String) {
+    defaults.removePersistentDomain(forName: suiteName)
   }
 
   @Test("409 session-id handshake, Basic Auth rejection, and session-stats")
@@ -75,7 +161,7 @@ struct TransmissionDaemonIntegrationTests {
     defer { harness.stop() }
 
     let (defaults, suiteName) = try makeIsolatedUserDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { cleanupUserDefaults(defaults: defaults, suiteName: suiteName) }
 
     let appState = makeIsolatedAppState(profile: harness.profile, userDefaults: defaults)
     defer { appState.stopPolling() }
@@ -130,7 +216,7 @@ struct TransmissionDaemonIntegrationTests {
     defer { harness.stop() }
 
     let (defaults, suiteName) = try makeIsolatedUserDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { cleanupUserDefaults(defaults: defaults, suiteName: suiteName) }
 
     let appState = makeIsolatedAppState(profile: harness.profile, userDefaults: defaults)
     defer { appState.stopPolling() }
@@ -247,5 +333,71 @@ struct TransmissionDaemonIntegrationTests {
     let remainingTorrents = try await directClient.getTorrents()
     #expect(remainingTorrents.isEmpty)
     #expect(!FileManager.default.fileExists(atPath: movedReadmeURL.path))
+  }
+}
+
+@Suite("Transmission Daemon Harness Unit Tests")
+struct TransmissionDaemonHarnessUnitTests {
+  @Test("isTransmissionReadinessResponse accepts only HTTP 409 with X-Transmission-Session-Id")
+  func testReadinessResponseValidation() throws {
+    let url = try #require(URL(string: "http://127.0.0.1:9091/transmission/rpc"))
+
+    let valid409 = try #require(
+      HTTPURLResponse(
+        url: url,
+        statusCode: 409,
+        httpVersion: "HTTP/1.1",
+        headerFields: ["X-Transmission-Session-Id": "abc123session"]
+      )
+    )
+    #expect(TransmissionDaemonHarness.isTransmissionReadinessResponse(valid409))
+
+    let missingHeader409 = try #require(
+      HTTPURLResponse(
+        url: url,
+        statusCode: 409,
+        httpVersion: "HTTP/1.1",
+        headerFields: nil
+      )
+    )
+    #expect(!TransmissionDaemonHarness.isTransmissionReadinessResponse(missingHeader409))
+
+    let blankHeader409 = try #require(
+      HTTPURLResponse(
+        url: url,
+        statusCode: 409,
+        httpVersion: "HTTP/1.1",
+        headerFields: ["X-Transmission-Session-Id": "   "]
+      )
+    )
+    #expect(!TransmissionDaemonHarness.isTransmissionReadinessResponse(blankHeader409))
+
+    let http200 = try #require(
+      HTTPURLResponse(
+        url: url,
+        statusCode: 200,
+        httpVersion: "HTTP/1.1",
+        headerFields: ["X-Transmission-Session-Id": "abc123session"]
+      )
+    )
+    #expect(!TransmissionDaemonHarness.isTransmissionReadinessResponse(http200))
+
+    let http401 = try #require(
+      HTTPURLResponse(
+        url: url,
+        statusCode: 401,
+        httpVersion: "HTTP/1.1",
+        headerFields: ["X-Transmission-Session-Id": "abc123session"]
+      )
+    )
+    #expect(!TransmissionDaemonHarness.isTransmissionReadinessResponse(http401))
+  }
+
+  @Test("allocateDistinctEphemeralPortPair returns two distinct valid TCP ports")
+  func testAllocateDistinctEphemeralPortPair() throws {
+    let (rpcPort, peerPort) = try TransmissionDaemonHarness.allocateDistinctEphemeralPortPair()
+    #expect((1...65_535).contains(rpcPort))
+    #expect((1...65_535).contains(peerPort))
+    #expect(rpcPort != peerPort)
   }
 }

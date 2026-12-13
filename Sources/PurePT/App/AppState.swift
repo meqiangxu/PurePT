@@ -914,7 +914,7 @@ final class AppState {
     userDefaults: UserDefaults = .standard,
     autoStartPolling: Bool = true,
     deferInteractiveStartup: Bool = false,
-    notificationDeliverer: any UserNotificationDelivering = SystemNotificationDeliverer(),
+    notificationDeliverer: (any UserNotificationDelivering)? = nil,
     dockTileUpdater: (any DockTileUpdating)? = nil,
     credentialStore: (any CredentialStoring)? = nil,
     launchAtLoginService: (any LaunchAtLoginManaging)? = nil,
@@ -936,7 +936,9 @@ final class AppState {
   ) {
     self.userDefaults = userDefaults
     self.rpcTransport = transport
-    self.notificationDeliverer = notificationDeliverer
+    self.notificationDeliverer =
+      notificationDeliverer
+      ?? (autoStartPolling ? SystemNotificationDeliverer() : NoopNotificationDeliverer())
     self.dockTileUpdater =
       dockTileUpdater ?? (autoStartPolling ? SystemDockTileController() : NoopDockTileUpdater())
     let resolvedCredentialStore =
@@ -1121,7 +1123,8 @@ final class AppState {
 
   static func makeForLaunch(
     environment: [String: String] = ProcessInfo.processInfo.environment,
-    deferInteractiveStartup: Bool = false
+    deferInteractiveStartup: Bool = false,
+    smokeUserDefaults: UserDefaults? = nil
   ) -> AppState {
     let config = AppLaunchConfiguration.from(environment: environment)
     guard config.isSmokeTest else {
@@ -1143,7 +1146,7 @@ final class AppState {
     return AppState(
       profiles: [isolatedProfile],
       selectedProfileID: isolatedProfile.id,
-      userDefaults: config.makeUserDefaults(),
+      userDefaults: smokeUserDefaults ?? config.makeUserDefaults(),
       autoStartPolling: false,
       notificationDeliverer: NoopNotificationDeliverer(),
       dockTileUpdater: NoopDockTileUpdater(),

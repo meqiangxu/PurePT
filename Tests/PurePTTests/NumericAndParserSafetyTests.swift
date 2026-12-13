@@ -30,10 +30,7 @@ private func bencodeString(_ text: String) -> String {
 struct NumericAndParserSafetyTests {
 
   private static func makeUserDefaults() throws -> (UserDefaults, String) {
-    let suite = "PurePT-Safety-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defaults.removePersistentDomain(forName: suite)
-    return (defaults, suite)
+    try TestUserDefaults.makeIsolated(scope: "NumericAndParserSafety")
   }
 
   private static func makeValidSingleFileTorrentData(
@@ -349,7 +346,7 @@ struct NumericAndParserSafetyTests {
   @MainActor
   func testAppStatePollingIntervalAndBackoffSafety() throws {
     let (defaults, suite) = try Self.makeUserDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
     let appState = AppState(
       userDefaults: defaults,

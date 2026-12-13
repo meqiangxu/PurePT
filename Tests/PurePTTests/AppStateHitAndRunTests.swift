@@ -101,9 +101,7 @@ private final class HitAndRunMockTransport: RPCTransport, @unchecked Sendable {
 @MainActor
 struct AppStateHitAndRunTests {
   private static func makeIsolatedDefaults() throws -> (UserDefaults, String) {
-    let suiteName = "PurePTTests.HR.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    return (defaults, suiteName)
+    try TestUserDefaults.makeIsolated(scope: "hitAndRun")
   }
 
   private static let sampleTorrentsJSON = """
@@ -238,7 +236,7 @@ struct AppStateHitAndRunTests {
   @Test("Policy persists, filters H&R Protected, sorts Seeding Time, and redacts knownTrackerHosts")
   func testPersistenceFilteringSortingAndHostRedaction() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "NAS", host: "192.168.1.30", port: 9091)
     let transport = HitAndRunMockTransport(torrentsJSON: Self.sampleTorrentsJSON)
@@ -296,7 +294,7 @@ struct AppStateHitAndRunTests {
   @Test("upsertTrackerOverride deduplicates IDs and hosts when renaming in either array order")
   func testUpsertTrackerOverrideCollisionInBothOrders() throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "NAS", host: "192.168.1.30", port: 9091)
     let transport = HitAndRunMockTransport(torrentsJSON: "[]")
@@ -349,7 +347,7 @@ struct AppStateHitAndRunTests {
     "Removal guardrail warns on protected torrents but skips 0-byte incomplete when confirm off")
   func testRemovalGuardrailProtectedVsZeroByteIncomplete() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "NAS", host: "192.168.1.30", port: 9091)
     let transport = HitAndRunMockTransport(torrentsJSON: Self.sampleTorrentsJSON)
@@ -379,7 +377,7 @@ struct AppStateHitAndRunTests {
   @Test("Pause guardrail counts only running protected torrents and bypass sends nil ids")
   func testPauseGuardrailToastConfirmationAndBypass() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "NAS", host: "192.168.1.30", port: 9091)
     let transport = HitAndRunMockTransport(torrentsJSON: Self.sampleTorrentsJSON)
@@ -425,7 +423,7 @@ struct AppStateHitAndRunTests {
   @Test("updateTorrentSeedingLimits sends torrent-set and updates notice")
   func testUpdateTorrentSeedingLimits() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let profile = ServerProfile(name: "NAS", host: "192.168.1.30", port: 9091)
     let transport = HitAndRunMockTransport(torrentsJSON: Self.sampleTorrentsJSON)

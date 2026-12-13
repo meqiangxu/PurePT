@@ -5,11 +5,10 @@ import Testing
 
 @Suite("Keyboard Shortcuts Cheat Sheet")
 struct KeyboardShortcutsTests {
-  private static func makeUserDefaults(suffix: String) -> UserDefaults {
-    let suiteName = "PurePT.KeyboardShortcutsTests.\(suffix).\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suiteName) ?? .standard
-    defaults.removePersistentDomain(forName: suiteName)
-    return defaults
+  private static func makeUserDefaults(
+    suffix: String
+  ) throws -> (defaults: UserDefaults, suiteName: String) {
+    try TestUserDefaults.makeIsolated(scope: "keyboardShortcuts.\(suffix)")
   }
 
   @Test("Shortcut catalog has non-empty sections, expected shortcuts, and zero duplicate keycaps")
@@ -85,11 +84,14 @@ struct KeyboardShortcutsTests {
     "AppState keyboard shortcuts sheet toggles cleanly and ignores overlap with other modals"
   )
   @MainActor
-  func appStatePresentationAndModalTracking() {
+  func appStatePresentationAndModalTracking() throws {
+    let (defaults, suiteName) = try Self.makeUserDefaults(suffix: "presentation")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
     let state = AppState(
       profiles: [.defaultLocal],
       selectedProfileID: ServerProfile.defaultLocal.id,
-      userDefaults: Self.makeUserDefaults(suffix: "presentation"),
+      userDefaults: defaults,
       autoStartPolling: false,
       notificationDeliverer: NoopNotificationDeliverer(),
       dockTileUpdater: NoopDockTileUpdater(),

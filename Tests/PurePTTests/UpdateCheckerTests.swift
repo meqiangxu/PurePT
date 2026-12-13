@@ -88,11 +88,8 @@ private final class MutableClock: @unchecked Sendable {
 
 @Suite("Update Checker & Release Versioning")
 struct UpdateCheckerTests {
-  private func makeIsolatedDefaults() -> UserDefaults {
-    let suiteName = "PurePTTests.UpdateChecker.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suiteName) ?? .standard
-    defaults.removePersistentDomain(forName: suiteName)
-    return defaults
+  private func makeIsolatedDefaults() throws -> (defaults: UserDefaults, suiteName: String) {
+    try TestUserDefaults.makeIsolated(scope: "updateChecker")
   }
 
   private func makeHTTPResponse(
@@ -462,8 +459,10 @@ struct UpdateCheckerTests {
     let checker = MockUpdateChecker { _ in
       try await gate.awaitResult()
     }
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let appState = AppState(
-      userDefaults: makeIsolatedDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false,
       updateChecker: checker,
       currentAppVersion: "1.0.0",
@@ -513,8 +512,10 @@ struct UpdateCheckerTests {
         latestVersion: SemanticVersion(major: 1, minor: 1, patch: 0)
       )
     }
+    let (upToDateDefaults, upToDateSuiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: upToDateDefaults, suiteName: upToDateSuiteName) }
     let upToDateState = AppState(
-      userDefaults: makeIsolatedDefaults(),
+      userDefaults: upToDateDefaults,
       autoStartPolling: false,
       updateChecker: upToDateChecker,
       currentAppVersion: "1.1.0",
@@ -534,8 +535,10 @@ struct UpdateCheckerTests {
     let failingChecker = MockUpdateChecker { _ in
       throw UpdateCheckError.noPublishedRelease
     }
+    let (failingDefaults, failingSuiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: failingDefaults, suiteName: failingSuiteName) }
     let failingState = AppState(
-      userDefaults: makeIsolatedDefaults(),
+      userDefaults: failingDefaults,
       autoStartPolling: false,
       updateChecker: failingChecker,
       currentAppVersion: "1.0.0",
@@ -728,10 +731,9 @@ struct UpdateCheckerTests {
 
   @Test("AppState persists update schedule preferences and snooze/skip state")
   @MainActor
-  func updatePreferencesPersistenceRoundTrip() {
-    let suiteName = "PurePTTests.UpdatePrefs.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suiteName) ?? .standard
-    defaults.removePersistentDomain(forName: suiteName)
+  func updatePreferencesPersistenceRoundTrip() throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "updatePrefs")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let first = AppState(userDefaults: defaults, autoStartPolling: false)
     #expect(first.autoCheckForUpdates)
@@ -767,8 +769,10 @@ struct UpdateCheckerTests {
       return .updateAvailable(release)
     }
 
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let appState = AppState(
-      userDefaults: makeIsolatedDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false,
       updateChecker: checker,
       currentAppVersion: "1.0.0",
@@ -829,8 +833,10 @@ struct UpdateCheckerTests {
       try await gate.awaitResult()
     }
 
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let appState = AppState(
-      userDefaults: makeIsolatedDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false,
       updateChecker: checker,
       currentAppVersion: "1.0.0",
@@ -902,8 +908,10 @@ struct UpdateCheckerTests {
       try await gate.awaitResult()
     }
 
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let appState = AppState(
-      userDefaults: makeIsolatedDefaults(),
+      userDefaults: defaults,
       autoStartPolling: false,
       updateChecker: checker,
       currentAppVersion: "1.0.0",
@@ -950,7 +958,7 @@ struct UpdateCheckerTests {
 
   @Test("lastCheckedDescription formats nil, recent, and elapsed dates in en and zh-Hans")
   @MainActor
-  func lastCheckedFormattingAndSmokeIsolation() {
+  func lastCheckedFormattingAndSmokeIsolation() throws {
     let now = Date(timeIntervalSince1970: 1_700_000_000)
 
     #expect(
@@ -981,7 +989,15 @@ struct UpdateCheckerTests {
     #expect(elapsedEn.hasPrefix("Last checked: "))
     #expect(!elapsedEn.isEmpty)
 
-    let smokeState = AppState.makeForLaunch(environment: ["PUREPT_SMOKE_TEST": "1"])
+    let (smokeDefaults, smokeSuiteName) = try TestUserDefaults.makeIsolated(scope: "smoke")
+    defer { TestUserDefaults.cleanup(defaults: smokeDefaults, suiteName: smokeSuiteName) }
+    let smokeState = AppState.makeForLaunch(
+      environment: [
+        AppLaunchConfiguration.smokeTestEnvKey: "1",
+        AppLaunchConfiguration.smokeDefaultsSuiteEnvKey: smokeSuiteName,
+      ],
+      smokeUserDefaults: smokeDefaults
+    )
     #expect(smokeState.isSmokeIsolatedForTesting)
   }
 }
