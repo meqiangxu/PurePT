@@ -252,6 +252,7 @@ enum PortReachability: Equatable, Sendable {
 
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   case servers
+  case daemon
   case bandwidth
   case ptSafety
   case general
@@ -261,6 +262,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   var titleKey: String {
     switch self {
     case .servers: return "Servers"
+    case .daemon: return "Daemon"
     case .bandwidth: return "Bandwidth"
     case .ptSafety: return "PT Safety"
     case .general: return "General"
@@ -270,6 +272,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   var symbolName: String {
     switch self {
     case .servers: return "server.rack"
+    case .daemon: return "network"
     case .bandwidth: return "speedometer"
     case .ptSafety: return "checkmark.shield"
     case .general: return "gearshape"
@@ -933,6 +936,7 @@ final class AppState {
   let currentAppVersion: String
   let currentAppBuildNumber: String
   var isUpdatingGlobalBandwidth: Bool = false
+  var isUpdatingDaemonSettings: Bool = false
   var selectedSettingsTab: SettingsTab = .servers
   var actionNotice: ActionNotice?
   var isAppActive: Bool = true
@@ -3213,6 +3217,7 @@ final class AppState {
         break
       }
       isUpdatingGlobalBandwidth = false
+      isUpdatingDaemonSettings = false
     }
 
     resetThroughputHistories()
@@ -4082,6 +4087,81 @@ final class AppState {
       recordRPCError(error)
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       showNotice(L10n.format("Could not update bandwidth limits: %@", detail), style: .error)
+      return false
+    }
+  }
+
+  @discardableResult
+  func updateDaemonSettings(_ update: SessionUpdate, successMessage: String? = nil) async -> Bool {
+    guard connectionState.isConnected else { return false }
+
+    // Preserve PT Safe Mode invariant: daemon panel updates never alter DHT/PEX/LPD flags.
+    var sanitized = update
+    sanitized.dhtEnabled = nil
+    sanitized.pexEnabled = nil
+    sanitized.lpdEnabled = nil
+
+    do {
+      try TransmissionRPCClient.validateSessionUpdate(sanitized)
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      showNotice(L10n.format("Failed to update daemon settings: %@", detail), style: .error)
+      return false
+    }
+
+    if let downloadDir = sanitized.downloadDir {
+      sanitized.downloadDir = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    if let incompleteDir = sanitized.incompleteDir {
+      sanitized.incompleteDir = incompleteDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    let epoch = connectionEpoch
+    let previousPeerPort = sessionConfig?.peerPort
+    let previousPortForwarding = sessionConfig?.portForwardingEnabled
+    isUpdatingDaemonSettings = true
+    defer {
+      if epoch == connectionEpoch {
+        isUpdatingDaemonSettings = false
+      }
+    }
+
+    sessionConfigGeneration += 1
+    let mutationGen = sessionConfigGeneration
+
+    do {
+      try await client.setSession(sanitized)
+      guard epoch == connectionEpoch else { return false }
+      let verified = try await client.getSession()
+      guard epoch == connectionEpoch else { return false }
+      if mutationGen == sessionConfigGeneration {
+        sessionConfig = verified
+      }
+
+      if verified.peerPort != previousPeerPort
+        || verified.portForwardingEnabled != previousPortForwarding
+      {
+        resetPortReachability()
+        schedulePortReachabilityCheck()
+      }
+
+      showNotice(
+        successMessage ?? L10n.string("Saved daemon & network settings"),
+        style: .success
+      )
+
+      if ptSafeModeEnabled && !verified.isPTSafe {
+        await enforcePTSafeModeIfNeeded(announceIfChanged: true, requireConnected: false)
+      }
+
+      return true
+    } catch {
+      guard epoch == connectionEpoch else { return false }
+      recordRPCError(error)
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      showNotice(L10n.format("Failed to update daemon settings: %@", detail), style: .error)
       return false
     }
   }
