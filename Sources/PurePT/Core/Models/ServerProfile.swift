@@ -238,8 +238,29 @@ struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     return isIPv4MappedLoopback
   }
 
+  var normalizedEndpointKey: String {
+    let normalizedHost =
+      Self.normalizedHostForURL(host)?.lowercased()
+      ?? host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let trimmedPath = rpcPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalizedPath: String
+    if trimmedPath.isEmpty {
+      normalizedPath = "/transmission/rpc"
+    } else if trimmedPath.hasPrefix("/") {
+      normalizedPath = trimmedPath
+    } else {
+      normalizedPath = "/\(trimmedPath)"
+    }
+    let scheme = useHTTPS ? "https" : "http"
+    return "\(scheme)://\(normalizedHost):\(port)\(normalizedPath)"
+  }
+
+  func matchesEndpoint(of other: ServerProfile) -> Bool {
+    normalizedEndpointKey == other.normalizedEndpointKey
+  }
+
   var basicAuthHeaderValue: String? {
-    guard !username.isEmpty || !password.isEmpty else { return nil }
+    guard !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
     let credentials = "\(username):\(password)"
     guard let data = credentials.data(using: .utf8) else { return nil }
     return "Basic \(data.base64EncodedString())"
