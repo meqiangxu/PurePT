@@ -32,18 +32,26 @@ private struct TorrentCardRowContainer: View {
   let torrent: Torrent
   let hitAndRunEvaluation: HitAndRunEvaluation
   let selectionState: TorrentRowSelectionState
+  let isContextMenuTargeted: Bool
   let density: CardDensity
+  let activeSidebarFilter: SidebarFilter
   let onToggleStartPause: () -> Void
   let onReannounce: () -> Void
+  let onFilterTracker: (String) -> Void
+  let onFilterLabel: (String) -> Void
 
   var body: some View {
     TorrentRowView(
       torrent: torrent,
       hitAndRunEvaluation: hitAndRunEvaluation,
       isSelected: selectionState.isSelected,
+      isContextMenuTargeted: isContextMenuTargeted,
       density: density,
+      activeSidebarFilter: activeSidebarFilter,
       onToggleStartPause: onToggleStartPause,
-      onReannounce: onReannounce
+      onReannounce: onReannounce,
+      onFilterTracker: onFilterTracker,
+      onFilterLabel: onFilterLabel
     )
     .equatable()
   }
@@ -55,6 +63,9 @@ struct TorrentListView: View {
   @Environment(\.openSettings) private var openSettings
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var copiedInstallCommand = false
+  @FocusState private var isSearchFocused: Bool
+  @State private var cardFrameRegistry = CardFrameRegistry()
+  @State private var cardContextMouseMonitor: Any?
 
   var body: some View {
     VStack(spacing: 0) {
@@ -88,6 +99,37 @@ struct TorrentListView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     .background(Color(nsColor: .windowBackgroundColor))
+    .onChange(of: isSearchFocused) { _, focused in
+      if appState.isSearchFieldFocused != focused {
+        appState.isSearchFieldFocused = focused
+      }
+    }
+    .onChange(of: appState.isSearchFieldFocused) { _, focused in
+      if isSearchFocused != focused {
+        isSearchFocused = focused
+      }
+    }
+    .onChange(of: appState.searchFocusRequestID) { _, _ in
+      isSearchFocused = true
+      DispatchQueue.main.async {
+        (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectAll(nil)
+      }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) {
+      _ in
+      appState.setTorrentContextMenuOpen(true)
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+      appState.endCardContextMenu()
+    }
+    .onAppear {
+      installCardContextMouseMonitor()
+    }
+    .onDisappear {
+      removeCardContextMouseMonitor()
+      appState.setTorrentListHovered(false)
+      appState.endCardContextMenu()
+    }
   }
 
   private var listHeaderBar: some View {
@@ -162,6 +204,11 @@ struct TorrentListView: View {
           .textFieldStyle(.plain)
           .font(.system(size: 12))
           .frame(width: 195)
+          .focused($isSearchFocused)
+          .onSubmit {
+            isSearchFocused = false
+            NSApp.keyWindow?.makeFirstResponder(nil)
+          }
 
         if !appState.searchQuery.isEmpty {
           Button {
@@ -271,14 +318,23 @@ struct TorrentListView: View {
               torrent: torrent,
               hitAndRunEvaluation: appState.hitAndRunEvaluation(for: torrent),
               selectionState: appState.rowSelectionState(for: torrent.id),
+              isContextMenuTargeted: appState.contextMenuHighlightedTorrentID == torrent.id,
               density: appState.cardDensity,
+              activeSidebarFilter: appState.sidebarFilter,
               onToggleStartPause: {
                 Task { await appState.toggleStartPause(for: torrent) }
               },
               onReannounce: {
                 Task { await appState.reannounceTorrent(torrent) }
+              },
+              onFilterTracker: { host in
+                appState.toggleTrackerFilter(host)
+              },
+              onFilterLabel: { label in
+                appState.toggleLabelFilter(label)
               }
             )
+            .background(CardHitTargetView(torrentID: torrent.id, registry: cardFrameRegistry))
             .id(torrent.id)
             .onTapGesture(count: 2) {
               clearStaleTableFirstResponder()
@@ -315,6 +371,12 @@ struct TorrentListView: View {
         withAnimation(MotionPolicy.scrollAnimation(reduceMotion: reduceMotion)) {
           proxy.scrollTo(targetID)
         }
+      }
+      .onHover { hovering in
+        appState.setTorrentListHovered(hovering)
+      }
+      .onDisappear {
+        appState.setTorrentListHovered(false)
       }
     }
   }
@@ -780,5 +842,109 @@ struct TorrentListView: View {
   private func copyToPasteboard(_ text: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
+  }
+
+  private func installCardContextMouseMonitor() {
+    guard cardContextMouseMonitor == nil else { return }
+    cardContextMouseMonitor = NSEvent.addLocalMonitorForEvents(
+      matching: [.rightMouseDown, .leftMouseDown]
+    ) { event in
+      guard appState.torrentViewMode == .cards,
+        !appState.isAnyModalSheetPresented,
+        let eventWindow = event.window,
+        !eventWindow.isSheet
+      else {
+        return event
+      }
+      let isContextClick =
+        event.type == .rightMouseDown
+        || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+      guard isContextClick else { return event }
+      if let torrentID = cardFrameRegistry.torrentID(
+        at: event.locationInWindow,
+        in: eventWindow
+      ) {
+        appState.prepareCardContextMenu(for: torrentID)
+      }
+      return event
+    }
+  }
+
+  private func removeCardContextMouseMonitor() {
+    if let monitor = cardContextMouseMonitor {
+      NSEvent.removeMonitor(monitor)
+      cardContextMouseMonitor = nil
+    }
+  }
+}
+
+@MainActor
+private final class CardFrameRegistry {
+  private final class WeakBox {
+    weak var view: NSView?
+    var torrentID: Int
+
+    init(view: NSView, torrentID: Int) {
+      self.view = view
+      self.torrentID = torrentID
+    }
+  }
+
+  private var entries: [ObjectIdentifier: WeakBox] = [:]
+
+  func register(view: NSView, torrentID: Int) {
+    let key = ObjectIdentifier(view)
+    if let existing = entries[key] {
+      existing.torrentID = torrentID
+    } else {
+      entries[key] = WeakBox(view: view, torrentID: torrentID)
+    }
+  }
+
+  func unregister(view: NSView) {
+    entries.removeValue(forKey: ObjectIdentifier(view))
+  }
+
+  func torrentID(at windowPoint: NSPoint, in window: NSWindow) -> Int? {
+    var staleKeys: [ObjectIdentifier] = []
+    defer {
+      for key in staleKeys {
+        entries.removeValue(forKey: key)
+      }
+    }
+
+    for (key, box) in entries {
+      guard let view = box.view else {
+        staleKeys.append(key)
+        continue
+      }
+      guard view.window === window, !view.isHiddenOrHasHiddenAncestor else { continue }
+      let visibleRect = view.visibleRect
+      guard !visibleRect.isEmpty else { continue }
+      let localPoint = view.convert(windowPoint, from: nil)
+      if visibleRect.contains(localPoint) {
+        return box.torrentID
+      }
+    }
+    return nil
+  }
+}
+
+private struct CardHitTargetView: NSViewRepresentable {
+  let torrentID: Int
+  let registry: CardFrameRegistry
+
+  func makeNSView(context: Context) -> NSView {
+    let view = NSView(frame: .zero)
+    registry.register(view: view, torrentID: torrentID)
+    return view
+  }
+
+  func updateNSView(_ nsView: NSView, context: Context) {
+    registry.register(view: nsView, torrentID: torrentID)
+  }
+
+  static func dismantleNSView(_ nsView: NSView, coordinator: ()) {
+    // Cleanup happens naturally via weak reference or stale pruning.
   }
 }

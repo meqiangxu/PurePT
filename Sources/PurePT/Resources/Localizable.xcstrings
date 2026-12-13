@@ -545,6 +545,40 @@
         }
       }
     },
+    "%@ — Click to clear tracker filter": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ — Click to clear tracker filter"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ — 点击清除 Tracker 筛选"
+          }
+        }
+      }
+    },
+    "%@ — Click to filter by tracker": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ — Click to filter by tracker"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ — 点击按 Tracker 筛选"
+          }
+        }
+      }
+    },
     "%@: ↑ %@, ↓ %@ · %lld active, %lld paused · %@ · %@": {
       "extractionState": "manual",
       "localizations": {
@@ -915,6 +949,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "已添加 %lld 个文件"
+          }
+        }
+      }
+    },
+    "%lld of %lld files": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld of %lld files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共 %lld / %lld 个文件"
           }
         }
       }
@@ -3163,6 +3214,40 @@
         }
       }
     },
+    "Clear Search / Deselect All": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Search / Deselect All"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空搜索 / 取消全选"
+          }
+        }
+      }
+    },
+    "Clear label filter %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear label filter %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除标签筛选 %@"
+          }
+        }
+      }
+    },
     "Clear search": {
       "extractionState": "manual",
       "localizations": {
@@ -3329,6 +3414,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "折叠 %@"
+          }
+        }
+      }
+    },
+    "Collapse All": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse All"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部折叠"
           }
         }
       }
@@ -4914,6 +5016,23 @@
         }
       }
     },
+    "Deselect Matching": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deselect Matching"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消选择匹配项"
+          }
+        }
+      }
+    },
     "Destination Directory": {
       "extractionState": "manual",
       "localizations": {
@@ -5046,6 +5165,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "已禁用（安全）"
+          }
+        }
+      }
+    },
+    "Discard Changes": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard Changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放弃更改"
           }
         }
       }
@@ -5883,6 +6019,23 @@
         }
       }
     },
+    "Expand All": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand All"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部展开"
+          }
+        }
+      }
+    },
     "Expanded": {
       "extractionState": "manual",
       "localizations": {
@@ -6240,6 +6393,23 @@
         }
       }
     },
+    "Filter by label %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter by label %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按标签 %@ 筛选"
+          }
+        }
+      }
+    },
     "Filter by name, tracker, label...": {
       "extractionState": "manual",
       "localizations": {
@@ -6253,6 +6423,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "按名称、Tracker、标签筛选..."
+          }
+        }
+      }
+    },
+    "Filter files...": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter files..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "筛选文件..."
           }
         }
       }
@@ -6287,6 +6474,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "筛选 Tracker..."
+          }
+        }
+      }
+    },
+    "Focus Search": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Focus Search"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚焦搜索"
           }
         }
       }
@@ -8909,6 +9113,23 @@
         }
       }
     },
+    "No files matching \"%@\"": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No files matching \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配“%@”的文件"
+          }
+        }
+      }
+    },
     "No labels assigned": {
       "extractionState": "manual",
       "localizations": {
@@ -10724,6 +10945,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "按 Esc 键关闭此窗口。"
+          }
+        }
+      }
+    },
+    "Press Return or click Apply to enforce download cap.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press Return or click Apply to enforce download cap."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按回车键或点击“应用”以启用下载限速。"
+          }
+        }
+      }
+    },
+    "Press Return or click Apply to enforce upload cap.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press Return or click Apply to enforce upload cap."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按回车键或点击“应用”以启用上传限速。"
           }
         }
       }
@@ -12564,6 +12819,23 @@
         }
       }
     },
+    "Revert": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revert"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还原"
+          }
+        }
+      }
+    },
     "Review the sanitized environment summary before opening GitHub.": {
       "extractionState": "manual",
       "localizations": {
@@ -12645,6 +12917,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "保存并连接"
+          }
+        }
+      }
+    },
+    "Save & Switch": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save & Switch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存并切换"
           }
         }
       }
@@ -12781,6 +13070,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "定时乌龟模式"
+          }
+        }
+      }
+    },
+    "Search Torrents": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Torrents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索种子"
           }
         }
       }
@@ -13002,6 +13308,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "全选当前视图"
+          }
+        }
+      }
+    },
+    "Select Matching": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select Matching"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择匹配项"
           }
         }
       }
@@ -14230,6 +14553,23 @@
         }
       }
     },
+    "Toggle Inspector for Selection": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle Inspector for Selection"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为所选项切换检查器"
+          }
+        }
+      }
+    },
     "Toggle PurePT Turtle Mode (Alt-Speed bandwidth limits) on or off.": {
       "extractionState": "manual",
       "localizations": {
@@ -15080,6 +15420,40 @@
         }
       }
     },
+    "Unsaved Server Changes": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsaved Server Changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未保存的服务器更改"
+          }
+        }
+      }
+    },
+    "Unsaved changes": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsaved changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未保存的更改"
+          }
+        }
+      }
+    },
     "Unselected": {
       "extractionState": "manual",
       "localizations": {
@@ -15229,6 +15603,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "已更新 %lld/%lld 组标签；%lld 组失败：%@"
+          }
+        }
+      }
+    },
+    "Updated bandwidth limits for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated bandwidth limits for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新 %@ 的带宽限制"
           }
         }
       }
@@ -16079,6 +16470,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前版本 %@ · 最新版本 %@"
+          }
+        }
+      }
+    },
+    "You have unsaved changes to %@. Would you like to save them before closing?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You have unsaved changes to %@. Would you like to save them before closing?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您对“%@”有未保存的更改。是否在关闭前保存？"
+          }
+        }
+      }
+    },
+    "You have unsaved changes to %@. Would you like to save them before switching?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You have unsaved changes to %@. Would you like to save them before switching?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您对“%@”有未保存的更改。是否在切换前保存？"
           }
         }
       }

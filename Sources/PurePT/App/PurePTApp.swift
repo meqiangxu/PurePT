@@ -79,6 +79,14 @@ struct PurePTApp: App {
         .keyboardShortcut("o", modifiers: .command)
       }
 
+      CommandGroup(after: .textEditing) {
+        Button("Search Torrents") {
+          appState.requestSearchFieldFocus()
+        }
+        .keyboardShortcut("f", modifiers: .command)
+        .disabled(appState.isAnyModalSheetPresented)
+      }
+
       CommandGroup(after: .sidebar) {
         Button(
           appState.isInspectorPresented

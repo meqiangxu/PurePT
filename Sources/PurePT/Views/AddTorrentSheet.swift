@@ -67,6 +67,7 @@ struct AddTorrentSheet: View {
   @State private var fileSizesByIndex: [Int: Int64] = [:]
   @State private var expandedDirectoryIDs: Set<String> = []
   @State private var isFileListExpanded: Bool = false
+  @State private var fileSearchQuery: String = ""
   @State private var sourceCameFromWatchFolder: Bool = false
   @State private var magnetInput: String = ""
   @State private var downloadDir: String = ""
@@ -546,6 +547,24 @@ struct AddTorrentSheet: View {
     let allSelected = selectedFileIndices.count == meta.files.count
     let noneSelected = selectedFileIndices.isEmpty
     let selectedBytes = selectedTotalSize
+    let trimmedQuery = fileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isFiltering = !trimmedQuery.isEmpty
+    let displayedNodes =
+      isFiltering
+      ? TorrentFileTreeBuilder.filterTree(fileTreeNodes, query: trimmedQuery)
+      : fileTreeNodes
+    let allDirIDs = TorrentFileTreeBuilder.allDirectoryIDs(in: fileTreeNodes)
+    let effectiveExpandedIDs =
+      isFiltering
+      ? TorrentFileTreeBuilder.allDirectoryIDs(in: displayedNodes)
+      : expandedDirectoryIDs
+    let visibleRows = TorrentFileTreeBuilder.flattenedVisibleRows(
+      from: displayedNodes,
+      expandedDirectoryIDs: effectiveExpandedIDs
+    )
+    let matchingIndices = TorrentFileTreeBuilder.fileIndices(in: displayedNodes)
+    let matchingIndexSet = Set(matchingIndices)
+    let matchingSelectedCount = selectedFileIndices.intersection(matchingIndexSet).count
 
     return VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
@@ -578,45 +597,140 @@ struct AddTorrentSheet: View {
         .font(.caption2.monospacedDigit())
         .foregroundStyle(noneSelected ? Color.orange : Color.secondary)
 
-        Button("Select All") {
-          selectedFileIndices = Set(meta.files.map(\.index))
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.mini)
-        .disabled(allSelected)
+        if isFiltering {
+          Button("Select Matching") {
+            selectedFileIndices.formUnion(matchingIndices)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+          .disabled(matchingIndices.isEmpty || matchingSelectedCount == matchingIndices.count)
 
-        Button("Deselect All") {
-          selectedFileIndices = []
+          Button("Deselect Matching") {
+            selectedFileIndices.subtract(matchingIndices)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+          .disabled(matchingSelectedCount == 0)
+        } else {
+          Button("Select All") {
+            selectedFileIndices = Set(meta.files.map(\.index))
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+          .disabled(allSelected)
+
+          Button("Deselect All") {
+            selectedFileIndices = []
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+          .disabled(noneSelected)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.mini)
-        .disabled(noneSelected)
       }
 
       if isFileListExpanded {
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 2) {
-            ForEach(fileTreeNodes) { node in
-              TorrentFileTreeNodeRows(
-                node: node,
-                depth: 0,
-                selectedFileIndices: $selectedFileIndices,
-                expandedDirectoryIDs: $expandedDirectoryIDs,
-                fileSizesByIndex: fileSizesByIndex
-              )
+        HStack(spacing: 6) {
+          HStack(spacing: 4) {
+            Image(systemName: "magnifyingglass")
+              .font(.system(size: 10.5))
+              .foregroundStyle(.secondary)
+            TextField("Filter files...", text: $fileSearchQuery)
+              .textFieldStyle(.plain)
+              .font(.caption)
+            if !fileSearchQuery.isEmpty {
+              Button {
+                fileSearchQuery = ""
+              } label: {
+                Image(systemName: "xmark.circle.fill")
+                  .font(.system(size: 10.5))
+                  .foregroundStyle(.secondary)
+              }
+              .buttonStyle(.plain)
+              .help("Clear")
             }
           }
-          .padding(6)
+          .padding(.horizontal, 6)
+          .padding(.vertical, 3.5)
+          .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .fill(Color(nsColor: .textBackgroundColor))
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+          )
+
+          if isFiltering {
+            Text(L10n.format("%lld of %lld files", matchingIndices.count, meta.files.count))
+              .font(.caption2.monospacedDigit())
+              .foregroundStyle(.secondary)
+          }
+
+          if !allDirIDs.isEmpty && !isFiltering {
+            Button("Expand All") {
+              expandedDirectoryIDs = allDirIDs
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(allDirIDs.isSubset(of: expandedDirectoryIDs))
+
+            Button("Collapse All") {
+              expandedDirectoryIDs.removeAll()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(expandedDirectoryIDs.isEmpty)
+          }
         }
-        .frame(maxHeight: 200)
-        .background(
-          RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .fill(Color(nsColor: .textBackgroundColor))
-        )
-        .overlay(
-          RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
-        )
+
+        if displayedNodes.isEmpty {
+          HStack(spacing: 6) {
+            Text(L10n.format("No files matching \"%@\"", trimmedQuery))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            Button("Clear") {
+              fileSearchQuery = ""
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+          }
+          .frame(maxWidth: .infinity, alignment: .center)
+          .padding(14)
+          .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+              .fill(Color(nsColor: .textBackgroundColor))
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+              .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+          )
+        } else {
+          ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+              ForEach(visibleRows) { row in
+                TorrentFileTreeNodeRows(
+                  node: row.node,
+                  depth: row.depth,
+                  isExpandedOverride: effectiveExpandedIDs.contains(row.node.id),
+                  isFilterActive: isFiltering,
+                  selectedFileIndices: $selectedFileIndices,
+                  expandedDirectoryIDs: $expandedDirectoryIDs,
+                  fileSizesByIndex: fileSizesByIndex
+                )
+              }
+            }
+            .padding(6)
+          }
+          .frame(maxHeight: 200)
+          .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+              .fill(Color(nsColor: .textBackgroundColor))
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+              .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+          )
+        }
       }
 
       if noneSelected {
@@ -815,6 +929,7 @@ struct AddTorrentSheet: View {
         fileSizesByIndex = bundle.fileSizesByIndex
         fileTreeNodes = bundle.fileTreeNodes
         expandedDirectoryIDs = bundle.expandedDirectoryIDs
+        fileSearchQuery = ""
         isFileListExpanded = bundle.metadata.files.count > 1
         isParsingTorrentFile = false
       } catch {
@@ -825,6 +940,7 @@ struct AddTorrentSheet: View {
         fileSizesByIndex = [:]
         fileTreeNodes = []
         expandedDirectoryIDs = []
+        fileSearchQuery = ""
         isFileListExpanded = false
         isParsingTorrentFile = false
         errorMessage = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
@@ -915,91 +1031,80 @@ struct AddTorrentSheet: View {
 private struct TorrentFileTreeNodeRows: View {
   let node: TorrentFileTreeNode
   let depth: Int
+  let isExpandedOverride: Bool
+  let isFilterActive: Bool
   @Binding var selectedFileIndices: Set<Int>
   @Binding var expandedDirectoryIDs: Set<String>
   let fileSizesByIndex: [Int: Int64]
 
   var body: some View {
     let selectionState = node.selectionState(in: selectedFileIndices)
-    let isExpanded = expandedDirectoryIDs.contains(node.id)
+    let isExpanded = isExpandedOverride
 
-    VStack(alignment: .leading, spacing: 2) {
-      HStack(spacing: 6) {
-        if node.isDirectory {
-          Button {
-            if isExpanded {
-              expandedDirectoryIDs.remove(node.id)
-            } else {
-              expandedDirectoryIDs.insert(node.id)
-            }
-          } label: {
-            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-              .font(.system(size: 9.5, weight: .semibold))
-              .foregroundStyle(.secondary)
-              .frame(width: 12, height: 14)
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel(
-            isExpanded
-              ? L10n.format("Collapse %@", node.name)
-              : L10n.format("Expand %@", node.name)
-          )
-        } else {
-          Spacer()
-            .frame(width: 12)
-        }
-
+    HStack(spacing: 6) {
+      if node.isDirectory {
         Button {
-          selectedFileIndices = TorrentFileTreeBuilder.toggling(
-            node: node,
-            in: selectedFileIndices
-          )
+          guard !isFilterActive else { return }
+          if isExpanded {
+            expandedDirectoryIDs.remove(node.id)
+          } else {
+            expandedDirectoryIDs.insert(node.id)
+          }
         } label: {
-          Image(systemName: checkboxSymbol(for: selectionState))
-            .font(.system(size: 13))
-            .foregroundStyle(selectionState == .none ? Color.secondary : Color.accentColor)
+          Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 12, height: 14)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(node.name)
-        .accessibilityValue(
-          selectionState == .all
-            ? L10n.string("Selected")
-            : (selectionState == .some
-              ? L10n.string("Partially selected") : L10n.string("Unselected"))
+        .accessibilityLabel(
+          isExpanded
+            ? L10n.format("Collapse %@", node.name)
+            : L10n.format("Expand %@", node.name)
         )
-
-        Image(systemName: node.isDirectory ? "folder.fill" : "doc")
-          .font(.system(size: 11))
-          .foregroundStyle(node.isDirectory ? Color.accentColor.opacity(0.85) : .secondary)
-
-        Text(node.name)
-          .font(.system(size: 11.5, weight: node.isDirectory ? .medium : .regular))
-          .foregroundStyle(selectionState == .none ? .secondary : .primary)
-          .lineLimit(1)
-          .truncationMode(.middle)
-
-        Spacer(minLength: 8)
-
-        Text(sizeText(for: selectionState))
-          .font(.caption2.monospacedDigit())
-          .foregroundStyle(.secondary)
+      } else {
+        Spacer()
+          .frame(width: 12)
       }
-      .padding(.leading, CGFloat(depth) * 16)
-      .padding(.vertical, 2)
-      .padding(.horizontal, 4)
 
-      if node.isDirectory && isExpanded {
-        ForEach(node.children) { child in
-          TorrentFileTreeNodeRows(
-            node: child,
-            depth: depth + 1,
-            selectedFileIndices: $selectedFileIndices,
-            expandedDirectoryIDs: $expandedDirectoryIDs,
-            fileSizesByIndex: fileSizesByIndex
-          )
-        }
+      Button {
+        selectedFileIndices = TorrentFileTreeBuilder.toggling(
+          node: node,
+          in: selectedFileIndices
+        )
+      } label: {
+        Image(systemName: checkboxSymbol(for: selectionState))
+          .font(.system(size: 13))
+          .foregroundStyle(selectionState == .none ? Color.secondary : Color.accentColor)
       }
+      .buttonStyle(.plain)
+      .accessibilityLabel(node.name)
+      .accessibilityValue(
+        selectionState == .all
+          ? L10n.string("Selected")
+          : (selectionState == .some
+            ? L10n.string("Partially selected") : L10n.string("Unselected"))
+      )
+
+      Image(systemName: node.isDirectory ? "folder.fill" : "doc")
+        .font(.system(size: 11))
+        .foregroundStyle(node.isDirectory ? Color.accentColor.opacity(0.85) : .secondary)
+
+      Text(node.name)
+        .font(.system(size: 11.5, weight: node.isDirectory ? .medium : .regular))
+        .foregroundStyle(selectionState == .none ? .secondary : .primary)
+        .lineLimit(1)
+        .truncationMode(.middle)
+
+      Spacer(minLength: 8)
+
+      Text(sizeText(for: selectionState))
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.secondary)
     }
+    .padding(.leading, CGFloat(depth) * 16)
+    .padding(.vertical, 2)
+    .padding(.horizontal, 4)
   }
 
   private func checkboxSymbol(for state: TorrentFileSelectionState) -> String {

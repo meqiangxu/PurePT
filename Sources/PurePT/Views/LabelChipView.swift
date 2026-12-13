@@ -18,15 +18,21 @@ struct TorrentLabelChip: View {
   let label: String
   var suffix: String?
   var compact: Bool = true
+  var isActiveFilter: Bool = false
+  var onTap: (() -> Void)? = nil
   var onRemove: (() -> Void)?
 
   var body: some View {
     let style = LabelPalette.style(for: label)
-    HStack(spacing: 3.5) {
+    let borderColor =
+      isActiveFilter ? Color.accentColor : style.borderColor(for: colorScheme)
+    let borderWidth: CGFloat = isActiveFilter ? 1.25 : 0.6
+
+    let chipContent = HStack(spacing: 3.5) {
       Image(systemName: "tag.fill")
         .font(.system(size: compact ? 8 : 9, weight: .semibold))
       Text(suffix.map { "\(label) \($0)" } ?? label)
-        .font(.system(size: compact ? 10 : 11, weight: .medium))
+        .font(.system(size: compact ? 10 : 11, weight: isActiveFilter ? .semibold : .medium))
         .lineLimit(1)
 
       if let onRemove {
@@ -43,7 +49,22 @@ struct TorrentLabelChip: View {
     .padding(.horizontal, compact ? 6 : 7.5)
     .padding(.vertical, compact ? 2 : 3)
     .background(Capsule().fill(style.fillColor(for: colorScheme)))
-    .overlay(Capsule().strokeBorder(style.borderColor(for: colorScheme), lineWidth: 0.6))
+    .overlay(Capsule().strokeBorder(borderColor, lineWidth: borderWidth))
+
+    if let onTap, onRemove == nil {
+      let tooltip =
+        isActiveFilter
+        ? L10n.format("Clear label filter %@", label)
+        : L10n.format("Filter by label %@", label)
+      Button(action: onTap) {
+        chipContent
+      }
+      .buttonStyle(.plain)
+      .help(tooltip)
+      .accessibilityHint(tooltip)
+    } else {
+      chipContent
+    }
   }
 }
 

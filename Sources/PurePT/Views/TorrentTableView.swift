@@ -103,7 +103,7 @@ struct TorrentTableView<MenuContent: View>: View {
     ScrollViewReader { proxy in
       Table(
         appState.filteredTorrents,
-        selection: $state.selectedTorrentIDs,
+        selection: visibleSelectionBinding,
         sortOrder: sortOrderBinding,
         columnCustomization: $state.tableColumnCustomization
       ) {
@@ -311,7 +311,28 @@ struct TorrentTableView<MenuContent: View>: View {
         guard let targetID else { return }
         proxy.scrollTo(targetID)
       }
+      .onHover { hovering in
+        appState.setTorrentListHovered(hovering)
+      }
+      .onDisappear {
+        appState.setTorrentListHovered(false)
+      }
     }
+  }
+
+  private var visibleSelectionBinding: Binding<Set<Torrent.ID>> {
+    Binding(
+      get: {
+        let visibleIDs = Set(appState.filteredTorrents.map(\.id))
+        return appState.selectedTorrentIDs.intersection(visibleIDs)
+      },
+      set: { newValue in
+        let visibleIDs = Set(appState.filteredTorrents.map(\.id))
+        let currentVisible = appState.selectedTorrentIDs.intersection(visibleIDs)
+        guard newValue != currentVisible else { return }
+        appState.selectedTorrentIDs = newValue
+      }
+    )
   }
 
   private var sortOrderBinding: Binding<[TorrentSortComparator]> {

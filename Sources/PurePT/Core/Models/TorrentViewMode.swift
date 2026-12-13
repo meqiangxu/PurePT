@@ -74,6 +74,16 @@ enum CardDensity: String, CaseIterable, Identifiable, Codable, Sendable {
   }
 }
 
+/// Active tab in the torrent inspector sidebar.
+enum InspectorTab: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+  case overview = "Overview"
+  case trackers = "Trackers"
+  case files = "Files"
+  case peers = "Peers"
+
+  var id: String { rawValue }
+}
+
 /// Direction for keyboard arrow selection navigation.
 enum SelectionMoveDirection: Equatable, Sendable {
   case up

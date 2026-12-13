@@ -45,6 +45,8 @@ struct TrackerMonogramBadge: View {
 struct TrackerMonogramPill: View {
   let host: String
   var compact: Bool = false
+  var isActiveFilter: Bool = false
+  var onTap: (() -> Void)? = nil
 
   @Environment(\.colorScheme) private var colorScheme
 
@@ -56,12 +58,17 @@ struct TrackerMonogramPill: View {
     let fill =
       (colorScheme == .dark ? identity.palette.darkBadgeFill : identity.palette.lightBadgeFill)
       .swiftUIColor
+    let borderColor: Color =
+      isActiveFilter
+      ? Color.accentColor
+      : foreground.opacity(colorScheme == .dark ? 0.32 : 0.22)
+    let borderWidth: CGFloat = isActiveFilter ? 1.25 : 0.5
 
-    HStack(spacing: compact ? 4 : 5) {
+    let pillContent = HStack(spacing: compact ? 4 : 5) {
       TrackerMonogramBadge(identity: identity, size: compact ? 13 : 15)
 
       Text(identity.displayHost)
-        .font(.system(size: compact ? 10 : 11, weight: .medium))
+        .font(.system(size: compact ? 10 : 11, weight: isActiveFilter ? .semibold : .medium))
         .foregroundStyle(foreground)
         .lineLimit(1)
         .truncationMode(.middle)
@@ -72,8 +79,23 @@ struct TrackerMonogramPill: View {
     .background(Capsule().fill(fill))
     .overlay(
       Capsule()
-        .strokeBorder(foreground.opacity(colorScheme == .dark ? 0.32 : 0.22), lineWidth: 0.5)
+        .strokeBorder(borderColor, lineWidth: borderWidth)
     )
-    .help(identity.displayHost)
+
+    if let onTap {
+      let tooltip =
+        isActiveFilter
+        ? L10n.format("%@ — Click to clear tracker filter", identity.displayHost)
+        : L10n.format("%@ — Click to filter by tracker", identity.displayHost)
+      Button(action: onTap) {
+        pillContent
+      }
+      .buttonStyle(.plain)
+      .help(tooltip)
+      .accessibilityHint(tooltip)
+    } else {
+      pillContent
+        .help(identity.displayHost)
+    }
   }
 }

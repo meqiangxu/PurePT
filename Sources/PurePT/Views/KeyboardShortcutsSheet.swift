@@ -58,6 +58,11 @@ enum KeyboardShortcutsCatalog {
           keycaps: ["⌘", "/"]
         ),
         KeyboardShortcutItem(
+          id: "focus-search",
+          titleKey: "Focus Search",
+          keycaps: ["⌘", "F"]
+        ),
+        KeyboardShortcutItem(
           id: "select-all",
           titleKey: "Select All in Current View",
           keycaps: ["⌘", "A"]
@@ -84,7 +89,7 @@ enum KeyboardShortcutsCatalog {
         ),
         KeyboardShortcutItem(
           id: "deselect-all",
-          titleKey: "Deselect All",
+          titleKey: "Clear Search / Deselect All",
           keycaps: ["Esc"]
         ),
         KeyboardShortcutItem(
@@ -103,6 +108,11 @@ enum KeyboardShortcutsCatalog {
           id: "toggle-inspector",
           titleKey: "Show / Hide Inspector",
           keycaps: ["⌘", "I"]
+        ),
+        KeyboardShortcutItem(
+          id: "inspect-selected",
+          titleKey: "Toggle Inspector for Selection",
+          keycaps: ["↩"]
         ),
         KeyboardShortcutItem(
           id: "cards-view",

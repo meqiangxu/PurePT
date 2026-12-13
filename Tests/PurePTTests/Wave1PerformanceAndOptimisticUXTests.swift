@@ -581,10 +581,11 @@ struct Wave1PerformanceAndOptimisticUXTests {
     #expect(state.filteredTorrentsRecomputeCountForTesting == 1)
     #expect(state.derivedSummaryRecomputeCountForTesting == 1)
 
-    // Changing searchQuery invalidates filteredTorrents & prunes selection against the NEW list.
+    // Changing searchQuery invalidates filteredTorrents while preserving hidden selection IDs.
     state.searchQuery = "Beta"
     #expect(state.filteredTorrents.map(\.id) == [2])
-    #expect(state.selectedTorrentIDs == [2])
+    #expect(state.selectedTorrentIDs == [1, 2])
+    #expect(state.selectedTorrents.map(\.id) == [2])
     #expect(state.filteredTorrentsRecomputeCountForTesting == 2)
     #expect(state.derivedSummaryRecomputeCountForTesting == 1)
   }
