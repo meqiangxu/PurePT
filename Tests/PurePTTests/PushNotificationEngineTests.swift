@@ -13,12 +13,16 @@ private final class MockPushHTTPTransport: PushHTTPTransport, @unchecked Sendabl
     handler: @escaping @Sendable (URLRequest, Int) throws -> (Data, URLResponse) = {
       request, _ in
       let url = request.url ?? URL(string: "https://example.invalid") ?? URL(fileURLWithPath: "/")
-      let response = HTTPURLResponse(
-        url: url,
-        statusCode: 200,
-        httpVersion: nil,
-        headerFields: nil
-      )!
+      guard
+        let response = HTTPURLResponse(
+          url: url,
+          statusCode: 200,
+          httpVersion: nil,
+          headerFields: nil
+        )
+      else {
+        throw URLError(.badServerResponse)
+      }
       return (Data(#"{"code":200,"ok":true,"status":1}"#.utf8), response)
     }
   ) {
