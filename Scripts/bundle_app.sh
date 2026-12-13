@@ -493,21 +493,34 @@ extract_appintents_metadata() {
   local toolchain_dir
   toolchain_dir="$(resolve_toolchain_dir "${processor_bin}")"
 
+  local xcode_version=""
+  if command -v xcodebuild >/dev/null 2>&1; then
+    xcode_version="$(
+      xcodebuild -version 2>/dev/null | awk '/^Xcode / {print $2; exit}' || true
+    )"
+  fi
+
   rm -rf "${staging_dir}"
   mkdir -p "${staging_dir}"
 
-  "${processor_bin}" \
-    --compile-time-extraction \
-    --output "${staging_dir}" \
-    --toolchain-dir "${toolchain_dir}" \
-    --module-name "${APP_NAME}" \
-    --sdk-root "${sdk_path}" \
-    --platform-family macOS \
-    --deployment-target 14.0 \
-    --target-triple "${const_arch}-apple-macos14.0" \
-    --binary-file "${app_exec}" \
-    --source-file-list "${source_list_file}" \
+  local -a processor_args=(
+    --compile-time-extraction
+    --output "${staging_dir}"
+    --toolchain-dir "${toolchain_dir}"
+    --module-name "${APP_NAME}"
+    --sdk-root "${sdk_path}"
+    --platform-family macOS
+    --deployment-target 14.0
+    --target-triple "${const_arch}-apple-macos14.0"
+    --binary-file "${app_exec}"
+    --source-file-list "${source_list_file}"
     --swift-const-vals-list "${const_vals_list_file}"
+  )
+  if [[ -n "${xcode_version}" ]]; then
+    processor_args+=(--xcode-version "${xcode_version}")
+  fi
+
+  "${processor_bin}" "${processor_args[@]}"
 
   local dest_dir="${resources_dir}/Metadata.appintents"
   rm -rf "${dest_dir}"
