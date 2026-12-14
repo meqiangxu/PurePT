@@ -564,13 +564,30 @@ actor PushNotificationDispatcher {
 
     let enabledChannels = settings.channels.filter(\.isEnabled)
     let redactedEvents = events.map { RedactedPushEvent(sanitizing: $0) }
+    let preloadedSecretsByChannel = preloadSecrets(for: enabledChannels)
     var results: [PushDeliveryResult] = []
 
     for event in redactedEvents {
+      if Task.isCancelled { break }
       let batchResults = await withTaskGroup(of: PushDeliveryResult.self) { group in
         for channel in enabledChannels {
+          let preloaded = preloadedSecretsByChannel[channel.id]
           group.addTask {
-            await self.deliver(event: event, config: channel)
+            switch preloaded {
+            case .loaded(let secrets):
+              return await self.deliver(event: event, config: channel, preloadedSecrets: secrets)
+            case .failed(let message):
+              return PushDeliveryResult(
+                channelID: channel.id,
+                channelName: channel.name,
+                provider: channel.kind,
+                succeeded: false,
+                message: message,
+                timestamp: event.timestamp
+              )
+            case nil:
+              return await self.deliver(event: event, config: channel)
+            }
           }
         }
         var collected: [PushDeliveryResult] = []
@@ -583,6 +600,37 @@ actor PushNotificationDispatcher {
     }
 
     return results
+  }
+
+  private enum PreloadedChannelSecrets: Sendable {
+    case loaded(PushChannelSecrets)
+    case failed(String)
+  }
+
+  private func preloadSecrets(
+    for channels: [PushChannelConfig]
+  ) -> [UUID: PreloadedChannelSecrets] {
+    var result: [UUID: PreloadedChannelSecrets] = [:]
+    result.reserveCapacity(channels.count)
+    let decoder = JSONDecoder()
+    for channel in channels {
+      do {
+        guard
+          let rawJSON = try secretStore.loadSecret(forKey: channel.id.uuidString),
+          let data = rawJSON.data(using: .utf8)
+        else {
+          result[channel.id] = .failed(PushDeliveryError.missingSecrets.localizedDescription)
+          continue
+        }
+        let secrets = try decoder.decode(PushChannelSecrets.self, from: data)
+        result[channel.id] = .loaded(secrets)
+      } catch {
+        result[channel.id] = .failed(
+          SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+        )
+      }
+    }
+    return result
   }
 
   func sendTestNotification(

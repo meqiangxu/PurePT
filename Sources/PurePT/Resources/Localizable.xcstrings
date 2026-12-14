@@ -208,6 +208,29 @@
         }
       }
     },
+    "%@ / %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ / %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ / %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ / %@"
+          }
+        }
+      }
+    },
     "%@ Cards — %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1588,6 +1611,29 @@
         }
       }
     },
+    "%lld hidden or symlink items skipped" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld hidden or symlink items skipped"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld elementos ocultos o enlaces simbólicos omitidos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已跳过 %lld 个隐藏项或符号链接"
+          }
+        }
+      }
+    },
     "%lld more sibling torrent(s) affected" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1860,6 +1906,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 个分块"
+          }
+        }
+      }
+    },
+    "%lld pieces (%@)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld pieces (%@)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld piezas (%@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个分块（%@）"
           }
         }
       }
@@ -2278,6 +2347,29 @@
         }
       }
     },
+    "%lld torrents on %@ reported tracker errors (e.g. %@): %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld torrents on %@ reported tracker errors (e.g. %@): %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld torrents en %@ informaron errores de rastreador (p. ej., %@): %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$@ 上有 %1$lld 个种子报告了 Tracker 错误（例如 %3$@）：%4$@"
+          }
+        }
+      }
+    },
     "%lld torrents selected" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2665,6 +2757,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "/下载路径"
+          }
+        }
+      }
+    },
+    "/path/to/parent/directory" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "/path/to/parent/directory"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "/ruta/al/directorio/padre"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "/path/to/parent/directory"
           }
         }
       }
@@ -3681,6 +3796,29 @@
         }
       }
     },
+    "Add in paused state" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add in paused state"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir en estado pausado"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以暂停状态添加"
+          }
+        }
+      }
+    },
     "Add in paused state (verify settings before announcing)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3700,6 +3838,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "以暂停状态添加（汇报前先核对设置）"
+          }
+        }
+      }
+    },
+    "Add to PurePT for immediate seeding after creation" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add to PurePT for immediate seeding after creation"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir a PurePT para sembrar inmediatamente tras la creación"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "制作完成后立即添加到 PurePT 做种"
           }
         }
       }
@@ -3838,6 +3999,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已为 %2$lld 个种子添加标签 %1$@"
+          }
+        }
+      }
+    },
+    "Added to PurePT for seeding." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Added to PurePT for seeding."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadido a PurePT para sembrar."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已添加到 PurePT 进行做种。"
           }
         }
       }
@@ -4578,6 +4762,52 @@
         }
       }
     },
+    "Announce URL (Optional)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Announce URL (Optional)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "URL de announce (opcional)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Announce URL（可选）"
+          }
+        }
+      }
+    },
+    "Announce: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Announce: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Announce: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Announce：%@"
+          }
+        }
+      }
+    },
     "Any" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5241,6 +5471,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "身份验证失败（HTTP 401）。请在“设置”中检查 RPC 用户名和密码。"
+          }
+        }
+      }
+    },
+    "Auto" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automático"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动"
+          }
+        }
+      }
+    },
+    "Auto (%@)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto (%@)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automático (%@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动（%@）"
           }
         }
       }
@@ -6188,6 +6464,29 @@
         }
       }
     },
+    "Cancel Hashing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel Hashing"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelar cálculo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消计算"
+          }
+        }
+      }
+    },
     "Cannot add unpaused until PT Safe Mode is verified. Connect and verify the daemon, or enable Add in paused state." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6253,6 +6552,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法连接到 %@。请确保 transmission-daemon 正在运行。"
+          }
+        }
+      }
+    },
+    "Cannot create a torrent from an empty (0-byte) payload." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cannot create a torrent from an empty (0-byte) payload."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede crear un torrent a partir de un contenido vacío (0 bytes)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法从空内容（0 字节）创建种子。"
           }
         }
       }
@@ -6947,6 +7269,29 @@
         }
       }
     },
+    "Choose File..." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose File..."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elegir archivo..."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择文件..."
+          }
+        }
+      }
+    },
     "Choose Folder" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6966,6 +7311,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "选择文件夹"
+          }
+        }
+      }
+    },
+    "Choose Folder..." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose Folder..."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elegir carpeta..."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择文件夹..."
           }
         }
       }
@@ -7725,6 +8093,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "舒适"
+          }
+        }
+      }
+    },
+    "Comment (Optional)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comment (Optional)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comentario (opcional)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "备注（可选）"
           }
         }
       }
@@ -8718,6 +9109,29 @@
         }
       }
     },
+    "Copy Infohash" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Infohash"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copiar infohash"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制 Infohash"
+          }
+        }
+      }
+    },
     "Copy Sanitized Diagnostics" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8829,6 +9243,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法将诊断信息复制到剪贴板。"
+          }
+        }
+      }
+    },
+    "Could not create .torrent file: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not create .torrent file: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo crear el archivo .torrent: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法创建 .torrent 文件：%@"
           }
         }
       }
@@ -9611,6 +10048,75 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法验证 %@ 的连通性：%@"
+          }
+        }
+      }
+    },
+    "Create .torrent..." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create .torrent..."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Crear .torrent..."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "制作 .torrent..."
+          }
+        }
+      }
+    },
+    "Create Private Torrent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create Private Torrent"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Crear torrent privado"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "制作私有种子"
+          }
+        }
+      }
+    },
+    "Create Torrent..." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create Torrent..."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Crear torrent..."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "制作种子..."
           }
         }
       }
@@ -11087,6 +11593,29 @@
         }
       }
     },
+    "Disabling private=1 allows DHT/PEX peer discovery. Most private trackers reject non-private torrents." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disabling private=1 allows DHT/PEX peer discovery. Most private trackers reject non-private torrents."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desactivar private=1 permite el descubrimiento por DHT/PEX. La mayoría de los trackers privados rechazan torrents no privados."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "禁用 private=1 将允许 DHT/PEX 节点发现。大多数私有 Tracker 会拒绝非私有种子。"
+          }
+        }
+      }
+    },
     "Discard Changes" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12053,6 +12582,29 @@
         }
       }
     },
+    "Drop a file or folder here, or use the buttons above." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drop a file or folder here, or use the buttons above."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrastra un archivo o carpeta aquí, o usa los botones anteriores."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将文件或文件夹拖放到此处，或使用上方按钮。"
+          }
+        }
+      }
+    },
     "Dry-Run Preview" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12743,6 +13295,29 @@
         }
       }
     },
+    "Enforcing PT Safe Mode..." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enforcing PT Safe Mode..."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplicando modo seguro PT..."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在强制启用 PT 安全模式..."
+          }
+        }
+      }
+    },
     "Enter a Bark device key." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13295,6 +13870,29 @@
         }
       }
     },
+    "Enter the daemon-side parent directory path." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter the daemon-side parent directory path."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introduce la ruta del directorio padre en el lado del daemon."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入守护进程端的父目录路径。"
+          }
+        }
+      }
+    },
     "Enter valid non-negative integer MiB size bounds." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13452,6 +14050,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "排除模式"
+          }
+        }
+      }
+    },
+    "Exclude hidden files & .DS_Store" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exclude hidden files & .DS_Store"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Excluir archivos ocultos y .DS_Store"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排除隐藏文件和 .DS_Store"
           }
         }
       }
@@ -14284,6 +14905,29 @@
         }
       }
     },
+    "File changed while hashing: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "File changed while hashing: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El archivo cambió durante el cálculo del hash: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "计算哈希期间文件发生变化：%@"
+          }
+        }
+      }
+    },
     "File indices cannot be empty." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14970,6 +15614,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "通用与导航"
+          }
+        }
+      }
+    },
+    "Generate a BEP 27 compliant .torrent file with streaming SHA-1 hashing." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Generate a BEP 27 compliant .torrent file with streaming SHA-1 hashing."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Genera un archivo .torrent compatible con BEP 27 mediante hash SHA-1 en streaming."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用流式 SHA-1 哈希生成符合 BEP 27 标准的 .torrent 文件。"
           }
         }
       }
@@ -15798,6 +16465,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "哈希值"
+          }
+        }
+      }
+    },
+    "Hashing piece %lld of %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hashing piece %lld of %lld"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calculando hash de la pieza %lld de %lld"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在计算第 %lld / %lld 个分块哈希"
           }
         }
       }
@@ -16768,6 +17458,29 @@
         }
       }
     },
+    "Infohash: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Infohash: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Infohash: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Infohash：%@"
+          }
+        }
+      }
+    },
     "Inline Monospaced" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17040,6 +17753,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 的 RPC URL 无效。"
+          }
+        }
+      }
+    },
+    "Invalid announce URL: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invalid announce URL: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "URL de announce no válida: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无效的 Tracker Announce URL：%@"
           }
         }
       }
@@ -21437,6 +22173,29 @@
         }
       }
     },
+    "Only regular files and folders can be used to create a torrent." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only regular files and folders can be used to create a torrent."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo se pueden usar archivos y carpetas normales para crear un torrent."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只能使用常规文件或文件夹来制作种子。"
+          }
+        }
+      }
+    },
     "Open Add Torrent Sheet" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21686,6 +22445,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "可选（保存在钥匙串中）"
+          }
+        }
+      }
+    },
+    "Optional comment" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Optional comment"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comentario opcional"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可选备注"
+          }
+        }
+      }
+    },
+    "Optional tracker tag" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Optional tracker tag"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Etiqueta de tracker opcional"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可选 Tracker 标签"
           }
         }
       }
@@ -22284,6 +23089,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "静默"
+          }
+        }
+      }
+    },
+    "Passkeys are never saved to preferences and are redacted after creation." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Passkeys are never saved to preferences and are redacted after creation."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las passkeys nunca se guardan en preferencias y se ocultan tras crear el torrent."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Passkey 绝不会保存到偏好设置中，并在制作完成后自动脱敏。"
           }
         }
       }
@@ -23737,6 +24565,29 @@
         }
       }
     },
+    "Piece Size" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Piece Size"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tamaño de pieza"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分块大小"
+          }
+        }
+      }
+    },
     "Piece availability map, %lld pieces, %@ downloaded" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23779,6 +24630,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "分块分布图暂不可用（等待种子元数据）。"
+          }
+        }
+      }
+    },
+    "Piece size must be a power of two between 16 KiB and 64 MiB." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Piece size must be a power of two between 16 KiB and 64 MiB."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El tamaño de pieza debe ser una potencia de dos entre 16 KiB y 64 MiB."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分块大小必须是介于 16 KiB 和 64 MiB 之间的 2 的幂。"
           }
         }
       }
@@ -24331,6 +25205,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "PT 合规安全卫士"
+          }
+        }
+      }
+    },
+    "Private torrent (private=1)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Private torrent (private=1)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Torrent privado (private=1)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "私有种子 (private=1)"
           }
         }
       }
@@ -25872,6 +26769,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "分享率停止限制（%@）可能会在满足 %@ 的 H&R 时长目标前自动暂停做种。"
+          }
+        }
+      }
+    },
+    "Re-enter the announce URL; the saved passkey was redacted." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Re-enter the announce URL; the saved passkey was redacted."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vuelve a introducir la URL de announce; la passkey guardada fue ocultada."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请重新输入 Announce URL；已保存的 Passkey 已被脱敏。"
           }
         }
       }
@@ -28498,6 +29418,29 @@
         }
       }
     },
+    "Save" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存"
+          }
+        }
+      }
+    },
     "Save & Close" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28770,6 +29713,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已保存全局带宽与乌龟模式设置"
+          }
+        }
+      }
+    },
+    "Scanning payload..." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scanning payload..."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escaneando contenido..."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在扫描内容..."
           }
         }
       }
@@ -29092,6 +30058,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "做种体积"
+          }
+        }
+      }
+    },
+    "Seeding Parent Directory" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seeding Parent Directory"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Directorio padre de siembra"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "做种父目录"
           }
         }
       }
@@ -30821,6 +31810,52 @@
         }
       }
     },
+    "Source Payload" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Source Payload"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contenido de origen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "源内容"
+          }
+        }
+      }
+    },
+    "Source Tag (info.source)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Source Tag (info.source)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Etiqueta de origen (info.source)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来源标签 (info.source)"
+          }
+        }
+      }
+    },
     "Space unknown" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31396,6 +32431,29 @@
         }
       }
     },
+    "Target Server:" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Target Server:"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Servidor de destino:"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标服务器："
+          }
+        }
+      }
+    },
     "Target Share Ratio" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31649,6 +32707,75 @@
         }
       }
     },
+    "The PurePT URL contains an invalid download directory path." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The PurePT URL contains an invalid download directory path."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La URL de PurePT contiene una ruta de directorio de descarga no válida."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PurePT URL 包含无效的下载目录路径。"
+          }
+        }
+      }
+    },
+    "The PurePT URL contains an invalid or unsupported torrent target URL." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The PurePT URL contains an invalid or unsupported torrent target URL."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La URL de PurePT contiene una URL de destino de torrent no válida o no compatible."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PurePT URL 包含无效或不支持的种子目标 URL。"
+          }
+        }
+      }
+    },
+    "The PurePT URL target exceeds the maximum allowed length." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The PurePT URL target exceeds the maximum allowed length."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El destino de la URL de PurePT supera la longitud máxima permitida."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PurePT URL 目标超过允许的最大长度。"
+          }
+        }
+      }
+    },
     "The RSS feed contains invalid XML: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31806,6 +32933,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所选文件不是有效的 BitTorrent (.torrent) 文件。"
+          }
+        }
+      }
+    },
+    "The selected folder does not contain any regular files." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The selected folder does not contain any regular files."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La carpeta seleccionada no contiene archivos normales."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所选文件夹不包含任何常规文件。"
+          }
+        }
+      }
+    },
+    "The selected source file or folder could not be found." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The selected source file or folder could not be found."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo encontrar el archivo o carpeta de origen seleccionado."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找不到所选的源文件或文件夹。"
           }
         }
       }
@@ -32339,6 +33512,29 @@
         }
       }
     },
+    "Torrent Created" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Torrent Created"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Torrent creado"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "种子已创建"
+          }
+        }
+      }
+    },
     "Torrent IDs cannot be empty." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32431,6 +33627,29 @@
         }
       }
     },
+    "Torrent creation was cancelled." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Torrent creation was cancelled."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se canceló la creación del torrent."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已取消制作种子。"
+          }
+        }
+      }
+    },
     "Torrent is no longer available." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32473,6 +33692,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "种子标签需要 Transmission 3.0+ (RPC v16+)"
+          }
+        }
+      }
+    },
+    "Torrent would require %lld pieces, exceeding the maximum of %lld. Choose a larger piece size." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Torrent would require %lld pieces, exceeding the maximum of %lld. Choose a larger piece size."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El torrent requeriría %lld piezas, lo que supera el máximo de %lld. Elige un tamaño de pieza mayor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "种子需要 %lld 个分块，超过了最大限制 %lld。请选择更大的分块大小。"
           }
         }
       }
@@ -32680,6 +33922,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tracker"
+          }
+        }
+      }
+    },
+    "Tracker & Metadata" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tracker & Metadata"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tracker y metadatos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tracker 与元数据"
           }
         }
       }
@@ -33949,6 +35214,29 @@
         }
       }
     },
+    "Unpaused seeding is blocked until DHT, PEX, and LPD are verified disabled on this daemon." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unpaused seeding is blocked until DHT, PEX, and LPD are verified disabled on this daemon."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La siembra sin pausar está bloqueada hasta verificar que DHT, PEX y LPD están desactivados en este daemon."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在确认此守护进程已禁用 DHT、PEX 和 LPD 之前，已阻止非暂停做种。"
+          }
+        }
+      }
+    },
     "Unsafe (%@)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34129,6 +35417,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未选中"
+          }
+        }
+      }
+    },
+    "Unsupported PurePT URL action '%@'." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsupported PurePT URL action '%@'."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acción de URL de PurePT no compatible: '%@'."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不支持的 PurePT URL 操作 '%@'。"
+          }
+        }
+      }
+    },
+    "Unsupported URL scheme." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsupported URL scheme."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esquema de URL no compatible."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不支持的 URL 协议。"
           }
         }
       }
@@ -36433,6 +37767,29 @@
         }
       }
     },
+    "https://tracker.example.org/announce?passkey=..." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "https://tracker.example.org/announce?passkey=..."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "https://tracker.example.org/announce?passkey=..."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "https://tracker.example.org/announce?passkey=..."
+          }
+        }
+      }
+    },
     "incoming peer port %lld" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36981,1317 +38338,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "≥ %lld"
-          }
-        }
-      }
-    },
-    "Auto": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auto"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Automático"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自动"
-          }
-        }
-      }
-    },
-    "The selected source file or folder could not be found.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The selected source file or folder could not be found."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se pudo encontrar el archivo o carpeta de origen seleccionado."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "找不到所选的源文件或文件夹。"
-          }
-        }
-      }
-    },
-    "Only regular files and folders can be used to create a torrent.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Only regular files and folders can be used to create a torrent."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Solo se pueden usar archivos y carpetas normales para crear un torrent."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "只能使用常规文件或文件夹来制作种子。"
-          }
-        }
-      }
-    },
-    "The selected folder does not contain any regular files.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The selected folder does not contain any regular files."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La carpeta seleccionada no contiene archivos normales."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "所选文件夹不包含任何常规文件。"
-          }
-        }
-      }
-    },
-    "Cannot create a torrent from an empty (0-byte) payload.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cannot create a torrent from an empty (0-byte) payload."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se puede crear un torrent a partir de un contenido vacío (0 bytes)."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法从空内容（0 字节）创建种子。"
-          }
-        }
-      }
-    },
-    "Piece size must be a power of two between 16 KiB and 64 MiB.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Piece size must be a power of two between 16 KiB and 64 MiB."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El tamaño de pieza debe ser una potencia de dos entre 16 KiB y 64 MiB."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分块大小必须是介于 16 KiB 和 64 MiB 之间的 2 的幂。"
-          }
-        }
-      }
-    },
-    "Invalid announce URL: %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invalid announce URL: %@"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "URL de announce no válida: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无效的 Tracker Announce URL：%@"
-          }
-        }
-      }
-    },
-    "File changed while hashing: %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "File changed while hashing: %@"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El archivo cambió durante el cálculo del hash: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "计算哈希期间文件发生变化：%@"
-          }
-        }
-      }
-    },
-    "Could not create .torrent file: %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not create .torrent file: %@"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se pudo crear el archivo .torrent: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法创建 .torrent 文件：%@"
-          }
-        }
-      }
-    },
-    "Torrent creation was cancelled.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Torrent creation was cancelled."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se canceló la creación del torrent."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已取消制作种子。"
-          }
-        }
-      }
-    },
-    "Unsupported URL scheme.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unsupported URL scheme."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Esquema de URL no compatible."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不支持的 URL 协议。"
-          }
-        }
-      }
-    },
-    "Unsupported PurePT URL action '%@'.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unsupported PurePT URL action '%@'."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Acción de URL de PurePT no compatible: '%@'."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不支持的 PurePT URL 操作 '%@'。"
-          }
-        }
-      }
-    },
-    "The PurePT URL contains an invalid or unsupported torrent target URL.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The PurePT URL contains an invalid or unsupported torrent target URL."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La URL de PurePT contiene una URL de destino de torrent no válida o no compatible."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PurePT URL 包含无效或不支持的种子目标 URL。"
-          }
-        }
-      }
-    },
-    "The PurePT URL contains an invalid download directory path.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The PurePT URL contains an invalid download directory path."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La URL de PurePT contiene una ruta de directorio de descarga no válida."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PurePT URL 包含无效的下载目录路径。"
-          }
-        }
-      }
-    },
-    "The PurePT URL target exceeds the maximum allowed length.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The PurePT URL target exceeds the maximum allowed length."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El destino de la URL de PurePT supera la longitud máxima permitida."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PurePT URL 目标超过允许的最大长度。"
-          }
-        }
-      }
-    },
-    "Create Torrent...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create Torrent..."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Crear torrent..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "制作种子..."
-          }
-        }
-      }
-    },
-    "Create Private Torrent": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create Private Torrent"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Crear torrent privado"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "制作私有种子"
-          }
-        }
-      }
-    },
-    "Generate a BEP 27 compliant .torrent file with streaming SHA-1 hashing.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Generate a BEP 27 compliant .torrent file with streaming SHA-1 hashing."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Genera un archivo .torrent compatible con BEP 27 mediante hash SHA-1 en streaming."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用流式 SHA-1 哈希生成符合 BEP 27 标准的 .torrent 文件。"
-          }
-        }
-      }
-    },
-    "Source Payload": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Source Payload"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Contenido de origen"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "源内容"
-          }
-        }
-      }
-    },
-    "Choose File...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose File..."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Elegir archivo..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择文件..."
-          }
-        }
-      }
-    },
-    "Choose Folder...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose Folder..."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Elegir carpeta..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择文件夹..."
-          }
-        }
-      }
-    },
-    "Scanning payload...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scanning payload..."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Escaneando contenido..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在扫描内容..."
-          }
-        }
-      }
-    },
-    "Exclude hidden files & .DS_Store": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Exclude hidden files & .DS_Store"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Excluir archivos ocultos y .DS_Store"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "排除隐藏文件和 .DS_Store"
-          }
-        }
-      }
-    },
-    "Drop a file or folder here, or use the buttons above.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Drop a file or folder here, or use the buttons above."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Arrastra un archivo o carpeta aquí, o usa los botones anteriores."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "将文件或文件夹拖放到此处，或使用上方按钮。"
-          }
-        }
-      }
-    },
-    "%lld hidden or symlink items skipped": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld hidden or symlink items skipped"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld elementos ocultos o enlaces simbólicos omitidos"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已跳过 %lld 个隐藏项或符号链接"
-          }
-        }
-      }
-    },
-    "%lld pieces (%@)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld pieces (%@)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld piezas (%@)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 个分块（%@）"
-          }
-        }
-      }
-    },
-    "Tracker & Metadata": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tracker & Metadata"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tracker y metadatos"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tracker 与元数据"
-          }
-        }
-      }
-    },
-    "Announce URL (Optional)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Announce URL (Optional)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "URL de announce (opcional)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Announce URL（可选）"
-          }
-        }
-      }
-    },
-    "https://tracker.example.org/announce?passkey=...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "https://tracker.example.org/announce?passkey=..."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "https://tracker.example.org/announce?passkey=..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "https://tracker.example.org/announce?passkey=..."
-          }
-        }
-      }
-    },
-    "Passkeys are never saved to preferences and are redacted after creation.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Passkeys are never saved to preferences and are redacted after creation."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Las passkeys nunca se guardan en preferencias y se ocultan tras crear el torrent."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Passkey 绝不会保存到偏好设置中，并在制作完成后自动脱敏。"
-          }
-        }
-      }
-    },
-    "Piece Size": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Piece Size"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tamaño de pieza"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分块大小"
-          }
-        }
-      }
-    },
-    "Auto (%@)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auto (%@)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Automático (%@)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自动（%@）"
-          }
-        }
-      }
-    },
-    "Source Tag (info.source)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Source Tag (info.source)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Etiqueta de origen (info.source)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "来源标签 (info.source)"
-          }
-        }
-      }
-    },
-    "Optional tracker tag": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Optional tracker tag"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Etiqueta de tracker opcional"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可选 Tracker 标签"
-          }
-        }
-      }
-    },
-    "Comment (Optional)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comment (Optional)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comentario (opcional)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "备注（可选）"
-          }
-        }
-      }
-    },
-    "Optional comment": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Optional comment"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comentario opcional"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可选备注"
-          }
-        }
-      }
-    },
-    "Private torrent (private=1)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Private torrent (private=1)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Torrent privado (private=1)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "私有种子 (private=1)"
-          }
-        }
-      }
-    },
-    "Disabling private=1 allows DHT/PEX peer discovery. Most private trackers reject non-private torrents.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Disabling private=1 allows DHT/PEX peer discovery. Most private trackers reject non-private torrents."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Desactivar private=1 permite el descubrimiento por DHT/PEX. La mayoría de los trackers privados rechazan torrents no privados."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "禁用 private=1 将允许 DHT/PEX 节点发现。大多数私有 Tracker 会拒绝非私有种子。"
-          }
-        }
-      }
-    },
-    "Add to PurePT for immediate seeding after creation": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add to PurePT for immediate seeding after creation"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Añadir a PurePT para sembrar inmediatamente tras la creación"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "制作完成后立即添加到 PurePT 做种"
-          }
-        }
-      }
-    },
-    "Target Server:": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Target Server:"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Servidor de destino:"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "目标服务器："
-          }
-        }
-      }
-    },
-    "Seeding Parent Directory": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Seeding Parent Directory"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Directorio padre de siembra"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "做种父目录"
-          }
-        }
-      }
-    },
-    "/path/to/parent/directory": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "/path/to/parent/directory"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "/ruta/al/directorio/padre"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "/path/to/parent/directory"
-          }
-        }
-      }
-    },
-    "Add in paused state": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add in paused state"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Añadir en estado pausado"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "以暂停状态添加"
-          }
-        }
-      }
-    },
-    "Unpaused seeding is blocked until DHT, PEX, and LPD are verified disabled on this daemon.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unpaused seeding is blocked until DHT, PEX, and LPD are verified disabled on this daemon."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La siembra sin pausar está bloqueada hasta verificar que DHT, PEX y LPD están desactivados en este daemon."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在确认此守护进程已禁用 DHT、PEX 和 LPD 之前，已阻止非暂停做种。"
-          }
-        }
-      }
-    },
-    "Enforcing PT Safe Mode...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enforcing PT Safe Mode..."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aplicando modo seguro PT..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在强制启用 PT 安全模式..."
-          }
-        }
-      }
-    },
-    "Hashing piece %lld of %lld": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hashing piece %lld of %lld"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Calculando hash de la pieza %lld de %lld"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在计算第 %lld / %lld 个分块哈希"
-          }
-        }
-      }
-    },
-    "%@ / %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ / %@"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ / %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ / %@"
-          }
-        }
-      }
-    },
-    "Torrent Created": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Torrent Created"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Torrent creado"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "种子已创建"
-          }
-        }
-      }
-    },
-    "Copy Infohash": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy Infohash"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copiar infohash"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "复制 Infohash"
-          }
-        }
-      }
-    },
-    "Infohash: %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Infohash: %@"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Infohash: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Infohash：%@"
-          }
-        }
-      }
-    },
-    "Announce: %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Announce: %@"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Announce: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Announce：%@"
-          }
-        }
-      }
-    },
-    "Added to PurePT for seeding.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Added to PurePT for seeding."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Añadido a PurePT para sembrar."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已添加到 PurePT 进行做种。"
-          }
-        }
-      }
-    },
-    "Cancel Hashing": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cancel Hashing"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cancelar cálculo"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "取消计算"
-          }
-        }
-      }
-    },
-    "Create .torrent...": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create .torrent..."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Crear .torrent..."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "制作 .torrent..."
-          }
-        }
-      }
-    },
-    "Save": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Guardar"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存"
-          }
-        }
-      }
-    },
-    "Re-enter the announce URL; the saved passkey was redacted.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Re-enter the announce URL; the saved passkey was redacted."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vuelve a introducir la URL de announce; la passkey guardada fue ocultada."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请重新输入 Announce URL；已保存的 Passkey 已被脱敏。"
-          }
-        }
-      }
-    },
-    "Enter the daemon-side parent directory path.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter the daemon-side parent directory path."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Introduce la ruta del directorio padre en el lado del daemon."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请输入守护进程端的父目录路径。"
           }
         }
       }

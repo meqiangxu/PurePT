@@ -156,15 +156,32 @@ struct RSSFeedStore {
   private let userDefaults: UserDefaults
   private let userDefaultsKey: String
   private let credentialStore: any CredentialStoring
+  private let fileURL: URL?
+  private let writeQueue = DispatchQueue(
+    label: "com.purept.rss-feeds.write",
+    qos: .utility
+  )
 
   init(
     userDefaults: UserDefaults,
     userDefaultsKey: String,
-    credentialStore: any CredentialStoring
+    credentialStore: any CredentialStoring,
+    fileURL: URL? = nil
   ) {
     self.userDefaults = userDefaults
     self.userDefaultsKey = userDefaultsKey
     self.credentialStore = credentialStore
+    self.fileURL = fileURL
+  }
+
+  static func defaultFileURL(fileManager: FileManager = .default) -> URL {
+    let baseURL =
+      fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+      ?? fileManager.temporaryDirectory
+    return
+      baseURL
+      .appendingPathComponent("PurePT", isDirectory: true)
+      .appendingPathComponent("rss-feeds-v1.json", isDirectory: false)
   }
 
   static func validateFeedURL(_ rawURL: String) -> Result<URL, RSSFeedURLValidationError> {
@@ -186,7 +203,35 @@ struct RSSFeedStore {
   }
 
   func loadFeedsResult() -> RSSFeedLoadResult {
-    guard let data = userDefaults.data(forKey: userDefaultsKey) else {
+    let data: Data?
+    if let fileURL {
+      if FileManager.default.fileExists(atPath: fileURL.path) {
+        do {
+          data = try Data(contentsOf: fileURL)
+        } catch {
+          return RSSFeedLoadResult(
+            feeds: [],
+            loadErrorMessage: L10n.string(
+              "Could not read saved RSS feeds; preserving existing data until a valid save."
+            )
+          )
+        }
+      } else if let legacyData = userDefaults.data(forKey: userDefaultsKey) {
+        data = legacyData
+        do {
+          try Self.writeDataAtomically(legacyData, to: fileURL)
+          userDefaults.removeObject(forKey: userDefaultsKey)
+        } catch {
+          // Non-fatal: legacy data will still be decoded and saved on next write.
+        }
+      } else {
+        data = nil
+      }
+    } else {
+      data = userDefaults.data(forKey: userDefaultsKey)
+    }
+
+    guard let data else {
       return RSSFeedLoadResult(feeds: [], loadErrorMessage: nil)
     }
     do {
@@ -217,7 +262,24 @@ struct RSSFeedStore {
 
   func saveFeeds(_ feeds: [RSSFeed]) throws {
     let data = try JSONEncoder().encode(feeds)
-    userDefaults.set(data, forKey: userDefaultsKey)
+    if let fileURL {
+      writeQueue.async {
+        try? Self.writeDataAtomically(data, to: fileURL)
+      }
+    } else {
+      userDefaults.set(data, forKey: userDefaultsKey)
+    }
+  }
+
+  func flush() {
+    guard fileURL != nil else { return }
+    writeQueue.sync {}
+  }
+
+  private static func writeDataAtomically(_ data: Data, to fileURL: URL) throws {
+    let directory = fileURL.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try data.write(to: fileURL, options: [.atomic])
   }
 
   func loadFeedURL(for feedID: UUID) throws -> String? {
@@ -269,6 +331,20 @@ struct RSSFeedFetcher: Sendable {
       throw RSSFeedStoreError.invalidTorrentPayload(detail)
     }
     return data
+  }
+
+  func downloadTorrentMetadata(url: URL) async throws -> TorrentFileMetadata {
+    let data = try await performGET(url: url, maxBytes: TorrentFileParser.maxTorrentFileBytes)
+    do {
+      return try TorrentFileParser.parse(
+        data: data,
+        sourceURL: url,
+        maxBytes: TorrentFileParser.maxTorrentFileBytes
+      )
+    } catch {
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      throw RSSFeedStoreError.invalidTorrentPayload(detail)
+    }
   }
 
   private func performGET(url: URL, maxBytes: Int) async throws -> Data {

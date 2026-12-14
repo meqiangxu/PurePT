@@ -759,6 +759,8 @@ struct PushNotificationEventTracker: Equatable, Sendable {
   }
 
   private static let maxCooldownEntries = 1_000
+  private static let cooldownPruneBatchSize = 256
+  static let maxIndividualTrackerErrorsPerHostPerTick = 3
 
   private var hasTorrentBaseline: Bool = false
   private var previousTorrentsByKey: [String: TrackedTorrentState] = [:]
@@ -1007,38 +1009,104 @@ struct PushNotificationEventTracker: Equatable, Sendable {
     }
 
     let graceInterval = TimeInterval(max(0, settings.triggers.trackerErrorGraceMinutes) * 60)
-    var events: [PushNotificationEvent] = []
-
-    for key in activeTrackerErrorsByKey.keys.sorted() {
-      guard var episode = activeTrackerErrorsByKey[key], !episode.hasEmitted else { continue }
+    var eligibleKeysByHost: [String: [String]] = [:]
+    for (key, episode) in activeTrackerErrorsByKey {
+      guard !episode.hasEmitted else { continue }
       guard now.timeIntervalSince(episode.firstSeenAt) >= graceInterval else { continue }
+      let hostKey = episode.trackerHost.isEmpty ? "__unknown__" : episode.trackerHost
+      eligibleKeysByHost[hostKey, default: []].append(key)
+    }
 
-      episode.hasEmitted = true
-      activeTrackerErrorsByKey[key] = episode
+    guard !eligibleKeysByHost.isEmpty else { return [] }
 
-      let cooldownKey = PushCooldownKey(
-        serverID: serverID,
-        torrentHash: episode.torrentHash,
-        eventType: .persistentTrackerError
-      )
-      guard shouldEmit(key: cooldownKey, settings: settings, now: now) else { continue }
+    var events: [PushNotificationEvent] = []
+    for hostKey in eligibleKeysByHost.keys.sorted() {
+      guard let groupKeys = eligibleKeysByHost[hostKey] else { continue }
+      let sortedKeys = groupKeys.sorted()
 
-      let subtitle = episode.trackerHost.isEmpty ? profileName : episode.trackerHost
-      events.append(
-        PushNotificationEvent(
-          eventType: .persistentTrackerError,
-          severity: .warning,
+      if sortedKeys.count <= Self.maxIndividualTrackerErrorsPerHostPerTick {
+        for key in sortedKeys {
+          guard var episode = activeTrackerErrorsByKey[key] else { continue }
+          episode.hasEmitted = true
+          activeTrackerErrorsByKey[key] = episode
+
+          let cooldownKey = PushCooldownKey(
+            serverID: serverID,
+            torrentHash: episode.torrentHash,
+            eventType: .persistentTrackerError
+          )
+          guard shouldEmit(key: cooldownKey, settings: settings, now: now) else { continue }
+
+          let subtitle = episode.trackerHost.isEmpty ? profileName : episode.trackerHost
+          events.append(
+            PushNotificationEvent(
+              eventType: .persistentTrackerError,
+              severity: .warning,
+              serverID: serverID,
+              serverName: profileName,
+              torrentHash: episode.torrentHash,
+              torrentName: episode.torrentName,
+              trackerHost: episode.trackerHost,
+              title: L10n.string("Persistent Tracker Error"),
+              subtitle: subtitle,
+              body: "\(episode.torrentName): \(episode.errorMessage)",
+              timestamp: now
+            )
+          )
+        }
+      } else {
+        var episodes: [ActiveTrackerErrorEpisode] = []
+        episodes.reserveCapacity(sortedKeys.count)
+        for key in sortedKeys {
+          guard var episode = activeTrackerErrorsByKey[key] else { continue }
+          episode.hasEmitted = true
+          activeTrackerErrorsByKey[key] = episode
+          episodes.append(episode)
+        }
+        guard !episodes.isEmpty else { continue }
+
+        let cooldownKey = PushCooldownKey(
           serverID: serverID,
-          serverName: profileName,
-          torrentHash: episode.torrentHash,
-          torrentName: episode.torrentName,
-          trackerHost: episode.trackerHost,
-          title: L10n.string("Persistent Tracker Error"),
-          subtitle: subtitle,
-          body: "\(episode.torrentName): \(episode.errorMessage)",
-          timestamp: now
+          torrentHash: "__tracker_burst__:\(hostKey)",
+          eventType: .persistentTrackerError
         )
-      )
+        guard shouldEmit(key: cooldownKey, settings: settings, now: now) else { continue }
+
+        let resolvedHost = hostKey == "__unknown__" ? "" : hostKey
+        let subtitle = resolvedHost.isEmpty ? profileName : resolvedHost
+        let sampleNames =
+          episodes
+          .prefix(2)
+          .map { SensitiveTextRedactor.redactSensitiveText($0.torrentName) }
+          .joined(separator: ", ")
+        let firstError = SensitiveTextRedactor.redactSensitiveText(
+          episodes[0].errorMessage
+        )
+        let hostLabel = resolvedHost.isEmpty ? profileName : resolvedHost
+        let body = L10n.format(
+          "%lld torrents on %@ reported tracker errors (e.g. %@): %@",
+          Int64(episodes.count),
+          hostLabel,
+          sampleNames,
+          firstError
+        )
+
+        events.append(
+          PushNotificationEvent(
+            eventType: .persistentTrackerError,
+            severity: .warning,
+            serverID: serverID,
+            serverName: profileName,
+            torrentHash: "",
+            torrentName: "",
+            trackerHost: resolvedHost,
+            title: L10n.string("Persistent Tracker Error"),
+            subtitle: subtitle,
+            body: body,
+            timestamp: now
+          )
+        )
+      }
     }
 
     return events
@@ -1284,13 +1352,22 @@ struct PushNotificationEventTracker: Equatable, Sendable {
     }
     lastEmittedAt[key] = now
     if lastEmittedAt.count > Self.maxCooldownEntries {
-      pruneOldestCooldownEntries()
+      pruneOldestCooldownEntries(cooldownSeconds: cooldownSeconds, now: now)
     }
     return true
   }
 
-  private mutating func pruneOldestCooldownEntries() {
-    let excess = lastEmittedAt.count - Self.maxCooldownEntries
+  private mutating func pruneOldestCooldownEntries(
+    cooldownSeconds: TimeInterval,
+    now: Date
+  ) {
+    let targetCount = max(0, Self.maxCooldownEntries - Self.cooldownPruneBatchSize)
+    if cooldownSeconds > 0 {
+      lastEmittedAt = lastEmittedAt.filter { _, timestamp in
+        now.timeIntervalSince(timestamp) < cooldownSeconds
+      }
+    }
+    let excess = lastEmittedAt.count - targetCount
     guard excess > 0 else { return }
     let sortedKeys = lastEmittedAt.sorted { $0.value < $1.value }.prefix(excess).map(\.key)
     for key in sortedKeys {

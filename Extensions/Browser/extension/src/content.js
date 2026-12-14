@@ -179,7 +179,37 @@
     }, 3200);
   }
 
-  function applyDuplicateBadges(matches) {
+  function appendBadge(anchor, info) {
+    if (anchor.querySelector('[data-purept-badge="1"]')) {
+      return;
+    }
+    const badge = document.createElement("span");
+    badge.setAttribute("data-purept-badge", "1");
+    badge.textContent = info.percentDone >= 1 ? " [PurePT: Seeding]" : " [PurePT: Added]";
+    badge.style.marginLeft = "4px";
+    badge.style.padding = "1px 5px";
+    badge.style.borderRadius = "4px";
+    badge.style.fontSize = "11px";
+    badge.style.fontWeight = "600";
+    badge.style.background = "#1d6fe8";
+    badge.style.color = "#ffffff";
+    anchor.appendChild(badge);
+  }
+
+  function applyDuplicateBadges(matches, anchorsByHash) {
+    if (anchorsByHash instanceof Map) {
+      for (const [hash, info] of Object.entries(matches)) {
+        const matchedAnchors = anchorsByHash.get(hash);
+        if (!matchedAnchors) {
+          continue;
+        }
+        for (const anchor of matchedAnchors) {
+          appendBadge(anchor, info);
+        }
+      }
+      return;
+    }
+
     const anchors = document.querySelectorAll('a[href^="magnet:"], a[href^="MAGNET:"]');
     for (const anchor of anchors) {
       if (anchor.querySelector('[data-purept-badge="1"]')) {
@@ -189,18 +219,7 @@
       if (!hash || !matches[hash]) {
         continue;
       }
-      const info = matches[hash];
-      const badge = document.createElement("span");
-      badge.setAttribute("data-purept-badge", "1");
-      badge.textContent = info.percentDone >= 1 ? " [PurePT: Seeding]" : " [PurePT: Added]";
-      badge.style.marginLeft = "4px";
-      badge.style.padding = "1px 5px";
-      badge.style.borderRadius = "4px";
-      badge.style.fontSize = "11px";
-      badge.style.fontWeight = "600";
-      badge.style.background = "#1d6fe8";
-      badge.style.color = "#ffffff";
-      anchor.appendChild(badge);
+      appendBadge(anchor, matches[hash]);
     }
   }
 
@@ -252,21 +271,30 @@
     if (settings.showDuplicateBadges) {
       const anchors = document.querySelectorAll('a[href^="magnet:"], a[href^="MAGNET:"]');
       const hashes = [];
-      const seen = new Set();
+      const anchorsByHash = new Map();
       for (const anchor of anchors) {
-        const hash = extractMagnetHash(anchor.getAttribute("href"));
-        if (hash && !seen.has(hash)) {
-          seen.add(hash);
-          hashes.push(hash);
-          if (hashes.length >= 200) {
-            break;
-          }
+        if (anchor.querySelector('[data-purept-badge="1"]')) {
+          continue;
         }
+        const hash = extractMagnetHash(anchor.getAttribute("href"));
+        if (!hash) {
+          continue;
+        }
+        let group = anchorsByHash.get(hash);
+        if (!group) {
+          if (hashes.length >= 200) {
+            continue;
+          }
+          group = [];
+          anchorsByHash.set(hash, group);
+          hashes.push(hash);
+        }
+        group.push(anchor);
       }
       if (hashes.length > 0) {
         void sendRuntimeMessage({ type: "check_duplicates", hashes }).then((res) => {
           if (res?.ok && res.matches) {
-            applyDuplicateBadges(res.matches);
+            applyDuplicateBadges(res.matches, anchorsByHash);
           }
         });
       }
