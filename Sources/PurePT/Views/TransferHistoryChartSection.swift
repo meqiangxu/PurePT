@@ -1,4 +1,5 @@
 import Charts
+import PurePTCore
 import SwiftUI
 
 struct TransferHistoryChartSection: View {

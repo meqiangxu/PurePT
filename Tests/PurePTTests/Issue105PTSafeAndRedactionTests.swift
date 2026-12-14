@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -342,7 +343,7 @@ struct Issue105PTSafeAndRedactionTests {
       downloadDir: "/Volumes/Storage/PT",
       paused: true
     )
-    #expect(pausedResult.id == 99)
+    #expect(pausedResult.transmissionID == 99)
     #expect(refusedTransport.calls.map(\.method).contains("torrent-add"))
 
     // Fixable unsafe daemon succeeds for unpaused add after enforcing
@@ -358,7 +359,7 @@ struct Issue105PTSafeAndRedactionTests {
       downloadDir: "/Volumes/Storage/PT",
       paused: false
     )
-    #expect(unpausedResult.id == 99)
+    #expect(unpausedResult.transmissionID == 99)
     let methods = fixableTransport.calls.map(\.method)
     #expect(methods.contains("session-set"))
     #expect(methods.contains("torrent-add"))

@@ -1,0 +1,563 @@
+import Foundation
+import OSLog
+
+/// Shared `UserDefaults` persistence keys accessed across GUI, headless Intents, and extensions.
+public enum AppPersistenceKeys: Sendable {
+  /// Encoded array of configured `ServerProfile` values.
+  public static let profiles = "PurePT.serverProfiles"
+  /// UUID string of the currently active `ServerProfile`.
+  public static let selectedProfileID = "PurePT.selectedProfileID"
+  /// Fail-closed boolean flag enforcing PT Safe Mode (`dht/pex/lpd` disabled).
+  public static let ptSafeModeEnabled = "PurePT.ptSafeModeEnabled"
+  /// Encoded `HitAndRunPolicy` configuration.
+  public static let hitAndRunPolicy = "PurePT.hitAndRunPolicy"
+  /// Persisted `AppLanguageMode` raw string.
+  public static let languageMode = AppLanguageMode.userDefaultsKey
+}
+
+/// Thread-safe `Sendable` wrapper for `UserDefaults` (documented thread-safe by Apple).
+public final class UserDefaultsBox: @unchecked Sendable {
+  /// Underlying `UserDefaults` instance.
+  public let defaults: UserDefaults
+
+  /// Wraps a `UserDefaults` store for `Sendable` injection.
+  public init(_ defaults: UserDefaults) {
+    self.defaults = defaults
+  }
+}
+
+/// Errors thrown by `PurePTStore` with sensitive secrets and URLs strictly redacted.
+public enum PurePTStoreError: LocalizedError, Equatable, Sendable {
+  /// No server profiles are available.
+  case noServerProfiles
+  /// No stored server profile matched the provided identifier or query.
+  case profileNotFound(String)
+  /// Multiple stored server profiles matched the ambiguous query.
+  case ambiguousProfileName(name: String, matches: [String])
+  /// Reading a server profile credential from secure storage failed.
+  case credentialLoadFailed(profileName: String, detail: String)
+  /// Writing a server profile credential to secure storage failed.
+  case credentialSaveFailed(profileName: String, detail: String)
+  /// Decoding persisted configuration data failed.
+  case decodingFailed(String)
+  /// Encoding persisted configuration data failed.
+  case encodingFailed(String)
+
+  /// Localized human-readable description with sensitive values redacted.
+  public var errorDescription: String? {
+    switch self {
+    case .noServerProfiles:
+      return L10n.string("No server profiles are configured in PurePT.")
+    case .profileNotFound(let query):
+      return L10n.format(
+        "Could not find a server profile matching \"%@\".",
+        SensitiveTextRedactor.redactSensitiveText(query)
+      )
+    case .ambiguousProfileName(let name, let matches):
+      return L10n.format(
+        "Multiple server profiles match \"%@\": %@.",
+        SensitiveTextRedactor.redactSensitiveText(name),
+        matches.joined(separator: ", ")
+      )
+    case .credentialLoadFailed(let profileName, let detail):
+      return L10n.format(
+        "Could not load Keychain credentials for %@: %@",
+        profileName,
+        SensitiveTextRedactor.redactSensitiveText(detail)
+      )
+    case .credentialSaveFailed(let profileName, let detail):
+      return L10n.format(
+        "Could not save Keychain credentials for %@: %@",
+        profileName,
+        SensitiveTextRedactor.redactSensitiveText(detail)
+      )
+    case .decodingFailed(let detail):
+      return L10n.format(
+        "Could not read saved server profiles: %@",
+        SensitiveTextRedactor.redactSensitiveText(detail)
+      )
+    case .encodingFailed(let detail):
+      return SensitiveTextRedactor.redactSensitiveText(detail)
+    }
+  }
+}
+
+/// Controls how `PurePTStore.upsertProfile` updates stored secure credentials.
+public enum ProfileCredentialUpdate: Equatable, Sendable {
+  /// Saves `profile.password` when non-empty and keeps existing credentials when empty.
+  case keep
+  /// Replaces the stored credential with `profile.password`, clearing it when empty.
+  case set
+  /// Explicitly removes any stored credential for the profile.
+  case clear
+}
+
+/// Result of loading persisted server profiles and migrating legacy Keychain credentials.
+public struct ProfileLoadResult: Equatable, Sendable {
+  /// Loaded server profiles with credentials hydrated when available.
+  public let profiles: [ServerProfile]
+  /// Profile IDs whose legacy plaintext passwords could not yet be migrated to secure storage.
+  public let pendingMigrationIDs: Set<UUID>
+  /// Profile IDs whose credential lookup failed during load.
+  public let failedLoadIDs: Set<UUID>
+
+  /// Creates a profile load summary.
+  public init(
+    profiles: [ServerProfile],
+    pendingMigrationIDs: Set<UUID>,
+    failedLoadIDs: Set<UUID>
+  ) {
+    self.profiles = profiles
+    self.pendingMigrationIDs = pendingMigrationIDs
+    self.failedLoadIDs = failedLoadIDs
+  }
+}
+
+/// Shared persistence boundary for server profiles, credentials, PT Safe Mode, and H&R policy.
+public struct PurePTStore: Sendable {
+  private static let logger = Logger(subsystem: "PurePT", category: "Store")
+
+  private let defaultsBox: UserDefaultsBox
+  private let credentialStore: any CredentialStoring
+
+  /// Creates a store backed by the given `UserDefaults` and `CredentialStoring` implementation.
+  public init(
+    userDefaults: UserDefaults = .standard,
+    credentialStore: any CredentialStoring = KeychainCredentialStore()
+  ) {
+    self.defaultsBox = UserDefaultsBox(userDefaults)
+    self.credentialStore = credentialStore
+  }
+
+  /// Creates a store backed by a shared App Group `UserDefaults` suite.
+  public init?(
+    suiteName: String,
+    credentialStore: any CredentialStoring = KeychainCredentialStore()
+  ) {
+    guard let defaults = UserDefaults(suiteName: suiteName) else {
+      return nil
+    }
+    self.defaultsBox = UserDefaultsBox(defaults)
+    self.credentialStore = credentialStore
+  }
+
+  /// Loads stored server profiles from `UserDefaults`, falling back to `.defaultLocal`.
+  public func loadStoredProfiles() -> [ServerProfile] {
+    do {
+      let decoded = try loadPersistedProfilesStrict()
+      return decoded.isEmpty ? [.defaultLocal] : decoded
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let redacted = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      Self.logger.error("Failed to decode stored server profiles: \(redacted, privacy: .public)")
+      return [.defaultLocal]
+    }
+  }
+
+  /// Loads profiles, migrates legacy plaintext passwords into secure storage, and hydrates secrets.
+  public func loadProfilesWithCredentials() -> ProfileLoadResult {
+    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.profiles) else {
+      return ProfileLoadResult(
+        profiles: [.defaultLocal],
+        pendingMigrationIDs: [],
+        failedLoadIDs: []
+      )
+    }
+
+    var decoded: [ServerProfile]
+    do {
+      decoded = try JSONDecoder().decode([ServerProfile].self, from: data)
+    } catch {
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      Self.logger.error(
+        "Failed to decode stored server profiles for credentials: \(redacted, privacy: .public)"
+      )
+      return ProfileLoadResult(
+        profiles: [.defaultLocal],
+        pendingMigrationIDs: [],
+        failedLoadIDs: []
+      )
+    }
+    guard !decoded.isEmpty else {
+      return ProfileLoadResult(
+        profiles: [.defaultLocal],
+        pendingMigrationIDs: [],
+        failedLoadIDs: []
+      )
+    }
+
+    let hadLegacyPasswordKey = Self.containsLegacyPasswordKey(in: data)
+    var pendingMigrationIDs = Set<UUID>()
+    var failedLoadIDs = Set<UUID>()
+
+    for index in decoded.indices {
+      let profileID = decoded[index].id
+      if !decoded[index].password.isEmpty {
+        do {
+          try credentialStore.savePassword(decoded[index].password, for: profileID)
+        } catch {
+          pendingMigrationIDs.insert(profileID)
+          let idString = profileID.uuidString
+          let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+          Self.logger.error(
+            "Migrate credential (\(idString, privacy: .public)): \(errorDesc, privacy: .public)"
+          )
+        }
+      } else {
+        do {
+          if let storedPassword = try credentialStore.loadPassword(for: profileID) {
+            decoded[index].password = storedPassword
+          }
+        } catch {
+          failedLoadIDs.insert(profileID)
+          let idString = profileID.uuidString
+          let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+          Self.logger.error(
+            "Load credential (\(idString, privacy: .public)): \(errorDesc, privacy: .public)"
+          )
+        }
+      }
+    }
+
+    if hadLegacyPasswordKey && pendingMigrationIDs.isEmpty,
+      let scrubbedData = try? JSONEncoder().encode(decoded)
+    {
+      defaultsBox.defaults.set(scrubbedData, forKey: AppPersistenceKeys.profiles)
+    }
+
+    return ProfileLoadResult(
+      profiles: decoded,
+      pendingMigrationIDs: pendingMigrationIDs,
+      failedLoadIDs: failedLoadIDs
+    )
+  }
+
+  /// Persists server profiles to `UserDefaults`, scrubbing passwords unless pending migration.
+  public func saveProfiles(
+    _ profiles: [ServerProfile],
+    pendingMigrationIDs: Set<UUID> = []
+  ) throws {
+    let data: Data
+    do {
+      data = try JSONEncoder().encode(profiles)
+    } catch {
+      throw PurePTStoreError.encodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+
+    if pendingMigrationIDs.isEmpty {
+      defaultsBox.defaults.set(data, forKey: AppPersistenceKeys.profiles)
+      return
+    }
+
+    guard var rawProfiles = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+      throw PurePTStoreError.encodingFailed("Failed to serialize profile migration payload.")
+    }
+    let passwordsByID = Dictionary(
+      uniqueKeysWithValues: profiles.map { ($0.id.uuidString, $0.password) }
+    )
+    for index in rawProfiles.indices {
+      if let idString = rawProfiles[index]["id"] as? String,
+        let uuid = UUID(uuidString: idString),
+        pendingMigrationIDs.contains(uuid),
+        let password = passwordsByID[idString],
+        !password.isEmpty
+      {
+        rawProfiles[index]["password"] = password
+      }
+    }
+    do {
+      let preservedData = try JSONSerialization.data(withJSONObject: rawProfiles)
+      defaultsBox.defaults.set(preservedData, forKey: AppPersistenceKeys.profiles)
+    } catch {
+      throw PurePTStoreError.encodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+  }
+
+  /// Inserts or updates a server profile and updates its secure credential according to policy.
+  public func upsertProfile(
+    _ profile: ServerProfile,
+    credentialUpdate: ProfileCredentialUpdate = .keep
+  ) throws {
+    var profiles = try loadPersistedProfilesStrict()
+
+    do {
+      switch credentialUpdate {
+      case .keep:
+        if !profile.password.isEmpty {
+          try credentialStore.savePassword(profile.password, for: profile.id)
+        }
+      case .set:
+        if profile.password.isEmpty {
+          try credentialStore.deletePassword(for: profile.id)
+        } else {
+          try credentialStore.savePassword(profile.password, for: profile.id)
+        }
+      case .clear:
+        try credentialStore.deletePassword(for: profile.id)
+      }
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      throw PurePTStoreError.credentialSaveFailed(
+        profileName: profile.name,
+        detail: SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      )
+    }
+
+    var persistedProfile = profile
+    if credentialUpdate == .clear {
+      persistedProfile.password = ""
+    }
+    if let existingIndex = profiles.firstIndex(where: { $0.id == persistedProfile.id }) {
+      profiles[existingIndex] = persistedProfile
+    } else {
+      profiles.append(persistedProfile)
+    }
+    try saveProfiles(profiles)
+  }
+
+  /// Removes a server profile and its stored credential, updating the selected profile if needed.
+  public func deleteProfile(id: UUID) throws {
+    var profiles = try loadPersistedProfilesStrict()
+    guard let removeIndex = profiles.firstIndex(where: { $0.id == id }) else {
+      throw PurePTStoreError.profileNotFound(id.uuidString)
+    }
+    profiles.remove(at: removeIndex)
+    if profiles.isEmpty {
+      defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.profiles)
+    } else {
+      try saveProfiles(profiles)
+    }
+
+    if selectedProfileID() == id {
+      if let next = profiles.first {
+        setSelectedProfileID(next.id)
+      } else {
+        defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.selectedProfileID)
+      }
+    }
+
+    do {
+      try credentialStore.deletePassword(for: id)
+    } catch {
+      let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      Self.logger.error(
+        "Failed to delete RPC credential from Keychain: \(errorDesc, privacy: .public)"
+      )
+    }
+  }
+
+  /// Returns the selected profile ID when present in `profiles`, or the first profile ID.
+  public func activeProfileID(in profiles: [ServerProfile]) -> UUID {
+    if let savedID = selectedProfileID(), profiles.contains(where: { $0.id == savedID }) {
+      return savedID
+    }
+    return profiles.first?.id ?? ServerProfile.defaultLocal.id
+  }
+
+  /// Returns the persisted `selectedProfileID` UUID if valid.
+  public func selectedProfileID() -> UUID? {
+    defaultsBox.defaults.string(forKey: AppPersistenceKeys.selectedProfileID)
+      .flatMap(UUID.init(uuidString:))
+  }
+
+  /// Persists the active server profile ID.
+  public func setSelectedProfileID(_ id: UUID) {
+    defaultsBox.defaults.set(id.uuidString, forKey: AppPersistenceKeys.selectedProfileID)
+  }
+
+  /// Returns true when a profile with `id` is stored.
+  public func hasStoredProfile(id: UUID) -> Bool {
+    loadStoredProfiles().contains { $0.id == id }
+  }
+
+  /// Resolves the active profile and hydrates its credential from secure storage.
+  public func resolveActiveProfile() throws -> ServerProfile {
+    let profiles = loadStoredProfiles()
+    guard !profiles.isEmpty else {
+      throw PurePTStoreError.noServerProfiles
+    }
+    let activeID = activeProfileID(in: profiles)
+    let profile = profiles.first(where: { $0.id == activeID }) ?? profiles[0]
+    return try loadingCredentialIfNeeded(for: profile)
+  }
+
+  /// Resolves a specific profile by ID and hydrates its credential from secure storage.
+  public func resolveProfile(id: UUID) throws -> ServerProfile {
+    let profiles = loadStoredProfiles()
+    guard !profiles.isEmpty else {
+      throw PurePTStoreError.noServerProfiles
+    }
+    guard let matched = profiles.first(where: { $0.id == id }) else {
+      throw PurePTStoreError.profileNotFound(id.uuidString)
+    }
+    return try loadingCredentialIfNeeded(for: matched)
+  }
+
+  /// Selects a stored profile by UUID and persists the selection.
+  public func selectProfile(id: UUID, fallbackName: String? = nil) throws -> ServerProfile {
+    let profiles = loadStoredProfiles()
+    guard !profiles.isEmpty else {
+      throw PurePTStoreError.noServerProfiles
+    }
+    guard let matched = profiles.first(where: { $0.id == id }) else {
+      throw PurePTStoreError.profileNotFound(fallbackName ?? id.uuidString)
+    }
+    setSelectedProfileID(matched.id)
+    return matched
+  }
+
+  /// Selects a stored profile by exact or unambiguous substring match and persists the selection.
+  public func selectProfile(named rawName: String) throws -> ServerProfile {
+    let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw PurePTStoreError.profileNotFound(rawName)
+    }
+    let profiles = loadStoredProfiles()
+    guard !profiles.isEmpty else {
+      throw PurePTStoreError.noServerProfiles
+    }
+
+    let exactMatches = profiles.filter {
+      $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        .caseInsensitiveCompare(trimmed) == .orderedSame
+    }
+    if exactMatches.count == 1 {
+      let matched = exactMatches[0]
+      setSelectedProfileID(matched.id)
+      return matched
+    }
+    if exactMatches.count > 1 {
+      throw PurePTStoreError.ambiguousProfileName(
+        name: trimmed,
+        matches: exactMatches.map(\.name)
+      )
+    }
+
+    let substringMatches = profiles.filter {
+      $0.name.localizedCaseInsensitiveContains(trimmed)
+        || $0.displayAddress.localizedCaseInsensitiveContains(trimmed)
+    }
+    if substringMatches.count == 1 {
+      let matched = substringMatches[0]
+      setSelectedProfileID(matched.id)
+      return matched
+    }
+    if substringMatches.count > 1 {
+      throw PurePTStoreError.ambiguousProfileName(
+        name: trimmed,
+        matches: substringMatches.map(\.name)
+      )
+    }
+
+    throw PurePTStoreError.profileNotFound(trimmed)
+  }
+
+  /// Returns stored profiles matching `query` ordered by exact, prefix, and substring match.
+  public func matchingProfiles(query: String) -> [ServerProfile] {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let profiles = loadStoredProfiles()
+    guard !trimmed.isEmpty else {
+      return profiles
+    }
+
+    let loweredQuery = trimmed.lowercased()
+    var exactMatches: [ServerProfile] = []
+    var prefixMatches: [ServerProfile] = []
+    var substringMatches: [ServerProfile] = []
+
+    for profile in profiles {
+      let normalizedName = profile.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if normalizedName == loweredQuery {
+        exactMatches.append(profile)
+      } else if normalizedName.hasPrefix(loweredQuery) {
+        prefixMatches.append(profile)
+      } else if profile.name.localizedCaseInsensitiveContains(trimmed)
+        || profile.displayAddress.localizedCaseInsensitiveContains(trimmed)
+      {
+        substringMatches.append(profile)
+      }
+    }
+
+    return exactMatches + prefixMatches + substringMatches
+  }
+
+  /// Returns whether PT Safe Mode is enabled (defaults to `true`, fail-closed).
+  public func isPTSafeModeEnabled() -> Bool {
+    defaultsBox.defaults.object(forKey: AppPersistenceKeys.ptSafeModeEnabled) as? Bool ?? true
+  }
+
+  /// Persists the PT Safe Mode preference.
+  public func setPTSafeModeEnabled(_ enabled: Bool) {
+    defaultsBox.defaults.set(enabled, forKey: AppPersistenceKeys.ptSafeModeEnabled)
+  }
+
+  /// Loads the persisted Hit & Run policy or returns defaults when absent or corrupt.
+  public func loadHitAndRunPolicy() -> HitAndRunPolicy {
+    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.hitAndRunPolicy),
+      let decoded = try? JSONDecoder().decode(HitAndRunPolicy.self, from: data)
+    else {
+      return HitAndRunPolicy()
+    }
+    return decoded
+  }
+
+  /// Persists the Hit & Run policy to `UserDefaults`.
+  public func saveHitAndRunPolicy(_ policy: HitAndRunPolicy) throws {
+    let data: Data
+    do {
+      data = try JSONEncoder().encode(policy)
+    } catch {
+      throw PurePTStoreError.encodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+    defaultsBox.defaults.set(data, forKey: AppPersistenceKeys.hitAndRunPolicy)
+  }
+
+  /// Loads the persisted UI language mode.
+  public func loadLanguageMode() -> AppLanguageMode {
+    AppLanguageMode.loadPersisted(from: defaultsBox.defaults)
+  }
+
+  private func loadPersistedProfilesStrict() throws -> [ServerProfile] {
+    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.profiles) else {
+      return []
+    }
+    do {
+      return try JSONDecoder().decode([ServerProfile].self, from: data)
+    } catch {
+      throw PurePTStoreError.decodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+  }
+
+  private func loadingCredentialIfNeeded(for profile: ServerProfile) throws -> ServerProfile {
+    var resolved = profile
+    if resolved.password.isEmpty {
+      do {
+        if let storedPassword = try credentialStore.loadPassword(for: resolved.id) {
+          resolved.password = storedPassword
+        }
+      } catch {
+        let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        throw PurePTStoreError.credentialLoadFailed(
+          profileName: resolved.name,
+          detail: SensitiveTextRedactor.redactSensitiveText(rawDetail)
+        )
+      }
+    }
+    return resolved
+  }
+
+  private static func containsLegacyPasswordKey(in data: Data) -> Bool {
+    guard let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+      return false
+    }
+    return raw.contains { $0["password"] != nil }
+  }
+}

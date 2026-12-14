@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -706,8 +707,10 @@ struct ThroughputAndMenuBarTests {
     #expect(state.inspectedTorrentThroughputHistory.isEmpty)
 
     // Selecting torrent 1 seeds 1 baseline sample.
-    state.selectSingleTorrent(1)
-    #expect(state.inspectedTorrentHistoryID == 1)
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
+    state.selectSingleTorrent(id1)
+    #expect(state.inspectedTorrentHistoryID == id1)
     #expect(state.inspectedTorrentThroughputHistory.count == 1)
     #expect(state.inspectedTorrentThroughputHistory.latest?.uploadSpeed == 50_000)
 
@@ -717,19 +720,19 @@ struct ThroughputAndMenuBarTests {
     #expect(state.inspectedTorrentThroughputHistory.count == 2)
 
     // Switching selection to torrent 2 resets and seeds torrent 2.
-    state.selectSingleTorrent(2)
-    #expect(state.inspectedTorrentHistoryID == 2)
+    state.selectSingleTorrent(id2)
+    #expect(state.inspectedTorrentHistoryID == id2)
     #expect(state.inspectedTorrentThroughputHistory.count == 1)
     #expect(state.inspectedTorrentThroughputHistory.latest?.downloadSpeed == 900_000)
 
     // Multi-select clears inspected torrent history.
-    state.selectedTorrentIDs = [1, 2]
+    state.selectedTorrentIDs = [id1, id2]
     #expect(state.inspectedTorrentHistoryID == nil)
     #expect(state.inspectedTorrentThroughputHistory.isEmpty)
 
     // Select torrent 2 again, then remove it from daemon snapshot -> clears on refresh.
-    state.selectSingleTorrent(2)
-    #expect(state.inspectedTorrentHistoryID == 2)
+    state.selectSingleTorrent(id2)
+    #expect(state.inspectedTorrentHistoryID == id2)
     transport.configure(
       uploadSpeed: 50_000,
       downloadSpeed: 0,
@@ -780,7 +783,7 @@ struct ThroughputAndMenuBarTests {
     #expect(state.globalThroughputHistory.count == 60)
 
     // Metadata-only update preserves connection state and throughput histories.
-    state.selectSingleTorrent(1)
+    state.selectSingleTorrent(TorrentID.fallback(transmissionID: 1))
     #expect(!state.inspectedTorrentThroughputHistory.isEmpty)
     var modifiedProfileA = profileA
     modifiedProfileA.name = "Server A Updated"
@@ -850,7 +853,7 @@ struct ThroughputAndMenuBarTests {
     state.pollingInterval = 2.0
 
     await state.refresh(forceSessionFetch: true)
-    state.selectSingleTorrent(7)
+    state.selectSingleTorrent(TorrentID.fallback(transmissionID: 7))
     #expect(state.globalThroughputHistory.count == 1)
     #expect(state.inspectedTorrentThroughputHistory.count == 1)
 

@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -256,7 +257,8 @@ struct Issue66SafetyAndStateTests {
     doneDate: TimeInterval = 1_733_000_000
   ) -> Torrent {
     Torrent(
-      id: id,
+      id: TorrentID("t\(id)"),
+      transmissionID: id,
       name: "Release.\(id)",
       status: status,
       percentDone: percentDone,
@@ -283,65 +285,68 @@ struct Issue66SafetyAndStateTests {
 
   @Test("InspectorDraftOwnershipPolicy rejects stale selection and concurrent save")
   func testInspectorDraftOwnershipPolicy() {
+    let id2 = TorrentID.fallback(transmissionID: 2)
+    let id3 = TorrentID.fallback(transmissionID: 3)
     #expect(
       InspectorDraftOwnershipPolicy.canDispatchUserEdit(
-        targetTorrentID: 2,
-        selectedTorrentID: 2,
+        targetTorrentID: id2,
+        selectedTorrentID: id2,
         isSaving: false
       )
     )
     #expect(
       !InspectorDraftOwnershipPolicy.canDispatchUserEdit(
-        targetTorrentID: 2,
-        selectedTorrentID: 3,
+        targetTorrentID: id2,
+        selectedTorrentID: id3,
         isSaving: false
       )
     )
     #expect(
       !InspectorDraftOwnershipPolicy.canDispatchUserEdit(
-        targetTorrentID: 2,
+        targetTorrentID: id2,
         selectedTorrentID: nil,
         isSaving: false
       )
     )
     #expect(
       !InspectorDraftOwnershipPolicy.canDispatchUserEdit(
-        targetTorrentID: 2,
-        selectedTorrentID: 2,
+        targetTorrentID: id2,
+        selectedTorrentID: id2,
         isSaving: true
       )
     )
 
+    let id1 = TorrentID.fallback(transmissionID: 1)
     // Prevents A -> B -> C rapid-switch cross-torrent commit
     #expect(
       !InspectorDraftOwnershipPolicy.shouldCommitPendingBandwidthOnSwitch(
-        previousTorrentID: 2,
-        nextTorrentID: 3,
-        draftOwnerTorrentID: 1,
+        previousTorrentID: id2,
+        nextTorrentID: id3,
+        draftOwnerTorrentID: id1,
         isSaving: false
       )
     )
     #expect(
       !InspectorDraftOwnershipPolicy.shouldCommitPendingBandwidthOnSwitch(
-        previousTorrentID: 2,
-        nextTorrentID: 2,
-        draftOwnerTorrentID: 2,
+        previousTorrentID: id2,
+        nextTorrentID: id2,
+        draftOwnerTorrentID: id2,
         isSaving: false
       )
     )
     #expect(
       !InspectorDraftOwnershipPolicy.shouldCommitPendingBandwidthOnSwitch(
-        previousTorrentID: 1,
-        nextTorrentID: 3,
-        draftOwnerTorrentID: 1,
+        previousTorrentID: id1,
+        nextTorrentID: id3,
+        draftOwnerTorrentID: id1,
         isSaving: true
       )
     )
     #expect(
       InspectorDraftOwnershipPolicy.shouldCommitPendingBandwidthOnSwitch(
-        previousTorrentID: 1,
-        nextTorrentID: 3,
-        draftOwnerTorrentID: 1,
+        previousTorrentID: id1,
+        nextTorrentID: id3,
+        draftOwnerTorrentID: id1,
         isSaving: false
       )
     )
@@ -477,13 +482,15 @@ struct Issue66SafetyAndStateTests {
     state.hitAndRunPolicy.confirmBeforePausingProtected = true
     await state.refresh(forceSessionFetch: true)
 
-    let staleT1 = try #require(state.torrents.first(where: { $0.id == 1 }))
-    let staleT2 = try #require(state.torrents.first(where: { $0.id == 2 }))
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
+    let staleT1 = try #require(state.torrents.first(where: { $0.id == id1 }))
+    let staleT2 = try #require(state.torrents.first(where: { $0.id == id2 }))
     await state.pauseTorrents([staleT1, staleT2])
     let pending = try #require(state.pendingPauseConfirmation)
-    #expect(pending == .batch(torrentIDs: [1, 2]))
-    #expect(state.resolvePauseConfirmation(pending).protectedTargets.map(\.id) == [1])
-    #expect(state.resolvePauseConfirmation(pending).nonProtectedTargets.map(\.id) == [2])
+    #expect(pending == .batch(torrentIDs: [id1, id2]))
+    #expect(state.resolvePauseConfirmation(pending).protectedTargets.map(\.id) == [id1])
+    #expect(state.resolvePauseConfirmation(pending).nonProtectedTargets.map(\.id) == [id2])
 
     // Torrent 2 finishes downloading before user clicks "Pause Non-H&R Only"
     let completedTorrentsJSON = """
@@ -538,7 +545,7 @@ struct Issue66SafetyAndStateTests {
     await state.refresh(forceSessionFetch: false)
 
     let liveResolved = state.resolvePauseConfirmation(pending)
-    #expect(liveResolved.protectedTargets.map(\.id) == [1, 2])
+    #expect(liveResolved.protectedTargets.map(\.id) == [id1, id2])
     #expect(liveResolved.nonProtectedTargets.isEmpty)
 
     // Calling pauseNonProtectedTorrents with stale snapshots must send ZERO torrent-stop RPCs
@@ -614,12 +621,14 @@ struct Issue66SafetyAndStateTests {
     state.hitAndRunPolicy.confirmBeforePausingProtected = true
     await state.refresh(forceSessionFetch: true)
 
-    let t1 = try #require(state.torrents.first(where: { $0.id == 1 }))
-    let t2 = try #require(state.torrents.first(where: { $0.id == 2 }))
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
+    let t1 = try #require(state.torrents.first(where: { $0.id == id1 }))
+    let t2 = try #require(state.torrents.first(where: { $0.id == id2 }))
 
     // Test pause confirmation pruning on external removal/pause (one modal sheet at a time).
     await state.pauseTorrents([t1, t2])
-    #expect(state.pendingPauseConfirmation == .batch(torrentIDs: [1, 2]))
+    #expect(state.pendingPauseConfirmation == .batch(torrentIDs: [id1, id2]))
 
     // Torrent 2 is removed externally, Torrent 1 pauses externally
     let onePausedJSON = """
@@ -655,8 +664,8 @@ struct Issue66SafetyAndStateTests {
     // Restore both torrents and verify pendingRemoval narrows without changing request ID.
     transport.setTorrentsJSON(twoTorrentsJSON)
     await state.refresh(forceSessionFetch: false, forceFullSync: true)
-    let restoredT1 = try #require(state.torrents.first(where: { $0.id == 1 }))
-    let restoredT2 = try #require(state.torrents.first(where: { $0.id == 2 }))
+    let restoredT1 = try #require(state.torrents.first(where: { $0.id == id1 }))
+    let restoredT2 = try #require(state.torrents.first(where: { $0.id == id2 }))
     state.requestRemoveTorrents([restoredT1, restoredT2])
     let originalRequestID = try #require(state.pendingRemoval?.id)
 
@@ -665,7 +674,7 @@ struct Issue66SafetyAndStateTests {
 
     // pendingRemoval preserves request ID and narrows to [1]
     #expect(state.pendingRemoval?.id == originalRequestID)
-    #expect(state.pendingRemoval?.torrentIDs == [1])
+    #expect(state.pendingRemoval?.torrentIDs == [id1])
 
     // Deleting remaining torrent clears pendingRemoval to nil
     transport.setTorrentsJSON("[]", removedIDs: [1])
@@ -982,7 +991,9 @@ struct Issue66SafetyAndStateTests {
     state.isInspectorPresented = true
     await state.refresh(forceSessionFetch: true)
 
-    state.selectedTorrentIDs = [1, 2]
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
+    state.selectedTorrentIDs = [id1, id2]
     #expect(state.selectedTorrentID == nil)
 
     // Torrent 2 finishes downloading and leaves .downloading filter
@@ -1035,14 +1046,14 @@ struct Issue66SafetyAndStateTests {
     transport.setTorrentsJSON(oneDownloadingJSON)
     await state.refresh(forceSessionFetch: false)
 
-    #expect(state.selectedTorrents.map(\.id) == [1])
-    #expect(state.selectedTorrentID == 1)
-    #expect(state.selectedTorrent?.id == 1)
-    #expect(state.inspectedTorrentHistoryID == 1)
+    #expect(state.selectedTorrents.map(\.id) == [id1])
+    #expect(state.selectedTorrentID == id1)
+    #expect(state.selectedTorrent?.id == id1)
+    #expect(state.inspectedTorrentHistoryID == id1)
     #expect(state.inspectedTorrentThroughputHistory.count >= 1)
     #expect(state.selectedTorrentFiles.count == 1)
     #expect(state.selectedTorrentPeers.count == 1)
-    #expect(state.selectedTorrentPieceMap?.torrentID == 1)
+    #expect(state.selectedTorrentPieceMap?.torrentID == id1)
   }
 
   @Test("H&R policy edit, optimistic pause, and live-sort freeze keep Inspector selection accurate")
@@ -1111,43 +1122,45 @@ struct Issue66SafetyAndStateTests {
     await state.refresh(forceSessionFetch: true)
 
     // 1. Live-sort freeze with volatile sortOption preserves single selected torrent across refresh
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
     state.sortOption = .downloadSpeed
-    state.selectedTorrentIDs = [1]
+    state.selectedTorrentIDs = [id1]
     state.setTorrentListHovered(true)
     #expect(state.isLiveSortOrderFrozen)
     await state.refresh(forceSessionFetch: false)
-    #expect(state.selectedTorrents.map(\.id) == [1])
-    #expect(state.selectedTorrentID == 1)
+    #expect(state.selectedTorrents.map(\.id) == [id1])
+    #expect(state.selectedTorrentID == id1)
     state.setTorrentListHovered(false)
 
     // 2. Editing hitAndRunPolicy while in .hitAndRun reconciles 2 -> 1
     state.sidebarFilter = .status(.hitAndRun)
-    state.selectedTorrentIDs = [1, 2]
+    state.selectedTorrentIDs = [id1, id2]
     #expect(state.selectedTorrentID == nil)
 
     state.hitAndRunPolicy.defaultRule.minimumSeedHours = 24
-    #expect(state.selectedTorrents.map(\.id) == [1])
-    #expect(state.selectedTorrentID == 1)
-    #expect(state.inspectedTorrentHistoryID == 1)
+    #expect(state.selectedTorrents.map(\.id) == [id1])
+    #expect(state.selectedTorrentID == id1)
+    #expect(state.inspectedTorrentHistoryID == id1)
 
     // 3. Optimistic pause under .seeding reconciles 2 -> 1 immediately and rolls back on failure
     state.sidebarFilter = .status(.seeding)
     state.hitAndRunPolicy.confirmBeforePausingProtected = false
-    state.selectedTorrentIDs = [1, 2]
-    let t2 = try #require(state.torrents.first(where: { $0.id == 2 }))
+    state.selectedTorrentIDs = [id1, id2]
+    let t2 = try #require(state.torrents.first(where: { $0.id == id2 }))
     transport.holdNextTorrentStop(error: URLError(.cannotConnectToHost))
     let pauseTask = Task {
       await state.pauseTorrents([t2])
     }
     await transport.waitForTorrentStopStart()
-    #expect(state.selectedTorrents.map(\.id) == [1])
-    #expect(state.selectedTorrentID == 1)
-    #expect(state.inspectedTorrentHistoryID == 1)
+    #expect(state.selectedTorrents.map(\.id) == [id1])
+    #expect(state.selectedTorrentID == id1)
+    #expect(state.inspectedTorrentHistoryID == id1)
 
     transport.releaseHeldTorrentStop()
     await pauseTask.value
     // Rollback restores torrent 2 to .seed and reconciles back to multi-selection
-    #expect(state.selectedTorrents.map(\.id) == [1, 2])
+    #expect(state.selectedTorrents.map(\.id) == [id1, id2])
     #expect(state.selectedTorrentID == nil)
   }
 

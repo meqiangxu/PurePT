@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -95,7 +96,8 @@ struct SeedingReclaimerTests {
         )
       ]
     return Torrent(
-      id: id,
+      id: TorrentID("t\(id)"),
+      transmissionID: id,
       name: name,
       status: status,
       percentDone: percentDone,
@@ -203,8 +205,10 @@ struct SeedingReclaimerTests {
     let candidateIDs = Set(report.candidates.map(\.id))
     let lockedIDs = Set(report.lockedHitAndRun.map(\.id))
 
-    #expect(candidateIDs == [2, 3, 4])
-    #expect(lockedIDs == [1, 5])
+    #expect(
+      candidateIDs == [TorrentID("t2"), TorrentID("t3"), TorrentID("t4")]
+    )
+    #expect(lockedIDs == [TorrentID("t1"), TorrentID("t5")])
     #expect(report.exclusions.hitAndRunProtectedCount == 2)
     #expect(report.lockedHitAndRunBytes == 20 * Self.gib)
     #expect(
@@ -256,7 +260,7 @@ struct SeedingReclaimerTests {
       now: Self.now
     )
 
-    #expect(report.candidates.map(\.id) == [7])
+    #expect(report.candidates.map(\.id) == [TorrentID("t7")])
     #expect(report.exclusions.downloadingOrVerifyingCount == 6)
     #expect(report.exclusions.hitAndRunProtectedCount == 0)
   }
@@ -282,7 +286,7 @@ struct SeedingReclaimerTests {
       criteria: ReclaimCriteria(minSeeders: 5, includeUnknownSeederCount: false),
       now: Self.now
     )
-    #expect(defaultReport.candidates.map(\.id) == [4])
+    #expect(defaultReport.candidates.map(\.id) == [TorrentID("t4")])
     #expect(defaultReport.candidates.first?.seederCount == 15)
     #expect(defaultReport.exclusions.filteredOutCount == 3)
 
@@ -292,7 +296,13 @@ struct SeedingReclaimerTests {
       criteria: ReclaimCriteria(minSeeders: 5, includeUnknownSeederCount: true),
       now: Self.now
     )
-    #expect(Set(includeUnknownReport.candidates.map(\.id)) == [2, 3, 4])
+    #expect(
+      Set(includeUnknownReport.candidates.map(\.id)) == [
+        TorrentID("t2"),
+        TorrentID("t3"),
+        TorrentID("t4"),
+      ]
+    )
 
     let anySeedersReport = SeedingReclaimer.evaluate(
       torrents: [lowSeeders, unknownSeeders, noTrackers, multiTracker],
@@ -300,7 +310,14 @@ struct SeedingReclaimerTests {
       criteria: ReclaimCriteria(minSeeders: 0, includeUnknownSeederCount: false),
       now: Self.now
     )
-    #expect(Set(anySeedersReport.candidates.map(\.id)) == [1, 2, 3, 4])
+    #expect(
+      Set(anySeedersReport.candidates.map(\.id)) == [
+        TorrentID("t1"),
+        TorrentID("t2"),
+        TorrentID("t3"),
+        TorrentID("t4"),
+      ]
+    )
   }
 
   @Test("Inactivity filtering, timestamp fallbacks, active clamp, and future clock skew")
@@ -349,7 +366,9 @@ struct SeedingReclaimerTests {
       criteria: ReclaimCriteria(minInactiveDays: 30),
       now: Self.now
     )
-    #expect(Set(report30.candidates.map(\.id)) == [1, 3, 4])
+    #expect(
+      Set(report30.candidates.map(\.id)) == [TorrentID("t1"), TorrentID("t3"), TorrentID("t4")]
+    )
     #expect(SeedingReclaimer.inactivitySeconds(for: activeTransfer, now: Self.now) == 0)
     #expect(SeedingReclaimer.inactivitySeconds(for: zeroAllTimestamps, now: Self.now) == nil)
     #expect(SeedingReclaimer.inactivitySeconds(for: futureClockSkew, now: Self.now) == 0)
@@ -368,7 +387,7 @@ struct SeedingReclaimerTests {
       criteria: ReclaimCriteria(minInactiveDays: 0),
       now: Self.now
     )
-    #expect(Set(reportAny.candidates.map(\.id)) == [5, 6])
+    #expect(Set(reportAny.candidates.map(\.id)) == [TorrentID("t5"), TorrentID("t6")])
   }
 
   @Test("Size, ratio, partial sizeWhenDone, and ReclaimCriteria sanitization")
@@ -393,7 +412,7 @@ struct SeedingReclaimerTests {
       criteria: ReclaimCriteria(minSizeBytes: 5 * Self.gib, minRatio: 5.0),
       now: Self.now
     )
-    #expect(Set(report.candidates.map(\.id)) == [2, 3])
+    #expect(Set(report.candidates.map(\.id)) == [TorrentID("t2"), TorrentID("t3")])
 
     let sanitized = ReclaimCriteria(
       minInactiveDays: -5,
@@ -447,24 +466,28 @@ struct SeedingReclaimerTests {
       #expect(candidate.score >= 0.0 && candidate.score <= 100.0)
     }
 
+    let id1 = TorrentID("t1")
+    let id2 = TorrentID("t2")
     #expect(report.totalReclaimableBytes == Int64.max)
-    #expect(report.selectedReclaimableBytes(for: [1, 2]) == Int64.max)
+    #expect(report.selectedReclaimableBytes(for: [id1, id2]) == Int64.max)
     #expect(
-      report.projectedFreeSpaceBytes(currentFreeBytes: 500, selectedIDs: [1]) == Int64.max - 500)
-    #expect(report.projectedFreeSpaceBytes(currentFreeBytes: 2_000, selectedIDs: [1]) == Int64.max)
-    #expect(report.projectedFreeSpaceBytes(currentFreeBytes: nil, selectedIDs: [1]) == nil)
+      report.projectedFreeSpaceBytes(currentFreeBytes: 500, selectedIDs: [id1]) == Int64.max - 500
+    )
+    #expect(
+      report.projectedFreeSpaceBytes(currentFreeBytes: 2_000, selectedIDs: [id1]) == Int64.max)
+    #expect(report.projectedFreeSpaceBytes(currentFreeBytes: nil, selectedIDs: [id1]) == nil)
 
     let bySizeAsc = report.sortedCandidates(by: .size, ascending: true)
-    #expect(bySizeAsc.map(\.id) == [2, 1])
+    #expect(bySizeAsc.map(\.id) == [id2, id1])
 
     let bySeedersDesc = report.sortedCandidates(by: .seeders, ascending: false)
-    #expect(bySeedersDesc.map(\.id) == [1, 2])
+    #expect(bySeedersDesc.map(\.id) == [id1, id2])
 
     let byInactivityDesc = report.sortedCandidates(by: .inactivity, ascending: false)
-    #expect(byInactivityDesc.map(\.id) == [1, 2])
+    #expect(byInactivityDesc.map(\.id) == [id1, id2])
 
     let byRatioAsc = report.sortedCandidates(by: .ratio, ascending: true)
-    #expect(byRatioAsc.map(\.id) == [2, 1])
+    #expect(byRatioAsc.map(\.id) == [id2, id1])
 
     let tDir1 = Self.makeTorrent(id: 10, downloadDir: "/pool/a")
     let tDir2 = Self.makeTorrent(id: 11, downloadDir: "/pool/b")
@@ -617,13 +640,15 @@ struct SeedingReclaimerTests {
     await state.refresh(forceSessionFetch: true)
 
     let report = state.reclaimReport(now: Self.now)
-    #expect(report.candidates.map(\.id) == [101])
-    #expect(report.lockedHitAndRun.map(\.id) == [102])
+    let id101 = TorrentID.fallback(transmissionID: 101)
+    let id102 = TorrentID.fallback(transmissionID: 102)
+    #expect(report.candidates.map(\.id) == [id101])
+    #expect(report.lockedHitAndRun.map(\.id) == [id102])
 
     let clearedRequest = try #require(
-      state.makeReclaimRemovalRequest(for: [101], in: report)
+      state.makeReclaimRemovalRequest(for: [id101], in: report)
     )
-    #expect(clearedRequest.torrentIDs == [101])
+    #expect(clearedRequest.torrentIDs == [id101])
     #expect(clearedRequest.defaultDeleteLocalData == true)
 
     state.hitAndRunPolicy = HitAndRunPolicy(
@@ -636,7 +661,7 @@ struct SeedingReclaimerTests {
       )
     )
     let suddenlyProtectedRequest = try #require(
-      state.makeReclaimRemovalRequest(for: [101], in: report)
+      state.makeReclaimRemovalRequest(for: [id101], in: report)
     )
     #expect(suddenlyProtectedRequest.defaultDeleteLocalData == false)
 
@@ -722,14 +747,16 @@ struct SeedingReclaimerTests {
       criteria: ReclaimCriteria(),
       now: Self.now
     )
+    let id1 = TorrentID("t1")
+    let id2 = TorrentID("t2")
     #expect(pairReport.candidates.count == 2)
     #expect(pairReport.totalReclaimableBytes == tenGiB)
-    #expect(pairReport.selectedReclaimableBytes(for: [1]) == 0)
+    #expect(pairReport.selectedReclaimableBytes(for: [id1]) == 0)
     #expect(
-      pairReport.projectedFreeSpaceBytes(currentFreeBytes: fiveGiB, selectedIDs: [1]) == fiveGiB)
-    #expect(pairReport.selectedReclaimableBytes(for: [1, 2]) == tenGiB)
+      pairReport.projectedFreeSpaceBytes(currentFreeBytes: fiveGiB, selectedIDs: [id1]) == fiveGiB)
+    #expect(pairReport.selectedReclaimableBytes(for: [id1, id2]) == tenGiB)
     #expect(
-      pairReport.projectedFreeSpaceBytes(currentFreeBytes: fiveGiB, selectedIDs: [1, 2])
+      pairReport.projectedFreeSpaceBytes(currentFreeBytes: fiveGiB, selectedIDs: [id1, id2])
         == fiveGiB + tenGiB
     )
     #expect(pairReport.crossSeedCandidateCount == 2)
@@ -758,7 +785,7 @@ struct SeedingReclaimerTests {
     #expect(candidate.crossSeedSiblingCount == 1)
     #expect(candidate.hasProtectedCrossSeedSibling)
     #expect(protectedReport.totalReclaimableBytes == 0)
-    #expect(protectedReport.selectedReclaimableBytes(for: [1]) == 0)
+    #expect(protectedReport.selectedReclaimableBytes(for: [TorrentID("t1")]) == 0)
 
     // Estimated reclaimable bytes helper used by RemoveTorrentConfirmationSheet
     #expect(
@@ -836,7 +863,9 @@ struct SeedingReclaimerTests {
     )
     await state.refresh(forceSessionFetch: true)
     let report = state.reclaimReport()
-    let request = try #require(state.makeReclaimRemovalRequest(for: [201], in: report))
+    let request = try #require(
+      state.makeReclaimRemovalRequest(for: [.fallback(transmissionID: 201)], in: report)
+    )
     #expect(!request.defaultDeleteLocalData)
   }
 

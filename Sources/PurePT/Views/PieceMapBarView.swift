@@ -1,3 +1,4 @@
+import PurePTCore
 import SwiftUI
 
 enum PieceMapLayout: Sendable {

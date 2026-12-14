@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -264,12 +265,22 @@ struct AppStateHitAndRunTests {
     }
 
     state.selectedFilter = .hitAndRun
-    #expect(Set(state.filteredTorrents.map(\.id)) == Set([1, 3]))
+    #expect(
+      Set(state.filteredTorrents.map(\.id))
+        == Set([.fallback(transmissionID: 1), .fallback(transmissionID: 3)])
+    )
 
     state.selectedFilter = .all
     state.sortOption = .seedingTime
     state.sortAscending = false
-    #expect(state.filteredTorrents.map(\.id) == [2, 1, 3, 4])
+    #expect(
+      state.filteredTorrents.map(\.id) == [
+        .fallback(transmissionID: 2),
+        .fallback(transmissionID: 1),
+        .fallback(transmissionID: 3),
+        .fallback(transmissionID: 4),
+      ]
+    )
 
     state.hitAndRunPolicy.confirmBeforePausingProtected = true
     state.upsertTrackerOverride(
@@ -363,13 +374,17 @@ struct AppStateHitAndRunTests {
     state.confirmBeforeDelete = false
 
     // Protected torrent forces sheet
-    let protectedTorrent = try #require(state.torrents.first(where: { $0.id == 1 }))
+    let protectedTorrent = try #require(
+      state.torrents.first(where: { $0.id == .fallback(transmissionID: 1) })
+    )
     state.requestRemoveTorrent(protectedTorrent)
-    #expect(state.torrentPendingRemoval?.id == 1)
+    #expect(state.torrentPendingRemoval?.id == .fallback(transmissionID: 1))
     state.torrentPendingRemoval = nil
 
     // 0-byte incomplete torrent does NOT force warning sheet when confirmBeforeDelete == false
-    let zeroByteTorrent = try #require(state.torrents.first(where: { $0.id == 4 }))
+    let zeroByteTorrent = try #require(
+      state.torrents.first(where: { $0.id == .fallback(transmissionID: 4) })
+    )
     state.requestRemoveTorrent(zeroByteTorrent)
     #expect(state.torrentPendingRemoval == nil)
   }
@@ -390,7 +405,9 @@ struct AppStateHitAndRunTests {
     )
     await state.refresh(forceSessionFetch: true)
 
-    let protectedTorrent = try #require(state.torrents.first(where: { $0.id == 1 }))
+    let protectedTorrent = try #require(
+      state.torrents.first(where: { $0.id == .fallback(transmissionID: 1) })
+    )
 
     // Default mode: stops immediately with warning toast
     await state.toggleStartPause(for: protectedTorrent)
@@ -437,7 +454,9 @@ struct AppStateHitAndRunTests {
     )
     await state.refresh(forceSessionFetch: true)
 
-    let protectedTorrent = try #require(state.torrents.first(where: { $0.id == 1 }))
+    let protectedTorrent = try #require(
+      state.torrents.first(where: { $0.id == .fallback(transmissionID: 1) })
+    )
     await state.updateTorrentSeedingLimits(
       for: protectedTorrent,
       update: TorrentSeedingLimitsUpdate(

@@ -1,4 +1,5 @@
 import AppKit
+import PurePTCore
 import SwiftUI
 
 enum CardClickAction: Equatable, Sendable {
@@ -20,7 +21,7 @@ enum CardClickResolver {
 }
 
 struct CardClickSnapshot: Equatable {
-  let torrentID: Int
+  let torrentID: TorrentID
   let clickCount: Int
   let modifierFlags: NSEvent.ModifierFlags
   let timestamp: TimeInterval
@@ -34,7 +35,7 @@ final class CardClickTracker {
     latestSnapshot = snapshot
   }
 
-  func consume(for torrentID: Int) -> CardClickSnapshot? {
+  func consume(for torrentID: TorrentID) -> CardClickSnapshot? {
     guard let snapshot = latestSnapshot else { return nil }
     latestSnapshot = nil
     guard snapshot.torrentID == torrentID else { return nil }
@@ -408,7 +409,7 @@ struct TorrentListView: View {
     }
   }
 
-  private func handleCardTap(for torrentID: Int) {
+  private func handleCardTap(for torrentID: TorrentID) {
     clearStaleTableFirstResponder()
     let snapshot = cardClickTracker.consume(for: torrentID)
     let fallbackEvent = NSApp?.currentEvent
@@ -979,9 +980,9 @@ struct TorrentListView: View {
 private final class CardFrameRegistry {
   private final class WeakBox {
     weak var view: NSView?
-    var torrentID: Int
+    var torrentID: TorrentID
 
-    init(view: NSView, torrentID: Int) {
+    init(view: NSView, torrentID: TorrentID) {
       self.view = view
       self.torrentID = torrentID
     }
@@ -989,7 +990,7 @@ private final class CardFrameRegistry {
 
   private var entries: [ObjectIdentifier: WeakBox] = [:]
 
-  func register(view: NSView, torrentID: Int) {
+  func register(view: NSView, torrentID: TorrentID) {
     let key = ObjectIdentifier(view)
     if let existing = entries[key] {
       existing.torrentID = torrentID
@@ -1002,7 +1003,7 @@ private final class CardFrameRegistry {
     entries.removeValue(forKey: ObjectIdentifier(view))
   }
 
-  func torrentID(at windowPoint: NSPoint, in window: NSWindow) -> Int? {
+  func torrentID(at windowPoint: NSPoint, in window: NSWindow) -> TorrentID? {
     var staleKeys: [ObjectIdentifier] = []
     defer {
       for key in staleKeys {
@@ -1028,7 +1029,7 @@ private final class CardFrameRegistry {
 }
 
 private struct CardHitTargetView: NSViewRepresentable {
-  let torrentID: Int
+  let torrentID: TorrentID
   let registry: CardFrameRegistry
 
   func makeNSView(context: Context) -> NSView {

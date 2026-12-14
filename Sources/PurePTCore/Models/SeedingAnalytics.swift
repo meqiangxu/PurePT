@@ -1,0 +1,492 @@
+import Foundation
+
+/// Bucket identifier grouping torrents by normalized tracker host or unknown tracker.
+public enum TrackerBucketID: Hashable, Sendable {
+  /// Bucket for a specific normalized tracker host.
+  case host(String)
+  /// Bucket for torrents with no identifiable tracker host.
+  case unknown
+}
+
+/// Aggregated upload, download, session, and active time totals.
+public struct UsageSummaryMetrics: Equatable, Hashable, Sendable {
+  /// Total uploaded bytes.
+  public let uploadedBytes: Int64
+  /// Total downloaded bytes.
+  public let downloadedBytes: Int64
+  /// Number of files or torrents added.
+  public let filesAdded: Int
+  /// Number of daemon sessions recorded.
+  public let sessionCount: Int
+  /// Active daemon runtime in seconds.
+  public let secondsActive: Int64
+
+  /// Creates a clamped usage summary metric snapshot.
+  public init(
+    uploadedBytes: Int64 = 0,
+    downloadedBytes: Int64 = 0,
+    filesAdded: Int = 0,
+    sessionCount: Int = 0,
+    secondsActive: Int64 = 0
+  ) {
+    self.uploadedBytes = max(0, uploadedBytes)
+    self.downloadedBytes = max(0, downloadedBytes)
+    self.filesAdded = max(0, filesAdded)
+    self.sessionCount = max(0, sessionCount)
+    self.secondsActive = max(0, secondsActive)
+  }
+
+  /// Creates usage summary metrics from raw Transmission daemon usage stats.
+  public init(usageStats: UsageStats) {
+    self.init(
+      uploadedBytes: usageStats.uploadedBytes,
+      downloadedBytes: usageStats.downloadedBytes,
+      filesAdded: usageStats.filesAdded,
+      sessionCount: usageStats.sessionCount,
+      secondsActive: usageStats.secondsActive
+    )
+  }
+
+  /// Weighted share ratio across uploaded and downloaded bytes.
+  public var ratio: Double {
+    SeedingAnalyticsBuilder.weightedRatio(
+      uploadedBytes: uploadedBytes,
+      downloadedBytes: downloadedBytes
+    )
+  }
+
+  /// Net upload minus download buffer in bytes.
+  public var netBufferBytes: Int64 {
+    uploadedBytes - downloadedBytes
+  }
+}
+
+/// Per-tracker seeding footprint, traffic, and activity statistics.
+public struct TrackerSeedingStats: Identifiable, Equatable, Hashable, Sendable {
+  /// Unique bucket identifier for the tracker.
+  public let id: TrackerBucketID
+  /// Normalized tracker host, or `nil` for unknown trackers.
+  public let trackerHost: String?
+  /// Localized display name for the tracker bucket.
+  public let displayHost: String
+  /// Number of torrents associated with this tracker.
+  public let torrentCount: Int
+  /// Number of actively transferring torrents on this tracker.
+  public let activeTorrentCount: Int
+  /// Number of seeding torrents on this tracker.
+  public let seedingTorrentCount: Int
+  /// Number of torrents reporting tracker announce errors.
+  public let errorCount: Int
+  /// Total completed bytes currently seeding for this tracker.
+  public let seedingFootprintBytes: Int64
+  /// Combined size of all loaded torrents for this tracker.
+  public let totalSizeBytes: Int64
+  /// Total uploaded bytes for this tracker.
+  public let uploadedBytes: Int64
+  /// Total downloaded bytes for this tracker.
+  public let downloadedBytes: Int64
+  /// Current live upload rate in bytes per second.
+  public let uploadRateBytesPerSecond: Int64
+  /// Current live download rate in bytes per second.
+  public let downloadRateBytesPerSecond: Int64
+  /// Fraction of total seeding footprint attributed to this tracker.
+  public let seedingShare: Double
+  /// Fraction of total loaded upload bytes attributed to this tracker.
+  public let uploadShare: Double
+
+  /// Creates a per-tracker seeding statistics row.
+  public init(
+    id: TrackerBucketID,
+    trackerHost: String?,
+    displayHost: String,
+    torrentCount: Int,
+    activeTorrentCount: Int,
+    seedingTorrentCount: Int,
+    errorCount: Int,
+    seedingFootprintBytes: Int64,
+    totalSizeBytes: Int64,
+    uploadedBytes: Int64,
+    downloadedBytes: Int64,
+    uploadRateBytesPerSecond: Int64,
+    downloadRateBytesPerSecond: Int64,
+    seedingShare: Double,
+    uploadShare: Double
+  ) {
+    self.id = id
+    self.trackerHost = trackerHost
+    self.displayHost = displayHost
+    self.torrentCount = torrentCount
+    self.activeTorrentCount = activeTorrentCount
+    self.seedingTorrentCount = seedingTorrentCount
+    self.errorCount = errorCount
+    self.seedingFootprintBytes = seedingFootprintBytes
+    self.totalSizeBytes = totalSizeBytes
+    self.uploadedBytes = uploadedBytes
+    self.downloadedBytes = downloadedBytes
+    self.uploadRateBytesPerSecond = uploadRateBytesPerSecond
+    self.downloadRateBytesPerSecond = downloadRateBytesPerSecond
+    self.seedingShare = seedingShare
+    self.uploadShare = uploadShare
+  }
+
+  /// Weighted upload-to-download ratio across all torrents in this bucket.
+  public var weightedRatio: Double {
+    SeedingAnalyticsBuilder.weightedRatio(
+      uploadedBytes: uploadedBytes,
+      downloadedBytes: downloadedBytes
+    )
+  }
+
+  /// Returns `true` when this bucket aggregates torrents without a tracker host.
+  public var isUnknownTracker: Bool {
+    trackerHost == nil
+  }
+}
+
+/// Sort columns supported in the per-tracker seeding analytics table.
+public enum TrackerAnalyticsSortOption: String, CaseIterable, Identifiable, Hashable, Sendable {
+  /// Sort by seeding footprint size.
+  case seedingFootprint = "Seeding Size"
+  /// Sort by cumulative uploaded bytes.
+  case uploadedBytes = "Uploaded"
+  /// Sort by live upload speed.
+  case uploadSpeed = "Upload Speed"
+  /// Sort by weighted share ratio.
+  case weightedRatio = "Ratio"
+  /// Sort by torrent count.
+  case torrentCount = "Torrents"
+  /// Sort alphabetically by tracker host.
+  case tracker = "Tracker"
+
+  /// Stable identifier matching the raw string value.
+  public var id: String { rawValue }
+
+  /// Localized display title for the sort option.
+  public var localizedTitle: String {
+    L10n.string(rawValue)
+  }
+
+  /// Whether ascending order is the natural default for this option.
+  public var defaultAscending: Bool {
+    self == .tracker
+  }
+}
+
+/// Snapshot of overall and per-tracker seeding analytics computed from daemon state.
+public struct SeedingAnalyticsSnapshot: Equatable, Hashable, Sendable {
+  /// Daemon-reported cumulative session statistics, if available.
+  public let cumulative: UsageSummaryMetrics?
+  /// Daemon-reported current session statistics, if available.
+  public let currentSession: UsageSummaryMetrics?
+  /// Current live global upload speed in bytes per second.
+  public let liveUploadSpeed: Int64
+  /// Current live global download speed in bytes per second.
+  public let liveDownloadSpeed: Int64
+  /// Total loaded torrent count.
+  public let totalTorrentCount: Int
+  /// Number of actively transferring torrents.
+  public let activeTorrentCount: Int
+  /// Number of torrents in seeding states.
+  public let seedingTorrentCount: Int
+  /// Number of paused torrents.
+  public let pausedTorrentCount: Int
+  /// Total seeding footprint across seeding torrents in bytes.
+  public let totalSeedingFootprintBytes: Int64
+  /// Total effective size of all loaded torrents in bytes.
+  public let totalLoadedSizeBytes: Int64
+  /// Sum of uploaded bytes across loaded torrents.
+  public let totalLoadedUploadedBytes: Int64
+  /// Sum of downloaded bytes across loaded torrents.
+  public let totalLoadedDownloadedBytes: Int64
+  /// Per-tracker statistics rows sorted by default seeding footprint order.
+  public let trackerBreakdown: [TrackerSeedingStats]
+
+  /// Creates a seeding analytics snapshot.
+  public init(
+    cumulative: UsageSummaryMetrics?,
+    currentSession: UsageSummaryMetrics?,
+    liveUploadSpeed: Int64,
+    liveDownloadSpeed: Int64,
+    totalTorrentCount: Int,
+    activeTorrentCount: Int,
+    seedingTorrentCount: Int,
+    pausedTorrentCount: Int,
+    totalSeedingFootprintBytes: Int64,
+    totalLoadedSizeBytes: Int64,
+    totalLoadedUploadedBytes: Int64,
+    totalLoadedDownloadedBytes: Int64,
+    trackerBreakdown: [TrackerSeedingStats]
+  ) {
+    self.cumulative = cumulative
+    self.currentSession = currentSession
+    self.liveUploadSpeed = liveUploadSpeed
+    self.liveDownloadSpeed = liveDownloadSpeed
+    self.totalTorrentCount = totalTorrentCount
+    self.activeTorrentCount = activeTorrentCount
+    self.seedingTorrentCount = seedingTorrentCount
+    self.pausedTorrentCount = pausedTorrentCount
+    self.totalSeedingFootprintBytes = totalSeedingFootprintBytes
+    self.totalLoadedSizeBytes = totalLoadedSizeBytes
+    self.totalLoadedUploadedBytes = totalLoadedUploadedBytes
+    self.totalLoadedDownloadedBytes = totalLoadedDownloadedBytes
+    self.trackerBreakdown = trackerBreakdown
+  }
+
+  /// Weighted share ratio across all loaded torrents.
+  public var loadedWeightedRatio: Double {
+    SeedingAnalyticsBuilder.weightedRatio(
+      uploadedBytes: totalLoadedUploadedBytes,
+      downloadedBytes: totalLoadedDownloadedBytes
+    )
+  }
+
+  /// Number of known tracker hosts present in the breakdown.
+  public var knownTrackerCount: Int {
+    trackerBreakdown.reduce(0) { $0 + ($1.isUnknownTracker ? 0 : 1) }
+  }
+
+  /// Returns `trackerBreakdown` sorted by the requested option and direction.
+  public func sortedTrackerBreakdown(
+    by option: TrackerAnalyticsSortOption,
+    ascending: Bool
+  ) -> [TrackerSeedingStats] {
+    trackerBreakdown.sorted { lhs, rhs in
+      let comparison = SeedingAnalyticsBuilder.compare(lhs, rhs, by: option)
+      if comparison == .orderedSame {
+        return SeedingAnalyticsBuilder.tieBreakOrder(lhs, rhs)
+      }
+      return ascending ? (comparison == .orderedAscending) : (comparison == .orderedDescending)
+    }
+  }
+}
+
+/// Computes `SeedingAnalyticsSnapshot` aggregations and tracker comparisons.
+public enum SeedingAnalyticsBuilder {
+  private struct MutableBucket {
+    let id: TrackerBucketID
+    let trackerHost: String?
+    var torrentCount: Int = 0
+    var activeTorrentCount: Int = 0
+    var seedingTorrentCount: Int = 0
+    var errorCount: Int = 0
+    var seedingFootprintBytes: Int64 = 0
+    var totalSizeBytes: Int64 = 0
+    var uploadedBytes: Int64 = 0
+    var downloadedBytes: Int64 = 0
+    var uploadRateBytesPerSecond: Int64 = 0
+    var downloadRateBytesPerSecond: Int64 = 0
+
+    var displayHost: String {
+      trackerHost ?? L10n.string("No Tracker")
+    }
+  }
+
+  /// Adds two `Int64` values with saturation on signed overflow.
+  public static func saturatingAdd(_ lhs: Int64, _ rhs: Int64) -> Int64 {
+    let (result, overflow) = lhs.addingReportingOverflow(rhs)
+    guard overflow else { return result }
+    return (lhs >= 0 && rhs >= 0) ? Int64.max : Int64.min
+  }
+
+  /// Computes a Transmission-compatible weighted ratio (`-1` for none, `-2` for infinite).
+  public static func weightedRatio(uploadedBytes: Int64, downloadedBytes: Int64) -> Double {
+    let uploaded = max(0, uploadedBytes)
+    let downloaded = max(0, downloadedBytes)
+    if downloaded > 0 {
+      return Double(uploaded) / Double(downloaded)
+    }
+    if uploaded > 0 {
+      return -2.0
+    }
+    return -1.0
+  }
+
+  /// Aggregates global and per-tracker seeding metrics from session stats and loaded torrents.
+  public static func build(
+    sessionStats: SessionStats?,
+    torrents: [Torrent]
+  ) -> SeedingAnalyticsSnapshot {
+    var bucketsByID: [TrackerBucketID: MutableBucket] = [:]
+    var activeCount = 0
+    var seedingCount = 0
+    var pausedCount = 0
+    var totalSeedingFootprint: Int64 = 0
+    var totalLoadedSize: Int64 = 0
+    var totalLoadedUploaded: Int64 = 0
+    var totalLoadedDownloaded: Int64 = 0
+    var fallbackUploadSpeed: Int64 = 0
+    var fallbackDownloadSpeed: Int64 = 0
+
+    for torrent in torrents {
+      let isActive = torrent.isActive
+      let isSeeding = torrent.status.isSeedingGroup
+      let isPaused = torrent.status.isPaused
+      let hasError = torrent.hasTrackerAnnounceError
+
+      let seedingBytes: Int64 = isSeeding ? max(0, torrent.completedBytes) : 0
+      let effectiveBytes = max(0, torrent.effectiveTotalBytes)
+      let uploaded = max(0, torrent.uploadedEver)
+      let downloaded = max(0, torrent.downloadedEver)
+      let upRate = max(0, torrent.rateUpload)
+      let downRate = max(0, torrent.rateDownload)
+
+      if isActive { activeCount += 1 }
+      if isSeeding { seedingCount += 1 }
+      if isPaused { pausedCount += 1 }
+
+      totalSeedingFootprint = saturatingAdd(totalSeedingFootprint, seedingBytes)
+      totalLoadedSize = saturatingAdd(totalLoadedSize, effectiveBytes)
+      totalLoadedUploaded = saturatingAdd(totalLoadedUploaded, uploaded)
+      totalLoadedDownloaded = saturatingAdd(totalLoadedDownloaded, downloaded)
+      fallbackUploadSpeed = saturatingAdd(fallbackUploadSpeed, upRate)
+      fallbackDownloadSpeed = saturatingAdd(fallbackDownloadSpeed, downRate)
+
+      let normalizedHost =
+        torrent.primaryTrackerHost.map { TrackerHitAndRunOverride.normalizeHost($0) } ?? ""
+      let bucketID: TrackerBucketID = normalizedHost.isEmpty ? .unknown : .host(normalizedHost)
+      let resolvedHost: String? = normalizedHost.isEmpty ? nil : normalizedHost
+
+      var bucket =
+        bucketsByID[bucketID] ?? MutableBucket(id: bucketID, trackerHost: resolvedHost)
+      bucket.torrentCount += 1
+      if isActive { bucket.activeTorrentCount += 1 }
+      if isSeeding { bucket.seedingTorrentCount += 1 }
+      if hasError { bucket.errorCount += 1 }
+      bucket.seedingFootprintBytes = saturatingAdd(bucket.seedingFootprintBytes, seedingBytes)
+      bucket.totalSizeBytes = saturatingAdd(bucket.totalSizeBytes, effectiveBytes)
+      bucket.uploadedBytes = saturatingAdd(bucket.uploadedBytes, uploaded)
+      bucket.downloadedBytes = saturatingAdd(bucket.downloadedBytes, downloaded)
+      bucket.uploadRateBytesPerSecond = saturatingAdd(bucket.uploadRateBytesPerSecond, upRate)
+      bucket.downloadRateBytesPerSecond = saturatingAdd(
+        bucket.downloadRateBytesPerSecond,
+        downRate
+      )
+      bucketsByID[bucketID] = bucket
+    }
+
+    let breakdown: [TrackerSeedingStats] = bucketsByID.values.map { bucket in
+      let seedingShare: Double =
+        totalSeedingFootprint > 0
+        ? Double(bucket.seedingFootprintBytes) / Double(totalSeedingFootprint)
+        : 0
+      let uploadShare: Double =
+        totalLoadedUploaded > 0
+        ? Double(bucket.uploadedBytes) / Double(totalLoadedUploaded)
+        : 0
+
+      return TrackerSeedingStats(
+        id: bucket.id,
+        trackerHost: bucket.trackerHost,
+        displayHost: bucket.displayHost,
+        torrentCount: bucket.torrentCount,
+        activeTorrentCount: bucket.activeTorrentCount,
+        seedingTorrentCount: bucket.seedingTorrentCount,
+        errorCount: bucket.errorCount,
+        seedingFootprintBytes: bucket.seedingFootprintBytes,
+        totalSizeBytes: bucket.totalSizeBytes,
+        uploadedBytes: bucket.uploadedBytes,
+        downloadedBytes: bucket.downloadedBytes,
+        uploadRateBytesPerSecond: bucket.uploadRateBytesPerSecond,
+        downloadRateBytesPerSecond: bucket.downloadRateBytesPerSecond,
+        seedingShare: seedingShare,
+        uploadShare: uploadShare
+      )
+    }
+    .sorted { lhs, rhs in
+      defaultSortOrder(lhs, rhs)
+    }
+
+    let liveUpload = max(0, sessionStats?.uploadSpeed ?? fallbackUploadSpeed)
+    let liveDownload = max(0, sessionStats?.downloadSpeed ?? fallbackDownloadSpeed)
+
+    return SeedingAnalyticsSnapshot(
+      cumulative: sessionStats.map { UsageSummaryMetrics(usageStats: $0.cumulativeStats) },
+      currentSession: sessionStats.map { UsageSummaryMetrics(usageStats: $0.currentStats) },
+      liveUploadSpeed: liveUpload,
+      liveDownloadSpeed: liveDownload,
+      totalTorrentCount: torrents.count,
+      activeTorrentCount: activeCount,
+      seedingTorrentCount: seedingCount,
+      pausedTorrentCount: pausedCount,
+      totalSeedingFootprintBytes: totalSeedingFootprint,
+      totalLoadedSizeBytes: totalLoadedSize,
+      totalLoadedUploadedBytes: totalLoadedUploaded,
+      totalLoadedDownloadedBytes: totalLoadedDownloaded,
+      trackerBreakdown: breakdown
+    )
+  }
+
+  private static func defaultSortOrder(
+    _ lhs: TrackerSeedingStats,
+    _ rhs: TrackerSeedingStats
+  ) -> Bool {
+    if lhs.seedingFootprintBytes != rhs.seedingFootprintBytes {
+      return lhs.seedingFootprintBytes > rhs.seedingFootprintBytes
+    }
+    return tieBreakOrder(lhs, rhs)
+  }
+
+  /// Deterministic tie-breaker comparing two tracker analytics rows.
+  public static func tieBreakOrder(
+    _ lhs: TrackerSeedingStats,
+    _ rhs: TrackerSeedingStats
+  ) -> Bool {
+    if lhs.uploadedBytes != rhs.uploadedBytes {
+      return lhs.uploadedBytes > rhs.uploadedBytes
+    }
+    if lhs.isUnknownTracker != rhs.isUnknownTracker {
+      return !lhs.isUnknownTracker
+    }
+    return lhs.displayHost.localizedCaseInsensitiveCompare(rhs.displayHost) == .orderedAscending
+  }
+
+  /// Compares two tracker analytics rows using the specified sort option.
+  public static func compare(
+    _ lhs: TrackerSeedingStats,
+    _ rhs: TrackerSeedingStats,
+    by option: TrackerAnalyticsSortOption
+  ) -> ComparisonResult {
+    switch option {
+    case .seedingFootprint:
+      return compareComparable(lhs.seedingFootprintBytes, rhs.seedingFootprintBytes)
+    case .uploadedBytes:
+      return compareComparable(lhs.uploadedBytes, rhs.uploadedBytes)
+    case .uploadSpeed:
+      return compareComparable(lhs.uploadRateBytesPerSecond, rhs.uploadRateBytesPerSecond)
+    case .weightedRatio:
+      return compareRatio(lhs.weightedRatio, rhs.weightedRatio)
+    case .torrentCount:
+      return compareComparable(lhs.torrentCount, rhs.torrentCount)
+    case .tracker:
+      if lhs.isUnknownTracker != rhs.isUnknownTracker {
+        return lhs.isUnknownTracker ? .orderedDescending : .orderedAscending
+      }
+      return lhs.displayHost.localizedCaseInsensitiveCompare(rhs.displayHost)
+    }
+  }
+
+  private static func compareComparable<T: Comparable>(_ lhs: T, _ rhs: T) -> ComparisonResult {
+    if lhs < rhs { return .orderedAscending }
+    if lhs > rhs { return .orderedDescending }
+    return .orderedSame
+  }
+
+  private static func ratioSortRank(_ ratio: Double) -> (tier: Int, value: Double) {
+    if ratio == -2.0 || ratio.isInfinite {
+      return (tier: 2, value: 0)
+    }
+    if ratio < 0 || ratio.isNaN {
+      return (tier: 0, value: 0)
+    }
+    return (tier: 1, value: ratio)
+  }
+
+  private static func compareRatio(_ lhs: Double, _ rhs: Double) -> ComparisonResult {
+    let leftRank = ratioSortRank(lhs)
+    let rightRank = ratioSortRank(rhs)
+    if leftRank.tier != rightRank.tier {
+      return compareComparable(leftRank.tier, rightRank.tier)
+    }
+    return compareComparable(leftRank.value, rightRank.value)
+  }
+}

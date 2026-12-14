@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import PurePTCore
 
 /// Action options for setting or toggling PurePT Turtle Mode (Alt-Speed).
 enum TurtleModeAction: String, AppEnum, Sendable {

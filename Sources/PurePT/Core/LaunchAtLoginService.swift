@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import ServiceManagement
 
 enum LaunchAtLoginStatus: Equatable, Sendable {

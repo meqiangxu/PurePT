@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import PurePTCore
 import SwiftUI
 import Testing
 
@@ -64,7 +65,8 @@ struct PerformanceWave3Tests {
     fileStats: [TorrentFileStat] = []
   ) -> Torrent {
     Torrent(
-      id: id,
+      id: TorrentID("t\(id)"),
+      transmissionID: id,
       name: name,
       status: status,
       percentDone: percentDone,
@@ -236,7 +238,7 @@ struct PerformanceWave3Tests {
 
     let matches = CrossSeedMatcher.findCandidates(for: meta, in: torrents)
     #expect(matches.count == 1)
-    #expect(matches.first?.torrentID == 1)
+    #expect(matches.first?.torrentID == TorrentID("t1"))
     #expect(matches.first?.isDifferentTracker == true)
     #expect(CrossSeedMatcher.findCandidates(for: meta, in: []).isEmpty)
   }
@@ -251,20 +253,22 @@ struct PerformanceWave3Tests {
 
     appState.sortOption = .downloadSpeed
     appState.sortAscending = false
+    let id1 = TorrentID("t1")
+    let id2 = TorrentID("t2")
     appState.torrents = [
       makeTorrent(id: 1, name: "Slow", status: .download, percentDone: 0.5, rateDownload: 100),
       makeTorrent(id: 2, name: "Fast", status: .download, percentDone: 0.5, rateDownload: 1_000),
     ]
-    appState.selectSingleTorrent(1)
+    appState.selectSingleTorrent(id1)
 
     // Initial read computes once.
-    #expect(appState.filteredTorrents.map(\.id) == [2, 1])
+    #expect(appState.filteredTorrents.map(\.id) == [id2, id1])
     #expect(appState.filteredTorrentsRecomputeCountForTesting == 1)
 
     // Entering hover freeze reuses cached order.
     appState.setTorrentListHovered(true)
     #expect(appState.isLiveSortOrderFrozen == true)
-    #expect(appState.filteredTorrents.map(\.id) == [2, 1])
+    #expect(appState.filteredTorrents.map(\.id) == [id2, id1])
     #expect(appState.filteredTorrentsRecomputeCountForTesting == 1)
 
     // Updating speeds while frozen preserves frozen order and computes once per poll update.
@@ -274,17 +278,17 @@ struct PerformanceWave3Tests {
       makeTorrent(
         id: 2, name: "FastNowSlow", status: .download, percentDone: 0.6, rateDownload: 50),
     ]
-    #expect(appState.filteredTorrents.map(\.id) == [2, 1])
-    #expect(appState.filteredTorrents.map(\.id) == [2, 1])
-    #expect(appState.selectedTorrents.map(\.id) == [1])
-    #expect(appState.selectedTorrents.map(\.id) == [1])
-    #expect(appState.visibleFilteredTorrentIDs == Set([1, 2]))
+    #expect(appState.filteredTorrents.map(\.id) == [id2, id1])
+    #expect(appState.filteredTorrents.map(\.id) == [id2, id1])
+    #expect(appState.selectedTorrents.map(\.id) == [id1])
+    #expect(appState.selectedTorrents.map(\.id) == [id1])
+    #expect(appState.visibleFilteredTorrentIDs == Set([id1, id2]))
     #expect(appState.filteredTorrentsRecomputeCountForTesting == 2)
 
     // Unfreezing invalidates frozen cache and restores live sort order immediately.
     appState.setTorrentListHovered(false)
     #expect(appState.isLiveSortOrderFrozen == false)
-    #expect(appState.filteredTorrents.map(\.id) == [1, 2])
+    #expect(appState.filteredTorrents.map(\.id) == [id1, id2])
     #expect(appState.filteredTorrentsRecomputeCountForTesting == 3)
   }
 
@@ -438,16 +442,19 @@ struct PerformanceWave3Tests {
   @Test("TorrentSelectionObservationStore avoids mutations when no IDs are removed")
   @MainActor
   func selectionObservationStoreZeroChurnPruning() {
+    let id1 = TorrentID("t1")
+    let id2 = TorrentID("t2")
+    let id3 = TorrentID("t3")
     let store = TorrentSelectionObservationStore()
-    _ = store.state(for: 1)
-    _ = store.state(for: 2)
-    store.updateSelection(oldValue: [], newValue: [1])
+    _ = store.state(for: id1)
+    _ = store.state(for: id2)
+    store.updateSelection(oldValue: [], newValue: [id1])
 
     store.prune(removedIDs: [])
-    store.prune(validIDs: Set([1, 2, 3]))
+    store.prune(validIDs: Set([id1, id2, id3]))
     #expect(store.pruneMutationCountForTesting == 0)
 
-    store.prune(removedIDs: [2])
+    store.prune(removedIDs: [id2])
     #expect(store.pruneMutationCountForTesting == 1)
   }
 

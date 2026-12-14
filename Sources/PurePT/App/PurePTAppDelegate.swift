@@ -1,4 +1,5 @@
 import AppKit
+import PurePTCore
 
 @MainActor
 final class PurePTAppDelegate: NSObject, NSApplicationDelegate {

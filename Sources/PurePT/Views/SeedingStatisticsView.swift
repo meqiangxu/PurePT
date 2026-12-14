@@ -1,4 +1,5 @@
 import AppKit
+import PurePTCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -978,7 +979,7 @@ struct SeedingStatisticsView: View {
     NSApp.activate(ignoringOtherApps: true)
   }
 
-  private func focusTorrentInMainWindow(_ torrentID: Int) {
+  private func focusTorrentInMainWindow(_ torrentID: TorrentID) {
     appState.focusTorrentInMainWindow(torrentID)
     openWindow(id: "main")
     NSApp.activate(ignoringOtherApps: true)

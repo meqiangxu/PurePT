@@ -294,10 +294,13 @@ validate_resources() {
   local dict_path="${resources_dir}/TrackerErrorDictionary.json"
 
   echo "==> Validating bundle resources and localizations..."
-  if [[ -e "${resources_dir}/PurePT_PurePT.bundle" ]]; then
-    err "Redundant PurePT_PurePT.bundle must not exist in ${resources_dir}."
-    return 1
-  fi
+  local redundant_bundle
+  for redundant_bundle in PurePT_PurePT.bundle PurePT_PurePTCore.bundle; do
+    if [[ -e "${resources_dir}/${redundant_bundle}" ]]; then
+      err "Redundant ${redundant_bundle} must not exist in ${resources_dir}."
+      return 1
+    fi
+  done
 
   if [[ ! -s "${icon_path}" ]]; then
     err "Missing or empty AppIcon.icns: ${icon_path}"

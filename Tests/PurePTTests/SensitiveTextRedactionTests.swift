@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -12,7 +13,8 @@ struct SensitiveTextRedactionTests {
     trackerStats: [TrackerStat] = []
   ) -> Torrent {
     Torrent(
-      id: id,
+      id: TorrentID("t\(id)"),
+      transmissionID: id,
       name: "Test.Release.2026.2160p",
       status: .seed,
       percentDone: 1.0,

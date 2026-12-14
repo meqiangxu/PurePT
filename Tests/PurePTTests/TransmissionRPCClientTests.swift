@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -326,7 +327,8 @@ struct TransmissionRPCClientTests {
 
     #expect(torrents.count == 1)
     let torrent = try #require(torrents.first)
-    #expect(torrent.id == 7)
+    #expect(torrent.id == TorrentID("abcdef1234567890"))
+    #expect(torrent.transmissionID == 7)
     #expect(torrent.status == .seed)
     #expect(torrent.hasError)
     #expect(torrent.displayErrorMessage == "超过连接数限制！您只可同时从一处下载")
@@ -383,7 +385,8 @@ struct TransmissionRPCClientTests {
     let result = try await dupClient.addTorrent(
       filenameOrMagnet: "magnet:?xt=urn:btih:deadbeef", downloadDir: "/tmp", paused: true)
     #expect(result.isDuplicate)
-    #expect(result.id == 99)
+    #expect(result.id == TorrentID("deadbeef"))
+    #expect(result.transmissionID == 99)
 
     let unauthTransport = MockRPCTransport { _, _ in
       (Data(), try Self.makeHTTPResponse(statusCode: 401))
@@ -450,11 +453,13 @@ struct TransmissionRPCClientTests {
     }
     let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
 
-    try await client.startTorrents(ids: [1, 2])
+    try await client.startTorrents(
+      ids: [.fallback(transmissionID: 1), .fallback(transmissionID: 2)]
+    )
     try await client.stopTorrents(ids: nil)
-    try await client.verifyTorrents(ids: [3])
-    try await client.reannounceTorrents(ids: [4])
-    try await client.removeTorrents(ids: [5], deleteLocalData: true)
+    try await client.verifyTorrents(ids: [.fallback(transmissionID: 3)])
+    try await client.reannounceTorrents(ids: [.fallback(transmissionID: 4)])
+    try await client.removeTorrents(ids: [.fallback(transmissionID: 5)], deleteLocalData: true)
 
     let requests = transport.requests
     #expect(requests.count == 5)
@@ -498,7 +503,8 @@ struct TransmissionRPCClientTests {
   @Test("TorrentFilter categorizes seeding, downloading, active, paused, and errors")
   func testTorrentFilters() {
     let seedingWithError = Torrent(
-      id: 1,
+      id: TorrentID("t1"),
+      transmissionID: 1,
       name: "Seed.Err",
       status: .seed,
       percentDone: 1.0,
@@ -516,7 +522,8 @@ struct TransmissionRPCClientTests {
       addedDate: 100
     )
     let pausedClean = Torrent(
-      id: 2,
+      id: TorrentID("t2"),
+      transmissionID: 2,
       name: "Paused.OK",
       status: .stopped,
       percentDone: 0.4,
@@ -826,7 +833,7 @@ struct TransmissionRPCClientTests {
     let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
 
     try await client.setTorrentSeedingLimits(
-      ids: [42],
+      ids: [.fallback(transmissionID: 42)],
       update: TorrentSeedingLimitsUpdate(
         seedRatioMode: .single,
         seedRatioLimit: 1.75,
@@ -942,8 +949,10 @@ struct TransmissionRPCClientTests {
     #expect(torrents[0].labels == ["Movies", "Cross-Seed"])
     #expect(torrents[1].labels.isEmpty)
 
-    try await client.setTorrentLabels(ids: [21, 22], labels: [" Movies ", "4K", "movies"])
-    try await client.setTorrentLabels(ids: [21], labels: [])
+    let id21 = torrents[0].id
+    let id22 = torrents[1].id
+    try await client.setTorrentLabels(ids: [id21, id22], labels: [" Movies ", "4K", "movies"])
+    try await client.setTorrentLabels(ids: [id21], labels: [])
     _ = try await client.addTorrent(
       filenameOrMagnet: "magnet:?xt=urn:btih:abc123",
       downloadDir: "/Volumes/PT/Movies",
@@ -987,10 +996,10 @@ struct TransmissionRPCClientTests {
       try await client.setTorrentLabels(ids: [], labels: ["Movies"])
     }
     await #expect(throws: TransmissionRPCError.invalidArgument("Labels cannot contain commas.")) {
-      try await client.setTorrentLabels(ids: [21], labels: ["Movies,TV"])
+      try await client.setTorrentLabels(ids: [id21], labels: ["Movies,TV"])
     }
     await #expect(throws: TransmissionRPCError.invalidArgument("Label cannot be empty.")) {
-      try await client.setTorrentLabels(ids: [21], labels: ["   "])
+      try await client.setTorrentLabels(ids: [id21], labels: ["   "])
     }
 
     #expect(!SessionConfig(rpcVersion: 15).supportsLabels)
@@ -1341,13 +1350,14 @@ struct TransmissionRPCClientTests {
     }
     let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
 
+    let fallbackOne = TorrentID.fallback(transmissionID: 1)
     for invalidRatio in [Double.nan, Double.infinity, -Double.infinity, -0.5] {
       await #expect(
         throws: TransmissionRPCError.invalidArgument(
           "Seed ratio limit must be a non-negative finite number.")
       ) {
         try await client.setTorrentSeedingLimits(
-          ids: [1],
+          ids: [fallbackOne],
           update: TorrentSeedingLimitsUpdate(seedRatioLimit: invalidRatio)
         )
       }
@@ -1358,18 +1368,18 @@ struct TransmissionRPCClientTests {
         throws: TransmissionRPCError.invalidArgument("Seed idle limit must be at least 1 minute.")
       ) {
         try await client.setTorrentSeedingLimits(
-          ids: [1],
+          ids: [fallbackOne],
           update: TorrentSeedingLimitsUpdate(seedIdleLimit: invalidIdle)
         )
       }
     }
 
     try await client.setTorrentSeedingLimits(
-      ids: [1],
+      ids: [fallbackOne],
       update: TorrentSeedingLimitsUpdate(seedRatioLimit: 0.0, seedIdleLimit: 1)
     )
     try await client.setTorrentSeedingLimits(
-      ids: [1],
+      ids: [fallbackOne],
       update: TorrentSeedingLimitsUpdate(seedRatioLimit: 1.75, seedIdleLimit: 45)
     )
     #expect(transport.requests.count == 2)

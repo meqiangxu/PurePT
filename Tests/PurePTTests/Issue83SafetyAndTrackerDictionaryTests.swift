@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -64,11 +65,11 @@ private final class Issue83MockTransport: RPCTransport, @unchecked Sendable {
       payload = try JSONSerialization.data(withJSONObject: statsObj)
     case "torrent-get":
       let fields = arguments["fields"] as? [String] ?? []
-      if fields == ["id", "files"] {
+      if fields == ["id", "hashString", "files"] {
         let ids = arguments["ids"] as? [Int] ?? []
         let matched = ids.compactMap { id -> [String: Any]? in
           guard let files = lock.withLock({ filesByID[id] }) else { return nil }
-          return ["id": id, "files": files]
+          return ["id": id, "hashString": "hash\(id)", "files": files]
         }
         let obj: [String: Any] = [
           "result": "success",
@@ -88,7 +89,8 @@ private final class Issue83MockTransport: RPCTransport, @unchecked Sendable {
 }
 
 private func makeTestTorrent(
-  id: Int,
+  id: TorrentID,
+  transmissionID: Int? = nil,
   name: String,
   downloadDir: String = "/data/downloads",
   hashString: String = "",
@@ -100,6 +102,7 @@ private func makeTestTorrent(
 ) -> Torrent {
   Torrent(
     id: id,
+    transmissionID: transmissionID,
     name: name,
     status: status,
     percentDone: 1.0,
@@ -129,25 +132,25 @@ struct Issue83SafetyAndTrackerDictionaryTests {
   @Test("Detects matching hashString (case-insensitive) and ignores empty hashes")
   func crossSeedHashDetection() {
     let target = makeTestTorrent(
-      id: 1,
+      id: TorrentID("t1"),
       name: "Release.A",
       downloadDir: "/downloads/a",
       hashString: "AABBCC112233"
     )
     let siblingSameHash = makeTestTorrent(
-      id: 2,
+      id: TorrentID("t2"),
       name: "Release.B",
       downloadDir: "/downloads/b",
       hashString: "aabbcc112233"
     )
     let emptyHashA = makeTestTorrent(
-      id: 3,
+      id: TorrentID("t3"),
       name: "Other.A",
       downloadDir: "/downloads/c",
       hashString: ""
     )
     let emptyHashB = makeTestTorrent(
-      id: 4,
+      id: TorrentID("t4"),
       name: "Other.B",
       downloadDir: "/downloads/d",
       hashString: ""
@@ -160,26 +163,26 @@ struct Issue83SafetyAndTrackerDictionaryTests {
 
     #expect(report.hasCollisions)
     #expect(report.affectedSiblingCount == 1)
-    #expect(report.collisions.first?.id == 2)
+    #expect(report.collisions.first?.id == TorrentID("t2"))
     #expect(report.collisions.first?.reasons == [.matchingInfoHash])
   }
 
   @Test("Detects identical normalized downloadDir and topLevelName")
   func crossSeedNormalizedPathDetection() {
     let target = makeTestTorrent(
-      id: 1,
+      id: TorrentID("t1"),
       name: "Movie.2025.1080p",
       downloadDir: "/data//media/movies/",
       hashString: "1111"
     )
     let siblingSamePath = makeTestTorrent(
-      id: 2,
+      id: TorrentID("t2"),
       name: "Movie.2025.1080p",
       downloadDir: "/data/media/movies",
       hashString: "2222"
     )
     let distinctDir = makeTestTorrent(
-      id: 3,
+      id: TorrentID("t3"),
       name: "Movie.2025.1080p",
       downloadDir: "/data/other",
       hashString: "3333"
@@ -191,7 +194,7 @@ struct Issue83SafetyAndTrackerDictionaryTests {
     )
 
     #expect(report.affectedSiblingCount == 1)
-    #expect(report.collisions.first?.id == 2)
+    #expect(report.collisions.first?.id == TorrentID("t2"))
     #expect(
       report.collisions.first?.reasons
         == [.identicalPayloadPath("/data/media/movies/Movie.2025.1080p")]
@@ -201,7 +204,7 @@ struct Issue83SafetyAndTrackerDictionaryTests {
   @Test("Detects overlapping file paths across nested downloadDirs and renamed torrents")
   func crossSeedNestedFilePathOverlap() {
     let target = makeTestTorrent(
-      id: 10,
+      id: TorrentID("t10"),
       name: "Movie.Release",
       downloadDir: "/data",
       hashString: "aaaa",
@@ -211,7 +214,7 @@ struct Issue83SafetyAndTrackerDictionaryTests {
       ]
     )
     let nestedSibling = makeTestTorrent(
-      id: 11,
+      id: TorrentID("t11"),
       name: "Renamed.SingleFile.mkv",
       downloadDir: "/data/Movie.Release",
       hashString: "bbbb",
@@ -220,7 +223,7 @@ struct Issue83SafetyAndTrackerDictionaryTests {
       ]
     )
     let unrelatedSibling = makeTestTorrent(
-      id: 12,
+      id: TorrentID("t12"),
       name: "Other.Release",
       downloadDir: "/data",
       hashString: "cccc",
@@ -235,7 +238,7 @@ struct Issue83SafetyAndTrackerDictionaryTests {
     )
 
     #expect(report.affectedSiblingCount == 1)
-    #expect(report.collisions.first?.id == 11)
+    #expect(report.collisions.first?.id == TorrentID("t11"))
     #expect(
       report.collisions.first?.reasons == [
         .overlappingFilePaths(samplePaths: ["/data/Movie.Release/feature.mkv"], totalCount: 1)
@@ -245,15 +248,30 @@ struct Issue83SafetyAndTrackerDictionaryTests {
 
   @Test("Batch removal excludes same-batch targets and keeps unremoved siblings")
   func crossSeedBatchExclusion() {
-    let t1 = makeTestTorrent(id: 1, name: "Pack", downloadDir: "/data", hashString: "deadbeef")
-    let t2 = makeTestTorrent(id: 2, name: "Pack", downloadDir: "/data", hashString: "deadbeef")
-    let t3 = makeTestTorrent(id: 3, name: "Pack", downloadDir: "/data", hashString: "deadbeef")
+    let t1 = makeTestTorrent(
+      id: TorrentID("t1"),
+      name: "Pack",
+      downloadDir: "/data",
+      hashString: "deadbeef"
+    )
+    let t2 = makeTestTorrent(
+      id: TorrentID("t2"),
+      name: "Pack",
+      downloadDir: "/data",
+      hashString: "deadbeef"
+    )
+    let t3 = makeTestTorrent(
+      id: TorrentID("t3"),
+      name: "Pack",
+      downloadDir: "/data",
+      hashString: "deadbeef"
+    )
 
     let removingTwo = PayloadCollisionDetector.detectCollisions(
       targets: [t1, t2],
       allTorrents: [t1, t2, t3]
     )
-    #expect(removingTwo.collisions.map(\.id) == [3])
+    #expect(removingTwo.collisions.map(\.id) == [TorrentID("t3")])
 
     let removingAll = PayloadCollisionDetector.detectCollisions(
       targets: [t1, t2, t3],
@@ -264,13 +282,13 @@ struct Issue83SafetyAndTrackerDictionaryTests {
 
   @Test("candidateSiblingIDsForFileInspection filters to compatible directory prefixes")
   func candidateSiblingFiltering() {
-    let target = makeTestTorrent(id: 1, name: "A", downloadDir: "/data/movies")
-    let sameDir = makeTestTorrent(id: 2, name: "B", downloadDir: "/data/movies/")
-    let parentDir = makeTestTorrent(id: 3, name: "C", downloadDir: "/data")
-    let childDir = makeTestTorrent(id: 4, name: "D", downloadDir: "/data/movies/4k")
-    let unrelatedDir = makeTestTorrent(id: 5, name: "E", downloadDir: "/data/music")
+    let target = makeTestTorrent(id: TorrentID("t1"), name: "A", downloadDir: "/data/movies")
+    let sameDir = makeTestTorrent(id: TorrentID("t2"), name: "B", downloadDir: "/data/movies/")
+    let parentDir = makeTestTorrent(id: TorrentID("t3"), name: "C", downloadDir: "/data")
+    let childDir = makeTestTorrent(id: TorrentID("t4"), name: "D", downloadDir: "/data/movies/4k")
+    let unrelatedDir = makeTestTorrent(id: TorrentID("t5"), name: "E", downloadDir: "/data/music")
     let alreadyLoaded = makeTestTorrent(
-      id: 6,
+      id: TorrentID("t6"),
       name: "F",
       downloadDir: "/data/movies",
       files: [TorrentFile(name: "f.mkv", length: 10, bytesCompleted: 10)]
@@ -281,7 +299,7 @@ struct Issue83SafetyAndTrackerDictionaryTests {
       allTorrents: [target, sameDir, parentDir, childDir, unrelatedDir, alreadyLoaded]
     )
 
-    #expect(ids == [1, 3, 4, 2])
+    #expect(ids == [TorrentID("t1"), TorrentID("t3"), TorrentID("t4"), TorrentID("t2")])
   }
 
   @Test("AppState fetches candidate file lists over RPC and detects file-level cross-seed")
@@ -351,19 +369,20 @@ struct Issue83SafetyAndTrackerDictionaryTests {
     )
     await state.refresh(forceSessionFetch: true)
 
-    let target = try #require(state.torrents.first(where: { $0.id == 1 }))
+    let target = try #require(state.torrents.first(where: { $0.id == TorrentID("hash1") }))
     let fetchResult = await state.fetchCandidateFilesForCollisionCheck(targets: [target])
     #expect(fetchResult.status == .succeeded)
     #expect(!fetchResult.didFailClosed)
     let fetched = fetchResult.filesByTorrentID
-    #expect(fetched.keys.sorted() == [1, 2])
+    #expect(fetched.keys.sorted() == [TorrentID("hash1"), TorrentID("hash2")])
 
     let report = state.crossSeedCollisions(for: [target], extraFilesByTorrentID: fetched)
     #expect(report.affectedSiblingCount == 1)
-    #expect(report.collisions.first?.id == 2)
+    #expect(report.collisions.first?.id == TorrentID("hash2"))
     #expect(
       transport.calls.contains { call in
-        call.method == "torrent-get" && (call.arguments["fields"] as? [String]) == ["id", "files"]
+        call.method == "torrent-get"
+          && (call.arguments["fields"] as? [String]) == ["id", "hashString", "files"]
       }
     )
   }
@@ -403,7 +422,7 @@ struct Issue83SafetyAndTrackerDictionaryTests {
     let localProfile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
 
     let soloTorrent = makeTestTorrent(
-      id: 1,
+      id: TorrentID("t1"),
       name: "solo.mkv",
       downloadDir: downloadDir.path,
       files: [TorrentFile(name: "solo.mkv", length: 4, bytesCompleted: 4)]
@@ -416,7 +435,7 @@ struct Issue83SafetyAndTrackerDictionaryTests {
 
     // Directory without explicit files list must NOT report directory st_nlink >= 2 as a hardlink.
     let folderTorrent = makeTestTorrent(
-      id: 2,
+      id: TorrentID("t2"),
       name: "Release.Folder",
       downloadDir: downloadDir.path
     )
@@ -444,7 +463,11 @@ struct Issue83SafetyAndTrackerDictionaryTests {
     #expect(postLinkSummary.sampleHardlinkedFiles == ["episode.mkv"])
 
     // Symlink-only torrent returns .notFound rather than falsely reporting regular file links.
-    let symlinkTorrent = makeTestTorrent(id: 3, name: "symlink.mkv", downloadDir: downloadDir.path)
+    let symlinkTorrent = makeTestTorrent(
+      id: TorrentID("t3"),
+      name: "symlink.mkv",
+      downloadDir: downloadDir.path
+    )
     let symlinkSummary = await HardlinkDetector.inspectTorrent(
       symlinkTorrent,
       profile: localProfile
@@ -463,7 +486,7 @@ struct Issue83SafetyAndTrackerDictionaryTests {
       ]
     )
     let remoteTorrent = makeTestTorrent(
-      id: 4,
+      id: TorrentID("t4"),
       name: "Release.Folder",
       downloadDir: "/remote/pt"
     )
@@ -588,7 +611,7 @@ struct Issue83SafetyAndTrackerDictionaryTests {
       hasAnnounced: true
     )
     let torrent = makeTestTorrent(
-      id: 99,
+      id: TorrentID("t99"),
       name: "Test.Torrent",
       error: 2,
       errorString: rawError,

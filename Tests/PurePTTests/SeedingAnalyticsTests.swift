@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -91,7 +92,8 @@ struct SeedingAnalyticsTests {
     trackerStats: [TrackerStat] = []
   ) -> Torrent {
     Torrent(
-      id: id,
+      id: TorrentID("t\(id)"),
+      transmissionID: id,
       name: name,
       status: status,
       percentDone: leftUntilDone == 0 ? 1.0 : 0.5,

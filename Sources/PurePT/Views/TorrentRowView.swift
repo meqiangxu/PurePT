@@ -1,3 +1,4 @@
+import PurePTCore
 import SwiftUI
 
 /// Pure presentation helpers for torrent card rows and passkey-safe error banners.

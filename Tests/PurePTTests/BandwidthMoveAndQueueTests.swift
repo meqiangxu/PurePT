@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -507,8 +508,12 @@ struct BandwidthMoveAndQueueTests {
     let transport = BandwidthMockTransport()
     let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
 
-    try await client.setLocation(ids: [1, 2], location: "  /Volumes/NAS/Archive  ", move: true)
-    try await client.setLocation(ids: [3], location: "/Volumes/NAS/CrossSeed", move: false)
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
+    let id3 = TorrentID.fallback(transmissionID: 3)
+
+    try await client.setLocation(ids: [id1, id2], location: "  /Volumes/NAS/Archive  ", move: true)
+    try await client.setLocation(ids: [id3], location: "/Volumes/NAS/CrossSeed", move: false)
 
     let calls = transport.calls.filter { $0.method == "torrent-set-location" }
     #expect(calls.count == 2)
@@ -526,7 +531,7 @@ struct BandwidthMoveAndQueueTests {
     await #expect(
       throws: TransmissionRPCError.invalidArgument("Destination path cannot be empty.")
     ) {
-      try await client.setLocation(ids: [1], location: "   ", move: true)
+      try await client.setLocation(ids: [id1], location: "   ", move: true)
     }
   }
 
@@ -534,9 +539,12 @@ struct BandwidthMoveAndQueueTests {
   func testSetTorrentBandwidthAndQueuePayloads() async throws {
     let transport = BandwidthMockTransport()
     let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
+    let id3 = TorrentID.fallback(transmissionID: 3)
 
     try await client.setTorrentBandwidth(
-      ids: [1, 3],
+      ids: [id1, id3],
       update: TorrentBandwidthUpdate(
         downloadLimited: true,
         downloadLimit: 2_500,
@@ -558,7 +566,7 @@ struct BandwidthMoveAndQueueTests {
 
     // Empty update is a clean no-op
     transport.resetCalls()
-    try await client.setTorrentBandwidth(ids: [1], update: TorrentBandwidthUpdate())
+    try await client.setTorrentBandwidth(ids: [id1], update: TorrentBandwidthUpdate())
     #expect(transport.calls.isEmpty)
 
     // Validation failures
@@ -570,31 +578,31 @@ struct BandwidthMoveAndQueueTests {
       throws: TransmissionRPCError.invalidArgument("Download limit cannot be negative.")
     ) {
       try await client.setTorrentBandwidth(
-        ids: [1], update: TorrentBandwidthUpdate(downloadLimit: -5))
+        ids: [id1], update: TorrentBandwidthUpdate(downloadLimit: -5))
     }
     await #expect(throws: TransmissionRPCError.invalidArgument("Upload limit cannot be negative."))
     {
       try await client.setTorrentBandwidth(
-        ids: [1], update: TorrentBandwidthUpdate(uploadLimit: -1))
+        ids: [id1], update: TorrentBandwidthUpdate(uploadLimit: -1))
     }
     await #expect(
       throws: TransmissionRPCError.invalidArgument(
         "Enabled download limit must be at least 1 KB/s.")
     ) {
       try await client.setTorrentBandwidth(
-        ids: [1], update: TorrentBandwidthUpdate(downloadLimited: true, downloadLimit: 0))
+        ids: [id1], update: TorrentBandwidthUpdate(downloadLimited: true, downloadLimit: 0))
     }
     await #expect(
       throws: TransmissionRPCError.invalidArgument("Enabled upload limit must be at least 1 KB/s.")
     ) {
       try await client.setTorrentBandwidth(
-        ids: [1], update: TorrentBandwidthUpdate(uploadLimited: true, uploadLimit: 0))
+        ids: [id1], update: TorrentBandwidthUpdate(uploadLimited: true, uploadLimit: 0))
     }
 
     // Partial updates enabling speed caps without overwriting existing numeric limits succeed
     transport.resetCalls()
     try await client.setTorrentBandwidth(
-      ids: [1],
+      ids: [id1],
       update: TorrentBandwidthUpdate(downloadLimited: true)
     )
     let partialDownloadCall = try #require(
@@ -604,7 +612,7 @@ struct BandwidthMoveAndQueueTests {
 
     transport.resetCalls()
     try await client.setTorrentBandwidth(
-      ids: [1],
+      ids: [id1],
       update: TorrentBandwidthUpdate(uploadLimited: true)
     )
     let partialUploadCall = try #require(
@@ -615,7 +623,7 @@ struct BandwidthMoveAndQueueTests {
     // Disabling a per-torrent speed cap succeeds without providing a numeric limit
     transport.resetCalls()
     try await client.setTorrentBandwidth(
-      ids: [1],
+      ids: [id1],
       update: TorrentBandwidthUpdate(downloadLimited: false, uploadLimited: false)
     )
     let disableCall = try #require(transport.calls.first(where: { $0.method == "torrent-set" }))
@@ -625,7 +633,7 @@ struct BandwidthMoveAndQueueTests {
     // Queue actions
     transport.resetCalls()
     for action in TorrentQueueAction.allCases {
-      try await client.moveTorrentQueue(ids: [2, 3], action: action)
+      try await client.moveTorrentQueue(ids: [id2, id3], action: action)
     }
     #expect(
       transport.calls.map(\.method) == [
@@ -729,13 +737,15 @@ struct BandwidthMoveAndQueueTests {
     )
 
     await state.refresh(forceSessionFetch: true)
-    let t1 = try #require(state.torrents.first(where: { $0.id == 1 }))
-    let t2 = try #require(state.torrents.first(where: { $0.id == 2 }))
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
+    let t1 = try #require(state.torrents.first(where: { $0.id == id1 }))
+    let t2 = try #require(state.torrents.first(where: { $0.id == id2 }))
 
     state.openMoveDataSheet(for: [t1, t2])
     #expect(state.isMoveDataSheetPresented)
     #expect(state.isAnyModalSheetPresented)
-    #expect(state.moveDataTargetTorrents.map(\.id).sorted() == [1, 2])
+    #expect(state.moveDataTargetTorrents.map(\.id).sorted() == [id1, id2])
 
     transport.resetCalls()
     try await state.moveTorrents([t1, t2], to: "/Volumes/HDD/Seeding", move: true)
@@ -793,14 +803,17 @@ struct BandwidthMoveAndQueueTests {
     await state.refresh(forceSessionFetch: true)
 
     // Queue Order sort orders by queuePosition ascending: id 2 (#0), id 3 (#1), id 1 (#2)
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
+    let id3 = TorrentID.fallback(transmissionID: 3)
     state.sortOption = .queuePosition
     state.sortAscending = TorrentSortOption.queuePosition.defaultAscending
     #expect(state.sortAscending)
-    #expect(state.filteredTorrents.map(\.id) == [2, 3, 1])
+    #expect(state.filteredTorrents.map(\.id) == [id2, id3, id1])
 
-    let t1 = try #require(state.torrents.first(where: { $0.id == 1 }))  // high
-    let t2 = try #require(state.torrents.first(where: { $0.id == 2 }))  // normal
-    let t3 = try #require(state.torrents.first(where: { $0.id == 3 }))  // low
+    let t1 = try #require(state.torrents.first(where: { $0.id == id1 }))  // high
+    let t2 = try #require(state.torrents.first(where: { $0.id == id2 }))  // normal
+    let t3 = try #require(state.torrents.first(where: { $0.id == id3 }))  // low
 
     // Priority membership checks for context menus and batch inspector
     #expect(state.priorityMembership(.high, in: [t1]) == .all)

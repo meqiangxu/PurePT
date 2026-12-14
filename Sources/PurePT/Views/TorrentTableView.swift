@@ -1,4 +1,5 @@
 import AppKit
+import PurePTCore
 import SwiftUI
 
 /// Pure presentation helpers for compact table cells, formatting, and passkey-safe tooltips.
@@ -114,7 +115,7 @@ final class TorrentTableErrorTooltipCache {
     let locale: String
   }
 
-  private var entries: [Int: (key: Key, tooltip: String?)] = [:]
+  private var entries: [TorrentID: (key: Key, tooltip: String?)] = [:]
   internal private(set) var computeCountForTesting: Int = 0
 
   func tooltip(

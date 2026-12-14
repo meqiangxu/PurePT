@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -172,14 +173,14 @@ struct LocalizationAndAccessibilityTests {
     #expect(zhFormatted == "/Volumes/PT 上可用 12 GB")
   }
 
-  @Test("L10n.catalogURL locates SwiftPM sibling PurePT_PurePT.bundle next to .xctest")
+  @Test("L10n.catalogURL locates SwiftPM sibling PurePT_PurePTCore.bundle next to .xctest")
   func catalogURLFindsSwiftPMSiblingBundle() throws {
     let tempRoot = FileManager.default.temporaryDirectory
       .appendingPathComponent("purept-swiftpm-layout-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: tempRoot) }
 
     let xctestDir = tempRoot.appendingPathComponent("PurePTPackageTests.xctest")
-    let siblingResourceBundle = tempRoot.appendingPathComponent("PurePT_PurePT.bundle")
+    let siblingResourceBundle = tempRoot.appendingPathComponent("PurePT_PurePTCore.bundle")
     try FileManager.default.createDirectory(at: xctestDir, withIntermediateDirectories: true)
     try FileManager.default.createDirectory(
       at: siblingResourceBundle,
@@ -386,7 +387,8 @@ struct LocalizationAndAccessibilityTests {
   @Test("TorrentTableCellPresentation.errorTooltip redacts passkeys")
   func errorTooltipRedactsPasskey() {
     let torrent = Torrent(
-      id: 99,
+      id: TorrentID("t99"),
+      transmissionID: 99,
       name: "Secret Release",
       status: .seed,
       percentDone: 1.0,
@@ -599,7 +601,8 @@ struct LocalizationAndAccessibilityTests {
       hasAnnounced: true
     )
     let torrent = Torrent(
-      id: 1,
+      id: TorrentID("1111111111111111111111111111111111111111"),
+      transmissionID: 1,
       name: "Ubuntu.iso",
       status: .seed,
       percentDone: 1.0,
@@ -657,7 +660,8 @@ struct LocalizationAndAccessibilityTests {
     #expect(appState.actionNotice?.message.hasPrefix("无法从钥匙串清除 RPC 密码：") == true)
 
     let secondTorrent = Torrent(
-      id: 2,
+      id: TorrentID("2222222222222222222222222222222222222222"),
+      transmissionID: 2,
       name: "Debian.iso",
       status: .seed,
       percentDone: 1.0,
@@ -691,7 +695,8 @@ struct LocalizationAndAccessibilityTests {
     #expect(appState.actionNotice?.message == "Se agregó la etiqueta 4K a 2 torrents")
 
     let labeledTorrent = Torrent(
-      id: 1,
+      id: TorrentID("1111111111111111111111111111111111111111"),
+      transmissionID: 1,
       name: "Ubuntu.iso",
       status: .seed,
       percentDone: 1.0,
@@ -724,7 +729,7 @@ struct LocalizationAndAccessibilityTests {
       .deletingLastPathComponent()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
-      .appendingPathComponent("Sources/PurePT")
+      .appendingPathComponent("Sources")
     let enumerator = FileManager.default.enumerator(
       at: sourcesDir,
       includingPropertiesForKeys: [.isRegularFileKey],

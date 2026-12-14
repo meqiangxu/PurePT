@@ -1,4 +1,5 @@
 import AppKit
+import PurePTCore
 import SwiftUI
 
 /// Light/Dark RGB color pair backed by `TrackerRGB` for deterministic contrast verification.

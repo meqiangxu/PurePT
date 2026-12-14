@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PurePTCore
 import SwiftUI
 
 /// User-selectable appearance mode for all PurePT windows, sheets, and popovers.
@@ -79,5 +80,61 @@ enum AppAppearanceMode: String, CaseIterable, Codable, Identifiable, Sendable {
       return .system
     }
     return mode
+  }
+}
+
+extension DiagnosticsInput {
+  init(
+    appVersion: String,
+    appBuildNumber: String,
+    environment: DiagnosticsEnvironment,
+    profileKind: DaemonProfileKind,
+    connectionKind: DiagnosticConnectionKind,
+    daemonVersion: String?,
+    rpcVersion: Int?,
+    ptSafeModeEnabled: Bool,
+    isDaemonPTSafe: Bool?,
+    appearanceMode: AppAppearanceMode,
+    torrentViewMode: TorrentViewMode,
+    cardDensity: CardDensity,
+    lastErrorCategory: DiagnosticErrorCategory
+  ) {
+    let appearanceLabel: String
+    switch appearanceMode {
+    case .system:
+      appearanceLabel = "Follow System"
+    case .light:
+      appearanceLabel = "Light"
+    case .dark:
+      appearanceLabel = "Dark"
+    }
+
+    let viewModeLabel: String
+    switch torrentViewMode {
+    case .cards:
+      switch cardDensity {
+      case .comfortable:
+        viewModeLabel = "Cards (Comfortable)"
+      case .compact:
+        viewModeLabel = "Cards (Compact)"
+      }
+    case .compactTable:
+      viewModeLabel = "Compact Table"
+    }
+
+    self.init(
+      appVersion: appVersion,
+      appBuildNumber: appBuildNumber,
+      environment: environment,
+      profileKind: profileKind,
+      connectionKind: connectionKind,
+      daemonVersion: daemonVersion,
+      rpcVersion: rpcVersion,
+      ptSafeModeEnabled: ptSafeModeEnabled,
+      isDaemonPTSafe: isDaemonPTSafe,
+      appearanceLabel: appearanceLabel,
+      viewModeLabel: viewModeLabel,
+      lastErrorCategory: lastErrorCategory
+    )
   }
 }

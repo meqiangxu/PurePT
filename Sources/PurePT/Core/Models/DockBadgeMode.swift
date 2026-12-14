@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 
 /// Presentation styles for the macOS Dock icon progress and download badge.
 enum DockBadgeMode: String, CaseIterable, Identifiable, Codable, Sendable {

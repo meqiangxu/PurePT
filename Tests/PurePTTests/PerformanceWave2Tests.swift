@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import SwiftUI
 import Testing
 
@@ -16,7 +17,8 @@ struct PerformanceWave2Tests {
     trackerStats: [TrackerStat] = []
   ) -> Torrent {
     Torrent(
-      id: id,
+      id: TorrentID("t\(id)"),
+      transmissionID: id,
       name: name,
       status: status,
       percentDone: percentDone,
@@ -205,19 +207,22 @@ struct PerformanceWave2Tests {
   @Test("TorrentSelectionObservationStore updates only changed IDs and prunes removed IDs")
   @MainActor
   func selectionObservationStore() throws {
+    let id1 = TorrentID("t1")
+    let id2 = TorrentID("t2")
+    let id3 = TorrentID("t3")
     let store = TorrentSelectionObservationStore()
-    store.updateSelection(oldValue: [], newValue: [2])
-    let s1 = store.state(for: 1)
-    let s2 = store.state(for: 2)
-    let s3 = store.state(for: 3)
+    store.updateSelection(oldValue: [], newValue: [id2])
+    let s1 = store.state(for: id1)
+    let s2 = store.state(for: id2)
+    let s3 = store.state(for: id3)
 
-    store.updateSelection(oldValue: [2], newValue: [1, 2])
+    store.updateSelection(oldValue: [id2], newValue: [id1, id2])
     #expect(s1.isSelected == true)
     #expect(s2.isSelected == true)
     #expect(s3.isSelected == false)
 
-    store.prune(validIDs: [1, 3])
-    let s2Recreated = store.state(for: 2)
+    store.prune(validIDs: [id1, id3])
+    let s2Recreated = store.state(for: id2)
     #expect(s2Recreated !== s2)
     #expect(s2Recreated.isSelected == false)
 
@@ -244,7 +249,7 @@ struct PerformanceWave2Tests {
 
     let trackedSelectedIDsDidChange = AtomicFlag()
     let rowState = withObservationTracking {
-      appState.rowSelectionState(for: 1)
+      appState.rowSelectionState(for: id1)
     } onChange: {
       trackedSelectedIDsDidChange.value = true
     }
@@ -257,7 +262,7 @@ struct PerformanceWave2Tests {
     }
     #expect(initialSelected == false)
 
-    appState.selectedTorrentIDs = [1]
+    appState.selectedTorrentIDs = [id1]
     #expect(trackedSelectedIDsDidChange.value == false)
     #expect(trackedRowStateDidChange.value == true)
     #expect(rowState.isSelected == true)

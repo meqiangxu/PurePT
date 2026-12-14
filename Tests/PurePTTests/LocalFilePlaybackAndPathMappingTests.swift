@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -51,7 +52,8 @@ struct LocalFilePlaybackAndPathMappingTests {
     fileStats: [TorrentFileStat] = []
   ) -> Torrent {
     Torrent(
-      id: id,
+      id: TorrentID("t\(id)"),
+      transmissionID: id,
       name: name,
       status: .seed,
       percentDone: 1.0,

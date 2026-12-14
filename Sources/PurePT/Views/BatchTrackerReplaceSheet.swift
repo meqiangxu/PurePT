@@ -1,3 +1,4 @@
+import PurePTCore
 import SwiftUI
 
 struct BatchTrackerReplaceSheet: View {
@@ -8,7 +9,7 @@ struct BatchTrackerReplaceSheet: View {
   }
 
   private struct TargetTrackerFingerprint: Equatable {
-    let torrentID: Int
+    let torrentID: TorrentID
     let name: String
     let trackers: [TrackerFingerprint]
   }

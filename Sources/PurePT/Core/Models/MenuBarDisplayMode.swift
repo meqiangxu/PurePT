@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 
 /// Presentation styles for the macOS menu bar speed indicator.
 enum MenuBarDisplayMode: String, CaseIterable, Identifiable, Codable, Sendable {

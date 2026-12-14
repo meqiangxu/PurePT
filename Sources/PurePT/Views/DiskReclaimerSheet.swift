@@ -1,3 +1,4 @@
+import PurePTCore
 import SwiftUI
 
 struct DiskReclaimerSheet: View {
@@ -19,7 +20,7 @@ struct DiskReclaimerSheet: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dismiss) private var dismiss
 
-  @State private var selectedCandidateIDs: Set<Int> = []
+  @State private var selectedCandidateIDs: Set<TorrentID> = []
   @State private var searchQuery: String = ""
   @State private var sortOption: ReclaimSortOption = .score
   @State private var sortAscending: Bool = false
@@ -34,7 +35,7 @@ struct DiskReclaimerSheet: View {
     let trimmedSearchQuery: String
     let sortedCandidates: [ReclaimCandidate]
     let visibleCandidates: [ReclaimCandidate]
-    let activeSelectedIDs: Set<Int>
+    let activeSelectedIDs: Set<TorrentID>
     let selectedBytes: Int64
     let currentFreeBytes: Int64?
     let projectedFreeBytes: Int64?

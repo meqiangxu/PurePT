@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -376,18 +377,22 @@ struct AppStateGroupingAndBatchTests {
       ]
     )
 
+    let id10 = TorrentID.fallback(transmissionID: 10)
+    let id20 = TorrentID.fallback(transmissionID: 20)
+    let id30 = TorrentID.fallback(transmissionID: 30)
+
     // Filter by tracker
     state.sidebarFilter = .tracker("alpha.tracker.example")
-    #expect(state.filteredTorrents.map(\.id) == [10, 20])
+    #expect(state.filteredTorrents.map(\.id) == [id10, id20])
 
     // Filter by label (case-insensitive)
     state.sidebarFilter = .label("Movies")
-    #expect(state.filteredTorrents.map(\.id) == [10, 30])
+    #expect(state.filteredTorrents.map(\.id) == [id10, id30])
 
     // Search query also matches labels
     state.sidebarFilter = .status(.all)
     state.searchQuery = "cross-seed"
-    #expect(state.filteredTorrents.map(\.id) == [20])
+    #expect(state.filteredTorrents.map(\.id) == [id20])
   }
 
   @Test("Multi-selection supports click, Command-toggle, Shift-range, Select All, and pruning")
@@ -406,54 +411,64 @@ struct AppStateGroupingAndBatchTests {
     )
     await state.refresh(forceSessionFetch: true)
 
+    let id10 = TorrentID.fallback(transmissionID: 10)
+    let id20 = TorrentID.fallback(transmissionID: 20)
+    let id30 = TorrentID.fallback(transmissionID: 30)
+    let id40 = TorrentID.fallback(transmissionID: 40)
+
     // Default addedDate descending order: [10, 20, 30, 40]
-    #expect(state.filteredTorrents.map(\.id) == [10, 20, 30, 40])
+    #expect(state.filteredTorrents.map(\.id) == [id10, id20, id30, id40])
 
     // Plain click selects single item and exposes selectedTorrent
-    state.handleTorrentSelectionClick(torrentID: 10, isCommandPressed: false, isShiftPressed: false)
-    #expect(state.selectedTorrentIDs == [10])
-    #expect(state.selectedTorrent?.id == 10)
-    #expect(state.selectionAnchorID == 10)
+    state.handleTorrentSelectionClick(
+      torrentID: id10, isCommandPressed: false, isShiftPressed: false)
+    #expect(state.selectedTorrentIDs == [id10])
+    #expect(state.selectedTorrent?.id == id10)
+    #expect(state.selectionAnchorID == id10)
 
     // Shift-click range selects [10, 20, 30] and clears single selectedTorrent
-    state.handleTorrentSelectionClick(torrentID: 30, isCommandPressed: false, isShiftPressed: true)
-    #expect(state.selectedTorrentIDs == [10, 20, 30])
+    state.handleTorrentSelectionClick(
+      torrentID: id30, isCommandPressed: false, isShiftPressed: true)
+    #expect(state.selectedTorrentIDs == [id10, id20, id30])
     #expect(state.selectedTorrent == nil)
-    #expect(state.selectedTorrents.map(\.id) == [10, 20, 30])
-    #expect(state.selectionAnchorID == 10)
+    #expect(state.selectedTorrents.map(\.id) == [id10, id20, id30])
+    #expect(state.selectionAnchorID == id10)
 
     // Reverse/contracted Shift-click from same anchor selects [10, 20]
-    state.handleTorrentSelectionClick(torrentID: 20, isCommandPressed: false, isShiftPressed: true)
-    #expect(state.selectedTorrentIDs == [10, 20])
+    state.handleTorrentSelectionClick(
+      torrentID: id20, isCommandPressed: false, isShiftPressed: true)
+    #expect(state.selectedTorrentIDs == [id10, id20])
 
     // Command-click toggles item 40 on and item 10 off
-    state.handleTorrentSelectionClick(torrentID: 40, isCommandPressed: true, isShiftPressed: false)
-    #expect(state.selectedTorrentIDs == [10, 20, 40])
-    state.handleTorrentSelectionClick(torrentID: 10, isCommandPressed: true, isShiftPressed: false)
-    #expect(state.selectedTorrentIDs == [20, 40])
+    state.handleTorrentSelectionClick(
+      torrentID: id40, isCommandPressed: true, isShiftPressed: false)
+    #expect(state.selectedTorrentIDs == [id10, id20, id40])
+    state.handleTorrentSelectionClick(
+      torrentID: id10, isCommandPressed: true, isShiftPressed: false)
+    #expect(state.selectedTorrentIDs == [id20, id40])
 
     // Context menu targets batch when clicking a selected item, single when clicking unselected
-    let torrent20 = try #require(state.torrents.first(where: { $0.id == 20 }))
-    let torrent30 = try #require(state.torrents.first(where: { $0.id == 30 }))
-    #expect(state.contextMenuTargetTorrents(for: torrent20).map(\.id) == [20, 40])
-    #expect(state.contextMenuTargetTorrents(for: torrent30).map(\.id) == [30])
+    let torrent20 = try #require(state.torrents.first(where: { $0.id == id20 }))
+    let torrent30 = try #require(state.torrents.first(where: { $0.id == id30 }))
+    #expect(state.contextMenuTargetTorrents(for: torrent20).map(\.id) == [id20, id40])
+    #expect(state.contextMenuTargetTorrents(for: torrent30).map(\.id) == [id30])
 
     // Switching sidebar filter preserves selectedTorrentIDs while scoping visible selection
     state.sidebarFilter = .tracker("alpha.tracker.example")
-    #expect(state.selectedTorrentIDs == [20, 40])
-    #expect(state.selectedTorrents.map(\.id) == [20])
-    #expect(state.selectedTorrentID == 20)
-    #expect(state.selectedTorrent?.id == 20)
+    #expect(state.selectedTorrentIDs == [id20, id40])
+    #expect(state.selectedTorrents.map(\.id) == [id20])
+    #expect(state.selectedTorrentID == id20)
+    #expect(state.selectedTorrent?.id == id20)
     state.selectAllFilteredTorrents()
-    #expect(state.selectedTorrentIDs == [10, 20])
+    #expect(state.selectedTorrentIDs == [id10, id20])
 
     // Search query narrows visible selection without destroying underlying selection
     state.searchQuery = "Movie"
-    #expect(state.selectedTorrentIDs == [10, 20])
-    #expect(state.selectedTorrents.map(\.id) == [10])
-    #expect(state.selectedTorrentID == 10)
+    #expect(state.selectedTorrentIDs == [id10, id20])
+    #expect(state.selectedTorrents.map(\.id) == [id10])
+    #expect(state.selectedTorrentID == id10)
     state.searchQuery = ""
-    #expect(state.selectedTorrents.map(\.id).sorted() == [10, 20])
+    #expect(state.selectedTorrents.map(\.id).sorted() == [id10, id20])
 
     state.clearSelection()
     #expect(state.selectedTorrentIDs.isEmpty)
@@ -477,9 +492,15 @@ struct AppStateGroupingAndBatchTests {
     await state.refresh(forceSessionFetch: true)
     transport.resetCalls()
 
-    let torrent10 = try #require(state.torrents.first(where: { $0.id == 10 }))
-    let torrent20 = try #require(state.torrents.first(where: { $0.id == 20 }))
-    let torrent30 = try #require(state.torrents.first(where: { $0.id == 30 }))
+    let torrent10 = try #require(
+      state.torrents.first(where: { $0.id == TorrentID.fallback(transmissionID: 10) })
+    )
+    let torrent20 = try #require(
+      state.torrents.first(where: { $0.id == TorrentID.fallback(transmissionID: 20) })
+    )
+    let torrent30 = try #require(
+      state.torrents.first(where: { $0.id == TorrentID.fallback(transmissionID: 30) })
+    )
 
     // Membership check across [10 (Movies, 4K), 20 (TV, Cross-Seed), 30 (movies, Music)]
     #expect(state.labelMembership("Movies", in: [torrent10, torrent30]) == .all)
@@ -539,10 +560,15 @@ struct AppStateGroupingAndBatchTests {
     await state.refresh(forceSessionFetch: true)
     transport.resetCalls()
 
-    let t10 = try #require(state.torrents.first(where: { $0.id == 10 }))  // running, H&R protected
-    let t20 = try #require(state.torrents.first(where: { $0.id == 20 }))  // running, H&R cleared
-    let t30 = try #require(state.torrents.first(where: { $0.id == 30 }))  // paused
-    let t40 = try #require(state.torrents.first(where: { $0.id == 40 }))  // paused
+    let id10 = TorrentID.fallback(transmissionID: 10)
+    let id20 = TorrentID.fallback(transmissionID: 20)
+    let id30 = TorrentID.fallback(transmissionID: 30)
+    let id40 = TorrentID.fallback(transmissionID: 40)
+    // t10: running + H&R protected; t20: running + H&R cleared; t30/t40: paused.
+    let t10 = try #require(state.torrents.first(where: { $0.id == id10 }))
+    let t20 = try #require(state.torrents.first(where: { $0.id == id20 }))
+    let t30 = try #require(state.torrents.first(where: { $0.id == id30 }))
+    let t40 = try #require(state.torrents.first(where: { $0.id == id40 }))
 
     // Batch resume on mixed selection sends only paused IDs
     await state.startTorrents([t10, t30, t40])
@@ -554,8 +580,8 @@ struct AppStateGroupingAndBatchTests {
     state.hitAndRunPolicy.confirmBeforePausingProtected = true
     await state.pauseTorrents([t10, t20, t30])
     let pendingPause = try #require(state.pendingPauseConfirmation)
-    #expect(pendingPause == .batch(torrentIDs: [10, 20]))
-    #expect(state.resolvePauseConfirmation(pendingPause).protectedTargets.map(\.id) == [10])
+    #expect(pendingPause == .batch(torrentIDs: [id10, id20]))
+    #expect(state.resolvePauseConfirmation(pendingPause).protectedTargets.map(\.id) == [id10])
     #expect(transport.calls.filter { $0.method == "torrent-stop" }.isEmpty)
 
     // Pausing non-protected subset stops only t20
@@ -587,19 +613,19 @@ struct AppStateGroupingAndBatchTests {
     state.confirmBeforeDelete = false
     state.requestRemoveTorrents([t10, t20])
     let pendingRemoval = try #require(state.pendingRemoval)
-    #expect(pendingRemoval.torrentIDs == [10, 20])
-    #expect(state.liveTorrents(for: pendingRemoval).map(\.id) == [10, 20])
+    #expect(pendingRemoval.torrentIDs == [id10, id20])
+    #expect(state.liveTorrents(for: pendingRemoval).map(\.id) == [id10, id20])
     #expect(pendingRemoval.isBatch == true)
     state.pendingRemoval = nil
 
     // Direct batch removal sends delete-local-data and clears removed IDs from selection
-    state.selectedTorrentIDs = [10, 20, 30]
+    state.selectedTorrentIDs = [id10, id20, id30]
     transport.resetCalls()
     await state.removeTorrents([t10, t20], deleteLocalData: true)
     let removeCall = try #require(transport.calls.first(where: { $0.method == "torrent-remove" }))
     #expect(removeCall.arguments["ids"] as? [Int] == [10, 20])
     #expect(removeCall.arguments["delete-local-data"] as? Bool == true)
-    #expect(state.selectedTorrentIDs == [30])
+    #expect(state.selectedTorrentIDs == [id30])
   }
 
   @Test("RPC v16 torrent-add omits labels and applies them via follow-up torrent-set")
@@ -633,7 +659,8 @@ struct AppStateGroupingAndBatchTests {
       paused: false,
       labels: ["Movies", "4K"]
     )
-    #expect(added.id == 99)
+    #expect(added.id == TorrentID("feedface"))
+    #expect(added.transmissionID == 99)
     let addCall = try #require(transport.calls.first(where: { $0.method == "torrent-add" }))
     #expect(addCall.arguments["labels"] == nil)
     let setCall = try #require(transport.calls.first(where: { $0.method == "torrent-set" }))
@@ -685,7 +712,9 @@ struct AppStateGroupingAndBatchTests {
     #expect(!state.supportsLabels)
     #expect(!state.supportsLabelsOnAdd)
 
-    let t10 = try #require(state.torrents.first(where: { $0.id == 10 }))
+    let t10 = try #require(
+      state.torrents.first(where: { $0.id == TorrentID.fallback(transmissionID: 10) })
+    )
     transport.resetCalls()
 
     await state.addLabels(["Archive"], to: [t10])
@@ -733,11 +762,13 @@ struct AppStateGroupingAndBatchTests {
     await state.refresh(forceSessionFetch: true)
 
     // Under Active filter, torrents 10 and 20 have rateUpload > 0
+    let id10 = TorrentID.fallback(transmissionID: 10)
+    let id20 = TorrentID.fallback(transmissionID: 20)
     state.sidebarFilter = .status(.active)
-    #expect(state.filteredTorrents.map(\.id) == [10, 20])
+    #expect(state.filteredTorrents.map(\.id) == [id10, id20])
     state.selectAllFilteredTorrents()
-    #expect(state.selectedTorrentIDs == [10, 20])
-    #expect(state.selectedTorrents.map(\.id) == [10, 20])
+    #expect(state.selectedTorrentIDs == [id10, id20])
+    #expect(state.selectedTorrents.map(\.id) == [id10, id20])
 
     // Live poll reports 0 B/s for all torrents (they still exist in daemon)
     let idleJSON = Self.sampleTorrentsJSON
@@ -747,14 +778,14 @@ struct AppStateGroupingAndBatchTests {
     await state.refresh(forceSessionFetch: false)
 
     #expect(state.filteredTorrents.isEmpty)
-    #expect(state.selectedTorrentIDs == [10, 20])
+    #expect(state.selectedTorrentIDs == [id10, id20])
     #expect(state.selectedTorrents.isEmpty)
 
     // Live poll resumes activity -> selection is immediately visible again
     transport.setTorrentsJSON(Self.sampleTorrentsJSON)
     await state.refresh(forceSessionFetch: false)
-    #expect(state.selectedTorrentIDs == [10, 20])
-    #expect(state.selectedTorrents.map(\.id) == [10, 20])
+    #expect(state.selectedTorrentIDs == [id10, id20])
+    #expect(state.selectedTorrents.map(\.id) == [id10, id20])
 
     // When a torrent is actually removed from the daemon, its ID IS pruned
     let only20JSON = """
@@ -781,7 +812,7 @@ struct AppStateGroupingAndBatchTests {
       """
     transport.setTorrentsJSON(only20JSON)
     await state.refresh(forceSessionFetch: false)
-    #expect(state.selectedTorrentIDs == [20])
-    #expect(state.selectedTorrent?.id == 20)
+    #expect(state.selectedTorrentIDs == [id20])
+    #expect(state.selectedTorrent?.id == id20)
   }
 }

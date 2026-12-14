@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -76,7 +77,8 @@ private func makeTestTorrent(
   trackers: [TrackerStat] = []
 ) -> Torrent {
   Torrent(
-    id: id,
+    id: TorrentID.fallback(transmissionID: id),
+    transmissionID: id,
     name: name,
     status: status,
     percentDone: percentDone,
@@ -209,7 +211,7 @@ struct TrackerManagementAndCrossSeedTests {
     let client = TransmissionRPCClient(profile: makeTestProfile(), transport: transport)
 
     try await client.setTorrentTrackers(
-      ids: [7],
+      ids: [.fallback(transmissionID: 7)],
       update: TorrentTrackerUpdate(
         trackerAdd: [
           "https://tracker-a.example.org/announce?passkey=abc",
@@ -270,8 +272,9 @@ struct TrackerManagementAndCrossSeedTests {
     #expect(serialized == expectedSerialized)
 
     try await client.setTorrentTrackers(
-      ids: [10], update: TorrentTrackerUpdate(trackerList: serialized))
-    try await client.setTorrentTrackers(ids: [10], update: TorrentTrackerUpdate(trackerList: ""))
+      ids: [.fallback(transmissionID: 10)], update: TorrentTrackerUpdate(trackerList: serialized))
+    try await client.setTorrentTrackers(
+      ids: [.fallback(transmissionID: 10)], update: TorrentTrackerUpdate(trackerList: ""))
 
     let calls = transport.calls
     #expect(calls.count == 2)
@@ -282,21 +285,21 @@ struct TrackerManagementAndCrossSeedTests {
   @Test("Tracker update validation rejects invalid inputs without leaking passkeys")
   func testTrackerValidationRejectsUnsafeAndInvalidInputs() async {
     let secret = "superSecretPasskey9876543210"
-    let invalidCases: [([Int], TorrentTrackerUpdate)] = [
+    let invalidCases: [([TorrentID], TorrentTrackerUpdate)] = [
       ([], TorrentTrackerUpdate(trackerAdd: ["https://ok.example.org/announce"])),
       (
-        [1],
+        [.fallback(transmissionID: 1)],
         TorrentTrackerUpdate(
           trackerAdd: ["https://ok.example.org/announce"],
           trackerList: "https://ok.example.org/announce"
         )
       ),
-      ([1], TorrentTrackerUpdate(trackerRemove: [-1])),
-      ([1], TorrentTrackerUpdate(trackerRemove: [])),
-      ([1], TorrentTrackerUpdate(trackerAdd: [])),
-      ([1], TorrentTrackerUpdate(trackerReplace: [])),
+      ([.fallback(transmissionID: 1)], TorrentTrackerUpdate(trackerRemove: [-1])),
+      ([.fallback(transmissionID: 1)], TorrentTrackerUpdate(trackerRemove: [])),
+      ([.fallback(transmissionID: 1)], TorrentTrackerUpdate(trackerAdd: [])),
+      ([.fallback(transmissionID: 1)], TorrentTrackerUpdate(trackerReplace: [])),
       (
-        [1],
+        [.fallback(transmissionID: 1)],
         TorrentTrackerUpdate(
           trackerReplace: [
             TorrentTrackerReplacement(
@@ -304,16 +307,25 @@ struct TrackerManagementAndCrossSeedTests {
           ]
         )
       ),
-      ([1], TorrentTrackerUpdate(trackerAdd: ["javascript:alert('\(secret)')"])),
-      ([1], TorrentTrackerUpdate(trackerAdd: ["file:///tmp/passkey=\(secret)"])),
       (
-        [1],
+        [.fallback(transmissionID: 1)],
+        TorrentTrackerUpdate(trackerAdd: ["javascript:alert('\(secret)')"])
+      ),
+      (
+        [.fallback(transmissionID: 1)],
+        TorrentTrackerUpdate(trackerAdd: ["file:///tmp/passkey=\(secret)"])
+      ),
+      (
+        [.fallback(transmissionID: 1)],
         TorrentTrackerUpdate(trackerAdd: ["https://ok.example.org/announce?passkey=\(secret) extra"]
         )
       ),
-      ([1], TorrentTrackerUpdate(trackerAdd: ["https:///announce?passkey=\(secret)"])),
       (
-        [1],
+        [.fallback(transmissionID: 1)],
+        TorrentTrackerUpdate(trackerAdd: ["https:///announce?passkey=\(secret)"])
+      ),
+      (
+        [.fallback(transmissionID: 1)],
         TorrentTrackerUpdate(trackerList: "ftp://tracker.example.org/announce?passkey=\(secret)")
       ),
     ]
@@ -352,8 +364,9 @@ struct TrackerManagementAndCrossSeedTests {
         TorrentTrackerReplacement(id: 0, announce: "https://new.example.org/announce")
       ]
     )
+    let id4 = TorrentID.fallback(transmissionID: 4)
     try await client.updateTorrentTrackers(
-      ids: [4],
+      ids: [id4],
       trackerList: "https://new.example.org/announce",
       fallbackUpdate: fallback,
       preferTrackerList: true
@@ -370,7 +383,7 @@ struct TrackerManagementAndCrossSeedTests {
     let mixedInvalidTrackerList =
       "ftp://legacy-untouched.example.org/announce\n\nhttps://new.example.org/announce"
     try await client.updateTorrentTrackers(
-      ids: [4],
+      ids: [id4],
       trackerList: mixedInvalidTrackerList,
       fallbackUpdate: fallback,
       preferTrackerList: true
@@ -384,7 +397,7 @@ struct TrackerManagementAndCrossSeedTests {
     }
     await #expect(throws: TransmissionRPCError.unauthorized) {
       try await client.updateTorrentTrackers(
-        ids: [4],
+        ids: [id4],
         trackerList: "https://new.example.org/announce",
         fallbackUpdate: fallback,
         preferTrackerList: true
@@ -398,7 +411,7 @@ struct TrackerManagementAndCrossSeedTests {
     }
     do {
       try await client.updateTorrentTrackers(
-        ids: [4],
+        ids: [id4],
         trackerList: "https://new.example.org/announce",
         fallbackUpdate: fallback,
         preferTrackerList: true
@@ -673,7 +686,9 @@ struct TrackerManagementAndCrossSeedTests {
     #expect(appState.supportsTrackerList)
     #expect(appState.torrents.count == 2)
 
-    let firstTorrent = try #require(appState.torrents.first(where: { $0.id == 1 }))
+    let firstTorrent = try #require(
+      appState.torrents.first(where: { $0.id == TorrentID("deadbeef1") })
+    )
     try await appState.addTracker(
       announce: "https://backup.example.org/announce?passkey=\(addedSecret)",
       to: firstTorrent
@@ -776,10 +791,12 @@ struct TrackerManagementAndCrossSeedTests {
     #expect(appState.trackerEditorRequest == nil)
 
     // Batch sheet cleared on server switch
-    let secondTorrent = try #require(appState.torrents.first(where: { $0.id == 2 }))
+    let secondTorrent = try #require(
+      appState.torrents.first(where: { $0.id == TorrentID("deadbeef2") })
+    )
     appState.openBatchTrackerReplaceSheet(for: [secondTorrent])
     #expect(appState.isBatchTrackerReplaceSheetPresented)
-    #expect(appState.batchTrackerReplaceTargetIDs == [2])
+    #expect(appState.batchTrackerReplaceTargetIDs == [TorrentID("deadbeef2")])
 
     appState.selectProfile(profileB.id)
     #expect(!appState.isBatchTrackerReplaceSheetPresented)
@@ -861,11 +878,11 @@ struct TrackerManagementAndCrossSeedTests {
 
     // Deduplicated by normalized downloadDir: SeedSame, SeedOther, Incomplete
     #expect(candidates.count == 3)
-    #expect(candidates[0].torrentID == 5)
+    #expect(candidates[0].torrentID == .fallback(transmissionID: 5))
     #expect(candidates[0].isCompleted)
     #expect(candidates[0].isDifferentTracker)
-    #expect(candidates[1].torrentID == 6)
-    #expect(candidates[2].torrentID == 3)
+    #expect(candidates[1].torrentID == .fallback(transmissionID: 6))
+    #expect(candidates[2].torrentID == .fallback(transmissionID: 3))
     #expect(!candidates[2].isCompleted)
 
     // Zero-size metadata never matches
@@ -1054,23 +1071,26 @@ struct TrackerManagementAndCrossSeedTests {
 
   @Test("BatchTrackerReplacePlanner groups identical trackerLists deterministically")
   func testGroupedPlansByTrackerList() {
+    let id1 = TorrentID("t1")
+    let id2 = TorrentID("t2")
+    let id3 = TorrentID("t3")
     let plans = [
       BatchTrackerReplacePreview.TorrentPlan(
-        torrentID: 1,
+        torrentID: id1,
         torrentName: "One",
         replacements: [TorrentTrackerReplacement(id: 0, announce: "https://a/announce")],
         trackerList: "https://a/announce",
         invalidEntryCount: 0
       ),
       BatchTrackerReplacePreview.TorrentPlan(
-        torrentID: 2,
+        torrentID: id2,
         torrentName: "Two",
         replacements: [TorrentTrackerReplacement(id: 0, announce: "https://b/announce")],
         trackerList: "https://b/announce",
         invalidEntryCount: 0
       ),
       BatchTrackerReplacePreview.TorrentPlan(
-        torrentID: 3,
+        torrentID: id3,
         torrentName: "Three",
         replacements: [TorrentTrackerReplacement(id: 0, announce: "https://a/announce")],
         trackerList: "https://a/announce",
@@ -1081,9 +1101,9 @@ struct TrackerManagementAndCrossSeedTests {
     let groups = BatchTrackerReplacePlanner.groupedPlansByTrackerList(plans)
     #expect(groups.count == 2)
     #expect(groups[0].trackerList == "https://a/announce")
-    #expect(groups[0].plans.map(\.torrentID) == [1, 3])
+    #expect(groups[0].plans.map(\.torrentID) == [id1, id3])
     #expect(groups[1].trackerList == "https://b/announce")
-    #expect(groups[1].plans.map(\.torrentID) == [2])
+    #expect(groups[1].plans.map(\.torrentID) == [id2])
   }
 
   @Test("AppState batches identical trackerList RPCs and falls back cleanly on errors")
@@ -1214,7 +1234,9 @@ struct TrackerManagementAndCrossSeedTests {
       }
     }
     let sharedOnlyPreview = BatchTrackerReplacePlanner.preview(
-      torrents: appState.torrents.filter { $0.id == 1 || $0.id == 3 },
+      torrents: appState.torrents.filter {
+        $0.id == TorrentID("deadbeef1") || $0.id == TorrentID("deadbeef3")
+      },
       find: "passkey=\(oldSecret)",
       replace: "passkey=\(newSecret)"
     )

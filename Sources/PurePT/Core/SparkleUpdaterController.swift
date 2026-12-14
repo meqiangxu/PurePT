@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 
 #if canImport(Sparkle)
   import Sparkle

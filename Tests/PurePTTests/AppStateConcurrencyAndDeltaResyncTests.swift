@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -422,8 +423,11 @@ private func makeTorrentModel(
   error: Int = 0,
   errorString: String = ""
 ) -> Torrent {
-  Torrent(
-    id: id,
+  let canonicalID =
+    hashString.isEmpty ? TorrentID.fallback(transmissionID: id) : TorrentID(hashString)
+  return Torrent(
+    id: canonicalID,
+    transmissionID: id,
     name: name,
     status: status,
     percentDone: leftUntilDone == 0 ? 1.0 : 0.5,
@@ -541,13 +545,13 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     )
 
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
-    state.selectSingleTorrent(1)
+    state.selectSingleTorrent(TorrentID("hash-old"))
     await state.refreshSelectedTorrentInspectorDetails(forcePiecesFetch: true)
     #expect(!state.selectedTorrentFiles.isEmpty)
     #expect(!state.selectedTorrentPeers.isEmpty)
     #expect(state.selectedTorrentPieceMap != nil)
 
-    if let torrent = state.torrent(withID: 1) {
+    if let torrent = state.torrent(withID: TorrentID("hash-old")) {
       state.pendingRemoval = PendingRemovalRequest(torrentIDs: [torrent.id])
       state.pendingPauseConfirmation = .single(torrentID: torrent.id)
       state.openLabelEditor(for: [torrent])
@@ -623,7 +627,9 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     state.ptSafeModeEnabled = false
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
 
-    guard let item1 = state.torrent(withID: 1), let item2 = state.torrent(withID: 2) else {
+    guard let item1 = state.torrent(withID: TorrentID("h1")),
+      let item2 = state.torrent(withID: TorrentID("h2"))
+    else {
       Issue.record("Missing initial torrents")
       return
     }
@@ -779,8 +785,8 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     #expect(calls.contains { $0.method == "session-get" })
     #expect(calls.contains { $0.method == "session-set" })
     #expect(state.isPTSafe == true)
-    #expect(state.torrents.first(where: { $0.id == 1 })?.name == "Beta")
-    #expect(state.torrents.first(where: { $0.id == 2 })?.name == "Alpha")
+    #expect(state.torrents.first(where: { $0.id == TorrentID("hash-beta") })?.name == "Beta")
+    #expect(state.torrents.first(where: { $0.id == TorrentID("hash-alpha") })?.name == "Alpha")
 
     // Pre-refresh rotation (e.g. from updateGlobalBandwidth before next poll) also skips delta
     // immediately on the next refresh().
@@ -864,7 +870,9 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     transport.resetCalls()
     await state.refresh(forceSessionFetch: false)
     #expect(transport.recordedCalls.contains { $0.method == "torrent-get" && $0.idsString == nil })
-    #expect(state.torrents.first(where: { $0.id == 1 })?.hashString == "hash-alpha")
+    #expect(
+      state.torrents.first(where: { $0.id == TorrentID("hash-alpha") })?.hashString == "hash-alpha"
+    )
   }
 
   @Test("TorrentDeltaMerger flags same-ID different-hash and duplicate-hash ID shifts")
@@ -894,7 +902,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let result3 = TorrentDeltaMerger.mergeWithDiff(
       current: [m1, m2],
       updated: [reassignedHash],
-      removedIDs: [1]
+      removedIDs: [TorrentID("hash-a")]
     )
     #expect(!result3.hasIdentityMismatch)
   }
@@ -1002,7 +1010,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     )
 
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
-    #expect(state.torrents.map(\.id) == [1, 2])
+    #expect(state.torrents.map(\.id) == [TorrentID("hash-1"), TorrentID("hash-2")])
 
     // Gate slow full sync R1 returning [1, 2].
     let r1Gate = AsyncGate()
@@ -1018,15 +1026,15 @@ struct AppStateConcurrencyAndDeltaResyncTests {
       $0.torrentsJSON = "[\(t1)]"
       $0.torrentCount = 1
     }
-    if let target2 = state.torrent(withID: 2) {
+    if let target2 = state.torrent(withID: TorrentID("hash-2")) {
       await state.removeTorrents([target2], deleteLocalData: false)
     }
-    #expect(state.torrents.map(\.id) == [1])
+    #expect(state.torrents.map(\.id) == [TorrentID("hash-1")])
 
     // Release slow R1 returning [1, 2] -> must NOT resurrect torrent 2.
     await r1Gate.releaseAll()
     await r1Task.value
-    #expect(state.torrents.map(\.id) == [1])
+    #expect(state.torrents.map(\.id) == [TorrentID("hash-1")])
     #expect(!state.isRefreshing)
 
     // Verify sticky pendingForceFullSync survives when a delta refresh supersedes a full sync.
@@ -1209,7 +1217,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     )
 
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
-    state.selectSingleTorrent(1)
+    state.selectSingleTorrent(TorrentID("hash-original"))
     await state.refreshSelectedTorrentInspectorDetails(forcePiecesFetch: true)
 
     #expect(state.selectedTorrent?.files.count == 1)
@@ -1249,16 +1257,23 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     transport.triggerSessionRotation(for: "127.0.0.1", nextSessionID: "sess-2")
     await state.refresh(forceSessionFetch: false)
 
-    // Old files/peers/pieceMap must NOT graft onto Replacement, and history key updates cleanly.
-    #expect(state.selectedTorrent?.hashString == "hash-replacement")
-    #expect(state.selectedTorrent?.files.isEmpty == true)
-    #expect(state.selectedTorrent?.peers.isEmpty == true)
-    #expect(state.selectedTorrent.flatMap { state.cachedPieceMap(for: $0) } == nil)
-    #expect(state.inspectedTorrentHistoryIdentityKey == "hash:hash-replacement")
+    // Hash-based selection never silently hijacks onto a recycled numeric ID,
+    // and old files/peers/pieceMap must NOT graft onto Replacement.
+    #expect(state.selectedTorrent == nil)
+    #expect(state.selectedTorrentFiles.isEmpty)
+    #expect(state.selectedTorrentPeers.isEmpty)
+    #expect(state.selectedTorrentPieceMap == nil)
+    #expect(state.inspectedTorrentHistoryIdentityKey == nil)
+
+    let replacement = try #require(state.torrent(withID: TorrentID("hash-replacement")))
+    #expect(replacement.files.isEmpty)
+    #expect(replacement.peers.isEmpty)
+    #expect(state.cachedPieceMap(for: replacement) == nil)
 
     await detailGate.releaseAll()
     await staleInspectorTask.value
-    #expect(state.selectedTorrent?.files.isEmpty == true)
+    #expect(state.selectedTorrent == nil)
+    #expect(state.torrent(withID: TorrentID("hash-replacement"))?.files.isEmpty == true)
 
     // Disconnect -> global speeds must immediately read 0 even though torrents retain last rates.
     transport.setSimulatedError(URLError(.cannotConnectToHost), forKey: "torrent-get")
@@ -1302,7 +1317,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     )
 
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
-    guard let item1 = state.torrent(withID: 1) else {
+    guard let item1 = state.torrent(withID: TorrentID("hash-a")) else {
       Issue.record("Missing torrent 1")
       return
     }

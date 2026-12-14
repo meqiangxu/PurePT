@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -334,7 +335,8 @@ private func makeSampleTorrent(
     hasAnnounced: true
   )
   return Torrent(
-    id: id,
+    id: TorrentID("t\(id)"),
+    transmissionID: id,
     name: name,
     status: status,
     percentDone: status == .download ? 0.5 : 1.0,
@@ -375,7 +377,7 @@ struct Wave1PerformanceAndOptimisticUXTests {
     let identical = TorrentDeltaMerger.mergeWithDiff(
       current: [t1, t2],
       updated: [t1],
-      removedIDs: [999]
+      removedIDs: [TorrentID("t999")]
     )
     #expect(!identical.didChange)
     #expect(identical.torrents == [t1, t2])
@@ -384,12 +386,12 @@ struct Wave1PerformanceAndOptimisticUXTests {
     let modified = TorrentDeltaMerger.mergeWithDiff(
       current: [t1, t2],
       updated: [t1Modified],
-      removedIDs: [2]
+      removedIDs: [TorrentID("t2")]
     )
     #expect(modified.didChange)
     #expect(modified.torrents == [t1Modified])
     #expect(modified.changedTorrents == [t1Modified])
-    #expect(modified.actuallyRemovedIDs == [2])
+    #expect(modified.actuallyRemovedIDs == [TorrentID("t2")])
   }
 
   @Test(
@@ -537,8 +539,10 @@ struct Wave1PerformanceAndOptimisticUXTests {
     transport.setDeltaResponse(torrentsJSON: deltaJSON, removedIDs: [])
     transport.setTorrentCount(2)
     await state.refresh(forceSessionFetch: false)
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
     #expect(state.protectedTorrentCount == 1)
-    if let t1 = state.torrent(withID: 1), let t2 = state.torrent(withID: 2) {
+    if let t1 = state.torrent(withID: id1), let t2 = state.torrent(withID: id2) {
       #expect(!state.hitAndRunEvaluation(for: t1).isProtected)
       #expect(state.hitAndRunEvaluation(for: t2).isProtected)
     } else {
@@ -550,7 +554,7 @@ struct Wave1PerformanceAndOptimisticUXTests {
     transport.setTorrentCount(1)
     await state.refresh(forceSessionFetch: false)
     #expect(state.protectedTorrentCount == 0)
-    #expect(state.torrent(withID: 2) == nil)
+    #expect(state.torrent(withID: id2) == nil)
   }
 
   @MainActor
@@ -585,23 +589,25 @@ struct Wave1PerformanceAndOptimisticUXTests {
     _ = state.errorCount
     _ = state.activeCount
 
+    let id1 = TorrentID("t1")
+    let id2 = TorrentID("t2")
     #expect(state.filteredTorrentsRecomputeCountForTesting == 1)
     #expect(state.derivedSummaryRecomputeCountForTesting == 1)
-    #expect(state.torrent(withID: 2)?.name == "Beta")
+    #expect(state.torrent(withID: id2)?.name == "Beta")
 
     // Selection changes must NOT invalidate filteredTorrents or derivedSummary.
-    state.selectedTorrentIDs = [1]
+    state.selectedTorrentIDs = [id1]
     _ = state.selectedTorrents
-    state.selectedTorrentIDs = [1, 2]
+    state.selectedTorrentIDs = [id1, id2]
     _ = state.selectedTorrents
     #expect(state.filteredTorrentsRecomputeCountForTesting == 1)
     #expect(state.derivedSummaryRecomputeCountForTesting == 1)
 
     // Changing searchQuery invalidates filteredTorrents while preserving hidden selection IDs.
     state.searchQuery = "Beta"
-    #expect(state.filteredTorrents.map(\.id) == [2])
-    #expect(state.selectedTorrentIDs == [1, 2])
-    #expect(state.selectedTorrents.map(\.id) == [2])
+    #expect(state.filteredTorrents.map(\.id) == [id2])
+    #expect(state.selectedTorrentIDs == [id1, id2])
+    #expect(state.selectedTorrents.map(\.id) == [id2])
     #expect(state.filteredTorrentsRecomputeCountForTesting == 2)
     #expect(state.derivedSummaryRecomputeCountForTesting == 1)
   }
@@ -625,7 +631,7 @@ struct Wave1PerformanceAndOptimisticUXTests {
 
     // Success with missing arguments on EmptyResponse RPC succeeds.
     transport.setCustomRawResponse(method: "torrent-stop", json: #"{"result":"success"}"#)
-    try await client.stopTorrents(ids: [1])
+    try await client.stopTorrents(ids: [.fallback(transmissionID: 1)])
 
     // Success with missing arguments on typed response throws decodingError.
     transport.setCustomRawResponse(method: "session-get", json: #"{"result":"success"}"#)
@@ -676,8 +682,10 @@ struct Wave1PerformanceAndOptimisticUXTests {
       autoStartPolling: false
     )
 
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
-    state.selectedTorrentID = 1
+    state.selectedTorrentID = id1
     transport.resetRequests()
 
     await state.refreshSelectedTorrentInspectorDetails()
@@ -696,7 +704,7 @@ struct Wave1PerformanceAndOptimisticUXTests {
 
     // Magnet torrent with empty files keeps requesting "files".
     transport.setInspectorDetails(filesJSON: "[]", fileStatsJSON: "[]")
-    state.selectedTorrentID = 2
+    state.selectedTorrentID = id2
     transport.resetRequests()
     await state.refreshSelectedTorrentInspectorDetails()
     await state.refreshSelectedTorrentInspectorDetails()
@@ -729,8 +737,9 @@ struct Wave1PerformanceAndOptimisticUXTests {
       autoStartPolling: false
     )
 
+    let id1 = TorrentID.fallback(transmissionID: 1)
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
-    guard let running = state.torrent(withID: 1) else {
+    guard let running = state.torrent(withID: id1) else {
       Issue.record("Missing torrent 1")
       return
     }
@@ -746,10 +755,10 @@ struct Wave1PerformanceAndOptimisticUXTests {
     await transport.waitUntilStarted(method: "torrent-stop")
 
     // Optimistic state is applied immediately before RPC completes.
-    #expect(state.torrent(withID: 1)?.status == .stopped)
-    #expect(state.torrent(withID: 1)?.rateUpload == 0)
-    #expect(state.torrent(withID: 1)?.eta == -1)
-    #expect(state.isActionInFlight(for: 1))
+    #expect(state.torrent(withID: id1)?.status == .stopped)
+    #expect(state.torrent(withID: id1)?.rateUpload == 0)
+    #expect(state.torrent(withID: id1)?.eta == -1)
+    #expect(state.isActionInFlight(for: id1))
 
     // Concurrent duplicate pause call is deduplicated.
     await state.pauseTorrents([running], bypassHitAndRunConfirmation: true)
@@ -757,16 +766,16 @@ struct Wave1PerformanceAndOptimisticUXTests {
 
     // Stale background poll while in flight must NOT overwrite optimistic .stopped status.
     await state.refresh(forceSessionFetch: false)
-    #expect(state.torrent(withID: 1)?.status == .stopped)
+    #expect(state.torrent(withID: id1)?.status == .stopped)
 
     // Release gate -> simulated RPC failure -> clean rollback.
     transport.releaseGate(for: "torrent-stop")
     await firstTask.value
 
-    #expect(!state.isActionInFlight(for: 1))
-    #expect(state.torrent(withID: 1)?.status == .seed)
-    #expect(state.torrent(withID: 1)?.rateUpload == 512)
-    #expect(state.torrent(withID: 1)?.eta == 42)
+    #expect(!state.isActionInFlight(for: id1))
+    #expect(state.torrent(withID: id1)?.status == .seed)
+    #expect(state.torrent(withID: id1)?.rateUpload == 512)
+    #expect(state.torrent(withID: id1)?.eta == 42)
     #expect(state.actionNotice?.style == .error)
   }
 
@@ -794,16 +803,17 @@ struct Wave1PerformanceAndOptimisticUXTests {
     )
     state.hitAndRunPolicy.confirmBeforePausingProtected = true
 
+    let id1 = TorrentID.fallback(transmissionID: 1)
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
-    guard let protected = state.torrent(withID: 1) else {
+    guard let protected = state.torrent(withID: id1) else {
       Issue.record("Missing torrent 1")
       return
     }
 
     await state.pauseTorrents([protected], bypassHitAndRunConfirmation: false)
     #expect(state.pendingPauseConfirmation != nil)
-    #expect(state.torrent(withID: 1)?.status == .seed)
-    #expect(!state.isActionInFlight(for: 1))
+    #expect(state.torrent(withID: id1)?.status == .seed)
+    #expect(!state.isActionInFlight(for: id1))
   }
 
   @MainActor
@@ -848,13 +858,15 @@ struct Wave1PerformanceAndOptimisticUXTests {
       autoStartPolling: false
     )
 
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
-    state.selectedTorrentID = 1
+    state.selectedTorrentID = id1
     await state.refreshSelectedTorrentInspectorDetails()
 
     // Invalid bandwidth update rejects upfront without mutating state or sending RPC.
     transport.resetRequests()
-    if let t1 = state.torrent(withID: 1) {
+    if let t1 = state.torrent(withID: id1) {
       await state.updateTorrentBandwidth(
         for: [t1],
         update: TorrentBandwidthUpdate(uploadLimited: true, uploadLimit: 0)
@@ -864,44 +876,44 @@ struct Wave1PerformanceAndOptimisticUXTests {
     }
 
     // Bandwidth priority optimistic update + error rollback.
-    if let t1 = state.torrent(withID: 1) {
+    if let t1 = state.torrent(withID: id1) {
       transport.enableGate(for: "torrent-set")
       transport.setFailOnceMethods(["torrent-set"])
       let bwTask = Task { @MainActor in
         await state.setBandwidthPriority(.high, for: [t1])
       }
       await transport.waitUntilStarted(method: "torrent-set")
-      #expect(state.torrent(withID: 1)?.bandwidthPriority == .high)
+      #expect(state.torrent(withID: id1)?.bandwidthPriority == .high)
       transport.releaseGate(for: "torrent-set")
       await bwTask.value
-      #expect(state.torrent(withID: 1)?.bandwidthPriority == .normal)
+      #expect(state.torrent(withID: id1)?.bandwidthPriority == .normal)
     }
 
     // Queue reorder optimistic update + error rollback.
     state.sortOption = .queuePosition
     state.sortAscending = true
-    if let t2 = state.torrent(withID: 2) {
+    if let t2 = state.torrent(withID: id2) {
       transport.enableGate(for: "queue-move-top")
       transport.setFailOnceMethods(["queue-move-top"])
       let queueTask = Task { @MainActor in
         await state.moveTorrentsInQueue([t2], action: .moveToTop)
       }
       await transport.waitUntilStarted(method: "queue-move-top")
-      #expect(state.filteredTorrents.map(\.id) == [2, 1])
+      #expect(state.filteredTorrents.map(\.id) == [id2, id1])
       transport.releaseGate(for: "queue-move-top")
       await queueTask.value
-      #expect(state.filteredTorrents.map(\.id) == [1, 2])
+      #expect(state.filteredTorrents.map(\.id) == [id1, id2])
     }
 
     // File wanted per-index rollback without clobbering sibling index 1.
     transport.enableGate(for: "torrent-set")
     let fileTask = Task { @MainActor in
-      await state.setFilesWanted(torrentID: 1, fileIndices: [0], wanted: false)
+      await state.setFilesWanted(torrentID: id1, fileIndices: [0], wanted: false)
     }
     await transport.waitUntilStarted(method: "torrent-set")
     #expect(state.selectedTorrentFileStats[0].wanted == false)
     // Sibling index 1 proceeds independently and succeeds.
-    await state.setFilesWanted(torrentID: 1, fileIndices: [1], wanted: false)
+    await state.setFilesWanted(torrentID: id1, fileIndices: [1], wanted: false)
     #expect(state.selectedTorrentFileStats[1].wanted == false)
     // Fail index 0 when it wakes from the gate.
     transport.setFailOnceMethods(["torrent-set"])
@@ -911,20 +923,20 @@ struct Wave1PerformanceAndOptimisticUXTests {
     #expect(state.selectedTorrentFileStats[1].wanted == false)
 
     // Profile switch mid-flight clears in-flight state and prevents stale rollback.
-    if let t1 = state.torrent(withID: 1) {
+    if let t1 = state.torrent(withID: id1) {
       transport.enableGate(for: "torrent-stop")
       transport.setFailOnceMethods(["torrent-stop"])
       let pauseTask = Task { @MainActor in
         await state.pauseTorrents([t1], bypassHitAndRunConfirmation: true)
       }
       await transport.waitUntilStarted(method: "torrent-stop")
-      #expect(state.isActionInFlight(for: 1))
+      #expect(state.isActionInFlight(for: id1))
       state.selectProfile(p2.id)
-      #expect(!state.isActionInFlight(for: 1))
+      #expect(!state.isActionInFlight(for: id1))
       transport.releaseGate(for: "torrent-stop")
       await pauseTask.value
       #expect(state.selectedProfileID == p2.id)
-      #expect(!state.isActionInFlight(for: 1))
+      #expect(!state.isActionInFlight(for: id1))
     }
   }
 
@@ -959,8 +971,10 @@ struct Wave1PerformanceAndOptimisticUXTests {
       autoStartPolling: false
     )
 
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
-    guard let t1 = state.torrent(withID: 1), let t2 = state.torrent(withID: 2) else {
+    guard let t1 = state.torrent(withID: id1), let t2 = state.torrent(withID: id2) else {
       Issue.record("Missing torrents")
       return
     }
@@ -996,8 +1010,8 @@ struct Wave1PerformanceAndOptimisticUXTests {
       await state.moveTorrentsInQueue([t2], action: .moveToTop)
     }
     await transport.waitUntilStarted(method: "queue-move-top")
-    #expect(state.isActionInFlight(for: 1))
-    #expect(state.isActionInFlight(for: 2))
+    #expect(state.isActionInFlight(for: id1))
+    #expect(state.isActionInFlight(for: id2))
     await state.moveTorrentsInQueue([t1], action: .moveToTop)
     #expect(transport.requests.filter { $0.method == "queue-move-top" }.count == 1)
     transport.releaseGate(for: "queue-move-top")

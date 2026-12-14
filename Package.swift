@@ -5,34 +5,47 @@ let package = Package(
   name: "PurePT",
   defaultLocalization: "en",
   platforms: [
-    .macOS(.v14)
+    .macOS(.v14),
+    .iOS(.v17),
   ],
   products: [
-    .executable(name: "PurePT", targets: ["PurePT"])
+    .library(name: "PurePTCore", targets: ["PurePTCore"]),
+    .executable(name: "PurePT", targets: ["PurePT"]),
   ],
   dependencies: [
     .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1")
   ],
   targets: [
-    .executableTarget(
-      name: "PurePT",
-      dependencies: [
-        .product(name: "Sparkle", package: "Sparkle")
-      ],
-      path: "Sources/PurePT",
+    .target(
+      name: "PurePTCore",
+      dependencies: [],
+      path: "Sources/PurePTCore",
       resources: [
         .copy("Resources/Localizable.xcstrings"),
         .copy("Resources/TrackerErrorDictionary.json"),
       ]
     ),
+    .executableTarget(
+      name: "PurePT",
+      dependencies: [
+        "PurePTCore",
+        .product(name: "Sparkle", package: "Sparkle"),
+      ],
+      path: "Sources/PurePT"
+    ),
+    .testTarget(
+      name: "PurePTCoreTests",
+      dependencies: ["PurePTCore"],
+      path: "Tests/PurePTCoreTests"
+    ),
     .testTarget(
       name: "PurePTTests",
-      dependencies: ["PurePT"],
+      dependencies: ["PurePT", "PurePTCore"],
       path: "Tests/PurePTTests"
     ),
     .testTarget(
       name: "PurePTIntegrationTests",
-      dependencies: ["PurePT"],
+      dependencies: ["PurePT", "PurePTCore"],
       path: "Tests/PurePTIntegrationTests"
     ),
   ]
