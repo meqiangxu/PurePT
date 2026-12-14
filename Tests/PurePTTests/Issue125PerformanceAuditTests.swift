@@ -31,6 +31,9 @@ private final class Issue125MockRPCTransport: RPCTransport, @unchecked Sendable 
   private var torrentAddCount: Int = 0
   private var freeSpaceDelayNanoseconds: UInt64 = 0
   private var freeSpaceBytes: Int64 = 500_000_000_000
+  private var freeSpaceStartedCount: Int = 0
+  private var freeSpaceCompletedCount: Int = 0
+  private var freeSpaceCancelledCount: Int = 0
 
   init(uploadedTotal: Int64 = 1_000, downloadedTotal: Int64 = 500) {
     self.uploadedTotal = uploadedTotal
@@ -55,6 +58,12 @@ private final class Issue125MockRPCTransport: RPCTransport, @unchecked Sendable 
     lock.withLock { (torrentGetCount, torrentAddCount) }
   }
 
+  func freeSpaceCounts() -> (started: Int, completed: Int, cancelled: Int) {
+    lock.withLock {
+      (freeSpaceStartedCount, freeSpaceCompletedCount, freeSpaceCancelledCount)
+    }
+  }
+
   func resetCounts() {
     lock.withLock {
       torrentGetCount = 0
@@ -75,8 +84,17 @@ private final class Issue125MockRPCTransport: RPCTransport, @unchecked Sendable 
       return (uploadedTotal, downloadedTotal, freeSpaceDelayNanoseconds, freeSpaceBytes)
     }
 
-    if method == "free-space", delayNs > 0 {
-      try await Task.sleep(nanoseconds: delayNs)
+    if method == "free-space" {
+      lock.withLock { freeSpaceStartedCount += 1 }
+      if delayNs > 0 {
+        do {
+          try await Task.sleep(nanoseconds: delayNs)
+        } catch {
+          lock.withLock { freeSpaceCancelledCount += 1 }
+          throw error
+        }
+      }
+      lock.withLock { freeSpaceCompletedCount += 1 }
     }
 
     guard let url = request.url,
@@ -710,7 +728,7 @@ struct Issue125PerformanceAuditTests {
     defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
     let transport = Issue125MockRPCTransport()
-    transport.setFreeSpace(bytes: 1_000, delayNanoseconds: 2_000_000_000)
+    transport.setFreeSpace(bytes: 1_000, delayNanoseconds: 30_000_000_000)
 
     let ch = PushChannelConfig(
       id: UUID(),
@@ -719,12 +737,14 @@ struct Issue125PerformanceAuditTests {
       isEnabled: true
     )
     let secretStore = CountingPushSecretStore()
-    let secretJSON = String(
-      data: try JSONEncoder().encode(
-        PushChannelSecrets(webhookURL: "https://example.invalid/hook")
-      ),
-      encoding: .utf8
-    )!
+    let secretJSON = try #require(
+      String(
+        data: try JSONEncoder().encode(
+          PushChannelSecrets(webhookURL: "https://example.invalid/hook")
+        ),
+        encoding: .utf8
+      )
+    )
     try secretStore.saveSecret(secretJSON, forKey: ch.id.uuidString)
     let pushTransport = RecordingPushHTTPTransport(delayNanoseconds: 500_000_000)
     let appState = AppState(
@@ -743,14 +763,14 @@ struct Issue125PerformanceAuditTests {
     pushSettings.triggers.lowDiskSpaceThresholdGB = 10.0
     appState.pushNotificationSettings = pushSettings
 
-    // refresh returns promptly without blocking on slow 2s free-space RPC
-    let start = ContinuousClock.now
+    // refresh returns without blocking on the slow 30s free-space RPC
     await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
-    let elapsed = ContinuousClock.now - start
-    #expect(elapsed < .milliseconds(1_500))
+    #expect(appState.connectionState.isConnected)
+    #expect(transport.freeSpaceCounts().completed == 0)
 
     appState.stopPolling()
     await appState.waitForPendingPushDeliveriesForTesting()
+    #expect(transport.freeSpaceCounts().completed == 0)
     #expect(pushTransport.requestCount == 0)
   }
 
