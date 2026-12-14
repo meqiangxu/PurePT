@@ -72,185 +72,7 @@ struct ContentView: View {
         .inspectorColumnWidth(min: 280, ideal: 330, max: 460)
     }
     .toolbar {
-      ToolbarItemGroup(placement: .primaryAction) {
-        Button {
-          appState.openAddTorrentSheet()
-        } label: {
-          Label("Add Torrent", systemImage: "plus")
-        }
-        .help("Add Torrent or Magnet Link (⌘O)")
-
-        let selected = appState.selectedTorrents
-        if selected.count == 1, let single = selected.first {
-          Button {
-            Task { await appState.toggleStartPause(for: single) }
-          } label: {
-            Label(
-              single.status.isPaused ? L10n.string("Resume") : L10n.string("Pause"),
-              systemImage: single.status.isPaused ? "play.fill" : "pause.fill"
-            )
-          }
-          .help(
-            single.status.isPaused
-              ? L10n.string("Resume Selected (Space)") : L10n.string("Pause Selected (Space)")
-          )
-
-          Button {
-            Task { await appState.reannounceTorrent(single) }
-          } label: {
-            Label("Reannounce", systemImage: "antenna.radiowaves.left.and.right")
-          }
-          .help("Reannounce Selected Torrent to Tracker")
-
-          Button {
-            Task { await appState.verifyTorrent(single) }
-          } label: {
-            Label("Verify", systemImage: "checkmark.seal")
-          }
-          .help("Verify Local Data")
-
-          toolbarLabelsMenu(for: [single])
-
-          Button(role: .destructive) {
-            appState.requestRemoveTorrent(single)
-          } label: {
-            Label("Remove", systemImage: "trash")
-          }
-          .help("Remove Selected Torrent")
-        } else if selected.count > 1 {
-          let hasPaused = selected.contains { $0.status.isPaused }
-          let hasRunning = selected.contains { !$0.status.isPaused }
-
-          if hasPaused {
-            Button {
-              Task { await appState.startTorrents(selected) }
-            } label: {
-              Label("Resume", systemImage: "play.fill")
-            }
-            .help("Resume Selected Torrents")
-          }
-
-          if hasRunning {
-            Button {
-              Task { await appState.pauseTorrents(selected) }
-            } label: {
-              Label("Pause", systemImage: "pause.fill")
-            }
-            .help("Pause Selected Torrents")
-          }
-
-          Button {
-            Task { await appState.reannounceTorrents(selected) }
-          } label: {
-            Label("Reannounce", systemImage: "antenna.radiowaves.left.and.right")
-          }
-          .help(L10n.format("Reannounce %lld Selected Torrents", selected.count))
-
-          Button {
-            Task { await appState.verifyTorrents(selected) }
-          } label: {
-            Label("Verify", systemImage: "checkmark.seal")
-          }
-          .help(L10n.format("Verify Local Data for %lld Torrents", selected.count))
-
-          toolbarLabelsMenu(for: selected)
-
-          Button(role: .destructive) {
-            appState.requestRemoveTorrents(selected)
-          } label: {
-            Label("Remove", systemImage: "trash")
-          }
-          .help(L10n.format("Remove %lld Selected Torrents", selected.count))
-        }
-
-        if let availableUpdate = appState.visibleAvailableUpdate {
-          Button {
-            appState.presentAvailableUpdateSheet()
-          } label: {
-            HStack(spacing: 5) {
-              Image(systemName: "arrow.down.circle.fill")
-              Text("Update Available")
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-              Capsule()
-                .fill(Color.accentColor.opacity(0.14))
-            )
-            .overlay(
-              Capsule()
-                .strokeBorder(Color.accentColor.opacity(0.3), lineWidth: 1)
-            )
-          }
-          .buttonStyle(.plain)
-          .help(
-            L10n.format(
-              "PurePT %@ is available. Click to view release notes or download.",
-              availableUpdate.latestVersion.description
-            )
-          )
-          .accessibilityLabel(
-            L10n.format(
-              "Update Available: PurePT %@",
-              availableUpdate.latestVersion.description
-            )
-          )
-        }
-
-        Picker("View Mode", selection: $state.torrentViewMode) {
-          ForEach(TorrentViewMode.allCases) { mode in
-            Label(mode.shortLabel, systemImage: mode.symbolName)
-              .tag(mode)
-          }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .help("Switch between Cards (⌘1) and Compact Table (⌘2) views")
-        .accessibilityLabel("View Mode")
-        .accessibilityValue(appState.torrentViewMode.label)
-
-        Button {
-          appState.refreshNow()
-        } label: {
-          Label("Refresh", systemImage: "arrow.clockwise")
-        }
-        .help("Refresh Now (⌘R)")
-
-        Button {
-          openWindow(id: "statistics")
-        } label: {
-          Label("Statistics", systemImage: "chart.bar.xaxis")
-        }
-        .help("Seeding Statistics (⌘⇧S)")
-
-        Button {
-          appState.openDiskReclaimerSheet()
-        } label: {
-          Label("Disk Reclaimer", systemImage: "externaldrive.badge.minus")
-        }
-        .help("Disk Reclaimer")
-        .disabled(
-          appState.isAnyModalSheetPresented
-            || (!appState.connectionState.isConnected && appState.torrents.isEmpty)
-        )
-
-        Button {
-          appState.openRSSManagerSheet()
-        } label: {
-          Label("RSS Watcher", systemImage: "dot.radiowaves.up.forward")
-        }
-        .help("RSS Watcher")
-        .disabled(appState.isAnyModalSheetPresented)
-
-        Button {
-          appState.isInspectorPresented.toggle()
-        } label: {
-          Label("Inspector", systemImage: "sidebar.right")
-        }
-        .help("Toggle Inspector (⌘I)")
-      }
+      MainWindowToolbar()
     }
     .overlay {
       if isDropTargeted {
@@ -523,58 +345,6 @@ struct ContentView: View {
       }
     }
     .frame(minWidth: 820, minHeight: 520)
-  }
-
-  private func toolbarLabelsMenu(for targets: [Torrent]) -> some View {
-    let availableLabels = TorrentLabelUtility.normalizeList(
-      appState.knownLabels + targets.flatMap(\.labels)
-    )
-    .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-    let hasAnyLabels = targets.contains { !$0.labels.isEmpty }
-
-    return Menu {
-      ForEach(availableLabels, id: \.self) { label in
-        let membership = appState.labelMembership(label, in: targets)
-        Button {
-          Task { await appState.toggleLabel(label, for: targets) }
-        } label: {
-          switch membership {
-          case .all:
-            Label(label, systemImage: "checkmark")
-          case .partial:
-            Label(label, systemImage: "minus")
-          case .none:
-            Text(label)
-          }
-        }
-      }
-
-      if !availableLabels.isEmpty {
-        Divider()
-      }
-
-      Button {
-        appState.openLabelEditor(for: targets)
-      } label: {
-        Label("Assign / Edit Labels...", systemImage: "tag.fill")
-      }
-
-      if hasAnyLabels {
-        Button(role: .destructive) {
-          Task { await appState.clearLabels(for: targets) }
-        } label: {
-          Label("Clear All Labels", systemImage: "xmark.circle")
-        }
-      }
-    } label: {
-      Label("Labels", systemImage: "tag")
-    }
-    .disabled(!appState.supportsLabels)
-    .help(
-      appState.supportsLabels
-        ? L10n.string("Assign Labels")
-        : L10n.string("Torrent labels require Transmission 3.0+ (RPC v16+)")
-    )
   }
 
   private func installKeyboardMonitor() {
@@ -1046,5 +816,268 @@ private struct PauseHitAndRunConfirmationSheet: View {
     case .all:
       return L10n.string("Pause All Anyway")
     }
+  }
+}
+
+private struct MainWindowToolbar: ToolbarContent {
+  @Environment(AppState.self) private var appState
+  @Environment(\.openWindow) private var openWindow
+
+  var body: some ToolbarContent {
+    @Bindable var state = appState
+
+    ToolbarItem(placement: .primaryAction) {
+      Button {
+        appState.openAddTorrentSheet()
+      } label: {
+        Label("Add Torrent", systemImage: "plus")
+      }
+      .help("Add Torrent or Magnet Link (⌘O)")
+    }
+
+    SelectionToolbarContent()
+
+    ToolbarItemGroup(placement: .primaryAction) {
+      if let availableUpdate = appState.visibleAvailableUpdate {
+        Button {
+          appState.presentAvailableUpdateSheet()
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: "arrow.down.circle.fill")
+            Text("Update Available")
+          }
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(Color.accentColor)
+          .padding(.horizontal, 9)
+          .padding(.vertical, 4)
+          .background(
+            Capsule()
+              .fill(Color.accentColor.opacity(0.14))
+          )
+          .overlay(
+            Capsule()
+              .strokeBorder(Color.accentColor.opacity(0.3), lineWidth: 1)
+          )
+        }
+        .buttonStyle(.plain)
+        .help(
+          L10n.format(
+            "PurePT %@ is available. Click to view release notes or download.",
+            availableUpdate.latestVersion.description
+          )
+        )
+        .accessibilityLabel(
+          L10n.format(
+            "Update Available: PurePT %@",
+            availableUpdate.latestVersion.description
+          )
+        )
+      }
+
+      Picker("View Mode", selection: $state.torrentViewMode) {
+        ForEach(TorrentViewMode.allCases) { mode in
+          Label(mode.shortLabel, systemImage: mode.symbolName)
+            .tag(mode)
+        }
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .help("Switch between Cards (⌘1) and Compact Table (⌘2) views")
+      .accessibilityLabel("View Mode")
+      .accessibilityValue(appState.torrentViewMode.label)
+
+      Button {
+        appState.refreshNow()
+      } label: {
+        Label("Refresh", systemImage: "arrow.clockwise")
+      }
+      .help("Refresh Now (⌘R)")
+
+      Button {
+        openWindow(id: "statistics")
+      } label: {
+        Label("Statistics", systemImage: "chart.bar.xaxis")
+      }
+      .help("Seeding Statistics (⌘⇧S)")
+
+      DiskReclaimerToolbarButton()
+
+      Button {
+        appState.openRSSManagerSheet()
+      } label: {
+        Label("RSS Watcher", systemImage: "dot.radiowaves.up.forward")
+      }
+      .help("RSS Watcher")
+      .disabled(appState.isAnyModalSheetPresented)
+
+      Button {
+        appState.isInspectorPresented.toggle()
+      } label: {
+        Label("Inspector", systemImage: "sidebar.right")
+      }
+      .help("Toggle Inspector (⌘I)")
+    }
+  }
+}
+
+private struct SelectionToolbarContent: ToolbarContent {
+  @Environment(AppState.self) private var appState
+
+  var body: some ToolbarContent {
+    let selected = appState.selectedTorrents
+    if !selected.isEmpty {
+      ToolbarItemGroup(placement: .primaryAction) {
+        if selected.count == 1, let single = selected.first {
+          Button {
+            Task { await appState.toggleStartPause(for: single) }
+          } label: {
+            Label(
+              single.status.isPaused ? L10n.string("Resume") : L10n.string("Pause"),
+              systemImage: single.status.isPaused ? "play.fill" : "pause.fill"
+            )
+          }
+          .help(
+            single.status.isPaused
+              ? L10n.string("Resume Selected (Space)") : L10n.string("Pause Selected (Space)")
+          )
+
+          Button {
+            Task { await appState.reannounceTorrent(single) }
+          } label: {
+            Label("Reannounce", systemImage: "antenna.radiowaves.left.and.right")
+          }
+          .help("Reannounce Selected Torrent to Tracker")
+
+          Button {
+            Task { await appState.verifyTorrent(single) }
+          } label: {
+            Label("Verify", systemImage: "checkmark.seal")
+          }
+          .help("Verify Local Data")
+
+          toolbarLabelsMenu(for: [single])
+
+          Button(role: .destructive) {
+            appState.requestRemoveTorrent(single)
+          } label: {
+            Label("Remove", systemImage: "trash")
+          }
+          .help("Remove Selected Torrent")
+        } else {
+          let hasPaused = selected.contains { $0.status.isPaused }
+          let hasRunning = selected.contains { !$0.status.isPaused }
+
+          if hasPaused {
+            Button {
+              Task { await appState.startTorrents(selected) }
+            } label: {
+              Label("Resume", systemImage: "play.fill")
+            }
+            .help("Resume Selected Torrents")
+          }
+
+          if hasRunning {
+            Button {
+              Task { await appState.pauseTorrents(selected) }
+            } label: {
+              Label("Pause", systemImage: "pause.fill")
+            }
+            .help("Pause Selected Torrents")
+          }
+
+          Button {
+            Task { await appState.reannounceTorrents(selected) }
+          } label: {
+            Label("Reannounce", systemImage: "antenna.radiowaves.left.and.right")
+          }
+          .help(L10n.format("Reannounce %lld Selected Torrents", selected.count))
+
+          Button {
+            Task { await appState.verifyTorrents(selected) }
+          } label: {
+            Label("Verify", systemImage: "checkmark.seal")
+          }
+          .help(L10n.format("Verify Local Data for %lld Torrents", selected.count))
+
+          toolbarLabelsMenu(for: selected)
+
+          Button(role: .destructive) {
+            appState.requestRemoveTorrents(selected)
+          } label: {
+            Label("Remove", systemImage: "trash")
+          }
+          .help(L10n.format("Remove %lld Selected Torrents", selected.count))
+        }
+      }
+    }
+  }
+
+  private func toolbarLabelsMenu(for targets: [Torrent]) -> some View {
+    let availableLabels = TorrentLabelUtility.normalizeList(
+      appState.knownLabels + targets.flatMap(\.labels)
+    )
+    .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    let hasAnyLabels = targets.contains { !$0.labels.isEmpty }
+
+    return Menu {
+      ForEach(availableLabels, id: \.self) { label in
+        let membership = appState.labelMembership(label, in: targets)
+        Button {
+          Task { await appState.toggleLabel(label, for: targets) }
+        } label: {
+          switch membership {
+          case .all:
+            Label(label, systemImage: "checkmark")
+          case .partial:
+            Label(label, systemImage: "minus")
+          case .none:
+            Text(label)
+          }
+        }
+      }
+
+      if !availableLabels.isEmpty {
+        Divider()
+      }
+
+      Button {
+        appState.openLabelEditor(for: targets)
+      } label: {
+        Label("Assign / Edit Labels...", systemImage: "tag.fill")
+      }
+
+      if hasAnyLabels {
+        Button(role: .destructive) {
+          Task { await appState.clearLabels(for: targets) }
+        } label: {
+          Label("Clear All Labels", systemImage: "xmark.circle")
+        }
+      }
+    } label: {
+      Label("Labels", systemImage: "tag")
+    }
+    .disabled(!appState.supportsLabels)
+    .help(
+      appState.supportsLabels
+        ? L10n.string("Assign Labels")
+        : L10n.string("Torrent labels require Transmission 3.0+ (RPC v16+)")
+    )
+  }
+}
+
+private struct DiskReclaimerToolbarButton: View {
+  @Environment(AppState.self) private var appState
+
+  var body: some View {
+    Button {
+      appState.openDiskReclaimerSheet()
+    } label: {
+      Label("Disk Reclaimer", systemImage: "externaldrive.badge.minus")
+    }
+    .help("Disk Reclaimer")
+    .disabled(
+      appState.isAnyModalSheetPresented
+        || (!appState.connectionState.isConnected && appState.torrents.isEmpty)
+    )
   }
 }
