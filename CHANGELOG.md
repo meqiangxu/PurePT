@@ -1,0 +1,65 @@
+# Changelog
+
+All notable changes to **PurePT** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.4.0] - 2026-12-13
+
+### Added
+- **PT RSS Watcher (#48):** Automated RSS feed polling (`5`–`1440` min, default `15` min) with Keychain-only feed URL storage (`KeychainCredentialStore.rssFeedURLService`), keyword/regex (`include`/`exclude`, case-sensitivity) and min/max size filters, per-rule download directory/label/paused overrides, first-poll baseline recording (no retroactive downloads), and fail-closed PT Safe Mode verification.
+- **PT Torrent Creator (`⌘N`) & `purept://` URL Scheme (#51):** Native `.torrent` builder with BEP 27 `private=1` enabled by default, streaming 256 KiB chunked SHA-1 hashing (`Auto` or `16 KiB`–`32 MiB` pieces), optional `source` tag, hidden-file filtering, instant-seed handoff, and `PurePTURLRouter` handling `purept://open`, `purept://create`, and `purept://add` (`url`, `dir`, `labels`, `paused`).
+- **Transfer History Charts, Quota Alerts & CSV/JSON Export (#53):** Persistent local history (`~/Library/Application Support/PurePT/transfer-history-v1.json`, 72h hourly + 365d daily buckets per server) viewable offline in Seeding Statistics (`⌘⇧S`) with `24h`/`7d`/`30d`/`All Time` ranges, `Upload & Download`/`Ratio Trend` metrics, per-tracker filtering, opt-in quota & ratio alerts, and redacted CSV/JSON export with formula-injection neutralization.
+- **Outgoing Push & Webhook Engine (#82):** Multi-provider notifications for Bark, Telegram Bot, ntfy, Pushover, and Generic Webhook (with Standard JSON, WeCom, Feishu, DingTalk, Discord, and Home Assistant presets), custom JSON template tokens, Keychain-only secrets, and compile-time `RedactedPushEvent` redaction.
+- **Browser Companion Extension (#84):** Manifest V3 extension for Chrome/Edge/Brave/Arc and Safari 16.4+ supporting Mode 1 Local PurePT zero-credential handoff (Native Messaging / `purept://`), Mode 2 Remote HTTPS Transmission RPC with cookie-preserving fetch and PT Safe Mode preflight, per-origin opt-in, duplicate badges, and directory presets.
+- **Release Packaging & Docs (#126):** Package `purept-companion-chrome-mv3.zip` in `.github/workflows/release.yml` alongside `SHA256SUMS.txt`, bump default bundle version to `1.4.0`, and document all `v1.4.0` features across `README.md`, `Extensions/Browser/README.md`, `CHANGELOG.md`, and `Casks/purept.rb` (`1.3.0` sync).
+
+## [1.3.0] - 2026-12-13
+
+### Added
+- **Sparkle 2 Auto-Updates (#50):** EdDSA-signed in-app updates via `appcast.xml` with GitHub Releases fallback.
+- **Daemon & Network Preferences (#47):** Configure peer port, encryption, speed schedules, queue limits, and bandwidth caps directly from PurePT.
+- **H&R-Safe Seeding Disk Reclaimer (#46):** Safely reclaim disk space while respecting H&R seeding duration and ratio rules.
+- **Tracker Editor, Batch Passkey Replace & Cross-Seed (#45):** Edit tracker URLs, batch-replace passkeys/domains, and match cross-seed directories.
+- **Spanish Localization (#70):** Full Spanish (`es`) UI translation alongside English and Simplified Chinese.
+- **Hardlink/Cross-Seed Deletion Guardrail & Static Tracker Error Dictionary (#83):** Prevent accidental data loss on hardlinked/cross-seeded torrents and surface actionable guidance for common PT tracker errors.
+
+### Fixed
+- Pre-release safety, redaction, and performance hardening (#104–#110).
+
+## [1.2.1] - 2026-12-13
+
+### Changed
+- Performance and UX polish Waves 1–3 (#71–#73).
+
+### Fixed
+- Security, passkey redaction, ATS, PT Safe Mode, Keychain, and stability fixes (#58–#69).
+
+## [1.2.0] - 2026-12-12
+
+### Added
+- **macOS Shortcuts & App Intents (#49):** Control PurePT headless via Shortcuts and Siri/App Intents.
+- **Keyboard Shortcuts Cheat Sheet (`⌘/`) (#55):** In-app shortcut reference overlay.
+
+### Fixed
+- Settings tab deduplication across localization reloads (#56).
+
+## [1.1.0] - 2026-12-12
+
+### Added
+- Automatic background update checks and scheduling (#35).
+- Standalone Homebrew Tap (`meqiangxu/tap/purept`) and automated release sync (#41).
+- Quick Open in IINA / Default Player with Remote Path Mapping (#44).
+
+## [1.0.0] - 2026-12-12
+
+### Added
+- Initial public release of **PurePT** for macOS 14+ (`transmission-daemon` JSON-RPC frontend, PT Safe Mode, H&R Guardrails, Seeding Statistics, and Menu Bar monitor).
+
+[1.4.0]: https://github.com/meqiangxu/PurePT/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/meqiangxu/PurePT/compare/v1.2.1...v1.3.0
+[1.2.1]: https://github.com/meqiangxu/PurePT/compare/v1.2.0...v1.2.1
+[1.2.0]: https://github.com/meqiangxu/PurePT/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/meqiangxu/PurePT/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/meqiangxu/PurePT/releases/tag/v1.0.0

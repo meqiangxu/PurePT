@@ -7,8 +7,17 @@ Lightweight, zero-dependency Manifest V3 browser companion for **Chrome / Edge /
 - **Zero broad host permissions at install:** `manifest.json` requests only `contextMenus`, `storage`, `activeTab`, and `scripting`. No `<all_urls>`, `cookies`, `webRequest`, `history`, or `tabs`.
 - **Per-site opt-in:** Left-click interception and duplicate badges are disabled by default and run only on origins you explicitly approve via the popup.
 - **No passkey persistence:** Handed-off tracker URLs and passkeys are never stored in `storage.*`, never synced, and always redacted via `redactor.js`.
-- **Mode 1 zero-credential guarantee:** Switching to Mode 1 (Local PurePT) automatically clears any Mode 2 remote password.
+- **Mode 1 zero-credential guarantee:** Switching to Mode 1 (Local PurePT) or clicking **Clear Stored Password** immediately wipes both `storage.session` and `storage.local`.
+- **Mode 2 password storage options:** Passwords are stored **session-only (`storage.session`) by default** and cleared on browser restart. Checking **"Remember password in local storage"** opts into `storage.local` persistence (never `storage.sync`).
 - **Mode 2 cookie isolation:** `.torrent` files are fetched inside the browser (preserving tracker cookies) and pushed as `metainfo` bytes over HTTPS Transmission RPC (`redirect: "error"`, fail-closed PT Safe Mode check).
+
+## Permissions & Configuration (`options.html`)
+
+- **Chrome Optional Permissions:** `manifest.json` requests only `contextMenus`, `storage`, `activeTab`, and `scripting` at install; `nativeMessaging` and `downloads` are declared in `optional_permissions` and granted on-demand in `options.html` via **Grant Native Messaging Permission** and **Grant Downloads Permission** (with **Test Native Host** verification).
+- **Per-Origin Host Permissions:** `optional_host_permissions` (`https://*/*`, `http://localhost/*`, `http://127.0.0.1/*`) are requested strictly per-origin:
+  - **Tracker sites:** Opt-in per origin via the toolbar popup (manage or revoke in `options.html` -> **Approved Sites**) for left-click interception and `[PurePT: Seeding/Added]` duplicate badges.
+  - **Mode 2 remote server:** Requested for that server's single origin when clicking **Test Remote Connection** or **Save Settings**.
+- **Context-Menu Directory Presets:** Configure **Defaults & Directory Presets** in `options.html` (label + validated absolute POSIX path without `..`, plus default download directory, default labels, and add-paused toggle) to add one-click right-click directory targets.
 
 ## Architecture
 
@@ -27,18 +36,27 @@ Lightweight, zero-dependency Manifest V3 browser companion for **Chrome / Edge /
 2. Enable **Developer mode**.
 3. Click **Load unpacked** and select `Extensions/Browser/extension/`.
 4. Copy the generated 32-character Extension ID.
-5. (Optional, recommended) Install the Native Messaging host:
+5. (Optional, recommended) Install the Native Messaging host (requires `python3` in `PATH`, pure Python 3 stdlib):
    ```bash
    ./Extensions/Browser/native-host/install_native_host.sh --extension-id <32-char-id>
    ```
+   - **Flags:** `--extension-id <32-char-id>`, `--browser <chrome|chromium|brave|edge|arc|all>` (default `all`), `--uninstall [--browser <target>]`.
+   - **What it installs:** Creates a launcher shim at `~/.local/share/purept/purept-native-host` targeting `purept_native_host.py`, and writes `com.purept.companion.json` into each browser's `NativeMessagingHosts` directory.
+   - **Authenticated local daemon duplicate checks (optional):** Create `~/.config/purept/companion-host.json` (`rpcUrl`, `username`, `password`) for `check_duplicates` against an authenticated local `transmission-daemon`; restricted to loopback (`127.0.0.1`, `localhost`, `::1`) with redirects disabled.
 
-### Safari (macOS 14+ / Xcode)
+### Safari (macOS 14+ / Full Xcode)
+
+> Requires **full Xcode** (`xcrun safari-web-extension-converter`).
 
 ```bash
 ./Extensions/Browser/safari/convert_to_safari.sh
 ```
 
-Then build the generated macOS Xcode project and enable **PurePT Companion** in Safari Settings -> Extensions.
+1. Build and run the generated macOS Xcode project.
+2. In Safari, enable **Develop -> Allow Unsigned Extensions** (for locally built unsigned builds).
+3. Enable **PurePT Companion** in **Safari -> Settings -> Extensions**.
+
+> **Safari limitation:** `SafariWebExtensionHandler.swift` queries hardcoded `http://127.0.0.1:9091/transmission/rpc` without authentication for duplicate checks and does not read `~/.config/purept/companion-host.json`.
 
 ## Running Extension Tests & Packaging
 
