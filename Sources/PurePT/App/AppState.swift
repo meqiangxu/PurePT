@@ -426,12 +426,19 @@ enum CredentialSaveStatus: Equatable, Sendable {
 final class AppState {
   // MARK: - Persisted Settings
   var profiles: [ServerProfile] {
-    didSet { persistProfiles() }
+    didSet {
+      persistProfiles()
+      rebuildProfilesByID()
+      syncFleetTelemetryCaches()
+      fleetSearchRevision &+= 1
+    }
   }
 
   var selectedProfileID: UUID {
     didSet {
       userDefaults.set(selectedProfileID.uuidString, forKey: Keys.selectedProfileID)
+      syncFleetTelemetryCaches()
+      fleetSearchRevision &+= 1
     }
   }
 
@@ -592,6 +599,7 @@ final class AppState {
       userDefaults.set(languageMode.rawValue, forKey: Keys.languageMode)
       if languageMode != oldValue {
         invalidateFilteredTorrentsCache()
+        fleetSearchRevision &+= 1
       }
       syncLanguage(syncAppleLanguages: languageMode != oldValue)
     }
@@ -629,7 +637,13 @@ final class AppState {
   }
 
   // MARK: - Live Daemon State
-  var connectionState: ConnectionState = .connecting
+  var connectionState: ConnectionState = .connecting {
+    didSet {
+      if connectionState != oldValue {
+        syncFleetTelemetryCaches()
+      }
+    }
+  }
   var torrents: [Torrent] = [] {
     didSet {
       if !suppressTorrentsDidSetRebuild {
@@ -641,10 +655,17 @@ final class AppState {
     didSet {
       if sessionStats != oldValue {
         cachedSeedingAnalytics = nil
+        syncFleetTelemetryCaches()
       }
     }
   }
-  var sessionConfig: SessionConfig?
+  var sessionConfig: SessionConfig? {
+    didSet {
+      if sessionConfig != oldValue {
+        syncFleetTelemetryCaches()
+      }
+    }
+  }
   var portReachability: PortReachability = .unknown
   var lastPortTestedAt: Date?
   var selectedTorrentFiles: [TorrentFile] = []
@@ -685,7 +706,20 @@ final class AppState {
   var isFleetOverviewActive: Bool = false
   var isQuickSwitcherPresented: Bool = false
   var isRefreshingFleet: Bool = false
-  var backgroundFleetSnapshots: [UUID: FleetServerSnapshot] = [:]
+  var backgroundFleetSnapshots: [UUID: FleetServerSnapshot] = [:] {
+    didSet {
+      if backgroundFleetSnapshots != oldValue {
+        syncFleetTelemetryCaches()
+        fleetSearchRevision &+= 1
+      }
+    }
+  }
+  private(set) var activeServerTelemetry: FleetServerTelemetry
+  private(set) var fleetConnectionCounts: FleetConnectionCounts
+  private(set) var fleetSearchRevision: UInt64 = 0
+  @ObservationIgnored private var profilesByID: [UUID: ServerProfile] = [:]
+  @ObservationIgnored private var cachedActiveFleetSummaries: [FleetTorrentSummary]?
+  @ObservationIgnored internal private(set) var activeFleetSummaryBuildCountForTesting: Int = 0
   var pendingJumpTarget: PendingFleetJumpTarget?
   @ObservationIgnored private var lastAppliedFleetSequenceByProfileID: [UUID: UInt64] = [:]
   @ObservationIgnored private var lastSuccessfulRefreshAt: Date?
@@ -1435,6 +1469,21 @@ final class AppState {
 
     let activeProfile =
       loadedProfiles.first(where: { $0.id == resolvedProfileID }) ?? loadedProfiles[0]
+    self.profilesByID = Dictionary(
+      loadedProfiles.map { ($0.id, $0) },
+      uniquingKeysWith: { first, _ in first }
+    )
+    self.activeServerTelemetry = FleetServerTelemetry.connecting(
+      for: activeProfile,
+      isSelected: true
+    )
+    self.fleetConnectionCounts = FleetConnectionCounts(
+      connectedServerCount: 0,
+      totalServerCount: loadedProfiles.count,
+      monitoredServerCount: loadedProfiles.filter {
+        $0.id == resolvedProfileID || $0.fleetMonitoringEnabled
+      }.count
+    )
     self.client = TorrentBackendFactory.makeBackend(profile: activeProfile, transport: transport)
 
     if !pendingMigrations.isEmpty {
@@ -1461,6 +1510,7 @@ final class AppState {
     }
     syncLanguage(syncAppleLanguages: languageMode != .system)
     relativeDateReferenceMinute = Self.quantizedMinuteDate(nowProvider())
+    syncFleetTelemetryCaches()
 
     if autoStartPolling {
       transferHistoryLoadTask = Task { @MainActor [weak self] in
@@ -2077,13 +2127,26 @@ final class AppState {
 
     if !addedIDs.isEmpty,
       let anchor = selectionAnchorID,
-      newSelection.contains(anchor),
-      let anchorIndex = orderedIDs.firstIndex(of: anchor)
+      newSelection.contains(anchor)
     {
-      let addedIndices = addedIDs.compactMap { orderedIDs.firstIndex(of: $0) }
-      if let farthestIndex = addedIndices.max(by: {
-        abs($0 - anchorIndex) < abs($1 - anchorIndex)
-      }) {
+      var anchorIndex: Int?
+      var minAddedIndex: Int?
+      var maxAddedIndex: Int?
+      for (index, id) in orderedIDs.enumerated() {
+        if id == anchor {
+          anchorIndex = index
+        }
+        if addedIDs.contains(id) {
+          if minAddedIndex == nil {
+            minAddedIndex = index
+          }
+          maxAddedIndex = index
+        }
+      }
+      if let anchorIndex, let minAddedIndex, let maxAddedIndex {
+        let distMin = abs(minAddedIndex - anchorIndex)
+        let distMax = abs(maxAddedIndex - anchorIndex)
+        let farthestIndex = distMax > distMin ? maxAddedIndex : minAddedIndex
         selectionFocusID = orderedIDs[farthestIndex]
         return
       }
@@ -4282,9 +4345,15 @@ final class AppState {
 
     isUpdatingGlobalBandwidth = false
     isUpdatingDaemonSettings = false
+    if !selectedProfile.isLocalTransmission {
+      localDaemonStatus = .unknown
+      isStartingLocalDaemon = false
+    }
+    cachedActiveFleetSummaries = nil
     lastSuccessfulRefreshAt = nil
     resetThroughputHistories()
     connectionState = .connecting
+    syncFleetTelemetryCaches()
     syncDockTile()
     return connectionEpoch
   }
@@ -4311,8 +4380,18 @@ final class AppState {
     }
   }
 
+  func selectSidebarFilter(_ filter: SidebarFilter) {
+    isFleetOverviewActive = false
+    sidebarFilter = filter
+  }
+
   func selectProfile(_ id: UUID) {
-    guard let profile = profiles.first(where: { $0.id == id }) else { return }
+    guard let profile = profilesByID[id] ?? profiles.first(where: { $0.id == id }) else { return }
+    if id == selectedProfileID {
+      isFleetOverviewActive = false
+      pendingJumpTarget = nil
+      return
+    }
     selectedProfileID = id
     isFleetOverviewActive = false
     pendingJumpTarget = nil
@@ -4475,6 +4554,9 @@ final class AppState {
       pendingJumpTarget = nil
     }
     profiles.removeAll { $0.id == id }
+    if profiles.count <= 1 {
+      isFleetOverviewActive = false
+    }
     if selectedProfileID == id, let first = profiles.first {
       selectProfile(first.id)
     } else {
@@ -5433,10 +5515,21 @@ final class AppState {
     update: TorrentBandwidthUpdate,
     successMessage: String? = nil
   ) async {
+    let capabilities = backendCapabilities
+    let effectiveUpdate = TorrentBandwidthUpdate(
+      downloadLimited: update.downloadLimited,
+      downloadLimit: update.downloadLimit,
+      uploadLimited: update.uploadLimited,
+      uploadLimit: update.uploadLimit,
+      honorsSessionLimits: capabilities.supportsHonorsSessionLimits
+        ? update.honorsSessionLimits : nil,
+      bandwidthPriority: capabilities.supportsTorrentBandwidthPriority
+        ? update.bandwidthPriority : nil
+    )
     let uniqueTargets = deduplicatedTorrents(targets)
-    guard !uniqueTargets.isEmpty, update.hasAnyUpdate else { return }
+    guard !uniqueTargets.isEmpty, effectiveUpdate.hasAnyUpdate else { return }
     do {
-      try TransmissionRPCClient.validateTorrentBandwidthUpdate(update)
+      try TransmissionRPCClient.validateTorrentBandwidthUpdate(effectiveUpdate)
     } catch {
       recordRPCError(error)
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -5463,14 +5556,14 @@ final class AppState {
       let current = torrentsByID[target.id] ?? target
       snapshotsByID[current.id] = current
       var overlay = activeOptimisticTorrentOverlays[current.id] ?? OptimisticTorrentOverlay()
-      overlay.bandwidthUpdate = update
+      overlay.bandwidthUpdate = effectiveUpdate
       activeOptimisticTorrentOverlays[current.id] = overlay
       optimisticByID[current.id] = overlay.applying(to: current)
     }
     applyOptimisticTorrentUpdates(optimisticByID)
 
     do {
-      try await client.setTorrentBandwidth(ids: ids, update: update)
+      try await client.setTorrentBandwidth(ids: ids, update: effectiveUpdate)
       guard epoch == connectionEpoch else { return }
       refreshGeneration += 1
       clearBandwidthOptimisticState(for: ids, keys: keys)
@@ -5503,6 +5596,7 @@ final class AppState {
     _ priority: TorrentBandwidthPriority,
     for targets: [Torrent]
   ) async {
+    guard backendCapabilities.supportsTorrentBandwidthPriority else { return }
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
     let message: String
@@ -8116,9 +8210,12 @@ final class AppState {
     cachedDerivedSummary = nil
     cachedReclaimReport = nil
     cachedSeedingAnalytics = nil
+    cachedActiveFleetSummaries = nil
     invalidateFilteredTorrentsCache()
     rebuildHitAndRunEvaluations()
     selectionObservationStore.prune(retaining: { torrentsByID[$0] != nil })
+    syncFleetTelemetryCaches()
+    fleetSearchRevision &+= 1
   }
 
   private func applyDeltaTorrents(
@@ -8154,7 +8251,10 @@ final class AppState {
     cachedDerivedSummary = nil
     cachedReclaimReport = nil
     cachedSeedingAnalytics = nil
+    cachedActiveFleetSummaries = nil
     invalidateFilteredTorrentsCache()
+    syncFleetTelemetryCaches()
+    fleetSearchRevision &+= 1
   }
 
   private func applyOptimisticTorrentUpdates(_ updatedByID: [TorrentID: Torrent]) {
@@ -9657,10 +9757,22 @@ final class AppState {
 
   // MARK: - Fleet Overview & Cross-Server Search
 
-  var activeServerFleetSnapshot: FleetServerSnapshot {
+  var backendCapabilities: BackendCapabilities {
+    selectedProfile.capabilities
+  }
+
+  private func rebuildProfilesByID() {
+    profilesByID = Dictionary(
+      profiles.map { ($0.id, $0) },
+      uniquingKeysWith: { first, _ in first }
+    )
+  }
+
+  private func makeActiveServerTelemetry() -> FleetServerTelemetry {
     let profile = selectedProfile
     let isConnected = connectionState.isConnected
-    let errorCount = torrents.filter(\.hasError).count
+    let errorCount =
+      cachedDerivedSummary?.errorCount ?? torrents.reduce(0) { $0 + ($1.hasError ? 1 : 0) }
     let lastError = connectionState.errorMessage
     let isPTSafe = sessionConfig?.isPTSafe
     let unsafeProtocols = sessionConfig?.unsafeProtocols ?? []
@@ -9671,10 +9783,11 @@ final class AppState {
       errorTorrentCount: errorCount,
       lastErrorMessage: lastError
     )
-    return FleetServerSnapshot(
+    return FleetServerTelemetry(
       id: profile.id,
       profileName: profile.name,
       displayAddress: profile.displayAddress,
+      engine: profile.engine,
       isSelected: true,
       isMonitoringEnabled: true,
       health: health,
@@ -9687,8 +9800,72 @@ final class AppState {
       isPTSafe: isPTSafe,
       unsafeProtocols: unsafeProtocols,
       lastErrorMessage: lastError,
-      lastUpdatedAt: lastSuccessfulRefreshAt,
-      torrentSummaries: torrents.map(FleetTorrentSummary.init(torrent:))
+      lastUpdatedAt: lastSuccessfulRefreshAt
+    )
+  }
+
+  private func syncFleetTelemetryCaches() {
+    let nextTelemetry = makeActiveServerTelemetry()
+    if nextTelemetry != activeServerTelemetry {
+      activeServerTelemetry = nextTelemetry
+    }
+
+    var connectedCount = 0
+    var monitoredCount = 0
+    for profile in profiles {
+      if profile.id == selectedProfileID {
+        monitoredCount += 1
+        if nextTelemetry.isConnected {
+          connectedCount += 1
+        }
+      } else if profile.fleetMonitoringEnabled {
+        monitoredCount += 1
+        if backgroundFleetSnapshots[profile.id]?.isConnected == true {
+          connectedCount += 1
+        }
+      }
+    }
+    let nextCounts = FleetConnectionCounts(
+      connectedServerCount: connectedCount,
+      totalServerCount: profiles.count,
+      monitoredServerCount: monitoredCount
+    )
+    if nextCounts != fleetConnectionCounts {
+      fleetConnectionCounts = nextCounts
+    }
+  }
+
+  private func resolvedActiveFleetSummaries() -> [FleetTorrentSummary] {
+    if let cached = cachedActiveFleetSummaries {
+      return cached
+    }
+    let summaries = torrents.map(FleetTorrentSummary.init(torrent:))
+    cachedActiveFleetSummaries = summaries
+    activeFleetSummaryBuildCountForTesting += 1
+    return summaries
+  }
+
+  var activeServerFleetSnapshot: FleetServerSnapshot {
+    let telemetry = activeServerTelemetry
+    return FleetServerSnapshot(
+      id: telemetry.id,
+      profileName: telemetry.profileName,
+      displayAddress: telemetry.displayAddress,
+      engine: telemetry.engine,
+      isSelected: telemetry.isSelected,
+      isMonitoringEnabled: telemetry.isMonitoringEnabled,
+      health: telemetry.health,
+      isConnected: telemetry.isConnected,
+      downloadSpeed: telemetry.downloadSpeed,
+      uploadSpeed: telemetry.uploadSpeed,
+      activeTorrentCount: telemetry.activeTorrentCount,
+      totalTorrentCount: telemetry.totalTorrentCount,
+      errorTorrentCount: telemetry.errorTorrentCount,
+      isPTSafe: telemetry.isPTSafe,
+      unsafeProtocols: telemetry.unsafeProtocols,
+      lastErrorMessage: telemetry.lastErrorMessage,
+      lastUpdatedAt: telemetry.lastUpdatedAt,
+      torrentSummaries: resolvedActiveFleetSummaries()
     )
   }
 
@@ -9708,11 +9885,39 @@ final class AppState {
   }
 
   func fleetSnapshot(for profileID: UUID) -> FleetServerSnapshot? {
-    fleetSnapshots.first(where: { $0.id == profileID })
+    if profileID == selectedProfileID {
+      return activeServerFleetSnapshot
+    }
+    guard let profile = profilesByID[profileID] else { return nil }
+    if !profile.fleetMonitoringEnabled {
+      return FleetServerSnapshot.unmonitored(for: profile, isSelected: false)
+    }
+    if let cached = backgroundFleetSnapshots[profileID] {
+      return cached
+    }
+    return FleetServerSnapshot.connecting(for: profile, isSelected: false)
+  }
+
+  func fleetTelemetry(for profileID: UUID) -> FleetServerTelemetry? {
+    if profileID == selectedProfileID {
+      return activeServerTelemetry
+    }
+    guard let profile = profilesByID[profileID] else { return nil }
+    if !profile.fleetMonitoringEnabled {
+      return FleetServerTelemetry.unmonitored(for: profile, isSelected: false)
+    }
+    if let cached = backgroundFleetSnapshots[profileID] {
+      return FleetServerTelemetry(snapshot: cached)
+    }
+    return FleetServerTelemetry.connecting(for: profile, isSelected: false)
+  }
+
+  var fleetTelemetryList: [FleetServerTelemetry] {
+    profiles.compactMap { fleetTelemetry(for: $0.id) }
   }
 
   var fleetAggregate: FleetAggregateSummary {
-    FleetAggregateSummary.aggregate(from: fleetSnapshots)
+    FleetAggregateSummary.aggregate(from: fleetTelemetryList)
   }
 
   var hasMonitoredBackgroundServers: Bool {

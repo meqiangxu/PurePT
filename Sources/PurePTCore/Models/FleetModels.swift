@@ -138,6 +138,8 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
   public let profileName: String
   /// Formatted `host:port` address.
   public let displayAddress: String
+  /// BitTorrent daemon engine kind for this server.
+  public let engine: EngineKind
   /// Whether this profile is currently selected in the main window.
   public let isSelected: Bool
   /// Whether background monitoring is enabled for this profile.
@@ -172,6 +174,7 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
     id: UUID,
     profileName: String,
     displayAddress: String,
+    engine: EngineKind = .transmission,
     isSelected: Bool,
     isMonitoringEnabled: Bool,
     health: FleetHealthStatus,
@@ -190,6 +193,7 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
     self.id = id
     self.profileName = profileName
     self.displayAddress = displayAddress
+    self.engine = engine
     self.isSelected = isSelected
     self.isMonitoringEnabled = isMonitoringEnabled
     self.health = health
@@ -242,6 +246,7 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
       id: profile.id,
       profileName: profile.name,
       displayAddress: profile.displayAddress,
+      engine: profile.engine,
       isSelected: isSelected,
       isMonitoringEnabled: false,
       health: .unmonitored,
@@ -268,6 +273,7 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
       id: profile.id,
       profileName: profile.name,
       displayAddress: profile.displayAddress,
+      engine: profile.engine,
       isSelected: isSelected,
       isMonitoringEnabled: true,
       health: .connecting,
@@ -317,6 +323,188 @@ public struct FleetSnapshotUpdate: Equatable, Sendable {
   }
 }
 
+/// Lightweight per-server telemetry without `torrentSummaries`, safe for 120Hz UI observation.
+public struct FleetServerTelemetry: Identifiable, Equatable, Sendable {
+  /// Server profile identifier.
+  public let id: UUID
+  /// Display name of the server profile.
+  public let profileName: String
+  /// Formatted `host:port` address.
+  public let displayAddress: String
+  /// BitTorrent daemon engine kind for this server.
+  public let engine: EngineKind
+  /// Whether this profile is currently selected in the main window.
+  public let isSelected: Bool
+  /// Whether background monitoring is enabled for this profile.
+  public let isMonitoringEnabled: Bool
+  /// Derived health status for UI indicators.
+  public let health: FleetHealthStatus
+  /// Whether the daemon is currently reachable and responding.
+  public let isConnected: Bool
+  /// Aggregate download speed in bytes per second.
+  public let downloadSpeed: Int64
+  /// Aggregate upload speed in bytes per second.
+  public let uploadSpeed: Int64
+  /// Number of active torrents on this server.
+  public let activeTorrentCount: Int
+  /// Total number of torrents on this server.
+  public let totalTorrentCount: Int
+  /// Number of torrents reporting errors on this server.
+  public let errorTorrentCount: Int
+  /// Whether PT Safe Mode is verified (`nil` when session config is not yet fetched).
+  public let isPTSafe: Bool?
+  /// Unsafe discovery protocols reported by `SessionConfig` (e.g., `["DHT", "PEX"]`).
+  public let unsafeProtocols: [String]
+  /// Redacted last RPC or connection error message, if any.
+  public let lastErrorMessage: String?
+  /// Timestamp of the last completed poll or live sync.
+  public let lastUpdatedAt: Date?
+
+  /// Creates a `FleetServerTelemetry` with clamped counts and redacted error text.
+  public init(
+    id: UUID,
+    profileName: String,
+    displayAddress: String,
+    engine: EngineKind = .transmission,
+    isSelected: Bool,
+    isMonitoringEnabled: Bool,
+    health: FleetHealthStatus,
+    isConnected: Bool,
+    downloadSpeed: Int64,
+    uploadSpeed: Int64,
+    activeTorrentCount: Int,
+    totalTorrentCount: Int,
+    errorTorrentCount: Int,
+    isPTSafe: Bool?,
+    unsafeProtocols: [String] = [],
+    lastErrorMessage: String? = nil,
+    lastUpdatedAt: Date? = nil
+  ) {
+    self.id = id
+    self.profileName = profileName
+    self.displayAddress = displayAddress
+    self.engine = engine
+    self.isSelected = isSelected
+    self.isMonitoringEnabled = isMonitoringEnabled
+    self.health = health
+    self.isConnected = isConnected
+    self.downloadSpeed = max(0, downloadSpeed)
+    self.uploadSpeed = max(0, uploadSpeed)
+    self.activeTorrentCount = max(0, activeTorrentCount)
+    self.totalTorrentCount = max(0, totalTorrentCount)
+    self.errorTorrentCount = max(0, errorTorrentCount)
+    self.isPTSafe = isPTSafe
+    self.unsafeProtocols = unsafeProtocols
+    if let lastErrorMessage, !lastErrorMessage.isEmpty {
+      self.lastErrorMessage = SensitiveTextRedactor.redactSensitiveText(lastErrorMessage)
+    } else {
+      self.lastErrorMessage = nil
+    }
+    self.lastUpdatedAt = lastUpdatedAt
+  }
+
+  /// Creates a `FleetServerTelemetry` from a `FleetServerSnapshot`, discarding `torrentSummaries`.
+  public init(snapshot: FleetServerSnapshot) {
+    self.id = snapshot.id
+    self.profileName = snapshot.profileName
+    self.displayAddress = snapshot.displayAddress
+    self.engine = snapshot.engine
+    self.isSelected = snapshot.isSelected
+    self.isMonitoringEnabled = snapshot.isMonitoringEnabled
+    self.health = snapshot.health
+    self.isConnected = snapshot.isConnected
+    self.downloadSpeed = snapshot.downloadSpeed
+    self.uploadSpeed = snapshot.uploadSpeed
+    self.activeTorrentCount = snapshot.activeTorrentCount
+    self.totalTorrentCount = snapshot.totalTorrentCount
+    self.errorTorrentCount = snapshot.errorTorrentCount
+    self.isPTSafe = snapshot.isPTSafe
+    self.unsafeProtocols = snapshot.unsafeProtocols
+    self.lastErrorMessage = snapshot.lastErrorMessage
+    self.lastUpdatedAt = snapshot.lastUpdatedAt
+  }
+
+  /// Returns an unmonitored placeholder telemetry for an opt-out background profile.
+  public static func unmonitored(
+    for profile: ServerProfile,
+    isSelected: Bool = false
+  ) -> FleetServerTelemetry {
+    FleetServerTelemetry(
+      id: profile.id,
+      profileName: profile.name,
+      displayAddress: profile.displayAddress,
+      engine: profile.engine,
+      isSelected: isSelected,
+      isMonitoringEnabled: false,
+      health: .unmonitored,
+      isConnected: false,
+      downloadSpeed: 0,
+      uploadSpeed: 0,
+      activeTorrentCount: 0,
+      totalTorrentCount: 0,
+      errorTorrentCount: 0,
+      isPTSafe: nil,
+      unsafeProtocols: [],
+      lastErrorMessage: nil,
+      lastUpdatedAt: nil
+    )
+  }
+
+  /// Returns an initial connecting placeholder telemetry for a monitored profile.
+  public static func connecting(
+    for profile: ServerProfile,
+    isSelected: Bool = false
+  ) -> FleetServerTelemetry {
+    FleetServerTelemetry(
+      id: profile.id,
+      profileName: profile.name,
+      displayAddress: profile.displayAddress,
+      engine: profile.engine,
+      isSelected: isSelected,
+      isMonitoringEnabled: true,
+      health: .connecting,
+      isConnected: false,
+      downloadSpeed: 0,
+      uploadSpeed: 0,
+      activeTorrentCount: 0,
+      totalTorrentCount: 0,
+      errorTorrentCount: 0,
+      isPTSafe: nil,
+      unsafeProtocols: [],
+      lastErrorMessage: nil,
+      lastUpdatedAt: nil
+    )
+  }
+}
+
+/// Low-churn server connection counts for sidebar "All Servers" badge display.
+public struct FleetConnectionCounts: Equatable, Sendable {
+  /// Number of connected servers.
+  public let connectedServerCount: Int
+  /// Total number of configured server profiles.
+  public let totalServerCount: Int
+  /// Number of servers that are actively monitored (selected or opt-in background).
+  public let monitoredServerCount: Int
+
+  /// Empty connection counts.
+  public static let empty = FleetConnectionCounts(
+    connectedServerCount: 0,
+    totalServerCount: 0,
+    monitoredServerCount: 0
+  )
+
+  /// Creates a `FleetConnectionCounts`.
+  public init(
+    connectedServerCount: Int,
+    totalServerCount: Int,
+    monitoredServerCount: Int
+  ) {
+    self.connectedServerCount = max(0, connectedServerCount)
+    self.totalServerCount = max(0, totalServerCount)
+    self.monitoredServerCount = max(0, monitoredServerCount)
+  }
+}
+
 /// Saturating aggregate telemetry across all servers in the fleet.
 public struct FleetAggregateSummary: Equatable, Sendable {
   /// Combined download speed across connected servers in bytes per second.
@@ -356,7 +544,12 @@ public struct FleetAggregateSummary: Equatable, Sendable {
 
   /// Aggregates `snapshots` using saturating arithmetic.
   public static func aggregate(from snapshots: [FleetServerSnapshot]) -> FleetAggregateSummary {
-    guard !snapshots.isEmpty else { return .empty }
+    aggregate(from: snapshots.map(FleetServerTelemetry.init(snapshot:)))
+  }
+
+  /// Aggregates `telemetry` using saturating arithmetic without allocating torrent summaries.
+  public static func aggregate(from telemetry: [FleetServerTelemetry]) -> FleetAggregateSummary {
+    guard !telemetry.isEmpty else { return .empty }
 
     var downloadSpeed: Int64 = 0
     var uploadSpeed: Int64 = 0
@@ -368,21 +561,21 @@ public struct FleetAggregateSummary: Equatable, Sendable {
     var unsafeServers = 0
     var offlineServers = 0
 
-    for snapshot in snapshots {
-      if snapshot.isSelected || snapshot.isMonitoringEnabled {
+    for item in telemetry {
+      if item.isSelected || item.isMonitoringEnabled {
         monitoredServers = saturatingAdd(monitoredServers, 1)
       }
-      if snapshot.isConnected {
+      if item.isConnected {
         connectedServers = saturatingAdd(connectedServers, 1)
-        downloadSpeed = saturatingAdd(downloadSpeed, max(0, snapshot.downloadSpeed))
-        uploadSpeed = saturatingAdd(uploadSpeed, max(0, snapshot.uploadSpeed))
-        totalTorrents = saturatingAdd(totalTorrents, max(0, snapshot.totalTorrentCount))
-        activeTorrents = saturatingAdd(activeTorrents, max(0, snapshot.activeTorrentCount))
-        errorTorrents = saturatingAdd(errorTorrents, max(0, snapshot.errorTorrentCount))
-        if snapshot.isPTSafe == false {
+        downloadSpeed = saturatingAdd(downloadSpeed, max(0, item.downloadSpeed))
+        uploadSpeed = saturatingAdd(uploadSpeed, max(0, item.uploadSpeed))
+        totalTorrents = saturatingAdd(totalTorrents, max(0, item.totalTorrentCount))
+        activeTorrents = saturatingAdd(activeTorrents, max(0, item.activeTorrentCount))
+        errorTorrents = saturatingAdd(errorTorrents, max(0, item.errorTorrentCount))
+        if item.isPTSafe == false {
           unsafeServers = saturatingAdd(unsafeServers, 1)
         }
-      } else if snapshot.health == .error {
+      } else if item.health == .error {
         offlineServers = saturatingAdd(offlineServers, 1)
       }
     }
@@ -395,7 +588,7 @@ public struct FleetAggregateSummary: Equatable, Sendable {
       errorTorrentCount: errorTorrents,
       connectedServerCount: connectedServers,
       monitoredServerCount: monitoredServers,
-      totalServerCount: snapshots.count,
+      totalServerCount: telemetry.count,
       unsafeServerCount: unsafeServers,
       offlineServerCount: offlineServers
     )
@@ -458,6 +651,14 @@ public struct FleetSearchMatch: Identifiable, Equatable, Hashable, Sendable {
 
 /// Stateless, locale-safe cross-server search engine over `FleetServerSnapshot` summaries.
 public enum FleetSearchEngine: Sendable {
+  /// Folds `text` using case-, diacritic-, and width-insensitive comparison for `locale`.
+  public static func fold(_ text: String, locale: Locale = .current) -> String {
+    text.folding(
+      options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+      locale: locale
+    )
+  }
+
   /// Searches torrent summaries across `snapshots` using multi-token AND matching.
   public static func search(
     query: String,
@@ -472,8 +673,17 @@ public enum FleetSearchEngine: Sendable {
     let tokens =
       query
       .components(separatedBy: .whitespacesAndNewlines)
-      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(with: locale) }
+      .map { fold($0.trimmingCharacters(in: .whitespacesAndNewlines), locale: locale) }
       .filter { !$0.isEmpty }
+
+    if tokens.isEmpty {
+      return emptyQuerySearch(
+        in: snapshots,
+        serverFilterID: serverFilterID,
+        errorsOnly: errorsOnly,
+        limit: limit
+      )
+    }
 
     var matches: [FleetSearchMatch] = []
     for snapshot in snapshots {
@@ -484,20 +694,6 @@ public enum FleetSearchEngine: Sendable {
         if errorsOnly && !torrent.hasError {
           continue
         }
-        if tokens.isEmpty {
-          let baseScore = (torrent.hasError ? 200 : 0) + (torrent.isActive ? 100 : 0)
-          matches.append(
-            FleetSearchMatch(
-              profileID: snapshot.id,
-              profileName: snapshot.profileName,
-              torrent: torrent,
-              matchedField: torrent.hasError ? .error : .name,
-              score: baseScore
-            )
-          )
-          continue
-        }
-
         if let evaluated = evaluate(torrent: torrent, tokens: tokens, locale: locale) {
           matches.append(
             FleetSearchMatch(
@@ -512,23 +708,7 @@ public enum FleetSearchEngine: Sendable {
       }
     }
 
-    matches.sort { lhs, rhs in
-      if lhs.score != rhs.score {
-        return lhs.score > rhs.score
-      }
-      if lhs.torrent.isActive != rhs.torrent.isActive {
-        return lhs.torrent.isActive && !rhs.torrent.isActive
-      }
-      let nameOrder = lhs.torrent.name.localizedStandardCompare(rhs.torrent.name)
-      if nameOrder != .orderedSame {
-        return nameOrder == .orderedAscending
-      }
-      let serverOrder = lhs.profileName.localizedStandardCompare(rhs.profileName)
-      if serverOrder != .orderedSame {
-        return serverOrder == .orderedAscending
-      }
-      return lhs.id < rhs.id
-    }
+    matches.sort(by: compareMatches)
 
     if matches.count > limit {
       return Array(matches.prefix(limit))
@@ -536,15 +716,89 @@ public enum FleetSearchEngine: Sendable {
     return matches
   }
 
+  private static func emptyQuerySearch(
+    in snapshots: [FleetServerSnapshot],
+    serverFilterID: UUID?,
+    errorsOnly: Bool,
+    limit: Int
+  ) -> [FleetSearchMatch] {
+    var bucket300: [FleetSearchMatch] = []
+    var bucket200: [FleetSearchMatch] = []
+    var bucket100: [FleetSearchMatch] = []
+    var bucket0: [FleetSearchMatch] = []
+
+    for snapshot in snapshots {
+      if let serverFilterID, snapshot.id != serverFilterID {
+        continue
+      }
+      for torrent in snapshot.torrentSummaries {
+        if errorsOnly && !torrent.hasError {
+          continue
+        }
+        let baseScore = (torrent.hasError ? 200 : 0) + (torrent.isActive ? 100 : 0)
+        let match = FleetSearchMatch(
+          profileID: snapshot.id,
+          profileName: snapshot.profileName,
+          torrent: torrent,
+          matchedField: torrent.hasError ? .error : .name,
+          score: baseScore
+        )
+        switch baseScore {
+        case 300:
+          bucket300.append(match)
+        case 200:
+          bucket200.append(match)
+        case 100:
+          bucket100.append(match)
+        default:
+          bucket0.append(match)
+        }
+      }
+    }
+
+    var result: [FleetSearchMatch] = []
+    result.reserveCapacity(limit)
+    for var bucket in [bucket300, bucket200, bucket100, bucket0] {
+      guard result.count < limit else { break }
+      guard !bucket.isEmpty else { continue }
+      bucket.sort(by: compareMatches)
+      let remaining = limit - result.count
+      if bucket.count <= remaining {
+        result.append(contentsOf: bucket)
+      } else {
+        result.append(contentsOf: bucket.prefix(remaining))
+      }
+    }
+    return result
+  }
+
+  private static func compareMatches(_ lhs: FleetSearchMatch, _ rhs: FleetSearchMatch) -> Bool {
+    if lhs.score != rhs.score {
+      return lhs.score > rhs.score
+    }
+    if lhs.torrent.isActive != rhs.torrent.isActive {
+      return lhs.torrent.isActive && !rhs.torrent.isActive
+    }
+    let nameOrder = lhs.torrent.name.localizedStandardCompare(rhs.torrent.name)
+    if nameOrder != .orderedSame {
+      return nameOrder == .orderedAscending
+    }
+    let serverOrder = lhs.profileName.localizedStandardCompare(rhs.profileName)
+    if serverOrder != .orderedSame {
+      return serverOrder == .orderedAscending
+    }
+    return lhs.id < rhs.id
+  }
+
   private static func evaluate(
     torrent: FleetTorrentSummary,
     tokens: [String],
     locale: Locale
   ) -> (field: FleetSearchMatchedField, score: Int)? {
-    let lowerName = torrent.name.lowercased(with: locale)
-    let lowerHosts = torrent.allTrackerHosts.map { $0.lowercased(with: locale) }
-    let lowerLabels = torrent.labels.map { $0.lowercased(with: locale) }
-    let lowerError = torrent.redactedErrorMessage?.lowercased(with: locale) ?? ""
+    let lowerName = fold(torrent.name, locale: locale)
+    let lowerHosts = torrent.allTrackerHosts.map { fold($0, locale: locale) }
+    let lowerLabels = torrent.labels.map { fold($0, locale: locale) }
+    let lowerError = torrent.redactedErrorMessage.map { fold($0, locale: locale) } ?? ""
 
     var totalScore = 0
     var primaryField: FleetSearchMatchedField?

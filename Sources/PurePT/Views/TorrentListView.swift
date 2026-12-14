@@ -573,7 +573,9 @@ struct TorrentListView: View {
         Label("Batch Replace Tracker URL...", systemImage: "arrow.triangle.2.circlepath")
       }
 
-      priorityContextSubmenu(for: targets)
+      if appState.backendCapabilities.supportsTorrentBandwidthPriority {
+        priorityContextSubmenu(for: targets)
+      }
       queueContextSubmenu(for: targets)
 
       Divider()
@@ -635,7 +637,9 @@ struct TorrentListView: View {
         }
       }
 
-      priorityContextSubmenu(for: [torrent])
+      if appState.backendCapabilities.supportsTorrentBandwidthPriority {
+        priorityContextSubmenu(for: [torrent])
+      }
       queueContextSubmenu(for: [torrent])
 
       Divider()
@@ -799,7 +803,7 @@ struct TorrentListView: View {
             .font(.system(size: 42, weight: .light))
             .foregroundStyle(.secondary)
 
-          Text("Disconnected from Transmission")
+          Text(DaemonBrandingFormatter.disconnectedTitle(engine: appState.selectedProfile.engine))
             .font(.title3.weight(.semibold))
 
           Text(errorMessage)
@@ -818,7 +822,7 @@ struct TorrentListView: View {
           .buttonStyle(.borderedProminent)
           .controlSize(.large)
 
-          if appState.selectedProfile.isLocal,
+          if appState.selectedProfile.isLocalTransmission,
             case .installedNotRunning = appState.localDaemonStatus
           {
             Button {
@@ -864,7 +868,7 @@ struct TorrentListView: View {
           .foregroundStyle(.secondary)
         }
 
-        if appState.selectedProfile.isLocal {
+        if appState.selectedProfile.isLocalTransmission {
           VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
               Image(systemName: "terminal")

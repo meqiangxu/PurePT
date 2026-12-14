@@ -6,11 +6,22 @@ struct SidebarView: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.openSettings) private var openSettings
 
+  private var sidebarSelectionBinding: Binding<SidebarFilter?> {
+    Binding(
+      get: { appState.isFleetOverviewActive ? nil : appState.sidebarFilter },
+      set: { newValue in
+        if let filter = newValue {
+          appState.selectSidebarFilter(filter)
+        }
+      }
+    )
+  }
+
   var body: some View {
     @Bindable var state = appState
 
     VStack(spacing: 0) {
-      List(selection: $state.sidebarFilter) {
+      List(selection: sidebarSelectionBinding) {
         Section("Torrents") {
           ForEach(TorrentFilter.allCases) { filter in
             filterRow(for: filter)
@@ -64,10 +75,10 @@ struct SidebarView: View {
 
         Section {
           if appState.profiles.count > 1 {
-            allServersRow
+            SidebarAllServersRowView()
           }
           ForEach(appState.profiles) { profile in
-            serverRow(for: profile)
+            SidebarServerRowView(profile: profile)
           }
         } header: {
           HStack {
@@ -253,10 +264,15 @@ struct SidebarView: View {
     }
   }
 
-  private var allServersRow: some View {
-    let aggregate = appState.fleetAggregate
+}
+
+private struct SidebarAllServersRowView: View {
+  @Environment(AppState.self) private var appState
+
+  var body: some View {
+    let counts = appState.fleetConnectionCounts
     let isActive = appState.isFleetOverviewActive
-    return Button {
+    Button {
       appState.openFleetOverview()
     } label: {
       HStack(spacing: 8) {
@@ -273,7 +289,7 @@ struct SidebarView: View {
 
         Spacer()
 
-        Text("\(aggregate.connectedServerCount)/\(aggregate.totalServerCount)")
+        Text("\(counts.connectedServerCount)/\(counts.totalServerCount)")
           .font(.system(size: 10.5, weight: .medium).monospacedDigit())
           .foregroundStyle(.secondary)
       }
@@ -286,19 +302,33 @@ struct SidebarView: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(L10n.string("All Servers"))
+    .accessibilityValue(
+      L10n.format(
+        "%lld of %lld connected",
+        counts.connectedServerCount,
+        counts.totalServerCount
+      )
+    )
     .accessibilityAddTraits(isActive ? .isSelected : [])
   }
+}
 
-  private func serverRow(for profile: ServerProfile) -> some View {
+private struct SidebarServerRowView: View {
+  @Environment(AppState.self) private var appState
+  let profile: ServerProfile
+
+  var body: some View {
     let isSelected = profile.id == appState.selectedProfileID
-    let snapshot = appState.fleetSnapshot(for: profile.id)
+    let telemetry = appState.fleetTelemetry(for: profile.id)
     let isHighlighted = isSelected && !appState.isFleetOverviewActive
-    return Button {
+    Button {
       appState.selectProfile(profile.id)
     } label: {
       HStack(spacing: 8) {
         Circle()
-          .fill(fleetStatusDotColor(snapshot: snapshot, isSelected: isSelected))
+          .fill(statusDotColor(telemetry: telemetry))
           .frame(width: 8, height: 8)
           .accessibilityHidden(true)
 
@@ -317,11 +347,11 @@ struct SidebarView: View {
                 .padding(.vertical, 0.5)
                 .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 3))
             }
-            if let snapshot, snapshot.isConnected,
-              snapshot.downloadSpeed > 0 || snapshot.uploadSpeed > 0
+            if let telemetry, telemetry.isConnected,
+              telemetry.downloadSpeed > 0 || telemetry.uploadSpeed > 0
             {
-              let down = Formatters.speed(snapshot.downloadSpeed)
-              let up = Formatters.speed(snapshot.uploadSpeed)
+              let down = Formatters.speed(telemetry.downloadSpeed)
+              let up = Formatters.speed(telemetry.uploadSpeed)
               Text("↓ \(down)  ↑ \(up)")
                 .font(.system(size: 10).monospacedDigit())
                 .foregroundStyle(.tertiary)
@@ -337,15 +367,15 @@ struct SidebarView: View {
 
         Spacer(minLength: 4)
 
-        if let snapshot, snapshot.isConnected, snapshot.isPTSafe == false {
+        if let telemetry, telemetry.isConnected, telemetry.isPTSafe == false {
           Image(systemName: "exclamationmark.shield.fill")
             .font(.system(size: 10))
             .foregroundStyle(.orange)
             .help("PT Safe Mode disabled on this server")
         }
 
-        if let snapshot, snapshot.errorTorrentCount > 0 {
-          Text("\(snapshot.errorTorrentCount)")
+        if let telemetry, telemetry.errorTorrentCount > 0 {
+          Text("\(telemetry.errorTorrentCount)")
             .font(.system(size: 10, weight: .semibold).monospacedDigit())
             .foregroundStyle(.white)
             .padding(.horizontal, 5)
@@ -382,39 +412,25 @@ struct SidebarView: View {
     }
     .accessibilityElement(children: .combine)
     .accessibilityValue(
-      snapshot.map { AccessibilityFormatter.fleetServerStatusValue(snapshot: $0) }
-        ?? AccessibilityFormatter.connectionStatusValue(
-          isActiveProfile: isSelected,
-          isConnected: appState.connectionState.isConnected,
-          isConnecting: appState.connectionState == .connecting
-        )
+      telemetry.map { AccessibilityFormatter.fleetServerStatusValue(telemetry: $0) }
+        ?? L10n.string("Connecting")
     )
     .accessibilityAddTraits(isHighlighted ? .isSelected : [])
   }
 
-  private func fleetStatusDotColor(
-    snapshot: FleetServerSnapshot?,
-    isSelected: Bool
-  ) -> Color {
-    if let snapshot {
-      switch snapshot.health {
-      case .unmonitored:
-        return Color.secondary.opacity(0.35)
-      case .connecting:
-        return .orange
-      case .healthy:
-        return .green
-      case .warning:
-        return .orange
-      case .error:
-        return .red
-      }
-    }
-    guard isSelected else { return Color.secondary.opacity(0.35) }
-    switch appState.connectionState {
-    case .connected: return .green
-    case .connecting: return .orange
-    case .disconnected: return .red
+  private func statusDotColor(telemetry: FleetServerTelemetry?) -> Color {
+    guard let telemetry else { return Color.secondary.opacity(0.35) }
+    switch telemetry.health {
+    case .unmonitored:
+      return Color.secondary.opacity(0.35)
+    case .connecting:
+      return .orange
+    case .healthy:
+      return .green
+    case .warning:
+      return .orange
+    case .error:
+      return .red
     }
   }
 }
@@ -791,9 +807,15 @@ private struct SidebarFooterView: View {
         .padding(.vertical, 2)
 
         if !config.version.isEmpty {
-          Text(L10n.format("Transmission %@ · RPC v%lld", config.version, config.rpcVersion))
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.tertiary)
+          Text(
+            DaemonBrandingFormatter.versionSummary(
+              engine: appState.selectedProfile.engine,
+              version: config.version,
+              rpcVersion: config.rpcVersion
+            )
+          )
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.tertiary)
         }
 
         if !config.isPTSafe {

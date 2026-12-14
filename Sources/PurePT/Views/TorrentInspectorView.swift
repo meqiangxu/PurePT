@@ -1120,6 +1120,7 @@ struct TorrentInspectorView: View {
                 localURL: existingLocalURLsByNodeID[row.node.id],
                 hardlinkCount: hardlinkCountsByNodeID[row.node.id],
                 isIINAInstalled: appState.isIINAInstalled,
+                supportedFilePriorities: appState.backendCapabilities.supportedFilePriorities,
                 onToggleExpand: {
                   guard !isFiltering else { return }
                   if expandedFileDirIDs.contains(row.node.id) {
@@ -1705,12 +1706,16 @@ struct TorrentInspectorView: View {
           .background(Capsule().fill(Color.primary.opacity(0.07)))
       }
 
-      bandwidthPriorityRow(for: torrent)
+      if appState.backendCapabilities.supportsTorrentBandwidthPriority {
+        bandwidthPriorityRow(for: torrent)
+      }
 
       VStack(alignment: .leading, spacing: 6) {
         downloadLimitSection(for: torrent)
         uploadLimitSection(for: torrent)
-        honorsSessionLimitsToggle(for: torrent)
+        if appState.backendCapabilities.supportsHonorsSessionLimits {
+          honorsSessionLimitsToggle(for: torrent)
+        }
       }
 
       Divider()
@@ -1880,19 +1885,21 @@ struct TorrentInspectorView: View {
         .font(.caption.weight(.semibold))
         .foregroundStyle(.secondary)
 
-      HStack(spacing: 6) {
-        Text("Priority")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Spacer()
-        ForEach(TorrentBandwidthPriority.allCases) { priority in
-          let membership = appState.priorityMembership(priority, in: selected)
-          Button(priority.label) {
-            Task { await appState.setBandwidthPriority(priority, for: selected) }
+      if appState.backendCapabilities.supportsTorrentBandwidthPriority {
+        HStack(spacing: 6) {
+          Text("Priority")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Spacer()
+          ForEach(TorrentBandwidthPriority.allCases) { priority in
+            let membership = appState.priorityMembership(priority, in: selected)
+            Button(priority.label) {
+              Task { await appState.setBandwidthPriority(priority, for: selected) }
+            }
+            .buttonStyle(.bordered)
+            .tint(membership == .all ? .accentColor : nil)
+            .controlSize(.mini)
           }
-          .buttonStyle(.bordered)
-          .tint(membership == .all ? .accentColor : nil)
-          .controlSize(.mini)
         }
       }
 
@@ -2963,6 +2970,7 @@ private struct InspectorFileRowView: View {
   let localURL: URL?
   let hardlinkCount: Int?
   let isIINAInstalled: Bool
+  let supportedFilePriorities: [TorrentFilePriority]
   let onToggleExpand: () -> Void
   let onToggleWanted: () -> Void
   let onSetPriority: (TorrentFilePriority) -> Void
@@ -3204,7 +3212,7 @@ private struct InspectorFileRowView: View {
   private var filePriorityMenu: some View {
     let tint = filePriorityTint(for: metrics.priorityState)
     return Menu {
-      ForEach(TorrentFilePriority.allCases) { priority in
+      ForEach(supportedFilePriorities) { priority in
         Button {
           onSetPriority(priority)
         } label: {

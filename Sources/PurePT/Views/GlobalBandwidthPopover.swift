@@ -285,10 +285,15 @@ struct GlobalBandwidthPopover: View {
   }
 
   private var disconnectedNotice: some View {
-    Text("Connect to a Transmission daemon to configure global speed limits and Turtle Mode.")
-      .font(.caption)
-      .foregroundStyle(.secondary)
-      .fixedSize(horizontal: false, vertical: true)
+    Text(
+      L10n.format(
+        "Connect to a %@ daemon to configure global speed limits and Turtle Mode.",
+        appState.selectedProfile.engine.displayName
+      )
+    )
+    .font(.caption)
+    .foregroundStyle(.secondary)
+    .fixedSize(horizontal: false, vertical: true)
   }
 
   private func limitFieldRow(

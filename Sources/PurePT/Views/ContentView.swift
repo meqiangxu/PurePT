@@ -371,7 +371,7 @@ struct ContentView: View {
       guard let hostWindow, event.window === hostWindow, !hostWindow.isSheet else {
         return event
       }
-      guard !appState.isAnyModalSheetPresented else {
+      guard !appState.isAnyModalSheetPresented, !appState.isFleetOverviewActive else {
         return event
       }
 
@@ -950,7 +950,7 @@ private struct SelectionToolbarContent: ToolbarContent {
 
   var body: some ToolbarContent {
     let selected = appState.selectedTorrents
-    if !selected.isEmpty {
+    if !appState.isFleetOverviewActive && !selected.isEmpty {
       ToolbarItemGroup(placement: .primaryAction) {
         if selected.count == 1, let single = selected.first {
           Button {

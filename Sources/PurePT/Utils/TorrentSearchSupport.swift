@@ -21,7 +21,10 @@ struct TorrentSearchIndex: Sendable {
   }
 
   static func normalize(_ text: String, locale: Locale) -> String {
-    text.folding(options: .caseInsensitive, locale: locale)
+    text.folding(
+      options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+      locale: locale
+    )
   }
 
   static func normalizeQuery(_ rawQuery: String, locale: Locale) -> String {
@@ -35,6 +38,7 @@ struct TorrentSearchIndex: Sendable {
       && lhs.errorString == rhs.errorString
       && lhs.labels == rhs.labels
       && lhs.primaryTrackerHost == rhs.primaryTrackerHost
+      && lhs.allTrackerHosts == rhs.allTrackerHosts
       && lhs.trackerStats.count == rhs.trackerStats.count
       && zip(lhs.trackerStats, rhs.trackerStats).allSatisfy { left, right in
         left.hasAnnounced == right.hasAnnounced
@@ -47,7 +51,7 @@ struct TorrentSearchIndex: Sendable {
   static func makeIndexedText(for torrent: Torrent, locale: Locale) -> String {
     let separator = String(fieldSeparator)
     var segments: [String] = []
-    segments.reserveCapacity(4 + torrent.labels.count)
+    segments.reserveCapacity(4 + torrent.allTrackerHosts.count + torrent.labels.count)
 
     func appendNormalized(_ raw: String) {
       let folded = normalize(raw, locale: locale)
@@ -63,7 +67,10 @@ struct TorrentSearchIndex: Sendable {
     if let displayError = torrent.displayErrorMessage {
       appendNormalized(displayError)
     }
-    if let host = torrent.primaryTrackerHost {
+    for host in torrent.allTrackerHosts {
+      appendNormalized(host)
+    }
+    if let host = torrent.primaryTrackerHost, !torrent.allTrackerHosts.contains(host) {
       appendNormalized(host)
     }
     for label in torrent.labels {
@@ -128,26 +135,53 @@ struct TorrentSearchIndex: Sendable {
     guard !normalizedQuery.isEmpty else { return true }
 
     if normalizedQuery.contains(Self.fieldSeparator) {
-      return Self.matchesRawPerField(torrent: torrent, query: rawTrimmedQuery)
+      return Self.matchesRawPerField(torrent: torrent, query: rawTrimmedQuery, locale: locale)
     }
+
+    let tokens = normalizedQuery.components(separatedBy: .whitespacesAndNewlines).filter {
+      !$0.isEmpty
+    }
+    guard !tokens.isEmpty else { return true }
 
     let indexedText =
       entriesByID[torrent.id] ?? Self.makeIndexedText(for: torrent, locale: locale)
-    return indexedText.contains(normalizedQuery)
+    return tokens.allSatisfy { indexedText.contains($0) }
   }
 
-  private static func matchesRawPerField(torrent: Torrent, query: String) -> Bool {
-    if torrent.name.localizedCaseInsensitiveContains(query) { return true }
-    if torrent.downloadDir.localizedCaseInsensitiveContains(query) { return true }
-    if let displayError = torrent.displayErrorMessage,
-      displayError.localizedCaseInsensitiveContains(query)
-    {
-      return true
+  private static func matchesRawPerField(
+    torrent: Torrent,
+    query: String,
+    locale: Locale
+  ) -> Bool {
+    let tokens =
+      query
+      .components(separatedBy: .whitespacesAndNewlines)
+      .map { normalize($0, locale: locale) }
+      .filter { !$0.isEmpty }
+    guard !tokens.isEmpty else { return true }
+
+    let foldedName = normalize(torrent.name, locale: locale)
+    let foldedDir = normalize(torrent.downloadDir, locale: locale)
+    let foldedError = torrent.displayErrorMessage.map { normalize($0, locale: locale) } ?? ""
+    let foldedHosts = torrent.allTrackerHosts.map { normalize($0, locale: locale) }
+    let foldedPrimaryHost = torrent.primaryTrackerHost.map { normalize($0, locale: locale) }
+    let foldedLabels = torrent.labels.map { normalize($0, locale: locale) }
+
+    return tokens.allSatisfy { token in
+      if foldedName.contains(token) || foldedDir.contains(token) {
+        return true
+      }
+      if !foldedError.isEmpty && foldedError.contains(token) {
+        return true
+      }
+      if foldedHosts.contains(where: { $0.contains(token) }) {
+        return true
+      }
+      if let foldedPrimaryHost, foldedPrimaryHost.contains(token) {
+        return true
+      }
+      return foldedLabels.contains { $0.contains(token) }
     }
-    if let host = torrent.primaryTrackerHost, host.localizedCaseInsensitiveContains(query) {
-      return true
-    }
-    return torrent.labels.contains { $0.localizedCaseInsensitiveContains(query) }
   }
 }
 
