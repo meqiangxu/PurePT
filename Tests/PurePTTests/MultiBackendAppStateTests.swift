@@ -8,6 +8,16 @@ private final class MockMultiBackendTransport: RPCTransport, @unchecked Sendable
   private let lock = NSLock()
   private var recordedPaths: [String] = []
   private var ridCounter = 0
+  private var mainDataHook: (@Sendable (Int) async -> Void)?
+
+  var onMainData: (@Sendable (Int) async -> Void)? {
+    get { lock.withLock { mainDataHook } }
+    set { lock.withLock { mainDataHook = newValue } }
+  }
+
+  func recordedPathsSnapshot() -> [String] {
+    lock.withLock { recordedPaths }
+  }
 
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
     guard let fallbackURL = URL(string: "http://127.0.0.1:8080") else {
@@ -58,7 +68,17 @@ private final class MockMultiBackendTransport: RPCTransport, @unchecked Sendable
     if path.hasSuffix("/torrents/info") {
       return (Data("[]".utf8), http(200))
     }
+    if path.hasSuffix("/torrents/add") {
+      return (Data("Ok.".utf8), http(200))
+    }
     if path.hasSuffix("/sync/maindata") {
+      let queryRid =
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?
+        .queryItems?.first(where: { $0.name == "rid" })?.value
+        .flatMap(Int.init) ?? 0
+      if let hook = onMainData {
+        await hook(queryRid)
+      }
       let hash = String(repeating: "e", count: 40)
       let currentRid = lock.withLock { () -> Int in
         ridCounter += 1
@@ -303,5 +323,161 @@ struct MultiBackendAppStateTests {
     )
     let report = DiagnosticsBuilder.build(from: input)
     #expect(report.transmissionFieldValue == "qBittorrent v5.0.3 (Remote)")
+  }
+
+  @Test("AppState location capability and move(move: false) guard on qBittorrent")
+  @MainActor
+  func locationCapabilityAndGuardOnQBittorrent() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "MultiBackendLocation")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let qbProfile = ServerProfile(
+      id: UUID(),
+      name: "qB",
+      host: "127.0.0.1",
+      port: 8080,
+      rpcPath: "/api/v2",
+      engine: .qbittorrent
+    )
+    let trProfile = ServerProfile(
+      id: UUID(),
+      name: "TR",
+      host: "127.0.0.1",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      engine: .transmission
+    )
+
+    let transport = MockMultiBackendTransport()
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.addProfile(qbProfile, selectImmediately: true)
+    appState.addProfile(trProfile, selectImmediately: false)
+
+    #expect(!appState.supportsLocationChangeWithoutMove)
+    let sampleTorrent = Torrent(
+      id: TorrentID("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+      name: "Sample",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 100,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 1.0,
+      uploadedEver: 100,
+      downloadedEver: 100,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/downloads",
+      addedDate: 1_700_000_000
+    )
+
+    do {
+      try await appState.moveTorrents([sampleTorrent], to: "/new-dir", move: false)
+      Issue.record("Expected moveTorrents(move: false) to throw on qBittorrent")
+    } catch TransmissionRPCError.invalidArgument {
+      // Expected.
+    }
+    #expect(!transport.recordedPathsSnapshot().contains { $0.hasSuffix("/torrents/setLocation") })
+
+    appState.selectProfile(trProfile.id)
+    #expect(appState.supportsLocationChangeWithoutMove)
+  }
+
+  @Test("Discarding qBittorrent delta in AppState.refresh sets pendingForceFullSync")
+  @MainActor
+  func discardedQBittorrentDeltaSetsForceFullSync() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "MultiBackendDeltaGuard")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let qbProfile = ServerProfile(
+      id: UUID(),
+      name: "qB",
+      host: "127.0.0.1",
+      port: 8080,
+      rpcPath: "/api/v2",
+      engine: .qbittorrent
+    )
+    let transport = MockMultiBackendTransport()
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.addProfile(qbProfile, selectImmediately: true)
+
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    #expect(appState.connectionState == .connected)
+
+    // Bump refreshGeneration mid-flight during the next delta refresh so it is discarded.
+    transport.onMainData = { rid in
+      if rid > 0 {
+        await MainActor.run {
+          appState.bumpRefreshGenerationForTesting()
+        }
+      }
+    }
+    await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
+    transport.onMainData = nil
+
+    // Next refresh must send rid=0 full sync because pendingForceFullSync was set.
+    let ridRecorder = LockedRidRecorder()
+    transport.onMainData = { rid in
+      ridRecorder.append(rid)
+    }
+    await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
+    #expect(ridRecorder.snapshot().contains(0))
+  }
+
+  @Test("AppState add-torrent notice redacts passkeys from AddTorrentResult.name")
+  @MainActor
+  func addTorrentNoticeRedactsPasskey() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "MultiBackendRedact")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let qbProfile = ServerProfile(
+      id: UUID(),
+      name: "qB",
+      host: "127.0.0.1",
+      port: 8080,
+      rpcPath: "/api/v2",
+      engine: .qbittorrent
+    )
+    let transport = MockMultiBackendTransport()
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.addProfile(qbProfile, selectImmediately: true)
+
+    let passkeyURL = "https://tracker.example/download.php?id=1&passkey=secretpasskey123456"
+    _ = try await appState.addTorrent(
+      filenameOrMagnet: passkeyURL,
+      downloadDir: nil,
+      paused: false,
+      labels: [],
+      refreshAfterAdd: false
+    )
+    let noticeText = appState.actionNotice?.message ?? ""
+    #expect(!noticeText.contains("secretpasskey123456"))
+  }
+}
+
+private final class LockedRidRecorder: @unchecked Sendable {
+  private let lock = NSLock()
+  private var rids: [Int] = []
+
+  func append(_ rid: Int) {
+    lock.withLock { rids.append(rid) }
+  }
+
+  func snapshot() -> [Int] {
+    lock.withLock { rids }
   }
 }

@@ -80,6 +80,16 @@ public enum EngineKind: String, Codable, CaseIterable, Identifiable, Hashable, S
       return "/api/v2"
     }
   }
+
+  /// Static backend capability flags for this engine.
+  public var capabilities: BackendCapabilities {
+    switch self {
+    case .transmission:
+      return .transmission
+    case .qbittorrent:
+      return .qbittorrent
+    }
+  }
 }
 
 /// Connection configuration and preferences for a BitTorrent daemon server.

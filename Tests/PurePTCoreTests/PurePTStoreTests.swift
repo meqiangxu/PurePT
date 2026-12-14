@@ -192,4 +192,137 @@ struct PurePTStoreTests {
     }
     #expect(defaults.data(forKey: AppPersistenceKeys.profiles) == corruptPayload)
   }
+
+  @Test("PurePTStore preserves unmigrated legacy passwords and handles duplicate UUIDs")
+  func testLegacyPasswordPreservationAndDuplicateUUIDs() throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "storeLegacySafety")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let id1 = UUID()
+    let id2 = UUID()
+    let legacyJSON = """
+      [
+        {
+          "id": "\(id1.uuidString)",
+          "name": "One",
+          "host": "one.example.com",
+          "port": 9091,
+          "rpcPath": "/transmission/rpc",
+          "useHTTPS": false,
+          "username": "u1",
+          "password": "legacy-secret-1"
+        },
+        {
+          "id": "\(id2.uuidString)",
+          "name": "Two",
+          "host": "two.example.com",
+          "port": 9091,
+          "rpcPath": "/transmission/rpc",
+          "useHTTPS": false,
+          "username": "u2",
+          "password": "legacy-secret-2"
+        }
+      ]
+      """
+    defaults.set(Data(legacyJSON.utf8), forKey: AppPersistenceKeys.profiles)
+
+    let failingCredentials = FailingSaveCredentialStore(failingIDs: [id1])
+    let store = PurePTStore(userDefaults: defaults, credentialStore: failingCredentials)
+
+    // Metadata-only edit on id1 while Keychain save fails must preserve id1's legacy password.
+    let editedOne = ServerProfile(
+      id: id1,
+      name: "One Renamed",
+      host: "one.example.com",
+      port: 9091,
+      username: "u1",
+      password: ""
+    )
+    try store.upsertProfile(editedOne, credentialUpdate: .keep)
+
+    let rawAfterUpsert = try #require(defaults.data(forKey: AppPersistenceKeys.profiles))
+    let decodedAfterUpsert = try JSONDecoder().decode([ServerProfile].self, from: rawAfterUpsert)
+    #expect(decodedAfterUpsert.first(where: { $0.id == id1 })?.password == "legacy-secret-1")
+    // id2 was migrated to Keychain cleanly and scrubbed from UserDefaults.
+    #expect(try failingCredentials.loadPassword(for: id2) == "legacy-secret-2")
+    #expect(decodedAfterUpsert.first(where: { $0.id == id2 })?.password.isEmpty == true)
+
+    // Deleting id2 while id1 still cannot migrate keeps id1's legacy password intact.
+    try store.deleteProfile(id: id2)
+    let rawAfterDelete = try #require(defaults.data(forKey: AppPersistenceKeys.profiles))
+    let decodedAfterDelete = try JSONDecoder().decode([ServerProfile].self, from: rawAfterDelete)
+    #expect(decodedAfterDelete.first(where: { $0.id == id1 })?.password == "legacy-secret-1")
+
+    // Duplicate UUIDs in saveProfiles with pendingMigrationIDs must not trap.
+    let dupA = ServerProfile(id: id1, name: "Dup A", host: "a.local", port: 9091, password: "p1")
+    let dupB = ServerProfile(id: id1, name: "Dup B", host: "b.local", port: 9091, password: "")
+    try store.saveProfiles([dupA, dupB], pendingMigrationIDs: [id1])
+    let rawAfterDup = try #require(defaults.data(forKey: AppPersistenceKeys.profiles))
+    let decodedAfterDup = try JSONDecoder().decode([ServerProfile].self, from: rawAfterDup)
+    #expect(decodedAfterDup.count == 2)
+    #expect(decodedAfterDup[0].password == "p1")
+  }
+
+  @Test("Concurrent upsertProfile calls serialize cleanly without losing updates")
+  func testConcurrentUpsertSerialization() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "storeConcurrency")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let credentials = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+
+    let ids = (0..<8).map { _ in UUID() }
+    try await withThrowingTaskGroup(of: Void.self) { group in
+      for (idx, id) in ids.enumerated() {
+        group.addTask {
+          let profile = ServerProfile(
+            id: id,
+            name: "Concurrent \(idx)",
+            host: "127.0.0.\(idx + 1)",
+            port: 9091,
+            password: "pw-\(idx)"
+          )
+          try store.upsertProfile(profile)
+        }
+      }
+      try await group.waitForAll()
+    }
+
+    let loaded = store.loadStoredProfiles()
+    #expect(loaded.count == 8)
+    for id in ids {
+      #expect(loaded.contains(where: { $0.id == id }))
+    }
+  }
+}
+
+private final class FailingSaveCredentialStore: CredentialStoring, @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: [UUID: String] = [:]
+  private let failingIDs: Set<UUID>
+
+  init(failingIDs: Set<UUID>) {
+    self.failingIDs = failingIDs
+  }
+
+  func loadPassword(for profileID: UUID) throws -> String? {
+    lock.lock()
+    defer { lock.unlock() }
+    return storage[profileID]
+  }
+
+  func savePassword(_ password: String, for profileID: UUID) throws {
+    if failingIDs.contains(profileID) {
+      throw KeychainCredentialStoreError.unexpectedStatus(errSecInteractionNotAllowed)
+    }
+    lock.lock()
+    storage[profileID] = password
+    lock.unlock()
+  }
+
+  func deletePassword(for profileID: UUID) throws {
+    lock.lock()
+    storage.removeValue(forKey: profileID)
+    lock.unlock()
+  }
 }

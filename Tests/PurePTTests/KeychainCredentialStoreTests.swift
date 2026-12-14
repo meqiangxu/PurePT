@@ -160,24 +160,22 @@ struct KeychainCredentialStoreTests {
     )
   }
 
-  @Test("ACL errSecInteractionNotAllowed on SecItemUpdate deletes stale item and re-adds cleanly")
+  @Test("errSecInteractionNotAllowed fails closed without deleting or re-adding Keychain item")
   func aclInteractionNotAllowedRecoversViaDeleteAndAdd() throws {
     let log = MockKeychainCallLog()
     log.updateStatuses = [errSecInteractionNotAllowed]
-    log.deleteStatuses = [errSecItemNotFound]
-    log.addStatuses = [errSecSuccess]
 
     let store = KeychainCredentialStore(
       service: makeIsolatedService(),
       operations: makeInjectedOperations(log: log)
     )
-    try store.savePassword("secret-2", for: UUID())
+    #expect(throws: KeychainCredentialStoreError.unexpectedStatus(errSecInteractionNotAllowed)) {
+      try store.savePassword("secret-2", for: UUID())
+    }
 
     #expect(
       log.snapshotEvents() == [
-        "update(\(errSecInteractionNotAllowed))",
-        "delete(\(errSecItemNotFound))",
-        "add(\(errSecSuccess))",
+        "update(\(errSecInteractionNotAllowed))"
       ]
     )
   }
