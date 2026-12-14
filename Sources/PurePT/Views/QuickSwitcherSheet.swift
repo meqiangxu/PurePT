@@ -1,5 +1,50 @@
+import AppKit
 import PurePTCore
 import SwiftUI
+
+/// Pure navigation, key-handling, and query matching policy for `QuickSwitcherSheet`.
+enum QuickSwitcherNavigationPolicy: Sendable {
+  static func nextIndex(current: Int, delta: Int, count: Int) -> Int {
+    guard count > 0 else { return 0 }
+    return ((current + delta) % count + count) % count
+  }
+
+  static func clampedIndex(_ index: Int, count: Int) -> Int {
+    guard count > 0 else { return 0 }
+    return min(max(index, 0), count - 1)
+  }
+
+  static func shouldHandleKeyEvent(
+    keyCode: UInt16,
+    modifiers: NSEvent.ModifierFlags,
+    hasMarkedText: Bool
+  ) -> Bool {
+    guard !hasMarkedText else { return false }
+    let disallowedModifiers: NSEvent.ModifierFlags = [.command, .option, .control]
+    guard modifiers.intersection(disallowedModifiers).isEmpty else { return false }
+    // 126 = Up Arrow, 125 = Down Arrow, 36 = Return, 76 = Numpad Enter, 53 = Escape
+    return keyCode == 126 || keyCode == 125 || keyCode == 36 || keyCode == 76 || keyCode == 53
+  }
+
+  static func matchesFleetOverviewEntry(query: String, locale: String? = nil) -> Bool {
+    let resolvedLocale = Locale(identifier: locale ?? L10n.currentLocale)
+    let foldedQuery = FleetSearchEngine.fold(
+      query.trimmingCharacters(in: .whitespacesAndNewlines),
+      locale: resolvedLocale
+    )
+    guard !foldedQuery.isEmpty else { return false }
+
+    let candidates = [
+      "fleet",
+      "all servers",
+      L10n.string("Fleet", locale: locale),
+      L10n.string("All Servers", locale: locale),
+    ]
+    return candidates.contains { candidate in
+      FleetSearchEngine.fold(candidate, locale: resolvedLocale).contains(foldedQuery)
+    }
+  }
+}
 
 /// Spotlight-style `⌘K` Quick Switcher for jumping to any server or torrent across the fleet.
 struct QuickSwitcherSheet: View {
@@ -12,60 +57,85 @@ struct QuickSwitcherSheet: View {
   @State private var serverFilterID: UUID?
   @State private var errorsOnly = false
   @State private var highlightedIndex = 0
+  @State private var cachedEntries: [QuickSwitcherEntry] = []
+  @State private var cachedAggregate: FleetAggregateSummary = .empty
+  @State private var lastEvaluatedQuery = ""
+  @State private var sheetWindow: NSWindow?
+  @State private var keyMonitor: Any?
+
+  private struct SwitcherTaskKey: Equatable {
+    let query: String
+    let serverFilterID: UUID?
+    let errorsOnly: Bool
+    let revision: UInt64
+  }
 
   private enum QuickSwitcherEntry: Identifiable, Equatable {
     case fleetOverview
-    case server(FleetServerSnapshot)
+    case server(FleetServerTelemetry)
     case torrent(FleetSearchMatch)
 
     var id: String {
       switch self {
       case .fleetOverview:
         return "fleet-overview"
-      case .server(let snapshot):
-        return "server-\(snapshot.id.uuidString)"
+      case .server(let telemetry):
+        return "server-\(telemetry.id.uuidString)"
       case .torrent(let match):
         return "torrent-\(match.id)"
       }
     }
   }
 
-  private var trimmedQuery: String {
-    query.trimmingCharacters(in: .whitespacesAndNewlines)
+  private var switcherTaskKey: SwitcherTaskKey {
+    SwitcherTaskKey(
+      query: query,
+      serverFilterID: serverFilterID,
+      errorsOnly: errorsOnly,
+      revision: appState.fleetSearchRevision
+    )
   }
 
-  private var matchingServers: [FleetServerSnapshot] {
-    guard !errorsOnly, serverFilterID == nil else { return [] }
-    let snapshots = appState.fleetSnapshots
-    guard !trimmedQuery.isEmpty else {
-      return snapshots
-    }
-    let lowered = trimmedQuery.lowercased()
-    return snapshots.filter {
-      $0.profileName.lowercased().contains(lowered)
-        || $0.displayAddress.lowercased().contains(lowered)
-    }
-  }
+  private func recomputeEntries() {
+    let aggregate = appState.fleetAggregate
+    cachedAggregate = aggregate
 
-  private var matchingTorrents: [FleetSearchMatch] {
-    appState.searchFleet(
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    var result: [QuickSwitcherEntry] = []
+    if appState.profiles.count > 1 && !errorsOnly && serverFilterID == nil
+      && (trimmed.isEmpty
+        || QuickSwitcherNavigationPolicy.matchesFleetOverviewEntry(query: trimmed))
+    {
+      result.append(.fleetOverview)
+    }
+
+    if !errorsOnly && serverFilterID == nil {
+      let telemetryList = appState.fleetTelemetryList
+      if trimmed.isEmpty {
+        result.append(contentsOf: telemetryList.map(QuickSwitcherEntry.server))
+      } else {
+        let locale = Locale(identifier: L10n.currentLocale)
+        let foldedQuery = FleetSearchEngine.fold(trimmed, locale: locale)
+        let matchingServers = telemetryList.filter {
+          FleetSearchEngine.fold($0.profileName, locale: locale).contains(foldedQuery)
+            || FleetSearchEngine.fold($0.displayAddress, locale: locale).contains(foldedQuery)
+        }
+        result.append(contentsOf: matchingServers.map(QuickSwitcherEntry.server))
+      }
+    }
+
+    let matchingTorrents = appState.searchFleet(
       query: query,
       serverFilterID: serverFilterID,
       errorsOnly: errorsOnly,
       limit: 50
     )
-  }
-
-  private var entries: [QuickSwitcherEntry] {
-    var result: [QuickSwitcherEntry] = []
-    if appState.profiles.count > 1 && !errorsOnly && serverFilterID == nil
-      && trimmedQuery.isEmpty
-    {
-      result.append(.fleetOverview)
-    }
-    result.append(contentsOf: matchingServers.map(QuickSwitcherEntry.server))
     result.append(contentsOf: matchingTorrents.map(QuickSwitcherEntry.torrent))
-    return result
+    cachedEntries = result
+    highlightedIndex = QuickSwitcherNavigationPolicy.clampedIndex(
+      highlightedIndex,
+      count: result.count
+    )
   }
 
   var body: some View {
@@ -79,32 +149,43 @@ struct QuickSwitcherSheet: View {
       footerBar
     }
     .frame(minWidth: 580, idealWidth: 640, minHeight: 420, idealHeight: 500)
+    .background(
+      QuickSwitcherWindowAccessor { window in
+        sheetWindow = window
+      }
+    )
     .onAppear {
       isSearchFocused = true
       highlightedIndex = 0
+      recomputeEntries()
+      installKeyMonitor()
     }
-    .onChange(of: entries.count) { _, newCount in
-      if newCount == 0 {
-        highlightedIndex = 0
-      } else if highlightedIndex >= newCount {
-        highlightedIndex = newCount - 1
+    .onDisappear {
+      removeKeyMonitor()
+    }
+    .task(id: switcherTaskKey) {
+      let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+      let isTextEdit = query != lastEvaluatedQuery
+      if isTextEdit && !trimmed.isEmpty {
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        guard !Task.isCancelled else { return }
       }
+      lastEvaluatedQuery = query
+      recomputeEntries()
     }
-    .onKeyPress(.upArrow) {
-      moveHighlight(delta: -1)
-      return .handled
+    .onChange(of: query) { _, _ in
+      highlightedIndex = 0
     }
-    .onKeyPress(.downArrow) {
-      moveHighlight(delta: 1)
-      return .handled
+    .onChange(of: serverFilterID) { _, _ in
+      highlightedIndex = 0
     }
-    .onKeyPress(.return) {
-      activateHighlightedEntry()
-      return .handled
+    .onChange(of: errorsOnly) { _, _ in
+      highlightedIndex = 0
     }
-    .onKeyPress(.escape) {
-      dismiss()
-      return .handled
+    .onChange(of: appState.profiles) { _, newProfiles in
+      if let serverFilterID, !newProfiles.contains(where: { $0.id == serverFilterID }) {
+        self.serverFilterID = nil
+      }
     }
   }
 
@@ -113,11 +194,16 @@ struct QuickSwitcherSheet: View {
       Image(systemName: "magnifyingglass")
         .font(.system(size: 16, weight: .medium))
         .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
 
       TextField("Jump to server or search torrents across fleet...", text: $query)
         .textFieldStyle(.plain)
         .font(.system(size: 15))
         .focused($isSearchFocused)
+        .onSubmit {
+          activateHighlightedEntry()
+        }
+        .accessibilityLabel(L10n.string("Quick Switcher search"))
 
       if !query.isEmpty {
         Button {
@@ -127,6 +213,7 @@ struct QuickSwitcherSheet: View {
             .foregroundStyle(.secondary)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(L10n.string("Clear search"))
       }
     }
     .padding(.horizontal, 14)
@@ -184,15 +271,17 @@ struct QuickSwitcherSheet: View {
         .foregroundStyle(isSelected ? Color.accentColor : .primary)
     }
     .buttonStyle(.plain)
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 
   private var resultsList: some View {
     Group {
-      if entries.isEmpty {
+      if cachedEntries.isEmpty {
         VStack(spacing: 8) {
           Image(systemName: "magnifyingglass")
             .font(.title2)
             .foregroundStyle(.tertiary)
+            .accessibilityHidden(true)
           Text("No matching servers or torrents")
             .font(.subheadline)
             .foregroundStyle(.secondary)
@@ -202,20 +291,27 @@ struct QuickSwitcherSheet: View {
         ScrollViewReader { proxy in
           ScrollView {
             LazyVStack(spacing: 4) {
-              ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                entryRow(entry, isHighlighted: index == highlightedIndex)
-                  .id(entry.id)
-                  .onTapGesture {
-                    highlightedIndex = index
-                    activate(entry)
-                  }
+              ForEach(Array(cachedEntries.enumerated()), id: \.element.id) { index, entry in
+                Button {
+                  highlightedIndex = index
+                  activate(entry)
+                } label: {
+                  entryRow(entry, isHighlighted: index == highlightedIndex)
+                }
+                .buttonStyle(.plain)
+                .id(entry.id)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(entryAccessibilityLabel(entry))
+                .accessibilityValue(entryAccessibilityValue(entry))
+                .accessibilityHint(entryAccessibilityHint(entry))
+                .accessibilityAddTraits(index == highlightedIndex ? .isSelected : [])
               }
             }
             .padding(8)
           }
           .onChange(of: highlightedIndex) { _, newIndex in
-            guard entries.indices.contains(newIndex) else { return }
-            proxy.scrollTo(entries[newIndex].id, anchor: .center)
+            guard cachedEntries.indices.contains(newIndex) else { return }
+            proxy.scrollTo(cachedEntries[newIndex].id, anchor: .center)
           }
         }
       }
@@ -229,14 +325,15 @@ struct QuickSwitcherSheet: View {
       case .fleetOverview:
         Image(systemName: "square.grid.2x2.fill")
           .foregroundStyle(Color.accentColor)
+          .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 1) {
           Text("All Servers")
             .font(.body.weight(.medium))
           Text(
             L10n.format(
               "%lld of %lld servers connected",
-              appState.fleetAggregate.connectedServerCount,
-              appState.fleetAggregate.totalServerCount
+              cachedAggregate.connectedServerCount,
+              cachedAggregate.totalServerCount
             )
           )
           .font(.caption)
@@ -247,25 +344,26 @@ struct QuickSwitcherSheet: View {
           .font(.caption2.weight(.semibold))
           .foregroundStyle(.secondary)
 
-      case .server(let snapshot):
+      case .server(let telemetry):
         Circle()
-          .fill(healthColor(snapshot.health))
+          .fill(healthColor(telemetry.health))
           .frame(width: 8, height: 8)
+          .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 1) {
-          Text(snapshot.profileName)
+          Text(telemetry.profileName)
             .font(.body.weight(.medium))
-          Text(snapshot.displayAddress)
+          Text(telemetry.displayAddress)
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
         }
         Spacer()
-        if snapshot.isConnected {
-          let down = Formatters.speed(snapshot.downloadSpeed)
-          let up = Formatters.speed(snapshot.uploadSpeed)
+        if telemetry.isConnected {
+          let down = Formatters.speed(telemetry.downloadSpeed)
+          let up = Formatters.speed(telemetry.uploadSpeed)
           Text("↓ \(down)  ↑ \(up)")
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
-        } else if !snapshot.isMonitoringEnabled && !snapshot.isSelected {
+        } else if !telemetry.isMonitoringEnabled && !telemetry.isSelected {
           Text("Unmonitored")
             .font(.caption2)
             .foregroundStyle(.tertiary)
@@ -274,6 +372,7 @@ struct QuickSwitcherSheet: View {
       case .torrent(let match):
         Image(systemName: match.torrent.status.symbolName)
           .foregroundStyle(match.torrent.hasError ? .red : .secondary)
+          .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 1) {
           Text(match.torrent.name)
             .font(.body.weight(.medium))
@@ -323,19 +422,70 @@ struct QuickSwitcherSheet: View {
         dismiss()
       }
       .controlSize(.small)
+      .keyboardShortcut(.cancelAction)
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 8)
   }
 
+  private func installKeyMonitor() {
+    guard keyMonitor == nil else { return }
+    keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+      guard let sheetWindow, event.window === sheetWindow else {
+        return event
+      }
+      let hasMarkedText = (sheetWindow.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+      guard
+        QuickSwitcherNavigationPolicy.shouldHandleKeyEvent(
+          keyCode: event.keyCode,
+          modifiers: event.modifierFlags,
+          hasMarkedText: hasMarkedText
+        )
+      else {
+        return event
+      }
+
+      switch event.keyCode {
+      case 126:
+        moveHighlight(delta: -1)
+        return nil
+      case 125:
+        moveHighlight(delta: 1)
+        return nil
+      case 36, 76:
+        activateHighlightedEntry()
+        return nil
+      case 53:
+        dismiss()
+        return nil
+      default:
+        return event
+      }
+    }
+  }
+
+  private func removeKeyMonitor() {
+    if let keyMonitor {
+      NSEvent.removeMonitor(keyMonitor)
+      self.keyMonitor = nil
+    }
+  }
+
   private func moveHighlight(delta: Int) {
-    guard !entries.isEmpty else { return }
-    highlightedIndex = (highlightedIndex + delta + entries.count) % entries.count
+    highlightedIndex = QuickSwitcherNavigationPolicy.nextIndex(
+      current: highlightedIndex,
+      delta: delta,
+      count: cachedEntries.count
+    )
   }
 
   private func activateHighlightedEntry() {
-    guard entries.indices.contains(highlightedIndex) else { return }
-    activate(entries[highlightedIndex])
+    if query != lastEvaluatedQuery {
+      lastEvaluatedQuery = query
+      recomputeEntries()
+    }
+    guard cachedEntries.indices.contains(highlightedIndex) else { return }
+    activate(cachedEntries[highlightedIndex])
   }
 
   private func activate(_ entry: QuickSwitcherEntry) {
@@ -343,12 +493,49 @@ struct QuickSwitcherSheet: View {
     case .fleetOverview:
       dismiss()
       appState.openFleetOverview()
-    case .server(let snapshot):
+    case .server(let telemetry):
       dismiss()
-      appState.selectProfile(snapshot.id)
+      appState.selectProfile(telemetry.id)
     case .torrent(let match):
       dismiss()
       appState.jumpToFleetTorrent(profileID: match.profileID, torrentID: match.torrent.id)
+    }
+  }
+
+  private func entryAccessibilityLabel(_ entry: QuickSwitcherEntry) -> String {
+    switch entry {
+    case .fleetOverview:
+      return L10n.string("All Servers")
+    case .server(let telemetry):
+      return telemetry.profileName
+    case .torrent(let match):
+      return "\(match.torrent.name), \(match.profileName)"
+    }
+  }
+
+  private func entryAccessibilityValue(_ entry: QuickSwitcherEntry) -> String {
+    switch entry {
+    case .fleetOverview:
+      return L10n.format(
+        "%lld of %lld servers connected",
+        cachedAggregate.connectedServerCount,
+        cachedAggregate.totalServerCount
+      )
+    case .server(let telemetry):
+      return AccessibilityFormatter.fleetServerStatusValue(telemetry: telemetry)
+    case .torrent(let match):
+      return Formatters.bytes(match.torrent.totalSize)
+    }
+  }
+
+  private func entryAccessibilityHint(_ entry: QuickSwitcherEntry) -> String {
+    switch entry {
+    case .fleetOverview:
+      return L10n.string("Opens Fleet Overview")
+    case .server:
+      return L10n.string("Switches to server")
+    case .torrent:
+      return L10n.string("Opens torrent in server view")
     }
   }
 
@@ -359,6 +546,24 @@ struct QuickSwitcherSheet: View {
     case .healthy: return .green
     case .warning: return .orange
     case .error: return .red
+    }
+  }
+}
+
+private struct QuickSwitcherWindowAccessor: NSViewRepresentable {
+  let onResolve: @MainActor (NSWindow?) -> Void
+
+  func makeNSView(context: Context) -> NSView {
+    let view = NSView()
+    DispatchQueue.main.async {
+      onResolve(view.window)
+    }
+    return view
+  }
+
+  func updateNSView(_ nsView: NSView, context: Context) {
+    DispatchQueue.main.async {
+      onResolve(nsView.window)
     }
   }
 }

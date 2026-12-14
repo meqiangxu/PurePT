@@ -255,114 +255,116 @@ struct MenuBarView: View {
       }
 
       // Live speeds & counts
-      if appState.connectionState.isConnected {
-        HStack(spacing: 8) {
-          speedCard(
-            title: "Upload",
-            speed: Formatters.compactSpeed(appState.totalUploadSpeed),
-            capLabel: appState.sessionConfig?.effectiveUploadCapKBps.map {
-              L10n.format("Cap %@", Formatters.speedLimitKBps($0))
-            },
-            symbol: "arrow.up",
-            tint: ThroughputPalette.upload(for: colorScheme),
-            metric: .upload
-          )
-          speedCard(
-            title: "Download",
-            speed: Formatters.compactSpeed(appState.totalDownloadSpeed),
-            capLabel: appState.sessionConfig?.effectiveDownloadCapKBps.map {
-              L10n.format("Cap %@", Formatters.speedLimitKBps($0))
-            },
-            symbol: "arrow.down",
-            tint: ThroughputPalette.download(for: colorScheme),
-            metric: .download
-          )
-        }
-        .fixedSize(horizontal: false, vertical: true)
-
-        turtleModeToggleButton
-
-        let protectedCount = appState.protectedTorrentCount
-        HStack(spacing: 12) {
-          statItem(label: "Active", value: "\(appState.activeCount)")
-          statItem(label: "Total", value: "\(appState.torrents.count)")
-          if protectedCount > 0 {
-            statItem(
-              label: "H&R",
-              value: "\(protectedCount)",
-              tint: ThemePalette.warningForeground(for: colorScheme)
+      if isPopoverVisible {
+        if appState.connectionState.isConnected {
+          HStack(spacing: 8) {
+            speedCard(
+              title: "Upload",
+              speed: Formatters.compactSpeed(appState.totalUploadSpeed),
+              capLabel: appState.sessionConfig?.effectiveUploadCapKBps.map {
+                L10n.format("Cap %@", Formatters.speedLimitKBps($0))
+              },
+              symbol: "arrow.up",
+              tint: ThroughputPalette.upload(for: colorScheme),
+              metric: .upload
+            )
+            speedCard(
+              title: "Download",
+              speed: Formatters.compactSpeed(appState.totalDownloadSpeed),
+              capLabel: appState.sessionConfig?.effectiveDownloadCapKBps.map {
+                L10n.format("Cap %@", Formatters.speedLimitKBps($0))
+              },
+              symbol: "arrow.down",
+              tint: ThroughputPalette.download(for: colorScheme),
+              metric: .download
             )
           }
-          if appState.errorCount > 0 {
-            statItem(
-              label: "Errors",
-              value: "\(appState.errorCount)",
-              tint: ThemePalette.dangerForeground(for: colorScheme)
-            )
-          }
-          Spacer()
-        }
-        .padding(.horizontal, 2)
+          .fixedSize(horizontal: false, vertical: true)
 
-        // Quick Pause All / Resume All
-        HStack(spacing: 8) {
-          Button {
-            Task {
-              await appState.pauseAllTorrents()
-              if appState.pendingPauseConfirmation != nil || appState.hasPendingMainWindowSheet {
-                openMainWindow()
-              }
+          turtleModeToggleButton
+
+          let protectedCount = appState.protectedTorrentCount
+          HStack(spacing: 12) {
+            statItem(label: "Active", value: "\(appState.activeCount)")
+            statItem(label: "Total", value: "\(appState.torrents.count)")
+            if protectedCount > 0 {
+              statItem(
+                label: "H&R",
+                value: "\(protectedCount)",
+                tint: ThemePalette.warningForeground(for: colorScheme)
+              )
             }
-          } label: {
-            Label("Pause All", systemImage: "pause.fill")
-              .frame(maxWidth: .infinity)
+            if appState.errorCount > 0 {
+              statItem(
+                label: "Errors",
+                value: "\(appState.errorCount)",
+                tint: ThemePalette.dangerForeground(for: colorScheme)
+              )
+            }
+            Spacer()
           }
-          .buttonStyle(.bordered)
-          .controlSize(.small)
+          .padding(.horizontal, 2)
 
-          Button {
-            Task { await appState.startAllTorrents() }
-          } label: {
-            Label("Resume All", systemImage: "play.fill")
-              .frame(maxWidth: .infinity)
+          // Quick Pause All / Resume All
+          HStack(spacing: 8) {
+            Button {
+              Task {
+                await appState.pauseAllTorrents()
+                if appState.pendingPauseConfirmation != nil || appState.hasPendingMainWindowSheet {
+                  openMainWindow()
+                }
+              }
+            } label: {
+              Label("Pause All", systemImage: "pause.fill")
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Button {
+              Task { await appState.startAllTorrents() }
+            } label: {
+              Label("Resume All", systemImage: "play.fill")
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
           }
-          .buttonStyle(.bordered)
-          .controlSize(.small)
+
+          if let notice = appState.actionNotice {
+            menuBarNoticeRow(notice)
+          }
+        } else {
+          VStack(alignment: .leading, spacing: 8) {
+            Text(appState.connectionState.errorMessage ?? L10n.string("Connecting to daemon..."))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(3)
+
+            Button {
+              appState.refreshNow()
+            } label: {
+              Label("Retry Connection", systemImage: "arrow.clockwise")
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+          }
+          .padding(10)
+          .background(
+            RoundedRectangle(cornerRadius: 8)
+              .fill(ThemePalette.cardFill(for: colorScheme))
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 8)
+              .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
+          )
         }
 
-        if let notice = appState.actionNotice {
-          menuBarNoticeRow(notice)
+        if appState.profiles.count > 1 {
+          Divider()
+          MenuBarFleetSectionView()
         }
-      } else {
-        VStack(alignment: .leading, spacing: 8) {
-          Text(appState.connectionState.errorMessage ?? L10n.string("Connecting to daemon..."))
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(3)
-
-          Button {
-            appState.refreshNow()
-          } label: {
-            Label("Retry Connection", systemImage: "arrow.clockwise")
-              .frame(maxWidth: .infinity)
-          }
-          .buttonStyle(.borderedProminent)
-          .controlSize(.small)
-        }
-        .padding(10)
-        .background(
-          RoundedRectangle(cornerRadius: 8)
-            .fill(ThemePalette.cardFill(for: colorScheme))
-        )
-        .overlay(
-          RoundedRectangle(cornerRadius: 8)
-            .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
-        )
-      }
-
-      if appState.profiles.count > 1 {
-        Divider()
-        fleetSection
       }
 
       Divider()
@@ -441,88 +443,6 @@ struct MenuBarView: View {
       return L10n.format("%@ · Connecting...", appState.selectedProfile.name)
     case .disconnected:
       return L10n.format("%@ · Disconnected", appState.selectedProfile.name)
-    }
-  }
-
-  private var fleetSection: some View {
-    let aggregate = appState.fleetAggregate
-    return VStack(alignment: .leading, spacing: 6) {
-      let downSpeed = Formatters.compactSpeed(aggregate.totalDownloadSpeed)
-      let upSpeed = Formatters.compactSpeed(aggregate.totalUploadSpeed)
-      HStack {
-        Text("Fleet")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.secondary)
-        Spacer()
-        Text("↓ \(downSpeed) · ↑ \(upSpeed)")
-          .font(.caption2.monospacedDigit())
-          .foregroundStyle(.secondary)
-      }
-
-      VStack(spacing: 3) {
-        ForEach(appState.fleetSnapshots) { snapshot in
-          Button {
-            appState.selectProfile(snapshot.id)
-          } label: {
-            HStack(spacing: 6) {
-              Circle()
-                .fill(fleetDotColor(snapshot.health))
-                .frame(width: 7, height: 7)
-
-              Text(snapshot.profileName)
-                .font(.caption.weight(snapshot.isSelected ? .semibold : .regular))
-                .lineLimit(1)
-
-              Spacer()
-
-              if snapshot.isConnected, snapshot.isPTSafe == false {
-                Image(systemName: "exclamationmark.shield.fill")
-                  .font(.system(size: 10))
-                  .foregroundStyle(.orange)
-              }
-
-              if snapshot.errorTorrentCount > 0 {
-                Text("\(snapshot.errorTorrentCount)")
-                  .font(.system(size: 9.5, weight: .bold).monospacedDigit())
-                  .foregroundStyle(.white)
-                  .padding(.horizontal, 4)
-                  .padding(.vertical, 1)
-                  .background(Capsule().fill(Color.red))
-              }
-
-              if snapshot.isConnected {
-                let down = Formatters.compactSpeed(snapshot.downloadSpeed)
-                let up = Formatters.compactSpeed(snapshot.uploadSpeed)
-                Text("↓\(down) ↑\(up)")
-                  .font(.system(size: 10).monospacedDigit())
-                  .foregroundStyle(.secondary)
-              } else if !snapshot.isMonitoringEnabled && !snapshot.isSelected {
-                Text("Off")
-                  .font(.system(size: 10))
-                  .foregroundStyle(.tertiary)
-              }
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(
-              RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(snapshot.isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
-            )
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-        }
-      }
-    }
-  }
-
-  private func fleetDotColor(_ health: FleetHealthStatus) -> Color {
-    switch health {
-    case .unmonitored: return Color.secondary.opacity(0.35)
-    case .connecting: return .orange
-    case .healthy: return .green
-    case .warning: return .orange
-    case .error: return .red
     }
   }
 
@@ -744,5 +664,108 @@ struct MenuBarView: View {
   private func openMainWindow() {
     openWindow(id: "main")
     NSApp.activate(ignoringOtherApps: true)
+  }
+}
+
+private struct MenuBarFleetSectionView: View {
+  @Environment(AppState.self) private var appState
+
+  var body: some View {
+    let aggregate = appState.fleetAggregate
+    let telemetryList = appState.fleetTelemetryList
+    let downSpeed = Formatters.compactSpeed(aggregate.totalDownloadSpeed)
+    let upSpeed = Formatters.compactSpeed(aggregate.totalUploadSpeed)
+
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Text("Fleet")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+        Spacer()
+        Text("↓ \(downSpeed) · ↑ \(upSpeed)")
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+
+      let rows = VStack(spacing: 3) {
+        ForEach(telemetryList) { telemetry in
+          Button {
+            appState.selectProfile(telemetry.id)
+          } label: {
+            HStack(spacing: 6) {
+              Circle()
+                .fill(dotColor(telemetry.health))
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+
+              Text(telemetry.profileName)
+                .font(.caption.weight(telemetry.isSelected ? .semibold : .regular))
+                .lineLimit(1)
+
+              Spacer()
+
+              if telemetry.isConnected, telemetry.isPTSafe == false {
+                Image(systemName: "exclamationmark.shield.fill")
+                  .font(.system(size: 10))
+                  .foregroundStyle(.orange)
+                  .accessibilityHidden(true)
+              }
+
+              if telemetry.errorTorrentCount > 0 {
+                Text("\(telemetry.errorTorrentCount)")
+                  .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                  .foregroundStyle(.white)
+                  .padding(.horizontal, 4)
+                  .padding(.vertical, 1)
+                  .background(Capsule().fill(Color.red))
+              }
+
+              if telemetry.isConnected {
+                let down = Formatters.compactSpeed(telemetry.downloadSpeed)
+                let up = Formatters.compactSpeed(telemetry.uploadSpeed)
+                Text("↓\(down) ↑\(up)")
+                  .font(.system(size: 10).monospacedDigit())
+                  .foregroundStyle(.secondary)
+              } else if !telemetry.isMonitoringEnabled && !telemetry.isSelected {
+                Text("Off")
+                  .font(.system(size: 10))
+                  .foregroundStyle(.tertiary)
+              }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+              RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(telemetry.isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
+            )
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityElement(children: .combine)
+          .accessibilityLabel(telemetry.profileName)
+          .accessibilityValue(AccessibilityFormatter.fleetServerStatusValue(telemetry: telemetry))
+          .accessibilityAddTraits(telemetry.isSelected ? .isSelected : [])
+        }
+      }
+
+      if telemetryList.count > 4 {
+        ScrollView {
+          rows
+        }
+        .frame(maxHeight: 160)
+      } else {
+        rows
+      }
+    }
+  }
+
+  private func dotColor(_ health: FleetHealthStatus) -> Color {
+    switch health {
+    case .unmonitored: return Color.secondary.opacity(0.35)
+    case .connecting: return .orange
+    case .healthy: return .green
+    case .warning: return .orange
+    case .error: return .red
+    }
   }
 }

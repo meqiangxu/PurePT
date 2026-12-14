@@ -208,8 +208,11 @@ public enum PayloadCollisionDetector: Sendable {
       return .empty
     }
 
-    let candidates = allTorrents.filter { candidate in
-      !targets.contains { $0.id == candidate.id && $0.transmissionID == candidate.transmissionID }
+    let targetIdentities = Set(
+      targets.map { TargetIdentity(id: $0.id, transmissionID: $0.transmissionID) }
+    )
+    let candidates = allTorrents.filter {
+      !targetIdentities.contains(TargetIdentity(id: $0.id, transmissionID: $0.transmissionID))
     }
     guard !candidates.isEmpty else {
       return .empty
@@ -219,45 +222,131 @@ public enum PayloadCollisionDetector: Sendable {
       makeDescriptor(for: $0, filesByTorrentID: filesByTorrentID)
     }
 
+    var targetsByHash: [String: [Int]] = [:]
+    var targetsByRoot: [String: [Int]] = [:]
+    var targetsByFilePath: [String: [Int]] = [:]
+    var targetsByAncestorOfFilePath: [String: [Int]] = [:]
+    var unloadedTargetsByRoot: [String: [Int]] = [:]
+    var unloadedTargetsByAncestorOfRoot: [String: [Int]] = [:]
+
+    for (index, target) in targetDescriptors.enumerated() {
+      if let hash = target.normalizedHash {
+        targetsByHash[hash, default: []].append(index)
+      }
+      let isUnloaded = target.resolvedFilePaths.isEmpty
+      for root in target.payloadRoots {
+        targetsByRoot[root, default: []].append(index)
+        if isUnloaded {
+          unloadedTargetsByRoot[root, default: []].append(index)
+          for ancestor in strictAncestors(of: root) {
+            unloadedTargetsByAncestorOfRoot[ancestor, default: []].append(index)
+          }
+        }
+      }
+      for filePath in target.resolvedFilePaths {
+        targetsByFilePath[filePath, default: []].append(index)
+        for ancestor in strictAncestors(of: filePath) {
+          targetsByAncestorOfFilePath[ancestor, default: []].append(index)
+        }
+      }
+    }
+
     var collisions: [CrossSeedCollision] = []
     for candidate in candidates {
       let candidateDescriptor = makeDescriptor(for: candidate, filesByTorrentID: filesByTorrentID)
-      var matchedTargetIDs: [TorrentID] = []
+      var matchedTargetIndices: Set<Int> = []
       var hasHashMatch = false
-      var matchedPayloadPath: String?
       var overlappingPaths: Set<String> = []
 
-      for target in targetDescriptors {
-        var matchedThisTarget = false
+      if let candidateHash = candidateDescriptor.normalizedHash,
+        let hashTargets = targetsByHash[candidateHash]
+      {
+        hasHashMatch = true
+        matchedTargetIndices.formUnion(hashTargets)
+      }
 
-        if let targetHash = target.normalizedHash,
-          let candidateHash = candidateDescriptor.normalizedHash,
-          targetHash == candidateHash
-        {
-          hasHashMatch = true
-          matchedThisTarget = true
-        }
-
-        let commonRoots = target.payloadRoots.intersection(candidateDescriptor.payloadRoots)
-        if let firstRoot = commonRoots.sorted().first {
-          if matchedPayloadPath == nil {
-            matchedPayloadPath = firstRoot
-          }
-          matchedThisTarget = true
-        }
-
-        let fileOverlaps = overlappingFilePaths(between: target, and: candidateDescriptor)
-        if !fileOverlaps.isEmpty {
-          overlappingPaths.formUnion(fileOverlaps)
-          matchedThisTarget = true
-        }
-
-        if matchedThisTarget {
-          matchedTargetIDs.append(target.torrent.id)
+      for root in candidateDescriptor.payloadRoots {
+        if let rootTargets = targetsByRoot[root] {
+          matchedTargetIndices.formUnion(rootTargets)
         }
       }
 
-      guard !matchedTargetIDs.isEmpty else { continue }
+      if !candidateDescriptor.resolvedFilePaths.isEmpty {
+        for filePath in candidateDescriptor.resolvedFilePaths {
+          var matchedFile = false
+          if let loadedTargets = targetsByFilePath[filePath] {
+            matchedTargetIndices.formUnion(loadedTargets)
+            matchedFile = true
+          }
+          if let unloadedExact = unloadedTargetsByRoot[filePath] {
+            matchedTargetIndices.formUnion(unloadedExact)
+            matchedFile = true
+          }
+          for ancestor in strictAncestors(of: filePath) {
+            if let unloadedParent = unloadedTargetsByRoot[ancestor] {
+              matchedTargetIndices.formUnion(unloadedParent)
+              matchedFile = true
+            }
+          }
+          if let unloadedChild = unloadedTargetsByAncestorOfRoot[filePath] {
+            matchedTargetIndices.formUnion(unloadedChild)
+            matchedFile = true
+          }
+          if matchedFile {
+            overlappingPaths.insert(filePath)
+          }
+        }
+      } else {
+        for root in candidateDescriptor.payloadRoots {
+          if let exactFiles = targetsByFilePath[root] {
+            matchedTargetIndices.formUnion(exactFiles)
+            overlappingPaths.insert(root)
+          }
+          if let childFileTargets = targetsByAncestorOfFilePath[root] {
+            matchedTargetIndices.formUnion(childFileTargets)
+            for idx in childFileTargets {
+              for fp in targetDescriptors[idx].resolvedFilePaths
+              where isStrictPathPrefix(root, of: fp) {
+                overlappingPaths.insert(fp)
+              }
+            }
+          }
+          for ancestor in strictAncestors(of: root) {
+            if let parentFiles = targetsByFilePath[ancestor] {
+              matchedTargetIndices.formUnion(parentFiles)
+              overlappingPaths.insert(ancestor)
+            }
+            if let unloadedParents = unloadedTargetsByRoot[ancestor] {
+              matchedTargetIndices.formUnion(unloadedParents)
+              overlappingPaths.insert(root)
+            }
+          }
+          if let unloadedChildren = unloadedTargetsByAncestorOfRoot[root] {
+            matchedTargetIndices.formUnion(unloadedChildren)
+            for idx in unloadedChildren {
+              for targetRoot in targetDescriptors[idx].payloadRoots
+              where isStrictPathPrefix(root, of: targetRoot) {
+                overlappingPaths.insert(targetRoot)
+              }
+            }
+          }
+        }
+      }
+
+      guard !matchedTargetIndices.isEmpty else { continue }
+
+      let sortedIndices = matchedTargetIndices.sorted()
+      let matchedTargetIDs = sortedIndices.map { targetDescriptors[$0].torrent.id }
+      var matchedPayloadPath: String?
+      for idx in sortedIndices {
+        let commonRoots = targetDescriptors[idx].payloadRoots.intersection(
+          candidateDescriptor.payloadRoots
+        )
+        if let firstRoot = commonRoots.sorted().first {
+          matchedPayloadPath = firstRoot
+          break
+        }
+      }
 
       var reasons: [CrossSeedCollisionReason] = []
       if hasHashMatch {
@@ -360,14 +449,17 @@ public enum PayloadCollisionDetector: Sendable {
       )
     }
 
+    let targetIdentities = Set(
+      targets.map { TargetIdentity(id: $0.id, transmissionID: $0.transmissionID) }
+    )
     var seenSiblingIDs = Set<TorrentID>()
     var rankedSiblings: [(id: TorrentID, tier: Int, index: Int)] = []
 
     for (index, candidate) in allTorrents.enumerated()
     where candidate.files.isEmpty
-      && !targets.contains(where: {
-        $0.id == candidate.id && $0.transmissionID == candidate.transmissionID
-      })
+      && !targetIdentities.contains(
+        TargetIdentity(id: candidate.id, transmissionID: candidate.transmissionID)
+      )
     {
       guard let candidateComponents = normalizedPathComponents(candidate.downloadDir) else {
         continue
@@ -567,11 +659,33 @@ public enum PayloadCollisionDetector: Sendable {
     let positiveTotalSize: Int64?
   }
 
+  private struct TargetIdentity: Hashable {
+    let id: TorrentID
+    let transmissionID: Int?
+  }
+
   private struct TorrentPayloadDescriptor {
     let torrent: Torrent
     let normalizedHash: String?
     let payloadRoots: Set<String>
     let resolvedFilePaths: Set<String>
+  }
+
+  private static func strictAncestors(of path: String) -> [String] {
+    guard path.count > 1 else { return [] }
+    var ancestors: [String] = []
+    var index = path.startIndex
+    while index < path.endIndex {
+      if path[index] == "/" {
+        if index == path.startIndex {
+          ancestors.append("/")
+        } else {
+          ancestors.append(String(path[..<index]))
+        }
+      }
+      index = path.index(after: index)
+    }
+    return ancestors
   }
 
   private static func makeDescriptor(
@@ -612,55 +726,6 @@ public enum PayloadCollisionDetector: Sendable {
       payloadRoots: payloadRoots,
       resolvedFilePaths: resolvedFilePaths
     )
-  }
-
-  private static func overlappingFilePaths(
-    between lhs: TorrentPayloadDescriptor,
-    and rhs: TorrentPayloadDescriptor
-  ) -> Set<String> {
-    if !lhs.resolvedFilePaths.isEmpty && !rhs.resolvedFilePaths.isEmpty {
-      return lhs.resolvedFilePaths.intersection(rhs.resolvedFilePaths)
-    }
-
-    if !lhs.resolvedFilePaths.isEmpty && rhs.resolvedFilePaths.isEmpty {
-      return filePathsOverlappingRoots(filePaths: lhs.resolvedFilePaths, roots: rhs.payloadRoots)
-    }
-
-    if lhs.resolvedFilePaths.isEmpty && !rhs.resolvedFilePaths.isEmpty {
-      return filePathsOverlappingRoots(filePaths: rhs.resolvedFilePaths, roots: lhs.payloadRoots)
-    }
-
-    var matches: Set<String> = []
-    for lhsRoot in lhs.payloadRoots {
-      for rhsRoot in rhs.payloadRoots {
-        if isStrictPathPrefix(lhsRoot, of: rhsRoot) {
-          matches.insert(rhsRoot)
-        } else if isStrictPathPrefix(rhsRoot, of: lhsRoot) {
-          matches.insert(lhsRoot)
-        }
-      }
-    }
-    return matches
-  }
-
-  private static func filePathsOverlappingRoots(
-    filePaths: Set<String>,
-    roots: Set<String>
-  ) -> Set<String> {
-    guard !filePaths.isEmpty, !roots.isEmpty else { return [] }
-    var matches: Set<String> = []
-    for filePath in filePaths {
-      for root in roots {
-        if filePath == root
-          || isStrictPathPrefix(root, of: filePath)
-          || isStrictPathPrefix(filePath, of: root)
-        {
-          matches.insert(filePath)
-          break
-        }
-      }
-    }
-    return matches
   }
 
   private static func isStrictPathPrefix(_ prefix: String, of candidate: String) -> Bool {

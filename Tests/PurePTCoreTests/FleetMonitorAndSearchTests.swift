@@ -925,4 +925,235 @@ struct FleetMonitorAndSearchTests {
     #expect(cached[nasID]?.health == .connecting)
     #expect(cached[nasID]?.lastErrorMessage == nil)
   }
+
+  @Test("BackendCapabilities matrix and TurtleSchedulePreset mapping")
+  func backendCapabilitiesAndTurtleSchedulePresets() {
+    let tr = BackendCapabilities.forEngine(.transmission)
+    #expect(tr.supportsLocationChangeWithoutMove)
+    #expect(tr.supportsTorrentBandwidthPriority)
+    #expect(tr.supportsHonorsSessionLimits)
+    #expect(tr.supportedFilePriorities == [.low, .normal, .high])
+    #expect(tr.supportsSeparateSeedQueueToggle)
+    #expect(tr.supportsArbitraryTurtleScheduleDays)
+
+    let qb = BackendCapabilities.forEngine(.qbittorrent)
+    #expect(!qb.supportsLocationChangeWithoutMove)
+    #expect(!qb.supportsTorrentBandwidthPriority)
+    #expect(!qb.supportsHonorsSessionLimits)
+    #expect(qb.supportedFilePriorities == [.normal, .high])
+    #expect(!qb.supportsSeparateSeedQueueToggle)
+    #expect(!qb.supportsArbitraryTurtleScheduleDays)
+
+    #expect(EngineKind.qbittorrent.capabilities == qb)
+    #expect(ServerProfile.defaultLocal.capabilities == tr)
+
+    for preset in TurtleSchedulePreset.allCases {
+      #expect(TurtleSchedulePreset.nearest(for: preset.scheduleDays) == preset)
+    }
+    #expect(TurtleSchedulePreset.nearest(for: []) == .everyDay)
+    #expect(TurtleSchedulePreset.nearest(for: [.monday, .wednesday]) == .weekdays)
+    #expect(TurtleSchedulePreset.nearest(for: [.saturday, .sunday]) == .weekends)
+  }
+
+  @Test("FleetServerTelemetry and FleetAggregateSummary parity with snapshots")
+  func fleetTelemetryAndAggregateParity() {
+    let profileTR = ServerProfile(
+      name: "TR",
+      host: "127.0.0.1",
+      port: 9091,
+      fleetMonitoringEnabled: true,
+      engine: .transmission
+    )
+    let profileQB = ServerProfile(
+      name: "qB",
+      host: "10.0.0.5",
+      port: 8080,
+      fleetMonitoringEnabled: true,
+      engine: .qbittorrent
+    )
+    let snap1 = FleetServerSnapshot(
+      id: profileTR.id,
+      profileName: profileTR.name,
+      displayAddress: profileTR.displayAddress,
+      engine: profileTR.engine,
+      isSelected: true,
+      isMonitoringEnabled: true,
+      health: .healthy,
+      isConnected: true,
+      downloadSpeed: 1024,
+      uploadSpeed: 2048,
+      activeTorrentCount: 3,
+      totalTorrentCount: 10,
+      errorTorrentCount: 0,
+      isPTSafe: true
+    )
+    let snap2 = FleetServerSnapshot.connecting(for: profileQB, isSelected: false)
+    #expect(snap1.engine == .transmission)
+    #expect(snap2.engine == .qbittorrent)
+
+    let tel1 = FleetServerTelemetry(snapshot: snap1)
+    let tel2 = FleetServerTelemetry.connecting(for: profileQB, isSelected: false)
+    #expect(tel1.engine == .transmission)
+    #expect(tel2.engine == .qbittorrent)
+
+    let aggFromSnapshots = FleetAggregateSummary.aggregate(from: [snap1, snap2])
+    let aggFromTelemetry = FleetAggregateSummary.aggregate(from: [tel1, tel2])
+    #expect(aggFromSnapshots == aggFromTelemetry)
+    #expect(aggFromTelemetry.connectedServerCount == 1)
+    #expect(aggFromTelemetry.totalServerCount == 2)
+  }
+
+  @Test("FleetSearchEngine folds diacritics, full-width text, and buckets empty queries")
+  func fleetSearchFoldingAndEmptyQueryBucketing() {
+    let profileID = UUID()
+    let t1 = FleetTorrentSummary(
+      id: TorrentID("aaa"),
+      name: "Café Soundtrack FLAC",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 1000,
+      rateDownload: 0,
+      rateUpload: 500,
+      hasError: false,
+      primaryTrackerHost: "tracker.example",
+      allTrackerHosts: ["tracker.example"],
+      labels: ["ＡＢＣ"]
+    )
+    let t2 = FleetTorrentSummary(
+      id: TorrentID("bbb"),
+      name: "Broken Release",
+      status: .stopped,
+      percentDone: 0.5,
+      totalSize: 2000,
+      rateDownload: 0,
+      rateUpload: 0,
+      hasError: true,
+      redactedErrorMessage: "Tracker error"
+    )
+    let snapshot = FleetServerSnapshot(
+      id: profileID,
+      profileName: "Seedbox",
+      displayAddress: "10.0.0.2:9091",
+      engine: .transmission,
+      isSelected: true,
+      isMonitoringEnabled: true,
+      health: .warning,
+      isConnected: true,
+      downloadSpeed: 0,
+      uploadSpeed: 500,
+      activeTorrentCount: 1,
+      totalTorrentCount: 2,
+      errorTorrentCount: 1,
+      isPTSafe: true,
+      torrentSummaries: [t1, t2]
+    )
+
+    let cafeMatches = FleetSearchEngine.search(query: "cafe abc", in: [snapshot])
+    #expect(cafeMatches.count == 1)
+    #expect(cafeMatches.first?.torrent.id == t1.id)
+
+    let emptyMatches = FleetSearchEngine.search(query: "", in: [snapshot], limit: 1)
+    #expect(emptyMatches.count == 1)
+    #expect(emptyMatches.first?.torrent.id == t2.id)
+  }
+
+  @Test("PayloadCollisionDetector detects hash, root, file, and prefix collisions")
+  func payloadCollisionDetectorParity() {
+    func makeTorrent(
+      id: String,
+      transmissionID: Int,
+      name: String,
+      hashString: String,
+      downloadDir: String,
+      totalSize: Int64,
+      files: [TorrentFile] = []
+    ) -> Torrent {
+      Torrent(
+        id: TorrentID(id),
+        transmissionID: transmissionID,
+        name: name,
+        status: .seed,
+        percentDone: 1.0,
+        totalSize: totalSize,
+        leftUntilDone: 0,
+        rateDownload: 0,
+        rateUpload: 0,
+        uploadRatio: 1.0,
+        uploadedEver: totalSize,
+        downloadedEver: totalSize,
+        eta: -1,
+        error: 0,
+        errorString: "",
+        downloadDir: downloadDir,
+        addedDate: 1_700_000_000,
+        files: files,
+        hashString: hashString,
+        isPrivate: true
+      )
+    }
+
+    let target = makeTorrent(
+      id: "hash-target",
+      transmissionID: 1,
+      name: "Movie.Pack",
+      hashString: "AABBCC",
+      downloadDir: "/data/movies",
+      totalSize: 5000,
+      files: [
+        TorrentFile(name: "Movie.Pack/feature.mkv", length: 5000, bytesCompleted: 5000)
+      ]
+    )
+    let sameHash = makeTorrent(
+      id: "hash-dup",
+      transmissionID: 2,
+      name: "Other.Name",
+      hashString: "aabbcc",
+      downloadDir: "/other",
+      totalSize: 5000
+    )
+    let sameFile = makeTorrent(
+      id: "hash-file",
+      transmissionID: 3,
+      name: "Movie.Pack",
+      hashString: "112233",
+      downloadDir: "/data/movies",
+      totalSize: 5000,
+      files: [
+        TorrentFile(name: "Movie.Pack/feature.mkv", length: 5000, bytesCompleted: 5000)
+      ]
+    )
+    let unloadedPrefix = makeTorrent(
+      id: "hash-unloaded",
+      transmissionID: 4,
+      name: "Movie.Pack",
+      hashString: "445566",
+      downloadDir: "/data/movies",
+      totalSize: 5000
+    )
+    let unrelated = makeTorrent(
+      id: "hash-unrelated",
+      transmissionID: 5,
+      name: "Unrelated.ISO",
+      hashString: "998877",
+      downloadDir: "/data/linux",
+      totalSize: 1000
+    )
+
+    let report = PayloadCollisionDetector.detectCollisions(
+      targets: [target],
+      allTorrents: [target, sameHash, sameFile, unloadedPrefix, unrelated]
+    )
+    #expect(report.collisions.count == 3)
+    let byID = Dictionary(uniqueKeysWithValues: report.collisions.map { ($0.id, $0) })
+    #expect(byID[sameHash.id]?.reasons.contains(.matchingInfoHash) == true)
+    #expect(
+      byID[sameFile.id]?.reasons.contains(
+        .overlappingFilePaths(samplePaths: ["/data/movies/Movie.Pack/feature.mkv"], totalCount: 1)
+      ) == true
+    )
+    #expect(
+      byID[unloadedPrefix.id]?.reasons.contains(.identicalPayloadPath("/data/movies/Movie.Pack"))
+        == true)
+    #expect(byID[unrelated.id] == nil)
+  }
 }

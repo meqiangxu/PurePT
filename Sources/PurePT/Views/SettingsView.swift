@@ -730,19 +730,6 @@ private struct ServersSettingsTab: View {
             )
             .font(.caption)
             .foregroundStyle(.secondary)
-
-            Picker(
-              "Fleet Polling Interval",
-              selection: Binding(
-                get: { appState.fleetPollingInterval },
-                set: { appState.fleetPollingInterval = $0 }
-              )
-            ) {
-              Text("5s").tag(5.0)
-              Text("12s (Default)").tag(12.0)
-              Text("30s").tag(30.0)
-              Text("60s").tag(60.0)
-            }
           }
 
           Section("Authentication (Optional)") {
@@ -803,6 +790,7 @@ private struct ServersSettingsTab: View {
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12, design: .monospaced))
+                .accessibilityLabel(L10n.string("Download directory preset path"))
                 .onSubmit {
                   addDownloadDirPresetDraft()
                 }
@@ -1944,9 +1932,10 @@ private struct DaemonSettingsTab: View {
         perTorrent > global
       {
         Text(
-          L10n.string(
-            "Per-torrent limit exceeds the global limit; Transmission will cap total connections "
-              + "at the global limit."
+          L10n.format(
+            "Per-torrent limit exceeds the global limit; %@ will cap total connections at the "
+              + "global limit.",
+            appState.selectedProfile.engine.displayName
           )
         )
         .font(.caption2)
@@ -1957,30 +1946,69 @@ private struct DaemonSettingsTab: View {
 
   private var queuesAndCacheSection: some View {
     Section("Queues & Cache") {
-      queueToggleRow(
-        titleKey: "Limit active downloads",
-        isOn: $downloadQueueEnabled,
-        text: $downloadQueueSizeText
-      )
-      if downloadQueueEnabled
-        && DaemonSettingsValidationPolicy.parseQueueSize(downloadQueueSizeText) == nil
-      {
-        Text("Enter a queue size between 1 and 10000.")
-          .font(.caption2)
-          .foregroundStyle(.orange)
-      }
+      if appState.backendCapabilities.supportsSeparateSeedQueueToggle {
+        queueToggleRow(
+          titleKey: "Limit active downloads",
+          isOn: $downloadQueueEnabled,
+          text: $downloadQueueSizeText
+        )
+        if downloadQueueEnabled
+          && DaemonSettingsValidationPolicy.parseQueueSize(downloadQueueSizeText) == nil
+        {
+          Text("Enter a queue size between 1 and 10000.")
+            .font(.caption2)
+            .foregroundStyle(.orange)
+        }
 
-      queueToggleRow(
-        titleKey: "Limit active seeds",
-        isOn: $seedQueueEnabled,
-        text: $seedQueueSizeText
-      )
-      if seedQueueEnabled
-        && DaemonSettingsValidationPolicy.parseQueueSize(seedQueueSizeText) == nil
-      {
-        Text("Enter a queue size between 1 and 10000.")
-          .font(.caption2)
-          .foregroundStyle(.orange)
+        queueToggleRow(
+          titleKey: "Limit active seeds",
+          isOn: $seedQueueEnabled,
+          text: $seedQueueSizeText
+        )
+        if seedQueueEnabled
+          && DaemonSettingsValidationPolicy.parseQueueSize(seedQueueSizeText) == nil
+        {
+          Text("Enter a queue size between 1 and 10000.")
+            .font(.caption2)
+            .foregroundStyle(.orange)
+        }
+      } else {
+        let queueBinding = Binding<Bool>(
+          get: { downloadQueueEnabled || seedQueueEnabled },
+          set: { enabled in
+            downloadQueueEnabled = enabled
+            seedQueueEnabled = enabled
+          }
+        )
+        Toggle(L10n.string("Enable torrent queueing"), isOn: queueBinding)
+
+        numericSettingRow(
+          titleKey: "Max active downloads",
+          text: $downloadQueueSizeText,
+          prompt: "1–10000",
+          disabled: !queueBinding.wrappedValue
+        )
+        if queueBinding.wrappedValue
+          && DaemonSettingsValidationPolicy.parseQueueSize(downloadQueueSizeText) == nil
+        {
+          Text("Enter a queue size between 1 and 10000.")
+            .font(.caption2)
+            .foregroundStyle(.orange)
+        }
+
+        numericSettingRow(
+          titleKey: "Max active seeds",
+          text: $seedQueueSizeText,
+          prompt: "1–10000",
+          disabled: !queueBinding.wrappedValue
+        )
+        if queueBinding.wrappedValue
+          && DaemonSettingsValidationPolicy.parseQueueSize(seedQueueSizeText) == nil
+        {
+          Text("Enter a queue size between 1 and 10000.")
+            .font(.caption2)
+            .foregroundStyle(.orange)
+        }
       }
 
       numericSettingRow(
@@ -2035,9 +2063,10 @@ private struct DaemonSettingsTab: View {
   private var disconnectedSection: some View {
     Section("Daemon & Network") {
       Text(
-        L10n.string(
-          "Connect to a Transmission daemon to view and configure directories, peer port, "
-            + "encryption, queues, and disk cache."
+        L10n.format(
+          "Connect to a %@ daemon to view and configure directories, peer port, "
+            + "encryption, queues, and disk cache.",
+          appState.selectedProfile.engine.displayName
         )
       )
       .font(.callout)
@@ -2090,7 +2119,11 @@ private struct DaemonSettingsTab: View {
     if config.version.isEmpty {
       return L10n.string("DHT/PEX/LPD locked in PT Safety")
     }
-    return L10n.format("Transmission %@ · DHT/PEX/LPD locked in PT Safety", config.version)
+    return L10n.format(
+      "%@ %@ · DHT/PEX/LPD locked in PT Safety",
+      appState.selectedProfile.engine.displayName,
+      config.version
+    )
   }
 
   private func chooseDirectory(initialPath: String, onSelect: (String) -> Void) {
@@ -2502,34 +2535,49 @@ private struct BandwidthSettingsTab: View {
     }
   }
 
+  @ViewBuilder
   private var scheduleDaysPicker: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Text("Active Days")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.secondary)
-        Spacer()
-        Button("Every Day") { scheduleDays = .everyDay }
-          .buttonStyle(.bordered)
-          .controlSize(.mini)
-        Button("Weekdays") { scheduleDays = .weekdays }
-          .buttonStyle(.bordered)
-          .controlSize(.mini)
-        Button("Weekends") { scheduleDays = .weekends }
-          .buttonStyle(.bordered)
-          .controlSize(.mini)
-      }
+    if appState.backendCapabilities.supportsArbitraryTurtleScheduleDays {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Text("Active Days")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button("Every Day") { scheduleDays = .everyDay }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+          Button("Weekdays") { scheduleDays = .weekdays }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+          Button("Weekends") { scheduleDays = .weekends }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
 
-      HStack(spacing: 6) {
-        ForEach(AltSpeedScheduleDays.orderedDays, id: \.shortName) { entry in
-          scheduleDayButton(day: entry.day, shortName: entry.shortName)
+        HStack(spacing: 6) {
+          ForEach(AltSpeedScheduleDays.orderedDays, id: \.shortName) { entry in
+            scheduleDayButton(day: entry.day, shortName: entry.shortName)
+          }
+        }
+
+        if scheduleDays.masked.isEmpty {
+          Text("Select at least one day for scheduled Turtle Mode to activate.")
+            .font(.caption2)
+            .foregroundStyle(.orange)
         }
       }
-
-      if scheduleDays.masked.isEmpty {
-        Text("Select at least one day for scheduled Turtle Mode to activate.")
-          .font(.caption2)
-          .foregroundStyle(.orange)
+    } else {
+      Picker(
+        "Active Days",
+        selection: Binding(
+          get: { TurtleSchedulePreset.nearest(for: scheduleDays) },
+          set: { scheduleDays = $0.scheduleDays }
+        )
+      ) {
+        ForEach(TurtleSchedulePreset.allCases) { preset in
+          Text(L10n.string(preset.localizationKey)).tag(preset)
+        }
       }
     }
   }
@@ -2603,9 +2651,10 @@ private struct BandwidthSettingsTab: View {
   }
 
   private var disconnectedSection: some View {
-    let message = L10n.string(
-      "Connect to a Transmission daemon to view and configure global speed limits and "
-        + "scheduled Turtle Mode."
+    let message = L10n.format(
+      "Connect to a %@ daemon to view and configure global speed limits and "
+        + "scheduled Turtle Mode.",
+      appState.selectedProfile.engine.displayName
     )
     return Section("Bandwidth & Turtle Mode") {
       Text(message)
@@ -3015,8 +3064,8 @@ private struct PTSafetySettingsTab: View {
               .font(.headline)
             Text(
               L10n.string(
-                "Automatically sends session-set on connect to disable DHT, PEX, and LPD for "
-                  + "full compliance with NexusPHP, Gazelle, and UNIT3D private trackers."
+                "Automatically enforces PT Safe settings on connect to disable DHT, PEX, and LPD "
+                  + "for full compliance with NexusPHP, Gazelle, and UNIT3D private trackers."
               )
             )
             .font(.caption)
@@ -3401,9 +3450,14 @@ private struct PTSafetySettingsTab: View {
             .controlSize(.small)
           }
         } else {
-          Text("Connect to a Transmission daemon to inspect live DHT/PEX/LPD settings.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+          Text(
+            L10n.format(
+              "Connect to a %@ daemon to inspect live DHT/PEX/LPD settings.",
+              appState.selectedProfile.engine.displayName
+            )
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
         }
       }
 
@@ -3445,9 +3499,14 @@ private struct PTSafetySettingsTab: View {
               .foregroundStyle(.secondary)
           }
         } else {
-          Text("Connect to a Transmission daemon to test incoming peer-port reachability.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+          Text(
+            L10n.format(
+              "Connect to a %@ daemon to test incoming peer-port reachability.",
+              appState.selectedProfile.engine.displayName
+            )
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
         }
       }
     }
@@ -3712,6 +3771,19 @@ private struct GeneralSettingsTab: View {
 
         Toggle(
           "Pause polling when PurePT is in the background", isOn: $state.pausePollingInBackground)
+
+        Picker(
+          "Fleet Polling Interval",
+          selection: Binding(
+            get: { appState.fleetPollingInterval },
+            set: { appState.fleetPollingInterval = $0 }
+          )
+        ) {
+          Text("5s").tag(5.0)
+          Text("12s (Default)").tag(12.0)
+          Text("30s").tag(30.0)
+          Text("60s").tag(60.0)
+        }
       }
 
       Section("Menu Bar & Charts") {
@@ -3924,22 +3996,24 @@ private struct GeneralSettingsTab: View {
 
       PushNotificationSettingsSection()
 
-      Section("Local Transmission Daemon") {
-        HStack {
-          VStack(alignment: .leading, spacing: 2) {
-            Text(appState.localDaemonStatus.summary)
-              .font(.callout)
-            Text(DaemonManager.installCommand)
-              .font(.system(size: 11, design: .monospaced))
-              .foregroundStyle(.secondary)
-              .textSelection(.enabled)
+      if appState.selectedProfile.isLocalTransmission {
+        Section("Local Transmission Daemon") {
+          HStack {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(appState.localDaemonStatus.summary)
+                .font(.callout)
+              Text(DaemonManager.installCommand)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            }
+            Spacer()
+            Button("Recheck") {
+              Task { await appState.checkLocalDaemonStatus() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
           }
-          Spacer()
-          Button("Recheck") {
-            Task { await appState.checkLocalDaemonStatus() }
-          }
-          .buttonStyle(.bordered)
-          .controlSize(.small)
         }
       }
 

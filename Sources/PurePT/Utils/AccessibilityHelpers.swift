@@ -114,20 +114,76 @@ enum AccessibilityFormatter: Sendable {
     snapshot: FleetServerSnapshot,
     locale: String? = nil
   ) -> String {
-    if !snapshot.isSelected && !snapshot.isMonitoringEnabled {
+    fleetServerStatusValue(telemetry: FleetServerTelemetry(snapshot: snapshot), locale: locale)
+  }
+
+  static func fleetServerStatusValue(
+    telemetry: FleetServerTelemetry,
+    locale: String? = nil
+  ) -> String {
+    if !telemetry.isSelected && !telemetry.isMonitoringEnabled {
       return L10n.string("Monitoring Off", locale: locale)
     }
-    guard snapshot.isConnected else {
-      return snapshot.health == .error
+    guard telemetry.isConnected else {
+      return telemetry.health == .error
         ? L10n.string("Disconnected", locale: locale)
         : L10n.string("Connecting", locale: locale)
     }
-    if snapshot.isPTSafe == false {
+    if telemetry.isPTSafe == false {
       return L10n.string("Connected, PT Warning", locale: locale)
     }
-    if snapshot.errorTorrentCount > 0 {
-      return L10n.format("Connected, %lld errors", locale: locale, snapshot.errorTorrentCount)
+    if telemetry.errorTorrentCount > 0 {
+      return L10n.format("Connected, %lld errors", locale: locale, telemetry.errorTorrentCount)
     }
     return L10n.string("Connected", locale: locale)
+  }
+}
+
+/// Pure, localized engine-aware daemon branding formatters.
+enum DaemonBrandingFormatter: Sendable {
+  static func versionSummary(
+    engine: EngineKind,
+    version: String,
+    rpcVersion: Int
+  ) -> String {
+    let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+    let versionText = trimmed.isEmpty ? engine.displayName : "\(engine.displayName) \(trimmed)"
+    if rpcVersion > 0 {
+      return "\(versionText) · RPC v\(rpcVersion)"
+    }
+    return versionText
+  }
+
+  static func disconnectedTitle(engine: EngineKind, locale: String? = nil) -> String {
+    L10n.format("Disconnected from %@", locale: locale, engine.displayName)
+  }
+
+  static func connectedBanner(
+    engine: EngineKind,
+    version: String,
+    locale: String? = nil
+  ) -> String {
+    let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+      return L10n.format("Connected to %@", locale: locale, engine.displayName)
+    }
+    return L10n.format("Connected to %@ %@", locale: locale, engine.displayName, trimmed)
+  }
+
+  static func daemonSettingsFooter(
+    engine: EngineKind,
+    version: String,
+    locale: String? = nil
+  ) -> String {
+    let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+      return L10n.format("Settings are applied directly to %@.", locale: locale, engine.displayName)
+    }
+    return L10n.format(
+      "Settings are applied directly to %@ %@.",
+      locale: locale,
+      engine.displayName,
+      trimmed
+    )
   }
 }

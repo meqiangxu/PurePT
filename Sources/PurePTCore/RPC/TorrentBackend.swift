@@ -14,27 +14,6 @@ public struct BackendSessionSyncState: Equatable, Sendable {
   }
 }
 
-/// Static capability flags describing behavior differences across daemon engines.
-public struct BackendCapabilities: Equatable, Sendable {
-  /// Whether `setLocation(..., move: false)` can relink metadata without moving files on disk.
-  public let supportsLocationChangeWithoutMove: Bool
-
-  /// Creates a `BackendCapabilities` value.
-  public init(supportsLocationChangeWithoutMove: Bool) {
-    self.supportsLocationChangeWithoutMove = supportsLocationChangeWithoutMove
-  }
-
-  /// Default capabilities for Transmission JSON-RPC daemons.
-  public static let transmission = BackendCapabilities(
-    supportsLocationChangeWithoutMove: true
-  )
-
-  /// Default capabilities for qBittorrent WebUI API v2 daemons.
-  public static let qbittorrent = BackendCapabilities(
-    supportsLocationChangeWithoutMove: false
-  )
-}
-
 /// Backend-agnostic BitTorrent daemon client interface.
 public protocol TorrentBackend: Actor {
   /// Daemon engine kind implemented by this backend.

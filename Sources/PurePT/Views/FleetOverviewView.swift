@@ -9,34 +9,62 @@ struct FleetOverviewView: View {
   @State private var searchText = ""
   @State private var selectedServerID: UUID?
   @State private var errorsOnly = false
+  @State private var cachedSearchMatches: [FleetSearchMatch] = []
+  @State private var lastSearchedText = ""
 
-  private var aggregate: FleetAggregateSummary {
-    appState.fleetAggregate
+  private struct SearchTaskKey: Equatable {
+    let searchText: String
+    let selectedServerID: UUID?
+    let errorsOnly: Bool
+    let revision: UInt64
   }
 
-  private var searchMatches: [FleetSearchMatch] {
-    appState.searchFleet(
-      query: searchText,
-      serverFilterID: selectedServerID,
+  private var searchTaskKey: SearchTaskKey {
+    SearchTaskKey(
+      searchText: searchText,
+      selectedServerID: selectedServerID,
       errorsOnly: errorsOnly,
-      limit: 80
+      revision: appState.fleetSearchRevision
     )
   }
 
   var body: some View {
+    let aggregate = appState.fleetAggregate
+    let telemetryList = appState.fleetTelemetryList
+
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
-        headerBar
-        aggregateSummaryRow
-        serversSection
+        headerBar(aggregate: aggregate)
+        aggregateSummaryRow(aggregate: aggregate)
+        serversSection(telemetryList: telemetryList)
         crossServerSearchSection
       }
       .padding(20)
     }
     .background(Color(nsColor: .windowBackgroundColor))
+    .task(id: searchTaskKey) {
+      let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+      let isTextEdit = searchText != lastSearchedText
+      if isTextEdit && !trimmed.isEmpty {
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        guard !Task.isCancelled else { return }
+      }
+      lastSearchedText = searchText
+      cachedSearchMatches = appState.searchFleet(
+        query: searchText,
+        serverFilterID: selectedServerID,
+        errorsOnly: errorsOnly,
+        limit: 80
+      )
+    }
+    .onChange(of: appState.profiles) { _, newProfiles in
+      if let selectedServerID, !newProfiles.contains(where: { $0.id == selectedServerID }) {
+        self.selectedServerID = nil
+      }
+    }
   }
 
-  private var headerBar: some View {
+  private func headerBar(aggregate: FleetAggregateSummary) -> some View {
     HStack(alignment: .center, spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
         Text("Fleet Overview")
@@ -73,10 +101,11 @@ struct FleetOverviewView: View {
         }
       }
       .disabled(appState.isRefreshingFleet)
+      .accessibilityLabel(L10n.string("Refresh Fleet"))
     }
   }
 
-  private var aggregateSummaryRow: some View {
+  private func aggregateSummaryRow(aggregate: FleetAggregateSummary) -> some View {
     LazyVGrid(
       columns: [GridItem(.adaptive(minimum: 180, maximum: 280), spacing: 12)],
       spacing: 12
@@ -133,6 +162,7 @@ struct FleetOverviewView: View {
       HStack(spacing: 6) {
         Image(systemName: symbolName)
           .foregroundStyle(tint)
+          .accessibilityHidden(true)
         Text(title)
           .font(.caption.weight(.medium))
           .foregroundStyle(.secondary)
@@ -155,9 +185,12 @@ struct FleetOverviewView: View {
       RoundedRectangle(cornerRadius: 10, style: .continuous)
         .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 1)
     )
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(title)
+    .accessibilityValue("\(value), \(subtitle)")
   }
 
-  private var serversSection: some View {
+  private func serversSection(telemetryList: [FleetServerTelemetry]) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       Text("Servers")
         .font(.headline)
@@ -166,26 +199,35 @@ struct FleetOverviewView: View {
         columns: [GridItem(.adaptive(minimum: 270, maximum: 420), spacing: 12)],
         spacing: 12
       ) {
-        ForEach(appState.fleetSnapshots) { snapshot in
-          serverCard(snapshot)
+        ForEach(telemetryList) { telemetry in
+          serverCard(telemetry)
         }
       }
     }
   }
 
-  private func serverCard(_ snapshot: FleetServerSnapshot) -> some View {
+  private func serverCard(_ telemetry: FleetServerTelemetry) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(alignment: .center, spacing: 8) {
         Circle()
-          .fill(healthColor(snapshot.health))
+          .fill(healthColor(telemetry.health))
           .frame(width: 9, height: 9)
+          .accessibilityHidden(true)
 
         VStack(alignment: .leading, spacing: 1) {
           HStack(spacing: 6) {
-            Text(snapshot.profileName)
+            Text(telemetry.profileName)
               .font(.headline)
               .lineLimit(1)
-            if snapshot.isSelected {
+            if telemetry.engine == .qbittorrent {
+              Text(telemetry.engine.shortBadge)
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.14)))
+                .foregroundStyle(.secondary)
+            }
+            if telemetry.isSelected {
               Text("Active")
                 .font(.caption2.weight(.semibold))
                 .padding(.horizontal, 6)
@@ -194,7 +236,7 @@ struct FleetOverviewView: View {
                 .foregroundStyle(Color.accentColor)
             }
           }
-          Text(snapshot.displayAddress)
+          Text(telemetry.displayAddress)
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -202,7 +244,7 @@ struct FleetOverviewView: View {
 
         Spacer()
 
-        if snapshot.isConnected, let isPTSafe = snapshot.isPTSafe {
+        if telemetry.isConnected, let isPTSafe = telemetry.isPTSafe {
           if isPTSafe {
             Label("PT Safe", systemImage: "checkmark.shield.fill")
               .font(.caption2.weight(.medium))
@@ -215,28 +257,28 @@ struct FleetOverviewView: View {
         }
       }
 
-      if !snapshot.isMonitoringEnabled && !snapshot.isSelected {
+      if !telemetry.isMonitoringEnabled && !telemetry.isSelected {
         Text("Background monitoring is off for this server.")
           .font(.caption)
           .foregroundStyle(.secondary)
-      } else if snapshot.isConnected {
+      } else if telemetry.isConnected {
         HStack(spacing: 12) {
-          Text("↓ \(Formatters.speed(snapshot.downloadSpeed))")
+          Text("↓ \(Formatters.speed(telemetry.downloadSpeed))")
             .foregroundStyle(ThroughputPalette.download(for: colorScheme))
-          Text("↑ \(Formatters.speed(snapshot.uploadSpeed))")
+          Text("↑ \(Formatters.speed(telemetry.uploadSpeed))")
             .foregroundStyle(ThroughputPalette.upload(for: colorScheme))
           Spacer()
           Text(
             L10n.format(
               "%lld/%lld active",
-              snapshot.activeTorrentCount,
-              snapshot.totalTorrentCount
+              telemetry.activeTorrentCount,
+              telemetry.totalTorrentCount
             )
           )
           .foregroundStyle(.secondary)
         }
         .font(.caption.monospacedDigit())
-      } else if let errorMessage = snapshot.lastErrorMessage, !errorMessage.isEmpty {
+      } else if let errorMessage = telemetry.lastErrorMessage, !errorMessage.isEmpty {
         Text(errorMessage)
           .font(.caption)
           .foregroundStyle(.red)
@@ -248,22 +290,22 @@ struct FleetOverviewView: View {
       }
 
       HStack(spacing: 8) {
-        if !snapshot.isSelected && !snapshot.isMonitoringEnabled {
+        if !telemetry.isSelected && !telemetry.isMonitoringEnabled {
           Button("Enable Monitoring") {
-            appState.setFleetMonitoringEnabled(true, for: snapshot.id)
+            appState.setFleetMonitoringEnabled(true, for: telemetry.id)
           }
           .controlSize(.small)
-        } else if snapshot.isConnected && snapshot.isPTSafe == false {
+        } else if telemetry.isConnected && telemetry.isPTSafe == false {
           Button("Lock PT Safe") {
-            Task { await appState.enforceFleetPTSafeMode(for: snapshot.id) }
+            Task { await appState.enforceFleetPTSafeMode(for: telemetry.id) }
           }
           .controlSize(.small)
           .tint(.orange)
         }
 
-        if snapshot.errorTorrentCount > 0 {
-          Button(L10n.format("%lld Errors", snapshot.errorTorrentCount)) {
-            appState.openServerErrors(for: snapshot.id)
+        if telemetry.errorTorrentCount > 0 {
+          Button(L10n.format("%lld Errors", telemetry.errorTorrentCount)) {
+            appState.openServerErrors(for: telemetry.id)
           }
           .controlSize(.small)
           .tint(.red)
@@ -271,11 +313,11 @@ struct FleetOverviewView: View {
 
         Spacer()
 
-        Button(snapshot.isSelected ? L10n.string("Show Torrents") : L10n.string("Open Server")) {
-          if snapshot.isSelected {
+        Button(telemetry.isSelected ? L10n.string("Show Torrents") : L10n.string("Open Server")) {
+          if telemetry.isSelected {
             appState.isFleetOverviewActive = false
           } else {
-            appState.selectProfile(snapshot.id)
+            appState.selectProfile(telemetry.id)
           }
         }
         .controlSize(.small)
@@ -289,12 +331,15 @@ struct FleetOverviewView: View {
     .overlay(
       RoundedRectangle(cornerRadius: 10, style: .continuous)
         .strokeBorder(
-          snapshot.isSelected
+          telemetry.isSelected
             ? Color.accentColor.opacity(0.45)
             : ThemePalette.cardBorder(for: colorScheme),
           lineWidth: 1
         )
     )
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(telemetry.profileName)
+    .accessibilityValue(AccessibilityFormatter.fleetServerStatusValue(telemetry: telemetry))
   }
 
   private var crossServerSearchSection: some View {
@@ -313,6 +358,7 @@ struct FleetOverviewView: View {
         }
         .labelsHidden()
         .frame(maxWidth: 180)
+        .accessibilityLabel(L10n.string("Filter by server"))
 
         Toggle("Errors Only", isOn: $errorsOnly)
           .toggleStyle(.checkbox)
@@ -321,8 +367,10 @@ struct FleetOverviewView: View {
       HStack(spacing: 8) {
         Image(systemName: "magnifyingglass")
           .foregroundStyle(.secondary)
+          .accessibilityHidden(true)
         TextField("Search torrents by name, tracker, label, or error...", text: $searchText)
           .textFieldStyle(.plain)
+          .accessibilityLabel(L10n.string("Search torrents across servers"))
         if !searchText.isEmpty {
           Button {
             searchText = ""
@@ -331,6 +379,7 @@ struct FleetOverviewView: View {
               .foregroundStyle(.secondary)
           }
           .buttonStyle(.plain)
+          .accessibilityLabel(L10n.string("Clear search"))
         }
       }
       .padding(.horizontal, 10)
@@ -344,14 +393,14 @@ struct FleetOverviewView: View {
           .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 1)
       )
 
-      if searchMatches.isEmpty {
+      if cachedSearchMatches.isEmpty {
         Text("No matching torrents in monitored servers.")
           .font(.subheadline)
           .foregroundStyle(.secondary)
           .padding(.vertical, 12)
       } else {
         LazyVStack(spacing: 6) {
-          ForEach(searchMatches) { match in
+          ForEach(cachedSearchMatches) { match in
             searchMatchRow(match)
           }
         }
@@ -366,6 +415,7 @@ struct FleetOverviewView: View {
       HStack(spacing: 10) {
         Image(systemName: match.torrent.status.symbolName)
           .foregroundStyle(match.torrent.hasError ? .red : .secondary)
+          .accessibilityHidden(true)
 
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 6) {
@@ -421,6 +471,9 @@ struct FleetOverviewView: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("\(match.torrent.name), \(match.profileName)")
+    .accessibilityHint(L10n.string("Opens torrent in server view"))
   }
 
   private func healthColor(_ health: FleetHealthStatus) -> Color {

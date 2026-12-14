@@ -64,6 +64,20 @@ struct OnboardingWizardView: View {
     let hasTestedSession: Bool
   }
 
+  private struct Step1ConnectionDraftKey: Equatable {
+    let setupMode: SetupMode
+    let localPortText: String
+    let localUsername: String
+    let localPassword: String
+    let remoteEngine: EngineKind
+    let remoteHost: String
+    let remotePortText: String
+    let remoteRPCPath: String
+    let remoteUseHTTPS: Bool
+    let remoteUsername: String
+    let remotePassword: String
+  }
+
   @State private var currentStep: Step = .serverSetup
   @State private var setupMode: SetupMode = .local
 
@@ -73,7 +87,7 @@ struct OnboardingWizardView: View {
   @State private var showLocalAdvanced: Bool = false
 
   @State private var remoteEngine: EngineKind = .transmission
-  @State private var remoteName: String = "Remote Seedbox"
+  @State private var remoteName: String = L10n.string("Remote Seedbox")
   @State private var remoteHost: String = ""
   @State private var remotePortText: String = "9091"
   @State private var remoteRPCPath: String = "/transmission/rpc"
@@ -94,6 +108,22 @@ struct OnboardingWizardView: View {
   @State private var isEnforcingPTSafeMode: Bool = false
   @State private var isFinishing: Bool = false
   @State private var didCopyInstallCommand: Bool = false
+
+  private var step1ConnectionDraftKey: Step1ConnectionDraftKey {
+    Step1ConnectionDraftKey(
+      setupMode: setupMode,
+      localPortText: localPortText,
+      localUsername: localUsername,
+      localPassword: localPassword,
+      remoteEngine: remoteEngine,
+      remoteHost: remoteHost,
+      remotePortText: remotePortText,
+      remoteRPCPath: remoteRPCPath,
+      remoteUseHTTPS: remoteUseHTTPS,
+      remoteUsername: remoteUsername,
+      remotePassword: remotePassword
+    )
+  }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -120,6 +150,11 @@ struct OnboardingWizardView: View {
     .onAppear {
       initializeFromAppState()
     }
+    .onChange(of: step1ConnectionDraftKey) { _, _ in
+      testedSessionConfig = nil
+      connectionErrorMessage = nil
+      freeSpaceState = .idle
+    }
   }
 
   // MARK: - Header & Progress
@@ -134,7 +169,7 @@ struct OnboardingWizardView: View {
         VStack(alignment: .leading, spacing: 2) {
           Text("Welcome to PurePT")
             .font(.title3.weight(.semibold))
-          Text("Private-tracker-safe Transmission client for macOS")
+          Text("Private-tracker-safe BitTorrent client for macOS")
             .font(.caption)
             .foregroundStyle(.secondary)
         }
@@ -181,7 +216,7 @@ struct OnboardingWizardView: View {
 
   private var step1Content: some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text("Choose how you connect to Transmission:")
+      Text("Choose how you connect to your daemon:")
         .font(.headline)
 
       HStack(spacing: 12) {
@@ -257,6 +292,10 @@ struct OnboardingWizardView: View {
       )
     }
     .buttonStyle(.plain)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(title)
+    .accessibilityValue(subtitle)
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 
   private var localSetupSection: some View {
@@ -404,10 +443,14 @@ struct OnboardingWizardView: View {
       Circle()
         .fill(color)
         .frame(width: 7, height: 7)
+        .accessibilityHidden(true)
       Text(label)
         .font(.caption.weight(.medium))
         .foregroundStyle(color)
     }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(L10n.string("Local Daemon Status"))
+    .accessibilityValue(label)
   }
 
   private var remoteSetupSection: some View {
@@ -453,6 +496,7 @@ struct OnboardingWizardView: View {
             .foregroundStyle(.secondary)
           TextField("Remote Seedbox", text: $remoteName)
             .textFieldStyle(.roundedBorder)
+            .accessibilityLabel(L10n.string("Profile Name"))
         }
         GridRow {
           Text("Host")
@@ -461,12 +505,14 @@ struct OnboardingWizardView: View {
           HStack(spacing: 8) {
             TextField("192.168.1.100 or nas.local", text: $remoteHost)
               .textFieldStyle(.roundedBorder)
+              .accessibilityLabel(L10n.string("Host"))
             Text("Port")
               .font(.caption)
               .foregroundStyle(.secondary)
-            TextField("9091", text: $remotePortText)
+            TextField("\(remoteEngine.defaultPort)", text: $remotePortText)
               .textFieldStyle(.roundedBorder)
               .frame(width: 70)
+              .accessibilityLabel(L10n.string("Port"))
           }
         }
         GridRow {
@@ -476,6 +522,9 @@ struct OnboardingWizardView: View {
           HStack(spacing: 12) {
             TextField(remoteEngine.defaultRPCPath, text: $remoteRPCPath)
               .textFieldStyle(.roundedBorder)
+              .accessibilityLabel(
+                L10n.string(remoteEngine == .transmission ? "RPC Path" : "API Path")
+              )
             Toggle("Use HTTPS", isOn: $remoteUseHTTPS)
               .toggleStyle(.checkbox)
           }
@@ -486,6 +535,7 @@ struct OnboardingWizardView: View {
             .foregroundStyle(.secondary)
           TextField("Optional", text: $remoteUsername)
             .textFieldStyle(.roundedBorder)
+            .accessibilityLabel(L10n.string("Username"))
         }
         GridRow {
           Text("Password")
@@ -493,6 +543,7 @@ struct OnboardingWizardView: View {
             .foregroundStyle(.secondary)
           SecureField("Stored securely in macOS Keychain", text: $remotePassword)
             .textFieldStyle(.roundedBorder)
+            .accessibilityLabel(L10n.string("Password"))
         }
       }
 
@@ -532,9 +583,14 @@ struct OnboardingWizardView: View {
         Image(systemName: "checkmark.circle.fill")
           .foregroundStyle(.green)
         VStack(alignment: .leading, spacing: 2) {
-          let versionLabel = config.version.isEmpty ? L10n.string("Daemon") : config.version
-          Text(L10n.format("Connected to Transmission %@", versionLabel))
-            .font(.caption.weight(.semibold))
+          let activeEngine = setupMode == .local ? EngineKind.transmission : remoteEngine
+          Text(
+            DaemonBrandingFormatter.connectedBanner(
+              engine: activeEngine,
+              version: config.version
+            )
+          )
+          .font(.caption.weight(.semibold))
           Text(
             config.isPTSafe
               ? L10n.string("PT Safe Mode verified (DHT, PEX, and LPD are disabled).")
@@ -658,6 +714,9 @@ struct OnboardingWizardView: View {
     .padding(.vertical, 4)
     .background(Color(nsColor: .windowBackgroundColor))
     .clipShape(Capsule())
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(name)
+    .accessibilityValue(disabled ? L10n.string("Off") : L10n.string("On"))
   }
 
   private var saveFolderCard: some View {

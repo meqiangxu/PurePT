@@ -128,8 +128,10 @@ struct PurePTApp: App {
 
       CommandMenu("Torrent") {
         let isModalSheetActive = appState.isAnyModalSheetPresented
+        let isFleetOverview = appState.isFleetOverviewActive
         let selected = appState.selectedTorrents
         let hasSelection = !selected.isEmpty
+        let isSelectionActionDisabled = !hasSelection || isModalSheetActive || isFleetOverview
         let allSelectedPaused = hasSelection && selected.allSatisfy { $0.status.isPaused }
 
         Button(
@@ -140,36 +142,36 @@ struct PurePTApp: App {
           Task { await appState.toggleStartPauseSelected() }
         }
         .keyboardShortcut("p", modifiers: .command)
-        .disabled(!hasSelection || isModalSheetActive)
+        .disabled(isSelectionActionDisabled)
 
         Button("Reannounce to Tracker") {
           Task { await appState.reannounceTorrents(selected) }
         }
         .keyboardShortcut("r", modifiers: [.command, .shift])
-        .disabled(!hasSelection || isModalSheetActive)
+        .disabled(isSelectionActionDisabled)
 
         Button("Verify Local Data") {
           Task { await appState.verifyTorrents(selected) }
         }
         .keyboardShortcut("v", modifiers: [.command, .shift])
-        .disabled(!hasSelection || isModalSheetActive)
+        .disabled(isSelectionActionDisabled)
 
         Button("Assign Labels...") {
           appState.openLabelEditor(for: selected)
         }
         .keyboardShortcut("l", modifiers: [.command, .shift])
-        .disabled(!hasSelection || isModalSheetActive || !appState.supportsLabels)
+        .disabled(isSelectionActionDisabled || !appState.supportsLabels)
 
         Button("Move Data...") {
           appState.openMoveDataSheet(for: selected)
         }
         .keyboardShortcut("m", modifiers: [.command, .shift])
-        .disabled(!hasSelection || isModalSheetActive)
+        .disabled(isSelectionActionDisabled)
 
         Button("Batch Replace Tracker URL...") {
           appState.openBatchTrackerReplaceSheet(for: selected)
         }
-        .disabled(!hasSelection || isModalSheetActive)
+        .disabled(isSelectionActionDisabled)
 
         Menu("Bandwidth Priority") {
           ForEach(TorrentBandwidthPriority.allCases.reversed()) { priority in
@@ -178,7 +180,10 @@ struct PurePTApp: App {
             }
           }
         }
-        .disabled(!hasSelection || isModalSheetActive)
+        .disabled(
+          isSelectionActionDisabled
+            || !appState.backendCapabilities.supportsTorrentBandwidthPriority
+        )
 
         Menu("Queue") {
           ForEach(TorrentQueueAction.allCases) { action in
@@ -187,13 +192,13 @@ struct PurePTApp: App {
             }
           }
         }
-        .disabled(!hasSelection || isModalSheetActive)
+        .disabled(isSelectionActionDisabled)
 
         Button("Remove Selected...") {
           appState.requestRemoveTorrents(selected)
         }
         .keyboardShortcut(.delete, modifiers: .command)
-        .disabled(!hasSelection || isModalSheetActive)
+        .disabled(isSelectionActionDisabled)
 
         Divider()
 
@@ -215,7 +220,7 @@ struct PurePTApp: App {
         Button("Select All in Current View") {
           appState.selectAllFilteredTorrents()
         }
-        .disabled(appState.filteredTorrents.isEmpty || isModalSheetActive)
+        .disabled(appState.filteredTorrents.isEmpty || isModalSheetActive || isFleetOverview)
 
         Button("Deselect All") {
           appState.clearSelection()

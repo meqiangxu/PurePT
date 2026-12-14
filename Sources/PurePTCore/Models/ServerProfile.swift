@@ -82,14 +82,140 @@ public enum EngineKind: String, Codable, CaseIterable, Identifiable, Hashable, S
     }
   }
 
-  /// Static backend capability flags for this engine.
+  /// Feature capabilities supported by this engine.
   public var capabilities: BackendCapabilities {
-    switch self {
+    BackendCapabilities.forEngine(self)
+  }
+}
+
+/// Feature capability matrix for a BitTorrent daemon engine.
+public struct BackendCapabilities: Equatable, Hashable, Sendable {
+  /// Whether `setLocation(..., move: false)` can relink metadata without moving files on disk.
+  public let supportsLocationChangeWithoutMove: Bool
+  /// Whether per-torrent bandwidth priority (`low`/`normal`/`high`) is supported.
+  public let supportsTorrentBandwidthPriority: Bool
+  /// Whether per-torrent `honorsSessionLimits` is supported.
+  public let supportsHonorsSessionLimits: Bool
+  /// File download priorities supported by the engine.
+  public let supportedFilePriorities: [TorrentFilePriority]
+  /// Whether download and seeding queue limits can be toggled independently.
+  public let supportsSeparateSeedQueueToggle: Bool
+  /// Whether arbitrary multi-day bitmasks are supported for Turtle mode scheduling.
+  public let supportsArbitraryTurtleScheduleDays: Bool
+
+  /// Default capabilities for Transmission JSON-RPC daemons.
+  public static let transmission = forEngine(.transmission)
+
+  /// Default capabilities for qBittorrent WebUI API v2 daemons.
+  public static let qbittorrent = forEngine(.qbittorrent)
+
+  /// Creates a `BackendCapabilities` descriptor.
+  public init(
+    supportsLocationChangeWithoutMove: Bool = true,
+    supportsTorrentBandwidthPriority: Bool,
+    supportsHonorsSessionLimits: Bool,
+    supportedFilePriorities: [TorrentFilePriority],
+    supportsSeparateSeedQueueToggle: Bool,
+    supportsArbitraryTurtleScheduleDays: Bool
+  ) {
+    self.supportsLocationChangeWithoutMove = supportsLocationChangeWithoutMove
+    self.supportsTorrentBandwidthPriority = supportsTorrentBandwidthPriority
+    self.supportsHonorsSessionLimits = supportsHonorsSessionLimits
+    self.supportedFilePriorities = supportedFilePriorities
+    self.supportsSeparateSeedQueueToggle = supportsSeparateSeedQueueToggle
+    self.supportsArbitraryTurtleScheduleDays = supportsArbitraryTurtleScheduleDays
+  }
+
+  /// Returns the capability descriptor for `engine`.
+  public static func forEngine(_ engine: EngineKind) -> BackendCapabilities {
+    switch engine {
     case .transmission:
-      return .transmission
+      return BackendCapabilities(
+        supportsLocationChangeWithoutMove: true,
+        supportsTorrentBandwidthPriority: true,
+        supportsHonorsSessionLimits: true,
+        supportedFilePriorities: [.low, .normal, .high],
+        supportsSeparateSeedQueueToggle: true,
+        supportsArbitraryTurtleScheduleDays: true
+      )
     case .qbittorrent:
-      return .qbittorrent
+      return BackendCapabilities(
+        supportsLocationChangeWithoutMove: false,
+        supportsTorrentBandwidthPriority: false,
+        supportsHonorsSessionLimits: false,
+        supportedFilePriorities: [.normal, .high],
+        supportsSeparateSeedQueueToggle: false,
+        supportsArbitraryTurtleScheduleDays: false
+      )
     }
+  }
+}
+
+/// Fixed schedule presets supported by engines without arbitrary day bitmasks (e.g., qBittorrent).
+public enum TurtleSchedulePreset: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable
+{
+  case everyDay
+  case weekdays
+  case weekends
+  case monday
+  case tuesday
+  case wednesday
+  case thursday
+  case friday
+  case saturday
+  case sunday
+
+  /// Stable identifier matching the raw string value.
+  public var id: String { rawValue }
+
+  /// Equivalent `AltSpeedScheduleDays` bitmask for this preset.
+  public var scheduleDays: AltSpeedScheduleDays {
+    switch self {
+    case .everyDay: return .everyDay
+    case .weekdays: return .weekdays
+    case .weekends: return .weekends
+    case .monday: return .monday
+    case .tuesday: return .tuesday
+    case .wednesday: return .wednesday
+    case .thursday: return .thursday
+    case .friday: return .friday
+    case .saturday: return .saturday
+    case .sunday: return .sunday
+    }
+  }
+
+  /// Localization key for displaying this preset in Settings.
+  public var localizationKey: String {
+    switch self {
+    case .everyDay: return "Every Day"
+    case .weekdays: return "Weekdays"
+    case .weekends: return "Weekends"
+    case .monday: return "Monday"
+    case .tuesday: return "Tuesday"
+    case .wednesday: return "Wednesday"
+    case .thursday: return "Thursday"
+    case .friday: return "Friday"
+    case .saturday: return "Saturday"
+    case .sunday: return "Sunday"
+    }
+  }
+
+  /// Returns the exact or nearest preset for an arbitrary `AltSpeedScheduleDays` bitmask.
+  public static func nearest(for days: AltSpeedScheduleDays) -> TurtleSchedulePreset {
+    let masked = days.masked
+    if let exact = Self.allCases.first(where: { $0.scheduleDays == masked }) {
+      return exact
+    }
+    if masked.isEmpty {
+      return .everyDay
+    }
+    if masked.isSubset(of: .weekends) {
+      return .weekends
+    }
+    if masked.isSubset(of: .weekdays) {
+      return .weekdays
+    }
+    return .everyDay
   }
 }
 
@@ -235,6 +361,11 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
   /// Returns `true` when the profile targets a local Transmission daemon.
   public var isLocalTransmission: Bool {
     isLocal && engine == .transmission
+  }
+
+  /// Feature capabilities for this profile's configured engine.
+  public var capabilities: BackendCapabilities {
+    engine.capabilities
   }
 
   /// Formatted `host:port` string, bracketing bare IPv6 literals.
