@@ -1004,7 +1004,7 @@ final class AppState {
   static let fullResyncIntervalTicks: Int = 20
   static let maxDeltaSyncAge: TimeInterval = 45.0
 
-  private let client: TransmissionRPCClient
+  private var client: any TorrentBackend
   private let userDefaults: UserDefaults
   private let credentialStore: any CredentialStoring
   private let profileStore: PurePTStore
@@ -1043,7 +1043,7 @@ final class AppState {
   @ObservationIgnored private var pendingForceFullSync: Bool = false
   @ObservationIgnored private var pendingForceSessionFetch: Bool = false
   @ObservationIgnored private var lastSuccessfulSyncAt: Date?
-  @ObservationIgnored private var lastSyncedSessionState: TransmissionRPCClient.SessionSyncState?
+  @ObservationIgnored private var lastSyncedSessionState: BackendSessionSyncState?
   @ObservationIgnored private var backgroundUpdateCheckTask: Task<Void, Never>?
   @ObservationIgnored private var portTestTask: Task<Void, Never>?
   @ObservationIgnored private var inspectorDetailsTask: Task<Void, Never>?
@@ -1432,11 +1432,7 @@ final class AppState {
 
     let activeProfile =
       loadedProfiles.first(where: { $0.id == resolvedProfileID }) ?? loadedProfiles[0]
-    if let transport {
-      self.client = TransmissionRPCClient(profile: activeProfile, transport: transport)
-    } else {
-      self.client = TransmissionRPCClient(profile: activeProfile)
-    }
+    self.client = TorrentBackendFactory.makeBackend(profile: activeProfile, transport: transport)
 
     if !pendingMigrations.isEmpty {
       showNotice(
@@ -1534,7 +1530,11 @@ final class AppState {
       && !isUsingInAppUpdater
   }
 
-  var liveRPCClientForIntents: TransmissionRPCClient {
+  private func makeBackend(for profile: ServerProfile) -> any TorrentBackend {
+    TorrentBackendFactory.makeBackend(profile: profile, transport: rpcTransport)
+  }
+
+  var liveRPCClientForIntents: any TorrentBackend {
     client
   }
 
@@ -2965,7 +2965,7 @@ final class AppState {
       guard let self else { return }
       await self.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
       guard epoch == self.connectionEpoch else { return }
-      if self.selectedProfile.isLocal && !self.connectionState.isConnected {
+      if self.selectedProfile.isLocalTransmission && !self.connectionState.isConnected {
         await self.checkLocalDaemonStatus()
       }
     }
@@ -2975,6 +2975,9 @@ final class AppState {
     guard !Task.isCancelled, epoch == connectionEpoch else { return false }
     if syncedClientProfileEpoch != epoch {
       let targetProfile = selectedProfile
+      if client.engineKind != targetProfile.engine {
+        client = makeBackend(for: targetProfile)
+      }
       await client.updateProfile(targetProfile)
       guard !Task.isCancelled, epoch == connectionEpoch else { return false }
       let clientProfile = await client.currentProfile
@@ -3071,21 +3074,33 @@ final class AppState {
       let newStats: SessionStats
       let fetchedConfig: SessionConfig?
       let usedDelta: Bool
-      let finalSessionState: TransmissionRPCClient.SessionSyncState
+      let finalSessionState: BackendSessionSyncState
       let torrentsChanged: Bool
       let deltaChangedTorrents: [Torrent]
       let deltaRemovedIDs: [TorrentID]
 
       if shouldUseDelta {
-        async let fetchedDelta = client.getRecentlyActiveTorrents()
-        async let fetchedStats = client.getSessionStats()
+        let delta: TorrentDeltaResponse
+        let stats: SessionStats
         let initialConfig: SessionConfig?
-        if shouldFetchSession {
-          initialConfig = try await client.getSession()
+        if client.engineKind == .qbittorrent {
+          delta = try await client.getRecentlyActiveTorrents()
+          initialConfig = shouldFetchSession ? try await client.getSession() : nil
+          if let bundledStats = delta.sessionStats {
+            stats = bundledStats
+          } else {
+            stats = try await client.getSessionStats()
+          }
         } else {
-          initialConfig = nil
+          async let fetchedDelta = client.getRecentlyActiveTorrents()
+          async let fetchedStats = client.getSessionStats()
+          if shouldFetchSession {
+            initialConfig = try await client.getSession()
+          } else {
+            initialConfig = nil
+          }
+          (delta, stats) = try await (fetchedDelta, fetchedStats)
         }
-        let (delta, stats) = try await (fetchedDelta, fetchedStats)
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
           return
         }
@@ -3109,12 +3124,26 @@ final class AppState {
           || countMismatch
 
         if needsFullResync {
-          async let resyncTorrents = client.getTorrents()
-          async let resyncStats = client.getSessionStats()
-          async let resyncConfig = client.getSession()
-          let (fullTorrents, latestStats, latestConfig) = try await (
-            resyncTorrents, resyncStats, resyncConfig
-          )
+          let fullTorrents: [Torrent]
+          let latestStats: SessionStats
+          let latestConfig: SessionConfig
+          if client.engineKind == .qbittorrent {
+            let resyncDelta = try await client.getTorrentDelta(target: .all)
+            fullTorrents = resyncDelta.torrents
+            latestConfig = try await client.getSession()
+            if let bundledStats = resyncDelta.sessionStats {
+              latestStats = bundledStats
+            } else {
+              latestStats = try await client.getSessionStats()
+            }
+          } else {
+            async let resyncTorrents = client.getTorrents()
+            async let resyncStats = client.getSessionStats()
+            async let resyncConfig = client.getSession()
+            (fullTorrents, latestStats, latestConfig) = try await (
+              resyncTorrents, resyncStats, resyncConfig
+            )
+          }
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
             return
           }
@@ -3154,15 +3183,28 @@ final class AppState {
           }
         }
       } else {
-        async let fetchedTorrents = client.getTorrents()
-        async let fetchedStats = client.getSessionStats()
+        let fullTorrents: [Torrent]
+        let stats: SessionStats
         let initialConfig: SessionConfig?
-        if shouldFetchSession {
-          initialConfig = try await client.getSession()
+        if client.engineKind == .qbittorrent {
+          let fullDelta = try await client.getTorrentDelta(target: .all)
+          fullTorrents = fullDelta.torrents
+          initialConfig = shouldFetchSession ? try await client.getSession() : nil
+          if let bundledStats = fullDelta.sessionStats {
+            stats = bundledStats
+          } else {
+            stats = try await client.getSessionStats()
+          }
         } else {
-          initialConfig = nil
+          async let fetchedTorrents = client.getTorrents()
+          async let fetchedStats = client.getSessionStats()
+          if shouldFetchSession {
+            initialConfig = try await client.getSession()
+          } else {
+            initialConfig = nil
+          }
+          (fullTorrents, stats) = try await (fetchedTorrents, fetchedStats)
         }
-        let (fullTorrents, stats) = try await (fetchedTorrents, fetchedStats)
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
           return
         }
@@ -3172,12 +3214,26 @@ final class AppState {
         }
 
         if sessionStateBefore.sessionID != nil && sessionStateAfter != sessionStateBefore {
-          async let resyncTorrents = client.getTorrents()
-          async let resyncStats = client.getSessionStats()
-          async let resyncConfig = client.getSession()
-          let (reloadedTorrents, reloadedStats, reloadedConfig) = try await (
-            resyncTorrents, resyncStats, resyncConfig
-          )
+          let reloadedTorrents: [Torrent]
+          let reloadedStats: SessionStats
+          let reloadedConfig: SessionConfig
+          if client.engineKind == .qbittorrent {
+            let resyncDelta = try await client.getTorrentDelta(target: .all)
+            reloadedTorrents = resyncDelta.torrents
+            reloadedConfig = try await client.getSession()
+            if let bundledStats = resyncDelta.sessionStats {
+              reloadedStats = bundledStats
+            } else {
+              reloadedStats = try await client.getSessionStats()
+            }
+          } else {
+            async let resyncTorrents = client.getTorrents()
+            async let resyncStats = client.getSessionStats()
+            async let resyncConfig = client.getSession()
+            (reloadedTorrents, reloadedStats, reloadedConfig) = try await (
+              resyncTorrents, resyncStats, resyncConfig
+            )
+          }
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
             return
           }
@@ -3602,7 +3658,7 @@ final class AppState {
         settings: pushNotificationSettings,
         now: nowProvider()
       )
-      if selectedProfile.isLocal {
+      if selectedProfile.isLocalTransmission {
         await checkLocalDaemonStatus()
       }
       guard epoch == connectionEpoch else { return }
@@ -4168,7 +4224,7 @@ final class AppState {
       } else if self.lastRefreshStartedEpoch != epoch {
         await self.refresh(forceSessionFetch: true, forceFullSync: true)
       }
-      if checkLocalDaemon && profile.isLocal {
+      if checkLocalDaemon && profile.isLocalTransmission {
         guard !Task.isCancelled, epoch == self.connectionEpoch else { return }
         await self.checkLocalDaemonStatus()
       }
@@ -4223,6 +4279,7 @@ final class AppState {
     if updated.id == selectedProfileID {
       let endpointOrCredentialsChanged =
         previousProfile == nil
+        || previousProfile?.engine != updated.engine
         || previousProfile?.rpcURL != updated.rpcURL
         || previousProfile?.host != updated.host
         || previousProfile?.port != updated.port
@@ -4235,7 +4292,7 @@ final class AppState {
         scheduleProfileSynchronization(
           profile: updated,
           epoch: epoch,
-          checkLocalDaemon: updated.isLocal
+          checkLocalDaemon: updated.isLocalTransmission
         )
       } else {
         let epoch = connectionEpoch
@@ -4356,10 +4413,7 @@ final class AppState {
   func testConnection(for profile: ServerProfile) async -> Result<
     SessionConfig, TransmissionRPCError
   > {
-    let testClient = TransmissionRPCClient(
-      profile: profile,
-      transport: rpcTransport ?? TransmissionRPCClient.defaultSession
-    )
+    let testClient = makeBackend(for: profile)
     do {
       let config = try await testClient.getSession()
       return .success(config)
@@ -4446,10 +4500,7 @@ final class AppState {
   func enforcePTSafeMode(for profile: ServerProfile) async -> Result<
     SessionConfig, TransmissionRPCError
   > {
-    let testClient = TransmissionRPCClient(
-      profile: profile,
-      transport: rpcTransport ?? TransmissionRPCClient.defaultSession
-    )
+    let testClient = makeBackend(for: profile)
     do {
       try await testClient.enforcePTSafeMode()
       let config = try await testClient.getSession()
@@ -4464,10 +4515,7 @@ final class AppState {
   func fetchFreeSpace(for profile: ServerProfile, path: String) async -> Result<
     FreeSpaceResult, TransmissionRPCError
   > {
-    let testClient = TransmissionRPCClient(
-      profile: profile,
-      transport: rpcTransport ?? TransmissionRPCClient.defaultSession
-    )
+    let testClient = makeBackend(for: profile)
     do {
       let result = try await testClient.getFreeSpace(path: path)
       return .success(result)
@@ -7189,6 +7237,7 @@ final class AppState {
   // MARK: - Local Daemon Helpers
 
   func checkLocalDaemonStatus() async {
+    guard selectedProfile.isLocalTransmission else { return }
     localDaemonStatus = await DaemonManager.detectLocalDaemon()
   }
 
@@ -8753,6 +8802,7 @@ final class AppState {
       appBuildNumber: currentAppBuildNumber,
       environment: diagnosticsEnvironmentProvider(),
       profileKind: selectedProfile.isLocal ? .local : .remote,
+      engineKind: selectedProfile.engine,
       connectionKind: connectionKind,
       daemonVersion: sessionConfig?.version,
       rpcVersion: sessionConfig?.rpcVersion,
