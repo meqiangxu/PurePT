@@ -26,7 +26,8 @@ Run these in order to match `.github/workflows/ci.yml`:
 - `--require-appintents` is enforced on `macos-15` CI/Release runners with Xcode
   and optional on CommandLineTools-only local Macs.
 
-- Fast unit-only iteration: `./Scripts/run_tests.sh --unit-only`
+- Fast unit-only iteration (`PurePTCoreTests` + `PurePTTests`):
+  `./Scripts/run_tests.sh --unit-only`
 - Integration-only (requires `transmission-daemon`, override via
   `PUREPT_TRANSMISSION_DAEMON`): `./Scripts/run_tests.sh --integration-only`
 - Static bundle check without GUI launch:
@@ -34,16 +35,19 @@ Run these in order to match `.github/workflows/ci.yml`:
 
 ## 2. Writing Parallel-Safe Swift Tests
 
-1. **Isolated `UserDefaults`:** Use `TestUserDefaults.makeIsolated(scope:)`
+1. **`PurePTCoreTests` Boundary:** Place pure domain, RPC backend, store, and
+   fleet tests in `Tests/PurePTCoreTests/` with zero `AppKit`/`SwiftUI`/
+   `Sparkle` imports (enforced by `PurePTCoreBoundaryTests`).
+2. **Isolated `UserDefaults`:** Use `TestUserDefaults.makeIsolated(scope:)`
    (backed by `InMemoryUserDefaults`, never writes plists to disk) and clean up
    with `defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }`.
-2. **Isolated `AppState`:** Initialize with
+3. **Isolated `AppState`:** Initialize with
    `AppState(userDefaults: defaults, autoStartPolling: false)` so polling does
    not start and notification delivery defaults to Noop.
-3. **Isolated Locale Tests:** Use `L10n.withLanguageMode(.simplifiedChinese) { ... }`
+4. **Isolated Locale Tests:** Use `L10n.withLanguageMode(.simplifiedChinese) { ... }`
    (or async overload) instead of mutating `L10n.setLanguageMode(...)`, because
    Swift Testing runs suites in parallel.
-4. **Integration Tests:** Place daemon-backed tests in
+5. **Integration Tests:** Place daemon-backed tests in
    `Tests/PurePTIntegrationTests/` using `TransmissionDaemonHarness`.
    `Scripts/run_tests.sh` exports `PUREPT_IT_PREFIX` and reaps temp daemon dirs
    on exit.
@@ -51,17 +55,22 @@ Run these in order to match `.github/workflows/ci.yml`:
 ## 3. Updating Localizations (`Localizable.xcstrings`)
 
 1. Add or update keys in
-   `Sources/PurePT/Resources/Localizable.xcstrings` with **all three** locales
-   (`"en"`, `"es"`, and `"zh-Hans"`) `stringUnit` values.
+   `Sources/PurePTCore/Resources/Localizable.xcstrings` with **all three**
+   locales (`"en"`, `"es"`, and `"zh-Hans"`) `stringUnit` values.
 2. Keep printf format specifiers identical across locales (validated by
    `StringCatalog.formatSpecifiers(in:)` in unit tests).
 3. Validate that `bundle_app.sh` generates and `plutil -lint`s
    `en.lproj/Localizable.strings`, `es.lproj/Localizable.strings`, and
-   `zh-Hans.lproj/Localizable.strings`, and never leaves a redundant
-   `PurePT_PurePT.bundle` inside `Contents/Resources`.
+   `zh-Hans.lproj/Localizable.strings`, and never leaves redundant
+   `PurePT_PurePT.bundle` or `PurePT_PurePTCore.bundle` inside
+   `Contents/Resources`.
 
 ## 4. App Bundle, Info.plist, AppIntents & Homebrew Cask Invariants
 
+- **Two-Target CLT Build:** When falling back to direct `swiftc`, `bundle_app.sh`
+  builds `Sources/PurePTCore` into a static library (`libPurePTCore.a`) +
+  `PurePTCore.swiftmodule` first, then passes `-I` and links `libPurePTCore.a`
+  into `PurePT` (and passes `-I` during AppIntents const-value extraction).
 - **ATS (`Info.plist`):** Keep `NSAllowsArbitraryLoads = true` and **do not**
   add `NSAllowsLocalNetworking` (their combination blocks remote HTTP RPC
   servers on macOS; asserted by `smoke_test_app.sh`).
@@ -72,8 +81,9 @@ Run these in order to match `.github/workflows/ci.yml`:
 - **AppIntents Metadata:** `bundle_app.sh` extracts `Metadata.appintents`
   (`extract.actionsdata` + `version.json`) via `appintentsmetadataprocessor`
   when available (enforce with `--require-appintents`).
-- **Resources & Sparkle 2:** `bundle_app.sh` bundles and `smoke_test_app.sh`
-  validates `TrackerErrorDictionary.json` (must be valid JSON with `"entries"`).
+- **Resources & Sparkle 2:** `bundle_app.sh` bundles
+  `Sources/PurePTCore/Resources/TrackerErrorDictionary.json` and
+  `smoke_test_app.sh` validates it (must be valid JSON with `"entries"`).
   When `--require-sparkle` is passed, both scripts enforce `otool -L` linkage
   against `Sparkle.framework`, embedded `Contents/Frameworks/Sparkle.framework`,
   and `@executable_path/../Frameworks` without `/.build/` rpaths.
