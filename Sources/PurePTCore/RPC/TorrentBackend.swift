@@ -1,0 +1,239 @@
+import Foundation
+
+/// Snapshot of the active backend session identifier and rotation count.
+public struct BackendSessionSyncState: Equatable, Sendable {
+  /// Current session identifier or cookie token if negotiated.
+  public let sessionID: String?
+  /// Total number of session rotations or re-authentications observed.
+  public let rotationCount: Int
+
+  /// Creates a `BackendSessionSyncState`.
+  public init(sessionID: String?, rotationCount: Int) {
+    self.sessionID = sessionID
+    self.rotationCount = rotationCount
+  }
+}
+
+/// Backend-agnostic BitTorrent daemon client interface.
+public protocol TorrentBackend: Actor {
+  /// Daemon engine kind implemented by this backend.
+  nonisolated var engineKind: EngineKind { get }
+
+  /// Active server profile used for outgoing requests.
+  var currentProfile: ServerProfile { get }
+
+  /// Monotonically incremented epoch bumped whenever connection or credential fields change.
+  var currentProfileEpoch: UInt64 { get }
+
+  /// Current session identifier and rotation count snapshot.
+  var sessionSyncState: BackendSessionSyncState { get }
+
+  /// Updates the active server profile, invalidating session state and caches when needed.
+  func updateProfile(_ newProfile: ServerProfile)
+
+  /// Clears cached session credentials and backend-local mappings.
+  func clearSession()
+
+  /// Fetches daemon session configuration.
+  func getSession() async throws -> SessionConfig
+
+  /// Applies partial session configuration updates.
+  func setSession(_ updates: SessionUpdate) async throws
+
+  /// Enforces PT Safe Mode by disabling DHT, PEX, and LPD/LSD on the daemon.
+  func enforcePTSafeMode() async throws
+
+  /// Fetches global daemon transfer statistics.
+  func getSessionStats() async throws -> SessionStats
+
+  /// Tests whether the configured BitTorrent peer port is externally reachable.
+  func portTest() async throws -> Bool
+
+  /// Queries available free disk space at `path` on the daemon host.
+  func getFreeSpace(path: String) async throws -> FreeSpaceResult
+
+  /// Fetches all torrents or a specific subset identified by canonical `TorrentID` values.
+  func getTorrents(
+    ids: [TorrentID]?,
+    includeFiles: Bool,
+    includeFileStats: Bool?,
+    includePeers: Bool,
+    includePieces: Bool
+  ) async throws -> [Torrent]
+
+  /// Queries recently active or delta-updated torrents.
+  func getRecentlyActiveTorrents() async throws -> TorrentDeltaResponse
+
+  /// Fetches torrents or deltas for `target`.
+  func getTorrentDelta(
+    target: TorrentQueryTarget,
+    includeFiles: Bool,
+    includeFileStats: Bool?,
+    includePeers: Bool,
+    includePieces: Bool
+  ) async throws -> TorrentDeltaResponse
+
+  /// Fetches lightweight file lists for collision checks.
+  func getTorrentFileLists(ids: [TorrentID]) async throws -> [TorrentID: [TorrentFile]]
+
+  /// Adds a torrent from base64-encoded `.torrent` metainfo.
+  func addTorrent(
+    metainfoBase64: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    filesUnwanted: [Int]
+  ) async throws -> AddTorrentResult
+
+  /// Adds a torrent from a magnet URI or remote file path.
+  func addTorrent(
+    filenameOrMagnet: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String]
+  ) async throws -> AddTorrentResult
+
+  /// Starts the specified torrents (or all torrents when `ids` is `nil`).
+  func startTorrents(ids: [TorrentID]?) async throws
+
+  /// Stops the specified torrents (or all torrents when `ids` is `nil`).
+  func stopTorrents(ids: [TorrentID]?) async throws
+
+  /// Verifies local data for the specified torrents.
+  func verifyTorrents(ids: [TorrentID]) async throws
+
+  /// Re-announces the specified torrents to their trackers.
+  func reannounceTorrents(ids: [TorrentID]) async throws
+
+  /// Removes the specified torrents, optionally deleting local data.
+  func removeTorrents(ids: [TorrentID], deleteLocalData: Bool) async throws
+
+  /// Updates wanted/unwanted selection for file indices inside `torrentID`.
+  func setFilesWanted(torrentID: TorrentID, fileIndices: [Int], wanted: Bool) async throws
+
+  /// Updates download priority for file indices inside `torrentID`.
+  func setFilesPriority(
+    torrentID: TorrentID,
+    fileIndices: [Int],
+    priority: TorrentFilePriority
+  ) async throws
+
+  /// Updates per-torrent ratio and idle seeding limits for `ids`.
+  func setTorrentSeedingLimits(
+    ids: [TorrentID],
+    update: TorrentSeedingLimitsUpdate
+  ) async throws
+
+  /// Replaces the label/tag list for the specified torrents.
+  func setTorrentLabels(ids: [TorrentID], labels: [String]) async throws
+
+  /// Relocates or re-points the download directory for the specified torrents.
+  func setLocation(ids: [TorrentID], location: String, move: Bool) async throws
+
+  /// Applies per-torrent bandwidth limits and priority settings to `ids`.
+  func setTorrentBandwidth(ids: [TorrentID], update: TorrentBandwidthUpdate) async throws
+
+  /// Reorders the specified torrents in the daemon queue.
+  func moveTorrentQueue(ids: [TorrentID], action: TorrentQueueAction) async throws
+
+  /// Applies tracker list or add/remove/replace mutations for `ids`.
+  func setTorrentTrackers(ids: [TorrentID], update: TorrentTrackerUpdate) async throws
+
+  /// Updates trackers on `ids`, falling back from `trackerList` to legacy actions if unsupported.
+  func updateTorrentTrackers(
+    ids: [TorrentID],
+    trackerList: String?,
+    fallbackUpdate: TorrentTrackerUpdate,
+    preferTrackerList: Bool
+  ) async throws
+}
+
+extension TorrentBackend {
+  /// Fetches all torrents or a specific subset with optional inspector detail flags.
+  public func getTorrents(
+    ids: [TorrentID]? = nil,
+    includeFiles: Bool = false,
+    includeFileStats: Bool? = nil,
+    includePeers: Bool = false,
+    includePieces: Bool = false
+  ) async throws -> [Torrent] {
+    try await getTorrents(
+      ids: ids,
+      includeFiles: includeFiles,
+      includeFileStats: includeFileStats,
+      includePeers: includePeers,
+      includePieces: includePieces
+    )
+  }
+
+  /// Fetches torrents or deltas with optional inspector detail flags.
+  public func getTorrentDelta(
+    target: TorrentQueryTarget = .all,
+    includeFiles: Bool = false,
+    includeFileStats: Bool? = nil,
+    includePeers: Bool = false,
+    includePieces: Bool = false
+  ) async throws -> TorrentDeltaResponse {
+    try await getTorrentDelta(
+      target: target,
+      includeFiles: includeFiles,
+      includeFileStats: includeFileStats,
+      includePeers: includePeers,
+      includePieces: includePieces
+    )
+  }
+
+  /// Adds a torrent from base64-encoded `.torrent` metainfo with default options.
+  public func addTorrent(
+    metainfoBase64: String,
+    downloadDir: String? = nil,
+    paused: Bool = false,
+    labels: [String] = [],
+    filesUnwanted: [Int] = []
+  ) async throws -> AddTorrentResult {
+    try await addTorrent(
+      metainfoBase64: metainfoBase64,
+      downloadDir: downloadDir,
+      paused: paused,
+      labels: labels,
+      filesUnwanted: filesUnwanted
+    )
+  }
+
+  /// Adds a torrent from a magnet URI or remote file path with default options.
+  public func addTorrent(
+    filenameOrMagnet: String,
+    downloadDir: String? = nil,
+    paused: Bool = false,
+    labels: [String] = []
+  ) async throws -> AddTorrentResult {
+    try await addTorrent(
+      filenameOrMagnet: filenameOrMagnet,
+      downloadDir: downloadDir,
+      paused: paused,
+      labels: labels
+    )
+  }
+}
+
+/// Factory for creating the concrete `TorrentBackend` matching a `ServerProfile`.
+public enum TorrentBackendFactory {
+  /// Returns a `TorrentBackend` configured for `profile.engine`.
+  public static func makeBackend(
+    profile: ServerProfile,
+    transport: (any RPCTransport)? = nil
+  ) -> any TorrentBackend {
+    switch profile.engine {
+    case .transmission:
+      return TransmissionRPCClient(
+        profile: profile,
+        transport: transport ?? TransmissionRPCClient.defaultSession
+      )
+    case .qbittorrent:
+      return QBittorrentBackend(
+        profile: profile,
+        transport: transport ?? QBittorrentBackend.defaultSession
+      )
+    }
+  }
+}

@@ -256,10 +256,20 @@ struct SidebarView: View {
             .foregroundStyle(isSelected ? .primary : .secondary)
             .lineLimit(1)
 
-          Text(profile.displayAddress)
-            .font(.system(size: 10.5).monospacedDigit())
-            .foregroundStyle(.tertiary)
-            .lineLimit(1)
+          HStack(spacing: 4) {
+            if profile.engine == .qbittorrent {
+              Text(profile.engine.shortBadge)
+                .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 3.5)
+                .padding(.vertical, 0.5)
+                .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 3))
+            }
+            Text(profile.displayAddress)
+              .font(.system(size: 10.5).monospacedDigit())
+              .foregroundStyle(.tertiary)
+              .lineLimit(1)
+          }
         }
 
         Spacer()

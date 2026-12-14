@@ -1,0 +1,962 @@
+import Foundation
+
+/// Parsed qBittorrent WebUI API v2 semantic version (e.g. `2.9.3` or `2.11.0`).
+public struct QBittorrentWebAPIVersion: Comparable, Equatable, Sendable {
+  /// Major API version.
+  public let major: Int
+  /// Minor API version.
+  public let minor: Int
+  /// Patch API version.
+  public let patch: Int
+
+  /// Creates a WebAPI version tuple.
+  public init(major: Int, minor: Int, patch: Int) {
+    self.major = major
+    self.minor = minor
+    self.patch = patch
+  }
+
+  /// Parses a version string such as `"2.11.0"` or `"v2.9.3"`.
+  public init?(parsing raw: String) {
+    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
+      trimmed = String(trimmed.dropFirst())
+    }
+    let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count >= 2, parts.count <= 4,
+      let major = Int(parts[0]),
+      let minor = Int(parts[1])
+    else {
+      return nil
+    }
+    let patch: Int
+    if parts.count >= 3 {
+      guard let parsedPatch = Int(parts[2]) else { return nil }
+      patch = parsedPatch
+    } else {
+      patch = 0
+    }
+    self.init(major: major, minor: minor, patch: patch)
+  }
+
+  /// True when the daemon uses qBittorrent 5.x `torrents/start` and `torrents/stop` endpoints.
+  public var usesV5PauseResumeEndpoints: Bool {
+    self >= Self(major: 2, minor: 11, patch: 0)
+  }
+
+  /// Compares two semantic WebAPI versions.
+  public static func < (lhs: QBittorrentWebAPIVersion, rhs: QBittorrentWebAPIVersion) -> Bool {
+    if lhs.major != rhs.major { return lhs.major < rhs.major }
+    if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
+    return lhs.patch < rhs.patch
+  }
+}
+
+/// Wire response from `GET /api/v2/sync/maindata?rid=<rid>`.
+struct QBittorrentSyncMainDataResponse: Decodable, Sendable {
+  /// Monotonic response ID for the next incremental delta query.
+  let rid: Int
+  /// True when the daemon returned a full snapshot instead of a partial delta.
+  let fullUpdate: Bool?
+  /// Full or partial torrent entries keyed by lowercase infohash.
+  let torrents: [String: QBittorrentTorrentPatch]?
+  /// Infohashes of torrents removed since the previous `rid`.
+  let torrentsRemoved: [String]?
+  /// Global transfer and session state patch.
+  let serverState: QBittorrentServerStatePatch?
+  /// Known tags added or present on the daemon.
+  let tags: [String]?
+  /// Tags removed since the previous `rid`.
+  let tagsRemoved: [String]?
+
+  enum CodingKeys: String, CodingKey {
+    case rid
+    case fullUpdate = "full_update"
+    case torrents
+    case torrentsRemoved = "torrents_removed"
+    case serverState = "server_state"
+    case tags
+    case tagsRemoved = "tags_removed"
+  }
+}
+
+/// Partial or full torrent object decoded from `sync/maindata` or `torrents/info`.
+struct QBittorrentTorrentPatch: Decodable, Sendable {
+  let hash: String?
+  let infohashV1: String?
+  let name: String?
+  let state: String?
+  let progress: Double?
+  let size: Int64?
+  let totalSize: Int64?
+  let amountLeft: Int64?
+  let dlspeed: Int64?
+  let upspeed: Int64?
+  let ratio: Double?
+  let uploaded: Int64?
+  let downloaded: Int64?
+  let eta: Int64?
+  let savePath: String?
+  let contentPath: String?
+  let addedOn: TimeInterval?
+  let completionOn: TimeInterval?
+  let lastActivity: TimeInterval?
+  let timeActive: Int64?
+  let seedingTime: Int64?
+  let tracker: String?
+  let tags: String?
+  let numSeeds: Int?
+  let numLeechs: Int?
+  let numComplete: Int?
+  let numIncomplete: Int?
+  let ratioLimit: Double?
+  let seedingTimeLimit: Int?
+  let inactiveSeedingTimeLimit: Int?
+  let dlLimit: Int64?
+  let upLimit: Int64?
+  let priority: Int?
+  let isPrivate: Bool?
+
+  enum CodingKeys: String, CodingKey {
+    case hash
+    case infohashV1 = "infohash_v1"
+    case name
+    case state
+    case progress
+    case size
+    case totalSize = "total_size"
+    case amountLeft = "amount_left"
+    case dlspeed
+    case upspeed
+    case ratio
+    case uploaded
+    case downloaded
+    case eta
+    case savePath = "save_path"
+    case contentPath = "content_path"
+    case addedOn = "added_on"
+    case completionOn = "completion_on"
+    case lastActivity = "last_activity"
+    case timeActive = "time_active"
+    case seedingTime = "seeding_time"
+    case tracker
+    case tags
+    case numSeeds = "num_seeds"
+    case numLeechs = "num_leechs"
+    case numComplete = "num_complete"
+    case numIncomplete = "num_incomplete"
+    case ratioLimit = "ratio_limit"
+    case seedingTimeLimit = "seeding_time_limit"
+    case inactiveSeedingTimeLimit = "inactive_seeding_time_limit"
+    case dlLimit = "dl_limit"
+    case upLimit = "up_limit"
+    case priority
+    case isPrivate = "private"
+  }
+}
+
+/// Mutable cached snapshot of a single qBittorrent torrent merged across `sync/maindata` deltas.
+struct QBittorrentTorrentSnapshot: Sendable {
+  var hash: String
+  var infohashV1: String?
+  var name: String
+  var state: String
+  var progress: Double
+  var size: Int64
+  var totalSize: Int64
+  var amountLeft: Int64
+  var dlspeed: Int64
+  var upspeed: Int64
+  var ratio: Double
+  var uploaded: Int64
+  var downloaded: Int64
+  var eta: Int64
+  var savePath: String
+  var contentPath: String
+  var addedOn: TimeInterval
+  var completionOn: TimeInterval
+  var lastActivity: TimeInterval
+  var timeActive: Int64
+  var seedingTime: Int64
+  var tracker: String
+  var tags: String
+  var numSeeds: Int
+  var numLeechs: Int
+  var numComplete: Int
+  var numIncomplete: Int
+  var ratioLimit: Double
+  var seedingTimeLimit: Int
+  var inactiveSeedingTimeLimit: Int
+  var dlLimit: Int64
+  var upLimit: Int64
+  var priority: Int
+  var isPrivate: Bool
+
+  /// Creates a snapshot from a dictionary key hash and initial patch.
+  init(hash: String, patch: QBittorrentTorrentPatch) {
+    let normalizedHash = TorrentID.normalize(patch.hash ?? hash)
+    self.hash = normalizedHash
+    self.infohashV1 = patch.infohashV1
+    self.name = patch.name ?? "Untitled Torrent"
+    self.state = patch.state ?? "stoppedDL"
+    self.progress = patch.progress ?? 0
+    self.size = patch.size ?? 0
+    self.totalSize = patch.totalSize ?? patch.size ?? 0
+    self.amountLeft = patch.amountLeft ?? 0
+    self.dlspeed = patch.dlspeed ?? 0
+    self.upspeed = patch.upspeed ?? 0
+    self.ratio = patch.ratio ?? 0
+    self.uploaded = patch.uploaded ?? 0
+    self.downloaded = patch.downloaded ?? 0
+    self.eta = patch.eta ?? -1
+    self.savePath = patch.savePath ?? ""
+    self.contentPath = patch.contentPath ?? ""
+    self.addedOn = patch.addedOn ?? 0
+    self.completionOn = patch.completionOn ?? 0
+    self.lastActivity = patch.lastActivity ?? 0
+    self.timeActive = patch.timeActive ?? 0
+    self.seedingTime = patch.seedingTime ?? 0
+    self.tracker = patch.tracker ?? ""
+    self.tags = patch.tags ?? ""
+    self.numSeeds = patch.numSeeds ?? 0
+    self.numLeechs = patch.numLeechs ?? 0
+    self.numComplete = patch.numComplete ?? 0
+    self.numIncomplete = patch.numIncomplete ?? 0
+    self.ratioLimit = patch.ratioLimit ?? -2
+    self.seedingTimeLimit = patch.seedingTimeLimit ?? -2
+    self.inactiveSeedingTimeLimit = patch.inactiveSeedingTimeLimit ?? -2
+    self.dlLimit = patch.dlLimit ?? 0
+    self.upLimit = patch.upLimit ?? 0
+    self.priority = patch.priority ?? 0
+    self.isPrivate = patch.isPrivate ?? false
+  }
+
+  /// Applies a partial delta patch in place, preserving unchanged fields.
+  mutating func apply(_ patch: QBittorrentTorrentPatch) {
+    if let infohashV1 = patch.infohashV1 { self.infohashV1 = infohashV1 }
+    if let name = patch.name { self.name = name }
+    if let state = patch.state { self.state = state }
+    if let progress = patch.progress { self.progress = progress }
+    if let size = patch.size { self.size = size }
+    if let totalSize = patch.totalSize { self.totalSize = totalSize }
+    if let amountLeft = patch.amountLeft { self.amountLeft = amountLeft }
+    if let dlspeed = patch.dlspeed { self.dlspeed = dlspeed }
+    if let upspeed = patch.upspeed { self.upspeed = upspeed }
+    if let ratio = patch.ratio { self.ratio = ratio }
+    if let uploaded = patch.uploaded { self.uploaded = uploaded }
+    if let downloaded = patch.downloaded { self.downloaded = downloaded }
+    if let eta = patch.eta { self.eta = eta }
+    if let savePath = patch.savePath { self.savePath = savePath }
+    if let contentPath = patch.contentPath { self.contentPath = contentPath }
+    if let addedOn = patch.addedOn { self.addedOn = addedOn }
+    if let completionOn = patch.completionOn { self.completionOn = completionOn }
+    if let lastActivity = patch.lastActivity { self.lastActivity = lastActivity }
+    if let timeActive = patch.timeActive { self.timeActive = timeActive }
+    if let seedingTime = patch.seedingTime { self.seedingTime = seedingTime }
+    if let tracker = patch.tracker { self.tracker = tracker }
+    if let tags = patch.tags { self.tags = tags }
+    if let numSeeds = patch.numSeeds { self.numSeeds = numSeeds }
+    if let numLeechs = patch.numLeechs { self.numLeechs = numLeechs }
+    if let numComplete = patch.numComplete { self.numComplete = numComplete }
+    if let numIncomplete = patch.numIncomplete { self.numIncomplete = numIncomplete }
+    if let ratioLimit = patch.ratioLimit { self.ratioLimit = ratioLimit }
+    if let seedingTimeLimit = patch.seedingTimeLimit {
+      self.seedingTimeLimit = seedingTimeLimit
+    }
+    if let inactiveSeedingTimeLimit = patch.inactiveSeedingTimeLimit {
+      self.inactiveSeedingTimeLimit = inactiveSeedingTimeLimit
+    }
+    if let dlLimit = patch.dlLimit { self.dlLimit = dlLimit }
+    if let upLimit = patch.upLimit { self.upLimit = upLimit }
+    if let priority = patch.priority { self.priority = priority }
+    if let isPrivate = patch.isPrivate { self.isPrivate = isPrivate }
+  }
+
+  /// Parsed list of normalized tags from comma-separated `tags`.
+  var parsedTags: [String] {
+    let raw =
+      tags
+      .split(separator: ",")
+      .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+    return TorrentLabelUtility.normalizeList(raw)
+  }
+
+  /// Converts this snapshot and optional inspector details into a PurePT `Torrent`.
+  func toTorrent(
+    cachedTrackers: [TrackerStat]? = nil,
+    properties: QBittorrentTorrentProperties? = nil,
+    files: [TorrentFile] = [],
+    fileStats: [TorrentFileStat] = [],
+    peers: [TorrentPeer] = [],
+    pieces: String? = nil
+  ) -> Torrent {
+    let id =
+      TorrentID(validating: hash)
+      ?? TorrentID(validating: infohashV1 ?? "")
+      ?? .fallback(transmissionID: abs(hash.hashValue))
+
+    let mappedStatus = Self.mapStatus(state)
+    let resolvedError = (state == "error" || state == "missingFiles") ? 3 : 0
+    let resolvedErrorString =
+      state == "missingFiles"
+      ? L10n.string("Missing files on disk.")
+      : (state == "error" ? L10n.string("Torrent reported an error.") : "")
+
+    let clampedTotalSize = max(0, totalSize > 0 ? totalSize : size)
+    let clampedSizeWhenDone = max(0, size > 0 ? size : clampedTotalSize)
+    let clampedEta: Int64 = (eta < 0 || eta >= 8_640_000) ? -1 : eta
+
+    let trackerStats: [TrackerStat]
+    if let cachedTrackers, !cachedTrackers.isEmpty {
+      trackerStats = cachedTrackers
+    } else if let synthetic = Self.syntheticPrimaryTracker(from: tracker) {
+      trackerStats = [synthetic]
+    } else {
+      trackerStats = []
+    }
+
+    let (dlLimited, dlCapKB) = Self.bytesPerSecondToKiB(dlLimit)
+    let (upLimited, upCapKB) = Self.bytesPerSecondToKiB(upLimit)
+
+    let ratioMode: SeedLimitMode
+    let effectiveRatioLimit: Double
+    if ratioLimit == -1 {
+      ratioMode = .unlimited
+      effectiveRatioLimit = 2.0
+    } else if ratioLimit >= 0 && ratioLimit.isFinite {
+      ratioMode = .single
+      effectiveRatioLimit = ratioLimit
+    } else {
+      ratioMode = .global
+      effectiveRatioLimit = 2.0
+    }
+
+    let idleMode: SeedLimitMode
+    let effectiveIdleLimit: Int
+    if inactiveSeedingTimeLimit == -1 {
+      idleMode = .unlimited
+      effectiveIdleLimit = 30
+    } else if inactiveSeedingTimeLimit > 0 {
+      idleMode = .single
+      effectiveIdleLimit = inactiveSeedingTimeLimit
+    } else {
+      idleMode = .global
+      effectiveIdleLimit = 30
+    }
+
+    let resolvedPrivate = properties?.isPrivate ?? isPrivate
+    let resolvedPieceCount = max(0, properties?.piecesNum ?? 0)
+    let resolvedPieceSize = max(0, properties?.pieceSize ?? 0)
+    let resolvedDownloadDir = properties?.savePath ?? savePath
+    let resolvedRecheck: Double = mappedStatus == .check ? progress : 0
+
+    let downloadingSeconds = max(0, timeActive - seedingTime)
+    let clampedDoneDate = completionOn > 0 ? completionOn : 0
+    let clampedActivityDate = lastActivity > 0 ? lastActivity : 0
+
+    return Torrent(
+      id: id,
+      transmissionID: nil,
+      name: name,
+      status: mappedStatus,
+      percentDone: progress,
+      totalSize: clampedTotalSize,
+      leftUntilDone: max(0, amountLeft),
+      rateDownload: max(0, dlspeed),
+      rateUpload: max(0, upspeed),
+      uploadRatio: ratio.isFinite ? ratio : 0,
+      uploadedEver: max(0, uploaded),
+      downloadedEver: max(0, downloaded),
+      eta: clampedEta,
+      error: resolvedError,
+      errorString: resolvedErrorString,
+      downloadDir: resolvedDownloadDir,
+      addedDate: addedOn,
+      trackerStats: trackerStats,
+      files: files,
+      fileStats: fileStats,
+      labels: parsedTags,
+      hashString: hash,
+      isPrivate: resolvedPrivate,
+      sizeWhenDone: clampedSizeWhenDone,
+      recheckProgress: resolvedRecheck,
+      peersConnected: max(0, numSeeds + numLeechs),
+      peersSendingToUs: max(0, numLeechs),
+      peersGettingFromUs: max(0, numSeeds),
+      peers: peers,
+      pieces: pieces,
+      pieceCount: resolvedPieceCount,
+      pieceSize: resolvedPieceSize,
+      secondsSeeding: seedingTime,
+      secondsDownloading: downloadingSeconds,
+      doneDate: clampedDoneDate,
+      activityDate: clampedActivityDate,
+      seedRatioLimit: effectiveRatioLimit,
+      seedRatioMode: ratioMode,
+      seedIdleLimit: effectiveIdleLimit,
+      seedIdleMode: idleMode,
+      downloadLimit: dlCapKB,
+      downloadLimited: dlLimited,
+      uploadLimit: upCapKB,
+      uploadLimited: upLimited,
+      honorsSessionLimits: true,
+      bandwidthPriority: .normal,
+      queuePosition: max(0, priority)
+    )
+  }
+
+  /// Maps qBittorrent 4.x and 5.x `state` strings to `TorrentStatus`.
+  static func mapStatus(_ state: String) -> TorrentStatus {
+    switch state {
+    case "pausedDL", "pausedUP", "stoppedDL", "stoppedUP", "error", "missingFiles":
+      return .stopped
+    case "checkingDL", "checkingUP", "checkingResumeData", "moving":
+      return .check
+    case "queuedDL":
+      return .downloadWait
+    case "queuedUP":
+      return .seedWait
+    case "downloading", "forcedDL", "stalledDL", "metaDL", "forcedMetaDL", "allocating":
+      return .download
+    case "uploading", "forcedUP", "stalledUP":
+      return .seed
+    default:
+      return .stopped
+    }
+  }
+
+  /// Converts qBittorrent bytes/sec limit (`<= 0` unlimited) to `(limited, KiB/s)`.
+  static func bytesPerSecondToKiB(_ bytesPerSecond: Int64) -> (Bool, Int) {
+    guard bytesPerSecond > 0 else { return (false, 0) }
+    let kib = max(1, Int(min(Int64(Int.max), (bytesPerSecond + 512) / 1024)))
+    return (true, kib)
+  }
+
+  /// Converts KiB/s limit to bytes/sec, guarding against integer overflow.
+  static func kibToBytesPerSecond(_ kib: Int) -> Int64 {
+    guard kib > 0 else { return 0 }
+    let (bytes, overflow) = Int64(kib).multipliedReportingOverflow(by: 1024)
+    return overflow ? Int64.max : bytes
+  }
+
+  private static func syntheticPrimaryTracker(from rawTracker: String) -> TrackerStat? {
+    let trimmed = rawTracker.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, !trimmed.hasPrefix("** [") else { return nil }
+    let host = TrackerHitAndRunOverride.normalizeHost(trimmed)
+    return TrackerStat(
+      id: 0,
+      announce: trimmed,
+      scrape: "",
+      host: host,
+      tier: 0,
+      lastAnnounceSucceeded: true,
+      lastAnnounceResult: "",
+      lastAnnounceTime: 0,
+      lastAnnouncePeerCount: 0,
+      nextAnnounceTime: 0,
+      seederCount: -1,
+      leecherCount: -1,
+      downloadCount: -1,
+      hasAnnounced: true,
+      announceState: 0
+    )
+  }
+}
+
+/// Partial `server_state` patch decoded from `sync/maindata`.
+struct QBittorrentServerStatePatch: Decodable, Sendable {
+  let dlInfoSpeed: Int64?
+  let upInfoSpeed: Int64?
+  let dlInfoData: Int64?
+  let upInfoData: Int64?
+  let alltimeDl: Int64?
+  let alltimeUl: Int64?
+  let freeSpaceOnDisk: Int64?
+  let useAltSpeedLimits: Bool?
+  let connectionStatus: String?
+
+  enum CodingKeys: String, CodingKey {
+    case dlInfoSpeed = "dl_info_speed"
+    case upInfoSpeed = "up_info_speed"
+    case dlInfoData = "dl_info_data"
+    case upInfoData = "up_info_data"
+    case alltimeDl = "alltime_dl"
+    case alltimeUl = "alltime_ul"
+    case freeSpaceOnDisk = "free_space_on_disk"
+    case useAltSpeedLimits = "use_alt_speed_limits"
+    case connectionStatus = "connection_status"
+  }
+}
+
+/// Cached global server state merged across `sync/maindata` deltas.
+struct QBittorrentServerState: Sendable {
+  var dlInfoSpeed: Int64 = 0
+  var upInfoSpeed: Int64 = 0
+  var dlInfoData: Int64 = 0
+  var upInfoData: Int64 = 0
+  var alltimeDl: Int64 = 0
+  var alltimeUl: Int64 = 0
+  var freeSpaceOnDisk: Int64 = -1
+  var useAltSpeedLimits: Bool = false
+  var connectionStatus: String = "disconnected"
+
+  /// Creates an empty server state snapshot.
+  init() {}
+
+  /// Applies a partial `server_state` patch in place.
+  mutating func apply(_ patch: QBittorrentServerStatePatch) {
+    if let dlInfoSpeed = patch.dlInfoSpeed { self.dlInfoSpeed = max(0, dlInfoSpeed) }
+    if let upInfoSpeed = patch.upInfoSpeed { self.upInfoSpeed = max(0, upInfoSpeed) }
+    if let dlInfoData = patch.dlInfoData { self.dlInfoData = max(0, dlInfoData) }
+    if let upInfoData = patch.upInfoData { self.upInfoData = max(0, upInfoData) }
+    if let alltimeDl = patch.alltimeDl { self.alltimeDl = max(0, alltimeDl) }
+    if let alltimeUl = patch.alltimeUl { self.alltimeUl = max(0, alltimeUl) }
+    if let freeSpace = patch.freeSpaceOnDisk { self.freeSpaceOnDisk = freeSpace }
+    if let altSpeed = patch.useAltSpeedLimits { self.useAltSpeedLimits = altSpeed }
+    if let status = patch.connectionStatus { self.connectionStatus = status }
+  }
+
+  /// Builds `SessionStats` from this server state and the current cached torrent snapshots.
+  func toSessionStats(torrents: [QBittorrentTorrentSnapshot]) -> SessionStats {
+    let pausedCount = torrents.filter { QBittorrentTorrentSnapshot.mapStatus($0.state) == .stopped }
+      .count
+    let totalCount = torrents.count
+    let activeCount = max(0, totalCount - pausedCount)
+    return SessionStats(
+      activeTorrentCount: activeCount,
+      downloadSpeed: dlInfoSpeed,
+      pausedTorrentCount: pausedCount,
+      torrentCount: totalCount,
+      uploadSpeed: upInfoSpeed,
+      cumulativeStats: UsageStats(
+        uploadedBytes: max(0, alltimeUl),
+        downloadedBytes: max(0, alltimeDl)
+      ),
+      currentStats: UsageStats(
+        uploadedBytes: max(0, upInfoData),
+        downloadedBytes: max(0, dlInfoData)
+      )
+    )
+  }
+}
+
+/// Wire response from `GET /api/v2/transfer/info`.
+struct QBittorrentTransferInfo: Decodable, Sendable {
+  let dlInfoSpeed: Int64?
+  let upInfoSpeed: Int64?
+  let dlInfoData: Int64?
+  let upInfoData: Int64?
+  let connectionStatus: String?
+
+  enum CodingKeys: String, CodingKey {
+    case dlInfoSpeed = "dl_info_speed"
+    case upInfoSpeed = "up_info_speed"
+    case dlInfoData = "dl_info_data"
+    case upInfoData = "up_info_data"
+    case connectionStatus = "connection_status"
+  }
+}
+
+/// Wire response from `GET /api/v2/app/preferences`.
+struct QBittorrentPreferences: Decodable, Sendable {
+  let savePath: String?
+  let tempPathEnabled: Bool?
+  let tempPath: String?
+  let incompleteFilesExt: Bool?
+  let dht: Bool?
+  let pex: Bool?
+  let lsd: Bool?
+  let listenPort: Int?
+  let randomPort: Bool?
+  let upnp: Bool?
+  let dlLimit: Int64?
+  let upLimit: Int64?
+  let altDlLimit: Int64?
+  let altUpLimit: Int64?
+  let schedulerEnabled: Bool?
+  let scheduleFromHour: Int?
+  let scheduleFromMin: Int?
+  let scheduleToHour: Int?
+  let scheduleToMin: Int?
+  let schedulerDays: Int?
+  let maxRatioEnabled: Bool?
+  let maxRatio: Double?
+  let maxInactiveSeedingTimeEnabled: Bool?
+  let maxInactiveSeedingTime: Int?
+  let encryption: Int?
+  let bittorrentProtocol: Int?
+  let maxConnec: Int?
+  let maxConnecPerTorrent: Int?
+  let queueingEnabled: Bool?
+  let maxActiveDownloads: Int?
+  let maxActiveUploads: Int?
+  let diskCache: Int?
+
+  enum CodingKeys: String, CodingKey {
+    case savePath = "save_path"
+    case tempPathEnabled = "temp_path_enabled"
+    case tempPath = "temp_path"
+    case incompleteFilesExt = "incomplete_files_ext"
+    case dht
+    case pex
+    case lsd
+    case listenPort = "listen_port"
+    case randomPort = "random_port"
+    case upnp
+    case dlLimit = "dl_limit"
+    case upLimit = "up_limit"
+    case altDlLimit = "alt_dl_limit"
+    case altUpLimit = "alt_up_limit"
+    case schedulerEnabled = "scheduler_enabled"
+    case scheduleFromHour = "schedule_from_hour"
+    case scheduleFromMin = "schedule_from_min"
+    case scheduleToHour = "schedule_to_hour"
+    case scheduleToMin = "schedule_to_min"
+    case schedulerDays = "scheduler_days"
+    case maxRatioEnabled = "max_ratio_enabled"
+    case maxRatio = "max_ratio"
+    case maxInactiveSeedingTimeEnabled = "max_inactive_seeding_time_enabled"
+    case maxInactiveSeedingTime = "max_inactive_seeding_time"
+    case encryption
+    case bittorrentProtocol = "bittorrent_protocol"
+    case maxConnec = "max_connec"
+    case maxConnecPerTorrent = "max_connec_per_torrent"
+    case queueingEnabled = "queueing_enabled"
+    case maxActiveDownloads = "max_active_downloads"
+    case maxActiveUploads = "max_active_uploads"
+    case diskCache = "disk_cache"
+  }
+
+  /// Converts qBittorrent preferences into a fail-closed `SessionConfig`.
+  func toSessionConfig(version: String, altSpeedEnabled: Bool) -> SessionConfig {
+    let (dlLimited, dlKB) = QBittorrentTorrentSnapshot.bytesPerSecondToKiB(dlLimit ?? 0)
+    let (upLimited, upKB) = QBittorrentTorrentSnapshot.bytesPerSecondToKiB(upLimit ?? 0)
+    let (_, altDlKB) = QBittorrentTorrentSnapshot.bytesPerSecondToKiB(altDlLimit ?? 0)
+    let (_, altUpKB) = QBittorrentTorrentSnapshot.bytesPerSecondToKiB(altUpLimit ?? 0)
+
+    let beginMinutes = (max(0, scheduleFromHour ?? 9) * 60) + max(0, scheduleFromMin ?? 0)
+    let endMinutes = (max(0, scheduleToHour ?? 17) * 60) + max(0, scheduleToMin ?? 0)
+    let dayMask = Self.mapSchedulerDaysToBitmask(schedulerDays ?? 0)
+
+    let mappedEncryption: PeerEncryptionMode
+    switch encryption ?? 0 {
+    case 1:
+      mappedEncryption = .required
+    case 2:
+      mappedEncryption = .tolerated
+    default:
+      mappedEncryption = .preferred
+    }
+
+    // bittorrent_protocol: 0 = TCP + uTP, 1 = TCP only, 2 = uTP only
+    let utpEnabled = (bittorrentProtocol ?? 0) != 1
+
+    return SessionConfig(
+      version: version,
+      rpcVersion: 0,
+      downloadDir: savePath ?? "",
+      dhtEnabled: dht ?? true,
+      pexEnabled: pex ?? true,
+      lpdEnabled: lsd ?? true,
+      peerPort: listenPort ?? 6881,
+      speedLimitDownEnabled: dlLimited,
+      speedLimitDown: dlKB,
+      speedLimitUpEnabled: upLimited,
+      speedLimitUp: upKB,
+      altSpeedEnabled: altSpeedEnabled,
+      altSpeedDown: altDlKB,
+      altSpeedUp: altUpKB,
+      altSpeedTimeEnabled: schedulerEnabled ?? false,
+      altSpeedTimeBegin: beginMinutes,
+      altSpeedTimeEnd: endMinutes,
+      altSpeedTimeDay: dayMask,
+      seedRatioLimit: maxRatio ?? 2.0,
+      seedRatioLimited: maxRatioEnabled ?? false,
+      idleSeedingLimit: max(0, maxInactiveSeedingTime ?? 30),
+      idleSeedingLimitEnabled: maxInactiveSeedingTimeEnabled ?? false,
+      peerPortRandomOnStart: randomPort ?? false,
+      portForwardingEnabled: upnp ?? false,
+      utpEnabled: utpEnabled,
+      encryption: mappedEncryption,
+      peerLimitGlobal: max(0, maxConnec ?? 200),
+      peerLimitPerTorrent: max(0, maxConnecPerTorrent ?? 50),
+      downloadQueueEnabled: queueingEnabled ?? true,
+      downloadQueueSize: max(0, maxActiveDownloads ?? 5),
+      seedQueueEnabled: queueingEnabled ?? false,
+      seedQueueSize: max(0, maxActiveUploads ?? 5),
+      incompleteDirEnabled: tempPathEnabled ?? false,
+      incompleteDir: tempPath ?? "",
+      renamePartialFiles: incompleteFilesExt ?? false,
+      cacheSizeMB: max(0, diskCache ?? 64)
+    )
+  }
+
+  /// Maps qBittorrent `scheduler_days` enum (`0..9`) to `AltSpeedScheduleDays` bitmask.
+  static func mapSchedulerDaysToBitmask(_ schedulerDays: Int) -> Int {
+    switch schedulerDays {
+    case 0: return AltSpeedScheduleDays.everyDay.rawValue
+    case 1: return AltSpeedScheduleDays.weekdays.rawValue
+    case 2: return AltSpeedScheduleDays.weekends.rawValue
+    case 3: return AltSpeedScheduleDays.monday.rawValue
+    case 4: return AltSpeedScheduleDays.tuesday.rawValue
+    case 5: return AltSpeedScheduleDays.wednesday.rawValue
+    case 6: return AltSpeedScheduleDays.thursday.rawValue
+    case 7: return AltSpeedScheduleDays.friday.rawValue
+    case 8: return AltSpeedScheduleDays.saturday.rawValue
+    case 9: return AltSpeedScheduleDays.sunday.rawValue
+    default: return AltSpeedScheduleDays.everyDay.rawValue
+    }
+  }
+
+  /// Maps `AltSpeedScheduleDays` bitmask to qBittorrent `scheduler_days` enum (`0..9`).
+  static func mapBitmaskToSchedulerDays(_ bitmask: Int) -> Int {
+    let days = AltSpeedScheduleDays(rawValue: bitmask & AltSpeedScheduleDays.allMask)
+    if days == .weekdays { return 1 }
+    if days == .weekends { return 2 }
+    if days == .monday { return 3 }
+    if days == .tuesday { return 4 }
+    if days == .wednesday { return 5 }
+    if days == .thursday { return 6 }
+    if days == .friday { return 7 }
+    if days == .saturday { return 8 }
+    if days == .sunday { return 9 }
+    return 0
+  }
+}
+
+/// Wire response item from `GET /api/v2/torrents/trackers`.
+struct QBittorrentTrackerDTO: Decodable, Sendable {
+  let url: String
+  let status: Int?
+  let tier: Int?
+  let numPeers: Int?
+  let numSeeds: Int?
+  let numLeeches: Int?
+  let numDownloaded: Int?
+  let msg: String?
+
+  enum CodingKeys: String, CodingKey {
+    case url
+    case status
+    case tier
+    case numPeers = "num_peers"
+    case numSeeds = "num_seeds"
+    case numLeeches = "num_leeches"
+    case numDownloaded = "num_downloaded"
+    case msg
+  }
+
+  /// True for synthetic `[DHT]`, `[PeX]`, and `[LSD]` rows that must be filtered out.
+  var isSyntheticPseudoTracker: Bool {
+    (tier ?? 0) < 0 || url.hasPrefix("** [")
+  }
+
+  /// Converts a real tracker row into a `TrackerStat` with index-based ID.
+  func toTrackerStat(index: Int) -> TrackerStat {
+    let host = TrackerHitAndRunOverride.normalizeHost(url)
+    let statusCode = status ?? 0
+    let succeeded = statusCode == 2
+    let announceState: Int
+    switch statusCode {
+    case 2: announceState = 3
+    case 3: announceState = 1
+    default: announceState = 0
+    }
+    return TrackerStat(
+      id: index,
+      announce: url,
+      scrape: "",
+      host: host,
+      tier: max(0, tier ?? 0),
+      lastAnnounceSucceeded: succeeded,
+      lastAnnounceResult: msg ?? "",
+      lastAnnounceTime: 0,
+      lastAnnouncePeerCount: max(0, numPeers ?? 0),
+      nextAnnounceTime: 0,
+      seederCount: numSeeds ?? -1,
+      leecherCount: numLeeches ?? -1,
+      downloadCount: numDownloaded ?? -1,
+      hasAnnounced: statusCode != 0,
+      announceState: announceState
+    )
+  }
+}
+
+/// Wire response item from `GET /api/v2/torrents/files`.
+struct QBittorrentFileDTO: Decodable, Sendable {
+  let index: Int?
+  let name: String
+  let size: Int64
+  let progress: Double
+  let priority: Int
+
+  /// Converts a qBittorrent file entry into `(TorrentFile, TorrentFileStat)`.
+  func toFileAndStat() -> (TorrentFile, TorrentFileStat) {
+    let clampedSize = max(0, size)
+    let clampedProgress = progress.isFinite ? min(max(progress, 0), 1) : 0
+    let completed = Int64((Double(clampedSize) * clampedProgress).rounded())
+    let file = TorrentFile(
+      name: name,
+      length: clampedSize,
+      bytesCompleted: min(clampedSize, max(0, completed))
+    )
+    let wanted = priority != 0
+    let mappedPriority: Int
+    if priority >= 6 {
+      mappedPriority = TorrentFilePriority.high.rawValue
+    } else if priority == 0 {
+      mappedPriority = TorrentFilePriority.normal.rawValue
+    } else {
+      mappedPriority = TorrentFilePriority.normal.rawValue
+    }
+    let stat = TorrentFileStat(
+      bytesCompleted: file.bytesCompleted,
+      wanted: wanted,
+      priority: mappedPriority
+    )
+    return (file, stat)
+  }
+}
+
+/// Wire response from `GET /api/v2/torrents/properties`.
+struct QBittorrentTorrentProperties: Decodable, Sendable {
+  let savePath: String?
+  let pieceSize: Int64?
+  let piecesNum: Int?
+  let isPrivate: Bool?
+
+  enum CodingKeys: String, CodingKey {
+    case savePath = "save_path"
+    case pieceSize = "piece_size"
+    case piecesNum = "pieces_num"
+    case isPrivate = "is_private"
+  }
+}
+
+/// Wire response from `GET /api/v2/sync/torrentPeers`.
+struct QBittorrentPeersResponse: Decodable, Sendable {
+  struct PeerDTO: Decodable, Sendable {
+    let ip: String?
+    let port: Int?
+    let client: String?
+    let progress: Double?
+    let dlSpeed: Int64?
+    let upSpeed: Int64?
+    let flags: String?
+    let connection: String?
+
+    enum CodingKeys: String, CodingKey {
+      case ip
+      case port
+      case client
+      case progress
+      case dlSpeed = "dl_speed"
+      case upSpeed = "up_speed"
+      case flags
+      case connection
+    }
+
+    /// Converts this peer DTO into a `TorrentPeer`.
+    func toTorrentPeer() -> TorrentPeer {
+      let flagString = flags ?? ""
+      let connString = connection?.lowercased() ?? ""
+      let isEncrypted = flagString.contains("E") || flagString.contains("e")
+      let isUTP = connString.contains("utp") || flagString.contains("P")
+      return TorrentPeer(
+        address: ip ?? "",
+        port: port ?? 0,
+        clientName: (client?.isEmpty == false) ? (client ?? "Unknown") : "Unknown",
+        progress: progress ?? 0,
+        rateToClient: dlSpeed ?? 0,
+        rateToPeer: upSpeed ?? 0,
+        flagStr: flagString,
+        isEncrypted: isEncrypted,
+        isUTP: isUTP
+      )
+    }
+  }
+
+  let peers: [String: PeerDTO]?
+}
+
+/// Encodes qBittorrent `torrents/pieceStates` (`[Int]`) into `TorrentPieceMap` base64 bitfields.
+public enum QBittorrentPieceStatesEncoder {
+  /// Encodes piece states (`2` == downloaded) into a big-endian MSB-first base64 string.
+  public static func encodeBase64Bitfield(from states: [Int]) -> String? {
+    guard !states.isEmpty else { return nil }
+    let byteCount = (states.count - 1) / 8 + 1
+    var bytes = [UInt8](repeating: 0, count: byteCount)
+    for (index, state) in states.enumerated() where state == 2 {
+      let byteIndex = index / 8
+      let mask = UInt8(1) << (7 - (index % 8))
+      bytes[byteIndex] |= mask
+    }
+    return Data(bytes).base64EncodedString()
+  }
+}
+
+/// Extracts infohash and optional display name from a `magnet:?` URI.
+public enum MagnetLinkParser {
+  /// Extracts `(infoHash, name)` from a magnet URI when `xt=urn:btih:...` is present.
+  public static func parse(_ raw: String) -> (infoHash: String, name: String)? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.lowercased().hasPrefix("magnet:?"),
+      let components = URLComponents(string: trimmed),
+      let queryItems = components.queryItems
+    else {
+      return nil
+    }
+
+    var infoHash: String?
+    var displayName = ""
+
+    for item in queryItems {
+      if item.name.lowercased() == "xt", let value = item.value {
+        let lower = value.lowercased()
+        if lower.hasPrefix("urn:btih:") {
+          let rawHash = String(value.dropFirst("urn:btih:".count))
+          if rawHash.count == 40,
+            rawHash.unicodeScalars.allSatisfy({
+              ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f") || ($0 >= "A" && $0 <= "F")
+            })
+          {
+            infoHash = rawHash.lowercased()
+          } else if rawHash.count == 32, let hex = decodeBase32ToHex(rawHash) {
+            infoHash = hex
+          }
+        }
+      } else if item.name.lowercased() == "dn", let value = item.value, !value.isEmpty {
+        displayName = value
+      }
+    }
+
+    guard let resolvedHash = infoHash else { return nil }
+    return (resolvedHash, displayName.isEmpty ? resolvedHash : displayName)
+  }
+
+  private static func decodeBase32ToHex(_ base32: String) -> String? {
+    let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+    var lookup: [Character: UInt8] = [:]
+    for (idx, char) in alphabet.enumerated() {
+      lookup[char] = UInt8(idx)
+    }
+
+    var buffer: UInt32 = 0
+    var bitsLeft = 0
+    var bytes: [UInt8] = []
+    bytes.reserveCapacity(20)
+
+    for char in base32.uppercased() {
+      guard let val = lookup[char] else { return nil }
+      buffer = (buffer << 5) | UInt32(val)
+      bitsLeft += 5
+      if bitsLeft >= 8 {
+        bitsLeft -= 8
+        bytes.append(UInt8((buffer >> bitsLeft) & 0xFF))
+      }
+    }
+
+    guard bytes.count == 20 else { return nil }
+    return bytes.map { String(format: "%02x", $0) }.joined()
+  }
+}

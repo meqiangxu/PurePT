@@ -331,6 +331,8 @@ public struct DiagnosticsInput: Equatable, Sendable {
   public let environment: DiagnosticsEnvironment
   /// Whether the active profile is local or remote.
   public let profileKind: DaemonProfileKind
+  /// Backend daemon engine kind.
+  public let engineKind: EngineKind
   /// Current daemon connection state.
   public let connectionKind: DiagnosticConnectionKind
   /// Sanitized daemon version string, if connected.
@@ -354,6 +356,7 @@ public struct DiagnosticsInput: Equatable, Sendable {
     appBuildNumber: String,
     environment: DiagnosticsEnvironment,
     profileKind: DaemonProfileKind,
+    engineKind: EngineKind = .transmission,
     connectionKind: DiagnosticConnectionKind,
     daemonVersion: String?,
     rpcVersion: Int?,
@@ -367,6 +370,7 @@ public struct DiagnosticsInput: Equatable, Sendable {
     self.appBuildNumber = appBuildNumber
     self.environment = environment
     self.profileKind = profileKind
+    self.engineKind = engineKind
     self.connectionKind = connectionKind
     self.daemonVersion = daemonVersion
     self.rpcVersion = rpcVersion
@@ -723,10 +727,15 @@ public enum DiagnosticsBuilder: Sendable {
     case .connected:
       let sanitizedVersion = DiagnosticsSanitizer.sanitizeSingleLine(input.daemonVersion ?? "")
       let versionText = sanitizedVersion.isEmpty ? "unknown" : sanitizedVersion
-      if let rpcVersion = input.rpcVersion, rpcVersion > 0 {
-        return "transmission-daemon \(versionText) (RPC v\(rpcVersion), \(profileLabel))"
+      switch input.engineKind {
+      case .transmission:
+        if let rpcVersion = input.rpcVersion, rpcVersion > 0 {
+          return "transmission-daemon \(versionText) (RPC v\(rpcVersion), \(profileLabel))"
+        }
+        return "transmission-daemon \(versionText) (\(profileLabel))"
+      case .qbittorrent:
+        return "qBittorrent \(versionText) (\(profileLabel))"
       }
-      return "transmission-daemon \(versionText) (\(profileLabel))"
     case .connecting:
       return "Connecting (\(profileLabel) profile)"
     case .disconnected:

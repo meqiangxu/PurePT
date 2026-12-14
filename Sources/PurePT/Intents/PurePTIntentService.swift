@@ -308,7 +308,7 @@ final class PurePTIntentLiveBridge {
     return targetProfile
   }
 
-  func liveClient(forProfileID profileID: UUID) -> TransmissionRPCClient? {
+  func liveClient(forProfileID profileID: UUID) -> (any TorrentBackend)? {
     guard let appState = activeInteractiveAppState, appState.selectedProfileID == profileID else {
       return nil
     }
@@ -358,27 +358,25 @@ struct SwitchProfileIntentOutcome: Sendable {
 /// Headless-safe business logic powering PurePT's App Intents and Shortcuts.
 struct PurePTIntentService: Sendable {
   let profileStore: PurePTIntentProfileStore
-  let transportFactory: @Sendable () -> any RPCTransport
+  let transportFactory: (@Sendable () -> any RPCTransport)?
   let locale: String?
   let onSessionConfigUpdated: (@Sendable (SessionConfig, UUID) async -> Void)?
   let onTorrentsChanged: (@Sendable (UUID) async -> Void)?
   let onProfileSelected: (@Sendable (UUID) async -> Void)?
   let liveProfileProvider: (@Sendable (UUID?) async -> ServerProfile?)?
-  let liveClientProvider: (@Sendable (UUID) async -> TransmissionRPCClient?)?
+  let liveClientProvider: (@Sendable (UUID) async -> (any TorrentBackend)?)?
   let livePTSafeModeProvider: (@Sendable () async -> Bool?)?
   let liveProfileIDsProvider: (@Sendable () async -> Set<UUID>?)?
 
   init(
     profileStore: PurePTIntentProfileStore = PurePTIntentProfileStore(),
-    transportFactory: @escaping @Sendable () -> any RPCTransport = {
-      TransmissionRPCClient.defaultSession
-    },
+    transportFactory: (@Sendable () -> any RPCTransport)? = nil,
     locale: String? = nil,
     onSessionConfigUpdated: (@Sendable (SessionConfig, UUID) async -> Void)? = nil,
     onTorrentsChanged: (@Sendable (UUID) async -> Void)? = nil,
     onProfileSelected: (@Sendable (UUID) async -> Void)? = nil,
     liveProfileProvider: (@Sendable (UUID?) async -> ServerProfile?)? = nil,
-    liveClientProvider: (@Sendable (UUID) async -> TransmissionRPCClient?)? = nil,
+    liveClientProvider: (@Sendable (UUID) async -> (any TorrentBackend)?)? = nil,
     livePTSafeModeProvider: (@Sendable () async -> Bool?)? = nil,
     liveProfileIDsProvider: (@Sendable () async -> Set<UUID>?)? = nil
   ) {
@@ -715,8 +713,9 @@ struct PurePTIntentService: Sendable {
     return try profileStore.resolveActiveProfile()
   }
 
-  private func resolveClient(for profile: ServerProfile) async -> TransmissionRPCClient {
+  private func resolveClient(for profile: ServerProfile) async -> any TorrentBackend {
     if let liveClient = await liveClientProvider?(profile.id),
+      liveClient.engineKind == profile.engine,
       await liveClient.currentProfile == profile
     {
       return liveClient
@@ -731,8 +730,8 @@ struct PurePTIntentService: Sendable {
     return profileStore.isPTSafeModeEnabled()
   }
 
-  private func makeClient(for profile: ServerProfile) -> TransmissionRPCClient {
-    TransmissionRPCClient(profile: profile, transport: transportFactory())
+  private func makeClient(for profile: ServerProfile) -> any TorrentBackend {
+    TorrentBackendFactory.makeBackend(profile: profile, transport: transportFactory?())
   }
 
   private func performRPC<T>(
@@ -760,7 +759,7 @@ enum PurePTIntentRuntime: Sendable {
   static func makeLiveService() -> PurePTIntentService {
     PurePTIntentService(
       profileStore: PurePTIntentProfileStore(),
-      transportFactory: { TransmissionRPCClient.defaultSession },
+      transportFactory: nil,
       locale: nil,
       onSessionConfigUpdated: { config, profileID in
         await MainActor.run {
