@@ -656,6 +656,72 @@ struct TransmissionDaemonIntegrationTests {
     }
     #expect(verified)
   }
+
+  @Test("Dual-daemon fleet monitoring aggregates stats, searches, and jumps across servers")
+  @MainActor
+  func testDualDaemonFleetMonitoringAndCrossServerJump() async throws {
+    let daemon1 = try await TransmissionDaemonHarness.start(initialUnsafeProtocols: false)
+    defer { daemon1.stop() }
+    let daemon2 = try await TransmissionDaemonHarness.start(initialUnsafeProtocols: false)
+    defer { daemon2.stop() }
+
+    var profile1 = daemon1.profile
+    profile1.name = "Primary Mac"
+    profile1.fleetMonitoringEnabled = true
+    var profile2 = daemon2.profile
+    profile2.name = "Secondary NAS"
+    profile2.fleetMonitoringEnabled = true
+
+    let client2 = TransmissionRPCClient(profile: profile2)
+    let fixture = TorrentFixtureBuilder.makePrivateMultiFileFixture(
+      name: "PurePT.Fleet.NAS.Pack"
+    )
+    let metadata = try TorrentFileParser.parse(data: fixture.torrentData)
+    let added = try await client2.addTorrent(
+      metainfoBase64: metadata.metainfoBase64,
+      downloadDir: daemon2.downloadDir.path,
+      paused: true
+    )
+
+    let suiteName = "com.purept.it.fleet.\(UUID().uuidString)"
+    let defaults = try #require(InMemoryIntegrationUserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let appState = AppState(
+      profiles: [profile1, profile2],
+      selectedProfileID: profile1.id,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      notificationDeliverer: NoopNotificationDeliverer(),
+      dockTileUpdater: NoopDockTileUpdater(),
+      credentialStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener(),
+      localFileOpener: NoopLocalFileOpener(),
+      transferHistoryStore: InMemoryTransferHistoryStore()
+    )
+
+    await appState.refreshFleetNow()
+
+    let aggregate = appState.fleetAggregate
+    #expect(aggregate.connectedServerCount == 2)
+    #expect(aggregate.totalServerCount == 2)
+    #expect(aggregate.totalTorrentCount == 1)
+
+    let hits = appState.searchFleet(query: "Fleet.NAS.Pack")
+    #expect(hits.count == 1)
+    #expect(hits.first?.profileID == profile2.id)
+    #expect(hits.first?.torrent.id == added.id)
+
+    appState.jumpToFleetTorrent(profileID: profile2.id, torrentID: added.id)
+    #expect(appState.selectedProfileID == profile2.id)
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    #expect(appState.pendingJumpTarget == nil)
+    #expect(appState.selectedTorrentIDs == [added.id])
+  }
 }
 
 @Suite("Transmission Daemon Harness Unit Tests")

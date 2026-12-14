@@ -64,6 +64,12 @@ struct PurePTApp: App {
         }
         .keyboardShortcut("f", modifiers: .command)
         .disabled(appState.isAnyModalSheetPresented)
+
+        Button("Quick Switcher...") {
+          appState.toggleQuickSwitcher()
+        }
+        .keyboardShortcut("k", modifiers: .command)
+        .disabled(appState.isAnyModalSheetPresented && !appState.isQuickSwitcherPresented)
       }
 
       CommandGroup(after: .sidebar) {

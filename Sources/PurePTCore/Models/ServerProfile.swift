@@ -104,6 +104,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
   public var downloadDirPresets: [String]
   /// Remote-to-local mount path mappings for opening downloaded files.
   public var remotePathMappings: [RemotePathMapping]
+  /// Whether background fleet monitoring is enabled for this profile when unselected.
+  public var fleetMonitoringEnabled: Bool
   /// Backend daemon engine kind.
   public var engine: EngineKind
 
@@ -127,6 +129,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     case downloadDirPresets
     /// Remote path mappings key.
     case remotePathMappings
+    /// Opt-in background fleet monitoring key.
+    case fleetMonitoringEnabled
     /// Backend engine kind key.
     case engine
   }
@@ -147,6 +151,7 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     password: String = "",
     downloadDirPresets: [String] = [],
     remotePathMappings: [RemotePathMapping] = [],
+    fleetMonitoringEnabled: Bool = false,
     engine: EngineKind = .transmission
   ) {
     self.id = id
@@ -159,6 +164,7 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     self.password = password
     self.downloadDirPresets = downloadDirPresets
     self.remotePathMappings = remotePathMappings
+    self.fleetMonitoringEnabled = fleetMonitoringEnabled
     self.engine = engine
   }
 
@@ -178,6 +184,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
       try container.decodeIfPresent([String].self, forKey: .downloadDirPresets) ?? []
     remotePathMappings =
       try container.decodeIfPresent([RemotePathMapping].self, forKey: .remotePathMappings) ?? []
+    fleetMonitoringEnabled =
+      try container.decodeIfPresent(Bool.self, forKey: .fleetMonitoringEnabled) ?? false
     engine = try container.decodeIfPresent(EngineKind.self, forKey: .engine) ?? .transmission
   }
 
@@ -193,6 +201,7 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     try container.encode(username, forKey: .username)
     try container.encode(downloadDirPresets, forKey: .downloadDirPresets)
     try container.encode(remotePathMappings, forKey: .remotePathMappings)
+    try container.encode(fleetMonitoringEnabled, forKey: .fleetMonitoringEnabled)
     try container.encode(engine, forKey: .engine)
   }
 

@@ -109,4 +109,25 @@ enum AccessibilityFormatter: Sendable {
   static func trackerErrorDotLabel(errorCount: Int, locale: String? = nil) -> String {
     L10n.format("%lld torrents with tracker errors", locale: locale, errorCount)
   }
+
+  static func fleetServerStatusValue(
+    snapshot: FleetServerSnapshot,
+    locale: String? = nil
+  ) -> String {
+    if !snapshot.isSelected && !snapshot.isMonitoringEnabled {
+      return L10n.string("Monitoring Off", locale: locale)
+    }
+    guard snapshot.isConnected else {
+      return snapshot.health == .error
+        ? L10n.string("Disconnected", locale: locale)
+        : L10n.string("Connecting", locale: locale)
+    }
+    if snapshot.isPTSafe == false {
+      return L10n.string("Connected, PT Warning", locale: locale)
+    }
+    if snapshot.errorTorrentCount > 0 {
+      return L10n.format("Connected, %lld errors", locale: locale, snapshot.errorTorrentCount)
+    }
+    return L10n.string("Connected", locale: locale)
+  }
 }

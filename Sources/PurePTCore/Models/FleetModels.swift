@@ -1,0 +1,570 @@
+import Foundation
+
+/// Operational health state of a server in the multi-server fleet.
+public enum FleetHealthStatus: String, Equatable, Hashable, Sendable {
+  /// Background monitoring is disabled for this unselected profile.
+  case unmonitored
+  /// Initial connection or poll is in flight.
+  case connecting
+  /// Connected, PT Safe Mode verified (or unknown), and no torrent/RPC errors.
+  case healthy
+  /// Connected with a non-fatal warning (PT Safe Mode disabled or torrent tracker errors).
+  case warning
+  /// Disconnected or RPC failure.
+  case error
+}
+
+/// Memory-compact torrent summary stored per server for fleet overview and cross-server search.
+public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
+  /// Canonical torrent identifier (infohash-first with numeric fallback).
+  public let id: TorrentID
+  /// Display name of the torrent.
+  public let name: String
+  /// Current Transmission lifecycle status.
+  public let status: TorrentStatus
+  /// Completion fraction in `0...1`.
+  public let percentDone: Double
+  /// Total payload size in bytes.
+  public let totalSize: Int64
+  /// Current download rate in bytes per second.
+  public let rateDownload: Int64
+  /// Current upload rate in bytes per second.
+  public let rateUpload: Int64
+  /// Whether the torrent has a local or tracker error.
+  public let hasError: Bool
+  /// Passkey-redacted error description, if any.
+  public let redactedErrorMessage: String?
+  /// Primary normalized tracker hostname, if available.
+  public let primaryTrackerHost: String?
+  /// All normalized tracker hostnames associated with this torrent.
+  public let allTrackerHosts: [String]
+  /// Normalized torrent labels.
+  public let labels: [String]
+
+  /// Stable cross-session key derived from `id`.
+  public var stableIdentityKey: String {
+    id.stableIdentityKey
+  }
+
+  /// True when upload or download rate is greater than zero.
+  public var isActive: Bool {
+    rateDownload > 0 || rateUpload > 0
+  }
+
+  /// Creates a compact summary from a full `Torrent` model.
+  public init(torrent: Torrent) {
+    self.init(
+      id: torrent.id,
+      name: torrent.name,
+      status: torrent.status,
+      percentDone: torrent.displayedProgress,
+      totalSize: torrent.totalSize,
+      rateDownload: torrent.rateDownload,
+      rateUpload: torrent.rateUpload,
+      hasError: torrent.hasError,
+      redactedErrorMessage: torrent.displayErrorMessage,
+      primaryTrackerHost: torrent.primaryTrackerHost,
+      allTrackerHosts: torrent.allTrackerHosts,
+      labels: torrent.labels
+    )
+  }
+
+  /// Creates a `FleetTorrentSummary` with explicit values and redacted errors.
+  public init(
+    id: TorrentID,
+    name: String,
+    status: TorrentStatus,
+    percentDone: Double,
+    totalSize: Int64,
+    rateDownload: Int64,
+    rateUpload: Int64,
+    hasError: Bool,
+    redactedErrorMessage: String? = nil,
+    primaryTrackerHost: String? = nil,
+    allTrackerHosts: [String] = [],
+    labels: [String] = []
+  ) {
+    self.id = id
+    self.name = name
+    self.status = status
+    if percentDone.isFinite {
+      self.percentDone = min(max(percentDone, 0), 1)
+    } else {
+      self.percentDone = 0
+    }
+    self.totalSize = max(0, totalSize)
+    self.rateDownload = max(0, rateDownload)
+    self.rateUpload = max(0, rateUpload)
+    self.hasError = hasError
+    if let redactedErrorMessage, !redactedErrorMessage.isEmpty {
+      self.redactedErrorMessage = SensitiveTextRedactor.redactSensitiveText(redactedErrorMessage)
+    } else {
+      self.redactedErrorMessage = nil
+    }
+    let cleanedHosts = Self.deduplicateNonEmpty(allTrackerHosts)
+    let normalizedPrimary = primaryTrackerHost?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    if let normalizedPrimary, !normalizedPrimary.isEmpty {
+      self.primaryTrackerHost = normalizedPrimary
+      if cleanedHosts.contains(normalizedPrimary) {
+        self.allTrackerHosts = cleanedHosts
+      } else {
+        self.allTrackerHosts = [normalizedPrimary] + cleanedHosts
+      }
+    } else {
+      self.primaryTrackerHost = cleanedHosts.first
+      self.allTrackerHosts = cleanedHosts
+    }
+    self.labels = Self.deduplicateNonEmpty(labels)
+  }
+
+  private static func deduplicateNonEmpty(_ values: [String]) -> [String] {
+    var seen = Set<String>()
+    var result: [String] = []
+    for value in values {
+      let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+      result.append(trimmed)
+    }
+    return result
+  }
+}
+
+/// Live or cached telemetry snapshot for a single server profile in the fleet.
+public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
+  /// Server profile identifier.
+  public let id: UUID
+  /// Display name of the server profile.
+  public let profileName: String
+  /// Formatted `host:port` address.
+  public let displayAddress: String
+  /// Whether this profile is currently selected in the main window.
+  public let isSelected: Bool
+  /// Whether background monitoring is enabled for this profile.
+  public let isMonitoringEnabled: Bool
+  /// Derived health status for UI indicators.
+  public let health: FleetHealthStatus
+  /// Whether the daemon is currently reachable and responding.
+  public let isConnected: Bool
+  /// Aggregate download speed in bytes per second.
+  public let downloadSpeed: Int64
+  /// Aggregate upload speed in bytes per second.
+  public let uploadSpeed: Int64
+  /// Number of active torrents on this server.
+  public let activeTorrentCount: Int
+  /// Total number of torrents on this server.
+  public let totalTorrentCount: Int
+  /// Number of torrents reporting errors on this server.
+  public let errorTorrentCount: Int
+  /// Whether PT Safe Mode is verified (`nil` when session config is not yet fetched).
+  public let isPTSafe: Bool?
+  /// Unsafe discovery protocols reported by `SessionConfig` (e.g., `["DHT", "PEX"]`).
+  public let unsafeProtocols: [String]
+  /// Redacted last RPC or connection error message, if any.
+  public let lastErrorMessage: String?
+  /// Timestamp of the last completed poll or live sync.
+  public let lastUpdatedAt: Date?
+  /// Compact torrent summaries for cross-server search.
+  public let torrentSummaries: [FleetTorrentSummary]
+
+  /// Creates a `FleetServerSnapshot` with clamped counts and redacted error text.
+  public init(
+    id: UUID,
+    profileName: String,
+    displayAddress: String,
+    isSelected: Bool,
+    isMonitoringEnabled: Bool,
+    health: FleetHealthStatus,
+    isConnected: Bool,
+    downloadSpeed: Int64,
+    uploadSpeed: Int64,
+    activeTorrentCount: Int,
+    totalTorrentCount: Int,
+    errorTorrentCount: Int,
+    isPTSafe: Bool?,
+    unsafeProtocols: [String] = [],
+    lastErrorMessage: String? = nil,
+    lastUpdatedAt: Date? = nil,
+    torrentSummaries: [FleetTorrentSummary] = []
+  ) {
+    self.id = id
+    self.profileName = profileName
+    self.displayAddress = displayAddress
+    self.isSelected = isSelected
+    self.isMonitoringEnabled = isMonitoringEnabled
+    self.health = health
+    self.isConnected = isConnected
+    self.downloadSpeed = max(0, downloadSpeed)
+    self.uploadSpeed = max(0, uploadSpeed)
+    self.activeTorrentCount = max(0, activeTorrentCount)
+    self.totalTorrentCount = max(0, totalTorrentCount)
+    self.errorTorrentCount = max(0, errorTorrentCount)
+    self.isPTSafe = isPTSafe
+    self.unsafeProtocols = unsafeProtocols
+    if let lastErrorMessage, !lastErrorMessage.isEmpty {
+      self.lastErrorMessage = SensitiveTextRedactor.redactSensitiveText(lastErrorMessage)
+    } else {
+      self.lastErrorMessage = nil
+    }
+    self.lastUpdatedAt = lastUpdatedAt
+    self.torrentSummaries = torrentSummaries
+  }
+
+  /// Derives a consistent `FleetHealthStatus` from connection, PT safety, and error state.
+  public static func deriveHealth(
+    isMonitoringEnabled: Bool,
+    isConnected: Bool,
+    isPTSafe: Bool?,
+    errorTorrentCount: Int,
+    lastErrorMessage: String?
+  ) -> FleetHealthStatus {
+    if !isMonitoringEnabled {
+      return .unmonitored
+    }
+    if !isConnected {
+      if let lastErrorMessage, !lastErrorMessage.isEmpty {
+        return .error
+      }
+      return .connecting
+    }
+    if isPTSafe == false || errorTorrentCount > 0 {
+      return .warning
+    }
+    return .healthy
+  }
+
+  /// Returns an unmonitored placeholder snapshot for an opt-out background profile.
+  public static func unmonitored(
+    for profile: ServerProfile,
+    isSelected: Bool = false
+  ) -> FleetServerSnapshot {
+    FleetServerSnapshot(
+      id: profile.id,
+      profileName: profile.name,
+      displayAddress: profile.displayAddress,
+      isSelected: isSelected,
+      isMonitoringEnabled: false,
+      health: .unmonitored,
+      isConnected: false,
+      downloadSpeed: 0,
+      uploadSpeed: 0,
+      activeTorrentCount: 0,
+      totalTorrentCount: 0,
+      errorTorrentCount: 0,
+      isPTSafe: nil,
+      unsafeProtocols: [],
+      lastErrorMessage: nil,
+      lastUpdatedAt: nil,
+      torrentSummaries: []
+    )
+  }
+
+  /// Returns an initial connecting placeholder snapshot for a monitored profile.
+  public static func connecting(
+    for profile: ServerProfile,
+    isSelected: Bool = false
+  ) -> FleetServerSnapshot {
+    FleetServerSnapshot(
+      id: profile.id,
+      profileName: profile.name,
+      displayAddress: profile.displayAddress,
+      isSelected: isSelected,
+      isMonitoringEnabled: true,
+      health: .connecting,
+      isConnected: false,
+      downloadSpeed: 0,
+      uploadSpeed: 0,
+      activeTorrentCount: 0,
+      totalTorrentCount: 0,
+      errorTorrentCount: 0,
+      isPTSafe: nil,
+      unsafeProtocols: [],
+      lastErrorMessage: nil,
+      lastUpdatedAt: nil,
+      torrentSummaries: []
+    )
+  }
+}
+
+/// Saturating aggregate telemetry across all servers in the fleet.
+public struct FleetAggregateSummary: Equatable, Sendable {
+  /// Combined download speed across connected servers in bytes per second.
+  public let totalDownloadSpeed: Int64
+  /// Combined upload speed across connected servers in bytes per second.
+  public let totalUploadSpeed: Int64
+  /// Combined torrent count across connected servers.
+  public let totalTorrentCount: Int
+  /// Combined active torrent count across connected servers.
+  public let activeTorrentCount: Int
+  /// Combined torrent error count across connected servers.
+  public let errorTorrentCount: Int
+  /// Number of connected servers.
+  public let connectedServerCount: Int
+  /// Number of servers that are actively monitored (selected or opt-in background).
+  public let monitoredServerCount: Int
+  /// Total number of configured server profiles.
+  public let totalServerCount: Int
+  /// Number of connected servers with `isPTSafe == false`.
+  public let unsafeServerCount: Int
+  /// Number of monitored servers currently in `.error` state.
+  public let offlineServerCount: Int
+
+  /// Empty aggregate summary.
+  public static let empty = FleetAggregateSummary(
+    totalDownloadSpeed: 0,
+    totalUploadSpeed: 0,
+    totalTorrentCount: 0,
+    activeTorrentCount: 0,
+    errorTorrentCount: 0,
+    connectedServerCount: 0,
+    monitoredServerCount: 0,
+    totalServerCount: 0,
+    unsafeServerCount: 0,
+    offlineServerCount: 0
+  )
+
+  /// Aggregates `snapshots` using saturating arithmetic.
+  public static func aggregate(from snapshots: [FleetServerSnapshot]) -> FleetAggregateSummary {
+    guard !snapshots.isEmpty else { return .empty }
+
+    var downloadSpeed: Int64 = 0
+    var uploadSpeed: Int64 = 0
+    var totalTorrents = 0
+    var activeTorrents = 0
+    var errorTorrents = 0
+    var connectedServers = 0
+    var monitoredServers = 0
+    var unsafeServers = 0
+    var offlineServers = 0
+
+    for snapshot in snapshots {
+      if snapshot.isSelected || snapshot.isMonitoringEnabled {
+        monitoredServers = saturatingAdd(monitoredServers, 1)
+      }
+      if snapshot.isConnected {
+        connectedServers = saturatingAdd(connectedServers, 1)
+        downloadSpeed = saturatingAdd(downloadSpeed, max(0, snapshot.downloadSpeed))
+        uploadSpeed = saturatingAdd(uploadSpeed, max(0, snapshot.uploadSpeed))
+        totalTorrents = saturatingAdd(totalTorrents, max(0, snapshot.totalTorrentCount))
+        activeTorrents = saturatingAdd(activeTorrents, max(0, snapshot.activeTorrentCount))
+        errorTorrents = saturatingAdd(errorTorrents, max(0, snapshot.errorTorrentCount))
+        if snapshot.isPTSafe == false {
+          unsafeServers = saturatingAdd(unsafeServers, 1)
+        }
+      } else if snapshot.health == .error {
+        offlineServers = saturatingAdd(offlineServers, 1)
+      }
+    }
+
+    return FleetAggregateSummary(
+      totalDownloadSpeed: downloadSpeed,
+      totalUploadSpeed: uploadSpeed,
+      totalTorrentCount: totalTorrents,
+      activeTorrentCount: activeTorrents,
+      errorTorrentCount: errorTorrents,
+      connectedServerCount: connectedServers,
+      monitoredServerCount: monitoredServers,
+      totalServerCount: snapshots.count,
+      unsafeServerCount: unsafeServers,
+      offlineServerCount: offlineServers
+    )
+  }
+
+  private static func saturatingAdd(_ lhs: Int64, _ rhs: Int64) -> Int64 {
+    let result = lhs.addingReportingOverflow(rhs)
+    return result.overflow ? Int64.max : result.partialValue
+  }
+
+  private static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
+    let result = lhs.addingReportingOverflow(rhs)
+    return result.overflow ? Int.max : result.partialValue
+  }
+}
+
+/// Primary field matched by a cross-server fleet search query.
+public enum FleetSearchMatchedField: Equatable, Hashable, Sendable {
+  /// Matched the torrent's display name.
+  case name
+  /// Matched one of the torrent's normalized tracker hostnames.
+  case tracker
+  /// Matched one of the torrent's labels.
+  case label
+  /// Matched the torrent's redacted error message.
+  case error
+}
+
+/// Single ranked torrent hit returned by `FleetSearchEngine`.
+public struct FleetSearchMatch: Identifiable, Equatable, Hashable, Sendable {
+  /// Stable identifier combining server profile ID and torrent identity key.
+  public let id: String
+  /// Server profile ID owning this torrent.
+  public let profileID: UUID
+  /// Server profile display name.
+  public let profileName: String
+  /// Compact torrent summary.
+  public let torrent: FleetTorrentSummary
+  /// Highest-priority field matched by the query.
+  public let matchedField: FleetSearchMatchedField
+  /// Deterministic relevance score (higher is more relevant).
+  public let score: Int
+
+  /// Creates a `FleetSearchMatch`.
+  public init(
+    profileID: UUID,
+    profileName: String,
+    torrent: FleetTorrentSummary,
+    matchedField: FleetSearchMatchedField,
+    score: Int
+  ) {
+    self.id = "\(profileID.uuidString)::\(torrent.stableIdentityKey)"
+    self.profileID = profileID
+    self.profileName = profileName
+    self.torrent = torrent
+    self.matchedField = matchedField
+    self.score = score
+  }
+}
+
+/// Stateless, locale-safe cross-server search engine over `FleetServerSnapshot` summaries.
+public enum FleetSearchEngine: Sendable {
+  /// Searches torrent summaries across `snapshots` using multi-token AND matching.
+  public static func search(
+    query: String,
+    in snapshots: [FleetServerSnapshot],
+    serverFilterID: UUID? = nil,
+    errorsOnly: Bool = false,
+    limit: Int = 100,
+    locale: Locale = .current
+  ) -> [FleetSearchMatch] {
+    guard limit > 0 else { return [] }
+
+    let tokens =
+      query
+      .components(separatedBy: .whitespacesAndNewlines)
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(with: locale) }
+      .filter { !$0.isEmpty }
+
+    var matches: [FleetSearchMatch] = []
+    for snapshot in snapshots {
+      if let serverFilterID, snapshot.id != serverFilterID {
+        continue
+      }
+      for torrent in snapshot.torrentSummaries {
+        if errorsOnly && !torrent.hasError {
+          continue
+        }
+        if tokens.isEmpty {
+          let baseScore = (torrent.hasError ? 200 : 0) + (torrent.isActive ? 100 : 0)
+          matches.append(
+            FleetSearchMatch(
+              profileID: snapshot.id,
+              profileName: snapshot.profileName,
+              torrent: torrent,
+              matchedField: torrent.hasError ? .error : .name,
+              score: baseScore
+            )
+          )
+          continue
+        }
+
+        if let evaluated = evaluate(torrent: torrent, tokens: tokens, locale: locale) {
+          matches.append(
+            FleetSearchMatch(
+              profileID: snapshot.id,
+              profileName: snapshot.profileName,
+              torrent: torrent,
+              matchedField: evaluated.field,
+              score: evaluated.score
+            )
+          )
+        }
+      }
+    }
+
+    matches.sort { lhs, rhs in
+      if lhs.score != rhs.score {
+        return lhs.score > rhs.score
+      }
+      if lhs.torrent.isActive != rhs.torrent.isActive {
+        return lhs.torrent.isActive && !rhs.torrent.isActive
+      }
+      let nameOrder = lhs.torrent.name.localizedStandardCompare(rhs.torrent.name)
+      if nameOrder != .orderedSame {
+        return nameOrder == .orderedAscending
+      }
+      let serverOrder = lhs.profileName.localizedStandardCompare(rhs.profileName)
+      if serverOrder != .orderedSame {
+        return serverOrder == .orderedAscending
+      }
+      return lhs.id < rhs.id
+    }
+
+    if matches.count > limit {
+      return Array(matches.prefix(limit))
+    }
+    return matches
+  }
+
+  private static func evaluate(
+    torrent: FleetTorrentSummary,
+    tokens: [String],
+    locale: Locale
+  ) -> (field: FleetSearchMatchedField, score: Int)? {
+    let lowerName = torrent.name.lowercased(with: locale)
+    let lowerHosts = torrent.allTrackerHosts.map { $0.lowercased(with: locale) }
+    let lowerLabels = torrent.labels.map { $0.lowercased(with: locale) }
+    let lowerError = torrent.redactedErrorMessage?.lowercased(with: locale) ?? ""
+
+    var totalScore = 0
+    var primaryField: FleetSearchMatchedField?
+
+    for token in tokens {
+      var tokenScore = 0
+      var tokenField: FleetSearchMatchedField?
+
+      if lowerName == token {
+        tokenScore = 1000
+        tokenField = .name
+      } else if lowerName.hasPrefix(token) {
+        tokenScore = 800
+        tokenField = .name
+      } else if lowerName.contains(token) {
+        tokenScore = 600
+        tokenField = .name
+      } else if lowerHosts.contains(where: { $0 == token || $0.contains(token) }) {
+        tokenScore = 400
+        tokenField = .tracker
+      } else if lowerLabels.contains(where: { $0 == token || $0.contains(token) }) {
+        tokenScore = 300
+        tokenField = .label
+      } else if !lowerError.isEmpty && lowerError.contains(token) {
+        tokenScore = 200
+        tokenField = .error
+      }
+
+      guard let matchedTokenField = tokenField else {
+        return nil
+      }
+      totalScore += tokenScore
+      if let existingField = primaryField {
+        if priority(of: matchedTokenField) < priority(of: existingField) {
+          primaryField = matchedTokenField
+        }
+      } else {
+        primaryField = matchedTokenField
+      }
+    }
+
+    guard let finalField = primaryField else { return nil }
+    return (finalField, totalScore)
+  }
+
+  private static func priority(of field: FleetSearchMatchedField) -> Int {
+    switch field {
+    case .name: return 0
+    case .tracker: return 1
+    case .label: return 2
+    case .error: return 3
+    }
+  }
+}

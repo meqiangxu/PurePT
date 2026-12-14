@@ -69,6 +69,11 @@ enum KeyboardShortcutsCatalog {
           keycaps: ["⌘", "F"]
         ),
         KeyboardShortcutItem(
+          id: "quick-switcher",
+          titleKey: "Quick Switcher...",
+          keycaps: ["⌘", "K"]
+        ),
+        KeyboardShortcutItem(
           id: "select-all",
           titleKey: "Select All in Current View",
           keycaps: ["⌘", "A"]
