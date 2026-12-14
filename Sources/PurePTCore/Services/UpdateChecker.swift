@@ -756,14 +756,14 @@ public struct GitHubUpdateChecker: UpdateChecking, Sendable {
 
 /// Reads version and build metadata from the running bundle.
 public enum AppVersionProvider: Sendable {
-  /// Returns the bundle's `CFBundleShortVersionString` or `"1.0.0"` if missing.
+  /// Returns the bundle short version string or a default fallback if missing.
   public static func shortVersion(bundle: Bundle = .main) -> String {
     let raw = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     return trimmed.isEmpty ? "1.0.0" : trimmed
   }
 
-  /// Returns the bundle's `CFBundleVersion` or `"1"` if missing.
+  /// Returns the bundle build number string or a default fallback if missing.
   public static func buildNumber(bundle: Bundle = .main) -> String {
     let raw = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
     let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

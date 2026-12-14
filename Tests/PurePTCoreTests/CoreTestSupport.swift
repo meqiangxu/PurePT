@@ -164,15 +164,27 @@ struct AnySendable: @unchecked Sendable {
   }
 }
 
+let defaultRPCURL: URL = {
+  guard let url = URL(string: "http://127.0.0.1:9091/transmission/rpc") else {
+    preconditionFailure("Invalid static RPC URL")
+  }
+  return url
+}()
+
 func makeHTTPResponse(
-  url: URL = URL(string: "http://127.0.0.1:9091/transmission/rpc")!,
+  url: URL = defaultRPCURL,
   statusCode: Int = 200,
   headers: [String: String] = [:]
 ) -> HTTPURLResponse {
-  HTTPURLResponse(
-    url: url,
-    statusCode: statusCode,
-    httpVersion: "HTTP/1.1",
-    headerFields: headers
-  )!
+  guard
+    let response = HTTPURLResponse(
+      url: url,
+      statusCode: statusCode,
+      httpVersion: "HTTP/1.1",
+      headerFields: headers
+    )
+  else {
+    preconditionFailure("Failed to construct HTTPURLResponse")
+  }
+  return response
 }

@@ -87,7 +87,7 @@ public struct TrackerErrorDictionaryEntry: Codable, Identifiable, Equatable, Sen
     self.localizations = localizations
   }
 
-  /// Returns localized copy for `locale`, falling back to English (`"en"`).
+  /// Returns localized copy for the given locale, falling back to English.
   public func localizedCopy(for locale: String) -> LocalizedCopy? {
     let normalized = L10n.normalizeLocale(locale)
     return localizations[normalized] ?? localizations["en"]

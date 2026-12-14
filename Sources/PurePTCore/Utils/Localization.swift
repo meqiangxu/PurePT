@@ -30,7 +30,7 @@ public struct StringCatalog: Codable, Equatable, Sendable {
 
   /// Individual translated string and translation state.
   public struct StringUnit: Codable, Equatable, Sendable {
-    /// Translation workflow state (e.g. `"translated"`).
+    /// Translation workflow state such as translated.
     public let state: String?
     /// Localized string value.
     public let value: String

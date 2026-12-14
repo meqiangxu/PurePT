@@ -25,7 +25,7 @@ public struct AddTorrentURLPrefill: Equatable, Sendable {
   }
 }
 
-/// Parsed deep-link actions supported by the `purept://` URL scheme.
+/// Parsed deep-link actions supported by the PurePT URL scheme.
 public enum PurePTURLAction: Equatable, Sendable {
   /// Focus or open the main window.
   case openMainWindow
@@ -35,9 +35,9 @@ public enum PurePTURLAction: Equatable, Sendable {
   case openCreateTorrent
 }
 
-/// Validation errors raised when parsing malformed or unsafe `purept://` URLs.
+/// Validation errors raised when parsing malformed or unsafe PurePT URLs.
 public enum PurePTURLRouteError: LocalizedError, Equatable, Sendable {
-  /// URL did not use the `purept://` scheme.
+  /// URL did not use the PurePT custom scheme.
   case unsupportedScheme
   /// URL specified an unrecognized action host/path.
   case unsupportedAction(String)
@@ -70,9 +70,9 @@ public enum PurePTURLRouteError: LocalizedError, Equatable, Sendable {
   }
 }
 
-/// Parses and validates `purept://` custom scheme URLs.
+/// Parses and validates PurePT custom scheme URLs.
 public enum PurePTURLRouter: Sendable {
-  /// Custom URL scheme handled by PurePT (`"purept"`).
+  /// Custom URL scheme handled by PurePT.
   public static let scheme = "purept"
   /// Maximum permitted length for a `url`/`uri`/`magnet` query target (`16,384`).
   public static let maxTargetURLLength = 16_384

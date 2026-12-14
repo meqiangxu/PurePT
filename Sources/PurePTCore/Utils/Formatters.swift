@@ -208,7 +208,7 @@ public enum Formatters {
     return String(format: "%02d:%02d", hours, mins)
   }
 
-  /// Formats a share ratio (`∞` for infinite, `—` for negative/NaN).
+  /// Formats a share ratio with special markers for infinite or negative values.
   public static func ratio(_ value: Double) -> String {
     if value == -2 || value.isInfinite {
       return "∞"
@@ -234,7 +234,7 @@ public enum Formatters {
     return String(format: "%.1f%%", clamped)
   }
 
-  /// Formats an estimated time remaining in seconds (`—` when unknown, `"Done"` when zero).
+  /// Formats an estimated time remaining in seconds.
   public static func eta(_ seconds: Int64) -> String {
     if seconds < 0 { return "—" }
     if seconds == 0 { return L10n.string("Done") }
@@ -299,7 +299,7 @@ public enum Formatters {
     return "\(minutes)m"
   }
 
-  /// Formats a signed byte delta with explicit `+` or `-` prefix.
+  /// Formats a signed byte delta with an explicit sign prefix.
   public static func signedBytesDelta(_ delta: Int64) -> String {
     if delta == 0 { return "0 B" }
     let magnitude = Int64(min(delta.magnitude, UInt64(Int64.max)))

@@ -603,7 +603,7 @@ public struct PushChannelSecrets: Codable, Equatable, Sendable, CustomStringConv
     }
   }
 
-  /// Returns true when `raw` parses as an `http://` or `https://` URL with a non-empty host.
+  /// Returns true when the input parses as an HTTP or HTTPS URL with a non-empty host.
   public static func isValidHTTPURL(_ raw: String) -> Bool {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard
