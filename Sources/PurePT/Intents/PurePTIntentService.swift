@@ -37,52 +37,59 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
     case .noServerProfiles:
       return L10n.string("No server profiles are configured in PurePT.", locale: locale)
     case .profileNotFound(let query):
+      let redactedQuery = SensitiveTextRedactor.redactSensitiveText(query)
       return L10n.format(
         "Could not find a server profile matching \"%@\".",
         locale: locale,
-        query
+        redactedQuery
       )
     case .ambiguousProfileName(let name, let matches):
+      let redactedName = SensitiveTextRedactor.redactSensitiveText(name)
+      let redactedMatches = matches.map { SensitiveTextRedactor.redactSensitiveText($0) }
       return L10n.format(
         "Multiple server profiles match \"%@\": %@.",
         locale: locale,
-        name,
-        matches.joined(separator: ", ")
+        redactedName,
+        redactedMatches.joined(separator: ", ")
       )
     case .credentialLoadFailed(let profileName, let detail):
+      let redactedProfile = SensitiveTextRedactor.redactSensitiveText(profileName)
       let redacted = SensitiveTextRedactor.redactSensitiveText(detail)
       return L10n.format(
         "Could not load Keychain credentials for %@: %@",
         locale: locale,
-        profileName,
+        redactedProfile,
         redacted
       )
     case .credentialSaveFailed(let profileName, let detail):
+      let redactedProfile = SensitiveTextRedactor.redactSensitiveText(profileName)
       let redacted = SensitiveTextRedactor.redactSensitiveText(detail)
       return L10n.format(
         "Could not save Keychain credentials for %@: %@",
         locale: locale,
-        profileName,
+        redactedProfile,
         redacted
       )
     case .persistenceFailed(let detail):
       let redacted = SensitiveTextRedactor.redactSensitiveText(detail)
       return L10n.format("Could not update stored settings: %@", locale: locale, redacted)
     case .rpcFailed(let profileName, let detail):
+      let redactedProfile = SensitiveTextRedactor.redactSensitiveText(profileName)
       let redacted = SensitiveTextRedactor.redactSensitiveText(detail)
       return L10n.format(
         "Could not reach %@: %@",
         locale: locale,
-        profileName,
+        redactedProfile,
         redacted
       )
     case .ptSafeModeBlocked(let profileName, let unsafeProtocols):
+      let redactedProfile = SensitiveTextRedactor.redactSensitiveText(profileName)
       let protocols =
         unsafeProtocols.isEmpty ? "DHT, PEX, LPD" : unsafeProtocols.joined(separator: ", ")
       return L10n.format(
         "Blocked resuming torrents on %@ because PT Safe Mode could not disable %@.",
         locale: locale,
-        profileName,
+        redactedProfile,
         protocols
       )
     case .invalidTurtleModeLimits:

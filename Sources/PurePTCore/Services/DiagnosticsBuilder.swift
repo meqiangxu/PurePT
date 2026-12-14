@@ -138,7 +138,7 @@ public enum DiagnosticErrorCategory: Equatable, Sendable {
     case .httpStatusError(let code):
       return "HTTP Error (\(code))"
     case .rpcError:
-      return "Transmission RPC Error"
+      return "Daemon RPC Error"
     case .encodingError:
       return "RPC Request Encoding Error"
     case .decodingError:
@@ -321,6 +321,66 @@ public struct DiagnosticsEnvironment: Equatable, Sendable {
   }
 }
 
+/// Allowlist-only fleet summary counts for diagnostics without names, hosts, IPs, or URLs.
+public struct DiagnosticsFleetSummary: Equatable, Sendable {
+  /// Total number of configured server profiles.
+  public let totalServerCount: Int
+  /// Number of profiles actively monitored (selected profile or fleet-monitoring opt-in).
+  public let monitoredServerCount: Int
+  /// Number of Transmission profiles.
+  public let transmissionCount: Int
+  /// Number of qBittorrent profiles.
+  public let qbittorrentCount: Int
+
+  /// Creates an allowlist-only fleet summary with clamped non-negative counts.
+  public init(
+    totalServerCount: Int = 0,
+    monitoredServerCount: Int = 0,
+    transmissionCount: Int = 0,
+    qbittorrentCount: Int = 0
+  ) {
+    let clampedTotal = max(0, totalServerCount)
+    self.totalServerCount = clampedTotal
+    self.monitoredServerCount = min(max(0, monitoredServerCount), clampedTotal)
+    self.transmissionCount = max(0, transmissionCount)
+    self.qbittorrentCount = max(0, qbittorrentCount)
+  }
+
+  /// Derives fleet counts and engine mix from configured server profiles without exposing metadata.
+  public static func from(
+    profiles: [ServerProfile],
+    selectedProfileID: UUID
+  ) -> DiagnosticsFleetSummary {
+    let total = profiles.count
+    let monitored = profiles.filter {
+      $0.id == selectedProfileID || $0.fleetMonitoringEnabled
+    }.count
+    let transmissionCount = profiles.filter { $0.engine == .transmission }.count
+    let qbittorrentCount = profiles.filter { $0.engine == .qbittorrent }.count
+    return DiagnosticsFleetSummary(
+      totalServerCount: total,
+      monitoredServerCount: monitored,
+      transmissionCount: transmissionCount,
+      qbittorrentCount: qbittorrentCount
+    )
+  }
+
+  /// Formatted allowlist-only summary line, or `nil` when no profiles are configured.
+  public var formattedLine: String? {
+    guard totalServerCount > 0 else { return nil }
+    var engineParts: [String] = []
+    if transmissionCount > 0 {
+      engineParts.append("Transmission: \(transmissionCount)")
+    }
+    if qbittorrentCount > 0 {
+      engineParts.append("qBittorrent: \(qbittorrentCount)")
+    }
+    let base = "Fleet: \(monitoredServerCount)/\(totalServerCount) monitored"
+    guard !engineParts.isEmpty else { return base }
+    return "\(base) (\(engineParts.joined(separator: ", ")))"
+  }
+}
+
 /// Allowlist-only diagnostics input excluding hosts, IPs, credentials, paths, and torrents.
 public struct DiagnosticsInput: Equatable, Sendable {
   /// Marketing application version string.
@@ -349,6 +409,8 @@ public struct DiagnosticsInput: Equatable, Sendable {
   public let viewModeLabel: String
   /// Category of the last surfaced error.
   public let lastErrorCategory: DiagnosticErrorCategory
+  /// Optional allowlist-only fleet summary counts.
+  public let fleetSummary: DiagnosticsFleetSummary?
 
   /// Creates a sanitized diagnostics input payload.
   public init(
@@ -364,7 +426,8 @@ public struct DiagnosticsInput: Equatable, Sendable {
     isDaemonPTSafe: Bool?,
     appearanceLabel: String,
     viewModeLabel: String,
-    lastErrorCategory: DiagnosticErrorCategory
+    lastErrorCategory: DiagnosticErrorCategory,
+    fleetSummary: DiagnosticsFleetSummary? = nil
   ) {
     self.appVersion = appVersion
     self.appBuildNumber = appBuildNumber
@@ -379,6 +442,7 @@ public struct DiagnosticsInput: Equatable, Sendable {
     self.appearanceLabel = appearanceLabel
     self.viewModeLabel = viewModeLabel
     self.lastErrorCategory = lastErrorCategory
+    self.fleetSummary = fleetSummary
   }
 }
 
@@ -402,6 +466,8 @@ public struct SanitizedDiagnostics: Equatable, Sendable {
   public let viewModeLabel: String
   /// Category of the last surfaced error.
   public let lastErrorCategory: DiagnosticErrorCategory
+  /// Optional formatted fleet summary line.
+  public let fleetSummaryLine: String?
   /// Multi-line plain-text summary of sanitized diagnostics.
   public let formattedSummary: String
   /// Prefill body for bug report templates.
@@ -420,6 +486,7 @@ public struct SanitizedDiagnostics: Equatable, Sendable {
     languageCode: String,
     viewModeLabel: String,
     lastErrorCategory: DiagnosticErrorCategory,
+    fleetSummaryLine: String? = nil,
     formattedSummary: String,
     bugReportDescriptionPrefill: String,
     featureRequestNotesPrefill: String
@@ -433,6 +500,7 @@ public struct SanitizedDiagnostics: Equatable, Sendable {
     self.languageCode = languageCode
     self.viewModeLabel = viewModeLabel
     self.lastErrorCategory = lastErrorCategory
+    self.fleetSummaryLine = fleetSummaryLine
     self.formattedSummary = formattedSummary
     self.bugReportDescriptionPrefill = bugReportDescriptionPrefill
     self.featureRequestNotesPrefill = featureRequestNotesPrefill
@@ -444,23 +512,13 @@ public enum DiagnosticsSanitizer: Sendable {
   private static let pathTokenPattern =
     #"(?:[^\s'"<>:;,()]|\([^()\r\n'"<>:;,]*\))+"#
   private static let nextPathBoundaryPattern =
-    #"(?!(?:/|~/|[A-Za-z]:\\|\[REDACTED|(?:https?|wss?|udp|ftp)://|magnet:\?))"#
+    #"(?!(?:/|~/|[A-Za-z]:\\|\[REDACTED|(?:https?|wss?|udp|ftp|purept)://|magnet:\?))"#
 
-  private static let compiledRedactionRules: [(regex: NSRegularExpression, replacement: String)] =
+  private static let compiledStructuralRules: [(regex: NSRegularExpression, replacement: String)] =
     [
-      // URLs (http, https, ws, wss, udp, ftp, magnet)
-      (#"(?i)\b(?:https?|wss?|udp|ftp)://[^\s'"<>]+"#, "[REDACTED_URL]"),
+      // URLs (http, https, ws, wss, udp, ftp, purept, magnet)
+      (#"(?i)\b(?:https?|wss?|udp|ftp|purept)://[^\s'"<>]+"#, "[REDACTED_URL]"),
       (#"(?i)\bmagnet:\?[^\s'"<>]+"#, "[REDACTED_URL]"),
-      // Authorization headers and bearer/basic tokens
-      (#"(?i)\bauthorization\s*:\s*(?:(?:bearer|basic|token)\s+)?[^\s,;\"']+"#, "[REDACTED]"),
-      (#"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+"#, "[REDACTED]"),
-      // Credential / token key-value pairs (including prefixed keys and delimited short keys)
-      (
-        #"(?i)\b(?:[A-Za-z0-9_-]*(?:passkey|authkey|auth|token|torrent_pass|password|"#
-          + #"passwd|secret|api_key|apikey)|(?:[A-Za-z0-9_-]+[_-])?"#
-          + #"(?:pid|pk|pwd|sig|sign|key))\s*[:=]\s*[^\s&;,"']+"#,
-        "[REDACTED]"
-      ),
       // IPv4 addresses (4 octets, optional :port) without matching 3-part SemVer (e.g. 4.0.6)
       (
         #"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}"#
@@ -535,7 +593,7 @@ public enum DiagnosticsSanitizer: Sendable {
 
   private static func applyRedactions(to input: String) -> String {
     var result = input
-    for rule in compiledRedactionRules {
+    for rule in compiledStructuralRules {
       let range = NSRange(result.startIndex..<result.endIndex, in: result)
       result = rule.regex.stringByReplacingMatches(
         in: result,
@@ -544,7 +602,7 @@ public enum DiagnosticsSanitizer: Sendable {
         withTemplate: rule.replacement
       )
     }
-    return result
+    return SensitiveTextRedactor.redactSensitiveText(result)
   }
 
   private static func collapseHorizontalWhitespace(_ input: String) -> String {
@@ -602,12 +660,17 @@ public enum DiagnosticsBuilder: Sendable {
       fallback: "unknown"
     )
 
+    let fleetSummaryLine = input.fleetSummary?.formattedLine
+
     var summaryLines: [String] = [
       "PurePT: \(appVersionSummary)",
       "macOS: \(macOSFieldValue)",
-      "Transmission: \(transmissionFieldValue)",
+      "Daemon: \(transmissionFieldValue)",
       "PT Safe Mode: \(ptSafeModeOption.rawValue)",
     ]
+    if let fleetSummaryLine {
+      summaryLines.append(fleetSummaryLine)
+    }
     if let daemonSafetyNote {
       summaryLines.append("Daemon PT Safety: \(daemonSafetyNote)")
     }
@@ -651,6 +714,7 @@ public enum DiagnosticsBuilder: Sendable {
       languageCode: languageCode,
       viewModeLabel: viewModeLabel,
       lastErrorCategory: input.lastErrorCategory,
+      fleetSummaryLine: fleetSummaryLine,
       formattedSummary: formattedSummary,
       bugReportDescriptionPrefill: bugReportDescriptionPrefill,
       featureRequestNotesPrefill: featureRequestNotesPrefill
@@ -737,9 +801,9 @@ public enum DiagnosticsBuilder: Sendable {
         return "qBittorrent \(versionText) (\(profileLabel))"
       }
     case .connecting:
-      return "Connecting (\(profileLabel) profile)"
+      return "Connecting (\(input.engineKind.displayName), \(profileLabel) profile)"
     case .disconnected:
-      return "Disconnected (\(profileLabel) profile)"
+      return "Disconnected (\(input.engineKind.displayName), \(profileLabel) profile)"
     }
   }
 

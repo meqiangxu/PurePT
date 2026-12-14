@@ -265,7 +265,7 @@ struct DiagnosticsAndFeedbackTests {
     let connecting = DiagnosticsBuilder.build(
       from: Self.makeBaseInput(profileKind: .remote, connectionKind: .connecting)
     )
-    #expect(connecting.transmissionFieldValue == "Connecting (Remote profile)")
+    #expect(connecting.transmissionFieldValue == "Connecting (Transmission, Remote profile)")
 
     let esInput = DiagnosticsInput(
       appVersion: "1.2.3",
@@ -295,8 +295,11 @@ struct DiagnosticsAndFeedbackTests {
         lastErrorCategory: .timeout
       )
     )
-    #expect(disconnected.transmissionFieldValue == "Disconnected (Local profile)")
+    #expect(disconnected.transmissionFieldValue == "Disconnected (Transmission, Local profile)")
+    #expect(
+      disconnected.formattedSummary.contains("Daemon: Disconnected (Transmission, Local profile)"))
     #expect(disconnected.formattedSummary.contains("Last Error Category: Request Timed Out"))
+    #expect(DiagnosticErrorCategory.rpcError.diagnosticLabel == "Daemon RPC Error")
   }
 
   @Test("PT Safe Mode diagnostic options match bug_report.yml dropdown values")
@@ -459,8 +462,13 @@ struct DiagnosticsAndFeedbackTests {
       4.0.6 https://tracker.secret.org/announce?passkey=abc123def \
       ws://tracker.example.org/announce?passkey=wssecret \
       wss://tracker.example.org/0123456789abcdef0123456789abcdef/announce \
+      purept://add?url=https://tracker.secret.org/announce?passkey=pureptsecret \
       Authorization: Bearer my-secret-jwt-token \
+      Cookie: SID=sidcookie123; path=/ SID=sidtoken456 \
+      X-Transmission-Session-Id: txsession789 \
       authkey=secret99 token=xyz789 password=letmein user_passkey=prefixedsecret \
+      rsskey=rsssecret dlkey=dlsecret passhash=hashsecret pass=passsecret \
+      downhash=downsecret session_id=sess1 sessionid=sess2 \
       my-token=hyphensecret client_api_key:colonsecret \
       pid=pidsecret pk=pksecret pwd=pwdsecret sig=sigsecret sign=signsecret rapid=1 design=2 \
       192.168.1.42:9091 [2001:db8::1]:9091 fe80::1 \
@@ -476,13 +484,24 @@ struct DiagnosticsAndFeedbackTests {
     #expect(sanitized.contains("design=2"))
     #expect(!sanitized.contains("tracker.secret.org"))
     #expect(!sanitized.contains("wssecret"))
+    #expect(!sanitized.contains("pureptsecret"))
     #expect(!sanitized.contains("0123456789abcdef0123456789abcdef"))
     #expect(!sanitized.contains("abc123def"))
     #expect(!sanitized.contains("my-secret-jwt-token"))
+    #expect(!sanitized.contains("sidcookie123"))
+    #expect(!sanitized.contains("sidtoken456"))
+    #expect(!sanitized.contains("txsession789"))
     #expect(!sanitized.contains("secret99"))
     #expect(!sanitized.contains("xyz789"))
     #expect(!sanitized.contains("letmein"))
     #expect(!sanitized.contains("prefixedsecret"))
+    #expect(!sanitized.contains("rsssecret"))
+    #expect(!sanitized.contains("dlsecret"))
+    #expect(!sanitized.contains("hashsecret"))
+    #expect(!sanitized.contains("passsecret"))
+    #expect(!sanitized.contains("downsecret"))
+    #expect(!sanitized.contains("sess1"))
+    #expect(!sanitized.contains("sess2"))
     #expect(!sanitized.contains("hyphensecret"))
     #expect(!sanitized.contains("colonsecret"))
     #expect(!sanitized.contains("pidsecret"))
@@ -506,9 +525,13 @@ struct DiagnosticsAndFeedbackTests {
     #expect(!sanitized.contains("My Private Folder"))
     #expect(!sanitized.contains("My Downloads"))
     #expect(sanitized.contains("[REDACTED_URL]"))
-    #expect(sanitized.contains("[REDACTED]"))
+    #expect(sanitized.contains("Authorization: Bearer REDACTED"))
+    #expect(sanitized.contains("SID=REDACTED"))
+    #expect(sanitized.contains("authkey=REDACTED"))
+    #expect(sanitized.contains("X-Transmission-Session-Id: REDACTED"))
     #expect(sanitized.contains("[REDACTED_IP]"))
     #expect(sanitized.contains("[REDACTED_PATH]"))
+    #expect(DiagnosticsSanitizer.sanitize(sanitized) == sanitized)
 
     let spacedPath = DiagnosticsSanitizer.sanitize("/Volumes/External Raid/Private Movie")
     #expect(spacedPath == "[REDACTED_PATH]")
@@ -618,6 +641,9 @@ struct DiagnosticsAndFeedbackTests {
       #expect(!decodedFeatureURL.contains(forbidden))
     }
 
+    #expect(
+      diagnostics.formattedSummary.contains("Daemon: Disconnected (Transmission, Remote profile)"))
+    #expect(diagnostics.formattedSummary.contains("Fleet: 1/1 monitored (Transmission: 1)"))
     #expect(diagnostics.formattedSummary.contains("Remote"))
     #expect(diagnostics.lastErrorCategory == .networkUnreachable)
   }

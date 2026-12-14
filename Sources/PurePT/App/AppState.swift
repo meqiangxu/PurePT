@@ -4327,14 +4327,14 @@ final class AppState {
       status = .saved
     } catch {
       pendingCredentialSaveIDs.insert(profileID)
-      let errorDesc = error.localizedDescription
+      let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       Self.logger.error(
         "Failed to delete RPC credential from Keychain: \(errorDesc, privacy: .public)"
       )
       showNotice(
         L10n.format(
           "Could not clear RPC password from Keychain: %@",
-          SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+          errorDesc
         ),
         style: .error
       )
@@ -4420,7 +4420,9 @@ final class AppState {
     } catch let error as TransmissionRPCError {
       return .failure(error)
     } catch {
-      return .failure(.networkError(error.localizedDescription))
+      return .failure(
+        .networkError(SensitiveTextRedactor.redactSensitiveText(error.localizedDescription))
+      )
     }
   }
 
@@ -4508,7 +4510,9 @@ final class AppState {
     } catch let error as TransmissionRPCError {
       return .failure(error)
     } catch {
-      return .failure(.networkError(error.localizedDescription))
+      return .failure(
+        .networkError(SensitiveTextRedactor.redactSensitiveText(error.localizedDescription))
+      )
     }
   }
 
@@ -4522,7 +4526,9 @@ final class AppState {
     } catch let error as TransmissionRPCError {
       return .failure(error)
     } catch {
-      return .failure(.networkError(error.localizedDescription))
+      return .failure(
+        .networkError(SensitiveTextRedactor.redactSensitiveText(error.localizedDescription))
+      )
     }
   }
 
@@ -4579,7 +4585,7 @@ final class AppState {
       do {
         currentConfig = try await client.getSession()
       } catch {
-        let errorDesc = error.localizedDescription
+        let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
         Self.logger.warning(
           "Could not refresh session after onboarding: \(errorDesc, privacy: .public)"
         )
@@ -7567,12 +7573,12 @@ final class AppState {
       return .saved
     } catch {
       pendingCredentialSaveIDs.insert(profile.id)
-      let errorDesc = error.localizedDescription
+      let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       Self.logger.error(
         "Failed to save RPC credential to Keychain: \(errorDesc, privacy: .public)"
       )
       showNotice(
-        L10n.format("Could not save RPC password to Keychain: %@", error.localizedDescription),
+        L10n.format("Could not save RPC password to Keychain: %@", errorDesc),
         style: .error
       )
       return .failed(errorDesc)
@@ -7586,7 +7592,7 @@ final class AppState {
     do {
       try credentialStore.deletePassword(for: profileID)
     } catch {
-      let errorDesc = error.localizedDescription
+      let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       Self.logger.error(
         "Failed to delete RPC credential from Keychain: \(errorDesc, privacy: .public)"
       )
@@ -7602,7 +7608,7 @@ final class AppState {
         pendingCredentialMigrationIDs.remove(profile.id)
         failedCredentialLoadIDs.remove(profile.id)
       } catch {
-        let errorDesc = error.localizedDescription
+        let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
         Self.logger.debug(
           "Retry saving RPC credential to Keychain failed: \(errorDesc, privacy: .public)"
         )
@@ -7774,7 +7780,7 @@ final class AppState {
     do {
       return try JSONDecoder().decode(TableColumnCustomization<Torrent>.self, from: data)
     } catch {
-      let detail = error.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       logger.error("Failed to decode table column customization: \(detail, privacy: .public)")
       return TableColumnCustomization<Torrent>()
     }
@@ -7785,7 +7791,7 @@ final class AppState {
       let data = try JSONEncoder().encode(tableColumnCustomization)
       userDefaults.set(data, forKey: Keys.tableColumnCustomization)
     } catch {
-      let detail = error.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       Self.logger.error("Failed to encode table column customization: \(detail, privacy: .public)")
     }
   }
@@ -8811,7 +8817,11 @@ final class AppState {
       appearanceMode: appearanceMode,
       torrentViewMode: torrentViewMode,
       cardDensity: cardDensity,
-      lastErrorCategory: resolvedErrorCategory
+      lastErrorCategory: resolvedErrorCategory,
+      fleetSummary: DiagnosticsFleetSummary.from(
+        profiles: profiles,
+        selectedProfileID: selectedProfileID
+      )
     )
     return DiagnosticsBuilder.build(from: input)
   }

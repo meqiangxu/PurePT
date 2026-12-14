@@ -1507,10 +1507,11 @@ public actor TransmissionRPCClient: TorrentBackend {
       case NSURLErrorNotConnectedToInternet:
         return .networkError(L10n.string("Network appears to be offline."))
       default:
-        return .networkError(nsError.localizedDescription)
+        return .networkError(
+          SensitiveTextRedactor.redactSensitiveText(nsError.localizedDescription))
       }
     }
-    return .networkError(error.localizedDescription)
+    return .networkError(SensitiveTextRedactor.redactSensitiveText(error.localizedDescription))
   }
 }
 
