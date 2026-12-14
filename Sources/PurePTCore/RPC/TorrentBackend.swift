@@ -61,6 +61,9 @@ public protocol TorrentBackend: Actor {
   /// Fetches daemon session configuration.
   func getSession() async throws -> SessionConfig
 
+  /// Fetches daemon session configuration with a custom request timeout.
+  func getSession(timeout: TimeInterval) async throws -> SessionConfig
+
   /// Applies partial session configuration updates.
   func setSession(_ updates: SessionUpdate) async throws
 
@@ -69,6 +72,15 @@ public protocol TorrentBackend: Actor {
 
   /// Fetches global daemon transfer statistics.
   func getSessionStats() async throws -> SessionStats
+
+  /// Fetches global daemon transfer statistics with a custom request timeout.
+  func getSessionStats(timeout: TimeInterval) async throws -> SessionStats
+
+  /// Fetches lightweight torrent summaries for background fleet monitoring.
+  func getFleetTorrentSummaries(timeout: TimeInterval) async throws -> [FleetTorrentSummary]
+
+  /// Fetches global transfer statistics and lightweight torrent summaries for a fleet poll.
+  func getFleetTelemetry(timeout: TimeInterval) async throws -> FleetPollTelemetry
 
   /// Tests whether the configured BitTorrent peer port is externally reachable.
   func portTest() async throws -> Bool
@@ -176,6 +188,20 @@ extension TorrentBackend {
   /// Static capability flags derived from `engineKind` by default.
   public nonisolated var capabilities: BackendCapabilities {
     engineKind.capabilities
+  }
+
+  /// Fetches lightweight torrent summaries with a default 8-second timeout.
+  public func getFleetTorrentSummaries(
+    timeout: TimeInterval = 8
+  ) async throws -> [FleetTorrentSummary] {
+    try await getFleetTorrentSummaries(timeout: timeout)
+  }
+
+  /// Fetches stats and torrent summaries concurrently for a fleet poll.
+  public func getFleetTelemetry(timeout: TimeInterval) async throws -> FleetPollTelemetry {
+    async let stats = getSessionStats(timeout: timeout)
+    async let summaries = getFleetTorrentSummaries(timeout: timeout)
+    return try await FleetPollTelemetry(stats: stats, summaries: summaries)
   }
 
   /// Fetches all torrents or a specific subset with optional inspector detail flags.

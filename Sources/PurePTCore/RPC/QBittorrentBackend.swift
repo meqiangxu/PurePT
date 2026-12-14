@@ -186,8 +186,21 @@ public actor QBittorrentBackend: TorrentBackend {
 
   /// Fetches daemon preferences, speed-limit mode, and version metadata.
   public func getSession() async throws -> SessionConfig {
-    async let prefsData = requestData(endpoint: "app/preferences", method: "GET")
-    async let altModeData = requestData(endpoint: "transfer/speedLimitsMode", method: "GET")
+    try await getSession(timeout: 10)
+  }
+
+  /// Fetches daemon preferences, speed-limit mode, and version metadata with a custom timeout.
+  public func getSession(timeout: TimeInterval) async throws -> SessionConfig {
+    async let prefsData = requestData(
+      endpoint: "app/preferences",
+      method: "GET",
+      timeout: timeout
+    )
+    async let altModeData = requestData(
+      endpoint: "transfer/speedLimitsMode",
+      method: "GET",
+      timeout: timeout
+    )
 
     let preferences = try decodeJSON(QBittorrentPreferences.self, from: try await prefsData)
     let altModeRaw =
@@ -195,7 +208,7 @@ public actor QBittorrentBackend: TorrentBackend {
       .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0"
     let altSpeedEnabled = altModeRaw == "1"
 
-    await refreshVersionsIfNeeded()
+    await refreshVersionsIfNeeded(timeout: timeout)
     let version = cachedAppVersion ?? "qBittorrent"
     return preferences.toSessionConfig(version: version, altSpeedEnabled: altSpeedEnabled)
   }
@@ -313,11 +326,24 @@ public actor QBittorrentBackend: TorrentBackend {
 
   /// Fetches global transfer statistics without advancing `sync/maindata` `rid`.
   public func getSessionStats() async throws -> SessionStats {
-    let transferData = try await requestData(endpoint: "transfer/info", method: "GET")
+    try await getSessionStats(timeout: 10)
+  }
+
+  /// Fetches global transfer statistics with a custom timeout without advancing `rid`.
+  public func getSessionStats(timeout: TimeInterval) async throws -> SessionStats {
+    let transferData = try await requestData(
+      endpoint: "transfer/info",
+      method: "GET",
+      timeout: timeout
+    )
     let transfer = try decodeJSON(QBittorrentTransferInfo.self, from: transferData)
 
     if cachedTorrentsByHash.isEmpty && lastRid == 0 {
-      let infoData = try await requestData(endpoint: "torrents/info", method: "GET")
+      let infoData = try await requestData(
+        endpoint: "torrents/info",
+        method: "GET",
+        timeout: timeout
+      )
       let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: infoData)
       var tempState = cachedServerState
       tempState.dlInfoSpeed = max(0, transfer.dlInfoSpeed ?? 0)
@@ -325,7 +351,7 @@ public actor QBittorrentBackend: TorrentBackend {
       tempState.dlInfoData = max(0, transfer.dlInfoData ?? 0)
       tempState.upInfoData = max(0, transfer.upInfoData ?? 0)
       let snapshots = patches.map { patch in
-        QBittorrentTorrentSnapshot(hash: patch.hash ?? "", patch: patch)
+        QBittorrentTorrentSnapshot(hash: patch.hash ?? patch.infohashV1 ?? "", patch: patch)
       }
       return tempState.toSessionStats(torrents: snapshots)
     }
@@ -336,6 +362,55 @@ public actor QBittorrentBackend: TorrentBackend {
     state.dlInfoData = max(0, transfer.dlInfoData ?? state.dlInfoData)
     state.upInfoData = max(0, transfer.upInfoData ?? state.upInfoData)
     return state.toSessionStats(torrents: Array(cachedTorrentsByHash.values))
+  }
+
+  /// Fetches lightweight torrent summaries via `torrents/info` without mutating `rid` caches.
+  public func getFleetTorrentSummaries(
+    timeout: TimeInterval = 8
+  ) async throws -> [FleetTorrentSummary] {
+    let infoData = try await requestData(
+      endpoint: "torrents/info",
+      method: "GET",
+      timeout: timeout
+    )
+    let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: infoData)
+    return patches.map { patch in
+      let snapshot = QBittorrentTorrentSnapshot(
+        hash: patch.hash ?? patch.infohashV1 ?? "",
+        patch: patch
+      )
+      return FleetTorrentSummary(torrent: snapshot.toTorrent())
+    }
+  }
+
+  /// Fetches `transfer/info` and `torrents/info` concurrently without mutating `rid` caches.
+  public func getFleetTelemetry(timeout: TimeInterval) async throws -> FleetPollTelemetry {
+    async let transferData = requestData(
+      endpoint: "transfer/info",
+      method: "GET",
+      timeout: timeout
+    )
+    async let infoData = requestData(
+      endpoint: "torrents/info",
+      method: "GET",
+      timeout: timeout
+    )
+
+    let transfer = try decodeJSON(QBittorrentTransferInfo.self, from: try await transferData)
+    let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: try await infoData)
+
+    var tempState = QBittorrentServerState()
+    tempState.dlInfoSpeed = max(0, transfer.dlInfoSpeed ?? 0)
+    tempState.upInfoSpeed = max(0, transfer.upInfoSpeed ?? 0)
+    tempState.dlInfoData = max(0, transfer.dlInfoData ?? 0)
+    tempState.upInfoData = max(0, transfer.upInfoData ?? 0)
+
+    let snapshots = patches.map { patch in
+      QBittorrentTorrentSnapshot(hash: patch.hash ?? patch.infohashV1 ?? "", patch: patch)
+    }
+    let stats = tempState.toSessionStats(torrents: snapshots)
+    let summaries = snapshots.map { FleetTorrentSummary(torrent: $0.toTorrent()) }
+    return FleetPollTelemetry(stats: stats, summaries: summaries)
   }
 
   /// Checks whether qBittorrent reports `"connected"` in `transfer/info`.
@@ -1584,15 +1659,23 @@ public actor QBittorrentBackend: TorrentBackend {
     }
   }
 
-  private func refreshVersionsIfNeeded() async {
+  private func refreshVersionsIfNeeded(timeout: TimeInterval = 10) async {
     if cachedWebAPIVersion == nil,
-      let data = try? await requestData(endpoint: "app/webapiVersion", method: "GET"),
+      let data = try? await requestData(
+        endpoint: "app/webapiVersion",
+        method: "GET",
+        timeout: timeout
+      ),
       let raw = String(data: data, encoding: .utf8)
     {
       cachedWebAPIVersion = QBittorrentWebAPIVersion(parsing: raw)
     }
     if cachedAppVersion == nil,
-      let data = try? await requestData(endpoint: "app/version", method: "GET"),
+      let data = try? await requestData(
+        endpoint: "app/version",
+        method: "GET",
+        timeout: timeout
+      ),
       let raw = String(data: data, encoding: .utf8)
     {
       let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1676,7 +1759,10 @@ public actor QBittorrentBackend: TorrentBackend {
       || !snapshot.profile.password.isEmpty
   }
 
-  private func ensureAuthenticated(for snapshot: ProfileSnapshot) async throws {
+  private func ensureAuthenticated(
+    for snapshot: ProfileSnapshot,
+    timeout: TimeInterval
+  ) async throws {
     guard snapshot.epoch == profileEpoch else {
       throw TransmissionRPCError.profileChanged
     }
@@ -1684,10 +1770,13 @@ public actor QBittorrentBackend: TorrentBackend {
     if authenticatedEpoch == snapshot.epoch {
       return
     }
-    try await performSingleFlightLogin(for: snapshot)
+    try await performSingleFlightLogin(for: snapshot, timeout: timeout)
   }
 
-  private func performSingleFlightLogin(for snapshot: ProfileSnapshot) async throws {
+  private func performSingleFlightLogin(
+    for snapshot: ProfileSnapshot,
+    timeout: TimeInterval
+  ) async throws {
     while true {
       try Task.checkCancellation()
       guard snapshot.epoch == profileEpoch else {
@@ -1709,7 +1798,7 @@ public actor QBittorrentBackend: TorrentBackend {
       activeLoginHandshake = handshake
 
       do {
-        try await executeLogin(for: snapshot)
+        try await executeLogin(for: snapshot, timeout: timeout)
         if activeLoginHandshake === handshake {
           activeLoginHandshake = nil
         }
@@ -1725,7 +1814,10 @@ public actor QBittorrentBackend: TorrentBackend {
     }
   }
 
-  private func executeLogin(for snapshot: ProfileSnapshot) async throws {
+  private func executeLogin(
+    for snapshot: ProfileSnapshot,
+    timeout: TimeInterval
+  ) async throws {
     guard snapshot.epoch == profileEpoch else {
       throw TransmissionRPCError.profileChanged
     }
@@ -1733,7 +1825,7 @@ public actor QBittorrentBackend: TorrentBackend {
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.httpShouldHandleCookies = false
-    request.timeoutInterval = 15
+    request.timeoutInterval = timeout
     request.setValue(
       "application/x-www-form-urlencoded; charset=utf-8",
       forHTTPHeaderField: "Content-Type"
@@ -1832,7 +1924,7 @@ public actor QBittorrentBackend: TorrentBackend {
     timeout: TimeInterval = 10
   ) async throws -> Data {
     let snapshot = try captureProfileSnapshot()
-    try await ensureAuthenticated(for: snapshot)
+    try await ensureAuthenticated(for: snapshot, timeout: timeout)
 
     let sentSID = (authenticatedEpoch == snapshot.epoch) ? sidCookie : nil
     let sentAuthGeneration = authGeneration
@@ -1857,12 +1949,12 @@ public actor QBittorrentBackend: TorrentBackend {
       }
 
       if let existing = activeLoginHandshake, existing.epoch == snapshot.epoch {
-        try await performSingleFlightLogin(for: snapshot)
+        try await performSingleFlightLogin(for: snapshot, timeout: timeout)
       } else if authGeneration == sentAuthGeneration {
         sidCookie = nil
         authenticatedEpoch = nil
         sessionRotationCount += 1
-        try await performSingleFlightLogin(for: snapshot)
+        try await performSingleFlightLogin(for: snapshot, timeout: timeout)
       }
 
       try Task.checkCancellation()

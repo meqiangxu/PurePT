@@ -444,4 +444,485 @@ struct FleetMonitorAndSearchTests {
     #expect(updatedConfig.isPTSafe)
     #expect(transport.recordedMethods.contains("session-set"))
   }
+
+  @Test("FleetMonitor.defaultSession disables shared HTTP cookie storage")
+  func fleetMonitorDefaultSessionDisablesCookies() {
+    let config = FleetMonitor.defaultSession.configuration
+    #expect(config.httpCookieStorage == nil)
+    #expect(config.httpCookieAcceptPolicy == .never)
+    #expect(!config.httpShouldSetCookies)
+  }
+
+  @Test("FleetMonitor polls mixed Transmission and qBittorrent profiles with isolated SIDs")
+  func mixedEngineFleetMonitorAndSafeMode() async throws {
+    let activeID = UUID()
+    let trID = UUID()
+    let qb1ID = UUID()
+    let qb2ID = UUID()
+
+    let active = ServerProfile(id: activeID, name: "Local", host: "127.0.0.1", port: 9091)
+    let trProfile = ServerProfile(
+      id: trID,
+      name: "TR Box",
+      host: "10.0.0.10",
+      port: 9091,
+      fleetMonitoringEnabled: true,
+      engine: .transmission
+    )
+    let qbProfile1 = ServerProfile(
+      id: qb1ID,
+      name: "qB Box 1",
+      host: "10.0.0.20",
+      port: 8080,
+      rpcPath: "/api/v2",
+      username: "admin1",
+      password: "pw1",
+      fleetMonitoringEnabled: true,
+      engine: .qbittorrent
+    )
+    let qbProfile2 = ServerProfile(
+      id: qb2ID,
+      name: "qB Box 2",
+      host: "10.0.0.21",
+      port: 8080,
+      rpcPath: "/api/v2",
+      username: "admin2",
+      password: "pw2",
+      fleetMonitoringEnabled: true,
+      engine: .qbittorrent
+    )
+
+    final class MixedTransport: RPCTransport, @unchecked Sendable {
+      private let lock = NSLock()
+      private(set) var cookiesByHost: [String: [String]] = [:]
+      private(set) var qbSetPrefsBodies: [String] = []
+      private(set) var trMethods: [String] = []
+
+      func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let url = try #require(request.url)
+        let host = url.host ?? ""
+        let path = url.path
+        if let cookie = request.value(forHTTPHeaderField: "Cookie") {
+          lock.withLock {
+            cookiesByHost[host, default: []].append(cookie)
+          }
+        }
+        let response = try #require(
+          HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: path.hasSuffix("/auth/login")
+              ? ["Set-Cookie": "SID=sid-\(host); Path=/; HttpOnly"]
+              : ["Content-Type": "application/json"]
+          )
+        )
+
+        if host == "10.0.0.10" {
+          let body = request.httpBody ?? Data()
+          let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+          let method = json["method"] as? String ?? ""
+          lock.withLock { trMethods.append(method) }
+          switch method {
+          case "session-stats":
+            let payload: [String: Any] = [
+              "result": "success",
+              "arguments": [
+                "activeTorrentCount": 1,
+                "downloadSpeed": 1000,
+                "pausedTorrentCount": 0,
+                "torrentCount": 1,
+                "uploadSpeed": 2000,
+              ],
+            ]
+            return (try JSONSerialization.data(withJSONObject: payload), response)
+          case "torrent-get":
+            let payload: [String: Any] = [
+              "result": "success",
+              "arguments": [
+                "torrents": [
+                  [
+                    "id": 1,
+                    "hashString": "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
+                    "name": "TR Release",
+                    "status": 6,
+                    "percentDone": 1.0,
+                    "totalSize": 1024,
+                    "rateDownload": 0,
+                    "rateUpload": 2000,
+                    "error": 0,
+                    "errorString": "",
+                    "labels": ["tr"],
+                    "trackerStats": [],
+                  ]
+                ]
+              ],
+            ]
+            return (try JSONSerialization.data(withJSONObject: payload), response)
+          case "session-get":
+            let payload: [String: Any] = [
+              "result": "success",
+              "arguments": [
+                "version": "4.0.6",
+                "rpc-version": 17,
+                "download-dir": "/downloads",
+                "dht-enabled": false,
+                "pex-enabled": false,
+                "lpd-enabled": false,
+              ],
+            ]
+            return (try JSONSerialization.data(withJSONObject: payload), response)
+          default:
+            return (Data(#"{"result":"success","arguments":{}}"#.utf8), response)
+          }
+        }
+
+        if path.hasSuffix("/auth/login") {
+          return (Data("Ok.".utf8), response)
+        }
+        if path.hasSuffix("/app/setPreferences") {
+          let bodyStr = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
+          lock.withLock { qbSetPrefsBodies.append(bodyStr) }
+          return (Data(), response)
+        }
+        if path.hasSuffix("/app/preferences") {
+          let prefs = #"{"dht":false,"pex":false,"lsd":false,"save_path":"/downloads"}"#
+          return (Data(prefs.utf8), response)
+        }
+        if path.hasSuffix("/transfer/speedLimitsMode") {
+          return (Data("0".utf8), response)
+        }
+        if path.hasSuffix("/app/webapiVersion") {
+          return (Data("2.11.0".utf8), response)
+        }
+        if path.hasSuffix("/app/version") {
+          return (Data("v5.0.0".utf8), response)
+        }
+        if path.hasSuffix("/transfer/info") {
+          let json = """
+            {
+              "dl_info_speed": 500,
+              "up_info_speed": 1500,
+              "dl_info_data": 5000,
+              "up_info_data": 15000,
+              "connection_status": "connected"
+            }
+            """
+          return (Data(json.utf8), response)
+        }
+        if path.hasSuffix("/torrents/info") {
+          let json = """
+            [
+              {
+                "hash": "bbbb1111cccc2222dddd3333eeee4444ffff5555",
+                "name": "qB Release \(host)",
+                "state": "uploading",
+                "progress": 1.0,
+                "size": 2048,
+                "dlspeed": 0,
+                "upspeed": 1500,
+                "tracker": "https://tracker.example.org/announce?passkey=secret",
+                "tags": "qb"
+              }
+            ]
+            """
+          return (Data(json.utf8), response)
+        }
+        return (Data("{}".utf8), response)
+      }
+    }
+
+    let transport = MixedTransport()
+    let monitor = FleetMonitor(transport: transport, requestTimeout: 2.0)
+    let allProfiles = [active, trProfile, qbProfile1, qbProfile2]
+    await monitor.reconcile(profiles: allProfiles, selectedProfileID: activeID, isRunning: false)
+
+    let updates = await monitor.pollAllMonitoredUpdatesOnce(
+      profiles: allProfiles,
+      selectedProfileID: activeID
+    )
+    #expect(updates.count == 3)
+    #expect(updates[trID]?.snapshot.health == .healthy)
+    #expect(updates[qb1ID]?.snapshot.health == .healthy)
+    #expect(updates[qb2ID]?.snapshot.health == .healthy)
+
+    let snapshots = updates.values.map(\.snapshot)
+    let searchHits = FleetSearchEngine.search(query: "Release", in: snapshots)
+    #expect(searchHits.count == 3)
+
+    // Verify qB1 and qB2 never shared SID cookies
+    #expect(transport.cookiesByHost["10.0.0.20"]?.allSatisfy { $0 == "SID=sid-10.0.0.20" } == true)
+    #expect(transport.cookiesByHost["10.0.0.21"]?.allSatisfy { $0 == "SID=sid-10.0.0.21" } == true)
+
+    _ = try await monitor.enforcePTSafeMode(for: trProfile)
+    _ = try await monitor.enforcePTSafeMode(for: qbProfile1)
+    #expect(transport.trMethods.contains("session-set"))
+    #expect(
+      transport.qbSetPrefsBodies.contains {
+        $0.contains("dht") && $0.contains("lsd") && $0.contains("pex")
+      }
+    )
+  }
+
+  @Test("FleetMonitor fails closed on getSession error and retries on next tick")
+  func failClosedSessionFetchAndImmediateRetry() async throws {
+    let activeID = UUID()
+    let nasID = UUID()
+    let active = ServerProfile(id: activeID, name: "Local", host: "127.0.0.1", port: 9091)
+    let nas = ServerProfile(
+      id: nasID,
+      name: "NAS",
+      host: "10.0.0.30",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+
+    final class SessionToggleTransport: RPCTransport, @unchecked Sendable {
+      private let lock = NSLock()
+      private var failSessionGet = false
+      private var reportUnsafe = false
+      private(set) var sessionGetCount = 0
+
+      func setState(failSessionGet: Bool, reportUnsafe: Bool) {
+        lock.withLock {
+          self.failSessionGet = failSessionGet
+          self.reportUnsafe = reportUnsafe
+        }
+      }
+
+      func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let url = try #require(request.url)
+        let body = request.httpBody ?? Data()
+        let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+        let method = json["method"] as? String ?? ""
+        let response = try #require(
+          HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)
+        )
+        switch method {
+        case "session-stats":
+          let payload: [String: Any] = [
+            "result": "success",
+            "arguments": [
+              "activeTorrentCount": 0,
+              "downloadSpeed": 0,
+              "pausedTorrentCount": 0,
+              "torrentCount": 0,
+              "uploadSpeed": 0,
+            ],
+          ]
+          return (try JSONSerialization.data(withJSONObject: payload), response)
+        case "torrent-get":
+          return (Data(#"{"result":"success","arguments":{"torrents":[]}}"#.utf8), response)
+        case "session-get":
+          let (shouldFail, unsafe) = lock.withLock {
+            sessionGetCount += 1
+            return (failSessionGet, reportUnsafe)
+          }
+          if shouldFail {
+            throw URLError(.timedOut)
+          }
+          let payload: [String: Any] = [
+            "result": "success",
+            "arguments": [
+              "version": "4.0.6",
+              "rpc-version": 17,
+              "download-dir": "/downloads",
+              "dht-enabled": unsafe,
+              "pex-enabled": false,
+              "lpd-enabled": false,
+            ],
+          ]
+          return (try JSONSerialization.data(withJSONObject: payload), response)
+        default:
+          return (Data(#"{"result":"success","arguments":{}}"#.utf8), response)
+        }
+      }
+
+      func getCount() -> Int {
+        lock.withLock { sessionGetCount }
+      }
+    }
+
+    let transport = SessionToggleTransport()
+    let monitor = FleetMonitor(transport: transport, requestTimeout: 2.0)
+    await monitor.reconcile(profiles: [active, nas], selectedProfileID: activeID, isRunning: false)
+
+    // Tick 1: session-get succeeds with isPTSafe == true
+    let tick1 = await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: true)
+    #expect(tick1?.snapshot.isPTSafe == true)
+    #expect(transport.getCount() == 1)
+
+    // Tick 2: session-get fails -> must NOT carry forward isPTSafe == true
+    transport.setState(failSessionGet: true, reportUnsafe: false)
+    let tick2 = await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: true)
+    #expect(tick2?.snapshot.isPTSafe == nil)
+    #expect(transport.getCount() == 2)
+
+    // Tick 3: even with forceSessionFetch == false, needsSessionRefresh retries session-get!
+    transport.setState(failSessionGet: false, reportUnsafe: true)
+    let tick3 = await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: false)
+    #expect(transport.getCount() == 3)
+    #expect(tick3?.snapshot.isPTSafe == false)
+
+    // Tick 4: unsafe server fails session-get -> preserves isPTSafe == false and retries next tick
+    transport.setState(failSessionGet: true, reportUnsafe: false)
+    let tick4 = await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: true)
+    #expect(tick4?.snapshot.isPTSafe == false)
+    #expect(transport.getCount() == 4)
+
+    transport.setState(failSessionGet: false, reportUnsafe: false)
+    let tick5 = await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: false)
+    #expect(transport.getCount() == 5)
+    #expect(tick5?.snapshot.isPTSafe == true)
+  }
+
+  @Test("FleetMonitor rejects stale enforcePTSafeMode and pollProfileUpdateOnce across reconcile")
+  func generationAndEndpointRaceProtection() async throws {
+    let activeID = UUID()
+    let nasID = UUID()
+    let active = ServerProfile(id: activeID, name: "Local", host: "127.0.0.1", port: 9091)
+    let nasV1 = ServerProfile(
+      id: nasID,
+      name: "NAS",
+      host: "10.0.0.40",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+    let nasV2 = ServerProfile(
+      id: nasID,
+      name: "NAS",
+      host: "10.0.0.41",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+
+    actor Gate {
+      private var enteredContinuation: CheckedContinuation<Void, Never>?
+      private var releaseContinuation: CheckedContinuation<Void, Never>?
+      private var hasEntered = false
+      private var isReleased = false
+
+      func waitAndSignal() async {
+        hasEntered = true
+        enteredContinuation?.resume()
+        enteredContinuation = nil
+        if !isReleased {
+          await withCheckedContinuation { cont in
+            releaseContinuation = cont
+          }
+        }
+      }
+
+      func waitUntilEntered() async {
+        if hasEntered { return }
+        await withCheckedContinuation { cont in
+          enteredContinuation = cont
+        }
+      }
+
+      func release() {
+        isReleased = true
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+      }
+    }
+
+    let gate = Gate()
+    final class GatedTransport: RPCTransport, @unchecked Sendable {
+      let gate: Gate
+      init(gate: Gate) { self.gate = gate }
+
+      func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let url = try #require(request.url)
+        if url.host == "10.0.0.40" {
+          await gate.waitAndSignal()
+        }
+        let response = try #require(
+          HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)
+        )
+        return (Data(#"{"result":"success","arguments":{}}"#.utf8), response)
+      }
+    }
+
+    let transport = GatedTransport(gate: gate)
+    let monitor = FleetMonitor(transport: transport, requestTimeout: 2.0)
+    await monitor.reconcile(
+      profiles: [active, nasV1],
+      selectedProfileID: activeID,
+      isRunning: false
+    )
+
+    let enforceTask = Task {
+      try await monitor.enforcePTSafeMode(for: nasV1)
+    }
+    await gate.waitUntilEntered()
+    await monitor.reconcile(
+      profiles: [active, nasV2],
+      selectedProfileID: activeID,
+      isRunning: false
+    )
+    await gate.release()
+
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      _ = try await enforceTask.value
+    }
+
+    // Also test pollProfileUpdateOnce returning nil on generation mismatch
+    let gate2 = Gate()
+    let monitor2 = FleetMonitor(transport: GatedTransport(gate: gate2), requestTimeout: 2.0)
+    await monitor2.reconcile(
+      profiles: [active, nasV1],
+      selectedProfileID: activeID,
+      isRunning: false
+    )
+    let pollTask = Task {
+      await monitor2.pollProfileUpdateOnce(nasV1, forceSessionFetch: true)
+    }
+    await gate2.waitUntilEntered()
+    await monitor2.reconcile(
+      profiles: [active, nasV2],
+      selectedProfileID: activeID,
+      isRunning: false
+    )
+    await gate2.release()
+    let pollResult = await pollTask.value
+    #expect(pollResult == nil)
+  }
+
+  @Test("FleetMonitor cancellation does not emit error(\"cancelled\") snapshot")
+  func cancellationProducesNoCancelledErrorSnapshot() async {
+    let activeID = UUID()
+    let nasID = UUID()
+    let active = ServerProfile(id: activeID, name: "Local", host: "127.0.0.1", port: 9091)
+    let nas = ServerProfile(
+      id: nasID,
+      name: "NAS",
+      host: "10.0.0.50",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+
+    final class HangingTransport: RPCTransport, @unchecked Sendable {
+      func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await Task.sleep(for: .seconds(5))
+        throw CancellationError()
+      }
+    }
+
+    let monitor = FleetMonitor(transport: HangingTransport(), requestTimeout: 5.0)
+    await monitor.reconcile(profiles: [active, nas], selectedProfileID: activeID, isRunning: false)
+
+    let task = Task {
+      await monitor.pollAllMonitoredUpdatesOnce(
+        profiles: [active, nas], selectedProfileID: activeID)
+    }
+    try? await Task.sleep(for: .milliseconds(30))
+    task.cancel()
+    let result = await task.value
+    #expect(result.isEmpty)
+
+    let cached = await monitor.cachedSnapshots()
+    #expect(cached[nasID]?.health == .connecting)
+    #expect(cached[nasID]?.lastErrorMessage == nil)
+  }
 }

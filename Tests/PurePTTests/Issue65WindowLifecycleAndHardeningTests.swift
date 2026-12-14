@@ -592,8 +592,12 @@ struct Issue65WindowLifecycleAndHardeningTests {
         throw NSError(domain: "SMAppService", code: 1)
       }
     )
+    let mockTransport = HnRMockTransport(
+      torrentsJSON: #"{"result":"success","arguments":{"torrents":[]}}"#
+    )
     let appState = AppState(
       profiles: [.defaultLocal],
+      transport: mockTransport,
       userDefaults: defaults,
       autoStartPolling: false,
       launchAtLoginService: throwingUnregisterService

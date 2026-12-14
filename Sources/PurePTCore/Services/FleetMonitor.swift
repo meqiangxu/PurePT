@@ -22,23 +22,44 @@ public actor FleetMonitor {
     configuration.httpMaximumConnectionsPerHost = 2
     configuration.urlCache = nil
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+    configuration.httpShouldSetCookies = false
+    configuration.httpCookieAcceptPolicy = .never
+    configuration.httpCookieStorage = nil
     return URLSession(configuration: configuration)
   }()
 
   private struct ProfileState {
     var profile: ServerProfile
-    var client: TransmissionRPCClient
+    var client: any TorrentBackend
     var task: Task<Void, Never>?
     var consecutiveFailures: Int = 0
     var pollGeneration: UInt64 = 1
     var tickCount: Int = 0
     var lastSessionConfig: SessionConfig?
+    var needsSessionRefresh: Bool = true
+    var lastSequence: UInt64 = 0
     var snapshot: FleetServerSnapshot
+
+    var lastUpdate: FleetSnapshotUpdate {
+      FleetSnapshotUpdate(
+        sequence: lastSequence,
+        connectionToken: profile.fleetConnectionToken,
+        snapshot: snapshot
+      )
+    }
+  }
+
+  private enum SessionFetchOutcome: Equatable, Sendable {
+    case skipped
+    case fetched(SessionConfig)
+    case failed
+    case cancelled
   }
 
   private struct PollOutcome: Sendable {
     let snapshot: FleetServerSnapshot
     let sessionConfig: SessionConfig?
+    let needsSessionRefresh: Bool
     let succeeded: Bool
   }
 
@@ -47,8 +68,10 @@ public actor FleetMonitor {
   private var pollingInterval: Double = defaultPollingInterval
   private var isPausedInBackground = false
   private var isRunning = false
+  private var nextCallbackSequence: UInt64 = 0
   private var states: [UUID: ProfileState] = [:]
   private var onSnapshotUpdated: (@Sendable (FleetServerSnapshot) -> Void)?
+  private var onSnapshotUpdate: (@Sendable (FleetSnapshotUpdate) -> Void)?
 
   /// Creates a `FleetMonitor` using `transport` (defaults to `FleetMonitor.defaultSession`).
   public init(
@@ -77,6 +100,11 @@ public actor FleetMonitor {
   /// Registers a callback invoked whenever any monitored profile snapshot updates.
   public func setOnSnapshotUpdated(_ handler: (@Sendable (FleetServerSnapshot) -> Void)?) {
     onSnapshotUpdated = handler
+  }
+
+  /// Registers a callback invoked with sequenced, endpoint-tagged snapshot updates.
+  public func setOnSnapshotUpdate(_ handler: (@Sendable (FleetSnapshotUpdate) -> Void)?) {
+    onSnapshotUpdate = handler
   }
 
   /// Updates the fleet polling interval, clamped to valid bounds.
@@ -114,23 +142,24 @@ public actor FleetMonitor {
 
     for profile in monitoredProfiles {
       if var existing = states[profile.id] {
-        let endpointOrAuthChanged =
-          !existing.profile.matchesEndpoint(of: profile)
-          || existing.profile.username != profile.username
-          || existing.profile.password != profile.password
+        let endpointOrAuthChanged = !existing.profile.matchesConnection(of: profile)
         let nameChanged = existing.profile.name != profile.name
         existing.profile = profile
         if endpointOrAuthChanged {
           existing.task?.cancel()
           existing.task = nil
-          existing.client = TransmissionRPCClient(profile: profile, transport: transport)
+          existing.client = TorrentBackendFactory.makeBackend(
+            profile: profile,
+            transport: transport
+          )
           existing.consecutiveFailures = 0
           existing.tickCount = 0
           existing.lastSessionConfig = nil
+          existing.needsSessionRefresh = true
           existing.pollGeneration &+= 1
           existing.snapshot = FleetServerSnapshot.connecting(for: profile, isSelected: false)
+          _ = emitUpdate(for: &existing)
           states[profile.id] = existing
-          onSnapshotUpdated?(existing.snapshot)
         } else {
           if nameChanged {
             let previous = existing.snapshot
@@ -153,19 +182,20 @@ public actor FleetMonitor {
               lastUpdatedAt: previous.lastUpdatedAt,
               torrentSummaries: previous.torrentSummaries
             )
-            onSnapshotUpdated?(existing.snapshot)
+            _ = emitUpdate(for: &existing)
           }
           states[profile.id] = existing
         }
       } else {
         let initial = FleetServerSnapshot.connecting(for: profile, isSelected: false)
-        let client = TransmissionRPCClient(profile: profile, transport: transport)
-        states[profile.id] = ProfileState(
+        let client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+        var state = ProfileState(
           profile: profile,
           client: client,
           snapshot: initial
         )
-        onSnapshotUpdated?(initial)
+        _ = emitUpdate(for: &state)
+        states[profile.id] = state
       }
     }
 
@@ -176,40 +206,102 @@ public actor FleetMonitor {
     }
   }
 
+  /// Performs a single immediate poll for `profile`, returning `nil` if cancelled or superseded.
+  public func pollProfileUpdateOnce(
+    _ profile: ServerProfile,
+    forceSessionFetch: Bool = true
+  ) async -> FleetSnapshotUpdate? {
+    guard !Task.isCancelled else { return nil }
+
+    let existingState = states[profile.id]
+    let client: any TorrentBackend
+    let generation: UInt64
+    let previousSession: SessionConfig?
+    let needsRefresh: Bool
+    if let existingState, existingState.profile.matchesConnection(of: profile) {
+      client = existingState.client
+      generation = existingState.pollGeneration
+      previousSession = existingState.lastSessionConfig
+      needsRefresh = existingState.needsSessionRefresh
+    } else {
+      client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+      generation = (existingState?.pollGeneration ?? 0) &+ 1
+      previousSession = nil
+      needsRefresh = true
+    }
+
+    guard
+      let outcome = await Self.executePoll(
+        profile: profile,
+        client: client,
+        timeout: requestTimeout,
+        fetchSession: forceSessionFetch || needsRefresh || previousSession == nil,
+        previousSession: previousSession
+      )
+    else {
+      return nil
+    }
+
+    guard !Task.isCancelled else { return nil }
+    if var current = states[profile.id] {
+      guard current.pollGeneration == generation,
+        current.profile.matchesConnection(of: profile)
+      else {
+        return nil
+      }
+      return applyOutcome(outcome, to: &current, profileID: profile.id)
+    }
+    if existingState != nil {
+      return nil
+    }
+
+    nextCallbackSequence &+= 1
+    return FleetSnapshotUpdate(
+      sequence: nextCallbackSequence,
+      connectionToken: profile.fleetConnectionToken,
+      snapshot: outcome.snapshot
+    )
+  }
+
   /// Performs a single immediate poll for `profile` and updates cached state if monitored.
   public func pollProfileOnce(
     _ profile: ServerProfile,
     forceSessionFetch: Bool = true
   ) async -> FleetServerSnapshot {
-    let existingState = states[profile.id]
-    let client: TransmissionRPCClient
-    let generation: UInt64
-    let previousSession: SessionConfig?
-    if let existingState, existingState.profile.matchesEndpoint(of: profile),
-      existingState.profile.username == profile.username,
-      existingState.profile.password == profile.password
-    {
-      client = existingState.client
-      generation = existingState.pollGeneration
-      previousSession = existingState.lastSessionConfig
-    } else {
-      client = TransmissionRPCClient(profile: profile, transport: transport)
-      generation = (existingState?.pollGeneration ?? 0) &+ 1
-      previousSession = nil
+    if let update = await pollProfileUpdateOnce(profile, forceSessionFetch: forceSessionFetch) {
+      return update.snapshot
     }
+    return states[profile.id]?.snapshot
+      ?? FleetServerSnapshot.connecting(for: profile, isSelected: false)
+  }
 
-    let outcome = await Self.executePoll(
-      profile: profile,
-      client: client,
-      timeout: requestTimeout,
-      fetchSession: forceSessionFetch || previousSession == nil,
-      previousSession: previousSession
-    )
+  /// Concurrently polls all opt-in non-selected profiles once and returns sequenced updates.
+  public func pollAllMonitoredUpdatesOnce(
+    profiles: [ServerProfile],
+    selectedProfileID: UUID,
+    forceSessionFetch: Bool = true
+  ) async -> [UUID: FleetSnapshotUpdate] {
+    let targets = profiles.filter { $0.id != selectedProfileID && $0.fleetMonitoringEnabled }
+    guard !targets.isEmpty else { return [:] }
 
-    if !Task.isCancelled, var current = states[profile.id], current.pollGeneration == generation {
-      applyOutcome(outcome, to: &current, profileID: profile.id)
+    var results: [UUID: FleetSnapshotUpdate] = [:]
+    await withTaskGroup(of: (UUID, FleetSnapshotUpdate?).self) { group in
+      for profile in targets {
+        group.addTask {
+          let update = await self.pollProfileUpdateOnce(
+            profile,
+            forceSessionFetch: forceSessionFetch
+          )
+          return (profile.id, update)
+        }
+      }
+      for await (id, update) in group {
+        if let update {
+          results[id] = update
+        }
+      }
     }
-    return outcome.snapshot
+    return results
   }
 
   /// Concurrently polls all opt-in non-selected profiles once and returns updated snapshots.
@@ -218,37 +310,44 @@ public actor FleetMonitor {
     selectedProfileID: UUID,
     forceSessionFetch: Bool = true
   ) async -> [UUID: FleetServerSnapshot] {
-    let targets = profiles.filter { $0.id != selectedProfileID && $0.fleetMonitoringEnabled }
-    guard !targets.isEmpty else { return [:] }
-
-    var results: [UUID: FleetServerSnapshot] = [:]
-    await withTaskGroup(of: (UUID, FleetServerSnapshot).self) { group in
-      for profile in targets {
-        group.addTask {
-          let snapshot = await self.pollProfileOnce(
-            profile,
-            forceSessionFetch: forceSessionFetch
-          )
-          return (profile.id, snapshot)
-        }
-      }
-      for await (id, snapshot) in group {
-        results[id] = snapshot
-      }
-    }
-    return results
+    let updates = await pollAllMonitoredUpdatesOnce(
+      profiles: profiles,
+      selectedProfileID: selectedProfileID,
+      forceSessionFetch: forceSessionFetch
+    )
+    return updates.mapValues(\.snapshot)
   }
 
-  /// Enforces PT Safe Mode (`dht-enabled: false`, `pex-enabled: false`, `lpd-enabled: false`)
-  /// on `profile` and refreshes its cached session config.
+  /// Enforces PT Safe Mode on `profile` and refreshes its cached session config.
   public func enforcePTSafeMode(for profile: ServerProfile) async throws -> SessionConfig {
-    let client =
-      states[profile.id]?.client
-      ?? TransmissionRPCClient(profile: profile, transport: transport)
+    let existingState = states[profile.id]
+    let client: any TorrentBackend
+    let expectedGeneration: UInt64?
+    if let existingState, existingState.profile.matchesConnection(of: profile) {
+      client = existingState.client
+      expectedGeneration = existingState.pollGeneration
+    } else {
+      client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+      expectedGeneration = nil
+    }
+
     try await client.enforcePTSafeMode()
+    try Task.checkCancellation()
+    try verifyEnforcementState(
+      profile: profile,
+      expectedGeneration: expectedGeneration
+    )
+
     let updatedConfig = try await client.getSession(timeout: requestTimeout)
+    try Task.checkCancellation()
+    try verifyEnforcementState(
+      profile: profile,
+      expectedGeneration: expectedGeneration
+    )
+
     if var state = states[profile.id] {
       state.lastSessionConfig = updatedConfig
+      state.needsSessionRefresh = false
       let previous = state.snapshot
       let updatedHealth = FleetServerSnapshot.deriveHealth(
         isMonitoringEnabled: true,
@@ -257,7 +356,7 @@ public actor FleetMonitor {
         errorTorrentCount: previous.errorTorrentCount,
         lastErrorMessage: previous.lastErrorMessage
       )
-      let updatedSnapshot = FleetServerSnapshot(
+      state.snapshot = FleetServerSnapshot(
         id: previous.id,
         profileName: state.profile.name,
         displayAddress: state.profile.displayAddress,
@@ -276,9 +375,8 @@ public actor FleetMonitor {
         lastUpdatedAt: Date(),
         torrentSummaries: previous.torrentSummaries
       )
-      state.snapshot = updatedSnapshot
+      _ = emitUpdate(for: &state)
       states[profile.id] = state
-      onSnapshotUpdated?(updatedSnapshot)
     }
     return updatedConfig
   }
@@ -286,6 +384,11 @@ public actor FleetMonitor {
   /// Returns the current cached snapshots keyed by server profile ID.
   public func cachedSnapshots() -> [UUID: FleetServerSnapshot] {
     states.mapValues(\.snapshot)
+  }
+
+  /// Returns the current cached sequenced snapshot updates keyed by server profile ID.
+  public func cachedSnapshotUpdates() -> [UUID: FleetSnapshotUpdate] {
+    states.mapValues(\.lastUpdate)
   }
 
   /// Stops all background polling tasks and clears cached state.
@@ -310,6 +413,24 @@ public actor FleetMonitor {
     }
   }
 
+  private func verifyEnforcementState(
+    profile: ServerProfile,
+    expectedGeneration: UInt64?
+  ) throws {
+    if let expectedGeneration {
+      guard let current = states[profile.id],
+        current.pollGeneration == expectedGeneration,
+        current.profile.matchesConnection(of: profile)
+      else {
+        throw TransmissionRPCError.profileChanged
+      }
+    } else if let current = states[profile.id],
+      !current.profile.matchesConnection(of: profile)
+    {
+      throw TransmissionRPCError.profileChanged
+    }
+  }
+
   private func runPollingLoop(for profileID: UUID) async {
     while !Task.isCancelled {
       guard let state = states[profileID], isRunning, !isPausedInBackground else {
@@ -318,23 +439,33 @@ public actor FleetMonitor {
       let generation = state.pollGeneration
       let profile = state.profile
       let client = state.client
-      let shouldFetchSession = state.lastSessionConfig == nil || (state.tickCount % 4 == 0)
+      let shouldFetchSession =
+        state.needsSessionRefresh
+        || state.lastSessionConfig == nil
+        || (state.tickCount % 4 == 0)
       let previousSession = state.lastSessionConfig
 
-      let outcome = await Self.executePoll(
-        profile: profile,
-        client: client,
-        timeout: requestTimeout,
-        fetchSession: shouldFetchSession,
-        previousSession: previousSession
-      )
-
-      guard !Task.isCancelled else { return }
-      guard var latest = states[profileID], latest.pollGeneration == generation else {
+      guard
+        let outcome = await Self.executePoll(
+          profile: profile,
+          client: client,
+          timeout: requestTimeout,
+          fetchSession: shouldFetchSession,
+          previousSession: previousSession
+        )
+      else {
         return
       }
 
-      applyOutcome(outcome, to: &latest, profileID: profileID)
+      guard !Task.isCancelled else { return }
+      guard var latest = states[profileID],
+        latest.pollGeneration == generation,
+        latest.profile.matchesConnection(of: profile)
+      else {
+        return
+      }
+
+      _ = applyOutcome(outcome, to: &latest, profileID: profileID)
 
       let delay: TimeInterval
       if latest.consecutiveFailures > 0 {
@@ -351,45 +482,96 @@ public actor FleetMonitor {
     }
   }
 
+  @discardableResult
+  private func emitUpdate(for state: inout ProfileState) -> FleetSnapshotUpdate {
+    nextCallbackSequence &+= 1
+    state.lastSequence = nextCallbackSequence
+    let update = state.lastUpdate
+    onSnapshotUpdated?(state.snapshot)
+    onSnapshotUpdate?(update)
+    return update
+  }
+
+  @discardableResult
   private func applyOutcome(
     _ outcome: PollOutcome,
     to state: inout ProfileState,
     profileID: UUID
-  ) {
+  ) -> FleetSnapshotUpdate {
     if outcome.succeeded {
       state.consecutiveFailures = 0
       state.tickCount &+= 1
-      if let sessionConfig = outcome.sessionConfig {
-        state.lastSessionConfig = sessionConfig
-      }
+      state.lastSessionConfig = outcome.sessionConfig
+      state.needsSessionRefresh = outcome.needsSessionRefresh
     } else {
       state.consecutiveFailures += 1
+      state.lastSessionConfig = nil
+      state.needsSessionRefresh = true
     }
     state.snapshot = outcome.snapshot
+    let update = emitUpdate(for: &state)
     states[profileID] = state
-    onSnapshotUpdated?(outcome.snapshot)
+    return update
   }
 
   private static func executePoll(
     profile: ServerProfile,
-    client: TransmissionRPCClient,
+    client: any TorrentBackend,
     timeout: TimeInterval,
     fetchSession: Bool,
     previousSession: SessionConfig?
-  ) async -> PollOutcome {
+  ) async -> PollOutcome? {
+    if Task.isCancelled {
+      return nil
+    }
     do {
-      async let statsTask = client.getSessionStats(timeout: timeout)
-      async let summariesTask = client.getFleetTorrentSummaries(timeout: timeout)
-      async let sessionTask: SessionConfig? =
-        fetchSession ? (try? await client.getSession(timeout: timeout)) : nil
+      async let telemetryTask = client.getFleetTelemetry(timeout: timeout)
+      async let sessionOutcomeTask = fetchSessionOutcome(
+        client: client,
+        timeout: timeout,
+        fetchSession: fetchSession
+      )
 
-      let stats = try await statsTask
-      let summaries = try await summariesTask
-      let resolvedSession = (await sessionTask) ?? previousSession
+      let telemetry = try await telemetryTask
+      let sessionOutcome = await sessionOutcomeTask
+      if Task.isCancelled || sessionOutcome == .cancelled {
+        return nil
+      }
 
+      let resolvedSession: SessionConfig?
+      let isPTSafe: Bool?
+      let unsafeProtocols: [String]
+      let needsSessionRefresh: Bool
+
+      switch sessionOutcome {
+      case .skipped:
+        resolvedSession = previousSession
+        isPTSafe = previousSession?.isPTSafe
+        unsafeProtocols = previousSession?.unsafeProtocols ?? []
+        needsSessionRefresh = previousSession == nil
+      case .fetched(let config):
+        resolvedSession = config
+        isPTSafe = config.isPTSafe
+        unsafeProtocols = config.unsafeProtocols
+        needsSessionRefresh = false
+      case .failed:
+        if let previousSession, previousSession.isPTSafe == false {
+          resolvedSession = previousSession
+          isPTSafe = false
+          unsafeProtocols = previousSession.unsafeProtocols
+        } else {
+          resolvedSession = nil
+          isPTSafe = nil
+          unsafeProtocols = []
+        }
+        needsSessionRefresh = true
+      case .cancelled:
+        return nil
+      }
+
+      let stats = telemetry.stats
+      let summaries = telemetry.summaries
       let errorCount = summaries.filter(\.hasError).count
-      let isPTSafe = resolvedSession?.isPTSafe
-      let unsafeProtocols = resolvedSession?.unsafeProtocols ?? []
       let health = FleetServerSnapshot.deriveHealth(
         isMonitoringEnabled: true,
         isConnected: true,
@@ -416,8 +598,16 @@ public actor FleetMonitor {
         lastUpdatedAt: Date(),
         torrentSummaries: summaries
       )
-      return PollOutcome(snapshot: snapshot, sessionConfig: resolvedSession, succeeded: true)
+      return PollOutcome(
+        snapshot: snapshot,
+        sessionConfig: resolvedSession,
+        needsSessionRefresh: needsSessionRefresh,
+        succeeded: true
+      )
     } catch {
+      if isCancellationError(error) {
+        return nil
+      }
       let redactedError = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       let health = FleetServerSnapshot.deriveHealth(
         isMonitoringEnabled: true,
@@ -445,7 +635,46 @@ public actor FleetMonitor {
         lastUpdatedAt: Date(),
         torrentSummaries: []
       )
-      return PollOutcome(snapshot: snapshot, sessionConfig: nil, succeeded: false)
+      return PollOutcome(
+        snapshot: snapshot,
+        sessionConfig: nil,
+        needsSessionRefresh: true,
+        succeeded: false
+      )
     }
+  }
+
+  private static func fetchSessionOutcome(
+    client: any TorrentBackend,
+    timeout: TimeInterval,
+    fetchSession: Bool
+  ) async -> SessionFetchOutcome {
+    guard fetchSession else { return .skipped }
+    do {
+      let config = try await client.getSession(timeout: timeout)
+      return .fetched(config)
+    } catch {
+      if isCancellationError(error) {
+        return .cancelled
+      }
+      return .failed
+    }
+  }
+
+  private static func isCancellationError(_ error: Error) -> Bool {
+    if Task.isCancelled || error is CancellationError {
+      return true
+    }
+    if let urlError = error as? URLError, urlError.code == .cancelled {
+      return true
+    }
+    let nsError = error as NSError
+    if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+      return true
+    }
+    if case TransmissionRPCError.profileChanged = error {
+      return true
+    }
+    return false
   }
 }

@@ -673,6 +673,7 @@ final class AppState {
   var sidebarFilter: SidebarFilter = .status(.all) {
     didSet {
       if sidebarFilter != oldValue {
+        pendingJumpTarget = nil
         isFleetOverviewActive = false
         invalidateFilteredTorrentsCache()
         updateFrozenSortOrder(forceRecompute: true)
@@ -686,6 +687,7 @@ final class AppState {
   var isRefreshingFleet: Bool = false
   var backgroundFleetSnapshots: [UUID: FleetServerSnapshot] = [:]
   var pendingJumpTarget: PendingFleetJumpTarget?
+  @ObservationIgnored private var lastAppliedFleetSequenceByProfileID: [UUID: UInt64] = [:]
   @ObservationIgnored private var lastSuccessfulRefreshAt: Date?
   var selectedFilter: TorrentFilter {
     get {
@@ -699,6 +701,7 @@ final class AppState {
   var searchQuery: String = "" {
     didSet {
       if searchQuery != oldValue {
+        pendingJumpTarget = nil
         invalidateFilteredTorrentsCache()
         updateFrozenSortOrder(forceRecompute: true)
         clearKeyboardScrollTargetIfHidden()
@@ -3016,6 +3019,29 @@ final class AppState {
     return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
   }
 
+  private static func isCancellationOrProfileChange(_ error: Error) -> Bool {
+    if isCancellationError(error) {
+      return true
+    }
+    if case TransmissionRPCError.profileChanged = error {
+      return true
+    }
+    return false
+  }
+
+  private static func connectionOrCredentialsChanged(
+    from previous: ServerProfile?,
+    to updated: ServerProfile
+  ) -> Bool {
+    guard let previous else { return true }
+    return !previous.matchesConnection(of: updated)
+      || previous.rpcURL != updated.rpcURL
+      || previous.host != updated.host
+      || previous.port != updated.port
+      || previous.rpcPath != updated.rpcPath
+      || previous.useHTTPS != updated.useHTTPS
+  }
+
   func refresh(
     forceSessionFetch: Bool = false,
     forceFullSync: Bool = false,
@@ -3669,6 +3695,7 @@ final class AppState {
         return
       }
       guard epoch == connectionEpoch, refreshGen == refreshGeneration else { return }
+      pendingJumpTarget = nil
       hasCompletedFullTorrentSync = false
       deltaTicksSinceFullSync = 0
       lastSuccessfulSyncAt = nil
@@ -3985,10 +4012,14 @@ final class AppState {
       return true
     } catch {
       guard epoch == connectionEpoch else { return false }
+      if Self.isCancellationOrProfileChange(error) {
+        return false
+      }
       recordRPCError(error)
       if announceIfChanged {
+        let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
         showNotice(
-          L10n.format("Could not enforce PT Safe Mode: %@", error.localizedDescription),
+          L10n.format("Could not enforce PT Safe Mode: %@", redacted),
           style: .error
         )
       }
@@ -4044,9 +4075,13 @@ final class AppState {
       }
     } catch {
       guard epoch == connectionEpoch else { return }
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       showNotice(
-        L10n.format("Failed to update daemon settings: %@", error.localizedDescription),
+        L10n.format("Failed to update daemon settings: %@", redacted),
         style: .error
       )
     }
@@ -4138,6 +4173,9 @@ final class AppState {
       guard !Task.isCancelled, epoch == connectionEpoch, generation == portTestGeneration else {
         return
       }
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       let rawMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       let message = SensitiveTextRedactor.redactSensitiveText(rawMessage)
       recordRPCError(error)
@@ -4179,6 +4217,7 @@ final class AppState {
     profileSwitchTask = nil
     profileMetadataSyncTask?.cancel()
     profileMetadataSyncTask = nil
+    pendingJumpTarget = nil
     clearInFlightActionsAndOverlays()
     pollTickCount = 0
     hasCompletedFullTorrentSync = false
@@ -4317,17 +4356,11 @@ final class AppState {
       }
     }
 
+    let endpointOrCredentialsChanged = Self.connectionOrCredentialsChanged(
+      from: previousProfile,
+      to: updated
+    )
     if updated.id == selectedProfileID {
-      let endpointOrCredentialsChanged =
-        previousProfile == nil
-        || previousProfile?.engine != updated.engine
-        || previousProfile?.rpcURL != updated.rpcURL
-        || previousProfile?.host != updated.host
-        || previousProfile?.port != updated.port
-        || previousProfile?.rpcPath != updated.rpcPath
-        || previousProfile?.useHTTPS != updated.useHTTPS
-        || previousProfile?.username != updated.username
-        || previousProfile?.password != updated.password
       if endpointOrCredentialsChanged {
         let epoch = resetActiveServerState(clearTorrentsAndUI: true)
         scheduleProfileSynchronization(
@@ -4350,7 +4383,9 @@ final class AppState {
         }
       }
     }
-    if !updated.fleetMonitoringEnabled || updated.id == selectedProfileID {
+    if !updated.fleetMonitoringEnabled || updated.id == selectedProfileID
+      || endpointOrCredentialsChanged
+    {
       backgroundFleetSnapshots.removeValue(forKey: updated.id)
     }
     reconcileFleetMonitor()
@@ -4404,6 +4439,8 @@ final class AppState {
             _ = await self.syncClientProfileIfNeeded(for: epoch)
           }
         }
+      } else if profileID != selectedProfileID && hadPassword {
+        backgroundFleetSnapshots.removeValue(forKey: profileID)
       }
       reconcileFleetMonitor()
     }
@@ -4433,6 +4470,10 @@ final class AppState {
     deleteCredentialFromStore(for: id)
     transferHistoryStore.removeHistory(for: id)
     backgroundFleetSnapshots.removeValue(forKey: id)
+    lastAppliedFleetSequenceByProfileID.removeValue(forKey: id)
+    if pendingJumpTarget?.profileID == id {
+      pendingJumpTarget = nil
+    }
     profiles.removeAll { $0.id == id }
     if selectedProfileID == id, let first = profiles.first {
       selectProfile(first.id)
@@ -4596,16 +4637,24 @@ final class AppState {
 
     let testResult = await testConnection(for: selectedProfile)
     guard epoch == connectionEpoch else { return false }
-    if case .success(var currentConfig) = testResult {
+    switch testResult {
+    case .success(var currentConfig):
       sessionConfigGeneration += 1
       let mutationGen = sessionConfigGeneration
+      var ptSafeEnforcementFailed = false
       if ptSafeMode && !currentConfig.isPTSafe {
         do {
           try await client.enforcePTSafeMode()
         } catch {
           guard epoch == connectionEpoch else { return false }
+          if Self.isCancellationOrProfileChange(error) {
+            return false
+          }
+          ptSafeEnforcementFailed = true
+          recordRPCError(error)
+          let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
           showNotice(
-            L10n.format("Failed to enforce PT Safe Mode: %@", error.localizedDescription),
+            L10n.format("Failed to enforce PT Safe Mode: %@", redacted),
             style: .error
           )
         }
@@ -4616,8 +4665,13 @@ final class AppState {
           try await client.setSession(SessionUpdate(downloadDir: trimmedDir))
         } catch {
           guard epoch == connectionEpoch else { return false }
+          if Self.isCancellationOrProfileChange(error) {
+            return false
+          }
+          recordRPCError(error)
+          let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
           showNotice(
-            L10n.format("Could not update default save folder: %@", error.localizedDescription),
+            L10n.format("Could not update default save folder: %@", redacted),
             style: .error
           )
         }
@@ -4626,14 +4680,53 @@ final class AppState {
       do {
         currentConfig = try await client.getSession()
       } catch {
-        let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+        if Self.isCancellationOrProfileChange(error) {
+          return false
+        }
+        let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
         Self.logger.warning(
-          "Could not refresh session after onboarding: \(errorDesc, privacy: .public)"
+          "Could not refresh session after onboarding: \(redacted, privacy: .public)"
         )
       }
       guard epoch == connectionEpoch else { return false }
       if mutationGen == sessionConfigGeneration {
         sessionConfig = currentConfig
+      }
+      if ptSafeMode && !currentConfig.isPTSafe && !ptSafeEnforcementFailed {
+        showNotice(
+          L10n.format(
+            "Daemon still reports %@ enabled",
+            currentConfig.unsafeProtocols.joined(separator: ", ")
+          ),
+          style: .warning
+        )
+      }
+    case .failure(let error):
+      if Self.isCancellationOrProfileChange(error) {
+        return false
+      }
+      recordRPCError(error)
+      let rawDetail = error.errorDescription ?? error.localizedDescription
+      let redacted = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      Self.logger.warning(
+        "Onboarding connection check failed: \(redacted, privacy: .public)"
+      )
+      if ptSafeMode {
+        showNotice(
+          L10n.format(
+            "Could not reach daemon (%@). PT Safe Mode will be enforced on first connect.",
+            redacted
+          ),
+          style: .warning
+        )
+      } else {
+        showNotice(
+          L10n.format(
+            "Could not reach daemon (%@). Settings saved locally.",
+            redacted
+          ),
+          style: .warning
+        )
       }
     }
 
@@ -4765,8 +4858,12 @@ final class AppState {
       guard epoch == connectionEpoch else { return }
       clearStartStopOptimisticState(for: ids, keys: keys)
       rollbackStatusFields(from: snapshotsByID)
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
-      showNotice(L10n.format("Action failed: %@", error.localizedDescription), style: .error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(L10n.format("Action failed: %@", redacted), style: .error)
     }
   }
 
@@ -4859,8 +4956,12 @@ final class AppState {
       guard epoch == connectionEpoch else { return }
       clearStartStopOptimisticState(for: ids, keys: keys)
       rollbackStatusFields(from: snapshotsByID)
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
-      showNotice(L10n.format("Action failed: %@", error.localizedDescription), style: .error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(L10n.format("Action failed: %@", redacted), style: .error)
     }
   }
 
@@ -4912,8 +5013,12 @@ final class AppState {
       guard epoch == connectionEpoch else { return }
       clearStartStopOptimisticState(for: ids, keys: keys)
       rollbackStatusFields(from: snapshotsByID)
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
-      showNotice(L10n.format("Failed to resume all: %@", error.localizedDescription), style: .error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(L10n.format("Failed to resume all: %@", redacted), style: .error)
     }
   }
 
@@ -4983,8 +5088,12 @@ final class AppState {
       guard epoch == connectionEpoch else { return }
       clearStartStopOptimisticState(for: ids, keys: keys)
       rollbackStatusFields(from: snapshotsByID)
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
-      showNotice(L10n.format("Failed to pause all: %@", error.localizedDescription), style: .error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(L10n.format("Failed to pause all: %@", redacted), style: .error)
     }
   }
 
@@ -5056,9 +5165,13 @@ final class AppState {
       guard epoch == connectionEpoch else { return }
       clearStartStopOptimisticState(for: nonProtectedIDs, keys: keys)
       rollbackStatusFields(from: snapshotsByID)
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       showNotice(
-        L10n.format("Failed to pause torrents: %@", error.localizedDescription),
+        L10n.format("Failed to pause torrents: %@", redacted),
         style: .error
       )
     }
@@ -5083,9 +5196,13 @@ final class AppState {
       showNotice(L10n.format("Updated seeding limits for %@", torrent.name), style: .success)
     } catch {
       guard epoch == connectionEpoch else { return }
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       showNotice(
-        L10n.format("Could not update seeding limits: %@", error.localizedDescription),
+        L10n.format("Could not update seeding limits: %@", redacted),
         style: .error
       )
     }
@@ -5181,8 +5298,12 @@ final class AppState {
       return true
     } catch {
       guard epoch == connectionEpoch else { return false }
+      if Self.isCancellationOrProfileChange(error) {
+        return false
+      }
       recordRPCError(error)
-      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
       showNotice(L10n.format("Could not update bandwidth limits: %@", detail), style: .error)
       return false
     }
@@ -5258,6 +5379,9 @@ final class AppState {
       return true
     } catch {
       guard epoch == connectionEpoch else { return false }
+      if Self.isCancellationOrProfileChange(error) {
+        return false
+      }
       recordRPCError(error)
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
@@ -5365,8 +5489,12 @@ final class AppState {
       guard epoch == connectionEpoch else { return }
       clearBandwidthOptimisticState(for: ids, keys: keys)
       rollbackBandwidthFields(from: snapshotsByID)
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
-      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
       showNotice(L10n.format("Could not update torrent bandwidth: %@", detail), style: .error)
     }
   }
@@ -5449,8 +5577,12 @@ final class AppState {
       guard epoch == connectionEpoch else { return }
       clearQueueOptimisticState(for: affectedIDs, keys: keys)
       rollbackQueuePositions(oldPositionsByID)
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
-      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
       showNotice(L10n.format("Could not update queue order: %@", detail), style: .error)
     }
   }
@@ -5479,8 +5611,12 @@ final class AppState {
       await refresh(forceSessionFetch: false)
     } catch {
       guard epoch == connectionEpoch else { return }
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
-      showNotice(L10n.format("Verify failed: %@", error.localizedDescription), style: .error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(L10n.format("Verify failed: %@", redacted), style: .error)
     }
   }
 
@@ -5508,8 +5644,12 @@ final class AppState {
       await refresh(forceSessionFetch: false)
     } catch {
       guard epoch == connectionEpoch else { return }
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
-      showNotice(L10n.format("Reannounce failed: %@", error.localizedDescription), style: .error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(L10n.format("Reannounce failed: %@", redacted), style: .error)
     }
   }
 
@@ -5667,9 +5807,13 @@ final class AppState {
       }
     } catch {
       guard epoch == connectionEpoch else { return }
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       showNotice(
-        L10n.format("Could not update labels: %@", error.localizedDescription),
+        L10n.format("Could not update labels: %@", redacted),
         style: .error
       )
     }
@@ -5765,9 +5909,13 @@ final class AppState {
       await refresh(forceSessionFetch: false)
     } catch {
       guard epoch == connectionEpoch else { return }
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       showNotice(
-        L10n.format("Failed to remove torrent: %@", error.localizedDescription),
+        L10n.format("Failed to remove torrent: %@", redacted),
         style: .error
       )
     }
@@ -5832,9 +5980,13 @@ final class AppState {
         wantedUpdates: previousWantedByIndex,
         priorityUpdates: [:]
       )
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       showNotice(
-        L10n.format("Could not update file selection: %@", error.localizedDescription),
+        L10n.format("Could not update file selection: %@", redacted),
         style: .error
       )
     }
@@ -5904,9 +6056,13 @@ final class AppState {
         wantedUpdates: [:],
         priorityUpdates: previousPriorityByIndex
       )
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       showNotice(
-        L10n.format("Could not update file priority: %@", error.localizedDescription),
+        L10n.format("Could not update file priority: %@", redacted),
         style: .error
       )
     }
@@ -6013,6 +6169,9 @@ final class AppState {
         showNotice(L10n.format("Added %@", displayName), style: .success)
       } catch {
         guard epoch == connectionEpoch else { return }
+        if Self.isCancellationOrProfileChange(error) {
+          return
+        }
         let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
         showNotice(
@@ -6101,6 +6260,9 @@ final class AppState {
         succeededGroups += 1
       } catch {
         guard epoch == connectionEpoch else { return }
+        if Self.isCancellationOrProfileChange(error) {
+          return
+        }
         failedGroups += 1
         if firstError == nil {
           firstError = error
@@ -6110,8 +6272,9 @@ final class AppState {
 
     guard epoch == connectionEpoch else { return }
     if let firstError {
-      let detail =
+      let rawDetail =
         (firstError as? LocalizedError)?.errorDescription ?? firstError.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
       if succeededGroups > 0 {
         showNotice(
           L10n.format(
@@ -6161,6 +6324,9 @@ final class AppState {
         preferTrackerList: supportsTrackerList
       )
     } catch {
+      if Self.isCancellationOrProfileChange(error) {
+        throw error
+      }
       if epoch == connectionEpoch {
         recordRPCError(error)
         let redacted = redactedTrackerError(error)
@@ -6225,6 +6391,9 @@ final class AppState {
         preferTrackerList: supportsTrackerList
       )
     } catch {
+      if Self.isCancellationOrProfileChange(error) {
+        throw error
+      }
       if epoch == connectionEpoch {
         recordRPCError(error)
         let redacted = redactedTrackerError(error)
@@ -6289,6 +6458,9 @@ final class AppState {
       await refresh(forceSessionFetch: false)
     } catch {
       guard epoch == connectionEpoch else { return }
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
       recordRPCError(error)
       let redacted = redactedTrackerError(error)
       let detail = (redacted as? LocalizedError)?.errorDescription ?? redacted.localizedDescription
@@ -6354,6 +6526,9 @@ final class AppState {
         updatedTrackerCount += plan.replacements.count
       } catch {
         guard epoch == connectionEpoch else { return false }
+        if Self.isCancellationOrProfileChange(error) {
+          return false
+        }
         recordFailure(error, torrentCount: 1)
       }
       return true
@@ -9573,17 +9748,17 @@ final class AppState {
     defer { isRefreshingFleet = false }
 
     await refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
-    let updated = await fleetMonitor.pollAllMonitoredOnce(
+    guard !Task.isCancelled else { return }
+    await fleetControlTask?.value
+    guard !Task.isCancelled else { return }
+    let updated = await fleetMonitor.pollAllMonitoredUpdatesOnce(
       profiles: profiles,
       selectedProfileID: selectedProfileID,
       forceSessionFetch: true
     )
-    for (id, snapshot) in updated {
-      if profiles.contains(where: {
-        $0.id == id && $0.id != selectedProfileID && $0.fleetMonitoringEnabled
-      }) {
-        backgroundFleetSnapshots[id] = snapshot
-      }
+    guard !Task.isCancelled else { return }
+    for update in updated.values {
+      applyBackgroundFleetSnapshotUpdate(update)
     }
   }
 
@@ -9593,30 +9768,59 @@ final class AppState {
       return
     }
     guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
+    let targetToken = profile.fleetConnectionToken
     do {
-      _ = try await fleetMonitor.enforcePTSafeMode(for: profile)
-      let cached = await fleetMonitor.cachedSnapshots()
-      if let updatedSnapshot = cached[profileID] {
-        applyBackgroundFleetSnapshot(updatedSnapshot)
+      let updatedConfig = try await fleetMonitor.enforcePTSafeMode(for: profile)
+      guard !Task.isCancelled,
+        let currentProfile = profiles.first(where: { $0.id == profileID }),
+        currentProfile.fleetConnectionToken == targetToken
+      else {
+        return
       }
-      showNotice(
-        L10n.format("PT Safe Mode locked on %@.", profile.name),
-        style: .success
-      )
+      let cached = await fleetMonitor.cachedSnapshotUpdates()
+      if let update = cached[profileID] {
+        applyBackgroundFleetSnapshotUpdate(update)
+      }
+      if updatedConfig.isPTSafe {
+        showNotice(
+          L10n.format("PT Safe Mode locked on %@.", currentProfile.name),
+          style: .success
+        )
+      } else {
+        showNotice(
+          L10n.format(
+            "Warning: %@ still reports %@ enabled.",
+            currentProfile.name,
+            updatedConfig.unsafeProtocols.joined(separator: ", ")
+          ),
+          style: .warning
+        )
+      }
     } catch {
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
+      guard !Task.isCancelled,
+        let currentProfile = profiles.first(where: { $0.id == profileID }),
+        currentProfile.fleetConnectionToken == targetToken
+      else {
+        return
+      }
       let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       showNotice(
-        L10n.format("Failed to lock PT Safe Mode on %@: %@", profile.name, redacted),
+        L10n.format("Failed to lock PT Safe Mode on %@: %@", currentProfile.name, redacted),
         style: .error
       )
     }
   }
 
   func openFleetOverview() {
+    pendingJumpTarget = nil
     isFleetOverviewActive = true
   }
 
   func openServerErrors(for profileID: UUID) {
+    pendingJumpTarget = nil
     isFleetOverviewActive = false
     if profileID != selectedProfileID {
       selectProfile(profileID)
@@ -9706,9 +9910,9 @@ final class AppState {
     }
     enqueueFleetControl { [weak self] monitor in
       if shouldConfigureCallback {
-        await monitor.setOnSnapshotUpdated { [weak self] snapshot in
+        await monitor.setOnSnapshotUpdate { [weak self] update in
           Task { @MainActor [weak self] in
-            self?.applyBackgroundFleetSnapshot(snapshot)
+            self?.applyBackgroundFleetSnapshotUpdate(update)
           }
         }
       }
@@ -9721,14 +9925,23 @@ final class AppState {
     }
   }
 
-  private func applyBackgroundFleetSnapshot(_ snapshot: FleetServerSnapshot) {
-    guard snapshot.id != selectedProfileID,
-      let profile = profiles.first(where: { $0.id == snapshot.id }),
+  private func applyBackgroundFleetSnapshotUpdate(_ update: FleetSnapshotUpdate) {
+    let profileID = update.snapshot.id
+    guard profileID != selectedProfileID,
+      let profile = profiles.first(where: { $0.id == profileID }),
       profile.fleetMonitoringEnabled
     else {
-      backgroundFleetSnapshots.removeValue(forKey: snapshot.id)
+      backgroundFleetSnapshots.removeValue(forKey: profileID)
       return
     }
-    backgroundFleetSnapshots[snapshot.id] = snapshot
+    guard update.connectionToken == profile.fleetConnectionToken else {
+      return
+    }
+    let lastApplied = lastAppliedFleetSequenceByProfileID[profileID] ?? 0
+    guard update.sequence > lastApplied else {
+      return
+    }
+    lastAppliedFleetSequenceByProfileID[profileID] = update.sequence
+    backgroundFleetSnapshots[profileID] = update.snapshot
   }
 }

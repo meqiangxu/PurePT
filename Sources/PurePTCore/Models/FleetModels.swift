@@ -286,6 +286,37 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
   }
 }
 
+/// Combined stats and compact torrent summaries fetched in a single fleet poll.
+public struct FleetPollTelemetry: Equatable, Sendable {
+  /// Global daemon transfer statistics.
+  public let stats: SessionStats
+  /// Compact torrent summaries for cross-server search and error counts.
+  public let summaries: [FleetTorrentSummary]
+
+  /// Creates a `FleetPollTelemetry`.
+  public init(stats: SessionStats, summaries: [FleetTorrentSummary]) {
+    self.stats = stats
+    self.summaries = summaries
+  }
+}
+
+/// Monotonically sequenced and endpoint-tagged fleet snapshot update emitted by `FleetMonitor`.
+public struct FleetSnapshotUpdate: Equatable, Sendable {
+  /// Strictly increasing sequence number assigned by `FleetMonitor`.
+  public let sequence: UInt64
+  /// Deterministic connection token (`ServerProfile.fleetConnectionToken`) for this snapshot.
+  public let connectionToken: String
+  /// Updated server telemetry snapshot.
+  public let snapshot: FleetServerSnapshot
+
+  /// Creates a `FleetSnapshotUpdate`.
+  public init(sequence: UInt64, connectionToken: String, snapshot: FleetServerSnapshot) {
+    self.sequence = sequence
+    self.connectionToken = connectionToken
+    self.snapshot = snapshot
+  }
+}
+
 /// Saturating aggregate telemetry across all servers in the fleet.
 public struct FleetAggregateSummary: Equatable, Sendable {
   /// Combined download speed across connected servers in bytes per second.

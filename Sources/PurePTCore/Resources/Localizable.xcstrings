@@ -39837,6 +39837,75 @@
         }
       }
     },
+    "Could not reach daemon (%@). PT Safe Mode will be enforced on first connect." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not reach daemon (%@). PT Safe Mode will be enforced on first connect."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo conectar con el daemon (%@). El Modo Seguro PT se aplicará en la primera conexión."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接到守护进程（%@）。将在首次连接时强制启用 PT 安全模式。"
+          }
+        }
+      }
+    },
+    "Could not reach daemon (%@). Settings saved locally." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not reach daemon (%@). Settings saved locally."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo conectar con el daemon (%@). Ajustes guardados localmente."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接到守护进程（%@）。设置已保存在本地。"
+          }
+        }
+      }
+    },
+    "Warning: %@ still reports %@ enabled." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warning: %@ still reports %@ enabled."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advertencia: %@ aún informa que %@ está habilitado."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "警告：%@ 仍报告已启用 %@。"
+          }
+        }
+      }
+    },
     "qBittorrent does not support replacing trackerList directly." : {
       "extractionState" : "manual",
       "localizations" : {
