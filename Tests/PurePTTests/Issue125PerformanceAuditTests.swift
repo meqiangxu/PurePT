@@ -255,13 +255,19 @@ private final class RecordingPushHTTPTransport: PushHTTPTransport, @unchecked Se
       try await Task.sleep(nanoseconds: delayNanoseconds)
     }
     lock.withLock { requests.append(request) }
-    let url = request.url ?? URL(string: "https://push.example.invalid")!
-    let response = HTTPURLResponse(
-      url: url,
-      statusCode: 200,
-      httpVersion: "HTTP/1.1",
-      headerFields: nil
-    )!
+    guard let url = request.url ?? URL(string: "https://push.example.invalid") else {
+      throw URLError(.badURL)
+    }
+    guard
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: 200,
+        httpVersion: "HTTP/1.1",
+        headerFields: nil
+      )
+    else {
+      throw URLError(.badServerResponse)
+    }
     return (Data("ok".utf8), response)
   }
 
@@ -279,17 +285,23 @@ private final class MockRSSHTTPTransport: RSSHTTPTransport, @unchecked Sendable 
   }
 
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-    let url = request.url ?? URL(string: "https://rss.example.invalid")!
+    guard let url = request.url ?? URL(string: "https://rss.example.invalid") else {
+      throw URLError(.badURL)
+    }
     let data = lock.withLock { responses[url.absoluteString] }
     guard let data else {
       throw URLError(.fileDoesNotExist)
     }
-    let response = HTTPURLResponse(
-      url: url,
-      statusCode: 200,
-      httpVersion: "HTTP/1.1",
-      headerFields: nil
-    )!
+    guard
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: 200,
+        httpVersion: "HTTP/1.1",
+        headerFields: nil
+      )
+    else {
+      throw URLError(.badServerResponse)
+    }
     return (data, response)
   }
 }
@@ -298,7 +310,7 @@ private final class MockRSSHTTPTransport: RSSHTTPTransport, @unchecked Sendable 
 struct Issue125PerformanceAuditTests {
   private func makeProfile() -> ServerProfile {
     ServerProfile(
-      id: UUID(uuidString: "00000000-0000-0000-0000-000000000125")!,
+      id: UUID(uuidString: "00000000-0000-0000-0000-000000000125") ?? UUID(),
       name: "PerfServer",
       host: "127.0.0.1",
       port: 9091,
