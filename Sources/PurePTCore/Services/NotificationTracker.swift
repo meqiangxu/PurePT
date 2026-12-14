@@ -212,18 +212,20 @@ public struct NotificationEventTracker: Equatable, Sendable {
       return nil
     }
 
+    let safeProfileName = Self.redactSensitiveText(profileName)
+    let safeAddress = Self.redactSensitiveText(address)
     let sanitizedBody = Self.redactSensitiveText(
       errorMessage.trimmingCharacters(in: .whitespacesAndNewlines)
     )
     let body =
       sanitizedBody.isEmpty
-      ? L10n.format("Lost connection to %@.", address)
+      ? L10n.format("Lost connection to %@.", safeAddress)
       : sanitizedBody
     return AppNotificationPayload(
       identifier: "daemon-disconnected-\(UUID().uuidString)",
       category: .daemonDisconnected,
       title: L10n.string("Daemon Disconnected"),
-      subtitle: "\(profileName) (\(address))",
+      subtitle: "\(safeProfileName) (\(safeAddress))",
       body: body
     )
   }
@@ -323,6 +325,8 @@ public struct NotificationEventTracker: Equatable, Sendable {
         transitionedFromIncomplete = true
       }
       if transitionedFromIncomplete {
+        let safeProfileName = Self.redactSensitiveText(profileName)
+        let safeTorrentName = Self.redactSensitiveText(torrent.name)
         let sizeLabel =
           torrent.effectiveTotalBytes > 0
           ? " (\(Formatters.bytes(torrent.effectiveTotalBytes)))" : ""
@@ -331,8 +335,8 @@ public struct NotificationEventTracker: Equatable, Sendable {
             identifier: "download-completed-\(torrent.id)-\(UUID().uuidString)",
             category: .downloadCompleted,
             title: L10n.string("Download Completed"),
-            subtitle: profileName,
-            body: "\(torrent.name)\(sizeLabel)"
+            subtitle: safeProfileName,
+            body: "\(safeTorrentName)\(sizeLabel)"
           )
         )
       }
@@ -343,14 +347,15 @@ public struct NotificationEventTracker: Equatable, Sendable {
       previous?.hasTrackerError != true,
       let errorMessage = trackerErrorMessage(for: torrent)
     {
-      let subtitle = torrent.primaryTrackerHost ?? profileName
+      let subtitle = Self.redactSensitiveText(torrent.primaryTrackerHost ?? profileName)
+      let safeTorrentName = Self.redactSensitiveText(torrent.name)
       payloads.append(
         AppNotificationPayload(
           identifier: "tracker-error-\(torrent.id)-\(UUID().uuidString)",
           category: .trackerError,
           title: L10n.string("Tracker Error Detected"),
           subtitle: subtitle,
-          body: "\(torrent.name): \(errorMessage)"
+          body: "\(safeTorrentName): \(errorMessage)"
         )
       )
     }

@@ -9,6 +9,10 @@ public enum SensitiveTextRedactor: Sendable {
     "rsskey",
     "dlkey",
     "passhash",
+    "downhash",
+    "session_id",
+    "session-id",
+    "sessionid",
     "api_key",
     "apikey",
     "password",
@@ -35,6 +39,14 @@ public enum SensitiveTextRedactor: Sendable {
     "pid",
     "auth",
     "authkey",
+    "rsskey",
+    "dlkey",
+    "passhash",
+    "downhash",
+    "sid",
+    "session_id",
+    "session-id",
+    "sessionid",
     "token",
     "key",
     "apikey",
@@ -300,7 +312,7 @@ public enum SensitiveTextRedactor: Sendable {
         return "\(name)=REDACTED"
       }
       let lowerName = name.lowercased()
-      if lowerName == "tr" || lowerName == "ws" || lowerName == "as" {
+      if isMagnetURLParamName(lowerName) {
         let decoded = value.removingPercentEncoding ?? value
         let redactedTarget = redactURL(decoded, isKnownTrackerURL: true)
         let wasPercentEncoded = value.contains("%") && decoded != value
@@ -321,6 +333,20 @@ public enum SensitiveTextRedactor: Sendable {
       output += "#" + redactFragment(fragmentPart, isKnownTrackerURL: true)
     }
     return output
+  }
+
+  private static func isMagnetURLParamName(_ lowerName: String) -> Bool {
+    let base: Substring
+    if let dotIndex = lowerName.firstIndex(of: ".") {
+      let suffix = lowerName[lowerName.index(after: dotIndex)...]
+      guard !suffix.isEmpty, suffix.allSatisfy(\.isNumber) else {
+        return false
+      }
+      base = lowerName[..<dotIndex]
+    } else {
+      base = lowerName[...]
+    }
+    return base == "tr" || base == "ws" || base == "as" || base == "xs" || base == "mt"
   }
 
   private static func redactMalformedOrSchemelessURL(

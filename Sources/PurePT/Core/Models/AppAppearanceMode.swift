@@ -98,7 +98,8 @@ extension DiagnosticsInput {
     appearanceMode: AppAppearanceMode,
     torrentViewMode: TorrentViewMode,
     cardDensity: CardDensity,
-    lastErrorCategory: DiagnosticErrorCategory
+    lastErrorCategory: DiagnosticErrorCategory,
+    fleetSummary: DiagnosticsFleetSummary? = nil
   ) {
     let appearanceLabel: String
     switch appearanceMode {
@@ -136,7 +137,8 @@ extension DiagnosticsInput {
       isDaemonPTSafe: isDaemonPTSafe,
       appearanceLabel: appearanceLabel,
       viewModeLabel: viewModeLabel,
-      lastErrorCategory: lastErrorCategory
+      lastErrorCategory: lastErrorCategory,
+      fleetSummary: fleetSummary
     )
   }
 }
