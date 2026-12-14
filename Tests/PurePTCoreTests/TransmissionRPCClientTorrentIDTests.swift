@@ -283,4 +283,205 @@ struct TransmissionRPCClientTorrentIDTests {
     }
     #expect(transport.calls.count == 1)
   }
+
+  @Test("Late 200 OK after updateProfile throws profileChanged and does not poison new ID maps")
+  func testLate200AfterProfileSwitchDoesNotPoisonIDMaps() async throws {
+    let hashA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let hashB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let serverA = ServerProfile(name: "Server A", host: "127.0.0.1", port: 9091)
+    let serverB = ServerProfile(name: "Server B", host: "127.0.0.2", port: 9091)
+
+    let responseBox = LockedBox(
+      Data(
+        """
+        {
+          "result": "success",
+          "arguments": {
+            "torrents": [{
+              "id": 42,
+              "hashString": "\(hashA)",
+              "name": "Server A Torrent",
+              "status": 6,
+              "percentDone": 1.0,
+              "totalSize": 1024,
+              "leftUntilDone": 0,
+              "rateDownload": 0,
+              "rateUpload": 0,
+              "uploadRatio": 1.0,
+              "uploadedEver": 1024,
+              "downloadedEver": 1024,
+              "eta": -1,
+              "error": 0,
+              "errorString": "",
+              "downloadDir": "/data",
+              "addedDate": 1700000000
+            }]
+          }
+        }
+        """.utf8
+      )
+    )
+    let gate = AsyncGate()
+
+    let transport = AsyncDelayedRPCTransport { _ in
+      await gate.enterAndWait()
+      return (responseBox.value, makeHTTPResponse())
+    }
+    let client = TransmissionRPCClient(profile: serverA, transport: transport)
+
+    let deltaTask = Task {
+      try await client.getTorrentDelta(target: .all)
+    }
+    await gate.waitUntilEntered()
+    await client.updateProfile(serverB)
+    await gate.open()
+
+    do {
+      _ = try await deltaTask.value
+      Issue.record("Expected profileChanged error for late 200 OK in getTorrentDelta")
+    } catch TransmissionRPCError.profileChanged {
+      // Expected.
+    }
+
+    #expect(await client.cachedTorrentID(for: 42) == nil)
+    #expect(await client.cachedTransmissionID(for: TorrentID(hashA)) == nil)
+
+    // Also verify getTorrentFileLists & addTorrent reject late 200 OK after profile switch.
+    await gate.reset()
+    responseBox.set(
+      Data(
+        """
+        {
+          "result": "success",
+          "arguments": {
+            "torrents": [{
+              "id": 77,
+              "hashString": "\(hashA)",
+              "files": [{"name": "a.bin", "length": 100, "bytesCompleted": 100}]
+            }]
+          }
+        }
+        """.utf8
+      )
+    )
+    let filesTask = Task {
+      try await client.getTorrentFileLists(ids: [TorrentID(hashB)])
+    }
+    await gate.waitUntilEntered()
+    await client.updateProfile(serverA)
+    await gate.open()
+
+    do {
+      _ = try await filesTask.value
+      Issue.record("Expected profileChanged error for late 200 OK in getTorrentFileLists")
+    } catch TransmissionRPCError.profileChanged {
+      // Expected.
+    }
+    #expect(await client.cachedTorrentID(for: 77) == nil)
+
+    await gate.reset()
+    responseBox.set(
+      Data(
+        """
+        {
+          "result": "success",
+          "arguments": {
+            "torrent-added": {
+              "id": 99,
+              "name": "Added",
+              "hashString": "\(hashA)"
+            }
+          }
+        }
+        """.utf8
+      )
+    )
+    let addTask = Task {
+      try await client.addTorrent(filenameOrMagnet: "magnet:?xt=urn:btih:\(hashA)")
+    }
+    await gate.waitUntilEntered()
+    await client.updateProfile(serverB)
+    await gate.open()
+
+    do {
+      _ = try await addTask.value
+      Issue.record("Expected profileChanged error for late 200 OK in addTorrent")
+    } catch TransmissionRPCError.profileChanged {
+      // Expected.
+    }
+    #expect(await client.cachedTorrentID(for: 99) == nil)
+    #expect(await client.cachedTransmissionID(for: TorrentID(hashA)) == nil)
+  }
+}
+
+private final class LockedBox<T>: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: T
+
+  init(_ value: T) {
+    self.storage = value
+  }
+
+  var value: T {
+    lock.lock()
+    defer { lock.unlock() }
+    return storage
+  }
+
+  func set(_ newValue: T) {
+    lock.lock()
+    storage = newValue
+    lock.unlock()
+  }
+}
+
+private final class AsyncDelayedRPCTransport: RPCTransport, @unchecked Sendable {
+  private let handler: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
+  init(handler: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)) {
+    self.handler = handler
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    try await handler(request)
+  }
+}
+
+private actor AsyncGate {
+  private var entered = false
+  private var isOpen = false
+  private var enterWaiter: CheckedContinuation<Void, Never>?
+  private var gateWaiter: CheckedContinuation<Void, Never>?
+
+  func enterAndWait() async {
+    entered = true
+    enterWaiter?.resume()
+    enterWaiter = nil
+    if !isOpen {
+      await withCheckedContinuation { continuation in
+        gateWaiter = continuation
+      }
+    }
+  }
+
+  func waitUntilEntered() async {
+    if !entered {
+      await withCheckedContinuation { continuation in
+        enterWaiter = continuation
+      }
+    }
+  }
+
+  func open() {
+    isOpen = true
+    gateWaiter?.resume()
+    gateWaiter = nil
+  }
+
+  func reset() {
+    entered = false
+    isOpen = false
+    enterWaiter = nil
+    gateWaiter = nil
+  }
 }

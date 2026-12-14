@@ -116,6 +116,7 @@ public struct ProfileLoadResult: Equatable, Sendable {
 /// Shared persistence boundary for server profiles, credentials, PT Safe Mode, and H&R policy.
 public struct PurePTStore: Sendable {
   private static let logger = Logger(subsystem: "PurePT", category: "Store")
+  private static let persistenceLock = NSRecursiveLock()
 
   private let defaultsBox: UserDefaultsBox
   private let credentialStore: any CredentialStoring
@@ -156,6 +157,8 @@ public struct PurePTStore: Sendable {
 
   /// Loads profiles, migrates legacy plaintext passwords into secure storage, and hydrates secrets.
   public func loadProfilesWithCredentials() -> ProfileLoadResult {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
     guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.profiles) else {
       return ProfileLoadResult(
         profiles: [.defaultLocal],
@@ -237,6 +240,8 @@ public struct PurePTStore: Sendable {
     _ profiles: [ServerProfile],
     pendingMigrationIDs: Set<UUID> = []
   ) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
     let data: Data
     do {
       data = try JSONEncoder().encode(profiles)
@@ -255,7 +260,8 @@ public struct PurePTStore: Sendable {
       throw PurePTStoreError.encodingFailed("Failed to serialize profile migration payload.")
     }
     let passwordsByID = Dictionary(
-      uniqueKeysWithValues: profiles.map { ($0.id.uuidString, $0.password) }
+      profiles.map { ($0.id.uuidString, $0.password) },
+      uniquingKeysWith: { first, second in !first.isEmpty ? first : second }
     )
     for index in rawProfiles.indices {
       if let idString = rawProfiles[index]["id"] as? String,
@@ -282,6 +288,8 @@ public struct PurePTStore: Sendable {
     _ profile: ServerProfile,
     credentialUpdate: ProfileCredentialUpdate = .keep
   ) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
     var profiles = try loadPersistedProfilesStrict()
 
     do {
@@ -308,19 +316,42 @@ public struct PurePTStore: Sendable {
     }
 
     var persistedProfile = profile
+    var pendingMigrationIDs = migrateOrPreserveLegacyPasswords(
+      in: profiles,
+      excluding: persistedProfile.id
+    )
+
     if credentialUpdate == .clear {
       persistedProfile.password = ""
     }
     if let existingIndex = profiles.firstIndex(where: { $0.id == persistedProfile.id }) {
+      let existing = profiles[existingIndex]
+      if credentialUpdate == .keep && persistedProfile.password.isEmpty
+        && !existing.password.isEmpty
+      {
+        do {
+          try credentialStore.savePassword(existing.password, for: existing.id)
+        } catch {
+          persistedProfile.password = existing.password
+          pendingMigrationIDs.insert(persistedProfile.id)
+          let idString = existing.id.uuidString
+          let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+          Self.logger.error(
+            "Preserve credential (\(idString, privacy: .public)): \(errorDesc, privacy: .public)"
+          )
+        }
+      }
       profiles[existingIndex] = persistedProfile
     } else {
       profiles.append(persistedProfile)
     }
-    try saveProfiles(profiles)
+    try saveProfiles(profiles, pendingMigrationIDs: pendingMigrationIDs)
   }
 
   /// Removes a server profile and its stored credential, updating the selected profile if needed.
   public func deleteProfile(id: UUID) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
     var profiles = try loadPersistedProfilesStrict()
     guard let removeIndex = profiles.firstIndex(where: { $0.id == id }) else {
       throw PurePTStoreError.profileNotFound(id.uuidString)
@@ -329,7 +360,8 @@ public struct PurePTStore: Sendable {
     if profiles.isEmpty {
       defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.profiles)
     } else {
-      try saveProfiles(profiles)
+      let pendingMigrationIDs = migrateOrPreserveLegacyPasswords(in: profiles, excluding: id)
+      try saveProfiles(profiles, pendingMigrationIDs: pendingMigrationIDs)
     }
 
     if selectedProfileID() == id {
@@ -348,6 +380,26 @@ public struct PurePTStore: Sendable {
         "Failed to delete RPC credential from Keychain: \(errorDesc, privacy: .public)"
       )
     }
+  }
+
+  private func migrateOrPreserveLegacyPasswords(
+    in profiles: [ServerProfile],
+    excluding excludedID: UUID? = nil
+  ) -> Set<UUID> {
+    var pendingIDs = Set<UUID>()
+    for other in profiles where other.id != excludedID && !other.password.isEmpty {
+      do {
+        try credentialStore.savePassword(other.password, for: other.id)
+      } catch {
+        pendingIDs.insert(other.id)
+        let idString = other.id.uuidString
+        let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+        Self.logger.error(
+          "Migrate credential (\(idString, privacy: .public)): \(errorDesc, privacy: .public)"
+        )
+      }
+    }
+    return pendingIDs
   }
 
   /// Returns the selected profile ID when present in `profiles`, or the first profile ID.
@@ -399,6 +451,8 @@ public struct PurePTStore: Sendable {
 
   /// Selects a stored profile by UUID and persists the selection.
   public func selectProfile(id: UUID, fallbackName: String? = nil) throws -> ServerProfile {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
     let profiles = loadStoredProfiles()
     guard !profiles.isEmpty else {
       throw PurePTStoreError.noServerProfiles
@@ -412,6 +466,8 @@ public struct PurePTStore: Sendable {
 
   /// Selects a stored profile by exact or unambiguous substring match and persists the selection.
   public func selectProfile(named rawName: String) throws -> ServerProfile {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
     let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
       throw PurePTStoreError.profileNotFound(rawName)

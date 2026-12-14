@@ -1566,4 +1566,22 @@ struct AppIntentsTests {
       )
     )
   }
+
+  @Test("PurePTIntentProfileStore handles duplicate profile UUIDs without trapping")
+  func intentProfileStoreHandlesDuplicateUUIDs() throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "IntentDuplicateUUIDs")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let dupID = UUID()
+    let profiles = [
+      ServerProfile(id: dupID, name: "First", host: "127.0.0.1", port: 9091),
+      ServerProfile(id: dupID, name: "Second", host: "127.0.0.2", port: 9091),
+    ]
+    defaults.set(try JSONEncoder().encode(profiles), forKey: AppPersistenceKeys.profiles)
+
+    let store = PurePTIntentProfileStore(userDefaults: defaults)
+    let entities = store.serverProfileEntities(for: [dupID])
+    #expect(entities.count == 1)
+    #expect(entities[0].name == "First")
+  }
 }

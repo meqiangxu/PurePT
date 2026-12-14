@@ -26,6 +26,10 @@ struct MoveDataSheet: View {
   @State private var freeSpaceState: FreeSpaceProbeState = .idle
   @State private var hasCompletedInitialSpaceProbe: Bool = false
 
+  private var effectiveMoveExistingData: Bool {
+    appState.supportsLocationChangeWithoutMove ? moveExistingData : true
+  }
+
   private var targets: [Torrent] {
     appState.moveDataTargetTorrents
   }
@@ -74,6 +78,9 @@ struct MoveDataSheet: View {
     .padding(20)
     .frame(width: 510)
     .onAppear {
+      if !appState.supportsLocationChangeWithoutMove {
+        moveExistingData = true
+      }
       initializeDestinationPath()
     }
     .task(id: freeSpaceQueryKey) {
@@ -145,28 +152,48 @@ struct MoveDataSheet: View {
     )
   }
 
+  @ViewBuilder
   private var moveExistingDataToggle: some View {
-    let helperText =
-      moveExistingData
-      ? L10n.string(
-        "Relocates downloaded files on disk to the new path without breaking tracker sessions."
-      )
-      : L10n.string(
-        "Updates the daemon's save path only — ideal when pointing at existing cross-seed or "
-          + "pre-moved files."
-      )
+    if appState.supportsLocationChangeWithoutMove {
+      let helperText =
+        moveExistingData
+        ? L10n.string(
+          "Relocates downloaded files on disk to the new path without breaking tracker sessions."
+        )
+        : L10n.string(
+          "Updates the daemon's save path only — ideal when pointing at existing cross-seed or "
+            + "pre-moved files."
+        )
 
-    return Toggle(isOn: $moveExistingData) {
-      VStack(alignment: .leading, spacing: 2) {
-        Text("Move existing data files to new location")
-          .font(.callout.weight(.medium))
-        Text(helperText)
+      Toggle(isOn: $moveExistingData) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Move existing data files to new location")
+            .font(.callout.weight(.medium))
+          Text(helperText)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      .toggleStyle(.checkbox)
+    } else {
+      Toggle(isOn: .constant(true)) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Move existing data files to new location")
+            .font(.callout.weight(.medium))
+          Text(
+            L10n.string(
+              "qBittorrent always moves existing data files on disk when changing location."
+            )
+          )
           .font(.caption)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
+        }
       }
+      .toggleStyle(.checkbox)
+      .disabled(true)
     }
-    .toggleStyle(.checkbox)
   }
 
   private func lowSpaceWarningBanner(
@@ -238,7 +265,9 @@ struct MoveDataSheet: View {
             .controlSize(.small)
             .frame(width: 84)
         } else {
-          Text(moveExistingData ? L10n.string("Move Data") : L10n.string("Update Location"))
+          Text(
+            effectiveMoveExistingData ? L10n.string("Move Data") : L10n.string("Update Location")
+          )
         }
       }
       .buttonStyle(.borderedProminent)
@@ -354,7 +383,7 @@ struct MoveDataSheet: View {
   }
 
   private var insufficientSpaceWarning: (required: Int64, available: Int64, shortfall: Int64)? {
-    guard moveExistingData,
+    guard effectiveMoveExistingData,
       totalDataBytes > 0,
       case .loaded(let space) = freeSpaceState,
       !space.hasSufficientSpace(for: totalDataBytes)
@@ -469,7 +498,11 @@ struct MoveDataSheet: View {
     defer { isSubmitting = false }
 
     do {
-      try await appState.moveTorrents(targets, to: destinationPath, move: moveExistingData)
+      try await appState.moveTorrents(
+        targets,
+        to: destinationPath,
+        move: effectiveMoveExistingData
+      )
       closeSheet()
     } catch {
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription

@@ -162,7 +162,7 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
     if updateStatus == errSecSuccess {
       return
     }
-    if updateStatus == errSecAuthFailed || updateStatus == errSecInteractionNotAllowed {
+    if updateStatus == errSecAuthFailed {
       let deleteStatus = operations.delete(query as CFDictionary)
       guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
         throw KeychainCredentialStoreError.unexpectedStatus(updateStatus)

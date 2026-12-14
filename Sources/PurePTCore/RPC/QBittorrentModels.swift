@@ -16,22 +16,30 @@ public struct QBittorrentWebAPIVersion: Comparable, Equatable, Sendable {
     self.patch = patch
   }
 
-  /// Parses a WebAPI version string (for example 2.11.0 or v2.9.3).
+  /// Parses a WebAPI version string (for example 2.11.0, v2.9.3, or 2.11.0-alpha.1).
   public init?(parsing raw: String) {
     var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
       trimmed = String(trimmed.dropFirst())
     }
+    if let suffixIndex = trimmed.firstIndex(where: {
+      $0 == "-" || $0 == "+" || $0.isWhitespace
+    }) {
+      trimmed = String(trimmed[..<suffixIndex])
+    }
     let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
     guard parts.count >= 2, parts.count <= 4,
-      let major = Int(parts[0]),
-      let minor = Int(parts[1])
+      let major = Int(parts[0]), major >= 0,
+      let minor = Int(parts[1]), minor >= 0
     else {
       return nil
     }
     let patch: Int
     if parts.count >= 3 {
-      guard let parsedPatch = Int(parts[2]) else { return nil }
+      let patchDigits = parts[2].prefix(while: { $0.isNumber })
+      guard !patchDigits.isEmpty, let parsedPatch = Int(patchDigits), parsedPatch >= 0 else {
+        return nil
+      }
       patch = parsedPatch
     } else {
       patch = 0
@@ -115,6 +123,7 @@ struct QBittorrentTorrentPatch: Decodable, Sendable {
   let dlLimit: Int64?
   let upLimit: Int64?
   let priority: Int?
+  let trackersCount: Int?
   let isPrivate: Bool?
 
   enum CodingKeys: String, CodingKey {
@@ -151,7 +160,60 @@ struct QBittorrentTorrentPatch: Decodable, Sendable {
     case dlLimit = "dl_limit"
     case upLimit = "up_limit"
     case priority
-    case isPrivate = "private"
+    case trackersCount = "trackers_count"
+  }
+
+  private enum PrivacyCodingKeys: String, CodingKey {
+    case isPrivate
+    case isPrivateSnake = "is_private"
+    case isPrivateShort = "private"
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    hash = try c.decodeIfPresent(String.self, forKey: .hash)
+    infohashV1 = try c.decodeIfPresent(String.self, forKey: .infohashV1)
+    name = try c.decodeIfPresent(String.self, forKey: .name)
+    state = try c.decodeIfPresent(String.self, forKey: .state)
+    progress = try c.decodeIfPresent(Double.self, forKey: .progress)
+    size = try c.decodeIfPresent(Int64.self, forKey: .size)
+    totalSize = try c.decodeIfPresent(Int64.self, forKey: .totalSize)
+    amountLeft = try c.decodeIfPresent(Int64.self, forKey: .amountLeft)
+    dlspeed = try c.decodeIfPresent(Int64.self, forKey: .dlspeed)
+    upspeed = try c.decodeIfPresent(Int64.self, forKey: .upspeed)
+    ratio = try c.decodeIfPresent(Double.self, forKey: .ratio)
+    uploaded = try c.decodeIfPresent(Int64.self, forKey: .uploaded)
+    downloaded = try c.decodeIfPresent(Int64.self, forKey: .downloaded)
+    eta = try c.decodeIfPresent(Int64.self, forKey: .eta)
+    savePath = try c.decodeIfPresent(String.self, forKey: .savePath)
+    contentPath = try c.decodeIfPresent(String.self, forKey: .contentPath)
+    addedOn = try c.decodeIfPresent(TimeInterval.self, forKey: .addedOn)
+    completionOn = try c.decodeIfPresent(TimeInterval.self, forKey: .completionOn)
+    lastActivity = try c.decodeIfPresent(TimeInterval.self, forKey: .lastActivity)
+    timeActive = try c.decodeIfPresent(Int64.self, forKey: .timeActive)
+    seedingTime = try c.decodeIfPresent(Int64.self, forKey: .seedingTime)
+    tracker = try c.decodeIfPresent(String.self, forKey: .tracker)
+    tags = try c.decodeIfPresent(String.self, forKey: .tags)
+    numSeeds = try c.decodeIfPresent(Int.self, forKey: .numSeeds)
+    numLeechs = try c.decodeIfPresent(Int.self, forKey: .numLeechs)
+    numComplete = try c.decodeIfPresent(Int.self, forKey: .numComplete)
+    numIncomplete = try c.decodeIfPresent(Int.self, forKey: .numIncomplete)
+    ratioLimit = try c.decodeIfPresent(Double.self, forKey: .ratioLimit)
+    seedingTimeLimit = try c.decodeIfPresent(Int.self, forKey: .seedingTimeLimit)
+    inactiveSeedingTimeLimit = try c.decodeIfPresent(
+      Int.self,
+      forKey: .inactiveSeedingTimeLimit
+    )
+    dlLimit = try c.decodeIfPresent(Int64.self, forKey: .dlLimit)
+    upLimit = try c.decodeIfPresent(Int64.self, forKey: .upLimit)
+    priority = try c.decodeIfPresent(Int.self, forKey: .priority)
+    trackersCount = try c.decodeIfPresent(Int.self, forKey: .trackersCount)
+
+    let p = try decoder.container(keyedBy: PrivacyCodingKeys.self)
+    isPrivate =
+      try p.decodeIfPresent(Bool.self, forKey: .isPrivate)
+      ?? p.decodeIfPresent(Bool.self, forKey: .isPrivateSnake)
+      ?? p.decodeIfPresent(Bool.self, forKey: .isPrivateShort)
   }
 }
 
@@ -190,7 +252,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
   var dlLimit: Int64
   var upLimit: Int64
   var priority: Int
-  var isPrivate: Bool
+  var trackersCount: Int
+  var isPrivate: Bool?
 
   /// Creates a snapshot from a dictionary key hash and initial patch.
   init(hash: String, patch: QBittorrentTorrentPatch) {
@@ -228,7 +291,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.dlLimit = patch.dlLimit ?? 0
     self.upLimit = patch.upLimit ?? 0
     self.priority = patch.priority ?? 0
-    self.isPrivate = patch.isPrivate ?? false
+    self.trackersCount = patch.trackersCount ?? 0
+    self.isPrivate = patch.isPrivate
   }
 
   /// Applies a partial delta patch in place, preserving unchanged fields.
@@ -269,6 +333,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     if let dlLimit = patch.dlLimit { self.dlLimit = dlLimit }
     if let upLimit = patch.upLimit { self.upLimit = upLimit }
     if let priority = patch.priority { self.priority = priority }
+    if let trackersCount = patch.trackersCount { self.trackersCount = trackersCount }
     if let isPrivate = patch.isPrivate { self.isPrivate = isPrivate }
   }
 
@@ -285,6 +350,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
   func toTorrent(
     cachedTrackers: [TrackerStat]? = nil,
     properties: QBittorrentTorrentProperties? = nil,
+    inferredPrivate: Bool? = nil,
     files: [TorrentFile] = [],
     fileStats: [TorrentFileStat] = [],
     peers: [TorrentPeer] = [],
@@ -296,8 +362,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
       ?? .fallback(transmissionID: abs(hash.hashValue))
 
     let mappedStatus = Self.mapStatus(state)
-    let resolvedError = (state == "error" || state == "missingFiles") ? 3 : 0
-    let resolvedErrorString =
+    var resolvedError = (state == "error" || state == "missingFiles") ? 3 : 0
+    var resolvedErrorString =
       state == "missingFiles"
       ? L10n.string("Missing files on disk.")
       : (state == "error" ? L10n.string("Torrent reported an error.") : "")
@@ -313,6 +379,17 @@ struct QBittorrentTorrentSnapshot: Sendable {
       trackerStats = [synthetic]
     } else {
       trackerStats = []
+    }
+
+    if resolvedError == 0,
+      let failingTracker = trackerStats.first(where: {
+        $0.hasAnnounced && !$0.lastAnnounceSucceeded
+      })
+    {
+      resolvedError = 2
+      resolvedErrorString = SensitiveTextRedactor.redactSensitiveText(
+        failingTracker.lastAnnounceResult
+      )
     }
 
     let (dlLimited, dlCapKB) = Self.bytesPerSecondToKiB(dlLimit)
@@ -344,10 +421,10 @@ struct QBittorrentTorrentSnapshot: Sendable {
       effectiveIdleLimit = 30
     }
 
-    let resolvedPrivate = properties?.isPrivate ?? isPrivate
+    let explicitOrInferredPrivate = properties?.isPrivate ?? isPrivate ?? inferredPrivate
     let resolvedPieceCount = max(0, properties?.piecesNum ?? 0)
     let resolvedPieceSize = max(0, properties?.pieceSize ?? 0)
-    let resolvedDownloadDir = properties?.savePath ?? savePath
+    let resolvedDownloadDir = !savePath.isEmpty ? savePath : (properties?.savePath ?? "")
     let resolvedRecheck: Double = mappedStatus == .check ? progress : 0
 
     let downloadingSeconds = max(0, timeActive - seedingTime)
@@ -377,12 +454,13 @@ struct QBittorrentTorrentSnapshot: Sendable {
       fileStats: fileStats,
       labels: parsedTags,
       hashString: hash,
-      isPrivate: resolvedPrivate,
+      isPrivate: explicitOrInferredPrivate ?? false,
+      isPrivateUnknown: explicitOrInferredPrivate == nil,
       sizeWhenDone: clampedSizeWhenDone,
       recheckProgress: resolvedRecheck,
       peersConnected: max(0, numSeeds + numLeechs),
-      peersSendingToUs: max(0, numLeechs),
-      peersGettingFromUs: max(0, numSeeds),
+      peersSendingToUs: max(0, numSeeds),
+      peersGettingFromUs: max(0, numLeechs),
       peers: peers,
       pieces: pieces,
       pieceCount: resolvedPieceCount,
@@ -444,7 +522,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     guard !trimmed.isEmpty, !trimmed.hasPrefix("** [") else { return nil }
     let host = TrackerHitAndRunOverride.normalizeHost(trimmed)
     return TrackerStat(
-      id: 0,
+      id: QBittorrentTrackerID.syntheticID(for: trimmed),
       announce: trimmed,
       scrape: "",
       host: host,
@@ -724,6 +802,19 @@ struct QBittorrentPreferences: Decodable, Sendable {
   }
 }
 
+/// Deterministic non-negative synthetic tracker ID generator for uninspected trackers.
+enum QBittorrentTrackerID {
+  /// Returns a 30-bit FNV-1a hash OR'd with `0x4000_0000` (positive, `>= 1_073_741_824`).
+  static func syntheticID(for announceURL: String) -> Int {
+    var hash: UInt32 = 2_166_136_261
+    for byte in announceURL.utf8 {
+      hash ^= UInt32(byte)
+      hash &*= 16_777_619
+    }
+    return Int((hash & 0x3FFF_FFFF) | 0x4000_0000)
+  }
+}
+
 /// Wire response item from `GET /api/v2/torrents/trackers`.
 struct QBittorrentTrackerDTO: Decodable, Sendable {
   let url: String
@@ -751,16 +842,43 @@ struct QBittorrentTrackerDTO: Decodable, Sendable {
     (tier ?? 0) < 0 || url.hasPrefix("** [")
   }
 
+  /// Infers torrent privacy from synthetic `[DHT]`/`[PeX]`/`[LSD]` rows when available.
+  var inferredPrivateFromPseudoTracker: Bool? {
+    guard isSyntheticPseudoTracker else { return nil }
+    if (msg ?? "").localizedCaseInsensitiveContains("private") {
+      return true
+    }
+    let statusCode = status ?? 0
+    if statusCode == 2 || statusCode == 3 {
+      return false
+    }
+    return nil
+  }
+
   /// Converts a real tracker row into a `TrackerStat` with index-based ID.
   func toTrackerStat(index: Int) -> TrackerStat {
     let host = TrackerHitAndRunOverride.normalizeHost(url)
     let statusCode = status ?? 0
-    let succeeded = statusCode == 2
+    let hasAnnounced: Bool
+    let succeeded: Bool
     let announceState: Int
     switch statusCode {
-    case 2: announceState = 3
-    case 3: announceState = 1
-    default: announceState = 0
+    case 2:
+      hasAnnounced = true
+      succeeded = true
+      announceState = 3
+    case 4:
+      hasAnnounced = true
+      succeeded = false
+      announceState = 0
+    case 3:
+      hasAnnounced = false
+      succeeded = false
+      announceState = 1
+    default:
+      hasAnnounced = false
+      succeeded = false
+      announceState = 0
     }
     return TrackerStat(
       id: index,
@@ -776,7 +894,7 @@ struct QBittorrentTrackerDTO: Decodable, Sendable {
       seederCount: numSeeds ?? -1,
       leecherCount: numLeeches ?? -1,
       downloadCount: numDownloaded ?? -1,
-      hasAnnounced: statusCode != 0,
+      hasAnnounced: hasAnnounced,
       announceState: announceState
     )
   }
@@ -829,7 +947,25 @@ struct QBittorrentTorrentProperties: Decodable, Sendable {
     case savePath = "save_path"
     case pieceSize = "piece_size"
     case piecesNum = "pieces_num"
-    case isPrivate = "is_private"
+  }
+
+  private enum PrivacyCodingKeys: String, CodingKey {
+    case isPrivate
+    case isPrivateSnake = "is_private"
+    case isPrivateShort = "private"
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    savePath = try c.decodeIfPresent(String.self, forKey: .savePath)
+    pieceSize = try c.decodeIfPresent(Int64.self, forKey: .pieceSize)
+    piecesNum = try c.decodeIfPresent(Int.self, forKey: .piecesNum)
+
+    let p = try decoder.container(keyedBy: PrivacyCodingKeys.self)
+    isPrivate =
+      try p.decodeIfPresent(Bool.self, forKey: .isPrivate)
+      ?? p.decodeIfPresent(Bool.self, forKey: .isPrivateSnake)
+      ?? p.decodeIfPresent(Bool.self, forKey: .isPrivateShort)
   }
 }
 
@@ -908,6 +1044,7 @@ public enum MagnetLinkParser {
     }
 
     var infoHash: String?
+    var fallbackV2Hash: String?
     var displayName = ""
 
     for item in queryItems {
@@ -924,13 +1061,22 @@ public enum MagnetLinkParser {
           } else if rawHash.count == 32, let hex = decodeBase32ToHex(rawHash) {
             infoHash = hex
           }
+        } else if lower.hasPrefix("urn:btmh:1220") {
+          let rawHash = String(value.dropFirst("urn:btmh:1220".count))
+          if rawHash.count == 64,
+            rawHash.unicodeScalars.allSatisfy({
+              ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f") || ($0 >= "A" && $0 <= "F")
+            })
+          {
+            fallbackV2Hash = rawHash.lowercased()
+          }
         }
       } else if item.name.lowercased() == "dn", let value = item.value, !value.isEmpty {
         displayName = value
       }
     }
 
-    guard let resolvedHash = infoHash else { return nil }
+    guard let resolvedHash = infoHash ?? fallbackV2Hash else { return nil }
     return (resolvedHash, displayName.isEmpty ? resolvedHash : displayName)
   }
 

@@ -748,7 +748,7 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
       resolvedRule = override.rule
       matchedHost = override.trackerHost
     } else {
-      if privateTorrentsOnly && !torrent.isPrivate {
+      if privateTorrentsOnly && !torrent.isPrivate && !torrent.isPrivateUnknown {
         return .notApplicable(for: torrent)
       }
       guard defaultRule.hasActiveTargets else {

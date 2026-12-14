@@ -63,7 +63,8 @@ public struct TorrentFileMetadata: Hashable, Sendable {
   public let comment: String?
   /// Optional root `created by` client signature.
   public let createdBy: String?
-  /// Lowercase hexadecimal v1 SHA-1 info-hash computed over raw `info` bencode bytes.
+  /// Lowercase hexadecimal info-hash computed over raw `info` bencode bytes (40-char SHA-1 for
+  /// v1/hybrid torrents, 64-char SHA-256 for pure BitTorrent v2 torrents).
   public let infoHash: String?
 
   /// Creates parsed torrent file metadata.
@@ -222,8 +223,14 @@ public enum TorrentFileParser {
     let createdBy = nonEmptyString(root["created by"]?.stringValue)
     let infoHash: String?
     if let infoRange = parser.infoRawRange {
-      let digest = Insecure.SHA1.hash(data: data[infoRange])
-      infoHash = digest.map { String(format: "%02x", $0) }.joined()
+      let isPureV2 = (info["meta version"]?.intValue == 2) && (info["pieces"] == nil)
+      if isPureV2 {
+        let digest = SHA256.hash(data: data[infoRange])
+        infoHash = digest.map { String(format: "%02x", $0) }.joined()
+      } else {
+        let digest = Insecure.SHA1.hash(data: data[infoRange])
+        infoHash = digest.map { String(format: "%02x", $0) }.joined()
+      }
     } else {
       infoHash = nil
     }

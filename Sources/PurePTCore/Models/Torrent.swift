@@ -655,6 +655,8 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
   public let hashString: String
   /// Whether the torrent has the BitTorrent private flag set.
   public let isPrivate: Bool
+  /// Whether torrent privacy could not be determined (e.g. qBittorrent 4.x with PT Safe Mode).
+  public let isPrivateUnknown: Bool
   /// Total bytes selected for download.
   public let sizeWhenDone: Int64
   /// Clamped local verification progress in `0...1`.
@@ -716,7 +718,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     case rateDownload, rateUpload, uploadRatio, uploadedEver, downloadedEver
     case eta, error, errorString, downloadDir, addedDate
     case trackerStats, files, fileStats, labels
-    case hashString, isPrivate, sizeWhenDone, recheckProgress
+    case hashString, isPrivate, isPrivateUnknown, sizeWhenDone, recheckProgress
     case peersConnected, peersSendingToUs, peersGettingFromUs, peers
     case pieces, pieceCount, pieceSize
     case secondsSeeding, secondsDownloading, doneDate, activityDate
@@ -750,6 +752,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     labels: [String] = [],
     hashString: String? = nil,
     isPrivate: Bool = false,
+    isPrivateUnknown: Bool = false,
     sizeWhenDone: Int64? = nil,
     recheckProgress: Double = 0,
     peersConnected: Int = 0,
@@ -799,6 +802,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     self.labels = TorrentLabelUtility.normalizeList(labels)
     self.hashString = hashString ?? (id.isFallbackTransmissionID ? "" : id.rawValue)
     self.isPrivate = isPrivate
+    self.isPrivateUnknown = isPrivateUnknown
     self.sizeWhenDone = max(0, sizeWhenDone ?? clampedTotalSize)
     self.recheckProgress = recheckProgress.isFinite ? min(max(recheckProgress, 0), 1) : 0
     self.peersConnected = max(0, peersConnected)
@@ -881,6 +885,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     let rawLabels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
     labels = TorrentLabelUtility.normalizeList(rawLabels)
     isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
+    isPrivateUnknown = try c.decodeIfPresent(Bool.self, forKey: .isPrivateUnknown) ?? false
     let decodedSizeWhenDone = try c.decodeIfPresent(Int64.self, forKey: .sizeWhenDone)
     sizeWhenDone = max(0, decodedSizeWhenDone ?? decodedTotalSize)
     let rawRecheck = try c.decodeIfPresent(Double.self, forKey: .recheckProgress) ?? 0
@@ -941,6 +946,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     try c.encode(labels, forKey: .labels)
     try c.encode(hashString, forKey: .hashString)
     try c.encode(isPrivate, forKey: .isPrivate)
+    try c.encode(isPrivateUnknown, forKey: .isPrivateUnknown)
     try c.encode(sizeWhenDone, forKey: .sizeWhenDone)
     try c.encode(recheckProgress, forKey: .recheckProgress)
     try c.encode(peersConnected, forKey: .peersConnected)
@@ -1173,6 +1179,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
       labels: labels,
       hashString: hashString,
       isPrivate: isPrivate,
+      isPrivateUnknown: isPrivateUnknown,
       sizeWhenDone: sizeWhenDone,
       recheckProgress: recheckProgress,
       peersConnected: peersConnected,
@@ -1273,6 +1280,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
       labels: labels ?? self.labels,
       hashString: hashString,
       isPrivate: isPrivate,
+      isPrivateUnknown: isPrivateUnknown,
       sizeWhenDone: sizeWhenDone,
       recheckProgress: recheckProgress,
       peersConnected: peersConnected,

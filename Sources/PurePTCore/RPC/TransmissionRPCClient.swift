@@ -629,9 +629,13 @@ public actor TransmissionRPCClient: TorrentBackend {
     if includePieces {
       fields.append(contentsOf: ["pieces", "pieceCount", "pieceSize"])
     }
+    let expectedEpoch = profileEpoch
     let response = try await send(method: "torrent-get", responseType: TorrentGetResponse.self) {
       let wireTarget = try resolveWireTarget(target)
       return TorrentGetArguments(target: wireTarget, fields: fields)
+    }
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
     }
 
     switch target {
@@ -712,12 +716,16 @@ public actor TransmissionRPCClient: TorrentBackend {
   /// Fetches lightweight `id` + `hashString` + `files` lists for collision checks.
   public func getTorrentFileLists(ids: [TorrentID]) async throws -> [TorrentID: [TorrentFile]] {
     guard !ids.isEmpty else { return [:] }
+    let expectedEpoch = profileEpoch
     let response = try await send(
       method: "torrent-get",
       responseType: TorrentFileListsResponse.self
     ) {
       let wireIDs = try resolveWireIDs(ids)
       return TorrentGetArguments(target: .ids(wireIDs), fields: ["id", "hashString", "files"])
+    }
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
     }
     var result: [TorrentID: [TorrentFile]] = [:]
     result.reserveCapacity(response.torrents.count)
@@ -755,12 +763,16 @@ public actor TransmissionRPCClient: TorrentBackend {
       labels: normalizedLabels.isEmpty ? nil : normalizedLabels,
       filesUnwanted: normalizedUnwanted.isEmpty ? nil : normalizedUnwanted
     )
+    let expectedEpoch = profileEpoch
     let response = try await send(
       method: "torrent-add",
       arguments: args,
       responseType: TorrentAddResponse.self,
       timeout: 30
     )
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
     let result = try response.toResult()
     registerTorrentIDMapping(torrentID: result.id, transmissionID: result.transmissionID)
     return result
@@ -783,12 +795,16 @@ public actor TransmissionRPCClient: TorrentBackend {
       labels: normalizedLabels.isEmpty ? nil : normalizedLabels,
       filesUnwanted: nil
     )
+    let expectedEpoch = profileEpoch
     let response = try await send(
       method: "torrent-add",
       arguments: args,
       responseType: TorrentAddResponse.self,
       timeout: 30
     )
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
     let result = try response.toResult()
     registerTorrentIDMapping(torrentID: result.id, transmissionID: result.transmissionID)
     return result
@@ -1381,7 +1397,14 @@ public actor TransmissionRPCClient: TorrentBackend {
         if Self.isCancellationError(error) || Task.isCancelled {
           throw CancellationError()
         }
+        guard profileEpoch == snapshot.epoch else {
+          throw TransmissionRPCError.profileChanged
+        }
         throw mapNetworkError(error, displayAddress: snapshot.displayAddress)
+      }
+
+      guard profileEpoch == snapshot.epoch else {
+        throw TransmissionRPCError.profileChanged
       }
 
       guard let httpResponse = response as? HTTPURLResponse else {

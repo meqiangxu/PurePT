@@ -39791,6 +39791,52 @@
         }
       }
     },
+    "qBittorrent always moves existing data files on disk when changing location." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "qBittorrent always moves existing data files on disk when changing location."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "qBittorrent siempre mueve los archivos de datos existentes en el disco al cambiar la ubicación."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "qBittorrent 在更改保存路径时始终会在磁盘上移动现有数据文件。"
+          }
+        }
+      }
+    },
+    "qBittorrent always moves files on disk when changing location and does not support metadata-only relinking." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "qBittorrent always moves files on disk when changing location and does not support metadata-only relinking."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "qBittorrent siempre mueve los archivos en el disco al cambiar la ubicación y no admite revinculación solo de metadatos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "qBittorrent 在更改保存路径时始终会在磁盘上移动文件，不支持仅修改元数据的重新链接。"
+          }
+        }
+      }
+    },
     "qBittorrent does not support replacing trackerList directly." : {
       "extractionState" : "manual",
       "localizations" : {

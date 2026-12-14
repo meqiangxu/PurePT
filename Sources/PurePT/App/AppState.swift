@@ -2011,6 +2011,14 @@ final class AppState {
     sessionConfig?.supportsTrackerList ?? false
   }
 
+  var supportsLocationChangeWithoutMove: Bool {
+    selectedProfile.engine.capabilities.supportsLocationChangeWithoutMove
+  }
+
+  func bumpRefreshGenerationForTesting() {
+    refreshGeneration += 1
+  }
+
   func labelMembership(_ label: String, in targets: [Torrent]) -> BatchLabelMembership {
     guard !targets.isEmpty else { return .none }
     let matchCount = targets.reduce(0) { $0 + ($1.hasLabel(label) ? 1 : 0) }
@@ -3068,6 +3076,8 @@ final class AppState {
       && connectionState.isConnected
       && deltaTicksSinceFullSync < Self.fullResyncIntervalTicks
 
+    var didConsumeQBitMainData = false
+
     do {
       let shouldFetchSession =
         mustForceSessionFetch || sessionConfig == nil || (pollTickCount % 8 == 0)
@@ -3085,6 +3095,7 @@ final class AppState {
         let initialConfig: SessionConfig?
         if client.engineKind == .qbittorrent {
           delta = try await client.getRecentlyActiveTorrents()
+          didConsumeQBitMainData = true
           initialConfig = shouldFetchSession ? try await client.getSession() : nil
           if let bundledStats = delta.sessionStats {
             stats = bundledStats
@@ -3102,10 +3113,16 @@ final class AppState {
           (delta, stats) = try await (fetchedDelta, fetchedStats)
         }
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+          if didConsumeQBitMainData && epoch == connectionEpoch {
+            pendingForceFullSync = true
+          }
           return
         }
         let sessionStateAfter = await client.sessionSyncState
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+          if didConsumeQBitMainData && epoch == connectionEpoch {
+            pendingForceFullSync = true
+          }
           return
         }
 
@@ -3129,6 +3146,7 @@ final class AppState {
           let latestConfig: SessionConfig
           if client.engineKind == .qbittorrent {
             let resyncDelta = try await client.getTorrentDelta(target: .all)
+            didConsumeQBitMainData = true
             fullTorrents = resyncDelta.torrents
             latestConfig = try await client.getSession()
             if let bundledStats = resyncDelta.sessionStats {
@@ -3145,10 +3163,16 @@ final class AppState {
             )
           }
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+            if didConsumeQBitMainData && epoch == connectionEpoch {
+              pendingForceFullSync = true
+            }
             return
           }
           let postResyncSessionState = await client.sessionSyncState
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+            if didConsumeQBitMainData && epoch == connectionEpoch {
+              pendingForceFullSync = true
+            }
             return
           }
 
@@ -3188,6 +3212,7 @@ final class AppState {
         let initialConfig: SessionConfig?
         if client.engineKind == .qbittorrent {
           let fullDelta = try await client.getTorrentDelta(target: .all)
+          didConsumeQBitMainData = true
           fullTorrents = fullDelta.torrents
           initialConfig = shouldFetchSession ? try await client.getSession() : nil
           if let bundledStats = fullDelta.sessionStats {
@@ -3206,10 +3231,16 @@ final class AppState {
           (fullTorrents, stats) = try await (fetchedTorrents, fetchedStats)
         }
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+          if didConsumeQBitMainData && epoch == connectionEpoch {
+            pendingForceFullSync = true
+          }
           return
         }
         let sessionStateAfter = await client.sessionSyncState
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+          if didConsumeQBitMainData && epoch == connectionEpoch {
+            pendingForceFullSync = true
+          }
           return
         }
 
@@ -3219,6 +3250,7 @@ final class AppState {
           let reloadedConfig: SessionConfig
           if client.engineKind == .qbittorrent {
             let resyncDelta = try await client.getTorrentDelta(target: .all)
+            didConsumeQBitMainData = true
             reloadedTorrents = resyncDelta.torrents
             reloadedConfig = try await client.getSession()
             if let bundledStats = resyncDelta.sessionStats {
@@ -3235,10 +3267,16 @@ final class AppState {
             )
           }
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+            if didConsumeQBitMainData && epoch == connectionEpoch {
+              pendingForceFullSync = true
+            }
             return
           }
           let postResyncSessionState = await client.sessionSyncState
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+            if didConsumeQBitMainData && epoch == connectionEpoch {
+              pendingForceFullSync = true
+            }
             return
           }
           let resolvedFullTorrents = applyingOptimisticOverlays(to: reloadedTorrents)
@@ -3621,6 +3659,9 @@ final class AppState {
       guard !Task.isCancelled, epoch == connectionEpoch else { return }
       await flushPendingAutoAddTorrentsIfNeeded()
     } catch {
+      if didConsumeQBitMainData && epoch == connectionEpoch {
+        pendingForceFullSync = true
+      }
       if Self.isCancellationError(error) {
         return
       }
@@ -5241,6 +5282,14 @@ final class AppState {
     guard await syncClientProfileIfNeeded(for: epoch) else {
       throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
     }
+    if !move && !client.capabilities.supportsLocationChangeWithoutMove {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string(
+          "qBittorrent always moves files on disk when changing location and does not support "
+            + "metadata-only relinking."
+        )
+      )
+    }
     try await client.setLocation(ids: uniqueTargets.map(\.id), location: trimmed, move: move)
     guard epoch == connectionEpoch else { return }
     refreshGeneration += 1
@@ -5954,23 +6003,25 @@ final class AppState {
     refreshAfterAdd: Bool = true
   ) async {
     guard epoch == connectionEpoch else { return }
+    let displayName = SensitiveTextRedactor.redactSensitiveText(result.name)
     if result.isDuplicate {
-      showNotice(L10n.format("Already in daemon: %@", result.name), style: .warning)
+      showNotice(L10n.format("Already in daemon: %@", displayName), style: .warning)
     } else if !pendingLabels.isEmpty {
       do {
         try await client.setTorrentLabels(ids: [result.id], labels: pendingLabels)
         guard epoch == connectionEpoch else { return }
-        showNotice(L10n.format("Added %@", result.name), style: .success)
+        showNotice(L10n.format("Added %@", displayName), style: .success)
       } catch {
         guard epoch == connectionEpoch else { return }
-        let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
         showNotice(
-          L10n.format("Added %@, but failed to assign labels: %@", result.name, detail),
+          L10n.format("Added %@, but failed to assign labels: %@", displayName, detail),
           style: .warning
         )
       }
     } else {
-      showNotice(L10n.format("Added %@", result.name), style: .success)
+      showNotice(L10n.format("Added %@", displayName), style: .success)
     }
     guard refreshAfterAdd, epoch == connectionEpoch else { return }
     refreshGeneration += 1
@@ -9374,7 +9425,8 @@ final class AppState {
           refreshAfterAdd: isManual
         )
       }
-      return result.isDuplicate ? .duplicate : .added(torrentName: result.name)
+      return result.isDuplicate
+        ? .duplicate : .added(torrentName: SensitiveTextRedactor.redactSensitiveText(result.name))
     } catch is PTSafeModeGuardError {
       let message = L10n.format(
         "RSS held %@ until PT Safe Mode is verified.",

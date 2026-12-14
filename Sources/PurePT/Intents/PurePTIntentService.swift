@@ -200,7 +200,7 @@ struct PurePTIntentProfileStore: Sendable {
     guard !identifiers.isEmpty else { return [] }
     let profiles = loadStoredProfiles()
     let activeID = activeProfileID(in: profiles)
-    let byID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+    let byID = Dictionary(profiles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     return identifiers.compactMap { id in
       byID[id].map { makeEntity(from: $0, activeProfileID: activeID) }
     }
