@@ -83,6 +83,23 @@ export function redactUrl(rawUrl) {
     return redactSensitiveText(input);
   }
 
+  if (parsed.protocol === "purept:") {
+    const out = [];
+    const params = new URLSearchParams(parsed.search);
+    for (const [k, v] of params.entries()) {
+      const lowerKey = k.toLowerCase();
+      if (lowerKey === "url" || lowerKey === "uri" || lowerKey === "magnet") {
+        out.push(`${encodeURIComponent(k)}=${encodeURIComponent(redactUrl(v))}`);
+      } else if (isSensitiveKey(k)) {
+        out.push(`${encodeURIComponent(k)}=${REDACTED}`);
+      } else {
+        out.push(`${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+      }
+    }
+    const query = out.length ? `?${out.join("&")}` : "";
+    return `purept://${parsed.host}${parsed.pathname}${query}`;
+  }
+
   if (parsed.protocol === "magnet:") {
     const params = new URLSearchParams(parsed.search);
     const out = [];
@@ -139,9 +156,15 @@ export function redactSensitiveText(rawText) {
     return "";
   }
 
-  // Redact embedded http(s) and magnet URLs
-  text = text.replace(/\b(?:https?|magnet):\/\/[^\s"'<>]+/gi, (match) => redactUrl(match));
+  // Redact embedded http(s), magnet, and purept URLs
+  text = text.replace(/\b(?:https?|magnet|purept):\/\/[^\s"'<>]+/gi, (match) => redactUrl(match));
   text = text.replace(/\bmagnet:\?[^\s"'<>]+/gi, (match) => redactUrl(match));
+
+  // Redact percent-encoded sensitive query parameters as defense-in-depth
+  text = text.replace(
+    /(%3F|%26)(passkey|torrent_pass|authkey|api_key|apikey|password|passwd|secret|token|auth|key|pid|pk|pwd|sig|sign|pass)%3D([^%\s&;"']+|(?:%[0-9a-f]{2}|[^%\s&;"'])+?)(?=%26|%23|&|#|\s|"|'|$)/gi,
+    `$1$2%3D${REDACTED}`
+  );
 
   // Redact Authorization headers
   text = text.replace(

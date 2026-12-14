@@ -46,6 +46,16 @@ collect_swift_files() {
     find "${PROJECT_DIR}/Sources" "${PROJECT_DIR}/Tests" \
       -name '*.swift' -type f | sort
   )
+  if [[ -d "${PROJECT_DIR}/Extensions/Browser" ]]; then
+    while IFS= read -r file; do
+      files+=("${file}")
+    done < <(
+      find "${PROJECT_DIR}/Extensions/Browser" \
+        \( -path "${PROJECT_DIR}/Extensions/Browser/build" \
+        -o -path "${PROJECT_DIR}/Extensions/Browser/dist" \) -prune \
+        -o -name '*.swift' -type f -print | sort
+    )
+  fi
   printf '%s\n' "${files[@]}"
 }
 
@@ -57,6 +67,16 @@ collect_shell_files() {
   done < <(
     find "${PROJECT_DIR}/Scripts" -maxdepth 1 -name '*.sh' -type f | sort
   )
+  if [[ -d "${PROJECT_DIR}/Extensions/Browser" ]]; then
+    while IFS= read -r file; do
+      files+=("${file}")
+    done < <(
+      find "${PROJECT_DIR}/Extensions/Browser" \
+        \( -path "${PROJECT_DIR}/Extensions/Browser/build" \
+        -o -path "${PROJECT_DIR}/Extensions/Browser/dist" \) -prune \
+        -o -name '*.sh' -type f -print | sort
+    )
+  fi
   printf '%s\n' "${files[@]}"
 }
 

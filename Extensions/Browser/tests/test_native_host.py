@@ -97,13 +97,17 @@ class NativeHostTests(unittest.TestCase):
     target_hash = "0123456789abcdef0123456789abcdef01234567"
 
     class MockRpcHandler(http.server.BaseHTTPRequestHandler):
+      call_count = 0
+      seen_bodies: list[dict[str, object]] = []
+
       def log_message(self, format: str, *args: object) -> None:
         return
 
       def do_POST(self) -> None:
+        MockRpcHandler.call_count += 1
         length = int(self.headers.get("Content-Length", "0"))
-        if length > 0:
-          self.rfile.read(length)
+        raw_req = self.rfile.read(length) if length > 0 else b"{}"
+        MockRpcHandler.seen_bodies.append(json.loads(raw_req.decode("utf-8")))
         if self.headers.get("X-Transmission-Session-Id") != "sid-1":
           self.send_response(409)
           self.send_header("X-Transmission-Session-Id", "sid-1")
@@ -126,6 +130,7 @@ class NativeHostTests(unittest.TestCase):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+      host.clear_session_id_cache()
       with tempfile.TemporaryDirectory() as tmp:
         cfg_path = Path(tmp) / "companion-host.json"
         cfg_path.write_text(
@@ -138,6 +143,15 @@ class NativeHostTests(unittest.TestCase):
         )
         self.assertTrue(res["ok"])
         self.assertIn(target_hash, res["matches"])
+        self.assertEqual(MockRpcHandler.seen_bodies[0]["arguments"]["ids"], [target_hash])
+
+        # Second call reuses cached session ID without hitting 409
+        res2 = host.handle_request(
+          {"action": "check_duplicates", "hashes": [target_hash]},
+          rpc_config_path=cfg_path,
+        )
+        self.assertTrue(res2["ok"])
+        self.assertEqual(MockRpcHandler.call_count, 3)
 
         cfg_path.write_text(
           json.dumps({"rpcUrl": "https://remote.example.com:9091/transmission/rpc"}),
@@ -152,6 +166,24 @@ class NativeHostTests(unittest.TestCase):
     finally:
       server.shutdown()
       server.server_close()
+
+  def test_validate_purept_url_case_insensitive_and_percent_decoded_controls(self) -> None:
+    valid_upper = (
+      "purept://add?URL=https%3A%2F%2Ftracker.example.org%2F1.torrent&DIR=%2FVolumes%2FMedia"
+    )
+    self.assertEqual(host.validate_purept_url(valid_upper), valid_upper)
+
+    with self.assertRaises(ValueError):
+      host.validate_purept_url("purept://add?url=https%3A%2F%2F")
+
+    with self.assertRaises(ValueError):
+      host.validate_purept_url("purept://add?URL=https%3A%2F%2Fa.test%2F1.torrent&DIR=..%2Fetc")
+
+    with self.assertRaises(ValueError):
+      host.validate_purept_url("purept://add?url=https%3A%2F%2Fa.test%2F1.torrent&labels=bad%0a")
+
+    with self.assertRaises(ValueError):
+      host.validate_purept_url("purept://add?url=https%3A%2F%2Fa.test%2F1.torrent%00")
 
 
 if __name__ == "__main__":

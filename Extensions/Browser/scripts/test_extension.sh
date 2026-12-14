@@ -8,6 +8,7 @@ readonly BROWSER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 readonly REPO_ROOT="$(cd "${BROWSER_DIR}/../.." && pwd)"
 readonly SAFARI_DIR="${BROWSER_DIR}/safari/Shared"
 readonly SWIFT_HANDLER="${SAFARI_DIR}/SafariWebExtensionHandler.swift"
+readonly SWIFT_TESTS="${BROWSER_DIR}/tests/SafariWebExtensionHandlerTests.swift"
 
 err() {
   echo "error: $*" >&2
@@ -29,22 +30,37 @@ check_shell_scripts() {
 
 check_swift_handler() {
   local sdk_path
+  local arch
+  local target
   sdk_path="$(xcrun --show-sdk-path)"
-  swiftc -typecheck -target arm64-apple-macosx14.0 -sdk "${sdk_path}" \
+  arch="$(uname -m)"
+  target="${arch}-apple-macosx14.0"
+
+  swiftc -typecheck -target "${target}" -sdk "${sdk_path}" \
     -swift-version 6 "${SWIFT_HANDLER}"
 
-  if swift format --version >/dev/null 2>&1; then
-    swift format lint --configuration "${REPO_ROOT}/.swift-format" \
-      --strict "${SWIFT_HANDLER}"
-  fi
+  local tmp_bin
+  tmp_bin="$(mktemp)"
+  swiftc -parse-as-library -target "${target}" -sdk "${sdk_path}" \
+    -swift-version 6 "${SWIFT_HANDLER}" "${SWIFT_TESTS}" -o "${tmp_bin}"
+  "${tmp_bin}"
+  rm -f "${tmp_bin}"
 
-  local long_lines
-  long_lines="$(awk 'length($0) > 100 { print NR ":" $0 }' "${SWIFT_HANDLER}")"
-  if [[ -n "${long_lines}" ]]; then
-    err "Lines exceed 100 chars in ${SWIFT_HANDLER}:"
-    echo "${long_lines}" >&2
-    exit 1
-  fi
+  local swift_file
+  for swift_file in "${SWIFT_HANDLER}" "${SWIFT_TESTS}"; do
+    if swift format --version >/dev/null 2>&1; then
+      swift format lint --configuration "${REPO_ROOT}/.swift-format" \
+        --strict "${swift_file}"
+    fi
+
+    local long_lines
+    long_lines="$(awk 'length($0) > 100 { print NR ":" $0 }' "${swift_file}")"
+    if [[ -n "${long_lines}" ]]; then
+      err "Lines exceed 100 chars in ${swift_file}:"
+      echo "${long_lines}" >&2
+      exit 1
+    fi
+  done
 }
 
 check_packaging() {
@@ -55,6 +71,17 @@ check_packaging() {
   [[ -f "${tmp_out}/safari-staged/manifest.json" ]]
   [[ -f "${tmp_out}/safari-staged/src/background.js" ]]
   rm -rf "${tmp_out}"
+
+  local tmp_work
+  tmp_work="$(mktemp -d)"
+  (
+    cd "${tmp_work}"
+    "${SCRIPT_DIR}/package_extension.sh" --output-dir ./rel-out
+  )
+  [[ -f "${tmp_work}/rel-out/purept-companion-chrome-mv3.zip" ]]
+  [[ -f "${tmp_work}/rel-out/safari-staged/manifest.json" ]]
+  [[ -f "${tmp_work}/rel-out/safari-staged/src/background.js" ]]
+  rm -rf "${tmp_work}"
 }
 
 main() {
@@ -62,7 +89,7 @@ main() {
   node --test "${BROWSER_DIR}"/tests/*.test.mjs
 
   echo "==> Running Python Native Host tests"
-  python3 -m unittest discover -s "${BROWSER_DIR}/tests" -p 'test_*.py'
+  python3 -B -m unittest discover -s "${BROWSER_DIR}/tests" -p 'test_*.py'
 
   echo "==> Checking shell scripts (bash -n & <= 80 cols)"
   check_shell_scripts

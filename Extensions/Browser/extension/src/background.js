@@ -3,7 +3,7 @@
  * and runtime message routing.
  */
 
-import { getBrowserApi } from "./browser-api.js";
+import { createContextMenu, getBrowserApi, removeAllContextMenus } from "./browser-api.js";
 import { handoffLink, queryDuplicates, sendNativeHostMessage } from "./handoff.js";
 import { buildPurePTActionUrl } from "./purept-url.js";
 import { redactSensitiveText } from "./redactor.js";
@@ -23,25 +23,7 @@ const MENU_DEFAULT_DIR_ID = "purept-send-default";
 const MENU_PRESET_PREFIX = "purept-preset:";
 
 let menuRebuildQueue = Promise.resolve();
-
-function createMenu(api, props) {
-  return new Promise((resolve) => {
-    api.contextMenus.create(props, () => {
-      // Read lastError to avoid unchecked runtime.lastError warnings
-      void api.runtime?.lastError;
-      resolve();
-    });
-  });
-}
-
-function removeAllMenus(api) {
-  return new Promise((resolve) => {
-    api.contextMenus.removeAll(() => {
-      void api.runtime?.lastError;
-      resolve();
-    });
-  });
-}
+let contentScriptSyncQueue = Promise.resolve();
 
 /**
  * Rebuild context menus under a promise-chain mutex to avoid duplicate ID races.
@@ -54,36 +36,48 @@ export function rebuildContextMenus(apiOverride = null) {
         return;
       }
       const settings = await loadSettings(api);
-      await removeAllMenus(api);
+      await removeAllContextMenus(api);
 
       const presets = settings.downloadDirPresets || [];
       if (presets.length === 0) {
-        await createMenu(api, {
-          id: MENU_PARENT_ID,
-          title: "Send to PurePT",
-          contexts: ["link"],
-        });
+        await createContextMenu(
+          {
+            id: MENU_PARENT_ID,
+            title: "Send to PurePT",
+            contexts: ["link"],
+          },
+          api
+        );
         return;
       }
 
-      await createMenu(api, {
-        id: MENU_PARENT_ID,
-        title: "Send to PurePT",
-        contexts: ["link"],
-      });
-      await createMenu(api, {
-        id: MENU_DEFAULT_DIR_ID,
-        parentId: MENU_PARENT_ID,
-        title: "Default Directory",
-        contexts: ["link"],
-      });
-      for (const preset of presets) {
-        await createMenu(api, {
-          id: `${MENU_PRESET_PREFIX}${preset.id}`,
-          parentId: MENU_PARENT_ID,
-          title: preset.label,
+      await createContextMenu(
+        {
+          id: MENU_PARENT_ID,
+          title: "Send to PurePT",
           contexts: ["link"],
-        });
+        },
+        api
+      );
+      await createContextMenu(
+        {
+          id: MENU_DEFAULT_DIR_ID,
+          parentId: MENU_PARENT_ID,
+          title: "Default Directory",
+          contexts: ["link"],
+        },
+        api
+      );
+      for (const preset of presets) {
+        await createContextMenu(
+          {
+            id: `${MENU_PRESET_PREFIX}${preset.id}`,
+            parentId: MENU_PARENT_ID,
+            title: preset.label,
+            contexts: ["link"],
+          },
+          api
+        );
       }
     })
     .catch((err) => {
@@ -96,52 +90,57 @@ export function rebuildContextMenus(apiOverride = null) {
 /**
  * Register or unregister content.js strictly for user-approved origins with granted permissions.
  */
-export async function syncRegisteredContentScripts(settingsArg = null, apiOverride = null) {
-  const api = getBrowserApi(apiOverride);
-  if (!api?.scripting) {
-    return;
-  }
-  const settings = settingsArg || (await loadSettings(api));
-
-  try {
-    await api.scripting.unregisterContentScripts({ ids: [CONTENT_SCRIPT_ID] });
-  } catch {
-    // Ignore when not registered
-  }
-
-  if (!settings.interceptLeftClick && !settings.showDuplicateBadges) {
-    return;
-  }
-
-  const permittedMatches = [];
-  for (const origin of settings.approvedOrigins || []) {
-    const pattern = originToMatchPattern(origin);
-    if (!pattern) {
-      continue;
+export function syncRegisteredContentScripts(settingsArg = null, apiOverride = null) {
+  const run = contentScriptSyncQueue.then(async () => {
+    const api = getBrowserApi(apiOverride);
+    if (!api?.scripting) {
+      return;
     }
+    const settings = settingsArg || (await loadSettings(api));
+
     try {
-      const granted = await api.permissions.contains({ origins: [pattern] });
-      if (granted) {
-        permittedMatches.push(pattern);
-      }
+      await api.scripting.unregisterContentScripts({ ids: [CONTENT_SCRIPT_ID] });
     } catch {
-      continue;
+      // Ignore when not registered
     }
-  }
 
-  if (permittedMatches.length === 0) {
-    return;
-  }
+    if (!settings.interceptLeftClick && !settings.showDuplicateBadges) {
+      return;
+    }
 
-  await api.scripting.registerContentScripts([
-    {
-      id: CONTENT_SCRIPT_ID,
-      js: ["src/content.js"],
-      matches: permittedMatches,
-      runAt: "document_idle",
-      persistAcrossSessions: true,
-    },
-  ]);
+    const permittedMatches = [];
+    for (const origin of settings.approvedOrigins || []) {
+      const pattern = originToMatchPattern(origin);
+      if (!pattern) {
+        continue;
+      }
+      try {
+        const granted = await api.permissions.contains({ origins: [pattern] });
+        if (granted) {
+          permittedMatches.push(pattern);
+        }
+      } catch {
+        continue;
+      }
+    }
+
+    if (permittedMatches.length === 0) {
+      return;
+    }
+
+    await api.scripting.registerContentScripts([
+      {
+        id: CONTENT_SCRIPT_ID,
+        js: ["src/content.js"],
+        matches: permittedMatches,
+        runAt: "document_idle",
+        persistAcrossSessions: true,
+      },
+    ]);
+  });
+
+  contentScriptSyncQueue = run.catch(() => {});
+  return run;
 }
 
 async function handleContextMenuClick(info, api) {
@@ -206,11 +205,17 @@ export function isExtensionPageSender(sender, api) {
   if (api.runtime.id && sender.id !== api.runtime.id) {
     return false;
   }
-  if (sender.tab) {
+  if (sender.frameId !== undefined && sender.frameId !== 0) {
     return false;
   }
   const extOriginPrefix = api.runtime.getURL("");
-  return typeof sender.url === "string" && sender.url.startsWith(extOriginPrefix);
+  if (typeof sender.url !== "string" || !sender.url.startsWith(extOriginPrefix)) {
+    return false;
+  }
+  if (sender.tab && typeof sender.tab.url === "string") {
+    return sender.tab.url.startsWith(extOriginPrefix);
+  }
+  return true;
 }
 
 export async function handleMessage(message, sender, api, deps = {}) {

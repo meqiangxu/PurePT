@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { handleMessage, isExtensionPageSender } from "../extension/src/background.js";
+import {
+  handleMessage,
+  isExtensionPageSender,
+  syncRegisteredContentScripts,
+} from "../extension/src/background.js";
 import { DEFAULT_SETTINGS, saveRemotePassword, saveSettings } from "../extension/src/storage.js";
 
 function makeMockApi() {
@@ -136,4 +140,119 @@ test("handleMessage rejects privileged actions from content-script senders", asy
   assert.equal(handoffRes.ok, true);
   assert.equal(handoffRes.method, "url_scheme");
   assert.equal(openedUrls[0].includes("evil"), false);
+});
+
+test("Options page tab sender with sender.tab is accepted for privileged actions", async () => {
+  const api = makeMockApi();
+  await saveSettings({ ...DEFAULT_SETTINGS, mode: "local", localUseNativeHost: false }, api);
+
+  const optionsSenderWithTabUrl = {
+    id: "ext-id-123",
+    url: "chrome-extension://ext-id-123/options/options.html",
+    frameId: 0,
+    tab: { id: 42, url: "chrome-extension://ext-id-123/options/options.html" },
+  };
+  const optionsSenderOmittedTabUrl = {
+    id: "ext-id-123",
+    url: "chrome-extension://ext-id-123/options/options.html",
+    frameId: 0,
+    tab: { id: 43 },
+  };
+
+  assert.equal(isExtensionPageSender(optionsSenderWithTabUrl, api), true);
+  assert.equal(isExtensionPageSender(optionsSenderOmittedTabUrl, api), true);
+
+  for (const actionType of ["test_native_host", "set_site_approval", "sync_settings"]) {
+    const payload =
+      actionType === "set_site_approval"
+        ? { type: actionType, origin: "https://tracker.example.org", approved: true }
+        : { type: actionType };
+    const res1 = await handleMessage(payload, optionsSenderWithTabUrl, api);
+    assert.notEqual(res1.errorCode, "unauthorized_sender");
+    const res2 = await handleMessage(payload, optionsSenderOmittedTabUrl, api);
+    assert.notEqual(res2.errorCode, "unauthorized_sender");
+  }
+
+  const remoteRes = await handleMessage(
+    { type: "test_remote_rpc", url: "https://remote.example.com/rpc" },
+    optionsSenderWithTabUrl,
+    api,
+    {
+      fetchImpl: async () => ({
+        status: 200,
+        ok: true,
+        json: async () => ({
+          result: "success",
+          arguments: {
+            version: "4.0.5",
+            "dht-enabled": false,
+            "pex-enabled": false,
+            "lpd-enabled": false,
+          },
+        }),
+      }),
+    }
+  );
+  assert.equal(remoteRes.ok, true);
+
+  // Reject subframe and mismatched tab.url
+  const subframeSender = {
+    id: "ext-id-123",
+    url: "chrome-extension://ext-id-123/options/options.html",
+    frameId: 2,
+    tab: { id: 44 },
+  };
+  const mismatchedTabUrlSender = {
+    id: "ext-id-123",
+    url: "chrome-extension://ext-id-123/options/options.html",
+    frameId: 0,
+    tab: { id: 45, url: "https://evil.example.com/" },
+  };
+  assert.equal(isExtensionPageSender(subframeSender, api), false);
+  assert.equal(isExtensionPageSender(mismatchedTabUrlSender, api), false);
+  const subRes = await handleMessage({ type: "sync_settings" }, subframeSender, api);
+  assert.equal(subRes.errorCode, "unauthorized_sender");
+  const misRes = await handleMessage({ type: "sync_settings" }, mismatchedTabUrlSender, api);
+  assert.equal(misRes.errorCode, "unauthorized_sender");
+});
+
+test("syncRegisteredContentScripts serializes concurrent calls without overlapping", async () => {
+  const api = makeMockApi();
+  const events = [];
+  api.permissions = {
+    contains: async () => true,
+  };
+  api.scripting = {
+    unregisterContentScripts: async () => {
+      events.push("unregister:start");
+      await new Promise((r) => setTimeout(r, 15));
+      events.push("unregister:end");
+    },
+    registerContentScripts: async () => {
+      events.push("register:start");
+      await new Promise((r) => setTimeout(r, 10));
+      events.push("register:end");
+    },
+  };
+
+  const settings = {
+    ...DEFAULT_SETTINGS,
+    interceptLeftClick: true,
+    approvedOrigins: ["https://tracker.example.org"],
+  };
+  await Promise.all([
+    syncRegisteredContentScripts(settings, api),
+    syncRegisteredContentScripts(settings, api),
+  ]);
+
+  assert.deepEqual(events, [
+    "unregister:start",
+    "unregister:end",
+    "register:start",
+    "register:end",
+    "unregister:start",
+    "unregister:end",
+    "register:start",
+    "register:end",
+  ]);
 });
