@@ -38,7 +38,11 @@ function filenameFromUrl(rawUrl) {
  * Fetch a .torrent file inside the browser (preserving tracker cookies),
  * enforce <= 16 MiB, and validate bencode before handoff.
  */
-export async function fetchTorrentBytesInBrowser(url, fetchImpl = null) {
+export async function fetchTorrentBytesInBrowser(
+  url,
+  fetchImpl = null,
+  { timeoutMs = 15000 } = {}
+) {
   const fetcher = fetchImpl || globalThis.fetch.bind(globalThis);
   let parsed;
   try {
@@ -50,38 +54,76 @@ export async function fetchTorrentBytesInBrowser(url, fetchImpl = null) {
     throw new Error("Torrent download URL must use http:// or https://");
   }
 
-  const response = await fetcher(parsed.toString(), {
-    method: "GET",
-    credentials: "include",
-    redirect: "follow",
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-  if (!response.ok) {
-    throw new Error(`Failed to fetch .torrent (HTTP ${response.status})`);
-  }
+  try {
+    const response = await fetcher(parsed.toString(), {
+      method: "GET",
+      credentials: "include",
+      redirect: "follow",
+      signal: controller.signal,
+    });
 
-  const contentLengthHeader = response.headers?.get("Content-Length");
-  if (contentLengthHeader) {
-    const declared = Number(contentLengthHeader);
-    if (Number.isFinite(declared) && declared > MAX_TORRENT_BYTES) {
-      throw new Error(`Torrent response exceeds ${MAX_TORRENT_BYTES} bytes`);
+    if (!response.ok) {
+      throw new Error(`Failed to fetch .torrent (HTTP ${response.status})`);
     }
+
+    const contentLengthHeader = response.headers?.get("Content-Length");
+    if (contentLengthHeader) {
+      const declared = Number(contentLengthHeader);
+      if (Number.isFinite(declared) && declared > MAX_TORRENT_BYTES) {
+        throw new Error(`Torrent response exceeds ${MAX_TORRENT_BYTES} bytes`);
+      }
+    }
+
+    let bytes;
+    if (typeof response.body?.getReader === "function") {
+      const reader = response.body.getReader();
+      const chunks = [];
+      let totalBytes = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (value) {
+          const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+          totalBytes += chunk.byteLength;
+          if (totalBytes > MAX_TORRENT_BYTES) {
+            await reader.cancel().catch(() => {});
+            controller.abort();
+            throw new Error(`Torrent payload exceeds ${MAX_TORRENT_BYTES} bytes`);
+          }
+          chunks.push(chunk);
+        }
+      }
+      bytes = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+    } else {
+      const buffer = await response.arrayBuffer();
+      bytes = new Uint8Array(buffer);
+      if (bytes.byteLength > MAX_TORRENT_BYTES) {
+        throw new Error(`Torrent payload exceeds ${MAX_TORRENT_BYTES} bytes`);
+      }
+    }
+
+    const metadata = parseTorrentMetadata(bytes);
+    const infoHash = await computeInfoHashHex(bytes);
+    const cdHeader = response.headers?.get("Content-Disposition");
+    const fromCd = extractFilenameFromContentDisposition(cdHeader);
+    const filename =
+      fromCd || (metadata.name ? sanitizeFilename(metadata.name) : filenameFromUrl(url));
+    const base64 = bytesToBase64(bytes);
+
+    return { bytes, base64, filename, infoHash };
+  } finally {
+    clearTimeout(timer);
   }
-
-  const buffer = await response.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
-  if (bytes.byteLength > MAX_TORRENT_BYTES) {
-    throw new Error(`Torrent payload exceeds ${MAX_TORRENT_BYTES} bytes`);
-  }
-
-  const metadata = parseTorrentMetadata(bytes);
-  const infoHash = await computeInfoHashHex(bytes);
-  const cdHeader = response.headers?.get("Content-Disposition");
-  const fromCd = extractFilenameFromContentDisposition(cdHeader);
-  const filename = fromCd || (metadata.name ? sanitizeFilename(metadata.name) : filenameFromUrl(url));
-  const base64 = bytesToBase64(bytes);
-
-  return { bytes, base64, filename, infoHash };
 }
 
 async function hasPermission(api, permObj) {
@@ -244,9 +286,11 @@ export async function handoffLink({
     }
 
     // Mode 1: .torrent URL
+    let fetched = null;
+    let fetchError = null;
     if (canUseNative) {
-      const fetched = await fetchTorrentBytesInBrowser(classified.url, fetchImpl);
       try {
+        fetched = await fetchTorrentBytesInBrowser(classified.url, fetchImpl);
         const nativeRes = await nativeSender({
           action: "handoff_torrent",
           metainfoBase64: fetched.base64,
@@ -260,7 +304,10 @@ export async function handoffLink({
             message: `Sent ${fetched.filename} to PurePT`,
           };
         }
-      } catch {
+      } catch (err) {
+        if (!fetched) {
+          fetchError = err;
+        }
         // Fall through to configured fallback
       }
     }
@@ -294,7 +341,12 @@ export async function handoffLink({
       };
     }
 
-    const fetched = await fetchTorrentBytesInBrowser(classified.url, fetchImpl);
+    if (!fetched) {
+      if (fetchError) {
+        throw fetchError;
+      }
+      fetched = await fetchTorrentBytesInBrowser(classified.url, fetchImpl);
+    }
     const dataUrl = `data:application/x-bittorrent;base64,${fetched.base64}`;
     await api.downloads.download({
       url: dataUrl,

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   PTSafeModeBlockedError,
   TransmissionRpcClient,
+  clearSessionIdCache,
   evaluatePtSafeMode,
   validateRemoteServerUrl,
 } from "../extension/src/transmission-rpc.js";
@@ -133,4 +134,50 @@ test("TransmissionRpcClient blocks unpaused add when PT Safe Mode is violated", 
     () => client.addTorrent({ metainfoBase64: "AAAA", paused: false, requirePtSafeMode: true }),
     PTSafeModeBlockedError
   );
+});
+
+test("checkDuplicates sends ids filter and reuses cached session ID across client instances", async () => {
+  clearSessionIdCache();
+  const targetHash = "0123456789abcdef0123456789abcdef01234567";
+  const requests = [];
+  const mockFetch = async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    requests.push({ headers: opts.headers, body });
+    if (requests.length === 1) {
+      return {
+        status: 409,
+        ok: false,
+        headers: new Headers({ "X-Transmission-Session-Id": "cached-sid-xyz" }),
+      };
+    }
+    return {
+      status: 200,
+      ok: true,
+      headers: new Headers(),
+      json: async () => ({
+        result: "success",
+        arguments: {
+          torrents: [{ hashString: targetHash, status: 6, percentDone: 1 }],
+        },
+      }),
+    };
+  };
+
+  const client1 = new TransmissionRpcClient({
+    url: "https://seedbox.example.com:9091/transmission/rpc",
+    fetchImpl: mockFetch,
+  });
+  const res1 = await client1.checkDuplicates([targetHash, "invalid"]);
+  assert.equal(res1[targetHash].percentDone, 1);
+  assert.deepEqual(requests[0].body.arguments.ids, [targetHash]);
+
+  // Second instance for same endpoint should immediately send cached session ID (no 409)
+  const client2 = new TransmissionRpcClient({
+    url: "https://seedbox.example.com:9091/transmission/rpc",
+    fetchImpl: mockFetch,
+  });
+  const res2 = await client2.checkDuplicates([targetHash]);
+  assert.equal(res2[targetHash].status, 6);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].headers["X-Transmission-Session-Id"], "cached-sid-xyz");
 });

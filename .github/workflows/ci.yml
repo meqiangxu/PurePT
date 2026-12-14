@@ -42,6 +42,9 @@ jobs:
       - name: Run unit and integration tests
         run: ./Scripts/run_tests.sh --require-integration
 
+      - name: Run browser extension tests and checks
+        run: ./Extensions/Browser/scripts/test_extension.sh
+
       - name: Build & package PurePT.app
         run: ./Scripts/bundle_app.sh --require-appintents
 

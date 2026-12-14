@@ -190,7 +190,11 @@ def sanitize_filename(raw_name: str | None) -> str:
 def validate_purept_url(raw_url: str) -> str:
   """Validate purept:// URL against #51 strict allowlist."""
   url = str(raw_url or "").strip()
-  if not url or re.search(r"[\x00-\x1f\x7f]", url):
+  if (
+    not url
+    or re.search(r"[\x00-\x1f\x7f]", url)
+    or re.search(r"[\x00-\x1f\x7f]", urllib.parse.unquote(url))
+  ):
     raise ValueError("Invalid purept:// URL")
   parsed = urllib.parse.urlparse(url)
   if parsed.scheme.lower() != "purept":
@@ -202,7 +206,11 @@ def validate_purept_url(raw_url: str) -> str:
   if action != "add":
     raise ValueError(f"Unsupported purept:// action: {action}")
 
-  params = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+  raw_params = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+  params: dict[str, list[str]] = {}
+  for k, vals in raw_params.items():
+    params.setdefault(k.lower(), []).extend(vals)
+
   target = ""
   for key in ("url", "uri", "magnet"):
     vals = params.get(key)
@@ -216,17 +224,26 @@ def validate_purept_url(raw_url: str) -> str:
     raise ValueError("Target URL contains control characters")
 
   lower_target = target.lower()
-  if not (
-    lower_target.startswith("magnet:?")
-    or lower_target.startswith("http://")
-    or lower_target.startswith("https://")
-  ):
+  if lower_target.startswith("magnet:?"):
+    pass
+  elif lower_target.startswith("http://") or lower_target.startswith("https://"):
+    parsed_target = urllib.parse.urlparse(target)
+    if parsed_target.scheme.lower() not in {"http", "https"} or not parsed_target.hostname:
+      raise ValueError("HTTP(S) target URL must include a valid host")
+  else:
     raise ValueError("purept://add target must use magnet:, http://, or https://")
 
-  for dir_key in ("dir", "download-dir", "downloadDir"):
+  for dir_key in ("dir", "download-dir", "downloaddir"):
     for dir_val in params.get(dir_key, []):
+      if re.search(r"[\x00-\x1f\x7f]", dir_val):
+        raise ValueError("Download directory contains control characters")
       if not dir_val.startswith("/") or ".." in dir_val.split("/"):
         raise ValueError("Invalid download directory in purept://add")
+
+  for label_key in ("labels", "label"):
+    for label_val in params.get(label_key, []):
+      if re.search(r"[\x00-\x1f\x7f]", label_val):
+        raise ValueError("Label contains control characters")
 
   return url
 
@@ -301,6 +318,23 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 _NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_MAX_SESSION_CACHE_ENTRIES = 32
+_SESSION_ID_CACHE: dict[str, str] = {}
+
+
+def clear_session_id_cache() -> None:
+  """Clear cached Transmission session IDs (used by unit tests)."""
+  _SESSION_ID_CACHE.clear()
+
+
+def _set_cached_session_id(rpc_url: str, session_id: str) -> None:
+  if not rpc_url or not session_id:
+    return
+  _SESSION_ID_CACHE.pop(rpc_url, None)
+  _SESSION_ID_CACHE[rpc_url] = session_id
+  if len(_SESSION_ID_CACHE) > _MAX_SESSION_CACHE_ENTRIES:
+    oldest = next(iter(_SESSION_ID_CACHE))
+    _SESSION_ID_CACHE.pop(oldest, None)
 
 
 def check_duplicates_rpc(
@@ -321,7 +355,13 @@ def check_duplicates_rpc(
     return {"ok": False, "errorCode": "invalid_config", "message": redact_text(str(exc)), "matches": {}}
 
   payload = json.dumps(
-    {"method": "torrent-get", "arguments": {"fields": ["hashString", "status", "percentDone"]}}
+    {
+      "method": "torrent-get",
+      "arguments": {
+        "ids": valid_hashes,
+        "fields": ["hashString", "status", "percentDone"],
+      },
+    }
   ).encode("utf-8")
 
   headers = {"Content-Type": "application/json"}
@@ -329,7 +369,7 @@ def check_duplicates_rpc(
     token = base64.b64encode(f"{cfg['username']}:{cfg['password']}".encode("utf-8")).decode("ascii")
     headers["Authorization"] = f"Basic {token}"
 
-  session_id = ""
+  session_id = _SESSION_ID_CACHE.get(cfg["rpcUrl"], "")
   for attempt in range(2):
     req_headers = dict(headers)
     if session_id:
@@ -355,6 +395,7 @@ def check_duplicates_rpc(
       if err.code == 409 and attempt == 0:
         session_id = err.headers.get("X-Transmission-Session-Id", "")
         if session_id:
+          _set_cached_session_id(cfg["rpcUrl"], session_id)
           continue
       if err.code in {401, 403}:
         return {"ok": False, "errorCode": "auth_required", "matches": {}}

@@ -72,11 +72,10 @@ export function buildPurePTAddUrl({ url, dir, labels, paused } = {}) {
   const validUrl = validateTargetUrl(url);
   const validDir = validateDownloadDir(dir);
 
-  const params = new URLSearchParams();
-  params.set("url", validUrl);
+  const pairs = [["url", validUrl]];
 
   if (validDir) {
-    params.set("dir", validDir);
+    pairs.push(["dir", validDir]);
   }
 
   if (Array.isArray(labels) && labels.length > 0) {
@@ -89,20 +88,24 @@ export function buildPurePTAddUrl({ url, dir, labels, paused } = {}) {
       }
     }
     if (cleaned.length > 0) {
-      params.set("labels", cleaned.join(","));
+      pairs.push(["labels", cleaned.join(",")]);
     }
   } else if (typeof labels === "string" && labels.trim().length > 0) {
     if (hasControlChars(labels)) {
       throw new Error("Label contains invalid control characters");
     }
-    params.set("labels", labels.trim());
+    pairs.push(["labels", labels.trim()]);
   }
 
   if (typeof paused === "boolean") {
-    params.set("paused", paused ? "true" : "false");
+    pairs.push(["paused", paused ? "true" : "false"]);
   }
 
-  return `purept://add?${params.toString()}`;
+  const query = pairs
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join("&");
+
+  return `purept://add?${query}`;
 }
 
 /**

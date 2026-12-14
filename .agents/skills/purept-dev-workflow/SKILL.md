@@ -17,6 +17,7 @@ Run these in order to match `.github/workflows/ci.yml`:
 ./Scripts/lint.sh                           # or --fix to auto-format Swift
 ./Scripts/test_homebrew_tap.sh              # validates Casks/purept.rb & tap sync
 ./Scripts/test_packaging.sh                 # validates bundle/smoke/notarize/package
+./Extensions/Browser/scripts/test_extension.sh  # validates browser companion extension
 ./Scripts/run_tests.sh --require-integration
 ./Scripts/bundle_app.sh                       # add --require-appintents on Xcode/CI
 ./Scripts/smoke_test_app.sh PurePT.app        # add --require-appintents on Xcode/CI
@@ -66,7 +67,8 @@ Run these in order to match `.github/workflows/ci.yml`:
   servers on macOS; asserted by `smoke_test_app.sh`).
 - **Document & URL Handling:** Preserve `org.bittorrent.torrent`
   (`UTImportedTypeDeclarations` + `CFBundleDocumentTypes` with
-  `LSHandlerRank = Default`) and the `magnet` URL scheme.
+  `LSHandlerRank = Default`) and the `magnet` and `purept` (`purept://`) URL
+  schemes.
 - **AppIntents Metadata:** `bundle_app.sh` extracts `Metadata.appintents`
   (`extract.actionsdata` + `version.json`) via `appintentsmetadataprocessor`
   when available (enforce with `--require-appintents`).
