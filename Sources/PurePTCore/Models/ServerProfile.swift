@@ -31,7 +31,58 @@ public struct RemotePathMapping: Codable, Identifiable, Hashable, Sendable {
   }
 }
 
-/// Connection configuration and preferences for a Transmission daemon server.
+/// Supported BitTorrent daemon RPC/API engines.
+public enum EngineKind: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+  /// Transmission JSON-RPC daemon (`/transmission/rpc`).
+  case transmission
+  /// qBittorrent WebUI API v2 daemon (`/api/v2`).
+  case qbittorrent
+
+  /// Stable identifier matching the raw string value.
+  public var id: String { rawValue }
+
+  /// Human-readable engine name for settings and diagnostics.
+  public var displayName: String {
+    switch self {
+    case .transmission:
+      return "Transmission"
+    case .qbittorrent:
+      return "qBittorrent"
+    }
+  }
+
+  /// Compact badge label for server rows.
+  public var shortBadge: String {
+    switch self {
+    case .transmission:
+      return "TR"
+    case .qbittorrent:
+      return "qB"
+    }
+  }
+
+  /// Default TCP port for the engine.
+  public var defaultPort: Int {
+    switch self {
+    case .transmission:
+      return 9091
+    case .qbittorrent:
+      return 8080
+    }
+  }
+
+  /// Default HTTP API path for the engine.
+  public var defaultRPCPath: String {
+    switch self {
+    case .transmission:
+      return "/transmission/rpc"
+    case .qbittorrent:
+      return "/api/v2"
+    }
+  }
+}
+
+/// Connection configuration and preferences for a BitTorrent daemon server.
 public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
   /// Stable unique identifier for this server profile.
   public var id: UUID
@@ -53,6 +104,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
   public var downloadDirPresets: [String]
   /// Remote-to-local mount path mappings for opening downloaded files.
   public var remotePathMappings: [RemotePathMapping]
+  /// Backend daemon engine kind.
+  public var engine: EngineKind
 
   /// Coding keys serialized into persistent profile storage (excluding passwords).
   public enum CodingKeys: String, CodingKey {
@@ -74,6 +127,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     case downloadDirPresets
     /// Remote path mappings key.
     case remotePathMappings
+    /// Backend engine kind key.
+    case engine
   }
 
   private enum LegacyCodingKeys: String, CodingKey {
@@ -91,7 +146,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     username: String = "",
     password: String = "",
     downloadDirPresets: [String] = [],
-    remotePathMappings: [RemotePathMapping] = []
+    remotePathMappings: [RemotePathMapping] = [],
+    engine: EngineKind = .transmission
   ) {
     self.id = id
     self.name = name
@@ -103,6 +159,7 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     self.password = password
     self.downloadDirPresets = downloadDirPresets
     self.remotePathMappings = remotePathMappings
+    self.engine = engine
   }
 
   /// Decodes a server profile while preserving legacy plaintext password migration support.
@@ -121,6 +178,7 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
       try container.decodeIfPresent([String].self, forKey: .downloadDirPresets) ?? []
     remotePathMappings =
       try container.decodeIfPresent([RemotePathMapping].self, forKey: .remotePathMappings) ?? []
+    engine = try container.decodeIfPresent(EngineKind.self, forKey: .engine) ?? .transmission
   }
 
   /// Encodes profile metadata without persisting passwords.
@@ -135,6 +193,7 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     try container.encode(username, forKey: .username)
     try container.encode(downloadDirPresets, forKey: .downloadDirPresets)
     try container.encode(remotePathMappings, forKey: .remotePathMappings)
+    try container.encode(engine, forKey: .engine)
   }
 
   /// Returns `true` when the host refers to loopback (`localhost`, `127.0.0.1`, or `::1`).
@@ -151,6 +210,11 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
       return Self.isLoopbackIPv6(ipv6)
     }
     return false
+  }
+
+  /// Returns `true` when the profile targets a local Transmission daemon.
+  public var isLocalTransmission: Bool {
+    isLocal && engine == .transmission
   }
 
   /// Formatted `host:port` string, bracketing bare IPv6 literals.
@@ -188,7 +252,7 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     }
 
     if rawPath.isEmpty {
-      components.path = "/transmission/rpc"
+      components.path = engine.defaultRPCPath
     } else if rawPath.hasPrefix("/") {
       components.path = rawPath
     } else {
@@ -279,7 +343,7 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     let trimmedPath = rpcPath.trimmingCharacters(in: .whitespacesAndNewlines)
     let normalizedPath: String
     if trimmedPath.isEmpty {
-      normalizedPath = "/transmission/rpc"
+      normalizedPath = engine.defaultRPCPath
     } else if trimmedPath.hasPrefix("/") {
       normalizedPath = trimmedPath
     } else {
@@ -289,9 +353,9 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     return "\(scheme)://\(normalizedHost):\(port)\(normalizedPath)"
   }
 
-  /// Returns `true` when both profiles target the same canonical RPC endpoint.
+  /// Returns `true` when both profiles target the same engine and canonical RPC endpoint.
   public func matchesEndpoint(of other: ServerProfile) -> Bool {
-    normalizedEndpointKey == other.normalizedEndpointKey
+    engine == other.engine && normalizedEndpointKey == other.normalizedEndpointKey
   }
 
   /// Base64-encoded HTTP Basic Authorization header value when username is non-empty.

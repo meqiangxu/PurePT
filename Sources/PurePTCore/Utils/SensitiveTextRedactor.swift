@@ -23,6 +23,7 @@ public enum SensitiveTextRedactor: Sendable {
     "pid",
     "pk",
     "pwd",
+    "sid",
     "sig",
     "sign",
     "pass",

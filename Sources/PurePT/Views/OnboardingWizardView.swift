@@ -72,6 +72,7 @@ struct OnboardingWizardView: View {
   @State private var localPassword: String = ""
   @State private var showLocalAdvanced: Bool = false
 
+  @State private var remoteEngine: EngineKind = .transmission
   @State private var remoteName: String = "Remote Seedbox"
   @State private var remoteHost: String = ""
   @State private var remotePortText: String = "9091"
@@ -413,6 +414,40 @@ struct OnboardingWizardView: View {
     VStack(alignment: .leading, spacing: 10) {
       Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
         GridRow {
+          Text("Engine")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Picker(
+            "Engine",
+            selection: Binding(
+              get: { remoteEngine },
+              set: { newEngine in
+                let draft = ServerProfile(
+                  name: remoteName,
+                  host: remoteHost,
+                  port: ServerProfileDraftPolicy.parsePort(remotePortText)
+                    ?? remoteEngine.defaultPort,
+                  rpcPath: remoteRPCPath,
+                  engine: remoteEngine
+                )
+                let result = ServerProfileDraftPolicy.applyingEngineChange(
+                  to: draft,
+                  portText: remotePortText,
+                  newEngine: newEngine
+                )
+                remoteEngine = result.profile.engine
+                remotePortText = result.portText
+                remoteRPCPath = result.profile.rpcPath
+              }
+            )
+          ) {
+            ForEach(EngineKind.allCases) { engine in
+              Text(engine.displayName).tag(engine)
+            }
+          }
+          .labelsHidden()
+        }
+        GridRow {
           Text("Profile Name")
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -435,11 +470,11 @@ struct OnboardingWizardView: View {
           }
         }
         GridRow {
-          Text("RPC Path")
+          Text(remoteEngine == .transmission ? "RPC Path" : "API Path")
             .font(.caption)
             .foregroundStyle(.secondary)
           HStack(spacing: 12) {
-            TextField("/transmission/rpc", text: $remoteRPCPath)
+            TextField(remoteEngine.defaultRPCPath, text: $remoteRPCPath)
               .textFieldStyle(.roundedBorder)
             Toggle("Use HTTPS", isOn: $remoteUseHTTPS)
               .toggleStyle(.checkbox)
@@ -810,7 +845,7 @@ struct OnboardingWizardView: View {
       )
     }
 
-    let port = ServerProfileDraftPolicy.parsePort(remotePortText) ?? 9091
+    let port = ServerProfileDraftPolicy.parsePort(remotePortText) ?? remoteEngine.defaultPort
     let trimmedName = remoteName.trimmingCharacters(in: .whitespacesAndNewlines)
     return ServerProfile(
       name: trimmedName.isEmpty ? remoteHostTrimmed : trimmedName,
@@ -820,7 +855,8 @@ struct OnboardingWizardView: View {
       useHTTPS: remoteUseHTTPS,
       username: remoteUsername.trimmingCharacters(in: .whitespacesAndNewlines),
       password: remotePassword,
-      downloadDirPresets: []
+      downloadDirPresets: [],
+      engine: remoteEngine
     )
   }
 
@@ -830,7 +866,7 @@ struct OnboardingWizardView: View {
     ptSafeMode = appState.ptSafeModeEnabled
 
     let profile = appState.selectedProfile
-    if profile.isLocal {
+    if profile.isLocalTransmission {
       setupMode = .local
       localPortText = "\(profile.port)"
       localUsername = profile.username
@@ -841,6 +877,7 @@ struct OnboardingWizardView: View {
         ?? ""
     } else {
       setupMode = .remote
+      remoteEngine = profile.engine
       remoteName = profile.name
       remoteHost = profile.host
       remotePortText = "\(profile.port)"

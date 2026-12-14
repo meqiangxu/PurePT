@@ -105,21 +105,27 @@ public struct TorrentDeltaResponse: Equatable, Sendable {
   public let removedIDs: [TorrentID]
   /// True when Transmission numeric IDs collided or shifted unexpectedly during delta sync.
   public let hasUnresolvedIdentityChanges: Bool
+  /// Optional bundled session stats when the backend returns stats alongside torrent deltas.
+  public let sessionStats: SessionStats?
 
   /// Creates a `TorrentDeltaResponse`.
   public init(
     torrents: [Torrent],
     removedIDs: [TorrentID],
-    hasUnresolvedIdentityChanges: Bool = false
+    hasUnresolvedIdentityChanges: Bool = false,
+    sessionStats: SessionStats? = nil
   ) {
     self.torrents = torrents
     self.removedIDs = removedIDs
     self.hasUnresolvedIdentityChanges = hasUnresolvedIdentityChanges
+    self.sessionStats = sessionStats
   }
 }
 
 /// Thread-safe JSON-RPC client for Transmission daemons with 409 handshake and ID mapping.
-public actor TransmissionRPCClient {
+public actor TransmissionRPCClient: TorrentBackend {
+  /// Daemon engine kind implemented by this client.
+  public nonisolated var engineKind: EngineKind { .transmission }
   /// Minimal `files` field list for inspector queries.
   public static let inspectorStaticFileFields: [String] = ["files"]
   /// Minimal `fileStats` field list for inspector queries.
@@ -217,18 +223,7 @@ public actor TransmissionRPCClient {
   }()
 
   /// Snapshot of the current Transmission session ID and 409 rotation count.
-  public struct SessionSyncState: Equatable, Sendable {
-    /// Current `X-Transmission-Session-Id` header value if negotiated.
-    public let sessionID: String?
-    /// Total number of 409 session ID rotations observed.
-    public let rotationCount: Int
-
-    /// Creates a `SessionSyncState`.
-    public init(sessionID: String?, rotationCount: Int) {
-      self.sessionID = sessionID
-      self.rotationCount = rotationCount
-    }
-  }
+  public typealias SessionSyncState = BackendSessionSyncState
 
   /// Currently cached `X-Transmission-Session-Id` value, if any.
   public var currentSessionID: String? {
@@ -292,6 +287,7 @@ public actor TransmissionRPCClient {
   public func updateProfile(_ newProfile: ServerProfile) {
     let connectionOrCredentialsChanged =
       profile.id != newProfile.id
+      || profile.engine != newProfile.engine
       || profile.rpcURL != newProfile.rpcURL
       || profile.host != newProfile.host
       || profile.port != newProfile.port
@@ -316,6 +312,11 @@ public actor TransmissionRPCClient {
     coldStartCompletedEpoch = nil
     clearTorrentIDMappings()
     releaseColdStartHandshake()
+  }
+
+  /// Clears cached session credentials and backend-local mappings.
+  public func clearSession() {
+    clearSessionID()
   }
 
   // MARK: - Session Methods

@@ -66,6 +66,7 @@ enum ServerProfileDraftPolicy {
 
   static func hasConnectionFieldChanges(draft: ServerProfile, saved: ServerProfile) -> Bool {
     draft.name != saved.name
+      || draft.engine != saved.engine
       || draft.host != saved.host
       || draft.port != saved.port
       || draft.rpcPath != saved.rpcPath
@@ -115,9 +116,37 @@ enum ServerProfileDraftPolicy {
     let trimmedPath = profile.rpcPath.trimmingCharacters(in: .whitespacesAndNewlines)
     normalized.host = trimmedHost
     normalized.name = trimmedName.isEmpty ? trimmedHost : trimmedName
-    normalized.rpcPath = trimmedPath.isEmpty ? "/transmission/rpc" : trimmedPath
+    normalized.rpcPath = trimmedPath.isEmpty ? profile.engine.defaultRPCPath : trimmedPath
     normalized.username = profile.username.trimmingCharacters(in: .whitespacesAndNewlines)
     return normalized
+  }
+
+  static func applyingEngineChange(
+    to profile: ServerProfile,
+    portText: String,
+    newEngine: EngineKind
+  ) -> (profile: ServerProfile, portText: String) {
+    let previousEngine = profile.engine
+    guard previousEngine != newEngine else {
+      return (profile, portText)
+    }
+
+    var updated = profile
+    updated.engine = newEngine
+
+    var updatedPortText = portText
+    let trimmedPort = portText.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmedPort.isEmpty || parsePort(trimmedPort) == previousEngine.defaultPort {
+      updated.port = newEngine.defaultPort
+      updatedPortText = String(newEngine.defaultPort)
+    }
+
+    let trimmedPath = profile.rpcPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmedPath.isEmpty || trimmedPath == previousEngine.defaultRPCPath {
+      updated.rpcPath = newEngine.defaultRPCPath
+    }
+
+    return (updated, updatedPortText)
   }
 
   static func hasPendingPathInputs(
@@ -579,9 +608,18 @@ private struct ServersSettingsTab: View {
                       .help(L10n.string("Unsaved changes"))
                   }
                 }
-                Text(profile.displayAddress)
-                  .font(.caption2.monospacedDigit())
-                  .foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                  Text(profile.engine.shortBadge)
+                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(
+                      Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 3))
+                  Text(profile.displayAddress)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
               }
               Spacer()
             }
@@ -640,6 +678,25 @@ private struct ServersSettingsTab: View {
       VStack(spacing: 0) {
         Form {
           Section("Connection") {
+            Picker(
+              "Engine",
+              selection: Binding(
+                get: { draftProfile.engine },
+                set: { newEngine in
+                  let result = ServerProfileDraftPolicy.applyingEngineChange(
+                    to: draftProfile,
+                    portText: draftPortText,
+                    newEngine: newEngine
+                  )
+                  draftProfile = result.profile
+                  draftPortText = result.portText
+                }
+              )
+            ) {
+              ForEach(EngineKind.allCases) { engine in
+                Text(engine.displayName).tag(engine)
+              }
+            }
             TextField("Profile Name", text: $draftProfile.name)
             TextField("Host", text: $draftProfile.host)
             TextField("Port", text: $draftPortText)
@@ -648,7 +705,10 @@ private struct ServersSettingsTab: View {
                   draftProfile.port = parsedPort
                 }
               }
-            TextField("RPC Path", text: $draftProfile.rpcPath)
+            TextField(
+              draftProfile.engine == .transmission ? "RPC Path" : "API Path",
+              text: $draftProfile.rpcPath
+            )
             Toggle("Use HTTPS", isOn: $draftProfile.useHTTPS)
             if let validationError {
               Label(
@@ -1347,7 +1407,8 @@ private struct ServersSettingsTab: View {
         ? L10n.string("PT Safe")
         : L10n.format("Unsafe: %@", config.unsafeProtocols.joined(separator: ", "))
       testStatusMessage = L10n.format(
-        "Connected · Transmission %@ · %@",
+        "Connected · %@ %@ · %@",
+        candidate.engine.displayName,
         config.version,
         safety
       )
