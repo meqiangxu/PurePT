@@ -83,24 +83,36 @@ enum TorrentTableCellPresentation {
   }
 }
 
+private struct TorrentTableErrorCellBackground: View {
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    RoundedRectangle(cornerRadius: 4, style: .continuous)
+      .fill(ThemePalette.tableErrorRowFill(for: colorScheme))
+  }
+}
+
 private struct TorrentTableCellContainer<Content: View>: View {
   let hasVisibleError: Bool
+  let tracksSelectionWhenHealthy: Bool
   let selectionState: TorrentRowSelectionState
   let alignment: Alignment
   @ViewBuilder let content: (_ isErrorTinted: Bool, _ isSelected: Bool) -> Content
 
-  @Environment(\.colorScheme) private var colorScheme
-
   var body: some View {
-    let isSelected = selectionState.isSelected
+    let isSelected =
+      (hasVisibleError || tracksSelectionWhenHealthy)
+      ? selectionState.isSelected
+      : false
     let isErrorTinted = hasVisibleError && !isSelected
     content(isErrorTinted, isSelected)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
       .padding(.horizontal, 4)
-      .background(
-        RoundedRectangle(cornerRadius: 4, style: .continuous)
-          .fill(isErrorTinted ? ThemePalette.tableErrorRowFill(for: colorScheme) : Color.clear)
-      )
+      .background {
+        if isErrorTinted {
+          TorrentTableErrorCellBackground()
+        }
+      }
   }
 }
 
@@ -243,7 +255,11 @@ struct TorrentTableView<MenuContent: View>: View {
 
           TableColumn("Down Speed", sortUsing: TorrentSortComparator(column: .downloadSpeed)) {
             torrent in
-            cellContainer(for: torrent, alignment: .trailing) { isErrorTinted, isSelected in
+            cellContainer(
+              for: torrent,
+              alignment: .trailing,
+              tracksSelectionWhenHealthy: true
+            ) { isErrorTinted, isSelected in
               Text(TorrentTableCellPresentation.speedLabel(for: torrent.rateDownload))
                 .font(
                   .system(size: 12, weight: torrent.rateDownload > 0 ? .medium : .regular)
@@ -264,7 +280,11 @@ struct TorrentTableView<MenuContent: View>: View {
 
           TableColumn("Up Speed", sortUsing: TorrentSortComparator(column: .uploadSpeed)) {
             torrent in
-            cellContainer(for: torrent, alignment: .trailing) { isErrorTinted, isSelected in
+            cellContainer(
+              for: torrent,
+              alignment: .trailing,
+              tracksSelectionWhenHealthy: true
+            ) { isErrorTinted, isSelected in
               Text(TorrentTableCellPresentation.speedLabel(for: torrent.rateUpload))
                 .font(
                   .system(size: 12, weight: torrent.rateUpload > 0 ? .medium : .regular)
@@ -286,7 +306,11 @@ struct TorrentTableView<MenuContent: View>: View {
 
         Group {
           TableColumn("Ratio", sortUsing: TorrentSortComparator(column: .ratio)) { torrent in
-            cellContainer(for: torrent, alignment: .trailing) { isErrorTinted, isSelected in
+            cellContainer(
+              for: torrent,
+              alignment: .trailing,
+              tracksSelectionWhenHealthy: true
+            ) { isErrorTinted, isSelected in
               Text(Formatters.ratio(torrent.uploadRatio))
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(
@@ -459,10 +483,12 @@ struct TorrentTableView<MenuContent: View>: View {
   private func cellContainer<Content: View>(
     for torrent: Torrent,
     alignment: Alignment,
+    tracksSelectionWhenHealthy: Bool = false,
     @ViewBuilder content: @escaping (_ isErrorTinted: Bool, _ isSelected: Bool) -> Content
   ) -> some View {
     TorrentTableCellContainer(
       hasVisibleError: TorrentTableCellPresentation.hasVisibleError(torrent),
+      tracksSelectionWhenHealthy: tracksSelectionWhenHealthy,
       selectionState: appState.rowSelectionState(for: torrent.id),
       alignment: alignment,
       content: content
@@ -531,9 +557,11 @@ struct TorrentTableView<MenuContent: View>: View {
       ZStack(alignment: .leading) {
         Capsule()
           .fill(ThemePalette.subtleTrackFill(for: colorScheme))
-        Capsule()
-          .fill(tint)
-          .frame(width: fillWidth)
+        if fillWidth > 0 {
+          Capsule()
+            .fill(tint)
+            .frame(width: fillWidth)
+        }
       }
       .frame(width: trackWidth, height: 4)
       .accessibilityHidden(true)

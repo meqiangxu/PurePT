@@ -100,13 +100,130 @@ private struct TorrentCardRowContainer: View {
   }
 }
 
+private struct TorrentSearchFieldView: View {
+  @Environment(AppState.self) private var appState
+  @Environment(\.colorScheme) private var colorScheme
+  @State private var draftQuery: String = ""
+  @State private var debouncer = SearchInputDebouncer()
+  @FocusState private var isSearchFocused: Bool
+
+  var body: some View {
+    HStack(spacing: 5) {
+      Image(systemName: "magnifyingglass")
+        .font(.system(size: 11.5))
+        .foregroundStyle(.secondary)
+
+      TextField("Filter by name, tracker, label...", text: searchTextBinding)
+        .textFieldStyle(.plain)
+        .font(.system(size: 12))
+        .frame(width: 195)
+        .focused($isSearchFocused)
+        .onSubmit {
+          debouncer.flush { committed in
+            if appState.searchQuery != committed {
+              appState.searchQuery = committed
+            }
+          }
+          isSearchFocused = false
+          NSApp.keyWindow?.makeFirstResponder(nil)
+        }
+
+      if !draftQuery.isEmpty {
+        Button {
+          debouncer.syncExternal("")
+          draftQuery = ""
+          if !appState.searchQuery.isEmpty {
+            appState.searchQuery = ""
+          }
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .help("Clear search")
+        .accessibilityLabel(L10n.string("Clear search"))
+      }
+    }
+    .padding(.horizontal, 8)
+    .padding(.vertical, 5)
+    .background(
+      RoundedRectangle(cornerRadius: 7, style: .continuous)
+        .fill(ThemePalette.cardFill(for: colorScheme))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 7, style: .continuous)
+        .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
+    )
+    .onAppear {
+      draftQuery = appState.searchQuery
+      debouncer.syncExternal(appState.searchQuery)
+    }
+    .onDisappear {
+      if debouncer.hasPendingCommit {
+        debouncer.flush { committed in
+          if appState.searchQuery != committed {
+            appState.searchQuery = committed
+          }
+        }
+      } else {
+        debouncer.cancel()
+      }
+    }
+    .onChange(of: appState.searchQuery) { _, newValue in
+      if debouncer.consumeCommittedEcho(newValue) {
+        return
+      }
+      debouncer.syncExternal(newValue)
+      if draftQuery != newValue {
+        draftQuery = newValue
+      }
+    }
+    .onChange(of: appState.searchDismissGeneration) { _, _ in
+      debouncer.syncExternal("")
+      if !draftQuery.isEmpty {
+        draftQuery = ""
+      }
+    }
+    .onChange(of: isSearchFocused) { _, focused in
+      if appState.isSearchFieldFocused != focused {
+        appState.isSearchFieldFocused = focused
+      }
+    }
+    .onChange(of: appState.isSearchFieldFocused) { _, focused in
+      if isSearchFocused != focused {
+        isSearchFocused = focused
+      }
+    }
+    .onChange(of: appState.searchFocusRequestID) { _, _ in
+      isSearchFocused = true
+      DispatchQueue.main.async {
+        (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectAll(nil)
+      }
+    }
+  }
+
+  private var searchTextBinding: Binding<String> {
+    Binding(
+      get: { draftQuery },
+      set: { newValue in
+        draftQuery = newValue
+        debouncer.schedule(newValue) { committed in
+          if appState.searchQuery != committed {
+            appState.searchQuery = committed
+          }
+        }
+      }
+    )
+  }
+}
+
 struct TorrentListView: View {
   @Environment(AppState.self) private var appState
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.openSettings) private var openSettings
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var copiedInstallCommand = false
-  @FocusState private var isSearchFocused: Bool
   @State private var cardFrameRegistry = CardFrameRegistry()
   @State private var cardClickTracker = CardClickTracker()
   @State private var cardMouseMonitor: Any?
@@ -143,22 +260,6 @@ struct TorrentListView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     .background(Color(nsColor: .windowBackgroundColor))
-    .onChange(of: isSearchFocused) { _, focused in
-      if appState.isSearchFieldFocused != focused {
-        appState.isSearchFieldFocused = focused
-      }
-    }
-    .onChange(of: appState.isSearchFieldFocused) { _, focused in
-      if isSearchFocused != focused {
-        isSearchFocused = focused
-      }
-    }
-    .onChange(of: appState.searchFocusRequestID) { _, _ in
-      isSearchFocused = true
-      DispatchQueue.main.async {
-        (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectAll(nil)
-      }
-    }
     .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) {
       _ in
       appState.setTorrentContextMenuOpen(true)
@@ -239,44 +340,7 @@ struct TorrentListView: View {
       }
 
       // Inline compact search field
-      HStack(spacing: 5) {
-        Image(systemName: "magnifyingglass")
-          .font(.system(size: 11.5))
-          .foregroundStyle(.secondary)
-
-        TextField("Filter by name, tracker, label...", text: $state.searchQuery)
-          .textFieldStyle(.plain)
-          .font(.system(size: 12))
-          .frame(width: 195)
-          .focused($isSearchFocused)
-          .onSubmit {
-            isSearchFocused = false
-            NSApp.keyWindow?.makeFirstResponder(nil)
-          }
-
-        if !appState.searchQuery.isEmpty {
-          Button {
-            appState.searchQuery = ""
-          } label: {
-            Image(systemName: "xmark.circle.fill")
-              .font(.system(size: 11))
-              .foregroundStyle(.secondary)
-          }
-          .buttonStyle(.plain)
-          .help("Clear search")
-          .accessibilityLabel(L10n.string("Clear search"))
-        }
-      }
-      .padding(.horizontal, 8)
-      .padding(.vertical, 5)
-      .background(
-        RoundedRectangle(cornerRadius: 7, style: .continuous)
-          .fill(ThemePalette.cardFill(for: colorScheme))
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: 7, style: .continuous)
-          .strokeBorder(ThemePalette.cardBorder(for: colorScheme), lineWidth: 0.75)
-      )
+      TorrentSearchFieldView()
 
       if appState.torrentViewMode == .cards {
         Picker("Card Density", selection: $state.cardDensity) {
