@@ -1207,22 +1207,28 @@ struct AddTorrentSheet: View {
   private func applyURLPrefill(_ prefill: AddTorrentURLPrefill) {
     torrentParseTask?.cancel()
     torrentParseTask = nil
+    torrentParseGeneration += 1
     isParsingTorrentFile = false
     sourceCameFromWatchFolder = false
     mode = .magnetOrURL
-    if let sourceURL = prefill.sourceURL, !sourceURL.isEmpty {
-      magnetInput = sourceURL
-    }
+    magnetInput = prefill.sourceURL ?? ""
     if let dir = prefill.downloadDir, !dir.isEmpty {
       downloadDir = dir
       lastAutoFilledDownloadDir = ""
+    } else {
+      let defaultDir = AddTorrentSheetPolicy.defaultDownloadDir(
+        sessionDownloadDir: appState.sessionConfig?.downloadDir,
+        profilePresets: appState.selectedProfile.downloadDirPresets
+      )
+      downloadDir = defaultDir
+      lastAutoFilledDownloadDir = defaultDir
     }
     if !prefill.labels.isEmpty && appState.supportsLabels {
       labelsInput = prefill.labels.joined(separator: ", ")
+    } else {
+      labelsInput = ""
     }
-    if let paused = prefill.startPaused {
-      startPaused = paused
-    }
+    startPaused = prefill.startPaused ?? false
     errorMessage = nil
     rebuildCrossSeedCandidatesCache()
   }

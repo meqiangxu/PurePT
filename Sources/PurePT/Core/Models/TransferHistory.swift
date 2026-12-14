@@ -177,14 +177,25 @@ struct ServerTransferHistory: Codable, Equatable, Hashable, Sendable {
     let hourStart = Self.alignedHourStart(for: timestamp, calendar: calendar)
     let dayStart = calendar.startOfDay(for: timestamp)
 
-    let totalUploaded = max(
-      0,
-      analytics.cumulative?.uploadedBytes ?? analytics.totalLoadedUploadedBytes
-    )
-    let totalDownloaded = max(
-      0,
-      analytics.cumulative?.downloadedBytes ?? analytics.totalLoadedDownloadedBytes
-    )
+    let previousSnapshot = hourlySnapshots.last ?? dailySnapshots.last
+    let totalUploaded: Int64
+    let totalDownloaded: Int64
+    if let cumulative = analytics.cumulative {
+      totalUploaded = max(0, cumulative.uploadedBytes)
+      totalDownloaded = max(0, cumulative.downloadedBytes)
+    } else if let previousSnapshot {
+      totalUploaded = max(
+        previousSnapshot.uploadedBytes,
+        max(0, analytics.totalLoadedUploadedBytes)
+      )
+      totalDownloaded = max(
+        previousSnapshot.downloadedBytes,
+        max(0, analytics.totalLoadedDownloadedBytes)
+      )
+    } else {
+      totalUploaded = max(0, analytics.totalLoadedUploadedBytes)
+      totalDownloaded = max(0, analytics.totalLoadedDownloadedBytes)
+    }
     let trackerSnapshots = analytics.trackerBreakdown.map { row in
       TrackerHistorySnapshot(
         trackerHost: row.trackerHost,

@@ -201,9 +201,15 @@ struct RSSManagerSheet: View {
         .foregroundStyle(.secondary)
         .lineLimit(1)
 
-      Text(L10n.format("%d rules · every %d min", feed.rules.count, feed.pollIntervalMinutes))
-        .font(.caption2)
-        .foregroundStyle(.secondary)
+      Text(
+        L10n.format(
+          "%lld rules · every %lld min",
+          Int64(feed.rules.count),
+          Int64(feed.pollIntervalMinutes)
+        )
+      )
+      .font(.caption2)
+      .foregroundStyle(.secondary)
     }
     .padding(.vertical, 2)
   }
@@ -357,7 +363,7 @@ struct RSSManagerSheet: View {
   private func itemRow(_ evaluation: RSSItemEvaluation, feedID: UUID) -> some View {
     HStack(alignment: .center, spacing: 12) {
       VStack(alignment: .leading, spacing: 4) {
-        Text(evaluation.item.title)
+        Text(SensitiveTextRedactor.redactSensitiveText(evaluation.item.title))
           .font(.body)
           .lineLimit(2)
 
@@ -550,7 +556,7 @@ struct RSSManagerSheet: View {
         )
 
         Stepper(
-          L10n.format("Poll every %d minutes", settingsPollInterval),
+          L10n.format("Poll every %lld minutes", Int64(settingsPollInterval)),
           value: $settingsPollInterval,
           in: RSSFeed.minPollIntervalMinutes...RSSFeed.maxPollIntervalMinutes,
           step: 5
@@ -613,7 +619,7 @@ private struct RSSFeedEditorSheet: View {
           TextField("Feed Name (optional)", text: $name)
           SecureField("RSS Feed URL (stored in Keychain)", text: $rawURL)
           Stepper(
-            L10n.format("Poll every %d minutes", pollIntervalMinutes),
+            L10n.format("Poll every %lld minutes", Int64(pollIntervalMinutes)),
             value: $pollIntervalMinutes,
             in: RSSFeed.minPollIntervalMinutes...RSSFeed.maxPollIntervalMinutes,
             step: 5

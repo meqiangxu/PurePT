@@ -16,6 +16,43 @@
     return;
   }
 
+  function sendRuntimeMessage(payload) {
+    const isPromiseNs = typeof globalThis.browser !== "undefined" && api === globalThis.browser;
+    if (isPromiseNs) {
+      return Promise.resolve(api.runtime.sendMessage(payload)).then(
+        (response) => response || { ok: false, message: "No response" },
+        (error) => ({ ok: false, message: error?.message || String(error) })
+      );
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolve(value);
+      };
+      try {
+        const maybePromise = api.runtime.sendMessage(payload, (response) => {
+          if (api.runtime?.lastError) {
+            finish({ ok: false, message: api.runtime.lastError.message || "Extension error" });
+            return;
+          }
+          finish(response || { ok: false, message: "No response" });
+        });
+        if (maybePromise && typeof maybePromise.then === "function") {
+          maybePromise.then(
+            (response) => finish(response || { ok: false, message: "No response" }),
+            (error) => finish({ ok: false, message: error?.message || String(error) })
+          );
+        }
+      } catch (error) {
+        finish({ ok: false, message: error?.message || String(error) });
+      }
+    });
+  }
+
   const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
   function normalizeBtih(raw) {
@@ -219,7 +256,7 @@
             ? rawHref
             : new URL(rawHref, window.location.href).toString();
 
-          api.runtime.sendMessage({ type: "handoff_link", linkUrl: resolvedUrl }, (res) => {
+          void sendRuntimeMessage({ type: "handoff_link", linkUrl: resolvedUrl }).then((res) => {
             if (res?.ok) {
               showToast(res.message || "Sent to PurePT", false);
             } else {
@@ -255,7 +292,7 @@
         group.push(anchor);
       }
       if (hashes.length > 0) {
-        api.runtime.sendMessage({ type: "check_duplicates", hashes }, (res) => {
+        void sendRuntimeMessage({ type: "check_duplicates", hashes }).then((res) => {
           if (res?.ok && res.matches) {
             applyDuplicateBadges(res.matches, anchorsByHash);
           }

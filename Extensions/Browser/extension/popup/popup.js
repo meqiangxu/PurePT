@@ -1,4 +1,4 @@
-import { getBrowserApi } from "../src/browser-api.js";
+import { getBrowserApi, sendRuntimeMessage } from "../src/browser-api.js";
 import { redactSensitiveText } from "../src/redactor.js";
 import {
   loadLastStatus,
@@ -32,15 +32,7 @@ function showStatus(text, ok = true) {
 }
 
 function sendMessage(payload) {
-  return new Promise((resolve) => {
-    api.runtime.sendMessage(payload, (response) => {
-      if (api.runtime?.lastError) {
-        resolve({ ok: false, message: api.runtime.lastError.message });
-        return;
-      }
-      resolve(response || { ok: false, message: "No response" });
-    });
-  });
+  return sendRuntimeMessage(payload, api);
 }
 
 async function init() {

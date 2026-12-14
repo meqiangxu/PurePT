@@ -542,9 +542,21 @@ struct PushEventTriggers: Codable, Equatable, Sendable {
   var trackerErrorGraceMinutes: Int
   var notifyOnPortUnreachable: Bool
   var notifyOnLowDiskSpace: Bool
-  var lowDiskSpaceThresholdGB: Double
+  var lowDiskSpaceThresholdGB: Double {
+    didSet {
+      let clamped = Self.clampedLowDiskSpaceThresholdGB(lowDiskSpaceThresholdGB)
+      if lowDiskSpaceThresholdGB != clamped {
+        lowDiskSpaceThresholdGB = clamped
+      }
+    }
+  }
   var notifyOnHitAndRunSatisfied: Bool
   var notifyOnDaemonDisconnected: Bool
+
+  static func clampedLowDiskSpaceThresholdGB(_ value: Double) -> Double {
+    guard value.isFinite else { return 20 }
+    return min(max(value, 1), 10_000)
+  }
 
   init(
     notifyOnDownloadCompleted: Bool = true,
@@ -561,11 +573,7 @@ struct PushEventTriggers: Codable, Equatable, Sendable {
     self.trackerErrorGraceMinutes = min(max(trackerErrorGraceMinutes, 0), 120)
     self.notifyOnPortUnreachable = notifyOnPortUnreachable
     self.notifyOnLowDiskSpace = notifyOnLowDiskSpace
-    if lowDiskSpaceThresholdGB.isFinite {
-      self.lowDiskSpaceThresholdGB = min(max(lowDiskSpaceThresholdGB, 1), 10_000)
-    } else {
-      self.lowDiskSpaceThresholdGB = 20
-    }
+    self.lowDiskSpaceThresholdGB = Self.clampedLowDiskSpaceThresholdGB(lowDiskSpaceThresholdGB)
     self.notifyOnHitAndRunSatisfied = notifyOnHitAndRunSatisfied
     self.notifyOnDaemonDisconnected = notifyOnDaemonDisconnected
   }
@@ -907,11 +915,12 @@ struct PushNotificationEventTracker: Equatable, Sendable {
       activeTrackerErrorsByKey.removeValue(forKey: key)
     }
 
+    let hadBaseline = hasTorrentBaseline
     previousTorrentsByKey = nextStates
     identityKeyByTorrentID = nextIdentityKeysByID
     hasTorrentBaseline = true
 
-    if hasTorrentBaseline {
+    if hadBaseline {
       events.append(
         contentsOf: evaluatePendingPersistentTrackerErrors(
           serverID: serverID,
@@ -1190,8 +1199,14 @@ struct PushNotificationEventTracker: Equatable, Sendable {
 
     let availableText = Formatters.bytes(max(0, freeSpace.sizeBytes))
     let thresholdText = Formatters.bytes(thresholdBytes)
-    let rawComponent = URL(fileURLWithPath: pathKey).lastPathComponent
-    let displayLocation = rawComponent.isEmpty ? "/" : rawComponent
+    let trimmedPath = freeSpace.path.trimmingCharacters(in: .whitespacesAndNewlines)
+    let displayLocation: String
+    if trimmedPath.isEmpty {
+      displayLocation = L10n.string("Download Directory")
+    } else {
+      let rawComponent = URL(fileURLWithPath: trimmedPath).lastPathComponent
+      displayLocation = rawComponent.isEmpty ? "/" : rawComponent
+    }
     return PushNotificationEvent(
       eventType: .lowDiskSpace,
       severity: .critical,

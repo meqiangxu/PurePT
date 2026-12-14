@@ -2,9 +2,109 @@ import Foundation
 
 protocol RSSHTTPTransport: Sendable {
   func data(for request: URLRequest) async throws -> (Data, URLResponse)
+  func download(for request: URLRequest, maxBytes: Int) async throws -> (Data, URLResponse)
+}
+
+extension RSSHTTPTransport {
+  func download(for request: URLRequest, maxBytes: Int) async throws -> (Data, URLResponse) {
+    try await data(for: request)
+  }
 }
 
 extension URLSession: RSSHTTPTransport {}
+
+final class LiveRSSHTTPTransport: RSSHTTPTransport, @unchecked Sendable {
+  private final class RedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+      _ session: URLSession,
+      task: URLSessionTask,
+      willPerformHTTPRedirection response: HTTPURLResponse,
+      newRequest request: URLRequest,
+      completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+      completionHandler(
+        LiveRSSHTTPTransport.redirectedRequest(
+          original: task.originalRequest?.url,
+          proposed: request
+        )
+      )
+    }
+  }
+
+  private let session: URLSession
+
+  init() {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.httpCookieAcceptPolicy = .never
+    configuration.httpShouldSetCookies = false
+    configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+    configuration.urlCache = nil
+    configuration.timeoutIntervalForRequest = 30
+    configuration.timeoutIntervalForResource = 60
+    self.session = URLSession(
+      configuration: configuration,
+      delegate: RedirectDelegate(),
+      delegateQueue: nil
+    )
+  }
+
+  deinit {
+    session.finishTasksAndInvalidate()
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    try await session.data(for: request)
+  }
+
+  func download(for request: URLRequest, maxBytes: Int) async throws -> (Data, URLResponse) {
+    guard maxBytes >= 0 else {
+      throw RSSFeedStoreError.responseTooLarge(maxBytes: maxBytes)
+    }
+
+    let (bytes, response) = try await session.bytes(for: request)
+    guard let httpResponse = response as? HTTPURLResponse else {
+      throw RSSFeedStoreError.invalidResponse
+    }
+    guard (200...299).contains(httpResponse.statusCode) else {
+      throw RSSFeedStoreError.httpError(statusCode: httpResponse.statusCode)
+    }
+    if httpResponse.expectedContentLength > 0,
+      httpResponse.expectedContentLength > Int64(maxBytes)
+    {
+      throw RSSFeedStoreError.responseTooLarge(maxBytes: maxBytes)
+    }
+
+    var data = Data()
+    if httpResponse.expectedContentLength > 0 {
+      data.reserveCapacity(min(Int(httpResponse.expectedContentLength), maxBytes))
+    }
+    for try await byte in bytes {
+      if data.count >= maxBytes {
+        throw RSSFeedStoreError.responseTooLarge(maxBytes: maxBytes)
+      }
+      data.append(byte)
+    }
+    return (data, response)
+  }
+
+  static func redirectedRequest(original: URL?, proposed request: URLRequest) -> URLRequest? {
+    guard
+      let original,
+      let originalScheme = original.scheme?.lowercased(),
+      let targetURL = request.url,
+      let targetScheme = targetURL.scheme?.lowercased(),
+      targetScheme == "http" || targetScheme == "https",
+      let host = targetURL.host,
+      !host.isEmpty
+    else {
+      return nil
+    }
+    if originalScheme == "https" && targetScheme == "http" {
+      return nil
+    }
+    return request
+  }
+}
 
 enum RSSFeedStoreError: LocalizedError, Equatable, Sendable {
   case invalidURL(RSSFeedURLValidationError)
@@ -21,7 +121,7 @@ enum RSSFeedStoreError: LocalizedError, Equatable, Sendable {
     case .missingFeedURL:
       return L10n.string("No RSS feed URL is stored in Keychain for this feed.")
     case .httpError(let statusCode):
-      return L10n.format("RSS request failed with HTTP %d.", statusCode)
+      return L10n.format("RSS request failed with HTTP %lld.", Int64(statusCode))
     case .invalidResponse:
       return L10n.string("Received an invalid HTTP response from the RSS server.")
     case .responseTooLarge(let maxBytes):
@@ -209,15 +309,8 @@ struct RSSFeedFetcher: Sendable {
     self.transport = transport
   }
 
-  static func makeDefaultTransport() -> URLSession {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.httpCookieAcceptPolicy = .never
-    configuration.httpShouldSetCookies = false
-    configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-    configuration.urlCache = nil
-    configuration.timeoutIntervalForRequest = 30
-    configuration.timeoutIntervalForResource = 60
-    return URLSession(configuration: configuration)
+  static func makeDefaultTransport() -> any RSSHTTPTransport {
+    LiveRSSHTTPTransport()
   }
 
   func fetchFeed(url: URL) async throws -> RSSParsedFeed {
@@ -265,7 +358,7 @@ struct RSSFeedFetcher: Sendable {
     request.timeoutInterval = 30
     request.httpShouldHandleCookies = false
 
-    let (data, response) = try await transport.data(for: request)
+    let (data, response) = try await transport.download(for: request, maxBytes: maxBytes)
     guard let httpResponse = response as? HTTPURLResponse else {
       throw RSSFeedStoreError.invalidResponse
     }

@@ -4,33 +4,46 @@ protocol PushHTTPTransport: Sendable {
   func data(for request: URLRequest) async throws -> (Data, URLResponse)
 }
 
-final class LivePushHTTPTransport: NSObject, PushHTTPTransport, URLSessionTaskDelegate,
-  @unchecked Sendable
-{
-  private lazy var session: URLSession = {
+final class LivePushHTTPTransport: PushHTTPTransport, @unchecked Sendable {
+  private final class RedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+      _ session: URLSession,
+      task: URLSessionTask,
+      willPerformHTTPRedirection response: HTTPURLResponse,
+      newRequest request: URLRequest,
+      completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+      completionHandler(
+        LivePushHTTPTransport.redirectedRequest(
+          original: task.originalRequest?.url,
+          proposed: request
+        )
+      )
+    }
+  }
+
+  private let session: URLSession
+
+  init() {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.timeoutIntervalForRequest = 15
     configuration.timeoutIntervalForResource = 20
     configuration.httpShouldSetCookies = false
     configuration.httpCookieAcceptPolicy = .never
     configuration.urlCache = nil
-    return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
-  }()
+    self.session = URLSession(
+      configuration: configuration,
+      delegate: RedirectDelegate(),
+      delegateQueue: nil
+    )
+  }
+
+  deinit {
+    session.finishTasksAndInvalidate()
+  }
 
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
     try await session.data(for: request)
-  }
-
-  func urlSession(
-    _ session: URLSession,
-    task: URLSessionTask,
-    willPerformHTTPRedirection response: HTTPURLResponse,
-    newRequest request: URLRequest,
-    completionHandler: @escaping (URLRequest?) -> Void
-  ) {
-    completionHandler(
-      Self.redirectedRequest(original: task.originalRequest?.url, proposed: request)
-    )
   }
 
   static func redirectedRequest(original: URL?, proposed request: URLRequest) -> URLRequest? {
@@ -366,7 +379,7 @@ enum PushAdapterBuilder {
     secrets: PushChannelSecrets
   ) throws -> URLRequest {
     guard let url = URL(string: "https://api.pushover.net/1/messages.json") else {
-      throw PushDeliveryError.invalidConfiguration("Invalid Pushover endpoint.")
+      throw PushDeliveryError.invalidConfiguration(L10n.string("Invalid Pushover endpoint."))
     }
     let message = event.subtitle.isEmpty ? event.body : "\(event.subtitle)\n\(event.body)"
     let payload: [String: Any] = [
@@ -452,21 +465,34 @@ enum PushAdapterBuilder {
 
   static func renderWebhookTemplate(_ template: String, event: RedactedPushEvent) -> String {
     let isoTimestamp = ISO8601DateFormatter().string(from: event.timestamp)
-    let replacements: [(String, String)] = [
-      ("{{title}}", jsonEscapedStringContent(event.title)),
-      ("{{subtitle}}", jsonEscapedStringContent(event.subtitle)),
-      ("{{body}}", jsonEscapedStringContent(event.body)),
-      ("{{event}}", jsonEscapedStringContent(event.eventType.rawValue)),
-      ("{{server}}", jsonEscapedStringContent(event.serverName)),
-      ("{{torrent}}", jsonEscapedStringContent(event.torrentName)),
-      ("{{torrentHash}}", jsonEscapedStringContent(event.torrentHash)),
-      ("{{trackerHost}}", jsonEscapedStringContent(event.trackerHost)),
-      ("{{timestamp}}", jsonEscapedStringContent(isoTimestamp)),
-      ("{{severity}}", jsonEscapedStringContent(event.severity.rawValue)),
+    let tokens: [String: String] = [
+      "{{title}}": jsonEscapedStringContent(event.title),
+      "{{subtitle}}": jsonEscapedStringContent(event.subtitle),
+      "{{body}}": jsonEscapedStringContent(event.body),
+      "{{event}}": jsonEscapedStringContent(event.eventType.rawValue),
+      "{{server}}": jsonEscapedStringContent(event.serverName),
+      "{{torrent}}": jsonEscapedStringContent(event.torrentName),
+      "{{torrentHash}}": jsonEscapedStringContent(event.torrentHash),
+      "{{trackerHost}}": jsonEscapedStringContent(event.trackerHost),
+      "{{timestamp}}": jsonEscapedStringContent(isoTimestamp),
+      "{{severity}}": jsonEscapedStringContent(event.severity.rawValue),
     ]
-    var rendered = template
-    for (token, value) in replacements {
-      rendered = rendered.replacingOccurrences(of: token, with: value)
+    var rendered = ""
+    rendered.reserveCapacity(template.count)
+    var index = template.startIndex
+    while index < template.endIndex {
+      if template[index...].hasPrefix("{{"),
+        let closeRange = template[index...].range(of: "}}")
+      {
+        let candidate = String(template[index..<closeRange.upperBound])
+        if let replacement = tokens[candidate] {
+          rendered.append(replacement)
+          index = closeRange.upperBound
+          continue
+        }
+      }
+      rendered.append(template[index])
+      index = template.index(after: index)
     }
     return rendered
   }

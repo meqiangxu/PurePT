@@ -351,7 +351,27 @@ final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked Sendabl
     } catch {
       let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       logger.error("Failed to load transfer history archive: \(errorDesc, privacy: .public)")
+      backupCorruptArchive(at: fileURL, fileManager: fileManager)
       return TransferHistoryArchive()
+    }
+  }
+
+  private static func backupCorruptArchive(at fileURL: URL, fileManager: FileManager) {
+    let directory = fileURL.deletingLastPathComponent()
+    let baseName = fileURL.deletingPathExtension().lastPathComponent
+    let ext = fileURL.pathExtension.isEmpty ? "json" : fileURL.pathExtension
+    let timestamp = Int(Date().timeIntervalSince1970)
+    var backupURL = directory.appendingPathComponent("\(baseName).corrupt-\(timestamp).\(ext)")
+    if fileManager.fileExists(atPath: backupURL.path) {
+      backupURL = directory.appendingPathComponent(
+        "\(baseName).corrupt-\(timestamp)-\(UUID().uuidString).\(ext)"
+      )
+    }
+    do {
+      try fileManager.moveItem(at: fileURL, to: backupURL)
+    } catch {
+      let backupError = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      logger.error("Failed to back up corrupt transfer history: \(backupError, privacy: .public)")
     }
   }
 

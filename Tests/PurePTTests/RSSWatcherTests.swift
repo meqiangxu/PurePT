@@ -600,12 +600,14 @@ struct RSSWatcherTests {
       dockTileUpdater: NoopDockTileUpdater(),
       credentialStore: InMemoryCredentialStore(),
       rssCredentialStore: InMemoryCredentialStore(),
+      pushSecretStore: InMemoryCredentialStore(),
       launchAtLoginService: NoopLaunchAtLoginService(),
       appearanceApplier: NoopAppearanceApplier(),
       languageApplier: NoopLanguageApplier(),
       clipboardWriter: NoopClipboardWriter(),
       externalURLOpener: NoopExternalURLOpener(),
-      localFileOpener: NoopLocalFileOpener()
+      localFileOpener: NoopLocalFileOpener(),
+      transferHistoryStore: InMemoryTransferHistoryStore()
     )
     defer { appState.stopPolling() }
 

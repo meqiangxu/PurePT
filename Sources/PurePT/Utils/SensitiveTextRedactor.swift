@@ -260,7 +260,7 @@ enum SensitiveTextRedactor: Sendable {
             let value = item.value,
             !value.isEmpty
           {
-            let redactedTarget = redactURL(value, isKnownTrackerURL: false)
+            let redactedTarget = redactURL(value, isKnownTrackerURL: true)
             return URLQueryItem(name: item.name, value: redactedTarget)
           }
           return item

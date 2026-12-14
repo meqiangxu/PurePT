@@ -875,25 +875,25 @@
         }
       }
     },
-    "%d rules · every %d min" : {
+    "%lld rules · every %lld min" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%d rules · every %d min"
+            "value" : "%lld rules · every %lld min"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%d reglas · cada %d min"
+            "value" : "%lld reglas · cada %lld min"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%d 条规则 · 每 %d 分钟"
+            "value" : "%lld 条规则 · 每 %lld 分钟"
           }
         }
       }
@@ -17711,6 +17711,29 @@
         }
       }
     },
+    "Invalid Pushover endpoint." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invalid Pushover endpoint."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Punto de conexión de Pushover no válido."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无效的 Pushover 端点。"
+          }
+        }
+      }
+    },
     "Invalid RPC URL for %@." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24680,25 +24703,25 @@
         }
       }
     },
-    "Poll every %d minutes" : {
+    "Poll every %lld minutes" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poll every %d minutes"
+            "value" : "Poll every %lld minutes"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Actualizar cada %d minutos"
+            "value" : "Actualizar cada %lld minutos"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每 %d 分钟轮询一次"
+            "value" : "每 %lld 分钟轮询一次"
           }
         }
       }
@@ -26451,25 +26474,25 @@
         }
       }
     },
-    "RSS held %d item(s) until PT Safe Mode is verified." : {
+    "RSS held %lld item(s) until PT Safe Mode is verified." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "RSS held %d item(s) until PT Safe Mode is verified."
+            "value" : "RSS held %lld item(s) until PT Safe Mode is verified."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "RSS retuvo %d elemento(s) hasta verificar el Modo Seguro PT."
+            "value" : "RSS retuvo %lld elemento(s) hasta verificar el Modo Seguro PT."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在验证 PT 安全模式之前，RSS 暂缓添加 %d 个条目。"
+            "value" : "在验证 PT 安全模式之前，RSS 暂缓添加 %lld 个条目。"
           }
         }
       }
@@ -26497,25 +26520,25 @@
         }
       }
     },
-    "RSS request failed with HTTP %d." : {
+    "RSS request failed with HTTP %lld." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "RSS request failed with HTTP %d."
+            "value" : "RSS request failed with HTTP %lld."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La solicitud RSS falló con HTTP %d."
+            "value" : "La solicitud RSS falló con HTTP %lld."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "RSS 请求失败，HTTP 状态码 %d。"
+            "value" : "RSS 请求失败，HTTP 状态码 %lld。"
           }
         }
       }

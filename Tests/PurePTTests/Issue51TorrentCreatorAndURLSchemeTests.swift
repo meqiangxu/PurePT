@@ -423,4 +423,54 @@ struct Issue51TorrentCreatorAndURLSchemeTests {
       #expect(err.errorDescription?.contains("delete") == true)
     }
   }
+
+  @Test("PurePTURLRouter decodes extension #84 golden vectors with %20 spaces and %2B plus signs")
+  func decodeBrowserExtensionGoldenVectors() throws {
+    let magnetGolden = try #require(
+      URL(
+        string:
+          "purept://add?url=magnet%3A%3Fxt%3Durn%3Abtih%3A0123456789abcdef0123456789abcdef01234567"
+          + "%26dn%3DMy%20Movie%204K&dir=%2FVolumes%2FMy%20Media%2FPT%20Movies"
+          + "&labels=4K%20Movies%2Cpt-hd&paused=true"
+      )
+    )
+    let magnetRoute = PurePTURLRouter.parse(magnetGolden)
+    #expect(
+      magnetRoute
+        == .success(
+          .openAddTorrent(
+            AddTorrentURLPrefill(
+              sourceURL:
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=My Movie 4K",
+              downloadDir: "/Volumes/My Media/PT Movies",
+              labels: ["4K Movies", "pt-hd"],
+              startPaused: true
+            )
+          )
+        )
+    )
+
+    let httpGolden = try #require(
+      URL(
+        string:
+          "purept://add?url=https%3A%2F%2Ftracker.example.org%2Fget.php%3Fpasskey%3Dabc123"
+          + "%26name%3DMy%20Movie&dir=%2FVolumes%2FMovies%2BTV%2FDownloads"
+          + "&labels=HDR10&paused=false"
+      )
+    )
+    let httpRoute = PurePTURLRouter.parse(httpGolden)
+    #expect(
+      httpRoute
+        == .success(
+          .openAddTorrent(
+            AddTorrentURLPrefill(
+              sourceURL: "https://tracker.example.org/get.php?passkey=abc123&name=My Movie",
+              downloadDir: "/Volumes/Movies+TV/Downloads",
+              labels: ["HDR10"],
+              startPaused: false
+            )
+          )
+        )
+    )
+  }
 }

@@ -167,12 +167,31 @@ export async function clearRemotePassword(apiOverride = null) {
   }
 }
 
+function extractOrigin(rawUrl) {
+  const input = String(rawUrl ?? "").trim();
+  if (!input) {
+    return "";
+  }
+  try {
+    return new URL(input).origin;
+  } catch {
+    return "";
+  }
+}
+
 export async function saveSettings(nextSettings, apiOverride = null) {
   const api = getBrowserApi(apiOverride);
+  const prevSettings = await loadSettings(api);
   const sanitized = sanitizeSettings(nextSettings);
-  if (sanitized.mode === "local") {
+  const prevOrigin = extractOrigin(prevSettings?.remote?.url);
+  const nextOrigin = extractOrigin(sanitized?.remote?.url);
+
+  if (sanitized.mode === "local" || (prevOrigin && prevOrigin !== nextOrigin)) {
     await clearRemotePassword(api);
+  } else if (!sanitized.remote.rememberPassword && api?.storage?.local) {
+    await api.storage.local.remove(REMOTE_PASSWORD_KEY);
   }
+
   if (api?.storage?.local) {
     await api.storage.local.set({ [SETTINGS_KEY]: sanitized });
   }

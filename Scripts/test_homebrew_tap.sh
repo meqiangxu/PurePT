@@ -14,9 +14,9 @@ readonly RENDER_SCRIPT="${SCRIPT_DIR}/render_homebrew_cask.sh"
 readonly SYNC_SCRIPT="${SCRIPT_DIR}/sync_homebrew_tap.sh"
 readonly CANONICAL_CASK="${PROJECT_DIR}/Casks/purept.rb"
 
-readonly V120_SHA_A="3b6bfeb7a33c7c1a3e0e59fdd8c0c064"
-readonly V120_SHA_B="f29ecc21934fbde2a8f143ae764a0bf1"
-readonly V120_SHA="${V120_SHA_A}${V120_SHA_B}"
+readonly V130_SHA_A="16362a3ca8982c6460f511be082fd949"
+readonly V130_SHA_B="2f45669fdcfac97abb897006fc703d32"
+readonly V130_SHA="${V130_SHA_A}${V130_SHA_B}"
 
 readonly TEST_SHA1_A="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 readonly TEST_SHA1_B="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -86,26 +86,26 @@ test_canonical_cask() {
   assert_contains "${CANONICAL_CASK}" "zap trash:" "zap stanza"
   assert_contains "${CANONICAL_CASK}" \
     '"~/Library/HTTPStorages/com.purept.app",' "HTTPStorages zap path"
-  assert_contains "${CANONICAL_CASK}" "${V120_SHA}" "v1.2.0 sha256"
+  assert_contains "${CANONICAL_CASK}" "${V130_SHA}" "v1.3.0 sha256"
 }
 
 test_render_cask() {
   echo "==> Testing render_homebrew_cask.sh..."
   local sums_file="${TEST_TMP_DIR}/SHA256SUMS.txt"
-  local rendered="${TEST_TMP_DIR}/rendered-v1.2.0.rb"
+  local rendered="${TEST_TMP_DIR}/rendered-v1.3.0.rb"
 
   cat <<EOF >"${sums_file}"
-${V120_SHA}  PurePT-1.2.0.dmg
-${TEST_SHA1}  PurePT-1.2.0-macOS.zip
+${V130_SHA}  PurePT-1.3.0.dmg
+${TEST_SHA1}  PurePT-1.3.0-macOS.zip
 EOF
 
   "${RENDER_SCRIPT}" \
-    --version "1.2.0" \
+    --version "1.3.0" \
     --checksums "${sums_file}" \
     --output "${rendered}"
 
   if ! diff -u "${CANONICAL_CASK}" "${rendered}"; then
-    err "FAIL: rendered v1.2.0 Cask diverges from Casks/purept.rb"
+    err "FAIL: rendered v1.3.0 Cask diverges from Casks/purept.rb"
     return 1
   fi
 
