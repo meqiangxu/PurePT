@@ -63,6 +63,9 @@ struct SidebarView: View {
         }
 
         Section {
+          if appState.profiles.count > 1 {
+            allServersRow
+          }
           ForEach(appState.profiles) { profile in
             serverRow(for: profile)
           }
@@ -70,6 +73,17 @@ struct SidebarView: View {
           HStack {
             Text("Servers")
             Spacer()
+            Button {
+              appState.openQuickSwitcher()
+            } label: {
+              Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Quick Switcher (⌘K)")
+            .accessibilityLabel(L10n.string("Quick Switcher"))
+
             Button {
               appState.selectedSettingsTab = .servers
               openSettings()
@@ -239,30 +253,95 @@ struct SidebarView: View {
     }
   }
 
+  private var allServersRow: some View {
+    let aggregate = appState.fleetAggregate
+    let isActive = appState.isFleetOverviewActive
+    return Button {
+      appState.openFleetOverview()
+    } label: {
+      HStack(spacing: 8) {
+        Image(systemName: "square.grid.2x2.fill")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(isActive ? Color.accentColor : .secondary)
+          .frame(width: 10)
+          .accessibilityHidden(true)
+
+        Text("All Servers")
+          .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
+          .foregroundStyle(isActive ? .primary : .secondary)
+          .lineLimit(1)
+
+        Spacer()
+
+        Text("\(aggregate.connectedServerCount)/\(aggregate.totalServerCount)")
+          .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+      .padding(.vertical, 4)
+      .padding(.horizontal, 4)
+      .background(
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+          .fill(isActive ? Color.accentColor.opacity(0.12) : Color.clear)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(isActive ? .isSelected : [])
+  }
+
   private func serverRow(for profile: ServerProfile) -> some View {
     let isSelected = profile.id == appState.selectedProfileID
+    let snapshot = appState.fleetSnapshot(for: profile.id)
+    let isHighlighted = isSelected && !appState.isFleetOverviewActive
     return Button {
       appState.selectProfile(profile.id)
     } label: {
       HStack(spacing: 8) {
         Circle()
-          .fill(statusDotColor(isSelected: isSelected))
+          .fill(fleetStatusDotColor(snapshot: snapshot, isSelected: isSelected))
           .frame(width: 8, height: 8)
           .accessibilityHidden(true)
 
         VStack(alignment: .leading, spacing: 1) {
           Text(profile.name)
-            .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-            .foregroundStyle(isSelected ? .primary : .secondary)
+            .font(.system(size: 12.5, weight: isHighlighted ? .semibold : .regular))
+            .foregroundStyle(isHighlighted ? .primary : .secondary)
             .lineLimit(1)
 
-          Text(profile.displayAddress)
-            .font(.system(size: 10.5).monospacedDigit())
-            .foregroundStyle(.tertiary)
-            .lineLimit(1)
+          if let snapshot, snapshot.isConnected,
+            snapshot.downloadSpeed > 0 || snapshot.uploadSpeed > 0
+          {
+            let down = Formatters.speed(snapshot.downloadSpeed)
+            let up = Formatters.speed(snapshot.uploadSpeed)
+            Text("↓ \(down)  ↑ \(up)")
+              .font(.system(size: 10).monospacedDigit())
+              .foregroundStyle(.tertiary)
+              .lineLimit(1)
+          } else {
+            Text(profile.displayAddress)
+              .font(.system(size: 10.5).monospacedDigit())
+              .foregroundStyle(.tertiary)
+              .lineLimit(1)
+          }
         }
 
-        Spacer()
+        Spacer(minLength: 4)
+
+        if let snapshot, snapshot.isConnected, snapshot.isPTSafe == false {
+          Image(systemName: "exclamationmark.shield.fill")
+            .font(.system(size: 10))
+            .foregroundStyle(.orange)
+            .help("PT Safe Mode disabled on this server")
+        }
+
+        if let snapshot, snapshot.errorTorrentCount > 0 {
+          Text("\(snapshot.errorTorrentCount)")
+            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(Color.red))
+        }
 
         if isSelected {
           Image(systemName: "checkmark")
@@ -275,23 +354,52 @@ struct SidebarView: View {
       .padding(.horizontal, 4)
       .background(
         RoundedRectangle(cornerRadius: 6, style: .continuous)
-          .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
+          .fill(isHighlighted ? Color.accentColor.opacity(0.12) : Color.clear)
       )
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .contextMenu {
+      if !isSelected {
+        Button(
+          profile.fleetMonitoringEnabled
+            ? L10n.string("Disable Background Monitoring")
+            : L10n.string("Enable Background Monitoring")
+        ) {
+          appState.setFleetMonitoringEnabled(!profile.fleetMonitoringEnabled, for: profile.id)
+        }
+      }
+    }
     .accessibilityElement(children: .combine)
     .accessibilityValue(
-      AccessibilityFormatter.connectionStatusValue(
-        isActiveProfile: isSelected,
-        isConnected: appState.connectionState.isConnected,
-        isConnecting: appState.connectionState == .connecting
-      )
+      snapshot.map { AccessibilityFormatter.fleetServerStatusValue(snapshot: $0) }
+        ?? AccessibilityFormatter.connectionStatusValue(
+          isActiveProfile: isSelected,
+          isConnected: appState.connectionState.isConnected,
+          isConnecting: appState.connectionState == .connecting
+        )
     )
-    .accessibilityAddTraits(isSelected ? .isSelected : [])
+    .accessibilityAddTraits(isHighlighted ? .isSelected : [])
   }
 
-  private func statusDotColor(isSelected: Bool) -> Color {
+  private func fleetStatusDotColor(
+    snapshot: FleetServerSnapshot?,
+    isSelected: Bool
+  ) -> Color {
+    if let snapshot {
+      switch snapshot.health {
+      case .unmonitored:
+        return Color.secondary.opacity(0.35)
+      case .connecting:
+        return .orange
+      case .healthy:
+        return .green
+      case .warning:
+        return .orange
+      case .error:
+        return .red
+      }
+    }
     guard isSelected else { return Color.secondary.opacity(0.35) }
     switch appState.connectionState {
     case .connected: return .green

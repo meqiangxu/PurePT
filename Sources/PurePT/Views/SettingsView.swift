@@ -660,6 +660,31 @@ private struct ServersSettingsTab: View {
             }
           }
 
+          Section("Fleet Monitoring") {
+            Toggle("Enable Background Fleet Monitoring", isOn: $draftProfile.fleetMonitoringEnabled)
+            Text(
+              L10n.string(
+                "Opt in to poll this server in the background for Fleet Overview and "
+                  + "Quick Switcher (⌘K) when another server is active."
+              )
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+            Picker(
+              "Fleet Polling Interval",
+              selection: Binding(
+                get: { appState.fleetPollingInterval },
+                set: { appState.fleetPollingInterval = $0 }
+              )
+            ) {
+              Text("5s").tag(5.0)
+              Text("12s (Default)").tag(12.0)
+              Text("30s").tag(30.0)
+              Text("60s").tag(60.0)
+            }
+          }
+
           Section("Authentication (Optional)") {
             TextField("Username", text: $draftProfile.username)
             SecureField("Password", text: $draftProfile.password)

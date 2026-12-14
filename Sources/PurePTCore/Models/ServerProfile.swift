@@ -53,6 +53,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
   public var downloadDirPresets: [String]
   /// Remote-to-local mount path mappings for opening downloaded files.
   public var remotePathMappings: [RemotePathMapping]
+  /// Whether background fleet monitoring is enabled for this profile when unselected.
+  public var fleetMonitoringEnabled: Bool
 
   /// Coding keys serialized into persistent profile storage (excluding passwords).
   public enum CodingKeys: String, CodingKey {
@@ -74,6 +76,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     case downloadDirPresets
     /// Remote path mappings key.
     case remotePathMappings
+    /// Opt-in background fleet monitoring key.
+    case fleetMonitoringEnabled
   }
 
   private enum LegacyCodingKeys: String, CodingKey {
@@ -91,7 +95,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     username: String = "",
     password: String = "",
     downloadDirPresets: [String] = [],
-    remotePathMappings: [RemotePathMapping] = []
+    remotePathMappings: [RemotePathMapping] = [],
+    fleetMonitoringEnabled: Bool = false
   ) {
     self.id = id
     self.name = name
@@ -103,6 +108,7 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     self.password = password
     self.downloadDirPresets = downloadDirPresets
     self.remotePathMappings = remotePathMappings
+    self.fleetMonitoringEnabled = fleetMonitoringEnabled
   }
 
   /// Decodes a server profile while preserving legacy plaintext password migration support.
@@ -121,6 +127,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
       try container.decodeIfPresent([String].self, forKey: .downloadDirPresets) ?? []
     remotePathMappings =
       try container.decodeIfPresent([RemotePathMapping].self, forKey: .remotePathMappings) ?? []
+    fleetMonitoringEnabled =
+      try container.decodeIfPresent(Bool.self, forKey: .fleetMonitoringEnabled) ?? false
   }
 
   /// Encodes profile metadata without persisting passwords.
@@ -135,6 +143,7 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     try container.encode(username, forKey: .username)
     try container.encode(downloadDirPresets, forKey: .downloadDirPresets)
     try container.encode(remotePathMappings, forKey: .remotePathMappings)
+    try container.encode(fleetMonitoringEnabled, forKey: .fleetMonitoringEnabled)
   }
 
   /// Returns `true` when the host refers to loopback (`localhost`, `127.0.0.1`, or `::1`).

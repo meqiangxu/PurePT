@@ -174,6 +174,22 @@ public actor TransmissionRPCClient {
     "queuePosition",
   ]
 
+  /// Lightweight field list (12 fields) for background fleet overview and search polling.
+  public static let fleetSummaryTorrentFields: [String] = [
+    "id",
+    "hashString",
+    "name",
+    "status",
+    "percentDone",
+    "totalSize",
+    "rateDownload",
+    "rateUpload",
+    "error",
+    "errorString",
+    "trackerStats",
+    "labels",
+  ]
+
   private var profile: ServerProfile
   private var sessionID: String?
   private var profileEpoch: UInt64 = 0
@@ -321,9 +337,13 @@ public actor TransmissionRPCClient {
   // MARK: - Session Methods
 
   /// Fetches daemon session configuration via `session-get`.
-  public func getSession() async throws -> SessionConfig {
+  public func getSession(timeout: TimeInterval = 10) async throws -> SessionConfig {
     try await send(
-      method: "session-get", arguments: EmptyArguments(), responseType: SessionConfig.self)
+      method: "session-get",
+      arguments: EmptyArguments(),
+      responseType: SessionConfig.self,
+      timeout: timeout
+    )
   }
 
   /// Validates a `SessionUpdate` payload before dispatching `session-set`.
@@ -497,9 +517,13 @@ public actor TransmissionRPCClient {
   }
 
   /// Fetches global daemon transfer and count statistics via `session-stats`.
-  public func getSessionStats() async throws -> SessionStats {
+  public func getSessionStats(timeout: TimeInterval = 10) async throws -> SessionStats {
     try await send(
-      method: "session-stats", arguments: EmptyArguments(), responseType: SessionStats.self)
+      method: "session-stats",
+      arguments: EmptyArguments(),
+      responseType: SessionStats.self,
+      timeout: timeout
+    )
   }
 
   /// Runs Transmission's `port-test` check and returns whether the peer port is reachable.
@@ -555,6 +579,21 @@ public actor TransmissionRPCClient {
   /// Queries `recently-active` torrents and resolves removed numeric IDs to `TorrentID`.
   public func getRecentlyActiveTorrents() async throws -> TorrentDeltaResponse {
     try await getTorrentDelta(target: .recentlyActive)
+  }
+
+  /// Fetches lightweight torrent summaries for background fleet monitoring without mutating
+  /// numeric torrent ID maps.
+  public func getFleetTorrentSummaries(
+    timeout: TimeInterval = 8
+  ) async throws -> [FleetTorrentSummary] {
+    let response = try await send(
+      method: "torrent-get",
+      responseType: TorrentGetResponse.self,
+      timeout: timeout
+    ) {
+      TorrentGetArguments(target: .all, fields: Self.fleetSummaryTorrentFields)
+    }
+    return response.torrents.map(FleetTorrentSummary.init(torrent:))
   }
 
   /// Executes `torrent-get` for `target`, updating backend-local ID maps.

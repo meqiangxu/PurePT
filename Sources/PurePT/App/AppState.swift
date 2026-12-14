@@ -115,6 +115,13 @@ enum PendingMainWindowSheet: Equatable, Sendable {
   case batchTrackerReplace(Set<TorrentID>)
   case removal(PendingRemovalRequest)
   case pauseConfirmation(PendingPauseConfirmation)
+  case quickSwitcher
+}
+
+struct PendingFleetJumpTarget: Equatable, Sendable {
+  let profileID: UUID
+  let torrentID: TorrentID
+  let openInspector: Bool
 }
 
 enum PendingPauseConfirmation: Identifiable, Equatable, Sendable {
@@ -456,6 +463,24 @@ final class AppState {
   var pausePollingInBackground: Bool {
     didSet {
       userDefaults.set(pausePollingInBackground, forKey: Keys.pausePollingInBackground)
+      let shouldPause = pausePollingInBackground && !isAppActive
+      enqueueFleetControl { monitor in
+        await monitor.setPausedInBackground(shouldPause)
+      }
+    }
+  }
+
+  var fleetPollingInterval: Double {
+    didSet {
+      let sanitized = FleetMonitor.sanitizePollingInterval(fleetPollingInterval)
+      if sanitized != fleetPollingInterval {
+        fleetPollingInterval = sanitized
+        return
+      }
+      userDefaults.set(fleetPollingInterval, forKey: Keys.fleetPollingInterval)
+      enqueueFleetControl { monitor in
+        await monitor.updatePollingInterval(sanitized)
+      }
     }
   }
 
@@ -648,6 +673,7 @@ final class AppState {
   var sidebarFilter: SidebarFilter = .status(.all) {
     didSet {
       if sidebarFilter != oldValue {
+        isFleetOverviewActive = false
         invalidateFilteredTorrentsCache()
         updateFrozenSortOrder(forceRecompute: true)
         clearKeyboardScrollTargetIfHidden()
@@ -655,6 +681,12 @@ final class AppState {
       }
     }
   }
+  var isFleetOverviewActive: Bool = false
+  var isQuickSwitcherPresented: Bool = false
+  var isRefreshingFleet: Bool = false
+  var backgroundFleetSnapshots: [UUID: FleetServerSnapshot] = [:]
+  var pendingJumpTarget: PendingFleetJumpTarget?
+  @ObservationIgnored private var lastSuccessfulRefreshAt: Date?
   var selectedFilter: TorrentFilter {
     get {
       if case .status(let filter) = sidebarFilter { return filter }
@@ -1025,6 +1057,9 @@ final class AppState {
   @ObservationIgnored private var hasCompletedFullTorrentSync: Bool = false
   @ObservationIgnored private var deltaTicksSinceFullSync: Int = 0
   @ObservationIgnored private var pollingBackoff = PollingBackoffPolicy()
+  @ObservationIgnored private let fleetMonitor: FleetMonitor
+  @ObservationIgnored private var fleetControlTask: Task<Void, Never>?
+  @ObservationIgnored private var hasConfiguredFleetMonitorCallback = false
   @ObservationIgnored private var pendingCredentialMigrationIDs: Set<UUID> = []
   @ObservationIgnored private var pendingCredentialSaveIDs: Set<UUID> = []
   private(set) var failedCredentialLoadIDs: Set<UUID> = []
@@ -1118,6 +1153,7 @@ final class AppState {
     static let profiles = AppPersistenceKeys.profiles
     static let selectedProfileID = AppPersistenceKeys.selectedProfileID
     static let pollingInterval = "PurePT.pollingInterval"
+    static let fleetPollingInterval = "PurePT.fleetPollingInterval"
     static let pausePollingInBackground = "PurePT.pausePollingInBackground"
     static let ptSafeModeEnabled = AppPersistenceKeys.ptSafeModeEnabled
     static let confirmBeforeDelete = "PurePT.confirmBeforeDelete"
@@ -1185,6 +1221,7 @@ final class AppState {
     self.mainWindowOpener = mainWindowOpener
     self.userDefaults = userDefaults
     self.rpcTransport = transport
+    self.fleetMonitor = FleetMonitor(transport: transport)
     self.transferHistoryStore =
       transferHistoryStore
       ?? (autoStartPolling
@@ -1326,6 +1363,11 @@ final class AppState {
     let storedInterval = userDefaults.object(forKey: Keys.pollingInterval) as? Double
     self.pollingInterval = Self.sanitizePollingInterval(
       storedInterval ?? Self.defaultPollingInterval
+    )
+
+    let storedFleetInterval = userDefaults.object(forKey: Keys.fleetPollingInterval) as? Double
+    self.fleetPollingInterval = FleetMonitor.sanitizePollingInterval(
+      storedFleetInterval ?? FleetMonitor.defaultPollingInterval
     )
 
     self.pausePollingInBackground =
@@ -1911,6 +1953,7 @@ final class AppState {
       || isUpdateSheetPresented
       || isKeyboardShortcutsPresented
       || feedbackSheetKind != nil
+      || isQuickSwitcherPresented
   }
 
   var moveDataTargetTorrents: [Torrent] {
@@ -2263,6 +2306,7 @@ final class AppState {
     feedbackSheetKind = nil
     pendingRemoval = nil
     pendingPauseConfirmation = nil
+    isQuickSwitcherPresented = false
   }
 
   private func flushPendingMainWindowSheetIfNeeded() {
@@ -2324,6 +2368,27 @@ final class AppState {
       pendingRemoval = request
     case .pauseConfirmation(let confirmation):
       pendingPauseConfirmation = confirmation
+    case .quickSwitcher:
+      openQuickSwitcher()
+    }
+  }
+
+  func openQuickSwitcher() {
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .quickSwitcher
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || isQuickSwitcherPresented else { return }
+    isQuickSwitcherPresented = true
+    requestMainWindowFocus()
+  }
+
+  func toggleQuickSwitcher() {
+    if isQuickSwitcherPresented {
+      isQuickSwitcherPresented = false
+    } else {
+      openQuickSwitcher()
     }
   }
 
@@ -2837,6 +2902,7 @@ final class AppState {
 
   func startPolling(initialManualRefresh: Bool = false) {
     isPollingDesired = true
+    reconcileFleetMonitor()
     profileSwitchTask?.cancel()
     profileSwitchTask = nil
     pollingTask?.cancel()
@@ -2873,6 +2939,9 @@ final class AppState {
     transferHistoryLoadTask = nil
     diskSpaceCheckTask?.cancel()
     diskSpaceCheckTask = nil
+    enqueueFleetControl { monitor in
+      await monitor.stopAll()
+    }
     diskSpaceCheckToken = nil
     cancelActivePushDispatchTasks()
     cancelInFlightPortTest()
@@ -3464,10 +3533,12 @@ final class AppState {
       }
 
       recordThroughputSample(at: now)
+      lastSuccessfulRefreshAt = now
 
       if ptSafeModeEnabled, sessionConfig?.isPTSafe != true {
         await enforcePTSafeModeIfNeeded(announceIfChanged: true)
       }
+      consumePendingJumpTargetIfReady()
 
       if !Task.isCancelled,
         epoch == connectionEpoch,
@@ -4075,6 +4146,7 @@ final class AppState {
 
     isUpdatingGlobalBandwidth = false
     isUpdatingDaemonSettings = false
+    lastSuccessfulRefreshAt = nil
     resetThroughputHistories()
     connectionState = .connecting
     syncDockTile()
@@ -4106,8 +4178,12 @@ final class AppState {
   func selectProfile(_ id: UUID) {
     guard let profile = profiles.first(where: { $0.id == id }) else { return }
     selectedProfileID = id
+    isFleetOverviewActive = false
+    pendingJumpTarget = nil
+    backgroundFleetSnapshots.removeValue(forKey: id)
     let epoch = resetActiveServerState(clearTorrentsAndUI: true)
     scheduleProfileSynchronization(profile: profile, epoch: epoch, checkLocalDaemon: true)
+    reconcileFleetMonitor()
   }
 
   func hasPendingCredentialSave(for profileID: UUID) -> Bool {
@@ -4176,6 +4252,10 @@ final class AppState {
         }
       }
     }
+    if !updated.fleetMonitoringEnabled || updated.id == selectedProfileID {
+      backgroundFleetSnapshots.removeValue(forKey: updated.id)
+    }
+    reconcileFleetMonitor()
     return status
   }
 
@@ -4227,6 +4307,7 @@ final class AppState {
           }
         }
       }
+      reconcileFleetMonitor()
     }
 
     return status
@@ -4243,6 +4324,8 @@ final class AppState {
     }
     if selectImmediately {
       selectProfile(profile.id)
+    } else {
+      reconcileFleetMonitor()
     }
     return status
   }
@@ -4251,9 +4334,12 @@ final class AppState {
     guard profiles.count > 1 else { return }
     deleteCredentialFromStore(for: id)
     transferHistoryStore.removeHistory(for: id)
+    backgroundFleetSnapshots.removeValue(forKey: id)
     profiles.removeAll { $0.id == id }
     if selectedProfileID == id, let first = profiles.first {
       selectProfile(first.id)
+    } else {
+      reconcileFleetMonitor()
     }
   }
 
@@ -8193,6 +8279,9 @@ final class AppState {
     let wasInactive = !isAppActive
     let wasOccluded = isUIOccluded
     isAppActive = true
+    enqueueFleetControl { monitor in
+      await monitor.setPausedInBackground(false)
+    }
     guard wasInactive else { return }
     clearExpiredRemindLaterIfNeeded()
     if pausePollingInBackground {
@@ -8240,7 +8329,13 @@ final class AppState {
       queue: .main
     ) { [weak self] _ in
       Task { @MainActor [weak self] in
-        self?.isAppActive = false
+        guard let self else { return }
+        self.isAppActive = false
+        if self.pausePollingInBackground {
+          self.enqueueFleetControl { monitor in
+            await monitor.setPausedInBackground(true)
+          }
+        }
       }
     }
     let didHide = center.addObserver(
@@ -9271,5 +9366,257 @@ final class AppState {
 
   private func recordRPCError(_ error: Error) {
     lastRPCErrorCategory = DiagnosticErrorCategory.classify(error)
+  }
+
+  // MARK: - Fleet Overview & Cross-Server Search
+
+  var activeServerFleetSnapshot: FleetServerSnapshot {
+    let profile = selectedProfile
+    let isConnected = connectionState.isConnected
+    let errorCount = torrents.filter(\.hasError).count
+    let lastError = connectionState.errorMessage
+    let isPTSafe = sessionConfig?.isPTSafe
+    let unsafeProtocols = sessionConfig?.unsafeProtocols ?? []
+    let health = FleetServerSnapshot.deriveHealth(
+      isMonitoringEnabled: true,
+      isConnected: isConnected,
+      isPTSafe: isPTSafe,
+      errorTorrentCount: errorCount,
+      lastErrorMessage: lastError
+    )
+    return FleetServerSnapshot(
+      id: profile.id,
+      profileName: profile.name,
+      displayAddress: profile.displayAddress,
+      isSelected: true,
+      isMonitoringEnabled: true,
+      health: health,
+      isConnected: isConnected,
+      downloadSpeed: sessionStats?.downloadSpeed ?? 0,
+      uploadSpeed: sessionStats?.uploadSpeed ?? 0,
+      activeTorrentCount: sessionStats?.activeTorrentCount ?? 0,
+      totalTorrentCount: max(sessionStats?.torrentCount ?? 0, torrents.count),
+      errorTorrentCount: errorCount,
+      isPTSafe: isPTSafe,
+      unsafeProtocols: unsafeProtocols,
+      lastErrorMessage: lastError,
+      lastUpdatedAt: lastSuccessfulRefreshAt,
+      torrentSummaries: torrents.map(FleetTorrentSummary.init(torrent:))
+    )
+  }
+
+  var fleetSnapshots: [FleetServerSnapshot] {
+    profiles.map { profile in
+      if profile.id == selectedProfileID {
+        return activeServerFleetSnapshot
+      }
+      if !profile.fleetMonitoringEnabled {
+        return FleetServerSnapshot.unmonitored(for: profile, isSelected: false)
+      }
+      if let cached = backgroundFleetSnapshots[profile.id] {
+        return cached
+      }
+      return FleetServerSnapshot.connecting(for: profile, isSelected: false)
+    }
+  }
+
+  func fleetSnapshot(for profileID: UUID) -> FleetServerSnapshot? {
+    fleetSnapshots.first(where: { $0.id == profileID })
+  }
+
+  var fleetAggregate: FleetAggregateSummary {
+    FleetAggregateSummary.aggregate(from: fleetSnapshots)
+  }
+
+  var hasMonitoredBackgroundServers: Bool {
+    profiles.contains { $0.id != selectedProfileID && $0.fleetMonitoringEnabled }
+  }
+
+  func searchFleet(
+    query: String,
+    serverFilterID: UUID? = nil,
+    errorsOnly: Bool = false,
+    limit: Int = 100
+  ) -> [FleetSearchMatch] {
+    FleetSearchEngine.search(
+      query: query,
+      in: fleetSnapshots,
+      serverFilterID: serverFilterID,
+      errorsOnly: errorsOnly,
+      limit: limit,
+      locale: Locale(identifier: L10n.currentLocale)
+    )
+  }
+
+  func setFleetMonitoringEnabled(_ enabled: Bool, for profileID: UUID) {
+    guard var profile = profiles.first(where: { $0.id == profileID }) else { return }
+    guard profile.fleetMonitoringEnabled != enabled else { return }
+    profile.fleetMonitoringEnabled = enabled
+    _ = updateProfile(profile)
+  }
+
+  func refreshFleetNow() async {
+    guard !isRefreshingFleet else { return }
+    isRefreshingFleet = true
+    defer { isRefreshingFleet = false }
+
+    await refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    let updated = await fleetMonitor.pollAllMonitoredOnce(
+      profiles: profiles,
+      selectedProfileID: selectedProfileID,
+      forceSessionFetch: true
+    )
+    for (id, snapshot) in updated {
+      if profiles.contains(where: {
+        $0.id == id && $0.id != selectedProfileID && $0.fleetMonitoringEnabled
+      }) {
+        backgroundFleetSnapshots[id] = snapshot
+      }
+    }
+  }
+
+  func enforceFleetPTSafeMode(for profileID: UUID) async {
+    if profileID == selectedProfileID {
+      await enforcePTSafeModeNow()
+      return
+    }
+    guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
+    do {
+      _ = try await fleetMonitor.enforcePTSafeMode(for: profile)
+      let cached = await fleetMonitor.cachedSnapshots()
+      if let updatedSnapshot = cached[profileID] {
+        applyBackgroundFleetSnapshot(updatedSnapshot)
+      }
+      showNotice(
+        L10n.format("PT Safe Mode locked on %@.", profile.name),
+        style: .success
+      )
+    } catch {
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(
+        L10n.format("Failed to lock PT Safe Mode on %@: %@", profile.name, redacted),
+        style: .error
+      )
+    }
+  }
+
+  func openFleetOverview() {
+    isFleetOverviewActive = true
+  }
+
+  func openServerErrors(for profileID: UUID) {
+    isFleetOverviewActive = false
+    if profileID != selectedProfileID {
+      selectProfile(profileID)
+    }
+    sidebarFilter = .status(.errors)
+  }
+
+  func jumpToFleetTorrent(
+    profileID: UUID,
+    torrentID: TorrentID,
+    openInspector: Bool = false
+  ) {
+    isQuickSwitcherPresented = false
+    isFleetOverviewActive = false
+
+    if profileID == selectedProfileID {
+      pendingJumpTarget = nil
+      selectAndScrollToFleetTorrent(torrentID: torrentID, openInspector: openInspector)
+      return
+    }
+
+    guard profiles.contains(where: { $0.id == profileID }) else { return }
+    selectProfile(profileID)
+    pendingJumpTarget = PendingFleetJumpTarget(
+      profileID: profileID,
+      torrentID: torrentID,
+      openInspector: openInspector
+    )
+  }
+
+  func consumePendingJumpTargetIfReady() {
+    guard let target = pendingJumpTarget else { return }
+    guard target.profileID == selectedProfileID, hasCompletedFullTorrentSync else { return }
+    pendingJumpTarget = nil
+    selectAndScrollToFleetTorrent(
+      torrentID: target.torrentID,
+      openInspector: target.openInspector
+    )
+  }
+
+  private func selectAndScrollToFleetTorrent(
+    torrentID: TorrentID,
+    openInspector: Bool
+  ) {
+    guard torrents.contains(where: { $0.id == torrentID }) else {
+      showNotice(
+        L10n.string("That torrent is no longer on this server."),
+        style: .info
+      )
+      return
+    }
+    if !filteredTorrents.contains(where: { $0.id == torrentID }) {
+      sidebarFilter = .status(.all)
+      if !searchQuery.isEmpty {
+        searchQuery = ""
+      }
+    }
+    selectedTorrentIDs = [torrentID]
+    selectionAnchorID = torrentID
+    selectionFocusID = torrentID
+    setKeyboardScrollTarget(torrentID)
+    if openInspector {
+      isInspectorPresented = true
+    }
+  }
+
+  private func enqueueFleetControl(
+    _ operation: @escaping @Sendable (FleetMonitor) async -> Void
+  ) {
+    let previous = fleetControlTask
+    let monitor = fleetMonitor
+    fleetControlTask = Task {
+      await previous?.value
+      await operation(monitor)
+    }
+  }
+
+  private func reconcileFleetMonitor() {
+    guard backgroundAutomationEnabled else { return }
+    let profilesSnapshot = profiles
+    let activeID = selectedProfileID
+    let shouldRun = isPollingDesired
+    let interval = fleetPollingInterval
+    let shouldConfigureCallback = !hasConfiguredFleetMonitorCallback
+    if shouldConfigureCallback {
+      hasConfiguredFleetMonitorCallback = true
+    }
+    enqueueFleetControl { [weak self] monitor in
+      if shouldConfigureCallback {
+        await monitor.setOnSnapshotUpdated { [weak self] snapshot in
+          Task { @MainActor [weak self] in
+            self?.applyBackgroundFleetSnapshot(snapshot)
+          }
+        }
+      }
+      await monitor.updatePollingInterval(interval)
+      await monitor.reconcile(
+        profiles: profilesSnapshot,
+        selectedProfileID: activeID,
+        isRunning: shouldRun
+      )
+    }
+  }
+
+  private func applyBackgroundFleetSnapshot(_ snapshot: FleetServerSnapshot) {
+    guard snapshot.id != selectedProfileID,
+      let profile = profiles.first(where: { $0.id == snapshot.id }),
+      profile.fleetMonitoringEnabled
+    else {
+      backgroundFleetSnapshots.removeValue(forKey: snapshot.id)
+      return
+    }
+    backgroundFleetSnapshots[snapshot.id] = snapshot
   }
 }

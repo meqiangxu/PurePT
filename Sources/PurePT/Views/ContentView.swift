@@ -54,7 +54,11 @@ struct ContentView: View {
       SidebarView()
     } detail: {
       ZStack(alignment: .bottom) {
-        TorrentListView()
+        if appState.isFleetOverviewActive {
+          FleetOverviewView()
+        } else {
+          TorrentListView()
+        }
 
         if let notice = appState.actionNotice {
           noticeToast(notice)
@@ -228,6 +232,19 @@ struct ContentView: View {
       }
     ) {
       KeyboardShortcutsSheet()
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
+    .sheet(
+      isPresented: $state.isQuickSwitcherPresented,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) {
+      QuickSwitcherSheet()
+        .environment(appState)
         .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
@@ -886,6 +903,13 @@ private struct MainWindowToolbar: ToolbarContent {
       .help("Switch between Cards (⌘1) and Compact Table (⌘2) views")
       .accessibilityLabel("View Mode")
       .accessibilityValue(appState.torrentViewMode.label)
+
+      Button {
+        appState.openQuickSwitcher()
+      } label: {
+        Label("Quick Switcher", systemImage: "magnifyingglass")
+      }
+      .help("Quick Switcher (⌘K)")
 
       Button {
         appState.refreshNow()

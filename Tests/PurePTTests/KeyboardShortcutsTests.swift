@@ -56,6 +56,7 @@ struct KeyboardShortcutsTests {
       "⌘+,",
       "⌘+/",
       "⌘+F",
+      "⌘+K",
       "⌘+A",
       "↑",
       "↓",

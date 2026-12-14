@@ -360,10 +360,19 @@ struct MenuBarView: View {
         )
       }
 
+      if appState.profiles.count > 1 {
+        Divider()
+        fleetSection
+      }
+
       Divider()
 
       // Navigation & App actions
       VStack(spacing: 4) {
+        menuActionButton(title: "Quick Switcher...", symbol: "magnifyingglass", shortcut: "⌘K") {
+          appState.openQuickSwitcher()
+        }
+
         menuActionButton(title: "Add Torrent...", symbol: "plus.circle", shortcut: "⌘O") {
           appState.openAddTorrentSheet()
         }
@@ -432,6 +441,88 @@ struct MenuBarView: View {
       return L10n.format("%@ · Connecting...", appState.selectedProfile.name)
     case .disconnected:
       return L10n.format("%@ · Disconnected", appState.selectedProfile.name)
+    }
+  }
+
+  private var fleetSection: some View {
+    let aggregate = appState.fleetAggregate
+    return VStack(alignment: .leading, spacing: 6) {
+      let downSpeed = Formatters.compactSpeed(aggregate.totalDownloadSpeed)
+      let upSpeed = Formatters.compactSpeed(aggregate.totalUploadSpeed)
+      HStack {
+        Text("Fleet")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+        Spacer()
+        Text("↓ \(downSpeed) · ↑ \(upSpeed)")
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+
+      VStack(spacing: 3) {
+        ForEach(appState.fleetSnapshots) { snapshot in
+          Button {
+            appState.selectProfile(snapshot.id)
+          } label: {
+            HStack(spacing: 6) {
+              Circle()
+                .fill(fleetDotColor(snapshot.health))
+                .frame(width: 7, height: 7)
+
+              Text(snapshot.profileName)
+                .font(.caption.weight(snapshot.isSelected ? .semibold : .regular))
+                .lineLimit(1)
+
+              Spacer()
+
+              if snapshot.isConnected, snapshot.isPTSafe == false {
+                Image(systemName: "exclamationmark.shield.fill")
+                  .font(.system(size: 10))
+                  .foregroundStyle(.orange)
+              }
+
+              if snapshot.errorTorrentCount > 0 {
+                Text("\(snapshot.errorTorrentCount)")
+                  .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                  .foregroundStyle(.white)
+                  .padding(.horizontal, 4)
+                  .padding(.vertical, 1)
+                  .background(Capsule().fill(Color.red))
+              }
+
+              if snapshot.isConnected {
+                let down = Formatters.compactSpeed(snapshot.downloadSpeed)
+                let up = Formatters.compactSpeed(snapshot.uploadSpeed)
+                Text("↓\(down) ↑\(up)")
+                  .font(.system(size: 10).monospacedDigit())
+                  .foregroundStyle(.secondary)
+              } else if !snapshot.isMonitoringEnabled && !snapshot.isSelected {
+                Text("Off")
+                  .font(.system(size: 10))
+                  .foregroundStyle(.tertiary)
+              }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+              RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(snapshot.isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
+            )
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+        }
+      }
+    }
+  }
+
+  private func fleetDotColor(_ health: FleetHealthStatus) -> Color {
+    switch health {
+    case .unmonitored: return Color.secondary.opacity(0.35)
+    case .connecting: return .orange
+    case .healthy: return .green
+    case .warning: return .orange
+    case .error: return .red
     }
   }
 
