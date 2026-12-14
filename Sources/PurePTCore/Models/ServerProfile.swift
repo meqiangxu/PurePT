@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 #if canImport(Darwin)
@@ -375,6 +376,18 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
   /// Returns `true` when both profiles target the same engine and canonical RPC endpoint.
   public func matchesEndpoint(of other: ServerProfile) -> Bool {
     engine == other.engine && normalizedEndpointKey == other.normalizedEndpointKey
+  }
+
+  /// Returns `true` when both profiles match in engine, endpoint, username, and password.
+  public func matchesConnection(of other: ServerProfile) -> Bool {
+    matchesEndpoint(of: other) && username == other.username && password == other.password
+  }
+
+  /// Deterministic SHA-256 token identifying engine, endpoint, and credentials without secrets.
+  public var fleetConnectionToken: String {
+    let payload = "\(engine.rawValue)\0\(normalizedEndpointKey)\0\(username)\0\(password)"
+    let digest = SHA256.hash(data: Data(payload.utf8))
+    return digest.map { String(format: "%02x", $0) }.joined()
   }
 
   /// Base64-encoded HTTP Basic Authorization header value when username is non-empty.

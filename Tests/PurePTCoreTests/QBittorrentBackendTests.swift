@@ -11,6 +11,7 @@ private final class MockQBitTransport: RPCTransport, @unchecked Sendable {
     let cookieHeader: String?
     let authorizationHeader: String?
     let httpShouldHandleCookies: Bool
+    let timeoutInterval: TimeInterval
   }
 
   private let lock = NSLock()
@@ -33,7 +34,8 @@ private final class MockQBitTransport: RPCTransport, @unchecked Sendable {
       bodyString: bodyString,
       cookieHeader: request.value(forHTTPHeaderField: "Cookie"),
       authorizationHeader: request.value(forHTTPHeaderField: "Authorization"),
-      httpShouldHandleCookies: request.httpShouldHandleCookies
+      httpShouldHandleCookies: request.httpShouldHandleCookies,
+      timeoutInterval: request.timeoutInterval
     )
     let snapshot: [RecordedRequest] = lock.withLock {
       recorded.append(entry)
@@ -1542,6 +1544,83 @@ struct QBittorrentBackendTests {
     let followerResult = try await followerTask.value
     #expect(!followerResult)
     #expect(loginAttempt.value >= 3)
+  }
+
+  @Test("qBittorrent fleet telemetry and summaries avoid sync/maindata and honor timeout")
+  func qBittorrentFleetTelemetryAndSummaries() async throws {
+    let hash1 = "111122223333444455556666777788889999aaaa"
+    let hash2 = "bbbbccccddddeeeeffff00001111222233334444"
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      let path = url.path
+      if path.hasSuffix("/transfer/info") {
+        let json = """
+          {
+            "dl_info_speed": 2048,
+            "up_info_speed": 4096,
+            "dl_info_data": 100000,
+            "up_info_data": 200000,
+            "connection_status": "connected"
+          }
+          """
+        return makeQBitJSONResponse(url: url, json: json)
+      }
+      if path.hasSuffix("/torrents/info") {
+        let json = """
+          [
+            {
+              "hash": "\(hash1)",
+              "name": "Debian ISO",
+              "state": "uploading",
+              "progress": 1.0,
+              "size": 1073741824,
+              "dlspeed": 0,
+              "upspeed": 4096,
+              "tracker": "https://tracker.alpha.org/announce?passkey=secretkey99",
+              "tags": "linux, iso"
+            },
+            {
+              "hash": "\(hash2)",
+              "name": "Broken Release",
+              "state": "error",
+              "progress": 0.5,
+              "size": 536870912,
+              "dlspeed": 0,
+              "upspeed": 0,
+              "tracker": "[DHT]",
+              "tags": "movies"
+            }
+          ]
+          """
+        return makeQBitJSONResponse(url: url, json: json)
+      }
+      Issue.record("Unexpected qBittorrent endpoint: \(path)")
+      return makeQBitJSONResponse(url: url, statusCode: 500, json: "{}")
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    let summaries = try await backend.getFleetTorrentSummaries(timeout: 4.5)
+    #expect(summaries.count == 2)
+    #expect(summaries[0].primaryTrackerHost == "tracker.alpha.org")
+    #expect(summaries[0].labels == ["linux", "iso"])
+    #expect(summaries[1].primaryTrackerHost == nil)
+    #expect(summaries[1].allTrackerHosts.isEmpty)
+    #expect(summaries[1].hasError)
+
+    let telemetry = try await backend.getFleetTelemetry(timeout: 6.25)
+    #expect(telemetry.stats.downloadSpeed == 2048)
+    #expect(telemetry.stats.uploadSpeed == 4096)
+    #expect(telemetry.stats.torrentCount == 2)
+    #expect(telemetry.summaries.count == 2)
+
+    let requests = transport.requests()
+    #expect(!requests.contains { $0.path.hasSuffix("/sync/maindata") })
+    #expect(requests.contains { $0.path.hasSuffix("/torrents/info") && $0.timeoutInterval == 4.5 })
+    #expect(requests.contains { $0.path.hasSuffix("/torrents/info") && $0.timeoutInterval == 6.25 })
+    #expect(requests.contains { $0.path.hasSuffix("/transfer/info") && $0.timeoutInterval == 6.25 })
   }
 }
 
