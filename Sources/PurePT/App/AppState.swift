@@ -565,6 +565,9 @@ final class AppState {
   var languageMode: AppLanguageMode {
     didSet {
       userDefaults.set(languageMode.rawValue, forKey: Keys.languageMode)
+      if languageMode != oldValue {
+        invalidateFilteredTorrentsCache()
+      }
       syncLanguage(syncAppleLanguages: languageMode != oldValue)
     }
   }
@@ -695,6 +698,7 @@ final class AppState {
   var contextMenuHighlightedTorrentID: TorrentID?
   var searchFocusRequestID: Int = 0
   var isSearchFieldFocused: Bool = false
+  private(set) var searchDismissGeneration: Int = 0
   @ObservationIgnored
   let selectionObservationStore = TorrentSelectionObservationStore()
 
@@ -1029,6 +1033,8 @@ final class AppState {
   @ObservationIgnored private var lastTestedPeerPort: Int?
   @ObservationIgnored private var nonTestingPortReachability: PortReachability = .unknown
   @ObservationIgnored private var torrentsByID: [TorrentID: Torrent] = [:]
+  @ObservationIgnored
+  private var torrentSearchIndex = TorrentSearchIndex(localeIdentifier: L10n.currentLocale)
   @ObservationIgnored private var hitAndRunEvaluationsByID: [TorrentID: HitAndRunEvaluation] = [:]
   private var cachedProtectedTorrentCount: Int = 0
   private struct CachedReclaimReport {
@@ -1060,6 +1066,15 @@ final class AppState {
   @ObservationIgnored internal private(set) var filteredTorrentsRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal private(set) var reclaimReportRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal private(set) var seedingAnalyticsRecomputeCountForTesting: Int = 0
+  internal var searchIndexEntryCountForTesting: Int {
+    torrentSearchIndex.count
+  }
+  internal var searchIndexFullRebuildCountForTesting: Int {
+    torrentSearchIndex.fullRebuildCountForTesting
+  }
+  internal var searchIndexIncrementalUpdateCountForTesting: Int {
+    torrentSearchIndex.incrementalUpdateCountForTesting
+  }
   @ObservationIgnored private let lifecycleObserverBag = NotificationObserverBag()
   @ObservationIgnored private let workspaceObserverBag = NotificationObserverBag(
     center: NSWorkspace.shared.notificationCenter
@@ -1650,6 +1665,7 @@ final class AppState {
     guard isSearchFieldFocused || !searchQuery.isEmpty else { return false }
     searchQuery = ""
     isSearchFieldFocused = false
+    searchDismissGeneration += 1
     return true
   }
 
@@ -1744,7 +1760,16 @@ final class AppState {
   }
 
   private func computeFilteredTorrents() -> [Torrent] {
-    let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    let rawTrimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    let currentLocaleID = L10n.currentLocale
+    let locale = Locale(identifier: currentLocaleID)
+    let normalizedQuery = TorrentSearchIndex.normalizeQuery(rawTrimmedQuery, locale: locale)
+    if !normalizedQuery.isEmpty {
+      torrentSearchIndex.ensureBuilt(
+        torrents: torrents,
+        localeIdentifier: currentLocaleID
+      )
+    }
 
     return torrents.filter { torrent in
       let matchesFilter: Bool
@@ -1759,21 +1784,13 @@ final class AppState {
         matchesFilter = torrent.hasLabel(label)
       }
       guard matchesFilter else { return false }
-      guard !query.isEmpty else { return true }
-      if torrent.name.localizedCaseInsensitiveContains(query) { return true }
-      if torrent.downloadDir.localizedCaseInsensitiveContains(query) { return true }
-      if let displayError = torrent.displayErrorMessage,
-        displayError.localizedCaseInsensitiveContains(query)
-      {
-        return true
-      }
-      if let host = torrent.primaryTrackerHost, host.localizedCaseInsensitiveContains(query) {
-        return true
-      }
-      if torrent.labels.contains(where: { $0.localizedCaseInsensitiveContains(query) }) {
-        return true
-      }
-      return false
+      guard !normalizedQuery.isEmpty else { return true }
+      return torrentSearchIndex.matches(
+        torrent: torrent,
+        normalizedQuery: normalizedQuery,
+        rawTrimmedQuery: rawTrimmedQuery,
+        locale: locale
+      )
     }
   }
 
@@ -7728,6 +7745,7 @@ final class AppState {
       index[torrent.id] = torrent
     }
     torrentsByID = index
+    torrentSearchIndex.invalidate()
     cachedDerivedSummary = nil
     cachedReclaimReport = nil
     cachedSeedingAnalytics = nil
@@ -7746,6 +7764,18 @@ final class AppState {
     suppressTorrentsDidSetRebuild = false
     for id in removedIDs {
       torrentsByID.removeValue(forKey: id)
+    }
+    if torrentSearchIndex.isBuilt {
+      let searchableUpdated = changedTorrents.filter { torrent in
+        guard let previous = torrentsByID[torrent.id] else { return true }
+        return !TorrentSearchIndex.searchableFieldsMatch(previous, torrent)
+      }
+      torrentSearchIndex.applyDelta(
+        allTorrents: merged,
+        updated: searchableUpdated,
+        removedIDs: removedIDs,
+        localeIdentifier: L10n.currentLocale
+      )
     }
     for torrent in changedTorrents {
       torrentsByID[torrent.id] = torrent

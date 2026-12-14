@@ -5,9 +5,6 @@ struct SidebarView: View {
   @Environment(AppState.self) private var appState
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.openSettings) private var openSettings
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var showingPTSafetyPopover = false
-  @State private var showingBandwidthPopover = false
 
   var body: some View {
     @Bindable var state = appState
@@ -91,7 +88,7 @@ struct SidebarView: View {
 
       Divider()
 
-      sidebarFooter
+      SidebarFooterView()
     }
     .navigationSplitViewColumnWidth(min: 205, ideal: 230, max: 270)
   }
@@ -302,39 +299,58 @@ struct SidebarView: View {
     case .disconnected: return .red
     }
   }
+}
 
-  private var sidebarFooter: some View {
+private struct SidebarSpeedReadoutView: View {
+  @Environment(AppState.self) private var appState
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    HStack(spacing: 6) {
+      HStack(spacing: 3) {
+        Image(systemName: "arrow.up")
+          .font(.system(size: 10, weight: .bold))
+          .foregroundStyle(ThroughputPalette.upload(for: colorScheme))
+          .accessibilityHidden(true)
+        Text(Formatters.compactSpeed(appState.totalUploadSpeed))
+          .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+          .foregroundStyle(appState.totalUploadSpeed > 0 ? .primary : .secondary)
+          .lineLimit(1)
+      }
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(L10n.string("Total Upload Speed"))
+      .accessibilityValue(Formatters.compactSpeed(appState.totalUploadSpeed))
+
+      Spacer(minLength: 4)
+
+      HStack(spacing: 3) {
+        Image(systemName: "arrow.down")
+          .font(.system(size: 10, weight: .bold))
+          .foregroundStyle(ThroughputPalette.download(for: colorScheme))
+          .accessibilityHidden(true)
+        Text(Formatters.compactSpeed(appState.totalDownloadSpeed))
+          .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+          .foregroundStyle(appState.totalDownloadSpeed > 0 ? .primary : .secondary)
+          .lineLimit(1)
+      }
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(L10n.string("Total Download Speed"))
+      .accessibilityValue(Formatters.compactSpeed(appState.totalDownloadSpeed))
+    }
+  }
+}
+
+private struct SidebarFooterView: View {
+  @Environment(AppState.self) private var appState
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var showingPTSafetyPopover = false
+  @State private var showingBandwidthPopover = false
+
+  var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 6) {
-        HStack(spacing: 3) {
-          Image(systemName: "arrow.up")
-            .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(ThroughputPalette.upload(for: colorScheme))
-            .accessibilityHidden(true)
-          Text(Formatters.compactSpeed(appState.totalUploadSpeed))
-            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-            .foregroundStyle(appState.totalUploadSpeed > 0 ? .primary : .secondary)
-            .lineLimit(1)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(L10n.string("Total Upload Speed"))
-        .accessibilityValue(Formatters.compactSpeed(appState.totalUploadSpeed))
-
-        Spacer(minLength: 4)
-
-        HStack(spacing: 3) {
-          Image(systemName: "arrow.down")
-            .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(ThroughputPalette.download(for: colorScheme))
-            .accessibilityHidden(true)
-          Text(Formatters.compactSpeed(appState.totalDownloadSpeed))
-            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-            .foregroundStyle(appState.totalDownloadSpeed > 0 ? .primary : .secondary)
-            .lineLimit(1)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(L10n.string("Total Download Speed"))
-        .accessibilityValue(Formatters.compactSpeed(appState.totalDownloadSpeed))
+        SidebarSpeedReadoutView()
 
         Button {
           withAnimation(MotionPolicy.disclosureAnimation(reduceMotion: reduceMotion)) {

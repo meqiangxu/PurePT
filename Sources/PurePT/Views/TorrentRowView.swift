@@ -68,7 +68,6 @@ struct TorrentRowView: View, Equatable {
       && lhs.activeSidebarFilter == rhs.activeSidebarFilter
   }
 
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var isHovered = false
 
   private var isCompact: Bool {
@@ -339,7 +338,7 @@ struct TorrentRowView: View, Equatable {
     )
     .contentShape(RoundedRectangle(cornerRadius: isCompact ? 8 : 10, style: .continuous))
     .onHover { hovering in
-      withAnimation(MotionPolicy.hoverAnimation(reduceMotion: reduceMotion)) {
+      if isHovered != hovering {
         isHovered = hovering
       }
     }
