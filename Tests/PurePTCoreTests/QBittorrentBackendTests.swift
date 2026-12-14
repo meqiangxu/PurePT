@@ -52,12 +52,17 @@ private func makeQBitHTTPResponse(
   statusCode: Int,
   headers: [String: String] = [:]
 ) -> HTTPURLResponse {
-  HTTPURLResponse(
-    url: url,
-    statusCode: statusCode,
-    httpVersion: "HTTP/1.1",
-    headerFields: headers
-  )!
+  guard
+    let response = HTTPURLResponse(
+      url: url,
+      statusCode: statusCode,
+      httpVersion: "HTTP/1.1",
+      headerFields: headers
+    )
+  else {
+    preconditionFailure("Failed to construct HTTPURLResponse for \(url)")
+  }
+  return response
 }
 
 private func makeQBitJSONResponse(

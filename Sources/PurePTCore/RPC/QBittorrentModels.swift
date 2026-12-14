@@ -16,7 +16,7 @@ public struct QBittorrentWebAPIVersion: Comparable, Equatable, Sendable {
     self.patch = patch
   }
 
-  /// Parses a version string such as `"2.11.0"` or `"v2.9.3"`.
+  /// Parses a WebAPI version string (for example 2.11.0 or v2.9.3).
   public init?(parsing raw: String) {
     var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {

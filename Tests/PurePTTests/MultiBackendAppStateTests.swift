@@ -10,17 +10,25 @@ private final class MockMultiBackendTransport: RPCTransport, @unchecked Sendable
   private var ridCounter = 0
 
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-    let url = request.url ?? URL(string: "http://127.0.0.1:8080")!
+    guard let fallbackURL = URL(string: "http://127.0.0.1:8080") else {
+      preconditionFailure("Invalid fallback URL")
+    }
+    let url = request.url ?? fallbackURL
     let path = url.path
     lock.withLock { recordedPaths.append(path) }
 
     func http(_ status: Int, headers: [String: String] = [:]) -> HTTPURLResponse {
-      HTTPURLResponse(
-        url: url,
-        statusCode: status,
-        httpVersion: "HTTP/1.1",
-        headerFields: headers
-      )!
+      guard
+        let response = HTTPURLResponse(
+          url: url,
+          statusCode: status,
+          httpVersion: "HTTP/1.1",
+          headerFields: headers
+        )
+      else {
+        preconditionFailure("Failed to construct HTTPURLResponse for \(url)")
+      }
+      return response
     }
 
     if path.hasSuffix("/auth/login") {
