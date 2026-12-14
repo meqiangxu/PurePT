@@ -802,10 +802,16 @@ struct Issue68PolishAndReliabilityTests {
       notificationDeliverer: NoopNotificationDeliverer(),
       dockTileUpdater: NoopDockTileUpdater(),
       credentialStore: InMemoryCredentialStore(),
+      rssCredentialStore: InMemoryCredentialStore(),
+      pushSecretStore: InMemoryCredentialStore(),
       launchAtLoginService: NoopLaunchAtLoginService(),
       appearanceApplier: NoopAppearanceApplier(),
       languageApplier: NoopLanguageApplier(),
-      updateChecker: noopChecker
+      updateChecker: noopChecker,
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener(),
+      localFileOpener: NoopLocalFileOpener(),
+      transferHistoryStore: InMemoryTransferHistoryStore()
     )
     #expect(state?.activeLifecycleObserverCountForTesting == 6)
     let weakBox = WeakAppStateBox(state)

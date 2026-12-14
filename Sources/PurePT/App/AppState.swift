@@ -1588,6 +1588,8 @@ final class AppState {
     pollingBackoff.reset()
     currentBackoffDelay = nil
     notificationTracker.reset()
+    pushEventTracker.resetActiveServerBaseline()
+    lastDiskSpaceAlertCheckAt = nil
     activeQuotaAlerts = []
     torrents = []
     sessionStats = nil
@@ -3282,6 +3284,8 @@ final class AppState {
           Self.logger.debug("Low disk space check failed: \(redacted, privacy: .public)")
         }
       }
+
+      guard !Task.isCancelled, epoch == connectionEpoch else { return }
 
       if torrentsChanged {
         let existingSelected = selectedTorrentIDs.filter { torrentsByID[$0] != nil }
@@ -6486,6 +6490,7 @@ final class AppState {
       isAddTorrentSheetPresented,
       pendingTorrentFileURL == nil,
       pendingMagnetURL == nil,
+      pendingAddTorrentPrefill == nil,
       queuedAddTorrentRequests.count == added.count,
       case .torrentFile(let firstURL, let firstFromWatchFolder) = queuedAddTorrentRequests.first
     {
@@ -6958,6 +6963,7 @@ final class AppState {
           !didHotSwapMagnet,
           pendingTorrentFileURL == nil,
           pendingMagnetURL == nil,
+          pendingAddTorrentPrefill == nil,
           queuedAddTorrentRequests.isEmpty
         {
           openAddTorrentSheet(fileURL: url.standardizedFileURL, fromWatchFolder: false)
@@ -8869,8 +8875,8 @@ final class AppState {
 
     do {
       let parsed = try await fetchParsedRSSFeed(id: feedID)
-      rssPreviewItemsByFeedID[feedID] = parsed.items
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
+        rssPreviewItemsByFeedID[feedID] = parsed.items
         rssFeeds[feedIndex].lastFetchedAt = nowProvider()
         rssFeeds[feedIndex].lastErrorMessage = nil
         persistRSSFeeds()
@@ -8892,13 +8898,16 @@ final class AppState {
     guard !inFlightRSSFeedIDs.contains(feedID) else { return nil }
     guard rssFeeds.contains(where: { $0.id == feedID }) else { return nil }
 
+    let epoch = connectionEpoch
     inFlightRSSFeedIDs.insert(feedID)
     defer { inFlightRSSFeedIDs.remove(feedID) }
 
     let parsed: RSSParsedFeed
     do {
       parsed = try await fetchParsedRSSFeed(id: feedID)
-      rssPreviewItemsByFeedID[feedID] = parsed.items
+      if rssFeeds.contains(where: { $0.id == feedID }) {
+        rssPreviewItemsByFeedID[feedID] = parsed.items
+      }
     } catch {
       let detail = redactedRSSErrorMessage(error)
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
@@ -8909,6 +8918,7 @@ final class AppState {
       return nil
     }
 
+    guard !Task.isCancelled, epoch == connectionEpoch else { return nil }
     guard let initialFeed = rssFeeds.first(where: { $0.id == feedID }) else { return nil }
     if !initialFeed.hasCompletedInitialBaseline {
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
@@ -8944,6 +8954,7 @@ final class AppState {
     var notificationPayloads: [AppNotificationPayload] = []
 
     for evaluation in evaluations {
+      guard !Task.isCancelled, epoch == connectionEpoch else { break }
       guard !evaluation.isSeen, let rule = evaluation.matchedRule else { continue }
       matchedCount += 1
 
@@ -8953,6 +8964,7 @@ final class AppState {
         rule: rule,
         isManual: false
       )
+      guard !Task.isCancelled, epoch == connectionEpoch else { break }
       switch outcome {
       case .added(let torrentName):
         addedCount += 1
@@ -8972,7 +8984,9 @@ final class AppState {
         if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
           rssFeeds[feedIndex].recordSeenKey(evaluation.item.id)
         }
-      case .blocked(let detail):
+      case .disconnected(let detail):
+        lastItemError = detail
+      case .blockedByPTSafeMode(let detail):
         blockedCount += 1
         lastItemError = detail
       case .failed(let detail):
@@ -8980,6 +8994,8 @@ final class AppState {
         lastItemError = detail
       }
     }
+
+    guard !Task.isCancelled, epoch == connectionEpoch else { return nil }
 
     if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
       rssFeeds[feedIndex].lastFetchedAt = nowProvider()
@@ -8989,7 +9005,7 @@ final class AppState {
 
     if blockedCount > 0 {
       showNotice(
-        L10n.format("RSS held %d item(s) until PT Safe Mode is verified.", blockedCount),
+        L10n.format("RSS held %lld item(s) until PT Safe Mode is verified.", Int64(blockedCount)),
         style: .warning
       )
     }
@@ -9053,7 +9069,7 @@ final class AppState {
         persistRSSFeeds()
       }
       return true
-    case .blocked(let detail), .failed(let detail):
+    case .disconnected(let detail), .blockedByPTSafeMode(let detail), .failed(let detail):
       showNotice(detail, style: .warning)
       return false
     }
@@ -9062,7 +9078,8 @@ final class AppState {
   private enum RSSAddItemOutcome {
     case added(torrentName: String)
     case duplicate
-    case blocked(String)
+    case disconnected(String)
+    case blockedByPTSafeMode(String)
     case failed(String)
   }
 
@@ -9073,7 +9090,7 @@ final class AppState {
     isManual: Bool
   ) async -> RSSAddItemOutcome {
     guard connectionState.isConnected else {
-      return .blocked(
+      return .disconnected(
         L10n.format(
           "RSS skipped %@ because daemon is disconnected.",
           SensitiveTextRedactor.redactSensitiveText(item.title)
@@ -9091,7 +9108,7 @@ final class AppState {
           "RSS held %@ until PT Safe Mode is verified.",
           SensitiveTextRedactor.redactSensitiveText(item.title)
         )
-        return .blocked(message)
+        return .blockedByPTSafeMode(message)
       }
     }
 
@@ -9136,7 +9153,7 @@ final class AppState {
         "RSS held %@ until PT Safe Mode is verified.",
         SensitiveTextRedactor.redactSensitiveText(item.title)
       )
-      return .blocked(message)
+      return .blockedByPTSafeMode(message)
     } catch {
       let detail = redactedRSSErrorMessage(error)
       return .failed(

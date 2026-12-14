@@ -48,6 +48,7 @@ struct CreateTorrentSheet: View {
   @State private var inventory: TorrentSourceInventory?
   @State private var isScanningSource: Bool = false
   @State private var scanTask: Task<Void, Never>?
+  @State private var scanGeneration: Int = 0
 
   @State private var excludeHiddenFiles: Bool = true
   @State private var announceURLInput: String = ""
@@ -579,6 +580,8 @@ struct CreateTorrentSheet: View {
 
   private func scanSourceURL(_ url: URL) {
     scanTask?.cancel()
+    scanGeneration += 1
+    let generation = scanGeneration
     selectedSourceURL = url
     inventory = nil
     completionResult = nil
@@ -595,7 +598,7 @@ struct CreateTorrentSheet: View {
           at: url,
           excludeHiddenFiles: excludeHidden
         )
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, generation == scanGeneration else { return }
         inventory = scanned
         seedingDirectory = CreateTorrentSheetPolicy.defaultSeedingDirectory(
           for: scanned.rootURL,
@@ -605,10 +608,13 @@ struct CreateTorrentSheet: View {
       } catch is CancellationError {
         // Ignore cancelled scan
       } catch {
+        guard generation == scanGeneration else { return }
         let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         errorMessage = SensitiveTextRedactor.redactSensitiveText(detail)
       }
-      isScanningSource = false
+      if generation == scanGeneration {
+        isScanningSource = false
+      }
     }
   }
 
