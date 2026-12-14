@@ -204,6 +204,53 @@ check_bound_case_let_style() {
   fi
 }
 
+check_test_force_unwraps() {
+  local -a test_files=()
+  local file
+  while IFS= read -r file; do
+    test_files+=("${file}")
+  done < <(find "${PROJECT_DIR}/Tests" -name '*.swift' -type f | sort)
+
+  if [[ "${#test_files[@]}" -eq 0 ]]; then
+    return 0
+  fi
+
+  echo "==> Checking Tests/ for force unwraps (!, as!, try!)..."
+  local violations
+  violations="$(
+    /usr/bin/perl -0777 -ne '
+      my $src = $_;
+      # Replace comments and double-quoted strings with spaces/newlines
+      # while preserving line numbers.
+      $src =~ s{
+        /\*.*?\*/ |
+        //[^\n]* |
+        """[\s\S]*?""" |
+        (\#+)"[\s\S]*?"\1 |
+        "(?:\\.|[^"\\])*"
+      }{
+        my $m = $&;
+        $m =~ s/[^\n]/ /g;
+        $m;
+      }gsex;
+      my @lines = split(/\n/, $src, -1);
+      my $re = qr/(?:^|[^\w\)\]])(?:try|as)!(?!=)|(?<=[\w\)\]])!(?!=)/;
+      for my $i (0 .. $#lines) {
+        if ($lines[$i] =~ $re) {
+          my $ln = $i + 1;
+          print "$ARGV:$ln\n";
+        }
+      }
+    ' -- "${test_files[@]}"
+  )"
+
+  if [[ -n "${violations}" ]]; then
+    err "Force unwraps found in Tests/ (forbidden by GEMINI.md):"
+    echo "${violations}" >&2
+    return 1
+  fi
+}
+
 check_shell_scripts() {
   local -a shell_files=()
   local script
@@ -259,6 +306,7 @@ main() {
   lint_swift_files
   check_swift_line_length
   check_bound_case_let_style
+  check_test_force_unwraps
   check_shell_scripts
 
   echo "✅ All Google coding style checks passed."

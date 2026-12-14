@@ -117,19 +117,32 @@ cleanup_on_exit() {
 }
 
 resolve_compatible_sdk() {
+  local active_sdk=""
+  active_sdk="$(xcrun --show-sdk-path 2>/dev/null || true)"
   local candidate
   for candidate in \
     "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk" \
     "/Library/Developer/CommandLineTools/SDKs/MacOSX15.sdk" \
     "/Library/Developer/CommandLineTools/SDKs/MacOSX14.4.sdk" \
-    "$(xcrun --show-sdk-path)"; do
-    if [[ -d "${candidate}" ]]; then
+    "${active_sdk}"; do
+    if [[ -n "${candidate}" && -d "${candidate}" ]]; then
       echo "${candidate}"
       return 0
     fi
   done
   err "No usable macOS SDK found."
   return 1
+}
+
+resolve_host_arch() {
+  case "$(uname -m)" in
+    arm64|x86_64)
+      uname -m
+      ;;
+    *)
+      echo "arm64"
+      ;;
+  esac
 }
 
 find_transmission_daemon() {
@@ -239,8 +252,11 @@ build_fallback_test_runner() {
     )
   fi
 
+  local host_arch
+  host_arch="$(resolve_host_arch)"
+
   swiftc \
-    -target arm64-apple-macosx14.0 \
+    -target "${host_arch}-apple-macosx14.0" \
     -sdk "${sdk_path}" \
     -swift-version 6 \
     -parse-as-library \
@@ -287,6 +303,9 @@ struct PurePTTestRunner {
 }
 SWIFT
 
+  local host_arch
+  host_arch="$(resolve_host_arch)"
+
   local -a core_sources=()
   local file
   while IFS= read -r file; do
@@ -294,7 +313,7 @@ SWIFT
   done < <(find "${PROJECT_DIR}/Sources/PurePTCore" -name '*.swift' | sort)
 
   swiftc \
-    -target arm64-apple-macosx14.0 \
+    -target "${host_arch}-apple-macosx14.0" \
     -sdk "${sdk_path}" \
     -swift-version 6 \
     -enable-testing \
@@ -327,7 +346,7 @@ SWIFT
   fi
 
   swiftc \
-    -target arm64-apple-macosx14.0 \
+    -target "${host_arch}-apple-macosx14.0" \
     -sdk "${sdk_path}" \
     -swift-version 6 \
     -enable-testing \
@@ -478,4 +497,6 @@ main() {
   run_fallback_tests "${mode}"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

@@ -467,6 +467,36 @@ struct LocalizationAndAccessibilityTests {
     )
   }
 
+  @Test("Every static SwiftUI Text, Button, and Picker literal key exists in Localizable.xcstrings")
+  func allSwiftUILiteralKeysExistInCatalog() throws {
+    let url = try #require(L10n.catalogURL())
+    let catalog = try StringCatalog.load(from: url)
+    let files = try Self.purePTSourceFiles()
+
+    var extractedKeys: Set<String> = []
+    var missing: [String] = []
+    for fileURL in files {
+      let content = try String(contentsOf: fileURL, encoding: .utf8)
+      let stripped = SwiftLocalizationScanner.stripComments(from: content)
+      let keys = SwiftLocalizationScanner.extractSwiftUILiteralKeys(in: stripped)
+      for key in keys {
+        extractedKeys.insert(key)
+        if catalog.strings[key] == nil {
+          missing.append("\(fileURL.lastPathComponent): \(key)")
+        }
+      }
+    }
+
+    #expect(!extractedKeys.isEmpty)
+    #expect(
+      missing.isEmpty,
+      Comment(
+        rawValue:
+          "Missing SwiftUI literal keys in catalog:\n\(missing.joined(separator: "\n"))"
+      )
+    )
+  }
+
   @Test("Issue #109 multiline UI keys and newly added UI keys translate in es and zh-Hans")
   func issue109UIKeysTranslated() throws {
     let url = try #require(L10n.catalogURL())
@@ -954,6 +984,75 @@ private enum SwiftLocalizationScanner {
         let argStart = i + target.count
         if let firstArg = extractFirstArgument(chars: chars, from: argStart),
           let decoded = decodeStaticStringExpression(firstArg)
+        {
+          keys.append(decoded)
+        }
+        i = argStart
+        continue
+      }
+
+      i += 1
+    }
+
+    return keys
+  }
+
+  static func extractSwiftUILiteralKeys(in source: String) -> [String] {
+    let targets = ["Text(", "Button(", "Picker("]
+    let nonTranslatableBadges: Set<String> = ["KB/s", "ENC", "uTP", "R"]
+    let chars = Array(source)
+    var keys: [String] = []
+    var i = 0
+    var inString = false
+    var escaped = false
+
+    while i < chars.count {
+      let c = chars[i]
+      if inString {
+        if escaped {
+          escaped = false
+        } else if c == "\\" {
+          escaped = true
+        } else if c == "\"" {
+          inString = false
+        }
+        i += 1
+        continue
+      }
+
+      if c == "\"" {
+        inString = true
+        i += 1
+        continue
+      }
+
+      var matchedTarget: String?
+      let isWordBoundary =
+        i == 0 || !(chars[i - 1].isLetter || chars[i - 1].isNumber || chars[i - 1] == "_")
+      if isWordBoundary {
+        for target in targets {
+          let targetChars = Array(target)
+          if i + targetChars.count <= chars.count,
+            Array(chars[i..<(i + targetChars.count)]) == targetChars
+          {
+            matchedTarget = target
+            break
+          }
+        }
+      }
+
+      if let target = matchedTarget {
+        let argStart = i + target.count
+        if let firstArg = extractFirstArgument(chars: chars, from: argStart),
+          !firstArg.hasPrefix("verbatim:"),
+          !firstArg.contains("\\("),
+          let decoded = decodeStaticStringExpression(firstArg),
+          !decoded.isEmpty,
+          decoded.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }),
+          !decoded.hasPrefix("http://"),
+          !decoded.hasPrefix("https://"),
+          !decoded.hasPrefix("/"),
+          !nonTranslatableBadges.contains(decoded)
         {
           keys.append(decoded)
         }

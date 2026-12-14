@@ -467,6 +467,407 @@ struct MultiBackendAppStateTests {
     let noticeText = appState.actionNotice?.message ?? ""
     #expect(!noticeText.contains("secretpasskey123456"))
   }
+
+  @Test(
+    "PT Safe Mode fail-closed blocks qBittorrent start, add, watch folder, and resumeAll intent")
+  @MainActor
+  func qbitPTSafeModeFailClosedWorkflows() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "QBitPTSafeFailClosed")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let qbProfile = ServerProfile(
+      id: UUID(),
+      name: "qBit Unsafe",
+      host: "127.0.0.1",
+      port: 8080,
+      rpcPath: "/api/v2",
+      engine: .qbittorrent
+    )
+    let transport = ConfigurableQBitWorkflowTransport()
+    transport.setPTSafe(false)
+
+    let appState = AppState(
+      profiles: [qbProfile],
+      selectedProfileID: qbProfile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    defer { appState.stopPolling() }
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    #expect(appState.sessionConfig?.isPTSafe == false)
+
+    // startTorrents & startAllTorrents block transfer when unsafe
+    let targetTorrent = try #require(appState.torrents.first)
+    await appState.startTorrents([targetTorrent])
+    await appState.startAllTorrents()
+    #expect(!transport.recordedPaths().contains { $0.hasSuffix("/torrents/start") })
+    #expect(appState.actionNotice?.style == .warning)
+
+    // addTorrent (magnet) & handleWatchFolderDiscovered block active add when unsafe
+    _ = try? await appState.addTorrent(
+      filenameOrMagnet:
+        "magnet:?xt=urn:btih:\(ConfigurableQBitWorkflowTransport.sampleHash)&dn=Blocked",
+      downloadDir: "/downloads",
+      paused: false,
+      labels: []
+    )
+    #expect(!transport.recordedPaths().contains { $0.hasSuffix("/torrents/add") })
+
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "qbit-watch-\(UUID().uuidString)",
+      isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let torrentFile = tempDir.appendingPathComponent("sample.torrent")
+    let infoDict = Data("d4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e".utf8)
+    var torrentBytes = Data("d4:info".utf8)
+    torrentBytes.append(infoDict)
+    torrentBytes.append(Data("e".utf8))
+    try torrentBytes.write(to: torrentFile)
+
+    appState.watchFolderSettings.isEnabled = true
+    appState.watchFolderSettings.importMode = .autoAdd
+    appState.watchFolderSettings.autoAddPaused = false
+    await appState.handleWatchFolderDiscovered([torrentFile])
+    #expect(!transport.recordedPaths().contains { $0.hasSuffix("/torrents/add") })
+
+    // PurePTIntentService.resumeAllTorrents fails closed when unsafe, succeeds once safe
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(userDefaults: defaults),
+      transportFactory: { transport },
+      liveProfileProvider: { _ in qbProfile },
+      livePTSafeModeProvider: { true }
+    )
+    do {
+      _ = try await service.resumeAllTorrents()
+      Issue.record("Expected resumeAllTorrents to fail closed when qBittorrent is unsafe")
+    } catch {
+      #expect(!transport.recordedPaths().contains { $0.hasSuffix("/torrents/start") })
+    }
+
+    transport.setPTSafe(true)
+    let resumed = try await service.resumeAllTorrents()
+    #expect(resumed.serverName == qbProfile.name)
+    #expect(transport.recordedPaths().contains { $0.hasSuffix("/torrents/start") })
+  }
+
+  @Test("Turtle Mode and H&R-protected pauseAllTorrents work on qBittorrent")
+  @MainActor
+  func qbitTurtleModeAndHitAndRunPauseAll() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "QBitTurtleHR")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let qbProfile = ServerProfile(
+      id: UUID(),
+      name: "qBit",
+      host: "127.0.0.1",
+      port: 8080,
+      rpcPath: "/api/v2",
+      engine: .qbittorrent
+    )
+    let transport = ConfigurableQBitWorkflowTransport()
+    let appState = AppState(
+      profiles: [qbProfile],
+      selectedProfileID: qbProfile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    defer { appState.stopPolling() }
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+
+    await appState.setTurtleModeEnabled(true)
+    #expect(transport.recordedPaths().contains { $0.hasSuffix("/transfer/toggleSpeedLimitsMode") })
+
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(userDefaults: defaults),
+      transportFactory: { transport },
+      liveProfileProvider: { _ in qbProfile },
+      livePTSafeModeProvider: { true }
+    )
+    let turtleOutcome = try await service.setTurtleMode(.toggle)
+    #expect(turtleOutcome.isEnabled == false)
+
+    // sampleHash is seeding with low ratio & short seeding time (H&R protected), secondHash is not
+    let pauseOutcome = try await service.pauseAllTorrents(skipHitAndRunProtected: true)
+    #expect(pauseOutcome.pausedCount == 1)
+    let stopBodies = transport.recordedBodies(forSuffix: "/torrents/stop")
+    #expect(stopBodies.contains { $0.contains(ConfigurableQBitWorkflowTransport.secondHash) })
+    #expect(!stopBodies.contains { $0.contains(ConfigurableQBitWorkflowTransport.sampleHash) })
+  }
+
+  @Test("RSS auto-add, tracker editing, collision checks, and inspector loading on qBittorrent")
+  @MainActor
+  func qbitRSSSTrackersCollisionAndInspector() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "QBitWorkflows")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let qbProfile = ServerProfile(
+      id: UUID(),
+      name: "qBit",
+      host: "127.0.0.1",
+      port: 8080,
+      rpcPath: "/api/v2",
+      engine: .qbittorrent
+    )
+    let transport = ConfigurableQBitWorkflowTransport()
+    let rssTransport = StubRSSFeedTransport()
+
+    let appState = AppState(
+      profiles: [qbProfile],
+      selectedProfileID: qbProfile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      rssHTTPTransport: rssTransport
+    )
+    defer { appState.stopPolling() }
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+
+    let feed = RSSFeed(name: "Linux", redactedURLPreview: "https://example.invalid/feed.xml")
+    appState.rssFeeds = [feed]
+    let item = RSSFeedItem(
+      id: "item-1",
+      title: "Ubuntu.24.04",
+      downloadURL: "https://example.invalid/ubuntu.torrent",
+      publishedAt: Date()
+    )
+    let addedRSS = await appState.addRSSItemNow(feedID: feed.id, item: item, matchedRule: nil)
+    #expect(addedRSS)
+    #expect(transport.recordedPaths().contains { $0.hasSuffix("/torrents/add") })
+
+    let targetTorrent = try #require(appState.torrents.first)
+    let primaryTracker = try #require(targetTorrent.trackerStats.first)
+    try await appState.addTracker(
+      announce: "https://new.example.org/announce",
+      to: targetTorrent
+    )
+    try await appState.replaceTracker(
+      trackerID: primaryTracker.id,
+      expectedAnnounce: primaryTracker.announce,
+      newAnnounce: "https://replaced.example.org/announce",
+      in: targetTorrent
+    )
+    await appState.removeTracker(
+      trackerID: primaryTracker.id,
+      expectedAnnounce: primaryTracker.announce,
+      from: targetTorrent
+    )
+    #expect(transport.recordedPaths().contains { $0.hasSuffix("/torrents/addTrackers") })
+    #expect(transport.recordedPaths().contains { $0.hasSuffix("/torrents/editTracker") })
+    #expect(transport.recordedPaths().contains { $0.hasSuffix("/torrents/removeTrackers") })
+
+    let collisionResult = await appState.fetchCandidateFilesForCollisionCheck(
+      targets: [targetTorrent]
+    )
+    #expect(collisionResult.filesByTorrentID[targetTorrent.id]?.count == 1)
+    #expect(transport.recordedPaths().contains { $0.hasSuffix("/torrents/files") })
+
+    appState.selectedTorrentIDs = [targetTorrent.id]
+    await appState.refreshSelectedTorrentInspectorDetails(
+      forcePiecesFetch: true,
+      forceFileStatsFetch: true
+    )
+    #expect(transport.recordedPaths().contains { $0.hasSuffix("/torrents/trackers") })
+    #expect(transport.recordedPaths().contains { $0.hasSuffix("/torrents/properties") })
+    #expect(transport.recordedPaths().contains { $0.hasSuffix("/sync/torrentPeers") })
+    #expect(transport.recordedPaths().contains { $0.hasSuffix("/torrents/pieceStates") })
+  }
+}
+
+private final class StubRSSFeedTransport: RSSHTTPTransport, @unchecked Sendable {
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    guard let url = request.url else {
+      throw URLError(.badURL)
+    }
+    let infoDict = Data("d4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e".utf8)
+    var torrentBytes = Data("d4:info".utf8)
+    torrentBytes.append(infoDict)
+    torrentBytes.append(Data("e".utf8))
+    let response = HTTPURLResponse(
+      url: url,
+      statusCode: 200,
+      httpVersion: "HTTP/1.1",
+      headerFields: nil
+    )
+    guard let response else {
+      throw URLError(.cannotParseResponse)
+    }
+    return (torrentBytes, response)
+  }
+}
+
+private final class ConfigurableQBitWorkflowTransport: RPCTransport, @unchecked Sendable {
+  static let sampleHash = String(repeating: "a", count: 40)
+  static let secondHash = String(repeating: "b", count: 40)
+
+  private let lock = NSLock()
+  private var paths: [String] = []
+  private var bodiesByPath: [(String, String)] = []
+  private var ptSafe = true
+  private var speedLimitsMode = "0"
+
+  func setPTSafe(_ safe: Bool) {
+    lock.withLock { ptSafe = safe }
+  }
+
+  func recordedPaths() -> [String] {
+    lock.withLock { paths }
+  }
+
+  func recordedBodies(forSuffix suffix: String) -> [String] {
+    lock.withLock {
+      bodiesByPath.filter { $0.0.hasSuffix(suffix) }.map(\.1)
+    }
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    guard let url = request.url else {
+      throw URLError(.badURL)
+    }
+    let path = url.path
+    let bodyString = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    lock.withLock {
+      paths.append(path)
+      bodiesByPath.append((path, bodyString))
+    }
+
+    guard
+      let okResponse = HTTPURLResponse(
+        url: url,
+        statusCode: 200,
+        httpVersion: "HTTP/1.1",
+        headerFields: path.hasSuffix("/auth/login")
+          ? ["Set-Cookie": "SID=wf-sid; Path=/"] : nil
+      )
+    else {
+      throw URLError(.cannotParseResponse)
+    }
+
+    if path.hasSuffix("/app/preferences") {
+      let safe = lock.withLock { ptSafe }
+      let val = safe ? "false" : "true"
+      let json = """
+        {
+          "save_path":"/downloads","dht":\(val),"pex":\(val),"lsd":\(val),
+          "alt_dl_limit":512000,"alt_up_limit":256000
+        }
+        """
+      return (Data(json.utf8), okResponse)
+    }
+    if path.hasSuffix("/transfer/toggleSpeedLimitsMode") {
+      lock.withLock { speedLimitsMode = (speedLimitsMode == "0") ? "1" : "0" }
+      return (Data("Ok.".utf8), okResponse)
+    }
+    if path.hasSuffix("/transfer/speedLimitsMode") {
+      let mode = lock.withLock { speedLimitsMode }
+      return (Data(mode.utf8), okResponse)
+    }
+    if path.hasSuffix("/app/version") {
+      return (Data("v5.0.3".utf8), okResponse)
+    }
+    if path.hasSuffix("/app/webapiVersion") {
+      return (Data("2.11.0".utf8), okResponse)
+    }
+    if path.hasSuffix("/transfer/info") {
+      let json = #"{"dl_info_speed":0,"up_info_speed":1024,"connection_status":"connected"}"#
+      return (Data(json.utf8), okResponse)
+    }
+    if path.hasSuffix("/torrents/trackers") {
+      let json = #"[{"url":"https://pt.example.org/announce","status":2,"tier":0}]"#
+      return (Data(json.utf8), okResponse)
+    }
+    if path.hasSuffix("/torrents/properties") {
+      let json = #"{"save_path":"/downloads","piece_size":16384,"pieces_num":4,"pieces_have":4}"#
+      return (Data(json.utf8), okResponse)
+    }
+    if path.hasSuffix("/torrents/files") {
+      let json = #"[{"index":0,"name":"file.bin","size":4096,"progress":1.0,"priority":1}]"#
+      return (Data(json.utf8), okResponse)
+    }
+    if path.hasSuffix("/sync/torrentPeers") {
+      return (Data(#"{"full_update":true,"peers":{}}"#.utf8), okResponse)
+    }
+    if path.hasSuffix("/torrents/pieceStates") {
+      return (Data("[2,2,2,2]".utf8), okResponse)
+    }
+    if path.hasSuffix("/torrents/info") {
+      let json = """
+        [
+          {
+            "hash":"\(Self.sampleHash)",
+            "name":"Protected Seed",
+            "state":"uploading",
+            "progress":1.0,
+            "size":4096,
+            "ratio":0.1,
+            "seeding_time":60,
+            "private":true,
+            "tracker":"https://pt.example.org/announce"
+          },
+          {
+            "hash":"\(Self.secondHash)",
+            "name":"Safe Seed",
+            "state":"uploading",
+            "progress":1.0,
+            "size":4096,
+            "ratio":3.5,
+            "seeding_time":999999,
+            "tracker":"https://pt.example.org/announce"
+          }
+        ]
+        """
+      return (Data(json.utf8), okResponse)
+    }
+    if path.hasSuffix("/sync/maindata") {
+      let json = """
+        {
+          "rid":1,
+          "full_update":true,
+          "torrents":{
+            "\(Self.sampleHash)":{
+              "name":"Protected Seed",
+              "state":"uploading",
+              "progress":1.0,
+              "size":4096,
+              "total_size":4096,
+              "amount_left":0,
+              "dlspeed":0,
+              "upspeed":512,
+              "ratio":0.1,
+              "seeding_time":60,
+              "private":true,
+              "save_path":"/downloads",
+              "added_on":1700000000,
+              "tracker":"https://pt.example.org/announce",
+              "tags":""
+            },
+            "\(Self.secondHash)":{
+              "name":"Safe Seed",
+              "state":"uploading",
+              "progress":1.0,
+              "size":4096,
+              "total_size":4096,
+              "amount_left":0,
+              "dlspeed":0,
+              "upspeed":512,
+              "ratio":3.5,
+              "seeding_time":999999,
+              "save_path":"/downloads",
+              "added_on":1700000000,
+              "tracker":"https://pt.example.org/announce",
+              "tags":""
+            }
+          },
+          "server_state":{"dl_info_speed":0,"up_info_speed":1024,"free_space_on_disk":500000}
+        }
+        """
+      return (Data(json.utf8), okResponse)
+    }
+    return (Data("Ok.".utf8), okResponse)
+  }
 }
 
 private final class LockedRidRecorder: @unchecked Sendable {

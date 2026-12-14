@@ -683,9 +683,8 @@ struct TransmissionDaemonIntegrationTests {
       paused: true
     )
 
-    let suiteName = "com.purept.it.fleet.\(UUID().uuidString)"
-    let defaults = try #require(InMemoryIntegrationUserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let (defaults, suiteName) = try makeIsolatedUserDefaults()
+    defer { cleanupUserDefaults(defaults: defaults, suiteName: suiteName) }
 
     let appState = AppState(
       profiles: [profile1, profile2],
@@ -695,6 +694,7 @@ struct TransmissionDaemonIntegrationTests {
       notificationDeliverer: NoopNotificationDeliverer(),
       dockTileUpdater: NoopDockTileUpdater(),
       credentialStore: InMemoryCredentialStore(),
+      pushSecretStore: InMemoryCredentialStore(),
       launchAtLoginService: NoopLaunchAtLoginService(),
       appearanceApplier: NoopAppearanceApplier(),
       languageApplier: NoopLanguageApplier(),
@@ -703,6 +703,7 @@ struct TransmissionDaemonIntegrationTests {
       localFileOpener: NoopLocalFileOpener(),
       transferHistoryStore: InMemoryTransferHistoryStore()
     )
+    defer { appState.stopPolling() }
 
     await appState.refreshFleetNow()
 
