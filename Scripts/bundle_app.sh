@@ -63,7 +63,7 @@ usage() {
 Usage: $0 [options] [output_app_path]
 
 Options:
-  --version <semver>             Bundle short version (default: 1.3.0)
+  --version <semver>             Bundle short version (default: 1.4.0)
   --build <num>                  Bundle build number (default: 1)
   --arch <arch>                  arm64 | x86_64 | universal (default: arm64)
   --sign-identity <id>           Developer ID identity (default: ad-hoc)
@@ -1075,7 +1075,7 @@ sign_app_bundle() {
 }
 
 main() {
-  local version="${PUREPT_VERSION:-1.3.0}"
+  local version="${PUREPT_VERSION:-1.4.0}"
   local build_number="${PUREPT_BUILD_NUMBER:-1}"
   local arch="${PUREPT_ARCH:-arm64}"
   local sign_identity="${DEVELOPER_ID_APPLICATION:-}"

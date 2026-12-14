@@ -216,8 +216,8 @@ EOF
     /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
       "${built_app}/Contents/Info.plist"
   )"
-  if [[ "${short_ver}" != "1.3.0" ]]; then
-    err "FAIL: Expected default CFBundleShortVersionString 1.3.0, got" \
+  if [[ "${short_ver}" != "1.4.0" ]]; then
+    err "FAIL: Expected default CFBundleShortVersionString 1.4.0, got" \
       "'${short_ver}'"
     return 1
   fi
@@ -527,11 +527,15 @@ test_workflow_yaml_and_hygiene() {
     "release.yml enforces --require-sparkle"
   assert_contains "${release_yml}" "SPARKLE_SIGNING_CONFIGURED" \
     "release.yml tracks SPARKLE_SIGNING_CONFIGURED"
+  assert_contains "${release_yml}" "package_extension.sh" \
+    "release.yml calls package_extension.sh"
+  assert_contains "${release_yml}" "purept-companion-chrome-mv3.zip" \
+    "release.yml packages purept-companion-chrome-mv3.zip"
 
   local help_out="${TEST_TMP_DIR}/bundle-help.txt"
   "${BUNDLE_SCRIPT}" --help >"${help_out}"
-  assert_contains "${help_out}" "(default: 1.3.0)" \
-    "bundle_app.sh default version 1.3.0"
+  assert_contains "${help_out}" "(default: 1.4.0)" \
+    "bundle_app.sh default version 1.4.0"
 }
 
 test_sparkle_signing_and_plist_validation() {
