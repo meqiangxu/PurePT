@@ -4,6 +4,7 @@ import SwiftUI
 import Testing
 
 @testable import PurePT
+@testable import PurePTCore
 
 private final class Issue131MockRPCTransport: RPCTransport, @unchecked Sendable {
   private let lock = NSLock()
@@ -128,7 +129,8 @@ struct Issue131PerformanceSmoothnessTests {
       } ?? []
 
     return Torrent(
-      id: id,
+      id: TorrentID.fallback(transmissionID: id),
+      transmissionID: id,
       name: name,
       status: .seed,
       percentDone: 1.0,
@@ -251,7 +253,7 @@ struct Issue131PerformanceSmoothnessTests {
     index.applyDelta(
       allTorrents: [updatedT1, t3],
       updated: [updatedT1, t3],
-      removedIDs: [2],
+      removedIDs: [t2.id],
       localeIdentifier: "en"
     )
 
@@ -344,7 +346,7 @@ struct Issue131PerformanceSmoothnessTests {
 
     // First non-empty search builds the index lazily.
     appState.searchQuery = "Alpha"
-    #expect(appState.filteredTorrents.map(\.id) == [1])
+    #expect(appState.filteredTorrents.map(\.transmissionID) == [1])
     let fullBuildsAfterSearch = appState.searchIndexFullRebuildCountForTesting
     #expect(fullBuildsAfterSearch == 1)
     #expect(appState.searchIndexEntryCountForTesting == 1)
@@ -390,9 +392,9 @@ struct Issue131PerformanceSmoothnessTests {
     #expect(appState.searchIndexEntryCountForTesting == 2)
 
     appState.searchQuery = "Remastered"
-    #expect(appState.filteredTorrents.map(\.id) == [1])
+    #expect(appState.filteredTorrents.map(\.transmissionID) == [1])
     appState.searchQuery = "Beta"
-    #expect(appState.filteredTorrents.map(\.id) == [2])
+    #expect(appState.filteredTorrents.map(\.transmissionID) == [2])
 
     // Delta removal prunes deleted IDs from the search index.
     transport.setDeltaResponse(torrentsJSON: "[]", removedIDs: [2], torrentCount: 1)
@@ -413,7 +415,7 @@ struct Issue131PerformanceSmoothnessTests {
 
     let torrent = makeTorrent(id: 7, name: "Selected.Torrent")
     appState.torrents = [torrent]
-    appState.selectSingleTorrent(7)
+    appState.selectSingleTorrent(torrent.id)
     appState.isSearchFieldFocused = true
     let initialGeneration = appState.searchDismissGeneration
 
@@ -421,7 +423,7 @@ struct Issue131PerformanceSmoothnessTests {
     #expect(dismissed)
     #expect(!appState.isSearchFieldFocused)
     #expect(appState.searchDismissGeneration == initialGeneration + 1)
-    #expect(appState.selectedTorrentIDs == [7])
+    #expect(appState.selectedTorrentIDs == [torrent.id])
 
     // Second dismiss when unfocused and empty is a no-op.
     #expect(!appState.dismissSearchField())
@@ -448,17 +450,17 @@ struct Issue131PerformanceSmoothnessTests {
     #expect(appState.searchIndexEntryCountForTesting == 0)
 
     appState.searchQuery = "Target.Release"
-    #expect(appState.filteredTorrents.map(\.id) == [1_337])
+    #expect(appState.filteredTorrents.map(\.transmissionID) == [1_337])
     #expect(appState.searchIndexEntryCountForTesting == 2_000)
 
     appState.searchQuery = "special.tracker.org"
-    #expect(appState.filteredTorrents.map(\.id) == [1_337])
+    #expect(appState.filteredTorrents.map(\.transmissionID) == [1_337])
 
     appState.searchQuery = "vip-archive"
-    #expect(appState.filteredTorrents.map(\.id) == [1_337])
+    #expect(appState.filteredTorrents.map(\.transmissionID) == [1_337])
 
     appState.searchQuery = "FastSSD"
-    #expect(appState.filteredTorrents.map(\.id) == [1_337])
+    #expect(appState.filteredTorrents.map(\.transmissionID) == [1_337])
 
     appState.searchQuery = ""
     #expect(appState.filteredTorrents.count == 2_000)

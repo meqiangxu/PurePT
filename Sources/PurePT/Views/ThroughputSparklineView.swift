@@ -1,3 +1,4 @@
+import PurePTCore
 import SwiftUI
 
 /// Consistent throughput colors shared across sparklines and speed readouts.

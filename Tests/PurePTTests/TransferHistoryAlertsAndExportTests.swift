@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -146,7 +147,8 @@ struct TransferHistoryAlertsAndExportTests {
     }
 
     return Torrent(
-      id: id,
+      id: TorrentID("t\(id)"),
+      transmissionID: id,
       name: name,
       status: status,
       percentDone: 1.0,

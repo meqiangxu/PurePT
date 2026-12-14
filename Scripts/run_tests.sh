@@ -22,12 +22,13 @@ usage() {
   cat <<EOF
 Usage: $0 [options]
 
-Default (no flags): runs PurePTTests and, when transmission-daemon is
-installed, also runs PurePTIntegrationTests (skips gracefully if absent).
+Default (no flags): runs PurePTCoreTests, PurePTTests, and, when
+transmission-daemon is installed, also runs PurePTIntegrationTests
+(skips gracefully if absent).
 
 Options:
   --require-integration   Fail if transmission-daemon is missing; run all tests
-  --unit-only             Run only PurePTTests (skip integration tests)
+  --unit-only             Run only unit tests (PurePTCoreTests, PurePTTests)
   --integration-only      Require daemon; run only integration tests
   -h, --help              Show this help message
 EOF
@@ -216,6 +217,7 @@ build_fallback_test_runner() {
   local tests_dir="$3"
   local output_bin="$4"
   local sparkle_fw_dir="${5:-}"
+  local link_app_module="${6:-1}"
 
   local -a test_sources=()
   local file
@@ -223,8 +225,14 @@ build_fallback_test_runner() {
     test_sources+=("${file}")
   done < <(find "${tests_dir}" -name '*.swift' | sort)
 
+  local -a link_flags=(-lPurePTCore)
+  if [[ "${link_app_module}" == "1" ]]; then
+    link_flags=(-lPurePT -lPurePTCore)
+  fi
+
   local -a sparkle_flags=()
-  if [[ -n "${sparkle_fw_dir}" && -d "${sparkle_fw_dir}" ]]; then
+  if [[ "${link_app_module}" == "1" && -n "${sparkle_fw_dir}" \
+    && -d "${sparkle_fw_dir}" ]]; then
     sparkle_flags+=(
       -F "${sparkle_fw_dir}"
       -Xlinker -rpath -Xlinker "${sparkle_fw_dir}"
@@ -238,7 +246,7 @@ build_fallback_test_runner() {
     -parse-as-library \
     -I "${VERIFY_DIR}" \
     -L "${VERIFY_DIR}" \
-    -lPurePT \
+    ${link_flags[@]+"${link_flags[@]}"} \
     -Xlinker -rpath -Xlinker "${VERIFY_DIR}" \
     -F "${DEV_FW}" \
     -Xlinker -rpath -Xlinker "${DEV_FW}" \
@@ -259,12 +267,12 @@ run_fallback_tests() {
 
   mkdir -p "${VERIFY_DIR}"
 
-  local resource_bundle="${VERIFY_DIR}/PurePT_PurePT.bundle"
+  local resource_bundle="${VERIFY_DIR}/PurePT_PurePTCore.bundle"
   mkdir -p "${resource_bundle}"
-  cp "${PROJECT_DIR}/Sources/PurePT/Resources/Localizable.xcstrings" \
+  cp "${PROJECT_DIR}/Sources/PurePTCore/Resources/Localizable.xcstrings" \
     "${resource_bundle}/Localizable.xcstrings"
   local dict_src
-  dict_src="${PROJECT_DIR}/Sources/PurePT/Resources/"
+  dict_src="${PROJECT_DIR}/Sources/PurePTCore/Resources/"
   dict_src+="TrackerErrorDictionary.json"
   cp "${dict_src}" "${resource_bundle}/TrackerErrorDictionary.json"
 
@@ -279,8 +287,27 @@ struct PurePTTestRunner {
 }
 SWIFT
 
-  local -a app_sources=()
+  local -a core_sources=()
   local file
+  while IFS= read -r file; do
+    core_sources+=("${file}")
+  done < <(find "${PROJECT_DIR}/Sources/PurePTCore" -name '*.swift' | sort)
+
+  swiftc \
+    -target arm64-apple-macosx14.0 \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -enable-testing \
+    -parse-as-library \
+    -emit-module \
+    -emit-library \
+    -module-name PurePTCore \
+    -Xlinker -install_name -Xlinker @rpath/libPurePTCore.dylib \
+    -emit-module-path "${VERIFY_DIR}/PurePTCore.swiftmodule" \
+    "${core_sources[@]}" \
+    -o "${VERIFY_DIR}/libPurePTCore.dylib"
+
+  local -a app_sources=()
   while IFS= read -r file; do
     app_sources+=("${file}")
   done < <(
@@ -308,6 +335,10 @@ SWIFT
     -emit-module \
     -emit-library \
     -module-name PurePT \
+    -I "${VERIFY_DIR}" \
+    -L "${VERIFY_DIR}" \
+    -lPurePTCore \
+    -Xlinker -rpath -Xlinker "${VERIFY_DIR}" \
     ${sparkle_lib_flags[@]+"${sparkle_lib_flags[@]}"} \
     -Xlinker -install_name -Xlinker @rpath/libPurePT.dylib \
     -emit-module-path "${VERIFY_DIR}/PurePT.swiftmodule" \
@@ -315,13 +346,24 @@ SWIFT
     -o "${VERIFY_DIR}/libPurePT.dylib"
 
   if [[ "${mode}" != "integration-only" ]]; then
+    echo "==> Running PurePTCoreTests (swiftc fallback)..."
+    build_fallback_test_runner \
+      "${sdk_path}" \
+      "PurePTCoreTests" \
+      "${PROJECT_DIR}/Tests/PurePTCoreTests" \
+      "${VERIFY_DIR}/PurePTCoreTestRunner" \
+      "" \
+      0
+    "${VERIFY_DIR}/PurePTCoreTestRunner"
+
     echo "==> Running PurePTTests (swiftc fallback)..."
     build_fallback_test_runner \
       "${sdk_path}" \
       "PurePTTests" \
       "${PROJECT_DIR}/Tests/PurePTTests" \
       "${VERIFY_DIR}/PurePTTestRunner" \
-      "${sparkle_fw_dir}"
+      "${sparkle_fw_dir}" \
+      1
     "${VERIFY_DIR}/PurePTTestRunner"
   fi
 
@@ -332,7 +374,8 @@ SWIFT
       "PurePTIntegrationTests" \
       "${PROJECT_DIR}/Tests/PurePTIntegrationTests" \
       "${VERIFY_DIR}/PurePTIntegrationTestRunner" \
-      "${sparkle_fw_dir}"
+      "${sparkle_fw_dir}" \
+      1
     "${VERIFY_DIR}/PurePTIntegrationTestRunner"
   fi
 }
@@ -410,7 +453,7 @@ main() {
 
   local -a swift_test_args=()
   if [[ "${mode}" == "unit-only" ]]; then
-    swift_test_args=(--filter PurePTTests)
+    swift_test_args=(--skip PurePTIntegrationTests)
   elif [[ "${mode}" == "integration-only" ]]; then
     swift_test_args=(--filter PurePTIntegrationTests)
   fi

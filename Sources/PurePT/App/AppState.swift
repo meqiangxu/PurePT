@@ -2,10 +2,11 @@ import AppKit
 import Foundation
 import OSLog
 import Observation
+import PurePTCore
 import SwiftUI
 
 struct KeyboardScrollRequest: Equatable, Sendable {
-  let torrentID: Int
+  let torrentID: TorrentID
   let token: UInt64
 }
 
@@ -99,114 +100,26 @@ final class NoopExternalURLOpener: ExternalURLOpening {
   func open(_ url: URL) -> Bool { true }
 }
 
-enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
-  case all = "All"
-  case active = "Active"
-  case downloading = "Downloading"
-  case seeding = "Seeding"
-  case hitAndRun = "H&R Protected"
-  case paused = "Paused"
-  case errors = "Errors"
-
-  var id: String { rawValue }
-
-  var localizedTitle: String {
-    L10n.string(rawValue)
-  }
-
-  var symbolName: String {
-    switch self {
-    case .all: return "tray.full"
-    case .active: return "bolt.fill"
-    case .downloading: return "arrow.down.circle"
-    case .seeding: return "arrow.up.circle"
-    case .hitAndRun: return "clock.badge.exclamationmark"
-    case .paused: return "pause.circle"
-    case .errors: return "exclamationmark.triangle"
-    }
-  }
-
-  func matches(_ torrent: Torrent, policy: HitAndRunPolicy) -> Bool {
-    switch self {
-    case .all:
-      return true
-    case .active:
-      return torrent.isActive
-    case .downloading:
-      return torrent.status.isDownloadingGroup
-    case .seeding:
-      return torrent.status.isSeedingGroup
-    case .hitAndRun:
-      return policy.evaluate(for: torrent).isProtected
-    case .paused:
-      return torrent.status.isPaused
-    case .errors:
-      return torrent.hasError
-    }
-  }
-}
-
-enum TorrentSortOption: String, CaseIterable, Identifiable, Hashable, Sendable {
-  case addedDate = "Added Date"
-  case name = "Name"
-  case size = "Size"
-  case progress = "Progress"
-  case status = "Status"
-  case downloadSpeed = "Download Speed"
-  case uploadSpeed = "Upload Speed"
-  case ratio = "Share Ratio"
-  case uploaded = "Uploaded"
-  case peers = "Peers"
-  case tracker = "Tracker"
-  case queuePosition = "Queue Order"
-  case seedingTime = "Seeding Time"
-
-  var id: String { rawValue }
-
-  var localizedTitle: String {
-    L10n.string(rawValue)
-  }
-
-  var defaultAscending: Bool {
-    switch self {
-    case .name, .status, .tracker, .queuePosition:
-      return true
-    case .addedDate, .size, .progress, .downloadSpeed, .uploadSpeed, .ratio, .uploaded, .peers,
-      .seedingTime:
-      return false
-    }
-  }
-
-  var isLiveVolatile: Bool {
-    switch self {
-    case .downloadSpeed, .uploadSpeed, .peers, .progress, .ratio, .uploaded, .seedingTime:
-      return true
-    case .addedDate, .name, .size, .status, .tracker, .queuePosition:
-      return false
-    }
-  }
-}
-
 enum PendingMainWindowSheet: Equatable, Sendable {
   case addTorrent
   case onboarding
   case updateCheck
   case keyboardShortcuts
   case feedback(FeedbackReportKind)
-  case labelEditor(Set<Int>)
-  case moveData(Set<Int>)
+  case labelEditor(Set<TorrentID>)
+  case moveData(Set<TorrentID>)
   case diskReclaimer
   case createTorrent
   case rssManager
   case trackerEditor(TrackerEditorRequest)
-  case batchTrackerReplace(Set<Int>)
+  case batchTrackerReplace(Set<TorrentID>)
   case removal(PendingRemovalRequest)
   case pauseConfirmation(PendingPauseConfirmation)
 }
 
 enum PendingPauseConfirmation: Identifiable, Equatable, Sendable {
-  case single(torrentID: Int)
-  case batch(torrentIDs: [Int])
+  case single(torrentID: TorrentID)
+  case batch(torrentIDs: [TorrentID])
   case all
 
   var id: String {
@@ -229,12 +142,12 @@ struct ResolvedPauseConfirmation: Equatable, Sendable {
 
 struct PendingRemovalRequest: Identifiable, Equatable, Sendable {
   let id: UUID
-  let torrentIDs: [Int]
+  let torrentIDs: [TorrentID]
   let defaultDeleteLocalData: Bool
 
   init(
     id: UUID = UUID(),
-    torrentIDs: [Int],
+    torrentIDs: [TorrentID],
     defaultDeleteLocalData: Bool = false
   ) {
     self.id = id
@@ -264,19 +177,6 @@ enum ConnectionState: Equatable, Sendable {
   var errorMessage: String? {
     if case .disconnected(let message) = self { return message }
     return nil
-  }
-}
-
-enum PortReachability: Equatable, Sendable {
-  case unknown
-  case testing
-  case open
-  case closed
-  case failed(String)
-
-  var isTesting: Bool {
-    if case .testing = self { return true }
-    return false
   }
 }
 
@@ -429,11 +329,11 @@ final class TorrentRowSelectionState {
 
 @MainActor
 final class TorrentSelectionObservationStore {
-  private var states: [Int: TorrentRowSelectionState] = [:]
-  private var selectedIDs: Set<Int> = []
+  private var states: [TorrentID: TorrentRowSelectionState] = [:]
+  private var selectedIDs: Set<TorrentID> = []
   internal private(set) var pruneMutationCountForTesting: Int = 0
 
-  func state(for torrentID: Int) -> TorrentRowSelectionState {
+  func state(for torrentID: TorrentID) -> TorrentRowSelectionState {
     if let existing = states[torrentID] {
       return existing
     }
@@ -442,7 +342,7 @@ final class TorrentSelectionObservationStore {
     return created
   }
 
-  func updateSelection(oldValue: Set<Int>, newValue: Set<Int>) {
+  func updateSelection(oldValue: Set<TorrentID>, newValue: Set<TorrentID>) {
     selectedIDs = newValue
     let changed = oldValue.symmetricDifference(newValue)
     for id in changed {
@@ -450,7 +350,7 @@ final class TorrentSelectionObservationStore {
     }
   }
 
-  func prune(removedIDs: [Int]) {
+  func prune(removedIDs: [TorrentID]) {
     guard !removedIDs.isEmpty else { return }
     var mutated = false
     for id in removedIDs {
@@ -466,7 +366,7 @@ final class TorrentSelectionObservationStore {
     }
   }
 
-  func prune(retaining isValid: (Int) -> Bool) {
+  func prune(retaining isValid: (TorrentID) -> Bool) {
     var mutated = false
     if !selectedIDs.isEmpty {
       let staleSelected = selectedIDs.filter { !isValid($0) }
@@ -489,7 +389,7 @@ final class TorrentSelectionObservationStore {
     }
   }
 
-  func prune(validIDs: Set<Int>) {
+  func prune(validIDs: Set<TorrentID>) {
     prune(retaining: { validIDs.contains($0) })
   }
 }
@@ -528,17 +428,17 @@ final class AppState {
     }
   }
 
-  nonisolated static let defaultPollingInterval: Double = 1.5
-  nonisolated static let minPollingInterval: Double = 0.5
-  nonisolated static let maxPollingInterval: Double = 30.0
+  nonisolated static let defaultPollingInterval: Double =
+    PollingBackoffPolicy.defaultPollingInterval
+  nonisolated static let minPollingInterval: Double = PollingBackoffPolicy.minPollingInterval
+  nonisolated static let maxPollingInterval: Double = PollingBackoffPolicy.maxPollingInterval
 
   nonisolated static func sanitizePollingInterval(_ interval: Double) -> Double {
-    guard interval.isFinite else { return defaultPollingInterval }
-    return min(max(interval, minPollingInterval), maxPollingInterval)
+    PollingBackoffPolicy.sanitizePollingInterval(interval)
   }
 
   nonisolated static func pollingSleepNanoseconds(for delay: TimeInterval) -> UInt64 {
-    let safeDelay = sanitizePollingInterval(delay)
+    let safeDelay = PollingBackoffPolicy.sanitizePollingInterval(delay)
     return UInt64((safeDelay * 1_000_000_000).rounded())
   }
 
@@ -724,7 +624,7 @@ final class AppState {
   var lastPortTestedAt: Date?
   var selectedTorrentFiles: [TorrentFile] = []
   var selectedTorrentFileStats: [TorrentFileStat] = []
-  private(set) var selectedTorrentFilesID: Int?
+  private(set) var selectedTorrentFilesID: TorrentID?
   private(set) var selectedTorrentFilesIdentityKey: String?
   var isLoadingSelectedTorrentFiles: Bool = false
   var selectedTorrentPeers: [TorrentPeer] = []
@@ -736,12 +636,12 @@ final class AppState {
   var localDaemonStatus: DaemonManager.LocalDaemonStatus = .unknown
   var isStartingLocalDaemon: Bool = false
   var isRefreshing: Bool = false
-  private(set) var pendingActionTorrentIDs: Set<Int> = []
+  private(set) var pendingActionTorrentIDs: Set<TorrentID> = []
   var lastUpdatedAt: Date?
   private(set) var relativeDateReferenceMinute: Date = AppState.quantizedMinuteDate(Date())
   var globalThroughputHistory = ThroughputRingBuffer()
   var inspectedTorrentThroughputHistory = ThroughputRingBuffer()
-  private(set) var inspectedTorrentHistoryID: Int?
+  private(set) var inspectedTorrentHistoryID: TorrentID?
   private(set) var inspectedTorrentHistoryIdentityKey: String?
 
   // MARK: - UI State
@@ -792,17 +692,17 @@ final class AppState {
   }
   private(set) var isTorrentListHovered: Bool = false
   private(set) var isTorrentContextMenuOpen: Bool = false
-  @ObservationIgnored private var frozenTorrentOrderIDs: [Int]?
-  @ObservationIgnored private var lastInspectedTorrentID: Int?
+  @ObservationIgnored private var frozenTorrentOrderIDs: [TorrentID]?
+  @ObservationIgnored private var lastInspectedTorrentID: TorrentID?
   @ObservationIgnored private var lastInspectedTorrentIdentityKey: String?
-  var contextMenuHighlightedTorrentID: Int?
+  var contextMenuHighlightedTorrentID: TorrentID?
   var searchFocusRequestID: Int = 0
   var isSearchFieldFocused: Bool = false
   private(set) var searchDismissGeneration: Int = 0
   @ObservationIgnored
   let selectionObservationStore = TorrentSelectionObservationStore()
 
-  func rowSelectionState(for torrentID: Int) -> TorrentRowSelectionState {
+  func rowSelectionState(for torrentID: TorrentID) -> TorrentRowSelectionState {
     selectionObservationStore.state(for: torrentID)
   }
 
@@ -811,7 +711,7 @@ final class AppState {
     return Date(timeIntervalSince1970: seconds)
   }
 
-  var selectedTorrentIDs: Set<Int> = [] {
+  var selectedTorrentIDs: Set<TorrentID> = [] {
     didSet {
       cachedSelectedTorrents = nil
       selectionObservationStore.updateSelection(oldValue: oldValue, newValue: selectedTorrentIDs)
@@ -849,15 +749,15 @@ final class AppState {
       }
     }
   }
-  var selectionAnchorID: Int?
-  var selectionFocusID: Int?
+  var selectionAnchorID: TorrentID?
+  var selectionFocusID: TorrentID?
   var keyboardScrollRequest: KeyboardScrollRequest?
   @ObservationIgnored private var keyboardScrollToken: UInt64 = 0
 
-  var keyboardScrollTargetID: Int? {
+  var keyboardScrollTargetID: TorrentID? {
     keyboardScrollRequest?.torrentID
   }
-  var selectedTorrentID: Int? {
+  var selectedTorrentID: TorrentID? {
     get {
       let visible = selectedTorrents
       return visible.count == 1 ? visible.first?.id : nil
@@ -979,9 +879,9 @@ final class AppState {
     )
   }
   var isLabelEditorPresented: Bool = false
-  var labelEditorTargetIDs: Set<Int> = []
+  var labelEditorTargetIDs: Set<TorrentID> = []
   var isMoveDataSheetPresented: Bool = false
-  var moveDataTargetIDs: Set<Int> = []
+  var moveDataTargetIDs: Set<TorrentID> = []
   var isDiskReclaimerPresented: Bool = false
   var isCreateTorrentSheetPresented: Bool = false
   var isRSSManagerPresented: Bool = false
@@ -991,7 +891,7 @@ final class AppState {
   var isPollingAllRSSFeeds: Bool = false
   var trackerEditorRequest: TrackerEditorRequest?
   var isBatchTrackerReplaceSheetPresented: Bool = false
-  var batchTrackerReplaceTargetIDs: Set<Int> = []
+  var batchTrackerReplaceTargetIDs: Set<TorrentID> = []
   var isUpdateSheetPresented: Bool = false
   var isKeyboardShortcutsPresented: Bool = false
   var feedbackSheetKind: FeedbackReportKind?
@@ -1075,6 +975,7 @@ final class AppState {
   private let client: TransmissionRPCClient
   private let userDefaults: UserDefaults
   private let credentialStore: any CredentialStoring
+  private let profileStore: PurePTStore
   private let pushSecretStore: any PushSecretStoring
   private let pushDispatcher: PushNotificationDispatcher
   private let launchAtLoginService: any LaunchAtLoginManaging
@@ -1131,10 +1032,10 @@ final class AppState {
   @ObservationIgnored private var portTestGeneration: Int = 0
   @ObservationIgnored private var lastTestedPeerPort: Int?
   @ObservationIgnored private var nonTestingPortReachability: PortReachability = .unknown
-  @ObservationIgnored private var torrentsByID: [Int: Torrent] = [:]
+  @ObservationIgnored private var torrentsByID: [TorrentID: Torrent] = [:]
   @ObservationIgnored
   private var torrentSearchIndex = TorrentSearchIndex(localeIdentifier: L10n.currentLocale)
-  @ObservationIgnored private var hitAndRunEvaluationsByID: [Int: HitAndRunEvaluation] = [:]
+  @ObservationIgnored private var hitAndRunEvaluationsByID: [TorrentID: HitAndRunEvaluation] = [:]
   private var cachedProtectedTorrentCount: Int = 0
   private struct CachedReclaimReport {
     let criteria: ReclaimCriteria
@@ -1151,16 +1052,16 @@ final class AppState {
   @ObservationIgnored private var cachedReclaimReport: CachedReclaimReport?
   @ObservationIgnored private var cachedSeedingAnalytics: CachedSeedingAnalytics?
   @ObservationIgnored private var cachedFilteredTorrents: [Torrent]?
-  @ObservationIgnored private var cachedFilteredTorrentIDSet: Set<Int>?
+  @ObservationIgnored private var cachedFilteredTorrentIDSet: Set<TorrentID>?
   @ObservationIgnored private var cachedSelectedTorrents: [Torrent]?
   @ObservationIgnored private var suppressTorrentsDidSetRebuild: Bool = false
   @ObservationIgnored private var activeManualRefreshCount: Int = 0
   @ObservationIgnored private var lastPollCompletedAt: Date?
   @ObservationIgnored private var inFlightActionKeys: Set<InFlightActionKey> = []
-  @ObservationIgnored private var activeOptimisticTorrentOverlays: [Int: OptimisticTorrentOverlay] =
-    [:]
-  @ObservationIgnored private var activeOptimisticFileWanted: [Int: [Int: Bool]] = [:]
-  @ObservationIgnored private var activeOptimisticFilePriority: [Int: [Int: Int]] = [:]
+  @ObservationIgnored
+  private var activeOptimisticTorrentOverlays: [TorrentID: OptimisticTorrentOverlay] = [:]
+  @ObservationIgnored private var activeOptimisticFileWanted: [TorrentID: [Int: Bool]] = [:]
+  @ObservationIgnored private var activeOptimisticFilePriority: [TorrentID: [Int: Int]] = [:]
   @ObservationIgnored internal private(set) var derivedSummaryRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal private(set) var filteredTorrentsRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal private(set) var reclaimReportRecomputeCountForTesting: Int = 0
@@ -1297,6 +1198,10 @@ final class AppState {
     let resolvedCredentialStore =
       credentialStore ?? (autoStartPolling ? KeychainCredentialStore() : InMemoryCredentialStore())
     self.credentialStore = resolvedCredentialStore
+    self.profileStore = PurePTStore(
+      userDefaults: userDefaults,
+      credentialStore: resolvedCredentialStore
+    )
     let resolvedRSSCredentialStore =
       rssCredentialStore
       ?? (autoStartPolling
@@ -1697,11 +1602,11 @@ final class AppState {
     profiles.first(where: { $0.id == selectedProfileID }) ?? profiles.first ?? .defaultLocal
   }
 
-  func isActionInFlight(for torrentID: Int) -> Bool {
+  func isActionInFlight(for torrentID: TorrentID) -> Bool {
     pendingActionTorrentIDs.contains(torrentID)
   }
 
-  func torrent(withID id: Int) -> Torrent? {
+  func torrent(withID id: TorrentID) -> Torrent? {
     _ = torrents
     return torrentsByID[id]
   }
@@ -1737,7 +1642,7 @@ final class AppState {
     }
   }
 
-  func prepareCardContextMenu(for torrentID: Int) {
+  func prepareCardContextMenu(for torrentID: TorrentID) {
     setTorrentContextMenuOpen(true)
     contextMenuHighlightedTorrentID = torrentID
     if !selectedTorrentIDs.contains(torrentID) {
@@ -1825,12 +1730,12 @@ final class AppState {
     return computeSortedFilteredTorrents()
   }
 
-  private func computeFrozenFilteredTorrents(using frozenIDs: [Int]) -> [Torrent] {
+  private func computeFrozenFilteredTorrents(using frozenIDs: [TorrentID]) -> [Torrent] {
     let filtered = computeFilteredTorrents()
     let byID = Dictionary(uniqueKeysWithValues: filtered.map { ($0.id, $0) })
     var ordered: [Torrent] = []
     ordered.reserveCapacity(filtered.count)
-    var seenIDs = Set<Int>()
+    var seenIDs = Set<TorrentID>()
     seenIDs.reserveCapacity(frozenIDs.count)
 
     for id in frozenIDs {
@@ -1901,7 +1806,9 @@ final class AppState {
     return sorted
   }
 
-  private func filteredTorrentIDSet(using precomputedFiltered: [Torrent]? = nil) -> Set<Int> {
+  private func filteredTorrentIDSet(
+    using precomputedFiltered: [Torrent]? = nil
+  ) -> Set<TorrentID> {
     if let cached = cachedFilteredTorrentIDSet {
       return cached
     }
@@ -1912,7 +1819,7 @@ final class AppState {
     return Set(visible.map(\.id))
   }
 
-  var visibleFilteredTorrentIDs: Set<Int> {
+  var visibleFilteredTorrentIDs: Set<TorrentID> {
     _ = torrents
     _ = sidebarFilter
     _ = searchQuery
@@ -2080,13 +1987,13 @@ final class AppState {
     return .partial
   }
 
-  func selectSingleTorrent(_ id: Int) {
+  func selectSingleTorrent(_ id: TorrentID) {
     selectedTorrentIDs = [id]
     selectionAnchorID = id
     selectionFocusID = id
   }
 
-  func updateTableSelection(_ newSelection: Set<Int>) {
+  func updateTableSelection(_ newSelection: Set<TorrentID>) {
     let previousSelection = selectedTorrentIDs
     selectedTorrentIDs = newSelection
 
@@ -2146,7 +2053,7 @@ final class AppState {
   }
 
   func handleTorrentSelectionClick(
-    torrentID: Int,
+    torrentID: TorrentID,
     isCommandPressed: Bool,
     isShiftPressed: Bool
   ) {
@@ -2210,7 +2117,7 @@ final class AppState {
     setKeyboardScrollTarget(nil)
   }
 
-  private func setKeyboardScrollTarget(_ torrentID: Int?) {
+  private func setKeyboardScrollTarget(_ torrentID: TorrentID?) {
     guard let torrentID else {
       keyboardScrollRequest = nil
       return
@@ -2226,7 +2133,7 @@ final class AppState {
   func moveSelection(
     _ direction: SelectionMoveDirection,
     extendSelection: Bool = false
-  ) -> Int? {
+  ) -> TorrentID? {
     let orderedIDs = filteredTorrents.map(\.id)
     guard !orderedIDs.isEmpty else { return nil }
 
@@ -2261,7 +2168,7 @@ final class AppState {
     let targetID = orderedIDs[nextIndex]
 
     if extendSelection {
-      let anchorID: Int
+      let anchorID: TorrentID
       if let existingAnchor = selectionAnchorID, orderedIDs.contains(existingAnchor) {
         anchorID = existingAnchor
       } else {
@@ -2290,7 +2197,7 @@ final class AppState {
     return [torrent]
   }
 
-  func contextMenuTargets(forSelectionIDs ids: Set<Int>) -> [Torrent] {
+  func contextMenuTargets(forSelectionIDs ids: Set<TorrentID>) -> [Torrent] {
     guard !ids.isEmpty else { return [] }
     if ids.count == 1,
       let singleID = ids.first,
@@ -2519,7 +2426,7 @@ final class AppState {
   }
 
   func makeReclaimRemovalRequest(
-    for candidateIDs: Set<Int>,
+    for candidateIDs: Set<TorrentID>,
     in report: ReclaimReport
   ) -> PendingRemovalRequest? {
     let orderedIDs = report.candidates.map(\.id).filter { candidateIDs.contains($0) }
@@ -2670,7 +2577,7 @@ final class AppState {
     sidebarFilter = .tracker(normalized)
   }
 
-  func focusTorrentInMainWindow(_ torrentID: Int) {
+  func focusTorrentInMainWindow(_ torrentID: TorrentID) {
     guard let torrent = torrentsByID[torrentID] else { return }
     sidebarFilter = .status(.all)
     selectedTorrentIDs = [torrent.id]
@@ -3098,7 +3005,7 @@ final class AppState {
       let finalSessionState: TransmissionRPCClient.SessionSyncState
       let torrentsChanged: Bool
       let deltaChangedTorrents: [Torrent]
-      let deltaRemovedIDs: [Int]
+      let deltaRemovedIDs: [TorrentID]
 
       if shouldUseDelta {
         async let fetchedDelta = client.getRecentlyActiveTorrents()
@@ -3127,7 +3034,10 @@ final class AppState {
         let sessionRotatedDuringFetch = sessionStateAfter != sessionStateBefore
         let countMismatch = mergeResult.torrents.count != stats.torrentCount
         let needsFullResync =
-          sessionRotatedDuringFetch || mergeResult.hasIdentityMismatch || countMismatch
+          sessionRotatedDuringFetch
+          || delta.hasUnresolvedIdentityChanges
+          || mergeResult.hasIdentityMismatch
+          || countMismatch
 
         if needsFullResync {
           async let resyncTorrents = client.getTorrents()
@@ -4643,8 +4553,8 @@ final class AppState {
       }
     }
 
-    var snapshotsByID: [Int: Torrent] = [:]
-    var optimisticByID: [Int: Torrent] = [:]
+    var snapshotsByID: [TorrentID: Torrent] = [:]
+    var optimisticByID: [TorrentID: Torrent] = [:]
     for target in eligibleTargets {
       let current = torrentsByID[target.id] ?? target
       snapshotsByID[current.id] = current
@@ -4712,8 +4622,8 @@ final class AppState {
     }
     syncPendingActionTorrentIDs()
 
-    var snapshotsByID: [Int: Torrent] = [:]
-    var optimisticByID: [Int: Torrent] = [:]
+    var snapshotsByID: [TorrentID: Torrent] = [:]
+    var optimisticByID: [TorrentID: Torrent] = [:]
     for target in eligibleTargets {
       let current = torrentsByID[target.id] ?? target
       snapshotsByID[current.id] = current
@@ -4795,8 +4705,8 @@ final class AppState {
       }
     }
 
-    var snapshotsByID: [Int: Torrent] = [:]
-    var optimisticByID: [Int: Torrent] = [:]
+    var snapshotsByID: [TorrentID: Torrent] = [:]
+    var optimisticByID: [TorrentID: Torrent] = [:]
     for target in pausedTargets {
       snapshotsByID[target.id] = target
       let nextStatus: TorrentStatus = target.isCompleted ? .seed : .download
@@ -4851,8 +4761,8 @@ final class AppState {
     }
     syncPendingActionTorrentIDs()
 
-    var snapshotsByID: [Int: Torrent] = [:]
-    var optimisticByID: [Int: Torrent] = [:]
+    var snapshotsByID: [TorrentID: Torrent] = [:]
+    var optimisticByID: [TorrentID: Torrent] = [:]
     for target in runningTargets {
       snapshotsByID[target.id] = target
       var overlay = activeOptimisticTorrentOverlays[target.id] ?? OptimisticTorrentOverlay()
@@ -4901,7 +4811,7 @@ final class AppState {
     let epoch = connectionEpoch
     let pool: [Torrent]
     if let targets {
-      var seenIDs = Set<Int>()
+      var seenIDs = Set<TorrentID>()
       pool = targets.compactMap { target in
         guard seenIDs.insert(target.id).inserted else { return nil }
         return torrentsByID[target.id]
@@ -4930,8 +4840,8 @@ final class AppState {
     }
     syncPendingActionTorrentIDs()
 
-    var snapshotsByID: [Int: Torrent] = [:]
-    var optimisticByID: [Int: Torrent] = [:]
+    var snapshotsByID: [TorrentID: Torrent] = [:]
+    var optimisticByID: [TorrentID: Torrent] = [:]
     for target in eligibleTargets {
       let current = torrentsByID[target.id] ?? target
       snapshotsByID[current.id] = current
@@ -5234,8 +5144,8 @@ final class AppState {
     }
     syncPendingActionTorrentIDs()
 
-    var snapshotsByID: [Int: Torrent] = [:]
-    var optimisticByID: [Int: Torrent] = [:]
+    var snapshotsByID: [TorrentID: Torrent] = [:]
+    var optimisticByID: [TorrentID: Torrent] = [:]
     for target in eligibleTargets {
       let current = torrentsByID[target.id] ?? target
       snapshotsByID[current.id] = current
@@ -5311,8 +5221,8 @@ final class AppState {
       targetIDs: targetIDSet,
       action: action
     )
-    var oldPositionsByID: [Int: Int] = [:]
-    var optimisticByID: [Int: Torrent] = [:]
+    var oldPositionsByID: [TorrentID: Int] = [:]
+    var optimisticByID: [TorrentID: Torrent] = [:]
     for torrent in torrents {
       guard let nextPos = newPositions[torrent.id], nextPos != torrent.queuePosition else {
         continue
@@ -5451,7 +5361,7 @@ final class AppState {
 
   private func performAddLabels(
     _ normalized: [String],
-    toIDs targetIDs: [Int],
+    toIDs targetIDs: [TorrentID],
     epoch: Int
   ) async {
     let liveTargets = targetIDs.compactMap { torrentsByID[$0] }
@@ -5486,7 +5396,7 @@ final class AppState {
 
   private func performRemoveLabel(
     _ normalized: String,
-    fromIDs targetIDs: [Int],
+    fromIDs targetIDs: [TorrentID],
     epoch: Int
   ) async {
     let liveTargets = targetIDs.compactMap { torrentsByID[$0] }
@@ -5534,7 +5444,7 @@ final class AppState {
 
   private func performSetLabels(
     _ normalized: [String],
-    forIDs targetIDs: [Int],
+    forIDs targetIDs: [TorrentID],
     epoch: Int
   ) async {
     let liveTargets = targetIDs.compactMap { torrentsByID[$0] }
@@ -5674,11 +5584,11 @@ final class AppState {
     }
   }
 
-  func setFileWanted(torrentID: Int, fileIndex: Int, wanted: Bool) async {
+  func setFileWanted(torrentID: TorrentID, fileIndex: Int, wanted: Bool) async {
     await setFilesWanted(torrentID: torrentID, fileIndices: [fileIndex], wanted: wanted)
   }
 
-  func setFilesWanted(torrentID: Int, fileIndices: [Int], wanted: Bool) async {
+  func setFilesWanted(torrentID: TorrentID, fileIndices: [Int], wanted: Bool) async {
     let epoch = connectionEpoch
     guard await syncClientProfileIfNeeded(for: epoch) else { return }
     let uniqueIndices = Array(Set(fileIndices.filter { $0 >= 0 })).sorted()
@@ -5742,7 +5652,7 @@ final class AppState {
   }
 
   func setFilesPriority(
-    torrentID: Int,
+    torrentID: TorrentID,
     fileIndices: [Int],
     priority: TorrentFilePriority
   ) async {
@@ -5941,7 +5851,7 @@ final class AppState {
   }
 
   private func deduplicatedTorrents(_ targets: [Torrent]) -> [Torrent] {
-    var seen = Set<Int>()
+    var seen = Set<TorrentID>()
     var result: [Torrent] = []
     for torrent in targets where seen.insert(torrent.id).inserted {
       result.append(torrent)
@@ -5952,9 +5862,9 @@ final class AppState {
   private func groupedLabelUpdates(
     for targets: [Torrent],
     transform: (Torrent) -> [String]
-  ) -> [(labels: [String], ids: [Int])] {
+  ) -> [(labels: [String], ids: [TorrentID])] {
     var order: [[String]] = []
-    var grouped: [[String]: [Int]] = [:]
+    var grouped: [[String]: [TorrentID]] = [:]
     for torrent in targets {
       let updated = transform(torrent)
       guard updated != torrent.labels else { continue }
@@ -5971,8 +5881,8 @@ final class AppState {
     }
   }
 
-  private func applyCommittedLabelsOptimistically(_ labels: [String], toIDs ids: [Int]) {
-    var optimisticByID: [Int: Torrent] = [:]
+  private func applyCommittedLabelsOptimistically(_ labels: [String], toIDs ids: [TorrentID]) {
+    var optimisticByID: [TorrentID: Torrent] = [:]
     for id in ids {
       if let live = torrentsByID[id] {
         optimisticByID[id] = live.updatingOptimisticFields(labels: labels)
@@ -5984,7 +5894,7 @@ final class AppState {
   }
 
   private func applyGroupedLabelUpdates(
-    _ updates: [(labels: [String], ids: [Int])],
+    _ updates: [(labels: [String], ids: [TorrentID])],
     successMessage: String,
     epoch: Int
   ) async {
@@ -7236,7 +7146,7 @@ final class AppState {
 
   func crossSeedCollisions(
     for targets: [Torrent],
-    extraFilesByTorrentID: [Int: [TorrentFile]] = [:]
+    extraFilesByTorrentID: [TorrentID: [TorrentFile]] = [:]
   ) -> CrossSeedCollisionReport {
     var mergedFiles = extraFilesByTorrentID
     if let cachedID = selectedTorrentFilesID,
@@ -7287,7 +7197,7 @@ final class AppState {
       )
     }
     let chunkSize = 200
-    var aggregated: [Int: [TorrentFile]] = [:]
+    var aggregated: [TorrentID: [TorrentFile]] = [:]
 
     do {
       var startIndex = 0
@@ -7371,7 +7281,7 @@ final class AppState {
 
   func inspectHardlinks(
     for torrents: [Torrent],
-    filesByTorrentID: [Int: [TorrentFile]] = [:]
+    filesByTorrentID: [TorrentID: [TorrentFile]] = [:]
   ) async -> BatchHardlinkInspectionSummary {
     var mergedFiles = filesByTorrentID
     if let cachedID = selectedTorrentFilesID,
@@ -7495,78 +7405,12 @@ final class AppState {
 
   // MARK: - Persistence & Lifecycle Helpers
 
-  private struct ProfileLoadResult {
-    let profiles: [ServerProfile]
-    let pendingMigrationIDs: Set<UUID>
-    let failedLoadIDs: Set<UUID>
-  }
-
   private static func loadProfiles(
     from userDefaults: UserDefaults,
     credentialStore: any CredentialStoring
   ) -> ProfileLoadResult {
-    guard let data = userDefaults.data(forKey: Keys.profiles),
-      var decoded = try? JSONDecoder().decode([ServerProfile].self, from: data),
-      !decoded.isEmpty
-    else {
-      return ProfileLoadResult(
-        profiles: [.defaultLocal],
-        pendingMigrationIDs: [],
-        failedLoadIDs: []
-      )
-    }
-
-    let hadLegacyPasswordKey = containsLegacyPasswordKey(in: data)
-    var pendingMigrationIDs = Set<UUID>()
-    var failedLoadIDs = Set<UUID>()
-
-    for index in decoded.indices {
-      let profileID = decoded[index].id
-      if !decoded[index].password.isEmpty {
-        do {
-          try credentialStore.savePassword(decoded[index].password, for: profileID)
-        } catch {
-          pendingMigrationIDs.insert(profileID)
-          let idString = profileID.uuidString
-          let errorDesc = error.localizedDescription
-          logger.error(
-            "Migrate credential (\(idString, privacy: .public)): \(errorDesc, privacy: .public)"
-          )
-        }
-      } else {
-        do {
-          if let storedPassword = try credentialStore.loadPassword(for: profileID) {
-            decoded[index].password = storedPassword
-          }
-        } catch {
-          failedLoadIDs.insert(profileID)
-          let idString = profileID.uuidString
-          let errorDesc = error.localizedDescription
-          logger.error(
-            "Load credential (\(idString, privacy: .public)): \(errorDesc, privacy: .public)"
-          )
-        }
-      }
-    }
-
-    if hadLegacyPasswordKey && pendingMigrationIDs.isEmpty,
-      let scrubbedData = try? JSONEncoder().encode(decoded)
-    {
-      userDefaults.set(scrubbedData, forKey: Keys.profiles)
-    }
-
-    return ProfileLoadResult(
-      profiles: decoded,
-      pendingMigrationIDs: pendingMigrationIDs,
-      failedLoadIDs: failedLoadIDs
-    )
-  }
-
-  private static func containsLegacyPasswordKey(in data: Data) -> Bool {
-    guard let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-      return false
-    }
-    return raw.contains { $0["password"] != nil }
+    PurePTStore(userDefaults: userDefaults, credentialStore: credentialStore)
+      .loadProfilesWithCredentials()
   }
 
   private func syncCredentialStore(
@@ -7648,29 +7492,16 @@ final class AppState {
       }
     }
 
-    guard let data = try? JSONEncoder().encode(profiles) else { return }
-
-    if pendingCredentialMigrationIDs.isEmpty {
-      userDefaults.set(data, forKey: Keys.profiles)
-    } else if var rawProfiles = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-      let passwordsByID = Dictionary(
-        uniqueKeysWithValues: profiles.map { ($0.id.uuidString, $0.password) }
+    do {
+      try profileStore.saveProfiles(profiles, pendingMigrationIDs: pendingCredentialMigrationIDs)
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let errorDesc = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      Self.logger.error("Failed to save server profiles: \(errorDesc, privacy: .public)")
+      showNotice(
+        L10n.format("Could not save server profiles: %@", errorDesc),
+        style: .error
       )
-      for index in rawProfiles.indices {
-        if let idString = rawProfiles[index]["id"] as? String,
-          let uuid = UUID(uuidString: idString),
-          pendingCredentialMigrationIDs.contains(uuid),
-          let password = passwordsByID[idString],
-          !password.isEmpty
-        {
-          rawProfiles[index]["password"] = password
-        }
-      }
-      guard let preservedData = try? JSONSerialization.data(withJSONObject: rawProfiles) else {
-        return
-      }
-      userDefaults.set(preservedData, forKey: Keys.profiles)
-    } else {
       return
     }
 
@@ -7680,17 +7511,20 @@ final class AppState {
   }
 
   private static func loadHitAndRunPolicy(from userDefaults: UserDefaults) -> HitAndRunPolicy {
-    guard let data = userDefaults.data(forKey: Keys.hitAndRunPolicy),
-      let decoded = try? JSONDecoder().decode(HitAndRunPolicy.self, from: data)
-    else {
-      return HitAndRunPolicy()
-    }
-    return decoded
+    PurePTStore(userDefaults: userDefaults).loadHitAndRunPolicy()
   }
 
   private func persistHitAndRunPolicy() {
-    if let data = try? JSONEncoder().encode(hitAndRunPolicy) {
-      userDefaults.set(data, forKey: Keys.hitAndRunPolicy)
+    do {
+      try profileStore.saveHitAndRunPolicy(hitAndRunPolicy)
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let errorDesc = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      Self.logger.error("Failed to save Hit & Run policy: \(errorDesc, privacy: .public)")
+      showNotice(
+        L10n.format("Could not save Hit & Run policy: %@", errorDesc),
+        style: .error
+      )
     }
   }
 
@@ -7833,15 +7667,15 @@ final class AppState {
   }
 
   private enum InFlightActionKey: Hashable {
-    case startStop(Int)
+    case startStop(TorrentID)
     case startStopAll
-    case bandwidth(Int)
-    case queue(Int)
+    case bandwidth(TorrentID)
+    case queue(TorrentID)
     case queueAll
-    case fileWanted(torrentID: Int, fileIndex: Int)
-    case filePriority(torrentID: Int, fileIndex: Int)
+    case fileWanted(torrentID: TorrentID, fileIndex: Int)
+    case filePriority(torrentID: TorrentID, fileIndex: Int)
 
-    var torrentID: Int? {
+    var torrentID: TorrentID? {
       switch self {
       case .startStop(let id), .bandwidth(let id), .queue(let id):
         return id
@@ -7905,7 +7739,7 @@ final class AppState {
   }
 
   private func rebuildTorrentIndexesAndDerivedCaches() {
-    var index: [Int: Torrent] = [:]
+    var index: [TorrentID: Torrent] = [:]
     index.reserveCapacity(torrents.count)
     for torrent in torrents {
       index[torrent.id] = torrent
@@ -7923,7 +7757,7 @@ final class AppState {
   private func applyDeltaTorrents(
     _ merged: [Torrent],
     changedTorrents: [Torrent],
-    removedIDs: [Int]
+    removedIDs: [TorrentID]
   ) {
     suppressTorrentsDidSetRebuild = true
     torrents = merged
@@ -7956,7 +7790,7 @@ final class AppState {
     invalidateFilteredTorrentsCache()
   }
 
-  private func applyOptimisticTorrentUpdates(_ updatedByID: [Int: Torrent]) {
+  private func applyOptimisticTorrentUpdates(_ updatedByID: [TorrentID: Torrent]) {
     guard !updatedByID.isEmpty else { return }
     var nextTorrents: [Torrent] = []
     nextTorrents.reserveCapacity(torrents.count)
@@ -8059,7 +7893,7 @@ final class AppState {
   }
 
   private func syncPendingActionTorrentIDs() {
-    var nextIDs = Set<Int>()
+    var nextIDs = Set<TorrentID>()
     for key in inFlightActionKeys {
       if let id = key.torrentID {
         nextIDs.insert(id)
@@ -8080,7 +7914,7 @@ final class AppState {
     }
   }
 
-  private func clearStartStopOptimisticState(for ids: [Int], keys: [InFlightActionKey]) {
+  private func clearStartStopOptimisticState(for ids: [TorrentID], keys: [InFlightActionKey]) {
     for key in keys {
       inFlightActionKeys.remove(key)
     }
@@ -8099,8 +7933,8 @@ final class AppState {
     syncPendingActionTorrentIDs()
   }
 
-  private func rollbackStatusFields(from snapshotsByID: [Int: Torrent]) {
-    var reverted: [Int: Torrent] = [:]
+  private func rollbackStatusFields(from snapshotsByID: [TorrentID: Torrent]) {
+    var reverted: [TorrentID: Torrent] = [:]
     for (id, snapshot) in snapshotsByID {
       guard let current = torrentsByID[id] else { continue }
       reverted[id] = current.updatingOptimisticFields(
@@ -8113,7 +7947,7 @@ final class AppState {
     applyOptimisticTorrentUpdates(reverted)
   }
 
-  private func clearBandwidthOptimisticState(for ids: [Int], keys: [InFlightActionKey]) {
+  private func clearBandwidthOptimisticState(for ids: [TorrentID], keys: [InFlightActionKey]) {
     for key in keys {
       inFlightActionKeys.remove(key)
     }
@@ -8129,8 +7963,8 @@ final class AppState {
     syncPendingActionTorrentIDs()
   }
 
-  private func rollbackBandwidthFields(from snapshotsByID: [Int: Torrent]) {
-    var reverted: [Int: Torrent] = [:]
+  private func rollbackBandwidthFields(from snapshotsByID: [TorrentID: Torrent]) {
+    var reverted: [TorrentID: Torrent] = [:]
     for (id, snapshot) in snapshotsByID {
       guard let current = torrentsByID[id] else { continue }
       reverted[id] = current.updatingOptimisticFields(
@@ -8145,7 +7979,7 @@ final class AppState {
     applyOptimisticTorrentUpdates(reverted)
   }
 
-  private func clearQueueOptimisticState(for ids: [Int], keys: [InFlightActionKey]) {
+  private func clearQueueOptimisticState(for ids: [TorrentID], keys: [InFlightActionKey]) {
     for key in keys {
       inFlightActionKeys.remove(key)
     }
@@ -8161,8 +7995,8 @@ final class AppState {
     syncPendingActionTorrentIDs()
   }
 
-  private func rollbackQueuePositions(_ oldPositionsByID: [Int: Int]) {
-    var reverted: [Int: Torrent] = [:]
+  private func rollbackQueuePositions(_ oldPositionsByID: [TorrentID: Int]) {
+    var reverted: [TorrentID: Torrent] = [:]
     for (id, oldPosition) in oldPositionsByID {
       guard let current = torrentsByID[id] else { continue }
       reverted[id] = current.updatingOptimisticFields(queuePosition: oldPosition)
@@ -8170,7 +8004,7 @@ final class AppState {
     applyOptimisticTorrentUpdates(reverted)
   }
 
-  private func hasMatchingCachedFileStats(for torrentID: Int) -> Bool {
+  private func hasMatchingCachedFileStats(for torrentID: TorrentID) -> Bool {
     guard selectedTorrentFilesID == torrentID else { return false }
     if let liveTorrent = torrentsByID[torrentID] {
       return selectedTorrentFilesIdentityKey == liveTorrent.stableIdentityKey
@@ -8178,7 +8012,7 @@ final class AppState {
     return true
   }
 
-  private func snapshotFileWanted(torrentID: Int, indices: [Int]) -> [Int: Bool] {
+  private func snapshotFileWanted(torrentID: TorrentID, indices: [Int]) -> [Int: Bool] {
     let sourceStats: [TorrentFileStat]
     if hasMatchingCachedFileStats(for: torrentID), !selectedTorrentFileStats.isEmpty {
       sourceStats = selectedTorrentFileStats
@@ -8192,7 +8026,7 @@ final class AppState {
     return snapshot
   }
 
-  private func snapshotFilePriority(torrentID: Int, indices: [Int]) -> [Int: Int] {
+  private func snapshotFilePriority(torrentID: TorrentID, indices: [Int]) -> [Int: Int] {
     let sourceStats: [TorrentFileStat]
     if hasMatchingCachedFileStats(for: torrentID), !selectedTorrentFileStats.isEmpty {
       sourceStats = selectedTorrentFileStats
@@ -8207,7 +8041,7 @@ final class AppState {
   }
 
   private func clearFileWantedOptimisticState(
-    torrentID: Int,
+    torrentID: TorrentID,
     indices: [Int],
     keys: [InFlightActionKey]
   ) {
@@ -8228,7 +8062,7 @@ final class AppState {
   }
 
   private func clearFilePriorityOptimisticState(
-    torrentID: Int,
+    torrentID: TorrentID,
     indices: [Int],
     keys: [InFlightActionKey]
   ) {
@@ -8250,7 +8084,7 @@ final class AppState {
 
   private func applyingOptimisticFileOverrides(
     to fileStats: [TorrentFileStat],
-    torrentID: Int
+    torrentID: TorrentID
   ) -> [TorrentFileStat] {
     let wantedMap = activeOptimisticFileWanted[torrentID] ?? [:]
     let priorityMap = activeOptimisticFilePriority[torrentID] ?? [:]
@@ -8264,7 +8098,7 @@ final class AppState {
   }
 
   private func applyOptimisticFileStats(
-    torrentID: Int,
+    torrentID: TorrentID,
     wantedUpdates: [Int: Bool],
     priorityUpdates: [Int: Int]
   ) {
@@ -8315,7 +8149,7 @@ final class AppState {
   }
 
   private func rebuildHitAndRunEvaluations() {
-    var evaluations: [Int: HitAndRunEvaluation] = [:]
+    var evaluations: [TorrentID: HitAndRunEvaluation] = [:]
     evaluations.reserveCapacity(torrents.count)
     var protectedCount = 0
     for torrent in torrents {
@@ -8331,7 +8165,7 @@ final class AppState {
     }
   }
 
-  private func applyIncrementalHitAndRunUpdate(updated: [Torrent], removedIDs: [Int]) {
+  private func applyIncrementalHitAndRunUpdate(updated: [Torrent], removedIDs: [TorrentID]) {
     guard !updated.isEmpty || !removedIDs.isEmpty else { return }
     var protectedCount = cachedProtectedTorrentCount
     for id in removedIDs {

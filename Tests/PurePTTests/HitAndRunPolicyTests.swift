@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -31,7 +32,8 @@ struct HitAndRunPolicyTests {
       )
     }
     return Torrent(
-      id: id,
+      id: TorrentID("t\(id)"),
+      transmissionID: id,
       name: "Sample.Release.\(id)",
       status: status,
       percentDone: percentDone,

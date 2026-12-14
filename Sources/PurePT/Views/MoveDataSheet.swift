@@ -1,38 +1,6 @@
 import AppKit
+import PurePTCore
 import SwiftUI
-
-enum MoveDataPolicy: Sendable {
-  static func normalizedPath(_ raw: String) -> String {
-    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    while trimmed.count > 1 && trimmed.hasSuffix("/") {
-      trimmed.removeLast()
-    }
-    return trimmed
-  }
-
-  static func isUnchangedDestination(
-    _ destinationPath: String,
-    currentDownloadDirs: [String]
-  ) -> Bool {
-    let normalizedDestination = normalizedPath(destinationPath)
-    guard !currentDownloadDirs.isEmpty, !normalizedDestination.isEmpty else {
-      return false
-    }
-    return currentDownloadDirs.allSatisfy { normalizedPath($0) == normalizedDestination }
-  }
-
-  static func canSubmit(destinationPath: String, currentDownloadDirs: [String]) -> Bool {
-    let normalizedDestination = normalizedPath(destinationPath)
-    guard !currentDownloadDirs.isEmpty, !normalizedDestination.isEmpty else {
-      return false
-    }
-    return !isUnchangedDestination(destinationPath, currentDownloadDirs: currentDownloadDirs)
-  }
-
-  static func totalDataBytes(for torrents: [Torrent]) -> Int64 {
-    torrents.reduce(Int64(0)) { $0.saturatingAdding(max(0, $1.effectiveTotalBytes)) }
-  }
-}
 
 struct MoveDataSheet: View {
   private enum FreeSpaceProbeState: Equatable {

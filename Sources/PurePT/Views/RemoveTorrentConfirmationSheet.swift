@@ -1,3 +1,4 @@
+import PurePTCore
 import SwiftUI
 
 struct RemoveTorrentConfirmationSheet: View {
@@ -18,7 +19,7 @@ struct RemoveTorrentConfirmationSheet: View {
   let onConfirm: (Bool) -> Void
 
   @State private var deleteLocalData: Bool
-  @State private var fetchedCollisionFiles: [Int: [TorrentFile]] = [:]
+  @State private var fetchedCollisionFiles: [TorrentID: [TorrentFile]] = [:]
   @State private var hardlinkSummary: BatchHardlinkInspectionSummary = .empty
   @State private var isProbingSafety: Bool = true
   @State private var collisionFetchResult: CollisionFileFetchResult?

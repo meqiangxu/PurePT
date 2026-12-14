@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 
 /// Presentation layout for the main torrent list.
 enum TorrentViewMode: String, CaseIterable, Identifiable, Codable, Sendable {

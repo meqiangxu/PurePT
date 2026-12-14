@@ -256,6 +256,7 @@ EOF
   local bin_strings="${TEST_TMP_DIR}/bin-strings.txt"
   strings "${app_exec}" >"${bin_strings}"
   if grep -Fq "/PurePT_PurePT.bundle" "${bin_strings}" \
+    || grep -Fq "/PurePT_PurePTCore.bundle" "${bin_strings}" \
     || grep -Fq "/.build/" "${bin_strings}"; then
     err "FAIL: PurePT binary leaked build or resource bundle path"
     return 1

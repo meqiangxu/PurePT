@@ -300,6 +300,31 @@ compile_swiftc_arch() {
   local output_bin="$3"
   shift 3
   local -a sources=("$@")
+
+  local core_dir="${BUILD_DIR}/purept-core-${target_arch}"
+  local core_lib="${core_dir}/libPurePTCore.a"
+  mkdir -p "${core_dir}"
+
+  local -a core_sources=()
+  local file
+  while IFS= read -r file; do
+    core_sources+=("${file}")
+  done < <(find "${PROJECT_DIR}/Sources/PurePTCore" -name '*.swift' | sort)
+
+  swiftc \
+    -O \
+    -target "${target_arch}-apple-macosx14.0" \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -parse-as-library \
+    -emit-module \
+    -emit-library \
+    -static \
+    -module-name PurePTCore \
+    -emit-module-path "${core_dir}/PurePTCore.swiftmodule" \
+    "${core_sources[@]}" \
+    -o "${core_lib}"
+
   local -a framework_flags=()
   if [[ -n "${SPARKLE_FRAMEWORK_SEARCH_DIR}" \
     && -d "${SPARKLE_FRAMEWORK_SEARCH_DIR}" ]]; then
@@ -317,10 +342,12 @@ compile_swiftc_arch() {
     -sdk "${sdk_path}" \
     -swift-version 6 \
     -parse-as-library \
+    -I "${core_dir}" \
     -Xlinker -dead_strip \
     -module-name "${APP_NAME}" \
     ${framework_flags[@]+"${framework_flags[@]}"} \
     "${sources[@]}" \
+    "${core_lib}" \
     -o "${output_bin}"
 }
 
@@ -420,7 +447,8 @@ generate_app_icon() {
 bundle_localizations() {
   local resources_dir="$1"
   local xcstrings_src
-  xcstrings_src="${PROJECT_DIR}/Sources/PurePT/Resources/Localizable.xcstrings"
+  xcstrings_src="${PROJECT_DIR}/Sources/PurePTCore/Resources/"
+  xcstrings_src+="Localizable.xcstrings"
 
   if [[ ! -f "${xcstrings_src}" ]]; then
     err "Missing String Catalog at ${xcstrings_src}"
@@ -513,7 +541,7 @@ SWIFT
 bundle_static_resources() {
   local resources_dir="$1"
   local dict_src
-  dict_src="${PROJECT_DIR}/Sources/PurePT/Resources/"
+  dict_src="${PROJECT_DIR}/Sources/PurePTCore/Resources/"
   dict_src+="TrackerErrorDictionary.json"
 
   if [[ ! -f "${dict_src}" ]]; then
@@ -575,6 +603,24 @@ emit_appintents_const_values() {
 ]
 JSON
 
+  local core_const_dir="${BUILD_DIR}/appintents-core-${const_arch}"
+  mkdir -p "${core_const_dir}"
+  local -a core_sources=()
+  local core_file
+  while IFS= read -r core_file; do
+    core_sources+=("${core_file}")
+  done < <(find "${PROJECT_DIR}/Sources/PurePTCore" -name '*.swift' | sort)
+
+  swiftc \
+    -target "${const_arch}-apple-macosx14.0" \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -parse-as-library \
+    -emit-module \
+    -module-name PurePTCore \
+    -emit-module-path "${core_const_dir}/PurePTCore.swiftmodule" \
+    "${core_sources[@]}" >/dev/null
+
   local -a framework_flags=()
   if [[ -n "${SPARKLE_FRAMEWORK_SEARCH_DIR}" \
     && -d "${SPARKLE_FRAMEWORK_SEARCH_DIR}" ]]; then
@@ -589,6 +635,7 @@ JSON
     -sdk "${sdk_path}" \
     -swift-version 6 \
     -parse-as-library \
+    -I "${core_const_dir}" \
     -module-name "${APP_NAME}" \
     ${framework_flags[@]+"${framework_flags[@]}"} \
     -Xfrontend -const-gather-protocols-file \

@@ -1,4 +1,5 @@
 import AppKit
+import PurePTCore
 import SwiftUI
 
 struct UpdateCheckSheet: View {

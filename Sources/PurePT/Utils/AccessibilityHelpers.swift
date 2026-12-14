@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import SwiftUI
 
 /// Centralizes Reduce Motion animation and transition decisions for testability.

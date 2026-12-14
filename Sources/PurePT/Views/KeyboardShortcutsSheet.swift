@@ -1,3 +1,4 @@
+import PurePTCore
 import SwiftUI
 
 /// A single keyboard shortcut entry displayed in the Keyboard Shortcuts cheat sheet.

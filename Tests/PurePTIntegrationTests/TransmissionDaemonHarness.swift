@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PurePTCore
 
 @testable import PurePT
 

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PurePTCore
 import SwiftUI
 import Testing
 
@@ -82,7 +83,8 @@ struct Issue68PolishAndReliabilityTests {
     pieces: String? = nil
   ) -> Torrent {
     Torrent(
-      id: id,
+      id: TorrentID("t\(id)"),
+      transmissionID: id,
       name: name,
       status: status,
       percentDone: percentDone,
@@ -186,30 +188,31 @@ struct Issue68PolishAndReliabilityTests {
         == .updateSelection(isCommandPressed: false, isShiftPressed: true)
     )
 
+    let id42 = TorrentID("t42")
     let tracker = CardClickTracker()
     tracker.record(
       CardClickSnapshot(
-        torrentID: 42,
+        torrentID: id42,
         clickCount: 1,
         modifierFlags: [.command, .shift],
         timestamp: 10.0
       )
     )
-    #expect(tracker.consume(for: 99) == nil)
-    #expect(tracker.consume(for: 42) == nil)
+    #expect(tracker.consume(for: TorrentID("t99")) == nil)
+    #expect(tracker.consume(for: id42) == nil)
 
     tracker.record(
       CardClickSnapshot(
-        torrentID: 42,
+        torrentID: id42,
         clickCount: 2,
         modifierFlags: [.command],
         timestamp: 12.0
       )
     )
-    let consumed = tracker.consume(for: 42)
+    let consumed = tracker.consume(for: id42)
     #expect(consumed?.clickCount == 2)
     #expect(consumed?.modifierFlags.contains(.command) == true)
-    #expect(tracker.consume(for: 42) == nil)
+    #expect(tracker.consume(for: id42) == nil)
   }
 
   @Test("AppState.moveSelection emits new keyboardScrollRequest tokens at list boundaries")
@@ -230,20 +233,22 @@ struct Issue68PolishAndReliabilityTests {
       makeTorrent(id: 2, name: "Beta"),
     ]
 
-    state.selectSingleTorrent(1)
-    #expect(state.moveSelection(.up) == 1)
+    let id1 = TorrentID("t1")
+    let id2 = TorrentID("t2")
+    state.selectSingleTorrent(id1)
+    #expect(state.moveSelection(.up) == id1)
     let firstTopToken = state.keyboardScrollRequest?.token
     #expect(firstTopToken != nil)
 
-    #expect(state.moveSelection(.up) == 1)
+    #expect(state.moveSelection(.up) == id1)
     let secondTopToken = state.keyboardScrollRequest?.token
     #expect(secondTopToken != nil)
     #expect(secondTopToken != firstTopToken)
 
-    state.selectSingleTorrent(2)
-    #expect(state.moveSelection(.down) == 2)
+    state.selectSingleTorrent(id2)
+    #expect(state.moveSelection(.down) == id2)
     let firstBottomToken = state.keyboardScrollRequest?.token
-    #expect(state.moveSelection(.down) == 2)
+    #expect(state.moveSelection(.down) == id2)
     let secondBottomToken = state.keyboardScrollRequest?.token
     #expect(firstBottomToken != nil)
     #expect(secondBottomToken != nil)
@@ -675,7 +680,7 @@ struct Issue68PolishAndReliabilityTests {
     let sorted = [emptyTrackerTorrent, alphaTrackerTorrent, zetaTrackerTorrent].sorted(
       using: comparator
     )
-    #expect(sorted.map(\.id) == [5, 4, 3])
+    #expect(sorted.map(\.id) == [TorrentID("t5"), TorrentID("t4"), TorrentID("t3")])
 
     // TorrentPeer.id disambiguates TCP vs uTP and formats IPv6 brackets.
     let tcpPeer = TorrentPeer(

@@ -1,4 +1,5 @@
 import AppKit
+import PurePTCore
 import SwiftUI
 
 /// Pure presentation helpers for the Torrent Inspector with strict passkey/credential redaction.
@@ -115,26 +116,26 @@ enum InspectorSeedingLimitPolicy: Sendable {
 
 enum InspectorDraftOwnershipPolicy: Sendable {
   static func canDispatchUserEdit(
-    targetTorrentID: Int,
-    selectedTorrentID: Int?,
+    targetTorrentID: TorrentID,
+    selectedTorrentID: TorrentID?,
     isSaving: Bool
   ) -> Bool {
     !isSaving && selectedTorrentID == targetTorrentID
   }
 
   static func shouldCommitPendingBandwidthOnSwitch(
-    previousTorrentID: Int,
-    nextTorrentID: Int,
-    draftOwnerTorrentID: Int?,
+    previousTorrentID: TorrentID,
+    nextTorrentID: TorrentID,
+    draftOwnerTorrentID: TorrentID?,
     isSaving: Bool
   ) -> Bool {
     !isSaving && previousTorrentID != nextTorrentID && draftOwnerTorrentID == previousTorrentID
   }
 
   static func shouldCommitPendingLimitsOnSwitch(
-    previousTorrentID: Int,
-    nextTorrentID: Int,
-    draftOwnerTorrentID: Int?,
+    previousTorrentID: TorrentID,
+    nextTorrentID: TorrentID,
+    draftOwnerTorrentID: TorrentID?,
     isSaving: Bool
   ) -> Bool {
     !isSaving && previousTorrentID != nextTorrentID && draftOwnerTorrentID == previousTorrentID
@@ -180,7 +181,7 @@ struct TorrentInspectorView: View {
   }
 
   private struct InspectorLimitSyncKey: Equatable {
-    let torrentID: Int
+    let torrentID: TorrentID
     let seedRatioMode: SeedLimitMode
     let seedRatioLimit: Double
     let seedIdleMode: SeedLimitMode
@@ -188,7 +189,7 @@ struct TorrentInspectorView: View {
   }
 
   private struct InspectorBandwidthSyncKey: Equatable {
-    let torrentID: Int
+    let torrentID: TorrentID
     let downloadLimited: Bool
     let downloadLimit: Int
     let uploadLimited: Bool
@@ -198,7 +199,7 @@ struct TorrentInspectorView: View {
   }
 
   private struct InspectorLocalFilesKey: Equatable {
-    let torrentID: Int
+    let torrentID: TorrentID
     let downloadDir: String
     let profileID: UUID
     let isLocalProfile: Bool
@@ -209,7 +210,7 @@ struct TorrentInspectorView: View {
   }
 
   private struct InspectorHardlinkKey: Equatable {
-    let torrentID: Int
+    let torrentID: TorrentID
     let downloadDir: String
     let profileID: UUID
     let isLocalProfile: Bool
@@ -229,7 +230,7 @@ struct TorrentInspectorView: View {
   @State private var draftIdleMode: SeedLimitMode = .global
   @State private var draftIdleLimitText: String = "30"
   @State private var isSavingSeedingLimits: Bool = false
-  @State private var syncedLimitTorrentID: Int?
+  @State private var syncedLimitTorrentID: TorrentID?
   @State private var draftDownloadLimited: Bool = false
   @State private var draftDownloadLimitText: String = "0"
   @State private var draftUploadLimited: Bool = false
@@ -244,14 +245,14 @@ struct TorrentInspectorView: View {
   @State private var limitDraftTorrent: Torrent?
   @FocusState private var focusedLimitField: LimitField?
   @State private var isSavingBandwidth: Bool = false
-  @State private var syncedBandwidthTorrentID: Int?
+  @State private var syncedBandwidthTorrentID: TorrentID?
   @State private var bandwidthDraftTorrent: Torrent?
   @FocusState private var focusedBandwidthField: BandwidthField?
   @State private var existingLocalURLsByNodeID: [String: URL] = [:]
   @State private var hardlinkCountsByNodeID: [String: Int] = [:]
   @State private var existingLocalURLsIdentityKey: String?
   @State private var hardlinkSummary: HardlinkInspectionSummary?
-  @State private var hardlinkSummaryTorrentID: Int?
+  @State private var hardlinkSummaryTorrentID: TorrentID?
   @State private var hardlinkSummaryDownloadDir: String?
   @State private var hardlinkSummaryProfileID: UUID?
   @State private var fileSearchQuery: String = ""

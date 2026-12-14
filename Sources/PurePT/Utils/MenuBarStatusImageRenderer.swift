@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import OSLog
+import PurePTCore
 
 /// Inputs required to render a zero-jitter menu bar template image.
 struct MenuBarRenderSpec: Equatable, Hashable, Sendable {

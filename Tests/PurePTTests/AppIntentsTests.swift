@@ -1,6 +1,7 @@
 import AppIntents
 import AppKit
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -1430,6 +1431,17 @@ struct AppIntentsTests {
       enBlocked
         == "Blocked resuming torrents on BoxA because PT Safe Mode could not disable DHT, LPD."
     )
+
+    let saveErr = PurePTIntentError.credentialSaveFailed(profileName: "BoxA", detail: secretURL)
+    let enSave = saveErr.localizedMessage(locale: "en")
+    #expect(enSave.contains("Could not save Keychain credentials for BoxA"))
+    #expect(!enSave.contains("Could not load Keychain credentials"))
+    #expect(!enSave.contains("TOPSECRET99"))
+
+    let persistErr = PurePTIntentError.persistenceFailed(secretURL)
+    let zhPersist = persistErr.localizedMessage(locale: "zh-Hans")
+    #expect(zhPersist.contains("无法更新已保存的设置"))
+    #expect(!zhPersist.contains("TOPSECRET99"))
 
     defaults.set(AppLanguageMode.system.rawValue, forKey: AppLanguageMode.userDefaultsKey)
     let systemNoProfiles = String(

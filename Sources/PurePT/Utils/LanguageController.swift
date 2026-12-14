@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 
 /// Abstraction over in-app localization and `AppleLanguages` updates so `AppState` is testable.
 @MainActor

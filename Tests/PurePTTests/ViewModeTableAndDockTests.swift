@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PurePTCore
 import SwiftUI
 import Testing
 
@@ -158,7 +159,8 @@ struct ViewModeTableAndDockTests {
     queuePosition: Int = 0
   ) -> Torrent {
     Torrent(
-      id: id,
+      id: TorrentID("t\(id)"),
+      transmissionID: id,
       name: name,
       status: status,
       percentDone: percentDone,
@@ -297,62 +299,68 @@ struct ViewModeTableAndDockTests {
 
     state.torrents = [t1, t2, t3]
 
+    let id10 = TorrentID("t10")
+    let id20 = TorrentID("t20")
+    let id30 = TorrentID("t30")
+    let id5 = TorrentID("t5")
+    let id9 = TorrentID("t9")
+
     // Name (localizedStandardCompare: "Error Item" < "Release 2" < "Release 10")
     state.sortOption = .name
     state.sortAscending = true
-    #expect(state.filteredTorrents.map(\.id) == [30, 10, 20])
+    #expect(state.filteredTorrents.map(\.id) == [id30, id10, id20])
     state.sortAscending = false
-    #expect(state.filteredTorrents.map(\.id) == [20, 10, 30])
+    #expect(state.filteredTorrents.map(\.id) == [id20, id10, id30])
 
     // Size
     state.sortOption = .size
     state.sortAscending = false
-    #expect(state.filteredTorrents.map(\.id) == [20, 10, 30])
+    #expect(state.filteredTorrents.map(\.id) == [id20, id10, id30])
 
     // Progress
     state.sortOption = .progress
     state.sortAscending = false
-    #expect(state.filteredTorrents.map(\.id) == [20, 10, 30])
+    #expect(state.filteredTorrents.map(\.id) == [id20, id10, id30])
 
     // Status (errored first, then downloading, then seeding)
     state.sortOption = .status
     state.sortAscending = true
-    #expect(state.filteredTorrents.map(\.id) == [30, 10, 20])
+    #expect(state.filteredTorrents.map(\.id) == [id30, id10, id20])
 
     // Download & Upload speed
     state.sortOption = .downloadSpeed
     state.sortAscending = false
-    #expect(state.filteredTorrents.first?.id == 10)
+    #expect(state.filteredTorrents.first?.id == id10)
     state.sortOption = .uploadSpeed
     state.sortAscending = false
-    #expect(state.filteredTorrents.map(\.id) == [20, 10, 30])
+    #expect(state.filteredTorrents.map(\.id) == [id20, id10, id30])
 
     // Ratio: -2 (∞) highest, -1 (—) lowest
     state.sortOption = .ratio
     state.sortAscending = false
-    #expect(state.filteredTorrents.map(\.id) == [20, 10, 30])
+    #expect(state.filteredTorrents.map(\.id) == [id20, id10, id30])
     state.sortAscending = true
-    #expect(state.filteredTorrents.map(\.id) == [30, 10, 20])
+    #expect(state.filteredTorrents.map(\.id) == [id30, id10, id20])
 
     // Uploaded
     state.sortOption = .uploaded
     state.sortAscending = false
-    #expect(state.filteredTorrents.map(\.id) == [20, 10, 30])
+    #expect(state.filteredTorrents.map(\.id) == [id20, id10, id30])
 
     // Peers (t1 & t2 both have 5 connected, t1 has 3+1=4 active > t2's 1+1=2)
     state.sortOption = .peers
     state.sortAscending = false
-    #expect(state.filteredTorrents.map(\.id) == [10, 20, 30])
+    #expect(state.filteredTorrents.map(\.id) == [id10, id20, id30])
 
     // Tracker (alpha < zeta < empty)
     state.sortOption = .tracker
     state.sortAscending = true
-    #expect(state.filteredTorrents.map(\.id) == [20, 10, 30])
+    #expect(state.filteredTorrents.map(\.id) == [id20, id10, id30])
 
     // Added Date
     state.sortOption = .addedDate
     state.sortAscending = false
-    #expect(state.filteredTorrents.map(\.id) == [20, 10, 30])
+    #expect(state.filteredTorrents.map(\.id) == [id20, id10, id30])
 
     // Deterministic ID tie-breaking regardless of sort direction
     let tieA = makeTorrent(id: 5, name: "Same", totalSize: 1_000)
@@ -360,9 +368,9 @@ struct ViewModeTableAndDockTests {
     state.torrents = [tieB, tieA]
     state.sortOption = .name
     state.sortAscending = true
-    #expect(state.filteredTorrents.map(\.id) == [5, 9])
+    #expect(state.filteredTorrents.map(\.id) == [id5, id9])
     state.sortAscending = false
-    #expect(state.filteredTorrents.map(\.id) == [5, 9])
+    #expect(state.filteredTorrents.map(\.id) == [id5, id9])
   }
 
   @Test("Formatters.compactBytes and compactRelativeDate format edge cases without ObjC formatters")
@@ -476,6 +484,10 @@ struct ViewModeTableAndDockTests {
     #expect(state.moveSelection(.down) == nil)
     #expect(state.moveSelection(.up) == nil)
 
+    let id1 = TorrentID("t1")
+    let id2 = TorrentID("t2")
+    let id3 = TorrentID("t3")
+    let id4 = TorrentID("t4")
     let a = makeTorrent(id: 1, name: "A")
     let b = makeTorrent(id: 2, name: "B")
     let c = makeTorrent(id: 3, name: "C")
@@ -483,52 +495,52 @@ struct ViewModeTableAndDockTests {
     state.torrents = [d, b, a, c]
 
     // No selection: down -> first, up -> last
-    #expect(state.moveSelection(.down) == 1)
-    #expect(state.selectedTorrentIDs == [1])
-    #expect(state.keyboardScrollTargetID == 1)
+    #expect(state.moveSelection(.down) == id1)
+    #expect(state.selectedTorrentIDs == [id1])
+    #expect(state.keyboardScrollTargetID == id1)
 
     state.clearSelection()
-    #expect(state.moveSelection(.up) == 4)
-    #expect(state.selectedTorrentIDs == [4])
-    #expect(state.keyboardScrollTargetID == 4)
+    #expect(state.moveSelection(.up) == id4)
+    #expect(state.selectedTorrentIDs == [id4])
+    #expect(state.keyboardScrollTargetID == id4)
 
     // Clamping at boundaries
-    #expect(state.moveSelection(.down) == 4)
-    #expect(state.selectedTorrentIDs == [4])
+    #expect(state.moveSelection(.down) == id4)
+    #expect(state.selectedTorrentIDs == [id4])
 
     // Stepping up and extending selection around anchor
-    state.selectSingleTorrent(2)
-    #expect(state.moveSelection(.down, extendSelection: true) == 3)
-    #expect(state.selectedTorrentIDs == [2, 3])
-    #expect(state.selectionAnchorID == 2)
-    #expect(state.selectionFocusID == 3)
+    state.selectSingleTorrent(id2)
+    #expect(state.moveSelection(.down, extendSelection: true) == id3)
+    #expect(state.selectedTorrentIDs == [id2, id3])
+    #expect(state.selectionAnchorID == id2)
+    #expect(state.selectionFocusID == id3)
 
-    #expect(state.moveSelection(.down, extendSelection: true) == 4)
-    #expect(state.selectedTorrentIDs == [2, 3, 4])
+    #expect(state.moveSelection(.down, extendSelection: true) == id4)
+    #expect(state.selectedTorrentIDs == [id2, id3, id4])
 
     // Contraction back toward anchor
-    #expect(state.moveSelection(.up, extendSelection: true) == 3)
-    #expect(state.selectedTorrentIDs == [2, 3])
+    #expect(state.moveSelection(.up, extendSelection: true) == id3)
+    #expect(state.selectedTorrentIDs == [id2, id3])
 
     // Context menu targets preserve multi-selection when right-clicking a selected item
     #expect(state.contextMenuTargets(forSelectionIDs: []).isEmpty)
-    #expect(state.contextMenuTargets(forSelectionIDs: [2]).map(\.id) == [2, 3])
-    #expect(state.contextMenuTargets(forSelectionIDs: [4]).map(\.id) == [4])
-    #expect(state.contextMenuTargets(forSelectionIDs: [4, 2]).map(\.id) == [2, 4])
+    #expect(state.contextMenuTargets(forSelectionIDs: [id2]).map(\.id) == [id2, id3])
+    #expect(state.contextMenuTargets(forSelectionIDs: [id4]).map(\.id) == [id4])
+    #expect(state.contextMenuTargets(forSelectionIDs: [id4, id2]).map(\.id) == [id2, id4])
 
     // Plain arrow collapses multi-selection
-    #expect(state.moveSelection(.up) == 2)
-    #expect(state.selectedTorrentIDs == [2])
-    #expect(state.selectionAnchorID == 2)
-    #expect(state.selectionFocusID == 2)
+    #expect(state.moveSelection(.up) == id2)
+    #expect(state.selectedTorrentIDs == [id2])
+    #expect(state.selectionAnchorID == id2)
+    #expect(state.selectionFocusID == id2)
 
     // External selection mutation (e.g. native Table Shift+Arrow) keeps selectionFocusID in sync
-    state.selectedTorrentIDs = [2, 3]
-    #expect(state.selectionFocusID == 3)
-    state.selectedTorrentIDs = [2, 3, 4]
-    #expect(state.selectionFocusID == 4)
-    state.selectedTorrentIDs = [2, 3]
-    #expect(state.selectionFocusID == 3)
+    state.selectedTorrentIDs = [id2, id3]
+    #expect(state.selectionFocusID == id3)
+    state.selectedTorrentIDs = [id2, id3, id4]
+    #expect(state.selectionFocusID == id4)
+    state.selectedTorrentIDs = [id2, id3]
+    #expect(state.selectionFocusID == id3)
   }
 
   @Test("DockTilePresentation handles all 4 modes, weighting, magnets, quantization, and idle")

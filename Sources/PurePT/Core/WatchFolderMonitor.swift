@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PurePTCore
 
 enum WatchFolderImportMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
   case openAddSheet

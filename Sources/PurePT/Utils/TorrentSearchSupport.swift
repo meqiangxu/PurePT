@@ -1,10 +1,11 @@
 import Foundation
+import PurePTCore
 
 /// Incrementally maintained case-folded search cache over a torrent's searchable fields.
 struct TorrentSearchIndex: Sendable {
   static let fieldSeparator: Character = "\u{0000}"
 
-  private var entriesByID: [Int: String] = [:]
+  private var entriesByID: [TorrentID: String] = [:]
   private(set) var localeIdentifier: String
   private(set) var isBuilt: Bool = false
 
@@ -79,7 +80,7 @@ struct TorrentSearchIndex: Sendable {
 
   mutating func rebuild(from torrents: [Torrent], localeIdentifier: String) {
     let locale = Locale(identifier: localeIdentifier)
-    var nextEntries: [Int: String] = [:]
+    var nextEntries: [TorrentID: String] = [:]
     nextEntries.reserveCapacity(torrents.count)
     for torrent in torrents {
       nextEntries[torrent.id] = Self.makeIndexedText(for: torrent, locale: locale)
@@ -98,7 +99,7 @@ struct TorrentSearchIndex: Sendable {
   mutating func applyDelta(
     allTorrents: [Torrent],
     updated: [Torrent],
-    removedIDs: [Int],
+    removedIDs: [TorrentID],
     localeIdentifier: String
   ) {
     guard isBuilt else { return }

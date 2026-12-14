@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -246,7 +247,8 @@ struct TransmissionDaemonIntegrationTests {
       filesUnwanted: [2]
     )
     #expect(!addResult.isDuplicate)
-    #expect(addResult.id > 0)
+    #expect(addResult.transmissionID > 0)
+    #expect(!addResult.id.rawValue.isEmpty)
     #expect(addResult.name == fixture.name)
     #expect(!addResult.hashString.isEmpty)
 
@@ -566,7 +568,7 @@ struct TransmissionDaemonIntegrationTests {
     #expect(files1.first(where: { $0.name.hasSuffix("Episode01.mkv") })?.length == 32_768)
 
     let bothMap = try await directClient.getTorrentFileLists(ids: [add1.id, add2.id])
-    #expect(bothMap.keys.sorted() == [add1.id, add2.id])
+    #expect(Set(bothMap.keys) == [add1.id, add2.id])
     #expect(bothMap[add1.id]?.count == 3)
     #expect(bothMap[add2.id]?.count == 3)
 

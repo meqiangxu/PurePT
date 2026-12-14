@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -43,7 +44,7 @@ private final class Issue104MockTransport: RPCTransport, @unchecked Sendable {
     let arguments = (json["arguments"] as? [String: Any]) ?? [:]
     let fields = (arguments["fields"] as? [String]) ?? []
 
-    if method == "torrent-get", fields == ["id", "files"] {
+    if method == "torrent-get", fields == ["id", "hashString", "files"] {
       let shouldSuspend: Bool = lock.withLock { onTorrentGetFilesStart != nil }
       if shouldSuspend {
         let hook = lock.withLock { onTorrentGetFilesStart }
@@ -63,7 +64,7 @@ private final class Issue104MockTransport: RPCTransport, @unchecked Sendable {
       let dict = lock.withLock { filesByID }
       let rows: [[String: Any]] = requestedIDs.compactMap { id in
         guard let files = dict[id] else { return nil }
-        return ["id": id, "files": files]
+        return ["id": id, "hashString": "h\(id)", "files": files]
       }
       let body: [String: Any] = [
         "result": "success",
@@ -132,7 +133,8 @@ private final class Issue104MockTransport: RPCTransport, @unchecked Sendable {
 }
 
 private func makeIssue104Torrent(
-  id: Int,
+  id: TorrentID,
+  transmissionID: Int? = nil,
   name: String,
   downloadDir: String,
   hashString: String = "",
@@ -141,6 +143,7 @@ private func makeIssue104Torrent(
 ) -> Torrent {
   Torrent(
     id: id,
+    transmissionID: transmissionID,
     name: name,
     status: .seed,
     percentDone: 1.0,
@@ -173,7 +176,7 @@ struct Issue104DeletionSafetyTests {
   func candidateSelectionDecouplingAndPrioritization() {
     let targets = (1...205).map { id in
       makeIssue104Torrent(
-        id: id,
+        id: TorrentID("target-\(id)"),
         name: "Target.\(id)",
         downloadDir: "/data/movies",
         totalSize: 5_000_000
@@ -181,26 +184,26 @@ struct Issue104DeletionSafetyTests {
     }
     let unrelatedSiblings = (1_000..<1_010).map { id in
       makeIssue104Torrent(
-        id: id,
+        id: TorrentID("sib-\(id)"),
         name: "Unrelated.\(id)",
         downloadDir: "/data/movies",
         totalSize: 123_456
       )
     }
     let sameSizeSibling = makeIssue104Torrent(
-      id: 2_001,
+      id: TorrentID("sib-2001"),
       name: "SameSize.SameDir",
       downloadDir: "/data/movies",
       totalSize: 5_000_000
     )
     let nestedDirSibling = makeIssue104Torrent(
-      id: 2_002,
+      id: TorrentID("sib-2002"),
       name: "Nested.Dir",
       downloadDir: "/data/movies/4k",
       totalSize: 999_999
     )
     let rootNestedSibling = makeIssue104Torrent(
-      id: 2_003,
+      id: TorrentID("sib-2003"),
       name: "feature.mkv",
       downloadDir: "/data/movies/Target.1",
       totalSize: 5_000_000
@@ -226,7 +229,13 @@ struct Issue104DeletionSafetyTests {
       maxSiblings: 3
     )
     #expect(cappedSelection.targetIDs.count == 205)
-    #expect(cappedSelection.siblingIDs == [2_003, 2_002, 2_001])
+    #expect(
+      cappedSelection.siblingIDs == [
+        TorrentID("sib-2003"),
+        TorrentID("sib-2002"),
+        TorrentID("sib-2001"),
+      ]
+    )
     #expect(cappedSelection.totalCompatibleSiblings == 13)
     #expect(cappedSelection.truncatedSiblings)
   }
@@ -234,25 +243,25 @@ struct Issue104DeletionSafetyTests {
   @Test("Bidirectional unloaded payloadRoots prefix detection avoids false positives")
   func bidirectionalRootPrefixDetection() {
     let parentRelease = makeIssue104Torrent(
-      id: 1,
+      id: TorrentID("h1"),
       name: "Movie.Release",
       downloadDir: "/data",
       hashString: "h1"
     )
     let childRelease = makeIssue104Torrent(
-      id: 2,
+      id: TorrentID("h2"),
       name: "feature.mkv",
       downloadDir: "/data/Movie.Release",
       hashString: "h2"
     )
     let similarPrefix = makeIssue104Torrent(
-      id: 3,
+      id: TorrentID("h3"),
       name: "Movie.Release2",
       downloadDir: "/data",
       hashString: "h3"
     )
     let similarSubdir = makeIssue104Torrent(
-      id: 4,
+      id: TorrentID("h4"),
       name: "other.mkv",
       downloadDir: "/data/Movie.Release2",
       hashString: "h4"
@@ -262,24 +271,24 @@ struct Issue104DeletionSafetyTests {
       targets: [parentRelease],
       allTorrents: [parentRelease, childRelease, similarPrefix, similarSubdir]
     )
-    #expect(reportFromParent.collisions.map(\.id) == [2])
+    #expect(reportFromParent.collisions.map(\.id) == [TorrentID("h2")])
 
     let reportFromChild = PayloadCollisionDetector.detectCollisions(
       targets: [childRelease],
       allTorrents: [parentRelease, childRelease, similarPrefix, similarSubdir]
     )
-    #expect(reportFromChild.collisions.map(\.id) == [1])
+    #expect(reportFromChild.collisions.map(\.id) == [TorrentID("h1")])
 
     // Loaded non-overlapping files inside the same parent directory must not collide.
     let loadedA = makeIssue104Torrent(
-      id: 10,
+      id: TorrentID("la"),
       name: "Movie",
       downloadDir: "/data",
       hashString: "la",
       files: [TorrentFile(name: "Movie/a.mkv", length: 100, bytesCompleted: 100)]
     )
     let loadedB = makeIssue104Torrent(
-      id: 11,
+      id: TorrentID("lb"),
       name: "Movie",
       downloadDir: "/data",
       hashString: "lb",
@@ -293,14 +302,14 @@ struct Issue104DeletionSafetyTests {
     #expect(loadedReport.affectedSiblingCount == 1)
 
     let loadedDisjointA = makeIssue104Torrent(
-      id: 12,
+      id: TorrentID("da"),
       name: "PackA",
       downloadDir: "/data",
       hashString: "da",
       files: [TorrentFile(name: "PackA/a.mkv", length: 100, bytesCompleted: 100)]
     )
     let loadedDisjointB = makeIssue104Torrent(
-      id: 13,
+      id: TorrentID("db"),
       name: "PackB",
       downloadDir: "/data",
       hashString: "db",
@@ -356,7 +365,11 @@ struct Issue104DeletionSafetyTests {
       userDefaults: defaults,
       autoStartPolling: false
     )
-    let target = makeIssue104Torrent(id: 1, name: "Target", downloadDir: "/data")
+    let target = makeIssue104Torrent(
+      id: TorrentID("t1"),
+      name: "Target",
+      downloadDir: "/data"
+    )
     let disconnectedResult = await disconnectedState.fetchCandidateFilesForCollisionCheck(
       targets: [target]
     )
@@ -366,7 +379,7 @@ struct Issue104DeletionSafetyTests {
 
     // 2. No candidates -> .skippedNoCandidates (not fail-closed)
     let loadedTarget = makeIssue104Torrent(
-      id: 99,
+      id: TorrentID("t99"),
       name: "Loaded",
       downloadDir: "/data",
       files: [TorrentFile(name: "Loaded/f.mkv", length: 10, bytesCompleted: 10)]
@@ -460,13 +473,13 @@ struct Issue104DeletionSafetyTests {
 
     let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
     let torrentA = makeIssue104Torrent(
-      id: 1,
+      id: TorrentID("t1"),
       name: "a.mkv",
       downloadDir: root.path,
       files: [TorrentFile(name: "a.mkv", length: 7, bytesCompleted: 7)]
     )
     let torrentB = makeIssue104Torrent(
-      id: 2,
+      id: TorrentID("t2"),
       name: "b.mkv",
       downloadDir: root.path,
       files: [TorrentFile(name: "b.mkv", length: 7, bytesCompleted: 7)]
@@ -498,13 +511,13 @@ struct Issue104DeletionSafetyTests {
 
     // Two torrents pointing to the SAME canonical path + 1 external link (st_nlink == 2 > 1 path)
     let samePathTorrent1 = makeIssue104Torrent(
-      id: 3,
+      id: TorrentID("t3"),
       name: "b.mkv",
       downloadDir: root.path,
       files: [TorrentFile(name: "b.mkv", length: 7, bytesCompleted: 7)]
     )
     let samePathTorrent2 = makeIssue104Torrent(
-      id: 4,
+      id: TorrentID("t4"),
       name: "b.mkv",
       downloadDir: root.path,
       files: [TorrentFile(name: "b.mkv", length: 7, bytesCompleted: 7)]
@@ -542,7 +555,7 @@ struct Issue104DeletionSafetyTests {
 
     let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
     let missingHeavy = makeIssue104Torrent(
-      id: 1,
+      id: TorrentID("t1"),
       name: "missing",
       downloadDir: root.path,
       files: files
@@ -569,7 +582,11 @@ struct Issue104DeletionSafetyTests {
     try Data("top".utf8).write(to: root.appendingPathComponent("Pack/top.mkv"))
     try Data("deep".utf8).write(to: deepDir.appendingPathComponent("deep.mkv"))
 
-    let unlistedTorrent = makeIssue104Torrent(id: 2, name: "Pack", downloadDir: root.path)
+    let unlistedTorrent = makeIssue104Torrent(
+      id: TorrentID("t2"),
+      name: "Pack",
+      downloadDir: root.path
+    )
     let depthSummary = await HardlinkDetector.inspectTorrent(
       unlistedTorrent,
       profile: profile,
@@ -756,7 +773,7 @@ struct Issue104DeletionSafetyTests {
   @Test("PayloadCollisionDetector.payloadGroups groups exact loaded file path == unloaded root")
   func payloadGroupsExactFilePathToUnloadedRootMatch() {
     let loadedMultiFile = makeIssue104Torrent(
-      id: 1,
+      id: TorrentID("h-loaded"),
       name: "SeasonPack",
       downloadDir: "/data",
       hashString: "h-loaded",
@@ -766,13 +783,13 @@ struct Issue104DeletionSafetyTests {
       ]
     )
     let unloadedSingleFile = makeIssue104Torrent(
-      id: 2,
+      id: TorrentID("h-unloaded"),
       name: "ep1.mkv",
       downloadDir: "/data/SeasonPack",
       hashString: "h-unloaded"
     )
     let unrelated = makeIssue104Torrent(
-      id: 3,
+      id: TorrentID("h-other"),
       name: "Other.mkv",
       downloadDir: "/data",
       hashString: "h-other"
@@ -781,8 +798,8 @@ struct Issue104DeletionSafetyTests {
     let groups = PayloadCollisionDetector.payloadGroups(
       for: [loadedMultiFile, unloadedSingleFile, unrelated]
     )
-    #expect(groups[1] == groups[2])
-    #expect(groups[1] != groups[3])
+    #expect(groups[TorrentID("h-loaded")] == groups[TorrentID("h-unloaded")])
+    #expect(groups[TorrentID("h-loaded")] != groups[TorrentID("h-other")])
   }
 
   @Test("AppState.inspectHardlinks single and batch overloads honor precedence and intra-batch")
@@ -814,9 +831,13 @@ struct Issue104DeletionSafetyTests {
     )
 
     // Unlisted torrent whose name does not match alpha.mkv, so explicit files must take precedence
-    let torrentA = makeIssue104Torrent(id: 1, name: "MissingName", downloadDir: root.path)
+    let torrentA = makeIssue104Torrent(
+      id: TorrentID("t1"),
+      name: "MissingName",
+      downloadDir: root.path
+    )
     let torrentB = makeIssue104Torrent(
-      id: 2,
+      id: TorrentID("t2"),
       name: "beta.mkv",
       downloadDir: root.path,
       files: [TorrentFile(name: "beta.mkv", length: 5, bytesCompleted: 5)]
@@ -837,7 +858,9 @@ struct Issue104DeletionSafetyTests {
     // Batch overload with intra-batch pair only -> 0 external hardlinks
     let batchIntraOnly = await state.inspectHardlinks(
       for: [torrentA, torrentB],
-      filesByTorrentID: [1: [TorrentFile(name: "alpha.mkv", length: 5, bytesCompleted: 5)]]
+      filesByTorrentID: [
+        TorrentID("t1"): [TorrentFile(name: "alpha.mkv", length: 5, bytesCompleted: 5)]
+      ]
     )
     #expect(batchIntraOnly.hasAnyInspected)
     #expect(!batchIntraOnly.hasHardlinks)
@@ -846,7 +869,9 @@ struct Issue104DeletionSafetyTests {
     #expect(Darwin.link(fileA.path, fileExt.path) == 0)
     let batchWithExternal = await state.inspectHardlinks(
       for: [torrentA, torrentB],
-      filesByTorrentID: [1: [TorrentFile(name: "alpha.mkv", length: 5, bytesCompleted: 5)]]
+      filesByTorrentID: [
+        TorrentID("t1"): [TorrentFile(name: "alpha.mkv", length: 5, bytesCompleted: 5)]
+      ]
     )
     #expect(batchWithExternal.hasHardlinks)
     #expect(batchWithExternal.maxLinkCount == 3)

@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -343,7 +344,12 @@ struct InspectorTreePieceMapAndTrackerTests {
     // Byte 1: 0x01 (0000_0001) -> piece 15 only
     let bytes16 = Data([0x80, 0x01]).base64EncodedString()
     let map16 = try #require(
-      TorrentPieceMap(torrentID: 1, piecesBase64: bytes16, pieceCount: 16, pieceSize: 1_048_576)
+      TorrentPieceMap(
+        torrentID: TorrentID("t1"),
+        piecesBase64: bytes16,
+        pieceCount: 16,
+        pieceSize: 1_048_576
+      )
     )
     #expect(map16.hasPiece(at: 0))
     #expect(!map16.hasPiece(at: 1))
@@ -358,7 +364,12 @@ struct InspectorTreePieceMapAndTrackerTests {
     // 0xA0 (1010_0000) -> pieces 0 and 2
     let bytes8 = Data([0xA0]).base64EncodedString()
     let map8 = try #require(
-      TorrentPieceMap(torrentID: 2, piecesBase64: bytes8, pieceCount: 8, pieceSize: 262_144)
+      TorrentPieceMap(
+        torrentID: TorrentID("t2"),
+        piecesBase64: bytes8,
+        pieceCount: 8,
+        pieceSize: 262_144
+      )
     )
     #expect(map8.hasPiece(at: 0))
     #expect(!map8.hasPiece(at: 1))
@@ -368,7 +379,7 @@ struct InspectorTreePieceMapAndTrackerTests {
     // Non-multiple-of-8: pieceCount == 10 with [0xFF, 0xFF] must mask trailing 6 bits
     let allOnesTwoBytes = Data([0xFF, 0xFF]).base64EncodedString()
     let map10 = try #require(
-      TorrentPieceMap(torrentID: 3, piecesBase64: allOnesTwoBytes, pieceCount: 10)
+      TorrentPieceMap(torrentID: TorrentID("t3"), piecesBase64: allOnesTwoBytes, pieceCount: 10)
     )
     #expect(map10.completedCount == 10)
     #expect(map10.isComplete)
@@ -377,13 +388,15 @@ struct InspectorTreePieceMapAndTrackerTests {
 
   @Test("Piece map handles invalid base64, zero pieceCount, and truncated buffers safely")
   func testPieceMapInvalidAndTruncatedInputs() throws {
-    #expect(TorrentPieceMap(torrentID: 1, piecesBase64: "AQ==", pieceCount: 0) == nil)
-    #expect(TorrentPieceMap(torrentID: 1, piecesBase64: "", pieceCount: 8) == nil)
-    #expect(TorrentPieceMap(torrentID: 1, piecesBase64: "not-valid-base64!", pieceCount: 8) == nil)
+    let tid1 = TorrentID("t1")
+    #expect(TorrentPieceMap(torrentID: tid1, piecesBase64: "AQ==", pieceCount: 0) == nil)
+    #expect(TorrentPieceMap(torrentID: tid1, piecesBase64: "", pieceCount: 8) == nil)
+    #expect(
+      TorrentPieceMap(torrentID: tid1, piecesBase64: "not-valid-base64!", pieceCount: 8) == nil)
 
     // Truncated: 16 pieces expected (2 bytes) but only 1 byte delivered -> rejected
     let truncated = TorrentPieceMap(
-      torrentID: 1,
+      torrentID: tid1,
       piecesBase64: Data([0x80]).base64EncodedString(),
       pieceCount: 16
     )
@@ -394,7 +407,7 @@ struct InspectorTreePieceMapAndTrackerTests {
   func testPieceMapCompletionBuckets() throws {
     let smallData = Data([0xA0]).base64EncodedString()
     let smallMap = try #require(
-      TorrentPieceMap(torrentID: 1, piecesBase64: smallData, pieceCount: 4)
+      TorrentPieceMap(torrentID: TorrentID("t1"), piecesBase64: smallData, pieceCount: 4)
     )
     #expect(smallMap.completionBuckets(bucketCount: 64) == [1.0, 0.0, 1.0, 0.0])
     #expect(smallMap.completionBuckets(bucketCount: 0).isEmpty)
@@ -404,7 +417,7 @@ struct InspectorTreePieceMapAndTrackerTests {
     largeBytes.append(contentsOf: [UInt8](repeating: 0x00, count: 625))
     let largeMap = try #require(
       TorrentPieceMap(
-        torrentID: 9,
+        torrentID: TorrentID("t9"),
         piecesBase64: Data(largeBytes).base64EncodedString(),
         pieceCount: 10_000
       )
@@ -516,8 +529,9 @@ struct InspectorTreePieceMapAndTrackerTests {
     #expect(!bulkCall.fields.contains("pieceCount"))
     #expect(!bulkCall.fields.contains("pieceSize"))
 
+    let id1 = TorrentID.fallback(transmissionID: 1)
     let detailed = try await client.getTorrents(
-      ids: [1], includeFiles: true, includePeers: true, includePieces: true)
+      ids: [id1], includeFiles: true, includePeers: true, includePieces: true)
     let pieceCall = try #require(transport.calls.last)
     #expect(pieceCall.fields.contains("files"))
     #expect(pieceCall.fields.contains("fileStats"))
@@ -530,38 +544,38 @@ struct InspectorTreePieceMapAndTrackerTests {
     #expect(decodedPieceMap.pieceSize == 1_048_576)
 
     // Priority mutations send exact JSON keys and deduplicated sorted indices
-    try await client.setFilesPriority(torrentID: 1, fileIndices: [3, 1, 3], priority: .high)
+    try await client.setFilesPriority(torrentID: id1, fileIndices: [3, 1, 3], priority: .high)
     let highCall = try #require(transport.calls.last)
     #expect(highCall.priorityHigh == [1, 3])
     #expect(highCall.priorityNormal == nil)
     #expect(highCall.priorityLow == nil)
 
-    try await client.setFilesPriority(torrentID: 1, fileIndices: [2], priority: .normal)
+    try await client.setFilesPriority(torrentID: id1, fileIndices: [2], priority: .normal)
     let normalCall = try #require(transport.calls.last)
     #expect(normalCall.priorityNormal == [2])
 
-    try await client.setFilesPriority(torrentID: 1, fileIndices: [0, 4], priority: .low)
+    try await client.setFilesPriority(torrentID: id1, fileIndices: [0, 4], priority: .low)
     let lowCall = try #require(transport.calls.last)
     #expect(lowCall.priorityLow == [0, 4])
 
     // Multi-index folder wanted update
-    try await client.setFilesWanted(torrentID: 1, fileIndices: [5, 2, 5], wanted: false)
+    try await client.setFilesWanted(torrentID: id1, fileIndices: [5, 2, 5], wanted: false)
     let wantedCall = try #require(transport.calls.last)
     #expect(wantedCall.filesUnwanted == [2, 5])
     #expect(wantedCall.filesWanted == nil)
 
     // Reject empty or negative indices
     await #expect(throws: TransmissionRPCError.self) {
-      try await client.setFilesWanted(torrentID: 1, fileIndices: [], wanted: true)
+      try await client.setFilesWanted(torrentID: id1, fileIndices: [], wanted: true)
     }
     await #expect(throws: TransmissionRPCError.self) {
-      try await client.setFilesWanted(torrentID: 1, fileIndices: [-1], wanted: true)
+      try await client.setFilesWanted(torrentID: id1, fileIndices: [-1], wanted: true)
     }
     await #expect(throws: TransmissionRPCError.self) {
-      try await client.setFilesPriority(torrentID: 1, fileIndices: [], priority: .high)
+      try await client.setFilesPriority(torrentID: id1, fileIndices: [], priority: .high)
     }
     await #expect(throws: TransmissionRPCError.self) {
-      try await client.setFilesPriority(torrentID: 1, fileIndices: [-2], priority: .low)
+      try await client.setFilesPriority(torrentID: id1, fileIndices: [-2], priority: .low)
     }
   }
 
@@ -691,9 +705,11 @@ struct InspectorTreePieceMapAndTrackerTests {
     #expect(state.selectedTorrentPieceMap == nil)
 
     // Select torrent 1 and refresh inspector details
-    state.selectedTorrentID = 1
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
+    state.selectedTorrentID = id1
     await state.refreshSelectedTorrentInspectorDetails()
-    #expect(state.selectedTorrentPieceMap?.torrentID == 1)
+    #expect(state.selectedTorrentPieceMap?.torrentID == id1)
     #expect(state.selectedTorrentPieceMap?.isComplete == true)
     #expect(state.isLoadingSelectedTorrentPieceMap == false)
 
@@ -707,37 +723,37 @@ struct InspectorTreePieceMapAndTrackerTests {
     #expect(!torrent1DetailCalls[1].fields.contains("pieces"))
 
     // Test stale response guard: start gated fetch for torrent 2, then switch back to 1 mid-flight
-    state.selectedTorrentID = 2
+    state.selectedTorrentID = id2
     #expect(state.selectedTorrentPieceMap == nil)
     let staleTask = Task {
       await state.refreshSelectedTorrentInspectorDetails()
     }
     await gate.waitForArrival(targetCount: 1)
-    state.selectedTorrentID = 1
+    state.selectedTorrentID = id1
     await gate.releaseAll()
     await staleTask.value
     #expect(state.selectedTorrentPieceMap == nil)
 
     // Profile switch clears selectedTorrentPieceMap
     await state.refreshSelectedTorrentInspectorDetails()
-    #expect(state.selectedTorrentPieceMap?.torrentID == 1)
+    #expect(state.selectedTorrentPieceMap?.torrentID == id1)
     state.selectProfile(secondProfile.id)
     #expect(state.selectedTorrentPieceMap == nil)
     #expect(state.isLoadingSelectedTorrentPieceMap == false)
 
     // AppState file wanted & priority actions (and empty short-circuit)
     let callCountBeforeEmpty = transport.calls.count
-    await state.setFilesWanted(torrentID: 1, fileIndices: [], wanted: true)
-    await state.setFilesPriority(torrentID: 1, fileIndices: [-1], priority: .high)
+    await state.setFilesWanted(torrentID: id1, fileIndices: [], wanted: true)
+    await state.setFilesPriority(torrentID: id1, fileIndices: [-1], priority: .high)
     #expect(transport.calls.count == callCountBeforeEmpty)
 
-    await state.setFilesWanted(torrentID: 1, fileIndices: [0], wanted: false)
+    await state.setFilesWanted(torrentID: id1, fileIndices: [0], wanted: false)
     let wantedMutation = transport.calls.first(where: {
       $0.method == "torrent-set" && $0.filesUnwanted == [0]
     })
     #expect(wantedMutation != nil)
 
-    await state.setFilesPriority(torrentID: 1, fileIndices: [0], priority: .high)
+    await state.setFilesPriority(torrentID: id1, fileIndices: [0], priority: .high)
     let priorityMutation = transport.calls.first(where: {
       $0.method == "torrent-set" && $0.priorityHigh == [0]
     })

@@ -1,9 +1,10 @@
+import PurePTCore
 import SwiftUI
 
 enum TrackerEditorRequest: Identifiable, Equatable, Sendable {
-  case add(torrentID: Int, torrentIdentityKey: String)
+  case add(torrentID: TorrentID, torrentIdentityKey: String)
   case edit(
-    torrentID: Int,
+    torrentID: TorrentID,
     torrentIdentityKey: String,
     trackerID: Int,
     expectedAnnounce: String
@@ -18,7 +19,7 @@ enum TrackerEditorRequest: Identifiable, Equatable, Sendable {
     }
   }
 
-  var torrentID: Int {
+  var torrentID: TorrentID {
     switch self {
     case .add(let torrentID, _), .edit(let torrentID, _, _, _):
       return torrentID

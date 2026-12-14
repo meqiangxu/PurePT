@@ -1,4 +1,5 @@
 import AppKit
+import PurePTCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -43,7 +44,7 @@ enum AddTorrentPTSafePolicy: Sendable {
 
 enum AddTorrentSheetPolicy {
   static func resolveCrossSeedCandidate(
-    selectedTorrentID: Int?,
+    selectedTorrentID: TorrentID?,
     candidates: [CrossSeedCandidate]
   ) -> CrossSeedCandidate? {
     if let selectedTorrentID,
@@ -134,7 +135,7 @@ struct AddTorrentSheet: View {
   @State private var errorMessage: String?
   @State private var freeSpaceState: FreeSpaceProbeState = .idle
   @State private var hasCompletedInitialSpaceProbe: Bool = false
-  @State private var selectedCrossSeedCandidateID: Int?
+  @State private var selectedCrossSeedCandidateID: TorrentID?
   @State private var cachedCrossSeedCandidates: [CrossSeedCandidate] = []
 
   private func rebuildCrossSeedCandidatesCache() {

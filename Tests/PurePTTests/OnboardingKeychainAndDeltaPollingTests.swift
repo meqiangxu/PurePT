@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -661,8 +662,10 @@ struct OnboardingKeychainAndDeltaPollingTests {
     let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
     let delta = try await client.getRecentlyActiveTorrents()
     #expect(delta.torrents.count == 1)
-    #expect(delta.torrents[0].id == 101)
-    #expect(delta.removedIDs == [55, 88])
+    #expect(delta.torrents[0].id == TorrentID("hash101"))
+    #expect(
+      delta.removedIDs == [.fallback(transmissionID: 55), .fallback(transmissionID: 88)]
+    )
 
     let recorded = try #require(transport.recordedCalls.last)
     #expect(recorded.idsKind == "recently-active")
@@ -694,13 +697,13 @@ struct OnboardingKeychainAndDeltaPollingTests {
     let merged = TorrentDeltaMerger.merge(
       current: [t1, t2],
       updated: [t1Updated, t3New],
-      removedIDs: [2, 999]
+      removedIDs: [TorrentID("hash2"), .fallback(transmissionID: 999)]
     )
-    #expect(merged.map(\.id) == [1, 3])
+    #expect(merged.map(\.id) == [TorrentID("hash1"), TorrentID("hash3")])
     #expect(merged[0].name == "One-Updated")
 
     let preserved = TorrentDeltaMerger.merge(current: merged, updated: [], removedIDs: [])
-    #expect(preserved.map(\.id) == [1, 3])
+    #expect(preserved.map(\.id) == [TorrentID("hash1"), TorrentID("hash3")])
   }
 
   @Test("AppState delta polling sequence, periodic full resync, and on-demand inspector files")
@@ -723,7 +726,7 @@ struct OnboardingKeychainAndDeltaPollingTests {
 
     // Tick 1: initial full sync (no files/fileStats/peers)
     await state.refresh(forceSessionFetch: true)
-    #expect(state.torrents.map(\.id) == [1, 2])
+    #expect(state.torrents.map(\.id) == [TorrentID("hash1"), TorrentID("hash2")])
     let tick1Call = transport.recordedCalls.last { $0.method == "torrent-get" }
     #expect(tick1Call?.idsKind == "all")
     #expect(tick1Call?.fields.contains("files") == false)
@@ -735,7 +738,7 @@ struct OnboardingKeychainAndDeltaPollingTests {
       #"{"result":"success","arguments":{"torrents":[\#(t1Updated)],"removed":[2]}}"#
     )
     await state.refresh(forceSessionFetch: false)
-    #expect(state.torrents.map(\.id) == [1])
+    #expect(state.torrents.map(\.id) == [TorrentID("hash1")])
     #expect(state.torrents.first?.name == "First.Updated")
     let tick2Call = transport.recordedCalls.last { $0.method == "torrent-get" }
     #expect(tick2Call?.idsKind == "recently-active")
@@ -745,7 +748,7 @@ struct OnboardingKeychainAndDeltaPollingTests {
     transport.setTorrentGetResponseJSON(
       #"{"result":"success","arguments":{"torrents":[\#(t1WithFiles)]}}"#
     )
-    state.selectedTorrentID = 1
+    state.selectedTorrentID = TorrentID("hash1")
     state.isInspectorPresented = true
     await state.refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false)
     #expect(state.selectedTorrent?.files.count == 1)
@@ -793,7 +796,7 @@ struct OnboardingKeychainAndDeltaPollingTests {
       autoStartPolling: false
     )
     await state.refresh(forceSessionFetch: true)
-    state.selectedTorrentID = 1
+    state.selectedTorrentID = TorrentID("hash1")
 
     // Opening then immediately closing the inspector cancels the queued background task.
     transport.resetCalls()

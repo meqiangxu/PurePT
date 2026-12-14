@@ -1,13 +1,6 @@
 import AppIntents
 import Foundation
-
-/// Shared `UserDefaults` persistence keys accessed by both `AppState` and headless Shortcuts.
-enum AppPersistenceKeys: Sendable {
-  static let profiles = "PurePT.serverProfiles"
-  static let selectedProfileID = "PurePT.selectedProfileID"
-  static let ptSafeModeEnabled = "PurePT.ptSafeModeEnabled"
-  static let hitAndRunPolicy = "PurePT.hitAndRunPolicy"
-}
+import PurePTCore
 
 /// Errors surfaced by PurePT App Intents, with passkeys and credentials strictly redacted.
 enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, LocalizedError, Equatable,
@@ -17,6 +10,8 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
   case profileNotFound(String)
   case ambiguousProfileName(name: String, matches: [String])
   case credentialLoadFailed(profileName: String, detail: String)
+  case credentialSaveFailed(profileName: String, detail: String)
+  case persistenceFailed(String)
   case rpcFailed(profileName: String, detail: String)
   case ptSafeModeBlocked(profileName: String, unsafeProtocols: [String])
   case invalidTurtleModeLimits
@@ -62,6 +57,17 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
         profileName,
         redacted
       )
+    case .credentialSaveFailed(let profileName, let detail):
+      let redacted = SensitiveTextRedactor.redactSensitiveText(detail)
+      return L10n.format(
+        "Could not save Keychain credentials for %@: %@",
+        locale: locale,
+        profileName,
+        redacted
+      )
+    case .persistenceFailed(let detail):
+      let redacted = SensitiveTextRedactor.redactSensitiveText(detail)
+      return L10n.format("Could not update stored settings: %@", locale: locale, redacted)
     case .rpcFailed(let profileName, let detail):
       let redacted = SensitiveTextRedactor.redactSensitiveText(detail)
       return L10n.format(
@@ -110,162 +116,71 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
   }
 }
 
-/// Thread-safe `Sendable` wrapper for `UserDefaults` (documented thread-safe by Apple).
-final class UserDefaultsBox: @unchecked Sendable {
-  let defaults: UserDefaults
-
-  init(_ defaults: UserDefaults) {
-    self.defaults = defaults
-  }
-}
-
-/// Reads and updates persisted server profiles, active selection, and H&R policy without GUI state.
+/// Reads and updates persisted server profiles, active selection, and H&R policy via `PurePTStore`.
 struct PurePTIntentProfileStore: Sendable {
-  private let defaultsBox: UserDefaultsBox
-  private let credentialStore: any CredentialStoring
+  private let store: PurePTStore
 
   init(
     userDefaults: UserDefaults = .standard,
     credentialStore: any CredentialStoring = KeychainCredentialStore()
   ) {
-    self.defaultsBox = UserDefaultsBox(userDefaults)
-    self.credentialStore = credentialStore
+    self.store = PurePTStore(userDefaults: userDefaults, credentialStore: credentialStore)
   }
 
   func loadStoredProfiles() -> [ServerProfile] {
-    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.profiles),
-      let decoded = try? JSONDecoder().decode([ServerProfile].self, from: data),
-      !decoded.isEmpty
-    else {
-      return [.defaultLocal]
-    }
-    return decoded
+    store.loadStoredProfiles()
   }
 
   func activeProfileID(in profiles: [ServerProfile]) -> UUID {
-    let savedID =
-      defaultsBox.defaults.string(forKey: AppPersistenceKeys.selectedProfileID)
-      .flatMap(UUID.init(uuidString:))
-    if let savedID, profiles.contains(where: { $0.id == savedID }) {
-      return savedID
-    }
-    return profiles.first?.id ?? ServerProfile.defaultLocal.id
+    store.activeProfileID(in: profiles)
   }
 
   func resolveActiveProfile() throws -> ServerProfile {
-    let profiles = loadStoredProfiles()
-    guard !profiles.isEmpty else {
-      throw PurePTIntentError.noServerProfiles
+    do {
+      return try store.resolveActiveProfile()
+    } catch {
+      throw mapStoreError(error)
     }
-    let activeID = activeProfileID(in: profiles)
-    let profile = profiles.first(where: { $0.id == activeID }) ?? profiles[0]
-    return try loadingCredentialIfNeeded(for: profile)
   }
 
   func resolveProfile(id: UUID) throws -> ServerProfile {
-    let profiles = loadStoredProfiles()
-    guard !profiles.isEmpty else {
-      throw PurePTIntentError.noServerProfiles
+    do {
+      return try store.resolveProfile(id: id)
+    } catch {
+      throw mapStoreError(error)
     }
-    guard let matched = profiles.first(where: { $0.id == id }) else {
-      throw PurePTIntentError.profileNotFound(id.uuidString)
-    }
-    return try loadingCredentialIfNeeded(for: matched)
   }
 
   func hasStoredProfile(id: UUID) -> Bool {
-    loadStoredProfiles().contains { $0.id == id }
+    store.hasStoredProfile(id: id)
   }
 
   func isPTSafeModeEnabled() -> Bool {
-    defaultsBox.defaults.object(forKey: AppPersistenceKeys.ptSafeModeEnabled) as? Bool ?? true
+    store.isPTSafeModeEnabled()
   }
 
   func persistedLanguageMode() -> AppLanguageMode {
-    AppLanguageMode.loadPersisted(from: defaultsBox.defaults)
-  }
-
-  private func loadingCredentialIfNeeded(for profile: ServerProfile) throws -> ServerProfile {
-    var resolved = profile
-    if resolved.password.isEmpty {
-      do {
-        if let storedPassword = try credentialStore.loadPassword(for: resolved.id) {
-          resolved.password = storedPassword
-        }
-      } catch {
-        throw PurePTIntentError.sanitizedCredentialFailure(
-          profileName: resolved.name,
-          error: error
-        )
-      }
-    }
-    return resolved
+    store.loadLanguageMode()
   }
 
   func selectProfile(id: UUID, fallbackName: String? = nil) throws -> ServerProfile {
-    let profiles = loadStoredProfiles()
-    guard !profiles.isEmpty else {
-      throw PurePTIntentError.noServerProfiles
+    do {
+      return try store.selectProfile(id: id, fallbackName: fallbackName)
+    } catch {
+      throw mapStoreError(error, profileNameFallback: fallbackName ?? id.uuidString)
     }
-    guard let matched = profiles.first(where: { $0.id == id }) else {
-      throw PurePTIntentError.profileNotFound(fallbackName ?? id.uuidString)
-    }
-    defaultsBox.defaults.set(matched.id.uuidString, forKey: AppPersistenceKeys.selectedProfileID)
-    return matched
   }
 
   func selectProfile(named rawName: String) throws -> ServerProfile {
-    let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else {
-      throw PurePTIntentError.profileNotFound(rawName)
+    do {
+      return try store.selectProfile(named: rawName)
+    } catch {
+      throw mapStoreError(error, profileNameFallback: rawName)
     }
-    let profiles = loadStoredProfiles()
-    guard !profiles.isEmpty else {
-      throw PurePTIntentError.noServerProfiles
-    }
-
-    let exactMatches = profiles.filter {
-      $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        .caseInsensitiveCompare(trimmed) == .orderedSame
-    }
-    if exactMatches.count == 1 {
-      let matched = exactMatches[0]
-      defaultsBox.defaults.set(matched.id.uuidString, forKey: AppPersistenceKeys.selectedProfileID)
-      return matched
-    }
-    if exactMatches.count > 1 {
-      throw PurePTIntentError.ambiguousProfileName(
-        name: trimmed,
-        matches: exactMatches.map(\.name)
-      )
-    }
-
-    let substringMatches = profiles.filter {
-      $0.name.localizedCaseInsensitiveContains(trimmed)
-        || $0.displayAddress.localizedCaseInsensitiveContains(trimmed)
-    }
-    if substringMatches.count == 1 {
-      let matched = substringMatches[0]
-      defaultsBox.defaults.set(matched.id.uuidString, forKey: AppPersistenceKeys.selectedProfileID)
-      return matched
-    }
-    if substringMatches.count > 1 {
-      throw PurePTIntentError.ambiguousProfileName(
-        name: trimmed,
-        matches: substringMatches.map(\.name)
-      )
-    }
-
-    throw PurePTIntentError.profileNotFound(trimmed)
   }
 
   func loadHitAndRunPolicy() -> HitAndRunPolicy {
-    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.hitAndRunPolicy),
-      let decoded = try? JSONDecoder().decode(HitAndRunPolicy.self, from: data)
-    else {
-      return HitAndRunPolicy()
-    }
-    return decoded
+    store.loadHitAndRunPolicy()
   }
 
   func allServerProfileEntities() -> [ServerProfileEntity] {
@@ -285,32 +200,9 @@ struct PurePTIntentProfileStore: Sendable {
   }
 
   func serverProfileEntities(matching query: String) -> [ServerProfileEntity] {
-    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let profiles = loadStoredProfiles()
     let activeID = activeProfileID(in: profiles)
-    guard !trimmed.isEmpty else {
-      return profiles.map { makeEntity(from: $0, activeProfileID: activeID) }
-    }
-
-    let loweredQuery = trimmed.lowercased()
-    var exactMatches: [ServerProfile] = []
-    var prefixMatches: [ServerProfile] = []
-    var substringMatches: [ServerProfile] = []
-
-    for profile in profiles {
-      let normalizedName = profile.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      if normalizedName == loweredQuery {
-        exactMatches.append(profile)
-      } else if normalizedName.hasPrefix(loweredQuery) {
-        prefixMatches.append(profile)
-      } else if profile.name.localizedCaseInsensitiveContains(trimmed)
-        || profile.displayAddress.localizedCaseInsensitiveContains(trimmed)
-      {
-        substringMatches.append(profile)
-      }
-    }
-
-    return (exactMatches + prefixMatches + substringMatches).map {
+    return store.matchingProfiles(query: query).map {
       makeEntity(from: $0, activeProfileID: activeID)
     }
   }
@@ -322,6 +214,32 @@ struct PurePTIntentProfileStore: Sendable {
       address: profile.displayAddress,
       isLocal: profile.isLocal,
       isActive: profile.id == activeProfileID
+    )
+  }
+
+  private func mapStoreError(
+    _ error: Error,
+    profileNameFallback: String = ""
+  ) -> PurePTIntentError {
+    if let storeError = error as? PurePTStoreError {
+      switch storeError {
+      case .noServerProfiles:
+        return .noServerProfiles
+      case .profileNotFound(let query):
+        return .profileNotFound(query)
+      case .ambiguousProfileName(let name, let matches):
+        return .ambiguousProfileName(name: name, matches: matches)
+      case .credentialLoadFailed(let profileName, let detail):
+        return .credentialLoadFailed(profileName: profileName, detail: detail)
+      case .credentialSaveFailed(let profileName, let detail):
+        return .credentialSaveFailed(profileName: profileName, detail: detail)
+      case .decodingFailed(let detail), .encodingFailed(let detail):
+        return .persistenceFailed(detail)
+      }
+    }
+    return PurePTIntentError.sanitizedCredentialFailure(
+      profileName: profileNameFallback,
+      error: error
     )
   }
 }

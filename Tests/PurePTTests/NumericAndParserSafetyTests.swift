@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -309,7 +310,8 @@ struct NumericAndParserSafetyTests {
 
     let overflowTorrents = [
       Torrent(
-        id: 1,
+        id: TorrentID("t1"),
+        transmissionID: 1,
         name: "OverflowA",
         status: .seed,
         percentDone: 1.0,
@@ -328,7 +330,8 @@ struct NumericAndParserSafetyTests {
         sizeWhenDone: maxMinusTen
       ),
       Torrent(
-        id: 2,
+        id: TorrentID("t2"),
+        transmissionID: 2,
         name: "OverflowB",
         status: .seed,
         percentDone: 1.0,
@@ -347,7 +350,8 @@ struct NumericAndParserSafetyTests {
         sizeWhenDone: 5_000
       ),
       Torrent(
-        id: 3,
+        id: TorrentID("t3"),
+        transmissionID: 3,
         name: "NegativeIgnored",
         status: .seed,
         percentDone: 1.0,
@@ -514,18 +518,31 @@ struct NumericAndParserSafetyTests {
       TorrentPieceMap.maxPieceCount + 1,
     ]
     for count in invalidCounts {
-      #expect(TorrentPieceMap(torrentID: 1, piecesBase64: "AA==", pieceCount: count) == nil)
+      #expect(
+        TorrentPieceMap(torrentID: TorrentID("t1"), piecesBase64: "AA==", pieceCount: count) == nil
+      )
     }
 
-    #expect(TorrentPieceMap(torrentID: 1, piecesBase64: "AA==", pieceCount: 16) == nil)
-    #expect(TorrentPieceMap(torrentID: 1, piecesBase64: "AA==", pieceCount: 1_000_000) == nil)
+    #expect(
+      TorrentPieceMap(torrentID: TorrentID("t1"), piecesBase64: "AA==", pieceCount: 16) == nil
+    )
+    #expect(
+      TorrentPieceMap(torrentID: TorrentID("t1"), piecesBase64: "AA==", pieceCount: 1_000_000)
+        == nil
+    )
 
     let hugeBase64 = String(repeating: "A", count: TorrentPieceMap.maxEncodedBase64Bytes + 4)
-    #expect(TorrentPieceMap(torrentID: 1, piecesBase64: hugeBase64, pieceCount: 8) == nil)
+    #expect(
+      TorrentPieceMap(torrentID: TorrentID("t1"), piecesBase64: hugeBase64, pieceCount: 8) == nil
+    )
 
     // Extreme bucketCount must not overflow bucket boundary arithmetic.
     let smallMap = try #require(
-      TorrentPieceMap(torrentID: 2, piecesBase64: Data([0xA5]).base64EncodedString(), pieceCount: 8)
+      TorrentPieceMap(
+        torrentID: TorrentID("t2"),
+        piecesBase64: Data([0xA5]).base64EncodedString(),
+        pieceCount: 8
+      )
     )
     #expect(smallMap.completionBuckets(bucketCount: Int.max).count == 8)
     #expect(smallMap.completionBuckets(bucketCount: 0).isEmpty)
@@ -537,7 +554,7 @@ struct NumericAndParserSafetyTests {
     let patternBytes = (0..<byteCount).map { UInt8(($0 * 73 + 19) & 0xFF) }
     let mixedMap = try #require(
       TorrentPieceMap(
-        torrentID: 3,
+        torrentID: TorrentID("t3"),
         piecesBase64: Data(patternBytes).base64EncodedString(),
         pieceCount: pieceCount
       )
@@ -599,7 +616,8 @@ struct NumericAndParserSafetyTests {
 
     // DockTilePresentation.build with NaN / Infinity percentDone and totalSize == 0.
     let nanTorrent = Torrent(
-      id: 77,
+      id: TorrentID("t77"),
+      transmissionID: 77,
       name: "NaN.iso",
       status: .download,
       percentDone: .nan,

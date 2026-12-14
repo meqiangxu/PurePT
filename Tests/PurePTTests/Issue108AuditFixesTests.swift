@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -190,7 +191,8 @@ struct Issue108AuditFixesTests {
     trackers: [TrackerStat] = []
   ) -> Torrent {
     Torrent(
-      id: id,
+      id: TorrentID("\(hash)-\(id)"),
+      transmissionID: id,
       name: name,
       status: .seed,
       percentDone: 1.0,
@@ -337,9 +339,10 @@ struct Issue108AuditFixesTests {
     let transport = Issue108MockTransport()
     let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
 
-    try await client.removeTorrents(ids: [1], deleteLocalData: true)
-    try await client.removeTorrents(ids: [2], deleteLocalData: false)
-    try await client.setLocation(ids: [3], location: "/downloads", move: true)
+    try await client.removeTorrents(ids: [.fallback(transmissionID: 1)], deleteLocalData: true)
+    try await client.removeTorrents(ids: [.fallback(transmissionID: 2)], deleteLocalData: false)
+    try await client.setLocation(
+      ids: [.fallback(transmissionID: 3)], location: "/downloads", move: true)
 
     let calls = transport.requests
     #expect(calls.count == 3)
@@ -365,7 +368,7 @@ struct Issue108AuditFixesTests {
     )
     let torrent = makeTorrent(id: 42, name: "Selected")
     state.torrents = [torrent]
-    state.selectSingleTorrent(42)
+    state.selectSingleTorrent(TorrentID("hash-42"))
 
     #expect(state.selectedTorrents.count == 1)
     #expect(state.moveDataTargetTorrents.isEmpty)
@@ -375,8 +378,10 @@ struct Issue108AuditFixesTests {
 
   @Test("AddTorrentSheetPolicy tracks cross-seed by torrentID and auto-updates default dir")
   func addTorrentSheetPolicyBehavior() {
+    let id101 = TorrentID("t101")
+    let id202 = TorrentID("t202")
     let candidate1 = CrossSeedCandidate(
-      torrentID: 101,
+      torrentID: id101,
       name: "Movie",
       totalSize: 1_024,
       downloadDir: "/downloads/a",
@@ -386,7 +391,7 @@ struct Issue108AuditFixesTests {
       isDifferentTracker: true
     )
     let candidate2 = CrossSeedCandidate(
-      torrentID: 202,
+      torrentID: id202,
       name: "Movie",
       totalSize: 1_024,
       downloadDir: "/downloads/b",
@@ -397,16 +402,16 @@ struct Issue108AuditFixesTests {
     )
 
     let resolvedReordered = AddTorrentSheetPolicy.resolveCrossSeedCandidate(
-      selectedTorrentID: 202,
+      selectedTorrentID: id202,
       candidates: [candidate2, candidate1]
     )
-    #expect(resolvedReordered?.torrentID == 202)
+    #expect(resolvedReordered?.torrentID == id202)
 
     let resolvedRemoved = AddTorrentSheetPolicy.resolveCrossSeedCandidate(
-      selectedTorrentID: 999,
+      selectedTorrentID: TorrentID("t999"),
       candidates: [candidate1, candidate2]
     )
-    #expect(resolvedRemoved?.torrentID == 101)
+    #expect(resolvedRemoved?.torrentID == id101)
 
     #expect(
       AddTorrentSheetPolicy.defaultDownloadDir(
@@ -662,23 +667,26 @@ struct Issue108AuditFixesTests {
       autoStartPolling: false,
       credentialStore: InMemoryCredentialStore()
     )
+    let id1 = TorrentID("hash-1")
+    let id2 = TorrentID("hash-2")
+    let id3 = TorrentID("hash-3")
     state.torrents = [
       makeTorrent(id: 1, name: "A"),
       makeTorrent(id: 2, name: "B"),
       makeTorrent(id: 3, name: "C"),
     ]
 
-    state.updateTableSelection([1])
-    #expect(state.selectionAnchorID == 1)
-    #expect(state.selectionFocusID == 1)
+    state.updateTableSelection([id1])
+    #expect(state.selectionAnchorID == id1)
+    #expect(state.selectionFocusID == id1)
 
-    state.updateTableSelection([1, 2, 3])
-    #expect(state.selectionAnchorID == 1)
-    #expect(state.selectionFocusID == 3)
+    state.updateTableSelection([id1, id2, id3])
+    #expect(state.selectionAnchorID == id1)
+    #expect(state.selectionFocusID == id3)
 
-    state.updateTableSelection([2])
-    #expect(state.selectionAnchorID == 2)
-    #expect(state.selectionFocusID == 2)
+    state.updateTableSelection([id2])
+    #expect(state.selectionAnchorID == id2)
+    #expect(state.selectionFocusID == id2)
 
     state.updateTableSelection([])
     #expect(state.selectionAnchorID == nil)

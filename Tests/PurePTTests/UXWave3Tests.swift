@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -164,9 +165,11 @@ struct UXWave3Tests {
     let (state, transport) = try Self.makeState(defaults: defaults, torrents: [t1, t2])
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
 
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
     state.sortOption = .downloadSpeed
     state.sortAscending = false
-    #expect(state.filteredTorrents.map(\.id) == [1, 2])
+    #expect(state.filteredTorrents.map(\.id) == [id1, id2])
     #expect(!state.isLiveSortOrderFrozen)
 
     // Hover freezes order
@@ -181,19 +184,19 @@ struct UXWave3Tests {
       ])
     )
     await state.refresh(forceFullSync: true)
-    #expect(state.filteredTorrents.map(\.id) == [1, 2])
-    #expect(state.filteredTorrents.first(where: { $0.id == 2 })?.rateDownload == 900)
+    #expect(state.filteredTorrents.map(\.id) == [id1, id2])
+    #expect(state.filteredTorrents.first(where: { $0.id == id2 })?.rateDownload == 900)
 
     // Open context menu keeps order frozen even when hover ends
     state.setTorrentContextMenuOpen(true)
     state.setTorrentListHovered(false)
     #expect(state.isLiveSortOrderFrozen)
-    #expect(state.filteredTorrents.map(\.id) == [1, 2])
+    #expect(state.filteredTorrents.map(\.id) == [id1, id2])
 
     // Closing context menu unfreezes and re-sorts immediately
     state.endCardContextMenu()
     #expect(!state.isLiveSortOrderFrozen)
-    #expect(state.filteredTorrents.map(\.id) == [2, 1])
+    #expect(state.filteredTorrents.map(\.id) == [id2, id1])
   }
 
   @Test(
@@ -212,10 +215,13 @@ struct UXWave3Tests {
     )
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
 
+    let id1 = TorrentID.fallback(transmissionID: 1)
+    let id2 = TorrentID.fallback(transmissionID: 2)
+    let id3 = TorrentID.fallback(transmissionID: 3)
     state.sortOption = .uploadSpeed
     state.sortAscending = false
     state.setTorrentListHovered(true)
-    #expect(state.filteredTorrents.map(\.id) == [1, 2])
+    #expect(state.filteredTorrents.map(\.id) == [id1, id2])
 
     // Remove id 1, add id 3 with highest speed -> id 3 appends after id 2 without jumping ahead
     transport.setTorrentsJSON(
@@ -225,13 +231,13 @@ struct UXWave3Tests {
       ])
     )
     await state.refresh(forceFullSync: true)
-    #expect(state.filteredTorrents.map(\.id) == [2, 3])
+    #expect(state.filteredTorrents.map(\.id) == [id2, id3])
 
     // Explicit sort direction flip re-sorts immediately even while hovered
     state.sortAscending = true
-    #expect(state.filteredTorrents.map(\.id) == [2, 3])
+    #expect(state.filteredTorrents.map(\.id) == [id2, id3])
     state.sortAscending = false
-    #expect(state.filteredTorrents.map(\.id) == [3, 2])
+    #expect(state.filteredTorrents.map(\.id) == [id3, id2])
 
     // Non-volatile columns do not freeze
     state.sortOption = .name
@@ -259,39 +265,42 @@ struct UXWave3Tests {
     )
     await state.refresh(forceSessionFetch: true, forceFullSync: true)
 
-    state.selectedTorrentIDs = [10, 20]
+    let id10 = TorrentID.fallback(transmissionID: 10)
+    let id20 = TorrentID.fallback(transmissionID: 20)
+    let id30 = TorrentID.fallback(transmissionID: 30)
+    state.selectedTorrentIDs = [id10, id20]
     #expect(state.selectedTorrentID == nil)
 
     // Search typo hides everything without wiping selectedTorrentIDs
     state.searchQuery = "zzz"
-    #expect(state.selectedTorrentIDs == [10, 20])
+    #expect(state.selectedTorrentIDs == [id10, id20])
     #expect(state.selectedTorrents.isEmpty)
     #expect(state.selectedTorrentID == nil)
     #expect(state.selectedTorrent == nil)
 
     // Narrowing to single visible item resolves selectedTorrentID and selectedTorrent
     state.searchQuery = "Linux"
-    #expect(state.selectedTorrentIDs == [10, 20])
-    #expect(state.selectedTorrents.map(\.id) == [10])
-    #expect(state.selectedTorrentID == 10)
-    #expect(state.selectedTorrent?.id == 10)
+    #expect(state.selectedTorrentIDs == [id10, id20])
+    #expect(state.selectedTorrents.map(\.id) == [id10])
+    #expect(state.selectedTorrentID == id10)
+    #expect(state.selectedTorrent?.id == id10)
 
     // Clearing search restores full multi-selection
     state.searchQuery = ""
-    #expect(state.selectedTorrents.map(\.id).sorted() == [10, 20])
+    #expect(state.selectedTorrents.map(\.id).sorted() == [id10, id20])
 
     // Right-clicking unselected card selects it and sets contextMenuHighlightedTorrentID
-    state.prepareCardContextMenu(for: 30)
-    #expect(state.selectedTorrentIDs == [30])
-    #expect(state.contextMenuHighlightedTorrentID == 30)
+    state.prepareCardContextMenu(for: id30)
+    #expect(state.selectedTorrentIDs == [id30])
+    #expect(state.contextMenuHighlightedTorrentID == id30)
     state.endCardContextMenu()
     #expect(state.contextMenuHighlightedTorrentID == nil)
 
     // Right-clicking already-selected card preserves multi-selection
-    state.selectedTorrentIDs = [10, 20]
-    state.prepareCardContextMenu(for: 20)
-    #expect(state.selectedTorrentIDs == [10, 20])
-    #expect(state.contextMenuHighlightedTorrentID == 20)
+    state.selectedTorrentIDs = [id10, id20]
+    state.prepareCardContextMenu(for: id20)
+    #expect(state.selectedTorrentIDs == [id10, id20])
+    #expect(state.contextMenuHighlightedTorrentID == id20)
     state.endCardContextMenu()
   }
 
@@ -319,13 +328,14 @@ struct UXWave3Tests {
     state.isAddTorrentSheetPresented = false
 
     // Esc inside search clears query without clearing torrent selection
-    state.selectedTorrentIDs = [10]
+    let id10 = TorrentID.fallback(transmissionID: 10)
+    state.selectedTorrentIDs = [id10]
     state.searchQuery = "Linux"
     state.isSearchFieldFocused = true
     #expect(state.dismissSearchField())
     #expect(state.searchQuery.isEmpty)
     #expect(!state.isSearchFieldFocused)
-    #expect(state.selectedTorrentIDs == [10])
+    #expect(state.selectedTorrentIDs == [id10])
     #expect(!state.dismissSearchField())
 
     // Return toggles Inspector when visible selection exists

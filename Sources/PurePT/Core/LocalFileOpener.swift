@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PurePTCore
 import UniformTypeIdentifiers
 
 enum LocalFileOpenError: LocalizedError, Equatable, Sendable {

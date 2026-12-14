@@ -1,4 +1,5 @@
 import Foundation
+import PurePTCore
 import Testing
 
 @testable import PurePT
@@ -636,7 +637,8 @@ struct PreAddWatchAndNotificationTests {
     )
 
     let downloading = Torrent(
-      id: 1,
+      id: TorrentID("t1"),
+      transmissionID: 1,
       name: "Movie.2160p.mkv",
       status: .download,
       percentDone: 0.5,
@@ -654,7 +656,8 @@ struct PreAddWatchAndNotificationTests {
       addedDate: 1_700_000_000
     )
     let alreadyCompleted = Torrent(
-      id: 2,
+      id: TorrentID("t2"),
+      transmissionID: 2,
       name: "Old.Seed.mkv",
       status: .seed,
       percentDone: 1.0,
@@ -682,7 +685,8 @@ struct PreAddWatchAndNotificationTests {
 
     // Transition: torrent 1 finishes AND hits a tracker error containing a passkey.
     let finishedWithError = Torrent(
-      id: 1,
+      id: TorrentID("t1"),
+      transmissionID: 1,
       name: "Movie.2160p.mkv",
       status: .seed,
       percentDone: 1.0,
@@ -725,7 +729,8 @@ struct PreAddWatchAndNotificationTests {
 
     // Changing tracker error text while still errored must NOT spam another notification.
     let changedErrorText = Torrent(
-      id: 1,
+      id: TorrentID("t1"),
+      transmissionID: 1,
       name: "Movie.2160p.mkv",
       status: .seed,
       percentDone: 1.0,
@@ -752,7 +757,8 @@ struct PreAddWatchAndNotificationTests {
 
     // Recheck/verify (.check -> .seed) must NOT fire a false Download Completed notification.
     let verifyingCrossSeed = Torrent(
-      id: 3,
+      id: TorrentID("t3"),
+      transmissionID: 3,
       name: "CrossSeed.Pack",
       status: .check,
       percentDone: 0.5,
@@ -775,7 +781,8 @@ struct PreAddWatchAndNotificationTests {
       settings: settings
     )
     let verifiedCrossSeed = Torrent(
-      id: 3,
+      id: TorrentID("t3"),
+      transmissionID: 3,
       name: "CrossSeed.Pack",
       status: .seed,
       percentDone: 1.0,
@@ -841,7 +848,8 @@ struct PreAddWatchAndNotificationTests {
     // Verify Gazelle/UNIT3D path passkeys, query credentials, and userinfo are redacted in
     // tracker error and disconnect notifications.
     let secretTrackerTorrent = Torrent(
-      id: 99,
+      id: TorrentID("t99"),
+      transmissionID: 99,
       name: "Secret.Release.mkv",
       status: .seed,
       percentDone: 1.0,
