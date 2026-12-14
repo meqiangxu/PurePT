@@ -688,12 +688,14 @@ struct Issue125PerformanceAuditTests {
       kind: .genericWebhook,
       isEnabled: true
     )
-    let secretJSON = String(
-      data: try JSONEncoder().encode(
-        PushChannelSecrets(webhookURL: "https://example.invalid/hook")
-      ),
-      encoding: .utf8
-    )!
+    let secretJSON = try #require(
+      String(
+        data: try JSONEncoder().encode(
+          PushChannelSecrets(webhookURL: "https://example.invalid/hook")
+        ),
+        encoding: .utf8
+      )
+    )
     try secretStore.saveSecret(secretJSON, forKey: ch1.id.uuidString)
     try secretStore.saveSecret(secretJSON, forKey: ch2.id.uuidString)
 

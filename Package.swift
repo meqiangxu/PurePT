@@ -29,7 +29,7 @@ let package = Package(
       name: "PurePT",
       dependencies: [
         "PurePTCore",
-        .product(name: "Sparkle", package: "Sparkle"),
+        .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])),
       ],
       path: "Sources/PurePT"
     ),

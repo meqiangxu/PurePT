@@ -1,10 +1,10 @@
 import Foundation
 import Observation
-import PurePTCore
 import SwiftUI
 import Testing
 
 @testable import PurePT
+@testable import PurePTCore
 
 @Suite("Performance Wave 3 Optimizations")
 struct PerformanceWave3Tests {

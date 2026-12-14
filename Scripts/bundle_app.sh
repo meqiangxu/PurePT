@@ -229,10 +229,12 @@ struct ProbeView: View {
 }
 SWIFT
 
+  local host_arch
+  host_arch="$(uname -m)"
   local status=0
   swiftc \
     -typecheck \
-    -target arm64-apple-macosx14.0 \
+    -target "${host_arch}-apple-macosx14.0" \
     -sdk "${sdk_path}" \
     -swift-version 6 \
     "${probe_file}" >/dev/null 2>&1 || status=$?
@@ -259,7 +261,7 @@ resolve_compatible_sdk() {
     [[ -n "${raw_candidate}" && -d "${raw_candidate}" ]] || continue
     local seen=0
     local existing
-    for existing in "${candidates[@]+"${candidates[@]}"}"; do
+    for existing in ${candidates[@]+"${candidates[@]}"}; do
       if [[ "${existing}" == "${raw_candidate}" ]]; then
         seen=1
         break

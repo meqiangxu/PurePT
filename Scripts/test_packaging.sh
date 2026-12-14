@@ -97,6 +97,24 @@ EOF
     err "FAIL: resolve_compatible_sdk returned invalid path '${resolved}'"
     return 1
   fi
+
+  local run_tests_script="${SCRIPT_DIR}/run_tests.sh"
+  local rt_resolved=""
+  rt_resolved="$(
+    PATH="${stub_bin}:${PATH}" \
+    bash -c 'source "$1"; resolve_compatible_sdk' _ "${run_tests_script}"
+  )"
+  if [[ -z "${rt_resolved}" || ! -d "${rt_resolved}" ]]; then
+    err "FAIL: run_tests.sh resolve_compatible_sdk returned '${rt_resolved}'"
+    return 1
+  fi
+
+  if grep -Fq '"${candidates[@]+"${candidates[@]}"}"' "${BUNDLE_SCRIPT}"; then
+    err "FAIL: bundle_app.sh still outer-quotes candidates array expansion"
+    return 1
+  fi
+  assert_contains "${BUNDLE_SCRIPT}" 'host_arch="$(uname -m)"' \
+    "bundle_app.sh uses uname -m in sdk_supports_swiftui"
 }
 
 test_inside_out_signing_order() {

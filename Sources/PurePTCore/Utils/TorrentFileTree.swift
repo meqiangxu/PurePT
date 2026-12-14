@@ -1479,11 +1479,11 @@ public final class InspectorFileTreeCacheStore {
   public init() {}
 
   /// Number of times structural topology was rebuilt (exposed for tests).
-  public private(set) var topologyBuildCountForTesting: Int = 0
+  private(set) var topologyBuildCountForTesting: Int = 0
   /// Number of times view filtering/flattening was rebuilt (exposed for tests).
-  public private(set) var viewBuildCountForTesting: Int = 0
+  private(set) var viewBuildCountForTesting: Int = 0
   /// Number of times stats were recomputed (exposed for tests).
-  public private(set) var statsBuildCountForTesting: Int = 0
+  private(set) var statsBuildCountForTesting: Int = 0
 
   /// Resolves cached topology, visible rows, and stats for the current torrent and filter state.
   public func resolve(

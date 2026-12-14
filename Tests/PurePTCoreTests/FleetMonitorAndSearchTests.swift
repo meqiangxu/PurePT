@@ -1156,4 +1156,467 @@ struct FleetMonitorAndSearchTests {
         == true)
     #expect(byID[unrelated.id] == nil)
   }
+
+  @Test("runPollingLoop, setOnSnapshotUpdated, setPausedInBackground, and stopAll lifecycle")
+  func fleetMonitorLifecycleAndPauseResume() async throws {
+    let activeID = UUID()
+    let nasID = UUID()
+    let active = ServerProfile(id: activeID, name: "Active", host: "127.0.0.1", port: 9091)
+    let nas = ServerProfile(
+      id: nasID,
+      name: "NAS",
+      host: "10.0.0.2",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+    let transport = FleetMockRPCTransport { _, _, _ in
+      (
+        200,
+        [
+          "result": "success",
+          "arguments": [
+            "activeTorrentCount": 1,
+            "downloadSpeed": 512,
+            "pausedTorrentCount": 0,
+            "torrentCount": 1,
+            "uploadSpeed": 128,
+            "version": "4.0.5",
+            "rpc-version": 17,
+            "download-dir": "/downloads",
+            "dht-enabled": false,
+            "pex-enabled": false,
+            "lpd-enabled": false,
+            "torrents": [],
+          ],
+        ]
+      )
+    }
+
+    let callbackCount = CoreLockedCounter()
+    let monitor = FleetMonitor(transport: transport, requestTimeout: 2.0)
+    await monitor.setOnSnapshotUpdated { snapshot in
+      if snapshot.id == nasID && snapshot.isConnected {
+        callbackCount.increment()
+      }
+    }
+
+    await monitor.reconcile(
+      profiles: [active, nas],
+      selectedProfileID: activeID,
+      isRunning: true
+    )
+    for _ in 0..<100 where callbackCount.value < 1 {
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    #expect(callbackCount.value >= 1)
+    #expect(await monitor.cachedSnapshots()[nasID]?.isConnected == true)
+
+    await monitor.setPausedInBackground(true)
+    let cachedWhilePaused = await monitor.cachedSnapshots()
+    #expect(cachedWhilePaused[nasID]?.isConnected == true)
+
+    let beforeResume = callbackCount.value
+    await monitor.setPausedInBackground(false)
+    for _ in 0..<100 where callbackCount.value <= beforeResume {
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    #expect(callbackCount.value > beforeResume)
+
+    await monitor.stopAll()
+    #expect(await monitor.cachedSnapshots().isEmpty)
+  }
+
+  @Test("disconnectedBackoffSchedule and failure-to-healthy recovery")
+  func fleetMonitorBackoffAndRecovery() async {
+    #expect(FleetMonitor.disconnectedBackoffSchedule == [15.0, 30.0, 60.0, 120.0])
+
+    let activeID = UUID()
+    let nasID = UUID()
+    let active = ServerProfile(id: activeID, name: "Active", host: "127.0.0.1", port: 9091)
+    let nas = ServerProfile(
+      id: nasID,
+      name: "NAS",
+      host: "10.0.0.5",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+
+    let shouldFail = CoreLockedFlag(true)
+    let transport = FleetMockRPCTransport { _, _, _ in
+      if shouldFail.value {
+        throw URLError(.cannotConnectToHost)
+      }
+      return (
+        200,
+        [
+          "result": "success",
+          "arguments": [
+            "activeTorrentCount": 0,
+            "downloadSpeed": 0,
+            "pausedTorrentCount": 0,
+            "torrentCount": 0,
+            "uploadSpeed": 0,
+            "version": "4.0.5",
+            "rpc-version": 17,
+            "download-dir": "/downloads",
+            "dht-enabled": false,
+            "pex-enabled": false,
+            "lpd-enabled": false,
+            "torrents": [],
+          ],
+        ]
+      )
+    }
+
+    let monitor = FleetMonitor(transport: transport, requestTimeout: 2.0)
+    await monitor.reconcile(profiles: [active, nas], selectedProfileID: activeID, isRunning: false)
+
+    let failed = await monitor.pollProfileOnce(nas, forceSessionFetch: true)
+    #expect(failed.health == .error)
+    #expect(!failed.isConnected)
+    #expect(failed.lastErrorMessage != nil)
+
+    shouldFail.set(false)
+    let recovered = await monitor.pollProfileOnce(nas, forceSessionFetch: true)
+    #expect(recovered.health == .healthy)
+    #expect(recovered.isConnected)
+    #expect(recovered.lastErrorMessage == nil)
+  }
+
+  @Test("Generation-race discards stale poll and name-only reconcile preserves snapshot")
+  func fleetMonitorGenerationRaceAndRename() async throws {
+    let activeID = UUID()
+    let nasID = UUID()
+    let active = ServerProfile(id: activeID, name: "Active", host: "127.0.0.1", port: 9091)
+    let nasInitial = ServerProfile(
+      id: nasID,
+      name: "NAS",
+      host: "10.0.0.10",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+    let nasChangedHost = ServerProfile(
+      id: nasID,
+      name: "NAS",
+      host: "10.0.0.11",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+
+    let gate = CoreAsyncGate()
+    let started = CoreAsyncSignal()
+    let transport = AsyncFleetMockRPCTransport { request in
+      if request.url?.host == "10.0.0.10" {
+        await started.signal()
+        await gate.wait()
+      }
+      return (
+        200,
+        [
+          "result": "success",
+          "arguments": [
+            "activeTorrentCount": 1,
+            "downloadSpeed": 100,
+            "pausedTorrentCount": 0,
+            "torrentCount": 1,
+            "uploadSpeed": 50,
+            "version": "4.0.5",
+            "rpc-version": 17,
+            "download-dir": "/downloads",
+            "dht-enabled": false,
+            "pex-enabled": false,
+            "lpd-enabled": false,
+            "torrents": [],
+          ],
+        ]
+      )
+    }
+
+    let monitor = FleetMonitor(transport: transport, requestTimeout: 2.0)
+    await monitor.reconcile(
+      profiles: [active, nasInitial],
+      selectedProfileID: activeID,
+      isRunning: false
+    )
+    let staleTask = Task {
+      await monitor.pollProfileOnce(nasInitial, forceSessionFetch: true)
+    }
+    await started.wait()
+
+    await monitor.reconcile(
+      profiles: [active, nasChangedHost],
+      selectedProfileID: activeID,
+      isRunning: false
+    )
+    #expect(await monitor.cachedSnapshots()[nasID]?.health == .connecting)
+
+    await gate.open()
+    _ = await staleTask.value
+    #expect(await monitor.cachedSnapshots()[nasID]?.health == .connecting)
+
+    // Now poll the new endpoint, then verify name-only reconcile preserves stats.
+    _ = await monitor.pollProfileOnce(nasChangedHost, forceSessionFetch: true)
+    #expect(await monitor.cachedSnapshots()[nasID]?.health == .healthy)
+
+    var renamed = nasChangedHost
+    renamed.name = "NAS Renamed"
+    let updatedNames = CoreLockedFlag(false)
+    await monitor.setOnSnapshotUpdated { snapshot in
+      if snapshot.id == nasID && snapshot.profileName == "NAS Renamed" {
+        updatedNames.set(true)
+      }
+    }
+    await monitor.reconcile(
+      profiles: [active, renamed],
+      selectedProfileID: activeID,
+      isRunning: false
+    )
+    let cachedAfterRename = await monitor.cachedSnapshots()[nasID]
+    #expect(cachedAfterRename?.profileName == "NAS Renamed")
+    #expect(cachedAfterRename?.isConnected == true)
+    #expect(updatedNames.value)
+  }
+
+  @Test("tickCount % 4 == 0 controls session-get cadence in runPollingLoop")
+  func fleetMonitorSessionRefreshCadence() async throws {
+    let activeID = UUID()
+    let nasID = UUID()
+    let active = ServerProfile(id: activeID, name: "Active", host: "127.0.0.1", port: 9091)
+    let nas = ServerProfile(
+      id: nasID,
+      name: "NAS",
+      host: "10.0.0.20",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+
+    let sessionGetCount = CoreLockedCounter()
+    let snapshotCount = CoreLockedCounter()
+    let transport = FleetMockRPCTransport { _, method, _ in
+      if method == "session-get" {
+        sessionGetCount.increment()
+      }
+      return (
+        200,
+        [
+          "result": "success",
+          "arguments": [
+            "activeTorrentCount": 0,
+            "downloadSpeed": 0,
+            "pausedTorrentCount": 0,
+            "torrentCount": 0,
+            "uploadSpeed": 0,
+            "version": "4.0.5",
+            "rpc-version": 17,
+            "download-dir": "/downloads",
+            "dht-enabled": false,
+            "pex-enabled": false,
+            "lpd-enabled": false,
+            "torrents": [],
+          ],
+        ]
+      )
+    }
+
+    let monitor = FleetMonitor(transport: transport, requestTimeout: 2.0)
+    await monitor.setOnSnapshotUpdated { snapshot in
+      if snapshot.id == nasID && snapshot.isConnected {
+        snapshotCount.increment()
+      }
+    }
+    await monitor.reconcile(profiles: [active, nas], selectedProfileID: activeID, isRunning: false)
+
+    // Tick 1: forceSessionFetch = true -> sessionGetCount == 1
+    _ = await monitor.pollProfileOnce(nas, forceSessionFetch: true)
+    #expect(sessionGetCount.value == 1)
+
+    // Start loop at tickCount == 1 -> next tick is 2 (2 % 4 != 0) -> no session-get
+    let snapshotsBeforeLoop = snapshotCount.value
+    await monitor.reconcile(
+      profiles: [active, nas],
+      selectedProfileID: activeID,
+      isRunning: true
+    )
+    for _ in 0..<100 where snapshotCount.value <= snapshotsBeforeLoop {
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    #expect(sessionGetCount.value == 1)
+
+    // Pause, advance tickCount from 2 -> 3 -> 4 via two pollProfileOnce(false) calls, then resume
+    await monitor.setPausedInBackground(true)
+    _ = await monitor.pollProfileOnce(nas, forceSessionFetch: false)
+    _ = await monitor.pollProfileOnce(nas, forceSessionFetch: false)
+    let beforeResumeSnapshots = snapshotCount.value
+    await monitor.setPausedInBackground(false)
+    for _ in 0..<100 where snapshotCount.value <= beforeResumeSnapshots {
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    #expect(sessionGetCount.value == 2)
+    await monitor.stopAll()
+  }
+
+  @Test("qBittorrent fleet profile metadata, endpoint differentiation, and FleetSearchEngine")
+  func qbitFleetProfileAndSearch() async throws {
+    let profile = ServerProfile(
+      name: "qBit Seedbox",
+      host: "qb.example.com",
+      port: 8080,
+      fleetMonitoringEnabled: true,
+      engine: .qbittorrent
+    )
+    let encoded = try JSONEncoder().encode(profile)
+    let decoded = try JSONDecoder().decode(ServerProfile.self, from: encoded)
+    #expect(decoded.engine == .qbittorrent)
+    #expect(decoded.fleetMonitoringEnabled)
+
+    var transProfile = profile
+    transProfile.engine = .transmission
+    #expect(!profile.matchesEndpoint(of: transProfile))
+
+    let t1 = Torrent(
+      id: TorrentID(String(repeating: "a", count: 40)),
+      name: "Debian.12.qBit",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 4096,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 2048,
+      uploadRatio: 2.0,
+      uploadedEver: 8192,
+      downloadedEver: 4096,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/downloads",
+      addedDate: 100,
+      trackerStats: [],
+      files: [],
+      fileStats: [],
+      labels: ["linux"]
+    )
+
+    let snapshot = FleetServerSnapshot(
+      id: profile.id,
+      profileName: profile.name,
+      displayAddress: profile.displayAddress,
+      isSelected: false,
+      isMonitoringEnabled: true,
+      health: .healthy,
+      isConnected: true,
+      downloadSpeed: 0,
+      uploadSpeed: 2048,
+      activeTorrentCount: 1,
+      totalTorrentCount: 1,
+      errorTorrentCount: 0,
+      isPTSafe: true,
+      torrentSummaries: [FleetTorrentSummary(torrent: t1)]
+    )
+
+    let summary = FleetAggregateSummary.aggregate(from: [snapshot])
+    #expect(summary.totalTorrentCount == 1)
+    #expect(summary.totalUploadSpeed == 2048)
+
+    let hits = FleetSearchEngine.search(query: "Debian", in: [snapshot])
+    #expect(hits.count == 1)
+    #expect(hits.first?.profileID == profile.id)
+    #expect(hits.first?.torrent.id == t1.id)
+  }
+}
+
+private final class AsyncFleetMockRPCTransport: RPCTransport, @unchecked Sendable {
+  let handler: @Sendable (URLRequest) async throws -> (Int, [String: Any])
+
+  init(handler: @escaping @Sendable (URLRequest) async throws -> (Int, [String: Any])) {
+    self.handler = handler
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    let (status, json) = try await handler(request)
+    let data = try JSONSerialization.data(withJSONObject: json)
+    let url = request.url ?? URL(fileURLWithPath: "/")
+    guard
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: status,
+        httpVersion: "HTTP/1.1",
+        headerFields: nil
+      )
+    else {
+      throw URLError(.cannotParseResponse)
+    }
+    return (data, response)
+  }
+}
+
+private final class CoreLockedCounter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage = 0
+
+  var value: Int {
+    lock.withLock { storage }
+  }
+
+  func increment() {
+    lock.withLock { storage += 1 }
+  }
+}
+
+private final class CoreLockedFlag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: Bool
+
+  init(_ initial: Bool) {
+    self.storage = initial
+  }
+
+  var value: Bool {
+    lock.withLock { storage }
+  }
+
+  func set(_ newValue: Bool) {
+    lock.withLock { storage = newValue }
+  }
+}
+
+private actor CoreAsyncSignal {
+  private var signaled = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func signal() {
+    signaled = true
+    let pending = waiters
+    waiters.removeAll()
+    for waiter in pending {
+      waiter.resume()
+    }
+  }
+
+  func wait() async {
+    if signaled { return }
+    await withCheckedContinuation { continuation in
+      waiters.append(continuation)
+    }
+  }
+}
+
+private actor CoreAsyncGate {
+  private var isOpen = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func open() {
+    isOpen = true
+    let pending = waiters
+    waiters.removeAll()
+    for waiter in pending {
+      waiter.resume()
+    }
+  }
+
+  func wait() async {
+    if isOpen { return }
+    await withCheckedContinuation { continuation in
+      waiters.append(continuation)
+    }
+  }
 }

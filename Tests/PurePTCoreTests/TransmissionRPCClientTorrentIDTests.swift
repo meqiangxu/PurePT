@@ -485,3 +485,261 @@ private actor AsyncGate {
     gateWaiter = nil
   }
 }
+
+extension TransmissionRPCClientTorrentIDTests {
+  @Test("hasUnresolvedIdentityChanges detects numeric ID reuse and hash reassignment")
+  func testHasUnresolvedIdentityChangesBranches() async throws {
+    let hashA = "1111111111111111111111111111111111111111"
+    let hashB = "2222222222222222222222222222222222222222"
+    let step = StepCounter()
+
+    let transport = CoreMockRPCTransport { _, _, _, _ in
+      let current = step.next()
+      let payload: [String: Any]
+      switch current {
+      case 1:
+        // Initial sync: id 10 -> hashA
+        payload = [
+          "result": "success",
+          "arguments": [
+            "torrents": [
+              [
+                "id": 10,
+                "hashString": hashA,
+                "name": "A",
+                "status": 6,
+                "percentDone": 1.0,
+                "rateDownload": 0,
+                "rateUpload": 0,
+                "totalSize": 100,
+                "uploadRatio": 1.0,
+                "addedDate": 100,
+                "downloadDir": "/downloads",
+                "error": 0,
+                "errorString": "",
+                "eta": -1,
+                "peersConnected": 0,
+                "peersSendingToUs": 0,
+                "peersGettingFromUs": 0,
+              ]
+            ]
+          ],
+        ]
+      case 2:
+        // Numeric wire ID 10 reused by hashB without 10 in removed -> unresolved
+        payload = [
+          "result": "success",
+          "arguments": [
+            "torrents": [
+              [
+                "id": 10,
+                "hashString": hashB,
+                "name": "B",
+                "status": 6,
+                "percentDone": 1.0,
+                "rateDownload": 0,
+                "rateUpload": 0,
+                "totalSize": 100,
+                "uploadRatio": 1.0,
+                "addedDate": 100,
+                "downloadDir": "/downloads",
+                "error": 0,
+                "errorString": "",
+                "eta": -1,
+                "peersConnected": 0,
+                "peersSendingToUs": 0,
+                "peersGettingFromUs": 0,
+              ]
+            ],
+            "removed": [],
+          ],
+        ]
+      case 3:
+        // Same hashB reassigned to numeric wire ID 20 without 10 in removed -> unresolved
+        payload = [
+          "result": "success",
+          "arguments": [
+            "torrents": [
+              [
+                "id": 20,
+                "hashString": hashB,
+                "name": "B2",
+                "status": 6,
+                "percentDone": 1.0,
+                "rateDownload": 0,
+                "rateUpload": 0,
+                "totalSize": 100,
+                "uploadRatio": 1.0,
+                "addedDate": 100,
+                "downloadDir": "/downloads",
+                "error": 0,
+                "errorString": "",
+                "eta": -1,
+                "peersConnected": 0,
+                "peersSendingToUs": 0,
+                "peersGettingFromUs": 0,
+              ]
+            ],
+            "removed": [],
+          ],
+        ]
+      default:
+        // Same-tick remove (20 in removed) + reuse (20 -> hashA) -> resolved
+        payload = [
+          "result": "success",
+          "arguments": [
+            "torrents": [
+              [
+                "id": 20,
+                "hashString": hashA,
+                "name": "A2",
+                "status": 6,
+                "percentDone": 1.0,
+                "rateDownload": 0,
+                "rateUpload": 0,
+                "totalSize": 100,
+                "uploadRatio": 1.0,
+                "addedDate": 100,
+                "downloadDir": "/downloads",
+                "error": 0,
+                "errorString": "",
+                "eta": -1,
+                "peersConnected": 0,
+                "peersSendingToUs": 0,
+                "peersGettingFromUs": 0,
+              ]
+            ],
+            "removed": [20],
+          ],
+        ]
+      }
+      let data = try JSONSerialization.data(withJSONObject: payload)
+      return (data, makeHTTPResponse())
+    }
+
+    let client = TransmissionRPCClient(
+      profile: ServerProfile(name: "Test", host: "127.0.0.1", port: 9091),
+      transport: transport
+    )
+    _ = try await client.getTorrents()
+    let deltaReuse = try await client.getRecentlyActiveTorrents()
+    #expect(deltaReuse.hasUnresolvedIdentityChanges)
+
+    let deltaReassign = try await client.getRecentlyActiveTorrents()
+    #expect(deltaReassign.hasUnresolvedIdentityChanges)
+
+    let deltaSameTick = try await client.getRecentlyActiveTorrents()
+    #expect(!deltaSameTick.hasUnresolvedIdentityChanges)
+  }
+
+  @Test("fallback(transmissionID:) resolves in mutations and getTorrentFileLists")
+  func testFallbackTransmissionIDResolution() async throws {
+    let hash = "3333333333333333333333333333333333333333"
+    let transport = CoreMockRPCTransport { _, _, method, _ in
+      let payload: [String: Any]
+      if method == "torrent-get" {
+        payload = [
+          "result": "success",
+          "arguments": [
+            "torrents": [
+              [
+                "id": 42,
+                "files": [
+                  ["name": "a.bin", "length": 100, "bytesCompleted": 50]
+                ],
+              ]
+            ]
+          ],
+        ]
+      } else {
+        payload = ["result": "success", "arguments": [:]]
+      }
+      let data = try JSONSerialization.data(withJSONObject: payload)
+      return (data, makeHTTPResponse())
+    }
+
+    let client = TransmissionRPCClient(
+      profile: ServerProfile(name: "Test", host: "127.0.0.1", port: 9091),
+      transport: transport
+    )
+    let fallbackID = TorrentID.fallback(transmissionID: 42)
+    try await client.stopTorrents(ids: [fallbackID])
+    let wireStopIDs = transport.calls.last?.arguments["ids"]?.value as? [Int]
+    #expect(wireStopIDs == [42])
+
+    // Unmapped file list lacking hashString resolves to .fallback(transmissionID: 42)
+    let unmappedFiles = try await client.getTorrentFileLists(ids: [fallbackID])
+    #expect(unmappedFiles[fallbackID]?.count == 1)
+
+    // Mapped hash resolves response lacking hashString to canonical hash
+    let mappedTransport = CoreMockRPCTransport { _, _, method, args in
+      let payload: [String: Any]
+      if method == "torrent-get" {
+        if let fields = args["fields"] as? [String], fields.contains("files") {
+          payload = [
+            "result": "success",
+            "arguments": [
+              "torrents": [
+                [
+                  "id": 77,
+                  "files": [["name": "b.bin", "length": 200, "bytesCompleted": 200]],
+                ]
+              ]
+            ],
+          ]
+        } else {
+          payload = [
+            "result": "success",
+            "arguments": [
+              "torrents": [
+                [
+                  "id": 77,
+                  "hashString": hash,
+                  "name": "Mapped",
+                  "status": 6,
+                  "percentDone": 1.0,
+                  "rateDownload": 0,
+                  "rateUpload": 0,
+                  "totalSize": 200,
+                  "uploadRatio": 1.0,
+                  "addedDate": 100,
+                  "downloadDir": "/downloads",
+                  "error": 0,
+                  "errorString": "",
+                  "eta": -1,
+                  "peersConnected": 0,
+                  "peersSendingToUs": 0,
+                  "peersGettingFromUs": 0,
+                ]
+              ]
+            ],
+          ]
+        }
+      } else {
+        payload = ["result": "success", "arguments": [:]]
+      }
+      let data = try JSONSerialization.data(withJSONObject: payload)
+      return (data, makeHTTPResponse())
+    }
+
+    let mappedClient = TransmissionRPCClient(
+      profile: ServerProfile(name: "Test", host: "127.0.0.1", port: 9091),
+      transport: mappedTransport
+    )
+    _ = try await mappedClient.getTorrents()
+    let mappedFiles = try await mappedClient.getTorrentFileLists(ids: [TorrentID(hash)])
+    #expect(mappedFiles[TorrentID(hash)]?.count == 1)
+  }
+}
+
+private final class StepCounter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value = 0
+
+  func next() -> Int {
+    lock.withLock {
+      value += 1
+      return value
+    }
+  }
+}

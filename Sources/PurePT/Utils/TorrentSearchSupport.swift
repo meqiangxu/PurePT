@@ -191,6 +191,7 @@ final class SearchInputDebouncer {
   static let defaultDebounceNanoseconds: UInt64 = 100_000_000
 
   private let debounceNanoseconds: UInt64
+  private let sleepOperation: @Sendable (UInt64) async throws -> Void
   private var pendingTask: Task<Void, Never>?
   private var latestDraft: String = ""
   private(set) var lastCommittedValue: String?
@@ -199,8 +200,14 @@ final class SearchInputDebouncer {
     pendingTask != nil
   }
 
-  init(debounceNanoseconds: UInt64 = defaultDebounceNanoseconds) {
+  init(
+    debounceNanoseconds: UInt64 = defaultDebounceNanoseconds,
+    sleepOperation: @escaping @Sendable (UInt64) async throws -> Void = {
+      try await Task.sleep(nanoseconds: $0)
+    }
+  ) {
     self.debounceNanoseconds = debounceNanoseconds
+    self.sleepOperation = sleepOperation
   }
 
   func schedule(_ draft: String, onCommit: @escaping @MainActor (String) -> Void) {
@@ -215,9 +222,10 @@ final class SearchInputDebouncer {
     }
 
     let delay = debounceNanoseconds
+    let sleep = sleepOperation
     pendingTask = Task { @MainActor [weak self] in
       if delay > 0 {
-        try? await Task.sleep(nanoseconds: delay)
+        try? await sleep(delay)
       }
       guard !Task.isCancelled, let self else { return }
       self.pendingTask = nil

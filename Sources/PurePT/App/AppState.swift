@@ -1621,30 +1621,7 @@ final class AppState {
       return nil
     }
     selectedProfileID = matchedProfile.id
-    connectionEpoch += 1
-    sessionConfigGeneration += 1
-    clearInFlightActionsAndOverlays()
-    pollTickCount = 0
-    hasCompletedFullTorrentSync = false
-    deltaTicksSinceFullSync = 0
-    pollingBackoff.reset()
-    currentBackoffDelay = nil
-    notificationTracker.reset()
-    pushEventTracker.resetActiveServerBaseline()
-    lastDiskSpaceAlertCheckAt = nil
-    activeQuotaAlerts = []
-    lastTransferHistoryRecordedAt = nil
-    lastTransferHistoryHourStart = nil
-    lastTransferHistoryTotalUploaded = nil
-    lastTransferHistoryTotalDownloaded = nil
-    quotaAlertsNeedsRecompute = true
-    torrents = []
-    sessionStats = nil
-    sessionConfig = nil
-    resetPortReachability()
-    transferHistory = transferHistoryStore.history(for: matchedProfile.id)
-    connectionState = .connecting
-    syncDockTile()
+    _ = resetActiveServerState(clearTorrentsAndUI: true)
     return matchedProfile
   }
 
@@ -3105,6 +3082,70 @@ final class AppState {
       || previous.useHTTPS != updated.useHTTPS
   }
 
+  private enum SyncFetchMode {
+    case delta
+    case full
+  }
+
+  private struct SyncBundle {
+    let delta: TorrentDeltaResponse
+    let stats: SessionStats
+    let config: SessionConfig?
+  }
+
+  private func fetchSyncBundle(
+    from client: any TorrentBackend,
+    mode: SyncFetchMode,
+    fetchSession: Bool
+  ) async throws -> SyncBundle {
+    if client.engineKind == .qbittorrent {
+      let delta: TorrentDeltaResponse
+      switch mode {
+      case .delta:
+        delta = try await client.getRecentlyActiveTorrents()
+      case .full:
+        delta = try await client.getTorrentDelta(target: .all)
+      }
+      let config = fetchSession ? try await client.getSession() : nil
+      let stats: SessionStats
+      if let bundledStats = delta.sessionStats {
+        stats = bundledStats
+      } else {
+        stats = try await client.getSessionStats()
+      }
+      return SyncBundle(delta: delta, stats: stats, config: config)
+    }
+
+    let delta: TorrentDeltaResponse
+    let stats: SessionStats
+    let config: SessionConfig?
+    switch mode {
+    case .delta:
+      async let fetchedDelta = client.getRecentlyActiveTorrents()
+      async let fetchedStats = client.getSessionStats()
+      config = fetchSession ? try await client.getSession() : nil
+      (delta, stats) = try await (fetchedDelta, fetchedStats)
+    case .full:
+      async let fetchedTorrents = client.getTorrents()
+      async let fetchedStats = client.getSessionStats()
+      config = fetchSession ? try await client.getSession() : nil
+      let (torrents, loadedStats) = try await (fetchedTorrents, fetchedStats)
+      delta = TorrentDeltaResponse(torrents: torrents, removedIDs: [])
+      stats = loadedStats
+    }
+    return SyncBundle(delta: delta, stats: stats, config: config)
+  }
+
+  private func fetchFullResyncBundle(
+    from client: any TorrentBackend
+  ) async throws -> (torrents: [Torrent], stats: SessionStats, config: SessionConfig) {
+    let bundle = try await fetchSyncBundle(from: client, mode: .full, fetchSession: true)
+    guard let config = bundle.config else {
+      throw TransmissionRPCError.decodingError("Missing session configuration in full resync.")
+    }
+    return (bundle.delta.torrents, bundle.stats, config)
+  }
+
   func refresh(
     forceSessionFetch: Bool = false,
     forceFullSync: Bool = false,
@@ -3179,28 +3220,17 @@ final class AppState {
       let deltaRemovedIDs: [TorrentID]
 
       if shouldUseDelta {
-        let delta: TorrentDeltaResponse
-        let stats: SessionStats
-        let initialConfig: SessionConfig?
+        let initialBundle = try await fetchSyncBundle(
+          from: client,
+          mode: .delta,
+          fetchSession: shouldFetchSession
+        )
         if client.engineKind == .qbittorrent {
-          delta = try await client.getRecentlyActiveTorrents()
           didConsumeQBitMainData = true
-          initialConfig = shouldFetchSession ? try await client.getSession() : nil
-          if let bundledStats = delta.sessionStats {
-            stats = bundledStats
-          } else {
-            stats = try await client.getSessionStats()
-          }
-        } else {
-          async let fetchedDelta = client.getRecentlyActiveTorrents()
-          async let fetchedStats = client.getSessionStats()
-          if shouldFetchSession {
-            initialConfig = try await client.getSession()
-          } else {
-            initialConfig = nil
-          }
-          (delta, stats) = try await (fetchedDelta, fetchedStats)
         }
+        let delta = initialBundle.delta
+        let stats = initialBundle.stats
+        let initialConfig = initialBundle.config
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
           if didConsumeQBitMainData && epoch == connectionEpoch {
             pendingForceFullSync = true
@@ -3230,26 +3260,11 @@ final class AppState {
           || countMismatch
 
         if needsFullResync {
-          let fullTorrents: [Torrent]
-          let latestStats: SessionStats
-          let latestConfig: SessionConfig
+          let (fullTorrents, latestStats, latestConfig) = try await fetchFullResyncBundle(
+            from: client
+          )
           if client.engineKind == .qbittorrent {
-            let resyncDelta = try await client.getTorrentDelta(target: .all)
             didConsumeQBitMainData = true
-            fullTorrents = resyncDelta.torrents
-            latestConfig = try await client.getSession()
-            if let bundledStats = resyncDelta.sessionStats {
-              latestStats = bundledStats
-            } else {
-              latestStats = try await client.getSessionStats()
-            }
-          } else {
-            async let resyncTorrents = client.getTorrents()
-            async let resyncStats = client.getSessionStats()
-            async let resyncConfig = client.getSession()
-            (fullTorrents, latestStats, latestConfig) = try await (
-              resyncTorrents, resyncStats, resyncConfig
-            )
           }
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
             if didConsumeQBitMainData && epoch == connectionEpoch {
@@ -3296,29 +3311,17 @@ final class AppState {
           }
         }
       } else {
-        let fullTorrents: [Torrent]
-        let stats: SessionStats
-        let initialConfig: SessionConfig?
+        let initialBundle = try await fetchSyncBundle(
+          from: client,
+          mode: .full,
+          fetchSession: shouldFetchSession
+        )
         if client.engineKind == .qbittorrent {
-          let fullDelta = try await client.getTorrentDelta(target: .all)
           didConsumeQBitMainData = true
-          fullTorrents = fullDelta.torrents
-          initialConfig = shouldFetchSession ? try await client.getSession() : nil
-          if let bundledStats = fullDelta.sessionStats {
-            stats = bundledStats
-          } else {
-            stats = try await client.getSessionStats()
-          }
-        } else {
-          async let fetchedTorrents = client.getTorrents()
-          async let fetchedStats = client.getSessionStats()
-          if shouldFetchSession {
-            initialConfig = try await client.getSession()
-          } else {
-            initialConfig = nil
-          }
-          (fullTorrents, stats) = try await (fetchedTorrents, fetchedStats)
         }
+        let fullTorrents = initialBundle.delta.torrents
+        let stats = initialBundle.stats
+        let initialConfig = initialBundle.config
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
           if didConsumeQBitMainData && epoch == connectionEpoch {
             pendingForceFullSync = true
@@ -3334,26 +3337,11 @@ final class AppState {
         }
 
         if sessionStateBefore.sessionID != nil && sessionStateAfter != sessionStateBefore {
-          let reloadedTorrents: [Torrent]
-          let reloadedStats: SessionStats
-          let reloadedConfig: SessionConfig
+          let (reloadedTorrents, reloadedStats, reloadedConfig) = try await fetchFullResyncBundle(
+            from: client
+          )
           if client.engineKind == .qbittorrent {
-            let resyncDelta = try await client.getTorrentDelta(target: .all)
             didConsumeQBitMainData = true
-            reloadedTorrents = resyncDelta.torrents
-            reloadedConfig = try await client.getSession()
-            if let bundledStats = resyncDelta.sessionStats {
-              reloadedStats = bundledStats
-            } else {
-              reloadedStats = try await client.getSessionStats()
-            }
-          } else {
-            async let resyncTorrents = client.getTorrents()
-            async let resyncStats = client.getSessionStats()
-            async let resyncConfig = client.getSession()
-            (reloadedTorrents, reloadedStats, reloadedConfig) = try await (
-              resyncTorrents, resyncStats, resyncConfig
-            )
           }
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
             if didConsumeQBitMainData && epoch == connectionEpoch {
@@ -9985,6 +9973,37 @@ final class AppState {
       let cached = await fleetMonitor.cachedSnapshotUpdates()
       if let update = cached[profileID] {
         applyBackgroundFleetSnapshotUpdate(update)
+      } else if let existing = backgroundFleetSnapshots[profileID] {
+        let updatedHealth = FleetServerSnapshot.deriveHealth(
+          isMonitoringEnabled: existing.isMonitoringEnabled,
+          isConnected: existing.isConnected,
+          isPTSafe: updatedConfig.isPTSafe,
+          errorTorrentCount: existing.errorTorrentCount,
+          lastErrorMessage: existing.lastErrorMessage
+        )
+        let updatedSnapshot = FleetServerSnapshot(
+          id: existing.id,
+          profileName: existing.profileName,
+          displayAddress: existing.displayAddress,
+          engine: currentProfile.engine,
+          isSelected: existing.isSelected,
+          isMonitoringEnabled: existing.isMonitoringEnabled,
+          health: updatedHealth,
+          isConnected: existing.isConnected,
+          downloadSpeed: existing.downloadSpeed,
+          uploadSpeed: existing.uploadSpeed,
+          activeTorrentCount: existing.activeTorrentCount,
+          totalTorrentCount: existing.totalTorrentCount,
+          errorTorrentCount: existing.errorTorrentCount,
+          isPTSafe: updatedConfig.isPTSafe,
+          unsafeProtocols: updatedConfig.unsafeProtocols,
+          lastErrorMessage: existing.lastErrorMessage,
+          lastUpdatedAt: Date(),
+          torrentSummaries: existing.torrentSummaries
+        )
+        if profileID != selectedProfileID && currentProfile.fleetMonitoringEnabled {
+          backgroundFleetSnapshots[profileID] = updatedSnapshot
+        }
       }
       if updatedConfig.isPTSafe {
         showNotice(

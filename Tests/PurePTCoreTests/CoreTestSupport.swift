@@ -41,6 +41,33 @@ final class CoreInMemoryUserDefaults: UserDefaults, @unchecked Sendable {
     set(value as Any, forKey: defaultName)
   }
 
+  override func set(_ value: Float, forKey defaultName: String) {
+    set(value as Any, forKey: defaultName)
+  }
+
+  override func set(_ url: URL?, forKey defaultName: String) {
+    lock.withLock {
+      if let url {
+        storage[defaultName] = url.absoluteString
+      } else {
+        storage[defaultName] = nil
+      }
+    }
+  }
+
+  override func url(forKey defaultName: String) -> URL? {
+    let raw = lock.withLock {
+      storage[defaultName] ?? registeredDefaults[defaultName]
+    }
+    if let url = raw as? URL {
+      return url
+    }
+    if let string = raw as? String {
+      return URL(string: string)
+    }
+    return nil
+  }
+
   override func removeObject(forKey defaultName: String) {
     lock.withLock {
       storage[defaultName] = nil
@@ -55,9 +82,22 @@ final class CoreInMemoryUserDefaults: UserDefaults, @unchecked Sendable {
     }
   }
 
+  override func dictionaryRepresentation() -> [String: Any] {
+    lock.withLock {
+      registeredDefaults.merging(storage) { _, current in current }
+    }
+  }
+
   override func persistentDomain(forName domainName: String) -> [String: Any]? {
     guard domainName == suiteName else { return nil }
     return lock.withLock { storage }
+  }
+
+  override func setPersistentDomain(_ domain: [String: Any], forName domainName: String) {
+    guard domainName == suiteName else { return }
+    lock.withLock {
+      storage = domain
+    }
   }
 
   override func removePersistentDomain(forName domainName: String) {

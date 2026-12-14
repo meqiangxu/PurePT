@@ -189,7 +189,7 @@ struct QBittorrentBackendTests {
     let state = AuthTestState()
 
     let transport = MockQBitTransport { request, _ in
-      let url = request.url ?? URL(string: "http://127.0.0.1:8080")!
+      let url = try #require(request.url)
       let path = url.path
 
       if path.hasSuffix("/auth/login") {
@@ -264,7 +264,7 @@ struct QBittorrentBackendTests {
   @Test("Login Fails. throws unauthorized and persistent 403 throws forbidden")
   func authFailureErrors() async {
     let badAuthTransport = MockQBitTransport { request, _ in
-      let url = request.url ?? URL(string: "http://127.0.0.1:8080")!
+      let url = try #require(request.url)
       return (Data("Fails.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
     }
     let backend1 = QBittorrentBackend(profile: makeQBitProfile(), transport: badAuthTransport)
@@ -273,7 +273,7 @@ struct QBittorrentBackendTests {
     }
 
     let banTransport = MockQBitTransport { request, _ in
-      let url = request.url ?? URL(string: "http://127.0.0.1:8080")!
+      let url = try #require(request.url)
       if url.path.hasSuffix("/auth/login") {
         return (
           Data("Ok.".utf8),
@@ -294,7 +294,7 @@ struct QBittorrentBackendTests {
     let hash2 = String(repeating: "b", count: 40)
 
     let transport = MockQBitTransport { request, _ in
-      let url = request.url ?? URL(string: "http://127.0.0.1:8080")!
+      let url = try #require(request.url)
       let query = url.query ?? ""
       if query.contains("rid=0") {
         let json = """
@@ -408,7 +408,7 @@ struct QBittorrentBackendTests {
   @Test("PT Safe Mode fail-closed decoding and enforcement")
   func ptSafeModeFailClosedAndEnforce() async throws {
     let transport = MockQBitTransport { request, _ in
-      let url = request.url ?? URL(string: "http://127.0.0.1:8080")!
+      let url = try #require(request.url)
       if url.path.hasSuffix("/app/preferences") {
         // Missing dht, pex, lsd keys -> must fail closed (unsafe)
         return makeQBitJSONResponse(url: url, json: #"{"save_path":"/data","listen_port":51413}"#)
@@ -449,7 +449,7 @@ struct QBittorrentBackendTests {
     let fallbackState = FallbackTestState()
 
     let transport = MockQBitTransport { request, _ in
-      let url = request.url ?? URL(string: "http://127.0.0.1:8080")!
+      let url = try #require(request.url)
       if url.path.hasSuffix("/app/webapiVersion") {
         // Pretend we report 2.11.0 initially, but server actually rejects /stop with 404
         return (Data("2.11.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
@@ -485,7 +485,7 @@ struct QBittorrentBackendTests {
   func inspectorEnrichmentAndPseudoTrackers() async throws {
     let hash = String(repeating: "d", count: 40)
     let transport = MockQBitTransport { request, _ in
-      let url = request.url ?? URL(string: "http://127.0.0.1:8080")!
+      let url = try #require(request.url)
       if url.path.hasSuffix("/torrents/info") {
         return makeQBitJSONResponse(
           url: url,
@@ -619,7 +619,7 @@ struct QBittorrentBackendTests {
     let state = AuthTestState()
 
     let transport = MockQBitTransport { request, _ in
-      let url = request.url ?? URL(string: "http://127.0.0.1:8080")!
+      let url = try #require(request.url)
       if url.path.hasSuffix("/auth/login") {
         let sid = state.nextLoginSID()
         return (
@@ -695,7 +695,7 @@ struct QBittorrentBackendTests {
   func mutationsAndTrackerValidation() async throws {
     let hash = String(repeating: "1", count: 40)
     let transport = MockQBitTransport { request, _ in
-      let url = request.url ?? URL(string: "http://127.0.0.1:8080")!
+      let url = try #require(request.url)
       if url.path.hasSuffix("/torrents/info") {
         return makeQBitJSONResponse(
           url: url,
@@ -1460,6 +1460,18 @@ struct QBittorrentBackendTests {
       if url.path.hasSuffix("/app/webapiVersion") {
         return (Data("2.11.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
       }
+      if url.path.hasSuffix("/torrents/files") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [
+              {"index":0,"name":"f0.bin","size":10,"progress":0,"priority":1},
+              {"index":1,"name":"f1.bin","size":10,"progress":0,"priority":1},
+              {"index":2,"name":"f2.bin","size":10,"progress":0,"priority":1}
+            ]
+            """
+        )
+      }
       if url.path.hasSuffix("/torrents/filePrio") {
         let body = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
         if body.contains("hash=\(fullV2Hash)") {
@@ -1622,6 +1634,617 @@ struct QBittorrentBackendTests {
     #expect(requests.contains { $0.path.hasSuffix("/torrents/info") && $0.timeoutInterval == 6.25 })
     #expect(requests.contains { $0.path.hasSuffix("/transfer/info") && $0.timeoutInterval == 6.25 })
   }
+
+  @Test("getFreeSpace fetches uncached maindata and reuses cached free space")
+  func getFreeSpaceCachesResult() async throws {
+    let maindataCount = LockedIntBox()
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/trackers") {
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+      if url.path.hasSuffix("/torrents/properties") {
+        return makeQBitJSONResponse(url: url, json: "{}")
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        maindataCount.increment()
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"{"rid":1,"full_update":true,"server_state":{"free_space_on_disk":987654321}}"#
+        )
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    let uncached = try await backend.getFreeSpace(path: "/downloads")
+    #expect(uncached.sizeBytes == 987_654_321)
+    #expect(maindataCount.value == 1)
+
+    _ = try await backend.getTorrentDelta(target: .all)
+    let firstCached = try await backend.getFreeSpace(path: "/downloads")
+    let secondCached = try await backend.getFreeSpace(path: "/downloads")
+    #expect(firstCached.sizeBytes == 987_654_321)
+    #expect(secondCached.sizeBytes == 987_654_321)
+    #expect(maindataCount.value == 2)
+  }
+
+  @Test("getTorrentFileLists handles empty ids and maps non-empty file DTOs")
+  func getTorrentFileListsBehavior() async throws {
+    let hash = String(repeating: "a", count: 40)
+    let id = TorrentID(hash)
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/files") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [
+              {"index":0,"name":"iso/ubuntu.iso","size":2048,"progress":0.5,"priority":1},
+              {"index":1,"name":"iso/README.txt","size":128,"progress":1.0,"priority":0}
+            ]
+            """
+        )
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    let emptyResult = try await backend.getTorrentFileLists(ids: [])
+    #expect(emptyResult.isEmpty)
+    #expect(transport.requests().isEmpty)
+
+    let mapped = try await backend.getTorrentFileLists(ids: [id])
+    let files = try #require(mapped[id])
+    #expect(files.count == 2)
+    #expect(files[0].name == "iso/ubuntu.iso")
+    #expect(files[0].length == 2048)
+    #expect(files[0].bytesCompleted == 1024)
+    #expect(files[1].name == "iso/README.txt")
+    #expect(files[1].bytesCompleted == 128)
+  }
+
+  @Test("verifyTorrents, reannounceTorrents, and removeTorrents handle empty ids and evict caches")
+  func verifyReannounceAndRemoveEviction() async throws {
+    let hash1 = String(repeating: "b", count: 40)
+    let hash2 = String(repeating: "c", count: 40)
+    let id1 = TorrentID(hash1)
+    let id2 = TorrentID(hash2)
+    let infoFetches = LockedIntBox()
+    let deletedFirst = LockedFlag()
+
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/delete") {
+        deletedFirst.set(true)
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        infoFetches.increment()
+        if deletedFirst.value {
+          return makeQBitJSONResponse(
+            url: url,
+            json:
+              #"[{"hash":"\#(hash2)","name":"Two","state":"uploading","progress":1.0,"size":100}]"#
+          )
+        }
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [
+              {"hash":"\(hash1)","name":"One","state":"uploading","progress":1.0,"size":100},
+              {"hash":"\(hash2)","name":"Two","state":"uploading","progress":1.0,"size":100}
+            ]
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+      if url.path.hasSuffix("/torrents/properties") {
+        return makeQBitJSONResponse(url: url, json: "{}")
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {
+              "rid": 1,
+              "full_update": true,
+              "torrents": {
+                "\(hash1)": {"name":"One","state":"uploading","progress":1.0,"size":100},
+                "\(hash2)": {"name":"Two","state":"uploading","progress":1.0,"size":100}
+              },
+              "server_state": {"dl_info_speed": 0, "up_info_speed": 0}
+            }
+            """
+        )
+      }
+      if url.path.hasSuffix("/transfer/info") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"{"dl_info_speed":0,"up_info_speed":0,"connection_status":"connected"}"#
+        )
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+
+    try await backend.verifyTorrents(ids: [])
+    try await backend.reannounceTorrents(ids: [])
+    try await backend.removeTorrents(ids: [], deleteLocalData: true)
+    #expect(transport.requests().isEmpty)
+
+    _ = try await backend.getTorrentDelta(target: .all)
+    _ = try await backend.getTorrents(ids: [id1, id2])
+    #expect(infoFetches.value == 0)
+
+    try await backend.verifyTorrents(ids: [id1, id2])
+    try await backend.reannounceTorrents(ids: [id1, id2])
+    try await backend.removeTorrents(ids: [id1], deleteLocalData: true)
+
+    let statsAfter = try await backend.getSessionStats()
+    #expect(statsAfter.torrentCount == 1)
+
+    let remaining = try await backend.getTorrents(ids: [id1, id2])
+    #expect(infoFetches.value == 1)
+    #expect(remaining.map(\.id) == [id2])
+
+    let paths = transport.requests().map(\.path)
+    #expect(paths.contains { $0.hasSuffix("/torrents/recheck") })
+    #expect(paths.contains { $0.hasSuffix("/torrents/reannounce") })
+    #expect(paths.contains { $0.hasSuffix("/torrents/delete") })
+  }
+
+  @Test("setFilesPriority, setFilesWanted, and setFilesWantedWithRetry validate and retry 404")
+  func filePriorityWantedAndRetry() async throws {
+    let hash = String(repeating: "d", count: 40)
+    let id = TorrentID(hash)
+    let filePrioAttempts = LockedIntBox()
+    let failAllAttempts = LockedFlag()
+
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/files") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [
+              {"index":0,"name":"f0.bin","size":10,"progress":0,"priority":1},
+              {"index":1,"name":"f1.bin","size":10,"progress":0,"priority":1},
+              {"index":2,"name":"f2.bin","size":10,"progress":0,"priority":1}
+            ]
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/filePrio") {
+        let attempt = filePrioAttempts.increment()
+        if failAllAttempts.value || attempt <= 2 {
+          return (Data("Not Found".utf8), makeQBitHTTPResponse(url: url, statusCode: 404))
+        }
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+
+    await #expect(throws: TransmissionRPCError.self) {
+      try await backend.setFilesPriority(torrentID: id, fileIndices: [], priority: .high)
+    }
+    await #expect(throws: TransmissionRPCError.self) {
+      try await backend.setFilesWanted(torrentID: id, fileIndices: [], wanted: true)
+    }
+
+    // Minimal valid bencoded .torrent
+    let infoDict = Data("d4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e".utf8)
+    var torrentBytes = Data("d4:info".utf8)
+    torrentBytes.append(infoDict)
+    torrentBytes.append(Data("e".utf8))
+
+    // Retries 404 twice and succeeds on attempt 3
+    let added = try await backend.addTorrent(
+      metainfoBase64: torrentBytes.base64EncodedString(),
+      downloadDir: "/downloads",
+      paused: false,
+      labels: [],
+      filesUnwanted: [0]
+    )
+    #expect(added.name == "test")
+    #expect(filePrioAttempts.value == 3)
+
+    // Priority & wanted mapping
+    try await backend.setFilesPriority(torrentID: id, fileIndices: [0], priority: .high)
+    try await backend.setFilesPriority(torrentID: id, fileIndices: [1], priority: .normal)
+    try await backend.setFilesPriority(torrentID: id, fileIndices: [2], priority: .low)
+    try await backend.setFilesWanted(torrentID: id, fileIndices: [0], wanted: true)
+    try await backend.setFilesWanted(torrentID: id, fileIndices: [1], wanted: false)
+
+    let prioBodies = transport.requests()
+      .map(\.bodyString)
+      .filter { $0.contains("priority=") }
+    #expect(prioBodies.contains { $0.contains("priority=6") })
+    #expect(prioBodies.contains { $0.contains("priority=1") })
+    #expect(prioBodies.contains { $0.contains("priority=0") })
+
+    // 3 consecutive 404s propagate .httpError(statusCode: 404, ...)
+    failAllAttempts.set(true)
+    do {
+      _ = try await backend.addTorrent(
+        metainfoBase64: torrentBytes.base64EncodedString(),
+        downloadDir: "/downloads",
+        paused: false,
+        labels: [],
+        filesUnwanted: [0]
+      )
+      Issue.record("Expected 404 error after exhausting retries")
+    } catch TransmissionRPCError.httpError(let statusCode, _) {
+      #expect(statusCode == 404)
+    }
+  }
+
+  @Test("setTorrentSeedingLimits, setLocation, setTorrentBandwidth, and moveTorrentQueue")
+  func seedingLimitsLocationBandwidthAndQueue() async throws {
+    let hash = String(repeating: "e", count: 40)
+    let id = TorrentID(hash)
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+
+    // Validation errors
+    await #expect(throws: TransmissionRPCError.self) {
+      try await backend.setTorrentSeedingLimits(
+        ids: [],
+        update: TorrentSeedingLimitsUpdate(seedRatioMode: .unlimited)
+      )
+    }
+    await #expect(throws: TransmissionRPCError.self) {
+      try await backend.setLocation(ids: [id], location: "   ", move: true)
+    }
+    await #expect(throws: TransmissionRPCError.self) {
+      try await backend.setTorrentBandwidth(
+        ids: [id],
+        update: TorrentBandwidthUpdate(downloadLimit: -1)
+      )
+    }
+
+    // No-op on empty updates
+    try await backend.setTorrentSeedingLimits(ids: [id], update: TorrentSeedingLimitsUpdate())
+    try await backend.setTorrentBandwidth(ids: [id], update: TorrentBandwidthUpdate())
+    #expect(transport.requests().isEmpty)
+
+    // Seeding limits modes
+    try await backend.setTorrentSeedingLimits(
+      ids: [id],
+      update: TorrentSeedingLimitsUpdate(seedRatioMode: .global, seedIdleMode: .unlimited)
+    )
+    try await backend.setTorrentSeedingLimits(
+      ids: [id],
+      update: TorrentSeedingLimitsUpdate(
+        seedRatioMode: .single,
+        seedRatioLimit: 2.5,
+        seedIdleMode: .single,
+        seedIdleLimit: 45
+      )
+    )
+
+    // Location
+    try await backend.setLocation(ids: [id], location: "  /data/movies  ", move: true)
+
+    // Bandwidth
+    try await backend.setTorrentBandwidth(
+      ids: [id],
+      update: TorrentBandwidthUpdate(downloadLimited: false, uploadLimited: false)
+    )
+    try await backend.setTorrentBandwidth(
+      ids: [id],
+      update: TorrentBandwidthUpdate(
+        downloadLimited: true,
+        downloadLimit: 100,
+        uploadLimited: true,
+        uploadLimit: 50
+      )
+    )
+    try await backend.setTorrentBandwidth(
+      ids: [id],
+      update: TorrentBandwidthUpdate(downloadLimit: 200, uploadLimit: 80)
+    )
+
+    // Queue actions
+    try await backend.moveTorrentQueue(ids: [id], action: .moveToTop)
+    try await backend.moveTorrentQueue(ids: [id], action: .moveUp)
+    try await backend.moveTorrentQueue(ids: [id], action: .moveDown)
+    try await backend.moveTorrentQueue(ids: [id], action: .moveToBottom)
+
+    let paths = transport.requests().map(\.path)
+    #expect(paths.contains { $0.hasSuffix("/torrents/setShareLimits") })
+    #expect(paths.contains { $0.hasSuffix("/torrents/setLocation") })
+    #expect(paths.contains { $0.hasSuffix("/torrents/setDownloadLimit") })
+    #expect(paths.contains { $0.hasSuffix("/torrents/setUploadLimit") })
+    #expect(paths.contains { $0.hasSuffix("/torrents/topPrio") })
+    #expect(paths.contains { $0.hasSuffix("/torrents/increasePrio") })
+    #expect(paths.contains { $0.hasSuffix("/torrents/decreasePrio") })
+    #expect(paths.contains { $0.hasSuffix("/torrents/bottomPrio") })
+  }
+
+  @Test("updateTorrentTrackers validates inputs and delegates fallback mutations")
+  func updateTorrentTrackersBehavior() async throws {
+    let hash = String(repeating: "f", count: 40)
+    let id = TorrentID(hash)
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+
+    await #expect(throws: TransmissionRPCError.self) {
+      try await backend.updateTorrentTrackers(
+        ids: [],
+        trackerList: nil,
+        fallbackUpdate: TorrentTrackerUpdate(),
+        preferTrackerList: false
+      )
+    }
+    await #expect(throws: TransmissionRPCError.self) {
+      try await backend.updateTorrentTrackers(
+        ids: [id],
+        trackerList: "https://t.example.org/announce",
+        fallbackUpdate: TorrentTrackerUpdate(),
+        preferTrackerList: false
+      )
+    }
+
+    try await backend.updateTorrentTrackers(
+      ids: [id],
+      trackerList: nil,
+      fallbackUpdate: TorrentTrackerUpdate(),
+      preferTrackerList: false
+    )
+    #expect(transport.requests().isEmpty)
+
+    try await backend.updateTorrentTrackers(
+      ids: [id],
+      trackerList: nil,
+      fallbackUpdate: TorrentTrackerUpdate(trackerAdd: ["https://added.example.org/announce"]),
+      preferTrackerList: false
+    )
+    #expect(transport.requests().map(\.path).contains { $0.hasSuffix("/torrents/addTrackers") })
+  }
+
+  @Test("addTorrent handles invalid inputs, Fails. response, and v4 paused=true")
+  func addTorrentErrorsAndV4Paused() async throws {
+    let hash = String(repeating: "2", count: 40)
+    let returnFails = LockedFlag()
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.9.3".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/add") {
+        let body = returnFails.value ? "Fails." : "Ok."
+        return (Data(body.utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+
+    await #expect(throws: TransmissionRPCError.self) {
+      _ = try await backend.addTorrent(
+        metainfoBase64: "!!!not-base64!!!",
+        downloadDir: "/downloads",
+        paused: true,
+        labels: [],
+        filesUnwanted: []
+      )
+    }
+    await #expect(throws: TransmissionRPCError.self) {
+      _ = try await backend.addTorrent(
+        filenameOrMagnet: "   ",
+        downloadDir: "/downloads",
+        paused: true,
+        labels: []
+      )
+    }
+
+    let infoDict = Data("d4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e".utf8)
+    var torrentBytes = Data("d4:info".utf8)
+    torrentBytes.append(infoDict)
+    torrentBytes.append(Data("e".utf8))
+
+    // v4 server uses paused=true
+    _ = try await backend.addTorrent(
+      metainfoBase64: torrentBytes.base64EncodedString(),
+      downloadDir: "/downloads",
+      paused: true,
+      labels: [],
+      filesUnwanted: []
+    )
+    _ = try await backend.addTorrent(
+      filenameOrMagnet: "magnet:?xt=urn:btih:\(hash)&dn=V4",
+      downloadDir: "/downloads",
+      paused: true,
+      labels: []
+    )
+    let addBodies = transport.requests().map(\.bodyString)
+    #expect(addBodies.contains { $0.contains("name=\"paused\"") || $0.contains("paused=true") })
+
+    // "Fails." body throws .rpcError(result: "Fails.")
+    returnFails.set(true)
+    do {
+      _ = try await backend.addTorrent(
+        filenameOrMagnet: "magnet:?xt=urn:btih:\(hash)&dn=Fail",
+        downloadDir: "/downloads",
+        paused: false,
+        labels: []
+      )
+      Issue.record("Expected rpcError for Fails. body")
+    } catch TransmissionRPCError.rpcError(let result) {
+      #expect(result == "Fails.")
+    }
+  }
+
+  @Test("executeLogin handles 401/403/500, localhost bypass, missing SID, and profileChanged")
+  func executeLoginEdgePaths() async throws {
+    let statusCodeBox = LockedIntBox(401)
+    let bodyBox = LockedString("Fails.")
+    let includeCookie = LockedFlag()
+
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/auth/login") {
+        var headers: [String: String] = [:]
+        if includeCookie.value {
+          headers["Set-Cookie"] = "SID=valid-sid; path=/"
+        }
+        return (
+          Data(bodyBox.value.utf8),
+          makeQBitHTTPResponse(url: url, statusCode: statusCodeBox.value, headers: headers)
+        )
+      }
+      if url.path.hasSuffix("/transfer/info") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"{"dl_info_speed":0,"up_info_speed":0,"connection_status":"firewalled"}"#
+        )
+      }
+      return (Data("2.11.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(profile: makeQBitProfile(), transport: transport)
+
+    await #expect(throws: TransmissionRPCError.unauthorized) {
+      _ = try await backend.getSessionStats()
+    }
+
+    statusCodeBox.set(403)
+    await #expect(throws: TransmissionRPCError.forbidden) {
+      _ = try await backend.getSessionStats()
+    }
+
+    statusCodeBox.set(500)
+    do {
+      _ = try await backend.getSessionStats()
+      Issue.record("Expected httpError(500)")
+    } catch TransmissionRPCError.httpError(let code, _) {
+      #expect(code == 500)
+    }
+
+    // Unexpected 200 without SID
+    statusCodeBox.set(200)
+    bodyBox.set("Unexpected")
+    await #expect(throws: TransmissionRPCError.unauthorized) {
+      _ = try await backend.getSessionStats()
+    }
+
+    // Localhost auth bypass (200 + "Ok." without SID)
+    bodyBox.set("Ok.")
+    let loginCountBeforeBypass = transport.requests().count { $0.path.hasSuffix("/auth/login") }
+    let localBackend = QBittorrentBackend(
+      profile: makeQBitProfile(),
+      transport: transport
+    )
+    let versionResult = try await localBackend.portTest()
+    #expect(versionResult == false)
+    let loginCountAfterBypass = transport.requests().count { $0.path.hasSuffix("/auth/login") }
+    #expect(loginCountAfterBypass == loginCountBeforeBypass + 1)
+    let transferReq = try #require(
+      transport.requests().last { $0.path.hasSuffix("/transfer/info") }
+    )
+    #expect(transferReq.cookieHeader == nil)
+    let cookieHeaders = transport.requests().compactMap(\.cookieHeader)
+    #expect(cookieHeaders.isEmpty)
+
+    // Mid-login updateProfile throws .profileChanged
+    let loginStarted = AsyncSignal()
+    let releaseLogin = AsyncGate()
+    let gatedTransport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/auth/login") {
+        await loginStarted.signal()
+        await releaseLogin.wait()
+        return (
+          Data("Ok.".utf8),
+          makeQBitHTTPResponse(
+            url: url,
+            statusCode: 200,
+            headers: ["Set-Cookie": "SID=late-sid; path=/"]
+          )
+        )
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let profile1 = makeQBitProfile(port: 8080)
+    let profile2 = makeQBitProfile(port: 9090)
+    let gatedBackend = QBittorrentBackend(profile: profile1, transport: gatedTransport)
+    let task = Task {
+      try await gatedBackend.getSessionStats()
+    }
+    await loginStarted.wait()
+    await gatedBackend.updateProfile(profile2)
+    await releaseLogin.open()
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      _ = try await task.value
+    }
+  }
+}
+
+private final class LockedIntBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: Int
+
+  init(_ initial: Int = 0) {
+    self.storage = initial
+  }
+
+  var value: Int {
+    lock.withLock { storage }
+  }
+
+  func set(_ newValue: Int) {
+    lock.withLock { storage = newValue }
+  }
+
+  @discardableResult
+  func increment() -> Int {
+    lock.withLock {
+      storage += 1
+      return storage
+    }
+  }
 }
 
 private final class AsyncQBitTransport: RPCTransport, @unchecked Sendable {
@@ -1720,5 +2343,77 @@ private final class LockedHeaderCapture: @unchecked Sendable {
     storedOrigin = origin
     storedReferer = referer
     lock.unlock()
+  }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage = false
+
+  var value: Bool {
+    lock.withLock { storage }
+  }
+
+  func set(_ newValue: Bool) {
+    lock.withLock { storage = newValue }
+  }
+}
+
+private final class LockedString: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: String
+
+  init(_ initial: String) {
+    self.storage = initial
+  }
+
+  var value: String {
+    lock.withLock { storage }
+  }
+
+  func set(_ newValue: String) {
+    lock.withLock { storage = newValue }
+  }
+}
+
+private actor AsyncSignal {
+  private var signaled = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func signal() {
+    signaled = true
+    let pending = waiters
+    waiters.removeAll()
+    for waiter in pending {
+      waiter.resume()
+    }
+  }
+
+  func wait() async {
+    if signaled { return }
+    await withCheckedContinuation { continuation in
+      waiters.append(continuation)
+    }
+  }
+}
+
+private actor AsyncGate {
+  private var isOpen = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func open() {
+    isOpen = true
+    let pending = waiters
+    waiters.removeAll()
+    for waiter in pending {
+      waiter.resume()
+    }
+  }
+
+  func wait() async {
+    if isOpen { return }
+    await withCheckedContinuation { continuation in
+      waiters.append(continuation)
+    }
   }
 }
