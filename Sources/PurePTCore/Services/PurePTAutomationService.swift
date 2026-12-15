@@ -541,7 +541,7 @@ public struct RedactedAddTorrentResult: Codable, Equatable, Sendable {
 private actor AutomationBackendCache {
   private struct ConnectionFingerprint: Equatable {
     let engine: EngineKind
-    let rpcURL: String?
+    let rpcURL: URL?
     let host: String
     let port: Int
     let rpcPath: String

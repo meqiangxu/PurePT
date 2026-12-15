@@ -636,7 +636,8 @@ public actor QBittorrentBackend: TorrentBackend {
       try Task.checkCancellation()
       let waiterID = UUID()
       try await withTaskCancellationHandler {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation {
+          (continuation: CheckedContinuation<Void, Error>) in
           if case .cancelled = syncMainDataWaiters.removeValue(forKey: waiterID) {
             continuation.resume(throwing: CancellationError())
             return
