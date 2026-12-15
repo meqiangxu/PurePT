@@ -884,7 +884,8 @@ struct Issue151AuditFixesTests {
       cooldownSeconds: .infinity,
       userDefaultsBox: defaultsBox
     )
-    #expect(sanitizedInf.cooldownSeconds == 60)
+    let sanitizedCooldown = await sanitizedInf.cooldownSeconds
+    #expect(sanitizedCooldown == 60)
 
     let t0 = Date(timeIntervalSince1970: 1_760_000_000)
     let h1 = String(repeating: "1", count: 40)
