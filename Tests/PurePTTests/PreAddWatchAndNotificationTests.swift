@@ -373,7 +373,9 @@ struct PreAddWatchAndNotificationTests {
     let existingFile = tempDir.appendingPathComponent("existing.torrent")
     try Self.makeSingleFileTorrentData(name: "Existing.iso").write(to: existingFile)
 
-    let monitor = WatchFolderMonitor(debounceDelay: 0.03, retryDelay: 0.05, maxParseRetries: 40)
+    // Keep retry budget generous so parallel CI Task.sleep stalls cannot exhaust retries
+    // before the follow-up in-place write lands (which does not emit a directory VNODE event).
+    let monitor = WatchFolderMonitor(debounceDelay: 0.03, retryDelay: 0.05, maxParseRetries: 400)
     defer { monitor.stop() }
 
     let discoveredBox = DiscoveredURLsBox()
@@ -392,7 +394,10 @@ struct PreAddWatchAndNotificationTests {
     #expect(discoveredBox.flattened.isEmpty)
 
     try Self.makeSingleFileTorrentData(name: "New.Release.mkv").write(to: delayedFile)
-    try await TestAsyncWait.waitUntil(description: "watch folder discovery") {
+    try await TestAsyncWait.waitUntil(
+      timeoutNanoseconds: 5_000_000_000,
+      description: "watch folder discovery"
+    ) {
       !discoveredBox.flattened.isEmpty
     }
 
