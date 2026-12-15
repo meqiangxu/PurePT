@@ -260,7 +260,7 @@ public struct PurePTMCPServer: Sendable {
       return encodeResponse(
         .failure(
           id: nil,
-          code: MCPJSONRPCError.parseErrorCode,
+          code: MCPJSONRPCError.parseFailureCode,
           message: "Parse error: invalid JSON-RPC 2.0 frame."
         )
       )
@@ -321,7 +321,7 @@ public struct PurePTMCPServer: Sendable {
       } catch {
         return .failure(
           id: id,
-          code: MCPJSONRPCError.internalErrorCode,
+          code: MCPJSONRPCError.internalFailureCode,
           message: "Failed to encode tool catalog."
         )
       }
@@ -386,7 +386,7 @@ public struct PurePTMCPServer: Sendable {
     } catch {
       return .failure(
         id: id,
-        code: MCPJSONRPCError.internalErrorCode,
+        code: MCPJSONRPCError.internalFailureCode,
         message: "Failed to serialize tool call result."
       )
     }

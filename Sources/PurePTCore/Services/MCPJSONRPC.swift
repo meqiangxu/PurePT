@@ -164,7 +164,7 @@ public enum MCPRequestID: Codable, Equatable, Hashable, Sendable {
 /// JSON-RPC 2.0 error payload returned by MCP servers.
 public struct MCPJSONRPCError: Codable, Equatable, Sendable {
   /// Standard JSON-RPC parse error code (`-32700`).
-  public static let parseErrorCode = -32700
+  public static let parseFailureCode = -32700
   /// Standard JSON-RPC invalid request code (`-32600`).
   public static let invalidRequestCode = -32600
   /// Standard JSON-RPC method not found code (`-32601`).
@@ -172,7 +172,7 @@ public struct MCPJSONRPCError: Codable, Equatable, Sendable {
   /// Standard JSON-RPC invalid params code (`-32602`).
   public static let invalidParamsCode = -32602
   /// Standard JSON-RPC internal error code (`-32603`).
-  public static let internalErrorCode = -32603
+  public static let internalFailureCode = -32603
 
   /// JSON-RPC numeric error code.
   public let code: Int
@@ -188,7 +188,7 @@ public struct MCPJSONRPCError: Codable, Equatable, Sendable {
 
 /// Incoming JSON-RPC 2.0 request or notification frame.
 public struct MCPJSONRPCRequest: Codable, Equatable, Sendable {
-  /// Protocol version string (must be `"2.0"`).
+  /// JSON-RPC protocol version string required by the server.
   public let jsonrpc: String
   /// Request identifier, or `nil` for notifications.
   public let id: MCPRequestID?
@@ -213,7 +213,7 @@ public struct MCPJSONRPCRequest: Codable, Equatable, Sendable {
 
 /// Outgoing JSON-RPC 2.0 response frame.
 public struct MCPJSONRPCResponse: Codable, Equatable, Sendable {
-  /// Protocol version (`"2.0"`).
+  /// JSON-RPC protocol version string emitted in responses.
   public let jsonrpc: String
   /// Matching request identifier, or `nil` on parse errors.
   public let id: MCPRequestID?
@@ -316,7 +316,7 @@ public struct MCPToolDefinition: Codable, Equatable, Sendable {
 
 /// Text content item inside an MCP `tools/call` response.
 public struct MCPTextContent: Codable, Equatable, Sendable {
-  /// Content type (`"text"`).
+  /// Content item type identifier for text responses.
   public let type: String
   /// Redacted UTF-8 text payload.
   public let text: String

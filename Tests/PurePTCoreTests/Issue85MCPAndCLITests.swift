@@ -432,7 +432,7 @@ struct Issue85MCPAndCLITests {
     // Parse error (-32700) & unknown method (-32601)
     let parseRaw = try #require(await env.mcp.handleLine("{not-json"))
     let parseResp = try JSONDecoder().decode(MCPJSONRPCResponse.self, from: Data(parseRaw.utf8))
-    #expect(parseResp.error?.code == MCPJSONRPCError.parseErrorCode)
+    #expect(parseResp.error?.code == MCPJSONRPCError.parseFailureCode)
 
     let unknownRaw = try #require(
       await env.mcp.handleLine("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"nonexistent\"}")
