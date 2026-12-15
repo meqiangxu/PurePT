@@ -1172,6 +1172,20 @@ final class AppState {
   @ObservationIgnored private var diskSpaceCheckToken: UUID?
   @ObservationIgnored private var activePushDispatchTasks: [UUID: Task<Void, Never>] = [:]
   @ObservationIgnored private let transferHistoryStore: any TransferHistoryStoring
+  private struct WidgetSnapshotSignature: Equatable {
+    let serverID: UUID
+    let isConnected: Bool
+    let isPTSafe: Bool?
+    let isTurtleModeEnabled: Bool?
+    let errorCount: Int
+    let protectedCount: Int
+  }
+
+  private let widgetSnapshotStore: WidgetSnapshotStore?
+  private let widgetCenterReloader: any WidgetCenterReloading
+  @ObservationIgnored private var widgetSnapshotWriteTask: Task<Void, Never>?
+  @ObservationIgnored private var lastWidgetSnapshotPublishedAt: Date?
+  @ObservationIgnored private var lastWidgetSnapshotSignature: WidgetSnapshotSignature?
   @ObservationIgnored private var transferHistoryLoadTask: Task<Void, Never>?
   @ObservationIgnored private var lastTransferHistoryRecordedAt: Date?
   @ObservationIgnored private var lastTransferHistoryHourStart: Date?
@@ -1253,9 +1267,16 @@ final class AppState {
     },
     nowProvider: @escaping @Sendable () -> Date = Date.init,
     mainWindowOpener: (@MainActor () -> Void)? = nil,
-    transferHistoryStore: (any TransferHistoryStoring)? = nil
+    transferHistoryStore: (any TransferHistoryStoring)? = nil,
+    widgetSnapshotStore: WidgetSnapshotStore? = nil,
+    widgetCenterReloader: (any WidgetCenterReloading)? = nil
   ) {
     self.mainWindowOpener = mainWindowOpener
+    self.widgetSnapshotStore =
+      widgetSnapshotStore ?? (autoStartPolling ? WidgetSnapshotStore() : nil)
+    self.widgetCenterReloader =
+      widgetCenterReloader
+      ?? (autoStartPolling ? LiveWidgetCenterReloader() : NoopWidgetCenterReloader())
     self.userDefaults = userDefaults
     self.rpcTransport = transport
     self.fleetMonitor = FleetMonitor(transport: transport)
@@ -1566,7 +1587,9 @@ final class AppState {
       inAppUpdater: nil,
       clipboardWriter: NoopClipboardWriter(),
       externalURLOpener: NoopExternalURLOpener(),
-      transferHistoryStore: InMemoryTransferHistoryStore()
+      transferHistoryStore: InMemoryTransferHistoryStore(),
+      widgetSnapshotStore: nil,
+      widgetCenterReloader: NoopWidgetCenterReloader()
     )
   }
 
@@ -1578,6 +1601,8 @@ final class AppState {
       && notificationDeliverer is NoopNotificationDeliverer
       && languageApplier is NoopLanguageApplier
       && transferHistoryStore is InMemoryTransferHistoryStore
+      && widgetSnapshotStore == nil
+      && widgetCenterReloader is NoopWidgetCenterReloader
       && pollingTask == nil
       && backgroundUpdateCheckTask == nil
       && !isUsingInAppUpdater
@@ -2707,6 +2732,58 @@ final class AppState {
     rssFeedStore.flush()
   }
 
+  func flushWidgetSnapshotWritesForTesting() async {
+    await widgetSnapshotWriteTask?.value
+  }
+
+  private func publishWidgetSnapshotIfNeeded(
+    forceImmediate: Bool,
+    connectionError: String? = nil
+  ) {
+    guard let store = widgetSnapshotStore else { return }
+    let now = nowProvider()
+    let signature = WidgetSnapshotSignature(
+      serverID: selectedProfile.id,
+      isConnected: connectionState.isConnected,
+      isPTSafe: sessionConfig?.isPTSafe,
+      isTurtleModeEnabled: sessionConfig?.altSpeedEnabled,
+      errorCount: errorCount,
+      protectedCount: protectedTorrentCount
+    )
+    let signatureChanged = signature != lastWidgetSnapshotSignature
+    if !forceImmediate && !signatureChanged,
+      let lastPublished = lastWidgetSnapshotPublishedAt,
+      abs(now.timeIntervalSince(lastPublished)) < 5.0
+    {
+      return
+    }
+
+    lastWidgetSnapshotSignature = signature
+    lastWidgetSnapshotPublishedAt = now
+
+    let snapshot = WidgetStatusSnapshot.build(
+      profile: selectedProfile,
+      sessionStats: sessionStats,
+      sessionConfig: sessionConfig,
+      torrents: torrents,
+      hitAndRunPolicy: hitAndRunPolicy,
+      isConnected: connectionState.isConnected,
+      connectionError: connectionError,
+      now: now
+    )
+    let reloader = widgetCenterReloader
+    let previousTask = widgetSnapshotWriteTask
+    widgetSnapshotWriteTask = Task.detached(priority: .utility) {
+      await previousTask?.value
+      do {
+        try store.save(snapshot)
+        reloader.reloadStatusWidget()
+      } catch {
+        // Best-effort snapshot publish; never interrupt interactive polling.
+      }
+    }
+  }
+
   func makeSeedingReportData(
     scope: SeedingExportScope,
     format: SeedingExportFormat
@@ -3416,6 +3493,9 @@ final class AppState {
       }
       if torrentsChanged || statsChanged || wasDisconnected {
         syncDockTile()
+        publishWidgetSnapshotIfNeeded(
+          forceImmediate: torrentsChanged || wasDisconnected
+        )
       }
       let now = nowProvider()
       lastSuccessfulSyncAt = now
@@ -3763,6 +3843,7 @@ final class AppState {
       sessionConfig = nil
       sessionStats = nil
       resetPortReachability()
+      publishWidgetSnapshotIfNeeded(forceImmediate: true, connectionError: message)
       let disconnectPayload = notificationTracker.recordDisconnected(
         profileName: selectedProfile.name,
         address: selectedProfile.displayAddress,
@@ -5283,6 +5364,7 @@ final class AppState {
   func applyExternalSessionConfig(_ config: SessionConfig) {
     sessionConfigGeneration += 1
     sessionConfig = config
+    publishWidgetSnapshotIfNeeded(forceImmediate: true)
     if ptSafeModeEnabled && !config.isPTSafe && !isOnboardingPresented {
       Task { [weak self] in
         await self?.enforcePTSafeModeIfNeeded(announceIfChanged: true, requireConnected: false)
@@ -7471,6 +7553,13 @@ final class AppState {
       if url.scheme?.lowercased() == PurePTURLRouter.scheme {
         switch PurePTURLRouter.parse(url) {
         case .success(.openMainWindow):
+          requestMainWindowFocus()
+
+        case .success(.openErrors):
+          requestMainWindowFocus()
+          sidebarFilter = .status(.errors)
+
+        case .success(.openStatus):
           requestMainWindowFocus()
 
         case .success(.openCreateTorrent):

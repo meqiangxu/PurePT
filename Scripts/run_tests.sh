@@ -240,7 +240,7 @@ build_fallback_test_runner() {
 
   local -a link_flags=(-lPurePTCore)
   if [[ "${link_app_module}" == "1" ]]; then
-    link_flags=(-lPurePT -lPurePTCore)
+    link_flags=(-lPurePT -lPurePTWidget -lPurePTCore)
   fi
 
   local -a sparkle_flags=()
@@ -364,7 +364,56 @@ SWIFT
     "${app_sources[@]}" \
     -o "${VERIFY_DIR}/libPurePT.dylib"
 
+  local -a widget_sources=()
+  while IFS= read -r file; do
+    widget_sources+=("${file}")
+  done < <(find "${PROJECT_DIR}/Sources/PurePTWidget" -name '*.swift' | sort)
+
+  swiftc \
+    -target "${host_arch}-apple-macosx14.0" \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -enable-testing \
+    -parse-as-library \
+    -emit-module \
+    -emit-library \
+    -module-name PurePTWidget \
+    -I "${VERIFY_DIR}" \
+    -L "${VERIFY_DIR}" \
+    -lPurePTCore \
+    -Xlinker -rpath -Xlinker "${VERIFY_DIR}" \
+    -Xlinker -install_name -Xlinker @rpath/libPurePTWidget.dylib \
+    -emit-module-path "${VERIFY_DIR}/PurePTWidget.swiftmodule" \
+    "${widget_sources[@]}" \
+    -o "${VERIFY_DIR}/libPurePTWidget.dylib"
+
   if [[ "${mode}" != "integration-only" ]]; then
+    echo "==> Verifying purept CLI & purept-mcp compilation (swiftc)..."
+    local helper_entry helper_bin helper_mod helper_src_dir
+    for helper_entry in \
+      "purept:PurePTCLI:Sources/PurePTCLI" \
+      "purept-mcp:PurePTMCP:Sources/PurePTMCP"; do
+      helper_bin="${helper_entry%%:*}"
+      local rest="${helper_entry#*:}"
+      helper_mod="${rest%%:*}"
+      helper_src_dir="${PROJECT_DIR}/${rest#*:}"
+      local -a helper_files=()
+      while IFS= read -r file; do
+        helper_files+=("${file}")
+      done < <(find "${helper_src_dir}" -name '*.swift' | sort)
+      swiftc \
+        -target "${host_arch}-apple-macosx14.0" \
+        -sdk "${sdk_path}" \
+        -swift-version 6 \
+        -parse-as-library \
+        -I "${VERIFY_DIR}" \
+        -L "${VERIFY_DIR}" \
+        -lPurePTCore \
+        -Xlinker -rpath -Xlinker "${VERIFY_DIR}" \
+        -module-name "${helper_mod}" \
+        "${helper_files[@]}" \
+        -o "${VERIFY_DIR}/${helper_bin}"
+    done
     echo "==> Running PurePTCoreTests (swiftc fallback)..."
     build_fallback_test_runner \
       "${sdk_path}" \

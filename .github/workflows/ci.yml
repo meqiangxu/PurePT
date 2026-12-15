@@ -45,6 +45,9 @@ jobs:
       - name: Run browser extension tests and checks
         run: ./Extensions/Browser/scripts/test_extension.sh
 
+      - name: Run Raycast extension tests and checks
+        run: ./Extensions/Raycast/scripts/test_raycast_extension.sh
+
       - name: Build & package PurePT.app
         run: ./Scripts/bundle_app.sh --require-appintents
 
