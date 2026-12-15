@@ -283,9 +283,27 @@ HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 2.0.0 --checks
 
 <div align="center">
 
-<sub>欢迎提交 Issue、PR 与功能建议。</sub><br />
-<sub>如果 <strong>PurePT</strong> 对你的 PT 做种体验有所帮助，欢迎点一颗 <strong>Star ⭐</strong> 或通过 <a href="https://github.com/sponsors/meqiangxu"><strong>GitHub Sponsors</strong></a> 支持开发。</sub>
+<img src="Assets/AppIcon.png" alt="PurePT" width="44" />
 
-<sub>MIT License · Copyright © PurePT Contributors</sub>
+<h3>支持 PurePT</h3>
+
+<p>
+  欢迎提交 Issue、PR 与功能建议。<br />
+  如果 <strong>PurePT</strong> 让你的 PT 做种体验更舒心，欢迎点一颗 <strong>Star</strong> 或赞助支持后续开发。
+</p>
+
+<p>
+  <a href="https://github.com/meqiangxu/PurePT"><img src="https://img.shields.io/badge/Star_on_GitHub-10B981?style=for-the-badge&logo=github&logoColor=white" alt="Star on GitHub" /></a>
+  &nbsp;
+  <a href="https://github.com/sponsors/meqiangxu"><img src="https://img.shields.io/badge/Sponsor_PurePT-DB2777?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor PurePT" /></a>
+  &nbsp;
+  <a href="https://github.com/meqiangxu/PurePT/issues"><img src="https://img.shields.io/badge/Issues_%26_Ideas-27272A?style=for-the-badge&logo=github&logoColor=white" alt="Issues and Feature Requests" /></a>
+</p>
+
+<br />
+
+<p>
+  基于 <a href="LICENSE">MIT License</a> 开源 · Copyright © PurePT Contributors
+</p>
 
 </div>

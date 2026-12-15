@@ -283,9 +283,27 @@ HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 2.0.0 --checks
 
 <div align="center">
 
-<sub>Contributions, issues, and feature requests are welcome.</sub><br />
-<sub>If <strong>PurePT</strong> helps your seeding setup, consider giving it a <strong>Star ⭐</strong> or supporting development via <a href="https://github.com/sponsors/meqiangxu"><strong>GitHub Sponsors</strong></a>.</sub>
+<img src="Assets/AppIcon.png" alt="PurePT" width="44" />
 
-<sub>MIT License · Copyright © PurePT Contributors</sub>
+<h3>Support PurePT</h3>
+
+<p>
+  Contributions, issues, and feature requests are always welcome.<br />
+  If <strong>PurePT</strong> helps your seeding setup, consider giving it a <strong>Star</strong> or supporting development.
+</p>
+
+<p>
+  <a href="https://github.com/meqiangxu/PurePT"><img src="https://img.shields.io/badge/Star_on_GitHub-10B981?style=for-the-badge&logo=github&logoColor=white" alt="Star on GitHub" /></a>
+  &nbsp;
+  <a href="https://github.com/sponsors/meqiangxu"><img src="https://img.shields.io/badge/Sponsor_PurePT-DB2777?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor PurePT" /></a>
+  &nbsp;
+  <a href="https://github.com/meqiangxu/PurePT/issues"><img src="https://img.shields.io/badge/Issues_%26_Ideas-27272A?style=for-the-badge&logo=github&logoColor=white" alt="Issues and Feature Requests" /></a>
+</p>
+
+<br />
+
+<p>
+  <a href="LICENSE">MIT License</a> · Copyright © PurePT Contributors
+</p>
 
 </div>
