@@ -97,12 +97,12 @@ public actor ReannounceRateLimiter {
   public init(
     cooldownSeconds: TimeInterval = 60,
     maxBatchSize: Int = 100,
-    userDefaults: UserDefaults? = nil,
+    userDefaultsBox: UserDefaultsBox? = nil,
     persistenceKey: String = AppPersistenceKeys.reannounceCooldowns
   ) {
     self.cooldownSeconds = max(0, cooldownSeconds)
     self.maxBatchSize = max(1, maxBatchSize)
-    self.defaultsBox = userDefaults.map(UserDefaultsBox.init)
+    self.defaultsBox = userDefaultsBox
     self.persistenceKey = persistenceKey
   }
 
@@ -605,7 +605,7 @@ public struct PurePTAutomationService: Sendable {
     self.backendFactory = backendFactory
     self.backendCache = AutomationBackendCache()
     self.rateLimiter =
-      rateLimiter ?? ReannounceRateLimiter(userDefaults: store.userDefaultsBox.defaults)
+      rateLimiter ?? ReannounceRateLimiter(userDefaultsBox: store.userDefaultsBox)
     self.errorDictionary = errorDictionary
     self.nowProvider = nowProvider
   }

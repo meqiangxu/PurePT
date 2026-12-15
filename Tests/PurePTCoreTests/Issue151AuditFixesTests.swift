@@ -207,10 +207,11 @@ struct Issue151AuditFixesTests {
     let t0 = Date(timeIntervalSince1970: 1_760_000_000)
     let ids = (1...5).map { TorrentID(String(repeating: "\($0)", count: 40)) }
 
+    let defaultsBox = UserDefaultsBox(defaults)
     let limiter1 = ReannounceRateLimiter(
       cooldownSeconds: 60,
       maxBatchSize: 2,
-      userDefaults: defaults
+      userDefaultsBox: defaultsBox
     )
     let firstPart = await limiter1.partitionAllowed(profileID: profileID, torrentIDs: ids, now: t0)
     #expect(firstPart.allowed == ids)
@@ -225,7 +226,7 @@ struct Issue151AuditFixesTests {
     let limiter2 = ReannounceRateLimiter(
       cooldownSeconds: 60,
       maxBatchSize: 2,
-      userDefaults: defaults
+      userDefaultsBox: defaultsBox
     )
     let secondPart = await limiter2.partitionAllowed(
       profileID: profileID,
@@ -243,7 +244,7 @@ struct Issue151AuditFixesTests {
     )
     #expect(thirdPart.skipped.isEmpty)
     #expect(thirdPart.allowed == ids)
-    #expect(defaults.dictionary(forKey: AppPersistenceKeys.reannounceCooldowns) == nil)
+    #expect(defaultsBox.defaults.dictionary(forKey: AppPersistenceKeys.reannounceCooldowns) == nil)
   }
 
   @Test("RSSRuleEngine fails closed on invalid exclude regex and comma-only keyword clauses")
