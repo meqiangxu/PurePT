@@ -1,0 +1,112 @@
+import {
+  Action,
+  ActionPanel,
+  Form,
+  Toast,
+  getPreferenceValues,
+  open,
+  showHUD,
+  showToast,
+} from "@raycast/api";
+import { useState } from "react";
+import {
+  PurePTPreferences,
+  RedactedAddTorrentResult,
+  runPurePTCLI,
+} from "./purept-cli.js";
+import { buildAddTorrentURL } from "./purept-url.js";
+
+export default function AddTorrentCommand() {
+  const prefs = getPreferenceValues<PurePTPreferences>();
+  const [source, setSource] = useState("");
+  const [downloadDir, setDownloadDir] = useState("");
+  const [labels, setLabels] = useState("");
+  const [paused, setPaused] = useState(false);
+
+  async function handleSubmit() {
+    const trimmed = source.trim();
+    if (!trimmed) {
+      await showToast({ style: Toast.Style.Failure, title: "Torrent source is required" });
+      return;
+    }
+
+    const args = [trimmed];
+    if (downloadDir.trim()) {
+      args.push("--dir", downloadDir.trim());
+    }
+    if (labels.trim()) {
+      args.push("--labels", labels.trim());
+    }
+    if (paused) {
+      args.push("--paused");
+    }
+
+    await showToast({ style: Toast.Style.Animated, title: "Adding torrent..." });
+    try {
+      const result = await runPurePTCLI<RedactedAddTorrentResult>("add", args, {
+        cliPath: prefs.cliPath,
+        server: prefs.defaultServer,
+      });
+      await showHUD(`Added '${result.torrentName}' to ${result.serverName}`);
+    } catch (err) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: "Could not add torrent",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  async function openInPurePT() {
+    try {
+      const deepLink = buildAddTorrentURL({
+        url: source,
+        dir: downloadDir || undefined,
+        labels: labels || undefined,
+        paused,
+      });
+      await open(deepLink);
+    } catch (err) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: "Invalid deep-link parameters",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return (
+    <Form
+      navigationTitle="Add Torrent to PurePT"
+      actions={
+        <ActionPanel>
+          <Action.SubmitForm title="Add via purept CLI" onSubmit={() => void handleSubmit()} />
+          <Action title="Open in PurePT App" onAction={() => void openInPurePT()} />
+        </ActionPanel>
+      }
+    >
+      <Form.TextField
+        id="source"
+        title="Source"
+        placeholder="magnet:?xt=urn:btih:... or /path/to/file.torrent"
+        value={source}
+        onChange={setSource}
+      />
+      <Form.TextField
+        id="dir"
+        title="Download Directory"
+        placeholder="Optional POSIX download path"
+        value={downloadDir}
+        onChange={setDownloadDir}
+      />
+      <Form.TextField
+        id="labels"
+        title="Labels"
+        placeholder="Optional comma-separated labels"
+        value={labels}
+        onChange={setLabels}
+      />
+      <Form.Checkbox id="paused" label="Add Paused" value={paused} onChange={setPaused} />
+    </Form>
+  );
+}

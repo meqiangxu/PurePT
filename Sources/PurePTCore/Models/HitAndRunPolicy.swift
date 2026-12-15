@@ -643,6 +643,8 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
   public var privateTorrentsOnly: Bool
   /// Whether pausing an H&R-protected torrent requires confirmation.
   public var confirmBeforePausingProtected: Bool
+  /// Whether external automation (MCP/CLI) may pause H&R-protected torrents when requested.
+  public var allowExternalPauseOfProtected: Bool
   /// Custom per-tracker H&R rules taking precedence over the default rule.
   public var trackerOverrides: [TrackerHitAndRunOverride]
 
@@ -656,6 +658,8 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
     case privateTorrentsOnly
     /// Pause confirmation toggle key.
     case confirmBeforePausingProtected
+    /// External automation protected-pause opt-in key.
+    case allowExternalPauseOfProtected
     /// Tracker override list key.
     case trackerOverrides
   }
@@ -666,12 +670,14 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
     defaultRule: HitAndRunRule = .defaultPTRule,
     privateTorrentsOnly: Bool = true,
     confirmBeforePausingProtected: Bool = false,
-    trackerOverrides: [TrackerHitAndRunOverride] = []
+    trackerOverrides: [TrackerHitAndRunOverride] = [],
+    allowExternalPauseOfProtected: Bool = false
   ) {
     self.isEnabled = isEnabled
     self.defaultRule = defaultRule
     self.privateTorrentsOnly = privateTorrentsOnly
     self.confirmBeforePausingProtected = confirmBeforePausingProtected
+    self.allowExternalPauseOfProtected = allowExternalPauseOfProtected
     self.trackerOverrides = trackerOverrides
   }
 
@@ -684,6 +690,8 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
     privateTorrentsOnly = try c.decodeIfPresent(Bool.self, forKey: .privateTorrentsOnly) ?? true
     confirmBeforePausingProtected =
       try c.decodeIfPresent(Bool.self, forKey: .confirmBeforePausingProtected) ?? false
+    allowExternalPauseOfProtected =
+      try c.decodeIfPresent(Bool.self, forKey: .allowExternalPauseOfProtected) ?? false
     trackerOverrides =
       try c.decodeIfPresent([TrackerHitAndRunOverride].self, forKey: .trackerOverrides) ?? []
   }

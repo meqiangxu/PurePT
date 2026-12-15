@@ -115,11 +115,41 @@ public struct ProfileLoadResult: Equatable, Sendable {
 
 /// Shared persistence boundary for server profiles, credentials, PT Safe Mode, and H&R policy.
 public struct PurePTStore: Sendable {
+  /// Primary macOS application bundle identifier used for shared `UserDefaults`.
+  public static let appBundleIdentifier = "com.purept.app"
+  /// Shared App Group identifier for sandboxed WidgetKit and companion extensions.
+  public static let sharedAppGroupIdentifier = "group.com.purept.shared"
+  /// Environment variable overriding the `UserDefaults` suite name for CLI/MCP runs.
+  public static let defaultsSuiteEnvKey = "PUREPT_DEFAULTS_SUITE"
+
   private static let logger = Logger(subsystem: "PurePT", category: "Store")
   private static let persistenceLock = NSRecursiveLock()
 
   private let defaultsBox: UserDefaultsBox
   private let credentialStore: any CredentialStoring
+
+  /// Creates a store backed by the shared PurePT app `UserDefaults` suite and Keychain.
+  public static func makeSharedAppStore(
+    suiteName: String? = nil,
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    credentialStore: any CredentialStoring = KeychainCredentialStore()
+  ) -> PurePTStore {
+    let explicitSuite = suiteName?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let envSuite = environment[defaultsSuiteEnvKey]?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedSuite =
+      (explicitSuite?.isEmpty == false ? explicitSuite : nil)
+      ?? (envSuite?.isEmpty == false ? envSuite : nil)
+      ?? appBundleIdentifier
+
+    if resolvedSuite == appBundleIdentifier,
+      Bundle.main.bundleIdentifier == appBundleIdentifier
+    {
+      return PurePTStore(userDefaults: .standard, credentialStore: credentialStore)
+    }
+
+    let defaults = UserDefaults(suiteName: resolvedSuite) ?? .standard
+    return PurePTStore(userDefaults: defaults, credentialStore: credentialStore)
+  }
 
   /// Creates a store backed by the given `UserDefaults` and `CredentialStoring` implementation.
   public init(
@@ -447,6 +477,56 @@ public struct PurePTStore: Sendable {
       throw PurePTStoreError.profileNotFound(id.uuidString)
     }
     return try loadingCredentialIfNeeded(for: matched)
+  }
+
+  /// Resolves a profile by UUID, exact name, or unambiguous substring without mutating selection.
+  public func resolveProfile(matching query: String?) throws -> ServerProfile {
+    let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    guard !trimmed.isEmpty else {
+      return try resolveActiveProfile()
+    }
+
+    let profiles = loadStoredProfiles()
+    guard !profiles.isEmpty else {
+      throw PurePTStoreError.noServerProfiles
+    }
+
+    if let uuid = UUID(uuidString: trimmed) {
+      guard let matched = profiles.first(where: { $0.id == uuid }) else {
+        throw PurePTStoreError.profileNotFound(trimmed)
+      }
+      return try loadingCredentialIfNeeded(for: matched)
+    }
+
+    let exactMatches = profiles.filter {
+      $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        .caseInsensitiveCompare(trimmed) == .orderedSame
+    }
+    if exactMatches.count == 1 {
+      return try loadingCredentialIfNeeded(for: exactMatches[0])
+    }
+    if exactMatches.count > 1 {
+      throw PurePTStoreError.ambiguousProfileName(
+        name: trimmed,
+        matches: exactMatches.map(\.name)
+      )
+    }
+
+    let substringMatches = profiles.filter {
+      $0.name.localizedCaseInsensitiveContains(trimmed)
+        || $0.displayAddress.localizedCaseInsensitiveContains(trimmed)
+    }
+    if substringMatches.count == 1 {
+      return try loadingCredentialIfNeeded(for: substringMatches[0])
+    }
+    if substringMatches.count > 1 {
+      throw PurePTStoreError.ambiguousProfileName(
+        name: trimmed,
+        matches: substringMatches.map(\.name)
+      )
+    }
+
+    throw PurePTStoreError.profileNotFound(trimmed)
   }
 
   /// Selects a stored profile by UUID and persists the selection.

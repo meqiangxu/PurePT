@@ -477,6 +477,22 @@ public enum BundleResourceLocator: Sendable {
     }
 
     let fileName = ext.isEmpty ? name : "\(name).\(ext)"
+    if let execURL = mainBundle.executableURL {
+      let execDirs = [
+        execURL.resolvingSymlinksInPath().deletingLastPathComponent(),
+        execURL.deletingLastPathComponent(),
+      ]
+      for execDir in execDirs {
+        let parentResources =
+          execDir
+          .deletingLastPathComponent()
+          .appendingPathComponent("Resources")
+          .appendingPathComponent(fileName)
+        if FileManager.default.fileExists(atPath: parentResources.path) {
+          return parentResources
+        }
+      }
+    }
     var candidateRoots: [URL] = []
     for resourceBundleName in resourceBundleNames {
       if let resourceURL = mainBundle.resourceURL {

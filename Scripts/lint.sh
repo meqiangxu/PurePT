@@ -56,6 +56,11 @@ collect_swift_files() {
         -o -name '*.swift' -type f -print | sort
     )
   fi
+  if [[ -d "${PROJECT_DIR}/Extensions/Widget" ]]; then
+    while IFS= read -r file; do
+      files+=("${file}")
+    done < <(find "${PROJECT_DIR}/Extensions/Widget" -name '*.swift' | sort)
+  fi
   printf '%s\n' "${files[@]}"
 }
 
@@ -75,6 +80,14 @@ collect_shell_files() {
         \( -path "${PROJECT_DIR}/Extensions/Browser/build" \
         -o -path "${PROJECT_DIR}/Extensions/Browser/dist" \) -prune \
         -o -name '*.sh' -type f -print | sort
+    )
+  fi
+  if [[ -d "${PROJECT_DIR}/Extensions/Raycast/scripts" ]]; then
+    while IFS= read -r file; do
+      files+=("${file}")
+    done < <(
+      find "${PROJECT_DIR}/Extensions/Raycast/scripts" -name '*.sh' -type f \
+        | sort
     )
   fi
   printf '%s\n' "${files[@]}"

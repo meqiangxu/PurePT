@@ -124,6 +124,30 @@ validate_bundle_structure() {
   codesign --verify --deep --strict --verbose=2 "${app_path}"
 }
 
+validate_helper_binaries() {
+  local app_path="$1"
+  local helpers_dir="${app_path}/Contents/Helpers"
+  local helper_name
+  for helper_name in purept purept-mcp; do
+    local helper_bin="${helpers_dir}/${helper_name}"
+    if [[ ! -x "${helper_bin}" ]]; then
+      err "Helper executable missing or not executable: ${helper_bin}"
+      return 1
+    fi
+    local rpaths
+    rpaths="$(otool -l "${helper_bin}" 2>/dev/null || true)"
+    if grep -Fq "/.build/" <<<"${rpaths}"; then
+      err "Helper ${helper_name} contains forbidden /.build/ LC_RPATH."
+      return 1
+    fi
+    local ver_out=""
+    if ! ver_out="$("${helper_bin}" --version 2>&1)"; then
+      err "Helper ${helper_name} --version failed: ${ver_out}"
+      return 1
+    fi
+  done
+}
+
 validate_info_plist() {
   local plist_path="$1"
 
@@ -480,6 +504,7 @@ main() {
   fi
 
   validate_bundle_structure "${app_path}"
+  validate_helper_binaries "${app_path}"
   validate_info_plist "${app_path}/Contents/Info.plist"
   validate_sparkle_framework "${app_path}" "${require_sparkle}"
   validate_resources "${app_path}/Contents/Resources" "${require_appintents}"

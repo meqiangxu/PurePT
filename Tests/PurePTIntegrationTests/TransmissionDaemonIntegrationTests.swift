@@ -723,6 +723,92 @@ struct TransmissionDaemonIntegrationTests {
     #expect(appState.pendingJumpTarget == nil)
     #expect(appState.selectedTorrentIDs == [added.id])
   }
+
+  @Test("PurePTCLIRunner and PurePTMCPServer work end-to-end against real transmission-daemon")
+  func testCLIAndMCPAgainstRealDaemon() async throws {
+    let daemon = try await TransmissionDaemonHarness.start()
+    defer { daemon.stop() }
+
+    let suiteName = "com.purept.tests.integration.issue85.\(UUID().uuidString)"
+    let defaults = try #require(InMemoryIntegrationUserDefaults(suiteName: suiteName))
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let profile = daemon.profile
+    try store.upsertProfile(profile, credentialUpdate: .set)
+    store.setSelectedProfileID(profile.id)
+
+    let service = PurePTAutomationService(store: store)
+    let cli = PurePTCLIRunner(service: service)
+    let mcp = PurePTMCPServer(service: service)
+
+    let statusOut = await cli.run(arguments: ["status", "--json"])
+    #expect(statusOut.exitCode == 0)
+    let statusReport = try JSONDecoder().decode(
+      RedactedStatusReport.self,
+      from: Data(statusOut.stdout.utf8)
+    )
+    #expect(statusReport.serverID == profile.id)
+    #expect(!statusReport.isPTSafe)
+
+    let fixture = TorrentFixtureBuilder.makePrivateMultiFileFixture(
+      name: "CLI.Integration.Pack",
+      passkey: "cliptsecret987654321"
+    )
+    let torrentURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "purept-cli-it-\(UUID().uuidString).torrent"
+    )
+    defer { try? FileManager.default.removeItem(at: torrentURL) }
+    try fixture.torrentData.write(to: torrentURL, options: .atomic)
+
+    let addOut = await cli.run(arguments: ["add", torrentURL.path, "--json"])
+    #expect(addOut.exitCode == 0)
+    #expect(!addOut.stdout.contains(fixture.rawPasskey))
+    let addReport = try JSONDecoder().decode(
+      RedactedAddTorrentResult.self,
+      from: Data(addOut.stdout.utf8)
+    )
+    #expect(addReport.ptSafeModeVerified)
+
+    let statusAfterAdd = await cli.run(arguments: ["status", "--json"])
+    #expect(statusAfterAdd.exitCode == 0)
+    let safeStatus = try JSONDecoder().decode(
+      RedactedStatusReport.self,
+      from: Data(statusAfterAdd.stdout.utf8)
+    )
+    #expect(safeStatus.isPTSafe)
+    #expect(safeStatus.totalTorrentCount == 1)
+
+    let turtleOn = await cli.run(arguments: ["turtle", "on", "--json"])
+    #expect(turtleOn.exitCode == 0)
+    let turtleReport = try JSONDecoder().decode(
+      RedactedTurtleModeResult.self,
+      from: Data(turtleOn.stdout.utf8)
+    )
+    #expect(turtleReport.isEnabled)
+
+    let mcpListRaw = try #require(
+      await mcp.handleLine(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+          + "\"params\":{\"name\":\"purept_list_torrents\",\"arguments\":{}}}"
+      )
+    )
+    #expect(!mcpListRaw.contains(fixture.rawPasskey))
+    let mcpListResp = try JSONDecoder().decode(
+      MCPJSONRPCResponse.self,
+      from: Data(mcpListRaw.utf8)
+    )
+    #expect(mcpListResp.error == nil)
+    let contentText = try #require(
+      mcpListResp.result?.objectValue?["content"]?.arrayValue?.first?.objectValue?["text"]?
+        .stringValue
+    )
+    let torrentReport = try JSONDecoder().decode(
+      RedactedTorrentListReport.self,
+      from: Data(contentText.utf8)
+    )
+    #expect(torrentReport.serverID == profile.id)
+    #expect(torrentReport.returnedCount == 1)
+    #expect(torrentReport.torrents[0].trackerHosts == ["tracker.example.invalid"])
+  }
 }
 
 @Suite("Transmission Daemon Harness Unit Tests")

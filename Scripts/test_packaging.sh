@@ -280,6 +280,16 @@ EOF
     return 1
   fi
 
+  local helper
+  for helper in purept purept-mcp; do
+    local helper_path="${built_app}/Contents/Helpers/${helper}"
+    if [[ ! -x "${helper_path}" ]]; then
+      err "FAIL: Missing bundled helper executable: ${helper_path}"
+      return 1
+    fi
+    "${helper_path}" --version >/dev/null
+  done
+
   local missing_appintents="${TEST_TMP_DIR}/NoIntents.app"
   ditto "${built_app}" "${missing_appintents}"
   rm -rf "${missing_appintents}/Contents/Resources/Metadata.appintents"

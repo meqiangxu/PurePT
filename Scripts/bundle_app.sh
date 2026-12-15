@@ -353,6 +353,103 @@ compile_swiftc_arch() {
     -o "${output_bin}"
 }
 
+compile_swiftc_helper_arch() {
+  local helper_module="$1"
+  local source_dir="$2"
+  local target_arch="$3"
+  local sdk_path="$4"
+  local output_bin="$5"
+
+  local core_dir="${BUILD_DIR}/purept-core-${target_arch}"
+  local core_lib="${core_dir}/libPurePTCore.a"
+
+  local -a helper_sources=()
+  local file
+  while IFS= read -r file; do
+    helper_sources+=("${file}")
+  done < <(find "${source_dir}" -name '*.swift' | sort)
+
+  swiftc \
+    -O \
+    -target "${target_arch}-apple-macosx14.0" \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -parse-as-library \
+    -I "${core_dir}" \
+    -Xlinker -dead_strip \
+    -module-name "${helper_module}" \
+    "${helper_sources[@]}" \
+    "${core_lib}" \
+    -o "${output_bin}"
+}
+
+resolve_or_build_helper_binary() {
+  local dest_name="$1"
+  local spm_product="$2"
+  local helper_module="$3"
+  local source_dir="$4"
+  local arch="$5"
+  local main_binary_path="$6"
+
+  local adjacent_bin
+  adjacent_bin="$(dirname "${main_binary_path}")/${spm_product}"
+  if [[ -x "${adjacent_bin}" ]]; then
+    printf '%s\n' "${adjacent_bin}"
+    return 0
+  fi
+
+  ensure_compatible_sdk
+  local sdk_path="${RESOLVED_SDK_PATH}"
+  local helpers_build_dir="${BUILD_DIR}/helpers"
+  mkdir -p "${helpers_build_dir}"
+  local output_bin="${helpers_build_dir}/${dest_name}"
+
+  if [[ "${arch}" == "universal" ]]; then
+    local arm64_bin="${helpers_build_dir}/${dest_name}-arm64"
+    local x86_bin="${helpers_build_dir}/${dest_name}-x86_64"
+    compile_swiftc_helper_arch \
+      "${helper_module}" "${source_dir}" "arm64" "${sdk_path}" "${arm64_bin}"
+    compile_swiftc_helper_arch \
+      "${helper_module}" "${source_dir}" "x86_64" "${sdk_path}" "${x86_bin}"
+    lipo -create "${arm64_bin}" "${x86_bin}" -output "${output_bin}"
+  else
+    compile_swiftc_helper_arch \
+      "${helper_module}" "${source_dir}" "${arch}" "${sdk_path}" "${output_bin}"
+  fi
+
+  printf '%s\n' "${output_bin}"
+}
+
+bundle_helper_binaries() {
+  local helpers_dir="$1"
+  local arch="$2"
+  local main_binary_path="$3"
+
+  mkdir -p "${helpers_dir}"
+
+  local entry dest_name spm_product helper_module source_rel
+  local rest built_helper dest_helper
+  for entry in \
+    "purept:purept-cli:PurePTCLI:Sources/PurePTCLI" \
+    "purept-mcp:purept-mcp:PurePTMCP:Sources/PurePTMCP"; do
+    dest_name="${entry%%:*}"
+    rest="${entry#*:}"
+    spm_product="${rest%%:*}"
+    rest="${rest#*:}"
+    helper_module="${rest%%:*}"
+    source_rel="${rest#*:}"
+    built_helper="$(
+      resolve_or_build_helper_binary \
+        "${dest_name}" "${spm_product}" "${helper_module}" \
+        "${PROJECT_DIR}/${source_rel}" "${arch}" "${main_binary_path}"
+    )"
+    dest_helper="${helpers_dir}/${dest_name}"
+    cp "${built_helper}" "${dest_helper}"
+    chmod 755 "${dest_helper}"
+    sanitize_binary_rpaths "${dest_helper}" 0
+  done
+}
+
 build_release_binary() {
   local arch="$1"
   local bin_dir
@@ -1268,6 +1365,11 @@ main() {
   local app_exec="${output_app}/Contents/MacOS/${APP_NAME}"
   cp "${binary_path}" "${app_exec}"
   chmod +x "${app_exec}"
+
+  bundle_helper_binaries \
+    "${output_app}/Contents/Helpers" \
+    "${arch}" \
+    "${binary_path}"
 
   embed_sparkle_framework \
     "${app_exec}" \

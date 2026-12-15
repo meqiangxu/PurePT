@@ -30,6 +30,7 @@ struct PurePTCoreBoundaryTests {
       "import ServiceManagement",
       "import UserNotifications",
       "import AppIntents",
+      "import WidgetKit",
     ]
 
     var scannedCount = 0

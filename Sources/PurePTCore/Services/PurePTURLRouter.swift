@@ -29,6 +29,10 @@ public struct AddTorrentURLPrefill: Equatable, Sendable {
 public enum PurePTURLAction: Equatable, Sendable {
   /// Focus or open the main window.
   case openMainWindow
+  /// Focus the main window and filter to errored torrents.
+  case openErrors
+  /// Focus the main window to show live transfer status.
+  case openStatus
   /// Open the Add Torrent sheet prefilled with parameters.
   case openAddTorrent(AddTorrentURLPrefill)
   /// Open the Create Torrent sheet.
@@ -101,6 +105,12 @@ public enum PurePTURLRouter: Sendable {
     switch rawAction {
     case "", "open":
       return .success(.openMainWindow)
+
+    case "errors":
+      return .success(.openErrors)
+
+    case "status":
+      return .success(.openStatus)
 
     case "create", "create-torrent":
       return .success(.openCreateTorrent)
