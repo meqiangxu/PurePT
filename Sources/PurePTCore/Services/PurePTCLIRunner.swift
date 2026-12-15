@@ -146,12 +146,11 @@ public enum PurePTCLIParser: Sendable {
           throw PurePTAutomationError.invalidArguments("Unknown option for 'turtle': \(arg)")
         }
       }
-      if modeToken == nil {
-        modeToken = arg
-        idx += 1
-      } else {
+      guard modeToken == nil else {
         throw PurePTAutomationError.invalidArguments("Unexpected argument for 'turtle': \(arg)")
       }
+      modeToken = arg
+      idx += 1
     }
 
     let action: AutomationTurtleAction?
@@ -220,12 +219,11 @@ public enum PurePTCLIParser: Sendable {
           throw PurePTAutomationError.invalidArguments("Unknown option for 'add': \(arg)")
         }
       }
-      if source == nil {
-        source = arg
-        idx += 1
-      } else {
+      guard source == nil else {
         throw PurePTAutomationError.invalidArguments("Unexpected extra argument for 'add': \(arg)")
       }
+      source = arg
+      idx += 1
     }
 
     guard let source, !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
