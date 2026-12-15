@@ -521,9 +521,14 @@ struct QBittorrentTorrentSnapshot: Sendable {
     return overflow ? Int64.max : bytes
   }
 
-  /// Converts an arbitrary seed string into a non-negative `Int` without trapping on `Int.min`.
+  /// Converts an arbitrary seed string into a deterministic non-negative `Int` without trapping.
   static func nonTrappingFallbackID(for seed: String) -> Int {
-    Int(seed.hashValue.magnitude & UInt(Int.max))
+    var hash: UInt64 = 14_695_981_039_346_656_037
+    for byte in seed.utf8 {
+      hash ^= UInt64(byte)
+      hash &*= 1_099_511_628_211
+    }
+    return Int(UInt(truncatingIfNeeded: hash) & UInt(Int.max))
   }
 
   private static func syntheticPrimaryTracker(

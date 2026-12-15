@@ -89,6 +89,9 @@ public actor ReannounceRateLimiter {
   /// Maximum number of torrents allowed in a single re-announce batch.
   public let maxBatchSize: Int
 
+  private static let maxFutureClockSkewSeconds: TimeInterval = 5
+  private static let maxCooldownSeconds: TimeInterval = 86_400
+
   private let defaultsBox: UserDefaultsBox?
   private let persistenceKey: String
   private var lastReannounceByKey: [Key: Date] = [:]
@@ -100,7 +103,10 @@ public actor ReannounceRateLimiter {
     userDefaultsBox: UserDefaultsBox? = nil,
     persistenceKey: String = AppPersistenceKeys.reannounceCooldowns
   ) {
-    self.cooldownSeconds = max(0, cooldownSeconds)
+    self.cooldownSeconds =
+      cooldownSeconds.isFinite
+      ? min(max(0, cooldownSeconds), Self.maxCooldownSeconds)
+      : 60
     self.maxBatchSize = max(1, maxBatchSize)
     self.defaultsBox = userDefaultsBox
     self.persistenceKey = persistenceKey
@@ -123,8 +129,10 @@ public actor ReannounceRateLimiter {
       let key = Key(profileID: profileID, torrentID: torrentID)
       if cooldownSeconds > 0, let lastDate = lastReannounceByKey[key] {
         let elapsed = now.timeIntervalSince(lastDate)
-        if elapsed < cooldownSeconds {
-          let remaining = max(1, Int(ceil(cooldownSeconds - elapsed)))
+        if elapsed >= -Self.maxFutureClockSkewSeconds && elapsed < cooldownSeconds {
+          let boundedElapsed = max(0, elapsed)
+          let remainingDouble = min(cooldownSeconds, max(1, ceil(cooldownSeconds - boundedElapsed)))
+          let remaining = max(1, Int(remainingDouble))
           skipped.append((id: torrentID, retryAfterSeconds: remaining))
           continue
         }
@@ -148,24 +156,40 @@ public actor ReannounceRateLimiter {
   }
 
   private func hydrateAndPrune(now: Date) {
+    var sawMalformedPersistedEntry = false
     if let defaults = defaultsBox?.defaults,
-      let raw = defaults.dictionary(forKey: persistenceKey) as? [String: Double]
+      let rawObject = defaults.object(forKey: persistenceKey)
     {
-      for (rawKey, timestamp) in raw where timestamp.isFinite {
-        guard let key = Key(storageKey: rawKey) else { continue }
-        let persistedDate = Date(timeIntervalSince1970: timestamp)
-        if let existing = lastReannounceByKey[key] {
-          if persistedDate > existing {
+      if let raw = rawObject as? [String: Any] {
+        for (rawKey, rawValue) in raw {
+          guard let key = Key(storageKey: rawKey) else {
+            sawMalformedPersistedEntry = true
+            continue
+          }
+          if let number = rawValue as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+            sawMalformedPersistedEntry = true
+            continue
+          }
+          guard let timestamp = (rawValue as? NSNumber)?.doubleValue, timestamp.isFinite else {
+            sawMalformedPersistedEntry = true
+            continue
+          }
+          let persistedDate = Date(timeIntervalSince1970: timestamp)
+          if let existing = lastReannounceByKey[key] {
+            if persistedDate > existing {
+              lastReannounceByKey[key] = persistedDate
+            }
+          } else {
             lastReannounceByKey[key] = persistedDate
           }
-        } else {
-          lastReannounceByKey[key] = persistedDate
         }
+      } else {
+        sawMalformedPersistedEntry = true
       }
     }
 
     guard cooldownSeconds > 0 else {
-      if !lastReannounceByKey.isEmpty {
+      if !lastReannounceByKey.isEmpty || sawMalformedPersistedEntry {
         lastReannounceByKey.removeAll()
         persistToDefaults()
       }
@@ -174,9 +198,10 @@ public actor ReannounceRateLimiter {
 
     let previousCount = lastReannounceByKey.count
     lastReannounceByKey = lastReannounceByKey.filter { _, lastDate in
-      now.timeIntervalSince(lastDate) < cooldownSeconds
+      let elapsed = now.timeIntervalSince(lastDate)
+      return elapsed >= -Self.maxFutureClockSkewSeconds && elapsed < cooldownSeconds
     }
-    if lastReannounceByKey.count != previousCount {
+    if lastReannounceByKey.count != previousCount || sawMalformedPersistedEntry {
       persistToDefaults()
     }
   }
@@ -474,7 +499,7 @@ public struct RedactedReannounceResult: Codable, Equatable, Sendable {
   public let skippedCooldown: [RedactedSkippedCooldown]
   /// Requested IDs not found on the server.
   public let missingIDs: [String]
-  /// Count of matched IDs omitted because the batch exceeded `maxBatchSize`.
+  /// Count of cooldown-eligible matched IDs omitted because the batch exceeded `maxBatchSize`.
   public let truncatedCount: Int
 }
 
@@ -540,24 +565,12 @@ public struct RedactedAddTorrentResult: Codable, Equatable, Sendable {
 
 private actor AutomationBackendCache {
   private struct ConnectionFingerprint: Equatable {
-    let engine: EngineKind
+    let connectionToken: String
     let rpcURL: URL?
-    let host: String
-    let port: Int
-    let rpcPath: String
-    let useHTTPS: Bool
-    let username: String
-    let password: String
 
     init(profile: ServerProfile) {
-      self.engine = profile.engine
+      self.connectionToken = profile.fleetConnectionToken
       self.rpcURL = profile.rpcURL
-      self.host = profile.host
-      self.port = profile.port
-      self.rpcPath = profile.rpcPath
-      self.useHTTPS = profile.useHTTPS
-      self.username = profile.username
-      self.password = profile.password
     }
   }
 
@@ -570,8 +583,10 @@ private actor AutomationBackendCache {
 
   func backend(
     for profile: ServerProfile,
+    validProfileIDs: Set<UUID>,
     factory: @Sendable (ServerProfile) -> any TorrentBackend
   ) -> any TorrentBackend {
+    entries = entries.filter { validProfileIDs.contains($0.key) || $0.key == profile.id }
     let fingerprint = ConnectionFingerprint(profile: profile)
     if let existing = entries[profile.id], existing.fingerprint == fingerprint {
       return existing.backend
@@ -901,7 +916,7 @@ public struct PurePTAutomationService: Sendable {
       await rateLimiter.recordReannounce(
         profileID: profile.id,
         torrentIDs: batchToAnnounce,
-        now: now
+        now: nowProvider()
       )
     }
 
@@ -1172,7 +1187,13 @@ public struct PurePTAutomationService: Sendable {
   // MARK: - Helpers
 
   private func backend(for profile: ServerProfile) async -> any TorrentBackend {
-    await backendCache.backend(for: profile, factory: backendFactory)
+    var validIDs = Set(store.loadStoredProfiles().map(\.id))
+    validIDs.insert(profile.id)
+    return await backendCache.backend(
+      for: profile,
+      validProfileIDs: validIDs,
+      factory: backendFactory
+    )
   }
 
   private func resolveProfile(matching query: String?) throws -> ServerProfile {

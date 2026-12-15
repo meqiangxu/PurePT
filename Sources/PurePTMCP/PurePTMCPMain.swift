@@ -24,8 +24,8 @@ struct PurePTMCPMain {
       )
       return
     }
-    if let unknown = args.first {
-      let detail = args.count > 1 ? args.joined(separator: " ") : unknown
+    if !args.isEmpty {
+      let detail = SensitiveTextRedactor.redactSensitiveText(args.joined(separator: " "))
       fputs("Unknown or unexpected argument(s): \(detail)\n", stderr)
       Foundation.exit(2)
     }
@@ -34,8 +34,8 @@ struct PurePTMCPMain {
     let service = PurePTAutomationService(store: store)
     let server = PurePTMCPServer(service: service)
 
-    await server.runStdioLoop(
-      readLine: { readBoundedStdioLine(maxBytes: PurePTMCPServer.maxLineUTF8Bytes) },
+    await server.runBoundedStdioLoop(
+      readNext: { readBoundedStdioLine(maxBytes: PurePTMCPServer.maxLineUTF8Bytes) },
       writeLine: { line in
         print(line)
         fflush(stdout)
@@ -43,37 +43,21 @@ struct PurePTMCPMain {
     )
   }
 
-  private static func readBoundedStdioLine(maxBytes: Int) -> String? {
-    var bytes: [UInt8] = []
-    bytes.reserveCapacity(min(maxBytes, 4096))
-    var sawAnyByte = false
-    var exceededCap = false
-
-    while true {
-      let ch = fgetc(stdin)
-      if ch == EOF {
-        break
-      }
-      sawAnyByte = true
-      let byte = UInt8(truncatingIfNeeded: ch)
-      if byte == 0x0A {  // '\n'
-        break
-      }
-      if !exceededCap {
-        bytes.append(byte)
-        if bytes.count > maxBytes {
-          exceededCap = true
+  private static func readBoundedStdioLine(maxBytes: Int) -> MCPStdioLineResult {
+    flockfile(stdin)
+    defer { funlockfile(stdin) }
+    return PurePTMCPServer.readBoundedLine(maxBytes: maxBytes) {
+      while true {
+        let ch = getc_unlocked(stdin)
+        if ch == EOF {
+          if ferror(stdin) != 0 && errno == EINTR {
+            clearerr(stdin)
+            continue
+          }
+          return nil
         }
+        return UInt8(truncatingIfNeeded: ch)
       }
     }
-
-    guard sawAnyByte else { return nil }
-    if let last = bytes.last, last == 0x0D {  // '\r'
-      bytes.removeLast()
-    }
-    if exceededCap {
-      return String(repeating: " ", count: maxBytes + 1)
-    }
-    return String(decoding: bytes, as: UTF8.self)
   }
 }

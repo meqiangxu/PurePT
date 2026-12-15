@@ -42,6 +42,20 @@ public enum PurePTCLICommand: Equatable, Sendable {
   )
   /// Rate-limited re-announce for errored or explicit torrent IDs.
   case reannounce(errorsOnly: Bool, torrentIDs: [String], server: String?, json: Bool)
+
+  var outputsJSON: Bool {
+    switch self {
+    case .help, .version:
+      return false
+    case .servers(let json),
+      .status(_, let json),
+      .errors(_, let json),
+      .turtle(_, _, let json),
+      .add(_, _, _, _, _, let json),
+      .reannounce(_, _, _, let json):
+      return json
+    }
+  }
 }
 
 /// Strict argument parser for the `purept` CLI.
@@ -94,8 +108,14 @@ public enum PurePTCLIParser: Sendable {
 
   private static func parseServers(_ args: [String]) throws -> PurePTCLICommand {
     var json = false
+    var endOfOptions = false
     for arg in args {
+      if endOfOptions {
+        throw PurePTAutomationError.invalidArguments("Unexpected argument for 'servers': \(arg)")
+      }
       switch arg {
+      case "--":
+        endOfOptions = true
       case "--json":
         json = true
       case "-h", "--help":
@@ -298,11 +318,20 @@ public enum PurePTCLIParser: Sendable {
   ) throws -> (server: String?, json: Bool, showHelp: Bool) {
     var server: String?
     var json = false
+    var endOfOptions = false
     var idx = 0
 
     while idx < args.count {
       let arg = args[idx]
-      if arg == "-h" || arg == "--help" {
+      if endOfOptions {
+        throw PurePTAutomationError.invalidArguments(
+          "Unexpected argument for '\(commandName)': \(arg)"
+        )
+      }
+      if arg == "--" {
+        endOfOptions = true
+        idx += 1
+      } else if arg == "-h" || arg == "--help" {
         return (nil, false, true)
       } else if arg == "--json" {
         json = true
@@ -333,7 +362,8 @@ public enum PurePTCLIParser: Sendable {
       }
       guard !value.hasPrefix("-") else {
         throw PurePTAutomationError.invalidArguments(
-          "Option '\(name)' requires a value (got flag '\(value)')."
+          "Option '\(name)' requires a value (got flag '\(value)'). "
+            + "Use '\(name)=<value>' for values starting with '-'."
         )
       }
       index += 2
@@ -382,13 +412,13 @@ public struct PurePTCLIRunner: Sendable {
 
   /// Parses `arguments` and executes the requested command.
   public func run(arguments: [String]) async -> PurePTCLIOutput {
-    let wantsJSON = arguments.contains("--json")
+    let parseErrorWantsJSON = arguments.prefix(while: { $0 != "--" }).contains("--json")
     let command: PurePTCLICommand
     do {
       command = try PurePTCLIParser.parse(arguments)
     } catch {
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-      return makeErrorOutput(exitCode: 2, message: detail, asJSON: wantsJSON)
+      return makeErrorOutput(exitCode: 2, message: detail, asJSON: parseErrorWantsJSON)
     }
 
     do {
@@ -459,7 +489,7 @@ public struct PurePTCLIRunner: Sendable {
       }
     } catch {
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-      return makeErrorOutput(exitCode: 1, message: detail, asJSON: wantsJSON)
+      return makeErrorOutput(exitCode: 1, message: detail, asJSON: command.outputsJSON)
     }
   }
 

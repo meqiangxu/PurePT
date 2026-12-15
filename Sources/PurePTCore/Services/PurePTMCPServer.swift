@@ -1,5 +1,17 @@
 import Foundation
 
+/// Outcome of reading a single bounded UTF-8 JSON-RPC 2.0 line from standard input.
+public enum MCPStdioLineResult: Equatable, Sendable {
+  /// Valid UTF-8 line payload (without trailing CR/LF) within `maxLineUTF8Bytes`.
+  case line(String)
+  /// Input frame exceeded `maxLineUTF8Bytes` before the line terminator.
+  case oversized
+  /// Input frame contained invalid UTF-8 byte sequences.
+  case invalidUTF8
+  /// End-of-file was reached with no additional bytes read.
+  case eof
+}
+
 /// Privacy-safe local Model Context Protocol (MCP) stdio JSON-RPC 2.0 server.
 ///
 /// Exposes exactly 7 read-only and guarded action tools backed by `PurePTAutomationService`.
@@ -236,6 +248,44 @@ public struct PurePTMCPServer: Sendable {
   /// Maximum accepted UTF-8 byte length for a single stdio JSON-RPC line (1 MiB).
   public static let maxLineUTF8Bytes = 1_048_576
 
+  /// Reads one newline-delimited frame from a byte stream with strict UTF-8 and size caps.
+  public static func readBoundedLine(
+    maxBytes: Int = PurePTMCPServer.maxLineUTF8Bytes,
+    readByte: () -> UInt8?
+  ) -> MCPStdioLineResult {
+    let limit = max(1, maxBytes)
+    var bytes: [UInt8] = []
+    bytes.reserveCapacity(min(limit, 4096))
+    var sawAnyByte = false
+    var exceededCap = false
+
+    while let byte = readByte() {
+      sawAnyByte = true
+      if byte == 0x0A {  // '\n'
+        break
+      }
+      if exceededCap {
+        continue
+      }
+      bytes.append(byte)
+      if bytes.count > limit + 1 {
+        exceededCap = true
+        bytes.removeAll(keepingCapacity: false)
+      }
+    }
+
+    guard sawAnyByte else { return .eof }
+    guard !exceededCap else { return .oversized }
+    if let last = bytes.last, last == 0x0D {  // '\r'
+      bytes.removeLast()
+    }
+    guard bytes.count <= limit else { return .oversized }
+    guard let line = String(bytes: bytes, encoding: .utf8) else {
+      return .invalidUTF8
+    }
+    return .line(line)
+  }
+
   /// Runs a line-delimited JSON-RPC 2.0 stdio loop until EOF.
   public func runStdioLoop(
     readLine: @Sendable () -> String?,
@@ -245,6 +295,48 @@ public struct PurePTMCPServer: Sendable {
       if let response = await handleLine(line) {
         writeLine(response)
       }
+    }
+  }
+
+  /// Runs a bounded JSON-RPC 2.0 stdio loop using `MCPStdioLineResult` framing until EOF.
+  public func runBoundedStdioLoop(
+    readNext: @Sendable () -> MCPStdioLineResult,
+    writeLine: @Sendable (String) -> Void
+  ) async {
+    while true {
+      let frame = readNext()
+      if case .eof = frame {
+        return
+      }
+      if let response = await handleStdioLine(frame) {
+        writeLine(response)
+      }
+    }
+  }
+
+  /// Processes a bounded stdio line framing result into an optional JSON-RPC 2.0 response.
+  public func handleStdioLine(_ result: MCPStdioLineResult) async -> String? {
+    switch result {
+    case .eof:
+      return nil
+    case .oversized:
+      return encodeResponse(
+        .failure(
+          id: nil,
+          code: MCPJSONRPCError.invalidRequestCode,
+          message: "Invalid Request: frame exceeds maximum size of \(Self.maxLineUTF8Bytes) bytes."
+        )
+      )
+    case .invalidUTF8:
+      return encodeResponse(
+        .failure(
+          id: nil,
+          code: MCPJSONRPCError.parseFailureCode,
+          message: "Parse error: invalid UTF-8 in JSON-RPC 2.0 frame."
+        )
+      )
+    case .line(let rawLine):
+      return await handleLine(rawLine)
     }
   }
 
@@ -289,25 +381,24 @@ public struct PurePTMCPServer: Sendable {
       )
     }
 
-    // Notifications omit `id` entirely and must produce zero stdout response bytes.
-    guard let rawID = obj["id"] else {
-      return nil
-    }
-
-    let requestID: MCPRequestID
-    switch rawID {
-    case .int(let intID):
-      requestID = .int(intID)
-    case .string(let stringID):
-      requestID = .string(stringID)
-    default:
-      return encodeResponse(
-        .failure(
-          id: nil,
-          code: MCPJSONRPCError.invalidRequestCode,
-          message: "Invalid Request: 'id' must be an integer or string."
+    let requestID: MCPRequestID?
+    if let rawID = obj["id"] {
+      switch rawID {
+      case .int(let intID):
+        requestID = .int(intID)
+      case .string(let stringID):
+        requestID = .string(stringID)
+      default:
+        return encodeResponse(
+          .failure(
+            id: nil,
+            code: MCPJSONRPCError.invalidRequestCode,
+            message: "Invalid Request: 'id' must be an integer or string."
+          )
         )
-      )
+      }
+    } else {
+      requestID = nil
     }
 
     guard obj["jsonrpc"]?.stringValue == "2.0" else {
@@ -348,6 +439,11 @@ public struct PurePTMCPServer: Sendable {
       }
     } else {
       params = nil
+    }
+
+    // Notifications omit `id` entirely and must produce zero stdout response bytes.
+    guard let requestID else {
+      return nil
     }
 
     let request = MCPJSONRPCRequest(jsonrpc: "2.0", id: requestID, method: method, params: params)
@@ -421,14 +517,18 @@ public struct PurePTMCPServer: Sendable {
 
     let arguments: [String: JSONValue]
     if let rawArgs = params["arguments"] {
-      guard let dict = rawArgs.objectValue else {
+      switch rawArgs {
+      case .object(let dict):
+        arguments = dict
+      case .null:
+        arguments = [:]
+      default:
         return .failure(
           id: id,
           code: MCPJSONRPCError.invalidParamsCode,
           message: "Invalid params: 'arguments' must be a JSON object."
         )
       }
-      arguments = dict
     } else {
       arguments = [:]
     }
@@ -491,6 +591,16 @@ public struct PurePTMCPServer: Sendable {
         toolName: name
       )
       let server = try parseOptionalString(arguments, key: "server")
+      let status = try parseOptionalString(arguments, key: "status")
+      if let status, status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        throw PurePTAutomationError.invalidArguments("Unsupported status filter ''.")
+      }
+      let hitAndRunStatus = try parseOptionalString(arguments, key: "hit_and_run_status")
+      if let hitAndRunStatus,
+        hitAndRunStatus.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      {
+        throw PurePTAutomationError.invalidArguments("Unsupported H&R status filter ''.")
+      }
       let minSize = try parseOptionalInt64(arguments, key: "min_size_bytes", min: 0)
       let maxSize = try parseOptionalInt64(arguments, key: "max_size_bytes", min: 0)
       if let minSize, let maxSize, minSize > maxSize {
@@ -501,9 +611,9 @@ public struct PurePTMCPServer: Sendable {
       let limit = try parseOptionalInt(arguments, key: "limit", min: 1, max: 500) ?? 100
       let filter = TorrentListFilter(
         tracker: try parseOptionalString(arguments, key: "tracker"),
-        status: try parseOptionalString(arguments, key: "status"),
+        status: status,
         hasError: try parseOptionalBool(arguments, key: "has_error"),
-        hitAndRunStatus: try parseOptionalString(arguments, key: "hit_and_run_status"),
+        hitAndRunStatus: hitAndRunStatus,
         minSizeBytes: minSize,
         maxSizeBytes: maxSize,
         search: try parseOptionalString(arguments, key: "search"),
@@ -548,7 +658,8 @@ public struct PurePTMCPServer: Sendable {
       let server = try parseOptionalString(arguments, key: "server")
       let sortOption: ReclaimSortOption
       if let rawSort = try parseOptionalString(arguments, key: "sort_by") {
-        guard let parsed = ReclaimSortOption(rawValue: rawSort) else {
+        let normalizedSort = rawSort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let parsed = ReclaimSortOption(rawValue: normalizedSort) else {
           throw PurePTAutomationError.invalidArguments("Unsupported sort_by '\(rawSort)'.")
         }
         sortOption = parsed
