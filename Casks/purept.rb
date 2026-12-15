@@ -4,7 +4,7 @@ cask "purept" do
 
   url "https://github.com/meqiangxu/PurePT/releases/download/v#{version}/PurePT-#{version}.dmg"
   name "PurePT"
-  desc "Native macOS Private Tracker client powered by transmission-daemon JSON-RPC"
+  desc "Native macOS Private Tracker client for Transmission and qBittorrent"
   homepage "https://github.com/meqiangxu/PurePT"
 
   livecheck do
@@ -27,8 +27,8 @@ cask "purept" do
   ]
 
   caveats <<~EOS
-    PurePT connects to transmission-daemon over JSON-RPC.
-    To start a local daemon on this Mac, run:
+    PurePT connects to Transmission (JSON-RPC) and qBittorrent (WebUI API v2).
+    To start a local transmission-daemon on this Mac, run:
       brew services start transmission-cli
   EOS
 end

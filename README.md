@@ -4,9 +4,9 @@
 
 # PurePT
 
-**A clean, native macOS BitTorrent client & Transmission GUI built for Private Trackers (PT).**
+**A clean, native macOS BitTorrent client & multi-backend GUI for Transmission and qBittorrent, built for Private Trackers (PT).**
 
-Powered by `transmission-daemon` JSON-RPC for **100% tracker whitelist compliance**, with built-in **PT Safe Mode**, **H&R guardrails**, **live throughput sparklines**, and **native Dark & Light Mode**.
+Powered by stock `transmission-daemon` (JSON-RPC) and `qBittorrent` (WebUI API v2) for **100% tracker whitelist compliance**, with built-in **PT Safe Mode**, **H&R guardrails**, **multi-server Fleet Overview**, **Quick Switcher (`⌘K`)**, and **native Dark & Light Mode**.
 
 [![CI](https://github.com/meqiangxu/PurePT/actions/workflows/ci.yml/badge.svg)](https://github.com/meqiangxu/PurePT/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/meqiangxu/PurePT?include_prereleases&label=Release&color=blue)](https://github.com/meqiangxu/PurePT/releases)
@@ -15,7 +15,7 @@ Powered by `transmission-daemon` JSON-RPC for **100% tracker whitelist complianc
 [![License: MIT](https://img.shields.io/badge/License-MIT-34C759.svg)](LICENSE)
 [![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/meqiangxu)
 
-[English](#-english) · [简体中文](#-中文说明) · [Screenshots](#-screenshots) · [Installation](#-installation) · [Shortcuts](#-keyboard-shortcuts) · [Changelog](CHANGELOG.md)
+[English](#-english) · [简体中文](#-中文说明) · [Screenshots](#-screenshots) · [qBittorrent Setup](#-connecting-to-qbittorrent-webui-api-v2) · [Installation](#-installation) · [Shortcuts](#-keyboard-shortcuts) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -44,27 +44,32 @@ Powered by `transmission-daemon` JSON-RPC for **100% tracker whitelist complianc
 
 ### 💡 Why PurePT?
 
-Private trackers (NexusPHP, Gazelle, UNIT3D) strictly enforce client whitelists and ban modified or unverified BitTorrent engines. Instead of re-implementing a BT engine, **PurePT** is a **native SwiftUI + Swift 6** frontend for **`transmission-daemon`** over its official JSON-RPC API (with **Sparkle 2** as its sole SwiftPM dependency for EdDSA-signed in-app auto-updates):
+Private trackers (NexusPHP, Gazelle, UNIT3D) strictly enforce client whitelists and ban modified or unverified BitTorrent engines. Instead of re-implementing a BT engine, **PurePT** is a **native SwiftUI + Swift 6** frontend for stock **`transmission-daemon`** (JSON-RPC) and **`qBittorrent` / `qbittorrent-nox`** (WebUI API v2), with **Sparkle 2** as its sole SwiftPM dependency for EdDSA-signed in-app auto-updates:
 
-- **100% Whitelist Safe:** All peer wire traffic and tracker announces come from stock `transmission-daemon` — zero ban risk.
-- **Zero-Blocker Native Performance:** Pure SwiftUI + `@Observable` + `actor` concurrency (~85 MB RAM, instant Dark/Light/Follow System switching, `.monospacedDigit()` telemetry).
-- **Local & Remote Ready:** Manage a local Homebrew daemon on your Mac, or switch seamlessly between remote seedboxes, NAS, and Mac mini servers with passwords stored in **macOS Keychain**.
+- **100% Whitelist Safe:** All peer wire traffic and tracker announces come from stock `transmission-daemon` or `qBittorrent` — zero ban risk.
+- **Zero-Blocker Native Performance:** Pure SwiftUI + `@Observable` + `actor` concurrency (`PurePTCore` cross-platform library, 120Hz-smooth UI, instant Dark/Light/Follow System switching, `.monospacedDigit()` telemetry).
+- **Multi-Backend & Multi-Server Fleet:** Manage a local Homebrew `transmission-daemon` on your Mac alongside remote **Transmission** and **qBittorrent** seedboxes, NAS, and Mac mini servers — with unified **Fleet Overview**, **Quick Switcher (`⌘K`)**, and credentials stored in **macOS Keychain**.
 
 ```mermaid
 flowchart LR
-  UI["🖥️ PurePT.app\nSwiftUI · Keychain · Sparklines"]
-  RPC["🔐 Transmission JSON-RPC\n409 Session-ID + Basic Auth"]
-  Daemon["⚙️ transmission-daemon\nLocal Mac · NAS · Seedbox"]
+  UI["🖥️ PurePT.app\nSwiftUI · PurePTCore · Keychain"]
+  TR["🔐 Transmission JSON-RPC\n/transmission/rpc · 409 Session-ID"]
+  QB["🔐 qBittorrent WebUI API v2\n/api/v2 · Isolated SID Cookie"]
+  Daemon["⚙️ Stock Daemons\nLocal Mac · NAS · Seedbox · Docker"]
   PT["🛡️ Private Trackers\nDHT/PEX/LPD Off · Whitelisted"]
 
-  UI <--> RPC <--> Daemon <--> PT
+  UI <--> TR <--> Daemon
+  UI <--> QB <--> Daemon
+  Daemon <--> PT
 ```
 
 ### ✨ Key Features
 
 | Area | Capabilities |
 | :--- | :--- |
-| 🛡️ **PT Compliance & Safety** | **PT Safe Mode** auto-disables `DHT`, `PEX`, and `LPD` on connect with a live green/amber shield; automatic `passkey` / `authkey` / `token` redaction in UI; live **Port Reachability (`port-test`)** badge & disk **free-space** preflight. |
+| 🔌 **Multi-Backend Engines** | Unified `TorrentBackend` architecture supporting **Transmission** (JSON-RPC) and **qBittorrent** (WebUI API v2 with isolated ephemeral `SID` cookie auth, automatic 403 re-auth, and pseudo-tracker filtering). |
+| 🛰️ **Fleet Overview & `⌘K` Quick Switcher** | Opt-in background **Fleet Monitoring** across multiple Transmission and qBittorrent servers, aggregated throughput/status/disk overview, and Spotlight-style **`⌘K` Quick Switcher** for cross-server search and instant navigation. |
+| 🛡️ **PT Compliance & Safety** | **PT Safe Mode** (fail-closed, enabled by default) auto-disables `DHT`, `PEX`, and `LPD` on connect for both Transmission (`session-set`) and qBittorrent (`/api/v2/app/setPreferences`); centralized `passkey` / `authkey` / `token` / `SID` redaction; live **Port Reachability** badge & disk **free-space** preflight. |
 | ⏳ **H&R Guardrails** | Tracks per-torrent seeding duration & share ratio with configurable default and per-tracker rules, warning before pausing or removing H&R-protected torrents. |
 | 🚨 **Tracker Error Diagnostics** | High-visibility inline red error banner directly on affected torrent rows (`error != 0` or `errorString`) with a **Static Tracker Error Dictionary** providing actionable guidance and one-click **Reannounce (Retry)**. |
 | 📊 **Analytics & Sparklines** | Live 60-sample Swift Charts throughput sparklines, **Seeding Statistics** window (`⌘⇧S`) with lifetime/session totals & per-tracker seeding footprint, and a **zero-jitter** Menu Bar speed monitor. |
@@ -88,10 +93,30 @@ flowchart LR
   - `labels` | `label`: comma-separated or repeated labels.
   - `paused`: `1`/`true`/`yes` or `0`/`false`/`no`.
 
+### 🔌 Connecting to qBittorrent (WebUI API v2)
+
+PurePT natively connects to **qBittorrent** and headless **`qbittorrent-nox`** instances over WebUI API v2:
+
+1. **Enable Web UI in qBittorrent:**
+   - Open qBittorrent **Settings → Web UI** (or configure `qbittorrent-nox` on your NAS / Docker / seedbox).
+   - Enable **Web User Interface (Remote control)**, set a **Username** and **Password**, and note the listening port (default `8080`).
+2. **Add the Server in PurePT:**
+   - In the **First-Run Setup** (**Remote Server**) or **Settings (`⌘,`) → Servers → Add Server**:
+   - Change **Engine** to **qBittorrent** — PurePT automatically fills default **Port** (`8080`) and **API Path** (`/api/v2`).
+   - Enter your **Host** (e.g. `192.168.1.100`, `nas.local`, or seedbox domain), **Port**, and **API Path** (use `/<prefix>/api/v2` if qBittorrent is behind a reverse proxy subpath).
+   - Toggle **Use HTTPS** if served over TLS, and enter your **Username** and **Password** (stored exclusively in **macOS Keychain**; PurePT manages `SID` cookie authentication in an isolated ephemeral session).
+   - *(Optional)* Enable **Enable Background Fleet Monitoring** to include this server in **Fleet Overview** and **Quick Switcher (`⌘K`)** while another server is active.
+3. **PT Safe Mode & Engine Differences:**
+   - On connect, PurePT enforces **PT Safe Mode** (`dht: false`, `pex: false`, `lsd: false`) via `/api/v2/app/setPreferences` and filters out pseudo-trackers (`[DHT]`, `[PeX]`, `[LSD]`).
+   - PurePT automatically adapts UI controls to qBittorrent's API capabilities:
+     - **Move Data** always moves files on disk (qBittorrent does not support metadata-only relinking without moving).
+     - **File Priority** supports **Normal** and **High** (plus skip/unwanted); per-torrent bandwidth priority and `honorsSessionLimits` are Transmission-only.
+     - **Turtle Mode Schedule** uses qBittorrent's built-in day presets (Every Day, Weekdays, Weekends, or a single weekday) and shared queue toggle.
+
 ### 📋 Requirements
 
 - **macOS 14.0 (Sonoma)** or later (Apple Silicon `arm64`)
-- **`transmission-daemon`** (local via Homebrew or remote NAS / Linux / Docker)
+- **`transmission-daemon`** (local via Homebrew or remote NAS / Linux / Docker) **and/or** **`qBittorrent` / `qbittorrent-nox`** with **WebUI API v2** enabled
 
 ### 📦 Installation
 
@@ -111,7 +136,7 @@ To upgrade to the latest release later:
 ```bash
 brew upgrade --cask purept
 ```
-> Installs `transmission-cli` as a dependency. If using a local daemon, start it with `brew services start transmission-cli` (or use PurePT's built-in **First-Run Setup**).
+> Installs `transmission-cli` as a dependency for optional local daemon usage. If using a local daemon, start it with `brew services start transmission-cli` (or use PurePT's built-in **First-Run Setup**). If you only connect to remote Transmission or qBittorrent servers, you do not need to start a local daemon.
 
 > **Note on unsigned builds:** Releases built without Apple Developer ID notarization may trigger macOS Gatekeeper on first launch. Run `xattr -cr /Applications/PurePT.app` if prompted.
 
@@ -133,14 +158,15 @@ open ./PurePT.app
 
 | Shortcut | Action | Shortcut | Action |
 | :--- | :--- | :--- | :--- |
+| `⌘K` | Quick Switcher (Cross-Server Search) | `⌘F` | Focus Search |
 | `⌘O` | Add Torrent / Magnet | `⌘1` / `⌘2` | Cards / Compact Table View |
-| `⌘N` | Create Torrent | `⌘F` | Focus Search |
-| `⌘I` | Toggle Inspector | `⌘⇧S` | Seeding Statistics |
-| `Space` / `⌘P` | Start / Pause Selected | `⌘⇧T` | Toggle Turtle Mode |
-| `⌘⇧R` | Reannounce to Tracker | `⌘⇧L` | Assign Labels |
-| `⌘⇧V` | Verify Local Data | `⌘⇧M` | Move Data Location |
-| `⌘R` | Refresh Now | `⌘⌫` | Remove Selected |
-| `⌘/` | Keyboard Shortcuts | `⌘,` | Settings |
+| `⌘N` | Create Torrent | `⌘⇧S` | Seeding Statistics |
+| `⌘I` | Toggle Inspector | `⌘⇧T` | Toggle Turtle Mode |
+| `Space` / `⌘P` | Start / Pause Selected | `⌘⇧L` | Assign Labels |
+| `⌘⇧R` | Reannounce to Tracker | `⌘⇧M` | Move Data Location |
+| `⌘⇧V` | Verify Local Data | `⌘⌫` | Remove Selected |
+| `⌘R` | Refresh Now | `⌘,` | Settings |
+| `⌘/` | Keyboard Shortcuts | | |
 
 <details>
 <summary>🚀 <b>Release &amp; Signing Pipeline (Maintainers)</b></summary>
@@ -148,8 +174,8 @@ open ./PurePT.app
 Tagged releases (`v*`) run `.github/workflows/release.yml` on `macos-15` to lint, test, bundle, optionally sign/notarize, and publish `.dmg`, `.zip`, `purept-companion-chrome-mv3.zip`, and `SHA256SUMS.txt` to GitHub Releases:
 
 ```bash
-git tag v1.4.0
-git push origin v1.4.0
+git tag v2.0.0
+git push origin v2.0.0
 ```
 
 Configure these repository secrets to enable Developer ID signing & Apple notarization (omitting them falls back to ad-hoc signing):
@@ -160,13 +186,13 @@ Configure these repository secrets to enable Developer ID signing & Apple notari
 
 Local Apple Silicon (`arm64`) release packaging:
 ```bash
-./Scripts/bundle_app.sh --version 1.4.0 --build 1 --arch arm64 --output dist/PurePT.app
-./Scripts/package_release.sh --app dist/PurePT.app --version 1.4.0 --output-dir dist --notarize
+./Scripts/bundle_app.sh --version 2.0.0 --build 1 --arch arm64 --output dist/PurePT.app
+./Scripts/package_release.sh --app dist/PurePT.app --version 2.0.0 --output-dir dist --notarize
 ```
 
 Manual Homebrew Tap sync (after publishing a release):
 ```bash
-HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 1.4.0 --checksums dist/SHA256SUMS.txt
+HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 2.0.0 --checksums dist/SHA256SUMS.txt
 ```
 
 </details>
@@ -177,15 +203,17 @@ HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 1.4.0 --checks
 
 ### 💡 为什么选择 PurePT？
 
-为了避免自研或魔改 BT 内核在私有站点被识别为非白名单客户端甚至封号，**PurePT** 选择作为 `transmission-daemon` 官方 **JSON-RPC API** 的纯原生 macOS SwiftUI 前端：
+为了避免自研或魔改 BT 内核在私有站点被识别为非白名单客户端甚至封号，**PurePT** 选择作为原版 **`transmission-daemon`（JSON-RPC）** 与 **`qBittorrent` / `qbittorrent-nox`（WebUI API v2）** 的纯原生 macOS SwiftUI 多后端前端：
 
-- **100% 过白名单：** 底层完全由原版 `transmission-daemon` 负责做种与汇报，通用于 NexusPHP、Gazelle、UNIT3D 等各大私有站点。
-- **原生轻量体验：** 纯 Swift 6 + SwiftUI + Observation 构建，零自定义 BT 内核依赖（仅引入 **Sparkle 2** 用于 EdDSA 签名应用内自动更新），支持 **跟随系统 / 浅色 / 深色模式** 即时切换与等宽数字排版。
-- **本地与远程统一管理：** 支持一键检测/启动本机 Homebrew 守护进程，也可管理多台远程 NAS / Seedbox / Mac mini，密码安全存储于 **macOS 钥匙串（Keychain）**。
+- **100% 过白名单：** 底层完全由原版 `transmission-daemon` 或 `qBittorrent` 负责做种与汇报，通用于 NexusPHP、Gazelle、UNIT3D 等各大私有站点。
+- **原生轻量体验：** 纯 Swift 6 + SwiftUI + Observation 构建（核心逻辑抽离为跨平台 `PurePTCore` 库，仅引入 **Sparkle 2** 用于 EdDSA 签名应用内自动更新），支持 120Hz 流畅刷新、**跟随系统 / 浅色 / 深色模式**即时切换与等宽数字排版。
+- **多后端与多服务器 Fleet 管理：** 支持一键检测/启动本机 Homebrew `transmission-daemon`，同时统一管理多台远程 **Transmission** 与 **qBittorrent** NAS / Seedbox / Mac mini，提供 **Fleet 总览** 与 **`⌘K` 跨服快速切换/搜索**，密码安全存储于 **macOS 钥匙串（Keychain）**。
 
 ### ✨ 核心特性
 
-- **🛡️ PT 合规保护锁（PT Safe Mode）**：默认开启，连接后自动下发 `session-set` 关闭 `DHT / PEX / LPD`；侧边栏底部实时展示绿色安全盾牌、公网端口连通性检测（`port-test`）及目标磁盘可用空间预检。
+- **🔌 双后端引擎（Transmission + qBittorrent）**：统一的 `TorrentBackend` 架构，原生支持 **Transmission JSON-RPC** 与 **qBittorrent WebUI API v2**（独立临时会话 `SID` Cookie 认证、403 自动重登、自动过滤 `[DHT]`/`[PeX]`/`[LSD]` 伪 Tracker）。
+- **🛰️ 多服务器 Fleet 总览与 `⌘K` 快速切换**：支持按服务器按需开启后台 **Fleet 监控**，一屏汇总多台 Transmission 与 qBittorrent 的实时速率、任务状态与磁盘空间，并可通过 Spotlight 风格的 **`⌘K` 快速切换器**跨服搜索与直达任意种子。
+- **🛡️ PT 合规保护锁（PT Safe Mode）**：默认开启（Fail-Closed），连接后自动关闭 `DHT / PEX / LPD`（Transmission 下发 `session-set`，qBittorrent 下发 `/api/v2/app/setPreferences`）；全链路统一脱敏 `passkey` / `authkey` / `token` / `SID`；侧边栏底部实时展示安全盾牌、端口连通性检测与目标磁盘可用空间预检。
 - **⏳ H&R（Hit & Run）防误删保护**：自动统计做种时长与分享率，支持全局及分站 H&R 规则配置，在暂停或删除未达标种子前弹出明确风险提示。
 - **🚨 行内 Tracker 错误强提示与静态错误字典**：一旦发生连接数超限、未注册种子等异常，直接在任务行内弹出高可见度红色横幅，内置常见 PT Tracker 错误字典提供可操作排查建议，并支持一键重新汇报（Retry）。
 - **📊 实时速率折线图与做种统计**：侧边栏、菜单栏与检查器均内嵌 60 采样实时吞吐 Sparkline；独立「做种统计」窗口（`⌘⇧S`）按站点汇总做种体积、上传量与加权分享率；顶部菜单栏采用零抖动固定宽度速率图标。
@@ -198,6 +226,26 @@ HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 1.4.0 --checks
 - **🧩 浏览器伴侣扩展**：支持 Chrome / Edge / Brave / Arc（MV3）与 Safari 16.4+，提供**模式 1** 本地 PurePT 零凭据移交（Native Messaging / `purept://`）与**模式 2** 远程 HTTPS Transmission RPC（浏览器内带 Cookie 抓取 `.torrent` 并校验 PT Safe Mode），支持分站授权与查重角标。详见 [浏览器扩展文档](Extensions/Browser/README.md)。
 - **🔍 深度检查器**：支持树形折叠文件列表与优先级调节、分块分布图（Piece Map）、自动脱敏（`passkey=REDACTED`）的 Tracker 详情以及实时 Peer 列表。
 - **⚡ 效率与本地化**：支持拖拽 `.torrent` 预选文件、监控目录自动导入、**macOS 快捷指令（Shortcuts / App Intents）**、原生 macOS 通知、限速龟速模式（`⌘⇧T`）、**英文 / 西班牙语 / 简体中文** 三语界面，以及基于 **Sparkle 2** 的 EdDSA 签名应用内自动更新（支持 GitHub Releases 回退）。完整更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+### 🔌 连接 qBittorrent（WebUI API v2）指南
+
+PurePT 原生支持连接桌面版 **qBittorrent** 以及 NAS / Docker / Seedbox 上的无头版 **`qbittorrent-nox`**（基于 WebUI API v2）：
+
+1. **在 qBittorrent 中开启 Web UI：**
+   - 打开 qBittorrent **设置 → Web UI**，勾选 **Web 用户界面（远程控制）**。
+   - 设置登录 **用户名** 与 **密码**，并记下监听端口（默认为 `8080`）。
+2. **在 PurePT 中添加服务器：**
+   - 在首次启动向导选择 **远程服务器（Remote Server）**，或在 **设置（`⌘,`）→ 服务器（Servers）→ 添加服务器** 中：
+   - 将 **引擎（Engine）** 切换为 **qBittorrent**，PurePT 会自动填充默认端口 `8080` 与 API 路径 `/api/v2`。
+   - 填写 **主机（Host）**、**端口（Port）** 与 **API 路径（API Path）**（若通过反向代理挂载在子路径下，填写 `/<前缀>/api/v2`）。
+   - 如启用了 TLS 请开启 **使用 HTTPS（Use HTTPS）**，并填写 **用户名** 和 **密码**（仅存 macOS 钥匙串；`SID` Cookie 认证在独立临时会话中自动管理）。
+   - *（可选）* 开启 **启用后台 Fleet 监控（Enable Background Fleet Monitoring）**，即可在切换到其他服务器时继续在 **Fleet 总览** 与 **`⌘K` 快速切换器** 中聚合展示该服务器。
+3. **PT Safe Mode 与后端能力差异说明：**
+   - 连接后，PurePT 会通过 `/api/v2/app/setPreferences` 自动强制关闭 `dht`、`pex`、`lsd`，并过滤 `[DHT]`/`[PeX]`/`[LSD]` 伪 Tracker。
+   - PurePT 会根据后端能力自动适配界面控件：
+     - **迁移数据目录（Move Data）**：qBittorrent 始终会同步移动磁盘文件（不支持仅改路径不移动文件）。
+     - **文件优先级**：支持 **正常 / 高**（及跳过不下载）；单任务带宽优先级与 `honorsSessionLimits` 为 Transmission 专属。
+     - **定时限速（Turtle Mode Schedule）**：使用 qBittorrent 内置的日期预设（每天、工作日、周末或单个星期几）及统一的队列开关。
 
 ### 📦 安装使用
 
@@ -217,7 +265,7 @@ brew install --cask meqiangxu/tap/purept
 ```bash
 brew upgrade --cask purept
 ```
-> 该 Cask 会自动安装 `transmission-cli`；若使用本机守护进程，可执行 `brew services start transmission-cli` 或通过 PurePT 首次启动引导一键启动。
+> 该 Cask 会自动安装 `transmission-cli` 以便本机使用；若使用本机守护进程，可执行 `brew services start transmission-cli` 或通过 PurePT 首次启动引导一键启动。若仅连接远程 Transmission 或 qBittorrent 服务器，则无需启动本机守护进程。
 
 > **关于未签名构建：** 若构建未经 Apple Developer ID 签名与公证，首次打开可能触发 Gatekeeper 提示，可执行 `xattr -cr /Applications/PurePT.app` 后启动。
 
