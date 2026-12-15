@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="260" viewBox="0 0 960 260" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="960" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+    <radialGradient id="glowL" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(130 130) rotate(90) scale(140 200)">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowR" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(845 130) rotate(90) scale(130 180)">
+      <stop offset="0%" stop-color="#14B8A6" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#14B8A6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="shieldGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+    <linearGradient id="accentLine" x1="712" y1="130" x2="762" y2="130" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="rgba(15,23,42,0.06)"/>
+    </pattern>
+  </defs>
+
+  <!-- Outer container -->
+  <rect x="0.5" y="0.5" width="959" height="259" rx="16" fill="url(#bg)" stroke="#E2E8F0"/>
+  <rect x="1" y="1" width="958" height="258" rx="16" fill="url(#dots)"/>
+  <rect x="1" y="1" width="958" height="258" rx="16" fill="url(#glowL)"/>
+  <rect x="1" y="1" width="958" height="258" rx="16" fill="url(#glowR)"/>
+
+  <!-- Connectors: App -> Backends -->
+  <path d="M 214 130 C 244 130, 244 73, 272 73" stroke="#94A3B8" stroke-width="1.8" fill="none"/>
+  <path d="M 214 130 C 244 130, 244 187, 272 187" stroke="#94A3B8" stroke-width="1.8" fill="none"/>
+
+  <!-- Connectors: Backends -> Stock Daemons -->
+  <path d="M 492 73 C 520 73, 520 130, 548 130" stroke="#94A3B8" stroke-width="1.8" fill="none"/>
+  <path d="M 492 187 C 520 187, 520 130, 548 130" stroke="#94A3B8" stroke-width="1.8" fill="none"/>
+
+  <!-- Connector: Stock Daemons -> Private Trackers -->
+  <path d="M 718 130 L 760 130" stroke="url(#accentLine)" stroke-width="2.2"/>
+  <path d="M 754 125 L 761 130 L 754 135" stroke="#10B981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Node 1: PurePT.app -->
+  <g transform="translate(24, 62)">
+    <rect width="190" height="136" rx="14" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.4"/>
+    <!-- Mini shield icon -->
+    <g transform="translate(77, 16)">
+      <rect width="36" height="36" rx="9" fill="#0F172A" stroke="rgba(52,211,153,0.4)" stroke-width="1"/>
+      <path d="M18 7.5L27 11.2V18.2C27 23.4 23.1 27.6 18 29.2C12.9 27.6 9 23.4 9 18.2V11.2L18 7.5Z" fill="url(#shieldGrad)" fill-opacity="0.92"/>
+      <path d="M18 13.5V23M18 13.5L14 17.5M18 13.5L22 17.5" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <text x="95" y="74" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0F172A">PurePT.app</text>
+    <text x="95" y="93" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">SwiftUI · PurePTCore</text>
+    <rect x="33" y="105" width="124" height="20" rx="10" fill="#F1F5F9"/>
+    <text x="95" y="119" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#334155">macOS 钥匙串加密</text>
+  </g>
+
+  <!-- Node 2A: Transmission -->
+  <g transform="translate(272, 28)">
+    <rect width="220" height="90" rx="13" fill="#FFFFFF" stroke="#DCE3EE" stroke-width="1.2"/>
+    <circle cx="22" cy="25" r="4.5" fill="#F97316"/>
+    <text x="34" y="29" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0F172A">Transmission</text>
+    <text x="18" y="50" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2" fill="#475569">JSON-RPC · /transmission/rpc</text>
+    <rect x="18" y="61" width="112" height="19" rx="9.5" fill="#F1F5F9"/>
+    <text x="74" y="74" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#334155">409 Session-ID</text>
+  </g>
+
+  <!-- Node 2B: qBittorrent -->
+  <g transform="translate(272, 142)">
+    <rect width="220" height="90" rx="13" fill="#FFFFFF" stroke="#DCE3EE" stroke-width="1.2"/>
+    <circle cx="22" cy="25" r="4.5" fill="#38BDF8"/>
+    <text x="34" y="29" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0F172A">qBittorrent</text>
+    <text x="18" y="50" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2" fill="#475569">WebUI API v2 · /api/v2</text>
+    <rect x="18" y="61" width="126" height="19" rx="9.5" fill="#F1F5F9"/>
+    <text x="81" y="74" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#334155">独立 SID Cookie</text>
+  </g>
+
+  <!-- Node 3: Stock Daemons -->
+  <g transform="translate(548, 72)">
+    <rect width="170" height="116" rx="14" fill="#FFFFFF" stroke="#DCE3EE" stroke-width="1.2"/>
+    <!-- Server stack icon -->
+    <g transform="translate(71, 16)" stroke="#475569" stroke-width="1.6" fill="none">
+      <rect x="2" y="2" width="24" height="9" rx="2.5"/>
+      <rect x="2" y="14" width="24" height="9" rx="2.5"/>
+      <circle cx="7" cy="6.5" r="1.2" fill="#10B981" stroke="none"/>
+      <circle cx="7" cy="18.5" r="1.2" fill="#10B981" stroke="none"/>
+    </g>
+    <text x="85" y="60" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#0F172A">原版守护进程</text>
+    <text x="85" y="78" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#475569">零魔改 BT 内核</text>
+    <rect x="17" y="88" width="136" height="20" rx="10" fill="#F1F5F9"/>
+    <text x="85" y="102" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#334155">Mac · NAS · Seedbox</text>
+  </g>
+
+  <!-- Node 4: Private Trackers -->
+  <g transform="translate(766, 62)">
+    <rect width="170" height="136" rx="14" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1.5"/>
+    <!-- Check shield icon -->
+    <g transform="translate(69, 18)">
+      <path d="M16 2L28 6.8V15.5C28 22.1 23 27.6 16 29.8C9 27.6 4 22.1 4 15.5V6.8L16 2Z" fill="rgba(5,150,105,0.10)" stroke="#059669" stroke-width="1.8"/>
+      <path d="M11.5 16L14.8 19.3L21 12.8" stroke="#059669" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <text x="85" y="72" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#0F172A">Private Trackers</text>
+    <text x="85" y="91" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#059669">100% 过站白名单</text>
+    <rect x="14" y="104" width="142" height="22" rx="11" fill="rgba(5,150,105,0.10)" stroke="rgba(5,150,105,0.28)" stroke-width="1"/>
+    <text x="85" y="119" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#059669">DHT · PEX · LPD 已关</text>
+  </g>
+
+  <!-- Clean port dots above borders -->
+  <circle cx="214" cy="130" r="3.5" fill="#10B981" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="272" cy="73" r="3.2" fill="#94A3B8" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="272" cy="187" r="3.2" fill="#94A3B8" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="492" cy="73" r="3.2" fill="#94A3B8" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="492" cy="187" r="3.2" fill="#94A3B8" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="548" cy="130" r="3.5" fill="#94A3B8" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="718" cy="130" r="3.2" fill="#94A3B8" stroke="#FFFFFF" stroke-width="1.5"/>
+</svg>
