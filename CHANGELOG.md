@@ -5,6 +5,19 @@ All notable changes to **PurePT** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-14
+
+### Added
+- **Multi-Backend Architecture & qBittorrent WebUI API v2 (#81, #134):** Introduced the `TorrentBackend` actor protocol and `QBittorrentBackend` supporting qBittorrent / `qbittorrent-nox` over WebUI API v2 (`/api/v2`) with isolated ephemeral `SID` cookie auth, single-flight login coalescing, guarded 403 re-auth, pseudo-tracker filtering, and `/api/v2/app/setPreferences` PT Safe Mode enforcement.
+- **Unified Multi-Server Fleet Overview & Quick Switcher (`⌘K`) (#135):** Added opt-in per-server background `FleetMonitor` polling across Transmission and qBittorrent servers, a unified Fleet Overview dashboard, and Spotlight-style `⌘K` cross-server search and navigation.
+- **`PurePTCore` Library & Hash-Based `TorrentID` (#80, #133):** Extracted cross-platform models, RPC backends, stores, services, localization catalog, and tracker error dictionary into `Sources/PurePTCore` with canonical hash-based `TorrentID` values.
+
+### Changed & Fixed
+- **Multi-Backend Correctness, PT Safety & Concurrency Hardening (#137, #138, #145, #146):** Hardened `FleetMonitor` and `AppState` generation tracking, strict profile decoding, Keychain credential preservation on metadata edits, and fail-closed PT Safe Mode enforcement across all backends and entry points.
+- **120Hz Fleet Performance, UI Capability Parity & Accessibility (#139, #144):** Isolated high-frequency `@Observable` readouts for 120Hz scrolling, adapted UI controls to per-engine `BackendCapabilities`, and completed EN/ES/ZH localization and accessibility parity.
+- **Privacy Redaction & Diagnostics Parity (#140, #143):** Centralized redaction of passkeys, tokens, and `SID=` cookies across qBittorrent/Transmission errors, Fleet snapshots, notifications, App Intents, and diagnostics exports.
+- **v2.0 Test Coverage, Packaging & AppState Refactoring (#141, #147):** Expanded multi-backend/fleet test suites, lint hygiene, and AppState modularization.
+
 ## [1.4.0] - 2026-12-13
 
 ### Added
@@ -57,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Initial public release of **PurePT** for macOS 14+ (`transmission-daemon` JSON-RPC frontend, PT Safe Mode, H&R Guardrails, Seeding Statistics, and Menu Bar monitor).
 
+[2.0.0]: https://github.com/meqiangxu/PurePT/compare/v1.4.0...v2.0.0
 [1.4.0]: https://github.com/meqiangxu/PurePT/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/meqiangxu/PurePT/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/meqiangxu/PurePT/compare/v1.2.0...v1.2.1
