@@ -123,20 +123,30 @@ public enum PurePTCLIParser: Sendable {
     var server: String?
     var json = false
     var modeToken: String?
+    var endOfOptions = false
     var idx = 0
 
     while idx < args.count {
       let arg = args[idx]
-      if arg == "-h" || arg == "--help" {
-        return .help
-      } else if arg == "--json" {
-        json = true
-        idx += 1
-      } else if let value = try consumeOption("--server", args: args, index: &idx) {
-        server = value
-      } else if arg.hasPrefix("-") {
-        throw PurePTAutomationError.invalidArguments("Unknown option for 'turtle': \(arg)")
-      } else if modeToken == nil {
+      if !endOfOptions {
+        if arg == "--" {
+          endOfOptions = true
+          idx += 1
+          continue
+        } else if arg == "-h" || arg == "--help" {
+          return .help
+        } else if arg == "--json" {
+          json = true
+          idx += 1
+          continue
+        } else if let value = try consumeOption("--server", args: args, index: &idx) {
+          server = value
+          continue
+        } else if arg.hasPrefix("-") {
+          throw PurePTAutomationError.invalidArguments("Unknown option for 'turtle': \(arg)")
+        }
+      }
+      if modeToken == nil {
         modeToken = arg
         idx += 1
       } else {
@@ -174,29 +184,43 @@ public enum PurePTCLIParser: Sendable {
     var paused = false
     var labels: [String] = []
     var json = false
+    var endOfOptions = false
     var idx = 0
 
     while idx < args.count {
       let arg = args[idx]
-      if arg == "-h" || arg == "--help" {
-        return .help
-      } else if arg == "--json" {
-        json = true
-        idx += 1
-      } else if arg == "--paused" {
-        paused = true
-        idx += 1
-      } else if let value = try consumeOption("--server", args: args, index: &idx) {
-        server = value
-      } else if let value = try consumeOption("--dir", args: args, index: &idx) {
-        downloadDir = value
-      } else if let value = try consumeOption("--label", args: args, index: &idx) {
-        labels.append(contentsOf: TorrentLabelUtility.parseInput(value))
-      } else if let value = try consumeOption("--labels", args: args, index: &idx) {
-        labels.append(contentsOf: TorrentLabelUtility.parseInput(value))
-      } else if arg.hasPrefix("-") {
-        throw PurePTAutomationError.invalidArguments("Unknown option for 'add': \(arg)")
-      } else if source == nil {
+      if !endOfOptions {
+        if arg == "--" {
+          endOfOptions = true
+          idx += 1
+          continue
+        } else if arg == "-h" || arg == "--help" {
+          return .help
+        } else if arg == "--json" {
+          json = true
+          idx += 1
+          continue
+        } else if arg == "--paused" {
+          paused = true
+          idx += 1
+          continue
+        } else if let value = try consumeOption("--server", args: args, index: &idx) {
+          server = value
+          continue
+        } else if let value = try consumeOption("--dir", args: args, index: &idx) {
+          downloadDir = value
+          continue
+        } else if let value = try consumeOption("--label", args: args, index: &idx) {
+          labels.append(contentsOf: TorrentLabelUtility.parseInput(value))
+          continue
+        } else if let value = try consumeOption("--labels", args: args, index: &idx) {
+          labels.append(contentsOf: TorrentLabelUtility.parseInput(value))
+          continue
+        } else if arg.hasPrefix("-") {
+          throw PurePTAutomationError.invalidArguments("Unknown option for 'add': \(arg)")
+        }
+      }
+      if source == nil {
         source = arg
         idx += 1
       } else {
@@ -225,26 +249,35 @@ public enum PurePTCLIParser: Sendable {
     var torrentIDs: [String] = []
     var server: String?
     var json = false
+    var endOfOptions = false
     var idx = 0
 
     while idx < args.count {
       let arg = args[idx]
-      if arg == "-h" || arg == "--help" {
-        return .help
-      } else if arg == "--json" {
-        json = true
-        idx += 1
-      } else if arg == "--errors" {
-        errorsOnly = true
-        idx += 1
-      } else if let value = try consumeOption("--server", args: args, index: &idx) {
-        server = value
-      } else if arg.hasPrefix("-") {
-        throw PurePTAutomationError.invalidArguments("Unknown option for 'reannounce': \(arg)")
-      } else {
-        torrentIDs.append(arg)
-        idx += 1
+      if !endOfOptions {
+        if arg == "--" {
+          endOfOptions = true
+          idx += 1
+          continue
+        } else if arg == "-h" || arg == "--help" {
+          return .help
+        } else if arg == "--json" {
+          json = true
+          idx += 1
+          continue
+        } else if arg == "--errors" {
+          errorsOnly = true
+          idx += 1
+          continue
+        } else if let value = try consumeOption("--server", args: args, index: &idx) {
+          server = value
+          continue
+        } else if arg.hasPrefix("-") {
+          throw PurePTAutomationError.invalidArguments("Unknown option for 'reannounce': \(arg)")
+        }
       }
+      torrentIDs.append(arg)
+      idx += 1
     }
 
     guard errorsOnly || !torrentIDs.isEmpty else {
@@ -297,13 +330,21 @@ public enum PurePTCLIParser: Sendable {
         throw PurePTAutomationError.invalidArguments("Option '\(name)' requires a value.")
       }
       let value = args[index + 1]
+      guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw PurePTAutomationError.invalidArguments("Option '\(name)' requires a non-empty value.")
+      }
+      guard !value.hasPrefix("-") else {
+        throw PurePTAutomationError.invalidArguments(
+          "Option '\(name)' requires a value (got flag '\(value)')."
+        )
+      }
       index += 2
       return value
     }
     let prefix = "\(name)="
     if current.hasPrefix(prefix) {
       let value = String(current.dropFirst(prefix.count))
-      guard !value.isEmpty else {
+      guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
         throw PurePTAutomationError.invalidArguments("Option '\(name)' requires a non-empty value.")
       }
       index += 1

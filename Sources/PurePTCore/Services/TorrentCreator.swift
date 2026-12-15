@@ -665,7 +665,7 @@ public enum TorrentCreator: Sendable {
         throw CancellationError()
       }
       try autoreleasepool {
-        let fd = Darwin.open(entry.url.path, O_RDONLY)
+        let fd = Darwin.open(entry.url.path, O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else {
           let message = String(cString: strerror(errno))
           throw TorrentCreationError.ioError(message)

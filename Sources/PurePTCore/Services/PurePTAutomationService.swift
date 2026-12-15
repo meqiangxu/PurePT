@@ -60,6 +60,28 @@ public actor ReannounceRateLimiter {
   private struct Key: Hashable {
     let profileID: UUID
     let torrentID: TorrentID
+
+    var storageKey: String {
+      "\(profileID.uuidString):\(torrentID.rawValue)"
+    }
+
+    init(profileID: UUID, torrentID: TorrentID) {
+      self.profileID = profileID
+      self.torrentID = torrentID
+    }
+
+    init?(storageKey: String) {
+      guard let sep = storageKey.firstIndex(of: ":") else { return nil }
+      let uuidPart = String(storageKey[..<sep])
+      let idPart = String(storageKey[storageKey.index(after: sep)...])
+      guard let profileID = UUID(uuidString: uuidPart),
+        let torrentID = TorrentID(validating: idPart)
+      else {
+        return nil
+      }
+      self.profileID = profileID
+      self.torrentID = torrentID
+    }
   }
 
   /// Minimum cooldown seconds required between re-announces of the same torrent.
@@ -67,12 +89,21 @@ public actor ReannounceRateLimiter {
   /// Maximum number of torrents allowed in a single re-announce batch.
   public let maxBatchSize: Int
 
+  private let defaultsBox: UserDefaultsBox?
+  private let persistenceKey: String
   private var lastReannounceByKey: [Key: Date] = [:]
 
-  /// Creates a rate limiter with the specified cooldown and batch cap.
-  public init(cooldownSeconds: TimeInterval = 60, maxBatchSize: Int = 100) {
+  /// Creates a rate limiter with the specified cooldown, batch cap, and optional persistence.
+  public init(
+    cooldownSeconds: TimeInterval = 60,
+    maxBatchSize: Int = 100,
+    userDefaults: UserDefaults? = nil,
+    persistenceKey: String = AppPersistenceKeys.reannounceCooldowns
+  ) {
     self.cooldownSeconds = max(0, cooldownSeconds)
     self.maxBatchSize = max(1, maxBatchSize)
+    self.defaultsBox = userDefaults.map(UserDefaultsBox.init)
+    self.persistenceKey = persistenceKey
   }
 
   /// Partitions unique `torrentIDs` into allowed IDs and cooldown-skipped IDs.
@@ -81,6 +112,8 @@ public actor ReannounceRateLimiter {
     torrentIDs: [TorrentID],
     now: Date = Date()
   ) -> (allowed: [TorrentID], skipped: [(id: TorrentID, retryAfterSeconds: Int)]) {
+    hydrateAndPrune(now: now)
+
     var seen = Set<TorrentID>()
     var allowed: [TorrentID] = []
     var skipped: [(id: TorrentID, retryAfterSeconds: Int)] = []
@@ -107,9 +140,59 @@ public actor ReannounceRateLimiter {
     torrentIDs: [TorrentID],
     now: Date = Date()
   ) {
+    hydrateAndPrune(now: now)
     for torrentID in torrentIDs {
       lastReannounceByKey[Key(profileID: profileID, torrentID: torrentID)] = now
     }
+    persistToDefaults()
+  }
+
+  private func hydrateAndPrune(now: Date) {
+    if let defaults = defaultsBox?.defaults,
+      let raw = defaults.dictionary(forKey: persistenceKey) as? [String: Double]
+    {
+      for (rawKey, timestamp) in raw where timestamp.isFinite {
+        guard let key = Key(storageKey: rawKey) else { continue }
+        let persistedDate = Date(timeIntervalSince1970: timestamp)
+        if let existing = lastReannounceByKey[key] {
+          if persistedDate > existing {
+            lastReannounceByKey[key] = persistedDate
+          }
+        } else {
+          lastReannounceByKey[key] = persistedDate
+        }
+      }
+    }
+
+    guard cooldownSeconds > 0 else {
+      if !lastReannounceByKey.isEmpty {
+        lastReannounceByKey.removeAll()
+        persistToDefaults()
+      }
+      return
+    }
+
+    let previousCount = lastReannounceByKey.count
+    lastReannounceByKey = lastReannounceByKey.filter { _, lastDate in
+      now.timeIntervalSince(lastDate) < cooldownSeconds
+    }
+    if lastReannounceByKey.count != previousCount {
+      persistToDefaults()
+    }
+  }
+
+  private func persistToDefaults() {
+    guard let defaults = defaultsBox?.defaults else { return }
+    if lastReannounceByKey.isEmpty {
+      defaults.removeObject(forKey: persistenceKey)
+      return
+    }
+    var payload: [String: Double] = [:]
+    payload.reserveCapacity(lastReannounceByKey.count)
+    for (key, date) in lastReannounceByKey {
+      payload[key.storageKey] = date.timeIntervalSince1970
+    }
+    defaults.set(payload, forKey: persistenceKey)
   }
 }
 
@@ -455,10 +538,55 @@ public struct RedactedAddTorrentResult: Codable, Equatable, Sendable {
   public let ptSafeModeVerified: Bool
 }
 
+private actor AutomationBackendCache {
+  private struct ConnectionFingerprint: Equatable {
+    let engine: EngineKind
+    let rpcURL: String?
+    let host: String
+    let port: Int
+    let rpcPath: String
+    let useHTTPS: Bool
+    let username: String
+    let password: String
+
+    init(profile: ServerProfile) {
+      self.engine = profile.engine
+      self.rpcURL = profile.rpcURL
+      self.host = profile.host
+      self.port = profile.port
+      self.rpcPath = profile.rpcPath
+      self.useHTTPS = profile.useHTTPS
+      self.username = profile.username
+      self.password = profile.password
+    }
+  }
+
+  private struct Entry {
+    let fingerprint: ConnectionFingerprint
+    let backend: any TorrentBackend
+  }
+
+  private var entries: [UUID: Entry] = [:]
+
+  func backend(
+    for profile: ServerProfile,
+    factory: @Sendable (ServerProfile) -> any TorrentBackend
+  ) -> any TorrentBackend {
+    let fingerprint = ConnectionFingerprint(profile: profile)
+    if let existing = entries[profile.id], existing.fingerprint == fingerprint {
+      return existing.backend
+    }
+    let created = factory(profile)
+    entries[profile.id] = Entry(fingerprint: fingerprint, backend: created)
+    return created
+  }
+}
+
 /// Headless-safe shared business logic backing `purept-mcp` and `purept` CLI.
 public struct PurePTAutomationService: Sendable {
   private let store: PurePTStore
   private let backendFactory: @Sendable (ServerProfile) -> any TorrentBackend
+  private let backendCache: AutomationBackendCache
   private let rateLimiter: ReannounceRateLimiter
   private let errorDictionary: TrackerErrorDictionary
   private let nowProvider: @Sendable () -> Date
@@ -469,13 +597,15 @@ public struct PurePTAutomationService: Sendable {
     backendFactory: @escaping @Sendable (ServerProfile) -> any TorrentBackend = {
       TorrentBackendFactory.makeBackend(profile: $0)
     },
-    rateLimiter: ReannounceRateLimiter = ReannounceRateLimiter(),
+    rateLimiter: ReannounceRateLimiter? = nil,
     errorDictionary: TrackerErrorDictionary = .shared,
     nowProvider: @escaping @Sendable () -> Date = Date.init
   ) {
     self.store = store
     self.backendFactory = backendFactory
-    self.rateLimiter = rateLimiter
+    self.backendCache = AutomationBackendCache()
+    self.rateLimiter =
+      rateLimiter ?? ReannounceRateLimiter(userDefaults: store.userDefaultsBox.defaults)
     self.errorDictionary = errorDictionary
     self.nowProvider = nowProvider
   }
@@ -501,7 +631,7 @@ public struct PurePTAutomationService: Sendable {
   /// Fetches live daemon status, PT Safe status, Turtle Mode state, and H&R timers.
   public func getStatus(server: String? = nil) async throws -> RedactedStatusReport {
     let profile = try resolveProfile(matching: server)
-    let backend = backendFactory(profile)
+    let backend = await backend(for: profile)
 
     // Sequential RPC calls ensure HTTP 409 / SID session negotiation coalesces cleanly.
     let (config, stats, torrents) = try await performRPC(profile: profile) {
@@ -559,7 +689,7 @@ public struct PurePTAutomationService: Sendable {
     let searchFilter = filter.search?.trimmingCharacters(in: .whitespacesAndNewlines)
 
     let profile = try resolveProfile(matching: server)
-    let backend = backendFactory(profile)
+    let backend = await backend(for: profile)
     let torrents = try await performRPC(profile: profile) {
       try await backend.getTorrents()
     }
@@ -627,7 +757,7 @@ public struct PurePTAutomationService: Sendable {
     locale: String = L10n.currentLocale
   ) async throws -> RedactedErrorDiagnosisReport {
     let profile = try resolveProfile(matching: server)
-    let backend = backendFactory(profile)
+    let backend = await backend(for: profile)
     let torrents = try await performRPC(profile: profile) {
       try await backend.getTorrents()
     }
@@ -676,7 +806,7 @@ public struct PurePTAutomationService: Sendable {
     limit: Int = 50
   ) async throws -> RedactedReclaimReport {
     let profile = try resolveProfile(matching: server)
-    let backend = backendFactory(profile)
+    let backend = await backend(for: profile)
     let torrents = try await performRPC(profile: profile) {
       try await backend.getTorrents()
     }
@@ -736,7 +866,7 @@ public struct PurePTAutomationService: Sendable {
     }
 
     let profile = try resolveProfile(matching: server)
-    let backend = backendFactory(profile)
+    let backend = await backend(for: profile)
     let torrents = try await performRPC(profile: profile) {
       try await backend.getTorrents()
     }
@@ -753,24 +883,24 @@ public struct PurePTAutomationService: Sendable {
       targetIDs = torrents.filter(\.hasError).map(\.id)
     }
 
-    let maxBatch = rateLimiter.maxBatchSize
-    let truncatedCount = max(0, targetIDs.count - maxBatch)
-    let batch = Array(targetIDs.prefix(maxBatch))
-
     let now = nowProvider()
     let partition = await rateLimiter.partitionAllowed(
       profileID: profile.id,
-      torrentIDs: batch,
+      torrentIDs: targetIDs,
       now: now
     )
 
-    if !partition.allowed.isEmpty {
+    let maxBatch = rateLimiter.maxBatchSize
+    let truncatedCount = max(0, partition.allowed.count - maxBatch)
+    let batchToAnnounce = Array(partition.allowed.prefix(maxBatch))
+
+    if !batchToAnnounce.isEmpty {
       try await performRPC(profile: profile) {
-        try await backend.reannounceTorrents(ids: partition.allowed)
+        try await backend.reannounceTorrents(ids: batchToAnnounce)
       }
       await rateLimiter.recordReannounce(
         profileID: profile.id,
-        torrentIDs: partition.allowed,
+        torrentIDs: batchToAnnounce,
         now: now
       )
     }
@@ -778,7 +908,7 @@ public struct PurePTAutomationService: Sendable {
     return RedactedReannounceResult(
       serverID: profile.id,
       serverName: SensitiveTextRedactor.redactSensitiveText(profile.name),
-      reannouncedIDs: partition.allowed.map(\.rawValue),
+      reannouncedIDs: batchToAnnounce.map(\.rawValue),
       skippedCooldown: partition.skipped.map {
         RedactedSkippedCooldown(
           torrentID: $0.id.rawValue,
@@ -796,7 +926,7 @@ public struct PurePTAutomationService: Sendable {
     action: AutomationTurtleAction?
   ) async throws -> RedactedTurtleModeResult {
     let profile = try resolveProfile(matching: server)
-    let backend = backendFactory(profile)
+    let backend = await backend(for: profile)
 
     let verified = try await performRPC(profile: profile) {
       let current = try await backend.getSession()
@@ -853,7 +983,7 @@ public struct PurePTAutomationService: Sendable {
     }
 
     let profile = try resolveProfile(matching: server)
-    let backend = backendFactory(profile)
+    let backend = await backend(for: profile)
     let torrents = try await performRPC(profile: profile) {
       try await backend.getTorrents()
     }
@@ -930,7 +1060,7 @@ public struct PurePTAutomationService: Sendable {
     let normalizedLabels = TorrentLabelUtility.normalizeList(labels)
 
     let profile = try resolveProfile(matching: server)
-    let backend = backendFactory(profile)
+    let backend = await backend(for: profile)
     let ptSafeRequired = !paused && store.isPTSafeModeEnabled()
 
     let isMagnetOrHTTP =
@@ -989,10 +1119,15 @@ public struct PurePTAutomationService: Sendable {
       )
     }
 
+    let reportedTorrentID: String? =
+      (profile.engine == .qbittorrent && addResult.id.isFallbackTransmissionID)
+      ? nil
+      : SensitiveTextRedactor.redactSensitiveText(addResult.id.rawValue)
+
     return RedactedAddTorrentResult(
       serverID: profile.id,
       serverName: SensitiveTextRedactor.redactSensitiveText(profile.name),
-      torrentID: SensitiveTextRedactor.redactSensitiveText(addResult.id.rawValue),
+      torrentID: reportedTorrentID,
       torrentName: SensitiveTextRedactor.redactSensitiveText(
         addResult.name.isEmpty ? (parsedTorrent?.name ?? "Torrent") : addResult.name
       ),
@@ -1035,6 +1170,10 @@ public struct PurePTAutomationService: Sendable {
   }
 
   // MARK: - Helpers
+
+  private func backend(for profile: ServerProfile) async -> any TorrentBackend {
+    await backendCache.backend(for: profile, factory: backendFactory)
+  }
 
   private func resolveProfile(matching query: String?) throws -> ServerProfile {
     do {
@@ -1152,7 +1291,7 @@ public struct PurePTAutomationService: Sendable {
     case .active:
       return torrent.isActive
     case .downloading:
-      return torrent.status.isDownloadingGroup
+      return torrent.status == .download || torrent.status == .downloadWait
     case .seeding:
       return torrent.status.isSeedingGroup
     case .paused:

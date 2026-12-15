@@ -522,6 +522,16 @@ public actor TransmissionRPCClient: TorrentBackend {
     try await setSession(.ptSafeMode)
   }
 
+  /// Disables DHT, PEX, and LPD on the daemon with a custom request timeout.
+  public func enforcePTSafeMode(timeout: TimeInterval) async throws {
+    _ = try await send(
+      method: "session-set",
+      arguments: SessionUpdate.ptSafeMode,
+      responseType: EmptyResponse.self,
+      timeout: timeout
+    )
+  }
+
   /// Fetches global daemon transfer and count statistics via `session-stats`.
   public func getSessionStats() async throws -> SessionStats {
     try await getSessionStats(timeout: 10)

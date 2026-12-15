@@ -44,6 +44,10 @@ public enum RSSRuleEngine {
       return .emptyMatchCriteria
     }
 
+    if rule.matchMode == .keywords, !include.isEmpty, parseKeywordClauses(include).isEmpty {
+      return .emptyMatchCriteria
+    }
+
     if rule.matchMode == .regex {
       let options: NSRegularExpression.Options = rule.caseSensitive ? [] : [.caseInsensitive]
       if !include.isEmpty {
@@ -177,7 +181,19 @@ public enum RSSRuleEngine {
         includeRegex = regex
       }
       if !exclude.isEmpty {
-        excludeRegex = try? NSRegularExpression(pattern: exclude, options: options)
+        guard let regex = try? NSRegularExpression(pattern: exclude, options: options) else {
+          return CompiledRSSRule(
+            rule: rule,
+            isValid: false,
+            minSizeBytes: nil,
+            maxSizeBytes: nil,
+            includeClauses: [],
+            excludeClauses: [],
+            includeRegex: nil,
+            excludeRegex: nil
+          )
+        }
+        excludeRegex = regex
       }
     }
 

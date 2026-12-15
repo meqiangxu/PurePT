@@ -233,6 +233,9 @@ public struct PurePTMCPServer: Sendable {
     ),
   ]
 
+  /// Maximum accepted UTF-8 byte length for a single stdio JSON-RPC line (1 MiB).
+  public static let maxLineUTF8Bytes = 1_048_576
+
   /// Runs a line-delimited JSON-RPC 2.0 stdio loop until EOF.
   public func runStdioLoop(
     readLine: @Sendable () -> String?,
@@ -248,14 +251,24 @@ public struct PurePTMCPServer: Sendable {
   /// Processes a single JSON-RPC 2.0 request line, returning `nil` for blank lines or
   /// notifications.
   public func handleLine(_ rawLine: String) async -> String? {
+    if rawLine.utf8.count > Self.maxLineUTF8Bytes {
+      return encodeResponse(
+        .failure(
+          id: nil,
+          code: MCPJSONRPCError.invalidRequestCode,
+          message: "Invalid Request: frame exceeds maximum size of \(Self.maxLineUTF8Bytes) bytes."
+        )
+      )
+    }
+
     let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
       return nil
     }
 
-    let request: MCPJSONRPCRequest
+    let decodedFrame: JSONValue
     do {
-      request = try JSONDecoder().decode(MCPJSONRPCRequest.self, from: Data(trimmed.utf8))
+      decodedFrame = try JSONDecoder().decode(JSONValue.self, from: Data(trimmed.utf8))
     } catch {
       return encodeResponse(
         .failure(
@@ -266,22 +279,78 @@ public struct PurePTMCPServer: Sendable {
       )
     }
 
-    guard request.jsonrpc == "2.0" else {
-      guard request.id != nil else { return nil }
+    guard case .object(let obj) = decodedFrame else {
       return encodeResponse(
         .failure(
-          id: request.id,
+          id: nil,
+          code: MCPJSONRPCError.invalidRequestCode,
+          message: "Invalid Request: JSON-RPC frame must be an object."
+        )
+      )
+    }
+
+    // Notifications omit `id` entirely and must produce zero stdout response bytes.
+    guard let rawID = obj["id"] else {
+      return nil
+    }
+
+    let requestID: MCPRequestID
+    switch rawID {
+    case .int(let intID):
+      requestID = .int(intID)
+    case .string(let stringID):
+      requestID = .string(stringID)
+    default:
+      return encodeResponse(
+        .failure(
+          id: nil,
+          code: MCPJSONRPCError.invalidRequestCode,
+          message: "Invalid Request: 'id' must be an integer or string."
+        )
+      )
+    }
+
+    guard obj["jsonrpc"]?.stringValue == "2.0" else {
+      return encodeResponse(
+        .failure(
+          id: requestID,
           code: MCPJSONRPCError.invalidRequestCode,
           message: "Invalid Request: jsonrpc must be '2.0'."
         )
       )
     }
 
-    // Notifications omit `id` and must produce zero stdout response bytes.
-    guard let requestID = request.id else {
-      return nil
+    guard let method = obj["method"]?.stringValue, !method.isEmpty else {
+      return encodeResponse(
+        .failure(
+          id: requestID,
+          code: MCPJSONRPCError.invalidRequestCode,
+          message: "Invalid Request: 'method' must be a non-empty string."
+        )
+      )
     }
 
+    let params: [String: JSONValue]?
+    if let rawParams = obj["params"] {
+      switch rawParams {
+      case .object(let dict):
+        params = dict
+      case .null:
+        params = nil
+      default:
+        return encodeResponse(
+          .failure(
+            id: requestID,
+            code: MCPJSONRPCError.invalidRequestCode,
+            message: "Invalid Request: 'params' must be a JSON object."
+          )
+        )
+      }
+    } else {
+      params = nil
+    }
+
+    let request = MCPJSONRPCRequest(jsonrpc: "2.0", id: requestID, method: method, params: params)
     let response = await dispatch(request, id: requestID)
     return encodeResponse(response)
   }
@@ -367,7 +436,7 @@ public struct PurePTMCPServer: Sendable {
     guard Self.toolDefinitions.contains(where: { $0.name == toolName }) else {
       return .failure(
         id: id,
-        code: MCPJSONRPCError.methodNotFoundCode,
+        code: MCPJSONRPCError.invalidParamsCode,
         message: "Unknown or disallowed MCP tool: \(toolName)"
       )
     }
@@ -381,45 +450,77 @@ public struct PurePTMCPServer: Sendable {
       callResult = .error(SensitiveTextRedactor.redactSensitiveText(rawDetail))
     }
 
-    do {
-      return .success(id: id, result: try toJSONValue(callResult))
-    } catch {
-      return .failure(
-        id: id,
-        code: MCPJSONRPCError.internalFailureCode,
-        message: "Failed to serialize tool call result."
-      )
-    }
+    let resultValue: JSONValue = .object([
+      "content": .array(
+        callResult.content.map { item in
+          .object([
+            "type": .string(item.type),
+            "text": .string(item.text),
+          ])
+        }
+      ),
+      "isError": .bool(callResult.isError),
+    ])
+    return .success(id: id, result: resultValue)
   }
 
   private func executeTool(
     name: String,
     arguments: [String: JSONValue]
   ) async throws -> String {
-    let server = arguments["server"]?.stringValue
-
     switch name {
     case "purept_list_servers":
+      try validateAllowedKeys(arguments, allowed: [], toolName: name)
       let servers = service.listServers()
       return try PurePTAutomationService.encodeRedactedJSON(servers)
 
     case "purept_list_torrents":
+      try validateAllowedKeys(
+        arguments,
+        allowed: [
+          "server",
+          "tracker",
+          "status",
+          "has_error",
+          "hit_and_run_status",
+          "min_size_bytes",
+          "max_size_bytes",
+          "search",
+          "limit",
+        ],
+        toolName: name
+      )
+      let server = try parseOptionalString(arguments, key: "server")
+      let minSize = try parseOptionalInt64(arguments, key: "min_size_bytes", min: 0)
+      let maxSize = try parseOptionalInt64(arguments, key: "max_size_bytes", min: 0)
+      if let minSize, let maxSize, minSize > maxSize {
+        throw PurePTAutomationError.invalidArguments(
+          "'min_size_bytes' cannot exceed 'max_size_bytes'."
+        )
+      }
+      let limit = try parseOptionalInt(arguments, key: "limit", min: 1, max: 500) ?? 100
       let filter = TorrentListFilter(
-        tracker: arguments["tracker"]?.stringValue,
-        status: arguments["status"]?.stringValue,
-        hasError: arguments["has_error"]?.boolValue,
-        hitAndRunStatus: arguments["hit_and_run_status"]?.stringValue,
-        minSizeBytes: arguments["min_size_bytes"]?.intValue.map { Int64(max(0, $0)) },
-        maxSizeBytes: arguments["max_size_bytes"]?.intValue.map { Int64(max(0, $0)) },
-        search: arguments["search"]?.stringValue,
-        limit: arguments["limit"]?.intValue ?? 100
+        tracker: try parseOptionalString(arguments, key: "tracker"),
+        status: try parseOptionalString(arguments, key: "status"),
+        hasError: try parseOptionalBool(arguments, key: "has_error"),
+        hitAndRunStatus: try parseOptionalString(arguments, key: "hit_and_run_status"),
+        minSizeBytes: minSize,
+        maxSizeBytes: maxSize,
+        search: try parseOptionalString(arguments, key: "search"),
+        limit: limit
       )
       let report = try await service.listTorrents(server: server, filter: filter)
       return try PurePTAutomationService.encodeRedactedJSON(report)
 
     case "purept_diagnose_errors":
+      try validateAllowedKeys(
+        arguments,
+        allowed: ["server", "torrent_ids", "locale"],
+        toolName: name
+      )
+      let server = try parseOptionalString(arguments, key: "server")
       let ids = try parseStringArray(arguments["torrent_ids"], fieldName: "torrent_ids")
-      let locale = arguments["locale"]?.stringValue ?? L10n.currentLocale
+      let locale = try parseOptionalString(arguments, key: "locale") ?? L10n.currentLocale
       let report = try await service.diagnoseErrors(
         server: server,
         torrentIDs: ids,
@@ -428,8 +529,25 @@ public struct PurePTMCPServer: Sendable {
       return try PurePTAutomationService.encodeRedactedJSON(report)
 
     case "purept_find_reclaimable_seeds":
+      try validateAllowedKeys(
+        arguments,
+        allowed: [
+          "server",
+          "min_inactive_days",
+          "min_size_bytes",
+          "min_seeders",
+          "include_unknown_seeder_count",
+          "min_ratio",
+          "tracker",
+          "sort_by",
+          "ascending",
+          "limit",
+        ],
+        toolName: name
+      )
+      let server = try parseOptionalString(arguments, key: "server")
       let sortOption: ReclaimSortOption
-      if let rawSort = arguments["sort_by"]?.stringValue {
+      if let rawSort = try parseOptionalString(arguments, key: "sort_by") {
         guard let parsed = ReclaimSortOption(rawValue: rawSort) else {
           throw PurePTAutomationError.invalidArguments("Unsupported sort_by '\(rawSort)'.")
         }
@@ -439,17 +557,22 @@ public struct PurePTMCPServer: Sendable {
       }
 
       let criteria = ReclaimCriteria(
-        minInactiveDays: arguments["min_inactive_days"]?.intValue
+        minInactiveDays: try parseOptionalInt(arguments, key: "min_inactive_days", min: 0)
           ?? ReclaimCriteria.defaultMinInactiveDays,
-        minSizeBytes: arguments["min_size_bytes"]?.intValue.map { Int64(max(0, $0)) }
+        minSizeBytes: try parseOptionalInt64(arguments, key: "min_size_bytes", min: 0)
           ?? ReclaimCriteria.defaultMinSizeBytes,
-        minSeeders: arguments["min_seeders"]?.intValue ?? ReclaimCriteria.defaultMinSeeders,
-        includeUnknownSeederCount: arguments["include_unknown_seeder_count"]?.boolValue ?? false,
-        minRatio: arguments["min_ratio"]?.doubleValue ?? ReclaimCriteria.defaultMinRatio,
-        trackerHostFilter: arguments["tracker"]?.stringValue
+        minSeeders: try parseOptionalInt(arguments, key: "min_seeders", min: 0)
+          ?? ReclaimCriteria.defaultMinSeeders,
+        includeUnknownSeederCount: try parseOptionalBool(
+          arguments,
+          key: "include_unknown_seeder_count"
+        ) ?? false,
+        minRatio: try parseOptionalDouble(arguments, key: "min_ratio", min: 0)
+          ?? ReclaimCriteria.defaultMinRatio,
+        trackerHostFilter: try parseOptionalString(arguments, key: "tracker")
       )
-      let ascending = arguments["ascending"]?.boolValue ?? false
-      let limit = arguments["limit"]?.intValue ?? 50
+      let ascending = try parseOptionalBool(arguments, key: "ascending") ?? false
+      let limit = try parseOptionalInt(arguments, key: "limit", min: 1, max: 500) ?? 50
       let report = try await service.findReclaimableSeeds(
         server: server,
         criteria: criteria,
@@ -460,8 +583,14 @@ public struct PurePTMCPServer: Sendable {
       return try PurePTAutomationService.encodeRedactedJSON(report)
 
     case "purept_reannounce":
+      try validateAllowedKeys(
+        arguments,
+        allowed: ["server", "torrent_ids", "errors_only"],
+        toolName: name
+      )
+      let server = try parseOptionalString(arguments, key: "server")
       let ids = try parseStringArray(arguments["torrent_ids"], fieldName: "torrent_ids")
-      let errorsOnly = arguments["errors_only"]?.boolValue ?? false
+      let errorsOnly = try parseOptionalBool(arguments, key: "errors_only") ?? false
       let result = try await service.reannounce(
         server: server,
         torrentIDs: ids,
@@ -470,8 +599,14 @@ public struct PurePTMCPServer: Sendable {
       return try PurePTAutomationService.encodeRedactedJSON(result)
 
     case "purept_toggle_turtle_mode":
+      try validateAllowedKeys(
+        arguments,
+        allowed: ["server", "action"],
+        toolName: name
+      )
+      let server = try parseOptionalString(arguments, key: "server")
       let action: AutomationTurtleAction
-      if let rawAction = arguments["action"]?.stringValue {
+      if let rawAction = try parseOptionalString(arguments, key: "action") {
         guard let parsed = AutomationTurtleAction(rawValue: rawAction.lowercased()) else {
           throw PurePTAutomationError.invalidArguments(
             "Unsupported turtle action '\(rawAction)'. Expected enable, disable, or toggle."
@@ -485,9 +620,15 @@ public struct PurePTMCPServer: Sendable {
       return try PurePTAutomationService.encodeRedactedJSON(result)
 
     case "purept_pause_torrents":
+      try validateAllowedKeys(
+        arguments,
+        allowed: ["server", "torrent_ids", "pause_all", "include_protected"],
+        toolName: name
+      )
+      let server = try parseOptionalString(arguments, key: "server")
       let ids = try parseStringArray(arguments["torrent_ids"], fieldName: "torrent_ids")
-      let pauseAll = arguments["pause_all"]?.boolValue ?? false
-      let includeProtected = arguments["include_protected"]?.boolValue ?? false
+      let pauseAll = try parseOptionalBool(arguments, key: "pause_all") ?? false
+      let includeProtected = try parseOptionalBool(arguments, key: "include_protected") ?? false
       let result = try await service.pauseTorrents(
         server: server,
         torrentIDs: ids,
@@ -501,11 +642,101 @@ public struct PurePTMCPServer: Sendable {
     }
   }
 
+  private func validateAllowedKeys(
+    _ arguments: [String: JSONValue],
+    allowed: Set<String>,
+    toolName: String
+  ) throws {
+    for key in arguments.keys.sorted() where !allowed.contains(key) {
+      throw PurePTAutomationError.invalidArguments(
+        "Unexpected argument '\(key)' for '\(toolName)'."
+      )
+    }
+  }
+
+  private func parseOptionalString(
+    _ arguments: [String: JSONValue],
+    key: String
+  ) throws -> String? {
+    guard let value = arguments[key] else { return nil }
+    if case .null = value { return nil }
+    guard let str = value.stringValue else {
+      throw PurePTAutomationError.invalidArguments("'\(key)' must be a string.")
+    }
+    return str
+  }
+
+  private func parseOptionalBool(
+    _ arguments: [String: JSONValue],
+    key: String
+  ) throws -> Bool? {
+    guard let value = arguments[key] else { return nil }
+    if case .null = value { return nil }
+    guard let flag = value.boolValue else {
+      throw PurePTAutomationError.invalidArguments("'\(key)' must be a boolean.")
+    }
+    return flag
+  }
+
+  private func parseOptionalInt(
+    _ arguments: [String: JSONValue],
+    key: String,
+    min minValue: Int? = nil,
+    max maxValue: Int? = nil
+  ) throws -> Int? {
+    guard let value = arguments[key] else { return nil }
+    if case .null = value { return nil }
+    guard let parsed = value.intValue else {
+      throw PurePTAutomationError.invalidArguments("'\(key)' must be an integer.")
+    }
+    if let minValue, parsed < minValue {
+      throw PurePTAutomationError.invalidArguments("'\(key)' must be at least \(minValue).")
+    }
+    if let maxValue, parsed > maxValue {
+      throw PurePTAutomationError.invalidArguments("'\(key)' must be at most \(maxValue).")
+    }
+    return parsed
+  }
+
+  private func parseOptionalInt64(
+    _ arguments: [String: JSONValue],
+    key: String,
+    min minValue: Int64? = nil
+  ) throws -> Int64? {
+    guard let value = arguments[key] else { return nil }
+    if case .null = value { return nil }
+    guard let parsed = value.intValue else {
+      throw PurePTAutomationError.invalidArguments("'\(key)' must be an integer.")
+    }
+    let int64Val = Int64(parsed)
+    if let minValue, int64Val < minValue {
+      throw PurePTAutomationError.invalidArguments("'\(key)' must be at least \(minValue).")
+    }
+    return int64Val
+  }
+
+  private func parseOptionalDouble(
+    _ arguments: [String: JSONValue],
+    key: String,
+    min minValue: Double? = nil
+  ) throws -> Double? {
+    guard let value = arguments[key] else { return nil }
+    if case .null = value { return nil }
+    guard let parsed = value.doubleValue else {
+      throw PurePTAutomationError.invalidArguments("'\(key)' must be a finite number.")
+    }
+    if let minValue, parsed < minValue {
+      throw PurePTAutomationError.invalidArguments("'\(key)' must be at least \(minValue).")
+    }
+    return parsed
+  }
+
   private func parseStringArray(
     _ value: JSONValue?,
     fieldName: String
   ) throws -> [String]? {
     guard let value else { return nil }
+    if case .null = value { return nil }
     guard let items = value.arrayValue else {
       throw PurePTAutomationError.invalidArguments("'\(fieldName)' must be an array of strings.")
     }

@@ -49,6 +49,9 @@ public protocol TorrentBackend: Actor {
   /// Enforces PT Safe Mode by disabling DHT, PEX, and LPD/LSD on the daemon.
   func enforcePTSafeMode() async throws
 
+  /// Enforces PT Safe Mode with a custom request timeout.
+  func enforcePTSafeMode(timeout: TimeInterval) async throws
+
   /// Fetches global daemon transfer statistics.
   func getSessionStats() async throws -> SessionStats
 
@@ -167,6 +170,11 @@ extension TorrentBackend {
   /// Static capability flags derived from `engineKind` by default.
   public nonisolated var capabilities: BackendCapabilities {
     engineKind.capabilities
+  }
+
+  /// Enforces PT Safe Mode with a custom request timeout (defaults to `enforcePTSafeMode()`).
+  public func enforcePTSafeMode(timeout: TimeInterval) async throws {
+    try await enforcePTSafeMode()
   }
 
   /// Fetches lightweight torrent summaries with a default 8-second timeout.
