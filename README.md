@@ -84,8 +84,15 @@ brew upgrade --cask purept
 > [!NOTE]
 > **Local daemon:** The Homebrew Cask installs `transmission-cli` for optional local use. Start it with `brew services start transmission-cli` or PurePT's First-Run Setup. If you only connect to remote Transmission or qBittorrent servers, no local daemon is needed.
 
-> [!TIP]
-> **Unsigned builds:** If macOS Gatekeeper flags a release built without Apple Developer ID notarization, run `xattr -cr /Applications/PurePT.app` once before launching.
+> [!IMPORTANT]
+> **First-launch Gatekeeper warning (unsigned build):** PurePT is currently ad-hoc signed without a paid Apple Developer ID certificate, so macOS may display *"PurePT.app is damaged and can't be opened"* or *"Apple could not verify PurePT.app"*. To allow it to run:
+>
+> - **Option 1 — Terminal *(recommended, works for both warnings)*:**
+>   ```bash
+>   xattr -cr /Applications/PurePT.app
+>   ```
+>   *(If installing via Homebrew, you can also skip quarantine directly: `brew install --cask --no-quarantine meqiangxu/tap/purept`.)*
+> - **Option 2 — System Settings:** Open **System Settings → Privacy & Security**, scroll down to **Security**, and click **Open Anyway** next to PurePT.
 
 <br />
 

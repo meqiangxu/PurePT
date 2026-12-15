@@ -84,8 +84,15 @@ brew upgrade --cask purept
 > [!NOTE]
 > **本机守护进程：** Homebrew Cask 会一并安装 `transmission-cli` 以便本机使用；可执行 `brew services start transmission-cli` 或通过 PurePT 首次启动引导一键启动。若仅连接远程 Transmission 或 qBittorrent 服务器，无需启动本机守护进程。
 
-> [!TIP]
-> **关于未签名构建：** 若构建未经 Apple Developer ID 公证，首次打开可能触发 Gatekeeper 提示，运行一次 `xattr -cr /Applications/PurePT.app` 即可正常启动。
+> [!IMPORTANT]
+> **首次打开出现「已损坏」或「无法验证开发者」提示（未签名构建）：** 由于项目目前尚未接入付费 Apple Developer ID 签名与公证，macOS 首次启动时会触发 Gatekeeper 拦截。任选以下方式即可正常打开：
+>
+> - **方式一：终端一键解除隔离 *（推荐，同时解决「已损坏」与「无法验证」提示）*：**
+>   ```bash
+>   xattr -cr /Applications/PurePT.app
+>   ```
+>   *（若通过 Homebrew 安装，也可直接跳过隔离标记：`brew install --cask --no-quarantine meqiangxu/tap/purept`。）*
+> - **方式二：系统设置放行：** 打开 **系统设置 → 隐私与安全性**，下滑至 **安全性** 区域，找到 PurePT 提示并点击 **仍要打开**。
 
 <br />
 
