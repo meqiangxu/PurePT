@@ -426,7 +426,7 @@ struct Issue85MCPAndCLITests {
         )
       )
       let callResp = try JSONDecoder().decode(MCPJSONRPCResponse.self, from: Data(callRaw.utf8))
-      #expect(callResp.error?.code == MCPJSONRPCError.methodNotFoundCode)
+      #expect(callResp.error?.code == MCPJSONRPCError.invalidParamsCode)
     }
 
     // Parse error (-32700) & unknown method (-32601)

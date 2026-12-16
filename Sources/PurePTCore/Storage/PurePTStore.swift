@@ -13,6 +13,8 @@ public enum AppPersistenceKeys: Sendable {
   public static let hitAndRunPolicy = "PurePT.hitAndRunPolicy"
   /// Persisted `AppLanguageMode` raw string.
   public static let languageMode = AppLanguageMode.userDefaultsKey
+  /// Persisted per-torrent re-announce cooldown timestamps for CLI/MCP rate limiting.
+  public static let reannounceCooldowns = "PurePT.reannounceCooldowns"
 }
 
 /// Thread-safe `Sendable` wrapper for `UserDefaults` (documented thread-safe by Apple).
@@ -172,8 +174,15 @@ public struct PurePTStore: Sendable {
     self.credentialStore = credentialStore
   }
 
+  /// Shared `UserDefaults` box backing this store.
+  public var userDefaultsBox: UserDefaultsBox {
+    defaultsBox
+  }
+
   /// Loads stored server profiles from `UserDefaults`, falling back to `.defaultLocal`.
   public func loadStoredProfiles() -> [ServerProfile] {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
     do {
       let decoded = try loadPersistedProfilesStrict()
       return decoded.isEmpty ? [.defaultLocal] : decoded
@@ -442,12 +451,16 @@ public struct PurePTStore: Sendable {
 
   /// Returns the persisted `selectedProfileID` UUID if valid.
   public func selectedProfileID() -> UUID? {
-    defaultsBox.defaults.string(forKey: AppPersistenceKeys.selectedProfileID)
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    return defaultsBox.defaults.string(forKey: AppPersistenceKeys.selectedProfileID)
       .flatMap(UUID.init(uuidString:))
   }
 
   /// Persists the active server profile ID.
   public func setSelectedProfileID(_ id: UUID) {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
     defaultsBox.defaults.set(id.uuidString, forKey: AppPersistenceKeys.selectedProfileID)
   }
 
@@ -458,10 +471,10 @@ public struct PurePTStore: Sendable {
 
   /// Resolves the active profile and hydrates its credential from secure storage.
   public func resolveActiveProfile() throws -> ServerProfile {
-    let profiles = loadStoredProfiles()
-    guard !profiles.isEmpty else {
-      throw PurePTStoreError.noServerProfiles
-    }
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    let persisted = try loadPersistedProfilesStrict()
+    let profiles = persisted.isEmpty ? [.defaultLocal] : persisted
     let activeID = activeProfileID(in: profiles)
     let profile = profiles.first(where: { $0.id == activeID }) ?? profiles[0]
     return try loadingCredentialIfNeeded(for: profile)
@@ -469,10 +482,10 @@ public struct PurePTStore: Sendable {
 
   /// Resolves a specific profile by ID and hydrates its credential from secure storage.
   public func resolveProfile(id: UUID) throws -> ServerProfile {
-    let profiles = loadStoredProfiles()
-    guard !profiles.isEmpty else {
-      throw PurePTStoreError.noServerProfiles
-    }
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    let persisted = try loadPersistedProfilesStrict()
+    let profiles = persisted.isEmpty ? [.defaultLocal] : persisted
     guard let matched = profiles.first(where: { $0.id == id }) else {
       throw PurePTStoreError.profileNotFound(id.uuidString)
     }
@@ -481,15 +494,15 @@ public struct PurePTStore: Sendable {
 
   /// Resolves a profile by UUID, exact name, or unambiguous substring without mutating selection.
   public func resolveProfile(matching query: String?) throws -> ServerProfile {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
     let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     guard !trimmed.isEmpty else {
       return try resolveActiveProfile()
     }
 
-    let profiles = loadStoredProfiles()
-    guard !profiles.isEmpty else {
-      throw PurePTStoreError.noServerProfiles
-    }
+    let persisted = try loadPersistedProfilesStrict()
+    let profiles = persisted.isEmpty ? [.defaultLocal] : persisted
 
     if let uuid = UUID(uuidString: trimmed) {
       guard let matched = profiles.first(where: { $0.id == uuid }) else {
@@ -533,10 +546,8 @@ public struct PurePTStore: Sendable {
   public func selectProfile(id: UUID, fallbackName: String? = nil) throws -> ServerProfile {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
-    let profiles = loadStoredProfiles()
-    guard !profiles.isEmpty else {
-      throw PurePTStoreError.noServerProfiles
-    }
+    let persisted = try loadPersistedProfilesStrict()
+    let profiles = persisted.isEmpty ? [.defaultLocal] : persisted
     guard let matched = profiles.first(where: { $0.id == id }) else {
       throw PurePTStoreError.profileNotFound(fallbackName ?? id.uuidString)
     }
@@ -552,10 +563,8 @@ public struct PurePTStore: Sendable {
     guard !trimmed.isEmpty else {
       throw PurePTStoreError.profileNotFound(rawName)
     }
-    let profiles = loadStoredProfiles()
-    guard !profiles.isEmpty else {
-      throw PurePTStoreError.noServerProfiles
-    }
+    let persisted = try loadPersistedProfilesStrict()
+    let profiles = persisted.isEmpty ? [.defaultLocal] : persisted
 
     let exactMatches = profiles.filter {
       $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -660,6 +669,8 @@ public struct PurePTStore: Sendable {
   }
 
   private func loadPersistedProfilesStrict() throws -> [ServerProfile] {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
     guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.profiles) else {
       return []
     }

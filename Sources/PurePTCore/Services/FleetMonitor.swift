@@ -332,7 +332,7 @@ public actor FleetMonitor {
       expectedGeneration = nil
     }
 
-    try await client.enforcePTSafeMode()
+    try await client.enforcePTSafeMode(timeout: requestTimeout)
     try Task.checkCancellation()
     try verifyEnforcementState(
       profile: profile,

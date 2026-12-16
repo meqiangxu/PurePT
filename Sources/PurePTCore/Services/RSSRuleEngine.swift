@@ -44,6 +44,10 @@ public enum RSSRuleEngine {
       return .emptyMatchCriteria
     }
 
+    if rule.matchMode == .keywords, !include.isEmpty, parseKeywordClauses(include).isEmpty {
+      return .emptyMatchCriteria
+    }
+
     if rule.matchMode == .regex {
       let options: NSRegularExpression.Options = rule.caseSensitive ? [] : [.caseInsensitive]
       if !include.isEmpty {
@@ -70,67 +74,22 @@ public enum RSSRuleEngine {
   /// Precompiles a filter rule into keywords clauses or `NSRegularExpression` matchers.
   public static func compileRule(_ rule: RSSFilterRule) -> CompiledRSSRule {
     guard rule.isEnabled else {
-      return CompiledRSSRule(
-        rule: rule,
-        isValid: false,
-        minSizeBytes: nil,
-        maxSizeBytes: nil,
-        includeClauses: [],
-        excludeClauses: [],
-        includeRegex: nil,
-        excludeRegex: nil
-      )
+      return invalidCompiledRule(for: rule)
     }
 
     let include = rule.includePattern.trimmingCharacters(in: .whitespacesAndNewlines)
     if include.isEmpty, rule.minSizeBytes == nil, rule.maxSizeBytes == nil {
-      return CompiledRSSRule(
-        rule: rule,
-        isValid: false,
-        minSizeBytes: nil,
-        maxSizeBytes: nil,
-        includeClauses: [],
-        excludeClauses: [],
-        includeRegex: nil,
-        excludeRegex: nil
-      )
+      return invalidCompiledRule(for: rule)
     }
 
     if let minSize = rule.minSizeBytes, minSize < 0 {
-      return CompiledRSSRule(
-        rule: rule,
-        isValid: false,
-        minSizeBytes: nil,
-        maxSizeBytes: nil,
-        includeClauses: [],
-        excludeClauses: [],
-        includeRegex: nil,
-        excludeRegex: nil
-      )
+      return invalidCompiledRule(for: rule)
     }
     if let maxSize = rule.maxSizeBytes, maxSize < 0 {
-      return CompiledRSSRule(
-        rule: rule,
-        isValid: false,
-        minSizeBytes: nil,
-        maxSizeBytes: nil,
-        includeClauses: [],
-        excludeClauses: [],
-        includeRegex: nil,
-        excludeRegex: nil
-      )
+      return invalidCompiledRule(for: rule)
     }
     if let minSize = rule.minSizeBytes, let maxSize = rule.maxSizeBytes, minSize > maxSize {
-      return CompiledRSSRule(
-        rule: rule,
-        isValid: false,
-        minSizeBytes: nil,
-        maxSizeBytes: nil,
-        includeClauses: [],
-        excludeClauses: [],
-        includeRegex: nil,
-        excludeRegex: nil
-      )
+      return invalidCompiledRule(for: rule)
     }
 
     let exclude = rule.excludePattern.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -144,16 +103,7 @@ public enum RSSRuleEngine {
       if !include.isEmpty {
         includeClauses = parseKeywordClauses(include)
         if includeClauses.isEmpty {
-          return CompiledRSSRule(
-            rule: rule,
-            isValid: false,
-            minSizeBytes: nil,
-            maxSizeBytes: nil,
-            includeClauses: [],
-            excludeClauses: [],
-            includeRegex: nil,
-            excludeRegex: nil
-          )
+          return invalidCompiledRule(for: rule)
         }
       }
       if !exclude.isEmpty {
@@ -163,21 +113,15 @@ public enum RSSRuleEngine {
       let options: NSRegularExpression.Options = rule.caseSensitive ? [] : [.caseInsensitive]
       if !include.isEmpty {
         guard let regex = try? NSRegularExpression(pattern: include, options: options) else {
-          return CompiledRSSRule(
-            rule: rule,
-            isValid: false,
-            minSizeBytes: nil,
-            maxSizeBytes: nil,
-            includeClauses: [],
-            excludeClauses: [],
-            includeRegex: nil,
-            excludeRegex: nil
-          )
+          return invalidCompiledRule(for: rule)
         }
         includeRegex = regex
       }
       if !exclude.isEmpty {
-        excludeRegex = try? NSRegularExpression(pattern: exclude, options: options)
+        guard let regex = try? NSRegularExpression(pattern: exclude, options: options) else {
+          return invalidCompiledRule(for: rule)
+        }
+        excludeRegex = regex
       }
     }
 
@@ -315,5 +259,18 @@ public enum RSSRuleEngine {
         return text.localizedCaseInsensitiveContains(term)
       }
     }
+  }
+
+  private static func invalidCompiledRule(for rule: RSSFilterRule) -> CompiledRSSRule {
+    CompiledRSSRule(
+      rule: rule,
+      isValid: false,
+      minSizeBytes: nil,
+      maxSizeBytes: nil,
+      includeClauses: [],
+      excludeClauses: [],
+      includeRegex: nil,
+      excludeRegex: nil
+    )
   }
 }

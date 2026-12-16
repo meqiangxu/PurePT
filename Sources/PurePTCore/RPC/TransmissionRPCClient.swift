@@ -519,7 +519,17 @@ public actor TransmissionRPCClient: TorrentBackend {
 
   /// Disables DHT, PEX, and LPD on the daemon to enforce PT Safe Mode.
   public func enforcePTSafeMode() async throws {
-    try await setSession(.ptSafeMode)
+    try await enforcePTSafeMode(timeout: 10)
+  }
+
+  /// Disables DHT, PEX, and LPD on the daemon with a custom request timeout.
+  public func enforcePTSafeMode(timeout: TimeInterval) async throws {
+    _ = try await send(
+      method: "session-set",
+      arguments: SessionUpdate.ptSafeMode,
+      responseType: EmptyResponse.self,
+      timeout: timeout
+    )
   }
 
   /// Fetches global daemon transfer and count statistics via `session-stats`.
@@ -1377,7 +1387,7 @@ public actor TransmissionRPCClient: TorrentBackend {
       var request = URLRequest(url: snapshot.url)
       request.httpMethod = "POST"
       request.httpBody = bodyData
-      request.timeoutInterval = timeout
+      request.timeoutInterval = (timeout.isFinite && timeout > 0) ? timeout : 10
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.setValue("application/json", forHTTPHeaderField: "Accept")
 

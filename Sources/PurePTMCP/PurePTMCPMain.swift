@@ -9,11 +9,11 @@ import PurePTCore
 struct PurePTMCPMain {
   static func main() async {
     let args = Array(CommandLine.arguments.dropFirst())
-    if args.contains("--version") || args.contains("-v") {
+    if args.count == 1, args[0] == "--version" || args[0] == "-v" {
       print("\(PurePTMCPServer.serverName) \(PurePTMCPServer.serverVersion)")
       return
     }
-    if args.contains("--help") || args.contains("-h") {
+    if args.count == 1, args[0] == "--help" || args[0] == "-h" {
       print(
         """
         Usage: \(PurePTMCPServer.serverName) [--version] [--help]
@@ -24,8 +24,9 @@ struct PurePTMCPMain {
       )
       return
     }
-    if let unknown = args.first {
-      fputs("Unknown argument: \(unknown)\n", stderr)
+    if !args.isEmpty {
+      let detail = SensitiveTextRedactor.redactSensitiveText(args.joined(separator: " "))
+      fputs("Unknown or unexpected argument(s): \(detail)\n", stderr)
       Foundation.exit(2)
     }
 
@@ -33,12 +34,30 @@ struct PurePTMCPMain {
     let service = PurePTAutomationService(store: store)
     let server = PurePTMCPServer(service: service)
 
-    await server.runStdioLoop(
-      readLine: { Swift.readLine(strippingNewline: true) },
+    await server.runBoundedStdioLoop(
+      readNext: { readBoundedStdioLine(maxBytes: PurePTMCPServer.maxLineUTF8Bytes) },
       writeLine: { line in
         print(line)
         fflush(stdout)
       }
     )
+  }
+
+  private static func readBoundedStdioLine(maxBytes: Int) -> MCPStdioLineResult {
+    flockfile(stdin)
+    defer { funlockfile(stdin) }
+    return PurePTMCPServer.readBoundedLine(maxBytes: maxBytes) {
+      while true {
+        let ch = getc_unlocked(stdin)
+        if ch == EOF {
+          if ferror(stdin) != 0 && errno == EINTR {
+            clearerr(stdin)
+            continue
+          }
+          return nil
+        }
+        return UInt8(truncatingIfNeeded: ch)
+      }
+    }
   }
 }

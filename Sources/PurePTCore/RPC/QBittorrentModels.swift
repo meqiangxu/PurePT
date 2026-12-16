@@ -283,8 +283,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.tags = patch.tags ?? ""
     self.numSeeds = patch.numSeeds ?? 0
     self.numLeechs = patch.numLeechs ?? 0
-    self.numComplete = patch.numComplete ?? 0
-    self.numIncomplete = patch.numIncomplete ?? 0
+    self.numComplete = patch.numComplete ?? -1
+    self.numIncomplete = patch.numIncomplete ?? -1
     self.ratioLimit = patch.ratioLimit ?? -2
     self.seedingTimeLimit = patch.seedingTimeLimit ?? -2
     self.inactiveSeedingTimeLimit = patch.inactiveSeedingTimeLimit ?? -2
@@ -359,7 +359,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     let id =
       TorrentID(validating: hash)
       ?? TorrentID(validating: infohashV1 ?? "")
-      ?? .fallback(transmissionID: abs(hash.hashValue))
+      ?? .fallback(transmissionID: Self.nonTrappingFallbackID(for: hash))
 
     let mappedStatus = Self.mapStatus(state)
     var resolvedError = (state == "error" || state == "missingFiles") ? 3 : 0
@@ -375,7 +375,11 @@ struct QBittorrentTorrentSnapshot: Sendable {
     let trackerStats: [TrackerStat]
     if let cachedTrackers, !cachedTrackers.isEmpty {
       trackerStats = cachedTrackers
-    } else if let synthetic = Self.syntheticPrimaryTracker(from: tracker) {
+    } else if let synthetic = Self.syntheticPrimaryTracker(
+      from: tracker,
+      numComplete: numComplete,
+      numIncomplete: numIncomplete
+    ) {
       trackerStats = [synthetic]
     } else {
       trackerStats = []
@@ -517,7 +521,21 @@ struct QBittorrentTorrentSnapshot: Sendable {
     return overflow ? Int64.max : bytes
   }
 
-  private static func syntheticPrimaryTracker(from rawTracker: String) -> TrackerStat? {
+  /// Converts an arbitrary seed string into a deterministic non-negative `Int` without trapping.
+  static func nonTrappingFallbackID(for seed: String) -> Int {
+    var hash: UInt64 = 14_695_981_039_346_656_037
+    for byte in seed.utf8 {
+      hash ^= UInt64(byte)
+      hash &*= 1_099_511_628_211
+    }
+    return Int(UInt(truncatingIfNeeded: hash) & UInt(Int.max))
+  }
+
+  private static func syntheticPrimaryTracker(
+    from rawTracker: String,
+    numComplete: Int = -1,
+    numIncomplete: Int = -1
+  ) -> TrackerStat? {
     let trimmed = rawTracker.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !trimmed.hasPrefix("** [") else { return nil }
     let host = TrackerHitAndRunOverride.normalizeHost(trimmed)
@@ -532,8 +550,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
       lastAnnounceTime: 0,
       lastAnnouncePeerCount: 0,
       nextAnnounceTime: 0,
-      seederCount: -1,
-      leecherCount: -1,
+      seederCount: numComplete >= 0 ? numComplete : -1,
+      leecherCount: numIncomplete >= 0 ? numIncomplete : -1,
       downloadCount: -1,
       hasAnnounced: true,
       announceState: 0

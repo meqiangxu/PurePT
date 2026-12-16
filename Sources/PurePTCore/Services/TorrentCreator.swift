@@ -665,12 +665,25 @@ public enum TorrentCreator: Sendable {
         throw CancellationError()
       }
       try autoreleasepool {
-        let fd = Darwin.open(entry.url.path, O_RDONLY)
+        let fd = Darwin.open(entry.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else {
-          let message = String(cString: strerror(errno))
+          let openError = errno
+          if openError == ELOOP {
+            throw TorrentCreationError.unsupportedSourceType
+          }
+          let message = String(cString: strerror(openError))
           throw TorrentCreationError.ioError(message)
         }
         defer { Darwin.close(fd) }
+
+        var openStat = stat()
+        guard Darwin.fstat(fd, &openStat) == 0 else {
+          let message = String(cString: strerror(errno))
+          throw TorrentCreationError.ioError(message)
+        }
+        guard (openStat.st_mode & S_IFMT) == S_IFREG else {
+          throw TorrentCreationError.unsupportedSourceType
+        }
 
         var entryReadBytes: Int64 = 0
         while true {
