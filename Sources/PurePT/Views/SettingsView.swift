@@ -3207,6 +3207,20 @@ private struct PTSafetySettingsTab: View {
               .foregroundStyle(.secondary)
             }
           }
+
+          Toggle(isOn: $state.hitAndRunPolicy.allowExternalPauseOfProtected) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Allow external automation to pause H&R-protected torrents")
+              Text(
+                L10n.string(
+                  "When off, MCP, CLI, and Shortcuts automation always spare H&R-protected "
+                    + "torrents even if requested to pause all."
+                )
+              )
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            }
+          }
         }
       } header: {
         Text("Hit & Run (H&R) Guardrails")

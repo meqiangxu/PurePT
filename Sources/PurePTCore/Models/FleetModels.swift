@@ -85,7 +85,7 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
     labels: [String] = []
   ) {
     self.id = id
-    self.name = name
+    self.name = SensitiveTextRedactor.redactSensitiveText(name)
     self.status = status
     if percentDone.isFinite {
       self.percentDone = min(max(percentDone, 0), 1)
@@ -191,8 +191,8 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
     torrentSummaries: [FleetTorrentSummary] = []
   ) {
     self.id = id
-    self.profileName = profileName
-    self.displayAddress = displayAddress
+    self.profileName = SensitiveTextRedactor.redactSensitiveText(profileName)
+    self.displayAddress = SensitiveTextRedactor.redactSensitiveText(displayAddress)
     self.engine = engine
     self.isSelected = isSelected
     self.isMonitoringEnabled = isMonitoringEnabled
@@ -381,8 +381,8 @@ public struct FleetServerTelemetry: Identifiable, Equatable, Sendable {
     lastUpdatedAt: Date? = nil
   ) {
     self.id = id
-    self.profileName = profileName
-    self.displayAddress = displayAddress
+    self.profileName = SensitiveTextRedactor.redactSensitiveText(profileName)
+    self.displayAddress = SensitiveTextRedactor.redactSensitiveText(displayAddress)
     self.engine = engine
     self.isSelected = isSelected
     self.isMonitoringEnabled = isMonitoringEnabled
@@ -642,7 +642,7 @@ public struct FleetSearchMatch: Identifiable, Equatable, Hashable, Sendable {
   ) {
     self.id = "\(profileID.uuidString)::\(torrent.stableIdentityKey)"
     self.profileID = profileID
-    self.profileName = profileName
+    self.profileName = SensitiveTextRedactor.redactSensitiveText(profileName)
     self.torrent = torrent
     self.matchedField = matchedField
     self.score = score

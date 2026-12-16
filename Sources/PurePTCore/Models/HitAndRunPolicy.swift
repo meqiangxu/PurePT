@@ -643,7 +643,7 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
   public var privateTorrentsOnly: Bool
   /// Whether pausing an H&R-protected torrent requires confirmation.
   public var confirmBeforePausingProtected: Bool
-  /// Whether external automation (MCP/CLI) may pause H&R-protected torrents when requested.
+  /// Whether external automation (MCP/CLI/Shortcuts) may pause H&R-protected torrents.
   public var allowExternalPauseOfProtected: Bool
   /// Custom per-tracker H&R rules taking precedence over the default rule.
   public var trackerOverrides: [TrackerHitAndRunOverride]

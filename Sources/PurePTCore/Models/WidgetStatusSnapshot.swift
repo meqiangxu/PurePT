@@ -15,6 +15,15 @@ public struct WidgetHitAndRunTimer: Codable, Identifiable, Equatable, Hashable, 
   /// Redacted human-readable summary of remaining H&R obligations.
   public let remainingSummary: String
 
+  private enum CodingKeys: String, CodingKey {
+    case id
+    case torrentName
+    case trackerHost
+    case remainingSeconds
+    case progress
+    case remainingSummary
+  }
+
   /// Creates a `WidgetHitAndRunTimer`.
   public init(
     id: String,
@@ -24,7 +33,7 @@ public struct WidgetHitAndRunTimer: Codable, Identifiable, Equatable, Hashable, 
     progress: Double,
     remainingSummary: String
   ) {
-    self.id = id
+    self.id = SensitiveTextRedactor.redactSensitiveText(id)
     self.torrentName = SensitiveTextRedactor.redactSensitiveText(torrentName)
     if let trackerHost {
       let normalized = TrackerHitAndRunOverride.normalizeHost(trackerHost)
@@ -35,6 +44,25 @@ public struct WidgetHitAndRunTimer: Codable, Identifiable, Equatable, Hashable, 
     self.remainingSeconds = max(0, remainingSeconds)
     self.progress = progress.isFinite ? min(max(progress, 0), 1) : 0
     self.remainingSummary = SensitiveTextRedactor.redactSensitiveText(remainingSummary)
+  }
+
+  /// Decodes a `WidgetHitAndRunTimer` while redacting secrets, normalizing host, and clamping.
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let id = try container.decode(String.self, forKey: .id)
+    let torrentName = try container.decode(String.self, forKey: .torrentName)
+    let trackerHost = try container.decodeIfPresent(String.self, forKey: .trackerHost)
+    let remainingSeconds = try container.decode(Int64.self, forKey: .remainingSeconds)
+    let progress = try container.decode(Double.self, forKey: .progress)
+    let remainingSummary = try container.decode(String.self, forKey: .remainingSummary)
+    self.init(
+      id: id,
+      torrentName: torrentName,
+      trackerHost: trackerHost,
+      remainingSeconds: remainingSeconds,
+      progress: progress,
+      remainingSummary: remainingSummary
+    )
   }
 }
 
@@ -82,6 +110,28 @@ public struct WidgetStatusSnapshot: Codable, Equatable, Sendable {
   /// Redacted connection or tracker error summary, if any.
   public let redactedErrorSummary: String?
 
+  private enum CodingKeys: String, CodingKey {
+    case schemaVersion
+    case updatedAt
+    case serverID
+    case serverName
+    case engine
+    case isConnected
+    case isPTSafe
+    case unsafeProtocols
+    case isTurtleModeEnabled
+    case uploadSpeedBytesPerSecond
+    case downloadSpeedBytesPerSecond
+    case activeTorrentCount
+    case seedingTorrentCount
+    case pausedTorrentCount
+    case totalTorrentCount
+    case errorTorrentCount
+    case protectedHitAndRunCount
+    case topHitAndRunTimers
+    case redactedErrorSummary
+  }
+
   /// Creates a redacted `WidgetStatusSnapshot`.
   public init(
     schemaVersion: Int = WidgetStatusSnapshot.currentSchemaVersion,
@@ -111,7 +161,7 @@ public struct WidgetStatusSnapshot: Codable, Equatable, Sendable {
     self.engine = engine
     self.isConnected = isConnected
     self.isPTSafe = isPTSafe
-    self.unsafeProtocols = unsafeProtocols
+    self.unsafeProtocols = unsafeProtocols.map { SensitiveTextRedactor.redactSensitiveText($0) }
     self.isTurtleModeEnabled = isTurtleModeEnabled
     self.uploadSpeedBytesPerSecond = max(0, uploadSpeedBytesPerSecond)
     self.downloadSpeedBytesPerSecond = max(0, downloadSpeedBytesPerSecond)
@@ -130,6 +180,51 @@ public struct WidgetStatusSnapshot: Codable, Equatable, Sendable {
     } else {
       self.redactedErrorSummary = nil
     }
+  }
+
+  /// Decodes a `WidgetStatusSnapshot` while redacting secrets and clamping numeric fields.
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+    let updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+    let serverID = try container.decode(UUID.self, forKey: .serverID)
+    let serverName = try container.decode(String.self, forKey: .serverName)
+    let engine = try container.decode(EngineKind.self, forKey: .engine)
+    let isConnected = try container.decode(Bool.self, forKey: .isConnected)
+    let isPTSafe = try container.decode(Bool.self, forKey: .isPTSafe)
+    let unsafeProtocols = try container.decode([String].self, forKey: .unsafeProtocols)
+    let isTurtleModeEnabled = try container.decode(Bool.self, forKey: .isTurtleModeEnabled)
+    let uploadSpeed = try container.decode(Int64.self, forKey: .uploadSpeedBytesPerSecond)
+    let downloadSpeed = try container.decode(Int64.self, forKey: .downloadSpeedBytesPerSecond)
+    let activeCount = try container.decode(Int.self, forKey: .activeTorrentCount)
+    let seedingCount = try container.decode(Int.self, forKey: .seedingTorrentCount)
+    let pausedCount = try container.decode(Int.self, forKey: .pausedTorrentCount)
+    let totalCount = try container.decode(Int.self, forKey: .totalTorrentCount)
+    let errorCount = try container.decode(Int.self, forKey: .errorTorrentCount)
+    let protectedCount = try container.decode(Int.self, forKey: .protectedHitAndRunCount)
+    let topTimers = try container.decode([WidgetHitAndRunTimer].self, forKey: .topHitAndRunTimers)
+    let errorSummary = try container.decodeIfPresent(String.self, forKey: .redactedErrorSummary)
+    self.init(
+      schemaVersion: schemaVersion,
+      updatedAt: updatedAt,
+      serverID: serverID,
+      serverName: serverName,
+      engine: engine,
+      isConnected: isConnected,
+      isPTSafe: isPTSafe,
+      unsafeProtocols: unsafeProtocols,
+      isTurtleModeEnabled: isTurtleModeEnabled,
+      uploadSpeedBytesPerSecond: uploadSpeed,
+      downloadSpeedBytesPerSecond: downloadSpeed,
+      activeTorrentCount: activeCount,
+      seedingTorrentCount: seedingCount,
+      pausedTorrentCount: pausedCount,
+      totalTorrentCount: totalCount,
+      errorTorrentCount: errorCount,
+      protectedHitAndRunCount: protectedCount,
+      topHitAndRunTimers: topTimers,
+      redactedErrorSummary: errorSummary
+    )
   }
 
   /// Placeholder snapshot used by WidgetKit before live data arrives.

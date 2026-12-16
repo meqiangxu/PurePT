@@ -48,7 +48,7 @@ struct SetTurtleModeIntent: AppIntent {
   }
 }
 
-/// Pauses all active torrents on the active server, optionally sparing H&R-protected torrents.
+/// Pauses active torrents on the active server while honoring Hit & Run guardrails by default.
 struct PauseAllTorrentsIntent: AppIntent {
   static var title: LocalizedStringResource { "Pause All Torrents" }
 
@@ -58,7 +58,7 @@ struct PauseAllTorrentsIntent: AppIntent {
 
   static var openAppWhenRun: Bool { false }
 
-  @Parameter(title: "Skip H&R-Protected Torrents", default: false)
+  @Parameter(title: "Skip H&R-Protected Torrents", default: true)
   var skipHitAndRunProtected: Bool
 
   static var parameterSummary: some ParameterSummary {

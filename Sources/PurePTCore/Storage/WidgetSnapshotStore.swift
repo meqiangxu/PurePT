@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Errors raised when validating or persisting `WidgetStatusSnapshot` files.
@@ -79,8 +80,89 @@ public struct WidgetSnapshotStore: Sendable {
     encoder.dateEncodingStrategy = .iso8601
     encoder.outputFormatting = [.sortedKeys]
     let data = try encoder.encode(snapshot)
-    try data.write(to: fileURL, options: [.atomic])
-    try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+    try Self.writeAtomicallyRestrictive(data, to: fileURL, in: parentDir)
+  }
+
+  private static func writeAtomicallyRestrictive(
+    _ data: Data,
+    to destinationURL: URL,
+    in parentDir: URL
+  ) throws {
+    let tempURL = parentDir.appendingPathComponent(
+      ".\(destinationURL.lastPathComponent).\(UUID().uuidString).tmp"
+    )
+    let fd: Int32 = tempURL.withUnsafeFileSystemRepresentation { pathPtr in
+      guard let pathPtr else {
+        errno = EINVAL
+        return -1
+      }
+      return Darwin.open(
+        pathPtr,
+        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+        mode_t(0o600)
+      )
+    }
+    guard fd >= 0 else {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+
+    var isClosed = false
+    var didRename = false
+    defer {
+      if !isClosed {
+        _ = Darwin.close(fd)
+      }
+      if !didRename {
+        tempURL.withUnsafeFileSystemRepresentation { ptr in
+          if let ptr {
+            _ = Darwin.unlink(ptr)
+          }
+        }
+      }
+    }
+
+    guard Darwin.fchmod(fd, mode_t(0o600)) == 0 else {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+
+    try data.withUnsafeBytes { rawBuffer in
+      guard let baseAddress = rawBuffer.baseAddress else { return }
+      var totalWritten = 0
+      while totalWritten < rawBuffer.count {
+        let remaining = rawBuffer.count - totalWritten
+        let written = Darwin.write(fd, baseAddress.advanced(by: totalWritten), remaining)
+        if written < 0 {
+          if errno == EINTR {
+            continue
+          }
+          throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        if written == 0 {
+          throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+        }
+        totalWritten += written
+      }
+    }
+
+    let closeStatus = Darwin.close(fd)
+    isClosed = true
+    if closeStatus != 0 && errno != EINTR {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+
+    let renameStatus = tempURL.withUnsafeFileSystemRepresentation { srcPtr in
+      destinationURL.withUnsafeFileSystemRepresentation { dstPtr in
+        guard let srcPtr, let dstPtr else {
+          errno = EINVAL
+          return Int32(-1)
+        }
+        return Darwin.rename(srcPtr, dstPtr)
+      }
+    }
+    guard renameStatus == 0 else {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    didRename = true
   }
 
   /// Loads and validates `WidgetStatusSnapshot`, returning `nil` when no file exists.

@@ -378,7 +378,7 @@ struct AppIntentsTests {
     #expect(outcome.dialogText.contains("500 KB/s"))
   }
 
-  @Test("PauseAllTorrentsIntent and ResumeAllTorrentsIntent honor skipHitAndRunProtected")
+  @Test("PauseAllTorrentsIntent and ResumeAllTorrentsIntent honor H&R policy and protection")
   func pauseAllAndResumeAllTorrents() async throws {
     let (defaults, suiteName) = try makeIsolatedDefaults()
     defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
@@ -513,22 +513,57 @@ struct AppIntentsTests {
     )
 
     try await PurePTIntentRuntime.$current.withValue(service) {
+      // Default PauseAllTorrentsIntent skips H&R-protected torrents.
       _ = try await PauseAllTorrentsIntent().perform()
+      // Even with skipHitAndRunProtected=false, policy.allowExternalPauseOfProtected=false blocks.
+      _ = try await PauseAllTorrentsIntent(skipHitAndRunProtected: false).perform()
+
+      var optInPolicy = policy
+      optInPolicy.allowExternalPauseOfProtected = true
+      defaults.set(
+        try JSONEncoder().encode(optInPolicy),
+        forKey: AppPersistenceKeys.hitAndRunPolicy
+      )
+      // Once opted in AND skipHitAndRunProtected=false, all torrents pause.
+      _ = try await PauseAllTorrentsIntent(skipHitAndRunProtected: false).perform()
+      // Explicit skipHitAndRunProtected=true still spares protected torrents even when opted in.
       _ = try await PauseAllTorrentsIntent(skipHitAndRunProtected: true).perform()
       _ = try await ResumeAllTorrentsIntent().perform()
     }
 
     let calls = transport.calls
     let stopIndices = calls.indices.filter { calls[$0].method == "torrent-stop" }
-    #expect(stopIndices.count == 2)
+    #expect(stopIndices.count == 4)
 
     let defaultStopArgs = try transport.decodedArguments(at: stopIndices[0])
-    #expect(defaultStopArgs["ids"] == nil)
+    #expect(defaultStopArgs["ids"] as? [Int] == [20])
 
-    let guardedStopArgs = try transport.decodedArguments(at: stopIndices[1])
-    #expect(guardedStopArgs["ids"] as? [Int] == [20])
+    let blockedUnsafeArgs = try transport.decodedArguments(at: stopIndices[1])
+    #expect(blockedUnsafeArgs["ids"] as? [Int] == [20])
+
+    let optedInUnsafeArgs = try transport.decodedArguments(at: stopIndices[2])
+    #expect(optedInUnsafeArgs["ids"] == nil)
+
+    let optedInGuardedArgs = try transport.decodedArguments(at: stopIndices[3])
+    #expect(optedInGuardedArgs["ids"] as? [Int] == [20])
 
     #expect(calls.contains { $0.method == "torrent-start" })
+
+    // When H&R guardrails are disabled, skipHitAndRunProtected=false pauses all torrents.
+    var disabledPolicy = policy
+    disabledPolicy.isEnabled = false
+    defaults.set(
+      try JSONEncoder().encode(disabledPolicy),
+      forKey: AppPersistenceKeys.hitAndRunPolicy
+    )
+    _ = try await service.pauseAllTorrents(skipHitAndRunProtected: false)
+    let disabledStopIdx = try #require(
+      transport.calls.indices.last { transport.calls[$0].method == "torrent-stop" }
+    )
+    let disabledStopArgs = try transport.decodedArguments(at: disabledStopIdx)
+    #expect(disabledStopArgs["ids"] == nil)
+
+    defaults.set(try JSONEncoder().encode(policy), forKey: AppPersistenceKeys.hitAndRunPolicy)
 
     // Verify no torrent-stop is sent when all active torrents are H&R protected.
     let onlyProtectedJSON = """
@@ -1583,5 +1618,208 @@ struct AppIntentsTests {
     let entities = store.serverProfileEntities(for: [dupID])
     #expect(entities.count == 1)
     #expect(entities[0].name == "First")
+  }
+
+  @Test("App Intents success outcomes redact secrets in profile.name and displayAddress")
+  func intentSuccessOutcomesRedactProfileNameAndAddress() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let rpcProfileID = UUID()
+    let secretName = "Box https://alice:pw@tracker.org/announce?passkey=intent_prof_pk"
+    let rpcProfile = ServerProfile(
+      id: rpcProfileID,
+      name: secretName,
+      host: "127.0.0.1",
+      port: 9091
+    )
+
+    let secretHostProfileID = UUID()
+    let secretHostName = "Seedbox https://carol:pw2@tracker.org/announce?passkey=intent_host_pk"
+    let secretHost = "bob:hostpw@seedbox.example.org/announce?SID=intent_host_sid"
+    let secretHostProfile = ServerProfile(
+      id: secretHostProfileID,
+      name: secretHostName,
+      host: secretHost,
+      port: 9091
+    )
+    try persistProfiles([rpcProfile, secretHostProfile], selectedID: rpcProfileID, in: defaults)
+
+    let policy = HitAndRunPolicy(
+      isEnabled: true,
+      defaultRule: HitAndRunRule(
+        isEnabled: true,
+        minimumSeedHours: 72,
+        targetRatio: 1.0,
+        conditionMode: .either
+      ),
+      privateTorrentsOnly: true,
+      allowExternalPauseOfProtected: true
+    )
+    defaults.set(try JSONEncoder().encode(policy), forKey: AppPersistenceKeys.hitAndRunPolicy)
+
+    let publicTorrentJSON = """
+      [
+        {
+          "id": 20,
+          "name": "Public.Linux.ISO",
+          "status": 6,
+          "percentDone": 1.0,
+          "totalSize": 1000000,
+          "leftUntilDone": 0,
+          "rateDownload": 0,
+          "rateUpload": 500,
+          "uploadRatio": 0.1,
+          "uploadedEver": 100000,
+          "downloadedEver": 1000000,
+          "eta": -1,
+          "error": 0,
+          "errorString": "",
+          "downloadDir": "/downloads",
+          "addedDate": 1700000000,
+          "trackerStats": [],
+          "labels": [],
+          "hashString": "bbb",
+          "isPrivate": false,
+          "sizeWhenDone": 1000000,
+          "recheckProgress": 0,
+          "peersConnected": 1,
+          "peersSendingToUs": 0,
+          "peersGettingFromUs": 1,
+          "secondsSeeding": 60,
+          "secondsDownloading": 60,
+          "doneDate": 1700000060,
+          "activityDate": 1700000120
+        }
+      ]
+      """
+    let transport = MockIntentsRPCTransport(torrentsJSON: publicTorrentJSON)
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { transport },
+      locale: "en"
+    )
+
+    let entities = service.allServerProfileEntities()
+    #expect(entities.count == 2)
+    let rpcEntity = try #require(entities.first { $0.id == rpcProfileID })
+    #expect(!rpcEntity.name.contains("intent_prof_pk"))
+    #expect(!rpcEntity.name.contains(":pw@"))
+    let hostEntity = try #require(entities.first { $0.id == secretHostProfileID })
+    #expect(!hostEntity.name.contains("intent_host_pk"))
+    #expect(!hostEntity.name.contains(":pw2@"))
+    #expect(!hostEntity.address.contains("hostpw"))
+    #expect(!hostEntity.address.contains("intent_host_sid"))
+
+    let turtleOutcome = try await service.setTurtleMode(.enable)
+    #expect(!turtleOutcome.serverName.contains("intent_prof_pk"))
+    #expect(!turtleOutcome.serverName.contains(":pw@"))
+    #expect(!turtleOutcome.dialogText.contains("intent_prof_pk"))
+    #expect(!turtleOutcome.dialogText.contains(":pw@"))
+    #expect(turtleOutcome.dialogText.contains("REDACTED"))
+
+    let pauseGuardedOutcome = try await service.pauseAllTorrents(skipHitAndRunProtected: true)
+    #expect(!pauseGuardedOutcome.serverName.contains("intent_prof_pk"))
+    #expect(!pauseGuardedOutcome.dialogText.contains("intent_prof_pk"))
+
+    let pauseAllOutcome = try await service.pauseAllTorrents(skipHitAndRunProtected: false)
+    #expect(!pauseAllOutcome.serverName.contains("intent_prof_pk"))
+    #expect(!pauseAllOutcome.dialogText.contains("intent_prof_pk"))
+
+    let resumeOutcome = try await service.resumeAllTorrents()
+    #expect(!resumeOutcome.serverName.contains("intent_prof_pk"))
+    #expect(!resumeOutcome.dialogText.contains("intent_prof_pk"))
+
+    let statusOutcome = try await service.getTransferStatus()
+    #expect(!statusOutcome.entity.serverName.contains("intent_prof_pk"))
+    #expect(!statusOutcome.entity.summary.contains("intent_prof_pk"))
+    #expect(!statusOutcome.dialogText.contains("intent_prof_pk"))
+
+    // Also verify empty/protected-only pauseAllTorrents dialog branches redact serverName.
+    let emptyTransport = MockIntentsRPCTransport(torrentsJSON: "[]")
+    let emptyService = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { emptyTransport },
+      locale: "en"
+    )
+    let emptyOutcome = try await emptyService.pauseAllTorrents(skipHitAndRunProtected: true)
+    #expect(!emptyOutcome.serverName.contains("intent_prof_pk"))
+    #expect(!emptyOutcome.dialogText.contains("intent_prof_pk"))
+
+    let switchByID = try await service.switchServerProfile(id: secretHostProfileID)
+    #expect(!switchByID.entity.name.contains("intent_host_pk"))
+    #expect(!switchByID.entity.name.contains(":pw2@"))
+    #expect(!switchByID.entity.address.contains("intent_host_sid"))
+    #expect(!switchByID.dialogText.contains("intent_host_pk"))
+    #expect(!switchByID.dialogText.contains(":pw2@"))
+    #expect(!switchByID.dialogText.contains("intent_host_sid"))
+    #expect(!switchByID.dialogText.contains("hostpw"))
+
+    let switchByName = try await service.switchServerProfile(named: secretHostName)
+    #expect(!switchByName.dialogText.contains("intent_host_pk"))
+    #expect(!switchByName.dialogText.contains(":pw2@"))
+    #expect(!switchByName.dialogText.contains("intent_host_sid"))
+    #expect(!switchByName.dialogText.contains("hostpw"))
+
+    do {
+      _ = try await service.getTransferStatus()
+      Issue.record("Expected rpcFailed error for invalid secretHost RPC URL")
+    } catch let error as PurePTIntentError {
+      if case .rpcFailed(let name, let detail) = error {
+        for candidate in [name, detail, error.localizedMessage(locale: "en")] {
+          #expect(!candidate.contains("intent_host_pk"))
+          #expect(!candidate.contains(":pw2@"))
+          #expect(!candidate.contains("hostpw"))
+          #expect(!candidate.contains("intent_host_sid"))
+        }
+      } else {
+        Issue.record("Unexpected error case: \(error)")
+      }
+    }
+  }
+
+  @Test("External H&R pause policy toggle is localized (en/es/zh-Hans) and persisted in AppState")
+  @MainActor
+  func allowExternalPauseSettingsLocalizationAndPersistence() throws {
+    let url = try #require(L10n.catalogURL())
+    let catalog = try StringCatalog.load(from: url)
+
+    let keys = [
+      "Allow external automation to pause H&R-protected torrents",
+      "When off, MCP, CLI, and Shortcuts automation always spare H&R-protected torrents "
+        + "even if requested to pause all.",
+    ]
+    for key in keys {
+      let en = try #require(catalog.localizedString(forKey: key, locale: "en"))
+      let es = try #require(catalog.localizedString(forKey: key, locale: "es"))
+      let zh = try #require(catalog.localizedString(forKey: key, locale: "zh-Hans"))
+      #expect(en == key)
+      #expect(!es.isEmpty && es != en)
+      #expect(!zh.isEmpty && zh != en)
+    }
+
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let state = AppState(
+      profiles: [.defaultLocal],
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    #expect(!state.hitAndRunPolicy.allowExternalPauseOfProtected)
+
+    state.hitAndRunPolicy.allowExternalPauseOfProtected = true
+    let reloaded = AppState(
+      profiles: [.defaultLocal],
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    #expect(reloaded.hitAndRunPolicy.allowExternalPauseOfProtected)
   }
 }

@@ -112,7 +112,7 @@ public enum JSONValue: Codable, Equatable, Hashable, Sendable {
     return nil
   }
 
-  /// Recursively redacts all string leaves in this JSON tree without corrupting JSON escaping.
+  /// Recursively redacts string keys and values in this JSON tree without corrupting escaping.
   public func redactingStrings() -> JSONValue {
     switch self {
     case .null, .bool, .int, .double:
@@ -122,7 +122,14 @@ public enum JSONValue: Codable, Equatable, Hashable, Sendable {
     case .array(let items):
       return .array(items.map { $0.redactingStrings() })
     case .object(let dict):
-      return .object(dict.mapValues { $0.redactingStrings() })
+      var redacted: [String: JSONValue] = [:]
+      redacted.reserveCapacity(dict.count)
+      for key in dict.keys.sorted() {
+        guard let value = dict[key] else { continue }
+        let redactedKey = SensitiveTextRedactor.redactSensitiveText(key)
+        redacted[redactedKey] = value.redactingStrings()
+      }
+      return .object(redacted)
     }
   }
 }

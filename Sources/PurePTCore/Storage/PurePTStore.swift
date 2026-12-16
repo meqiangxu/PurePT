@@ -56,21 +56,22 @@ public enum PurePTStoreError: LocalizedError, Equatable, Sendable {
         SensitiveTextRedactor.redactSensitiveText(query)
       )
     case .ambiguousProfileName(let name, let matches):
+      let redactedMatches = matches.map { SensitiveTextRedactor.redactSensitiveText($0) }
       return L10n.format(
         "Multiple server profiles match \"%@\": %@.",
         SensitiveTextRedactor.redactSensitiveText(name),
-        matches.joined(separator: ", ")
+        redactedMatches.joined(separator: ", ")
       )
     case .credentialLoadFailed(let profileName, let detail):
       return L10n.format(
         "Could not load Keychain credentials for %@: %@",
-        profileName,
+        SensitiveTextRedactor.redactSensitiveText(profileName),
         SensitiveTextRedactor.redactSensitiveText(detail)
       )
     case .credentialSaveFailed(let profileName, let detail):
       return L10n.format(
         "Could not save Keychain credentials for %@: %@",
-        profileName,
+        SensitiveTextRedactor.redactSensitiveText(profileName),
         SensitiveTextRedactor.redactSensitiveText(detail)
       )
     case .decodingFailed(let detail):

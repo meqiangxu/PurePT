@@ -252,6 +252,22 @@ open ./PurePT.app
 </details>
 
 <details>
+<summary><b>CLI, MCP &amp; Keychain Access (<code>purept</code> / <code>purept-mcp</code>)</b></summary>
+<br />
+
+`PurePT.app` bundles two privacy-safe automation helpers inside `Contents/Helpers/`:
+- `PurePT.app/Contents/Helpers/purept` — CLI (`status`, `errors`, `turtle`, `reannounce`, `add`)
+- `PurePT.app/Contents/Helpers/purept-mcp` — stdio MCP server for Claude Desktop, Cursor, and Codex
+
+**Keychain Access &amp; Headless MCP Hosts:**
+- **Provisioned Developer ID builds:** `KeychainCredentialStore` automatically detects an entitled `<TEAM_ID>.com.purept.shared` Keychain Access Group (or `PUREPT_KEYCHAIN_ACCESS_GROUP`) and stores credentials in the macOS Data Protection Keychain, allowing `PurePT.app`, `purept`, and `purept-mcp` to share credentials without per-binary ACL prompts.
+- **Ad-hoc / self-built / Homebrew builds:** Credentials live in the login Keychain, where macOS binds per-item ACLs to the writing binary's CDHash. If a headless MCP host (Claude Desktop / Cursor) hits `errSecInteractionNotAllowed (-25308)` reading legacy items written by `PurePT.app`:
+  1. Run `PurePT.app/Contents/Helpers/purept status` once in an interactive **Terminal** session and click **Always Allow** on the macOS Keychain prompt (or add `purept` / `purept-mcp` under **Keychain Access → `PurePT Server RPC Password` → Access Control**).
+  2. Re-authorize once after upgrading an ad-hoc build (its CDHash changes on rebuild).
+
+</details>
+
+<details>
 <summary><b>Release &amp; Signing Pipeline (Maintainers)</b></summary>
 <br />
 
