@@ -19,7 +19,7 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
   static func sanitizedCredentialFailure(profileName: String, error: Error) -> PurePTIntentError {
     let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     return .credentialLoadFailed(
-      profileName: profileName,
+      profileName: SensitiveTextRedactor.redactSensitiveText(profileName),
       detail: SensitiveTextRedactor.redactSensitiveText(rawDetail)
     )
   }
@@ -27,7 +27,7 @@ enum PurePTIntentError: Error, CustomLocalizedStringResourceConvertible, Localiz
   static func sanitizedRPCFailure(profileName: String, error: Error) -> PurePTIntentError {
     let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     return .rpcFailed(
-      profileName: profileName,
+      profileName: SensitiveTextRedactor.redactSensitiveText(profileName),
       detail: SensitiveTextRedactor.redactSensitiveText(rawDetail)
     )
   }
@@ -574,7 +574,7 @@ struct PurePTIntentService: Sendable {
 
       guard verifiedConfig.isPTSafe else {
         throw PurePTIntentError.ptSafeModeBlocked(
-          profileName: profile.name,
+          profileName: SensitiveTextRedactor.redactSensitiveText(profile.name),
           unsafeProtocols: verifiedConfig.unsafeProtocols
         )
       }

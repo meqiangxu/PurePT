@@ -1625,16 +1625,25 @@ struct AppIntentsTests {
     let (defaults, suiteName) = try makeIsolatedDefaults()
     defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
-    let profileID = UUID()
+    let rpcProfileID = UUID()
     let secretName = "Box https://alice:pw@tracker.org/announce?passkey=intent_prof_pk"
-    let secretHost = "bob:hostpw@seedbox.example.org/announce?SID=intent_host_sid"
-    let profile = ServerProfile(
-      id: profileID,
+    let rpcProfile = ServerProfile(
+      id: rpcProfileID,
       name: secretName,
+      host: "127.0.0.1",
+      port: 9091
+    )
+
+    let secretHostProfileID = UUID()
+    let secretHostName = "Seedbox https://carol:pw2@tracker.org/announce?passkey=intent_host_pk"
+    let secretHost = "bob:hostpw@seedbox.example.org/announce?SID=intent_host_sid"
+    let secretHostProfile = ServerProfile(
+      id: secretHostProfileID,
+      name: secretHostName,
       host: secretHost,
       port: 9091
     )
-    try persistProfiles([profile], selectedID: profileID, in: defaults)
+    try persistProfiles([rpcProfile, secretHostProfile], selectedID: rpcProfileID, in: defaults)
 
     let policy = HitAndRunPolicy(
       isEnabled: true,
@@ -1695,15 +1704,21 @@ struct AppIntentsTests {
     )
 
     let entities = service.allServerProfileEntities()
-    #expect(entities.count == 1)
-    #expect(!entities[0].name.contains("intent_prof_pk"))
-    #expect(!entities[0].name.contains(":pw@"))
-    #expect(!entities[0].address.contains("hostpw"))
-    #expect(!entities[0].address.contains("intent_host_sid"))
+    #expect(entities.count == 2)
+    let rpcEntity = try #require(entities.first { $0.id == rpcProfileID })
+    #expect(!rpcEntity.name.contains("intent_prof_pk"))
+    #expect(!rpcEntity.name.contains(":pw@"))
+    let hostEntity = try #require(entities.first { $0.id == secretHostProfileID })
+    #expect(!hostEntity.name.contains("intent_host_pk"))
+    #expect(!hostEntity.name.contains(":pw2@"))
+    #expect(!hostEntity.address.contains("hostpw"))
+    #expect(!hostEntity.address.contains("intent_host_sid"))
 
     let turtleOutcome = try await service.setTurtleMode(.enable)
     #expect(!turtleOutcome.serverName.contains("intent_prof_pk"))
+    #expect(!turtleOutcome.serverName.contains(":pw@"))
     #expect(!turtleOutcome.dialogText.contains("intent_prof_pk"))
+    #expect(!turtleOutcome.dialogText.contains(":pw@"))
     #expect(turtleOutcome.dialogText.contains("REDACTED"))
 
     let pauseGuardedOutcome = try await service.pauseAllTorrents(skipHitAndRunProtected: true)
@@ -1723,17 +1738,6 @@ struct AppIntentsTests {
     #expect(!statusOutcome.entity.summary.contains("intent_prof_pk"))
     #expect(!statusOutcome.dialogText.contains("intent_prof_pk"))
 
-    let switchByID = try await service.switchServerProfile(id: profileID)
-    #expect(!switchByID.entity.name.contains("intent_prof_pk"))
-    #expect(!switchByID.entity.address.contains("intent_host_sid"))
-    #expect(!switchByID.dialogText.contains("intent_prof_pk"))
-    #expect(!switchByID.dialogText.contains("intent_host_sid"))
-    #expect(!switchByID.dialogText.contains("hostpw"))
-
-    let switchByName = try await service.switchServerProfile(named: secretName)
-    #expect(!switchByName.dialogText.contains("intent_prof_pk"))
-    #expect(!switchByName.dialogText.contains("intent_host_sid"))
-
     // Also verify empty/protected-only pauseAllTorrents dialog branches redact serverName.
     let emptyTransport = MockIntentsRPCTransport(torrentsJSON: "[]")
     let emptyService = PurePTIntentService(
@@ -1747,6 +1751,37 @@ struct AppIntentsTests {
     let emptyOutcome = try await emptyService.pauseAllTorrents(skipHitAndRunProtected: true)
     #expect(!emptyOutcome.serverName.contains("intent_prof_pk"))
     #expect(!emptyOutcome.dialogText.contains("intent_prof_pk"))
+
+    let switchByID = try await service.switchServerProfile(id: secretHostProfileID)
+    #expect(!switchByID.entity.name.contains("intent_host_pk"))
+    #expect(!switchByID.entity.name.contains(":pw2@"))
+    #expect(!switchByID.entity.address.contains("intent_host_sid"))
+    #expect(!switchByID.dialogText.contains("intent_host_pk"))
+    #expect(!switchByID.dialogText.contains(":pw2@"))
+    #expect(!switchByID.dialogText.contains("intent_host_sid"))
+    #expect(!switchByID.dialogText.contains("hostpw"))
+
+    let switchByName = try await service.switchServerProfile(named: secretHostName)
+    #expect(!switchByName.dialogText.contains("intent_host_pk"))
+    #expect(!switchByName.dialogText.contains(":pw2@"))
+    #expect(!switchByName.dialogText.contains("intent_host_sid"))
+    #expect(!switchByName.dialogText.contains("hostpw"))
+
+    do {
+      _ = try await service.getTransferStatus()
+      Issue.record("Expected rpcFailed error for invalid secretHost RPC URL")
+    } catch let error as PurePTIntentError {
+      if case .rpcFailed(let name, let detail) = error {
+        for candidate in [name, detail, error.localizedMessage(locale: "en")] {
+          #expect(!candidate.contains("intent_host_pk"))
+          #expect(!candidate.contains(":pw2@"))
+          #expect(!candidate.contains("hostpw"))
+          #expect(!candidate.contains("intent_host_sid"))
+        }
+      } else {
+        Issue.record("Unexpected error case: \(error)")
+      }
+    }
   }
 
   @Test("External H&R pause policy toggle is localized (en/es/zh-Hans) and persisted in AppState")
