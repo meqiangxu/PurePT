@@ -117,6 +117,19 @@ private final class PollPhaseBox: @unchecked Sendable {
   }
 }
 
+private final class ParseAttemptCounter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+
+  func increment() {
+    lock.withLock { count += 1 }
+  }
+
+  var value: Int {
+    lock.withLock { count }
+  }
+}
+
 @Suite("Pre-Add File Tree, Watch Folder & Notifications Tests")
 struct PreAddWatchAndNotificationTests {
   private static func bencodeString(_ value: String) -> String {
@@ -373,7 +386,18 @@ struct PreAddWatchAndNotificationTests {
     let existingFile = tempDir.appendingPathComponent("existing.torrent")
     try Self.makeSingleFileTorrentData(name: "Existing.iso").write(to: existingFile)
 
-    let monitor = WatchFolderMonitor(debounceDelay: 0.03, retryDelay: 0.05, maxParseRetries: 40)
+    let parseAttempts = ParseAttemptCounter()
+    // ~20s unchanged-retry window (400 x 50ms): an in-place rewrite emits no directory
+    // vnode (kqueue) event, so retries must outlive CI scheduler stalls before the full write.
+    let monitor = WatchFolderMonitor(
+      debounceDelay: 0.03,
+      retryDelay: 0.05,
+      maxParseRetries: 400,
+      parseTorrent: { url in
+        parseAttempts.increment()
+        return try TorrentFileParser.parse(url: url)
+      }
+    )
     defer { monitor.stop() }
 
     let discoveredBox = DiscoveredURLsBox()
@@ -384,15 +408,22 @@ struct PreAddWatchAndNotificationTests {
     )
     #expect(status == .watching(tempDir.standardizedFileURL.path))
 
-    // Simulate partial write: create empty .torrent first, then write full bencode shortly after.
-    // Brief settle window asserts non-emission for partial/empty data.
+    // Simulate partial write: invalid bencode must enter the retry loop without emitting.
     let delayedFile = tempDir.appendingPathComponent("new-release.torrent")
-    try Data().write(to: delayedFile)
-    try await Task.sleep(nanoseconds: 60_000_000)
+    try Data("d".utf8).write(to: delayedFile)
+    try await TestAsyncWait.waitUntil(
+      timeoutNanoseconds: 5_000_000_000,
+      description: "partial-write parse attempt"
+    ) {
+      parseAttempts.value >= 1
+    }
     #expect(discoveredBox.flattened.isEmpty)
 
     try Self.makeSingleFileTorrentData(name: "New.Release.mkv").write(to: delayedFile)
-    try await TestAsyncWait.waitUntil(description: "watch folder discovery") {
+    try await TestAsyncWait.waitUntil(
+      timeoutNanoseconds: 5_000_000_000,
+      description: "watch folder discovery"
+    ) {
       !discoveredBox.flattened.isEmpty
     }
 
