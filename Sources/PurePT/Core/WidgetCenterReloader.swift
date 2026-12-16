@@ -14,7 +14,7 @@ protocol WidgetCenterReloading: Sendable {
 struct LiveWidgetCenterReloader: WidgetCenterReloading {
   func reloadStatusWidget() {
     #if canImport(WidgetKit)
-      WidgetCenter.shared.reloadTimelines(ofKind: "com.purept.app.status-widget")
+      WidgetCenter.shared.reloadTimelines(ofKind: WidgetStatusSnapshot.widgetKind)
     #endif
   }
 }

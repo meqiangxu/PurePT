@@ -30,7 +30,7 @@ public struct WidgetSnapshotStore: Sendable {
 
   /// Creates a store targeting the shared App Group container or Application Support fallback.
   public init(
-    appGroupIdentifier: String = PurePTStore.sharedAppGroupIdentifier,
+    appGroupIdentifier: String = PurePTStore.resolveAppGroupIdentifier(),
     fileName: String = WidgetSnapshotStore.defaultFileName,
     fileManager: FileManager = .default
   ) {
@@ -41,14 +41,27 @@ public struct WidgetSnapshotStore: Sendable {
     )
   }
 
+  /// Returns the resolved App Group container directory URL when entitlements permit access.
+  public static func resolvedAppGroupContainerURL(
+    appGroupIdentifier: String = PurePTStore.resolveAppGroupIdentifier(),
+    fileManager: FileManager = .default
+  ) -> URL? {
+    let trimmed = appGroupIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, !trimmed.contains("$(") else {
+      return nil
+    }
+    return fileManager.containerURL(forSecurityApplicationGroupIdentifier: trimmed)
+  }
+
   /// Resolves the App Group container snapshot path with an Application Support fallback.
   public static func defaultFileURL(
-    appGroupIdentifier: String = PurePTStore.sharedAppGroupIdentifier,
+    appGroupIdentifier: String = PurePTStore.resolveAppGroupIdentifier(),
     fileName: String = WidgetSnapshotStore.defaultFileName,
     fileManager: FileManager = .default
   ) -> URL {
-    if let containerURL = fileManager.containerURL(
-      forSecurityApplicationGroupIdentifier: appGroupIdentifier
+    if let containerURL = resolvedAppGroupContainerURL(
+      appGroupIdentifier: appGroupIdentifier,
+      fileManager: fileManager
     ) {
       return containerURL.appendingPathComponent(fileName)
     }

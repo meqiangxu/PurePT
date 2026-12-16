@@ -45,8 +45,13 @@ jobs:
       - name: Run browser extension tests and checks
         run: ./Extensions/Browser/scripts/test_extension.sh
 
+      - name: Install Raycast extension dependencies
+        run: npm ci --prefix Extensions/Raycast
+
       - name: Run Raycast extension tests and checks
-        run: ./Extensions/Raycast/scripts/test_raycast_extension.sh
+        run: >-
+          ./Extensions/Raycast/scripts/test_raycast_extension.sh
+          --require-typecheck
 
       - name: Build & package PurePT.app
         run: ./Scripts/bundle_app.sh --require-appintents

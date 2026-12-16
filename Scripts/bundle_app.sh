@@ -11,6 +11,11 @@
 #   --build <num>                  CFBundleVersion
 #   --arch <arch>                  arm64 | x86_64 | universal
 #   --sign-identity <id>           Signing identity
+#   --team-id <id>                 Apple Developer Team ID (10-char)
+#   --app-group <id>               Explicit App Group identifier
+#   --entitlements <path>          Host app entitlements plist/template
+#   --widget-entitlements <path>   Widget extension entitlements plist
+#   --embed-widget-extension       Build and embed PurePTWidgetExtension.appex
 #   --output <path>                Output .app path
 #   --require-appintents           Fail if appintentsmetadataprocessor missing
 #   --sparkle-framework <path>     Sparkle.framework or .xcframework path
@@ -63,10 +68,15 @@ usage() {
 Usage: $0 [options] [output_app_path]
 
 Options:
-  --version <semver>             Bundle short version (default: 1.4.0)
+  --version <semver>             Bundle short version (default: 2.0.0)
   --build <num>                  Bundle build number (default: 1)
   --arch <arch>                  arm64 | x86_64 | universal (default: arm64)
   --sign-identity <id>           Developer ID identity (default: ad-hoc)
+  --team-id <id>                 Apple Developer Team ID for entitlements
+  --app-group <id>               Explicit App Group identifier override
+  --entitlements <path>          Host app entitlements plist or template
+  --widget-entitlements <path>   Widget extension entitlements plist
+  --embed-widget-extension       Build and embed PurePTWidgetExtension.appex
   --output <path>                Output .app bundle path
   --require-appintents           Fail if appintentsmetadataprocessor missing
   --sparkle-framework <path>     Sparkle.framework or .xcframework path
@@ -296,14 +306,17 @@ ensure_compatible_sdk() {
   fi
 }
 
-compile_swiftc_arch() {
+compile_swiftc_core_arch() {
   local target_arch="$1"
   local sdk_path="$2"
-  local output_bin="$3"
-  shift 3
-  local -a sources=("$@")
+  local app_ext_mode="${3:-0}"
 
   local core_dir="${BUILD_DIR}/purept-core-${target_arch}"
+  local -a ext_flags=()
+  if [[ "${app_ext_mode}" -eq 1 ]]; then
+    core_dir="${BUILD_DIR}/purept-core-appex-${target_arch}"
+    ext_flags+=(-application-extension)
+  fi
   local core_lib="${core_dir}/libPurePTCore.a"
   mkdir -p "${core_dir}"
 
@@ -319,6 +332,7 @@ compile_swiftc_arch() {
     -sdk "${sdk_path}" \
     -swift-version 6 \
     -parse-as-library \
+    ${ext_flags[@]+"${ext_flags[@]}"} \
     -emit-module \
     -emit-library \
     -static \
@@ -326,6 +340,19 @@ compile_swiftc_arch() {
     -emit-module-path "${core_dir}/PurePTCore.swiftmodule" \
     "${core_sources[@]}" \
     -o "${core_lib}"
+}
+
+compile_swiftc_arch() {
+  local target_arch="$1"
+  local sdk_path="$2"
+  local output_bin="$3"
+  shift 3
+  local -a sources=("$@")
+
+  compile_swiftc_core_arch "${target_arch}" "${sdk_path}"
+
+  local core_dir="${BUILD_DIR}/purept-core-${target_arch}"
+  local core_lib="${core_dir}/libPurePTCore.a"
 
   local -a framework_flags=()
   if [[ -n "${SPARKLE_FRAMEWORK_SEARCH_DIR}" \
@@ -362,6 +389,10 @@ compile_swiftc_helper_arch() {
 
   local core_dir="${BUILD_DIR}/purept-core-${target_arch}"
   local core_lib="${core_dir}/libPurePTCore.a"
+  local core_mod="${core_dir}/PurePTCore.swiftmodule"
+  if [[ ! -f "${core_lib}" || ! -f "${core_mod}" ]]; then
+    compile_swiftc_core_arch "${target_arch}" "${sdk_path}"
+  fi
 
   local -a helper_sources=()
   local file
@@ -448,6 +479,138 @@ bundle_helper_binaries() {
     chmod 755 "${dest_helper}"
     sanitize_binary_rpaths "${dest_helper}" 0
   done
+}
+
+compile_swiftc_widget_arch() {
+  local target_arch="$1"
+  local sdk_path="$2"
+  local output_bin="$3"
+
+  local core_dir="${BUILD_DIR}/purept-core-appex-${target_arch}"
+  local core_lib="${core_dir}/libPurePTCore.a"
+  local core_mod="${core_dir}/PurePTCore.swiftmodule"
+  if [[ ! -f "${core_lib}" || ! -f "${core_mod}" ]]; then
+    compile_swiftc_core_arch "${target_arch}" "${sdk_path}" 1
+  fi
+
+  local widget_dir="${BUILD_DIR}/purept-widget-${target_arch}"
+  local widget_lib="${widget_dir}/libPurePTWidget.a"
+  mkdir -p "${widget_dir}"
+
+  local -a widget_sources=()
+  local file
+  while IFS= read -r file; do
+    widget_sources+=("${file}")
+  done < <(find "${PROJECT_DIR}/Sources/PurePTWidget" -name '*.swift' | sort)
+
+  swiftc \
+    -O \
+    -target "${target_arch}-apple-macosx14.0" \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -application-extension \
+    -parse-as-library \
+    -emit-module \
+    -emit-library \
+    -static \
+    -I "${core_dir}" \
+    -module-name PurePTWidget \
+    -emit-module-path "${widget_dir}/PurePTWidget.swiftmodule" \
+    "${widget_sources[@]}" \
+    -o "${widget_lib}"
+
+  local entry_swift
+  entry_swift="${PROJECT_DIR}/Extensions/Widget/"
+  entry_swift+="PurePTWidgetExtensionMain.swift"
+
+  swiftc \
+    -O \
+    -target "${target_arch}-apple-macosx14.0" \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -application-extension \
+    -parse-as-library \
+    -I "${core_dir}" \
+    -I "${widget_dir}" \
+    -Xlinker -dead_strip \
+    -module-name PurePTWidgetExtension \
+    "${entry_swift}" \
+    "${widget_lib}" \
+    "${core_lib}" \
+    -o "${output_bin}"
+}
+
+bundle_widget_extension() {
+  local plugins_dir="$1"
+  local arch="$2"
+  local version="$3"
+  local build_number="$4"
+  local app_group="${5:-}"
+
+  local appex_dir="${plugins_dir}/PurePTWidgetExtension.appex"
+  local appex_exec="${appex_dir}/Contents/MacOS/PurePTWidgetExtension"
+  local appex_res="${appex_dir}/Contents/Resources"
+  local appex_plist="${appex_dir}/Contents/Info.plist"
+  local template_plist="${PROJECT_DIR}/Extensions/Widget/Info.plist"
+
+  if [[ ! -f "${template_plist}" ]]; then
+    err "Widget Info.plist template not found: ${template_plist}"
+    return 1
+  fi
+
+  echo "==> Building PurePTWidgetExtension.appex [${arch}]..."
+  ensure_compatible_sdk
+  local sdk_path="${RESOLVED_SDK_PATH}"
+
+  local widget_build_dir="${BUILD_DIR}/widget"
+  mkdir -p "${widget_build_dir}" "$(dirname "${appex_exec}")" "${appex_res}"
+
+  if [[ "${arch}" == "universal" ]]; then
+    local arm64_bin="${widget_build_dir}/PurePTWidgetExtension-arm64"
+    local x86_bin="${widget_build_dir}/PurePTWidgetExtension-x86_64"
+    compile_swiftc_widget_arch "arm64" "${sdk_path}" "${arm64_bin}"
+    compile_swiftc_widget_arch "x86_64" "${sdk_path}" "${x86_bin}"
+    lipo -create "${arm64_bin}" "${x86_bin}" -output "${appex_exec}"
+  else
+    compile_swiftc_widget_arch "${arch}" "${sdk_path}" "${appex_exec}"
+  fi
+
+  chmod 755 "${appex_exec}"
+  sanitize_binary_rpaths "${appex_exec}" 0
+
+  awk '
+    {
+      gsub(/\$\(EXECUTABLE_NAME\)/, "PurePTWidgetExtension")
+      print
+    }
+  ' "${template_plist}" >"${appex_plist}"
+
+  if grep -Fq '$(' "${appex_plist}"; then
+    err "Unresolved Xcode variable in widget Info.plist: ${appex_plist}"
+    rm -f "${appex_plist}"
+    return 1
+  fi
+
+  if command -v /usr/libexec/PlistBuddy >/dev/null 2>&1; then
+    /usr/libexec/PlistBuddy \
+      -c "Set :CFBundleShortVersionString ${version}" "${appex_plist}"
+    /usr/libexec/PlistBuddy \
+      -c "Set :CFBundleVersion ${build_number}" "${appex_plist}"
+    if [[ -n "${app_group}" ]]; then
+      /usr/libexec/PlistBuddy \
+        -c "Set :PurePTAppGroupIdentifier ${app_group}" "${appex_plist}" \
+        2>/dev/null || \
+      /usr/libexec/PlistBuddy \
+        -c "Add :PurePTAppGroupIdentifier string ${app_group}" \
+        "${appex_plist}"
+    fi
+  fi
+
+  if command -v plutil >/dev/null 2>&1; then
+    plutil -lint "${appex_plist}" >/dev/null
+  fi
+
+  bundle_localizations "${appex_res}"
 }
 
 build_release_binary() {
@@ -856,17 +1019,25 @@ write_info_plist() {
   local build_number="$3"
   local feed_url="${4:-${DEFAULT_SPARKLE_FEED_URL}}"
   local public_ed_key="${5:-}"
+  local app_group="${6:-}"
 
-  local esc_version esc_build esc_feed_url esc_public_key
+  local esc_version esc_build esc_feed_url esc_public_key esc_app_group
   esc_version="$(xml_escape "${version}")"
   esc_build="$(xml_escape "${build_number}")"
   esc_feed_url="$(xml_escape "${feed_url}")"
   esc_public_key="$(xml_escape "${public_ed_key}")"
+  esc_app_group="$(xml_escape "${app_group}")"
 
   local sparkle_key_xml=""
   if [[ -n "${public_ed_key}" ]]; then
     sparkle_key_xml=$'  <key>SUPublicEDKey</key>\n'
     sparkle_key_xml+="  <string>${esc_public_key}</string>"
+  fi
+
+  local app_group_xml=""
+  if [[ -n "${app_group}" ]]; then
+    app_group_xml=$'  <key>PurePTAppGroupIdentifier</key>\n'
+    app_group_xml+="  <string>${esc_app_group}</string>"
   fi
 
   cat <<PLIST >"${plist_path}"
@@ -916,6 +1087,7 @@ write_info_plist() {
   <key>SUScheduledCheckInterval</key>
   <integer>86400</integer>
 ${sparkle_key_xml}
+${app_group_xml}
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoads</key>
@@ -1108,13 +1280,80 @@ embed_sparkle_framework() {
   sanitize_binary_rpaths "${app_exec}" 1
 }
 
+extract_team_id_from_identity() {
+  local identity="$1"
+  if [[ "${identity}" =~ \(([A-Z0-9]{10})\)[[:space:]]*$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  fi
+}
+
+render_entitlements_plist() {
+  local template_path="$1"
+  local output_path="$2"
+  local team_id="${3:-}"
+  local app_group="${4:-}"
+
+  if [[ ! -f "${template_path}" ]]; then
+    err "Entitlements template not found: ${template_path}"
+    return 1
+  fi
+
+  local resolved_group="${app_group}"
+  if [[ -z "${resolved_group}" ]]; then
+    if [[ -n "${team_id}" ]]; then
+      resolved_group="${team_id}.group.com.purept.shared"
+    else
+      resolved_group="group.com.purept.shared"
+    fi
+  fi
+
+  local prefix=""
+  if [[ -n "${team_id}" ]]; then
+    prefix="${team_id}."
+  fi
+
+  mkdir -p "$(dirname "${output_path}")"
+  local grp_pat='$(TeamIdentifierPrefix)group.com.purept.shared'
+  local pfx_pat='$(TeamIdentifierPrefix)'
+  awk -v grp="${resolved_group}" -v pfx="${prefix}" \
+    -v gpat="${grp_pat}" -v ppat="${pfx_pat}" '
+    function replace_lit(str, pat, rep,    idx, out, plen) {
+      out = ""
+      plen = length(pat)
+      while ((idx = index(str, pat)) > 0) {
+        out = out substr(str, 1, idx - 1) rep
+        str = substr(str, idx + plen)
+      }
+      return out str
+    }
+    {
+      line = replace_lit($0, gpat, grp)
+      line = replace_lit(line, ppat, pfx)
+      print line
+    }
+  ' "${template_path}" >"${output_path}"
+
+  if grep -Fq '$(' "${output_path}"; then
+    err "Unresolved Xcode variable in entitlements: ${template_path}"
+    rm -f "${output_path}"
+    return 1
+  fi
+
+  if command -v plutil >/dev/null 2>&1; then
+    plutil -lint "${output_path}" >/dev/null
+  fi
+}
+
 codesign_item() {
   local target="$1"
   local sign_identity="$2"
+  local entitlements_path="${3:-}"
   local -a extra_flags=()
 
   if [[ "${target}" == */Downloader.xpc ]]; then
     extra_flags+=(--preserve-metadata=entitlements)
+  elif [[ -n "${entitlements_path}" ]]; then
+    extra_flags+=(--entitlements "${entitlements_path}")
   fi
 
   if [[ -n "${sign_identity}" ]]; then
@@ -1198,6 +1437,8 @@ collect_nested_sign_targets() {
 sign_app_bundle() {
   local app_path="$1"
   local sign_identity="$2"
+  local host_entitlements="${3:-}"
+  local widget_entitlements="${4:-}"
   local contents_dir="${app_path}/Contents"
   local main_exec="${contents_dir}/MacOS/${APP_NAME}"
 
@@ -1210,21 +1451,30 @@ sign_app_bundle() {
   local item
   while IFS= read -r item; do
     [[ -n "${item}" ]] || continue
-    codesign_item "${item}" "${sign_identity}"
+    if [[ "${item}" == *.appex && -n "${widget_entitlements}" ]]; then
+      codesign_item "${item}" "${sign_identity}" "${widget_entitlements}"
+    else
+      codesign_item "${item}" "${sign_identity}"
+    fi
   done < <(collect_nested_sign_targets "${contents_dir}" "${main_exec}")
 
   if [[ -e "${main_exec}" ]]; then
-    codesign_item "${main_exec}" "${sign_identity}"
+    codesign_item "${main_exec}" "${sign_identity}" "${host_entitlements}"
   fi
-  codesign_item "${app_path}" "${sign_identity}"
+  codesign_item "${app_path}" "${sign_identity}" "${host_entitlements}"
   codesign --verify --deep --strict --verbose=2 "${app_path}"
 }
 
 main() {
-  local version="${PUREPT_VERSION:-1.4.0}"
+  local version="${PUREPT_VERSION:-2.0.0}"
   local build_number="${PUREPT_BUILD_NUMBER:-1}"
   local arch="${PUREPT_ARCH:-arm64}"
   local sign_identity="${DEVELOPER_ID_APPLICATION:-}"
+  local team_id="${PUREPT_TEAM_ID:-${APPLE_TEAM_ID:-}}"
+  local app_group="${PUREPT_APP_GROUP:-}"
+  local host_entitlements="${PUREPT_ENTITLEMENTS:-}"
+  local widget_entitlements="${PUREPT_WIDGET_ENTITLEMENTS:-}"
+  local embed_widget="${PUREPT_EMBED_WIDGET_EXTENSION:-0}"
   local require_appintents="${PUREPT_REQUIRE_APPINTENTS:-0}"
   local sparkle_framework="${PUREPT_SPARKLE_FRAMEWORK:-}"
   local sparkle_feed_url=""
@@ -1258,6 +1508,33 @@ main() {
         [[ "$#" -ge 2 ]] || { err "--sign-identity requires a value."; exit 2; }
         sign_identity="$2"
         shift 2
+        ;;
+      --team-id)
+        [[ "$#" -ge 2 ]] || { err "--team-id requires a value."; exit 2; }
+        team_id="$2"
+        shift 2
+        ;;
+      --app-group)
+        [[ "$#" -ge 2 ]] || { err "--app-group requires a value."; exit 2; }
+        app_group="$2"
+        shift 2
+        ;;
+      --entitlements)
+        [[ "$#" -ge 2 ]] || { err "--entitlements requires a value."; exit 2; }
+        host_entitlements="$2"
+        shift 2
+        ;;
+      --widget-entitlements)
+        [[ "$#" -ge 2 ]] || {
+          err "--widget-entitlements requires a value."
+          exit 2
+        }
+        widget_entitlements="$2"
+        shift 2
+        ;;
+      --embed-widget-extension)
+        embed_widget=1
+        shift
         ;;
       --output)
         [[ "$#" -ge 2 ]] || { err "--output requires a value."; exit 2; }
@@ -1330,6 +1607,49 @@ main() {
   validate_sparkle_feed_url "${sparkle_feed_url}"
   validate_sparkle_public_ed_key "${sparkle_public_ed_key}"
 
+  if [[ -z "${team_id}" && -n "${sign_identity}" ]]; then
+    team_id="$(extract_team_id_from_identity "${sign_identity}")"
+  fi
+
+  local resolved_app_group="${app_group}"
+  if [[ -z "${resolved_app_group}" && -n "${team_id}" ]]; then
+    resolved_app_group="${team_id}.group.com.purept.shared"
+  fi
+
+  local rendered_host_entitlements=""
+  if [[ -z "${host_entitlements}" ]] \
+    && { [[ "${embed_widget}" -eq 1 ]] \
+      || [[ -n "${sign_identity}" && -n "${resolved_app_group}" ]]; }; then
+    local default_host_ent
+    default_host_ent="${PROJECT_DIR}/Extensions/Widget/PurePT.entitlements"
+    if [[ -f "${default_host_ent}" ]]; then
+      host_entitlements="${default_host_ent}"
+    fi
+  fi
+  if [[ -n "${host_entitlements}" ]]; then
+    rendered_host_entitlements="${BUILD_DIR}/PurePT.rendered.entitlements"
+    render_entitlements_plist \
+      "${host_entitlements}" \
+      "${rendered_host_entitlements}" \
+      "${team_id}" \
+      "${resolved_app_group}"
+  fi
+
+  local rendered_widget_entitlements=""
+  if [[ "${embed_widget}" -eq 1 ]]; then
+    if [[ -z "${widget_entitlements}" ]]; then
+      widget_entitlements="${PROJECT_DIR}/Extensions/Widget/"
+      widget_entitlements+="PurePTWidget.entitlements"
+    fi
+    rendered_widget_entitlements="${BUILD_DIR}/PurePTWidget.rendered"
+    rendered_widget_entitlements+=".entitlements"
+    render_entitlements_plist \
+      "${widget_entitlements}" \
+      "${rendered_widget_entitlements}" \
+      "${team_id}" \
+      "${resolved_app_group}"
+  fi
+
   if [[ -n "${sparkle_framework}" ]]; then
     local resolved_explicit_fw
     resolved_explicit_fw="$(
@@ -1371,6 +1691,15 @@ main() {
     "${arch}" \
     "${binary_path}"
 
+  if [[ "${embed_widget}" -eq 1 ]]; then
+    bundle_widget_extension \
+      "${output_app}/Contents/PlugIns" \
+      "${arch}" \
+      "${version}" \
+      "${build_number}" \
+      "${resolved_app_group}"
+  fi
+
   embed_sparkle_framework \
     "${app_exec}" \
     "${output_app}/Contents/Frameworks" \
@@ -1386,13 +1715,18 @@ main() {
     "${version}" \
     "${build_number}" \
     "${sparkle_feed_url}" \
-    "${sparkle_public_ed_key}"
+    "${sparkle_public_ed_key}" \
+    "${resolved_app_group}"
   extract_appintents_metadata \
     "${app_exec}" \
     "${output_app}/Contents/Resources" \
     "${arch}" \
     "${require_appintents}"
-  sign_app_bundle "${output_app}" "${sign_identity}"
+  sign_app_bundle \
+    "${output_app}" \
+    "${sign_identity}" \
+    "${rendered_host_entitlements}" \
+    "${rendered_widget_entitlements}"
 
   echo "✅ Successfully created: ${output_app}"
   echo "   Launch with: open \"${output_app}\""

@@ -524,6 +524,7 @@ final class AppState {
         invalidateFilteredTorrentsCache()
         reconcileInspectedSelection()
         pushEventTracker.rebaselineHitAndRunStatuses(torrents, policy: hitAndRunPolicy)
+        publishWidgetSnapshotIfNeeded(forceImmediate: true)
       }
     }
   }
@@ -1174,6 +1175,7 @@ final class AppState {
   @ObservationIgnored private let transferHistoryStore: any TransferHistoryStoring
   private struct WidgetSnapshotSignature: Equatable {
     let serverID: UUID
+    let serverName: String
     let isConnected: Bool
     let isPTSafe: Bool?
     let isTurtleModeEnabled: Bool?
@@ -2744,6 +2746,7 @@ final class AppState {
     let now = nowProvider()
     let signature = WidgetSnapshotSignature(
       serverID: selectedProfile.id,
+      serverName: selectedProfile.name,
       isConnected: connectionState.isConnected,
       isPTSafe: sessionConfig?.isPTSafe,
       isTurtleModeEnabled: sessionConfig?.altSpeedEnabled,
@@ -3478,11 +3481,13 @@ final class AppState {
       if statsChanged {
         sessionStats = newStats
       }
+      var configChanged = false
       if let fetchedConfig,
         sessionGenAtStart == sessionConfigGeneration,
         sessionConfig != fetchedConfig
       {
         sessionConfig = fetchedConfig
+        configChanged = true
       }
       let wasDisconnected = !connectionState.isConnected
       if wasDisconnected {
@@ -3491,10 +3496,10 @@ final class AppState {
         }
         connectionState = .connected
       }
-      if torrentsChanged || statsChanged || wasDisconnected {
+      if torrentsChanged || statsChanged || configChanged || wasDisconnected {
         syncDockTile()
         publishWidgetSnapshotIfNeeded(
-          forceImmediate: torrentsChanged || wasDisconnected
+          forceImmediate: torrentsChanged || configChanged || wasDisconnected
         )
       }
       let now = nowProvider()
@@ -4102,7 +4107,9 @@ final class AppState {
     do {
       let currentConfig = try await client.getSession()
       guard epoch == connectionEpoch else { return false }
+      var didChangeConfig = false
       if sessionGenAtStart == sessionConfigGeneration {
+        didChangeConfig = (sessionConfig != currentConfig)
         sessionConfigGeneration += 1
         sessionConfig = currentConfig
       }
@@ -4116,8 +4123,14 @@ final class AppState {
         let verified = try await client.getSession()
         guard epoch == connectionEpoch else { return false }
         if mutationGen == sessionConfigGeneration {
+          if sessionConfig != verified {
+            didChangeConfig = true
+          }
           sessionConfigGeneration += 1
           sessionConfig = verified
+        }
+        if didChangeConfig {
+          publishWidgetSnapshotIfNeeded(forceImmediate: true)
         }
 
         if announceIfChanged {
@@ -4140,6 +4153,9 @@ final class AppState {
           }
         }
         return verified.isPTSafe
+      }
+      if didChangeConfig {
+        publishWidgetSnapshotIfNeeded(forceImmediate: true)
       }
       return true
     } catch {
@@ -4189,6 +4205,7 @@ final class AppState {
       if mutationGen == sessionConfigGeneration {
         sessionConfigGeneration += 1
         sessionConfig = verified
+        publishWidgetSnapshotIfNeeded(forceImmediate: true)
       }
       if verified.isPTSafe {
         showNotice(
@@ -4424,6 +4441,7 @@ final class AppState {
     connectionState = .connecting
     syncFleetTelemetryCaches()
     syncDockTile()
+    publishWidgetSnapshotIfNeeded(forceImmediate: true)
     return connectionEpoch
   }
 
@@ -4517,6 +4535,9 @@ final class AppState {
           checkLocalDaemon: updated.isLocalTransmission
         )
       } else {
+        if previousProfile?.name != updated.name {
+          publishWidgetSnapshotIfNeeded(forceImmediate: true)
+        }
         let epoch = connectionEpoch
         profileMetadataSyncTask?.cancel()
         profileMetadataSyncTask = Task { [weak self] in
@@ -5442,6 +5463,7 @@ final class AppState {
       guard epoch == connectionEpoch else { return false }
       if mutationGen == sessionConfigGeneration {
         sessionConfig = verified
+        publishWidgetSnapshotIfNeeded(forceImmediate: true)
       }
       showNotice(
         successMessage ?? L10n.string("Updated global bandwidth limits"),
@@ -5510,6 +5532,7 @@ final class AppState {
       guard epoch == connectionEpoch else { return false }
       if mutationGen == sessionConfigGeneration {
         sessionConfig = verified
+        publishWidgetSnapshotIfNeeded(forceImmediate: true)
       }
 
       if verified.peerPort != previousPeerPort
@@ -7557,10 +7580,11 @@ final class AppState {
 
         case .success(.openErrors):
           requestMainWindowFocus()
-          sidebarFilter = .status(.errors)
+          selectSidebarFilter(.status(.errors))
 
         case .success(.openStatus):
           requestMainWindowFocus()
+          isFleetOverviewActive = false
 
         case .success(.openCreateTorrent):
           openCreateTorrentSheet()

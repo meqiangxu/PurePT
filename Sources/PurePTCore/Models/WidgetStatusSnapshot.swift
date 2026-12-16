@@ -70,6 +70,8 @@ public struct WidgetHitAndRunTimer: Codable, Identifiable, Equatable, Hashable, 
 public struct WidgetStatusSnapshot: Codable, Equatable, Sendable {
   /// Current schema version expected by `WidgetSnapshotStore`.
   public static let currentSchemaVersion = 1
+  /// Stable WidgetKit kind identifier shared between `PurePT` and `PurePTWidget`.
+  public static let widgetKind = "com.purept.app.status-widget"
 
   /// Snapshot schema version.
   public let schemaVersion: Int
@@ -339,7 +341,7 @@ public struct WidgetStatusSnapshot: Codable, Equatable, Sendable {
       !connectionError.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     {
       resolvedErrorSummary = connectionError
-    } else if let firstErrored = erroredTorrents.first {
+    } else if isConnected, let firstErrored = erroredTorrents.first {
       resolvedErrorSummary = firstErrored.displayErrorMessage
     } else {
       resolvedErrorSummary = nil
@@ -353,17 +355,17 @@ public struct WidgetStatusSnapshot: Codable, Equatable, Sendable {
       engine: profile.engine,
       isConnected: isConnected,
       isPTSafe: isConnected && (sessionConfig?.isPTSafe ?? false),
-      unsafeProtocols: sessionConfig?.unsafeProtocols ?? [],
-      isTurtleModeEnabled: sessionConfig?.altSpeedEnabled ?? false,
+      unsafeProtocols: isConnected ? (sessionConfig?.unsafeProtocols ?? []) : [],
+      isTurtleModeEnabled: isConnected && (sessionConfig?.altSpeedEnabled ?? false),
       uploadSpeedBytesPerSecond: isConnected ? uploadSpeed : 0,
       downloadSpeedBytesPerSecond: isConnected ? downloadSpeed : 0,
-      activeTorrentCount: activeCount,
-      seedingTorrentCount: seedingCount,
-      pausedTorrentCount: pausedCount,
-      totalTorrentCount: totalCount,
-      errorTorrentCount: errorCount,
-      protectedHitAndRunCount: protectedEntries.count,
-      topHitAndRunTimers: topTimers,
+      activeTorrentCount: isConnected ? activeCount : 0,
+      seedingTorrentCount: isConnected ? seedingCount : 0,
+      pausedTorrentCount: isConnected ? pausedCount : 0,
+      totalTorrentCount: isConnected ? totalCount : 0,
+      errorTorrentCount: isConnected ? errorCount : 0,
+      protectedHitAndRunCount: isConnected ? protectedEntries.count : 0,
+      topHitAndRunTimers: isConnected ? topTimers : [],
       redactedErrorSummary: resolvedErrorSummary
     )
   }

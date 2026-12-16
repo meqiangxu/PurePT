@@ -234,8 +234,8 @@ EOF
     /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
       "${built_app}/Contents/Info.plist"
   )"
-  if [[ "${short_ver}" != "1.4.0" ]]; then
-    err "FAIL: Expected default CFBundleShortVersionString 1.4.0, got" \
+  if [[ "${short_ver}" != "2.0.0" ]]; then
+    err "FAIL: Expected default CFBundleShortVersionString 2.0.0, got" \
       "'${short_ver}'"
     return 1
   fi
@@ -548,8 +548,12 @@ test_workflow_yaml_and_hygiene() {
 
   assert_contains "${ci_yml}" "--require-appintents" \
     "ci.yml enforces --require-appintents"
+  assert_contains "${ci_yml}" "test_raycast_extension.sh" \
+    "ci.yml calls test_raycast_extension.sh"
   assert_contains "${release_yml}" "--require-appintents" \
     "release.yml enforces --require-appintents"
+  assert_contains "${release_yml}" "test_raycast_extension.sh" \
+    "release.yml calls test_raycast_extension.sh"
   assert_contains "${release_yml}" "generate_appcast.sh" \
     "release.yml calls generate_appcast.sh"
   assert_contains "${release_yml}" "--require-sparkle" \
@@ -563,8 +567,8 @@ test_workflow_yaml_and_hygiene() {
 
   local help_out="${TEST_TMP_DIR}/bundle-help.txt"
   "${BUNDLE_SCRIPT}" --help >"${help_out}"
-  assert_contains "${help_out}" "(default: 1.4.0)" \
-    "bundle_app.sh default version 1.4.0"
+  assert_contains "${help_out}" "(default: 2.0.0)" \
+    "bundle_app.sh default version 2.0.0"
 }
 
 test_sparkle_signing_and_plist_validation() {
@@ -926,6 +930,139 @@ EOF
     "appcast uses sign_update signature"
 }
 
+test_entitlements_and_widget_bundling() {
+  echo "==> Testing Team ID extraction, entitlements, and widget signing..."
+  local team_id
+  team_id="$(
+    bash -c 'source "$1"; extract_team_id_from_identity "$2"' \
+      _ "${BUNDLE_SCRIPT}" "Developer ID Application: PurePT (ABC123DEF4)"
+  )"
+  assert_eq "ABC123DEF4" "${team_id}" "extract Team ID from identity"
+
+  local empty_team
+  empty_team="$(
+    bash -c 'source "$1"; extract_team_id_from_identity "$2"' \
+      _ "${BUNDLE_SCRIPT}" "ad-hoc"
+  )"
+  assert_eq "" "${empty_team}" "empty Team ID when missing"
+
+  local host_tmpl="${PROJECT_DIR}/Extensions/Widget/PurePT.entitlements"
+  local widget_tmpl
+  widget_tmpl="${PROJECT_DIR}/Extensions/Widget/PurePTWidget.entitlements"
+  local host_rendered="${TEST_TMP_DIR}/host.entitlements"
+  local widget_rendered="${TEST_TMP_DIR}/widget.entitlements"
+
+  bash -c 'source "$1"; render_entitlements_plist "$2" "$3" "$4" "$5"' \
+    _ "${BUNDLE_SCRIPT}" "${host_tmpl}" "${host_rendered}" "ABC123DEF4" ""
+  assert_contains "${host_rendered}" \
+    "<string>ABC123DEF4.group.com.purept.shared</string>" \
+    "rendered host App Group"
+
+  bash -c 'source "$1"; render_entitlements_plist "$2" "$3" "$4" "$5"' \
+    _ "${BUNDLE_SCRIPT}" "${widget_tmpl}" "${widget_rendered}" \
+    "ABC123DEF4" "ABC123DEF4.group.com.purept.shared"
+  assert_contains "${widget_rendered}" \
+    "<string>ABC123DEF4.group.com.purept.shared</string>" \
+    "rendered widget App Group"
+  assert_contains "${widget_rendered}" \
+    "<key>com.apple.security.app-sandbox</key>" \
+    "rendered widget sandbox key"
+
+  local unresolved_tmpl="${TEST_TMP_DIR}/unresolved.entitlements"
+  printf '<string>$(UNKNOWN_VAR)foo</string>\n' >"${unresolved_tmpl}"
+  assert_fails "reject unresolved Xcode variable in entitlements" \
+    bash -c 'source "$1"; render_entitlements_plist "$2" "$3" "$4" "$5"' \
+    _ "${BUNDLE_SCRIPT}" "${unresolved_tmpl}" \
+    "${TEST_TMP_DIR}/bad.entitlements" "ABC123DEF4" ""
+
+  local ent_app="${TEST_TMP_DIR}/EntitlementFixture.app"
+  local appex_exec
+  appex_exec="${ent_app}/Contents/PlugIns/PurePTWidgetExtension.appex"
+  appex_exec+="/Contents/MacOS/PurePTWidgetExtension"
+  local main_exec="${ent_app}/Contents/MacOS/PurePT"
+  mkdir -p "$(dirname "${appex_exec}")" "$(dirname "${main_exec}")"
+  : >"${appex_exec}"
+  : >"${main_exec}"
+  chmod 755 "${appex_exec}" "${main_exec}"
+
+  local stub_bin="${TEST_TMP_DIR}/stub-ent-codesign"
+  local sign_log="${TEST_TMP_DIR}/ent-codesign.log"
+  mkdir -p "${stub_bin}"
+  : >"${sign_log}"
+  cat <<EOF >"${stub_bin}/codesign"
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"${sign_log}"
+exit 0
+EOF
+  chmod 755 "${stub_bin}/codesign"
+
+  PATH="${stub_bin}:${PATH}" \
+    bash -c 'source "$1"; sign_app_bundle "$2" "$3" "$4" "$5"' \
+    _ "${BUNDLE_SCRIPT}" "${ent_app}" \
+    "Developer ID Application: Test (ABC123DEF4)" \
+    "${host_rendered}" "${widget_rendered}"
+
+  local appex_dir="${ent_app}/Contents/PlugIns/PurePTWidgetExtension.appex"
+  local appex_line
+  appex_line="$(grep -F "${appex_dir}" "${sign_log}" | head -n 1 || true)"
+  if [[ -z "${appex_line}" \
+    || "${appex_line}" != *"--entitlements ${widget_rendered}"* ]]; then
+    err "FAIL: widget appex missing --entitlements ${widget_rendered}"
+    return 1
+  fi
+
+  local main_line
+  main_line="$(grep -F " ${main_exec}" "${sign_log}" | head -n 1 || true)"
+  if [[ -z "${main_line}" \
+    || "${main_line}" != *"--entitlements ${host_rendered}"* ]]; then
+    err "FAIL: main exec missing --entitlements ${host_rendered}"
+    return 1
+  fi
+
+  if command -v swiftc >/dev/null 2>&1 \
+    && [[ -x /usr/libexec/PlistBuddy ]]; then
+    local widget_app="${TEST_TMP_DIR}/PurePTWithWidget.app"
+    "${BUNDLE_SCRIPT}" \
+      --output "${widget_app}" \
+      --team-id "ABC123DEF4" \
+      --embed-widget-extension
+    "${SMOKE_SCRIPT}" --skip-launch "${widget_app}"
+
+    local built_appex="${widget_app}/Contents/PlugIns/"
+    built_appex+="PurePTWidgetExtension.appex"
+    if [[ ! -x "${built_appex}/Contents/MacOS/PurePTWidgetExtension" ]]; then
+      err "FAIL: missing compiled PurePTWidgetExtension binary"
+      return 1
+    fi
+    local host_group
+    host_group="$(
+      /usr/libexec/PlistBuddy -c "Print :PurePTAppGroupIdentifier" \
+        "${widget_app}/Contents/Info.plist"
+    )"
+    assert_eq "ABC123DEF4.group.com.purept.shared" "${host_group}" \
+      "host Info.plist PurePTAppGroupIdentifier"
+    local widget_group
+    widget_group="$(
+      /usr/libexec/PlistBuddy -c "Print :PurePTAppGroupIdentifier" \
+        "${built_appex}/Contents/Info.plist"
+    )"
+    assert_eq "ABC123DEF4.group.com.purept.shared" "${widget_group}" \
+      "widget Info.plist PurePTAppGroupIdentifier"
+    local widget_exec_plist
+    widget_exec_plist="$(
+      /usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" \
+        "${built_appex}/Contents/Info.plist"
+    )"
+    assert_eq "PurePTWidgetExtension" "${widget_exec_plist}" \
+      "widget Info.plist CFBundleExecutable"
+    local es_lproj_dir="${built_appex}/Contents/Resources/es.lproj"
+    if [[ ! -s "${es_lproj_dir}/Localizable.strings" ]]; then
+      err "FAIL: widget appex missing es.lproj localization"
+      return 1
+    fi
+  fi
+}
+
 main() {
   trap cleanup EXIT
   TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/purept-pkg-test.XXXXXX")"
@@ -941,6 +1078,7 @@ main() {
   test_workflow_yaml_and_hygiene
   test_sparkle_signing_and_plist_validation
   test_generate_appcast
+  test_entitlements_and_widget_bundling
 
   echo "✅ All packaging, signing, and notarization tests passed."
 }

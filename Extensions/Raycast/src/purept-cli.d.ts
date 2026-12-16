@@ -78,15 +78,32 @@ export interface RedactedAddTorrentResult {
   ptSafeModeVerified: boolean;
 }
 
-export function resolvePurePTCLIPath(configuredPath?: string): string;
+export type ExecFileCallback = (
+  error: Error | null,
+  stdout: string,
+  stderr: string,
+) => void;
+export type ExecFileLike = (
+  file: string,
+  args: string[],
+  options: { timeout?: number; maxBuffer?: number },
+  callback: ExecFileCallback,
+) => unknown;
+
+export function resolvePurePTCLIPath(
+  configuredPath?: string,
+  deps?: { isExecutable?: (p: string) => boolean; candidates?: string[] },
+): string;
 export function buildCLIArgs(
   subcommand: string,
   subArgs?: string[],
-  options?: { server?: string; json?: boolean }
+  options?: { server?: string; json?: boolean },
 ): string[];
 export function runPurePTCLI<T = unknown>(
   subcommand: string,
   subArgs?: string[],
-  options?: { cliPath?: string; server?: string }
+  options?: { cliPath?: string; server?: string; execFileImpl?: ExecFileLike },
 ): Promise<T>;
 export function formatSpeed(bytesPerSecond: number): string;
+export function formatAddTorrentHUD(result: RedactedAddTorrentResult): string;
+export function formatReannounceHUD(result: RedactedReannounceResult): string;

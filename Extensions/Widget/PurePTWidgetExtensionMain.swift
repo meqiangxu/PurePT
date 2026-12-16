@@ -4,9 +4,9 @@
   import WidgetKit
 
   @main
-  struct PurePTWidgetExtensionMain {
-    static func main() {
-      PurePTWidgetBundle.main()
+  struct PurePTWidgetExtensionMain: WidgetBundle {
+    var body: some Widget {
+      PurePTStatusWidget()
     }
   }
 #endif

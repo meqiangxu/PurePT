@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
   buildCLIArgs,
+  formatAddTorrentHUD,
+  formatReannounceHUD,
   formatSpeed,
   resolvePurePTCLIPath,
   runPurePTCLI,
@@ -16,16 +18,49 @@ import {
   buildErrorsURL,
   buildOpenURL,
   buildStatusURL,
+  isDeepLinkableTarget,
 } from "../src/purept-url.js";
 import { redactSensitiveText, redactTrackerURL } from "../src/redactor.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const RAYCAST_ROOT = join(__dirname, "..");
 
-test("package.json declares expected Raycast manifest commands and preferences", () => {
-  const pkg = JSON.parse(readFileSync(join(RAYCAST_ROOT, "package.json"), "utf8"));
+test("package.json declares expected Raycast manifest commands, scripts, devDependencies, and icon", () => {
+  const pkg = JSON.parse(
+    readFileSync(join(RAYCAST_ROOT, "package.json"), "utf8"),
+  );
   assert.equal(pkg.name, "purept");
   assert.equal(pkg.title, "PurePT");
+  assert.equal(pkg.icon, "command-icon.png");
+
+  const iconPath = join(RAYCAST_ROOT, "assets", pkg.icon);
+  assert.ok(existsSync(iconPath), `Missing Raycast icon asset: ${iconPath}`);
+  const iconBytes = readFileSync(iconPath);
+  assert.ok(iconBytes.length >= 24);
+  assert.deepEqual(
+    [...iconBytes.subarray(0, 8)],
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+  );
+  const iconWidth = iconBytes.readUInt32BE(16);
+  const iconHeight = iconBytes.readUInt32BE(20);
+  assert.equal(iconWidth, 512);
+  assert.equal(iconHeight, 512);
+
+  for (const scriptName of ["build", "dev", "lint", "typecheck", "test"]) {
+    assert.equal(
+      typeof pkg.scripts?.[scriptName],
+      "string",
+      `Missing script: ${scriptName}`,
+    );
+  }
+  for (const devDep of ["typescript", "@types/react", "@types/node"]) {
+    assert.equal(
+      typeof pkg.devDependencies?.[devDep],
+      "string",
+      `Missing devDependency: ${devDep}`,
+    );
+  }
+
   const commandNames = pkg.commands.map((c) => c.name);
   assert.deepEqual(commandNames, [
     "status",
@@ -34,6 +69,12 @@ test("package.json declares expected Raycast manifest commands and preferences",
     "reannounce-errors",
     "add-torrent",
   ]);
+  for (const cmd of commandNames) {
+    assert.ok(
+      existsSync(join(RAYCAST_ROOT, "src", `${cmd}.tsx`)),
+      `Missing src/${cmd}.tsx`,
+    );
+  }
   const prefNames = pkg.preferences.map((p) => p.name);
   assert.deepEqual(prefNames, ["cliPath", "defaultServer"]);
 });
@@ -49,22 +90,28 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
   ]);
   assert.equal(
     resolvePurePTCLIPath("/custom/bin/purept"),
-    "/custom/bin/purept"
+    "/custom/bin/purept",
   );
   assert.equal(
     resolvePurePTCLIPath("", {
       candidates: ["/a/purept", "/b/purept"],
       isExecutable: (p) => p === "/b/purept",
     }),
-    "/b/purept"
+    "/b/purept",
   );
   assert.equal(
-    resolvePurePTCLIPath("", { candidates: ["/missing"], isExecutable: () => false }),
-    "purept"
+    resolvePurePTCLIPath("", {
+      candidates: ["/missing"],
+      isExecutable: () => false,
+    }),
+    "purept",
   );
 
   // Ensure purept-cli source uses execFile and never shell exec()
-  const cliSource = readFileSync(join(RAYCAST_ROOT, "src/purept-cli.js"), "utf8");
+  const cliSource = readFileSync(
+    join(RAYCAST_ROOT, "src/purept-cli.js"),
+    "utf8",
+  );
   assert.ok(cliSource.includes("execFile"));
   assert.ok(!/\bexec\s*\(/.test(cliSource));
   assert.ok(!/shell\s*:\s*true/.test(cliSource));
@@ -80,7 +127,7 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
           serverName: "https://tracker.example/announce?passkey=supersecret123",
           "https://tracker.example/announce?downhash=keysecret999": "ok",
         }),
-        ""
+        "",
       );
     },
   });
@@ -92,10 +139,17 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
   const quotedEscapeParsed = await runPurePTCLI("status", [], {
     cliPath: "/fake/purept",
     execFileImpl: (_bin, _argv, _opts, cb) => {
-      cb(null, JSON.stringify({ torrentName: 'Release "passkey=abc123secret" 2026' }), "");
+      cb(
+        null,
+        JSON.stringify({ torrentName: 'Release "passkey=abc123secret" 2026' }),
+        "",
+      );
     },
   });
-  assert.equal(quotedEscapeParsed.torrentName, 'Release "passkey=REDACTED" 2026');
+  assert.equal(
+    quotedEscapeParsed.torrentName,
+    'Release "passkey=REDACTED" 2026',
+  );
 
   await assert.rejects(
     () =>
@@ -106,8 +160,9 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
             new Error("Command failed"),
             "",
             JSON.stringify({
-              error: "RPC failed for https://u:pw@tracker.example/announce/deadbeef1234567890",
-            })
+              error:
+                "RPC failed for https://u:pw@tracker.example/announce/deadbeef1234567890",
+            }),
           );
         },
       }),
@@ -116,7 +171,7 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
       assert.ok(!err.message.includes(":pw@"));
       assert.ok(err.message.includes("REDACTED"));
       return true;
-    }
+    },
   );
 });
 
@@ -138,19 +193,120 @@ test("purept-url builds and validates deep links", () => {
   assert.ok(addUrl.includes("paused=true"));
 
   assert.throws(() => buildAddTorrentURL({ url: "file:///etc/passwd" }));
-  assert.throws(() => buildAddTorrentURL({ url: "magnet:?xt=urn:btih:abc", dir: "relative/dir" }));
+  assert.throws(() => buildAddTorrentURL({ url: "http://" }));
+  assert.throws(() => buildAddTorrentURL({ url: "https://" }));
+  assert.throws(() =>
+    buildAddTorrentURL({ url: "http:///path/to/file.torrent" }),
+  );
+  assert.throws(() =>
+    buildAddTorrentURL({ url: "magnet:?xt=urn:btih:abc", dir: "relative/dir" }),
+  );
+  assert.throws(() =>
+    buildAddTorrentURL({ url: "magnet:?xt=urn:btih:abc", dir: "/data/../etc" }),
+  );
+  assert.throws(() =>
+    buildAddTorrentURL({ url: "magnet:?xt=urn:btih:abc", dir: "/.." }),
+  );
+
+  assert.ok(
+    buildAddTorrentURL({ url: "http://[::1]:8080/sample.torrent" }).startsWith(
+      "purept://add?",
+    ),
+  );
+
+  assert.equal(isDeepLinkableTarget("magnet:?xt=urn:btih:abc"), true);
+  assert.equal(
+    isDeepLinkableTarget("  HTTPS://tracker.example/file.torrent "),
+    true,
+  );
+  assert.equal(
+    isDeepLinkableTarget("/Users/test/Downloads/file.torrent"),
+    false,
+  );
+  assert.equal(isDeepLinkableTarget("~/Downloads/file.torrent"), false);
+  assert.equal(isDeepLinkableTarget(""), false);
+});
+
+test("HUD formatters and TSX commands handle duplicate, paused, truncated, diagnosis, and unsafe protocols", () => {
+  const dupHud = formatAddTorrentHUD({
+    serverName: "Seedbox https://tracker.org/announce?passkey=sec1",
+    torrentName: "Linux.ISO",
+    isDuplicate: true,
+    paused: false,
+  });
+  assert.ok(dupHud.includes("duplicate"));
+  assert.ok(!dupHud.includes("sec1"));
+
+  const pausedHud = formatAddTorrentHUD({
+    serverName: "Seedbox",
+    torrentName: "Ubuntu.ISO",
+    isDuplicate: false,
+    paused: true,
+  });
+  assert.ok(pausedHud.includes("paused"));
+
+  const normalHud = formatAddTorrentHUD({
+    serverName: "Seedbox",
+    torrentName: "Debian.ISO",
+    isDuplicate: false,
+    paused: false,
+  });
+  assert.equal(normalHud, "Added 'Debian.ISO' to Seedbox");
+
+  const reannounceTrunc = formatReannounceHUD({
+    serverName: "Seedbox",
+    reannouncedIDs: ["a", "b"],
+    skippedCooldown: [{ torrentID: "c", retryAfterSeconds: 30 }],
+    truncatedCount: 4,
+  });
+  assert.ok(reannounceTrunc.includes("4 truncated"));
+
+  const errorsSrc = readFileSync(join(RAYCAST_ROOT, "src/errors.tsx"), "utf8");
+  assert.ok(errorsSrc.includes("item.explanation"));
+  assert.ok(errorsSrc.includes("item.recommendedAction"));
+  assert.ok(errorsSrc.includes("List.Item.Detail"));
+  assert.ok(errorsSrc.includes("buildOpenURL"));
+  assert.ok(errorsSrc.includes("redactSensitiveText"));
+
+  const statusSrc = readFileSync(join(RAYCAST_ROOT, "src/status.tsx"), "utf8");
+  assert.ok(statusSrc.includes("unsafeProtocols"));
+  assert.ok(statusSrc.includes("topHitAndRunTimers.map"));
+  assert.ok(statusSrc.includes("Action.CopyToClipboard"));
+  assert.ok(statusSrc.includes("redactSensitiveText"));
+
+  const addSrc = readFileSync(
+    join(RAYCAST_ROOT, "src/add-torrent.tsx"),
+    "utf8",
+  );
+  assert.ok(addSrc.includes("isDeepLinkableTarget"));
+  assert.ok(addSrc.includes("formatAddTorrentHUD"));
+
+  const reannounceSrc = readFileSync(
+    join(RAYCAST_ROOT, "src/reannounce-errors.tsx"),
+    "utf8",
+  );
+  assert.ok(reannounceSrc.includes("formatReannounceHUD"));
+  assert.ok(reannounceSrc.includes("redactSensitiveText"));
+
+  const turtleSrc = readFileSync(
+    join(RAYCAST_ROOT, "src/toggle-turtle.tsx"),
+    "utf8",
+  );
+  assert.ok(turtleSrc.includes("redactSensitiveText"));
 });
 
 test("redactor strips passkeys, credentials, and SID tokens", () => {
   const tracker = redactTrackerURL(
-    "https://user:secretpass@tracker.example.org/announce/0123456789abcdef0123456789abcdef?passkey=mykey999"
+    "https://user:secretpass@tracker.example.org/announce/0123456789abcdef0123456789abcdef?passkey=mykey999",
   );
   assert.ok(!tracker.includes("secretpass"));
   assert.ok(!tracker.includes("0123456789abcdef0123456789abcdef"));
   assert.ok(!tracker.includes("mykey999"));
   assert.ok(tracker.includes("REDACTED"));
 
-  const text = redactSensitiveText("Authorization: Basic dXNlcjpwYXNz sid=abc12345 passkey=xyz999");
+  const text = redactSensitiveText(
+    "Authorization: Basic dXNlcjpwYXNz sid=abc12345 passkey=xyz999",
+  );
   assert.ok(!text.includes("dXNlcjpwYXNz"));
   assert.ok(!text.includes("abc12345"));
   assert.ok(!text.includes("xyz999"));
@@ -194,10 +350,10 @@ test("redactor handles malformed URLs without stack overflow and matches Sensiti
 
   // 3. magnet: links redact xs, ws, as, mt, tr (indexed and percent-encoded) while keeping non-URL URNs
   const encodedXS = encodeURIComponent(
-    "https://tracker.example.org/torrent.php?id=42&passkey=xs_secret_1"
+    "https://tracker.example.org/torrent.php?id=42&passkey=xs_secret_1",
   );
   const encodedMT = encodeURIComponent(
-    "https://tracker.example.org/manifest?downhash=dh_secret_1&rsskey=rss_secret_1"
+    "https://tracker.example.org/manifest?downhash=dh_secret_1&rsskey=rss_secret_1",
   );
   const magnet =
     "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" +
@@ -208,30 +364,45 @@ test("redactor handles malformed URLs without stack overflow and matches Sensiti
     "&tr.0=https://gazelle.example.org/abc12345/announce" +
     "&xs.2=urn:sha1:ABC123DEF456";
   const redactedMagnet = redactTrackerURL(magnet);
-  for (const secret of ["xs_secret_1", "dh_secret_1", "rss_secret_1", "ws_path_sec", "as_auth_sec", "abc12345"]) {
-    assert.ok(!redactedMagnet.includes(secret), `Leaked ${secret} in ${redactedMagnet}`);
+  for (const secret of [
+    "xs_secret_1",
+    "dh_secret_1",
+    "rss_secret_1",
+    "ws_path_sec",
+    "as_auth_sec",
+    "abc12345",
+  ]) {
+    assert.ok(
+      !redactedMagnet.includes(secret),
+      `Leaked ${secret} in ${redactedMagnet}`,
+    );
   }
-  assert.ok(redactedMagnet.includes("xt=urn:btih:0123456789abcdef0123456789abcdef01234567"));
+  assert.ok(
+    redactedMagnet.includes(
+      "xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+    ),
+  );
   assert.ok(redactedMagnet.includes("xs.2=urn:sha1:ABC123DEF456"));
 
   // 4. Short/medium Gazelle path passkeys (8-23 chars) and /passkey/, /pid/ labels vs benign slugs
   assert.equal(
     redactTrackerURL("https://gazelle.example.org/abc12345/announce"),
-    "https://gazelle.example.org/REDACTED/announce"
+    "https://gazelle.example.org/REDACTED/announce",
   );
   assert.equal(
     redactTrackerURL("https://gazelle.example.org/myPassKey12345/announce"),
-    "https://gazelle.example.org/REDACTED/announce"
+    "https://gazelle.example.org/REDACTED/announce",
   );
   assert.equal(
     redactTrackerURL("https://tracker.example.org/passkey/short99/announce"),
-    "https://tracker.example.org/passkey/REDACTED/announce"
+    "https://tracker.example.org/passkey/REDACTED/announce",
   );
   assert.equal(
     redactTrackerURL("https://tracker.example.org/pid/12345/announce"),
-    "https://tracker.example.org/pid/REDACTED/announce"
+    "https://tracker.example.org/pid/REDACTED/announce",
   );
-  const benignSlugUrl = "https://tracker.example.org/bittorrent-tracker-announce-v2/";
+  const benignSlugUrl =
+    "https://tracker.example.org/bittorrent-tracker-announce-v2/";
   assert.equal(redactTrackerURL(benignSlugUrl), benignSlugUrl);
   const longBenignSlug =
     "https://tracker.example.org/this-is-a-very-long-benign-documentation-slug/";
@@ -239,13 +410,28 @@ test("redactor handles malformed URLs without stack overflow and matches Sensiti
 
   // 5. Free-text keys, compound keys, colon/space-delimited secrets, schemeless URLs & benign prose
   const freeTextSamples = [
-    ["rsskey=rk_1 dlkey=dk_1 passhash=ph_1 downhash=dh_1", ["rk_1", "dk_1", "ph_1", "dh_1"]],
-    ["session_id=s_1 pid=p_1 pk=pk_1 sig=sg_1 sign=sn_1", ["s_1", "p_1", "pk_1", "sg_1", "sn_1"]],
+    [
+      "rsskey=rk_1 dlkey=dk_1 passhash=ph_1 downhash=dh_1",
+      ["rk_1", "dk_1", "ph_1", "dh_1"],
+    ],
+    [
+      "session_id=s_1 pid=p_1 pk=pk_1 sig=sg_1 sign=sn_1",
+      ["s_1", "p_1", "pk_1", "sg_1", "sn_1"],
+    ],
     ["user_passkey=up_1 client-api_key=cak_1", ["up_1", "cak_1"]],
     ["X-Transmission-Session-Id: tx_hdr_secret", ["tx_hdr_secret"]],
-    ["Invalid passkey: 0123456789abcdef0123456789abcdef", ["0123456789abcdef0123456789abcdef"]],
-    ["Invalid passkey 0123456789abcdef0123456789abcdef", ["0123456789abcdef0123456789abcdef"]],
-    ["Failed tracker.example.org/0123456789abcdef/announce", ["0123456789abcdef"]],
+    [
+      "Invalid passkey: 0123456789abcdef0123456789abcdef",
+      ["0123456789abcdef0123456789abcdef"],
+    ],
+    [
+      "Invalid passkey 0123456789abcdef0123456789abcdef",
+      ["0123456789abcdef0123456789abcdef"],
+    ],
+    [
+      "Failed tracker.example.org/0123456789abcdef/announce",
+      ["0123456789abcdef"],
+    ],
   ];
   for (const [raw, secrets] of freeTextSamples) {
     const redacted = redactSensitiveText(raw);
@@ -256,7 +442,11 @@ test("redactor handles malformed URLs without stack overflow and matches Sensiti
     assert.equal(redactSensitiveText(redacted), redacted);
   }
 
-  for (const benign of ["Invalid passkey provided", "Passkey: invalid", "Passkey not found"]) {
+  for (const benign of [
+    "Invalid passkey provided",
+    "Passkey: invalid",
+    "Passkey not found",
+  ]) {
     assert.equal(redactSensitiveText(benign), benign);
   }
 
@@ -272,7 +462,10 @@ test("redactor handles malformed URLs without stack overflow and matches Sensiti
   for (const input of redosInputs) {
     assert.equal(typeof redactSensitiveText(input), "string");
   }
-  assert.ok(Date.now() - redosStart < 250, "Expected linear-time ReDoS-safe execution");
+  assert.ok(
+    Date.now() - redosStart < 250,
+    "Expected linear-time ReDoS-safe execution",
+  );
 
   // 7. Malformed percent-encoding in nested URLs and non-sensitive key=value skip edge cases
   const malformedPctPurePT =
@@ -294,12 +487,17 @@ test("redactor handles malformed URLs without stack overflow and matches Sensiti
   assert.ok(!redactedMalformedMagnet.includes("XS_SECRET"));
   assert.ok(redactedMalformedMagnet.includes("REDACTED"));
 
-  const nonSensitiveThenSecret = redactSensitiveText("next=https://other.org/?passkey=sec2");
+  const nonSensitiveThenSecret = redactSensitiveText(
+    "next=https://other.org/?passkey=sec2",
+  );
   assert.ok(!nonSensitiveThenSecret.includes("sec2"));
   assert.ok(nonSensitiveThenSecret.includes("passkey=REDACTED"));
 
   // 8. add-torrent.tsx redacts toast error messages
-  const addTorrentSource = readFileSync(join(RAYCAST_ROOT, "src/add-torrent.tsx"), "utf8");
+  const addTorrentSource = readFileSync(
+    join(RAYCAST_ROOT, "src/add-torrent.tsx"),
+    "utf8",
+  );
   assert.ok(addTorrentSource.includes('from "./redactor.js"'));
   const toastMatches = addTorrentSource.match(/redactSensitiveText\(/g) ?? [];
   assert.ok(toastMatches.length >= 2);

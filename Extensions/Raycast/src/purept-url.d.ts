@@ -1,3 +1,4 @@
+export function isDeepLinkableTarget(rawSource?: string): boolean;
 export function buildOpenURL(): string;
 export function buildErrorsURL(): string;
 export function buildStatusURL(): string;

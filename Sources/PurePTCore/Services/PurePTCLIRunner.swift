@@ -385,7 +385,7 @@ public enum PurePTCLIParser: Sendable {
 /// Executes parsed `purept` CLI commands against `PurePTAutomationService`.
 public struct PurePTCLIRunner: Sendable {
   /// CLI semantic version string.
-  public static let cliVersion = "2.0.0"
+  public static let cliVersion = PurePTBuildInfo.version
 
   /// Concise usage help text.
   public static let helpText = """
