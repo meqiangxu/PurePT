@@ -406,6 +406,7 @@ struct Issue85WidgetAndAppEcosystemTests {
 
   #if canImport(WidgetKit) && canImport(SwiftUI)
     @Test("PurePTStatusTimelineProvider clamps intervals and builds placeholder/live timelines")
+    @MainActor
     func testWidgetTimelineProviderClampingAndEntries() throws {
       #expect(PurePTStatusTimelineProvider.sanitizedRefreshInterval(.nan) == 300)
       #expect(PurePTStatusTimelineProvider.sanitizedRefreshInterval(.infinity) == 300)
