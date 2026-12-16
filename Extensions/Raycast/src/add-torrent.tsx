@@ -113,12 +113,12 @@ export default function AddTorrentCommand() {
       actions={
         <ActionPanel>
           <Action.SubmitForm
-            title="Add Via Purept Cli"
+            title="Add via purept CLI"
             onSubmit={() => void handleSubmit()}
           />
           {canOpenDeepLink ? (
             <Action
-              title="Open in Purept App"
+              title="Open in PurePT App"
               onAction={() => void openInPurePT()}
             />
           ) : null}

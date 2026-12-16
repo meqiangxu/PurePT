@@ -199,6 +199,9 @@ test("purept-url builds and validates deep links", () => {
     buildAddTorrentURL({ url: "http:///path/to/file.torrent" }),
   );
   assert.throws(() =>
+    buildAddTorrentURL({ url: "http://\\path/to/file.torrent" }),
+  );
+  assert.throws(() =>
     buildAddTorrentURL({ url: "magnet:?xt=urn:btih:abc", dir: "relative/dir" }),
   );
   assert.throws(() =>

@@ -252,13 +252,24 @@ struct Issue85WidgetAndAppEcosystemTests {
       altSpeedDown: 50,
       altSpeedUp: 50
     )
+    appState.connectionState = .connected
     appState.applyExternalSessionConfig(config)
     await appState.flushWidgetSnapshotWritesForTesting()
 
     let loaded = try #require(try widgetStore.loadStrict())
+    #expect(loaded.isConnected)
+    #expect(loaded.isPTSafe)
     #expect(loaded.isTurtleModeEnabled)
     #expect(loaded.serverID == ServerProfile.defaultLocal.id)
     #expect(reloader.reloadCount >= 1)
+
+    appState.connectionState = .disconnected("Offline")
+    appState.applyExternalSessionConfig(config)
+    await appState.flushWidgetSnapshotWritesForTesting()
+
+    let offlineLoaded = try #require(try widgetStore.loadStrict())
+    #expect(!offlineLoaded.isConnected)
+    #expect(!offlineLoaded.isTurtleModeEnabled)
   }
 
   @Test("Default unit-test AppState keeps WidgetSnapshotStore nil without touching ~/Library")

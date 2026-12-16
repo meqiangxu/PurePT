@@ -60,7 +60,7 @@ export default function StatusCommand() {
                 onAction={() => void refresh()}
               />
               <Action
-                title="Open Purept"
+                title="Open PurePT"
                 onAction={() => void open(buildOpenURL())}
               />
             </ActionPanel>
@@ -103,7 +103,7 @@ export default function StatusCommand() {
                     onAction={() => void refresh()}
                   />
                   <Action
-                    title="Open Purept"
+                    title="Open PurePT"
                     onAction={() => void open(buildOpenURL())}
                   />
                 </ActionPanel>
@@ -117,7 +117,7 @@ export default function StatusCommand() {
                 actions={
                   <ActionPanel>
                     <Action
-                      title="Open Purept"
+                      title="Open PurePT"
                       onAction={() => void open(buildOpenURL())}
                     />
                     <Action
@@ -147,7 +147,7 @@ export default function StatusCommand() {
               actions={
                 <ActionPanel>
                   <Action
-                    title="Open Errors in Purept"
+                    title="Open Errors in PurePT"
                     onAction={() => void open(buildErrorsURL())}
                   />
                   <Action
@@ -156,7 +156,7 @@ export default function StatusCommand() {
                     onAction={() => void refresh()}
                   />
                   <Action
-                    title="Open Purept"
+                    title="Open PurePT"
                     onAction={() => void open(buildOpenURL())}
                   />
                 </ActionPanel>
@@ -176,7 +176,7 @@ export default function StatusCommand() {
                 actions={
                   <ActionPanel>
                     <Action
-                      title="Open Purept"
+                      title="Open PurePT"
                       onAction={() => void open(buildOpenURL())}
                     />
                     <Action

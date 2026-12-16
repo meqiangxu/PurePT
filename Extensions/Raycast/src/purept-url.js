@@ -81,7 +81,7 @@ export function buildAddTorrentURL(options = {}) {
     throw new Error("Target URL must use magnet:?, http://, or https://");
   }
   if (lower.startsWith("http://") || lower.startsWith("https://")) {
-    if (/^https?:\/\/(?:$|[/?#])/i.test(rawUrl)) {
+    if (/^https?:\/\/(?:$|[/?#\\])/i.test(rawUrl)) {
       throw new Error("Target URL must include a valid host");
     }
     /** @type {URL} */
