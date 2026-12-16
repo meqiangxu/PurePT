@@ -1,8 +1,9 @@
 /**
  * Client-side defense-in-depth passkey, credential, and tracker URL redactor.
+ * Mirrors PurePTCore's SensitiveTextRedactor behavior without mutual recursion.
  */
 
-const SENSITIVE_KEYS = new Set([
+const COMPOUND_SENSITIVE_STEMS = [
   "passkey",
   "torrent_pass",
   "authkey",
@@ -20,6 +21,9 @@ const SENSITIVE_KEYS = new Set([
   "secret",
   "token",
   "auth",
+];
+
+const DELIMITED_SENSITIVE_KEYS = new Set([
   "key",
   "pid",
   "pk",
@@ -30,46 +34,789 @@ const SENSITIVE_KEYS = new Set([
   "pass",
 ]);
 
-const BENIGN_PATH_WORDS = new Set([
+const EXPLICIT_SECRET_PATH_LABELS = new Set([
+  "passkey",
+  "torrent_pass",
+  "pid",
+  "auth",
+  "authkey",
+  "rsskey",
+  "dlkey",
+  "passhash",
+  "downhash",
+  "sid",
+  "session_id",
+  "session-id",
+  "sessionid",
+  "token",
+  "key",
+  "apikey",
+  "api_key",
+  "pk",
+  "secret",
+  "password",
+  "passwd",
+  "pwd",
+  "sig",
+  "sign",
+]);
+
+const BENIGN_ROUTING_WORDS = new Set([
   "tracker",
-  "announce",
-  "download",
+  "bt",
+  "bittorrent",
   "torrent",
   "torrents",
-  "scrape",
-  "index",
+  "api",
+  "rpc",
+  "public",
+  "private",
+  "ssl",
+  "tls",
+  "ipv4",
+  "ipv6",
+  "http",
+  "https",
+  "udp",
+  "ws",
+  "wss",
   "php",
-  "details",
+  "cgi-bin",
+  "transmission",
   "redacted",
 ]);
 
+const SCRIPT_EXTENSIONS = [
+  ".php",
+  ".cgi",
+  ".py",
+  ".pl",
+  ".aspx",
+  ".asp",
+  ".jsp",
+  ".html",
+  ".htm",
+  ".torrent",
+];
+
+const BENIGN_SECRET_STATUS_WORDS = new Set([
+  "invalid",
+  "unknown",
+  "missing",
+  "expired",
+  "disabled",
+  "enabled",
+  "required",
+  "failed",
+  "error",
+  "denied",
+  "rejected",
+  "blocked",
+  "banned",
+  "unregistered",
+  "unauthorized",
+  "forbidden",
+  "not",
+  "none",
+  "null",
+  "nil",
+  "empty",
+  "true",
+  "false",
+  "ok",
+  "valid",
+  "redacted",
+  "please",
+  "check",
+  "reset",
+  "mismatch",
+  "bearer",
+  "basic",
+]);
+
+const URL_MATCH_RE =
+  /\b(?:https?|wss?|udp|ftp|purept):\/\/[^\s'"<>]+|\bmagnet:\?[^\s'"<>]+/gi;
+const SCHEMELESS_USERINFO_URL_RE =
+  /(?:^|(?<=[\s(\[{"']))(?!mailto:)[^\s/@:'"<>]+:[^\s/@'"<>]+@[^\s'"<>]+/gi;
+const SCHEMELESS_HOST_PATTERN =
+  "(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}" +
+  "|(?:\\d{1,3}\\.){3}\\d{1,3}|localhost|\\[[0-9a-fA-F:]+\\])";
+const SCHEMELESS_HOST_URL_RE = new RegExp(
+  `(?<![A-Za-z0-9._~:/@-])${SCHEMELESS_HOST_PATTERN}(?::\\d{1,5})?/[^\\s'"<>]+`,
+  "g"
+);
+const SCHEMELESS_PATH_RE = /(?<![A-Za-z0-9._~:/-])\/(?:[^\s'"<>?#)]+)/g;
+const AUTH_HEADER_RE =
+  /(\bauthorization\s*:\s*(?:(?:bearer|basic|token)\s+)?)([^\s,;"']+)/gi;
+const BEARER_TOKEN_RE = /(\b(?:bearer|basic)\s+)([A-Za-z0-9._~+/=-]{8,})/gi;
+const JSON_KEY_VALUE_RE =
+  /(["'])([a-z0-9_-]+)\1(\s*:\s*)(?:(["'])((?:\\.|(?!\4)[^\\])*)\4|([A-Za-z0-9._~+/=-]+))/gi;
+const COLON_KEY_VALUE_RE =
+  /(?:^|(?<=[\s(\[{"',;]))([a-zA-Z0-9_-]+)(\s*:\s*)(?:(['"])((?:\\.|(?!\3)[^\\])+)\3|([^\s"',);\]{}#]+))/g;
+const SPACE_KEY_VALUE_RE =
+  /(?:^|(?<=[\s(\[{"',;]))([a-zA-Z0-9_-]+)([ \t]+)(?:(['"])((?:\\.|(?!\3)[^\\])+)\3|([^\s"',);\]{}#:=]+))/g;
+const KEY_VALUE_RE =
+  /((?:^|[?&\s,(;\[{"'])([a-z0-9_-]+)\s*=\s*)(?:(['"])((?:\\.|(?!\3)[^\\])*)\3|([^&\s"',);\]{}#]+))/gi;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HEX16_RE = /^[0-9a-f]{16,}$/i;
+const VERSION_SEGMENT_RE = /^v\d+$/;
+const MAGNET_URL_PARAM_RE = /^(?:tr|ws|as|xs|mt)(?:\.\d+)?$/;
+const SIMPLE_TRAILING_PUNCTUATION = new Set([".", ",", ";", ":", "!", "?"]);
+const MAX_NESTED_URL_DEPTH = 8;
 const REDACTED = "REDACTED";
 
-function isSensitiveKey(rawKey) {
-  const normalized = String(rawKey ?? "").trim().toLowerCase();
-  if (!normalized) {
+function decodeURIComponentSafe(value) {
+  return String(value ?? "").replace(/(?:%[0-9a-fA-F]{2})+/g, (sequence) => {
+    try {
+      return decodeURIComponent(sequence);
+    } catch {
+      return sequence.replace(/%[0-9a-fA-F]{2}/g, (singleByte) => {
+        try {
+          return decodeURIComponent(singleByte);
+        } catch {
+          return singleByte;
+        }
+      });
+    }
+  });
+}
+
+function isSensitiveParamName(rawKey) {
+  const lower = String(rawKey ?? "").trim().toLowerCase();
+  if (!lower) {
     return false;
   }
-  if (SENSITIVE_KEYS.has(normalized)) {
+  if (COMPOUND_SENSITIVE_STEMS.some((stem) => lower.includes(stem))) {
     return true;
   }
-  for (const stem of SENSITIVE_KEYS) {
-    if (normalized.endsWith(`_${stem}`) || normalized.endsWith(`-${stem}`)) {
+  const parts = lower.split(/[_-]+/);
+  return parts.some((part) => DELIMITED_SENSITIVE_KEYS.has(part));
+}
+
+function isEndpointSegment(lowerSegment) {
+  return (
+    lowerSegment === "announce" ||
+    lowerSegment === "scrape" ||
+    lowerSegment.startsWith("announce.") ||
+    lowerSegment.startsWith("scrape.")
+  );
+}
+
+function isTrackerPHPSegment(lowerSegment) {
+  return lowerSegment === "tracker.php";
+}
+
+function isBenignRoutingSegment(lowerSegment) {
+  if (BENIGN_ROUTING_WORDS.has(lowerSegment) || VERSION_SEGMENT_RE.test(lowerSegment)) {
+    return true;
+  }
+  if (lowerSegment.includes("-") && !UUID_RE.test(lowerSegment)) {
+    const parts = lowerSegment.split("-");
+    if (
+      parts.length > 0 &&
+      parts.every(
+        (part) =>
+          part.length > 0 &&
+          (BENIGN_ROUTING_WORDS.has(part) ||
+            isEndpointSegment(part) ||
+            VERSION_SEGMENT_RE.test(part))
+      )
+    ) {
       return true;
     }
   }
   return false;
 }
 
-function isSecretPathSegment(segment) {
-  if (!segment || segment.length < 16) {
+function hasScriptExtension(lowerSegment) {
+  return SCRIPT_EXTENSIONS.some((ext) => lowerSegment.endsWith(ext));
+}
+
+function isHighEntropyToken(segment) {
+  if (UUID_RE.test(segment) || HEX16_RE.test(segment)) {
+    return true;
+  }
+  if (segment.length < 16 || segment.includes(".")) {
     return false;
   }
-  const lower = segment.toLowerCase();
-  if (BENIGN_PATH_WORDS.has(lower) || lower.endsWith(".torrent")) {
+  if (!/^[A-Za-z0-9_-]+$/.test(segment)) {
     return false;
   }
-  return /^[a-f0-9]{16,}$/i.test(segment) || /^[a-z0-9_-]{24,}$/i.test(segment);
+  return /[A-Za-z]/.test(segment) && /\d/.test(segment);
+}
+
+function isLikelySpaceDelimitedSecretToken(value) {
+  const lower = value.toLowerCase();
+  if (!value || lower === "redacted" || BENIGN_SECRET_STATUS_WORDS.has(lower)) {
+    return false;
+  }
+  if (isHighEntropyToken(value)) {
+    return true;
+  }
+  if (!/^[A-Za-z0-9_+\-/=.]+$/.test(value)) {
+    return false;
+  }
+  if (/^\d{4,}$/.test(value)) {
+    return true;
+  }
+  const hasDigit = /\d/.test(value);
+  if (value.length >= 6 && hasDigit) {
+    return true;
+  }
+  const hasUpper = /[A-Z]/.test(value);
+  const hasLower = /[a-z]/.test(value);
+  const hasTokenPunct = /[_+\-/=.]/.test(value);
+  return value.length >= 12 && ((hasUpper && hasLower) || hasTokenPunct);
+}
+
+/**
+ * Redacts passkey-like segments inside a URL path.
+ * @param {string} path
+ * @param {boolean} isKnownTrackerURL
+ * @returns {string}
+ */
+function redactPath(path, isKnownTrackerURL) {
+  if (!path || !path.includes("/")) {
+    return path;
+  }
+
+  const rawComponents = path.split("/");
+  const nonEmptyIndices = [];
+  for (let i = 0; i < rawComponents.length; i++) {
+    if (rawComponents[i] !== "") {
+      nonEmptyIndices.push(i);
+    }
+  }
+  if (nonEmptyIndices.length === 0) {
+    return path;
+  }
+
+  const segments = nonEmptyIndices.map((idx) => rawComponents[idx]);
+  const shouldRedact = new Array(segments.length).fill(false);
+
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index];
+    const lower = segment.toLowerCase();
+
+    // Rule 1: Segment immediately following an explicit secret label (e.g., /passkey/<token>).
+    if (index > 0) {
+      const prevLower = segments[index - 1].toLowerCase();
+      if (EXPLICIT_SECRET_PATH_LABELS.has(prevLower) && !isEndpointSegment(lower)) {
+        shouldRedact[index] = true;
+        continue;
+      }
+    }
+
+    // Skip redacting endpoints, benign routing words, and script/.torrent filenames.
+    if (
+      isEndpointSegment(lower) ||
+      isTrackerPHPSegment(lower) ||
+      isBenignRoutingSegment(lower) ||
+      hasScriptExtension(lower)
+    ) {
+      continue;
+    }
+
+    // Rule 2: Any non-benign segment after /announce/, /scrape/, or /tracker.php/.
+    let hasPrecedingEndpoint = false;
+    for (let j = 0; j < index; j++) {
+      const prev = segments[j].toLowerCase();
+      if (isEndpointSegment(prev) || isTrackerPHPSegment(prev)) {
+        hasPrecedingEndpoint = true;
+        break;
+      }
+    }
+    if (hasPrecedingEndpoint) {
+      shouldRedact[index] = true;
+      continue;
+    }
+
+    // Rule 3: Segment immediately before /announce or /scrape (Gazelle, MAM, etc.).
+    if (index + 1 < segments.length && isEndpointSegment(segments[index + 1].toLowerCase())) {
+      if (segment.length >= 8 || /\d/.test(segment)) {
+        shouldRedact[index] = true;
+        continue;
+      }
+    }
+
+    // Rule 4: High-entropy token preceding an endpoint, or in a known tracker URL.
+    let hasFollowingEndpoint = false;
+    for (let j = index + 1; j < segments.length; j++) {
+      if (isEndpointSegment(segments[j].toLowerCase())) {
+        hasFollowingEndpoint = true;
+        break;
+      }
+    }
+    if ((hasFollowingEndpoint || isKnownTrackerURL) && isHighEntropyToken(segment)) {
+      shouldRedact[index] = true;
+    }
+  }
+
+  for (let segIdx = 0; segIdx < nonEmptyIndices.length; segIdx++) {
+    if (shouldRedact[segIdx]) {
+      rawComponents[nonEmptyIndices[segIdx]] = REDACTED;
+    }
+  }
+  return rawComponents.join("/");
+}
+
+function redactUserinfoInAuthority(authority) {
+  const atIndex = authority.lastIndexOf("@");
+  if (atIndex === -1) {
+    return authority;
+  }
+  const userinfo = authority.slice(0, atIndex);
+  const hostPart = authority.slice(atIndex + 1);
+  if (userinfo.includes(":")) {
+    return `${REDACTED}:${REDACTED}@${hostPart}`;
+  }
+  return `${REDACTED}@${hostPart}`;
+}
+
+function redactBaseAuthorityAndPath(base, isKnownTrackerURL) {
+  const schemeSep = base.indexOf("://");
+  if (schemeSep !== -1) {
+    const schemeEnd = schemeSep + 3;
+    const schemePrefix = base.slice(0, schemeEnd);
+    const remainder = base.slice(schemeEnd);
+    const slashIndex = remainder.indexOf("/");
+    const authority = slashIndex === -1 ? remainder : remainder.slice(0, slashIndex);
+    const path = slashIndex === -1 ? "" : remainder.slice(slashIndex);
+    const redactedAuthority = redactUserinfoInAuthority(authority);
+    const redactedPath = path ? redactPath(path, isKnownTrackerURL) : "";
+    return schemePrefix + redactedAuthority + redactedPath;
+  }
+
+  if (base.startsWith("/")) {
+    return redactPath(base, isKnownTrackerURL);
+  }
+
+  const slashIndex = base.indexOf("/");
+  const firstPart = slashIndex === -1 ? base : base.slice(0, slashIndex);
+  const path = slashIndex === -1 ? "" : base.slice(slashIndex);
+  const redactedFirst = redactUserinfoInAuthority(firstPart);
+  const redactedPath = path ? redactPath(path, isKnownTrackerURL) : "";
+  return redactedFirst + redactedPath;
+}
+
+function redactQueryString(query, isPurePTScheme = false, depth = 0) {
+  return query
+    .split("&")
+    .map((pair) => {
+      const eqIndex = pair.indexOf("=");
+      if (eqIndex === -1) {
+        return pair;
+      }
+      const rawKey = pair.slice(0, eqIndex);
+      const rawValue = pair.slice(eqIndex + 1);
+      const decodedKey = decodeURIComponentSafe(rawKey);
+      if (isSensitiveParamName(decodedKey)) {
+        return `${rawKey}=${REDACTED}`;
+      }
+      const lowerKey = decodedKey.toLowerCase();
+      if (
+        isPurePTScheme &&
+        depth < MAX_NESTED_URL_DEPTH &&
+        (lowerKey === "url" || lowerKey === "uri" || lowerKey === "magnet") &&
+        rawValue
+      ) {
+        const decodedTarget = decodeURIComponentSafe(rawValue);
+        const redactedTarget = redactURL(decodedTarget, true, depth + 1);
+        const wasPercentEncoded = rawValue.includes("%") && decodedTarget !== rawValue;
+        if (wasPercentEncoded) {
+          return `${rawKey}=${encodeURIComponent(redactedTarget)}`;
+        }
+        return `${rawKey}=${redactedTarget}`;
+      }
+      return pair;
+    })
+    .join("&");
+}
+
+function redactFragment(fragment, isKnownTrackerURL, isPurePTScheme = false, depth = 0) {
+  const qIndex = fragment.indexOf("?");
+  if (qIndex !== -1) {
+    const prefix = fragment.slice(0, qIndex);
+    const query = fragment.slice(qIndex + 1);
+    const redactedPrefix = prefix.includes("/") ? redactPath(prefix, isKnownTrackerURL) : prefix;
+    return `${redactedPrefix}?${redactQueryString(query, isPurePTScheme, depth)}`;
+  }
+  if (fragment.includes("=")) {
+    return redactQueryString(fragment, isPurePTScheme, depth);
+  }
+  if (fragment.includes("/")) {
+    return redactPath(fragment, isKnownTrackerURL);
+  }
+  return fragment;
+}
+
+function splitBaseQueryAndFragment(rawUrl) {
+  const firstQuery = rawUrl.indexOf("?");
+  const firstFragment = rawUrl.indexOf("#");
+
+  if (firstQuery !== -1 && firstFragment !== -1) {
+    if (firstQuery < firstFragment) {
+      return {
+        base: rawUrl.slice(0, firstQuery),
+        queryPart: rawUrl.slice(firstQuery + 1, firstFragment),
+        fragmentPart: rawUrl.slice(firstFragment + 1),
+      };
+    }
+    return {
+      base: rawUrl.slice(0, firstFragment),
+      queryPart: null,
+      fragmentPart: rawUrl.slice(firstFragment + 1),
+    };
+  }
+  if (firstQuery !== -1) {
+    return {
+      base: rawUrl.slice(0, firstQuery),
+      queryPart: rawUrl.slice(firstQuery + 1),
+      fragmentPart: null,
+    };
+  }
+  if (firstFragment !== -1) {
+    return {
+      base: rawUrl.slice(0, firstFragment),
+      queryPart: null,
+      fragmentPart: rawUrl.slice(firstFragment + 1),
+    };
+  }
+  return {
+    base: rawUrl,
+    queryPart: null,
+    fragmentPart: null,
+  };
+}
+
+function redactMalformedOrSchemelessURL(rawUrl, isKnownTrackerURL, depth = 0) {
+  const { base, queryPart, fragmentPart } = splitBaseQueryAndFragment(rawUrl);
+  const isPurePTScheme = base.toLowerCase().startsWith("purept://");
+  let output = redactBaseAuthorityAndPath(base, isKnownTrackerURL);
+  if (queryPart !== null) {
+    output += `?${redactQueryString(queryPart, isPurePTScheme, depth)}`;
+  }
+  if (fragmentPart !== null) {
+    output += `#${redactFragment(fragmentPart, isKnownTrackerURL, isPurePTScheme, depth)}`;
+  }
+  return output;
+}
+
+function redactMagnetURI(rawUri, depth = 0) {
+  const prefixLength = "magnet:?".length;
+  const prefix = rawUri.slice(0, prefixLength);
+  const rest = rawUri.slice(prefixLength);
+  const hashIndex = rest.indexOf("#");
+  const queryPart = hashIndex === -1 ? rest : rest.slice(0, hashIndex);
+  const fragmentPart = hashIndex === -1 ? null : rest.slice(hashIndex + 1);
+
+  const pairs = queryPart.split("&").map((rawSegment) => {
+    const eqIndex = rawSegment.indexOf("=");
+    if (eqIndex === -1) {
+      return rawSegment;
+    }
+    const name = rawSegment.slice(0, eqIndex);
+    const value = rawSegment.slice(eqIndex + 1);
+    const decodedName = decodeURIComponentSafe(name);
+    if (isSensitiveParamName(decodedName)) {
+      return `${name}=${REDACTED}`;
+    }
+    const lowerName = decodedName.toLowerCase();
+    if (MAGNET_URL_PARAM_RE.test(lowerName) && depth < MAX_NESTED_URL_DEPTH) {
+      const decodedTarget = decodeURIComponentSafe(value);
+      const redactedTarget = redactURL(decodedTarget, true, depth + 1);
+      const wasPercentEncoded = value.includes("%") && decodedTarget !== value;
+      if (wasPercentEncoded) {
+        return `${name}=${encodeURIComponent(redactedTarget)}`;
+      }
+      return `${name}=${redactedTarget}`;
+    }
+    return rawSegment;
+  });
+
+  let output = prefix + pairs.join("&");
+  if (fragmentPart !== null) {
+    output += `#${redactFragment(fragmentPart, true, false, depth)}`;
+  }
+  return output;
+}
+
+function redactURL(rawUrl, isKnownTrackerURL, depth = 0) {
+  const input = String(rawUrl ?? "");
+  if (!input.trim()) {
+    return input;
+  }
+
+  if (input.toLowerCase().startsWith("magnet:?")) {
+    return redactMagnetURI(input, depth);
+  }
+
+  if (input.includes("://")) {
+    try {
+      const parsed = new URL(input);
+      if (parsed.host || parsed.hostname) {
+        if (parsed.password) {
+          parsed.username = REDACTED;
+          parsed.password = REDACTED;
+        } else if (parsed.username) {
+          parsed.username = REDACTED;
+        }
+
+        if (parsed.pathname) {
+          parsed.pathname = redactPath(parsed.pathname, isKnownTrackerURL);
+        }
+
+        const isPurePTScheme = parsed.protocol.toLowerCase() === "purept:";
+        if (parsed.search && parsed.search.length > 1) {
+          const redactedQuery = redactQueryString(
+            parsed.search.slice(1),
+            isPurePTScheme,
+            depth
+          );
+          parsed.search = redactedQuery ? `?${redactedQuery}` : "";
+        }
+
+        if (parsed.hash && parsed.hash.length > 1) {
+          const redactedFrag = redactFragment(
+            parsed.hash.slice(1),
+            isKnownTrackerURL,
+            isPurePTScheme,
+            depth
+          );
+          parsed.hash = redactedFrag ? `#${redactedFrag}` : "";
+        }
+
+        return parsed.toString();
+      }
+    } catch {
+      return redactMalformedOrSchemelessURL(input, isKnownTrackerURL, depth);
+    }
+  }
+
+  return redactMalformedOrSchemelessURL(input, isKnownTrackerURL, depth);
+}
+
+function splitTrailingPunctuation(candidate) {
+  let core = candidate;
+  let trailing = "";
+
+  const countChar = (str, ch) => {
+    let count = 0;
+    for (let i = 0; i < str.length; i++) {
+      if (str[i] === ch) {
+        count++;
+      }
+    }
+    return count;
+  };
+
+  while (core.length > 0) {
+    const last = core[core.length - 1];
+    if (SIMPLE_TRAILING_PUNCTUATION.has(last)) {
+      trailing = last + trailing;
+      core = core.slice(0, -1);
+      continue;
+    }
+    if (last === ")" && countChar(core, ")") > countChar(core, "(")) {
+      trailing = last + trailing;
+      core = core.slice(0, -1);
+      continue;
+    }
+    if (last === "]" && countChar(core, "]") > countChar(core, "[")) {
+      trailing = last + trailing;
+      core = core.slice(0, -1);
+      continue;
+    }
+    if (last === "}" && countChar(core, "}") > countChar(core, "{")) {
+      trailing = last + trailing;
+      core = core.slice(0, -1);
+      continue;
+    }
+    break;
+  }
+
+  return [core, trailing];
+}
+
+function redactJSONKeyValuePairs(text) {
+  return text.replace(
+    JSON_KEY_VALUE_RE,
+    (full, keyQuote, key, sep, valQuote, quotedVal, unquotedVal) => {
+      if (!isSensitiveParamName(key)) {
+        return full;
+      }
+      if (valQuote !== undefined && quotedVal !== undefined) {
+        if (!quotedVal || quotedVal.toLowerCase() === "redacted") {
+          return full;
+        }
+        return `${keyQuote}${key}${keyQuote}${sep}${valQuote}${REDACTED}${valQuote}`;
+      }
+      if (unquotedVal !== undefined) {
+        const lower = unquotedVal.toLowerCase();
+        if (lower === "null" || lower === "true" || lower === "false" || lower === "redacted") {
+          return full;
+        }
+        return `${keyQuote}${key}${keyQuote}${sep}${REDACTED}`;
+      }
+      return full;
+    }
+  );
+}
+
+function redactColonKeyValuePairs(text) {
+  const matches = [];
+  COLON_KEY_VALUE_RE.lastIndex = 0;
+  while (COLON_KEY_VALUE_RE.lastIndex < text.length) {
+    const match = COLON_KEY_VALUE_RE.exec(text);
+    if (!match) {
+      break;
+    }
+    const key = match[1];
+    if (key && isSensitiveParamName(key)) {
+      matches.push(match);
+      COLON_KEY_VALUE_RE.lastIndex = Math.max(match.index + match[0].length, match.index + 1);
+    } else {
+      COLON_KEY_VALUE_RE.lastIndex = Math.max(match.index + (key ? key.length : 1), match.index + 1);
+    }
+  }
+  if (matches.length === 0) {
+    return text;
+  }
+
+  let output = text;
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const match = matches[i];
+    const key = match[1];
+    const sep = match[2];
+    const quote = match[3];
+    const quotedVal = match[4];
+    const unquotedVal = match[5];
+    let replacement = null;
+
+    if (quote !== undefined && quotedVal !== undefined) {
+      if (quotedVal.toLowerCase() !== "redacted") {
+        replacement = `${key}${sep}${quote}${REDACTED}${quote}`;
+      }
+    } else if (unquotedVal !== undefined) {
+      const lower = unquotedVal.toLowerCase();
+      if (lower !== "redacted" && !BENIGN_SECRET_STATUS_WORDS.has(lower)) {
+        replacement = `${key}${sep}${REDACTED}`;
+      }
+    }
+
+    if (replacement !== null) {
+      output =
+        output.slice(0, match.index) +
+        replacement +
+        output.slice(match.index + match[0].length);
+    }
+  }
+  return output;
+}
+
+function redactSpaceDelimitedSecrets(text) {
+  const matches = [];
+  SPACE_KEY_VALUE_RE.lastIndex = 0;
+  while (SPACE_KEY_VALUE_RE.lastIndex < text.length) {
+    const match = SPACE_KEY_VALUE_RE.exec(text);
+    if (!match) {
+      break;
+    }
+    const key = match[1];
+    if (key && isSensitiveParamName(key)) {
+      matches.push(match);
+      SPACE_KEY_VALUE_RE.lastIndex = Math.max(match.index + match[0].length, match.index + 1);
+    } else {
+      SPACE_KEY_VALUE_RE.lastIndex = Math.max(match.index + (key ? key.length : 1), match.index + 1);
+    }
+  }
+  if (matches.length === 0) {
+    return text;
+  }
+
+  let output = text;
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const match = matches[i];
+    const key = match[1];
+    const sep = match[2];
+    const quote = match[3];
+    const quotedVal = match[4];
+    const unquotedVal = match[5];
+    let replacement = null;
+
+    if (quote !== undefined && quotedVal !== undefined) {
+      const lower = quotedVal.toLowerCase();
+      if (quotedVal && lower !== "redacted" && !BENIGN_SECRET_STATUS_WORDS.has(lower)) {
+        replacement = `${key}${sep}${quote}${REDACTED}${quote}`;
+      }
+    } else if (unquotedVal !== undefined) {
+      if (isLikelySpaceDelimitedSecretToken(unquotedVal)) {
+        replacement = `${key}${sep}${REDACTED}`;
+      }
+    }
+
+    if (replacement !== null) {
+      output =
+        output.slice(0, match.index) +
+        replacement +
+        output.slice(match.index + match[0].length);
+    }
+  }
+  return output;
+}
+
+function redactKeyValuePairs(text) {
+  const matches = [];
+  KEY_VALUE_RE.lastIndex = 0;
+  while (KEY_VALUE_RE.lastIndex < text.length) {
+    const match = KEY_VALUE_RE.exec(text);
+    if (!match) {
+      break;
+    }
+    const prefix = match[1];
+    const key = match[2];
+    if (key && isSensitiveParamName(key)) {
+      matches.push(match);
+      KEY_VALUE_RE.lastIndex = Math.max(match.index + match[0].length, match.index + 1);
+    } else {
+      KEY_VALUE_RE.lastIndex = Math.max(
+        match.index + (prefix ? prefix.length : 1),
+        match.index + 1
+      );
+    }
+  }
+  if (matches.length === 0) {
+    return text;
+  }
+
+  let output = text;
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const match = matches[i];
+    const prefix = match[1];
+    const quote = match[3];
+    const quotedVal = match[4];
+    const unquotedVal = match[5];
+    let replacement = null;
+
+    if (quote !== undefined && quotedVal !== undefined) {
+      if (quotedVal && quotedVal.toLowerCase() !== "redacted") {
+        replacement = `${prefix}${quote}${REDACTED}${quote}`;
+      }
+    } else if (unquotedVal !== undefined) {
+      if (unquotedVal.toLowerCase() !== "redacted") {
+        replacement = `${prefix}${REDACTED}`;
+      }
+    }
+
+    if (replacement !== null) {
+      output =
+        output.slice(0, match.index) +
+        replacement +
+        output.slice(match.index + match[0].length);
+    }
+  }
+  return output;
 }
 
 /**
@@ -82,58 +829,7 @@ export function redactTrackerURL(rawUrl) {
   if (!input) {
     return "";
   }
-  let parsed;
-  try {
-    parsed = new URL(input);
-  } catch {
-    return redactSensitiveText(input);
-  }
-
-  if (parsed.protocol === "magnet:") {
-    const params = new URLSearchParams(parsed.search);
-    const out = [];
-    for (const [k, v] of params.entries()) {
-      if (k.toLowerCase() === "tr" || k.toLowerCase().startsWith("tr.")) {
-        out.push(`${encodeURIComponent(k)}=${encodeURIComponent(redactTrackerURL(v))}`);
-      } else if (isSensitiveKey(k)) {
-        out.push(`${encodeURIComponent(k)}=${REDACTED}`);
-      } else {
-        out.push(`${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
-      }
-    }
-    return `magnet:?${out.join("&")}`;
-  }
-
-  if (parsed.username || parsed.password) {
-    parsed.username = parsed.username ? REDACTED : "";
-    parsed.password = parsed.password ? REDACTED : "";
-  }
-
-  if (parsed.pathname) {
-    parsed.pathname = parsed.pathname
-      .split("/")
-      .map((seg) => (isSecretPathSegment(seg) ? REDACTED : seg))
-      .join("/");
-  }
-
-  if (parsed.search) {
-    const params = new URLSearchParams(parsed.search);
-    const redactedParams = [];
-    for (const [k, v] of params.entries()) {
-      if (isSensitiveKey(k)) {
-        redactedParams.push(`${encodeURIComponent(k)}=${REDACTED}`);
-      } else {
-        redactedParams.push(`${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
-      }
-    }
-    parsed.search = redactedParams.length ? `?${redactedParams.join("&")}` : "";
-  }
-
-  if (parsed.hash) {
-    parsed.hash = "";
-  }
-
-  return parsed.toString();
+  return redactURL(input, true, 0);
 }
 
 /**
@@ -147,22 +843,28 @@ export function redactSensitiveText(rawText) {
     return "";
   }
 
-  text = text.replace(/\b(?:https?|wss?|udp|ftp|purept):\/\/[^\s"'<>]+/gi, (m) =>
-    redactTrackerURL(m)
-  );
-  text = text.replace(/\bmagnet:\?[^\s"'<>]+/gi, (m) => redactTrackerURL(m));
-  text = text.replace(
-    /(Authorization\s*:\s*(?:Basic|Bearer|Token)\s+)[^\s,;]+/gi,
-    `$1${REDACTED}`
-  );
-  text = text.replace(
-    /\b(passkey|torrent_pass|authkey|api_key|apikey|password|passwd|secret|token|pwd|sid)=([^\s&;"']+)/gi,
-    `$1=${REDACTED}`
-  );
-  text = text.replace(
-    /"(password|passwd|passkey|torrent_pass|authkey|api_key|apikey|secret|token|sid)"\s*:\s*"[^"]*"/gi,
-    `"$1":"${REDACTED}"`
-  );
+  text = text.replace(URL_MATCH_RE, (candidate) => {
+    const [core, trailing] = splitTrailingPunctuation(candidate);
+    return redactURL(core, false, 0) + trailing;
+  });
+  text = text.replace(SCHEMELESS_USERINFO_URL_RE, (candidate) => {
+    const [core, trailing] = splitTrailingPunctuation(candidate);
+    return redactURL(core, false, 0) + trailing;
+  });
+  text = text.replace(SCHEMELESS_HOST_URL_RE, (candidate) => {
+    const [core, trailing] = splitTrailingPunctuation(candidate);
+    return redactURL(core, false, 0) + trailing;
+  });
+  text = text.replace(SCHEMELESS_PATH_RE, (candidate) => {
+    const [core, trailing] = splitTrailingPunctuation(candidate);
+    return redactPath(core, false) + trailing;
+  });
+  text = text.replace(AUTH_HEADER_RE, `$1${REDACTED}`);
+  text = text.replace(BEARER_TOKEN_RE, `$1${REDACTED}`);
+  text = redactJSONKeyValuePairs(text);
+  text = redactColonKeyValuePairs(text);
+  text = redactSpaceDelimitedSecrets(text);
+  text = redactKeyValuePairs(text);
 
   return text;
 }

@@ -113,7 +113,7 @@ struct TransferStatusEntity: AppEntity, Sendable {
     summary: String
   ) {
     self.id = id
-    self.serverName = serverName
+    self.serverName = SensitiveTextRedactor.redactSensitiveText(serverName)
     self.uploadSpeed = uploadSpeed
     self.downloadSpeed = downloadSpeed
     self.uploadSpeedBytesPerSecond = uploadSpeedBytesPerSecond
@@ -124,7 +124,7 @@ struct TransferStatusEntity: AppEntity, Sendable {
     self.isPTSafe = isPTSafe
     self.ptSafeStatus = ptSafeStatus
     self.isTurtleModeEnabled = isTurtleModeEnabled
-    self.summary = summary
+    self.summary = SensitiveTextRedactor.redactSensitiveText(summary)
   }
 }
 
@@ -175,8 +175,8 @@ struct ServerProfileEntity: AppEntity, Sendable {
     isActive: Bool
   ) {
     self.id = id
-    self.name = name
-    self.address = address
+    self.name = SensitiveTextRedactor.redactSensitiveText(name)
+    self.address = SensitiveTextRedactor.redactSensitiveText(address)
     self.isLocal = isLocal
     self.isActive = isActive
   }

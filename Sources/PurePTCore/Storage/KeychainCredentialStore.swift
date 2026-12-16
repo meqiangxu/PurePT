@@ -35,6 +35,12 @@ public enum KeychainCredentialStoreError: LocalizedError, Equatable, Sendable {
       let message: String
       #if os(macOS)
         message = SecCopyErrorMessageString(status, nil) as String? ?? "OSStatus \(status)"
+        if status == errSecInteractionNotAllowed {
+          return "Keychain error (\(status)): \(message). Unlock the macOS login Keychain or "
+            + "grant Keychain access to purept / purept-mcp (run a CLI command once in Terminal "
+            + "and click \"Always Allow\", or use a Developer ID build with a shared Keychain "
+            + "Access Group)."
+        }
       #else
         message = "OSStatus \(status)"
       #endif
@@ -86,19 +92,90 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
   public static let rssFeedURLService = "com.purept.app.rss-feed-urls"
   /// Keychain service identifier for push webhook secrets.
   public static let pushWebhookService = "com.purept.app.push-credentials"
+  /// Shared Keychain Access Group suffix for Developer ID signed PurePT binaries.
+  public static let sharedAccessGroupSuffix = "com.purept.shared"
+  /// Environment variable overriding the Keychain Access Group used by `KeychainCredentialStore`.
+  public static let accessGroupEnvKey = "PUREPT_KEYCHAIN_ACCESS_GROUP"
 
   private let service: String
   private let itemLabel: String
+  /// Optional Keychain Access Group used with the Data Protection Keychain when entitled.
+  public let accessGroup: String?
   private let operations: KeychainOperations
 
-  /// Creates a Keychain store targeting `service` with `itemLabel`.
+  /// Resolves the shared Keychain Access Group from environment or embedded entitlements.
+  public static func resolveDefaultAccessGroup(
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    entitledGroups: [String]? = nil
+  ) -> String? {
+    if let envGroup = environment[accessGroupEnvKey]?.trimmingCharacters(
+      in: .whitespacesAndNewlines
+    ),
+      !envGroup.isEmpty
+    {
+      return envGroup
+    }
+
+    let groups = entitledGroups ?? currentProcessEntitledKeychainAccessGroups()
+    for rawGroup in groups {
+      let group = rawGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+      if group == sharedAccessGroupSuffix || group.hasSuffix(".\(sharedAccessGroupSuffix)") {
+        return group
+      }
+    }
+    for rawGroup in groups {
+      let group = rawGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard group.hasSuffix(".*") else { continue }
+      let prefix = String(group.dropLast(2))
+      if !prefix.isEmpty {
+        return "\(prefix).\(sharedAccessGroupSuffix)"
+      }
+    }
+    return nil
+  }
+
+  private static func currentProcessEntitledKeychainAccessGroups() -> [String] {
+    #if os(macOS)
+      var code: SecCode?
+      guard SecCodeCopySelf(SecCSFlags(), &code) == errSecSuccess, let code else {
+        return []
+      }
+      var staticCode: SecStaticCode?
+      guard SecCodeCopyStaticCode(code, SecCSFlags(), &staticCode) == errSecSuccess,
+        let staticCode
+      else {
+        return []
+      }
+      var signingInfo: CFDictionary?
+      guard
+        SecCodeCopySigningInformation(
+          staticCode,
+          SecCSFlags(rawValue: kSecCSSigningInformation),
+          &signingInfo
+        ) == errSecSuccess,
+        let info = signingInfo as? [String: Any],
+        let entitlements = info[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
+        let groups = entitlements["keychain-access-groups"] as? [String]
+      else {
+        return []
+      }
+      return groups
+    #else
+      return []
+    #endif
+  }
+
+  /// Creates a Keychain store targeting `service` with `itemLabel` and optional `accessGroup`.
   public init(
     service: String = KeychainCredentialStore.defaultService,
     itemLabel: String = "PurePT Server RPC Password",
+    accessGroup: String? = KeychainCredentialStore.resolveDefaultAccessGroup(),
     operations: KeychainOperations = .live
   ) {
     self.service = service
     self.itemLabel = itemLabel
+    let trimmedGroup = accessGroup?.trimmingCharacters(in: .whitespacesAndNewlines)
+    self.accessGroup = (trimmedGroup?.isEmpty == false) ? trimmedGroup : nil
     self.operations = operations
   }
 
@@ -119,13 +196,70 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
 
   /// Loads a UTF-8 secret stored under `key`.
   public func loadSecret(forKey key: String) throws -> String? {
-    let query: [CFString: Any] = [
+    if let accessGroup {
+      do {
+        if let sharedSecret = try loadSecret(forKey: key, usingAccessGroup: accessGroup) {
+          return sharedSecret
+        }
+      } catch KeychainCredentialStoreError.unexpectedStatus(errSecMissingEntitlement) {
+        // Fall back to the legacy login Keychain when the access-group entitlement is absent.
+      }
+    }
+    return try loadSecret(forKey: key, usingAccessGroup: nil)
+  }
+
+  /// Saves a UTF-8 secret under `key`, deleting the entry if `secret` is empty.
+  public func saveSecret(_ secret: String, forKey key: String) throws {
+    if secret.isEmpty {
+      try deleteSecret(forKey: key)
+      return
+    }
+    guard let data = secret.data(using: .utf8) else {
+      throw KeychainCredentialStoreError.invalidData
+    }
+    if let accessGroup {
+      do {
+        try saveSecret(data: data, forKey: key, usingAccessGroup: accessGroup)
+        return
+      } catch KeychainCredentialStoreError.unexpectedStatus(errSecMissingEntitlement) {
+        // Fall back to the legacy login Keychain when the access-group entitlement is absent.
+      }
+    }
+    try saveSecret(data: data, forKey: key, usingAccessGroup: nil)
+  }
+
+  /// Deletes any secret stored under `key`.
+  public func deleteSecret(forKey key: String) throws {
+    if let accessGroup {
+      do {
+        try deleteSecret(forKey: key, usingAccessGroup: accessGroup)
+      } catch KeychainCredentialStoreError.unexpectedStatus(errSecMissingEntitlement) {
+        // Ignore missing entitlement when clearing legacy entries as well.
+      }
+    }
+    try deleteSecret(forKey: key, usingAccessGroup: nil)
+  }
+
+  private func baseQuery(forKey key: String, accessGroup group: String?) -> [CFString: Any] {
+    var query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: service,
       kSecAttrAccount: key,
-      kSecReturnData: true,
-      kSecMatchLimit: kSecMatchLimitOne,
     ]
+    if let group {
+      query[kSecAttrAccessGroup] = group
+      #if os(macOS)
+        query[kSecUseDataProtectionKeychain] = true
+      #endif
+    }
+    return query
+  }
+
+  private func loadSecret(forKey key: String, usingAccessGroup group: String?) throws -> String? {
+    var query = baseQuery(forKey: key, accessGroup: group)
+    query[kSecReturnData] = true
+    query[kSecMatchLimit] = kSecMatchLimitOne
+
     var item: CFTypeRef?
     let status = operations.copyMatching(query as CFDictionary, &item)
     if status == errSecItemNotFound {
@@ -140,20 +274,12 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
     return secret
   }
 
-  /// Saves a UTF-8 secret under `key`, deleting the entry if `secret` is empty.
-  public func saveSecret(_ secret: String, forKey key: String) throws {
-    if secret.isEmpty {
-      try deleteSecret(forKey: key)
-      return
-    }
-    guard let data = secret.data(using: .utf8) else {
-      throw KeychainCredentialStoreError.invalidData
-    }
-    let query: [CFString: Any] = [
-      kSecClass: kSecClassGenericPassword,
-      kSecAttrService: service,
-      kSecAttrAccount: key,
-    ]
+  private func saveSecret(
+    data: Data,
+    forKey key: String,
+    usingAccessGroup group: String?
+  ) throws {
+    let query = baseQuery(forKey: key, accessGroup: group)
     let updateAttributes: [CFString: Any] = [
       kSecValueData: data,
       kSecAttrLabel: itemLabel,
@@ -191,13 +317,8 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
     throw KeychainCredentialStoreError.unexpectedStatus(addStatus)
   }
 
-  /// Deletes any secret stored under `key`.
-  public func deleteSecret(forKey key: String) throws {
-    let query: [CFString: Any] = [
-      kSecClass: kSecClassGenericPassword,
-      kSecAttrService: service,
-      kSecAttrAccount: key,
-    ]
+  private func deleteSecret(forKey key: String, usingAccessGroup group: String?) throws {
+    let query = baseQuery(forKey: key, accessGroup: group)
     let status = operations.delete(query as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else {
       throw KeychainCredentialStoreError.unexpectedStatus(status)

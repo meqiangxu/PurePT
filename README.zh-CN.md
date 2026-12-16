@@ -252,6 +252,22 @@ open ./PurePT.app
 </details>
 
 <details>
+<summary><b>CLI、MCP 与钥匙串访问（<code>purept</code> / <code>purept-mcp</code>）</b></summary>
+<br />
+
+`PurePT.app` 在 `Contents/Helpers/` 内置两个隐私安全的自动化工具：
+- `PurePT.app/Contents/Helpers/purept` — CLI 工具（`status`、`errors`、`turtle`、`reannounce`、`add`）
+- `PurePT.app/Contents/Helpers/purept-mcp` — 供 Claude Desktop、Cursor、Codex 使用的 stdio MCP 服务
+
+**钥匙串访问与无头 MCP 宿主：**
+- **带 Provisioning Profile 的 Developer ID 签名版本：** `KeychainCredentialStore` 会自动识别签名权限中的 `<TEAM_ID>.com.purept.shared` Keychain Access Group（或环境变量 `PUREPT_KEYCHAIN_ACCESS_GROUP`），通过 Data Protection Keychain 在 `PurePT.app`、`purept` 与 `purept-mcp` 之间免弹窗共享凭据。
+- **Ad-hoc / 自编译 / Homebrew 版本：** 凭据存储在登录钥匙串中，macOS 会按二进制签名哈希绑定 ACL。若无头 MCP 宿主（Claude Desktop / Cursor）读取 `PurePT.app` 写入的旧凭据时遇到 `errSecInteractionNotAllowed (-25308)`：
+  1. 在交互式 **终端 (Terminal)** 中执行一次 `PurePT.app/Contents/Helpers/purept status`，在系统钥匙串弹窗中点击 **始终允许 (Always Allow)**（或在 **钥匙串访问 → `PurePT Server RPC Password` → 访问控制** 中授权 `purept` / `purept-mcp`）。
+  2. 每次重新自编译或升级 ad-hoc 版本后需重新授权一次。
+
+</details>
+
+<details>
 <summary><b>发布与签名流水线（维护者）</b></summary>
 <br />
 

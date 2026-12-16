@@ -217,8 +217,8 @@ struct PurePTIntentProfileStore: Sendable {
   func makeEntity(from profile: ServerProfile, activeProfileID: UUID) -> ServerProfileEntity {
     ServerProfileEntity(
       id: profile.id,
-      name: profile.name,
-      address: profile.displayAddress,
+      name: SensitiveTextRedactor.redactSensitiveText(profile.name),
+      address: SensitiveTextRedactor.redactSensitiveText(profile.displayAddress),
       isLocal: profile.isLocal,
       isActive: profile.id == activeProfileID
     )
@@ -440,6 +440,7 @@ struct PurePTIntentService: Sendable {
     await onSessionConfigUpdated?(verified, profile.id)
 
     let activeLocale = resolvedLocale
+    let redactedServerName = SensitiveTextRedactor.redactSensitiveText(profile.name)
     let dialogText: String
     if verified.altSpeedEnabled {
       let down = Formatters.speedLimitKBps(verified.altSpeedDown)
@@ -447,31 +448,39 @@ struct PurePTIntentService: Sendable {
       dialogText = L10n.format(
         "Turtle Mode enabled on %@ (↓ %@ · ↑ %@).",
         locale: activeLocale,
-        profile.name,
+        redactedServerName,
         down,
         up
       )
     } else {
-      dialogText = L10n.format("Turtle Mode disabled on %@.", locale: activeLocale, profile.name)
+      dialogText = L10n.format(
+        "Turtle Mode disabled on %@.",
+        locale: activeLocale,
+        redactedServerName
+      )
     }
 
     return TurtleModeIntentOutcome(
       isEnabled: verified.altSpeedEnabled,
       altSpeedDownKBps: verified.altSpeedDown,
       altSpeedUpKBps: verified.altSpeedUp,
-      serverName: profile.name,
+      serverName: redactedServerName,
       dialogText: dialogText
     )
   }
 
   func pauseAllTorrents(
-    skipHitAndRunProtected: Bool = false
+    skipHitAndRunProtected: Bool = true
   ) async throws -> PauseAllIntentOutcome {
     let profile = try await resolveProfile()
     let client = await resolveClient(for: profile)
     let activeLocale = resolvedLocale
+    let redactedServerName = SensitiveTextRedactor.redactSensitiveText(profile.name)
+    let policy = profileStore.loadHitAndRunPolicy()
+    let shouldSpareProtected =
+      policy.isEnabled && (skipHitAndRunProtected || !policy.allowExternalPauseOfProtected)
 
-    guard skipHitAndRunProtected else {
+    guard shouldSpareProtected else {
       try await performRPC(for: profile) {
         try await client.stopTorrents(ids: nil)
       }
@@ -479,17 +488,16 @@ struct PurePTIntentService: Sendable {
       let dialogText = L10n.format(
         "Paused all torrents on %@.",
         locale: activeLocale,
-        profile.name
+        redactedServerName
       )
       return PauseAllIntentOutcome(
         pausedCount: nil,
         skippedProtectedOnly: false,
-        serverName: profile.name,
+        serverName: redactedServerName,
         dialogText: dialogText
       )
     }
 
-    let policy = profileStore.loadHitAndRunPolicy()
     let torrents = try await performRPC(for: profile) {
       try await client.getTorrents()
     }
@@ -507,19 +515,19 @@ struct PurePTIntentService: Sendable {
         dialogText = L10n.format(
           "All active torrents on %@ are H&R protected; nothing was paused.",
           locale: activeLocale,
-          profile.name
+          redactedServerName
         )
       } else {
         dialogText = L10n.format(
           "No active torrents to pause on %@.",
           locale: activeLocale,
-          profile.name
+          redactedServerName
         )
       }
       return PauseAllIntentOutcome(
         pausedCount: 0,
         skippedProtectedOnly: skippedProtectedOnly,
-        serverName: profile.name,
+        serverName: redactedServerName,
         dialogText: dialogText
       )
     }
@@ -533,11 +541,16 @@ struct PurePTIntentService: Sendable {
       nonProtectedIDs.count == 1
       ? "Paused %lld non-H&R torrent on %@."
       : "Paused %lld non-H&R torrents on %@."
-    let dialogText = L10n.format(key, locale: activeLocale, nonProtectedIDs.count, profile.name)
+    let dialogText = L10n.format(
+      key,
+      locale: activeLocale,
+      nonProtectedIDs.count,
+      redactedServerName
+    )
     return PauseAllIntentOutcome(
       pausedCount: nonProtectedIDs.count,
       skippedProtectedOnly: false,
-      serverName: profile.name,
+      serverName: redactedServerName,
       dialogText: dialogText
     )
   }
@@ -572,12 +585,13 @@ struct PurePTIntentService: Sendable {
     }
     await onTorrentsChanged?(profile.id)
 
+    let redactedServerName = SensitiveTextRedactor.redactSensitiveText(profile.name)
     let dialogText = L10n.format(
       "Resumed all torrents on %@.",
       locale: resolvedLocale,
-      profile.name
+      redactedServerName
     )
-    return ResumeAllIntentOutcome(serverName: profile.name, dialogText: dialogText)
+    return ResumeAllIntentOutcome(serverName: redactedServerName, dialogText: dialogText)
   }
 
   func getTransferStatus(
@@ -618,10 +632,11 @@ struct PurePTIntentService: Sendable {
       ? L10n.string("Turtle Mode On", locale: activeLocale)
       : L10n.string("Turtle Mode Off", locale: activeLocale)
 
+    let redactedServerName = SensitiveTextRedactor.redactSensitiveText(profile.name)
     let summary = L10n.format(
       "%@: ↑ %@, ↓ %@ · %lld active, %lld paused · %@ · %@",
       locale: activeLocale,
-      profile.name,
+      redactedServerName,
       upSpeed,
       downSpeed,
       activeCount,
@@ -632,7 +647,7 @@ struct PurePTIntentService: Sendable {
 
     let entity = TransferStatusEntity(
       id: TransferStatusEntity.identifier(for: profile.id),
-      serverName: profile.name,
+      serverName: redactedServerName,
       uploadSpeed: upSpeed,
       downloadSpeed: downSpeed,
       uploadSpeedBytesPerSecond: upBytes,
@@ -688,11 +703,13 @@ struct PurePTIntentService: Sendable {
     let selected = try profileStore.selectProfile(id: id, fallbackName: fallbackName)
     await onProfileSelected?(selected.id)
     let entity = profileStore.makeEntity(from: selected, activeProfileID: selected.id)
+    let redactedName = SensitiveTextRedactor.redactSensitiveText(selected.name)
+    let redactedAddress = SensitiveTextRedactor.redactSensitiveText(selected.displayAddress)
     let dialogText = L10n.format(
       "Switched PurePT server to %@ (%@).",
       locale: resolvedLocale,
-      selected.name,
-      selected.displayAddress
+      redactedName,
+      redactedAddress
     )
     return SwitchProfileIntentOutcome(entity: entity, dialogText: dialogText)
   }
@@ -701,11 +718,13 @@ struct PurePTIntentService: Sendable {
     let selected = try profileStore.selectProfile(named: name)
     await onProfileSelected?(selected.id)
     let entity = profileStore.makeEntity(from: selected, activeProfileID: selected.id)
+    let redactedName = SensitiveTextRedactor.redactSensitiveText(selected.name)
+    let redactedAddress = SensitiveTextRedactor.redactSensitiveText(selected.displayAddress)
     let dialogText = L10n.format(
       "Switched PurePT server to %@ (%@).",
       locale: resolvedLocale,
-      selected.name,
-      selected.displayAddress
+      redactedName,
+      redactedAddress
     )
     return SwitchProfileIntentOutcome(entity: entity, dialogText: dialogText)
   }

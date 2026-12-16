@@ -4302,6 +4302,29 @@
         }
       }
     },
+    "Allow external automation to pause H&R-protected torrents" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow external automation to pause H&R-protected torrents"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir que la automatización externa pause torrents protegidos por H&R"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许外部自动化暂停 H&R 保护中的种子"
+          }
+        }
+      }
+    },
     "Allow Notifications" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37602,6 +37625,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "欢迎使用 PurePT"
+          }
+        }
+      }
+    },
+    "When off, MCP, CLI, and Shortcuts automation always spare H&R-protected torrents even if requested to pause all." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When off, MCP, CLI, and Shortcuts automation always spare H&R-protected torrents even if requested to pause all."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cuando está desactivado, la automatización de MCP, CLI y Atajos siempre omite los torrents protegidos por H&R incluso si se solicita pausar todo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭时，即使请求暂停全部，MCP、CLI 与快捷指令自动化也始终保留 H&R 保护中的种子。"
           }
         }
       }

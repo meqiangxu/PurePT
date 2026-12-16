@@ -17,3 +17,7 @@ Thin Raycast companion extension for PurePT that delegates all daemon queries an
 ```
 
 To run inside Raycast locally, install `@raycast/api` with `npm install` in `Extensions/Raycast` and import the directory using Raycast's **Import Extension** command.
+
+## Keychain Access
+
+On Provisioned Developer ID builds, `PurePT.app` and `purept` share credentials seamlessly via a shared Keychain Access Group (`<TEAM_ID>.com.purept.shared`). On ad-hoc or self-built apps, if Raycast commands report `errSecInteractionNotAllowed (-25308)` reading Keychain items created by `PurePT.app`, run `PurePT.app/Contents/Helpers/purept status` once in Terminal and click **Always Allow** (or add `purept` in Keychain Access → `PurePT Server RPC Password` → Access Control).

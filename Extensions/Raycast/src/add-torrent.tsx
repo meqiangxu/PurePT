@@ -15,6 +15,7 @@ import {
   runPurePTCLI,
 } from "./purept-cli.js";
 import { buildAddTorrentURL } from "./purept-url.js";
+import { redactSensitiveText } from "./redactor.js";
 
 export default function AddTorrentCommand() {
   const prefs = getPreferenceValues<PurePTPreferences>();
@@ -52,7 +53,7 @@ export default function AddTorrentCommand() {
       await showToast({
         style: Toast.Style.Failure,
         title: "Could not add torrent",
-        message: err instanceof Error ? err.message : String(err),
+        message: redactSensitiveText(err instanceof Error ? err.message : String(err)),
       });
     }
   }
@@ -70,7 +71,7 @@ export default function AddTorrentCommand() {
       await showToast({
         style: Toast.Style.Failure,
         title: "Invalid deep-link parameters",
-        message: err instanceof Error ? err.message : String(err),
+        message: redactSensitiveText(err instanceof Error ? err.message : String(err)),
       });
     }
   }

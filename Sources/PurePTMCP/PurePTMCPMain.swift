@@ -20,6 +20,9 @@ struct PurePTMCPMain {
 
         Runs PurePT's privacy-safe local MCP server over newline-delimited JSON-RPC 2.0 stdio.
         Reads server profiles from PurePT's shared UserDefaults and Keychain.
+        Set \(KeychainCredentialStore.accessGroupEnvKey) or sign with a shared Keychain Access
+        Group (<TEAM_ID>.\(KeychainCredentialStore.sharedAccessGroupSuffix)) to avoid macOS ACL
+        prompts. For ad-hoc builds, run `purept status` once in Terminal and click Always Allow.
         """
       )
       return

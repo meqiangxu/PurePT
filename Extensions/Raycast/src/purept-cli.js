@@ -70,7 +70,7 @@ function redactParsedJSON(value) {
   if (value !== null && typeof value === "object") {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = redactParsedJSON(v);
+      out[redactSensitiveText(k)] = redactParsedJSON(v);
     }
     return out;
   }
