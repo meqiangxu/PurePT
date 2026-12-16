@@ -20,7 +20,7 @@ public struct PurePTMCPServer: Sendable {
   /// Advertised MCP server name.
   public static let serverName = "purept-mcp"
   /// Advertised MCP server version.
-  public static let serverVersion = "2.0.0"
+  public static let serverVersion = PurePTBuildInfo.version
   /// Supported MCP protocol versions ordered by preference.
   public static let supportedProtocolVersions = ["2025-03-26", "2024-11-05"]
 

@@ -59,7 +59,9 @@ collect_swift_files() {
   if [[ -d "${PROJECT_DIR}/Extensions/Widget" ]]; then
     while IFS= read -r file; do
       files+=("${file}")
-    done < <(find "${PROJECT_DIR}/Extensions/Widget" -name '*.swift' | sort)
+    done < <(
+      find "${PROJECT_DIR}/Extensions/Widget" -name '*.swift' -type f | sort
+    )
   fi
   printf '%s\n' "${files[@]}"
 }

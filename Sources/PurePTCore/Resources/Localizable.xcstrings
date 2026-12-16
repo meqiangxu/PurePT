@@ -1381,6 +1381,29 @@
         }
       }
     },
+    "%lld active · %lld seeding" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld active · %lld seeding"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld activos · %lld sembrando"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 活跃 · %lld 做种中"
+          }
+        }
+      }
+    },
     "%lld active transferring" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2094,6 +2117,29 @@
         }
       }
     },
+    "%lld seed · %lld total" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld seed · %lld total"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld sembrando · %lld en total"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 做种 · 共 %lld"
+          }
+        }
+      }
+    },
     "%lld seeders" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2320,6 +2366,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "共有 %lld 个同源种子共享此数据。仅当移除所有同源种子时才会释放磁盘空间。"
+          }
+        }
+      }
+    },
+    "%lld torrent errors" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld torrent errors"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld errores de torrent"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个种子错误"
           }
         }
       }
@@ -12559,6 +12628,29 @@
         }
       }
     },
+    "Download speed %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Download speed %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Velocidad de bajada %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载速度 %@"
+          }
+        }
+      }
+    },
     "Download speed limit cannot be negative." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16101,6 +16193,29 @@
         }
       }
     },
+    "H&R Countdowns (%lld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H&R Countdowns (%lld)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cuentas regresivas H&R (%lld)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H&R 倒计时（%lld）"
+          }
+        }
+      }
+    },
     "H&R Cleared" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18903,6 +19018,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "监听端口 (peer-port)"
+          }
+        }
+      }
+    },
+    "Live speeds, PT Safe Mode status, error counts, and H&R countdowns." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Live speeds, PT Safe Mode status, error counts, and H&R countdowns."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Velocidades en vivo, estado de Modo PT Seguro, conteo de errores y cuentas regresivas H&R."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "实时传输速度、PT 合规保护状态、错误数量与 H&R 倒计时。"
           }
         }
       }
@@ -22449,6 +22587,29 @@
         }
       }
     },
+    "Open PurePT to reconnect" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open PurePT to reconnect"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre PurePT para reconectar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 PurePT 以重新连接"
+          }
+        }
+      }
+    },
     "Open PurePT" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23066,6 +23227,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "PT 合规与保存目录"
+          }
+        }
+      }
+    },
+    "PT Unsafe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PT Unsafe"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PT Inseguro"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PT 不安全"
           }
         }
       }
@@ -25642,6 +25826,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "PurePT 离线"
+          }
+        }
+      }
+    },
+    "PurePT Status" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PurePT Status"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estado de PurePT"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PurePT 状态"
           }
         }
       }
@@ -36314,6 +36521,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上传限制不能为负数。"
+          }
+        }
+      }
+    },
+    "Upload speed %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Upload speed %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Velocidad de subida %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上传速度 %@"
           }
         }
       }

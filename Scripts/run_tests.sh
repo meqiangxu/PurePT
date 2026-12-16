@@ -388,6 +388,7 @@ SWIFT
     -o "${VERIFY_DIR}/libPurePTWidget.dylib"
 
   if [[ "${mode}" != "integration-only" ]]; then
+    verify_widget_extension_entrypoint "${VERIFY_DIR}" "${sdk_path}"
     echo "==> Verifying purept CLI & purept-mcp compilation (swiftc)..."
     local helper_entry helper_bin helper_mod helper_src_dir
     for helper_entry in \
@@ -446,6 +447,36 @@ SWIFT
       1
     "${VERIFY_DIR}/PurePTIntegrationTestRunner"
   fi
+}
+
+verify_widget_extension_entrypoint() {
+  local module_dir="$1"
+  local sdk_path="${2:-}"
+  if [[ -z "${sdk_path}" ]]; then
+    sdk_path="$(resolve_compatible_sdk)"
+  fi
+
+  local host_arch
+  host_arch="$(resolve_host_arch)"
+  local entry_swift
+  entry_swift="${PROJECT_DIR}/Extensions/Widget/"
+  entry_swift+="PurePTWidgetExtensionMain.swift"
+
+  local -a include_flags=(-I "${module_dir}")
+  if [[ -d "${module_dir}/Modules" ]]; then
+    include_flags+=(-I "${module_dir}/Modules")
+  fi
+
+  echo "==> Typechecking PurePTWidgetExtensionMain.swift..."
+  swiftc \
+    -typecheck \
+    -target "${host_arch}-apple-macosx14.0" \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -application-extension \
+    -parse-as-library \
+    ${include_flags[@]+"${include_flags[@]}"} \
+    "${entry_swift}"
 }
 
 is_swiftpm_toolchain_failure() {
@@ -534,6 +565,13 @@ main() {
     swift test ${swift_test_args[@]+"${swift_test_args[@]}"} \
       2>&1 | tee "${log_file}"
   ); then
+    if [[ "${mode}" != "integration-only" ]]; then
+      local spm_bin_dir
+      local active_sdk=""
+      spm_bin_dir="$(cd "${PROJECT_DIR}" && swift build --show-bin-path)"
+      active_sdk="$(xcrun --show-sdk-path 2>/dev/null || true)"
+      verify_widget_extension_entrypoint "${spm_bin_dir}" "${active_sdk}"
+    fi
     return 0
   fi
 

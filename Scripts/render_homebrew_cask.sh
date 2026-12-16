@@ -129,6 +129,7 @@ render_cask_content() {
   local url_val="${dl_prefix}/v#{version}/PurePT-#{version}.dmg"
   local desc_val="Native macOS Private Tracker client"
   desc_val="${desc_val} for Transmission and qBittorrent"
+  local group_path="~/Library/Group Containers/*group.com.purept.shared"
   local state_path="~/Library/Saved Application State"
   state_path="${state_path}/com.purept.app.savedState"
 
@@ -153,10 +154,13 @@ cask "purept" do
   depends_on formula: "transmission-cli"
 
   app "PurePT.app"
+  binary "#{appdir}/PurePT.app/Contents/Helpers/purept"
+  binary "#{appdir}/PurePT.app/Contents/Helpers/purept-mcp"
 
   zap trash: [
     "~/Library/Application Support/PurePT",
     "~/Library/Caches/com.purept.app",
+    "${group_path}",
     "~/Library/HTTPStorages/com.purept.app",
     "~/Library/Preferences/com.purept.app.plist",
     "${state_path}",

@@ -14,9 +14,9 @@ readonly RENDER_SCRIPT="${SCRIPT_DIR}/render_homebrew_cask.sh"
 readonly SYNC_SCRIPT="${SCRIPT_DIR}/sync_homebrew_tap.sh"
 readonly CANONICAL_CASK="${PROJECT_DIR}/Casks/purept.rb"
 
-readonly V130_SHA_A="16362a3ca8982c6460f511be082fd949"
-readonly V130_SHA_B="2f45669fdcfac97abb897006fc703d32"
-readonly V130_SHA="${V130_SHA_A}${V130_SHA_B}"
+readonly V200_SHA_A="6be5b7a2facd8897bcb098c42b441e52"
+readonly V200_SHA_B="bd0967db31af29229909cba35789635d"
+readonly V200_SHA="${V200_SHA_A}${V200_SHA_B}"
 
 readonly TEST_SHA1_A="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 readonly TEST_SHA1_B="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -82,30 +82,39 @@ test_canonical_cask() {
     "arm64 arch dependency"
   assert_contains "${CANONICAL_CASK}" 'depends_on formula: "transmission-cli"' \
     "transmission-cli dependency"
+  assert_contains "${CANONICAL_CASK}" \
+    'binary "#{appdir}/PurePT.app/Contents/Helpers/purept"' \
+    "purept CLI binary stanza"
+  assert_contains "${CANONICAL_CASK}" \
+    'binary "#{appdir}/PurePT.app/Contents/Helpers/purept-mcp"' \
+    "purept-mcp binary stanza"
   assert_contains "${CANONICAL_CASK}" "livecheck do" "livecheck block"
   assert_contains "${CANONICAL_CASK}" "zap trash:" "zap stanza"
   assert_contains "${CANONICAL_CASK}" \
+    '"~/Library/Group Containers/*group.com.purept.shared",' \
+    "Group Containers zap path"
+  assert_contains "${CANONICAL_CASK}" \
     '"~/Library/HTTPStorages/com.purept.app",' "HTTPStorages zap path"
-  assert_contains "${CANONICAL_CASK}" "${V130_SHA}" "v1.3.0 sha256"
+  assert_contains "${CANONICAL_CASK}" "${V200_SHA}" "v2.0.0 sha256"
 }
 
 test_render_cask() {
   echo "==> Testing render_homebrew_cask.sh..."
   local sums_file="${TEST_TMP_DIR}/SHA256SUMS.txt"
-  local rendered="${TEST_TMP_DIR}/rendered-v1.3.0.rb"
+  local rendered="${TEST_TMP_DIR}/rendered-v2.0.0.rb"
 
   cat <<EOF >"${sums_file}"
-${V130_SHA}  PurePT-1.3.0.dmg
-${TEST_SHA1}  PurePT-1.3.0-macOS.zip
+${V200_SHA}  PurePT-2.0.0.dmg
+${TEST_SHA1}  PurePT-2.0.0-macOS.zip
 EOF
 
   "${RENDER_SCRIPT}" \
-    --version "1.3.0" \
+    --version "2.0.0" \
     --checksums "${sums_file}" \
     --output "${rendered}"
 
   if ! diff -u "${CANONICAL_CASK}" "${rendered}"; then
-    err "FAIL: rendered v1.3.0 Cask diverges from Casks/purept.rb"
+    err "FAIL: rendered v2.0.0 Cask diverges from Casks/purept.rb"
     return 1
   fi
 

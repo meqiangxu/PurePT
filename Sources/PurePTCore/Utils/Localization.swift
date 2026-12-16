@@ -681,10 +681,15 @@ public enum L10n: Sendable {
     }
   }
 
-  /// True when running inside a packaged `.app` bundle with non-English localizations.
+  /// True when running inside a localized `.app` or `.appex` bundle.
   public static let isRunningInLocalizedAppBundle: Bool =
-    Bundle.main.bundleURL.pathExtension == "app"
-    && supportedLocales.contains { $0 != "en" && Bundle.main.localizations.contains($0) }
+    isLocalizedBundle(url: Bundle.main.bundleURL, localizations: Bundle.main.localizations)
+
+  /// True when `url` is a localized `.app` or `.appex` bundle with non-English localizations.
+  public static func isLocalizedBundle(url: URL, localizations: [String]) -> Bool {
+    ["app", "appex"].contains(url.pathExtension.lowercased())
+      && supportedLocales.contains { $0 != "en" && localizations.contains($0) }
+  }
 
   /// Preferred localizations cached from `Bundle.main`.
   public static let cachedPreferredLocalizations: [String] = Bundle.main.preferredLocalizations

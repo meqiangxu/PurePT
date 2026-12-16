@@ -12,9 +12,10 @@ import { useState } from "react";
 import {
   PurePTPreferences,
   RedactedAddTorrentResult,
+  formatAddTorrentHUD,
   runPurePTCLI,
 } from "./purept-cli.js";
-import { buildAddTorrentURL } from "./purept-url.js";
+import { buildAddTorrentURL, isDeepLinkableTarget } from "./purept-url.js";
 import { redactSensitiveText } from "./redactor.js";
 
 export default function AddTorrentCommand() {
@@ -27,7 +28,10 @@ export default function AddTorrentCommand() {
   async function handleSubmit() {
     const trimmed = source.trim();
     if (!trimmed) {
-      await showToast({ style: Toast.Style.Failure, title: "Torrent source is required" });
+      await showToast({
+        style: Toast.Style.Failure,
+        title: "Torrent source is required",
+      });
       return;
     }
 
@@ -42,26 +46,49 @@ export default function AddTorrentCommand() {
       args.push("--paused");
     }
 
-    await showToast({ style: Toast.Style.Animated, title: "Adding torrent..." });
+    await showToast({
+      style: Toast.Style.Animated,
+      title: "Adding torrent...",
+    });
     try {
       const result = await runPurePTCLI<RedactedAddTorrentResult>("add", args, {
         cliPath: prefs.cliPath,
         server: prefs.defaultServer,
       });
-      await showHUD(`Added '${result.torrentName}' to ${result.serverName}`);
+      await showHUD(formatAddTorrentHUD(result));
     } catch (err) {
       await showToast({
         style: Toast.Style.Failure,
         title: "Could not add torrent",
-        message: redactSensitiveText(err instanceof Error ? err.message : String(err)),
+        message: redactSensitiveText(
+          err instanceof Error ? err.message : String(err),
+        ),
       });
     }
   }
 
   async function openInPurePT() {
+    const trimmed = source.trim();
+    if (!trimmed) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: "Torrent source is required",
+      });
+      return;
+    }
+    if (!isDeepLinkableTarget(trimmed)) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: "Local .torrent files must be added via purept CLI",
+        message:
+          "Only magnet:?, http://, and https:// sources can open via purept://add.",
+      });
+      return;
+    }
+
     try {
       const deepLink = buildAddTorrentURL({
-        url: source,
+        url: trimmed,
         dir: downloadDir || undefined,
         labels: labels || undefined,
         paused,
@@ -71,18 +98,30 @@ export default function AddTorrentCommand() {
       await showToast({
         style: Toast.Style.Failure,
         title: "Invalid deep-link parameters",
-        message: redactSensitiveText(err instanceof Error ? err.message : String(err)),
+        message: redactSensitiveText(
+          err instanceof Error ? err.message : String(err),
+        ),
       });
     }
   }
+
+  const canOpenDeepLink = !source.trim() || isDeepLinkableTarget(source);
 
   return (
     <Form
       navigationTitle="Add Torrent to PurePT"
       actions={
         <ActionPanel>
-          <Action.SubmitForm title="Add via purept CLI" onSubmit={() => void handleSubmit()} />
-          <Action title="Open in PurePT App" onAction={() => void openInPurePT()} />
+          <Action.SubmitForm
+            title="Add via purept CLI"
+            onSubmit={() => void handleSubmit()}
+          />
+          {canOpenDeepLink ? (
+            <Action
+              title="Open in PurePT App"
+              onAction={() => void openInPurePT()}
+            />
+          ) : null}
         </ActionPanel>
       }
     >
@@ -107,7 +146,12 @@ export default function AddTorrentCommand() {
         value={labels}
         onChange={setLabels}
       />
-      <Form.Checkbox id="paused" label="Add Paused" value={paused} onChange={setPaused} />
+      <Form.Checkbox
+        id="paused"
+        label="Add Paused"
+        value={paused}
+        onChange={setPaused}
+      />
     </Form>
   );
 }

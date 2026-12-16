@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import Security
 
 /// Shared `UserDefaults` persistence keys accessed across GUI, headless Intents, and extensions.
 public enum AppPersistenceKeys: Sendable {
@@ -124,12 +125,80 @@ public struct PurePTStore: Sendable {
   public static let sharedAppGroupIdentifier = "group.com.purept.shared"
   /// Environment variable overriding the `UserDefaults` suite name for CLI/MCP runs.
   public static let defaultsSuiteEnvKey = "PUREPT_DEFAULTS_SUITE"
+  /// Environment variable overriding the App Group identifier used for WidgetKit snapshots.
+  public static let appGroupEnvKey = "PUREPT_APP_GROUP"
+  /// Info.plist key advertising a resolved App Group identifier for WidgetKit snapshot sharing.
+  public static let infoPlistAppGroupKey = "PurePTAppGroupIdentifier"
 
   private static let logger = Logger(subsystem: "PurePT", category: "Store")
   private static let persistenceLock = NSRecursiveLock()
 
   private let defaultsBox: UserDefaultsBox
   private let credentialStore: any CredentialStoring
+
+  /// Resolves the active App Group identifier from environment, entitlements, or Info.plist.
+  public static func resolveAppGroupIdentifier(
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    infoDictionary: [String: Any]? = nil,
+    entitledGroups: [String]? = nil
+  ) -> String {
+    if let rawEnv = environment[appGroupEnvKey] {
+      let envGroup = rawEnv.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !envGroup.isEmpty && !envGroup.contains("$(") {
+        return envGroup
+      }
+    }
+
+    let groups = entitledGroups ?? currentProcessEntitledApplicationGroups()
+    for rawGroup in groups {
+      let group = rawGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !group.isEmpty, !group.contains("$(") else { continue }
+      if group == sharedAppGroupIdentifier || group.hasSuffix(".\(sharedAppGroupIdentifier)") {
+        return group
+      }
+    }
+
+    let resolvedInfo = infoDictionary ?? Bundle.main.infoDictionary
+    if let rawPlistGroup = resolvedInfo?[infoPlistAppGroupKey] as? String {
+      let plistGroup = rawPlistGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !plistGroup.isEmpty && !plistGroup.contains("$(") {
+        return plistGroup
+      }
+    }
+
+    return sharedAppGroupIdentifier
+  }
+
+  private static func currentProcessEntitledApplicationGroups() -> [String] {
+    #if os(macOS)
+      var code: SecCode?
+      guard SecCodeCopySelf(SecCSFlags(), &code) == errSecSuccess, let code else {
+        return []
+      }
+      var staticCode: SecStaticCode?
+      guard SecCodeCopyStaticCode(code, SecCSFlags(), &staticCode) == errSecSuccess,
+        let staticCode
+      else {
+        return []
+      }
+      var signingInfo: CFDictionary?
+      guard
+        SecCodeCopySigningInformation(
+          staticCode,
+          SecCSFlags(rawValue: kSecCSSigningInformation),
+          &signingInfo
+        ) == errSecSuccess,
+        let info = signingInfo as? [String: Any],
+        let entitlements = info[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
+        let groups = entitlements["com.apple.security.application-groups"] as? [String]
+      else {
+        return []
+      }
+      return groups
+    #else
+      return []
+    #endif
+  }
 
   /// Creates a store backed by the shared PurePT app `UserDefaults` suite and Keychain.
   public static func makeSharedAppStore(

@@ -21,10 +21,134 @@
     }
   }
 
+  /// Derived localized strings, accessibility labels, and deep link for a widget snapshot.
+  public struct PurePTWidgetPresentation: Equatable, Sendable {
+    /// True when the daemon is offline or unreachable.
+    public let isOffline: Bool
+    /// Deep-link target opened when clicking the widget (`purept://errors` or `purept://open`).
+    public let deepLinkURL: URL?
+    /// Accessibility label for the security or offline status badge.
+    public let statusBadgeLabel: String
+    /// Accessibility label for the Turtle Mode badge when connected and active.
+    public let turtleBadgeLabel: String?
+    /// Localized offline title shown when disconnected.
+    public let offlineTitleText: String
+    /// Localized offline detail or redacted connection error shown when disconnected.
+    public let offlineDetailText: String
+    /// Formatted upload speed string.
+    public let uploadSpeedText: String
+    /// Formatted download speed string.
+    public let downloadSpeedText: String
+    /// Accessibility label for the upload speed readout.
+    public let uploadAccessibilityLabel: String
+    /// Accessibility label for the download speed readout.
+    public let downloadAccessibilityLabel: String
+    /// Accessibility label for the error count pill when errors exist.
+    public let errorPillAccessibilityLabel: String?
+    /// Localized summary string for the small widget footer.
+    public let smallSummaryText: String
+    /// Localized summary string for the medium widget footer.
+    public let mediumSummaryText: String
+    /// Localized summary string for the large widget header stats.
+    public let largeSummaryText: String
+    /// Localized section header for H&R countdowns.
+    public let timerHeaderText: String
+    /// Localized empty state text when no H&R timers are active.
+    public let emptyTimersText: String
+
+    /// Computes localized presentation strings and accessibility labels for `snapshot`.
+    public init(snapshot: WidgetStatusSnapshot) {
+      let offline = !snapshot.isConnected
+      self.isOffline = offline
+      if !offline && snapshot.errorTorrentCount > 0 {
+        self.deepLinkURL = URL(string: "purept://errors")
+      } else {
+        self.deepLinkURL = URL(string: "purept://open")
+      }
+
+      if offline {
+        self.statusBadgeLabel = L10n.string("Disconnected")
+        self.turtleBadgeLabel = nil
+      } else {
+        self.turtleBadgeLabel =
+          snapshot.isTurtleModeEnabled ? L10n.string("Turtle Mode Active") : nil
+        if snapshot.isPTSafe {
+          self.statusBadgeLabel = L10n.string("PT Safe")
+        } else if !snapshot.unsafeProtocols.isEmpty {
+          self.statusBadgeLabel = L10n.format(
+            "Unsafe: %@",
+            snapshot.unsafeProtocols.joined(separator: ", ")
+          )
+        } else {
+          self.statusBadgeLabel = L10n.string("PT Unsafe")
+        }
+      }
+
+      self.offlineTitleText = L10n.string("Offline")
+      if let errorSummary = snapshot.redactedErrorSummary, !errorSummary.isEmpty {
+        self.offlineDetailText = errorSummary
+      } else {
+        self.offlineDetailText = L10n.string("Open PurePT to reconnect")
+      }
+
+      let upSpeed = Formatters.speed(snapshot.uploadSpeedBytesPerSecond)
+      let downSpeed = Formatters.speed(snapshot.downloadSpeedBytesPerSecond)
+      self.uploadSpeedText = upSpeed
+      self.downloadSpeedText = downSpeed
+      self.uploadAccessibilityLabel = L10n.format("Upload speed %@", upSpeed)
+      self.downloadAccessibilityLabel = L10n.format("Download speed %@", downSpeed)
+
+      if !offline && snapshot.errorTorrentCount > 0 {
+        self.errorPillAccessibilityLabel = L10n.format(
+          "%lld torrent errors",
+          Int64(snapshot.errorTorrentCount)
+        )
+      } else {
+        self.errorPillAccessibilityLabel = nil
+      }
+
+      self.smallSummaryText = L10n.format(
+        "%lld seeding",
+        Int64(snapshot.seedingTorrentCount)
+      )
+      self.mediumSummaryText = L10n.format(
+        "%lld seed · %lld total",
+        Int64(snapshot.seedingTorrentCount),
+        Int64(snapshot.totalTorrentCount)
+      )
+      self.largeSummaryText = L10n.format(
+        "%lld active · %lld seeding",
+        Int64(snapshot.activeTorrentCount),
+        Int64(snapshot.seedingTorrentCount)
+      )
+      self.timerHeaderText = L10n.format(
+        "H&R Countdowns (%lld)",
+        Int64(snapshot.protectedHitAndRunCount)
+      )
+      self.emptyTimersText = L10n.string("No active H&R timers")
+    }
+  }
+
   /// WidgetKit timeline provider reading redacted snapshots from `WidgetSnapshotStore`.
   public struct PurePTStatusTimelineProvider: TimelineProvider {
+    /// Default timeline refresh interval in seconds (`5` minutes).
+    public static let defaultRefreshIntervalSeconds: TimeInterval = 300
+    /// Minimum permitted timeline refresh interval in seconds (`1` minute).
+    public static let minimumRefreshIntervalSeconds: TimeInterval = 60
+    /// Maximum permitted timeline refresh interval in seconds (`24` hours).
+    public static let maximumRefreshIntervalSeconds: TimeInterval = 86_400
+
     private let snapshotStore: WidgetSnapshotStore
-    private let refreshIntervalSeconds: TimeInterval
+    /// Sanitized timeline refresh interval in seconds.
+    public let refreshIntervalSeconds: TimeInterval
+
+    /// Clamps `interval` to a finite refresh range (`60s...86400s`), falling back to `300s`.
+    public static func sanitizedRefreshInterval(_ interval: TimeInterval) -> TimeInterval {
+      guard interval.isFinite else {
+        return defaultRefreshIntervalSeconds
+      }
+      return min(max(interval, minimumRefreshIntervalSeconds), maximumRefreshIntervalSeconds)
+    }
 
     /// Creates a timeline provider backed by `snapshotStore`.
     public init(
@@ -32,12 +156,38 @@
       refreshIntervalSeconds: TimeInterval = 300
     ) {
       self.snapshotStore = snapshotStore
-      self.refreshIntervalSeconds = max(60, refreshIntervalSeconds)
+      self.refreshIntervalSeconds = Self.sanitizedRefreshInterval(refreshIntervalSeconds)
+    }
+
+    /// Returns a safe placeholder entry at `date` without reading disk.
+    public func makePlaceholderEntry(at date: Date = Date()) -> PurePTWidgetEntry {
+      PurePTWidgetEntry(date: date, snapshot: .placeholder, isPlaceholder: true)
+    }
+
+    /// Loads the persisted snapshot from `snapshotStore`, falling back to `.placeholder`.
+    public func makeEntry(at date: Date = Date()) -> PurePTWidgetEntry {
+      let loaded = snapshotStore.load()
+      return PurePTWidgetEntry(
+        date: date,
+        snapshot: loaded ?? .placeholder,
+        isPlaceholder: loaded == nil
+      )
+    }
+
+    /// Computes the next timeline reload date relative to `date`.
+    public func nextRefreshDate(from date: Date = Date()) -> Date {
+      date.addingTimeInterval(refreshIntervalSeconds)
+    }
+
+    /// Builds a single-entry timeline scheduled to reload after `refreshIntervalSeconds`.
+    public func makeTimeline(at date: Date = Date()) -> Timeline<PurePTWidgetEntry> {
+      let entry = makeEntry(at: date)
+      return Timeline(entries: [entry], policy: .after(nextRefreshDate(from: date)))
     }
 
     /// Returns a safe placeholder entry for WidgetKit previews.
     public func placeholder(in context: Context) -> PurePTWidgetEntry {
-      PurePTWidgetEntry(date: Date(), snapshot: .placeholder, isPlaceholder: true)
+      makePlaceholderEntry()
     }
 
     /// Loads the current snapshot synchronously for gallery previews.
@@ -45,29 +195,15 @@
       in context: Context,
       completion: @escaping @Sendable (PurePTWidgetEntry) -> Void
     ) {
-      let loaded = snapshotStore.load()
-      let entry = PurePTWidgetEntry(
-        date: Date(),
-        snapshot: loaded ?? .placeholder,
-        isPlaceholder: loaded == nil
-      )
-      completion(entry)
+      completion(makeEntry())
     }
 
-    /// Produces a 5-minute refresh timeline from the persisted snapshot.
+    /// Produces a refresh timeline from the persisted snapshot.
     public func getTimeline(
       in context: Context,
       completion: @escaping @Sendable (Timeline<PurePTWidgetEntry>) -> Void
     ) {
-      let now = Date()
-      let loaded = snapshotStore.load()
-      let entry = PurePTWidgetEntry(
-        date: now,
-        snapshot: loaded ?? .placeholder,
-        isPlaceholder: loaded == nil
-      )
-      let nextRefresh = now.addingTimeInterval(refreshIntervalSeconds)
-      completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+      completion(makeTimeline())
     }
   }
 
@@ -83,74 +219,97 @@
       self.entry = entry
     }
 
-    private var deepLinkURL: URL? {
-      if entry.snapshot.errorTorrentCount > 0 {
-        return URL(string: "purept://errors")
-      }
-      return URL(string: "purept://open")
+    /// Localized presentation model derived from `entry.snapshot`.
+    public var presentation: PurePTWidgetPresentation {
+      PurePTWidgetPresentation(snapshot: entry.snapshot)
     }
 
     /// Widget body adapted for small, medium, and large sizes.
     public var body: some View {
+      let ui = presentation
       Group {
         switch family {
         case .systemSmall:
-          smallBody
+          smallBody(ui)
         case .systemMedium:
-          mediumBody
+          mediumBody(ui)
         default:
-          largeBody
+          largeBody(ui)
         }
       }
-      .padding(12)
-      .widgetURL(deepLinkURL)
+      .widgetURL(ui.deepLinkURL)
       .containerBackground(.fill.tertiary, for: .widget)
     }
 
-    private var headerRow: some View {
+    private func headerRow(_ ui: PurePTWidgetPresentation) -> some View {
       HStack(spacing: 6) {
         Text(entry.snapshot.serverName)
           .font(.caption.weight(.semibold))
           .lineLimit(1)
         Spacer(minLength: 4)
-        statusBadgeRow
+        statusBadgeRow(ui)
       }
     }
 
-    private var statusBadgeRow: some View {
+    private func statusBadgeRow(_ ui: PurePTWidgetPresentation) -> some View {
       HStack(spacing: 4) {
-        if entry.snapshot.isTurtleModeEnabled {
-          Image(systemName: "tortoise.fill")
+        if ui.isOffline {
+          Image(systemName: "wifi.slash")
             .font(.caption2)
-            .foregroundStyle(.orange)
-        }
-        Image(systemName: entry.snapshot.isPTSafe ? "lock.shield.fill" : "exclamationmark.shield")
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(ui.statusBadgeLabel)
+        } else {
+          if let turtleLabel = ui.turtleBadgeLabel {
+            Image(systemName: "tortoise.fill")
+              .font(.caption2)
+              .foregroundStyle(.orange)
+              .accessibilityLabel(turtleLabel)
+          }
+          Image(
+            systemName: entry.snapshot.isPTSafe ? "lock.shield.fill" : "exclamationmark.shield"
+          )
           .font(.caption2)
           .foregroundStyle(entry.snapshot.isPTSafe ? .green : .red)
+          .accessibilityLabel(ui.statusBadgeLabel)
+        }
       }
     }
 
-    private var speedBlock: some View {
+    private func disconnectedBody(
+      _ ui: PurePTWidgetPresentation,
+      lineLimit: Int
+    ) -> some View {
+      VStack(alignment: .leading, spacing: 8) {
+        headerRow(ui)
+        Label(ui.offlineTitleText, systemImage: "wifi.slash")
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+        Text(ui.offlineDetailText)
+          .font(.caption2)
+          .foregroundStyle(.tertiary)
+          .lineLimit(lineLimit)
+        Spacer(minLength: 0)
+      }
+    }
+
+    private func speedBlock(_ ui: PurePTWidgetPresentation) -> some View {
       VStack(alignment: .leading, spacing: 3) {
-        Label(
-          Formatters.speed(entry.snapshot.uploadSpeedBytesPerSecond),
-          systemImage: "arrow.up.circle.fill"
-        )
-        .font(.subheadline.monospacedDigit().weight(.semibold))
-        .foregroundStyle(.green)
-        .lineLimit(1)
+        Label(ui.uploadSpeedText, systemImage: "arrow.up.circle.fill")
+          .font(.subheadline.monospacedDigit().weight(.semibold))
+          .foregroundStyle(.green)
+          .lineLimit(1)
+          .accessibilityLabel(ui.uploadAccessibilityLabel)
 
-        Label(
-          Formatters.speed(entry.snapshot.downloadSpeedBytesPerSecond),
-          systemImage: "arrow.down.circle.fill"
-        )
-        .font(.subheadline.monospacedDigit().weight(.semibold))
-        .foregroundStyle(.blue)
-        .lineLimit(1)
+        Label(ui.downloadSpeedText, systemImage: "arrow.down.circle.fill")
+          .font(.subheadline.monospacedDigit().weight(.semibold))
+          .foregroundStyle(.blue)
+          .lineLimit(1)
+          .accessibilityLabel(ui.downloadAccessibilityLabel)
       }
     }
 
-    private var errorPill: some View {
+    private func errorPill(_ ui: PurePTWidgetPresentation) -> some View {
       HStack(spacing: 4) {
         Image(systemName: "exclamationmark.triangle.fill")
         Text("\(entry.snapshot.errorTorrentCount)")
@@ -159,100 +318,108 @@
       .font(.caption2.weight(.semibold))
       .padding(.horizontal, 6)
       .padding(.vertical, 2)
-      .background(
-        entry.snapshot.errorTorrentCount > 0
-          ? Color.red.opacity(0.18) : Color.secondary.opacity(0.1)
-      )
-      .foregroundStyle(entry.snapshot.errorTorrentCount > 0 ? .red : .secondary)
+      .background(Color.red.opacity(0.18))
+      .foregroundStyle(.red)
       .clipShape(Capsule())
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(ui.errorPillAccessibilityLabel ?? "")
     }
 
-    private var smallBody: some View {
-      VStack(alignment: .leading, spacing: 8) {
-        headerRow
-        speedBlock
-        Spacer(minLength: 0)
-        HStack {
-          Text("\(entry.snapshot.seedingTorrentCount) seeding")
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-          Spacer()
-          if entry.snapshot.errorTorrentCount > 0 {
-            errorPill
+    @ViewBuilder
+    private func smallBody(_ ui: PurePTWidgetPresentation) -> some View {
+      if ui.isOffline {
+        disconnectedBody(ui, lineLimit: 2)
+      } else {
+        VStack(alignment: .leading, spacing: 8) {
+          headerRow(ui)
+          speedBlock(ui)
+          Spacer(minLength: 0)
+          HStack {
+            Text(ui.smallSummaryText)
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+            Spacer()
+            if entry.snapshot.errorTorrentCount > 0 {
+              errorPill(ui)
+            }
           }
         }
       }
     }
 
-    private var mediumBody: some View {
-      VStack(alignment: .leading, spacing: 8) {
-        headerRow
-        HStack(alignment: .top, spacing: 12) {
-          VStack(alignment: .leading, spacing: 6) {
-            speedBlock
-            HStack(spacing: 6) {
-              Text(
-                "\(entry.snapshot.seedingTorrentCount) seed · "
-                  + "\(entry.snapshot.totalTorrentCount) total"
-              )
-              .font(.caption2)
-              .foregroundStyle(.secondary)
+    @ViewBuilder
+    private func mediumBody(_ ui: PurePTWidgetPresentation) -> some View {
+      if ui.isOffline {
+        disconnectedBody(ui, lineLimit: 3)
+      } else {
+        VStack(alignment: .leading, spacing: 8) {
+          headerRow(ui)
+          HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+              speedBlock(ui)
+              HStack(spacing: 6) {
+                Text(ui.mediumSummaryText)
+                  .font(.caption2)
+                  .foregroundStyle(.secondary)
+                if entry.snapshot.errorTorrentCount > 0 {
+                  errorPill(ui)
+                }
+              }
+            }
+            Divider()
+            timerListView(ui, limit: 2)
+          }
+        }
+      }
+    }
+
+    @ViewBuilder
+    private func largeBody(_ ui: PurePTWidgetPresentation) -> some View {
+      if ui.isOffline {
+        disconnectedBody(ui, lineLimit: 4)
+      } else {
+        VStack(alignment: .leading, spacing: 10) {
+          headerRow(ui)
+          HStack {
+            speedBlock(ui)
+            Spacer()
+            VStack(alignment: .trailing, spacing: 4) {
+              Text(ui.largeSummaryText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
               if entry.snapshot.errorTorrentCount > 0 {
-                errorPill
+                errorPill(ui)
               }
             }
           }
-          Divider()
-          timerListView(limit: 2)
-        }
-      }
-    }
 
-    private var largeBody: some View {
-      VStack(alignment: .leading, spacing: 10) {
-        headerRow
-        HStack {
-          speedBlock
-          Spacer()
-          VStack(alignment: .trailing, spacing: 4) {
-            Text(
-              "\(entry.snapshot.activeTorrentCount) active · "
-                + "\(entry.snapshot.seedingTorrentCount) seeding"
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            if entry.snapshot.errorTorrentCount > 0 {
-              errorPill
-            }
+          if let errorSummary = entry.snapshot.redactedErrorSummary, !errorSummary.isEmpty {
+            Text(errorSummary)
+              .font(.caption2)
+              .foregroundStyle(.red)
+              .lineLimit(2)
+              .padding(6)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(Color.red.opacity(0.1))
+              .clipShape(RoundedRectangle(cornerRadius: 6))
           }
-        }
 
-        if let errorSummary = entry.snapshot.redactedErrorSummary, !errorSummary.isEmpty {
-          Text(errorSummary)
-            .font(.caption2)
-            .foregroundStyle(.red)
-            .lineLimit(2)
-            .padding(6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.red.opacity(0.1))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+          Divider()
+          timerListView(ui, limit: 5)
+          Spacer(minLength: 0)
         }
-
-        Divider()
-        timerListView(limit: 5)
-        Spacer(minLength: 0)
       }
     }
 
-    private func timerListView(limit: Int) -> some View {
+    private func timerListView(_ ui: PurePTWidgetPresentation, limit: Int) -> some View {
       let timers = Array(entry.snapshot.topHitAndRunTimers.prefix(limit))
       return VStack(alignment: .leading, spacing: 4) {
-        Text("H&R Countdowns (\(entry.snapshot.protectedHitAndRunCount))")
+        Text(ui.timerHeaderText)
           .font(.caption2.weight(.semibold))
           .foregroundStyle(.secondary)
 
         if timers.isEmpty {
-          Text("No active H&R timers")
+          Text(ui.emptyTimersText)
             .font(.caption2)
             .foregroundStyle(.tertiary)
         } else {
@@ -276,7 +443,7 @@
   /// WidgetKit configuration declaring the PurePT desktop status & H&R countdown widget.
   public struct PurePTStatusWidget: Widget {
     /// Stable WidgetKit kind identifier.
-    public static let kind = "com.purept.app.status-widget"
+    public static let kind = WidgetStatusSnapshot.widgetKind
 
     /// Creates the widget configuration.
     public init() {}
@@ -286,8 +453,12 @@
       StaticConfiguration(kind: Self.kind, provider: PurePTStatusTimelineProvider()) { entry in
         PurePTStatusWidgetView(entry: entry)
       }
-      .configurationDisplayName("PurePT Status")
-      .description("Live speeds, PT Safe Mode status, error counts, and H&R countdowns.")
+      .configurationDisplayName(LocalizedStringKey("PurePT Status"))
+      .description(
+        LocalizedStringKey(
+          "Live speeds, PT Safe Mode status, error counts, and H&R countdowns."
+        )
+      )
       .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
   }
