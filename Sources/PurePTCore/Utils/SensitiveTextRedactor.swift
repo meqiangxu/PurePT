@@ -237,7 +237,7 @@ public enum SensitiveTextRedactor: Sendable {
     return result
   }
 
-  /// Fast-path scan checking whether input contains `/`, `:`, `=`, `@`, or whitespace.
+  // Fast-path scan checking whether input contains `/`, `:`, `=`, `@`, or whitespace.
   private static func mayContainSensitiveTokens(_ text: String) -> Bool {
     var hasNonASCII = false
     for byte in text.utf8 {
