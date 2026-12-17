@@ -18,9 +18,10 @@ Run these in order to match `.github/workflows/ci.yml`:
 ./Scripts/test_homebrew_tap.sh              # validates Casks/purept.rb & tap sync
 ./Scripts/test_packaging.sh                 # validates bundle/smoke/notarize/package
 ./Extensions/Browser/scripts/test_extension.sh  # validates browser companion extension
-./Scripts/run_tests.sh --require-integration
-./Scripts/bundle_app.sh                       # add --require-appintents on Xcode/CI
-./Scripts/smoke_test_app.sh PurePT.app        # add --require-appintents on Xcode/CI
+npm --prefix Extensions/Raycast test            # validates Raycast extension (when Node/npm installed)
+./Scripts/run_tests.sh --require-integration    # builds & tests PurePTCore, PurePT, PurePTWidget, purept-cli, purept-mcp
+./Scripts/bundle_app.sh                       # bundles PurePT.app + Contents/Helpers/{purept,purept-mcp}; add --require-appintents on Xcode/CI
+./Scripts/smoke_test_app.sh PurePT.app        # validates app + helpers + resources; add --require-appintents on Xcode/CI
 ```
 
 - `--require-appintents` is enforced on `macos-15` CI/Release runners with Xcode
@@ -67,10 +68,13 @@ Run these in order to match `.github/workflows/ci.yml`:
 
 ## 4. App Bundle, Info.plist, AppIntents & Homebrew Cask Invariants
 
-- **Two-Target CLT Build:** When falling back to direct `swiftc`, `bundle_app.sh`
-  builds `Sources/PurePTCore` into a static library (`libPurePTCore.a`) +
-  `PurePTCore.swiftmodule` first, then passes `-I` and links `libPurePTCore.a`
-  into `PurePT` (and passes `-I` during AppIntents const-value extraction).
+- **Two-Target / Multi-Target CLT Build:** When falling back to direct `swiftc`,
+  `bundle_app.sh` builds `Sources/PurePTCore` into a static library
+  (`libPurePTCore.a`) + `PurePTCore.swiftmodule` first, then links it into
+  `PurePT`, `Contents/Helpers/purept` (`Sources/PurePTCLI`),
+  `Contents/Helpers/purept-mcp` (`Sources/PurePTMCP`), and typechecks
+  `Sources/PurePTWidget` (and passes `-I` during AppIntents const-value
+  extraction).
 - **ATS (`Info.plist`):** Keep `NSAllowsArbitraryLoads = true` and **do not**
   add `NSAllowsLocalNetworking` (their combination blocks remote HTTP RPC
   servers on macOS; asserted by `smoke_test_app.sh`).

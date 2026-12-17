@@ -944,33 +944,14 @@ public struct PurePTAutomationService: Sendable {
     let backend = await backend(for: profile)
 
     let verified = try await performRPC(profile: profile) {
-      let current = try await backend.getSession()
       guard let action else {
-        return current
+        return try await backend.getSession()
       }
-
-      let targetEnabled: Bool
-      switch action {
-      case .enable:
-        guard current.altSpeedDown >= 1 && current.altSpeedUp >= 1 else {
-          throw PurePTAutomationError.invalidTurtleModeLimits
-        }
-        targetEnabled = true
-      case .disable:
-        targetEnabled = false
-      case .toggle:
-        let next = !current.altSpeedEnabled
-        if next {
-          guard current.altSpeedDown >= 1 && current.altSpeedUp >= 1 else {
-            throw PurePTAutomationError.invalidTurtleModeLimits
-          }
-        }
-        targetEnabled = next
+      do {
+        return try await DaemonSafetyOperations.applyTurtleMode(action: action, using: backend)
+      } catch DaemonSafetyOperations.TurtleModeError.invalidLimits {
+        throw PurePTAutomationError.invalidTurtleModeLimits
       }
-
-      // Preserve PT Safe Mode: send ONLY altSpeedEnabled in SessionUpdate.
-      try await backend.setSession(SessionUpdate(altSpeedEnabled: targetEnabled))
-      return try await backend.getSession()
     }
 
     return RedactedTurtleModeResult(
@@ -1015,29 +996,21 @@ public struct PurePTAutomationService: Sendable {
       missingIDs = resolved.missingIDs
     }
 
-    var toPauseIDs: [TorrentID] = []
-    var alreadyPausedIDs: [String] = []
-    var blockedProtected: [RedactedBlockedProtectedTorrent] = []
-
-    for torrent in targets {
-      if torrent.status.isPaused {
-        alreadyPausedIDs.append(torrent.id.rawValue)
-        continue
-      }
-      let evaluation = policy.evaluate(for: torrent)
-      if evaluation.isProtected && !(policy.allowExternalPauseOfProtected && includeProtected) {
-        blockedProtected.append(
-          RedactedBlockedProtectedTorrent(
-            torrentID: torrent.id.rawValue,
-            torrentName: SensitiveTextRedactor.redactSensitiveText(torrent.name),
-            remainingSummary: SensitiveTextRedactor.redactSensitiveText(
-              evaluation.shortRemainingSummary
-            )
-          )
+    let partition = DaemonSafetyOperations.partitionForPause(
+      targets: targets,
+      policy: policy,
+      includeProtected: includeProtected
+    )
+    let toPauseIDs = partition.pausable.map(\.id)
+    let alreadyPausedIDs = partition.alreadyPaused.map(\.id.rawValue)
+    let blockedProtected = partition.blockedProtected.map { item in
+      RedactedBlockedProtectedTorrent(
+        torrentID: item.torrent.id.rawValue,
+        torrentName: SensitiveTextRedactor.redactSensitiveText(item.torrent.name),
+        remainingSummary: SensitiveTextRedactor.redactSensitiveText(
+          item.evaluation.shortRemainingSummary
         )
-        continue
-      }
-      toPauseIDs.append(torrent.id)
+      )
     }
 
     if !toPauseIDs.isEmpty {
@@ -1101,12 +1074,7 @@ public struct PurePTAutomationService: Sendable {
 
     if ptSafeRequired {
       let verifiedConfig = try await performRPC(profile: profile) {
-        var config = try await backend.getSession()
-        if !config.isPTSafe {
-          try await backend.enforcePTSafeMode()
-          config = try await backend.getSession()
-        }
-        return config
+        try await DaemonSafetyOperations.verifyOrEnforcePTSafeMode(using: backend)
       }
       guard verifiedConfig.isPTSafe else {
         throw PurePTAutomationError.ptSafeModeBlocked(

@@ -410,31 +410,21 @@ struct PurePTIntentService: Sendable {
     let client = await resolveClient(for: profile)
 
     let verified = try await performRPC(for: profile) {
-      let targetEnabled: Bool
+      let mappedAction: AutomationTurtleAction
       switch action {
-      case .enable:
-        let current = try await client.getSession()
-        guard current.altSpeedDown >= 1 && current.altSpeedUp >= 1 else {
-          throw PurePTIntentError.invalidTurtleModeLimits
-        }
-        targetEnabled = true
-      case .disable:
-        targetEnabled = false
-      case .toggle:
-        let current = try await client.getSession()
-        let nextEnabled = !current.altSpeedEnabled
-        if nextEnabled {
-          guard current.altSpeedDown >= 1 && current.altSpeedUp >= 1 else {
-            throw PurePTIntentError.invalidTurtleModeLimits
-          }
-        }
-        targetEnabled = nextEnabled
+      case .enable: mappedAction = .enable
+      case .disable: mappedAction = .disable
+      case .toggle: mappedAction = .toggle
       }
-
-      // Preserve PT Safe Mode invariant: never modify DHT/PEX/LPD flags during Turtle Mode edits.
-      let update = SessionUpdate(altSpeedEnabled: targetEnabled)
-      try await client.setSession(update)
-      return try await client.getSession()
+      do {
+        return try await DaemonSafetyOperations.applyTurtleMode(
+          action: mappedAction,
+          using: client,
+          skipInitialFetchOnDisable: true
+        )
+      } catch DaemonSafetyOperations.TurtleModeError.invalidLimits {
+        throw PurePTIntentError.invalidTurtleModeLimits
+      }
     }
 
     await onSessionConfigUpdated?(verified, profile.id)
@@ -502,14 +492,15 @@ struct PurePTIntentService: Sendable {
       try await client.getTorrents()
     }
 
-    let activeTorrents = torrents.filter { !$0.status.isPaused }
-    let nonProtectedIDs =
-      activeTorrents
-      .filter { !policy.evaluate(for: $0).isProtected }
-      .map(\.id)
+    let partition = DaemonSafetyOperations.partitionForPause(
+      targets: torrents,
+      policy: policy,
+      includeProtected: false
+    )
+    let nonProtectedIDs = partition.pausable.map(\.id)
 
     guard !nonProtectedIDs.isEmpty else {
-      let skippedProtectedOnly = !activeTorrents.isEmpty
+      let skippedProtectedOnly = !partition.blockedProtected.isEmpty
       let dialogText: String
       if skippedProtectedOnly {
         dialogText = L10n.format(
@@ -562,12 +553,7 @@ struct PurePTIntentService: Sendable {
 
     if ptSafeEnabled {
       let verifiedConfig = try await performRPC(for: profile) {
-        var config = try await client.getSession()
-        if !config.isPTSafe {
-          try await client.enforcePTSafeMode()
-          config = try await client.getSession()
-        }
-        return config
+        try await DaemonSafetyOperations.verifyOrEnforcePTSafeMode(using: client)
       }
 
       await onSessionConfigUpdated?(verifiedConfig, profile.id)

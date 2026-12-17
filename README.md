@@ -252,12 +252,28 @@ open ./PurePT.app
 </details>
 
 <details>
-<summary><b>CLI, MCP &amp; Keychain Access (<code>purept</code> / <code>purept-mcp</code>)</b></summary>
+<summary><b>v2.1 Ecosystem: MCP Server (<code>purept-mcp</code>), CLI (<code>purept</code>), WidgetKit &amp; Raycast</b></summary>
 <br />
 
-`PurePT.app` bundles two privacy-safe automation helpers inside `Contents/Helpers/`:
-- `PurePT.app/Contents/Helpers/purept` — CLI (`status`, `errors`, `turtle`, `reannounce`, `add`)
-- `PurePT.app/Contents/Helpers/purept-mcp` — stdio MCP server for Claude Desktop, Cursor, and Codex
+`PurePT.app` bundles two privacy-safe automation helpers inside `Contents/Helpers/`, backed by `PurePTAutomationService` with strict passkey/cookie redaction, fail-closed PT Safe Mode, and H&amp;R pause protection:
+
+- **`purept-mcp` (Local stdio MCP Server for Claude Desktop, Cursor &amp; Codex):**
+  Exposes 7 privacy-safe tools (`purept_list_servers`, `purept_list_torrents`, `purept_diagnose_errors`, `purept_find_reclaimable_seeds`, `purept_reannounce`, `purept_toggle_turtle_mode`, `purept_pause_torrents`):
+  ```json
+  {
+    "mcpServers": {
+      "purept": {
+        "command": "/Applications/PurePT.app/Contents/Helpers/purept-mcp"
+      }
+    }
+  }
+  ```
+- **`purept` CLI (`Contents/Helpers/purept`):**
+  Supports `servers`, `status`, `errors`, `turtle` (`status|on|off|toggle`), `add`, and `reannounce` with `--json` and `--server <name|uuid>` flags.
+- **macOS WidgetKit (`PurePTWidget`):**
+  Desktop &amp; Notification Center status widgets (small &amp; medium) displaying live speed, PT Safe badge, Turtle Mode state, error summary, and top H&amp;R timers from redacted `0o600` snapshots (`WidgetSnapshotStore`).
+- **Raycast Extension (`Extensions/Raycast`):**
+  Control PurePT directly from Raycast (live status, torrent search, errors, Turtle Mode, and quick add) via the local `purept` CLI and `purept://` URL routing. See [`Extensions/Raycast/README.md`](Extensions/Raycast/README.md).
 
 **Keychain Access &amp; Headless MCP Hosts:**
 - **Provisioned Developer ID builds:** `KeychainCredentialStore` automatically detects an entitled `<TEAM_ID>.com.purept.shared` Keychain Access Group (or `PUREPT_KEYCHAIN_ACCESS_GROUP`) and stores credentials in the macOS Data Protection Keychain, allowing `PurePT.app`, `purept`, and `purept-mcp` to share credentials without per-binary ACL prompts.

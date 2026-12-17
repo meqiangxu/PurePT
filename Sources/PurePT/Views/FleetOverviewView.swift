@@ -43,6 +43,7 @@ struct FleetOverviewView: View {
     }
     .background(Color(nsColor: .windowBackgroundColor))
     .task(id: searchTaskKey) {
+      guard appState.isFleetOverviewActive else { return }
       let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
       let isTextEdit = searchText != lastSearchedText
       if isTextEdit && !trimmed.isEmpty {

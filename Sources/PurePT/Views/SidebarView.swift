@@ -57,18 +57,7 @@ struct SidebarView: View {
             HStack {
               Text("Labels")
               Spacer()
-              if !appState.selectedTorrents.isEmpty && appState.supportsLabels {
-                Button {
-                  appState.openLabelEditor(for: appState.selectedTorrents)
-                } label: {
-                  Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("Assign labels to selected torrents")
-                .accessibilityLabel(L10n.string("Assign labels to selected torrents"))
-              }
+              SidebarLabelsAddButton()
             }
           }
         }
@@ -138,7 +127,7 @@ struct SidebarView: View {
   private var shouldShowLabelsSection: Bool {
     if !appState.labelGroups.isEmpty { return true }
     if case .label = appState.sidebarFilter { return true }
-    return appState.supportsLabels && !appState.selectedTorrents.isEmpty
+    return appState.supportsLabels && appState.hasSelectedTorrents
   }
 
   private var displayedLabelGroups: [LabelGroup] {
@@ -914,5 +903,24 @@ private struct SidebarSparklineCardView: View {
       RoundedRectangle(cornerRadius: 7, style: .continuous)
         .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
     )
+  }
+}
+
+private struct SidebarLabelsAddButton: View {
+  @Environment(AppState.self) private var appState
+
+  var body: some View {
+    if appState.hasSelectedTorrents && appState.supportsLabels {
+      Button {
+        appState.openLabelEditor(for: appState.selectedTorrents)
+      } label: {
+        Image(systemName: "plus")
+          .font(.system(size: 11, weight: .semibold))
+      }
+      .buttonStyle(.plain)
+      .foregroundStyle(.secondary)
+      .help("Assign labels to selected torrents")
+      .accessibilityLabel(L10n.string("Assign labels to selected torrents"))
+    }
   }
 }

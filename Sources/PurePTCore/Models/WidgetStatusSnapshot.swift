@@ -268,6 +268,7 @@ public struct WidgetStatusSnapshot: Codable, Equatable, Sendable {
     sessionConfig: SessionConfig?,
     torrents: [Torrent],
     hitAndRunPolicy: HitAndRunPolicy,
+    precomputedHitAndRunEvaluations: [TorrentID: HitAndRunEvaluation]? = nil,
     isConnected: Bool,
     connectionError: String? = nil,
     now: Date = Date(),
@@ -297,7 +298,8 @@ public struct WidgetStatusSnapshot: Codable, Equatable, Sendable {
 
     var protectedEntries: [(torrent: Torrent, evaluation: HitAndRunEvaluation)] = []
     for torrent in torrents {
-      let evaluation = hitAndRunPolicy.evaluate(for: torrent)
+      let evaluation =
+        precomputedHitAndRunEvaluations?[torrent.id] ?? hitAndRunPolicy.evaluate(for: torrent)
       if evaluation.isProtected {
         protectedEntries.append((torrent, evaluation))
       }

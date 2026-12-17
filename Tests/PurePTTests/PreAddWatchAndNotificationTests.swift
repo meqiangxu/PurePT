@@ -497,8 +497,14 @@ struct PreAddWatchAndNotificationTests {
     appState.finishWatchFolderSheetAdd(for: fileA, fromWatchFolder: false)
     #expect(trashed.all.isEmpty)
 
-    // Watch-folder add moves fileA to Trash.
+    // Watch-folder add moves fileA to Trash asynchronously off @MainActor.
     appState.finishWatchFolderSheetAdd(for: fileA, fromWatchFolder: true)
+    try await TestAsyncWait.waitUntil(
+      timeoutNanoseconds: 3_000_000_000,
+      description: "watch-folder sheet add trash"
+    ) {
+      trashed.all.map(\.lastPathComponent) == ["a.torrent"]
+    }
     #expect(trashed.all.map(\.lastPathComponent) == ["a.torrent"])
 
     // Dismissing sheet A advances to queued file B.

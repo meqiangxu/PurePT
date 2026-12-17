@@ -105,19 +105,77 @@ final class WatchFolderMonitor: @unchecked Sendable {
     stop()
   }
 
+  /// Starts watching `directoryURL` asynchronously on the monitor's `.utility` queue so callers
+  /// on `@MainActor` never block on `FileManager`, `open()`, or initial directory enumeration.
+  func startAsync(
+    directoryURL: URL,
+    onDiscovered: @escaping DiscoveryHandler,
+    onStatusChange: @escaping StatusHandler
+  ) {
+    let startGeneration = beginStartGeneration()
+    queue.async { [weak self] in
+      guard let self else { return }
+      _ = self.performStart(
+        directoryURL: directoryURL,
+        expectedGeneration: startGeneration,
+        onDiscovered: onDiscovered,
+        onStatusChange: onStatusChange
+      )
+    }
+  }
+
   @discardableResult
   func start(
     directoryURL: URL,
     onDiscovered: @escaping DiscoveryHandler,
     onStatusChange: @escaping StatusHandler
   ) -> WatchFolderStatus {
-    stop()
+    let startGeneration = beginStartGeneration()
+    return performStart(
+      directoryURL: directoryURL,
+      expectedGeneration: startGeneration,
+      onDiscovered: onDiscovered,
+      onStatusChange: onStatusChange
+    )
+  }
+
+  private func beginStartGeneration() -> Int {
+    let (sourceToCancel, workItemToCancel, nextGeneration):
+      (
+        DispatchSourceFileSystemObject?, DispatchWorkItem?, Int
+      ) = lock.withLock {
+        state.generation += 1
+        let source = state.source
+        let workItem = state.pendingScanWorkItem
+        state.source = nil
+        state.pendingScanWorkItem = nil
+        state.activeDirectoryURL = nil
+        state.knownSignatures = [:]
+        state.pendingParseStates = [:]
+        return (source, workItem, state.generation)
+      }
+    workItemToCancel?.cancel()
+    sourceToCancel?.cancel()
+    return nextGeneration
+  }
+
+  @discardableResult
+  private func performStart(
+    directoryURL: URL,
+    expectedGeneration: Int,
+    onDiscovered: @escaping DiscoveryHandler,
+    onStatusChange: @escaping StatusHandler
+  ) -> WatchFolderStatus {
+    let isStillCurrent: Bool = lock.withLock { state.generation == expectedGeneration }
+    guard isStillCurrent else { return .inactive }
 
     let standardizedURL = directoryURL.standardizedFileURL
     var isDirectory: ObjCBool = false
     guard FileManager.default.fileExists(atPath: standardizedURL.path, isDirectory: &isDirectory),
       isDirectory.boolValue
     else {
+      let stillValid: Bool = lock.withLock { state.generation == expectedGeneration }
+      guard stillValid else { return .inactive }
       let status = WatchFolderStatus.unavailable(
         L10n.format("Folder does not exist: %@", standardizedURL.path)
       )
@@ -127,6 +185,8 @@ final class WatchFolderMonitor: @unchecked Sendable {
 
     let fileDescriptor = open(standardizedURL.path, O_EVTONLY)
     guard fileDescriptor >= 0 else {
+      let stillValid: Bool = lock.withLock { state.generation == expectedGeneration }
+      guard stillValid else { return .inactive }
       let reason = String(cString: strerror(errno))
       let status = WatchFolderStatus.unavailable(
         L10n.format("Cannot watch %@: %@", standardizedURL.path, reason)
@@ -136,20 +196,26 @@ final class WatchFolderMonitor: @unchecked Sendable {
     }
 
     let baseline = Self.snapshotTorrentFiles(in: standardizedURL)
+    let claimed: Bool = lock.withLock {
+      guard state.generation == expectedGeneration else { return false }
+      state.activeDirectoryURL = standardizedURL
+      state.knownSignatures = baseline
+      state.pendingParseStates = [:]
+      return true
+    }
+
+    guard claimed else {
+      close(fileDescriptor)
+      return .inactive
+    }
+
     let source = DispatchSource.makeFileSystemObjectSource(
       fileDescriptor: fileDescriptor,
       eventMask: [.write, .extend, .rename, .delete, .revoke],
       queue: queue
     )
 
-    let generation: Int = lock.withLock {
-      state.generation += 1
-      state.activeDirectoryURL = standardizedURL
-      state.knownSignatures = baseline
-      state.pendingParseStates = [:]
-      return state.generation
-    }
-
+    let generation = expectedGeneration
     source.setCancelHandler {
       close(fileDescriptor)
     }

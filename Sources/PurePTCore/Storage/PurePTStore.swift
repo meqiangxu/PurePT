@@ -543,8 +543,7 @@ public struct PurePTStore: Sendable {
   public func resolveActiveProfile() throws -> ServerProfile {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
-    let persisted = try loadPersistedProfilesStrict()
-    let profiles = persisted.isEmpty ? [.defaultLocal] : persisted
+    let profiles = try loadEffectiveProfilesLocked()
     let activeID = activeProfileID(in: profiles)
     let profile = profiles.first(where: { $0.id == activeID }) ?? profiles[0]
     return try loadingCredentialIfNeeded(for: profile)
@@ -554,8 +553,7 @@ public struct PurePTStore: Sendable {
   public func resolveProfile(id: UUID) throws -> ServerProfile {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
-    let persisted = try loadPersistedProfilesStrict()
-    let profiles = persisted.isEmpty ? [.defaultLocal] : persisted
+    let profiles = try loadEffectiveProfilesLocked()
     guard let matched = profiles.first(where: { $0.id == id }) else {
       throw PurePTStoreError.profileNotFound(id.uuidString)
     }
@@ -571,53 +569,16 @@ public struct PurePTStore: Sendable {
       return try resolveActiveProfile()
     }
 
-    let persisted = try loadPersistedProfilesStrict()
-    let profiles = persisted.isEmpty ? [.defaultLocal] : persisted
-
-    if let uuid = UUID(uuidString: trimmed) {
-      guard let matched = profiles.first(where: { $0.id == uuid }) else {
-        throw PurePTStoreError.profileNotFound(trimmed)
-      }
-      return try loadingCredentialIfNeeded(for: matched)
-    }
-
-    let exactMatches = profiles.filter {
-      $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        .caseInsensitiveCompare(trimmed) == .orderedSame
-    }
-    if exactMatches.count == 1 {
-      return try loadingCredentialIfNeeded(for: exactMatches[0])
-    }
-    if exactMatches.count > 1 {
-      throw PurePTStoreError.ambiguousProfileName(
-        name: trimmed,
-        matches: exactMatches.map(\.name)
-      )
-    }
-
-    let substringMatches = profiles.filter {
-      $0.name.localizedCaseInsensitiveContains(trimmed)
-        || $0.displayAddress.localizedCaseInsensitiveContains(trimmed)
-    }
-    if substringMatches.count == 1 {
-      return try loadingCredentialIfNeeded(for: substringMatches[0])
-    }
-    if substringMatches.count > 1 {
-      throw PurePTStoreError.ambiguousProfileName(
-        name: trimmed,
-        matches: substringMatches.map(\.name)
-      )
-    }
-
-    throw PurePTStoreError.profileNotFound(trimmed)
+    let profiles = try loadEffectiveProfilesLocked()
+    let matched = try findProfile(matchingQuery: trimmed, in: profiles, allowUUID: true)
+    return try loadingCredentialIfNeeded(for: matched)
   }
 
   /// Selects a stored profile by UUID and persists the selection.
   public func selectProfile(id: UUID, fallbackName: String? = nil) throws -> ServerProfile {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
-    let persisted = try loadPersistedProfilesStrict()
-    let profiles = persisted.isEmpty ? [.defaultLocal] : persisted
+    let profiles = try loadEffectiveProfilesLocked()
     guard let matched = profiles.first(where: { $0.id == id }) else {
       throw PurePTStoreError.profileNotFound(fallbackName ?? id.uuidString)
     }
@@ -633,17 +594,35 @@ public struct PurePTStore: Sendable {
     guard !trimmed.isEmpty else {
       throw PurePTStoreError.profileNotFound(rawName)
     }
+    let profiles = try loadEffectiveProfilesLocked()
+    let matched = try findProfile(matchingQuery: trimmed, in: profiles, allowUUID: false)
+    setSelectedProfileID(matched.id)
+    return matched
+  }
+
+  private func loadEffectiveProfilesLocked() throws -> [ServerProfile] {
     let persisted = try loadPersistedProfilesStrict()
-    let profiles = persisted.isEmpty ? [.defaultLocal] : persisted
+    return persisted.isEmpty ? [.defaultLocal] : persisted
+  }
+
+  private func findProfile(
+    matchingQuery trimmed: String,
+    in profiles: [ServerProfile],
+    allowUUID: Bool
+  ) throws -> ServerProfile {
+    if allowUUID, let uuid = UUID(uuidString: trimmed) {
+      guard let matched = profiles.first(where: { $0.id == uuid }) else {
+        throw PurePTStoreError.profileNotFound(trimmed)
+      }
+      return matched
+    }
 
     let exactMatches = profiles.filter {
       $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
         .caseInsensitiveCompare(trimmed) == .orderedSame
     }
     if exactMatches.count == 1 {
-      let matched = exactMatches[0]
-      setSelectedProfileID(matched.id)
-      return matched
+      return exactMatches[0]
     }
     if exactMatches.count > 1 {
       throw PurePTStoreError.ambiguousProfileName(
@@ -657,9 +636,7 @@ public struct PurePTStore: Sendable {
         || $0.displayAddress.localizedCaseInsensitiveContains(trimmed)
     }
     if substringMatches.count == 1 {
-      let matched = substringMatches[0]
-      setSelectedProfileID(matched.id)
-      return matched
+      return substringMatches[0]
     }
     if substringMatches.count > 1 {
       throw PurePTStoreError.ambiguousProfileName(

@@ -13,6 +13,28 @@ struct SeedingStatisticsView: View {
   @State private var trackerSearchQuery: String = ""
   @State private var isAlertsPopoverPresented: Bool = false
 
+  @State private var cachedReclaimReport: ReclaimReport?
+
+  private struct ReclaimRefreshKey: Equatable {
+    let filterCounts: AppState.SidebarFilterCounts
+    let criteria: ReclaimCriteria
+    let hitAndRunPolicy: HitAndRunPolicy
+    let referenceMinute: Date
+    let profileID: UUID
+    let isConnected: Bool
+  }
+
+  private var reclaimRefreshKey: ReclaimRefreshKey {
+    ReclaimRefreshKey(
+      filterCounts: appState.filterCounts,
+      criteria: appState.reclaimCriteria,
+      hitAndRunPolicy: appState.hitAndRunPolicy,
+      referenceMinute: appState.relativeDateReferenceMinute,
+      profileID: appState.selectedProfileID,
+      isConnected: appState.connectionState.isConnected
+    )
+  }
+
   var body: some View {
     let snapshot = appState.seedingAnalytics
     let hasPersistedHistory =
@@ -21,7 +43,7 @@ struct SeedingStatisticsView: View {
     let isCompletelyEmptyOffline =
       !appState.connectionState.isConnected
       && appState.sessionStats == nil
-      && appState.torrents.isEmpty
+      && !appState.hasAnyTorrents
 
     VStack(spacing: 0) {
       headerBar(snapshot: snapshot)
@@ -31,7 +53,6 @@ struct SeedingStatisticsView: View {
       if isCompletelyEmptyOffline && !hasPersistedHistory {
         disconnectedView
       } else {
-        let reclaimReport = appState.reclaimReport()
         ScrollView {
           VStack(alignment: .leading, spacing: 16) {
             if isCompletelyEmptyOffline {
@@ -48,8 +69,10 @@ struct SeedingStatisticsView: View {
               alertPolicy: appState.trackerQuotaAlertPolicy
             )
 
-            if !isCompletelyEmptyOffline {
+            if !isCompletelyEmptyOffline, let reclaimReport = cachedReclaimReport {
               diskReclaimerBannerSection(report: reclaimReport)
+              trackerBreakdownSection(snapshot: snapshot)
+            } else if !isCompletelyEmptyOffline {
               trackerBreakdownSection(snapshot: snapshot)
             }
           }
@@ -58,6 +81,13 @@ struct SeedingStatisticsView: View {
       }
     }
     .background(Color(nsColor: .windowBackgroundColor))
+    .task(id: reclaimRefreshKey) {
+      if isCompletelyEmptyOffline {
+        cachedReclaimReport = nil
+      } else {
+        cachedReclaimReport = appState.reclaimReport()
+      }
+    }
     .frame(minWidth: 740, minHeight: 520)
     .onChange(of: sortOption) { _, newOption in
       sortAscending = newOption.defaultAscending
@@ -180,7 +210,7 @@ struct SeedingStatisticsView: View {
       .controlSize(.small)
       .disabled(
         appState.isAnyModalSheetPresented
-          || (!appState.connectionState.isConnected && appState.torrents.isEmpty)
+          || (!appState.connectionState.isConnected && !appState.hasAnyTorrents)
       )
       .help("Disk Reclaimer")
 
@@ -215,7 +245,7 @@ struct SeedingStatisticsView: View {
       Text(
         appState.connectionState.errorMessage
           ?? L10n.string(
-            "Connect to your Transmission daemon to view lifetime and per-tracker analytics."
+            "Connect to your torrent daemon to view lifetime and per-tracker analytics."
           )
       )
       .font(.callout)
@@ -644,7 +674,7 @@ struct SeedingStatisticsView: View {
       .controlSize(.small)
       .disabled(
         appState.isAnyModalSheetPresented
-          || (!appState.connectionState.isConnected && appState.torrents.isEmpty)
+          || (!appState.connectionState.isConnected && !appState.hasAnyTorrents)
       )
     }
     .padding(12)

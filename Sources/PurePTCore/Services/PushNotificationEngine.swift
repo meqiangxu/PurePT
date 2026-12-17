@@ -492,7 +492,7 @@ public enum PushAdapterBuilder {
         "torrent": event.torrentName,
         "torrentHash": event.torrentHash,
         "trackerHost": event.trackerHost,
-        "timestamp": ISO8601DateFormatter().string(from: event.timestamp),
+        "timestamp": event.timestamp.formatted(.iso8601),
       ]
       request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
     } else {
@@ -511,7 +511,7 @@ public enum PushAdapterBuilder {
 
   /// Renders a generic webhook JSON template using JSON-escaped event placeholders.
   public static func renderWebhookTemplate(_ template: String, event: RedactedPushEvent) -> String {
-    let isoTimestamp = ISO8601DateFormatter().string(from: event.timestamp)
+    let isoTimestamp = event.timestamp.formatted(.iso8601)
     let tokens: [String: String] = [
       "{{title}}": jsonEscapedStringContent(event.title),
       "{{subtitle}}": jsonEscapedStringContent(event.subtitle),

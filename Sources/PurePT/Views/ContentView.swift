@@ -949,8 +949,8 @@ private struct SelectionToolbarContent: ToolbarContent {
   @Environment(AppState.self) private var appState
 
   var body: some ToolbarContent {
-    let selected = appState.selectedTorrents
-    if !appState.isFleetOverviewActive && !selected.isEmpty {
+    if !appState.isFleetOverviewActive && appState.hasSelectedTorrents {
+      let selected = appState.selectedTorrents
       ToolbarItemGroup(placement: .primaryAction) {
         if selected.count == 1, let single = selected.first {
           Button {
@@ -980,7 +980,11 @@ private struct SelectionToolbarContent: ToolbarContent {
           }
           .help("Verify Local Data")
 
-          toolbarLabelsMenu(for: [single])
+          TorrentLabelsMenuView(
+            targets: [single],
+            titleKey: "Labels",
+            includeHelpTooltip: true
+          )
 
           Button(role: .destructive) {
             appState.requestRemoveTorrent(single)
@@ -1024,7 +1028,11 @@ private struct SelectionToolbarContent: ToolbarContent {
           }
           .help(L10n.format("Verify Local Data for %lld Torrents", selected.count))
 
-          toolbarLabelsMenu(for: selected)
+          TorrentLabelsMenuView(
+            targets: selected,
+            titleKey: "Labels",
+            includeHelpTooltip: true
+          )
 
           Button(role: .destructive) {
             appState.requestRemoveTorrents(selected)
@@ -1035,58 +1043,6 @@ private struct SelectionToolbarContent: ToolbarContent {
         }
       }
     }
-  }
-
-  private func toolbarLabelsMenu(for targets: [Torrent]) -> some View {
-    let availableLabels = TorrentLabelUtility.normalizeList(
-      appState.knownLabels + targets.flatMap(\.labels)
-    )
-    .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-    let hasAnyLabels = targets.contains { !$0.labels.isEmpty }
-
-    return Menu {
-      ForEach(availableLabels, id: \.self) { label in
-        let membership = appState.labelMembership(label, in: targets)
-        Button {
-          Task { await appState.toggleLabel(label, for: targets) }
-        } label: {
-          switch membership {
-          case .all:
-            Label(label, systemImage: "checkmark")
-          case .partial:
-            Label(label, systemImage: "minus")
-          case .none:
-            Text(label)
-          }
-        }
-      }
-
-      if !availableLabels.isEmpty {
-        Divider()
-      }
-
-      Button {
-        appState.openLabelEditor(for: targets)
-      } label: {
-        Label("Assign / Edit Labels...", systemImage: "tag.fill")
-      }
-
-      if hasAnyLabels {
-        Button(role: .destructive) {
-          Task { await appState.clearLabels(for: targets) }
-        } label: {
-          Label("Clear All Labels", systemImage: "xmark.circle")
-        }
-      }
-    } label: {
-      Label("Labels", systemImage: "tag")
-    }
-    .disabled(!appState.supportsLabels)
-    .help(
-      appState.supportsLabels
-        ? L10n.string("Assign Labels")
-        : L10n.string("Torrent labels require Transmission 3.0+ (RPC v16+)")
-    )
   }
 }
 
@@ -1102,7 +1058,7 @@ private struct DiskReclaimerToolbarButton: View {
     .help("Disk Reclaimer")
     .disabled(
       appState.isAnyModalSheetPresented
-        || (!appState.connectionState.isConnected && appState.torrents.isEmpty)
+        || (!appState.connectionState.isConnected && !appState.hasAnyTorrents)
     )
   }
 }

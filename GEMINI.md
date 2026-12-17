@@ -39,6 +39,18 @@
 - **Opt-In Fleet Monitoring:** Keep `ServerProfile.fleetMonitoringEnabled`
   default `false`; `FleetMonitor` runs on an isolated `URLSession` with
   per-profile backoff and generation tracking.
+- **v2.1 Automation, MCP, CLI & Ecosystem (`PurePTAutomationService`):**
+  - Keep `purept-mcp` (`Sources/PurePTMCP`), `purept-cli` (`Sources/PurePTCLI`),
+    and `PurePTWidget` (`Sources/PurePTWidget`) strictly backed by `PurePTCore`.
+  - Route shared Turtle Mode cap validation, PT Safe Mode verify-and-enforce,
+    and H&R-aware pause partitioning through `DaemonSafetyOperations`.
+  - Keep all MCP/CLI JSON outputs recursively redacted via
+    `PurePTAutomationService.encodeRedactedJSON` and enforce `ReannounceRateLimiter`
+    cooldowns and `allowExternalPauseOfProtected` H&R guardrails.
+  - Throttle `WidgetSnapshotStore` disk writes (≥5s) and `WidgetCenter` reloads
+    (≥60s on speed-only ticks, immediate on structural changes), build snapshots
+    off `@MainActor` using precomputed H&R evaluations, and coalesce pending
+    writes to latest-only.
 
 ## PT Compliance & Privacy Invariants
 
@@ -103,3 +115,5 @@ Before committing or pushing, run:
 3. `./Scripts/bundle_app.sh` and `./Scripts/smoke_test_app.sh PurePT.app`
 4. When changing packaging, release, or Homebrew scripts/`Casks/purept.rb`:
    `./Scripts/test_packaging.sh` and `./Scripts/test_homebrew_tap.sh`
+5. When changing `Extensions/Raycast`: `npm --prefix Extensions/Raycast test`
+   (and `Extensions/Browser/scripts/test_extension.sh` for Browser extension changes)
