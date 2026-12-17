@@ -117,12 +117,12 @@ struct GetTransferStatusIntent: AppIntent {
   }
 }
 
-/// Switches the active Transmission server profile persisted by PurePT.
+/// Switches the active server profile persisted by PurePT.
 struct SwitchServerProfileIntent: AppIntent {
   static var title: LocalizedStringResource { "Switch Server Profile" }
 
   static var description: IntentDescription {
-    IntentDescription("Select the active PurePT Transmission server profile.")
+    IntentDescription("Select the active PurePT server profile.")
   }
 
   static var openAppWhenRun: Bool { false }

@@ -3,12 +3,104 @@ import SwiftUI
 
 /// Pure presentation helpers for torrent card rows and passkey-safe error banners.
 enum TorrentRowPresentation: Sendable {
+  private struct ErrorCacheKey: Hashable, Sendable {
+    let error: Int
+    let errorString: String
+    let locale: String
+  }
+
+  private final class ErrorPresentationCache: @unchecked Sendable {
+    private static let maxEntries = 512
+    private let lock = NSLock()
+    private var bannerCache: [ErrorCacheKey: String] = [:]
+    private var diagnosisCache: [ErrorCacheKey: TrackerErrorDiagnosis?] = [:]
+
+    func bannerText(for key: ErrorCacheKey, compute: () -> String) -> String {
+      lock.lock()
+      if let cached = bannerCache[key] {
+        lock.unlock()
+        return cached
+      }
+      lock.unlock()
+
+      let computed = compute()
+      lock.lock()
+      if bannerCache.count >= Self.maxEntries {
+        bannerCache.removeAll(keepingCapacity: true)
+      }
+      bannerCache[key] = computed
+      lock.unlock()
+      return computed
+    }
+
+    func diagnosis(
+      for key: ErrorCacheKey,
+      compute: () -> TrackerErrorDiagnosis?
+    ) -> TrackerErrorDiagnosis? {
+      lock.lock()
+      if let cached = diagnosisCache[key] {
+        lock.unlock()
+        return cached
+      }
+      lock.unlock()
+
+      let computed = compute()
+      lock.lock()
+      if diagnosisCache.count >= Self.maxEntries {
+        diagnosisCache.removeAll(keepingCapacity: true)
+      }
+      diagnosisCache[key] = computed
+      lock.unlock()
+      return computed
+    }
+
+    func clear() {
+      lock.lock()
+      bannerCache.removeAll()
+      diagnosisCache.removeAll()
+      lock.unlock()
+    }
+
+    var bannerCount: Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return bannerCache.count
+    }
+
+    var diagnosisCount: Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return diagnosisCache.count
+    }
+  }
+
+  private static let cache = ErrorPresentationCache()
+
+  static func clearCachesForTesting() {
+    cache.clear()
+  }
+
+  static var bannerCacheCountForTesting: Int {
+    cache.bannerCount
+  }
+
+  static var diagnosisCacheCountForTesting: Int {
+    cache.diagnosisCount
+  }
+
   static func errorBannerText(for torrent: Torrent) -> String? {
     guard torrent.hasError, let message = torrent.displayErrorMessage else {
       return nil
     }
-    let sanitized = SensitiveTextRedactor.redactSensitiveText(message)
-    return "\(torrent.errorCategoryLabel): \(sanitized)"
+    let key = ErrorCacheKey(
+      error: torrent.error,
+      errorString: message,
+      locale: L10n.currentLocale
+    )
+    return cache.bannerText(for: key) {
+      let sanitized = SensitiveTextRedactor.redactSensitiveText(message)
+      return "\(torrent.errorCategoryLabel): \(sanitized)"
+    }
   }
 
   static func errorDiagnosis(
@@ -19,7 +111,17 @@ enum TorrentRowPresentation: Sendable {
     guard torrent.hasError, let message = torrent.displayErrorMessage else {
       return nil
     }
-    return dictionary.diagnose(rawError: message, locale: locale)
+    guard dictionary === TrackerErrorDictionary.shared else {
+      return dictionary.diagnose(rawError: message, locale: locale)
+    }
+    let key = ErrorCacheKey(
+      error: torrent.error,
+      errorString: message,
+      locale: locale
+    )
+    return cache.diagnosis(for: key) {
+      dictionary.diagnose(rawError: message, locale: locale)
+    }
   }
 }
 

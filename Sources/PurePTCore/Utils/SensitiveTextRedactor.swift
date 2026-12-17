@@ -222,6 +222,7 @@ public enum SensitiveTextRedactor: Sendable {
   /// Redacts embedded tracker URLs, userinfo, path passkeys, auth headers, and key=value secrets.
   public static func redactSensitiveText(_ text: String) -> String {
     guard !text.isEmpty else { return text }
+    guard mayContainSensitiveTokens(text) else { return text }
 
     var result = redactEmbeddedURLs(in: text)
     result = redactSchemelessUserinfoURLs(in: result)
@@ -234,6 +235,23 @@ public enum SensitiveTextRedactor: Sendable {
     result = redactSpaceDelimitedSecrets(in: result)
     result = redactKeyValuePairs(in: result)
     return result
+  }
+
+  // Fast-path scan checking whether input contains `/`, `:`, `=`, `@`, or whitespace.
+  private static func mayContainSensitiveTokens(_ text: String) -> Bool {
+    var hasNonASCII = false
+    for byte in text.utf8 {
+      if byte == 0x2F || byte == 0x3A || byte == 0x3D || byte == 0x40 || byte <= 0x20 {
+        return true
+      }
+      if byte >= 0x80 {
+        hasNonASCII = true
+      }
+    }
+    if hasNonASCII {
+      return text.unicodeScalars.contains { $0.properties.isWhitespace }
+    }
+    return false
   }
 
   // MARK: - URL Redaction

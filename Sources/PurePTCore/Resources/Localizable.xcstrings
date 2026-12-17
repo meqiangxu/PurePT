@@ -8672,6 +8672,29 @@
         }
       }
     },
+    "Connect to your torrent daemon to view lifetime and per-tracker analytics." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect to your torrent daemon to view lifetime and per-tracker analytics."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conéctate a tu cliente de torrents para ver estadísticas históricas y por tracker."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先连接到下载客户端服务以查看累计及各 Tracker 统计数据。"
+          }
+        }
+      }
+    },
     "Connect to your Transmission daemon to view lifetime and per-tracker analytics." : {
       "extractionState" : "manual",
       "localizations" : {

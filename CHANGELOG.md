@@ -5,6 +5,17 @@ All notable changes to **PurePT** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-16
+
+### Added
+- **Privacy-Safe Local MCP Server (`purept-mcp`) (#85, #150):** Added a local stdio MCP server bundled in `PurePT.app/Contents/Helpers/purept-mcp` for Claude Desktop, Cursor, and Codex with 7 redacted tools (`purept_list_servers`, `purept_list_torrents`, `purept_diagnose_errors`, `purept_find_reclaimable_seeds`, `purept_reannounce`, `purept_toggle_turtle_mode`, `purept_pause_torrents`), `ReannounceRateLimiter` cooldowns, and `PurePTAutomationService`.
+- **`purept` CLI (`Contents/Helpers/purept`) (#85, #150):** Added a scriptable CLI supporting `servers`, `status`, `errors`, `turtle`, `add`, and `reannounce` subcommands with `--json` and `--server` flags.
+- **macOS WidgetKit (`PurePTWidget`) & Raycast Extension (`Extensions/Raycast`) (#85, #150, #153):** Added small and medium macOS status widgets backed by redacted `0o600` `WidgetSnapshotStore` snapshots and a Raycast companion extension.
+
+### Changed & Fixed
+- **Multi-Backend Parity, Privacy Redaction & Packaging Hardening (#151, #152, #153):** Hardened `PurePTAutomationService`, Keychain Access Group sharing, external H&R pause guardrails, JSON key/value redaction, `purept://` URL routing, and WidgetKit/Raycast packaging readiness.
+- **120Hz Performance, Widget Throttling & Codebase Modularization (#154):** Decoupled widget snapshot disk writes (5s) from `WidgetCenter` reloads (60s on speed-only ticks, immediate on structural state changes) with off-`@MainActor` snapshot building and latest-only coalescing; eliminated `PurePTApp`/`SidebarView`/`FleetOverviewView`/`SeedingStatisticsView`/`TorrentRowView` poll-tick invalidation and main-thread disk I/O; added O(1) fast-path to `SensitiveTextRedactor`; extracted `DaemonSafetyOperations` and `TorrentLabelsMenuView`; and split `SettingsView`, `TorrentInspectorView`, and `AppState` helpers.
+
 ## [2.0.0] - 2026-12-14
 
 ### Added

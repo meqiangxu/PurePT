@@ -252,12 +252,28 @@ open ./PurePT.app
 </details>
 
 <details>
-<summary><b>CLI、MCP 与钥匙串访问（<code>purept</code> / <code>purept-mcp</code>）</b></summary>
+<summary><b>v2.1 生态：MCP 服务（<code>purept-mcp</code>）、CLI（<code>purept</code>）、WidgetKit 与 Raycast</b></summary>
 <br />
 
-`PurePT.app` 在 `Contents/Helpers/` 内置两个隐私安全的自动化工具：
-- `PurePT.app/Contents/Helpers/purept` — CLI 工具（`status`、`errors`、`turtle`、`reannounce`、`add`）
-- `PurePT.app/Contents/Helpers/purept-mcp` — 供 Claude Desktop、Cursor、Codex 使用的 stdio MCP 服务
+`PurePT.app` 在 `Contents/Helpers/` 内置两个基于 `PurePTAutomationService` 的隐私安全自动化工具，统一执行 Passkey / Cookie 脱敏、默认关闭发现协议的 PT 安全模式与 H&amp;R 暂停防护：
+
+- **`purept-mcp`（面向 Claude Desktop、Cursor、Codex 的本地 stdio MCP 服务）：**
+  提供 7 个隐私安全工具（`purept_list_servers`、`purept_list_torrents`、`purept_diagnose_errors`、`purept_find_reclaimable_seeds`、`purept_reannounce`、`purept_toggle_turtle_mode`、`purept_pause_torrents`）：
+  ```json
+  {
+    "mcpServers": {
+      "purept": {
+        "command": "/Applications/PurePT.app/Contents/Helpers/purept-mcp"
+      }
+    }
+  }
+  ```
+- **`purept` CLI（`Contents/Helpers/purept`）：**
+  支持 `servers`、`status`、`errors`、`turtle`（`status|on|off|toggle`）、`add`、`reannounce` 子命令，支持 `--json` 与 `--server <名称|UUID>` 参数。
+- **macOS 桌面小组件（`PurePTWidget`）：**
+  支持小号与中号桌面/通知中心 WidgetKit 小组件，读取 `0o600` 权限脱敏快照（`WidgetSnapshotStore`），展示实时速度、PT 安全状态、龟速模式、异常摘要与 H&amp;R 倒计时。
+- **Raycast 扩展（`Extensions/Raycast`）：**
+  通过本机 `purept` CLI 与 `purept://` 路由在 Raycast 中查看状态、搜索种子、排查错误、切换龟速模式和快速添加任务。详见 [`Extensions/Raycast/README.md`](Extensions/Raycast/README.md)。
 
 **钥匙串访问与无头 MCP 宿主：**
 - **带 Provisioning Profile 的 Developer ID 签名版本：** `KeychainCredentialStore` 会自动识别签名权限中的 `<TEAM_ID>.com.purept.shared` Keychain Access Group（或环境变量 `PUREPT_KEYCHAIN_ACCESS_GROUP`），通过 Data Protection Keychain 在 `PurePT.app`、`purept` 与 `purept-mcp` 之间免弹窗共享凭据。
