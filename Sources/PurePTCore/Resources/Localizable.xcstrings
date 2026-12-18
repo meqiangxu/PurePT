@@ -37514,6 +37514,29 @@
         }
       }
     },
+    "Watch folder imports canceled after a server change. Files kept in place." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Watch folder imports canceled after a server change. Files kept in place."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se cancelaron las importaciones de la carpeta supervisada por un cambio de servidor. Los archivos se conservaron en su ubicación original."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务器已更改，监控文件夹的导入任务已取消。文件保留在原处。"
+          }
+        }
+      }
+    },
     "Watch folder queued %@ until daemon connects" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -1413,6 +1413,92 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     #expect(trashedFiles.urls.isEmpty)
   }
 
+  enum WatchFolderChange: CaseIterable {
+    case switchServer, editEndpoint, deleteProfile, switchDuringFlush, switchAfterTimeout
+  }
+
+  @Test(
+    "Deferred watch imports and retries stay on their original server",
+    arguments: WatchFolderChange.allCases)
+  func watchFolderDestination(_ change: WatchFolderChange) async throws {
+    let (defaults, suite) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let files = ["first", "second"].map { directory.appendingPathComponent($0 + ".torrent") }
+    for file in files {
+      try makeMinimalTorrentData(name: file.lastPathComponent).write(to: file)
+    }
+    let a = ServerProfile(name: "A", host: "a.example.org", port: 9091)
+    let b = ServerProfile(name: "B", host: "b.example.org", port: 9092)
+    let transport = ConcurrencyMockTransport()
+    let trashed = LockedURLBox()
+    let state = AppState(
+      profiles: [a, b], selectedProfileID: a.id, transport: transport,
+      userDefaults: defaults, autoStartPolling: false, deferInteractiveStartup: true,
+      trashFileHandler: { trashed.append($0) }
+    )
+    state.watchFolderSettings = WatchFolderSettings(
+      isEnabled: true, folderPath: directory.path, importMode: .autoAdd,
+      autoAddPaused: true, moveToTrashAfterImport: true
+    )
+    state.connectionState = .disconnected("Offline")
+    await state.handleWatchFolderDiscovered(files)
+    func adds() -> [ConcurrencyMockTransport.RecordedCall] {
+      transport.recordedCalls.filter { $0.method == "torrent-add" }
+    }
+    #expect(adds().isEmpty)
+    #expect(trashed.urls.isEmpty)
+
+    switch change {
+    case .switchDuringFlush:
+      let gate = AsyncGate()
+      transport.setGate(gate, forKey: "a.example.org:torrent-add")
+      let flush = Task { await state.refresh(forceSessionFetch: true) }
+      await gate.waitForArrival()
+      state.selectProfile(b.id)
+      await state.refresh(forceSessionFetch: true)
+      await gate.releaseAll()
+      await flush.value
+      #expect(adds().count == 1)
+    case .switchAfterTimeout:
+      transport.setSimulatedError(URLError(.timedOut), forKey: "torrent-add")
+      await state.refresh(forceSessionFetch: true)
+      #expect(adds().count == files.count)
+      transport.setSimulatedError(nil, forKey: "torrent-add")
+      state.selectProfile(b.id)
+    case .editEndpoint:
+      var edited = a
+      edited.port += 10
+      state.updateProfile(edited)
+    case .deleteProfile:
+      state.deleteProfile(a.id)
+    case .switchServer:
+      state.selectProfile(b.id)
+    }
+    transport.resetCalls()
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(state.connectionState.isConnected)
+    #expect(adds().isEmpty)
+    #expect(trashed.urls.isEmpty)
+    #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+
+    if change == .editEndpoint || change == .deleteProfile {
+      // Restoring the profile must not resurrect discarded imports.
+      state.updateProfile(a)
+      state.selectProfile(a.id)
+      await state.refresh(forceSessionFetch: true)
+      #expect(adds().isEmpty)
+      #expect(trashed.urls.isEmpty)
+    } else {
+      state.selectProfile(a.id)
+      await state.refresh(forceSessionFetch: true)
+      #expect(adds().map(\.host) == [a.host, a.host])
+      #expect(trashed.urls.map(\.lastPathComponent) == files.map(\.lastPathComponent))
+    }
+  }
+
   @Test("Switching to local profile during active polling still checks local daemon status")
   func localProfileSwitchDuringActivePollingChecksDaemonStatus() async throws {
     let t1 = makeTorrentJSON(id: 1, name: "Alpha", hashString: "hash-a")
