@@ -2,42 +2,96 @@ import PurePTCore
 import SwiftUI
 
 struct RemoveTorrentConfirmationSheet: View {
-  private struct SafetyProbeKey: Equatable {
-    let requestID: UUID
-    let targetSignature: Int
-    let profileID: UUID
-    let isLocalProfile: Bool
-    let remotePathMappings: [RemotePathMapping]
-    let isConnected: Bool
-  }
-
   @Environment(AppState.self) private var appState
 
   let request: PendingRemovalRequest
   let initialRequiresRemovalWarning: Bool
   let onCancel: () -> Void
-  let onConfirm: (Bool) -> Void
+  let onConfirm: (Bool, RemovalSafetyKey) -> Void
 
-  @State private var deleteLocalData: Bool
-  @State private var fetchedCollisionFiles: [TorrentID: [TorrentFile]] = [:]
-  @State private var hardlinkSummary: BatchHardlinkInspectionSummary = .empty
-  @State private var isProbingSafety: Bool = true
-  @State private var collisionFetchResult: CollisionFileFetchResult?
-  @State private var probeGeneration: Int = 0
+  @State private var probe: RemovalSafetyProbe?
+  @State private var hasStarted = false
+  @State private var deleteLocalData = false
+  @State private var confirmation: RemovalSafetyKey?
 
-  init(
-    request: PendingRemovalRequest,
-    initialRequiresRemovalWarning: Bool = false,
-    onCancel: @escaping () -> Void,
-    onConfirm: @escaping (Bool) -> Void
-  ) {
-    self.request = request
-    self.initialRequiresRemovalWarning = initialRequiresRemovalWarning
-    self.onCancel = onCancel
-    self.onConfirm = onConfirm
-    _deleteLocalData = State(
-      initialValue: request.defaultDeleteLocalData && !initialRequiresRemovalWarning
+  var body: some View {
+    let key = appState.removalSafetyKey(for: request)
+    // Do not display stale clearance while SwiftUI schedules the replacement task.
+    let current = probe?.key == key ? probe : nil
+    let canDelete = current?.permitsDeletion(for: key) == true
+    RemovalConfirmationContent(
+      request: request,
+      onCancel: {
+        confirmation = nil
+        onCancel()
+      },
+      onConfirm: { deleteFiles in
+        if deleteFiles {
+          guard canDelete, deleteLocalData, key == appState.removalSafetyKey(for: request)
+          else { return }
+          confirmation = key
+        } else {
+          onConfirm(false, key)
+        }
+      },
+      deleteLocalData: Binding(
+        get: { canDelete && deleteLocalData },
+        set: { deleteLocalData = canDelete && $0 }
+      ),
+      probe: current,
+      isProbingSafety: current == nil || confirmation != nil
     )
+    .task(id: key) {
+      let allowDefault = !hasStarted && !initialRequiresRemovalWarning
+      hasStarted = true
+      confirmation = nil
+      deleteLocalData = false
+      probe = nil
+      guard let completed = await appState.checkRemovalSafety(for: key) else { return }
+      probe = completed
+      if allowDefault {
+        let collisions = appState.crossSeedCollisions(
+          for: appState.liveTorrents(for: request),
+          extraFilesByTorrentID: completed.result.filesByTorrentID
+        )
+        deleteLocalData = completed.shouldPreselectDeletion(
+          for: key, hasCollisions: collisions.hasCollisions)
+      }
+    }
+    .task(id: confirmation) {
+      guard let confirmation, let previous = probe, previous.permitsDeletion(for: confirmation)
+      else { return }
+      // File lists fetched only for this sheet can change without a normal polling update.
+      guard let fresh = await appState.checkRemovalSafety(for: confirmation),
+        self.confirmation == confirmation, !Task.isCancelled
+      else { return }
+      self.confirmation = nil
+      guard fresh.confirms(previous), deleteLocalData else {
+        deleteLocalData = false
+        probe = fresh
+        return
+      }
+      onConfirm(true, confirmation)
+    }
+  }
+}
+
+private struct RemovalConfirmationContent: View {
+  @Environment(AppState.self) private var appState
+
+  let request: PendingRemovalRequest
+  let onCancel: () -> Void
+  let onConfirm: (Bool) -> Void
+  @Binding var deleteLocalData: Bool
+  let probe: RemovalSafetyProbe?
+  let isProbingSafety: Bool
+
+  private var fetchedCollisionFiles: [TorrentID: [TorrentFile]] {
+    probe?.result.filesByTorrentID ?? [:]
+  }
+
+  private var hardlinkSummary: BatchHardlinkInspectionSummary {
+    probe?.hardlinks ?? .empty
   }
 
   private var torrents: [Torrent] {
@@ -65,11 +119,12 @@ struct RemoveTorrentConfirmationSheet: View {
   }
 
   private var collisionProbeDidFail: Bool {
-    collisionFetchResult?.didFailClosed ?? false
+    guard let probe else { return false }
+    return !probe.key.isConnected || probe.result.didFailClosed
   }
 
   private var collisionProbeTruncated: Bool {
-    collisionFetchResult?.truncatedSiblings ?? false
+    probe?.result.truncatedSiblings ?? false
   }
 
   private var protectedCollidingSiblings: [CrossSeedCollision] {
@@ -135,24 +190,6 @@ struct RemoveTorrentConfirmationSheet: View {
       || (hardlinkSummary.hasAnyInspected && !hardlinkSummary.hasHardlinks && deleteLocalData)
   }
 
-  private var safetyProbeKey: SafetyProbeKey {
-    var hasher = Hasher()
-    for torrent in torrents {
-      hasher.combine(torrent.id)
-      hasher.combine(torrent.downloadDir)
-      hasher.combine(torrent.hashString)
-      hasher.combine(torrent.files.count)
-    }
-    return SafetyProbeKey(
-      requestID: request.id,
-      targetSignature: hasher.finalize(),
-      profileID: appState.selectedProfile.id,
-      isLocalProfile: appState.selectedProfile.isLocal,
-      remotePathMappings: appState.selectedProfile.remotePathMappings,
-      isConnected: appState.connectionState.isConnected
-    )
-  }
-
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 10) {
@@ -208,6 +245,7 @@ struct RemoveTorrentConfirmationSheet: View {
         }
       }
       .toggleStyle(.checkbox)
+      .disabled(isProbingSafety || collisionProbeDidFail)
 
       HStack {
         Spacer()
@@ -228,18 +266,6 @@ struct RemoveTorrentConfirmationSheet: View {
     }
     .padding(20)
     .frame(width: 470)
-    .task(id: safetyProbeKey) {
-      await runSafetyProbes()
-    }
-    .onAppear {
-      if RemovalConfirmationPolicy.shouldAutoDisableDeleteLocalData(
-        requiresRemovalWarning: requiresRemovalWarning,
-        hasCollisions: collisionReport.hasCollisions,
-        collisionProbeDidFail: collisionProbeDidFail
-      ) && deleteLocalData {
-        deleteLocalData = false
-      }
-    }
     .onChange(of: requiresRemovalWarning) { _, isProtected in
       if isProtected && deleteLocalData {
         deleteLocalData = false
@@ -269,8 +295,8 @@ struct RemoveTorrentConfirmationSheet: View {
         reclaimClearedBanner
       } else if showReclaimEstimateBanner {
         reclaimEstimateBanner
-      } else if let single = singleTorrent,
-        let eval = evaluations.first?.evaluation,
+      } else if !isProbingSafety, !collisionProbeDidFail, !collisionReport.hasCollisions,
+        let single = singleTorrent, let eval = evaluations.first?.evaluation,
         eval.status == .satisfied
       {
         greenStatusBanner(
@@ -321,60 +347,6 @@ struct RemoveTorrentConfirmationSheet: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
       }
     }
-  }
-
-  private func runSafetyProbes() async {
-    probeGeneration += 1
-    let generation = probeGeneration
-    isProbingSafety = true
-    collisionFetchResult = nil
-
-    let currentTorrents = torrents
-    guard !currentTorrents.isEmpty else {
-      fetchedCollisionFiles = [:]
-      hardlinkSummary = .empty
-      if generation == probeGeneration {
-        isProbingSafety = false
-      }
-      return
-    }
-
-    async let fetchedFilesTask = appState.fetchCandidateFilesForCollisionCheck(
-      targets: currentTorrents
-    )
-    async let hardlinksTask = appState.inspectHardlinks(for: currentTorrents)
-
-    let (fetchResult, initialHardlinks) = await (fetchedFilesTask, hardlinksTask)
-    guard !Task.isCancelled, generation == probeGeneration else { return }
-    collisionFetchResult = fetchResult
-    fetchedCollisionFiles = fetchResult.filesByTorrentID
-
-    let targetNeedsFetchedHardlinkCheck = currentTorrents.contains { target in
-      target.files.isEmpty && (fetchResult.filesByTorrentID[target.id]?.isEmpty == false)
-    }
-    if targetNeedsFetchedHardlinkCheck {
-      let refinedHardlinks = await appState.inspectHardlinks(
-        for: currentTorrents,
-        filesByTorrentID: fetchResult.filesByTorrentID
-      )
-      guard !Task.isCancelled, generation == probeGeneration else { return }
-      hardlinkSummary = refinedHardlinks
-    } else {
-      hardlinkSummary = initialHardlinks
-    }
-
-    let latestCollisions = appState.crossSeedCollisions(
-      for: currentTorrents,
-      extraFilesByTorrentID: fetchResult.filesByTorrentID
-    )
-    if RemovalConfirmationPolicy.shouldAutoDisableDeleteLocalData(
-      requiresRemovalWarning: requiresRemovalWarning,
-      hasCollisions: latestCollisions.hasCollisions,
-      collisionProbeDidFail: fetchResult.didFailClosed
-    ) && deleteLocalData {
-      deleteLocalData = false
-    }
-    isProbingSafety = false
   }
 
   private var reclaimClearedBanner: some View {
@@ -437,8 +409,9 @@ struct RemoveTorrentConfirmationSheet: View {
         deleteLocalData
         ? L10n.string("Remove & Delete Data") : L10n.string("Remove from List")
     }
+    let deleteFiles = deleteLocalData
     return Button(title, role: .destructive) {
-      onConfirm(deleteLocalData)
+      onConfirm(deleteFiles)
     }
     .buttonStyle(.borderedProminent)
     .tint(removeButtonTint)
@@ -679,7 +652,7 @@ struct RemoveTorrentConfirmationSheet: View {
   private var collisionProbeFailedBanner: some View {
     let tint: Color = deleteLocalData ? .red : .orange
     let failureDetail: String? = {
-      if case .failed(let detail) = collisionFetchResult?.status, !detail.isEmpty {
+      if case .failed(let detail) = probe?.result.status, !detail.isEmpty {
         return detail
       }
       return nil

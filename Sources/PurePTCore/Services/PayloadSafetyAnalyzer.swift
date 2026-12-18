@@ -80,6 +80,8 @@ public struct CollisionFileFetchResult: Equatable, Sendable {
     case skippedNoCandidates
     /// RPC file inspection succeeded.
     case succeeded
+    /// A requested torrent or its file list was missing from the response.
+    case incomplete
     /// RPC file inspection failed with a redacted error message.
     case failed(String)
     /// Daemon was disconnected before inspection could run.
@@ -110,13 +112,17 @@ public struct CollisionFileFetchResult: Equatable, Sendable {
     self.truncatedSiblings = truncatedSiblings
   }
 
-  /// Fails closed when RPC inspection errored or the client was disconnected.
+  /// Only complete inspection of every candidate can clear a deletion.
   public var didFailClosed: Bool {
+    guard !truncatedSiblings else { return true }
     switch status {
-    case .failed, .disconnected:
+    case .failed, .disconnected, .staleEpoch, .incomplete:
       return true
-    case .skippedNoCandidates, .succeeded, .staleEpoch:
-      return false
+    case .skippedNoCandidates:
+      return requestedCandidateCount != 0
+    case .succeeded:
+      return filesByTorrentID.count != requestedCandidateCount
+        || filesByTorrentID.values.contains(where: \.isEmpty)
     }
   }
 }

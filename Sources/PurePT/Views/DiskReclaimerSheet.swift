@@ -172,14 +172,15 @@ struct DiskReclaimerSheet: View {
         onCancel: {
           pendingRemovalRequest = nil
         },
-        onConfirm: { deleteFiles in
+        onConfirm: { deleteFiles, key in
           let liveTargets = appState.liveTorrents(for: request)
           let targetIDs = Set(liveTargets.map(\.id))
           pendingRemovalRequest = nil
           guard !liveTargets.isEmpty else { return }
           isRemoving = true
           Task {
-            await appState.removeTorrents(liveTargets, deleteLocalData: deleteFiles)
+            await appState.removeTorrents(
+              liveTargets, deleteLocalData: deleteFiles, verifiedKey: key)
             selectedCandidateIDs.subtract(targetIDs)
             freeSpaceProbeNonce += 1
             isRemoving = false
