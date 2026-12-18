@@ -2602,9 +2602,12 @@ final class AppState {
       hitAndRunEvaluation(for: $0).requiresRemovalWarning
     }
     let hasCollisions = crossSeedCollisions(for: liveTargets).hasCollisions
+    let selection = PayloadCollisionDetector.selectCandidateIDsForFileInspection(
+      targets: liveTargets, allTorrents: torrents
+    )
     return PendingRemovalRequest(
       torrentIDs: liveTargets.map(\.id),
-      defaultDeleteLocalData: !requiresWarning && !hasCollisions
+      defaultDeleteLocalData: !requiresWarning && !hasCollisions && !selection.truncatedSiblings
     )
   }
 
@@ -5961,9 +5964,26 @@ final class AppState {
     await removeTorrents([torrent], deleteLocalData: deleteLocalData)
   }
 
-  func removeTorrents(_ targets: [Torrent], deleteLocalData: Bool) async {
+  func removeTorrents(
+    _ targets: [Torrent],
+    deleteLocalData: Bool,
+    verifiedKey: RemovalSafetyKey? = nil
+  ) async {
     let epoch = connectionEpoch
     guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    // The sheet's callback enters a new task. Recheck after client synchronization
+    // so a changed target or sibling cannot slip in between the click and the RPC.
+    if let verifiedKey, deleteLocalData {
+      guard verifiedKey == removalSafetyKey(for: verifiedKey.request),
+        targets.map(\.id) == verifiedKey.request.torrentIDs
+      else {
+        showNotice(
+          L10n.string("Cross-Seed Verification Incomplete — Local Deletion Disabled"),
+          style: .warning
+        )
+        return
+      }
+    }
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
     let ids = uniqueTargets.map(\.id)
@@ -7611,6 +7631,26 @@ final class AppState {
 
   // MARK: - Deletion & Hardlink Safety
 
+  func removalSafetyKey(for request: PendingRemovalRequest) -> RemovalSafetyKey {
+    let profile = selectedProfile
+    return RemovalSafetyKey(
+      request: request,
+      epoch: connectionEpoch,
+      profileID: profile.id,
+      engine: profile.engine,
+      endpoint: profile.normalizedEndpointKey,
+      isConnected: connectionState.isConnected,
+      isLocal: profile.isLocal,
+      mappings: profile.remotePathMappings,
+      payloads: torrents.map(RemovalSafetyKey.Payload.init),
+      inspectorID: selectedTorrentFilesID,
+      inspectorPaths: selectedTorrentFiles.map(\.name),
+      requiresWarning: liveTorrents(for: request).contains {
+        hitAndRunEvaluation(for: $0).requiresRemovalWarning
+      }
+    )
+  }
+
   func crossSeedCollisions(
     for targets: [Torrent],
     extraFilesByTorrentID: [TorrentID: [TorrentFile]] = [:]
@@ -7618,7 +7658,7 @@ final class AppState {
     var mergedFiles = extraFilesByTorrentID
     if let cachedID = selectedTorrentFilesID,
       !selectedTorrentFiles.isEmpty,
-      let selected = torrentsByID[cachedID],
+      let selected = torrentsByID[cachedID], selected.files.isEmpty,
       selected.stableIdentityKey == selectedTorrentFilesIdentityKey,
       mergedFiles[cachedID] == nil
     {
@@ -7637,88 +7677,50 @@ final class AppState {
       allTorrents: torrents
     )
     let candidateIDs = selection.allIDs
-    guard !candidateIDs.isEmpty else {
-      return CollisionFileFetchResult(
-        filesByTorrentID: [:],
-        status: .skippedNoCandidates,
-        requestedCandidateCount: 0,
-        truncatedSiblings: selection.truncatedSiblings
-      )
-    }
-    guard connectionState.isConnected else {
-      return CollisionFileFetchResult(
-        filesByTorrentID: [:],
-        status: .disconnected,
+    func result(
+      _ status: CollisionFileFetchResult.Status,
+      files: [TorrentID: [TorrentFile]] = [:]
+    ) -> CollisionFileFetchResult {
+      CollisionFileFetchResult(
+        filesByTorrentID: files,
+        status: status,
         requestedCandidateCount: candidateIDs.count,
         truncatedSiblings: selection.truncatedSiblings
       )
     }
-
+    guard !Task.isCancelled else { return result(.staleEpoch) }
+    guard !candidateIDs.isEmpty else { return result(.skippedNoCandidates) }
+    guard connectionState.isConnected else { return result(.disconnected) }
     let epoch = connectionEpoch
-    guard await syncClientProfileIfNeeded(for: epoch), connectionState.isConnected else {
-      return CollisionFileFetchResult(
-        filesByTorrentID: [:],
-        status: .staleEpoch,
-        requestedCandidateCount: candidateIDs.count,
-        truncatedSiblings: selection.truncatedSiblings
-      )
-    }
+    guard await syncClientProfileIfNeeded(for: epoch) else { return result(.staleEpoch) }
     let chunkSize = 200
     var aggregated: [TorrentID: [TorrentFile]] = [:]
-
     do {
-      var startIndex = 0
-      while startIndex < candidateIDs.count {
-        guard !Task.isCancelled, epoch == connectionEpoch else {
-          return CollisionFileFetchResult(
-            filesByTorrentID: [:],
-            status: .staleEpoch,
-            requestedCandidateCount: candidateIDs.count,
-            truncatedSiblings: selection.truncatedSiblings
-          )
-        }
-        let endIndex = min(startIndex + chunkSize, candidateIDs.count)
-        let chunk = Array(candidateIDs[startIndex..<endIndex])
+      for start in stride(from: 0, to: candidateIDs.count, by: chunkSize) {
+        guard !Task.isCancelled, epoch == connectionEpoch else { return result(.staleEpoch) }
+        guard connectionState.isConnected else { return result(.disconnected) }
+        let chunk = Array(candidateIDs[start...].prefix(chunkSize))
         let fetched = try await client.getTorrentFileLists(ids: chunk)
-        guard !Task.isCancelled, epoch == connectionEpoch else {
-          return CollisionFileFetchResult(
-            filesByTorrentID: [:],
-            status: .staleEpoch,
-            requestedCandidateCount: candidateIDs.count,
-            truncatedSiblings: selection.truncatedSiblings
-          )
+        guard !Task.isCancelled, epoch == connectionEpoch else { return result(.staleEpoch) }
+        guard connectionState.isConnected else { return result(.disconnected) }
+        for id in chunk {
+          if let files = fetched[id], !files.isEmpty { aggregated[id] = files }
         }
-        for (torrentID, files) in fetched {
-          aggregated[torrentID] = files
+        guard chunk.allSatisfy({ fetched[$0]?.isEmpty == false }) else {
+          return result(.incomplete, files: aggregated)
         }
-        startIndex = endIndex
       }
-      return CollisionFileFetchResult(
-        filesByTorrentID: aggregated,
-        status: .succeeded,
-        requestedCandidateCount: candidateIDs.count,
-        truncatedSiblings: selection.truncatedSiblings
-      )
+      return result(.succeeded, files: aggregated)
     } catch {
-      if Task.isCancelled || epoch != connectionEpoch {
-        return CollisionFileFetchResult(
-          filesByTorrentID: [:],
-          status: .staleEpoch,
-          requestedCandidateCount: candidateIDs.count,
-          truncatedSiblings: selection.truncatedSiblings
-        )
+      if Task.isCancelled || epoch != connectionEpoch || Self.isCancellationOrProfileChange(error) {
+        return result(.staleEpoch)
       }
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
       Self.logger.warning(
         "Failed to fetch candidate torrent files for collision check: \(detail, privacy: .public)"
       )
-      return CollisionFileFetchResult(
-        filesByTorrentID: [:],
-        status: .failed(detail),
-        requestedCandidateCount: candidateIDs.count,
-        truncatedSiblings: selection.truncatedSiblings
-      )
+      return result(.failed(detail))
     }
   }
 
@@ -7753,7 +7755,7 @@ final class AppState {
     var mergedFiles = filesByTorrentID
     if let cachedID = selectedTorrentFilesID,
       !selectedTorrentFiles.isEmpty,
-      let selected = torrentsByID[cachedID],
+      let selected = torrentsByID[cachedID], selected.files.isEmpty,
       selected.stableIdentityKey == selectedTorrentFilesIdentityKey,
       mergedFiles[cachedID] == nil
     {
