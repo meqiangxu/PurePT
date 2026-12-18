@@ -5,7 +5,7 @@ import Testing
 @testable import PurePT
 
 private final class MockRSSHTTPTransport: RSSHTTPTransport, @unchecked Sendable {
-  typealias Handler = @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)
+  typealias Handler = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
   private let lock = NSLock()
   private var recordedURLs: [URL] = []
@@ -23,12 +23,12 @@ private final class MockRSSHTTPTransport: RSSHTTPTransport, @unchecked Sendable 
     if let url = request.url {
       lock.withLock { recordedURLs.append(url) }
     }
-    return try handler(request)
+    return try await handler(request)
   }
 }
 
 private final class MockRSSRPCTransport: RPCTransport, @unchecked Sendable {
-  typealias Handler = @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)
+  typealias Handler = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
   private let lock = NSLock()
   private var recordedMethods: [String] = []
@@ -56,7 +56,7 @@ private final class MockRSSRPCTransport: RPCTransport, @unchecked Sendable {
         recordedPayloads.append(json)
       }
     }
-    return try handler(request)
+    return try await handler(request)
   }
 }
 
@@ -577,6 +577,109 @@ struct RSSWatcherTests {
         #expect(!L10n.string("RSS Rule Auto-Added Torrent").isEmpty)
       }
     }
+  }
+
+  enum ImportChange: CaseIterable {
+    case switchServer, editEndpoint, deleteFeed, disableFeed, disableRule
+    case pauseAndSwitch, manualSwitch, removeRuleDuringSafetyCheck, unchanged
+  }
+
+  @Test(
+    "RSS validates the original destination and rule at submission",
+    arguments: ImportChange.allCases)
+  @MainActor
+  func guardedImport(_ change: ImportChange) async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-import")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let a = ServerProfile(name: "A", host: "a.example.org", port: 9091)
+    let b = ServerProfile(name: "B", host: "b.example.org", port: 9091)
+    let rule = RSSFilterRule(
+      name: "Linux", includePattern: "Linux", downloadDir: "/A",
+      addPaused: change == .pauseAndSwitch
+    )
+    let feed = RSSFeed(
+      name: "Feed", redactedURLPreview: "", rules: [rule], hasCompletedInitialBaseline: true
+    )
+    let link = "https://example.org/file.torrent"
+    let xml = """
+      <rss version="2.0"><channel><item><title>Linux</title>
+      <enclosure url="\(link)" type="application/x-bittorrent" />
+      </item></channel></rss>
+      """
+    let arrival = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    let wait: @Sendable () async -> Void = {
+      arrival.continuation.finish()
+      for await _ in release.stream {}
+    }
+    let http = MockRSSHTTPTransport { request in
+      let url = try #require(request.url)
+      if url.absoluteString == link {
+        if change != .removeRuleDuringSafetyCheck { await wait() }
+        return (Self.makeMinimalTorrentData(), Self.makeHTTPResponse(url: url))
+      }
+      return (Data(xml.utf8), Self.makeHTTPResponse(url: url))
+    }
+    let rpc = MockRSSRPCTransport { request in
+      let response = Self.makeHTTPResponse(url: try #require(request.url))
+      let body =
+        try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+      switch body?["method"] as? String {
+      case "session-get":
+        if change == .removeRuleDuringSafetyCheck { await wait() }
+        return (Self.makeSessionJSON(ptSafe: true), response)
+      case "torrent-add":
+        #expect(request.url?.host == a.host)
+        let json =
+          #"{"result":"success","arguments":{"torrent-added":"#
+          + #"{"id":77,"name":"Linux","hashString":"abc"}}}"#
+        return (Data(json.utf8), response)
+      default:
+        return (Data(#"{"result":"success","arguments":{"torrents":[]}}"#.utf8), response)
+      }
+    }
+    let state = AppState(
+      profiles: [a, b], selectedProfileID: a.id, transport: rpc,
+      userDefaults: defaults, autoStartPolling: false,
+      rssCredentialStore: InMemoryCredentialStore(), rssHTTPTransport: http
+    )
+    state.connectionState = .connected
+    state.sessionConfig = SessionConfig()
+    try #require(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
+    let task = Task {
+      defer { arrival.continuation.finish() }
+      if change == .manualSwitch {
+        return await state.addRSSItemNow(
+          feedID: feed.id, item: RSSFeedItem(title: "Linux", downloadURL: link), matchedRule: rule
+        )
+      }
+      return await state.pollRSSFeed(id: feed.id)?.addedCount == 1
+    }
+    for await _ in arrival.stream {}
+    switch change {
+    case .switchServer, .pauseAndSwitch, .manualSwitch:
+      state.selectProfile(b.id)
+      state.connectionState = .connected
+    case .editEndpoint:
+      state.profiles[0].port += 1
+    case .deleteFeed:
+      state.deleteRSSFeed(id: feed.id)
+    case .disableFeed:
+      state.rssFeeds[0].isEnabled = false
+    case .disableRule:
+      state.rssFeeds[0].rules[0].isEnabled = false
+    case .removeRuleDuringSafetyCheck:
+      state.deleteRSSRule(id: rule.id, fromFeedID: feed.id)
+    case .unchanged:
+      break
+    }
+    release.continuation.finish()
+    let added = await task.value
+    let expected = change == .unchanged
+    #expect(added == expected)
+    #expect(rpc.methods.filter { $0 == "torrent-add" }.count == (expected ? 1 : 0))
+    #expect((state.rssFeeds.first?.seenItemKeys.count ?? 0) == (expected ? 1 : 0))
   }
 
   @Test("RSS background scheduler stays active across server profile switches")
