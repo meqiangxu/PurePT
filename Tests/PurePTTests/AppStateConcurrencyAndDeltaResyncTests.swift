@@ -4,6 +4,17 @@ import Testing
 
 @testable import PurePT
 
+extension AppState {
+  func handleWatchFolderDiscovered(_ urls: [URL]) async {
+    let files = urls.map(\.standardizedFileURL).compactMap {
+      url -> WatchFolderMonitor.ScannedTorrentFile? in
+      guard let signature = WatchFolderMonitor.statRegularFileSignature(at: url) else { return nil }
+      return .init(url: url, path: url.path, signature: signature)
+    }
+    await handleWatchFolderDiscovered(files: files)
+  }
+}
+
 private actor AsyncGate {
   private var waiters: [CheckedContinuation<Void, Never>] = []
   private var startedWaiters: [CheckedContinuation<Void, Never>] = []
@@ -1414,6 +1425,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
   }
 
   enum WatchFolderChange: CaseIterable {
+    case replacement, duringAdd, staleFile
     case switchServer, editEndpoint, deleteProfile, switchDuringFlush, switchAfterTimeout
   }
 
@@ -1452,6 +1464,39 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     #expect(trashed.urls.isEmpty)
 
     switch change {
+    case .replacement:
+      state.selectProfile(b.id)
+      await state.refresh(forceSessionFetch: true)
+      await state.handleWatchFolderDiscovered(files)
+      #expect(adds().isEmpty)
+      try makeMinimalTorrentData(name: "Replacement.mkv").write(to: files[0], options: .atomic)
+      await state.handleWatchFolderDiscovered([files[0]])
+      #expect(adds().map(\.host) == [b.host])
+      state.selectProfile(a.id)
+      await state.refresh(forceSessionFetch: true)
+      #expect(adds().map(\.host) == [b.host, a.host])
+      #expect(trashed.urls == files.map(\.standardizedFileURL))
+      return
+    case .staleFile:
+      try makeMinimalTorrentData(name: "Replacement.mkv").write(to: files[0], options: .atomic)
+      await state.refresh(forceSessionFetch: true)
+      #expect(adds().count == 1)
+      #expect(trashed.urls == [files[1].standardizedFileURL])
+      return
+    case .duringAdd:
+      let gate = AsyncGate()
+      transport.setGate(gate, forKey: "a.example.org:torrent-add")
+      let flush = Task { await state.refresh(forceSessionFetch: true) }
+      await gate.waitForArrival()
+      try makeMinimalTorrentData(name: "Replacement.mkv").write(to: files[0], options: .atomic)
+      let third = directory.appendingPathComponent("third.torrent")
+      try makeMinimalTorrentData(name: "Third.mkv").write(to: third)
+      await state.handleWatchFolderDiscovered([third])
+      await gate.releaseAll()
+      await flush.value
+      #expect(adds().count == 3)
+      #expect(trashed.urls == [files[1], third].map(\.standardizedFileURL))
+      return
     case .switchDuringFlush:
       let gate = AsyncGate()
       transport.setGate(gate, forKey: "a.example.org:torrent-add")
