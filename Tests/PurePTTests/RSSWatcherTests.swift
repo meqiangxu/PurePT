@@ -579,19 +579,81 @@ struct RSSWatcherTests {
     }
   }
 
+  @Test(
+    "Revoking an RSS rule during qBittorrent version discovery prevents the add",
+    arguments: [false, true])
+  @MainActor
+  func revokeRuleDuringVersionLookup(useMagnet: Bool) async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-qbit")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let profile = ServerProfile(name: "qB", rpcPath: "/api/v2", engine: .qbittorrent)
+    let rule = RSSFilterRule(name: "Linux", includePattern: "Linux", addPaused: true)
+    let feed = RSSFeed(
+      name: "Feed", redactedURLPreview: "", rules: [rule], hasCompletedInitialBaseline: true
+    )
+    let enclosure =
+      useMagnet
+      ? "<magnetURI>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567</magnetURI>"
+      : #"<enclosure url="https://example.org/linux.torrent" type="application/x-bittorrent" />"#
+    let xml = """
+      <rss version="2.0"><channel><item><title>Linux</title>
+      \(enclosure)
+      </item></channel></rss>
+      """
+    let http = MockRSSHTTPTransport { request in
+      let url = try #require(request.url)
+      let data = url.path == "/feed" ? Data(xml.utf8) : Self.makeMinimalTorrentData()
+      return (data, Self.makeHTTPResponse(url: url))
+    }
+    let arrival = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    let rpc = MockRSSRPCTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/version") {
+        arrival.continuation.yield()
+        for await _ in release.stream {}
+      }
+      #expect(!url.path.hasSuffix("/torrents/add"))
+      let body = url.path.hasSuffix("/webapiVersion") ? "2.11.0" : "v5.0.0"
+      return (Data(body.utf8), Self.makeHTTPResponse(url: url))
+    }
+    let state = AppState(
+      profiles: [profile], selectedProfileID: profile.id, transport: rpc,
+      userDefaults: defaults, autoStartPolling: false,
+      rssCredentialStore: InMemoryCredentialStore(), rssHTTPTransport: http
+    )
+    state.connectionState = .connected
+    try #require(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
+    let poll = Task {
+      defer { arrival.continuation.finish() }
+      return await state.pollRSSFeed(id: feed.id)
+    }
+    var events = arrival.stream.makeAsyncIterator()
+    let reachedProbe: Void? = await events.next()
+    #expect(reachedProbe != nil)
+    state.rssFeeds[0].rules[0].isEnabled = false
+    release.continuation.finish()
+    let result = await poll.value
+    #expect(result == nil)
+    #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
+  }
+
   enum ImportChange: CaseIterable {
     case switchServer, editEndpoint, deleteFeed, disableFeed, disableRule
     case oneOffPoll, disableRuleDuringOneOffPoll
     case pauseAndSwitch, manualSwitch, removeRuleDuringSafetyCheck, unchanged
     case rotateDuringPreview, rotateDuringFetch, rotateDuringDownload, manualRotate, sameURL
     case removeRuleDuringLabels, disableRuleDuringFailedLabels, unchangedWithLabels
+    case refreshFailureDuringAdd, refreshFailureDuringMagnetAdd
 
-    enum Stage { case feed, metadata, safety, labels }
+    enum Stage { case feed, metadata, safety, add, labels }
 
     var stage: Stage {
       switch self {
       case .rotateDuringPreview, .rotateDuringFetch: .feed
       case .removeRuleDuringSafetyCheck: .safety
+      case .refreshFailureDuringAdd, .refreshFailureDuringMagnetAdd: .add
       case .removeRuleDuringLabels, .disableRuleDuringFailedLabels, .unchangedWithLabels: .labels
       default: .metadata
       }
@@ -620,7 +682,7 @@ struct RSSWatcherTests {
     )
     let link = "https://example.org/file.torrent"
     let enclosure =
-      change == .disableRuleDuringFailedLabels
+      change == .disableRuleDuringFailedLabels || change == .refreshFailureDuringMagnetAdd
       ? "<magnetURI>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567</magnetURI>"
       : #"<enclosure url="\#(link)" type="application/x-bittorrent" />"#
     let xml = """
@@ -660,10 +722,13 @@ struct RSSWatcherTests {
         return (Data(#"{"result":"success"}"#.utf8), response)
       case "torrent-add":
         #expect(request.url?.host == a.host)
+        await wait(.add)
         let json =
           #"{"result":"success","arguments":{"torrent-added":"#
           + #"{"id":77,"name":"Linux","hashString":"abc"}}}"#
         return (Data(json.utf8), response)
+      case "torrent-get" where change.stage == .add:
+        throw URLError(.networkConnectionLost)
       default:
         return (Data(#"{"result":"success","arguments":{"torrents":[]}}"#.utf8), response)
       }
@@ -675,6 +740,10 @@ struct RSSWatcherTests {
     )
     state.connectionState = .connected
     state.sessionConfig = change.stage == .labels ? SessionConfig(rpcVersion: 16) : SessionConfig()
+    if change.stage == .add {
+      // Complete the initial handshake so a refresh can run while torrent-add is pending.
+      _ = try await state.liveRPCClientForIntents.getSession()
+    }
     let originalURL = "https://example.org/feed?passkey=original"
     try #require(state.saveRSSFeed(feed, rawURL: originalURL))
     let task = Task {
@@ -703,6 +772,9 @@ struct RSSWatcherTests {
       state.connectionState = .connected
     case .editEndpoint:
       state.profiles[0].port += 1
+    case .refreshFailureDuringAdd, .refreshFailureDuringMagnetAdd:
+      await state.refresh(forceFullSync: true)
+      #expect(!state.connectionState.isConnected)
     case .deleteFeed:
       state.deleteRSSFeed(id: feed.id)
     case .disableFeed:
@@ -727,9 +799,15 @@ struct RSSWatcherTests {
     }
     let expected =
       change == .unchanged || change == .unchangedWithLabels || change == .sameURL
-      || change == .oneOffPoll
+      || change == .oneOffPoll || change.stage == .add
     let submitted = expected || change.stage == .labels
     #expect(added == expected)
+    if change.stage == .add {
+      state.connectionState = .connected
+      state.sessionConfig = SessionConfig()
+      let nextPoll = await state.pollRSSFeed(id: feed.id)
+      #expect(nextPoll?.addedCount == 0)
+    }
     #expect(rpc.methods.filter { $0 == "torrent-add" }.count == (submitted ? 1 : 0))
     #expect((state.rssFeeds.first?.seenItemKeys.count ?? 0) == (expected ? 1 : 0))
     if change.stage == .labels {

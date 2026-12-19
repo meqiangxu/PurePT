@@ -1105,6 +1105,30 @@ struct QBittorrentBackendTests {
     }
   }
 
+  @Test("A revoked add is not retried after qBittorrent reauthentication")
+  func revokedAddAfterReauthentication() async {
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/auth/login") {
+        return (
+          Data("Ok.".utf8),
+          makeQBitHTTPResponse(url: url, statusCode: 200, headers: ["Set-Cookie": "SID=test"])
+        )
+      }
+      let status = url.path.hasSuffix("/torrents/add") ? 403 : 200
+      return (Data("2.11.0".utf8), makeQBitHTTPResponse(url: url, statusCode: status))
+    }
+    let backend = QBittorrentBackend(profile: makeQBitProfile(), transport: transport)
+    await #expect(throws: CancellationError.self) {
+      _ = try await backend.addTorrent(
+        metainfoBase64: "ZGU=", downloadDir: nil, paused: true, labels: [], filesUnwanted: [],
+        canSubmit: { !transport.requests().contains { $0.path.hasSuffix("/torrents/add") } }
+      )
+    }
+    #expect(transport.requests().filter { $0.path.hasSuffix("/auth/login") }.count == 2)
+    #expect(transport.requests().filter { $0.path.hasSuffix("/torrents/add") }.count == 1)
+  }
+
   @Test("addTorrent sends both stopped and paused when webapiVersion fails and redacts passkeys")
   func testAddTorrentFallbackAndPasskeyRedaction() async throws {
     let transport = MockQBitTransport { request, _ in

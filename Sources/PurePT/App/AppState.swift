@@ -6167,7 +6167,8 @@ final class AppState {
     labels: [String] = [],
     filesUnwanted: [Int] = [],
     refreshAfterAdd: Bool = true,
-    canSubmit: () -> Bool = { true }
+    canSubmit: TorrentAddCheck? = nil,
+    isCurrent: () -> Bool = { true }
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
     guard await syncClientProfileIfNeeded(for: epoch) else {
@@ -6188,21 +6189,22 @@ final class AppState {
     }
     let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
-    guard canSubmit() else { throw CancellationError() }
+    guard isCurrent() else { throw CancellationError() }
     let result = try await client.addTorrent(
       metainfoBase64: metainfoBase64,
       downloadDir: downloadDir,
       paused: paused,
       labels: addLabels,
-      filesUnwanted: filesUnwanted
+      filesUnwanted: filesUnwanted,
+      canSubmit: canSubmit
     )
-    guard canSubmit() else { throw CancellationError() }
+    guard isCurrent() else { throw CancellationError() }
     await finalizeAddedTorrent(
       result,
       pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels,
       epoch: epoch,
       refreshAfterAdd: refreshAfterAdd,
-      canSubmit: canSubmit
+      isCurrent: isCurrent
     )
     return result
   }
@@ -6213,7 +6215,8 @@ final class AppState {
     paused: Bool,
     labels: [String] = [],
     refreshAfterAdd: Bool = true,
-    canSubmit: () -> Bool = { true }
+    canSubmit: TorrentAddCheck? = nil,
+    isCurrent: () -> Bool = { true }
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
     guard await syncClientProfileIfNeeded(for: epoch) else {
@@ -6234,20 +6237,21 @@ final class AppState {
     }
     let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
-    guard canSubmit() else { throw CancellationError() }
+    guard isCurrent() else { throw CancellationError() }
     let result = try await client.addTorrent(
       filenameOrMagnet: filenameOrMagnet,
       downloadDir: downloadDir,
       paused: paused,
-      labels: addLabels
+      labels: addLabels,
+      canSubmit: canSubmit
     )
-    guard canSubmit() else { throw CancellationError() }
+    guard isCurrent() else { throw CancellationError() }
     await finalizeAddedTorrent(
       result,
       pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels,
       epoch: epoch,
       refreshAfterAdd: refreshAfterAdd,
-      canSubmit: canSubmit
+      isCurrent: isCurrent
     )
     return result
   }
@@ -6257,7 +6261,7 @@ final class AppState {
     pendingLabels: [String],
     epoch: Int,
     refreshAfterAdd: Bool,
-    canSubmit: () -> Bool
+    isCurrent: () -> Bool
   ) async {
     guard epoch == connectionEpoch else { return }
     let displayName = SensitiveTextRedactor.redactSensitiveText(result.name)
@@ -6266,10 +6270,10 @@ final class AppState {
     } else if !pendingLabels.isEmpty {
       do {
         try await client.setTorrentLabels(ids: [result.id], labels: pendingLabels)
-        guard epoch == connectionEpoch, canSubmit() else { return }
+        guard epoch == connectionEpoch, isCurrent() else { return }
         showNotice(L10n.format("Added %@", displayName), style: .success)
       } catch {
-        guard epoch == connectionEpoch, canSubmit() else { return }
+        guard epoch == connectionEpoch, isCurrent() else { return }
         if Self.isCancellationOrProfileChange(error) {
           return
         }
@@ -6286,7 +6290,7 @@ final class AppState {
     guard refreshAfterAdd, epoch == connectionEpoch else { return }
     refreshGeneration += 1
     await refresh(forceSessionFetch: false)
-    guard epoch == connectionEpoch, canSubmit() else { return }
+    guard epoch == connectionEpoch, isCurrent() else { return }
     selectSingleTorrent(result.id)
   }
 
@@ -9791,10 +9795,15 @@ final class AppState {
     item: RSSFeedItem,
     rule: RSSFilterRule?
   ) async -> RSSAddItemOutcome {
-    func canSubmit() -> Bool {
-      guard connectionState.isConnected, isCurrentRSSImport(source) else { return false }
+    // A failed concurrent refresh cannot invalidate a successful reply from the same daemon.
+    @MainActor func isCurrent() -> Bool {
+      guard isCurrentRSSImport(source) else { return false }
       return source.isManual
         || !rssFeeds.contains { $0.id == source.feed.id && $0.seenItemKeys.contains(item.id) }
+    }
+
+    @MainActor func canSubmit() -> Bool {
+      connectionState.isConnected && isCurrent()
     }
 
     guard connectionState.isConnected else {
@@ -9848,7 +9857,8 @@ final class AppState {
           paused: paused,
           labels: labels,
           refreshAfterAdd: source.isManual,
-          canSubmit: canSubmit
+          canSubmit: canSubmit,
+          isCurrent: isCurrent
         )
       } else {
         let metadata = try await rssFeedFetcher.downloadTorrentMetadata(url: downloadURL)
@@ -9859,7 +9869,8 @@ final class AppState {
           paused: paused,
           labels: labels,
           refreshAfterAdd: source.isManual,
-          canSubmit: canSubmit
+          canSubmit: canSubmit,
+          isCurrent: isCurrent
         )
       }
       return result.isDuplicate
