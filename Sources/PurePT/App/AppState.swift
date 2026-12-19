@@ -9581,13 +9581,16 @@ final class AppState {
       rssFeedURLRevisions[feed.id] == source.urlRevision
     else { return false }
     // Explicit preview adds may bypass automation, including disabled rules.
-    return source.isManual || (feed.isEnabled && feed.rules == source.feed.rules)
+    return source.isManual
+      || (feed.isEnabled == source.feed.isEnabled && feed.rules == source.feed.rules)
   }
 
   @discardableResult
-  func pollRSSFeed(id feedID: UUID) async -> RSSFeedPollResult? {
+  func pollRSSFeed(id feedID: UUID, enabledOnly: Bool = false) async -> RSSFeedPollResult? {
     guard !inFlightRSSFeedIDs.contains(feedID) else { return nil }
-    guard let initialFeed = rssFeeds.first(where: { $0.id == feedID }), initialFeed.isEnabled
+    // A one-off Poll & Auto-Add still uses the feed's rules when scheduling is off.
+    guard let initialFeed = rssFeeds.first(where: { $0.id == feedID }),
+      !enabledOnly || initialFeed.isEnabled
     else { return nil }
     let source = RSSImport(
       profile: selectedProfile, epoch: connectionEpoch, feed: initialFeed,
@@ -9742,7 +9745,7 @@ final class AppState {
 
     for feedID in targetFeedIDs {
       if Task.isCancelled { break }
-      _ = await pollRSSFeed(id: feedID)
+      _ = await pollRSSFeed(id: feedID, enabledOnly: true)
     }
   }
 

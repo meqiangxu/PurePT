@@ -581,6 +581,7 @@ struct RSSWatcherTests {
 
   enum ImportChange: CaseIterable {
     case switchServer, editEndpoint, deleteFeed, disableFeed, disableRule
+    case oneOffPoll, disableRuleDuringOneOffPoll
     case pauseAndSwitch, manualSwitch, removeRuleDuringSafetyCheck, unchanged
     case rotateDuringPreview, rotateDuringFetch, rotateDuringDownload, manualRotate, sameURL
     case removeRuleDuringLabels, disableRuleDuringFailedLabels, unchangedWithLabels
@@ -612,8 +613,10 @@ struct RSSWatcherTests {
       labels: change.stage == .labels ? ["rss"] : [],
       addPaused: change == .pauseAndSwitch || change.stage == .labels
     )
+    let oneOff = change == .oneOffPoll || change == .disableRuleDuringOneOffPoll
     let feed = RSSFeed(
-      name: "Feed", redactedURLPreview: "", rules: [rule], hasCompletedInitialBaseline: true
+      name: "Feed", redactedURLPreview: "", isEnabled: !oneOff,
+      rules: [rule], hasCompletedInitialBaseline: true
     )
     let link = "https://example.org/file.torrent"
     let enclosure =
@@ -676,6 +679,10 @@ struct RSSWatcherTests {
     try #require(state.saveRSSFeed(feed, rawURL: originalURL))
     let task = Task {
       defer { arrival.continuation.finish() }
+      if oneOff {
+        await state.pollAllEnabledRSSFeeds(dueOnly: true)
+        #expect(http.requestedURLs.isEmpty)
+      }
       if change == .rotateDuringPreview {
         let items = await state.testFetchRSSFeed(id: feed.id)
         #expect(items.isEmpty)
@@ -705,16 +712,22 @@ struct RSSWatcherTests {
       let url = change == .sameURL ? originalURL : "https://example.org/feed?passkey=replaced"
       #expect(state.saveRSSFeed(state.rssFeeds[0], rawURL: url))
       #expect(state.rssFeeds[0].redactedURLPreview == preview)
-    case .disableRule, .disableRuleDuringFailedLabels:
+    case .disableRule, .disableRuleDuringFailedLabels, .disableRuleDuringOneOffPoll:
       state.rssFeeds[0].rules[0].isEnabled = false
     case .removeRuleDuringSafetyCheck, .removeRuleDuringLabels:
       state.deleteRSSRule(id: rule.id, fromFeedID: feed.id)
-    case .unchanged, .unchangedWithLabels:
+    case .unchanged, .unchangedWithLabels, .oneOffPoll:
       break
     }
     release.continuation.finish()
     let added = await task.value
-    let expected = change == .unchanged || change == .unchangedWithLabels || change == .sameURL
+    if oneOff {
+      #expect(http.requestedURLs.contains { $0.absoluteString == link })
+      #expect(!state.rssFeeds[0].isEnabled)
+    }
+    let expected =
+      change == .unchanged || change == .unchangedWithLabels || change == .sameURL
+      || change == .oneOffPoll
     let submitted = expected || change.stage == .labels
     #expect(added == expected)
     #expect(rpc.methods.filter { $0 == "torrent-add" }.count == (submitted ? 1 : 0))

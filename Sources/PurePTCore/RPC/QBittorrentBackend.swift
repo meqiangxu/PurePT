@@ -326,7 +326,7 @@ public actor QBittorrentBackend: TorrentBackend {
       .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0"
     let altSpeedEnabled = altModeRaw == "1"
 
-    await refreshVersionsIfNeeded(timeout: timeout)
+    try await refreshVersionsIfNeeded(timeout: timeout)
     let version = cachedAppVersion ?? "qBittorrent"
     return preferences.toSessionConfig(version: version, altSpeedEnabled: altSpeedEnabled)
   }
@@ -819,7 +819,7 @@ public actor QBittorrentBackend: TorrentBackend {
     let normalizedUnwanted = try Self.validateNonNegativeFileIndices(filesUnwanted)
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
 
-    await refreshVersionsIfNeeded()
+    try await refreshVersionsIfNeeded()
     let effectivePaused = !normalizedUnwanted.isEmpty ? true : paused
     var fields = pauseFieldsForAddTorrent(paused: effectivePaused)
     if let trimmedDir, !trimmedDir.isEmpty {
@@ -886,7 +886,7 @@ public actor QBittorrentBackend: TorrentBackend {
     let normalizedLabels = TorrentLabelUtility.normalizeList(labels)
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
 
-    await refreshVersionsIfNeeded()
+    try await refreshVersionsIfNeeded()
     var fields: [(String, String)] = [("urls", trimmed)]
     fields.append(contentsOf: pauseFieldsForAddTorrent(paused: paused))
     if let trimmedDir, !trimmedDir.isEmpty {
@@ -1881,7 +1881,7 @@ public actor QBittorrentBackend: TorrentBackend {
   private func performStartOrStop(ids: [TorrentID]?, isStart: Bool) async throws {
     if let ids, ids.isEmpty { return }
     let hashes = ids.map(joinHashes) ?? "all"
-    await refreshVersionsIfNeeded()
+    try await refreshVersionsIfNeeded()
     let useV5 = cachedWebAPIVersion?.usesV5PauseResumeEndpoints ?? true
     let primary =
       isStart
@@ -1904,7 +1904,9 @@ public actor QBittorrentBackend: TorrentBackend {
     }
   }
 
-  private func refreshVersionsIfNeeded(timeout: TimeInterval = 10) async {
+  private func refreshVersionsIfNeeded(timeout: TimeInterval = 10) async throws {
+    // Version discovery is best-effort, but a caller must never continue on another daemon.
+    let expectedEpoch = profileEpoch
     if cachedWebAPIVersion == nil,
       let data = try? await requestData(
         endpoint: "app/webapiVersion",
@@ -1915,6 +1917,7 @@ public actor QBittorrentBackend: TorrentBackend {
     {
       cachedWebAPIVersion = QBittorrentWebAPIVersion(parsing: raw)
     }
+    guard profileEpoch == expectedEpoch else { throw TransmissionRPCError.profileChanged }
     if cachedAppVersion == nil,
       let data = try? await requestData(
         endpoint: "app/version",
@@ -1928,6 +1931,7 @@ public actor QBittorrentBackend: TorrentBackend {
         cachedAppVersion = trimmed
       }
     }
+    guard profileEpoch == expectedEpoch else { throw TransmissionRPCError.profileChanged }
   }
 
   private func setFilesWantedWithRetry(

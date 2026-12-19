@@ -1065,6 +1065,46 @@ struct QBittorrentBackendTests {
     #expect(hybridParsed?.infoHash == v1Hash)
   }
 
+  @Test(
+    "addTorrent aborts if the profile changes during version discovery",
+    arguments: ["webapiVersion", "version"], [false, true])
+  func addTorrentProfileChangeDuringVersionLookup(probe: String, useMagnet: Bool) async {
+    let gate = QBitAsyncGate()
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/\(probe)") {
+        #expect(url.host == "a.example.org")
+        await gate.signalEnteredAndWait()
+      }
+      if url.path.hasSuffix("/torrents/add") {
+        Issue.record("Unexpected torrent add on \(url.host ?? "unknown host")")
+      }
+      let body = url.path.hasSuffix("/webapiVersion") ? "2.11.0" : "v5.0.0"
+      return (Data(body.utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(host: "a.example.org", username: "", password: ""),
+      transport: transport
+    )
+    let task = Task {
+      if useMagnet {
+        return try await backend.addTorrent(
+          filenameOrMagnet: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+          downloadDir: nil, paused: true, labels: []
+        )
+      }
+      return try await backend.addTorrent(
+        metainfoBase64: "ZGU=", downloadDir: nil, paused: true, labels: [], filesUnwanted: []
+      )
+    }
+    await gate.waitUntilEntered()
+    await backend.updateProfile(makeQBitProfile(host: "b.example.org", username: "", password: ""))
+    await gate.open()
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      _ = try await task.value
+    }
+  }
+
   @Test("addTorrent sends both stopped and paused when webapiVersion fails and redacts passkeys")
   func testAddTorrentFallbackAndPasskeyRedaction() async throws {
     let transport = MockQBitTransport { request, _ in
