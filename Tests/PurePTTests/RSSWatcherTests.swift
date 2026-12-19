@@ -582,10 +582,23 @@ struct RSSWatcherTests {
   enum ImportChange: CaseIterable {
     case switchServer, editEndpoint, deleteFeed, disableFeed, disableRule
     case pauseAndSwitch, manualSwitch, removeRuleDuringSafetyCheck, unchanged
+    case rotateDuringPreview, rotateDuringFetch, rotateDuringDownload, manualRotate, sameURL
+    case removeRuleDuringLabels, disableRuleDuringFailedLabels, unchangedWithLabels
+
+    enum Stage { case feed, metadata, safety, labels }
+
+    var stage: Stage {
+      switch self {
+      case .rotateDuringPreview, .rotateDuringFetch: .feed
+      case .removeRuleDuringSafetyCheck: .safety
+      case .removeRuleDuringLabels, .disableRuleDuringFailedLabels, .unchangedWithLabels: .labels
+      default: .metadata
+      }
+    }
   }
 
   @Test(
-    "RSS validates the original destination and rule at submission",
+    "RSS validates the original destination, feed URL and rule through finalization",
     arguments: ImportChange.allCases)
   @MainActor
   func guardedImport(_ change: ImportChange) async throws {
@@ -596,29 +609,36 @@ struct RSSWatcherTests {
     let b = ServerProfile(name: "B", host: "b.example.org", port: 9091)
     let rule = RSSFilterRule(
       name: "Linux", includePattern: "Linux", downloadDir: "/A",
-      addPaused: change == .pauseAndSwitch
+      labels: change.stage == .labels ? ["rss"] : [],
+      addPaused: change == .pauseAndSwitch || change.stage == .labels
     )
     let feed = RSSFeed(
       name: "Feed", redactedURLPreview: "", rules: [rule], hasCompletedInitialBaseline: true
     )
     let link = "https://example.org/file.torrent"
+    let enclosure =
+      change == .disableRuleDuringFailedLabels
+      ? "<magnetURI>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567</magnetURI>"
+      : #"<enclosure url="\#(link)" type="application/x-bittorrent" />"#
     let xml = """
       <rss version="2.0"><channel><item><title>Linux</title>
-      <enclosure url="\(link)" type="application/x-bittorrent" />
+      \(enclosure)
       </item></channel></rss>
       """
     let arrival = AsyncStream<Void>.makeStream()
     let release = AsyncStream<Void>.makeStream()
-    let wait: @Sendable () async -> Void = {
+    let wait: @Sendable (ImportChange.Stage) async -> Void = { stage in
+      guard change.stage == stage else { return }
       arrival.continuation.finish()
       for await _ in release.stream {}
     }
     let http = MockRSSHTTPTransport { request in
       let url = try #require(request.url)
       if url.absoluteString == link {
-        if change != .removeRuleDuringSafetyCheck { await wait() }
+        await wait(.metadata)
         return (Self.makeMinimalTorrentData(), Self.makeHTTPResponse(url: url))
       }
+      await wait(.feed)
       return (Data(xml.utf8), Self.makeHTTPResponse(url: url))
     }
     let rpc = MockRSSRPCTransport { request in
@@ -627,8 +647,14 @@ struct RSSWatcherTests {
         try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
       switch body?["method"] as? String {
       case "session-get":
-        if change == .removeRuleDuringSafetyCheck { await wait() }
+        await wait(.safety)
         return (Self.makeSessionJSON(ptSafe: true), response)
+      case "torrent-set":
+        await wait(.labels)
+        if change == .disableRuleDuringFailedLabels {
+          return (Data(#"{"result":"permission denied"}"#.utf8), response)
+        }
+        return (Data(#"{"result":"success"}"#.utf8), response)
       case "torrent-add":
         #expect(request.url?.host == a.host)
         let json =
@@ -645,11 +671,18 @@ struct RSSWatcherTests {
       rssCredentialStore: InMemoryCredentialStore(), rssHTTPTransport: http
     )
     state.connectionState = .connected
-    state.sessionConfig = SessionConfig()
-    try #require(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
+    state.sessionConfig = change.stage == .labels ? SessionConfig(rpcVersion: 16) : SessionConfig()
+    let originalURL = "https://example.org/feed?passkey=original"
+    try #require(state.saveRSSFeed(feed, rawURL: originalURL))
     let task = Task {
       defer { arrival.continuation.finish() }
-      if change == .manualSwitch {
+      if change == .rotateDuringPreview {
+        let items = await state.testFetchRSSFeed(id: feed.id)
+        #expect(items.isEmpty)
+        #expect(state.rssPreviewItemsByFeedID[feed.id] == nil)
+        return false
+      }
+      if change == .manualSwitch || change == .manualRotate {
         return await state.addRSSItemNow(
           feedID: feed.id, item: RSSFeedItem(title: "Linux", downloadURL: link), matchedRule: rule
         )
@@ -667,19 +700,29 @@ struct RSSWatcherTests {
       state.deleteRSSFeed(id: feed.id)
     case .disableFeed:
       state.rssFeeds[0].isEnabled = false
-    case .disableRule:
+    case .rotateDuringPreview, .rotateDuringFetch, .rotateDuringDownload, .manualRotate, .sameURL:
+      let preview = state.rssFeeds[0].redactedURLPreview
+      let url = change == .sameURL ? originalURL : "https://example.org/feed?passkey=replaced"
+      #expect(state.saveRSSFeed(state.rssFeeds[0], rawURL: url))
+      #expect(state.rssFeeds[0].redactedURLPreview == preview)
+    case .disableRule, .disableRuleDuringFailedLabels:
       state.rssFeeds[0].rules[0].isEnabled = false
-    case .removeRuleDuringSafetyCheck:
+    case .removeRuleDuringSafetyCheck, .removeRuleDuringLabels:
       state.deleteRSSRule(id: rule.id, fromFeedID: feed.id)
-    case .unchanged:
+    case .unchanged, .unchangedWithLabels:
       break
     }
     release.continuation.finish()
     let added = await task.value
-    let expected = change == .unchanged
+    let expected = change == .unchanged || change == .unchangedWithLabels || change == .sameURL
+    let submitted = expected || change.stage == .labels
     #expect(added == expected)
-    #expect(rpc.methods.filter { $0 == "torrent-add" }.count == (expected ? 1 : 0))
+    #expect(rpc.methods.filter { $0 == "torrent-add" }.count == (submitted ? 1 : 0))
     #expect((state.rssFeeds.first?.seenItemKeys.count ?? 0) == (expected ? 1 : 0))
+    if change.stage == .labels {
+      #expect(rpc.methods.contains("torrent-set"))
+      #expect(state.actionNotice?.style == (expected ? .success : nil))
+    }
   }
 
   @Test("RSS background scheduler stays active across server profile switches")

@@ -1079,6 +1079,8 @@ final class AppState {
   @ObservationIgnored private var rssPollingTask: Task<Void, Never>?
   @ObservationIgnored private let rssFeedStore: RSSFeedStore
   @ObservationIgnored private let rssFeedFetcher: RSSFeedFetcher
+  // Distinguish credential-only URL changes without retaining secrets in import snapshots.
+  @ObservationIgnored private var rssFeedURLRevisions: [UUID: UUID] = [:]
   @ObservationIgnored private var profileSwitchTask: Task<Void, Never>?
   @ObservationIgnored private var profileMetadataSyncTask: Task<Void, Never>?
   @ObservationIgnored private var isLabelMutationInFlight: Bool = false
@@ -6199,7 +6201,8 @@ final class AppState {
       result,
       pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels,
       epoch: epoch,
-      refreshAfterAdd: refreshAfterAdd
+      refreshAfterAdd: refreshAfterAdd,
+      canSubmit: canSubmit
     )
     return result
   }
@@ -6243,7 +6246,8 @@ final class AppState {
       result,
       pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels,
       epoch: epoch,
-      refreshAfterAdd: refreshAfterAdd
+      refreshAfterAdd: refreshAfterAdd,
+      canSubmit: canSubmit
     )
     return result
   }
@@ -6252,7 +6256,8 @@ final class AppState {
     _ result: AddTorrentResult,
     pendingLabels: [String],
     epoch: Int,
-    refreshAfterAdd: Bool = true
+    refreshAfterAdd: Bool,
+    canSubmit: () -> Bool
   ) async {
     guard epoch == connectionEpoch else { return }
     let displayName = SensitiveTextRedactor.redactSensitiveText(result.name)
@@ -6261,10 +6266,10 @@ final class AppState {
     } else if !pendingLabels.isEmpty {
       do {
         try await client.setTorrentLabels(ids: [result.id], labels: pendingLabels)
-        guard epoch == connectionEpoch else { return }
+        guard epoch == connectionEpoch, canSubmit() else { return }
         showNotice(L10n.format("Added %@", displayName), style: .success)
       } catch {
-        guard epoch == connectionEpoch else { return }
+        guard epoch == connectionEpoch, canSubmit() else { return }
         if Self.isCancellationOrProfileChange(error) {
           return
         }
@@ -6281,7 +6286,7 @@ final class AppState {
     guard refreshAfterAdd, epoch == connectionEpoch else { return }
     refreshGeneration += 1
     await refresh(forceSessionFetch: false)
-    guard epoch == connectionEpoch else { return }
+    guard epoch == connectionEpoch, canSubmit() else { return }
     selectSingleTorrent(result.id)
   }
 
@@ -9375,7 +9380,14 @@ final class AppState {
 
     if !trimmedURL.isEmpty {
       do {
+        let urlChanged =
+          existingIndex == nil
+          || (try? rssFeedStore.loadFeedURL(for: updated.id)) != trimmedURL
         updated.redactedURLPreview = try rssFeedStore.saveFeedURL(trimmedURL, for: updated.id)
+        if urlChanged {
+          rssFeedURLRevisions[updated.id] = UUID()
+          rssPreviewItemsByFeedID.removeValue(forKey: updated.id)
+        }
       } catch {
         let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         showNotice(
@@ -9418,6 +9430,7 @@ final class AppState {
 
   func deleteRSSFeed(id: UUID) {
     rssFeeds.removeAll { $0.id == id }
+    rssFeedURLRevisions.removeValue(forKey: id)
     rssPreviewItemsByFeedID.removeValue(forKey: id)
     inFlightRSSFeedIDs.remove(id)
     persistRSSFeeds()
@@ -9530,8 +9543,10 @@ final class AppState {
     inFlightRSSFeedIDs.insert(feedID)
     defer { inFlightRSSFeedIDs.remove(feedID) }
 
+    let urlRevision = rssFeedURLRevisions[feedID]
     do {
       let parsed = try await fetchParsedRSSFeed(id: feedID)
+      guard urlRevision == rssFeedURLRevisions[feedID] else { return [] }
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
         rssPreviewItemsByFeedID[feedID] = parsed.items
         rssFeeds[feedIndex].lastFetchedAt = nowProvider()
@@ -9540,6 +9555,7 @@ final class AppState {
       }
       return parsed.items
     } catch {
+      guard urlRevision == rssFeedURLRevisions[feedID] else { return [] }
       let detail = redactedRSSErrorMessage(error)
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
         rssFeeds[feedIndex].lastErrorMessage = detail
@@ -9554,6 +9570,7 @@ final class AppState {
     let profile: ServerProfile
     let epoch: Int
     let feed: RSSFeed
+    let urlRevision: UUID?
     let isManual: Bool
   }
 
@@ -9561,7 +9578,7 @@ final class AppState {
     guard !Task.isCancelled, connectionEpoch == source.epoch,
       selectedProfileID == source.profile.id, selectedProfile.matchesEndpoint(of: source.profile),
       let feed = rssFeeds.first(where: { $0.id == source.feed.id }),
-      feed.redactedURLPreview == source.feed.redactedURLPreview
+      rssFeedURLRevisions[feed.id] == source.urlRevision
     else { return false }
     // Explicit preview adds may bypass automation, including disabled rules.
     return source.isManual || (feed.isEnabled && feed.rules == source.feed.rules)
@@ -9573,7 +9590,8 @@ final class AppState {
     guard let initialFeed = rssFeeds.first(where: { $0.id == feedID }), initialFeed.isEnabled
     else { return nil }
     let source = RSSImport(
-      profile: selectedProfile, epoch: connectionEpoch, feed: initialFeed, isManual: false
+      profile: selectedProfile, epoch: connectionEpoch, feed: initialFeed,
+      urlRevision: rssFeedURLRevisions[feedID], isManual: false
     )
     inFlightRSSFeedIDs.insert(feedID)
     defer { inFlightRSSFeedIDs.remove(feedID) }
@@ -9736,7 +9754,8 @@ final class AppState {
   ) async -> Bool {
     guard let feed = rssFeeds.first(where: { $0.id == feedID }) else { return false }
     let source = RSSImport(
-      profile: selectedProfile, epoch: connectionEpoch, feed: feed, isManual: true
+      profile: selectedProfile, epoch: connectionEpoch, feed: feed,
+      urlRevision: rssFeedURLRevisions[feedID], isManual: true
     )
     let outcome = await addRSSItem(source: source, item: item, rule: matchedRule)
     guard isCurrentRSSImport(source) else { return false }
