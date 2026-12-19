@@ -9578,15 +9578,20 @@ final class AppState {
     let isManual: Bool
   }
 
-  private func isCurrentRSSImport(_ source: RSSImport) -> Bool {
+  private func isCurrentRSSImport(
+    _ source: RSSImport, item: RSSFeedItem? = nil, rule: RSSFilterRule? = nil
+  ) -> Bool {
     guard !Task.isCancelled, connectionEpoch == source.epoch,
       selectedProfileID == source.profile.id, selectedProfile.matchesEndpoint(of: source.profile),
       let feed = rssFeeds.first(where: { $0.id == source.feed.id }),
       rssFeedURLRevisions[feed.id] == source.urlRevision
     else { return false }
     // Explicit preview adds may bypass automation, including disabled rules.
-    return source.isManual
-      || (feed.isEnabled == source.feed.isEnabled && feed.rules == source.feed.rules)
+    if source.isManual { return true }
+    guard feed.isEnabled == source.feed.isEnabled else { return false }
+    // Unrelated edits don't invalidate an item if the same rule still wins.
+    guard let item, feed.rules != source.feed.rules else { return true }
+    return RSSRuleEngine.firstMatchingRule(for: item, in: feed.rules) == rule
   }
 
   @discardableResult
@@ -9621,14 +9626,14 @@ final class AppState {
       return nil
     }
 
-    if !initialFeed.hasCompletedInitialBaseline {
-      if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
-        rssFeeds[feedIndex].markSeenKeys(parsed.items.map(\.id))
-        rssFeeds[feedIndex].hasCompletedInitialBaseline = true
-        rssFeeds[feedIndex].lastFetchedAt = nowProvider()
-        rssFeeds[feedIndex].lastErrorMessage = nil
-        persistRSSFeeds()
-      }
+    // Mark All Seen can complete the baseline while the feed request is in flight.
+    guard let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) else { return nil }
+    if !rssFeeds[feedIndex].hasCompletedInitialBaseline {
+      rssFeeds[feedIndex].markSeenKeys(parsed.items.map(\.id))
+      rssFeeds[feedIndex].hasCompletedInitialBaseline = true
+      rssFeeds[feedIndex].lastFetchedAt = nowProvider()
+      rssFeeds[feedIndex].lastErrorMessage = nil
+      persistRSSFeeds()
       return RSSFeedPollResult(
         feedID: feedID,
         fetchedCount: parsed.items.count,
@@ -9643,7 +9648,7 @@ final class AppState {
     let evaluations = RSSRuleEngine.evaluateItems(
       parsed.items,
       rules: initialFeed.rules,
-      seenKeys: Set(initialFeed.seenItemKeys)
+      seenKeys: Set(rssFeeds[feedIndex].seenItemKeys)
     )
 
     var matchedCount = 0
@@ -9656,13 +9661,15 @@ final class AppState {
 
     for evaluation in evaluations {
       guard isCurrentRSSImport(source) else { break }
-      guard !evaluation.isSeen, let rule = evaluation.matchedRule else { continue }
+      guard !evaluation.isSeen, let rule = evaluation.matchedRule,
+        isCurrentRSSImport(source, item: evaluation.item, rule: rule)
+      else { continue }
       matchedCount += 1
 
       let outcome = await addRSSItem(
         source: source, item: evaluation.item, rule: rule
       )
-      guard isCurrentRSSImport(source) else { break }
+      guard isCurrentRSSImport(source, item: evaluation.item, rule: rule) else { return nil }
       switch outcome {
       case .obsolete:
         continue
@@ -9797,13 +9804,28 @@ final class AppState {
   ) async -> RSSAddItemOutcome {
     // A failed concurrent refresh cannot invalidate a successful reply from the same daemon.
     @MainActor func isCurrent() -> Bool {
-      guard isCurrentRSSImport(source) else { return false }
+      guard isCurrentRSSImport(source, item: item, rule: rule) else { return false }
       return source.isManual
         || !rssFeeds.contains { $0.id == source.feed.id && $0.seenItemKeys.contains(item.id) }
     }
 
-    @MainActor func canSubmit() -> Bool {
+    let paused = rule?.addPaused ?? false
+    @MainActor func isReady() -> Bool {
       connectionState.isConnected && isCurrent()
+    }
+
+    // Recheck safety on every backend attempt, including retries after a session challenge.
+    @MainActor func canSubmit() -> Bool {
+      isReady() && (paused || isDaemonVerifiedPTSafeForAutoAdd)
+    }
+
+    func blockedBySafeMode() -> RSSAddItemOutcome {
+      .blockedByPTSafeMode(
+        L10n.format(
+          "RSS held %@ until PT Safe Mode is verified.",
+          SensitiveTextRedactor.redactSensitiveText(item.title)
+        )
+      )
     }
 
     guard connectionState.isConnected else {
@@ -9815,19 +9837,12 @@ final class AppState {
       )
     }
 
-    let paused = rule?.addPaused ?? false
     if !source.isManual, !paused, ptSafeModeEnabled {
       if sessionConfig?.isPTSafe != true {
         await enforcePTSafeModeIfNeeded(announceIfChanged: true)
-        guard canSubmit() else { return .obsolete }
+        guard isReady() else { return .obsolete }
       }
-      guard isDaemonVerifiedPTSafeForAutoAdd else {
-        let message = L10n.format(
-          "RSS held %@ until PT Safe Mode is verified.",
-          SensitiveTextRedactor.redactSensitiveText(item.title)
-        )
-        return .blockedByPTSafeMode(message)
-      }
+      guard isDaemonVerifiedPTSafeForAutoAdd else { return blockedBySafeMode() }
     }
 
     guard let rawDownloadURL = item.downloadURL,
@@ -9848,7 +9863,7 @@ final class AppState {
     let labels = rule?.labels ?? []
 
     do {
-      guard canSubmit() else { return .obsolete }
+      guard isReady() else { return .obsolete }
       let result: AddTorrentResult
       if scheme == "magnet" {
         result = try await addTorrent(
@@ -9862,7 +9877,7 @@ final class AppState {
         )
       } else {
         let metadata = try await rssFeedFetcher.downloadTorrentMetadata(url: downloadURL)
-        guard canSubmit() else { return .obsolete }
+        guard isReady() else { return .obsolete }
         result = try await addTorrent(
           metainfoBase64: metadata.metainfoBase64,
           downloadDir: targetDir,
@@ -9876,13 +9891,10 @@ final class AppState {
       return result.isDuplicate
         ? .duplicate : .added(torrentName: SensitiveTextRedactor.redactSensitiveText(result.name))
     } catch is CancellationError {
+      if isReady(), !paused, !isDaemonVerifiedPTSafeForAutoAdd { return blockedBySafeMode() }
       return .obsolete
     } catch is PTSafeModeGuardError {
-      let message = L10n.format(
-        "RSS held %@ until PT Safe Mode is verified.",
-        SensitiveTextRedactor.redactSensitiveText(item.title)
-      )
-      return .blockedByPTSafeMode(message)
+      return blockedBySafeMode()
     } catch {
       let detail = redactedRSSErrorMessage(error)
       return .failed(

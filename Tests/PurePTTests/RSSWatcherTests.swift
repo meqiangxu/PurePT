@@ -639,6 +639,120 @@ struct RSSWatcherTests {
     #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
   }
 
+  enum PollChange: CaseIterable {
+    case unsafeRetry, pausedRetry, unsafeAfterSubmission
+    case renameDisabledRule, higherPriorityRule, markPreviewSeen
+  }
+
+  @Test(
+    "RSS polls honor changes during fetch, submission and retry", arguments: PollChange.allCases)
+  @MainActor
+  func pollStateChanges(_ change: PollChange) async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-poll-changes")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let retry = change == .unsafeRetry || change == .pausedRetry
+    let baseline = change == .markPreviewSeen
+    let feed = RSSFeed(
+      name: "Feed", redactedURLPreview: "",
+      rules: [
+        RSSFilterRule(name: "Other", isEnabled: false, includePattern: "Linux"),
+        RSSFilterRule(name: "Linux", includePattern: "Linux", addPaused: change == .pausedRetry),
+      ],
+      hasCompletedInitialBaseline: !baseline
+    )
+    let old = RSSFeedItem(title: "Linux old", guid: "old")
+    let new = RSSFeedItem(title: "Linux new", guid: "new")
+    let previous = baseline ? "<item><title>Linux old</title><guid>old</guid></item>" : ""
+    let xml = """
+      <rss version="2.0"><channel>\(previous)<item><title>Linux new</title><guid>new</guid>
+      <magnetURI>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567</magnetURI>
+      </item></channel></rss>
+      """
+    let arrival = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    let wait: @Sendable () async -> Void = {
+      arrival.continuation.yield()
+      for await _ in release.stream {}
+    }
+    let http = MockRSSHTTPTransport { request in
+      if baseline { await wait() }
+      return (Data(xml.utf8), Self.makeHTTPResponse(url: try #require(request.url)))
+    }
+    let rpc = MockRSSRPCTransport { request in
+      let url = try #require(request.url)
+      let response = Self.makeHTTPResponse(url: url)
+      let body =
+        try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+      switch body?["method"] as? String {
+      case "session-get":
+        return (Self.makeSessionJSON(ptSafe: true), response)
+      case "torrent-add":
+        let arguments = try #require(body?["arguments"] as? [String: Any])
+        #expect(arguments["paused"] as? Bool == (change == .pausedRetry))
+        if !baseline { await wait() }
+        if retry && request.value(forHTTPHeaderField: "X-Transmission-Session-Id") == nil {
+          let challenge = try #require(
+            HTTPURLResponse(
+              url: url, statusCode: 409, httpVersion: nil,
+              headerFields: ["X-Transmission-Session-Id": "rotated"]
+            ))
+          return (Data(), challenge)
+        }
+        let json =
+          #"{"result":"success","arguments":{"torrent-added":"#
+          + #"{"id":77,"name":"Linux","hashString":"abc"}}}"#
+        return (Data(json.utf8), response)
+      default:
+        return (Data(#"{"result":"success","arguments":{"torrents":[]}}"#.utf8), response)
+      }
+    }
+    let state = AppState(
+      transport: rpc, userDefaults: defaults, autoStartPolling: false,
+      rssCredentialStore: InMemoryCredentialStore(), rssHTTPTransport: http
+    )
+    state.connectionState = .connected
+    state.sessionConfig = SessionConfig()
+    try #require(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
+    if baseline { state.rssPreviewItemsByFeedID[feed.id] = [old] }
+    let poll = Task {
+      defer { arrival.continuation.finish() }
+      return await state.pollRSSFeed(id: feed.id)
+    }
+    var events = arrival.stream.makeAsyncIterator()
+    let reachedGate: Void? = await events.next()
+    #expect(reachedGate != nil)
+    switch change {
+    case .unsafeRetry, .pausedRetry, .unsafeAfterSubmission:
+      state.sessionConfig = SessionConfig(dhtEnabled: true)
+    case .renameDisabledRule:
+      state.rssFeeds[0].rules[0].name = "Renamed"
+    case .higherPriorityRule:
+      state.rssFeeds[0].rules[0].isEnabled = true
+    case .markPreviewSeen:
+      state.markAllRSSItemsSeen(forFeedID: feed.id)
+    }
+    release.continuation.finish()
+    let result = await poll.value
+    switch change {
+    case .unsafeRetry:
+      #expect(result?.blockedCount == 1)
+      #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
+    case .higherPriorityRule:
+      #expect(result == nil)
+      #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
+    case .pausedRetry, .unsafeAfterSubmission, .renameDisabledRule, .markPreviewSeen:
+      #expect(result?.matchedCount == 1)
+      #expect(result?.addedCount == 1)
+      #expect(state.rssFeeds[0].seenItemKeys.contains(new.id))
+      if baseline { #expect(state.rssFeeds[0].seenItemKeys.contains(old.id)) }
+      let next = await state.pollRSSFeed(id: feed.id)
+      #expect(next?.addedCount == 0)
+    }
+    let attempts = rpc.methods.filter { $0 == "torrent-add" }.count
+    #expect(attempts == (change == .pausedRetry ? 2 : 1))
+  }
+
   enum ImportChange: CaseIterable {
     case switchServer, editEndpoint, deleteFeed, disableFeed, disableRule
     case oneOffPoll, disableRuleDuringOneOffPoll
