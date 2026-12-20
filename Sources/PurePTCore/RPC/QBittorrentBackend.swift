@@ -1,7 +1,25 @@
 import Foundation
 
-/// Thread-safe qBittorrent WebUI API v2 client with isolated per-actor `SID` cookie auth.
+/// Thread-safe qBittorrent WebUI API v2 client with isolated per-actor session cookie auth.
 public actor QBittorrentBackend: TorrentBackend {
+  /// Recognized qBittorrent WebUI session cookie (`SID` or `QBT_SID_<port>`).
+  public struct SessionCookie: Equatable, Sendable {
+    /// Exact cookie name returned by the daemon (for example `SID` or `QBT_SID_8080`).
+    public let name: String
+    /// Raw session cookie value returned by the daemon.
+    public let value: String
+
+    /// Creates a `SessionCookie`.
+    public init(name: String, value: String) {
+      self.name = name
+      self.value = value
+    }
+
+    /// Outgoing `Cookie` header pair formatted as `<name>=<value>`.
+    public var headerValue: String {
+      "\(name)=\(value)"
+    }
+  }
   /// Daemon engine kind implemented by this backend.
   public nonisolated var engineKind: EngineKind { .qbittorrent }
 
@@ -19,7 +37,7 @@ public actor QBittorrentBackend: TorrentBackend {
 
   private var profile: ServerProfile
   private var profileEpoch: UInt64 = 0
-  private var sidCookie: String?
+  private var sessionCookie: SessionCookie?
   private var authenticatedEpoch: UInt64?
   private var authGeneration: UInt64 = 0
   private var sessionRotationCount = 0
@@ -249,7 +267,15 @@ public actor QBittorrentBackend: TorrentBackend {
 
   /// Current session cookie token and re-authentication count snapshot.
   public var sessionSyncState: BackendSessionSyncState {
-    BackendSessionSyncState(sessionID: sidCookie, rotationCount: sessionRotationCount)
+    BackendSessionSyncState(
+      sessionID: sessionCookie?.value,
+      rotationCount: sessionRotationCount
+    )
+  }
+
+  /// Active recognized session cookie (`SID` or `QBT_SID_<port>`) retained for the current profile.
+  public var activeSessionCookie: SessionCookie? {
+    sessionCookie
   }
 
   /// Updates the active server profile, invalidating session cookies and sync caches when needed.
@@ -272,13 +298,13 @@ public actor QBittorrentBackend: TorrentBackend {
     profile = newProfile
   }
 
-  /// Clears cached `SID` cookie, version cache, and `sync/maindata` state.
+  /// Clears cached session cookie, version cache, and `sync/maindata` state.
   public func clearSession() {
     clearCachedState()
   }
 
   private func clearCachedState() {
-    sidCookie = nil
+    sessionCookie = nil
     authenticatedEpoch = nil
     authGeneration &+= 1
     cachedWebAPIVersion = nil
@@ -2122,11 +2148,12 @@ public actor QBittorrentBackend: TorrentBackend {
       throw TransmissionRPCError.unauthorized
     }
 
-    if let extractedSID = Self.extractSIDCookie(from: http) {
-      sidCookie = extractedSID
+    if let extractedCookie = Self.extractSessionCookie(from: http) {
+      sessionCookie = extractedCookie
       authenticatedEpoch = snapshot.epoch
       authGeneration &+= 1
-    } else if body == "Ok." {
+    } else if body == "Ok." || (http.statusCode == 204 && body.isEmpty) {
+      sessionCookie = nil
       authenticatedEpoch = snapshot.epoch
       authGeneration &+= 1
     } else {
@@ -2194,7 +2221,7 @@ public actor QBittorrentBackend: TorrentBackend {
     let snapshot = try captureProfileSnapshot()
     try await ensureAuthenticated(for: snapshot, timeout: timeout)
 
-    let sentSID = (authenticatedEpoch == snapshot.epoch) ? sidCookie : nil
+    let sentCookie = (authenticatedEpoch == snapshot.epoch) ? sessionCookie : nil
     let sentAuthGeneration = authGeneration
     do {
       return try await sendOnce(
@@ -2205,7 +2232,8 @@ public actor QBittorrentBackend: TorrentBackend {
         contentType: contentType,
         body: body,
         timeout: timeout,
-        sid: sentSID,
+        sessionCookie: sentCookie,
+        expectedAuthGeneration: sentAuthGeneration,
         canSubmit: canSubmit
       )
     } catch TransmissionRPCError.forbidden {
@@ -2220,7 +2248,7 @@ public actor QBittorrentBackend: TorrentBackend {
       if let existing = activeLoginHandshake, existing.epoch == snapshot.epoch {
         try await performSingleFlightLogin(for: snapshot, timeout: timeout)
       } else if authGeneration == sentAuthGeneration {
-        sidCookie = nil
+        sessionCookie = nil
         authenticatedEpoch = nil
         sessionRotationCount += 1
         try await performSingleFlightLogin(for: snapshot, timeout: timeout)
@@ -2230,7 +2258,8 @@ public actor QBittorrentBackend: TorrentBackend {
       guard snapshot.epoch == profileEpoch else {
         throw TransmissionRPCError.profileChanged
       }
-      let rotatedSID = (authenticatedEpoch == snapshot.epoch) ? sidCookie : nil
+      let rotatedCookie = (authenticatedEpoch == snapshot.epoch) ? sessionCookie : nil
+      let rotatedAuthGeneration = authGeneration
       return try await sendOnce(
         snapshot: snapshot,
         endpoint: endpoint,
@@ -2239,7 +2268,8 @@ public actor QBittorrentBackend: TorrentBackend {
         contentType: contentType,
         body: body,
         timeout: timeout,
-        sid: rotatedSID,
+        sessionCookie: rotatedCookie,
+        expectedAuthGeneration: rotatedAuthGeneration,
         canSubmit: canSubmit
       )
     }
@@ -2253,7 +2283,8 @@ public actor QBittorrentBackend: TorrentBackend {
     contentType: String?,
     body: Data?,
     timeout: TimeInterval,
-    sid: String?,
+    sessionCookie: SessionCookie?,
+    expectedAuthGeneration: UInt64,
     canSubmit: TorrentAddCheck?
   ) async throws -> Data {
     if let canSubmit, !(await canSubmit()) { throw CancellationError() }
@@ -2272,8 +2303,8 @@ public actor QBittorrentBackend: TorrentBackend {
       request.setValue(origin, forHTTPHeaderField: "Referer")
       request.setValue(origin, forHTTPHeaderField: "Origin")
     }
-    if let sid {
-      request.setValue("SID=\(sid)", forHTTPHeaderField: "Cookie")
+    if let sessionCookie {
+      request.setValue(sessionCookie.headerValue, forHTTPHeaderField: "Cookie")
     }
     request.httpBody = body
 
@@ -2293,6 +2324,14 @@ public actor QBittorrentBackend: TorrentBackend {
     guard (200...299).contains(http.statusCode) else {
       let snippet = String(data: data.prefix(200), encoding: .utf8)
       throw TransmissionRPCError.httpError(statusCode: http.statusCode, message: snippet)
+    }
+    if authenticatedEpoch == snapshot.epoch,
+      authGeneration == expectedAuthGeneration,
+      let refreshedCookie = Self.extractSessionCookie(from: http),
+      refreshedCookie != self.sessionCookie
+    {
+      self.sessionCookie = refreshedCookie
+      self.authGeneration &+= 1
     }
     return data
   }
@@ -2342,8 +2381,11 @@ public actor QBittorrentBackend: TorrentBackend {
     return Data(encoded.utf8)
   }
 
-  /// Extracts `SID=<value>` from `Set-Cookie` headers (case-insensitive, supports multi-cookie).
-  public static func extractSIDCookie(from response: HTTPURLResponse) -> String? {
+  /// Extracts a recognized session cookie (`QBT_SID_<port>` or legacy `SID`) from `Set-Cookie`.
+  ///
+  /// Preserves the exact cookie name casing returned by the daemon, ignores empty, expired, and
+  /// unrelated cookies, and prefers port-qualified `QBT_SID_<port>` over legacy `SID`.
+  public static func extractSessionCookie(from response: HTTPURLResponse) -> SessionCookie? {
     guard let url = response.url else { return nil }
     var stringHeaders: [String: String] = [:]
     for (rawKey, rawValue) in response.allHeaderFields {
@@ -2352,11 +2394,46 @@ public actor QBittorrentBackend: TorrentBackend {
       }
     }
     let cookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
-    for cookie in cookies where cookie.name.caseInsensitiveCompare("SID") == .orderedSame {
-      if !cookie.value.isEmpty {
-        return cookie.value
+    let now = Date()
+    var activePortQualified: [(lowerName: String, cookie: SessionCookie)] = []
+    var latestLegacySID: SessionCookie?
+
+    for cookie in cookies {
+      let lowerName = cookie.name.lowercased()
+      let isExpired = cookie.expiresDate.map { $0 <= now } ?? false
+      let isValid = !cookie.value.isEmpty && !isExpired
+
+      if isPortQualifiedSessionCookieName(cookie.name) {
+        activePortQualified.removeAll { $0.lowerName == lowerName }
+        if isValid {
+          activePortQualified.append(
+            (lowerName: lowerName, cookie: SessionCookie(name: cookie.name, value: cookie.value))
+          )
+        }
+      } else if lowerName == "sid" {
+        if isValid {
+          latestLegacySID = SessionCookie(name: cookie.name, value: cookie.value)
+        } else {
+          latestLegacySID = nil
+        }
       }
     }
-    return nil
+    return activePortQualified.last?.cookie ?? latestLegacySID
+  }
+
+  /// Extracts the session cookie value (`QBT_SID_<port>` or legacy `SID`) from `Set-Cookie`.
+  public static func extractSIDCookie(from response: HTTPURLResponse) -> String? {
+    extractSessionCookie(from: response)?.value
+  }
+
+  private static func isPortQualifiedSessionCookieName(_ name: String) -> Bool {
+    let prefix = "qbt_sid_"
+    let lower = name.lowercased()
+    guard lower.hasPrefix(prefix) else { return false }
+    let portSuffix = lower.dropFirst(prefix.count)
+    guard !portSuffix.isEmpty, portSuffix.first != "0" else { return false }
+    guard portSuffix.allSatisfy({ $0.isASCII && $0.isNumber }) else { return false }
+    guard let port = Int(portSuffix), (1...65535).contains(port) else { return false }
+    return true
   }
 }
