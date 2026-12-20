@@ -785,6 +785,72 @@ struct Issue104DeletionSafetyTests {
     #expect(transport.removals == [false])
   }
 
+  @Test("Removal confirmation expires when the external hardlink disappears")
+  @MainActor
+  func removalSheetRechecksHardlinks() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "removal-hardlinks")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let file = root.appendingPathComponent("target.mkv")
+    let library = root.appendingPathComponent("library.mkv")
+    try Data([1]).write(to: file)
+    try fm.linkItem(at: file, to: library)
+
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let state = AppState(
+      profiles: [profile], selectedProfileID: profile.id, userDefaults: defaults,
+      autoStartPolling: false
+    )
+    state.connectionState = .connected
+    let target = makeIssue104Torrent(
+      id: TorrentID("target"), name: "target.mkv", downloadDir: root.path,
+      files: [TorrentFile(name: "target.mkv", length: 1, bytesCompleted: 1)]
+    )
+    state.torrents = [target]
+    let request = PendingRemovalRequest(torrentIDs: [target.id], defaultDeleteLocalData: true)
+    let key = state.removalSafetyKey(for: request)
+    let initial = try #require(await state.checkRemovalSafety(for: key))
+    try #require(initial.hardlinks.hasHardlinks)
+    try #require(initial.permitsDeletion(for: key))
+
+    try fm.removeItem(at: library)
+    let fresh = try #require(await state.checkRemovalSafety(for: key))
+    try #require(!fresh.hardlinks.hasHardlinks)
+    #expect(!fresh.confirms(initial))
+    #expect(fresh.permitsDeletion(for: key))
+  }
+
+  @Test("Removal sheet denies local deletion when a batch target disappears")
+  @MainActor
+  func removalSheetRequiresCompleteBatch() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "removal-batch")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let state = AppState(userDefaults: defaults, autoStartPolling: false)
+    state.connectionState = .connected
+    let targets = (1...2).map { id in
+      makeIssue104Torrent(
+        id: .fallback(transmissionID: id), transmissionID: id, name: "target-\(id)",
+        downloadDir: "/data",
+        files: [TorrentFile(name: "\(id).mkv", length: 1, bytesCompleted: 1)]
+      )
+    }
+    state.torrents = targets
+    let request = PendingRemovalRequest(torrentIDs: targets.map(\.id), defaultDeleteLocalData: true)
+    let key = state.removalSafetyKey(for: request)
+    let initial = try #require(await state.checkRemovalSafety(for: key))
+    try #require(initial.permitsDeletion(for: key))
+
+    state.torrents = Array(targets.prefix(1))
+    let partialKey = state.removalSafetyKey(for: request)
+    let partial = try #require(await state.checkRemovalSafety(for: partialKey))
+    #expect(!partial.permitsDeletion(for: partialKey))
+    #expect(!partial.shouldPreselectDeletion(for: partialKey, hasCollisions: false))
+    #expect(partial.result.status == .incomplete)
+  }
+
   @Test("Removal confirmation rechecks RPC-only paths and drops canceled probes")
   @MainActor
   func removalSheetRechecksFetchedPaths() async throws {

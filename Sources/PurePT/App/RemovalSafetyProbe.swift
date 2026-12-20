@@ -58,11 +58,11 @@ struct RemovalSafetyProbe {
       )
   }
 
-  /// A user may explicitly accept a known warning, but never a different set of files.
+  /// Confirmation covers only the file paths and hardlink observations shown to the user.
   func confirms(_ previous: Self) -> Bool {
-    guard permitsDeletion(for: previous.key), previous.permitsDeletion(for: key) else {
-      return false
-    }
+    guard permitsDeletion(for: previous.key), previous.permitsDeletion(for: key),
+      hardlinks == previous.hardlinks
+    else { return false }
     let oldFiles = previous.result.filesByTorrentID
     return result.filesByTorrentID.count == oldFiles.count
       && result.filesByTorrentID.allSatisfy { id, files in
@@ -77,6 +77,17 @@ extension AppState {
     let targets = liveTorrents(for: key.request)
     guard !targets.isEmpty, !Task.isCancelled, key == removalSafetyKey(for: key.request)
     else { return nil }
+    // A partial batch must show incomplete verification, not clearance for the survivors.
+    guard targets.map(\.id) == key.request.torrentIDs else {
+      return RemovalSafetyProbe(
+        key: key,
+        result: CollisionFileFetchResult(
+          filesByTorrentID: [:], status: .incomplete,
+          requestedCandidateCount: 0, truncatedSiblings: false
+        ),
+        hardlinks: .empty
+      )
+    }
     let result = await fetchCandidateFilesForCollisionCheck(targets: targets)
     guard !Task.isCancelled, key == removalSafetyKey(for: key.request) else { return nil }
     let hardlinks = await inspectHardlinks(
