@@ -9576,22 +9576,28 @@ final class AppState {
     let feed: RSSFeed
     let urlRevision: UUID?
     let isManual: Bool
+
+    func currentRule(
+      for item: RSSFeedItem, matching original: RSSFilterRule, in currentFeed: RSSFeed
+    ) -> RSSFilterRule? {
+      guard currentFeed.rules != feed.rules else { return original }
+      // A rename is harmless if the same rule still wins with the same add options.
+      guard let winner = RSSRuleEngine.firstMatchingRule(for: item, in: currentFeed.rules),
+        winner.id == original.id, winner.downloadDir == original.downloadDir,
+        winner.labels == original.labels, winner.addPaused == original.addPaused
+      else { return nil }
+      return winner
+    }
   }
 
-  private func isCurrentRSSImport(
-    _ source: RSSImport, item: RSSFeedItem? = nil, rule: RSSFilterRule? = nil
-  ) -> Bool {
+  private func currentRSSFeed(for source: RSSImport) -> RSSFeed? {
     guard !Task.isCancelled, connectionEpoch == source.epoch,
       selectedProfileID == source.profile.id, selectedProfile.matchesEndpoint(of: source.profile),
       let feed = rssFeeds.first(where: { $0.id == source.feed.id }),
-      rssFeedURLRevisions[feed.id] == source.urlRevision
-    else { return false }
-    // Explicit preview adds may bypass automation, including disabled rules.
-    if source.isManual { return true }
-    guard feed.isEnabled == source.feed.isEnabled else { return false }
-    // Unrelated edits don't invalidate an item if the same rule still wins.
-    guard let item, feed.rules != source.feed.rules else { return true }
-    return RSSRuleEngine.firstMatchingRule(for: item, in: feed.rules) == rule
+      rssFeedURLRevisions[feed.id] == source.urlRevision,
+      source.isManual || feed.isEnabled == source.feed.isEnabled
+    else { return nil }
+    return feed
   }
 
   @discardableResult
@@ -9611,12 +9617,12 @@ final class AppState {
     let parsed: RSSParsedFeed
     do {
       parsed = try await fetchParsedRSSFeed(id: feedID)
-      guard isCurrentRSSImport(source) else { return nil }
+      guard currentRSSFeed(for: source) != nil else { return nil }
       if isRSSManagerPresented {
         rssPreviewItemsByFeedID[feedID] = parsed.items
       }
     } catch {
-      guard isCurrentRSSImport(source) else { return nil }
+      guard currentRSSFeed(for: source) != nil else { return nil }
       let detail = redactedRSSErrorMessage(error)
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
         rssFeeds[feedIndex].lastErrorMessage = detail
@@ -9652,6 +9658,7 @@ final class AppState {
     )
 
     var matchedCount = 0
+    var hadRevokedMatch = false
     var addedCount = 0
     var duplicateCount = 0
     var blockedCount = 0
@@ -9660,16 +9667,21 @@ final class AppState {
     var notificationPayloads: [AppNotificationPayload] = []
 
     for evaluation in evaluations {
-      guard isCurrentRSSImport(source) else { break }
+      guard let feed = currentRSSFeed(for: source) else { return nil }
       guard !evaluation.isSeen, let rule = evaluation.matchedRule,
-        isCurrentRSSImport(source, item: evaluation.item, rule: rule)
+        source.currentRule(for: evaluation.item, matching: rule, in: feed) != nil
       else { continue }
-      matchedCount += 1
 
       let outcome = await addRSSItem(
         source: source, item: evaluation.item, rule: rule
       )
-      guard isCurrentRSSImport(source, item: evaluation.item, rule: rule) else { return nil }
+      guard let updatedFeed = currentRSSFeed(for: source) else { return nil }
+      guard let winner = source.currentRule(for: evaluation.item, matching: rule, in: updatedFeed)
+      else {
+        hadRevokedMatch = true
+        continue
+      }
+      matchedCount += 1
       switch outcome {
       case .obsolete:
         continue
@@ -9680,8 +9692,8 @@ final class AppState {
         }
         if let payload = NotificationEventTracker.rssAutoAddedPayload(
           torrentName: torrentName,
-          feedName: initialFeed.name,
-          ruleName: rule.name,
+          feedName: updatedFeed.name,
+          ruleName: winner.name,
           settings: notificationSettings
         ) {
           notificationPayloads.append(payload)
@@ -9702,7 +9714,10 @@ final class AppState {
       }
     }
 
-    guard isCurrentRSSImport(source) else { return nil }
+    // Preserve the empty result for a fully revoked poll without losing other matches.
+    guard currentRSSFeed(for: source) != nil, !hadRevokedMatch || matchedCount > 0 else {
+      return nil
+    }
 
     if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
       rssFeeds[feedIndex].lastFetchedAt = nowProvider()
@@ -9772,7 +9787,7 @@ final class AppState {
       urlRevision: rssFeedURLRevisions[feedID], isManual: true
     )
     let outcome = await addRSSItem(source: source, item: item, rule: matchedRule)
-    guard isCurrentRSSImport(source) else { return false }
+    guard currentRSSFeed(for: source) != nil else { return false }
     switch outcome {
     case .obsolete:
       return false
@@ -9802,16 +9817,24 @@ final class AppState {
     item: RSSFeedItem,
     rule: RSSFilterRule?
   ) async -> RSSAddItemOutcome {
-    // A failed concurrent refresh cannot invalidate a successful reply from the same daemon.
+    @MainActor func currentFeedForItem() -> RSSFeed? {
+      guard let feed = currentRSSFeed(for: source) else { return nil }
+      if source.isManual { return feed }
+      guard let rule, source.currentRule(for: item, matching: rule, in: feed) != nil else {
+        return nil
+      }
+      return feed
+    }
+
+    // Seen state gates new attempts, but must not interrupt finalization of an accepted add.
     @MainActor func isCurrent() -> Bool {
-      guard isCurrentRSSImport(source, item: item, rule: rule) else { return false }
-      return source.isManual
-        || !rssFeeds.contains { $0.id == source.feed.id && $0.seenItemKeys.contains(item.id) }
+      currentFeedForItem() != nil
     }
 
     let paused = rule?.addPaused ?? false
     @MainActor func isReady() -> Bool {
-      connectionState.isConnected && isCurrent()
+      guard connectionState.isConnected, let feed = currentFeedForItem() else { return false }
+      return source.isManual || !feed.seenItemKeys.contains(item.id)
     }
 
     // Recheck safety on every backend attempt, including retries after a session challenge.

@@ -642,6 +642,7 @@ struct RSSWatcherTests {
   enum PollChange: CaseIterable {
     case unsafeRetry, pausedRetry, unsafeAfterSubmission
     case renameDisabledRule, higherPriorityRule, markPreviewSeen
+    case renameWinningRule, markSeenDuringAdd, markSeenBeforeRetry
   }
 
   @Test(
@@ -651,13 +652,17 @@ struct RSSWatcherTests {
     let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-poll-changes")
     defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
-    let retry = change == .unsafeRetry || change == .pausedRetry
+    let retry = change == .unsafeRetry || change == .pausedRetry || change == .markSeenBeforeRetry
+    let followUpLabels = change == .markSeenDuringAdd
     let baseline = change == .markPreviewSeen
     let feed = RSSFeed(
       name: "Feed", redactedURLPreview: "",
       rules: [
         RSSFilterRule(name: "Other", isEnabled: false, includePattern: "Linux"),
-        RSSFilterRule(name: "Linux", includePattern: "Linux", addPaused: change == .pausedRetry),
+        RSSFilterRule(
+          name: "Linux", includePattern: "Linux", labels: followUpLabels ? ["rss"] : [],
+          addPaused: change == .pausedRetry || followUpLabels
+        ),
       ],
       hasCompletedInitialBaseline: !baseline
     )
@@ -689,7 +694,8 @@ struct RSSWatcherTests {
         return (Self.makeSessionJSON(ptSafe: true), response)
       case "torrent-add":
         let arguments = try #require(body?["arguments"] as? [String: Any])
-        #expect(arguments["paused"] as? Bool == (change == .pausedRetry))
+        #expect(arguments["paused"] as? Bool == (change == .pausedRetry || followUpLabels))
+        if followUpLabels { #expect(arguments["labels"] == nil) }
         if !baseline { await wait() }
         if retry && request.value(forHTTPHeaderField: "X-Transmission-Session-Id") == nil {
           let challenge = try #require(
@@ -712,7 +718,8 @@ struct RSSWatcherTests {
       rssCredentialStore: InMemoryCredentialStore(), rssHTTPTransport: http
     )
     state.connectionState = .connected
-    state.sessionConfig = SessionConfig()
+    state.sessionConfig = followUpLabels ? SessionConfig(rpcVersion: 16) : SessionConfig()
+    state.isRSSManagerPresented = true
     try #require(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
     if baseline { state.rssPreviewItemsByFeedID[feed.id] = [old] }
     let poll = Task {
@@ -727,10 +734,15 @@ struct RSSWatcherTests {
       state.sessionConfig = SessionConfig(dhtEnabled: true)
     case .renameDisabledRule:
       state.rssFeeds[0].rules[0].name = "Renamed"
+    case .renameWinningRule:
+      var renamed = feed.rules[1]
+      renamed.name = "Renamed"
+      #expect(state.saveRSSRule(renamed, forFeedID: feed.id))
     case .higherPriorityRule:
       state.rssFeeds[0].rules[0].isEnabled = true
-    case .markPreviewSeen:
+    case .markPreviewSeen, .markSeenDuringAdd, .markSeenBeforeRetry:
       state.markAllRSSItemsSeen(forFeedID: feed.id)
+      #expect(state.rssFeeds[0].seenItemKeys == [baseline ? old.id : new.id])
     }
     release.continuation.finish()
     let result = await poll.value
@@ -741,10 +753,20 @@ struct RSSWatcherTests {
     case .higherPriorityRule:
       #expect(result == nil)
       #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
-    case .pausedRetry, .unsafeAfterSubmission, .renameDisabledRule, .markPreviewSeen:
+    case .markSeenBeforeRetry:
+      #expect(result?.addedCount == 0)
+    case .pausedRetry, .unsafeAfterSubmission, .renameDisabledRule, .markPreviewSeen,
+      .renameWinningRule, .markSeenDuringAdd:
       #expect(result?.matchedCount == 1)
       #expect(result?.addedCount == 1)
       #expect(state.rssFeeds[0].seenItemKeys.contains(new.id))
+      if followUpLabels {
+        let sets = rpc.payloads.filter { $0["method"] as? String == "torrent-set" }
+        #expect(sets.count == 1)
+        let args = try #require(sets.first?["arguments"] as? [String: Any])
+        #expect(args["ids"] as? [Int] == [77])
+        #expect(args["labels"] as? [String] == ["rss"])
+      }
       if baseline { #expect(state.rssFeeds[0].seenItemKeys.contains(old.id)) }
       let next = await state.pollRSSFeed(id: feed.id)
       #expect(next?.addedCount == 0)
@@ -753,8 +775,90 @@ struct RSSWatcherTests {
     #expect(attempts == (change == .pausedRetry ? 2 : 1))
   }
 
+  @Test("Revoking a rule mid-download preserves earlier and later imports in the same poll")
+  @MainActor
+  func revokeMiddleRule() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-revoke-middle")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let titles = ["First", "Middle", "Last"]
+    let feed = RSSFeed(
+      name: "Feed", redactedURLPreview: "",
+      rules: titles.map {
+        RSSFilterRule(name: $0, includePattern: $0, downloadDir: "/\($0)", addPaused: true)
+      },
+      hasCompletedInitialBaseline: true
+    )
+    let items = titles.map { title in
+      """
+      <item><title>\(title)</title><guid>\(title)</guid>
+      <link>https://example.org/\(title).torrent</link></item>
+      """
+    }.joined()
+    let xml = #"<rss version="2.0"><channel>\#(items)</channel></rss>"#
+    let arrival = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    let http = MockRSSHTTPTransport { request in
+      let url = try #require(request.url)
+      if url.path == "/feed" { return (Data(xml.utf8), Self.makeHTTPResponse(url: url)) }
+      if url.path == "/Middle.torrent" {
+        arrival.continuation.yield()
+        for await _ in release.stream {}
+      }
+      let name = url.deletingPathExtension().lastPathComponent
+      return (Self.makeMinimalTorrentData(name: name), Self.makeHTTPResponse(url: url))
+    }
+    let rpc = MockRSSRPCTransport { request in
+      let response = Self.makeHTTPResponse(url: try #require(request.url))
+      let body =
+        try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+      switch body?["method"] as? String {
+      case "torrent-add":
+        let args = try #require(body?["arguments"] as? [String: Any])
+        let dir = try #require(args["download-dir"] as? String)
+        let name = String(dir.dropFirst())
+        let id = name == "First" ? 1 : 2
+        let json =
+          #"{"result":"success","arguments":{"torrent-added":"#
+          + #"{"id":\#(id),"name":"\#(name)","hashString":"abc\#(id)"}}}"#
+        return (Data(json.utf8), response)
+      case "session-get":
+        return (Self.makeSessionJSON(ptSafe: true), response)
+      default:
+        return (Data(#"{"result":"success","arguments":{"torrents":[]}}"#.utf8), response)
+      }
+    }
+    let notifier = MockRSSNotificationDeliverer()
+    let state = AppState(
+      transport: rpc, userDefaults: defaults, autoStartPolling: false,
+      notificationDeliverer: notifier, rssCredentialStore: InMemoryCredentialStore(),
+      rssHTTPTransport: http
+    )
+    state.notificationSettings = NotificationSettings(isEnabled: true, notifyOnRSSAutoAdd: true)
+    state.connectionState = .connected
+    try #require(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
+    let poll = Task {
+      defer { arrival.continuation.finish() }
+      return await state.pollRSSFeed(id: feed.id)
+    }
+    var events = arrival.stream.makeAsyncIterator()
+    let reachedMiddle: Void? = await events.next()
+    #expect(reachedMiddle != nil)
+    state.deleteRSSRule(id: feed.rules[1].id, fromFeedID: feed.id)
+    release.continuation.finish()
+    let result = await poll.value
+    #expect(result?.matchedCount == 2)
+    #expect(result?.addedCount == 2)
+    #expect(rpc.methods.filter { $0 == "torrent-add" }.count == 2)
+    #expect(rpc.methods.filter { $0 == "torrent-get" }.count == 1)
+    let expected = ["First", "Last"]
+    let notifications = notifier.payloads.filter { $0.category == .rssAutoAdded }
+    #expect(notifications.map(\.body) == expected)
+    #expect(state.rssFeeds[0].seenItemKeys == expected.map { RSSFeedItem(title: $0, guid: $0).id })
+  }
+
   enum ImportChange: CaseIterable {
     case switchServer, editEndpoint, deleteFeed, disableFeed, disableRule
+    case changeRuleDirectory, changeRuleLabels, changeRulePaused
     case oneOffPoll, disableRuleDuringOneOffPoll
     case pauseAndSwitch, manualSwitch, removeRuleDuringSafetyCheck, unchanged
     case rotateDuringPreview, rotateDuringFetch, rotateDuringDownload, manualRotate, sameURL
@@ -900,6 +1004,12 @@ struct RSSWatcherTests {
       #expect(state.rssFeeds[0].redactedURLPreview == preview)
     case .disableRule, .disableRuleDuringFailedLabels, .disableRuleDuringOneOffPoll:
       state.rssFeeds[0].rules[0].isEnabled = false
+    case .changeRuleDirectory:
+      state.rssFeeds[0].rules[0].downloadDir = "/B"
+    case .changeRuleLabels:
+      state.rssFeeds[0].rules[0].labels = ["changed"]
+    case .changeRulePaused:
+      state.rssFeeds[0].rules[0].addPaused = true
     case .removeRuleDuringSafetyCheck, .removeRuleDuringLabels:
       state.deleteRSSRule(id: rule.id, fromFeedID: feed.id)
     case .unchanged, .unchangedWithLabels, .oneOffPoll:
