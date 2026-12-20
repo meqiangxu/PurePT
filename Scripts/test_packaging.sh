@@ -1129,6 +1129,60 @@ test_qbittorrent_daemon_discovery_and_installer() {
     "install_qbittorrent.sh requires --sha256 for custom --version"
 }
 
+test_qbittorrent_replacement() {
+  local root="${TEST_TMP_DIR}/qbt replacement"
+  local app="${root}/qbittorrent.app"
+  local cache="${root}/cache.dmg"
+  local stubs="${root}/bin"
+  mkdir -p "${stubs}" "${app}"
+  echo previous >"${app}/marker"
+  echo cached >"${cache}"
+
+  cat >"${stubs}/curl" <<'EOF'
+#!/bin/bash
+exit 1
+EOF
+  cat >"${stubs}/hdiutil" <<'EOF'
+#!/bin/bash
+set -eu
+[[ "$1" == attach ]] || exit 0
+bin="${6}/qbittorrent.app/Contents/MacOS"
+mkdir -p "${bin}"
+if [[ "${QBT_STUB_MODE}" != invalid ]]; then
+  cp /usr/bin/true "${bin}/qbittorrent"
+fi
+EOF
+  cat >"${stubs}/mv" <<'EOF'
+#!/bin/bash
+if [[ "${QBT_STUB_MODE}" == fail && "$1" == */new.app ]]; then
+  exit 1
+fi
+exec /bin/mv "$@"
+EOF
+  chmod +x "${stubs}/"*
+  local -a install=(
+    "${INSTALL_QBT_SCRIPT}" --dest-dir "${root}" --cache-dmg "${cache}"
+  )
+  local PATH="${stubs}:${PATH}"
+  assert_fails "failed DMG download" "${install[@]}"
+  assert_contains "${cache}" cached "previous cache survives download failure"
+
+  local sha
+  sha="$(shasum -a 256 "${cache}" | awk '{print $1}')"
+  install+=(--sha256 "${sha}")
+  local mode
+  for mode in invalid fail; do
+    assert_fails "reject ${mode} replacement" \
+      env QBT_STUB_MODE="${mode}" "${install[@]}"
+    assert_contains "${app}/marker" previous "preserve app on ${mode}"
+  done
+
+  local installed
+  installed="$(QBT_STUB_MODE=ok "${install[@]}")"
+  assert_eq "${app}/Contents/MacOS/qbittorrent" "${installed}" "new binary"
+  [[ -x "${installed}" && ! -e "${app}/marker" ]]
+}
+
 main() {
   trap cleanup EXIT
   TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/purept-pkg-test.XXXXXX")"
@@ -1143,6 +1197,7 @@ main() {
   test_install_hooks_in_repo_and_worktree
   test_workflow_yaml_and_hygiene
   test_qbittorrent_daemon_discovery_and_installer
+  test_qbittorrent_replacement
   test_sparkle_signing_and_plist_validation
   test_generate_appcast
   test_entitlements_and_widget_bundling

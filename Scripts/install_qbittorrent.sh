@@ -23,6 +23,8 @@ readonly QBT_RELEASE_BASE="https://github.com/qbittorrent/qBittorrent/releases"
 
 MOUNT_POINT=""
 TEMP_WORK_DIR=""
+STAGING_DIR=""
+TARGET_APP=""
 
 err() {
   echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: $*" >&2
@@ -47,6 +49,17 @@ EOF
 }
 
 cleanup() {
+  if [[ -n "${STAGING_DIR}" && -d "${STAGING_DIR}" ]]; then
+    local previous="${STAGING_DIR}/previous.app"
+    if [[ -e "${previous}" || -L "${previous}" ]]; then
+      if [[ ! -e "${TARGET_APP}" && ! -L "${TARGET_APP}" ]]; then
+        mv "${previous}" "${TARGET_APP}" || err "Backup left at ${previous}"
+      fi
+    fi
+    if [[ ! -e "${previous}" && ! -L "${previous}" ]]; then
+      rm -rf "${STAGING_DIR}"
+    fi
+  fi
   if [[ -n "${MOUNT_POINT}" && -d "${MOUNT_POINT}" ]]; then
     hdiutil detach "${MOUNT_POINT}" -force >/dev/null 2>&1 || true
   fi
@@ -77,7 +90,6 @@ download_verified_dmg() {
       return 0
     fi
     err "Cached DMG failed SHA-256 check; re-downloading: ${target_dmg}"
-    rm -f "${target_dmg}"
   fi
 
   local partial_dmg="${target_dmg}.download.$$"
@@ -176,20 +188,25 @@ main() {
     return 1
   fi
 
-  local staging_app="${dest_dir}/qbittorrent.app.staging.$$"
-  local target_app="${dest_dir}/qbittorrent.app"
-  rm -rf "${staging_app}"
+  STAGING_DIR="$(mktemp -d "${dest_dir}/.purept-qbt.XXXXXX")"
+  TARGET_APP="${dest_dir}/qbittorrent.app"
+  local staging_app="${STAGING_DIR}/new.app"
+  local binary="Contents/MacOS/qbittorrent"
   cp -R "${source_app}" "${staging_app}"
-  xattr -dr com.apple.quarantine "${staging_app}" 2>/dev/null || true
-  rm -rf "${target_app}"
-  mv "${staging_app}" "${target_app}"
-
-  local qbt_bin="${target_app}/Contents/MacOS/qbittorrent"
-  if [[ ! -f "${qbt_bin}" || ! -x "${qbt_bin}" ]]; then
-    err "Installed qBittorrent binary is missing or not executable: ${qbt_bin}"
+  if [[ ! -f "${staging_app}/${binary}" || ! -x "${staging_app}/${binary}" ]]
+  then
+    err "Staged qBittorrent binary is missing or not executable."
     return 1
   fi
+  xattr -dr com.apple.quarantine "${staging_app}" 2>/dev/null || true
 
+  # Keep the previous bundle on the same volume for rollback on failure.
+  if [[ -e "${TARGET_APP}" || -L "${TARGET_APP}" ]]; then
+    mv "${TARGET_APP}" "${STAGING_DIR}/previous.app"
+  fi
+  mv "${staging_app}" "${TARGET_APP}"
+  rm -rf "${STAGING_DIR}/previous.app"
+  local qbt_bin="${TARGET_APP}/${binary}"
   printf '%s\n' "${qbt_bin}"
 }
 
