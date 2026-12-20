@@ -14,6 +14,60 @@ public struct BackendSessionSyncState: Equatable, Sendable {
   }
 }
 
+/// Snapshot of the active backend profile and its monotonically incremented epoch.
+public struct BackendProfileSnapshot: Equatable, Sendable {
+  /// Active server profile captured on the backend actor executor.
+  public let profile: ServerProfile
+  /// Profile generation epoch captured atomically with `profile`.
+  public let epoch: UInt64
+
+  /// Creates a `BackendProfileSnapshot`.
+  public init(profile: ServerProfile, epoch: UInt64) {
+    self.profile = profile
+    self.epoch = epoch
+  }
+}
+
+/// Task-local binding asserting that RPC calls on a shared backend target one profile generation.
+public struct BackendProfileBinding: Equatable, Sendable {
+  /// Identity of the bound backend actor instance (`UInt(bitPattern: ObjectIdentifier(backend))`).
+  public let backendID: UInt
+  /// Expected profile UUID for outgoing requests.
+  public let expectedProfileID: UUID
+  /// Expected monotonically incremented profile epoch for outgoing requests.
+  public let expectedEpoch: UInt64
+
+  /// Active task-local binding checked atomically inside backend actors before dispatching RPCs.
+  @TaskLocal public static var current: BackendProfileBinding?
+
+  /// Creates a `BackendProfileBinding`.
+  public init(backendID: UInt, expectedProfileID: UUID, expectedEpoch: UInt64) {
+    self.backendID = backendID
+    self.expectedProfileID = expectedProfileID
+    self.expectedEpoch = expectedEpoch
+  }
+
+  /// Runs `operation` with `binding` active on the current task hierarchy.
+  public static func withBinding<T: Sendable>(
+    _ binding: BackendProfileBinding,
+    operation: () async throws -> T
+  ) async throws -> T {
+    try await $current.withValue(binding, operation: operation)
+  }
+
+  /// Throws `TransmissionRPCError.profileChanged` if `backend` no longer matches this binding.
+  public func validate(
+    for backend: some Actor,
+    currentProfileID: UUID,
+    currentEpoch: UInt64
+  ) throws {
+    guard backendID == UInt(bitPattern: ObjectIdentifier(backend)) else { return }
+    guard currentEpoch == expectedEpoch, currentProfileID == expectedProfileID else {
+      throw TransmissionRPCError.profileChanged
+    }
+  }
+}
+
 /// Revalidates a pending add immediately before each transmission, including retries.
 public typealias TorrentAddCheck = @Sendable () async -> Bool
 
@@ -262,6 +316,11 @@ extension TorrentBackend {
       labels: labels,
       canSubmit: nil
     )
+  }
+
+  /// Atomically returns the backend's active profile and monotonically incremented epoch.
+  public var profileSnapshot: BackendProfileSnapshot {
+    BackendProfileSnapshot(profile: currentProfile, epoch: currentProfileEpoch)
   }
 }
 

@@ -1340,6 +1340,17 @@ public actor TransmissionRPCClient: TorrentBackend {
     }
   }
 
+  // Tests can switch profiles at RPC entry without suspending between validation and dispatch.
+  var beforeSendForTesting: (@Sendable (isolated TransmissionRPCClient, String) -> Void)?
+
+  private func validateBoundProfile() throws {
+    try BackendProfileBinding.current?.validate(
+      for: self,
+      currentProfileID: profile.id,
+      currentEpoch: profileEpoch
+    )
+  }
+
   private func send<Args: Encodable, Res: Decodable>(
     method: String,
     responseType: Res.Type,
@@ -1347,6 +1358,8 @@ public actor TransmissionRPCClient: TorrentBackend {
     canSubmit: TorrentAddCheck? = nil,
     makeArguments: () throws -> Args
   ) async throws -> Res {
+    beforeSendForTesting?(self, method)
+    try validateBoundProfile()
     guard let url = profile.rpcURL else {
       throw TransmissionRPCError.invalidURL(profile.displayAddress)
     }
