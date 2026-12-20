@@ -760,7 +760,8 @@ public actor TransmissionRPCClient: TorrentBackend {
     downloadDir: String? = nil,
     paused: Bool = false,
     labels: [String] = [],
-    filesUnwanted: [Int] = []
+    filesUnwanted: [Int] = [],
+    canSubmit: TorrentAddCheck? = nil
   ) async throws -> AddTorrentResult {
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
     let normalizedLabels = try validateOutgoingLabels(labels)
@@ -778,7 +779,8 @@ public actor TransmissionRPCClient: TorrentBackend {
       method: "torrent-add",
       arguments: args,
       responseType: TorrentAddResponse.self,
-      timeout: 30
+      timeout: 30,
+      canSubmit: canSubmit
     )
     guard profileEpoch == expectedEpoch else {
       throw TransmissionRPCError.profileChanged
@@ -793,7 +795,8 @@ public actor TransmissionRPCClient: TorrentBackend {
     filenameOrMagnet: String,
     downloadDir: String? = nil,
     paused: Bool = false,
-    labels: [String] = []
+    labels: [String] = [],
+    canSubmit: TorrentAddCheck? = nil
   ) async throws -> AddTorrentResult {
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
     let normalizedLabels = try validateOutgoingLabels(labels)
@@ -810,7 +813,8 @@ public actor TransmissionRPCClient: TorrentBackend {
       method: "torrent-add",
       arguments: args,
       responseType: TorrentAddResponse.self,
-      timeout: 30
+      timeout: 30,
+      canSubmit: canSubmit
     )
     guard profileEpoch == expectedEpoch else {
       throw TransmissionRPCError.profileChanged
@@ -1326,9 +1330,12 @@ public actor TransmissionRPCClient: TorrentBackend {
     method: String,
     arguments: Args,
     responseType: Res.Type,
-    timeout: TimeInterval = 10
+    timeout: TimeInterval = 10,
+    canSubmit: TorrentAddCheck? = nil
   ) async throws -> Res {
-    try await send(method: method, responseType: responseType, timeout: timeout) {
+    try await send(
+      method: method, responseType: responseType, timeout: timeout, canSubmit: canSubmit
+    ) {
       arguments
     }
   }
@@ -1337,6 +1344,7 @@ public actor TransmissionRPCClient: TorrentBackend {
     method: String,
     responseType: Res.Type,
     timeout: TimeInterval = 10,
+    canSubmit: TorrentAddCheck? = nil,
     makeArguments: () throws -> Args
   ) async throws -> Res {
     guard let url = profile.rpcURL else {
@@ -1375,6 +1383,7 @@ public actor TransmissionRPCClient: TorrentBackend {
 
     let maxSessionRetries = 2
     for attempt in 0...maxSessionRetries {
+      if let canSubmit, !(await canSubmit()) { throw CancellationError() }
       try Task.checkCancellation()
       guard profileEpoch == snapshot.epoch else {
         throw TransmissionRPCError.profileChanged

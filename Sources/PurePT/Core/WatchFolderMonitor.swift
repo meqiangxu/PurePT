@@ -53,13 +53,14 @@ enum WatchFolderStatus: Equatable, Sendable {
 }
 
 final class WatchFolderMonitor: @unchecked Sendable {
-  typealias DiscoveryHandler = @Sendable ([URL]) -> Void
+  typealias DiscoveryHandler = @Sendable ([ScannedTorrentFile]) -> Void
   typealias StatusHandler = @Sendable (WatchFolderStatus) -> Void
   typealias TorrentParser = @Sendable (URL) throws -> TorrentFileMetadata
 
   private static let maxTorrentFileSizeBytes: Int64 = 64 * 1024 * 1024
 
-  private struct FileSignature: Equatable {
+  struct FileSignature: Equatable, Sendable {
+    let inode: ino_t
     let size: Int64
     let modificationTime: TimeInterval
   }
@@ -127,14 +128,14 @@ final class WatchFolderMonitor: @unchecked Sendable {
   @discardableResult
   func start(
     directoryURL: URL,
-    onDiscovered: @escaping DiscoveryHandler,
+    onDiscovered: @escaping @Sendable ([URL]) -> Void,
     onStatusChange: @escaping StatusHandler
   ) -> WatchFolderStatus {
     let startGeneration = beginStartGeneration()
     return performStart(
       directoryURL: directoryURL,
       expectedGeneration: startGeneration,
-      onDiscovered: onDiscovered,
+      onDiscovered: { onDiscovered($0.map(\.url)) },
       onStatusChange: onStatusChange
     )
   }
@@ -276,13 +277,13 @@ final class WatchFolderMonitor: @unchecked Sendable {
     toCancel.source?.cancel()
   }
 
-  func triggerManualScanForTesting(onDiscovered: @escaping DiscoveryHandler) {
+  func triggerManualScanForTesting(onDiscovered: @escaping @Sendable ([URL]) -> Void) {
     let generation: Int? = lock.withLock {
       state.activeDirectoryURL == nil ? nil : state.generation
     }
     guard let generation else { return }
     queue.async { [weak self] in
-      self?.performScan(generation: generation, onDiscovered: onDiscovered)
+      self?.performScan(generation: generation) { onDiscovered($0.map(\.url)) }
     }
   }
 
@@ -355,7 +356,7 @@ final class WatchFolderMonitor: @unchecked Sendable {
         return (state.knownSignatures, state.pendingParseStates)
       }
 
-    var newlyReady: [URL] = []
+    var newlyReady: [ScannedTorrentFile] = []
     var signaturesToRecord: [String: FileSignature] = [:]
     var pendingUpdates: [String: PendingParseState] = [:]
     var pendingToClear: [String] = []
@@ -380,7 +381,9 @@ final class WatchFolderMonitor: @unchecked Sendable {
         let postParseSignature = Self.statRegularFileSignature(at: entry.url) ?? entry.signature
         signaturesToRecord[entry.path] = postParseSignature
         pendingToClear.append(entry.path)
-        newlyReady.append(entry.url)
+        newlyReady.append(
+          ScannedTorrentFile(url: entry.url, path: entry.path, signature: postParseSignature)
+        )
       } else {
         let previous = snapshotPending[entry.path]
         let nextUnchanged: Int
@@ -425,7 +428,8 @@ final class WatchFolderMonitor: @unchecked Sendable {
 
     if !newlyReady.isEmpty {
       let sorted = newlyReady.sorted {
-        $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent)
+          == .orderedAscending
       }
       onDiscovered(sorted)
     }
@@ -435,7 +439,7 @@ final class WatchFolderMonitor: @unchecked Sendable {
     }
   }
 
-  private struct ScannedTorrentFile {
+  struct ScannedTorrentFile: Sendable {
     let url: URL
     let path: String
     let signature: FileSignature
@@ -449,7 +453,7 @@ final class WatchFolderMonitor: @unchecked Sendable {
     return result
   }
 
-  private static func statRegularFileSignature(at url: URL) -> FileSignature? {
+  static func statRegularFileSignature(at url: URL) -> FileSignature? {
     var statInfo = stat()
     guard stat(url.path, &statInfo) == 0 else { return nil }
     guard (statInfo.st_mode & S_IFMT) == S_IFREG else { return nil }
@@ -457,7 +461,7 @@ final class WatchFolderMonitor: @unchecked Sendable {
     let modTime =
       TimeInterval(statInfo.st_mtimespec.tv_sec)
       + TimeInterval(statInfo.st_mtimespec.tv_nsec) / 1_000_000_000
-    return FileSignature(size: size, modificationTime: modTime)
+    return FileSignature(inode: statInfo.st_ino, size: size, modificationTime: modTime)
   }
 
   private static func listTorrentFiles(in directoryURL: URL) -> [ScannedTorrentFile] {

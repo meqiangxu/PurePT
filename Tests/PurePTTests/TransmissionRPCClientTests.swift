@@ -144,6 +144,24 @@ struct TransmissionRPCClientTests {
     )
   }
 
+  @Test("A revoked add is not retried after a 409 session handshake")
+  func revokedAddAfterHandshake() async {
+    let transport = MockRPCTransport { _, _ in
+      let response = try Self.makeHTTPResponse(
+        statusCode: 409, headers: ["X-Transmission-Session-Id": "new-session"]
+      )
+      return (Data(), response)
+    }
+    let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
+    await #expect(throws: CancellationError.self) {
+      _ = try await client.addTorrent(
+        filenameOrMagnet: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+        canSubmit: { transport.requests.isEmpty }
+      )
+    }
+    #expect(transport.requests.count == 1)
+  }
+
   @Test("409 Session-ID handshake retries and caches token")
   func test409SessionHandshakeAndCaching() async throws {
     let sessionToken = "purept-session-token-42"

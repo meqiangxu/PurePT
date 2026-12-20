@@ -429,6 +429,7 @@ final class AppState {
     didSet {
       persistProfiles()
       rebuildProfilesByID()
+      discardInvalidWatchImports()
       syncFleetTelemetryCaches()
       fleetSearchRevision &+= 1
     }
@@ -1084,6 +1085,8 @@ final class AppState {
   @ObservationIgnored private var rssPollingTask: Task<Void, Never>?
   @ObservationIgnored private let rssFeedStore: RSSFeedStore
   @ObservationIgnored private let rssFeedFetcher: RSSFeedFetcher
+  // Distinguish credential-only URL changes without retaining secrets in import snapshots.
+  @ObservationIgnored private var rssFeedURLRevisions: [UUID: UUID] = [:]
   @ObservationIgnored private var profileSwitchTask: Task<Void, Never>?
   @ObservationIgnored private var profileMetadataSyncTask: Task<Void, Never>?
   @ObservationIgnored private var isLabelMutationInFlight: Bool = false
@@ -1233,8 +1236,7 @@ final class AppState {
   @ObservationIgnored private var quotaAlertsNeedsRecompute: Bool = true
   @ObservationIgnored private var mainWindowOpener: (@MainActor () -> Void)?
   @ObservationIgnored private var queuedAddTorrentRequests: [QueuedAddTorrentSource] = []
-  @ObservationIgnored private var pendingAutoAddURLs: [URL] = []
-  @ObservationIgnored private var autoAddRetryCounts: [String: Int] = [:]
+  @ObservationIgnored private var pendingWatchImports: [PendingWatchImport] = []
   @ObservationIgnored private var isFlushingPendingAutoAdds: Bool = false
   @ObservationIgnored private var watchFolderGeneration: Int = 0
   @ObservationIgnored private var lastConfiguredWatchFolderPath: String?
@@ -6187,45 +6189,56 @@ final class AppState {
     }
   }
 
+  private func prepareTorrentAdd(epoch: Int, paused: Bool, showSafetyWarning: Bool) async throws {
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
+    }
+    guard !paused, ptSafeModeEnabled else { return }
+    let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
+    guard epoch == connectionEpoch else { throw TransmissionRPCError.profileChanged }
+    guard isSafe else {
+      let error = PTSafeModeGuardError.blockedAdd(
+        unsafeProtocols: sessionConfig?.unsafeProtocols ?? []
+      )
+      // RSS checks for revoked rules and disconnects before reporting the failure.
+      if showSafetyWarning {
+        showNotice(error.errorDescription ?? error.localizedDescription, style: .warning)
+      }
+      throw error
+    }
+  }
+
   func addTorrent(
     metainfoBase64: String,
     downloadDir: String?,
     paused: Bool,
     labels: [String] = [],
     filesUnwanted: [Int] = [],
-    refreshAfterAdd: Bool = true
+    refreshAfterAdd: Bool = true,
+    showSafetyWarning: Bool = true,
+    canSubmit: TorrentAddCheck? = nil,
+    isCurrent: () -> Bool = { true }
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
-    guard await syncClientProfileIfNeeded(for: epoch) else {
-      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
-    }
-    if !paused, ptSafeModeEnabled {
-      let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
-      guard epoch == connectionEpoch else {
-        throw TransmissionRPCError.profileChanged
-      }
-      if !isSafe {
-        let error = PTSafeModeGuardError.blockedAdd(
-          unsafeProtocols: sessionConfig?.unsafeProtocols ?? []
-        )
-        showNotice(error.errorDescription ?? error.localizedDescription, style: .warning)
-        throw error
-      }
-    }
+    try await prepareTorrentAdd(epoch: epoch, paused: paused, showSafetyWarning: showSafetyWarning)
     let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
+    guard isCurrent() else { throw CancellationError() }
     let result = try await client.addTorrent(
       metainfoBase64: metainfoBase64,
       downloadDir: downloadDir,
       paused: paused,
       labels: addLabels,
-      filesUnwanted: filesUnwanted
+      filesUnwanted: filesUnwanted,
+      canSubmit: canSubmit
     )
+    guard isCurrent() else { throw CancellationError() }
     await finalizeAddedTorrent(
       result,
       pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels,
       epoch: epoch,
-      refreshAfterAdd: refreshAfterAdd
+      refreshAfterAdd: refreshAfterAdd,
+      isCurrent: isCurrent
     )
     return result
   }
@@ -6235,38 +6248,30 @@ final class AppState {
     downloadDir: String?,
     paused: Bool,
     labels: [String] = [],
-    refreshAfterAdd: Bool = true
+    refreshAfterAdd: Bool = true,
+    showSafetyWarning: Bool = true,
+    canSubmit: TorrentAddCheck? = nil,
+    isCurrent: () -> Bool = { true }
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
-    guard await syncClientProfileIfNeeded(for: epoch) else {
-      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
-    }
-    if !paused, ptSafeModeEnabled {
-      let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
-      guard epoch == connectionEpoch else {
-        throw TransmissionRPCError.profileChanged
-      }
-      if !isSafe {
-        let error = PTSafeModeGuardError.blockedAdd(
-          unsafeProtocols: sessionConfig?.unsafeProtocols ?? []
-        )
-        showNotice(error.errorDescription ?? error.localizedDescription, style: .warning)
-        throw error
-      }
-    }
+    try await prepareTorrentAdd(epoch: epoch, paused: paused, showSafetyWarning: showSafetyWarning)
     let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
+    guard isCurrent() else { throw CancellationError() }
     let result = try await client.addTorrent(
       filenameOrMagnet: filenameOrMagnet,
       downloadDir: downloadDir,
       paused: paused,
-      labels: addLabels
+      labels: addLabels,
+      canSubmit: canSubmit
     )
+    guard isCurrent() else { throw CancellationError() }
     await finalizeAddedTorrent(
       result,
       pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels,
       epoch: epoch,
-      refreshAfterAdd: refreshAfterAdd
+      refreshAfterAdd: refreshAfterAdd,
+      isCurrent: isCurrent
     )
     return result
   }
@@ -6275,7 +6280,8 @@ final class AppState {
     _ result: AddTorrentResult,
     pendingLabels: [String],
     epoch: Int,
-    refreshAfterAdd: Bool = true
+    refreshAfterAdd: Bool,
+    isCurrent: () -> Bool
   ) async {
     guard epoch == connectionEpoch else { return }
     let displayName = SensitiveTextRedactor.redactSensitiveText(result.name)
@@ -6284,10 +6290,10 @@ final class AppState {
     } else if !pendingLabels.isEmpty {
       do {
         try await client.setTorrentLabels(ids: [result.id], labels: pendingLabels)
-        guard epoch == connectionEpoch else { return }
+        guard epoch == connectionEpoch, isCurrent() else { return }
         showNotice(L10n.format("Added %@", displayName), style: .success)
       } catch {
-        guard epoch == connectionEpoch else { return }
+        guard epoch == connectionEpoch, isCurrent() else { return }
         if Self.isCancellationOrProfileChange(error) {
           return
         }
@@ -6304,7 +6310,7 @@ final class AppState {
     guard refreshAfterAdd, epoch == connectionEpoch else { return }
     refreshGeneration += 1
     await refresh(forceSessionFetch: false)
-    guard epoch == connectionEpoch else { return }
+    guard epoch == connectionEpoch, isCurrent() else { return }
     selectSingleTorrent(result.id)
   }
 
@@ -6916,8 +6922,7 @@ final class AppState {
       lastConfiguredWatchFolderPath = nil
       watchFolderStatus = .inactive
       queuedAddTorrentRequests.removeAll { $0.isFromWatchFolder }
-      pendingAutoAddURLs.removeAll()
-      autoAddRetryCounts.removeAll()
+      pendingWatchImports.removeAll()
       return
     }
 
@@ -6928,8 +6933,7 @@ final class AppState {
       watchFolderStatus = .unavailable(
         L10n.string("Choose a folder to watch for .torrent files.")
       )
-      pendingAutoAddURLs.removeAll()
-      autoAddRetryCounts.removeAll()
+      pendingWatchImports.removeAll()
       return
     }
 
@@ -6940,8 +6944,7 @@ final class AppState {
       if watchFolderSettings.importMode == .autoAdd {
         queuedAddTorrentRequests.removeAll { $0.isFromWatchFolder }
       } else {
-        pendingAutoAddURLs.removeAll()
-        autoAddRetryCounts.removeAll()
+        pendingWatchImports.removeAll()
       }
       return
     }
@@ -6950,15 +6953,14 @@ final class AppState {
     let generation = watchFolderGeneration
     lastConfiguredWatchFolderPath = folderURL.path
     queuedAddTorrentRequests.removeAll { $0.isFromWatchFolder }
-    pendingAutoAddURLs.removeAll()
-    autoAddRetryCounts.removeAll()
+    pendingWatchImports.removeAll()
 
     watchFolderMonitor.startAsync(
       directoryURL: folderURL,
-      onDiscovered: { [weak self] urls in
+      onDiscovered: { [weak self] files in
         Task { @MainActor [weak self] in
           guard let self, self.watchFolderGeneration == generation else { return }
-          await self.handleWatchFolderDiscovered(urls)
+          await self.handleWatchFolderDiscovered(files: files)
         }
       },
       onStatusChange: { [weak self] newStatus in
@@ -6976,26 +6978,44 @@ final class AppState {
     lastConfiguredWatchFolderPath = nil
     watchFolderStatus = .inactive
     queuedAddTorrentRequests.removeAll { $0.isFromWatchFolder }
-    pendingAutoAddURLs.removeAll()
-    autoAddRetryCounts.removeAll()
+    pendingWatchImports.removeAll()
   }
 
-  func handleWatchFolderDiscovered(_ urls: [URL]) async {
-    guard watchFolderSettings.isEnabled, !urls.isEmpty else { return }
+  func handleWatchFolderDiscovered(files: [WatchFolderMonitor.ScannedTorrentFile]) async {
+    guard watchFolderSettings.isEnabled, !files.isEmpty else { return }
 
     switch watchFolderSettings.importMode {
     case .openAddSheet:
-      enqueueTorrentFileURLs(urls, fromWatchFolder: true)
+      enqueueTorrentFileURLs(files.map(\.url), fromWatchFolder: true)
 
     case .autoAdd:
+      // Bind the entire discovery batch before the first suspension. A repeat event
+      // for a pending file must never transfer ownership to another profile.
+      let profile = selectedProfile
       let epoch = connectionEpoch
-      if connectionState.isConnected && ptSafeModeEnabled && sessionConfig?.isPTSafe != true {
+      for file in files {
+        if let index = pendingWatchImports.firstIndex(where: { $0.url.path == file.path }) {
+          guard pendingWatchImports[index].signature != file.signature else { continue }
+          pendingWatchImports.remove(at: index)
+        }
+        pendingWatchImports.append(PendingWatchImport(file: file, profile: profile))
+      }
+      if connectionState.isConnected && !isDaemonVerifiedPTSafeForAutoAdd {
         await enforcePTSafeModeIfNeeded(announceIfChanged: true)
       }
-      for url in urls {
-        guard epoch == connectionEpoch else { break }
-        await autoImportWatchedTorrent(at: url, attemptPTSafeEnforcement: false)
+      guard epoch == connectionEpoch, !Task.isCancelled else { return }
+      guard connectionState.isConnected, isDaemonVerifiedPTSafeForAutoAdd else {
+        guard let pending = pendingWatchImports.last(where: { $0.matches(profile) }) else { return }
+        let name = pending.url.lastPathComponent
+        showNotice(
+          connectionState.isConnected
+            ? L10n.format("Watch folder held %@ until PT Safe Mode is verified", name)
+            : L10n.format("Watch folder queued %@ until daemon connects", name),
+          style: .warning
+        )
+        return
       }
+      await flushPendingAutoAddTorrentsIfNeeded()
     }
   }
 
@@ -7103,13 +7123,40 @@ final class AppState {
     !ptSafeModeEnabled || (sessionConfig?.isPTSafe == true)
   }
 
-  private func enqueuePendingAutoAdd(_ url: URL) {
-    let standardized = url.standardizedFileURL
-    let alreadyQueued = pendingAutoAddURLs.contains {
-      $0.standardizedFileURL.path == standardized.path
+  private struct PendingWatchImport {
+    let id = UUID()
+    let url: URL
+    let profileID: UUID
+    let engine: EngineKind
+    let endpoint: String
+    let signature: WatchFolderMonitor.FileSignature
+    var retries = 0
+
+    init(file: WatchFolderMonitor.ScannedTorrentFile, profile: ServerProfile) {
+      url = file.url
+      signature = file.signature
+      profileID = profile.id
+      engine = profile.engine
+      endpoint = profile.normalizedEndpointKey
     }
-    if !alreadyQueued {
-      pendingAutoAddURLs.append(standardized)
+
+    func matches(_ profile: ServerProfile) -> Bool {
+      profileID == profile.id && engine == profile.engine
+        && endpoint == profile.normalizedEndpointKey
+    }
+  }
+
+  private func discardInvalidWatchImports() {
+    let count = pendingWatchImports.count
+    pendingWatchImports.removeAll { pending in
+      guard let profile = profilesByID[pending.profileID] else { return true }
+      return !pending.matches(profile)
+    }
+    if pendingWatchImports.count < count {
+      showNotice(
+        L10n.string("Watch folder imports canceled after a server change. Files kept in place."),
+        style: .warning
+      )
     }
   }
 
@@ -7117,83 +7164,58 @@ final class AppState {
     guard connectionState.isConnected,
       isDaemonVerifiedPTSafeForAutoAdd,
       !isFlushingPendingAutoAdds,
-      !pendingAutoAddURLs.isEmpty,
+      !pendingWatchImports.isEmpty,
       watchFolderSettings.isEnabled,
       watchFolderSettings.importMode == .autoAdd
-    else {
-      return
-    }
+    else { return }
 
     let epoch = connectionEpoch
+    let profile = selectedProfile
     isFlushingPendingAutoAdds = true
     defer { isFlushingPendingAutoAdds = false }
 
-    let batch = pendingAutoAddURLs
-    pendingAutoAddURLs.removeAll()
-
-    for (index, url) in batch.enumerated() {
-      guard watchFolderSettings.isEnabled, watchFolderSettings.importMode == .autoAdd else {
-        break
-      }
-      guard epoch == connectionEpoch,
-        connectionState.isConnected,
-        isDaemonVerifiedPTSafeForAutoAdd
-      else {
-        for remaining in batch[index...] {
-          enqueuePendingAutoAdd(remaining)
-        }
-        break
-      }
-      await autoImportWatchedTorrent(at: url, attemptPTSafeEnforcement: false)
+    // Keep entries in the queue until completion. Interrupted work and retries
+    // retain their destination, and a refresh nested inside addTorrent cannot replay them.
+    // Recheck the live queue after each await, but leave failures for the next flush.
+    var attempted = Set<UUID>()
+    while let pending = pendingWatchImports.first(where: {
+      $0.matches(profile) && !attempted.contains($0.id)
+    }) {
+      attempted.insert(pending.id)
+      guard !Task.isCancelled, epoch == connectionEpoch,
+        connectionState.isConnected, isDaemonVerifiedPTSafeForAutoAdd
+      else { break }
+      await autoImportWatchedTorrent(pending, epoch: epoch)
     }
   }
 
-  private func autoImportWatchedTorrent(
-    at url: URL,
-    attemptPTSafeEnforcement: Bool = true
-  ) async {
-    let epoch = connectionEpoch
-    let standardized = url.standardizedFileURL
-    let exists = await Task.detached(priority: .utility) {
-      FileManager.default.fileExists(atPath: standardized.path)
-    }.value
-    guard epoch == connectionEpoch else { return }
-    guard exists else {
-      autoAddRetryCounts.removeValue(forKey: standardized.path)
-      return
-    }
-    guard connectionState.isConnected else {
-      enqueuePendingAutoAdd(standardized)
-      showNotice(
-        L10n.format("Watch folder queued %@ until daemon connects", standardized.lastPathComponent),
-        style: .warning
-      )
-      return
-    }
-    if ptSafeModeEnabled && sessionConfig?.isPTSafe != true && attemptPTSafeEnforcement {
-      await enforcePTSafeModeIfNeeded(announceIfChanged: true)
-      guard epoch == connectionEpoch else { return }
-    }
-    guard isDaemonVerifiedPTSafeForAutoAdd else {
-      enqueuePendingAutoAdd(standardized)
-      showNotice(
-        L10n.format(
-          "Watch folder held %@ until PT Safe Mode is verified",
-          standardized.lastPathComponent
-        ),
-        style: .warning
-      )
-      return
+  private func autoImportWatchedTorrent(_ pending: PendingWatchImport, epoch: Int) async {
+    func isCurrent() -> Bool {
+      !Task.isCancelled && epoch == connectionEpoch && pending.matches(selectedProfile)
+        && watchFolderSettings.isEnabled && watchFolderSettings.importMode == .autoAdd
+        && pendingWatchImports.contains { $0.id == pending.id }
     }
 
+    guard isCurrent() else { return }
+    let standardized = pending.url
     let metadata: TorrentFileMetadata
     do {
-      metadata = try await Task.detached(priority: .utility) {
-        try TorrentFileParser.parse(url: standardized)
+      let parsed = try await Task.detached(priority: .utility) { () -> TorrentFileMetadata? in
+        guard WatchFolderMonitor.statRegularFileSignature(at: standardized) == pending.signature
+        else { return nil }
+        let result = try TorrentFileParser.parse(url: standardized)
+        guard WatchFolderMonitor.statRegularFileSignature(at: standardized) == pending.signature
+        else { return nil }
+        return result
       }.value
+      guard let parsed else {
+        pendingWatchImports.removeAll { $0.id == pending.id }
+        return
+      }
+      metadata = parsed
     } catch {
-      guard epoch == connectionEpoch else { return }
-      autoAddRetryCounts.removeValue(forKey: standardized.path)
+      guard isCurrent() else { return }
+      pendingWatchImports.removeAll { $0.id == pending.id }
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       showNotice(
         L10n.format(
@@ -7205,7 +7227,8 @@ final class AppState {
       )
       return
     }
-    guard epoch == connectionEpoch else { return }
+    guard isCurrent(), connectionState.isConnected, isDaemonVerifiedPTSafeForAutoAdd
+    else { return }
 
     do {
       let targetDir =
@@ -7216,15 +7239,14 @@ final class AppState {
         paused: watchFolderSettings.autoAddPaused,
         labels: []
       )
-      guard epoch == connectionEpoch else { return }
-      autoAddRetryCounts.removeValue(forKey: standardized.path)
+      guard isCurrent() else { return }
+      pendingWatchImports.removeAll { $0.id == pending.id }
       if watchFolderSettings.moveToTrashAfterImport {
-        await moveWatchedTorrentToTrashOffMainActor(standardized)
+        await moveWatchedTorrentToTrashOffMainActor(standardized, expected: pending.signature)
       }
     } catch {
-      guard epoch == connectionEpoch else { return }
+      guard isCurrent() else { return }
       if error is PTSafeModeGuardError {
-        enqueuePendingAutoAdd(standardized)
         showNotice(
           L10n.format(
             "Watch folder held %@ until PT Safe Mode is verified",
@@ -7238,23 +7260,21 @@ final class AppState {
         return
       }
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-      if Self.isTransientWatchFolderError(error) {
-        let attempts = (autoAddRetryCounts[standardized.path] ?? 0) + 1
-        if attempts <= 3 {
-          autoAddRetryCounts[standardized.path] = attempts
-          enqueuePendingAutoAdd(standardized)
-          showNotice(
-            L10n.format(
-              "Watch folder will retry %@: %@",
-              standardized.lastPathComponent,
-              detail
-            ),
-            style: .warning
-          )
-          return
-        }
+      if Self.isTransientWatchFolderError(error), pending.retries < 3,
+        let index = pendingWatchImports.firstIndex(where: { $0.id == pending.id })
+      {
+        pendingWatchImports[index].retries += 1
+        showNotice(
+          L10n.format(
+            "Watch folder will retry %@: %@",
+            standardized.lastPathComponent,
+            detail
+          ),
+          style: .warning
+        )
+        return
       }
-      autoAddRetryCounts.removeValue(forKey: standardized.path)
+      pendingWatchImports.removeAll { $0.id == pending.id }
       showNotice(
         L10n.format(
           "Watch folder failed to import %@: %@",
@@ -7281,10 +7301,15 @@ final class AppState {
     return (error as NSError).domain == NSURLErrorDomain
   }
 
-  private func moveWatchedTorrentToTrashOffMainActor(_ url: URL) async {
+  private func moveWatchedTorrentToTrashOffMainActor(
+    _ url: URL, expected: WatchFolderMonitor.FileSignature? = nil
+  ) async {
     let trashHandler = trashFileHandler
     let trashError: Error? = await Task.detached(priority: .utility) {
       guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+      if let expected, WatchFolderMonitor.statRegularFileSignature(at: url) != expected {
+        return nil
+      }
       do {
         try trashHandler(url)
         return nil
@@ -9381,7 +9406,14 @@ final class AppState {
 
     if !trimmedURL.isEmpty {
       do {
+        let urlChanged =
+          existingIndex == nil
+          || (try? rssFeedStore.loadFeedURL(for: updated.id)) != trimmedURL
         updated.redactedURLPreview = try rssFeedStore.saveFeedURL(trimmedURL, for: updated.id)
+        if urlChanged {
+          rssFeedURLRevisions[updated.id] = UUID()
+          rssPreviewItemsByFeedID.removeValue(forKey: updated.id)
+        }
       } catch {
         let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         showNotice(
@@ -9424,6 +9456,7 @@ final class AppState {
 
   func deleteRSSFeed(id: UUID) {
     rssFeeds.removeAll { $0.id == id }
+    rssFeedURLRevisions.removeValue(forKey: id)
     rssPreviewItemsByFeedID.removeValue(forKey: id)
     inFlightRSSFeedIDs.remove(id)
     persistRSSFeeds()
@@ -9536,8 +9569,10 @@ final class AppState {
     inFlightRSSFeedIDs.insert(feedID)
     defer { inFlightRSSFeedIDs.remove(feedID) }
 
+    let urlRevision = rssFeedURLRevisions[feedID]
     do {
       let parsed = try await fetchParsedRSSFeed(id: feedID)
+      guard urlRevision == rssFeedURLRevisions[feedID] else { return [] }
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
         rssPreviewItemsByFeedID[feedID] = parsed.items
         rssFeeds[feedIndex].lastFetchedAt = nowProvider()
@@ -9546,6 +9581,7 @@ final class AppState {
       }
       return parsed.items
     } catch {
+      guard urlRevision == rssFeedURLRevisions[feedID] else { return [] }
       let detail = redactedRSSErrorMessage(error)
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
         rssFeeds[feedIndex].lastErrorMessage = detail
@@ -9556,22 +9592,60 @@ final class AppState {
     }
   }
 
-  @discardableResult
-  func pollRSSFeed(id feedID: UUID) async -> RSSFeedPollResult? {
-    guard !inFlightRSSFeedIDs.contains(feedID) else { return nil }
-    guard rssFeeds.contains(where: { $0.id == feedID }) else { return nil }
+  private struct RSSImport {
+    let profile: ServerProfile
+    let epoch: Int
+    let feed: RSSFeed
+    let urlRevision: UUID?
+    let isManual: Bool
 
-    let epoch = connectionEpoch
+    func currentRule(
+      for item: RSSFeedItem, matching original: RSSFilterRule, in currentFeed: RSSFeed
+    ) -> RSSFilterRule? {
+      guard currentFeed.rules != feed.rules else { return original }
+      // A rename is harmless if the same rule still wins with the same add options.
+      guard let winner = RSSRuleEngine.firstMatchingRule(for: item, in: currentFeed.rules),
+        winner.id == original.id, winner.downloadDir == original.downloadDir,
+        winner.labels == original.labels, winner.addPaused == original.addPaused
+      else { return nil }
+      return winner
+    }
+  }
+
+  private func currentRSSFeed(for source: RSSImport) -> RSSFeed? {
+    guard !Task.isCancelled, connectionEpoch == source.epoch,
+      selectedProfileID == source.profile.id, selectedProfile.matchesEndpoint(of: source.profile),
+      let feed = rssFeeds.first(where: { $0.id == source.feed.id }),
+      rssFeedURLRevisions[feed.id] == source.urlRevision,
+      // Only polls that started with scheduling enabled depend on it staying enabled.
+      source.isManual || !source.feed.isEnabled || feed.isEnabled
+    else { return nil }
+    return feed
+  }
+
+  @discardableResult
+  func pollRSSFeed(id feedID: UUID, enabledOnly: Bool = false) async -> RSSFeedPollResult? {
+    guard !inFlightRSSFeedIDs.contains(feedID) else { return nil }
+    // A one-off Poll & Auto-Add still uses the feed's rules when scheduling is off.
+    guard let initialFeed = rssFeeds.first(where: { $0.id == feedID }),
+      !enabledOnly || initialFeed.isEnabled
+    else { return nil }
+    let source = RSSImport(
+      profile: selectedProfile, epoch: connectionEpoch, feed: initialFeed,
+      urlRevision: rssFeedURLRevisions[feedID], isManual: false
+    )
     inFlightRSSFeedIDs.insert(feedID)
     defer { inFlightRSSFeedIDs.remove(feedID) }
 
     let parsed: RSSParsedFeed
     do {
       parsed = try await fetchParsedRSSFeed(id: feedID)
-      if isRSSManagerPresented && rssFeeds.contains(where: { $0.id == feedID }) {
+      guard currentRSSFeed(for: source) != nil else { return nil }
+      if isRSSManagerPresented {
         rssPreviewItemsByFeedID[feedID] = parsed.items
       }
     } catch {
+      guard currentRSSFeed(for: source) != nil else { return nil }
       let detail = redactedRSSErrorMessage(error)
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
         rssFeeds[feedIndex].lastErrorMessage = detail
@@ -9581,16 +9655,14 @@ final class AppState {
       return nil
     }
 
-    guard !Task.isCancelled, epoch == connectionEpoch else { return nil }
-    guard let initialFeed = rssFeeds.first(where: { $0.id == feedID }) else { return nil }
-    if !initialFeed.hasCompletedInitialBaseline {
-      if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
-        rssFeeds[feedIndex].markSeenKeys(parsed.items.map(\.id))
-        rssFeeds[feedIndex].hasCompletedInitialBaseline = true
-        rssFeeds[feedIndex].lastFetchedAt = nowProvider()
-        rssFeeds[feedIndex].lastErrorMessage = nil
-        persistRSSFeeds()
-      }
+    // Mark All Seen can complete the baseline while the feed request is in flight.
+    guard let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) else { return nil }
+    if !rssFeeds[feedIndex].hasCompletedInitialBaseline {
+      rssFeeds[feedIndex].markSeenKeys(parsed.items.map(\.id))
+      rssFeeds[feedIndex].hasCompletedInitialBaseline = true
+      rssFeeds[feedIndex].lastFetchedAt = nowProvider()
+      rssFeeds[feedIndex].lastErrorMessage = nil
+      persistRSSFeeds()
       return RSSFeedPollResult(
         feedID: feedID,
         fetchedCount: parsed.items.count,
@@ -9605,10 +9677,11 @@ final class AppState {
     let evaluations = RSSRuleEngine.evaluateItems(
       parsed.items,
       rules: initialFeed.rules,
-      seenKeys: Set(initialFeed.seenItemKeys)
+      seenKeys: Set(rssFeeds[feedIndex].seenItemKeys)
     )
 
     var matchedCount = 0
+    var hadRevokedMatch = false
     var addedCount = 0
     var duplicateCount = 0
     var blockedCount = 0
@@ -9617,18 +9690,24 @@ final class AppState {
     var notificationPayloads: [AppNotificationPayload] = []
 
     for evaluation in evaluations {
-      guard !Task.isCancelled, epoch == connectionEpoch else { break }
-      guard !evaluation.isSeen, let rule = evaluation.matchedRule else { continue }
-      matchedCount += 1
+      guard let feed = currentRSSFeed(for: source) else { return nil }
+      guard !evaluation.isSeen, let rule = evaluation.matchedRule,
+        source.currentRule(for: evaluation.item, matching: rule, in: feed) != nil
+      else { continue }
 
       let outcome = await addRSSItem(
-        feedName: initialFeed.name,
-        item: evaluation.item,
-        rule: rule,
-        isManual: false
+        source: source, item: evaluation.item, rule: rule
       )
-      guard !Task.isCancelled, epoch == connectionEpoch else { break }
+      guard let updatedFeed = currentRSSFeed(for: source) else { return nil }
+      guard let winner = source.currentRule(for: evaluation.item, matching: rule, in: updatedFeed)
+      else {
+        hadRevokedMatch = true
+        continue
+      }
+      matchedCount += 1
       switch outcome {
+      case .obsolete:
+        continue
       case .added(let torrentName):
         addedCount += 1
         if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
@@ -9636,8 +9715,8 @@ final class AppState {
         }
         if let payload = NotificationEventTracker.rssAutoAddedPayload(
           torrentName: torrentName,
-          feedName: initialFeed.name,
-          ruleName: rule.name,
+          feedName: updatedFeed.name,
+          ruleName: winner.name,
           settings: notificationSettings
         ) {
           notificationPayloads.append(payload)
@@ -9658,7 +9737,10 @@ final class AppState {
       }
     }
 
-    guard !Task.isCancelled, epoch == connectionEpoch else { return nil }
+    // Preserve the empty result for a fully revoked poll without losing other matches.
+    guard currentRSSFeed(for: source) != nil, !hadRevokedMatch || matchedCount > 0 else {
+      return nil
+    }
 
     if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
       rssFeeds[feedIndex].lastFetchedAt = nowProvider()
@@ -9712,7 +9794,7 @@ final class AppState {
 
     for feedID in targetFeedIDs {
       if Task.isCancelled { break }
-      _ = await pollRSSFeed(id: feedID)
+      _ = await pollRSSFeed(id: feedID, enabledOnly: true)
     }
   }
 
@@ -9722,15 +9804,16 @@ final class AppState {
     item: RSSFeedItem,
     matchedRule: RSSFilterRule?
   ) async -> Bool {
-    let feedName = rssFeeds.first(where: { $0.id == feedID })?.name ?? L10n.string("RSS Feed")
-    let outcome = await addRSSItem(
-      feedName: feedName,
-      item: item,
-      rule: matchedRule,
-      isManual: true
+    guard let feed = rssFeeds.first(where: { $0.id == feedID }) else { return false }
+    let source = RSSImport(
+      profile: selectedProfile, epoch: connectionEpoch, feed: feed,
+      urlRevision: rssFeedURLRevisions[feedID], isManual: true
     )
-
+    let outcome = await addRSSItem(source: source, item: item, rule: matchedRule)
+    guard currentRSSFeed(for: source) != nil else { return false }
     switch outcome {
+    case .obsolete:
+      return false
     case .added, .duplicate:
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
         rssFeeds[feedIndex].recordSeenKey(item.id)
@@ -9744,6 +9827,7 @@ final class AppState {
   }
 
   private enum RSSAddItemOutcome {
+    case obsolete
     case added(torrentName: String)
     case duplicate
     case disconnected(String)
@@ -9752,32 +9836,67 @@ final class AppState {
   }
 
   private func addRSSItem(
-    feedName: String,
+    source: RSSImport,
     item: RSSFeedItem,
-    rule: RSSFilterRule?,
-    isManual: Bool
+    rule: RSSFilterRule?
   ) async -> RSSAddItemOutcome {
-    guard connectionState.isConnected else {
-      return .disconnected(
+    @MainActor func currentFeedForItem() -> RSSFeed? {
+      guard let feed = currentRSSFeed(for: source) else { return nil }
+      if source.isManual { return feed }
+      guard let rule, source.currentRule(for: item, matching: rule, in: feed) != nil else {
+        return nil
+      }
+      return feed
+    }
+
+    // Seen state gates new attempts, but must not interrupt finalization of an accepted add.
+    @MainActor func isCurrent() -> Bool {
+      currentFeedForItem() != nil
+    }
+
+    let paused = rule?.addPaused ?? false
+    @MainActor func preparationFailure() -> RSSAddItemOutcome? {
+      guard let feed = currentFeedForItem(),
+        source.isManual || !feed.seenItemKeys.contains(item.id)
+      else { return .obsolete }
+      guard connectionState.isConnected else {
+        return .disconnected(
+          L10n.format(
+            "RSS skipped %@ because daemon is disconnected.",
+            SensitiveTextRedactor.redactSensitiveText(item.title)
+          )
+        )
+      }
+      return nil
+    }
+
+    func blockedBySafeMode() -> RSSAddItemOutcome {
+      .blockedByPTSafeMode(
         L10n.format(
-          "RSS skipped %@ because daemon is disconnected.",
+          "RSS held %@ until PT Safe Mode is verified.",
           SensitiveTextRedactor.redactSensitiveText(item.title)
         )
       )
     }
 
-    let paused = rule?.addPaused ?? false
-    if !isManual, !paused, ptSafeModeEnabled {
+    // Both backends throw CancellationError on a rejected attempt. Keep the reason from
+    // that attempt even if the connection changes again before the error reaches us.
+    var rejection: RSSAddItemOutcome?
+    let canSubmit: TorrentAddCheck = { @MainActor in
+      rejection = preparationFailure()
+      if rejection == nil, !paused, !self.isDaemonVerifiedPTSafeForAutoAdd {
+        rejection = blockedBySafeMode()
+      }
+      return rejection == nil
+    }
+
+    if let failure = preparationFailure() { return failure }
+    if !source.isManual, !paused, ptSafeModeEnabled {
       if sessionConfig?.isPTSafe != true {
-        await enforcePTSafeModeIfNeeded(announceIfChanged: true)
+        await enforcePTSafeModeIfNeeded(announceIfChanged: false)
+        if let failure = preparationFailure() { return failure }
       }
-      guard isDaemonVerifiedPTSafeForAutoAdd else {
-        let message = L10n.format(
-          "RSS held %@ until PT Safe Mode is verified.",
-          SensitiveTextRedactor.redactSensitiveText(item.title)
-        )
-        return .blockedByPTSafeMode(message)
-      }
+      guard isDaemonVerifiedPTSafeForAutoAdd else { return blockedBySafeMode() }
     }
 
     guard let rawDownloadURL = item.downloadURL,
@@ -9805,33 +9924,38 @@ final class AppState {
           downloadDir: targetDir,
           paused: paused,
           labels: labels,
-          refreshAfterAdd: isManual
+          refreshAfterAdd: source.isManual,
+          showSafetyWarning: false,
+          canSubmit: canSubmit,
+          isCurrent: isCurrent
         )
       } else {
         let metadata = try await rssFeedFetcher.downloadTorrentMetadata(url: downloadURL)
+        if let failure = preparationFailure() { return failure }
         result = try await addTorrent(
           metainfoBase64: metadata.metainfoBase64,
           downloadDir: targetDir,
           paused: paused,
           labels: labels,
-          refreshAfterAdd: isManual
+          refreshAfterAdd: source.isManual,
+          showSafetyWarning: false,
+          canSubmit: canSubmit,
+          isCurrent: isCurrent
         )
       }
       return result.isDuplicate
         ? .duplicate : .added(torrentName: SensitiveTextRedactor.redactSensitiveText(result.name))
+    } catch is CancellationError {
+      return rejection ?? .obsolete
     } catch is PTSafeModeGuardError {
-      let message = L10n.format(
-        "RSS held %@ until PT Safe Mode is verified.",
-        SensitiveTextRedactor.redactSensitiveText(item.title)
-      )
-      return .blockedByPTSafeMode(message)
+      return preparationFailure() ?? blockedBySafeMode()
     } catch {
       let detail = redactedRSSErrorMessage(error)
       return .failed(
         L10n.format(
           "RSS failed to add %@ (%@): %@",
           SensitiveTextRedactor.redactSensitiveText(item.title),
-          SensitiveTextRedactor.redactSensitiveText(feedName),
+          SensitiveTextRedactor.redactSensitiveText(source.feed.name),
           detail
         )
       )
