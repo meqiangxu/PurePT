@@ -302,6 +302,52 @@ struct Issue165FleetStalePollTests {
     await monitor.stopAll()
   }
 
+  @Test("Pausing a scheduled tick cannot discard a pending manual safety check")
+  func pausedTickPreservesManualRefresh() async throws {
+    let nas = ServerProfile(
+      name: "NAS", host: "10.165.1.11", port: 9091, fleetMonitoringEnabled: true
+    )
+    let manualGate = Issue165Gate()
+    let backgroundGate = Issue165Gate()
+    let dhtEnabled = Issue165Box(false)
+    let nextGate = Issue165Box<Issue165Gate?>(nil)
+    let transport = Issue165MockTransport { request, method in
+      let url = try #require(request.url)
+      switch method {
+      case "session-get":
+        return try makeSessionResponse(url: url, dhtEnabled: dhtEnabled.get())
+      case "session-stats":
+        return try makeStatsResponse(url: url)
+      case "torrent-get":
+        try await nextGate.get()?.enterAndWait()
+        return try makeTorrentsResponse(url: url)
+      default:
+        return try makeIssue165Response(url: url, payload: ["result": "success", "arguments": [:]])
+      }
+    }
+
+    let monitor = FleetMonitor(transport: transport)
+    let selectedID = UUID()
+    await monitor.reconcile(profiles: [nas], selectedProfileID: selectedID, isRunning: false)
+    let warm = try #require(await monitor.pollProfileUpdateOnce(nas))
+    #expect(warm.snapshot.isPTSafe == true)
+
+    dhtEnabled.set(true)
+    nextGate.set(manualGate)
+    let manual = Task { await monitor.pollProfileUpdateOnce(nas) }
+    try await manualGate.waitUntilEntered()
+    nextGate.set(backgroundGate)
+    await monitor.reconcile(profiles: [nas], selectedProfileID: selectedID, isRunning: true)
+    try await Task.sleep(for: .milliseconds(80))
+    await monitor.setPausedInBackground(true)
+    await backgroundGate.release()
+    await manualGate.release()
+    let update = try #require(await manual.value)
+    #expect(update.snapshot.isPTSafe == false)
+    #expect(await monitor.cachedSnapshots()[nas.id]?.health == .warning)
+    await monitor.stopAll()
+  }
+
   @Test("Stale background poll failure does not overwrite newer healthy state or backoff")
   func staleBackgroundPollFailureDoesNotOverwriteNewerPoll() async throws {
     let selected = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
@@ -513,6 +559,13 @@ struct Issue165FleetStalePollTests {
     #expect(cachedAfterEnforce.isPTSafe == false)
     #expect(cachedAfterEnforce.health == .warning)
     #expect(recorder.count() == countBeforeEnforceRelease)
+
+    // The manual read happened before session-set. The next tick must verify the write.
+    let refreshed = try #require(
+      await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: false)
+    )
+    #expect(refreshed.snapshot.isPTSafe == true)
+    #expect(refreshed.snapshot.health == .healthy)
 
     await monitor.stopAll()
   }
