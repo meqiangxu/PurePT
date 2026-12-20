@@ -540,8 +540,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
     guard !trimmed.isEmpty, !trimmed.hasPrefix("** [") else { return nil }
     let host = TrackerHitAndRunOverride.normalizeHost(trimmed)
     return TrackerStat(
-      id: QBittorrentTrackerID.syntheticID(for: trimmed),
-      announce: trimmed,
+      id: QBittorrentTrackerID.syntheticID(for: rawTracker),
+      announce: rawTracker,
       scrape: "",
       host: host,
       tier: 0,

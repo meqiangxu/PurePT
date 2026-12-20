@@ -1311,6 +1311,7 @@ struct QBittorrentBackendTests {
     #expect(torrent.peersGettingFromUs == 2)
 
     // Verify synthetic ID from uninspected sync/maindata resolves exact URL (second tracker).
+    let primaryURL = "https://second.example.org/announce\u{00A0}"
     let uninspectedTransport = MockQBitTransport { request, _ in
       let url = try #require(request.url)
       if url.path.hasSuffix("/sync/maindata") {
@@ -1325,7 +1326,7 @@ struct QBittorrentBackendTests {
                   "name": "Uninspected",
                   "state": "stalledUP",
                   "size": 100,
-                  "tracker": "https://second.example.org/announce"
+                  "tracker": "\(primaryURL)"
                 }
               }
             }
@@ -1344,7 +1345,7 @@ struct QBittorrentBackendTests {
           json: """
             [
               {"url":"https://first.example.org/announce","status":1,"tier":0,"msg":""},
-              {"url":"https://second.example.org/announce","status":3,"tier":1,"msg":""}
+              {"url":"\(primaryURL)","status":3,"tier":1,"msg":""}
             ]
             """
         )
@@ -1356,16 +1357,17 @@ struct QBittorrentBackendTests {
       transport: uninspectedTransport
     )
     let uninspectedDelta = try await uninspectedBackend.getTorrentDelta(target: .all)
-    let syntheticID = try #require(uninspectedDelta.torrents.first?.trackerStats.first?.id)
+    let synthetic = try #require(uninspectedDelta.torrents.first?.trackerStats.first)
+    #expect(synthetic.announce == primaryURL)
     try await uninspectedBackend.setTorrentTrackers(
       ids: [id],
-      update: TorrentTrackerUpdate(trackerRemove: [syntheticID])
+      update: TorrentTrackerUpdate(trackerRemove: [synthetic.id])
     )
     let removeReq = try #require(
       uninspectedTransport.requests().first { $0.path.hasSuffix("/torrents/removeTrackers") }
     )
     let removeBody = removeReq.bodyString
-    #expect(removeBody.contains("second.example.org"))
+    #expect(removeBody.contains("second.example.org%2Fannounce%C2%A0"))
     #expect(!removeBody.contains("first.example.org"))
 
     // Status 1 / 3 should not report an error or hasAnnounced == true.
@@ -2885,22 +2887,33 @@ struct QBittorrentBackendTests {
     }
   }
 
-  @Test("Tracker selection preserves distinct UTF-8 spellings of the same Unicode text")
-  func testTrackerURLByteIdentity() async throws {
-    let composed = "https://tracker.example.org/caf\u{00E9}/announce"
-    let decomposed = "https://tracker.example.org/cafe\u{0301}/announce"
-    let selected = TrackerStat(id: 1, announce: decomposed)
+  @Test(
+    "Tracker selection preserves the exact announce URL bytes",
+    arguments: [
+      (
+        "caf\u{00E9}/announce", "cafe\u{0301}/announce", "caf%C3%A9%2Fannounce",
+        "cafe%CC%81%2Fannounce"
+      ),
+      ("announce\u{00A0}", "announce", "announce%C2%A0", "announce"),
+    ]
+  )
+  func testTrackerURLByteIdentity(
+    firstPath: String, selectedPath: String, firstEncoded: String, selectedEncoded: String
+  ) async throws {
+    let firstURL = "https://tracker.example.org/\(firstPath)"
+    let selectedURL = "https://tracker.example.org/\(selectedPath)"
+    let selected = TrackerStat(id: 1, announce: selectedURL)
     let remove = try TrackerListBuilder.planRemove(
-      trackerID: 1, expectedAnnounce: decomposed, from: [selected]
+      trackerID: 1, expectedAnnounce: selectedURL, from: [selected]
     )
     let staleError = TransmissionRPCError.invalidArgument(
       L10n.string("Tracker is no longer available on this torrent.")
     )
     #expect(throws: staleError) {
-      try TrackerListBuilder.planRemove(trackerID: 1, expectedAnnounce: composed, from: [selected])
+      try TrackerListBuilder.planRemove(trackerID: 1, expectedAnnounce: firstURL, from: [selected])
     }
 
-    let rows = LockedString(#"[{"url":"\#(composed)"},{"url":"\#(decomposed)"}]"#)
+    let rows = LockedString(#"[{"url":"\#(firstURL)"},{"url":"\#(selectedURL)"}]"#)
     let transport = MockQBitTransport { request, _ in
       let url = try #require(request.url)
       if url.path.hasSuffix("/torrents/trackers") {
@@ -2915,19 +2928,19 @@ struct QBittorrentBackendTests {
     let ids = [TorrentID(String(repeating: "c", count: 40))]
     try await backend.setTorrentTrackers(ids: ids, update: remove.legacyUpdate)
     let post = try #require(transport.requests().last { $0.path.hasSuffix("/removeTrackers") })
-    #expect(post.bodyString.contains("cafe%CC%81%2Fannounce"))
-    #expect(!post.bodyString.contains("caf%C3%A9%2Fannounce"))
+    let urlPrefix = "https%3A%2F%2Ftracker.example.org%2F"
+    #expect(post.bodyString.hasSuffix("&urls=\(urlPrefix)\(selectedEncoded)"))
 
     let both = TorrentTrackerUpdate(
       trackerRemove: [0, 1],
-      expectedTrackerRemoveURLs: [0: composed, 1: decomposed]
+      expectedTrackerRemoveURLs: [0: firstURL, 1: selectedURL]
     )
     try await backend.setTorrentTrackers(ids: ids, update: both)
     let combined = try #require(transport.requests().last { $0.path.hasSuffix("/removeTrackers") })
-    #expect(combined.bodyString.contains("caf%C3%A9%2Fannounce%7C"))
-    #expect(combined.bodyString.contains("cafe%CC%81%2Fannounce"))
+    let expectedURLs = "\(urlPrefix)\(firstEncoded)%7C\(urlPrefix)\(selectedEncoded)"
+    #expect(combined.bodyString.hasSuffix("&urls=\(expectedURLs)"))
 
-    rows.set(#"[{"url":"\#(composed)"}]"#)
+    rows.set(#"[{"url":"\#(firstURL)"}]"#)
     let before = transport.requests().count
     await #expect(throws: staleError) {
       try await backend.setTorrentTrackers(ids: ids, update: remove.legacyUpdate)

@@ -1890,8 +1890,8 @@ public actor QBittorrentBackend: TorrentBackend {
     in trackers: [TrackerStat]
   ) -> String? {
     if let expectedURL {
+      guard !expectedURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
       let expectedBytes = TrackerURLValidator.identityBytes(expectedURL)
-      guard !expectedBytes.isEmpty else { return nil }
       return trackers.first(where: {
         TrackerURLValidator.identityBytes($0.announce) == expectedBytes
       })?.announce

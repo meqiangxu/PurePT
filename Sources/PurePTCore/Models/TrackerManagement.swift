@@ -40,9 +40,9 @@ public enum TrackerURLValidator: Sendable {
   /// Schemes accepted for Transmission tracker announce URLs.
   public static let supportedSchemes: Set<String> = ["http", "https", "udp", "ws", "wss"]
 
-  // Swift String equality folds Unicode spellings that encode to different request URLs.
+  // Preserve the daemon's raw URL. Trimming or Unicode equivalence can change the target.
   static func identityBytes(_ raw: String) -> Data {
-    Data(raw.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+    Data(raw.utf8)
   }
 
   /// Validates and trims `raw`, returning a normalized announce URL or validation error.
