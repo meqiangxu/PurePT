@@ -9833,14 +9833,19 @@ final class AppState {
     }
 
     let paused = rule?.addPaused ?? false
-    @MainActor func isReady() -> Bool {
-      guard connectionState.isConnected, let feed = currentFeedForItem() else { return false }
-      return source.isManual || !feed.seenItemKeys.contains(item.id)
-    }
-
-    // Recheck safety on every backend attempt, including retries after a session challenge.
-    @MainActor func canSubmit() -> Bool {
-      isReady() && (paused || isDaemonVerifiedPTSafeForAutoAdd)
+    @MainActor func preparationFailure() -> RSSAddItemOutcome? {
+      guard let feed = currentFeedForItem(),
+        source.isManual || !feed.seenItemKeys.contains(item.id)
+      else { return .obsolete }
+      guard connectionState.isConnected else {
+        return .disconnected(
+          L10n.format(
+            "RSS skipped %@ because daemon is disconnected.",
+            SensitiveTextRedactor.redactSensitiveText(item.title)
+          )
+        )
+      }
+      return nil
     }
 
     func blockedBySafeMode() -> RSSAddItemOutcome {
@@ -9852,19 +9857,22 @@ final class AppState {
       )
     }
 
-    guard connectionState.isConnected else {
-      return .disconnected(
-        L10n.format(
-          "RSS skipped %@ because daemon is disconnected.",
-          SensitiveTextRedactor.redactSensitiveText(item.title)
-        )
-      )
+    // Both backends throw CancellationError on a rejected attempt. Keep the reason from
+    // that attempt even if the connection changes again before the error reaches us.
+    var rejection: RSSAddItemOutcome?
+    @MainActor func canSubmit() -> Bool {
+      rejection = preparationFailure()
+      if rejection == nil, !paused, !isDaemonVerifiedPTSafeForAutoAdd {
+        rejection = blockedBySafeMode()
+      }
+      return rejection == nil
     }
 
+    if let failure = preparationFailure() { return failure }
     if !source.isManual, !paused, ptSafeModeEnabled {
       if sessionConfig?.isPTSafe != true {
         await enforcePTSafeModeIfNeeded(announceIfChanged: true)
-        guard isReady() else { return .obsolete }
+        if let failure = preparationFailure() { return failure }
       }
       guard isDaemonVerifiedPTSafeForAutoAdd else { return blockedBySafeMode() }
     }
@@ -9887,7 +9895,6 @@ final class AppState {
     let labels = rule?.labels ?? []
 
     do {
-      guard isReady() else { return .obsolete }
       let result: AddTorrentResult
       if scheme == "magnet" {
         result = try await addTorrent(
@@ -9901,7 +9908,7 @@ final class AppState {
         )
       } else {
         let metadata = try await rssFeedFetcher.downloadTorrentMetadata(url: downloadURL)
-        guard isReady() else { return .obsolete }
+        if let failure = preparationFailure() { return failure }
         result = try await addTorrent(
           metainfoBase64: metadata.metainfoBase64,
           downloadDir: targetDir,
@@ -9915,10 +9922,9 @@ final class AppState {
       return result.isDuplicate
         ? .duplicate : .added(torrentName: SensitiveTextRedactor.redactSensitiveText(result.name))
     } catch is CancellationError {
-      if isReady(), !paused, !isDaemonVerifiedPTSafeForAutoAdd { return blockedBySafeMode() }
-      return .obsolete
+      return rejection ?? .obsolete
     } catch is PTSafeModeGuardError {
-      return blockedBySafeMode()
+      return preparationFailure() ?? blockedBySafeMode()
     } catch {
       let detail = redactedRSSErrorMessage(error)
       return .failed(

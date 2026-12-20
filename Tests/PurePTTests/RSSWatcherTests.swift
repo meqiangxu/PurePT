@@ -580,10 +580,10 @@ struct RSSWatcherTests {
   }
 
   @Test(
-    "Revoking an RSS rule during qBittorrent version discovery prevents the add",
-    arguments: [false, true])
+    "RSS distinguishes disconnection from rule revocation during qBittorrent version discovery",
+    arguments: [false, true], [false, true])
   @MainActor
-  func revokeRuleDuringVersionLookup(useMagnet: Bool) async throws {
+  func interruptedVersionLookup(useMagnet: Bool, disconnect: Bool) async throws {
     let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-qbit")
     defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
@@ -632,15 +632,27 @@ struct RSSWatcherTests {
     var events = arrival.stream.makeAsyncIterator()
     let reachedProbe: Void? = await events.next()
     #expect(reachedProbe != nil)
-    state.rssFeeds[0].rules[0].isEnabled = false
+    if disconnect {
+      state.connectionState = .disconnected("Connection lost")
+    } else {
+      state.rssFeeds[0].rules[0].isEnabled = false
+    }
     release.continuation.finish()
     let result = await poll.value
-    #expect(result == nil)
+    if disconnect {
+      #expect(result?.addedCount == 0)
+      #expect(
+        state.rssFeeds[0].lastErrorMessage
+          == L10n.format("RSS skipped %@ because daemon is disconnected.", "Linux"))
+    } else {
+      #expect(result == nil)
+      #expect(state.rssFeeds[0].lastErrorMessage == nil)
+    }
     #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
   }
 
   enum PollChange: CaseIterable {
-    case unsafeRetry, pausedRetry, unsafeAfterSubmission
+    case unsafeRetry, pausedRetry, unsafeAfterSubmission, disconnectBeforeRetry
     case renameDisabledRule, higherPriorityRule, markPreviewSeen
     case renameWinningRule, markSeenDuringAdd, markSeenBeforeRetry
     case enablePollingDuringOneOffAdd
@@ -653,7 +665,9 @@ struct RSSWatcherTests {
     let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-poll-changes")
     defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
-    let retry = change == .unsafeRetry || change == .pausedRetry || change == .markSeenBeforeRetry
+    let retry =
+      change == .unsafeRetry || change == .pausedRetry || change == .markSeenBeforeRetry
+      || change == .disconnectBeforeRetry
     let oneOff = change == .enablePollingDuringOneOffAdd
     let followUpLabels = change == .markSeenDuringAdd || oneOff
     let baseline = change == .markPreviewSeen
@@ -734,6 +748,9 @@ struct RSSWatcherTests {
     switch change {
     case .unsafeRetry, .pausedRetry, .unsafeAfterSubmission:
       state.sessionConfig = SessionConfig(dhtEnabled: true)
+    case .disconnectBeforeRetry:
+      state.connectionState = .disconnected("Connection lost")
+      state.sessionConfig = nil
     case .renameDisabledRule:
       state.rssFeeds[0].rules[0].name = "Renamed"
     case .renameWinningRule:
@@ -761,6 +778,13 @@ struct RSSWatcherTests {
       #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
     case .markSeenBeforeRetry:
       #expect(result?.addedCount == 0)
+    case .disconnectBeforeRetry:
+      #expect(result?.addedCount == 0)
+      #expect(result?.blockedCount == 0)
+      #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
+      #expect(
+        state.rssFeeds[0].lastErrorMessage
+          == L10n.format("RSS skipped %@ because daemon is disconnected.", new.title))
     case .pausedRetry, .unsafeAfterSubmission, .renameDisabledRule, .markPreviewSeen,
       .renameWinningRule, .markSeenDuringAdd, .enablePollingDuringOneOffAdd:
       #expect(result?.matchedCount == 1)
@@ -779,6 +803,15 @@ struct RSSWatcherTests {
     }
     let attempts = rpc.methods.filter { $0 == "torrent-add" }.count
     #expect(attempts == (change == .pausedRetry ? 2 : 1))
+    if change == .disconnectBeforeRetry {
+      state.connectionState = .connected
+      state.sessionConfig = SessionConfig()
+      let recovered = await state.pollRSSFeed(id: feed.id)
+      #expect(recovered?.addedCount == 1)
+      #expect(state.rssFeeds[0].seenItemKeys == [new.id])
+      #expect(state.rssFeeds[0].lastErrorMessage == nil)
+      #expect(rpc.methods.filter { $0 == "torrent-add" }.count == 2)
+    }
   }
 
   @Test("Revoking a rule mid-download preserves earlier and later imports in the same poll")
@@ -870,6 +903,7 @@ struct RSSWatcherTests {
     case rotateDuringPreview, rotateDuringFetch, rotateDuringDownload, manualRotate, sameURL
     case removeRuleDuringLabels, disableRuleDuringFailedLabels, unchangedWithLabels
     case refreshFailureDuringAdd, refreshFailureDuringMagnetAdd
+    case disconnectDuringDownload, manualDisconnectDuringDownload
 
     enum Stage { case feed, metadata, safety, add, labels }
 
@@ -951,7 +985,9 @@ struct RSSWatcherTests {
           #"{"result":"success","arguments":{"torrent-added":"#
           + #"{"id":77,"name":"Linux","hashString":"abc"}}}"#
         return (Data(json.utf8), response)
-      case "torrent-get" where change.stage == .add:
+      case "torrent-get"
+      where change.stage == .add || change == .disconnectDuringDownload
+        || change == .manualDisconnectDuringDownload:
         throw URLError(.networkConnectionLost)
       default:
         return (Data(#"{"result":"success","arguments":{"torrents":[]}}"#.utf8), response)
@@ -982,7 +1018,9 @@ struct RSSWatcherTests {
         #expect(state.rssPreviewItemsByFeedID[feed.id] == nil)
         return false
       }
-      if change == .manualSwitch || change == .manualRotate {
+      if change == .manualSwitch || change == .manualRotate
+        || change == .manualDisconnectDuringDownload
+      {
         return await state.addRSSItemNow(
           feedID: feed.id, item: RSSFeedItem(title: "Linux", downloadURL: link), matchedRule: rule
         )
@@ -996,7 +1034,8 @@ struct RSSWatcherTests {
       state.connectionState = .connected
     case .editEndpoint:
       state.profiles[0].port += 1
-    case .refreshFailureDuringAdd, .refreshFailureDuringMagnetAdd:
+    case .refreshFailureDuringAdd, .refreshFailureDuringMagnetAdd,
+      .disconnectDuringDownload, .manualDisconnectDuringDownload:
       await state.refresh(forceFullSync: true)
       #expect(!state.connectionState.isConnected)
     case .deleteFeed:
@@ -1023,6 +1062,16 @@ struct RSSWatcherTests {
     }
     release.continuation.finish()
     let added = await task.value
+    if change == .disconnectDuringDownload || change == .manualDisconnectDuringDownload {
+      #expect(http.requestedURLs.contains { $0.absoluteString == link })
+      let message = L10n.format("RSS skipped %@ because daemon is disconnected.", "Linux")
+      if change == .manualDisconnectDuringDownload {
+        #expect(state.actionNotice?.style == .warning)
+        #expect(state.actionNotice?.message == message)
+      } else {
+        #expect(state.rssFeeds[0].lastErrorMessage == message)
+      }
+    }
     if oneOff {
       #expect(http.requestedURLs.contains { $0.absoluteString == link })
       #expect(!state.rssFeeds[0].isEnabled)
