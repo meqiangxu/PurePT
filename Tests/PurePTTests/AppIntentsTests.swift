@@ -1,10 +1,26 @@
 import AppIntents
 import AppKit
 import Foundation
-import PurePTCore
 import Testing
 
 @testable import PurePT
+@testable import PurePTCore
+
+extension TransmissionRPCClient {
+  fileprivate func switchProfile(to replacement: ServerProfile, before mutation: String) {
+    let original = profileSnapshot
+    beforeSendForTesting = { client, method in
+      guard method == mutation else { return }
+      let expected = BackendProfileBinding(
+        backendID: UInt(bitPattern: ObjectIdentifier(client)),
+        expectedProfileID: original.profile.id,
+        expectedEpoch: original.epoch
+      )
+      #expect(BackendProfileBinding.current == expected)
+      client.updateProfile(replacement)
+    }
+  }
+}
 
 private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
   struct RecordedCall: Sendable {
@@ -1821,5 +1837,452 @@ struct AppIntentsTests {
       autoStartPolling: false
     )
     #expect(reloaded.hitAndRunPolicy.allowExternalPauseOfProtected)
+  }
+
+  private final class HostAwareSwitchingRPCTransport: RPCTransport, @unchecked Sendable {
+    struct RecordedCall: Sendable {
+      let host: String
+      let method: String
+    }
+
+    private let lock = NSLock()
+    private var recordedCalls: [RecordedCall] = []
+    private let torrentsJSON: String
+
+    init(torrentsJSON: String = "[]") {
+      self.torrentsJSON = torrentsJSON
+    }
+
+    var calls: [RecordedCall] {
+      lock.withLock { recordedCalls }
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+      let host = request.url?.host ?? ""
+      let bodyData = request.httpBody ?? Data()
+      let bodyObj = try JSONSerialization.jsonObject(with: bodyData) as? [String: Any]
+      let method = bodyObj?["method"] as? String ?? ""
+      lock.withLock {
+        recordedCalls.append(RecordedCall(host: host, method: method))
+      }
+
+      let url = try #require(request.url)
+      let response = try #require(
+        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
+      )
+
+      let jsonString: String
+      switch method {
+      case "session-get":
+        let unsafe = host == "unsafe-b.example.org"
+        jsonString = """
+          {
+            "result": "success",
+            "arguments": {
+              "alt-speed-enabled": false,
+              "alt-speed-down": 50,
+              "alt-speed-up": 50,
+              "dht-enabled": \(unsafe ? "true" : "false"),
+              "pex-enabled": \(unsafe ? "true" : "false"),
+              "lpd-enabled": \(unsafe ? "true" : "false")
+            }
+          }
+          """
+      case "torrent-get":
+        jsonString = """
+          {
+            "result": "success",
+            "arguments": { "torrents": \(torrentsJSON) }
+          }
+          """
+      case "session-set", "torrent-start", "torrent-stop":
+        jsonString = #"{"result":"success","arguments":{}}"#
+      default:
+        jsonString = #"{"result":"success","arguments":{}}"#
+      }
+      return (Data(jsonString.utf8), response)
+    }
+  }
+
+  private actor RecordingFlag {
+    private var value = false
+    func set() { value = true }
+    func get() -> Bool { value }
+  }
+
+  @Test("resumeAllTorrents aborts when live client switches from safe A to unsafe B in callback")
+  func resumeAllAbortsOnSwitchDuringSessionConfigCallback() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let profileA = ServerProfile(id: UUID(), name: "SafeA", host: "safe-a.example.org", port: 9091)
+    let profileB = ServerProfile(
+      id: UUID(),
+      name: "UnsafeB",
+      host: "unsafe-b.example.org",
+      port: 9091
+    )
+    try persistProfiles([profileA, profileB], selectedID: profileA.id, in: defaults)
+
+    let transport = HostAwareSwitchingRPCTransport()
+    let liveClient = TransmissionRPCClient(profile: profileA, transport: transport)
+    let torrentsChangedCalled = RecordingFlag()
+
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      locale: "en",
+      onSessionConfigUpdated: { _, _ in
+        // Simulate GUI switching the shared client actor to unsafe profile B during callback.
+        await liveClient.updateProfile(profileB)
+      },
+      onTorrentsChanged: { _ in
+        await torrentsChangedCalled.set()
+      },
+      liveProfileProvider: { _ in profileA },
+      liveClientProvider: { id in id == profileA.id ? liveClient : nil },
+      livePTSafeModeProvider: { true }
+    )
+
+    do {
+      _ = try await service.resumeAllTorrents()
+      Issue.record("Expected resumeAllTorrents to abort after profile switch to B")
+    } catch let error as PurePTIntentError {
+      let message = error.localizedMessage(locale: "en")
+      #expect(message.contains("SafeA"))
+      #expect(message.contains("changed"))
+    }
+
+    let startsOnB = transport.calls.filter {
+      $0.host == "unsafe-b.example.org" && $0.method == "torrent-start"
+    }
+    let startsOnA = transport.calls.filter {
+      $0.host == "safe-a.example.org" && $0.method == "torrent-start"
+    }
+    #expect(startsOnB.isEmpty)
+    #expect(startsOnA.isEmpty)
+    #expect(!(await torrentsChangedCalled.get()))
+  }
+
+  @Test("resumeAllTorrents aborts on stale epoch when live client switches A -> B -> A")
+  func resumeAllAbortsOnSwitchABAToStaleEpoch() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let profileA = ServerProfile(id: UUID(), name: "SafeA", host: "safe-a.example.org", port: 9091)
+    let profileB = ServerProfile(
+      id: UUID(),
+      name: "UnsafeB",
+      host: "unsafe-b.example.org",
+      port: 9091
+    )
+    try persistProfiles([profileA, profileB], selectedID: profileA.id, in: defaults)
+
+    let transport = HostAwareSwitchingRPCTransport()
+    let liveClient = TransmissionRPCClient(profile: profileA, transport: transport)
+
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      locale: "en",
+      onSessionConfigUpdated: { _, _ in
+        await liveClient.updateProfile(profileB)
+        await liveClient.updateProfile(profileA)
+      },
+      liveProfileProvider: { _ in profileA },
+      liveClientProvider: { id in id == profileA.id ? liveClient : nil },
+      livePTSafeModeProvider: { true }
+    )
+
+    do {
+      _ = try await service.resumeAllTorrents()
+      Issue.record("Expected resumeAllTorrents to abort on stale epoch after A -> B -> A")
+    } catch let error as PurePTIntentError {
+      #expect(error.localizedMessage(locale: "en").contains("changed"))
+    }
+
+    #expect(transport.calls.filter { $0.method == "torrent-start" }.isEmpty)
+  }
+
+  @Test("pauseAllTorrents aborts when live client switches from A to B before torrent-stop")
+  func pauseAllAbortsOnSwitchBeforeStop() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let profileA = ServerProfile(
+      id: UUID(), name: "ServerA", host: "safe-a.example.org", port: 9091)
+    let profileB = ServerProfile(
+      id: UUID(),
+      name: "ServerB",
+      host: "unsafe-b.example.org",
+      port: 9091
+    )
+    try persistProfiles([profileA, profileB], selectedID: profileA.id, in: defaults)
+
+    let activeTorrentJSON = """
+      [{
+        "id": 1,
+        "hashString": "0123456789abcdef0123456789abcdef01234567",
+        "name": "ActiveItem",
+        "isPrivate": false,
+        "status": 6,
+        "totalSize": 1000,
+        "percentDone": 1.0,
+        "rateDownload": 0,
+        "rateUpload": 1024,
+        "uploadedEver": 2000,
+        "downloadedEver": 1000,
+        "uploadRatio": 2.0,
+        "eta": -1,
+        "error": 0,
+        "errorString": "",
+        "downloadDir": "/downloads",
+        "addedDate": 1700000000,
+        "doneDate": 1700000100,
+        "secondsSeeding": 3600,
+        "labels": []
+      }]
+      """
+    let transport = HostAwareSwitchingRPCTransport(torrentsJSON: activeTorrentJSON)
+    let liveClient = TransmissionRPCClient(profile: profileA, transport: transport)
+    await liveClient.switchProfile(to: profileB, before: "torrent-stop")
+    let torrentsChangedCalled = RecordingFlag()
+
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      locale: "en",
+      onTorrentsChanged: { _ in
+        await torrentsChangedCalled.set()
+      },
+      liveProfileProvider: { _ in profileA },
+      liveClientProvider: { id in id == profileA.id ? liveClient : nil }
+    )
+
+    do {
+      _ = try await service.pauseAllTorrents(skipHitAndRunProtected: true)
+      Issue.record("Expected pauseAllTorrents to abort after profile switch to B")
+    } catch let error as PurePTIntentError {
+      let message = error.localizedMessage(locale: "en")
+      #expect(message.contains("ServerA"))
+      #expect(message.contains("changed"))
+    }
+
+    #expect(transport.calls.map(\.method) == ["torrent-get"])
+    #expect(await liveClient.currentProfile == profileB)
+    #expect(!(await torrentsChangedCalled.get()))
+  }
+
+  @Test("setTurtleMode aborts when live client switches from A to B before session-set")
+  func setTurtleModeAbortsOnSwitchBeforeMutation() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let profileA = ServerProfile(
+      id: UUID(), name: "ServerA", host: "safe-a.example.org", port: 9091)
+    let profileB = ServerProfile(
+      id: UUID(),
+      name: "ServerB",
+      host: "unsafe-b.example.org",
+      port: 9091
+    )
+    try persistProfiles([profileA, profileB], selectedID: profileA.id, in: defaults)
+
+    let transport = HostAwareSwitchingRPCTransport()
+    let liveClient = TransmissionRPCClient(profile: profileA, transport: transport)
+    await liveClient.switchProfile(to: profileB, before: "session-set")
+    let configUpdatedCalled = RecordingFlag()
+
+    let service = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults,
+        credentialStore: InMemoryCredentialStore()
+      ),
+      locale: "en",
+      onSessionConfigUpdated: { _, _ in
+        await configUpdatedCalled.set()
+      },
+      liveProfileProvider: { _ in profileA },
+      liveClientProvider: { id in id == profileA.id ? liveClient : nil }
+    )
+
+    do {
+      _ = try await service.setTurtleMode(.enable)
+      Issue.record("Expected setTurtleMode to abort after profile switch to B")
+    } catch let error as PurePTIntentError {
+      let message = error.localizedMessage(locale: "en")
+      #expect(message.contains("ServerA"))
+      #expect(message.contains("changed"))
+    }
+
+    #expect(transport.calls.map(\.method) == ["session-get"])
+    #expect(await liveClient.currentProfile == profileB)
+    #expect(!(await configUpdatedCalled.get()))
+  }
+
+  @Test("QBittorrentBackend aborts bound startTorrents after profile switch to B")
+  func qBittorrentBackendAbortsBoundStartAfterSwitch() async throws {
+    let profileA = ServerProfile(
+      id: UUID(),
+      name: "QB-A",
+      host: "qb-a.example.org",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let profileB = ServerProfile(
+      id: UUID(),
+      name: "QB-B",
+      host: "qb-b.example.org",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let transport = HostAwareSwitchingRPCTransport()
+    let backend = QBittorrentBackend(profile: profileA, transport: transport)
+    let snapshot = await backend.profileSnapshot
+    let binding = BackendProfileBinding(
+      backendID: UInt(bitPattern: ObjectIdentifier(backend)),
+      expectedProfileID: profileA.id,
+      expectedEpoch: snapshot.epoch
+    )
+
+    await backend.updateProfile(profileB)
+
+    do {
+      try await BackendProfileBinding.withBinding(binding) {
+        try await backend.startTorrents(ids: nil)
+      }
+      Issue.record("Expected QBittorrentBackend to throw profileChanged on stale binding")
+    } catch let error as TransmissionRPCError {
+      #expect(error == .profileChanged)
+    }
+
+    #expect(transport.calls.isEmpty)
+  }
+
+  @Test("TransmissionRPCClient and QBittorrentBackend abort stale stopTorrents and setSession")
+  func backendsAbortStaleStopAndSetSessionBeforeTransport() async throws {
+    let txA = ServerProfile(id: UUID(), name: "TX-A", host: "tx-a.example.org", port: 9091)
+    let txB = ServerProfile(id: UUID(), name: "TX-B", host: "tx-b.example.org", port: 9091)
+    let txTransport = HostAwareSwitchingRPCTransport()
+    let txBackend = TransmissionRPCClient(profile: txA, transport: txTransport)
+    let txSnapshot = await txBackend.profileSnapshot
+    let txBinding = BackendProfileBinding(
+      backendID: UInt(bitPattern: ObjectIdentifier(txBackend)),
+      expectedProfileID: txA.id,
+      expectedEpoch: txSnapshot.epoch
+    )
+    await txBackend.updateProfile(txB)
+
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      try await BackendProfileBinding.withBinding(txBinding) {
+        try await txBackend.stopTorrents(ids: nil)
+      }
+    }
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      try await BackendProfileBinding.withBinding(txBinding) {
+        try await txBackend.setSession(SessionUpdate(altSpeedEnabled: true))
+      }
+    }
+    #expect(txTransport.calls.isEmpty)
+
+    let qbA = ServerProfile(
+      id: UUID(),
+      name: "QB-A",
+      host: "qb-a.example.org",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let qbB = ServerProfile(
+      id: UUID(),
+      name: "QB-B",
+      host: "qb-b.example.org",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let qbTransport = HostAwareSwitchingRPCTransport()
+    let qbBackend = QBittorrentBackend(profile: qbA, transport: qbTransport)
+    let qbSnapshot = await qbBackend.profileSnapshot
+    let qbBinding = BackendProfileBinding(
+      backendID: UInt(bitPattern: ObjectIdentifier(qbBackend)),
+      expectedProfileID: qbA.id,
+      expectedEpoch: qbSnapshot.epoch
+    )
+    await qbBackend.updateProfile(qbB)
+
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      try await BackendProfileBinding.withBinding(qbBinding) {
+        try await qbBackend.stopTorrents(ids: nil)
+      }
+    }
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      try await BackendProfileBinding.withBinding(qbBinding) {
+        try await qbBackend.setSession(SessionUpdate(altSpeedEnabled: true))
+      }
+    }
+    #expect(qbTransport.calls.isEmpty)
+  }
+
+  private final class QBVersionFailureTransport: RPCTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedPaths: [String] = []
+
+    var paths: [String] {
+      lock.withLock { recordedPaths }
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+      let url = try #require(request.url)
+      let path = url.path
+      lock.withLock { recordedPaths.append(path) }
+      let response = try #require(
+        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
+      )
+      if path.hasSuffix("/app/preferences") {
+        let json =
+          #"{"dht":false,"pex":false,"lsd":false,"alt_dl_limit":51200,"alt_up_limit":51200}"#
+        return (Data(json.utf8), response)
+      }
+      if path.hasSuffix("/transfer/speedLimitsMode") {
+        return (Data("0".utf8), response)
+      }
+      if path.hasSuffix("/app/webapiVersion") {
+        // Keep the epoch unchanged so only the version refresh can propagate this error.
+        throw TransmissionRPCError.profileChanged
+      }
+      return (Data("v4.6.5".utf8), response)
+    }
+  }
+
+  @Test("QBittorrentBackend.getSession propagates profileChanged from version refresh")
+  func qBittorrentGetSessionPropagatesProfileChangedDuringVersionRefresh() async throws {
+    let profileA = ServerProfile(
+      id: UUID(),
+      name: "QB-A",
+      host: "qb-a.example.org",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let transport = QBVersionFailureTransport()
+    let backend = QBittorrentBackend(profile: profileA, transport: transport)
+    let snapshot = await backend.profileSnapshot
+    let binding = BackendProfileBinding(
+      backendID: UInt(bitPattern: ObjectIdentifier(backend)),
+      expectedProfileID: profileA.id,
+      expectedEpoch: snapshot.epoch
+    )
+
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      _ = try await BackendProfileBinding.withBinding(binding) {
+        try await backend.getSession()
+      }
+    }
+    #expect(transport.paths.contains { $0.hasSuffix("/app/webapiVersion") })
+    #expect(!transport.paths.contains { $0.hasSuffix("/app/version") })
   }
 }

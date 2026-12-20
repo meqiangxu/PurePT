@@ -407,9 +407,10 @@ struct PurePTIntentService: Sendable {
 
   func setTurtleMode(_ action: TurtleModeAction) async throws -> TurtleModeIntentOutcome {
     let profile = try await resolveProfile()
-    let client = await resolveClient(for: profile)
+    let resolved = await resolveClient(for: profile)
+    let client = resolved.client
 
-    let verified = try await performRPC(for: profile) {
+    let verified = try await performRPC(for: profile, using: resolved) {
       let mappedAction: AutomationTurtleAction
       switch action {
       case .enable: mappedAction = .enable
@@ -463,7 +464,8 @@ struct PurePTIntentService: Sendable {
     skipHitAndRunProtected: Bool = true
   ) async throws -> PauseAllIntentOutcome {
     let profile = try await resolveProfile()
-    let client = await resolveClient(for: profile)
+    let resolved = await resolveClient(for: profile)
+    let client = resolved.client
     let activeLocale = resolvedLocale
     let redactedServerName = SensitiveTextRedactor.redactSensitiveText(profile.name)
     let policy = profileStore.loadHitAndRunPolicy()
@@ -471,7 +473,7 @@ struct PurePTIntentService: Sendable {
       policy.isEnabled && (skipHitAndRunProtected || !policy.allowExternalPauseOfProtected)
 
     guard shouldSpareProtected else {
-      try await performRPC(for: profile) {
+      try await performRPC(for: profile, using: resolved) {
         try await client.stopTorrents(ids: nil)
       }
       await onTorrentsChanged?(profile.id)
@@ -488,71 +490,72 @@ struct PurePTIntentService: Sendable {
       )
     }
 
-    let torrents = try await performRPC(for: profile) {
-      try await client.getTorrents()
-    }
+    let outcome = try await performRPC(for: profile, using: resolved) {
+      let torrents = try await client.getTorrents()
+      let partition = DaemonSafetyOperations.partitionForPause(
+        targets: torrents,
+        policy: policy,
+        includeProtected: false
+      )
+      let nonProtectedIDs = partition.pausable.map(\.id)
 
-    let partition = DaemonSafetyOperations.partitionForPause(
-      targets: torrents,
-      policy: policy,
-      includeProtected: false
-    )
-    let nonProtectedIDs = partition.pausable.map(\.id)
-
-    guard !nonProtectedIDs.isEmpty else {
-      let skippedProtectedOnly = !partition.blockedProtected.isEmpty
-      let dialogText: String
-      if skippedProtectedOnly {
-        dialogText = L10n.format(
-          "All active torrents on %@ are H&R protected; nothing was paused.",
-          locale: activeLocale,
-          redactedServerName
-        )
-      } else {
-        dialogText = L10n.format(
-          "No active torrents to pause on %@.",
-          locale: activeLocale,
-          redactedServerName
+      guard !nonProtectedIDs.isEmpty else {
+        let skippedProtectedOnly = !partition.blockedProtected.isEmpty
+        let dialogText: String
+        if skippedProtectedOnly {
+          dialogText = L10n.format(
+            "All active torrents on %@ are H&R protected; nothing was paused.",
+            locale: activeLocale,
+            redactedServerName
+          )
+        } else {
+          dialogText = L10n.format(
+            "No active torrents to pause on %@.",
+            locale: activeLocale,
+            redactedServerName
+          )
+        }
+        return PauseAllIntentOutcome(
+          pausedCount: 0,
+          skippedProtectedOnly: skippedProtectedOnly,
+          serverName: redactedServerName,
+          dialogText: dialogText
         )
       }
+
+      try await client.stopTorrents(ids: nonProtectedIDs)
+      let key =
+        nonProtectedIDs.count == 1
+        ? "Paused %lld non-H&R torrent on %@."
+        : "Paused %lld non-H&R torrents on %@."
+      let dialogText = L10n.format(
+        key,
+        locale: activeLocale,
+        nonProtectedIDs.count,
+        redactedServerName
+      )
       return PauseAllIntentOutcome(
-        pausedCount: 0,
-        skippedProtectedOnly: skippedProtectedOnly,
+        pausedCount: nonProtectedIDs.count,
+        skippedProtectedOnly: false,
         serverName: redactedServerName,
         dialogText: dialogText
       )
     }
 
-    try await performRPC(for: profile) {
-      try await client.stopTorrents(ids: nonProtectedIDs)
+    if let pausedCount = outcome.pausedCount, pausedCount > 0 {
+      await onTorrentsChanged?(profile.id)
     }
-    await onTorrentsChanged?(profile.id)
-
-    let key =
-      nonProtectedIDs.count == 1
-      ? "Paused %lld non-H&R torrent on %@."
-      : "Paused %lld non-H&R torrents on %@."
-    let dialogText = L10n.format(
-      key,
-      locale: activeLocale,
-      nonProtectedIDs.count,
-      redactedServerName
-    )
-    return PauseAllIntentOutcome(
-      pausedCount: nonProtectedIDs.count,
-      skippedProtectedOnly: false,
-      serverName: redactedServerName,
-      dialogText: dialogText
-    )
+    return outcome
   }
 
   func resumeAllTorrents() async throws -> ResumeAllIntentOutcome {
     let profile = try await resolveProfile()
-    let client = await resolveClient(for: profile)
+    let resolved = await resolveClient(for: profile)
+    let client = resolved.client
     let ptSafeEnabled = await resolvePTSafeModeEnabled()
 
     if ptSafeEnabled {
-      let verifiedConfig = try await performRPC(for: profile) {
+      let verifiedConfig = try await performRPC(for: profile, using: resolved) {
         try await DaemonSafetyOperations.verifyOrEnforcePTSafeMode(using: client)
       }
 
@@ -566,7 +569,7 @@ struct PurePTIntentService: Sendable {
       }
     }
 
-    try await performRPC(for: profile) {
+    try await performRPC(for: profile, using: resolved) {
       try await client.startTorrents(ids: nil)
     }
     await onTorrentsChanged?(profile.id)
@@ -584,11 +587,12 @@ struct PurePTIntentService: Sendable {
     forProfileID profileID: UUID? = nil
   ) async throws -> TransferStatusIntentOutcome {
     let profile = try await resolveProfile(id: profileID)
-    let client = await resolveClient(for: profile)
+    let resolved = await resolveClient(for: profile)
+    let client = resolved.client
     let activeLocale = resolvedLocale
 
     // Sequential RPC calls ensure HTTP 409 session-ID negotiation runs once instead of racing.
-    let (config, stats) = try await performRPC(for: profile) {
+    let (config, stats) = try await performRPC(for: profile, using: resolved) {
       let fetchedConfig = try await client.getSession()
       let fetchedStats = try await client.getSessionStats()
       return (fetchedConfig, fetchedStats)
@@ -725,14 +729,33 @@ struct PurePTIntentService: Sendable {
     return try profileStore.resolveActiveProfile()
   }
 
-  private func resolveClient(for profile: ServerProfile) async -> any TorrentBackend {
-    if let liveClient = await liveClientProvider?(profile.id),
-      liveClient.engineKind == profile.engine,
-      await liveClient.currentProfile == profile
-    {
-      return liveClient
+  private struct ResolvedBackend: Sendable {
+    let client: any TorrentBackend
+    let binding: BackendProfileBinding?
+
+    func run<T: Sendable>(_ operation: () async throws -> T) async throws -> T {
+      guard let binding else {
+        return try await operation()
+      }
+      return try await BackendProfileBinding.withBinding(binding, operation: operation)
     }
-    return makeClient(for: profile)
+  }
+
+  private func resolveClient(for profile: ServerProfile) async -> ResolvedBackend {
+    if let liveClient = await liveClientProvider?(profile.id),
+      liveClient.engineKind == profile.engine
+    {
+      let snapshot = await liveClient.profileSnapshot
+      if snapshot.profile == profile {
+        let binding = BackendProfileBinding(
+          backendID: UInt(bitPattern: ObjectIdentifier(liveClient)),
+          expectedProfileID: profile.id,
+          expectedEpoch: snapshot.epoch
+        )
+        return ResolvedBackend(client: liveClient, binding: binding)
+      }
+    }
+    return ResolvedBackend(client: makeClient(for: profile), binding: nil)
   }
 
   private func resolvePTSafeModeEnabled() async -> Bool {
@@ -746,12 +769,13 @@ struct PurePTIntentService: Sendable {
     TorrentBackendFactory.makeBackend(profile: profile, transport: transportFactory?())
   }
 
-  private func performRPC<T>(
+  private func performRPC<T: Sendable>(
     for profile: ServerProfile,
+    using resolved: ResolvedBackend,
     operation: () async throws -> T
   ) async throws -> T {
     do {
-      return try await operation()
+      return try await resolved.run(operation)
     } catch let error as PurePTIntentError {
       throw error
     } catch {
