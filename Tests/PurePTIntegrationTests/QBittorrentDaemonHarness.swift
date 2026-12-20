@@ -235,10 +235,10 @@ final class QBittorrentDaemonHarness: @unchecked Sendable {
       let logHandle = try FileHandle(forWritingTo: logFileURL)
       defer { try? logHandle.close() }
 
+      // The profile sets LegalNotice/Accepted. Older daemons reject --confirm-legal-notice.
       var args = [
         "--profile=\(rootDir.path)",
         "--configuration=\(configName)",
-        "--confirm-legal-notice",
         "--webui-port=\(webUIPort)",
       ]
       let binaryName = URL(fileURLWithPath: daemonPath).lastPathComponent.lowercased()

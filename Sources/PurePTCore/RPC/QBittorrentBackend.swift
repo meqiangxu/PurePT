@@ -2404,31 +2404,25 @@ public actor QBittorrentBackend: TorrentBackend {
     }
     let cookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
     let now = Date()
-    var activePortQualified: [(lowerName: String, cookie: SessionCookie)] = []
-    var latestLegacySID: SessionCookie?
+    var seenNames = Set<String>()
+    var portQualified: [SessionCookie] = []
+    var legacy: [SessionCookie] = []
 
-    for cookie in cookies {
+    // The last directive wins for each exact name, including empty or expired clears.
+    for cookie in cookies.reversed() {
       if let name, cookie.name != name { continue }
-      let lowerName = cookie.name.lowercased()
-      let isExpired = cookie.expiresDate.map { $0 <= now } ?? false
-      let isValid = !cookie.value.isEmpty && !isExpired
+      guard seenNames.insert(cookie.name).inserted, !cookie.value.isEmpty else { continue }
+      if let expiry = cookie.expiresDate, expiry <= now { continue }
 
       if isPortQualifiedSessionCookieName(cookie.name) {
-        activePortQualified.removeAll { $0.lowerName == lowerName }
-        if isValid {
-          activePortQualified.append(
-            (lowerName: lowerName, cookie: SessionCookie(name: cookie.name, value: cookie.value))
-          )
-        }
-      } else if lowerName == "sid" {
-        if isValid {
-          latestLegacySID = SessionCookie(name: cookie.name, value: cookie.value)
-        } else {
-          latestLegacySID = nil
-        }
+        portQualified.append(SessionCookie(name: cookie.name, value: cookie.value))
+      } else if cookie.name.lowercased() == "sid" {
+        legacy.append(SessionCookie(name: cookie.name, value: cookie.value))
       }
     }
-    return activePortQualified.last?.cookie ?? latestLegacySID
+    // Prefer the daemon's canonical spelling when a proxy sets a case variant.
+    return portQualified.first { $0.name.hasPrefix("QBT_SID_") } ?? portQualified.first
+      ?? legacy.first { $0.name == "SID" } ?? legacy.first
   }
 
   /// Extracts the session cookie value (`QBT_SID_<port>` or legacy `SID`) from `Set-Cookie`.

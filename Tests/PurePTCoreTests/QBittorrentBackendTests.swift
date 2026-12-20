@@ -2373,6 +2373,23 @@ struct QBittorrentBackendTests {
     )
     #expect(QBittorrentBackend.extractSessionCookie(from: clearedLegacyResp) == nil)
 
+    // A proxy's differently cased cookie cannot replace or revoke the daemon's cookie.
+    for name in ["SID", "QBT_SID_8080"] {
+      for proxyValue in ["proxy", "; Max-Age=0"] {
+        let response = makeQBitHTTPResponse(
+          url: proxyURL,
+          statusCode: 200,
+          headers: [
+            "Set-Cookie": "\(name)=daemon; Path=/, \(name.lowercased())=\(proxyValue); Path=/"
+          ]
+        )
+        #expect(
+          QBittorrentBackend.extractSessionCookie(from: response)
+            == QBittorrentBackend.SessionCookie(name: name, value: "daemon")
+        )
+      }
+    }
+
     // Clear followed by a fresh value retains the fresh cookie.
     let clearThenSetResp = makeQBitHTTPResponse(
       url: proxyURL,
