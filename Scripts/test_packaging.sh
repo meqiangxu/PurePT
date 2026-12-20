@@ -1159,6 +1159,13 @@ if [[ "${QBT_STUB_MODE}" == fail && "$1" == */new.app ]]; then
 fi
 exec /bin/mv "$@"
 EOF
+  cat >"${stubs}/rm" <<'EOF'
+#!/bin/bash
+if [[ "${QBT_STUB_MODE}" == retain && "$2" == */previous.app ]]; then
+  exit 1
+fi
+exec /bin/rm "$@"
+EOF
   chmod +x "${stubs}/"*
   local -a install=(
     "${INSTALL_QBT_SCRIPT}" --dest-dir "${root}" --cache-dmg "${cache}"
@@ -1179,8 +1186,20 @@ EOF
 
   local installed
   installed="$(QBT_STUB_MODE=ok "${install[@]}")"
-  assert_eq "${app}/Contents/MacOS/qbittorrent" "${installed}" "new binary"
+  local expected
+  expected="$(cd "${app}" && pwd -P)/Contents/MacOS/qbittorrent"
+  assert_eq "${expected}" "${installed}" "new binary"
   [[ -x "${installed}" && ! -e "${app}/marker" ]]
+
+  local warning="${root}/warning"
+  installed="$(
+    cd "${root}"
+    QBT_STUB_MODE=retain "${INSTALL_QBT_SCRIPT}" --dest-dir . \
+      --cache-dmg "${cache}" --sha256 "${sha}" 2>"${warning}"
+  )"
+  assert_eq "${expected}" "${installed}" "absolute path after replacement"
+  assert_contains "${warning}" "previous.app" "report retained backup"
+  [[ -x "${installed}" ]]
 }
 
 main() {

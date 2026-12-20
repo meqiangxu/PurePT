@@ -168,6 +168,7 @@ main() {
   TEMP_WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/purept-qbt-install.XXXXXX")"
   MOUNT_POINT="${TEMP_WORK_DIR}/mnt"
   mkdir -p "${MOUNT_POINT}" "${dest_dir}"
+  dest_dir="$(CDPATH= cd -- "${dest_dir}" && pwd -P)"
 
   local dmg_path="${cache_dmg}"
   if [[ -z "${dmg_path}" ]]; then
@@ -205,7 +206,9 @@ main() {
     mv "${TARGET_APP}" "${STAGING_DIR}/previous.app"
   fi
   mv "${staging_app}" "${TARGET_APP}"
-  rm -rf "${STAGING_DIR}/previous.app"
+  if ! rm -rf "${STAGING_DIR}/previous.app"; then
+    err "Could not remove backup at ${STAGING_DIR}/previous.app"
+  fi
   local qbt_bin="${TARGET_APP}/${binary}"
   printf '%s\n' "${qbt_bin}"
 }
