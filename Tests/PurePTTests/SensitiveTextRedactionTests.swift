@@ -447,6 +447,14 @@ struct SensitiveTextRedactionTests {
   @Test("Redacts qBittorrent 5.2 QBT_SID_<port> cookies across header and base64 formats")
   func qBittorrentPortQualifiedCookieRedaction() {
     let token = "wwyTQFAs/2jqVyWdkTDCBlcdBkm3H1FO=="
+    for nested in [
+      "http:headers=\"Cookie: QBT_SID_8080=\(token)\"",
+      "{\"message\":\"Cookie='theme=dark; QBT_SID_8080=\(token)'\"}",
+    ] {
+      let expected = nested.replacingOccurrences(of: token, with: "REDACTED")
+      #expect(SensitiveTextRedactor.redactSensitiveText(nested) == expected)
+    }
+
     let cookieHeader = "Cookie: QBT_SID_8080=\(token); theme=dark"
     let redactedCookie = SensitiveTextRedactor.redactSensitiveText(cookieHeader)
     #expect(!redactedCookie.contains(token))

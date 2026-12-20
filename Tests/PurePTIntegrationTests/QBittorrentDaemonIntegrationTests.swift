@@ -2,6 +2,22 @@ import Foundation
 import PurePTCore
 import Testing
 
+private actor LoginCountingTransport: RPCTransport {
+  let session: URLSession
+  private(set) var loginCount = 0
+
+  init(session: URLSession) {
+    self.session = session
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    if request.url?.path.hasSuffix("/auth/login") == true {
+      loginCount += 1
+    }
+    return try await session.data(for: request)
+  }
+}
+
 @Suite(
   "qBittorrent 5.2 Daemon Integration Tests",
   .serialized,
@@ -76,6 +92,10 @@ struct QBittorrentDaemonIntegrationTests {
     #expect(telemetry.summaries.isEmpty)
 
     // 4. Enforce PT Safe Mode and confirm unsafe discovery protocols are disabled.
+    try await backend.setSession(
+      SessionUpdate(dhtEnabled: true, pexEnabled: true, lpdEnabled: true))
+    let beforeSafeMode = try await backend.getSession()
+    #expect(beforeSafeMode.dhtEnabled && beforeSafeMode.pexEnabled && beforeSafeMode.lpdEnabled)
     try await backend.enforcePTSafeMode()
     let hardenedConfig = try await backend.getSession()
     #expect(hardenedConfig.dhtEnabled == false)
@@ -126,16 +146,22 @@ struct QBittorrentDaemonIntegrationTests {
     let harness = try await QBittorrentDaemonHarness.start()
     defer { harness.stop() }
 
-    let monitor = FleetMonitor(requestTimeout: 8)
-    let firstSnapshot = await monitor.pollProfileOnce(harness.profile, forceSessionFetch: true)
+    let session = makeEphemeralSession()
+    defer { session.invalidateAndCancel() }
+    let transport = LoginCountingTransport(session: session)
+    let monitor = FleetMonitor(transport: transport, requestTimeout: 8)
+    let profile = harness.profile
+    await monitor.reconcile(profiles: [profile], selectedProfileID: UUID(), isRunning: false)
+    let firstSnapshot = await monitor.pollProfileOnce(profile, forceSessionFetch: true)
     #expect(firstSnapshot.isConnected)
     #expect(firstSnapshot.totalTorrentCount == 0)
     #expect(firstSnapshot.engine == .qbittorrent)
 
     // Subsequent poll reuses the retained QBT_SID_<port> session cleanly.
-    let secondSnapshot = await monitor.pollProfileOnce(harness.profile, forceSessionFetch: false)
+    let secondSnapshot = await monitor.pollProfileOnce(profile, forceSessionFetch: false)
     #expect(secondSnapshot.isConnected)
     #expect(secondSnapshot.totalTorrentCount == 0)
+    #expect(await transport.loginCount == 1)
     await monitor.stopAll()
   }
 }

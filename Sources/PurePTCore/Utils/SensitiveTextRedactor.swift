@@ -761,20 +761,30 @@ public enum SensitiveTextRedactor: Sendable {
   private static func redactKeyValuePairs(in text: String) -> String {
     guard let regex = keyValueRegex else { return text }
     let nsText = text as NSString
-    let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+    var matches: [NSTextCheckingResult] = []
+    var searchLocation = 0
+    while searchLocation < nsText.length {
+      let searchRange = NSRange(location: searchLocation, length: nsText.length - searchLocation)
+      guard let match = regex.firstMatch(in: text, range: searchRange) else { break }
+      let keyRange = match.range(at: 2)
+      if isSensitiveParamName(nsText.substring(with: keyRange)) {
+        matches.append(match)
+        searchLocation = match.range.upperBound
+      } else {
+        // A quoted value can itself contain credentials, such as a Cookie header.
+        searchLocation = keyRange.upperBound
+      }
+    }
     guard !matches.isEmpty else { return text }
 
     var output = text
     for match in matches.reversed() {
       guard match.numberOfRanges >= 6,
         let prefixRange = Range(match.range(at: 1), in: output),
-        let keyRange = Range(match.range(at: 2), in: output),
         let fullRange = Range(match.range, in: output)
       else {
         continue
       }
-      let key = String(output[keyRange])
-      guard isSensitiveParamName(key) else { continue }
       let prefix = String(output[prefixRange])
 
       if let quoteRange = Range(match.range(at: 3), in: output),

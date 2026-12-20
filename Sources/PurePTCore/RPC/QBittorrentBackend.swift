@@ -2325,10 +2325,12 @@ public actor QBittorrentBackend: TorrentBackend {
       let snippet = String(data: data.prefix(200), encoding: .utf8)
       throw TransmissionRPCError.httpError(statusCode: http.statusCode, message: snippet)
     }
-    if authenticatedEpoch == snapshot.epoch,
+    // Only login can select a different cookie name. A proxy may set its own SID.
+    if let sessionCookie,
+      authenticatedEpoch == snapshot.epoch,
       authGeneration == expectedAuthGeneration,
-      let refreshedCookie = Self.extractSessionCookie(from: http),
-      refreshedCookie != self.sessionCookie
+      let refreshedCookie = Self.extractSessionCookie(from: http, matching: sessionCookie.name),
+      refreshedCookie != sessionCookie
     {
       self.sessionCookie = refreshedCookie
       self.authGeneration &+= 1
@@ -2386,6 +2388,13 @@ public actor QBittorrentBackend: TorrentBackend {
   /// Preserves the exact cookie name casing returned by the daemon, ignores empty, expired, and
   /// unrelated cookies, and prefers port-qualified `QBT_SID_<port>` over legacy `SID`.
   public static func extractSessionCookie(from response: HTTPURLResponse) -> SessionCookie? {
+    extractSessionCookie(from: response, matching: nil)
+  }
+
+  private static func extractSessionCookie(
+    from response: HTTPURLResponse,
+    matching name: String?
+  ) -> SessionCookie? {
     guard let url = response.url else { return nil }
     var stringHeaders: [String: String] = [:]
     for (rawKey, rawValue) in response.allHeaderFields {
@@ -2399,6 +2408,7 @@ public actor QBittorrentBackend: TorrentBackend {
     var latestLegacySID: SessionCookie?
 
     for cookie in cookies {
+      if let name, cookie.name != name { continue }
       let lowerName = cookie.name.lowercased()
       let isExpired = cookie.expiresDate.map { $0 <= now } ?? false
       let isValid = !cookie.value.isEmpty && !isExpired

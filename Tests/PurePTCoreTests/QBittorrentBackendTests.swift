@@ -2444,9 +2444,11 @@ struct QBittorrentBackendTests {
         if expiredOnce.consumeIfTrue() {
           return (Data("Forbidden".utf8), makeQBitHTTPResponse(url: url, statusCode: 403))
         }
+        // The proxy can refresh its own SID without the daemon refreshing QBT_SID_8081.
         return makeQBitJSONResponse(
           url: url,
-          json: #"{"dl_info_speed":4096,"up_info_speed":1024,"connection_status":"connected"}"#
+          json: #"{"dl_info_speed":4096,"up_info_speed":1024,"connection_status":"connected"}"#,
+          headers: ["Set-Cookie": "SID=proxy; Path=/"]
         )
       }
 

@@ -208,10 +208,12 @@ final class QBittorrentDaemonHarness: @unchecked Sendable {
         Accepted=true
 
         [BitTorrent]
-        Session\\DHTEnabled=true
+        Session\\DHTBootstrapNodes=127.0.0.1:1
+        Session\\DHTEnabled=false
         Session\\DefaultSavePath=\(downloadDir.path)
-        Session\\LSDEnabled=true
-        Session\\PeXEnabled=true
+        Session\\InterfaceAddress=127.0.0.1
+        Session\\LSDEnabled=false
+        Session\\PeXEnabled=false
         Session\\Port=\(peerPort)
 
         [Preferences]
