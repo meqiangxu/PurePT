@@ -1311,7 +1311,8 @@ struct QBittorrentBackendTests {
     #expect(torrent.peersGettingFromUs == 2)
 
     // Verify synthetic ID from uninspected sync/maindata resolves exact URL (second tracker).
-    let primaryURL = "https://second.example.org/announce\u{00A0}"
+    let pathPasskey = String(repeating: "a1", count: 16)
+    let primaryURL = "https://second.example.org/\(pathPasskey)\u{00A0}"
     let uninspectedTransport = MockQBitTransport { request, _ in
       let url = try #require(request.url)
       if url.path.hasSuffix("/sync/maindata") {
@@ -1352,13 +1353,30 @@ struct QBittorrentBackendTests {
       }
       return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
     }
+    let profile = makeQBitProfile(username: "", password: "")
     let uninspectedBackend = QBittorrentBackend(
-      profile: makeQBitProfile(username: "", password: ""),
+      profile: profile,
       transport: uninspectedTransport
     )
     let uninspectedDelta = try await uninspectedBackend.getTorrentDelta(target: .all)
     let synthetic = try #require(uninspectedDelta.torrents.first?.trackerStats.first)
     #expect(synthetic.announce == primaryURL)
+    #expect(synthetic.redactedAnnounceURL == "https://second.example.org/REDACTED")
+    let torrents = uninspectedDelta.torrents
+    let snapshot = SeedingAnalyticsBuilder.build(sessionStats: nil, torrents: torrents)
+    for format in SeedingExportFormat.allCases {
+      let data = try SeedingReportExporter.exportData(
+        scope: .torrentInventory,
+        format: format,
+        snapshot: snapshot,
+        torrents: torrents,
+        profile: profile
+      )
+      let inventory = String(decoding: data, as: UTF8.self)
+      #expect(inventory.contains("REDACTED"))
+      #expect(!inventory.contains(pathPasskey))
+    }
+
     try await uninspectedBackend.setTorrentTrackers(
       ids: [id],
       update: TorrentTrackerUpdate(trackerRemove: [synthetic.id])
@@ -1367,7 +1385,7 @@ struct QBittorrentBackendTests {
       uninspectedTransport.requests().first { $0.path.hasSuffix("/torrents/removeTrackers") }
     )
     let removeBody = removeReq.bodyString
-    #expect(removeBody.contains("second.example.org%2Fannounce%C2%A0"))
+    #expect(removeBody.contains("second.example.org%2F\(pathPasskey)%C2%A0"))
     #expect(!removeBody.contains("first.example.org"))
 
     // Status 1 / 3 should not report an error or hasAnnounced == true.
