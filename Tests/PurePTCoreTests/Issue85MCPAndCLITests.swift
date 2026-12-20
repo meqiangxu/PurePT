@@ -121,8 +121,10 @@ private actor MockAutomationBackend: TorrentBackend {
     downloadDir: String?,
     paused: Bool,
     labels: [String],
-    filesUnwanted: [Int]
+    filesUnwanted: [Int],
+    canSubmit: TorrentAddCheck?
   ) async throws -> AddTorrentResult {
+    if let canSubmit, !(await canSubmit()) { throw CancellationError() }
     addedMetainfos.append((metainfoBase64, downloadDir, paused, labels))
     return AddTorrentResult(
       id: TorrentID("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
@@ -137,8 +139,10 @@ private actor MockAutomationBackend: TorrentBackend {
     filenameOrMagnet: String,
     downloadDir: String?,
     paused: Bool,
-    labels: [String]
+    labels: [String],
+    canSubmit: TorrentAddCheck?
   ) async throws -> AddTorrentResult {
+    if let canSubmit, !(await canSubmit()) { throw CancellationError() }
     addedMagnets.append((filenameOrMagnet, downloadDir, paused, labels))
     return AddTorrentResult(
       id: TorrentID("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),

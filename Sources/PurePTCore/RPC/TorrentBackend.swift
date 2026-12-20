@@ -14,6 +14,9 @@ public struct BackendSessionSyncState: Equatable, Sendable {
   }
 }
 
+/// Revalidates a pending add immediately before each transmission, including retries.
+public typealias TorrentAddCheck = @Sendable () async -> Bool
+
 /// Backend-agnostic BitTorrent daemon client interface.
 public protocol TorrentBackend: Actor {
   /// Daemon engine kind implemented by this backend.
@@ -100,7 +103,8 @@ public protocol TorrentBackend: Actor {
     downloadDir: String?,
     paused: Bool,
     labels: [String],
-    filesUnwanted: [Int]
+    filesUnwanted: [Int],
+    canSubmit: TorrentAddCheck?
   ) async throws -> AddTorrentResult
 
   /// Adds a torrent from a magnet URI or remote file path.
@@ -108,7 +112,8 @@ public protocol TorrentBackend: Actor {
     filenameOrMagnet: String,
     downloadDir: String?,
     paused: Bool,
-    labels: [String]
+    labels: [String],
+    canSubmit: TorrentAddCheck?
   ) async throws -> AddTorrentResult
 
   /// Starts the specified torrents (or all torrents when `ids` is `nil`).
@@ -238,7 +243,8 @@ extension TorrentBackend {
       downloadDir: downloadDir,
       paused: paused,
       labels: labels,
-      filesUnwanted: filesUnwanted
+      filesUnwanted: filesUnwanted,
+      canSubmit: nil
     )
   }
 
@@ -253,7 +259,8 @@ extension TorrentBackend {
       filenameOrMagnet: filenameOrMagnet,
       downloadDir: downloadDir,
       paused: paused,
-      labels: labels
+      labels: labels,
+      canSubmit: nil
     )
   }
 }
