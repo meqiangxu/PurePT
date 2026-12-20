@@ -2885,6 +2885,56 @@ struct QBittorrentBackendTests {
     }
   }
 
+  @Test("Tracker selection preserves distinct UTF-8 spellings of the same Unicode text")
+  func testTrackerURLByteIdentity() async throws {
+    let composed = "https://tracker.example.org/caf\u{00E9}/announce"
+    let decomposed = "https://tracker.example.org/cafe\u{0301}/announce"
+    let selected = TrackerStat(id: 1, announce: decomposed)
+    let remove = try TrackerListBuilder.planRemove(
+      trackerID: 1, expectedAnnounce: decomposed, from: [selected]
+    )
+    let staleError = TransmissionRPCError.invalidArgument(
+      L10n.string("Tracker is no longer available on this torrent.")
+    )
+    #expect(throws: staleError) {
+      try TrackerListBuilder.planRemove(trackerID: 1, expectedAnnounce: composed, from: [selected])
+    }
+
+    let rows = LockedString(#"[{"url":"\#(composed)"},{"url":"\#(decomposed)"}]"#)
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/trackers") {
+        return makeQBitJSONResponse(url: url, json: rows.value)
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    let ids = [TorrentID(String(repeating: "c", count: 40))]
+    try await backend.setTorrentTrackers(ids: ids, update: remove.legacyUpdate)
+    let post = try #require(transport.requests().last { $0.path.hasSuffix("/removeTrackers") })
+    #expect(post.bodyString.contains("cafe%CC%81%2Fannounce"))
+    #expect(!post.bodyString.contains("caf%C3%A9%2Fannounce"))
+
+    let both = TorrentTrackerUpdate(
+      trackerRemove: [0, 1],
+      expectedTrackerRemoveURLs: [0: composed, 1: decomposed]
+    )
+    try await backend.setTorrentTrackers(ids: ids, update: both)
+    let combined = try #require(transport.requests().last { $0.path.hasSuffix("/removeTrackers") })
+    #expect(combined.bodyString.contains("caf%C3%A9%2Fannounce%7C"))
+    #expect(combined.bodyString.contains("cafe%CC%81%2Fannounce"))
+
+    rows.set(#"[{"url":"\#(composed)"}]"#)
+    let before = transport.requests().count
+    await #expect(throws: staleError) {
+      try await backend.setTorrentTrackers(ids: ids, update: remove.legacyUpdate)
+    }
+    #expect(!transport.requests().dropFirst(before).contains { $0.method == "POST" })
+  }
+
   @Test("setTorrentTrackers resolves by expected URL across unchanged, reordered, and removed rows")
   func testSetTorrentTrackersRevalidatesByExpectedURL() async throws {
     let hash = String(repeating: "c", count: 40)

@@ -1420,7 +1420,7 @@ public actor QBittorrentBackend: TorrentBackend {
         )
         if let trackerRemove = update.trackerRemove, !trackerRemove.isEmpty {
           var urlsToRemove: [String] = []
-          var seen = Set<String>()
+          var seen = Set<Data>()
           for targetID in trackerRemove {
             let expectedURL: String?
             if let expectedRemoveURLs = update.expectedTrackerRemoveURLs {
@@ -1444,7 +1444,7 @@ public actor QBittorrentBackend: TorrentBackend {
                 L10n.string("Tracker is no longer available on this torrent.")
               )
             }
-            if seen.insert(url).inserted {
+            if seen.insert(TrackerURLValidator.identityBytes(url)).inserted {
               urlsToRemove.append(url)
             }
           }
@@ -1890,10 +1890,10 @@ public actor QBittorrentBackend: TorrentBackend {
     in trackers: [TrackerStat]
   ) -> String? {
     if let expectedURL {
-      let trimmedExpected = expectedURL.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmedExpected.isEmpty else { return nil }
+      let expectedBytes = TrackerURLValidator.identityBytes(expectedURL)
+      guard !expectedBytes.isEmpty else { return nil }
       return trackers.first(where: {
-        $0.announce.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedExpected
+        TrackerURLValidator.identityBytes($0.announce) == expectedBytes
       })?.announce
     }
     if let bySyntheticID = trackers.first(where: {

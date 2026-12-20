@@ -40,6 +40,11 @@ public enum TrackerURLValidator: Sendable {
   /// Schemes accepted for Transmission tracker announce URLs.
   public static let supportedSchemes: Set<String> = ["http", "https", "udp", "ws", "wss"]
 
+  // Swift String equality folds Unicode spellings that encode to different request URLs.
+  static func identityBytes(_ raw: String) -> Data {
+    Data(raw.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+  }
+
   /// Validates and trims `raw`, returning a normalized announce URL or validation error.
   public static func normalizeAndValidate(
     _ raw: String
@@ -361,8 +366,8 @@ public enum TrackerListBuilder: Sendable {
       )
     }
     if let expectedAnnounce,
-      target.announce.trimmingCharacters(in: .whitespacesAndNewlines)
-        != expectedAnnounce.trimmingCharacters(in: .whitespacesAndNewlines)
+      TrackerURLValidator.identityBytes(target.announce)
+        != TrackerURLValidator.identityBytes(expectedAnnounce)
     {
       throw TransmissionRPCError.invalidArgument(
         L10n.string("Tracker is no longer available on this torrent.")
@@ -429,8 +434,8 @@ public enum TrackerListBuilder: Sendable {
       )
     }
     if let expectedAnnounce,
-      target.announce.trimmingCharacters(in: .whitespacesAndNewlines)
-        != expectedAnnounce.trimmingCharacters(in: .whitespacesAndNewlines)
+      TrackerURLValidator.identityBytes(target.announce)
+        != TrackerURLValidator.identityBytes(expectedAnnounce)
     {
       throw TransmissionRPCError.invalidArgument(
         L10n.string("Tracker is no longer available on this torrent.")
