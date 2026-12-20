@@ -172,15 +172,16 @@ struct DiskReclaimerSheet: View {
         onCancel: {
           pendingRemovalRequest = nil
         },
-        onConfirm: { deleteFiles in
+        onConfirm: { deleteFiles, key in
           let liveTargets = appState.liveTorrents(for: request)
           let targetIDs = Set(liveTargets.map(\.id))
           pendingRemovalRequest = nil
           guard !liveTargets.isEmpty else { return }
           isRemoving = true
           Task {
-            await appState.removeTorrents(liveTargets, deleteLocalData: deleteFiles)
-            selectedCandidateIDs.subtract(targetIDs)
+            await appState.removeTorrents(
+              liveTargets, deleteLocalData: deleteFiles, verifiedKey: key)
+            selectedCandidateIDs.subtract(targetIDs.filter { appState.torrent(withID: $0) == nil })
             freeSpaceProbeNonce += 1
             isRemoving = false
           }
@@ -946,17 +947,8 @@ struct DiskReclaimerSheet: View {
     let validIDs = Set(currentReport.candidates.map(\.id))
     selectedCandidateIDs.formIntersection(validIDs)
 
-    if let request = pendingRemovalRequest {
-      let remainingIDs = request.torrentIDs.filter { appState.torrent(withID: $0) != nil }
-      if remainingIDs.isEmpty {
-        pendingRemovalRequest = nil
-      } else if remainingIDs != request.torrentIDs {
-        pendingRemovalRequest = PendingRemovalRequest(
-          id: request.id,
-          torrentIDs: remainingIDs,
-          defaultDeleteLocalData: request.defaultDeleteLocalData
-        )
-      }
+    if let request = pendingRemovalRequest, !appState.hasAllRemovalTargets(for: request) {
+      pendingRemovalRequest = nil
     }
   }
 

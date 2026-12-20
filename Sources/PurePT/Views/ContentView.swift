@@ -279,11 +279,14 @@ struct ContentView: View {
         onCancel: {
           appState.pendingRemoval = nil
         },
-        onConfirm: { deleteFiles in
+        onConfirm: { deleteFiles, key in
           let liveTargets = appState.liveTorrents(for: request)
           appState.pendingRemoval = nil
           guard !liveTargets.isEmpty else { return }
-          Task { await appState.removeTorrents(liveTargets, deleteLocalData: deleteFiles) }
+          Task {
+            await appState.removeTorrents(
+              liveTargets, deleteLocalData: deleteFiles, verifiedKey: key)
+          }
         }
       )
       .id(request.id)

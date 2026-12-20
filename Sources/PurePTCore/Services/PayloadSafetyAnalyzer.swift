@@ -80,6 +80,8 @@ public struct CollisionFileFetchResult: Equatable, Sendable {
     case skippedNoCandidates
     /// RPC file inspection succeeded.
     case succeeded
+    /// A requested torrent or its file list was missing from the response.
+    case incomplete
     /// RPC file inspection failed with a redacted error message.
     case failed(String)
     /// Daemon was disconnected before inspection could run.
@@ -110,13 +112,17 @@ public struct CollisionFileFetchResult: Equatable, Sendable {
     self.truncatedSiblings = truncatedSiblings
   }
 
-  /// Fails closed when RPC inspection errored or the client was disconnected.
+  /// Only complete inspection of every candidate can clear a deletion.
   public var didFailClosed: Bool {
+    guard !truncatedSiblings else { return true }
     switch status {
-    case .failed, .disconnected:
+    case .failed, .disconnected, .staleEpoch, .incomplete:
       return true
-    case .skippedNoCandidates, .succeeded, .staleEpoch:
-      return false
+    case .skippedNoCandidates:
+      return requestedCandidateCount != 0
+    case .succeeded:
+      return filesByTorrentID.count != requestedCandidateCount
+        || filesByTorrentID.values.contains(where: \.isEmpty)
     }
   }
 }
@@ -173,16 +179,20 @@ public struct FileInspectionCandidateSelection: Equatable, Sendable {
   public let siblingIDs: [TorrentID]
   /// Total compatible siblings found before applying `maxSiblings`.
   public let totalCompatibleSiblings: Int
+  /// A target or compatible sibling has paths the detector cannot inspect.
+  public let hasUninspectablePaths: Bool
 
   /// Creates a `FileInspectionCandidateSelection`.
   public init(
     targetIDs: [TorrentID],
     siblingIDs: [TorrentID],
-    totalCompatibleSiblings: Int
+    totalCompatibleSiblings: Int,
+    hasUninspectablePaths: Bool = false
   ) {
     self.targetIDs = targetIDs
     self.siblingIDs = siblingIDs
     self.totalCompatibleSiblings = totalCompatibleSiblings
+    self.hasUninspectablePaths = hasUninspectablePaths
   }
 
   /// True when compatible siblings exceeded the selection cap.
@@ -198,6 +208,11 @@ public struct FileInspectionCandidateSelection: Equatable, Sendable {
 
 /// Detects cross-seeded or path-overlapping sibling torrents before local data deletion.
 public enum PayloadCollisionDetector: Sendable {
+  /// A partial file list cannot establish that two payloads are disjoint.
+  public static func canInspectFiles(_ files: [TorrentFile]) -> Bool {
+    !files.isEmpty && files.allSatisfy { sanitizedRelativeComponents($0.name) != nil }
+  }
+
   /// Detects infohash, payload root, and file-path collisions between `targets` and `allTorrents`.
   public static func detectCollisions(
     targets: [Torrent],
@@ -411,9 +426,13 @@ public enum PayloadCollisionDetector: Sendable {
     var targetIDs: [TorrentID] = []
     var seenTargetIDs = Set<TorrentID>()
     var targetDescriptors: [InspectionTargetDescriptor] = []
+    var hasUninspectablePaths = false
 
     for target in targets {
-      guard let dirComponents = normalizedPathComponents(target.downloadDir) else { continue }
+      guard let dirComponents = normalizedPathComponents(target.downloadDir) else {
+        hasUninspectablePaths = true
+        continue
+      }
       if target.files.isEmpty, seenTargetIDs.insert(target.id).inserted {
         targetIDs.append(target.id)
       }
@@ -423,13 +442,13 @@ public enum PayloadCollisionDetector: Sendable {
         rootComponentsList.append(dirComponents + [rootName])
       }
       for file in target.files {
-        if let relComponents = sanitizedRelativeComponents(file.name),
-          let topLevel = relComponents.first
-        {
-          let root = dirComponents + [topLevel]
-          if !rootComponentsList.contains(root) {
-            rootComponentsList.append(root)
-          }
+        guard let topLevel = sanitizedRelativeComponents(file.name)?.first else {
+          hasUninspectablePaths = true
+          continue
+        }
+        let root = dirComponents + [topLevel]
+        if !rootComponentsList.contains(root) {
+          rootComponentsList.append(root)
         }
       }
       targetDescriptors.append(
@@ -445,7 +464,8 @@ public enum PayloadCollisionDetector: Sendable {
       return FileInspectionCandidateSelection(
         targetIDs: targetIDs,
         siblingIDs: [],
-        totalCompatibleSiblings: 0
+        totalCompatibleSiblings: 0,
+        hasUninspectablePaths: hasUninspectablePaths
       )
     }
 
@@ -456,12 +476,19 @@ public enum PayloadCollisionDetector: Sendable {
     var rankedSiblings: [(id: TorrentID, tier: Int, index: Int)] = []
 
     for (index, candidate) in allTorrents.enumerated()
-    where candidate.files.isEmpty
-      && !targetIdentities.contains(
-        TargetIdentity(id: candidate.id, transmissionID: candidate.transmissionID)
-      )
-    {
+    where !targetIdentities.contains(
+      TargetIdentity(id: candidate.id, transmissionID: candidate.transmissionID)
+    ) {
       guard let candidateComponents = normalizedPathComponents(candidate.downloadDir) else {
+        hasUninspectablePaths = true
+        continue
+      }
+      if !candidate.files.isEmpty {
+        if targetDescriptors.contains(where: {
+          areNestingCompatible($0.dirComponents, candidateComponents)
+        }), !canInspectFiles(candidate.files) {
+          hasUninspectablePaths = true
+        }
         continue
       }
 
@@ -526,7 +553,8 @@ public enum PayloadCollisionDetector: Sendable {
     return FileInspectionCandidateSelection(
       targetIDs: targetIDs,
       siblingIDs: siblingIDs,
-      totalCompatibleSiblings: rankedSiblings.count
+      totalCompatibleSiblings: rankedSiblings.count,
+      hasUninspectablePaths: hasUninspectablePaths
     )
   }
 
