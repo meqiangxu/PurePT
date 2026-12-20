@@ -30,6 +30,23 @@ jobs:
           brew install transmission-cli
           transmission-daemon --version
 
+      - name: Cache qBittorrent 5.2.2 DMG
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/purept/qbittorrent-5.2.2.dmg
+          key: >-
+            qbittorrent-macos-5.2.2-4d6eec9ffd932cd64d35d3fa3df85932bf397457461a69cebcde6d5b737ae5e4
+
+      - name: Install qBittorrent 5.2.2 for integration tests
+        run: |
+          qbt_bin="$(
+            ./Scripts/install_qbittorrent.sh \
+              --cache-dmg "${HOME}/.cache/purept/qbittorrent-5.2.2.dmg" \
+              --dest-dir "${RUNNER_TEMP}/qbittorrent-5.2.2"
+          )"
+          "${qbt_bin}" --version
+          echo "PUREPT_QBITTORRENT_DAEMON=${qbt_bin}" >>"${GITHUB_ENV}"
+
       - name: Enforce Google coding style
         run: ./Scripts/lint.sh
 
@@ -40,7 +57,9 @@ jobs:
         run: ./Scripts/test_packaging.sh
 
       - name: Run unit and integration tests
-        run: ./Scripts/run_tests.sh --require-integration
+        run: >-
+          ./Scripts/run_tests.sh --require-integration
+          --require-qbittorrent-integration
 
       - name: Run browser extension tests and checks
         run: ./Extensions/Browser/scripts/test_extension.sh

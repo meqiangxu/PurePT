@@ -96,27 +96,20 @@ jobs:
           brew install transmission-cli
           transmission-daemon --version
 
+      - name: Cache qBittorrent 5.2.2 DMG
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/purept/qbittorrent-5.2.2.dmg
+          key: >-
+            qbittorrent-macos-5.2.2-4d6eec9ffd932cd64d35d3fa3df85932bf397457461a69cebcde6d5b737ae5e4
+
       - name: Install qBittorrent 5.2.2 for release validation
         run: |
-          set -euo pipefail
-          qbt_version="5.2.2"
-          qbt_url="https://github.com/qbittorrent/qBittorrent/releases/download/release-${qbt_version}/qbittorrent-${qbt_version}.dmg"
-          qbt_sha256="4d6eec9ffd932cd64d35d3fa3df85932bf397457461a69cebcde6d5b737ae5e4"
-          qbt_root="${RUNNER_TEMP}/qbittorrent-${qbt_version}"
-          qbt_dmg="${qbt_root}/qbittorrent-${qbt_version}.dmg"
-          qbt_mnt="${qbt_root}/mnt"
-          qbt_app="${qbt_root}/qbittorrent.app"
-
-          mkdir -p "${qbt_mnt}"
-          curl -fsSL --retry 3 --retry-delay 2 "${qbt_url}" -o "${qbt_dmg}"
-          echo "${qbt_sha256}  ${qbt_dmg}" | shasum -a 256 -c -
-
-          hdiutil attach "${qbt_dmg}" -nobrowse -readonly -mountpoint "${qbt_mnt}" >/dev/null
-          trap 'hdiutil detach "${qbt_mnt}" -force >/dev/null 2>&1 || true' EXIT
-          cp -R "${qbt_mnt}/qbittorrent.app" "${qbt_app}"
-          xattr -dr com.apple.quarantine "${qbt_app}" 2>/dev/null || true
-
-          qbt_bin="${qbt_app}/Contents/MacOS/qbittorrent"
+          qbt_bin="$(
+            ./Scripts/install_qbittorrent.sh \
+              --cache-dmg "${HOME}/.cache/purept/qbittorrent-5.2.2.dmg" \
+              --dest-dir "${RUNNER_TEMP}/qbittorrent-5.2.2"
+          )"
           "${qbt_bin}" --version
           echo "PUREPT_QBITTORRENT_DAEMON=${qbt_bin}" >>"${GITHUB_ENV}"
 

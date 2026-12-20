@@ -187,6 +187,7 @@ require_transmission_daemon() {
 
 find_qbittorrent_daemon() {
   if [[ -n "${PUREPT_QBITTORRENT_DAEMON:-}" ]] \
+    && [[ -f "${PUREPT_QBITTORRENT_DAEMON}" ]] \
     && [[ -x "${PUREPT_QBITTORRENT_DAEMON}" ]]; then
     echo "${PUREPT_QBITTORRENT_DAEMON}"
     return 0
@@ -194,17 +195,28 @@ find_qbittorrent_daemon() {
 
   local resolved
   if resolved="$(command -v qbittorrent-nox 2>/dev/null)" \
-    && [[ -x "${resolved}" ]]; then
+    && [[ -f "${resolved}" && -x "${resolved}" ]]; then
     echo "${resolved}"
     return 0
   fi
 
+  local -a candidates=(
+    "/opt/homebrew/bin/qbittorrent-nox"
+    "/usr/local/bin/qbittorrent-nox"
+    "/opt/local/bin/qbittorrent-nox"
+    "/Applications/qbittorrent.app/Contents/MacOS/qbittorrent"
+    "/Applications/qBittorrent.app/Contents/MacOS/qbittorrent"
+  )
+  if [[ -n "${HOME:-}" ]]; then
+    candidates+=(
+      "${HOME}/Applications/qbittorrent.app/Contents/MacOS/qbittorrent"
+      "${HOME}/Applications/qBittorrent.app/Contents/MacOS/qbittorrent"
+    )
+  fi
+
   local candidate
-  for candidate in \
-    "/opt/homebrew/bin/qbittorrent-nox" \
-    "/usr/local/bin/qbittorrent-nox" \
-    "/opt/local/bin/qbittorrent-nox"; do
-    if [[ -x "${candidate}" ]]; then
+  for candidate in "${candidates[@]}"; do
+    if [[ -f "${candidate}" && -x "${candidate}" ]]; then
       echo "${candidate}"
       return 0
     fi
@@ -216,8 +228,9 @@ require_qbittorrent_daemon() {
   local daemon_bin
   if ! daemon_bin="$(find_qbittorrent_daemon)"; then
     err "qBittorrent daemon not found."
-    err "Set PUREPT_QBITTORRENT_DAEMON=/path/to/qbittorrent or install"
-    err "qbittorrent-nox."
+    err "Install qbittorrent.app in /Applications (or run"
+    err "./Scripts/install_qbittorrent.sh), install qbittorrent-nox, or set"
+    err "PUREPT_QBITTORRENT_DAEMON=/path/to/qbittorrent."
     return 1
   fi
   echo "==> Using qBittorrent daemon: ${daemon_bin}"

@@ -17,6 +17,8 @@ readonly PACKAGE_SCRIPT="${SCRIPT_DIR}/package_release.sh"
 readonly APPCAST_SCRIPT="${SCRIPT_DIR}/generate_appcast.sh"
 readonly LINT_SCRIPT="${SCRIPT_DIR}/lint.sh"
 readonly INSTALL_HOOKS_SCRIPT="${SCRIPT_DIR}/install_hooks.sh"
+readonly RUN_TESTS_SCRIPT="${SCRIPT_DIR}/run_tests.sh"
+readonly INSTALL_QBT_SCRIPT="${SCRIPT_DIR}/install_qbittorrent.sh"
 
 TEST_TMP_DIR=""
 
@@ -550,6 +552,14 @@ test_workflow_yaml_and_hygiene() {
     "ci.yml enforces --require-appintents"
   assert_contains "${ci_yml}" "test_raycast_extension.sh" \
     "ci.yml calls test_raycast_extension.sh"
+  assert_contains "${ci_yml}" "actions/cache@v4" \
+    "ci.yml caches qBittorrent DMG"
+  assert_contains "${ci_yml}" "install_qbittorrent.sh" \
+    "ci.yml calls install_qbittorrent.sh"
+  assert_contains "${ci_yml}" "PUREPT_QBITTORRENT_DAEMON" \
+    "ci.yml configures qBittorrent 5.2 daemon for validation"
+  assert_contains "${ci_yml}" "--require-qbittorrent-integration" \
+    "ci.yml enforces --require-qbittorrent-integration"
   assert_contains "${release_yml}" "--require-appintents" \
     "release.yml enforces --require-appintents"
   assert_contains "${release_yml}" "test_raycast_extension.sh" \
@@ -564,6 +574,10 @@ test_workflow_yaml_and_hygiene() {
     "release.yml calls package_extension.sh"
   assert_contains "${release_yml}" "purept-companion-chrome-mv3.zip" \
     "release.yml packages purept-companion-chrome-mv3.zip"
+  assert_contains "${release_yml}" "actions/cache@v4" \
+    "release.yml caches qBittorrent DMG"
+  assert_contains "${release_yml}" "install_qbittorrent.sh" \
+    "release.yml calls install_qbittorrent.sh"
   assert_contains "${release_yml}" "PUREPT_QBITTORRENT_DAEMON" \
     "release.yml configures qBittorrent 5.2 daemon for validation"
   assert_contains "${release_yml}" "--require-qbittorrent-integration" \
@@ -1067,6 +1081,54 @@ EOF
   fi
 }
 
+test_qbittorrent_daemon_discovery_and_installer() {
+  echo "==> Testing qBittorrent discovery and installer safeguards..."
+  local fake_home="${TEST_TMP_DIR}/qbt-home"
+  local user_qbt="${fake_home}/Applications/qbittorrent.app"
+  user_qbt+="/Contents/MacOS/qbittorrent"
+  local custom_qbt="${TEST_TMP_DIR}/custom-qbt"
+  mkdir -p "$(dirname "${user_qbt}")"
+  cp /usr/bin/true "${user_qbt}"
+  cp /usr/bin/true "${custom_qbt}"
+  chmod 755 "${user_qbt}" "${custom_qbt}"
+
+  local found_override
+  found_override="$(
+    PUREPT_QBITTORRENT_DAEMON="${custom_qbt}" HOME="${fake_home}" \
+      bash -c 'source "$1"; find_qbittorrent_daemon' _ "${RUN_TESTS_SCRIPT}"
+  )"
+  assert_eq "${custom_qbt}" "${found_override}" \
+    "PUREPT_QBITTORRENT_DAEMON override"
+
+  if [[ ! -x "/opt/homebrew/bin/qbittorrent-nox" ]] \
+    && [[ ! -x "/usr/local/bin/qbittorrent-nox" ]] \
+    && [[ ! -x "/opt/local/bin/qbittorrent-nox" ]] \
+    && [[ ! -x "/Applications/qbittorrent.app/Contents/MacOS/qbittorrent" ]] \
+    && [[ ! -x "/Applications/qBittorrent.app/Contents/MacOS/qbittorrent" ]]
+  then
+    local found_user_app
+    found_user_app="$(
+      PUREPT_QBITTORRENT_DAEMON="" HOME="${fake_home}" PATH="/usr/bin:/bin" \
+        bash -c 'source "$1"; find_qbittorrent_daemon' _ "${RUN_TESTS_SCRIPT}"
+    )"
+    assert_eq "${user_qbt}" "${found_user_app}" \
+      "auto-detect ~/Applications/qbittorrent.app"
+  fi
+
+  local help_out="${TEST_TMP_DIR}/install-qbt-help.txt"
+  "${INSTALL_QBT_SCRIPT}" --help >"${help_out}"
+  assert_contains "${help_out}" "--cache-dmg" \
+    "install_qbittorrent.sh help documents --cache-dmg"
+
+  local err_out="${TEST_TMP_DIR}/install-qbt-err.txt"
+  if "${INSTALL_QBT_SCRIPT}" --version 9.9.9 >"${err_out}" 2>&1; then
+    err "FAIL: install_qbittorrent.sh accepted --version without --sha256"
+    return 1
+  fi
+  assert_contains "${err_out}" "--sha256 is required" \
+    "install_qbittorrent.sh requires --sha256 for custom --version"
+}
+
 main() {
   trap cleanup EXIT
   TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/purept-pkg-test.XXXXXX")"
@@ -1080,6 +1142,7 @@ main() {
   test_lint_script_hygiene
   test_install_hooks_in_repo_and_worktree
   test_workflow_yaml_and_hygiene
+  test_qbittorrent_daemon_discovery_and_installer
   test_sparkle_signing_and_plist_validation
   test_generate_appcast
   test_entitlements_and_widget_bundling

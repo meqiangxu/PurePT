@@ -12,33 +12,70 @@ enum QBittorrentIntegrationEnvironment {
     ProcessInfo.processInfo.environment["PUREPT_SKIP_INTEGRATION"] == "1"
   }
 
-  static func findDaemonBinaryPath() -> String? {
-    let fm = FileManager.default
-    let env = ProcessInfo.processInfo.environment
+  static func isExecutableRegularFile(
+    atPath path: String,
+    fileManager: FileManager = .default
+  ) -> Bool {
+    var isDirectory: ObjCBool = false
+    guard fileManager.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue
+    else {
+      return false
+    }
+    return fileManager.isExecutableFile(atPath: path)
+  }
 
-    if let customPath = env["PUREPT_QBITTORRENT_DAEMON"]?.trimmingCharacters(
+  static func findDaemonBinaryPath(
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    homeDirectoryPath: String = NSHomeDirectory(),
+    isExecutable: (String) -> Bool = { isExecutableRegularFile(atPath: $0) }
+  ) -> String? {
+    if let customPath = environment["PUREPT_QBITTORRENT_DAEMON"]?.trimmingCharacters(
       in: .whitespacesAndNewlines
-    ), !customPath.isEmpty, fm.isExecutableFile(atPath: customPath) {
+    ), !customPath.isEmpty, isExecutable(customPath) {
       return customPath
     }
 
-    let standardPaths = [
+    let standardNoxPaths = [
       "/opt/homebrew/bin/qbittorrent-nox",
       "/usr/local/bin/qbittorrent-nox",
       "/opt/local/bin/qbittorrent-nox",
     ]
-    for candidate in standardPaths where fm.isExecutableFile(atPath: candidate) {
+    for candidate in standardNoxPaths where isExecutable(candidate) {
       return candidate
     }
 
-    if let pathEnv = env["PATH"] {
+    if let pathEnv = environment["PATH"] {
       for dir in pathEnv.split(separator: ":") {
         let candidate = URL(fileURLWithPath: String(dir))
           .appendingPathComponent("qbittorrent-nox").path
-        if fm.isExecutableFile(atPath: candidate) {
+        if isExecutable(candidate) {
           return candidate
         }
       }
+    }
+
+    var appBundlePaths = [
+      "/Applications/qbittorrent.app/Contents/MacOS/qbittorrent",
+      "/Applications/qBittorrent.app/Contents/MacOS/qbittorrent",
+    ]
+    let trimmedHome = homeDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedHome.isEmpty {
+      let homeApps = URL(fileURLWithPath: trimmedHome, isDirectory: true)
+        .appendingPathComponent("Applications", isDirectory: true)
+      appBundlePaths.append(
+        homeApps
+          .appendingPathComponent("qbittorrent.app/Contents/MacOS/qbittorrent")
+          .path
+      )
+      appBundlePaths.append(
+        homeApps
+          .appendingPathComponent("qBittorrent.app/Contents/MacOS/qbittorrent")
+          .path
+      )
+    }
+
+    for candidate in appBundlePaths where isExecutable(candidate) {
+      return candidate
     }
 
     return nil
@@ -57,8 +94,8 @@ enum QBittorrentIntegrationEnvironment {
   static func requireDaemonBinaryPath() throws -> String {
     guard let path = findDaemonBinaryPath() else {
       throw HarnessError.daemonNotFound(
-        "qBittorrent daemon not found. Set PUREPT_QBITTORRENT_DAEMON=/path/to/qbittorrent "
-          + "or install qbittorrent-nox."
+        "qBittorrent daemon not found. Install qbittorrent.app in /Applications, "
+          + "install qbittorrent-nox, or set PUREPT_QBITTORRENT_DAEMON=/path/to/qbittorrent."
       )
     }
     return path
