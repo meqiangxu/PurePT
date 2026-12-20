@@ -35,8 +35,7 @@ public actor FleetMonitor {
     var consecutiveFailures: Int = 0
     var pollGeneration: UInt64
     var latestAttemptID: UInt64
-    var forcedPollID: UInt64?
-    var pendingEnforcements = 0
+    var foregroundAttemptID: UInt64?
     var tickCount: Int = 0
     var lastSessionConfig: SessionConfig?
     var needsSessionRefresh: Bool = true
@@ -76,6 +75,8 @@ public actor FleetMonitor {
   private var nextAttemptID: UInt64 = 0
   private var latestAttemptIDByProfile: [UUID: UInt64] = [:]
   private var inFlightUnmonitoredPollsByProfile: [UUID: Int] = [:]
+  // Writes can outlive a monitoring generation or start before monitoring is enabled.
+  private var pendingEnforcements: [String: Int] = [:]
   private var states: [UUID: ProfileState] = [:]
   private var onSnapshotUpdated: (@Sendable (FleetServerSnapshot) -> Void)?
   private var onSnapshotUpdate: (@Sendable (FleetSnapshotUpdate) -> Void)?
@@ -162,8 +163,7 @@ public actor FleetMonitor {
             transport: transport
           )
           existing.consecutiveFailures = 0
-          existing.forcedPollID = nil
-          existing.pendingEnforcements = 0
+          existing.foregroundAttemptID = nil
           existing.tickCount = 0
           existing.lastSessionConfig = nil
           existing.needsSessionRefresh = true
@@ -236,7 +236,7 @@ public actor FleetMonitor {
     let attemptID: UInt64
     let previousSession: SessionConfig?
     let needsRefresh: Bool
-    let overlapsEnforcement: Bool
+    let overlapsEnforcement = pendingEnforcements[profile.fleetConnectionToken] != nil
     var trackedUnmonitored = false
 
     if var matchingState = states[profile.id],
@@ -244,11 +244,10 @@ public actor FleetMonitor {
     {
       previousSession = matchingState.lastSessionConfig
       needsRefresh = matchingState.needsSessionRefresh
-      overlapsEnforcement = matchingState.pendingEnforcements > 0
       let newAttemptID = advanceAttemptID(for: profile.id)
       matchingState.latestAttemptID = newAttemptID
       if forceSessionFetch {
-        matchingState.forcedPollID = newAttemptID
+        matchingState.foregroundAttemptID = newAttemptID
         matchingState.needsSessionRefresh = true
       }
       states[profile.id] = matchingState
@@ -264,14 +263,13 @@ public actor FleetMonitor {
       attemptID = newAttemptID
       previousSession = nil
       needsRefresh = true
-      overlapsEnforcement = false
     } else {
       return nil
     }
 
     defer {
-      if states[profile.id]?.forcedPollID == attemptID {
-        states[profile.id]?.forcedPollID = nil
+      if states[profile.id]?.foregroundAttemptID == attemptID {
+        states[profile.id]?.foregroundAttemptID = nil
       }
       if trackedUnmonitored {
         let remaining = (inFlightUnmonitoredPollsByProfile[profile.id] ?? 1) - 1
@@ -389,7 +387,7 @@ public actor FleetMonitor {
     {
       let newAttemptID = advanceAttemptID(for: profile.id)
       matchingState.latestAttemptID = newAttemptID
-      matchingState.pendingEnforcements += 1
+      matchingState.foregroundAttemptID = newAttemptID
       matchingState.needsSessionRefresh = true
       states[profile.id] = matchingState
       client = matchingState.client
@@ -405,9 +403,15 @@ public actor FleetMonitor {
       attemptID = nil
     }
 
+    let token = profile.fleetConnectionToken
+    pendingEnforcements[token, default: 0] += 1
     defer {
-      if let expectedGeneration, states[profile.id]?.pollGeneration == expectedGeneration {
-        states[profile.id]?.pendingEnforcements -= 1
+      if let attemptID, states[profile.id]?.foregroundAttemptID == attemptID {
+        states[profile.id]?.foregroundAttemptID = nil
+      }
+      pendingEnforcements[token]? -= 1
+      if pendingEnforcements[token] == 0 {
+        pendingEnforcements.removeValue(forKey: token)
       }
     }
     try await client.enforcePTSafeMode(timeout: requestTimeout)
@@ -432,7 +436,7 @@ public actor FleetMonitor {
       state.profile.matchesConnection(of: profile)
     {
       state.lastSessionConfig = updatedConfig
-      state.needsSessionRefresh = state.pendingEnforcements > 1
+      state.needsSessionRefresh = pendingEnforcements[token, default: 0] > 1
       let previous = state.snapshot
       let updatedHealth = FleetServerSnapshot.deriveHealth(
         isMonitoringEnabled: true,
@@ -551,11 +555,12 @@ public actor FleetMonitor {
       guard var state = states[profileID], isRunning, !isPausedInBackground else {
         return
       }
-      // A manual refresh already covers this tick. Pausing the loop must not cancel its result.
-      if state.forcedPollID == state.latestAttemptID {
+      // A canceled tick must not invalidate a foreground refresh or PT Safe Mode write.
+      if state.foregroundAttemptID == state.latestAttemptID {
         try? await Task.sleep(for: .seconds(pollingInterval))
         continue
       }
+      let overlapsEnforcement = pendingEnforcements[state.profile.fleetConnectionToken] != nil
       let shouldFetchSession =
         state.needsSessionRefresh
         || state.lastSessionConfig == nil
@@ -594,7 +599,7 @@ public actor FleetMonitor {
       if latest.latestAttemptID == attemptID {
         _ = applyOutcome(
           outcome, to: &latest, profileID: profileID,
-          overlapsEnforcement: state.pendingEnforcements > 0
+          overlapsEnforcement: overlapsEnforcement
         )
       }
 

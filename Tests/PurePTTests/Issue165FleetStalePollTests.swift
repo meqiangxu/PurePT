@@ -433,6 +433,70 @@ struct Issue165FleetStalePollTests {
     await monitor.stopAll()
   }
 
+  @Test(
+    "Scheduled ticks respect ongoing enforcement across monitoring changes",
+    arguments: [
+      true, false,
+    ])
+  func scheduledTickDuringEnforcement(initiallyMonitored: Bool) async throws {
+    let nas = ServerProfile(
+      name: "NAS", host: "10.165.3.11", port: 9091, fleetMonitoringEnabled: true
+    )
+    let selectedID = UUID()
+    let writeGate = Issue165Gate()
+    let tickGate = Issue165Gate()
+    let dhtEnabled = Issue165Box(true)
+    let blockTick = Issue165Box(false)
+    let transport = Issue165MockTransport { request, method in
+      let url = try #require(request.url)
+      switch method {
+      case "session-get":
+        return try makeSessionResponse(url: url, dhtEnabled: dhtEnabled.get())
+      case "session-set":
+        try await writeGate.enterAndWait()
+        dhtEnabled.set(false)
+        return try makeIssue165Response(url: url, payload: ["result": "success", "arguments": [:]])
+      case "session-stats":
+        return try makeStatsResponse(url: url)
+      case "torrent-get":
+        if blockTick.get() {
+          try await tickGate.enterAndWait()
+        }
+        return try makeTorrentsResponse(url: url)
+      default:
+        return try makeIssue165Response(url: url, payload: ["result": "success", "arguments": [:]])
+      }
+    }
+    let monitor = FleetMonitor(transport: transport)
+    if initiallyMonitored {
+      await monitor.reconcile(profiles: [nas], selectedProfileID: selectedID, isRunning: false)
+      let warm = try #require(await monitor.pollProfileUpdateOnce(nas))
+      #expect(warm.snapshot.isPTSafe == false)
+      blockTick.set(true)
+    }
+    let enforcement = Task { try await monitor.enforcePTSafeMode(for: nas) }
+    try await writeGate.waitUntilEntered()
+    await monitor.reconcile(profiles: [nas], selectedProfileID: selectedID, isRunning: true)
+    if initiallyMonitored {
+      // Cancel the scheduled tick while the foreground operation is still pending.
+      try await Task.sleep(for: .milliseconds(80))
+    } else {
+      // The new generation reads the old settings before session-set commits.
+      let observed = await waitUntil { await monitor.cachedSnapshots()[nas.id]?.isPTSafe == false }
+      try #require(observed)
+    }
+    await monitor.setPausedInBackground(true)
+    await tickGate.release()
+    await writeGate.release()
+    let result = try await enforcement.value
+    #expect(result.isPTSafe)
+    let cached = try #require(await monitor.cachedSnapshots()[nas.id])
+    #expect(cached.isPTSafe == initiallyMonitored)
+    let next = try #require(await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: false))
+    #expect(next.snapshot.isPTSafe == true)
+    await monitor.stopAll()
+  }
+
   @Test("Overlapping enforcePTSafeMode and polls preserve start order")
   func overlappingEnforceAndPollRespectStartOrder() async throws {
     let selected = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
