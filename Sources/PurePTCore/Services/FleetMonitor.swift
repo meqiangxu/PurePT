@@ -235,7 +235,7 @@ public actor FleetMonitor {
     let generation: UInt64?
     let attemptID: UInt64
     let previousSession: SessionConfig?
-    let needsRefresh: Bool
+    let fetchSession: Bool
     let overlapsEnforcement = pendingEnforcements[profile.fleetConnectionToken] != nil
     var trackedUnmonitored = false
 
@@ -243,10 +243,11 @@ public actor FleetMonitor {
       matchingState.profile.matchesConnection(of: profile)
     {
       previousSession = matchingState.lastSessionConfig
-      needsRefresh = matchingState.needsSessionRefresh
+      fetchSession =
+        forceSessionFetch || matchingState.needsSessionRefresh || previousSession == nil
       let newAttemptID = advanceAttemptID(for: profile.id)
       matchingState.latestAttemptID = newAttemptID
-      if forceSessionFetch {
+      if fetchSession {
         matchingState.foregroundAttemptID = newAttemptID
         matchingState.needsSessionRefresh = true
       }
@@ -262,7 +263,7 @@ public actor FleetMonitor {
       generation = nil
       attemptID = newAttemptID
       previousSession = nil
-      needsRefresh = true
+      fetchSession = true
     } else {
       return nil
     }
@@ -287,7 +288,7 @@ public actor FleetMonitor {
         profile: profile,
         client: client,
         timeout: requestTimeout,
-        fetchSession: forceSessionFetch || needsRefresh || previousSession == nil,
+        fetchSession: fetchSession,
         previousSession: previousSession
       )
     else {

@@ -302,8 +302,11 @@ struct Issue165FleetStalePollTests {
     await monitor.stopAll()
   }
 
-  @Test("Pausing a scheduled tick cannot discard a pending manual safety check")
-  func pausedTickPreservesManualRefresh() async throws {
+  @Test(
+    "Pausing a scheduled tick cannot discard a pending manual safety check",
+    arguments: [true, false]
+  )
+  func pausedTickPreservesManualRefresh(forceFetch: Bool) async throws {
     let nas = ServerProfile(
       name: "NAS", host: "10.165.1.11", port: 9091, fleetMonitoringEnabled: true
     )
@@ -333,8 +336,17 @@ struct Issue165FleetStalePollTests {
     #expect(warm.snapshot.isPTSafe == true)
 
     dhtEnabled.set(true)
+    if !forceFetch {
+      let firstGate = Issue165Gate()
+      nextGate.set(firstGate)
+      let first = Task { await monitor.pollProfileUpdateOnce(nas) }
+      try await firstGate.waitUntilEntered()
+      first.cancel()
+      await firstGate.release()
+      #expect(await first.value == nil)
+    }
     nextGate.set(manualGate)
-    let manual = Task { await monitor.pollProfileUpdateOnce(nas) }
+    let manual = Task { await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: forceFetch) }
     try await manualGate.waitUntilEntered()
     nextGate.set(backgroundGate)
     await monitor.reconcile(profiles: [nas], selectedProfileID: selectedID, isRunning: true)
@@ -1095,6 +1107,8 @@ struct Issue165FleetStalePollTests {
 
     let dhtEnabled = Issue165Box(false)
     let gateNextNASTorrentGet = Issue165Box(false)
+    let gateVerification = Issue165Box(false)
+    let verificationGate = Issue165Gate()
     let backgroundGate = Issue165Gate()
     let noopHTTP = Issue165NoopHTTPTransport()
 
@@ -1102,10 +1116,12 @@ struct Issue165FleetStalePollTests {
       let url = try #require(request.url)
       switch method {
       case "session-get":
-        return try makeSessionResponse(
-          url: url,
-          dhtEnabled: url.host == "10.165.5.10" ? dhtEnabled.get() : false
-        )
+        let enabled = url.host == nas.host && dhtEnabled.get()
+        if url.host == nas.host, gateVerification.get() {
+          gateVerification.set(false)
+          try await verificationGate.enterAndWait()
+        }
+        return try makeSessionResponse(url: url, dhtEnabled: enabled)
       case "session-stats":
         return try makeStatsResponse(url: url)
       case "torrent-get":
@@ -1196,5 +1212,19 @@ struct Issue165FleetStalePollTests {
     let cachedAfterRelease = try #require(await state.cachedFleetSnapshotsForTesting()[nas.id])
     #expect(cachedAfterRelease.isPTSafe == false)
     #expect(cachedAfterRelease.health == .warning)
+
+    // Delay the verification response until another refresh has observed DHT enabled again.
+    await state.setFleetPausedInBackgroundForTesting(true)
+    dhtEnabled.set(false)
+    gateVerification.set(true)
+    let enforcement = Task { await state.enforceFleetPTSafeMode(for: nas.id) }
+    try await verificationGate.waitUntilEntered()
+    dhtEnabled.set(true)
+    await state.refreshFleetNow()
+    state.actionNotice = nil
+    await verificationGate.release()
+    await enforcement.value
+    #expect(state.backgroundFleetSnapshots[nas.id]?.isPTSafe == false)
+    #expect(state.actionNotice?.style != .success)
   }
 }
