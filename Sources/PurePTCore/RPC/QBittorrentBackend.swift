@@ -1911,29 +1911,46 @@ public actor QBittorrentBackend: TorrentBackend {
 
   private func refreshVersionsIfNeeded(timeout: TimeInterval = 10) async throws {
     // Version discovery is best-effort, but a caller must never continue on another daemon.
+    try validateBoundProfile()
     let expectedEpoch = profileEpoch
-    if cachedWebAPIVersion == nil,
-      let data = try? await requestData(
-        endpoint: "app/webapiVersion",
-        method: "GET",
-        timeout: timeout
-      ),
-      let raw = String(data: data, encoding: .utf8)
-    {
-      cachedWebAPIVersion = QBittorrentWebAPIVersion(parsing: raw)
+    if cachedWebAPIVersion == nil {
+      do {
+        let data = try await requestData(
+          endpoint: "app/webapiVersion",
+          method: "GET",
+          timeout: timeout
+        )
+        if let raw = String(data: data, encoding: .utf8) {
+          cachedWebAPIVersion = QBittorrentWebAPIVersion(parsing: raw)
+        }
+      } catch TransmissionRPCError.profileChanged {
+        throw TransmissionRPCError.profileChanged
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch {
+        // Ignore non-identity version discovery failures.
+      }
     }
     guard profileEpoch == expectedEpoch else { throw TransmissionRPCError.profileChanged }
-    if cachedAppVersion == nil,
-      let data = try? await requestData(
-        endpoint: "app/version",
-        method: "GET",
-        timeout: timeout
-      ),
-      let raw = String(data: data, encoding: .utf8)
-    {
-      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !trimmed.isEmpty {
-        cachedAppVersion = trimmed
+    if cachedAppVersion == nil {
+      do {
+        let data = try await requestData(
+          endpoint: "app/version",
+          method: "GET",
+          timeout: timeout
+        )
+        if let raw = String(data: data, encoding: .utf8) {
+          let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !trimmed.isEmpty {
+            cachedAppVersion = trimmed
+          }
+        }
+      } catch TransmissionRPCError.profileChanged {
+        throw TransmissionRPCError.profileChanged
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch {
+        // Ignore non-identity version discovery failures.
       }
     }
     guard profileEpoch == expectedEpoch else { throw TransmissionRPCError.profileChanged }
@@ -1962,7 +1979,16 @@ public actor QBittorrentBackend: TorrentBackend {
 
   // MARK: - HTTP Transport, Auth & 403 Re-Auth
 
+  private func validateBoundProfile() throws {
+    try BackendProfileBinding.current?.validate(
+      for: self,
+      currentProfileID: profile.id,
+      currentEpoch: profileEpoch
+    )
+  }
+
   private func captureProfileSnapshot() throws -> ProfileSnapshot {
+    try validateBoundProfile()
     guard let baseURL = profile.rpcURL else {
       throw TransmissionRPCError.invalidURL(profile.displayAddress)
     }
