@@ -256,9 +256,11 @@ public enum SensitiveTextRedactor: Sendable {
 
   // MARK: - URL Redaction
 
-  private static func redactURL(_ rawURL: String, isKnownTrackerURL: Bool) -> String {
-    let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return rawURL }
+  private static func redactURL(_ input: String, isKnownTrackerURL: Bool) -> String {
+    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return input }
+    // Trailing whitespace can hide a final path passkey from the token checks.
+    let rawURL = isKnownTrackerURL ? trimmed : input
 
     if rawURL.lowercased().hasPrefix("magnet:?") {
       return redactMagnetURI(rawURL)

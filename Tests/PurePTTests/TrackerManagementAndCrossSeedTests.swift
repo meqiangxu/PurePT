@@ -483,7 +483,11 @@ struct TrackerManagementAndCrossSeedTests {
     #expect(editPlan.trackerList == expectedAfterEdit)
     #expect(
       editPlan.legacyUpdate.trackerReplace == [
-        TorrentTrackerReplacement(id: 6, announce: "https://tier0-updated.example.org/announce")
+        TorrentTrackerReplacement(
+          id: 6,
+          announce: "https://tier0-updated.example.org/announce",
+          expectedAnnounce: "https://tier0-b.example.org/announce"
+        )
       ]
     )
 

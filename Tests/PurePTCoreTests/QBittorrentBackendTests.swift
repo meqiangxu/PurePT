@@ -1311,6 +1311,8 @@ struct QBittorrentBackendTests {
     #expect(torrent.peersGettingFromUs == 2)
 
     // Verify synthetic ID from uninspected sync/maindata resolves exact URL (second tracker).
+    let pathPasskey = String(repeating: "a1", count: 16)
+    let primaryURL = "https://second.example.org/\(pathPasskey)\u{00A0}"
     let uninspectedTransport = MockQBitTransport { request, _ in
       let url = try #require(request.url)
       if url.path.hasSuffix("/sync/maindata") {
@@ -1325,7 +1327,7 @@ struct QBittorrentBackendTests {
                   "name": "Uninspected",
                   "state": "stalledUP",
                   "size": 100,
-                  "tracker": "https://second.example.org/announce"
+                  "tracker": "\(primaryURL)"
                 }
               }
             }
@@ -1344,28 +1346,46 @@ struct QBittorrentBackendTests {
           json: """
             [
               {"url":"https://first.example.org/announce","status":1,"tier":0,"msg":""},
-              {"url":"https://second.example.org/announce","status":3,"tier":1,"msg":""}
+              {"url":"\(primaryURL)","status":3,"tier":1,"msg":""}
             ]
             """
         )
       }
       return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
     }
+    let profile = makeQBitProfile(username: "", password: "")
     let uninspectedBackend = QBittorrentBackend(
-      profile: makeQBitProfile(username: "", password: ""),
+      profile: profile,
       transport: uninspectedTransport
     )
     let uninspectedDelta = try await uninspectedBackend.getTorrentDelta(target: .all)
-    let syntheticID = try #require(uninspectedDelta.torrents.first?.trackerStats.first?.id)
+    let synthetic = try #require(uninspectedDelta.torrents.first?.trackerStats.first)
+    #expect(synthetic.announce == primaryURL)
+    #expect(synthetic.redactedAnnounceURL == "https://second.example.org/REDACTED")
+    let torrents = uninspectedDelta.torrents
+    let snapshot = SeedingAnalyticsBuilder.build(sessionStats: nil, torrents: torrents)
+    for format in SeedingExportFormat.allCases {
+      let data = try SeedingReportExporter.exportData(
+        scope: .torrentInventory,
+        format: format,
+        snapshot: snapshot,
+        torrents: torrents,
+        profile: profile
+      )
+      let inventory = String(decoding: data, as: UTF8.self)
+      #expect(inventory.contains("REDACTED"))
+      #expect(!inventory.contains(pathPasskey))
+    }
+
     try await uninspectedBackend.setTorrentTrackers(
       ids: [id],
-      update: TorrentTrackerUpdate(trackerRemove: [syntheticID])
+      update: TorrentTrackerUpdate(trackerRemove: [synthetic.id])
     )
     let removeReq = try #require(
       uninspectedTransport.requests().first { $0.path.hasSuffix("/torrents/removeTrackers") }
     )
     let removeBody = removeReq.bodyString
-    #expect(removeBody.contains("second.example.org"))
+    #expect(removeBody.contains("second.example.org%2F\(pathPasskey)%C2%A0"))
     #expect(!removeBody.contains("first.example.org"))
 
     // Status 1 / 3 should not report an error or hasAnnounced == true.
@@ -2883,6 +2903,234 @@ struct QBittorrentBackendTests {
       #expect(!desc.contains(secretA))
       #expect(desc.contains("\(header)QBT_SID_8080=REDACTED"))
     }
+  }
+
+  @Test(
+    "Tracker selection preserves the exact announce URL bytes",
+    arguments: [
+      (
+        "caf\u{00E9}/announce", "cafe\u{0301}/announce", "caf%C3%A9%2Fannounce",
+        "cafe%CC%81%2Fannounce"
+      ),
+      ("announce\u{00A0}", "announce", "announce%C2%A0", "announce"),
+    ]
+  )
+  func testTrackerURLByteIdentity(
+    firstPath: String, selectedPath: String, firstEncoded: String, selectedEncoded: String
+  ) async throws {
+    let firstURL = "https://tracker.example.org/\(firstPath)"
+    let selectedURL = "https://tracker.example.org/\(selectedPath)"
+    let selected = TrackerStat(id: 1, announce: selectedURL)
+    let remove = try TrackerListBuilder.planRemove(
+      trackerID: 1, expectedAnnounce: selectedURL, from: [selected]
+    )
+    let staleError = TransmissionRPCError.invalidArgument(
+      L10n.string("Tracker is no longer available on this torrent.")
+    )
+    #expect(throws: staleError) {
+      try TrackerListBuilder.planRemove(trackerID: 1, expectedAnnounce: firstURL, from: [selected])
+    }
+
+    let rows = LockedString(#"[{"url":"\#(firstURL)"},{"url":"\#(selectedURL)"}]"#)
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/trackers") {
+        return makeQBitJSONResponse(url: url, json: rows.value)
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    let ids = [TorrentID(String(repeating: "c", count: 40))]
+    try await backend.setTorrentTrackers(ids: ids, update: remove.legacyUpdate)
+    let post = try #require(transport.requests().last { $0.path.hasSuffix("/removeTrackers") })
+    let urlPrefix = "https%3A%2F%2Ftracker.example.org%2F"
+    #expect(post.bodyString.hasSuffix("&urls=\(urlPrefix)\(selectedEncoded)"))
+
+    let both = TorrentTrackerUpdate(
+      trackerRemove: [0, 1],
+      expectedTrackerRemoveURLs: [0: firstURL, 1: selectedURL]
+    )
+    try await backend.setTorrentTrackers(ids: ids, update: both)
+    let combined = try #require(transport.requests().last { $0.path.hasSuffix("/removeTrackers") })
+    let expectedURLs = "\(urlPrefix)\(firstEncoded)%7C\(urlPrefix)\(selectedEncoded)"
+    #expect(combined.bodyString.hasSuffix("&urls=\(expectedURLs)"))
+
+    rows.set(#"[{"url":"\#(firstURL)"}]"#)
+    let before = transport.requests().count
+    await #expect(throws: staleError) {
+      try await backend.setTorrentTrackers(ids: ids, update: remove.legacyUpdate)
+    }
+    #expect(!transport.requests().dropFirst(before).contains { $0.method == "POST" })
+  }
+
+  @Test("setTorrentTrackers resolves by expected URL across unchanged, reordered, and removed rows")
+  func testSetTorrentTrackersRevalidatesByExpectedURL() async throws {
+    let hash = String(repeating: "c", count: 40)
+    let id = TorrentID(hash)
+    let urlA = "https://alpha.example.org/announce"
+    let urlB = "https://beta.example.org/announce"
+    let urlNew = "https://gamma.example.org/announce"
+
+    func trackersJSON(_ urls: [String]) -> String {
+      let items = urls.enumerated().map { idx, url in
+        #"{"url":"\#(url)","status":2,"tier":\#(idx),"num_peers":1,"num_seeds":1,"num_leeches":0}"#
+      }
+      return "[\(items.joined(separator: ","))]"
+    }
+
+    let currentURLs = LockedString(trackersJSON([urlA, urlB]))
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/trackers") {
+        return makeQBitJSONResponse(url: url, json: currentURLs.value)
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+
+    let initialTrackers = [
+      TrackerStat(id: 0, announce: urlA, scrape: "", host: "alpha.example.org", tier: 0),
+      TrackerStat(id: 1, announce: urlB, scrape: "", host: "beta.example.org", tier: 1),
+    ]
+    let removePlanA = try TrackerListBuilder.planRemove(
+      trackerID: 0,
+      expectedAnnounce: urlA,
+      from: initialTrackers
+    )
+    let replacePlanA = try TrackerListBuilder.planReplace(
+      trackerID: 0,
+      expectedAnnounce: urlA,
+      newAnnounce: urlNew,
+      in: initialTrackers
+    )
+    #expect(removePlanA.legacyUpdate.expectedTrackerRemoveURLs == [0: urlA])
+    #expect(replacePlanA.legacyUpdate.trackerReplace?.first?.expectedAnnounce == urlA)
+
+    // 1. Unchanged rows: removes A.
+    try await backend.setTorrentTrackers(ids: [id], update: removePlanA.legacyUpdate)
+    let firstRemoveBody =
+      transport.requests().last { $0.path.hasSuffix("/torrents/removeTrackers") }?.bodyString ?? ""
+    #expect(firstRemoveBody.contains("alpha.example.org"))
+    #expect(!firstRemoveBody.contains("beta.example.org"))
+
+    let staleError = TransmissionRPCError.invalidArgument(
+      L10n.string("Tracker is no longer available on this torrent.")
+    )
+
+    // 2. Reordered rows [B, A]: selecting index 0 with expected URL A still removes/replaces A.
+    currentURLs.set(trackersJSON([urlB, urlA]))
+    let beforeReorderRemoveCount = transport.requests().count
+    try await backend.setTorrentTrackers(ids: [id], update: removePlanA.legacyUpdate)
+    let reorderRemovePosts = transport.requests().dropFirst(beforeReorderRemoveCount)
+      .filter { $0.method == "POST" }
+    #expect(reorderRemovePosts.count == 1)
+    #expect(reorderRemovePosts[0].path.hasSuffix("/torrents/removeTrackers"))
+    #expect(reorderRemovePosts[0].bodyString.contains("alpha.example.org"))
+    #expect(!reorderRemovePosts[0].bodyString.contains("beta.example.org"))
+
+    let beforeReorderCount = transport.requests().count
+    try await backend.setTorrentTrackers(ids: [id], update: replacePlanA.legacyUpdate)
+    let reorderPosts = transport.requests().dropFirst(beforeReorderCount)
+      .filter { $0.method == "POST" }
+    #expect(reorderPosts.count == 1)
+    #expect(reorderPosts[0].path.hasSuffix("/torrents/editTracker"))
+    let editBody = reorderPosts[0].bodyString
+    #expect(editBody.contains("origUrl=https%3A%2F%2Falpha.example.org%2Fannounce"))
+    #expect(editBody.contains("newUrl=https%3A%2F%2Fgamma.example.org%2Fannounce"))
+    #expect(!editBody.contains("beta.example.org"))
+
+    // 3. Removed A -> [B] (B shifted into index 0): remove & replace MUST fail with zero POSTs.
+    currentURLs.set(trackersJSON([urlB]))
+    let beforeRemovedCount = transport.requests().count
+    await #expect(throws: staleError) {
+      try await backend.setTorrentTrackers(ids: [id], update: removePlanA.legacyUpdate)
+    }
+    await #expect(throws: staleError) {
+      try await backend.setTorrentTrackers(ids: [id], update: replacePlanA.legacyUpdate)
+    }
+    // Even combined with trackerAdd, stale target must reject BEFORE any POST is sent.
+    var mixedUpdate = removePlanA.legacyUpdate
+    mixedUpdate.trackerAdd = [urlNew]
+    await #expect(throws: staleError) {
+      try await backend.setTorrentTrackers(ids: [id], update: mixedUpdate)
+    }
+    // Non-nil expectedTrackerRemoveURLs missing a targetID must fail closed with zero POSTs.
+    let partialExpectedMap = TorrentTrackerUpdate(
+      trackerRemove: [0, 1],
+      expectedTrackerRemoveURLs: [1: urlB]
+    )
+    await #expect(throws: staleError) {
+      try await backend.setTorrentTrackers(ids: [id], update: partialExpectedMap)
+    }
+    let removedPosts = transport.requests().dropFirst(beforeRemovedCount)
+      .filter { $0.method == "POST" }
+    #expect(removedPosts.isEmpty)
+
+    // 4. Disappeared index without expectedURL must throw for both remove and replace.
+    currentURLs.set(trackersJSON([]))
+    let beforeEmptyCount = transport.requests().count
+    await #expect(throws: staleError) {
+      try await backend.setTorrentTrackers(
+        ids: [id],
+        update: TorrentTrackerUpdate(trackerRemove: [0])
+      )
+    }
+    await #expect(throws: staleError) {
+      try await backend.setTorrentTrackers(
+        ids: [id],
+        update: TorrentTrackerUpdate(
+          trackerReplace: [TorrentTrackerReplacement(id: 0, announce: urlNew)]
+        )
+      )
+    }
+    let emptyPosts = transport.requests().dropFirst(beforeEmptyCount)
+      .filter { $0.method == "POST" }
+    #expect(emptyPosts.isEmpty)
+
+    // 5. Batch replace plan carries expectedAnnounce and rejects when A disappeared.
+    let torrent = Torrent(
+      id: id,
+      name: "Fixture",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 1024,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 1.0,
+      uploadedEver: 1024,
+      downloadedEver: 1024,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/downloads",
+      addedDate: 1_700_000_000,
+      trackerStats: initialTrackers
+    )
+    let preview = BatchTrackerReplacePlanner.preview(
+      torrents: [torrent],
+      find: "alpha.example.org",
+      replace: "delta.example.org"
+    )
+    let batchPlan = try #require(preview.torrentPlans.first)
+    #expect(batchPlan.replacements.first?.expectedAnnounce == urlA)
+    currentURLs.set(trackersJSON([urlB]))
+    let beforeBatchCount = transport.requests().count
+    await #expect(throws: staleError) {
+      try await backend.setTorrentTrackers(
+        ids: [id],
+        update: TorrentTrackerUpdate(trackerReplace: batchPlan.replacements)
+      )
+    }
+    let batchPosts = transport.requests().dropFirst(beforeBatchCount)
+      .filter { $0.method == "POST" }
+    #expect(batchPosts.isEmpty)
   }
 }
 

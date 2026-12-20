@@ -1410,13 +1410,69 @@ public actor QBittorrentBackend: TorrentBackend {
 
     let needsPreMutationSnapshot =
       !(update.trackerRemove ?? []).isEmpty || !(update.trackerReplace ?? []).isEmpty
-    var initialTrackersByHash: [String: [TrackerStat]] = [:]
+    var resolvedRemoveURLsByHash: [String: [String]] = [:]
+    var resolvedReplacementsByHash: [String: [(origURL: String, newURL: String)]] = [:]
     if needsPreMutationSnapshot {
       for id in ids {
-        initialTrackersByHash[id.rawValue] = try await resolveTrackers(
+        let trackers = try await resolveTrackers(
           for: id.rawValue,
           forceRefresh: true
         )
+        if let trackerRemove = update.trackerRemove, !trackerRemove.isEmpty {
+          var urlsToRemove: [String] = []
+          var seen = Set<Data>()
+          for targetID in trackerRemove {
+            let expectedURL: String?
+            if let expectedRemoveURLs = update.expectedTrackerRemoveURLs {
+              guard let mappedURL = expectedRemoveURLs[targetID] else {
+                throw TransmissionRPCError.invalidArgument(
+                  L10n.string("Tracker is no longer available on this torrent.")
+                )
+              }
+              expectedURL = mappedURL
+            } else {
+              expectedURL = nil
+            }
+            guard
+              let url = resolveTrackerURL(
+                id: targetID,
+                expectedURL: expectedURL,
+                in: trackers
+              )
+            else {
+              throw TransmissionRPCError.invalidArgument(
+                L10n.string("Tracker is no longer available on this torrent.")
+              )
+            }
+            if seen.insert(TrackerURLValidator.identityBytes(url)).inserted {
+              urlsToRemove.append(url)
+            }
+          }
+          resolvedRemoveURLsByHash[id.rawValue] = urlsToRemove
+        }
+        if let trackerReplace = update.trackerReplace, !trackerReplace.isEmpty {
+          var replacements: [(origURL: String, newURL: String)] = []
+          for replacement in trackerReplace {
+            guard
+              let origURL = resolveTrackerURL(
+                id: replacement.id,
+                expectedURL: replacement.expectedAnnounce,
+                in: trackers
+              )
+            else {
+              throw TransmissionRPCError.invalidArgument(
+                L10n.string("Tracker is no longer available on this torrent.")
+              )
+            }
+            switch TrackerURLValidator.normalizeAndValidate(replacement.announce) {
+            case .success(let newURL):
+              replacements.append((origURL: origURL, newURL: newURL))
+            case .failure(let error):
+              throw TransmissionRPCError.invalidArgument(error.localizedDescription)
+            }
+          }
+          resolvedReplacementsByHash[id.rawValue] = replacements
+        }
       }
     }
 
@@ -1443,14 +1499,7 @@ public actor QBittorrentBackend: TorrentBackend {
 
     if let trackerRemove = update.trackerRemove, !trackerRemove.isEmpty {
       for id in ids {
-        let trackers = initialTrackersByHash[id.rawValue] ?? []
-        var urlsToRemove: [String] = []
-        var seen = Set<String>()
-        for targetID in trackerRemove {
-          if let url = resolveTrackerURL(id: targetID, in: trackers), seen.insert(url).inserted {
-            urlsToRemove.append(url)
-          }
-        }
+        let urlsToRemove = resolvedRemoveURLsByHash[id.rawValue] ?? []
         if !urlsToRemove.isEmpty {
           _ = try await postForm(
             endpoint: "torrents/removeTrackers",
@@ -1462,15 +1511,14 @@ public actor QBittorrentBackend: TorrentBackend {
 
     if let trackerReplace = update.trackerReplace, !trackerReplace.isEmpty {
       for id in ids {
-        let trackers = initialTrackersByHash[id.rawValue] ?? []
-        for replacement in trackerReplace {
-          guard let origURL = resolveTrackerURL(id: replacement.id, in: trackers),
-            case .success(let newURL) = TrackerURLValidator.normalizeAndValidate(
-              replacement.announce)
-          else { continue }
+        for replacement in resolvedReplacementsByHash[id.rawValue] ?? [] {
           _ = try await postForm(
             endpoint: "torrents/editTracker",
-            fields: [("hash", id.rawValue), ("origUrl", origURL), ("newUrl", newURL)]
+            fields: [
+              ("hash", id.rawValue),
+              ("origUrl", replacement.origURL),
+              ("newUrl", replacement.newURL),
+            ]
           )
         }
       }
@@ -1836,7 +1884,18 @@ public actor QBittorrentBackend: TorrentBackend {
     return realTrackers
   }
 
-  private func resolveTrackerURL(id: Int, in trackers: [TrackerStat]) -> String? {
+  private func resolveTrackerURL(
+    id: Int,
+    expectedURL: String?,
+    in trackers: [TrackerStat]
+  ) -> String? {
+    if let expectedURL {
+      guard !expectedURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+      let expectedBytes = TrackerURLValidator.identityBytes(expectedURL)
+      return trackers.first(where: {
+        TrackerURLValidator.identityBytes($0.announce) == expectedBytes
+      })?.announce
+    }
     if let bySyntheticID = trackers.first(where: {
       QBittorrentTrackerID.syntheticID(for: $0.announce) == id
     }) {
