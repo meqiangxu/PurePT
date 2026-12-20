@@ -45,6 +45,43 @@ struct CoreDomainEnginesTests {
     )
   }
 
+  @Test("Incomplete collision probes never enable data deletion or green clearance")
+  func incompleteCollisionProbes() {
+    let id = TorrentID("target")
+    let files = [id: [TorrentFile(name: "shared.mkv", length: 1, bytesCompleted: 1)]]
+    func probe(
+      _ status: CollisionFileFetchResult.Status,
+      count: Int = 1,
+      truncated: Bool = false
+    ) -> CollisionFileFetchResult {
+      CollisionFileFetchResult(
+        filesByTorrentID: files, status: status, requestedCandidateCount: count,
+        truncatedSiblings: truncated
+      )
+    }
+    #expect(!probe(.succeeded).didFailClosed)
+    for result in [
+      probe(.succeeded, truncated: true), probe(.succeeded, count: 2),
+      probe(.incomplete), probe(.disconnected), probe(.failed("error")), probe(.staleEpoch),
+    ] {
+      #expect(result.didFailClosed)
+      #expect(
+        RemovalConfirmationPolicy.shouldAutoDisableDeleteLocalData(
+          requiresRemovalWarning: false, hasCollisions: false,
+          collisionProbeDidFail: result.didFailClosed
+        )
+      )
+      #expect(
+        !RemovalConfirmationPolicy.shouldShowGreenReclaimClearedBanner(
+          defaultDeleteLocalData: true, deleteLocalData: true, allTargetsSatisfied: true,
+          requiresRemovalWarning: false, hasCollisions: false, hasProtectedCollidingSiblings: false,
+          collisionProbeDidFail: result.didFailClosed, isProbingSafety: false,
+          hasExternalHardlinks: false
+        )
+      )
+    }
+  }
+
   @Test("PayloadCollisionDetector and SeedingReclaimer operate on hash-based TorrentIDs")
   func testCollisionsAndReclaimer() {
     let id1 = TorrentID("1111111111111111111111111111111111111111")

@@ -925,6 +925,11 @@ final class AppState {
     request.torrentIDs.compactMap { torrentsByID[$0] }
   }
 
+  /// A refresh must never silently narrow an outstanding removal request.
+  func hasAllRemovalTargets(for request: PendingRemovalRequest) -> Bool {
+    request.torrentIDs.allSatisfy { torrentsByID[$0] != nil }
+  }
+
   func resolvePauseConfirmation(_ pending: PendingPauseConfirmation) -> ResolvedPauseConfirmation {
     let runningTargets: [Torrent]
     switch pending {
@@ -2604,9 +2609,12 @@ final class AppState {
       hitAndRunEvaluation(for: $0).requiresRemovalWarning
     }
     let hasCollisions = crossSeedCollisions(for: liveTargets).hasCollisions
+    let selection = PayloadCollisionDetector.selectCandidateIDsForFileInspection(
+      targets: liveTargets, allTorrents: torrents
+    )
     return PendingRemovalRequest(
       torrentIDs: liveTargets.map(\.id),
-      defaultDeleteLocalData: !requiresWarning && !hasCollisions
+      defaultDeleteLocalData: !requiresWarning && !hasCollisions && !selection.truncatedSiblings
     )
   }
 
@@ -3192,10 +3200,19 @@ final class AppState {
     forceFullSync: Bool = false,
     isManual: Bool = false
   ) async {
-    guard !Task.isCancelled else { return }
+    _ = await performRefresh(
+      forceSessionFetch: forceSessionFetch, forceFullSync: forceFullSync, isManual: isManual
+    )
+  }
+
+  /// Only a successful, unsuperseded refresh can authorize a destructive action.
+  private func performRefresh(
+    forceSessionFetch: Bool, forceFullSync: Bool, isManual: Bool
+  ) async -> Bool {
+    guard !Task.isCancelled else { return false }
     let epoch = connectionEpoch
     lastRefreshStartedEpoch = epoch
-    guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    guard await syncClientProfileIfNeeded(for: epoch) else { return false }
 
     refreshGeneration += 1
     let refreshGen = refreshGeneration
@@ -3227,7 +3244,7 @@ final class AppState {
 
     let sessionStateBefore = await client.sessionSyncState
     guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
-      return
+      return false
     }
 
     let sessionRotatedBeforeFetch =
@@ -3276,14 +3293,14 @@ final class AppState {
           if didConsumeQBitMainData && epoch == connectionEpoch {
             pendingForceFullSync = true
           }
-          return
+          return false
         }
         let sessionStateAfter = await client.sessionSyncState
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
           if didConsumeQBitMainData && epoch == connectionEpoch {
             pendingForceFullSync = true
           }
-          return
+          return false
         }
 
         let adjustedDeltaTorrents = applyingOptimisticOverlays(to: delta.torrents)
@@ -3311,14 +3328,14 @@ final class AppState {
             if didConsumeQBitMainData && epoch == connectionEpoch {
               pendingForceFullSync = true
             }
-            return
+            return false
           }
           let postResyncSessionState = await client.sessionSyncState
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
             if didConsumeQBitMainData && epoch == connectionEpoch {
               pendingForceFullSync = true
             }
-            return
+            return false
           }
 
           let resolvedFullTorrents = applyingOptimisticOverlays(to: fullTorrents)
@@ -3367,14 +3384,14 @@ final class AppState {
           if didConsumeQBitMainData && epoch == connectionEpoch {
             pendingForceFullSync = true
           }
-          return
+          return false
         }
         let sessionStateAfter = await client.sessionSyncState
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
           if didConsumeQBitMainData && epoch == connectionEpoch {
             pendingForceFullSync = true
           }
-          return
+          return false
         }
 
         if sessionStateBefore.sessionID != nil && sessionStateAfter != sessionStateBefore {
@@ -3388,14 +3405,14 @@ final class AppState {
             if didConsumeQBitMainData && epoch == connectionEpoch {
               pendingForceFullSync = true
             }
-            return
+            return false
           }
           let postResyncSessionState = await client.sessionSyncState
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
             if didConsumeQBitMainData && epoch == connectionEpoch {
               pendingForceFullSync = true
             }
-            return
+            return false
           }
           let resolvedFullTorrents = applyingOptimisticOverlays(to: reloadedTorrents)
           usedDelta = false
@@ -3494,7 +3511,7 @@ final class AppState {
       let allNotifications = lifecycleNotifications + quotaNotifications
       scheduleBackgroundRefreshProbes(now: now, epoch: epoch)
 
-      guard !Task.isCancelled, epoch == connectionEpoch else { return }
+      guard !Task.isCancelled, epoch == connectionEpoch else { return false }
 
       if torrentsChanged {
         let existingSelected = selectedTorrentIDs.filter { torrentsByID[$0] != nil }
@@ -3536,17 +3553,8 @@ final class AppState {
         if let request = trackerEditorRequest, !isTrackerEditorRequestValid(request) {
           trackerEditorRequest = nil
         }
-        if let request = pendingRemoval {
-          let remainingIDs = request.torrentIDs.filter { torrentsByID[$0] != nil }
-          if remainingIDs.isEmpty {
-            pendingRemoval = nil
-          } else if remainingIDs != request.torrentIDs {
-            pendingRemoval = PendingRemovalRequest(
-              id: request.id,
-              torrentIDs: remainingIDs,
-              defaultDeleteLocalData: request.defaultDeleteLocalData
-            )
-          }
+        if let request = pendingRemoval, !hasAllRemovalTargets(for: request) {
+          pendingRemoval = nil
         }
         if let pendingPause = pendingPauseConfirmation {
           switch pendingPause {
@@ -3596,26 +3604,27 @@ final class AppState {
         }
       }
 
-      guard epoch == connectionEpoch else { return }
+      guard epoch == connectionEpoch else { return false }
       if !allNotifications.isEmpty {
         await deliverNotifications(allNotifications)
       }
       if !pushEvents.isEmpty {
         enqueuePushEvents(pushEvents)
       }
-      guard !Task.isCancelled, epoch == connectionEpoch else { return }
+      guard !Task.isCancelled, epoch == connectionEpoch else { return false }
       await flushPendingAutoAddTorrentsIfNeeded()
+      return !Task.isCancelled && epoch == connectionEpoch && refreshGen == refreshGeneration
     } catch {
       if didConsumeQBitMainData && epoch == connectionEpoch {
         pendingForceFullSync = true
       }
       if Self.isCancellationError(error) {
-        return
+        return false
       }
       if let rpcError = error as? TransmissionRPCError, rpcError == .profileChanged {
-        return
+        return false
       }
-      guard epoch == connectionEpoch, refreshGen == refreshGeneration else { return }
+      guard epoch == connectionEpoch, refreshGen == refreshGeneration else { return false }
       pendingJumpTarget = nil
       hasCompletedFullTorrentSync = false
       deltaTicksSinceFullSync = 0
@@ -3651,13 +3660,14 @@ final class AppState {
       if selectedProfile.isLocalTransmission {
         await checkLocalDaemonStatus()
       }
-      guard epoch == connectionEpoch else { return }
+      guard epoch == connectionEpoch else { return false }
       if let disconnectPayload {
         await deliverNotifications([disconnectPayload])
       }
       if let disconnectPushEvent {
         enqueuePushEvents([disconnectPushEvent])
       }
+      return false
     }
   }
 
@@ -5963,9 +5973,28 @@ final class AppState {
     await removeTorrents([torrent], deleteLocalData: deleteLocalData)
   }
 
-  func removeTorrents(_ targets: [Torrent], deleteLocalData: Bool) async {
+  func removeTorrents(
+    _ targets: [Torrent],
+    deleteLocalData: Bool,
+    verifiedKey: RemovalSafetyKey? = nil
+  ) async {
     let epoch = connectionEpoch
     guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    // File-list probes only cover known IDs. Another client may have added a
+    // cross-seed since the last poll, so require a full inventory before deletion.
+    if let verifiedKey, deleteLocalData {
+      guard verifiedKey == removalSafetyKey(for: verifiedKey.request),
+        targets.map(\.id) == verifiedKey.request.torrentIDs,
+        await performRefresh(forceSessionFetch: false, forceFullSync: true, isManual: false),
+        verifiedKey == removalSafetyKey(for: verifiedKey.request)
+      else {
+        showNotice(
+          L10n.string("Cross-Seed Verification Incomplete — Local Deletion Disabled"),
+          style: .warning
+        )
+        return
+      }
+    }
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
     let ids = uniqueTargets.map(\.id)
@@ -7617,6 +7646,26 @@ final class AppState {
 
   // MARK: - Deletion & Hardlink Safety
 
+  func removalSafetyKey(for request: PendingRemovalRequest) -> RemovalSafetyKey {
+    let profile = selectedProfile
+    return RemovalSafetyKey(
+      request: request,
+      epoch: connectionEpoch,
+      profileID: profile.id,
+      engine: profile.engine,
+      endpoint: profile.normalizedEndpointKey,
+      isConnected: connectionState.isConnected,
+      isLocal: profile.isLocal,
+      mappings: profile.remotePathMappings,
+      payloads: torrents.map(RemovalSafetyKey.Payload.init),
+      inspectorID: selectedTorrentFilesID,
+      inspectorPaths: selectedTorrentFiles.map(\.name),
+      requiresWarning: liveTorrents(for: request).contains {
+        hitAndRunEvaluation(for: $0).requiresRemovalWarning
+      }
+    )
+  }
+
   func crossSeedCollisions(
     for targets: [Torrent],
     extraFilesByTorrentID: [TorrentID: [TorrentFile]] = [:]
@@ -7624,7 +7673,7 @@ final class AppState {
     var mergedFiles = extraFilesByTorrentID
     if let cachedID = selectedTorrentFilesID,
       !selectedTorrentFiles.isEmpty,
-      let selected = torrentsByID[cachedID],
+      let selected = torrentsByID[cachedID], selected.files.isEmpty,
       selected.stableIdentityKey == selectedTorrentFilesIdentityKey,
       mergedFiles[cachedID] == nil
     {
@@ -7643,88 +7692,51 @@ final class AppState {
       allTorrents: torrents
     )
     let candidateIDs = selection.allIDs
-    guard !candidateIDs.isEmpty else {
-      return CollisionFileFetchResult(
-        filesByTorrentID: [:],
-        status: .skippedNoCandidates,
-        requestedCandidateCount: 0,
-        truncatedSiblings: selection.truncatedSiblings
-      )
-    }
-    guard connectionState.isConnected else {
-      return CollisionFileFetchResult(
-        filesByTorrentID: [:],
-        status: .disconnected,
+    func result(
+      _ status: CollisionFileFetchResult.Status,
+      files: [TorrentID: [TorrentFile]] = [:]
+    ) -> CollisionFileFetchResult {
+      CollisionFileFetchResult(
+        filesByTorrentID: files,
+        status: status,
         requestedCandidateCount: candidateIDs.count,
         truncatedSiblings: selection.truncatedSiblings
       )
     }
-
+    guard !Task.isCancelled else { return result(.staleEpoch) }
+    guard !selection.hasUninspectablePaths else { return result(.incomplete) }
+    guard !candidateIDs.isEmpty else { return result(.skippedNoCandidates) }
+    guard connectionState.isConnected else { return result(.disconnected) }
     let epoch = connectionEpoch
-    guard await syncClientProfileIfNeeded(for: epoch), connectionState.isConnected else {
-      return CollisionFileFetchResult(
-        filesByTorrentID: [:],
-        status: .staleEpoch,
-        requestedCandidateCount: candidateIDs.count,
-        truncatedSiblings: selection.truncatedSiblings
-      )
-    }
+    guard await syncClientProfileIfNeeded(for: epoch) else { return result(.staleEpoch) }
     let chunkSize = 200
     var aggregated: [TorrentID: [TorrentFile]] = [:]
-
     do {
-      var startIndex = 0
-      while startIndex < candidateIDs.count {
-        guard !Task.isCancelled, epoch == connectionEpoch else {
-          return CollisionFileFetchResult(
-            filesByTorrentID: [:],
-            status: .staleEpoch,
-            requestedCandidateCount: candidateIDs.count,
-            truncatedSiblings: selection.truncatedSiblings
-          )
-        }
-        let endIndex = min(startIndex + chunkSize, candidateIDs.count)
-        let chunk = Array(candidateIDs[startIndex..<endIndex])
+      for start in stride(from: 0, to: candidateIDs.count, by: chunkSize) {
+        guard !Task.isCancelled, epoch == connectionEpoch else { return result(.staleEpoch) }
+        guard connectionState.isConnected else { return result(.disconnected) }
+        let chunk = Array(candidateIDs[start...].prefix(chunkSize))
         let fetched = try await client.getTorrentFileLists(ids: chunk)
-        guard !Task.isCancelled, epoch == connectionEpoch else {
-          return CollisionFileFetchResult(
-            filesByTorrentID: [:],
-            status: .staleEpoch,
-            requestedCandidateCount: candidateIDs.count,
-            truncatedSiblings: selection.truncatedSiblings
-          )
+        guard !Task.isCancelled, epoch == connectionEpoch else { return result(.staleEpoch) }
+        guard connectionState.isConnected else { return result(.disconnected) }
+        for id in chunk {
+          guard let files = fetched[id], PayloadCollisionDetector.canInspectFiles(files) else {
+            return result(.incomplete, files: aggregated)
+          }
+          aggregated[id] = files
         }
-        for (torrentID, files) in fetched {
-          aggregated[torrentID] = files
-        }
-        startIndex = endIndex
       }
-      return CollisionFileFetchResult(
-        filesByTorrentID: aggregated,
-        status: .succeeded,
-        requestedCandidateCount: candidateIDs.count,
-        truncatedSiblings: selection.truncatedSiblings
-      )
+      return result(.succeeded, files: aggregated)
     } catch {
-      if Task.isCancelled || epoch != connectionEpoch {
-        return CollisionFileFetchResult(
-          filesByTorrentID: [:],
-          status: .staleEpoch,
-          requestedCandidateCount: candidateIDs.count,
-          truncatedSiblings: selection.truncatedSiblings
-        )
+      if Task.isCancelled || epoch != connectionEpoch || Self.isCancellationOrProfileChange(error) {
+        return result(.staleEpoch)
       }
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
       Self.logger.warning(
         "Failed to fetch candidate torrent files for collision check: \(detail, privacy: .public)"
       )
-      return CollisionFileFetchResult(
-        filesByTorrentID: [:],
-        status: .failed(detail),
-        requestedCandidateCount: candidateIDs.count,
-        truncatedSiblings: selection.truncatedSiblings
-      )
+      return result(.failed(detail))
     }
   }
 
@@ -7759,7 +7771,7 @@ final class AppState {
     var mergedFiles = filesByTorrentID
     if let cachedID = selectedTorrentFilesID,
       !selectedTorrentFiles.isEmpty,
-      let selected = torrentsByID[cachedID],
+      let selected = torrentsByID[cachedID], selected.files.isEmpty,
       selected.stableIdentityKey == selectedTorrentFilesIdentityKey,
       mergedFiles[cachedID] == nil
     {
