@@ -7,13 +7,18 @@ import Testing
 
 private final class Issue104MockTransport: RPCTransport, @unchecked Sendable {
   private let lock = NSLock()
-  private var torrentsJSON: String
+  private var torrentsJSON: String?
   private var filesByID: [Int: [[String: Any]]]
   private var nextError: Error?
   private var removalFlags: [Bool] = []
 
   var removals: [Bool] {
     lock.withLock { removalFlags }
+  }
+
+  func setInventory(_ torrents: [Torrent]?) throws {
+    let json = try torrents.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+    lock.withLock { torrentsJSON = json }
   }
 
   func setFileName(_ name: String, for id: Int) {
@@ -120,7 +125,9 @@ private final class Issue104MockTransport: RPCTransport, @unchecked Sendable {
     }
 
     if method == "torrent-get" {
-      let rawTorrents = lock.withLock { torrentsJSON }
+      guard let rawTorrents = lock.withLock({ torrentsJSON }) else {
+        throw URLError(.cannotConnectToHost)
+      }
       let data = Data(rawTorrents.utf8)
       let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []
       let body: [String: Any] = [
@@ -777,6 +784,79 @@ struct Issue104DeletionSafetyTests {
     let key = state.removalSafetyKey(for: request)
     let unrelated = try #require(await state.checkRemovalSafety(for: key))
     #expect(unrelated.permitsDeletion(for: key))
+  }
+
+  @Test("Local deletion checks the daemon inventory even between polls")
+  @MainActor
+  func removalRechecksDaemonInventory() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "removal-inventory")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    func torrent(_ id: Int) -> Torrent {
+      makeIssue104Torrent(
+        id: TorrentID("h\(id)"), transmissionID: id, name: "Release-\(id)",
+        downloadDir: "/data", hashString: "h\(id)"
+      )
+    }
+    let target = torrent(1)
+    let transport = Issue104MockTransport(torrentsJSON: "[]")
+    try transport.setInventory([target])
+    transport.setFileName("shared.mkv", for: 1)
+    transport.setFileName("shared.mkv", for: 2)
+    let state = AppState(transport: transport, userDefaults: defaults, autoStartPolling: false)
+    await state.refresh(forceSessionFetch: true)
+    let request = PendingRemovalRequest(torrentIDs: [target.id], defaultDeleteLocalData: true)
+    let key = state.removalSafetyKey(for: request)
+    let initial = try #require(await state.checkRemovalSafety(for: key))
+    try #require(initial.permitsDeletion(for: key))
+
+    // Another client adds a cross-seed without a poll updating the sheet.
+    try transport.setInventory([target, torrent(2)])
+    let repeated = try #require(await state.checkRemovalSafety(for: key))
+    try #require(repeated.confirms(initial))
+    await state.removeTorrents([target], deleteLocalData: true, verifiedKey: key)
+    #expect(transport.removals.isEmpty)
+    #expect(state.torrent(withID: torrent(2).id) != nil)
+
+    try transport.setInventory([target])
+    await state.refresh(forceFullSync: true)
+    try #require(state.removalSafetyKey(for: request) == key)
+    try transport.setInventory(nil)
+    await state.removeTorrents([target], deleteLocalData: true, verifiedKey: key)
+    #expect(transport.removals.isEmpty)
+
+    try transport.setInventory([target])
+    await state.refresh(forceFullSync: true)
+    await state.removeTorrents([target], deleteLocalData: true, verifiedKey: key)
+    #expect(transport.removals == [true])
+  }
+
+  @Test(
+    "An unknown sibling directory prevents local deletion",
+    arguments: ["", "  ", "../data", "/bad\0dir"])
+  @MainActor
+  func unresolvableSiblingDirectory(directory: String) async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "unknown-directory")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let state = AppState(userDefaults: defaults, autoStartPolling: false)
+    state.connectionState = .connected
+    state.hitAndRunPolicy = HitAndRunPolicy(isEnabled: false)
+    let files = [TorrentFile(name: "shared.mkv", length: 10, bytesCompleted: 10)]
+    let target = makeIssue104Torrent(
+      id: TorrentID("a"), name: "Target", downloadDir: "/data", hashString: "a", files: files
+    )
+    let request = PendingRemovalRequest(torrentIDs: [target.id], defaultDeleteLocalData: true)
+    for siblingFiles in [[], files] {
+      let sibling = makeIssue104Torrent(
+        id: TorrentID("b"), name: "Sibling", downloadDir: directory, hashString: "b",
+        files: siblingFiles
+      )
+      state.torrents = [target, sibling]
+      let key = state.removalSafetyKey(for: request)
+      let probe = try #require(await state.checkRemovalSafety(for: key))
+      #expect(probe.result.status == .incomplete)
+      #expect(!probe.shouldPreselectDeletion(for: key, hasCollisions: false))
+      #expect(!probe.permitsDeletion(for: key))
+    }
   }
 
   @Test("Removal sheet invalidates clearance on new siblings, renames and target changes")

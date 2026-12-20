@@ -3198,10 +3198,19 @@ final class AppState {
     forceFullSync: Bool = false,
     isManual: Bool = false
   ) async {
-    guard !Task.isCancelled else { return }
+    _ = await performRefresh(
+      forceSessionFetch: forceSessionFetch, forceFullSync: forceFullSync, isManual: isManual
+    )
+  }
+
+  /// Only a successful, unsuperseded refresh can authorize a destructive action.
+  private func performRefresh(
+    forceSessionFetch: Bool, forceFullSync: Bool, isManual: Bool
+  ) async -> Bool {
+    guard !Task.isCancelled else { return false }
     let epoch = connectionEpoch
     lastRefreshStartedEpoch = epoch
-    guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    guard await syncClientProfileIfNeeded(for: epoch) else { return false }
 
     refreshGeneration += 1
     let refreshGen = refreshGeneration
@@ -3233,7 +3242,7 @@ final class AppState {
 
     let sessionStateBefore = await client.sessionSyncState
     guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
-      return
+      return false
     }
 
     let sessionRotatedBeforeFetch =
@@ -3282,14 +3291,14 @@ final class AppState {
           if didConsumeQBitMainData && epoch == connectionEpoch {
             pendingForceFullSync = true
           }
-          return
+          return false
         }
         let sessionStateAfter = await client.sessionSyncState
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
           if didConsumeQBitMainData && epoch == connectionEpoch {
             pendingForceFullSync = true
           }
-          return
+          return false
         }
 
         let adjustedDeltaTorrents = applyingOptimisticOverlays(to: delta.torrents)
@@ -3317,14 +3326,14 @@ final class AppState {
             if didConsumeQBitMainData && epoch == connectionEpoch {
               pendingForceFullSync = true
             }
-            return
+            return false
           }
           let postResyncSessionState = await client.sessionSyncState
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
             if didConsumeQBitMainData && epoch == connectionEpoch {
               pendingForceFullSync = true
             }
-            return
+            return false
           }
 
           let resolvedFullTorrents = applyingOptimisticOverlays(to: fullTorrents)
@@ -3373,14 +3382,14 @@ final class AppState {
           if didConsumeQBitMainData && epoch == connectionEpoch {
             pendingForceFullSync = true
           }
-          return
+          return false
         }
         let sessionStateAfter = await client.sessionSyncState
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
           if didConsumeQBitMainData && epoch == connectionEpoch {
             pendingForceFullSync = true
           }
-          return
+          return false
         }
 
         if sessionStateBefore.sessionID != nil && sessionStateAfter != sessionStateBefore {
@@ -3394,14 +3403,14 @@ final class AppState {
             if didConsumeQBitMainData && epoch == connectionEpoch {
               pendingForceFullSync = true
             }
-            return
+            return false
           }
           let postResyncSessionState = await client.sessionSyncState
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
             if didConsumeQBitMainData && epoch == connectionEpoch {
               pendingForceFullSync = true
             }
-            return
+            return false
           }
           let resolvedFullTorrents = applyingOptimisticOverlays(to: reloadedTorrents)
           usedDelta = false
@@ -3500,7 +3509,7 @@ final class AppState {
       let allNotifications = lifecycleNotifications + quotaNotifications
       scheduleBackgroundRefreshProbes(now: now, epoch: epoch)
 
-      guard !Task.isCancelled, epoch == connectionEpoch else { return }
+      guard !Task.isCancelled, epoch == connectionEpoch else { return false }
 
       if torrentsChanged {
         let existingSelected = selectedTorrentIDs.filter { torrentsByID[$0] != nil }
@@ -3593,26 +3602,27 @@ final class AppState {
         }
       }
 
-      guard epoch == connectionEpoch else { return }
+      guard epoch == connectionEpoch else { return false }
       if !allNotifications.isEmpty {
         await deliverNotifications(allNotifications)
       }
       if !pushEvents.isEmpty {
         enqueuePushEvents(pushEvents)
       }
-      guard !Task.isCancelled, epoch == connectionEpoch else { return }
+      guard !Task.isCancelled, epoch == connectionEpoch else { return false }
       await flushPendingAutoAddTorrentsIfNeeded()
+      return !Task.isCancelled && epoch == connectionEpoch && refreshGen == refreshGeneration
     } catch {
       if didConsumeQBitMainData && epoch == connectionEpoch {
         pendingForceFullSync = true
       }
       if Self.isCancellationError(error) {
-        return
+        return false
       }
       if let rpcError = error as? TransmissionRPCError, rpcError == .profileChanged {
-        return
+        return false
       }
-      guard epoch == connectionEpoch, refreshGen == refreshGeneration else { return }
+      guard epoch == connectionEpoch, refreshGen == refreshGeneration else { return false }
       pendingJumpTarget = nil
       hasCompletedFullTorrentSync = false
       deltaTicksSinceFullSync = 0
@@ -3648,13 +3658,14 @@ final class AppState {
       if selectedProfile.isLocalTransmission {
         await checkLocalDaemonStatus()
       }
-      guard epoch == connectionEpoch else { return }
+      guard epoch == connectionEpoch else { return false }
       if let disconnectPayload {
         await deliverNotifications([disconnectPayload])
       }
       if let disconnectPushEvent {
         enqueuePushEvents([disconnectPushEvent])
       }
+      return false
     }
   }
 
@@ -5967,11 +5978,13 @@ final class AppState {
   ) async {
     let epoch = connectionEpoch
     guard await syncClientProfileIfNeeded(for: epoch) else { return }
-    // The sheet's callback enters a new task. Recheck after client synchronization
-    // so a changed target or sibling cannot slip in between the click and the RPC.
+    // File-list probes only cover known IDs. Another client may have added a
+    // cross-seed since the last poll, so require a full inventory before deletion.
     if let verifiedKey, deleteLocalData {
       guard verifiedKey == removalSafetyKey(for: verifiedKey.request),
-        targets.map(\.id) == verifiedKey.request.torrentIDs
+        targets.map(\.id) == verifiedKey.request.torrentIDs,
+        await performRefresh(forceSessionFetch: false, forceFullSync: true, isManual: false),
+        verifiedKey == removalSafetyKey(for: verifiedKey.request)
       else {
         showNotice(
           L10n.string("Cross-Seed Verification Incomplete — Local Deletion Disabled"),

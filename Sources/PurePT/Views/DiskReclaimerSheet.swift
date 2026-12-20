@@ -181,7 +181,7 @@ struct DiskReclaimerSheet: View {
           Task {
             await appState.removeTorrents(
               liveTargets, deleteLocalData: deleteFiles, verifiedKey: key)
-            selectedCandidateIDs.subtract(targetIDs)
+            selectedCandidateIDs.subtract(targetIDs.filter { appState.torrent(withID: $0) == nil })
             freeSpaceProbeNonce += 1
             isRemoving = false
           }

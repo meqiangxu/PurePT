@@ -480,6 +480,7 @@ public enum PayloadCollisionDetector: Sendable {
       TargetIdentity(id: candidate.id, transmissionID: candidate.transmissionID)
     ) {
       guard let candidateComponents = normalizedPathComponents(candidate.downloadDir) else {
+        hasUninspectablePaths = true
         continue
       }
       if !candidate.files.isEmpty {
