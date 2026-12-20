@@ -72,6 +72,75 @@ public struct WidgetStatusSnapshot: Codable, Equatable, Sendable {
   public static let currentSchemaVersion = 1
   /// Stable WidgetKit kind identifier shared between `PurePT` and `PurePTWidget`.
   public static let widgetKind = "com.purept.app.status-widget"
+  /// Default maximum snapshot age in seconds (`5` minutes) before expiring to stale.
+  public static let defaultStaleAfterSeconds: TimeInterval = 300
+  /// Minimum permitted stale threshold in seconds (`1` minute).
+  public static let minimumStaleAfterSeconds: TimeInterval = 60
+  /// Maximum permitted stale threshold in seconds (`24` hours).
+  public static let maximumStaleAfterSeconds: TimeInterval = 86_400
+  /// Maximum tolerated future clock skew in seconds (`1` minute) before failing closed to stale.
+  public static let maximumFutureSkewSeconds: TimeInterval = 60
+
+  /// Freshness classification of a persisted snapshot evaluated at a reference timestamp.
+  public enum Freshness: Equatable, Sendable {
+    /// Snapshot timestamp is within the valid freshness window.
+    case fresh
+    /// Snapshot timestamp is missing, invalid, future-skewed, or past the expiration threshold.
+    case stale
+  }
+
+  /// Clamps `interval` to `60s...86400s`, falling back to `defaultStaleAfterSeconds`.
+  public static func sanitizedStaleAfterInterval(_ interval: TimeInterval) -> TimeInterval {
+    guard interval.isFinite else {
+      return defaultStaleAfterSeconds
+    }
+    return min(max(interval, minimumStaleAfterSeconds), maximumStaleAfterSeconds)
+  }
+
+  /// Evaluates whether this snapshot is fresh or stale relative to `referenceDate`.
+  public func freshness(
+    at referenceDate: Date,
+    staleAfter: TimeInterval = WidgetStatusSnapshot.defaultStaleAfterSeconds,
+    maxFutureSkew: TimeInterval = WidgetStatusSnapshot.maximumFutureSkewSeconds
+  ) -> Freshness {
+    let updatedTimestamp = updatedAt.timeIntervalSince1970
+    let referenceTimestamp = referenceDate.timeIntervalSince1970
+    guard updatedTimestamp.isFinite, updatedTimestamp > 0, referenceTimestamp.isFinite else {
+      return .stale
+    }
+    let sanitizedStaleAfter = Self.sanitizedStaleAfterInterval(staleAfter)
+    let sanitizedSkew =
+      maxFutureSkew.isFinite ? max(0, maxFutureSkew) : Self.maximumFutureSkewSeconds
+    let age = referenceTimestamp - updatedTimestamp
+    guard age.isFinite, age >= -sanitizedSkew, age < sanitizedStaleAfter else {
+      return .stale
+    }
+    return .fresh
+  }
+
+  /// Returns the date when this snapshot expires to stale relative to `referenceDate`, or `nil`
+  /// if it is already stale.
+  public func staleExpirationDate(
+    relativeTo referenceDate: Date,
+    staleAfter: TimeInterval = WidgetStatusSnapshot.defaultStaleAfterSeconds,
+    maxFutureSkew: TimeInterval = WidgetStatusSnapshot.maximumFutureSkewSeconds
+  ) -> Date? {
+    let sanitizedStaleAfter = Self.sanitizedStaleAfterInterval(staleAfter)
+    guard
+      freshness(
+        at: referenceDate,
+        staleAfter: sanitizedStaleAfter,
+        maxFutureSkew: maxFutureSkew
+      ) == .fresh
+    else {
+      return nil
+    }
+    let expiration = updatedAt.addingTimeInterval(sanitizedStaleAfter)
+    guard expiration.timeIntervalSince1970.isFinite, expiration > referenceDate else {
+      return nil
+    }
+    return expiration
+  }
 
   /// Snapshot schema version.
   public let schemaVersion: Int
@@ -229,7 +298,7 @@ public struct WidgetStatusSnapshot: Codable, Equatable, Sendable {
     )
   }
 
-  /// Placeholder snapshot used by WidgetKit before live data arrives.
+  /// Sample snapshot reserved strictly for WidgetKit gallery previews and placeholder skeletons.
   public static let placeholder = WidgetStatusSnapshot(
     schemaVersion: WidgetStatusSnapshot.currentSchemaVersion,
     updatedAt: Date(timeIntervalSince1970: 0),

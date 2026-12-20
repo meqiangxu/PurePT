@@ -1226,6 +1226,7 @@ final class AppState {
   @ObservationIgnored var widgetSnapshotWriteTaskToken: UUID?
   @ObservationIgnored var pendingWidgetSnapshotJob: PendingWidgetSnapshotJob?
   @ObservationIgnored var lastWidgetSnapshotPublishedAt: Date?
+  @ObservationIgnored var lastWidgetSnapshotFailureAt: Date?
   @ObservationIgnored var lastWidgetCenterReloadAt: Date?
   @ObservationIgnored var lastWidgetSnapshotSignature: WidgetSnapshotSignature?
   @ObservationIgnored private var transferHistoryLoadTask: Task<Void, Never>?
@@ -3474,11 +3475,13 @@ final class AppState {
         }
         connectionState = .connected
       }
+      let now = nowProvider()
       if torrentsChanged || statsChanged || configChanged || wasDisconnected {
         syncDockTile()
         publishWidgetSnapshotIfNeeded(forceImmediate: wasDisconnected)
+      } else if shouldPublishWidgetHeartbeat(at: now) {
+        publishWidgetSnapshotIfNeeded(forceImmediate: false)
       }
-      let now = nowProvider()
       lastSuccessfulSyncAt = now
       lastPollCompletedAt = now
       if torrentsChanged

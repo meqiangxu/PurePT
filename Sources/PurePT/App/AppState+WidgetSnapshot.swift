@@ -1,9 +1,25 @@
 import Foundation
+import OSLog
 import PurePTCore
 
 extension AppState {
+  nonisolated static let widgetSnapshotLogger = Logger(
+    subsystem: "com.purept.app",
+    category: "WidgetSnapshot"
+  )
   static let widgetSnapshotDiskWriteInterval: TimeInterval = 5.0
   static let widgetCenterReloadInterval: TimeInterval = 60.0
+  static let widgetSnapshotHeartbeatInterval: TimeInterval = 60.0
+  static let widgetSnapshotFailureRetryInterval: TimeInterval = 15.0
+
+  func shouldPublishWidgetHeartbeat(at now: Date) -> Bool {
+    guard widgetSnapshotStore != nil else { return false }
+    if let lastFailure = lastWidgetSnapshotFailureAt {
+      return abs(now.timeIntervalSince(lastFailure)) >= Self.widgetSnapshotFailureRetryInterval
+    }
+    guard let lastPublished = lastWidgetSnapshotPublishedAt else { return true }
+    return abs(now.timeIntervalSince(lastPublished)) >= Self.widgetSnapshotHeartbeatInterval
+  }
 
   struct WidgetSnapshotSignature: Equatable {
     let serverID: UUID
@@ -57,6 +73,12 @@ extension AppState {
       protectedCount: protectedTorrentCount
     )
     let signatureChanged = signature != lastWidgetSnapshotSignature
+    if !forceImmediate,
+      let lastFailure = lastWidgetSnapshotFailureAt,
+      abs(now.timeIntervalSince(lastFailure)) < Self.widgetSnapshotFailureRetryInterval
+    {
+      return
+    }
     let isStructuralChange = forceImmediate || signatureChanged
     if !isStructuralChange,
       let lastPublished = lastWidgetSnapshotPublishedAt,
@@ -117,8 +139,8 @@ extension AppState {
         let nextJob = self.pendingWidgetSnapshotJob
       {
         self.pendingWidgetSnapshotJob = nil
-        let detached = Task.detached(priority: .utility) {
-          guard !Task.isCancelled else { return }
+        let detached = Task.detached(priority: .utility) { () -> Bool in
+          guard !Task.isCancelled else { return true }
           let snapshot = WidgetStatusSnapshot.build(
             profile: nextJob.profile,
             sessionStats: nextJob.sessionStats,
@@ -130,20 +152,36 @@ extension AppState {
             connectionError: nextJob.connectionError,
             now: nextJob.now
           )
-          guard !Task.isCancelled else { return }
+          guard !Task.isCancelled else { return true }
           do {
             try store.save(snapshot)
             if !Task.isCancelled, nextJob.shouldReloadWidget {
               reloader.reloadStatusWidget()
             }
+            return true
           } catch {
-            // Best-effort snapshot publish; never interrupt interactive polling.
+            let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+            Self.widgetSnapshotLogger.error(
+              "Failed to persist widget snapshot: \(redacted, privacy: .public)"
+            )
+            return false
           }
         }
-        await withTaskCancellationHandler {
+        let succeeded = await withTaskCancellationHandler {
           await detached.value
         } onCancel: {
           detached.cancel()
+        }
+        if !Task.isCancelled,
+          self.widgetSnapshotWriteTaskToken == taskToken,
+          self.pendingWidgetSnapshotJob == nil
+        {
+          if succeeded {
+            self.lastWidgetSnapshotFailureAt = nil
+          } else {
+            self.lastWidgetSnapshotSignature = nil
+            self.lastWidgetSnapshotFailureAt = nextJob.now
+          }
         }
       }
     }

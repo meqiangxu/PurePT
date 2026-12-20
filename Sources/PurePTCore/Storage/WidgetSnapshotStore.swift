@@ -178,14 +178,41 @@ public struct WidgetSnapshotStore: Sendable {
     didRename = true
   }
 
+  private struct SnapshotSchemaHeader: Decodable {
+    let schemaVersion: Int
+  }
+
+  private static func isFileNotFoundError(_ error: Error) -> Bool {
+    let nsError = error as NSError
+    if nsError.domain == NSCocoaErrorDomain {
+      return nsError.code == NSFileReadNoSuchFileError || nsError.code == NSFileNoSuchFileError
+    }
+    if nsError.domain == NSPOSIXErrorDomain {
+      return nsError.code == Int(ENOENT)
+    }
+    return false
+  }
+
   /// Loads and validates `WidgetStatusSnapshot`, returning `nil` when no file exists.
   public func loadStrict() throws -> WidgetStatusSnapshot? {
-    guard FileManager.default.fileExists(atPath: fileURL.path) else {
-      return nil
+    let data: Data
+    do {
+      data = try Data(contentsOf: fileURL)
+    } catch {
+      if Self.isFileNotFoundError(error) {
+        return nil
+      }
+      throw error
     }
-    let data = try Data(contentsOf: fileURL)
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
+    // Check schema version before decoding v1 fields so incompatible future schemas report
+    // unsupportedVersion instead of corrupt.
+    if let header = try? decoder.decode(SnapshotSchemaHeader.self, from: data),
+      header.schemaVersion != WidgetStatusSnapshot.currentSchemaVersion
+    {
+      throw WidgetSnapshotStoreError.unsupportedSchemaVersion(header.schemaVersion)
+    }
     let snapshot = try decoder.decode(WidgetStatusSnapshot.self, from: data)
     guard snapshot.schemaVersion == WidgetStatusSnapshot.currentSchemaVersion else {
       throw WidgetSnapshotStoreError.unsupportedSchemaVersion(snapshot.schemaVersion)
