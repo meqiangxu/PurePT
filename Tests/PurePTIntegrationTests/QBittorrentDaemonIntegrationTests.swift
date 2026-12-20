@@ -164,4 +164,183 @@ struct QBittorrentDaemonIntegrationTests {
     #expect(await transport.loginCount == 1)
     await monitor.stopAll()
   }
+
+  @Test("Tracker edits and mixed-action share limits succeed against live qBittorrent daemon")
+  func trackerEditAndMixedActionShareLimitsSmokeTest() async throws {
+    let harness = try await QBittorrentDaemonHarness.start()
+    defer { harness.stop() }
+
+    let backend = QBittorrentBackend(profile: harness.profile)
+    let sessionConfig = try await backend.getSession()
+    #expect(!sessionConfig.version.isEmpty)
+
+    let fixture1 = TorrentFixtureBuilder.makePrivateMultiFileFixture(
+      name: "PurePT.QBitSmoke.One",
+      passkey: "qbtkeyone111111111111"
+    )
+    let fixture2 = TorrentFixtureBuilder.makePrivateMultiFileFixture(
+      name: "PurePT.QBitSmoke.Two",
+      passkey: "qbtkeytwo222222222222"
+    )
+    let added1 = try await backend.addTorrent(
+      metainfoBase64: fixture1.metainfoBase64,
+      downloadDir: harness.downloadDir.path,
+      paused: true,
+      labels: []
+    )
+    let added2 = try await backend.addTorrent(
+      metainfoBase64: fixture2.metainfoBase64,
+      downloadDir: harness.downloadDir.path,
+      paused: true,
+      labels: []
+    )
+
+    // Wait for both torrents to be registered in qBittorrent.
+    var synced: [Torrent] = []
+    let deadline = Date().addingTimeInterval(10)
+    while Date() < deadline {
+      let delta = try await backend.getTorrentDelta(target: .all)
+      synced = delta.torrents
+      if synced.contains(where: { $0.id == added1.id })
+        && synced.contains(where: { $0.id == added2.id })
+      {
+        break
+      }
+      try await Task.sleep(nanoseconds: 150_000_000)
+    }
+    #expect(synced.contains(where: { $0.id == added1.id }))
+    #expect(synced.contains(where: { $0.id == added2.id }))
+
+    // 1. Replace tracker URL on torrent 1 and verify it took effect.
+    let replacementURL = "https://tracker-updated.example.invalid/announce.php?passkey=updatedkey99"
+    try await backend.setTorrentTrackers(
+      ids: [added1.id],
+      update: TorrentTrackerUpdate(
+        trackerReplace: [
+          TorrentTrackerReplacement(
+            id: 0,
+            announce: replacementURL,
+            expectedAnnounce: fixture1.announceURL
+          )
+        ]
+      )
+    )
+    let updatedTorrents = try await backend.getTorrents(
+      ids: [added1.id],
+      includeFiles: false,
+      includeFileStats: nil,
+      includePeers: false,
+      includePieces: false
+    )
+    let updatedTrackerURLs = updatedTorrents.first?.trackerStats.map(\.announce) ?? []
+    #expect(updatedTrackerURLs.contains(replacementURL))
+    #expect(!updatedTrackerURLs.contains(fixture1.announceURL))
+
+    // 2. Inspect raw torrents/info to see whether this daemon supports share_limit_action (5.2+).
+    let rawSession = makeEphemeralSession()
+    defer { rawSession.invalidateAndCancel() }
+    let activeCookie = try #require(await backend.activeSessionCookie)
+    let origin = "http://127.0.0.1:\(harness.webUIPort)"
+
+    func fetchRawInfo() async throws -> [String: [String: Any]] {
+      let hashesQuery = "\(added1.id.rawValue)|\(added2.id.rawValue)"
+      let infoURL = try #require(
+        URL(
+          string:
+            "http://127.0.0.1:\(harness.webUIPort)/api/v2/torrents/info?hashes=\(hashesQuery)"
+        )
+      )
+      var req = URLRequest(url: infoURL)
+      req.httpShouldHandleCookies = false
+      req.setValue(origin, forHTTPHeaderField: "Origin")
+      req.setValue(origin, forHTTPHeaderField: "Referer")
+      req.setValue(activeCookie.headerValue, forHTTPHeaderField: "Cookie")
+      let (data, resp) = try await rawSession.data(for: req)
+      let http = try #require(resp as? HTTPURLResponse)
+      #expect((200...299).contains(http.statusCode))
+      let rawArray = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+      var byHash: [String: [String: Any]] = [:]
+      for entry in rawArray {
+        if let hash = entry["hash"] as? String {
+          byHash[TorrentID.normalize(hash)] = entry
+        }
+      }
+      return byHash
+    }
+
+    let webAPIVersionURL = try #require(
+      URL(string: "http://127.0.0.1:\(harness.webUIPort)/api/v2/app/webapiVersion")
+    )
+    var webAPIReq = URLRequest(url: webAPIVersionURL)
+    webAPIReq.httpShouldHandleCookies = false
+    webAPIReq.setValue(origin, forHTTPHeaderField: "Origin")
+    webAPIReq.setValue(origin, forHTTPHeaderField: "Referer")
+    webAPIReq.setValue(activeCookie.headerValue, forHTTPHeaderField: "Cookie")
+    let (webAPIData, webAPIResp) = try await rawSession.data(for: webAPIReq)
+    let webAPIHTTP = try #require(webAPIResp as? HTTPURLResponse)
+    #expect((200...299).contains(webAPIHTTP.statusCode))
+    let rawWebAPIVersion = String(data: webAPIData, encoding: .utf8) ?? ""
+    let parsedWebAPIVersion = QBittorrentWebAPIVersion(parsing: rawWebAPIVersion)
+
+    let initialInfo = try await fetchRawInfo()
+    let supportsShareLimitAction = initialInfo[added1.id.rawValue]?["share_limit_action"] is String
+    if parsedWebAPIVersion?.requiresShareLimitAction == true
+      || sessionConfig.version.contains("5.2")
+    {
+      #expect(supportsShareLimitAction)
+    }
+
+    if supportsShareLimitAction {
+      func seedAction(_ action: String, for hash: String) async throws {
+        let limitURL = try #require(
+          URL(string: "http://127.0.0.1:\(harness.webUIPort)/api/v2/torrents/setShareLimits")
+        )
+        var req = URLRequest(url: limitURL)
+        req.httpMethod = "POST"
+        req.httpShouldHandleCookies = false
+        req.setValue(origin, forHTTPHeaderField: "Origin")
+        req.setValue(origin, forHTTPHeaderField: "Referer")
+        req.setValue(activeCookie.headerValue, forHTTPHeaderField: "Cookie")
+        req.setValue(
+          "application/x-www-form-urlencoded; charset=utf-8",
+          forHTTPHeaderField: "Content-Type"
+        )
+        let body =
+          "hashes=\(hash)&ratioLimit=1.5&seedingTimeLimit=-2&inactiveSeedingTimeLimit=-2"
+          + "&shareLimitAction=\(action)"
+        req.httpBody = Data(body.utf8)
+        let (_, resp) = try await rawSession.data(for: req)
+        let http = try #require(resp as? HTTPURLResponse)
+        #expect((200...299).contains(http.statusCode))
+      }
+
+      try await seedAction("Stop", for: added1.id.rawValue)
+      try await seedAction("Remove", for: added2.id.rawValue)
+      // Sync delta so backend cache picks up the distinct per-torrent actions.
+      _ = try await backend.getTorrentDelta(target: .all)
+    }
+
+    // 3. Batch-update share limits across both torrents and verify limits + preserved actions.
+    try await backend.setTorrentSeedingLimits(
+      ids: [added1.id, added2.id],
+      update: TorrentSeedingLimitsUpdate(
+        seedRatioMode: .single,
+        seedRatioLimit: 2.5,
+        seedIdleMode: .single,
+        seedIdleLimit: 90
+      )
+    )
+
+    let afterInfo = try await fetchRawInfo()
+    let info1 = try #require(afterInfo[added1.id.rawValue])
+    let info2 = try #require(afterInfo[added2.id.rawValue])
+    #expect((info1["ratio_limit"] as? Double) == 2.5)
+    #expect((info2["ratio_limit"] as? Double) == 2.5)
+    #expect((info1["inactive_seeding_time_limit"] as? Int) == 90)
+    #expect((info2["inactive_seeding_time_limit"] as? Int) == 90)
+    if supportsShareLimitAction {
+      #expect((info1["share_limit_action"] as? String) == "Stop")
+      #expect((info2["share_limit_action"] as? String) == "Remove")
+    }
+  }
 }
