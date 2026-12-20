@@ -27,10 +27,11 @@ transmission-daemon is installed, also runs PurePTIntegrationTests
 (skips gracefully if absent).
 
 Options:
-  --require-integration   Fail if transmission-daemon is missing; run all tests
-  --unit-only             Run only unit tests (PurePTCoreTests, PurePTTests)
-  --integration-only      Require daemon; run only integration tests
-  -h, --help              Show this help message
+  --require-integration              Fail if transmission-daemon is missing
+  --require-qbittorrent-integration  Fail if qBittorrent daemon is missing
+  --unit-only                        Run only unit tests
+  --integration-only                 Require daemon; run only integration tests
+  -h, --help                         Show this help message
 EOF
 }
 
@@ -83,7 +84,8 @@ cleanup_integration_daemons() {
         if [[ "${pid}" =~ ^[0-9]+$ ]] && kill -0 "${pid}" 2>/dev/null; then
           local comm=""
           comm="$(ps -p "${pid}" -o comm= 2>/dev/null || true)"
-          if [[ "${comm}" == *transmission-daemon* ]]; then
+          if [[ "${comm}" == *transmission-daemon* ]] \
+            || [[ "${comm}" == *qbittorrent* ]]; then
             kill -TERM "${pid}" 2>/dev/null || true
             sleep 0.2
             if kill -0 "${pid}" 2>/dev/null; then
@@ -181,6 +183,44 @@ require_transmission_daemon() {
     return 1
   fi
   echo "==> Using transmission-daemon: ${daemon_bin}"
+}
+
+find_qbittorrent_daemon() {
+  if [[ -n "${PUREPT_QBITTORRENT_DAEMON:-}" ]] \
+    && [[ -x "${PUREPT_QBITTORRENT_DAEMON}" ]]; then
+    echo "${PUREPT_QBITTORRENT_DAEMON}"
+    return 0
+  fi
+
+  local resolved
+  if resolved="$(command -v qbittorrent-nox 2>/dev/null)" \
+    && [[ -x "${resolved}" ]]; then
+    echo "${resolved}"
+    return 0
+  fi
+
+  local candidate
+  for candidate in \
+    "/opt/homebrew/bin/qbittorrent-nox" \
+    "/usr/local/bin/qbittorrent-nox" \
+    "/opt/local/bin/qbittorrent-nox"; do
+    if [[ -x "${candidate}" ]]; then
+      echo "${candidate}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+require_qbittorrent_daemon() {
+  local daemon_bin
+  if ! daemon_bin="$(find_qbittorrent_daemon)"; then
+    err "qBittorrent daemon not found."
+    err "Set PUREPT_QBITTORRENT_DAEMON=/path/to/qbittorrent or install"
+    err "qbittorrent-nox."
+    return 1
+  fi
+  echo "==> Using qBittorrent daemon: ${daemon_bin}"
 }
 
 resolve_sparkle_framework_dir() {
@@ -501,11 +541,16 @@ main() {
 
   local mode="all"
   local require_integration=0
+  local require_qbit_integration=0
 
   while [[ "$#" -gt 0 ]]; do
     case "$1" in
       --require-integration)
         require_integration=1
+        shift
+        ;;
+      --require-qbittorrent-integration)
+        require_qbit_integration=1
         shift
         ;;
       --unit-only)
@@ -537,17 +582,26 @@ main() {
   done
 
   if [[ "${mode}" == "unit-only" ]]; then
-    if [[ "${require_integration}" -eq 1 ]]; then
-      err "--unit-only cannot be combined with --require-integration."
+    if [[ "${require_integration}" -eq 1 ]] \
+      || [[ "${require_qbit_integration}" -eq 1 ]]; then
+      err "--unit-only cannot be combined with --require-*integration."
       exit 2
     fi
     export PUREPT_SKIP_INTEGRATION=1
     unset PUREPT_REQUIRE_INTEGRATION || true
-  elif [[ "${mode}" == "integration-only" ]] \
-    || [[ "${require_integration}" -eq 1 ]]; then
-    require_transmission_daemon
-    export PUREPT_REQUIRE_INTEGRATION=1
-    unset PUREPT_SKIP_INTEGRATION || true
+    unset PUREPT_REQUIRE_QBITTORRENT_INTEGRATION || true
+  else
+    if [[ "${mode}" == "integration-only" ]] \
+      || [[ "${require_integration}" -eq 1 ]]; then
+      require_transmission_daemon
+      export PUREPT_REQUIRE_INTEGRATION=1
+      unset PUREPT_SKIP_INTEGRATION || true
+    fi
+    if [[ "${require_qbit_integration}" -eq 1 ]]; then
+      require_qbittorrent_daemon
+      export PUREPT_REQUIRE_QBITTORRENT_INTEGRATION=1
+      unset PUREPT_SKIP_INTEGRATION || true
+    fi
   fi
 
   local -a swift_test_args=()

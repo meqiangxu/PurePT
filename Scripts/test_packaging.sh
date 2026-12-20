@@ -564,6 +564,10 @@ test_workflow_yaml_and_hygiene() {
     "release.yml calls package_extension.sh"
   assert_contains "${release_yml}" "purept-companion-chrome-mv3.zip" \
     "release.yml packages purept-companion-chrome-mv3.zip"
+  assert_contains "${release_yml}" "PUREPT_QBITTORRENT_DAEMON" \
+    "release.yml configures qBittorrent 5.2 daemon for validation"
+  assert_contains "${release_yml}" "--require-qbittorrent-integration" \
+    "release.yml enforces --require-qbittorrent-integration"
 
   local help_out="${TEST_TMP_DIR}/bundle-help.txt"
   "${BUNDLE_SCRIPT}" --help >"${help_out}"

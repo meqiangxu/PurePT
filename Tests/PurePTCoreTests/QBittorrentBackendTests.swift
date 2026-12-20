@@ -124,6 +124,7 @@ private func makeQBitProfile(
   host: String = "127.0.0.1",
   port: Int = 8080,
   rpcPath: String = "/api/v2",
+  useHTTPS: Bool = false,
   username: String = "admin",
   password: String = "secret"
 ) -> ServerProfile {
@@ -133,7 +134,7 @@ private func makeQBitProfile(
     host: host,
     port: port,
     rpcPath: rpcPath,
-    useHTTPS: false,
+    useHTTPS: useHTTPS,
     username: username,
     password: password,
     engine: .qbittorrent
@@ -2284,6 +2285,605 @@ struct QBittorrentBackendTests {
       _ = try await task.value
     }
   }
+
+  @Test("extractSessionCookie recognizes QBT_SID_<port>, legacy SID, and ignores unrelated cookies")
+  func extractSessionCookieContract() throws {
+    let directURL = try #require(URL(string: "http://127.0.0.1:8080/api/v2/auth/login"))
+    let proxyURL = try #require(URL(string: "https://seedbox.example.com:443/qb/api/v2/auth/login"))
+
+    let legacyResp = makeQBitHTTPResponse(
+      url: directURL,
+      statusCode: 200,
+      headers: ["Set-Cookie": "SID=legacySample; HttpOnly; Path=/"]
+    )
+    #expect(
+      QBittorrentBackend.extractSessionCookie(from: legacyResp)
+        == QBittorrentBackend.SessionCookie(name: "SID", value: "legacySample")
+    )
+    #expect(QBittorrentBackend.extractSIDCookie(from: legacyResp) == "legacySample")
+
+    let scopedResp = makeQBitHTTPResponse(
+      url: proxyURL,
+      statusCode: 200,
+      headers: [
+        "Set-Cookie": "SID=exact; Path=/qb/api/v2/auth/login,"
+          + " SID=child; Path=/qb/api/v2/auth/login/"
+      ]
+    )
+    #expect(QBittorrentBackend.extractSIDCookie(from: scopedResp) == "exact")
+
+    let v52Resp = makeQBitHTTPResponse(
+      url: proxyURL,
+      statusCode: 204,
+      headers: [
+        "set-cookie":
+          "QBT_SID_8080=wwyTQFAs/2jqVyWdkTDCBlcdBkm3H1FO==; HttpOnly; SameSite=Lax;"
+          + " expires=Sun, 20-Dec-2099 04:21:37 GMT; path=/"
+      ]
+    )
+    #expect(
+      QBittorrentBackend.extractSessionCookie(from: v52Resp)
+        == QBittorrentBackend.SessionCookie(
+          name: "QBT_SID_8080",
+          value: "wwyTQFAs/2jqVyWdkTDCBlcdBkm3H1FO=="
+        )
+    )
+    #expect(
+      QBittorrentBackend.extractSIDCookie(from: v52Resp)
+        == "wwyTQFAs/2jqVyWdkTDCBlcdBkm3H1FO=="
+    )
+
+    // Unrelated and malformed cookie names are ignored.
+    let unrelatedResp = makeQBitHTTPResponse(
+      url: directURL,
+      statusCode: 200,
+      headers: [
+        "Set-Cookie":
+          "theme=dark; Path=/, QBT_SID_=bad; Path=/, QBT_SID_0=bad; Path=/,"
+          + " QBT_SID_08080=bad; Path=/, QBT_SID_65536=bad; Path=/,"
+          + " QBT_SID_abc=bad; Path=/, X_QBT_SID_8080=bad; Path=/, SID_extra=bad; Path=/"
+      ]
+    )
+    #expect(QBittorrentBackend.extractSessionCookie(from: unrelatedResp) == nil)
+
+    // Expired and empty-value cookies are ignored while valid QBT_SID_<port> wins over legacy SID.
+    let mixedResp = makeQBitHTTPResponse(
+      url: proxyURL,
+      statusCode: 204,
+      headers: [
+        "Set-Cookie":
+          "theme=dark; Path=/, SID=legacyVal; Path=/,"
+          + " QBT_SID_9090=expiredVal; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/,"
+          + " QBT_SID_8080=active52Val; HttpOnly; Path=/, cf_clearance=other; Path=/"
+      ]
+    )
+    #expect(
+      QBittorrentBackend.extractSessionCookie(from: mixedResp)
+        == QBittorrentBackend.SessionCookie(name: "QBT_SID_8080", value: "active52Val")
+    )
+
+    // Same-name clears and expirations revoke an earlier cookie in the same Set-Cookie header.
+    let cleared52Resp = makeQBitHTTPResponse(
+      url: proxyURL,
+      statusCode: 200,
+      headers: [
+        "Set-Cookie":
+          "QBT_SID_8080=oldVal; Path=/, QBT_SID_8080=; Max-Age=0; Path=/"
+      ]
+    )
+    #expect(QBittorrentBackend.extractSessionCookie(from: cleared52Resp) == nil)
+
+    let clearedLegacyResp = makeQBitHTTPResponse(
+      url: directURL,
+      statusCode: 200,
+      headers: [
+        "Set-Cookie":
+          "SID=oldLegacy; Path=/, SID=dead; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+      ]
+    )
+    #expect(QBittorrentBackend.extractSessionCookie(from: clearedLegacyResp) == nil)
+
+    // A proxy's differently cased cookie cannot replace or revoke the daemon's cookie.
+    for name in ["SID", "QBT_SID_8080"] {
+      for proxyValue in ["proxy", "; Max-Age=0"] {
+        let response = makeQBitHTTPResponse(
+          url: proxyURL,
+          statusCode: 200,
+          headers: [
+            "Set-Cookie": "\(name)=daemon; Path=/, \(name.lowercased())=\(proxyValue); Path=/"
+          ]
+        )
+        #expect(
+          QBittorrentBackend.extractSessionCookie(from: response)
+            == QBittorrentBackend.SessionCookie(name: name, value: "daemon")
+        )
+      }
+    }
+
+    // Clear followed by a fresh value retains the fresh cookie.
+    let clearThenSetResp = makeQBitHTTPResponse(
+      url: proxyURL,
+      statusCode: 204,
+      headers: [
+        "Set-Cookie":
+          "QBT_SID_8080=; Max-Age=0; Path=/, QBT_SID_8080=freshVal; HttpOnly; Path=/"
+      ]
+    )
+    #expect(
+      QBittorrentBackend.extractSessionCookie(from: clearThenSetResp)
+        == QBittorrentBackend.SessionCookie(name: "QBT_SID_8080", value: "freshVal")
+    )
+
+    // Exact non-uppercase cookie name casing is preserved verbatim.
+    let lowerNameResp = makeQBitHTTPResponse(
+      url: proxyURL,
+      statusCode: 204,
+      headers: ["Set-Cookie": "qbt_sid_8080=lowerTok; HttpOnly; Path=/"]
+    )
+    #expect(
+      QBittorrentBackend.extractSessionCookie(from: lowerNameResp)
+        == QBittorrentBackend.SessionCookie(name: "qbt_sid_8080", value: "lowerTok")
+    )
+  }
+
+  @Test("Session cookies must cover the whole API path on login and refresh")
+  func sessionCookiePathIsolation() async throws {
+    for name in ["SID", "QBT_SID_8080"] {
+      let transport = MockQBitTransport { request, history in
+        let url = try #require(request.url)
+        if url.path.hasSuffix("/auth/login") {
+          return makeQBitJSONResponse(
+            url: url,
+            json: "Ok.",
+            headers: ["Set-Cookie": "\(name)=daemon; Path=/qb, \(name)=proxy; Path=/sso"]
+          )
+        }
+
+        let cookie: String
+        switch history.count {
+        case 2: cookie = "\(name)=proxy; Path=/sso"
+        case 3: cookie = "\(name)=partial; Path=/q"
+        case 4: cookie = "\(name)=local; Path=/qb/api/v2/transfer"
+        default: cookie = "\(name)=fresh; Path=/qb/api/v2/, \(name)=; Max-Age=0; Path=/sso"
+        }
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"{"connection_status":"connected"}"#,
+          headers: ["Set-Cookie": cookie]
+        )
+      }
+      let profile = makeQBitProfile(rpcPath: "/qb/api/v2/")
+      let backend = QBittorrentBackend(profile: profile, transport: transport)
+      for _ in 0..<5 {
+        _ = try await backend.portTest()
+      }
+      let sent = transport.requests().dropFirst().map(\.cookieHeader)
+      let expected = Array(repeating: "\(name)=daemon", count: 4) + ["\(name)=fresh"]
+      #expect(sent == expected)
+    }
+  }
+
+  @Test("qBittorrent 5.2 login, proxy port mismatch, 403 rotation, and unrelated cookies")
+  func qBittorrent52SessionReplayAndRotation() async throws {
+    let loginCounter = LockedCounter()
+    let expiredOnce = LockedFlag(true)
+    let refreshedCookieIssued = LockedFlag(false)
+
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/auth/login") {
+        let count = loginCounter.incrementAndGet()
+        let cookieName = (count == 1) ? "QBT_SID_8080" : "QBT_SID_8081"
+        let token = "tok-\(count)+a/b=="
+        return (
+          Data(),
+          makeQBitHTTPResponse(
+            url: url,
+            statusCode: 204,
+            headers: [
+              "set-cookie":
+                "theme=dark; Path=/, \(cookieName)=\(token); HttpOnly; SameSite=Lax; Path=/,"
+                + " proxy_sticky=abc; Path=/"
+            ]
+          )
+        )
+      }
+
+      let cookie = request.value(forHTTPHeaderField: "Cookie")
+      let currentLogin = loginCounter.value
+      let expectedCookie: String
+      if currentLogin == 1 {
+        expectedCookie = "QBT_SID_8080=tok-1+a/b=="
+      } else if refreshedCookieIssued.value {
+        expectedCookie = "QBT_SID_8081=tok-2-refreshed"
+      } else {
+        expectedCookie = "QBT_SID_8081=tok-2+a/b=="
+      }
+
+      if cookie != expectedCookie {
+        return (Data("Forbidden".utf8), makeQBitHTTPResponse(url: url, statusCode: 403))
+      }
+
+      if url.path.hasSuffix("/transfer/info") {
+        if expiredOnce.consumeIfTrue() {
+          return (Data("Forbidden".utf8), makeQBitHTTPResponse(url: url, statusCode: 403))
+        }
+        // The proxy can refresh its own SID without the daemon refreshing QBT_SID_8081.
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"{"dl_info_speed":4096,"up_info_speed":1024,"connection_status":"connected"}"#,
+          headers: ["Set-Cookie": "SID=proxy; Path=/"]
+        )
+      }
+
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+
+      if url.path.hasSuffix("/app/version") {
+        refreshedCookieIssued.set(true)
+        return (
+          Data("v5.2.2".utf8),
+          makeQBitHTTPResponse(
+            url: url,
+            statusCode: 200,
+            headers: [
+              "Set-Cookie": "QBT_SID_8081=tok-2-refreshed; HttpOnly; Path=/"
+            ]
+          )
+        )
+      }
+
+      if url.path.hasSuffix("/app/preferences") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"{"dht":false,"pex":false,"lsd":false,"save_path":"/downloads"}"#
+        )
+      }
+
+      if url.path.hasSuffix("/transfer/speedLimitsMode") {
+        return (Data("0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+
+      return makeQBitJSONResponse(url: url, json: "{}")
+    }
+
+    // Public reverse proxy on port 443 forwarding to internal qBittorrent on 8080 / 8081.
+    let proxyProfile = makeQBitProfile(
+      host: "seedbox.example.com",
+      port: 443,
+      rpcPath: "/qb",
+      useHTTPS: true,
+      username: "admin",
+      password: "secret"
+    )
+    let backend = QBittorrentBackend(profile: proxyProfile, transport: transport)
+
+    // Initial login gets QBT_SID_8080; first /transfer/info hits 403 and rotates to QBT_SID_8081.
+    let stats = try await backend.getSessionStats()
+    #expect(stats.downloadSpeed == 4096)
+    #expect(loginCounter.value == 2)
+    #expect(
+      await backend.activeSessionCookie
+        == QBittorrentBackend.SessionCookie(name: "QBT_SID_8081", value: "tok-2+a/b==")
+    )
+    #expect(await backend.sessionSyncState.rotationCount == 1)
+
+    // Follow-up protected call replays QBT_SID_8081 exactly and never replays unrelated cookies.
+    _ = try await backend.getSession()
+    let nonLoginRequests = transport.requests().filter { !$0.path.hasSuffix("/auth/login") }
+    #expect(!nonLoginRequests.isEmpty)
+    for req in nonLoginRequests {
+      let header = req.cookieHeader ?? ""
+      #expect(!header.contains("theme="))
+      #expect(!header.contains("proxy_sticky="))
+      #expect(!header.hasPrefix("SID="))
+    }
+    // /app/version refreshed the session cookie in-place; follow-up replays the refreshed cookie.
+    #expect(
+      await backend.activeSessionCookie
+        == QBittorrentBackend.SessionCookie(name: "QBT_SID_8081", value: "tok-2-refreshed")
+    )
+    let reachableAfterRefresh = try await backend.portTest()
+    #expect(reachableAfterRefresh)
+    let latestTransferReq = try #require(
+      transport.requests().last { $0.path.hasSuffix("/transfer/info") }
+    )
+    #expect(latestTransferReq.cookieHeader == "QBT_SID_8081=tok-2-refreshed")
+    #expect(loginCounter.value == 2)
+  }
+
+  @Test("Concurrent 2xx cookie refresh prevents stale-200 regression and unnecessary 403 re-login")
+  func concurrentCookieRefreshGuardsStale200AndStale403() async throws {
+    let loginCounter = LockedCounter()
+    let phase1Calls = LockedCounter()
+    let phase2Calls = LockedCounter()
+    let slow200Started = AsyncSignal()
+    let releaseSlow200 = AsyncGate()
+    let slow403Started = AsyncSignal()
+    let releaseSlow403 = AsyncGate()
+    let phaseFlag = LockedIntBox(1)
+
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/auth/login") {
+        let count = loginCounter.incrementAndGet()
+        return (
+          Data(),
+          makeQBitHTTPResponse(
+            url: url,
+            statusCode: 204,
+            headers: ["Set-Cookie": "QBT_SID_8080=C\(count); HttpOnly; Path=/"]
+          )
+        )
+      }
+
+      let cookie = request.value(forHTTPHeaderField: "Cookie") ?? ""
+      if url.path.hasSuffix("/transfer/info") {
+        guard phaseFlag.value == 1 else {
+          let call = phase2Calls.incrementAndGet()
+          if call == 1 {
+            // Slower request D started with C2, waits until C refreshes to C3, then gets 403.
+            await slow403Started.signal()
+            await releaseSlow403.wait()
+            return (Data("Forbidden".utf8), makeQBitHTTPResponse(url: url, statusCode: 403))
+          }
+          if cookie == "QBT_SID_8080=C2" {
+            // Faster request C refreshes cookie from C2 to C3.
+            return (
+              Data(#"{"dl_info_speed":2,"up_info_speed":2,"connection_status":"connected"}"#.utf8),
+              makeQBitHTTPResponse(
+                url: url,
+                statusCode: 200,
+                headers: ["Set-Cookie": "QBT_SID_8080=C3; HttpOnly; Path=/"]
+              )
+            )
+          }
+          if cookie == "QBT_SID_8080=C3" {
+            // Retried request D replays C3 directly without re-login.
+            return makeQBitJSONResponse(
+              url: url,
+              json: #"{"dl_info_speed":3,"up_info_speed":3,"connection_status":"connected"}"#
+            )
+          }
+          return (Data("Forbidden".utf8), makeQBitHTTPResponse(url: url, statusCode: 403))
+        }
+        let call = phase1Calls.incrementAndGet()
+        if call == 1 {
+          // Initial call establishes C1 before starting concurrent race.
+          return makeQBitJSONResponse(
+            url: url,
+            json: #"{"dl_info_speed":1,"up_info_speed":1,"connection_status":"connected"}"#
+          )
+        }
+        if call == 2 {
+          // Slower request B started with C1 and returns stale Set-Cookie C1 after A refreshes C2.
+          await slow200Started.signal()
+          await releaseSlow200.wait()
+          return (
+            Data(#"{"dl_info_speed":1,"up_info_speed":1,"connection_status":"connected"}"#.utf8),
+            makeQBitHTTPResponse(
+              url: url,
+              statusCode: 200,
+              headers: ["Set-Cookie": "QBT_SID_8080=C1; HttpOnly; Path=/"]
+            )
+          )
+        }
+        // Faster request A refreshes cookie from C1 to C2.
+        return (
+          Data(#"{"dl_info_speed":1,"up_info_speed":1,"connection_status":"connected"}"#.utf8),
+          makeQBitHTTPResponse(
+            url: url,
+            statusCode: 200,
+            headers: ["Set-Cookie": "QBT_SID_8080=C2; HttpOnly; Path=/"]
+          )
+        )
+      }
+
+      return makeQBitJSONResponse(url: url, json: "{}")
+    }
+
+    let backend = QBittorrentBackend(profile: makeQBitProfile(), transport: transport)
+    _ = try await backend.portTest()
+    #expect(
+      await backend.activeSessionCookie
+        == QBittorrentBackend.SessionCookie(name: "QBT_SID_8080", value: "C1")
+    )
+
+    // Case 1: Slower B returns 200 + stale C1 after faster A refreshed to C2.
+    let slowB = Task { try await backend.portTest() }
+    await slow200Started.wait()
+    let fastA = try await backend.portTest()
+    #expect(fastA)
+    #expect(
+      await backend.activeSessionCookie
+        == QBittorrentBackend.SessionCookie(name: "QBT_SID_8080", value: "C2")
+    )
+    await releaseSlow200.open()
+    _ = try await slowB.value
+    #expect(
+      await backend.activeSessionCookie
+        == QBittorrentBackend.SessionCookie(name: "QBT_SID_8080", value: "C2")
+    )
+
+    // Case 2: Slower D gets 403 for C2 after faster C refreshed to C3; retries with C3 directly.
+    phaseFlag.set(2)
+    let slowD = Task { try await backend.portTest() }
+    await slow403Started.wait()
+    let fastC = try await backend.portTest()
+    #expect(fastC)
+    #expect(
+      await backend.activeSessionCookie
+        == QBittorrentBackend.SessionCookie(name: "QBT_SID_8080", value: "C3")
+    )
+    await releaseSlow403.open()
+    let retriedD = try await slowD.value
+    #expect(retriedD)
+    #expect(
+      await backend.activeSessionCookie
+        == QBittorrentBackend.SessionCookie(name: "QBT_SID_8080", value: "C3")
+    )
+    #expect(loginCounter.value == 1)
+    #expect(await backend.sessionSyncState.rotationCount == 0)
+  }
+
+  @Test("Profile switching isolates QBT_SID_<port>, legacy SID, and auth-bypass sessions")
+  func profileSwitchingSessionIsolation() async throws {
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      let host = url.host ?? ""
+
+      if url.path.hasSuffix("/auth/login") {
+        switch host {
+        case "qbt52-a.local":
+          return (
+            Data(),
+            makeQBitHTTPResponse(
+              url: url,
+              statusCode: 204,
+              headers: ["Set-Cookie": "QBT_SID_8080=token-a; HttpOnly; Path=/"]
+            )
+          )
+        case "qbt52-b.local":
+          return (
+            Data("Ok.".utf8),
+            makeQBitHTTPResponse(
+              url: url,
+              statusCode: 200,
+              headers: ["Set-Cookie": "QBT_SID_9090=token-b; HttpOnly; Path=/"]
+            )
+          )
+        case "qbt51-legacy.local":
+          return (
+            Data("Ok.".utf8),
+            makeQBitHTTPResponse(
+              url: url,
+              statusCode: 200,
+              headers: ["Set-Cookie": "SID=token-legacy; HttpOnly; Path=/"]
+            )
+          )
+        case "qbt52-bypass.local":
+          return (
+            Data(),
+            makeQBitHTTPResponse(
+              url: url,
+              statusCode: 204,
+              headers: ["Set-Cookie": "unrelated=ignored; Path=/"]
+            )
+          )
+        default:
+          return (Data("Fails.".utf8), makeQBitHTTPResponse(url: url, statusCode: 401))
+        }
+      }
+
+      let cookie = request.value(forHTTPHeaderField: "Cookie")
+      let expectedCookie: String?
+      switch host {
+      case "qbt52-a.local":
+        expectedCookie = "QBT_SID_8080=token-a"
+      case "qbt52-b.local":
+        expectedCookie = "QBT_SID_9090=token-b"
+      case "qbt51-legacy.local":
+        expectedCookie = "SID=token-legacy"
+      case "qbt52-bypass.local":
+        expectedCookie = nil
+      default:
+        expectedCookie = "invalid"
+      }
+
+      if cookie != expectedCookie {
+        return (Data("Forbidden".utf8), makeQBitHTTPResponse(url: url, statusCode: 403))
+      }
+
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+
+      return makeQBitJSONResponse(
+        url: url,
+        json: #"{"dl_info_speed":100,"up_info_speed":200,"connection_status":"connected"}"#
+      )
+    }
+
+    let profileA = makeQBitProfile(host: "qbt52-a.local", port: 443, useHTTPS: true)
+    let profileB = makeQBitProfile(host: "qbt52-b.local", port: 8443, useHTTPS: true)
+    let profileLegacy = makeQBitProfile(host: "qbt51-legacy.local", port: 8080)
+    let profileBypass = makeQBitProfile(host: "qbt52-bypass.local", port: 8080)
+
+    let backend = QBittorrentBackend(profile: profileA, transport: transport)
+    _ = try await backend.getSessionStats()
+    #expect(
+      await backend.activeSessionCookie
+        == QBittorrentBackend.SessionCookie(name: "QBT_SID_8080", value: "token-a")
+    )
+
+    await backend.updateProfile(profileB)
+    #expect(await backend.activeSessionCookie == nil)
+    _ = try await backend.getSessionStats()
+    #expect(
+      await backend.activeSessionCookie
+        == QBittorrentBackend.SessionCookie(name: "QBT_SID_9090", value: "token-b")
+    )
+
+    await backend.updateProfile(profileLegacy)
+    #expect(await backend.activeSessionCookie == nil)
+    _ = try await backend.getSessionStats()
+    #expect(
+      await backend.activeSessionCookie
+        == QBittorrentBackend.SessionCookie(name: "SID", value: "token-legacy")
+    )
+
+    await backend.updateProfile(profileBypass)
+    #expect(await backend.activeSessionCookie == nil)
+    _ = try await backend.getSessionStats()
+    #expect(await backend.activeSessionCookie == nil)
+
+    let bypassTransfer = try #require(
+      transport.requests().last { $0.path.hasSuffix("/transfer/info") }
+    )
+    #expect(bypassTransfer.cookieHeader == nil)
+  }
+
+  @Test("SensitiveTextRedactor and DiagnosticsSanitizer redact QBT_SID_<port> tokens")
+  func qbtPortQualifiedSIDRedaction() {
+    let secretA = "wwyTQFAs/2jqVyWdkTDCBlcdBkm3H1FO=="
+    let secretB = "rot+9876/abcXYZ="
+
+    let rawLines = [
+      "Cookie: QBT_SID_8080=\(secretA); path=/",
+      "Cookie:QBT_SID_8080=\(secretA)",
+      "Cookie=QBT_SID_8080=\(secretA)",
+      "Set-Cookie=QBT_SID_18952=\(secretB); HttpOnly",
+      "Set-Cookie: QBT_SID_18952=\(secretB); HttpOnly; SameSite=Lax; path=/",
+      "Set-Cookie: theme=dark; Path=/, QBT_SID_8080=\(secretA); HttpOnly; Path=/",
+      "{\"QBT_SID_8080\":\"\(secretA)\"}",
+      "{\"Cookie\":\"QBT_SID_8080=\(secretA); theme=dark\"}",
+      "{\"Set-Cookie\":\"QBT_SID_18952=\(secretB); HttpOnly; Path=/\"}",
+      "{'Cookie':'QBT_SID_8080=\(secretA)'}",
+      "https://seedbox.example.com/api/v2/app/version?QBT_SID_8080=\(secretA)",
+    ]
+
+    for raw in rawLines {
+      let redacted = SensitiveTextRedactor.redactSensitiveText(raw)
+      #expect(!redacted.contains(secretA))
+      #expect(!redacted.contains(secretB))
+      #expect(redacted.contains("REDACTED"))
+
+      let sanitized = DiagnosticsSanitizer.sanitizeSingleLine(raw)
+      #expect(!sanitized.contains(secretA))
+      #expect(!sanitized.contains(secretB))
+    }
+
+    for header in ["Cookie: ", "Cookie=", "Set-Cookie="] {
+      let rpcError = TransmissionRPCError.httpError(
+        statusCode: 500,
+        message: "Upstream echoed \(header)QBT_SID_8080=\(secretA)"
+      )
+      let desc = rpcError.errorDescription ?? ""
+      #expect(!desc.contains(secretA))
+      #expect(desc.contains("\(header)QBT_SID_8080=REDACTED"))
+    }
+  }
 }
 
 private final class LockedIntBox: @unchecked Sendable {
@@ -2412,7 +3012,11 @@ private final class LockedHeaderCapture: @unchecked Sendable {
 
 private final class LockedFlag: @unchecked Sendable {
   private let lock = NSLock()
-  private var storage = false
+  private var storage: Bool
+
+  init(_ initial: Bool = false) {
+    self.storage = initial
+  }
 
   var value: Bool {
     lock.withLock { storage }
@@ -2420,6 +3024,14 @@ private final class LockedFlag: @unchecked Sendable {
 
   func set(_ newValue: Bool) {
     lock.withLock { storage = newValue }
+  }
+
+  func consumeIfTrue() -> Bool {
+    lock.withLock {
+      guard storage else { return false }
+      storage = false
+      return true
+    }
   }
 }
 

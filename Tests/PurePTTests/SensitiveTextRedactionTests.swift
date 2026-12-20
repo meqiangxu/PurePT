@@ -443,4 +443,36 @@ struct SensitiveTextRedactionTests {
       #expect(SensitiveTextRedactor.redactSensitiveText(benign) == benign)
     }
   }
+
+  @Test("Redacts qBittorrent 5.2 QBT_SID_<port> cookies across header and base64 formats")
+  func qBittorrentPortQualifiedCookieRedaction() {
+    let token = "wwyTQFAs/2jqVyWdkTDCBlcdBkm3H1FO=="
+    for nested in [
+      "http:headers=\"Cookie: QBT_SID_8080=\(token)\"",
+      "{\"message\":\"Cookie='theme=dark; QBT_SID_8080=\(token)'\"}",
+    ] {
+      let expected = nested.replacingOccurrences(of: token, with: "REDACTED")
+      #expect(SensitiveTextRedactor.redactSensitiveText(nested) == expected)
+    }
+
+    let cookieHeader = "Cookie: QBT_SID_8080=\(token); theme=dark"
+    let redactedCookie = SensitiveTextRedactor.redactSensitiveText(cookieHeader)
+    #expect(!redactedCookie.contains(token))
+    #expect(redactedCookie == "Cookie: QBT_SID_8080=REDACTED; theme=dark")
+
+    let compactHeader = "Set-Cookie:QBT_SID_9090=\(token); HttpOnly; Path=/"
+    let redactedCompact = SensitiveTextRedactor.redactSensitiveText(compactHeader)
+    #expect(!redactedCompact.contains(token))
+    #expect(redactedCompact == "Set-Cookie:QBT_SID_9090=REDACTED; HttpOnly; Path=/")
+
+    let jsonCookie = "{\"Cookie\":\"QBT_SID_8080=\(token); theme=dark\"}"
+    let redactedJSONCookie = SensitiveTextRedactor.redactSensitiveText(jsonCookie)
+    #expect(!redactedJSONCookie.contains(token))
+    #expect(redactedJSONCookie == "{\"Cookie\":\"QBT_SID_8080=REDACTED; theme=dark\"}")
+
+    let jsonSetCookie = "{\"Set-Cookie\":\"QBT_SID_8080=\(token); HttpOnly; Path=/\"}"
+    let redactedJSONSetCookie = SensitiveTextRedactor.redactSensitiveText(jsonSetCookie)
+    #expect(!redactedJSONSetCookie.contains(token))
+    #expect(redactedJSONSetCookie == "{\"Set-Cookie\":\"QBT_SID_8080=REDACTED; HttpOnly; Path=/\"}")
+  }
 }
