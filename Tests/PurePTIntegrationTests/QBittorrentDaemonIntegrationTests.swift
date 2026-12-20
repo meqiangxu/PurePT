@@ -18,12 +18,73 @@ private actor LoginCountingTransport: RPCTransport {
   }
 }
 
+@Suite("qBittorrent Daemon Discovery Tests")
+struct QBittorrentDaemonDiscoveryTests {
+  @Test("Explicit PUREPT_QBITTORRENT_DAEMON takes precedence over all auto-detected paths")
+  func explicitEnvOverridesAutoDetection() {
+    let custom = "/custom/qbittorrent"
+    let available: Set<String> = [
+      custom,
+      "/opt/homebrew/bin/qbittorrent-nox",
+      "/Applications/qbittorrent.app/Contents/MacOS/qbittorrent",
+    ]
+    let resolved = QBittorrentIntegrationEnvironment.findDaemonBinaryPath(
+      environment: ["PUREPT_QBITTORRENT_DAEMON": custom],
+      homeDirectoryPath: "/Users/example",
+      isExecutable: { available.contains($0) }
+    )
+    #expect(resolved == custom)
+  }
+
+  @Test("Headless qbittorrent-nox takes precedence over macOS app bundle")
+  func headlessDaemonPreferredOverAppBundle() {
+    let noxPath = "/opt/custom/bin/qbittorrent-nox"
+    let available: Set<String> = [
+      noxPath,
+      "/Applications/qbittorrent.app/Contents/MacOS/qbittorrent",
+    ]
+    let resolved = QBittorrentIntegrationEnvironment.findDaemonBinaryPath(
+      environment: ["PATH": "/opt/custom/bin:/usr/bin"],
+      homeDirectoryPath: "/Users/example",
+      isExecutable: { available.contains($0) }
+    )
+    #expect(resolved == noxPath)
+  }
+
+  @Test("Auto-detects /Applications/qbittorrent.app and falls back to ~/Applications")
+  func autoDetectsMacOSAppBundles() {
+    let systemApp = "/Applications/qbittorrent.app/Contents/MacOS/qbittorrent"
+    let userApp = "/Users/example/Applications/qbittorrent.app/Contents/MacOS/qbittorrent"
+
+    let resolvedSystem = QBittorrentIntegrationEnvironment.findDaemonBinaryPath(
+      environment: [:],
+      homeDirectoryPath: "/Users/example",
+      isExecutable: { $0 == systemApp || $0 == userApp }
+    )
+    #expect(resolvedSystem == systemApp)
+
+    let resolvedUser = QBittorrentIntegrationEnvironment.findDaemonBinaryPath(
+      environment: [:],
+      homeDirectoryPath: "/Users/example",
+      isExecutable: { $0 == userApp }
+    )
+    #expect(resolvedUser == userApp)
+
+    let resolvedNone = QBittorrentIntegrationEnvironment.findDaemonBinaryPath(
+      environment: [:],
+      homeDirectoryPath: "/Users/example",
+      isExecutable: { _ in false }
+    )
+    #expect(resolvedNone == nil)
+  }
+}
+
 @Suite(
   "qBittorrent 5.2 Daemon Integration Tests",
   .serialized,
   .enabled(
     if: QBittorrentIntegrationEnvironment.shouldRunIntegrationSuite,
-    "Skipping qBittorrent integration tests: set PUREPT_QBITTORRENT_DAEMON."
+    "Skipping qBittorrent tests: install qbittorrent.app or set PUREPT_QBITTORRENT_DAEMON."
   )
 )
 struct QBittorrentDaemonIntegrationTests {
