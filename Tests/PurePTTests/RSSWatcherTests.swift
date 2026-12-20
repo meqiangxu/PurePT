@@ -895,6 +895,98 @@ struct RSSWatcherTests {
     #expect(state.rssFeeds[0].seenItemKeys == expected.map { RSSFeedItem(title: $0, guid: $0).id })
   }
 
+  enum SafetyCheckStage: CaseIterable {
+    case initial, metainfo, magnet
+  }
+
+  enum SafetyCheckChange: CaseIterable {
+    case removeRule, disconnect, unchanged
+  }
+
+  @Test(
+    "RSS classifies a failed PT safety check before displaying a warning",
+    arguments: SafetyCheckStage.allCases, SafetyCheckChange.allCases)
+  @MainActor
+  func failedSafetyCheck(stage: SafetyCheckStage, change: SafetyCheckChange) async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-failed-safety")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let rule = RSSFilterRule(name: "Linux", includePattern: "Linux")
+    let feed = RSSFeed(
+      name: "Feed", redactedURLPreview: "", rules: [rule], hasCompletedInitialBaseline: true
+    )
+    let link =
+      stage == .magnet
+      ? "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      : "https://example.org/file.torrent"
+    let xml = """
+      <rss version="2.0"><channel><item><title>Linux</title><link>\(link)</link>
+      </item></channel></rss>
+      """
+    let http = MockRSSHTTPTransport { request in
+      let url = try #require(request.url)
+      let data = url.path == "/feed" ? Data(xml.utf8) : Self.makeMinimalTorrentData()
+      return (data, Self.makeHTTPResponse(url: url))
+    }
+    let arrival = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    let rpc = MockRSSRPCTransport { request in
+      let body =
+        try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+      #expect(body?["method"] as? String == "session-get")
+      arrival.continuation.yield()
+      for await _ in release.stream {}
+      throw URLError(.networkConnectionLost)
+    }
+    let state = AppState(
+      transport: rpc, userDefaults: defaults, autoStartPolling: false,
+      rssCredentialStore: InMemoryCredentialStore(), rssHTTPTransport: http
+    )
+    state.connectionState = .connected
+    state.sessionConfig = stage == .initial ? nil : SessionConfig()
+    try #require(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
+    let poll = Task {
+      defer { arrival.continuation.finish() }
+      return await state.pollRSSFeed(id: feed.id)
+    }
+    var events = arrival.stream.makeAsyncIterator()
+    let reachedCheck: Void? = await events.next()
+    #expect(reachedCheck != nil)
+    switch change {
+    case .disconnect:
+      state.connectionState = .disconnected("Connection lost")
+      state.sessionConfig = nil
+    case .removeRule:
+      state.deleteRSSRule(id: rule.id, fromFeedID: feed.id)
+    case .unchanged:
+      break
+    }
+    release.continuation.finish()
+    let result = await poll.value
+    #expect(rpc.methods == ["session-get"])
+    #expect(http.requestedURLs.count == (stage == .metainfo ? 2 : 1))
+    #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
+    switch change {
+    case .disconnect:
+      #expect(state.actionNotice == nil)
+      #expect(result?.addedCount == 0)
+      #expect(result?.blockedCount == 0)
+      #expect(
+        state.rssFeeds[0].lastErrorMessage
+          == L10n.format("RSS skipped %@ because daemon is disconnected.", "Linux"))
+    case .removeRule:
+      #expect(state.actionNotice == nil)
+      #expect(result == nil)
+      #expect(state.rssFeeds[0].lastErrorMessage == nil)
+    case .unchanged:
+      #expect(result?.blockedCount == 1)
+      #expect(state.actionNotice?.style == .warning)
+      #expect(
+        state.actionNotice?.message
+          == L10n.format("RSS held %lld item(s) until PT Safe Mode is verified.", Int64(1)))
+    }
+  }
+
   enum ImportChange: CaseIterable {
     case switchServer, editEndpoint, deleteFeed, disableFeed, disableRule
     case changeRuleDirectory, changeRuleLabels, changeRulePaused

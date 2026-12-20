@@ -6160,6 +6160,25 @@ final class AppState {
     }
   }
 
+  private func prepareTorrentAdd(epoch: Int, paused: Bool, showSafetyWarning: Bool) async throws {
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
+    }
+    guard !paused, ptSafeModeEnabled else { return }
+    let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
+    guard epoch == connectionEpoch else { throw TransmissionRPCError.profileChanged }
+    guard isSafe else {
+      let error = PTSafeModeGuardError.blockedAdd(
+        unsafeProtocols: sessionConfig?.unsafeProtocols ?? []
+      )
+      // RSS checks for revoked rules and disconnects before reporting the failure.
+      if showSafetyWarning {
+        showNotice(error.errorDescription ?? error.localizedDescription, style: .warning)
+      }
+      throw error
+    }
+  }
+
   func addTorrent(
     metainfoBase64: String,
     downloadDir: String?,
@@ -6167,26 +6186,12 @@ final class AppState {
     labels: [String] = [],
     filesUnwanted: [Int] = [],
     refreshAfterAdd: Bool = true,
+    showSafetyWarning: Bool = true,
     canSubmit: TorrentAddCheck? = nil,
     isCurrent: () -> Bool = { true }
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
-    guard await syncClientProfileIfNeeded(for: epoch) else {
-      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
-    }
-    if !paused, ptSafeModeEnabled {
-      let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
-      guard epoch == connectionEpoch else {
-        throw TransmissionRPCError.profileChanged
-      }
-      if !isSafe {
-        let error = PTSafeModeGuardError.blockedAdd(
-          unsafeProtocols: sessionConfig?.unsafeProtocols ?? []
-        )
-        showNotice(error.errorDescription ?? error.localizedDescription, style: .warning)
-        throw error
-      }
-    }
+    try await prepareTorrentAdd(epoch: epoch, paused: paused, showSafetyWarning: showSafetyWarning)
     let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
     guard isCurrent() else { throw CancellationError() }
@@ -6215,26 +6220,12 @@ final class AppState {
     paused: Bool,
     labels: [String] = [],
     refreshAfterAdd: Bool = true,
+    showSafetyWarning: Bool = true,
     canSubmit: TorrentAddCheck? = nil,
     isCurrent: () -> Bool = { true }
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
-    guard await syncClientProfileIfNeeded(for: epoch) else {
-      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
-    }
-    if !paused, ptSafeModeEnabled {
-      let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
-      guard epoch == connectionEpoch else {
-        throw TransmissionRPCError.profileChanged
-      }
-      if !isSafe {
-        let error = PTSafeModeGuardError.blockedAdd(
-          unsafeProtocols: sessionConfig?.unsafeProtocols ?? []
-        )
-        showNotice(error.errorDescription ?? error.localizedDescription, style: .warning)
-        throw error
-      }
-    }
+    try await prepareTorrentAdd(epoch: epoch, paused: paused, showSafetyWarning: showSafetyWarning)
     let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
     guard isCurrent() else { throw CancellationError() }
@@ -9871,7 +9862,7 @@ final class AppState {
     if let failure = preparationFailure() { return failure }
     if !source.isManual, !paused, ptSafeModeEnabled {
       if sessionConfig?.isPTSafe != true {
-        await enforcePTSafeModeIfNeeded(announceIfChanged: true)
+        await enforcePTSafeModeIfNeeded(announceIfChanged: false)
         if let failure = preparationFailure() { return failure }
       }
       guard isDaemonVerifiedPTSafeForAutoAdd else { return blockedBySafeMode() }
@@ -9903,6 +9894,7 @@ final class AppState {
           paused: paused,
           labels: labels,
           refreshAfterAdd: source.isManual,
+          showSafetyWarning: false,
           canSubmit: canSubmit,
           isCurrent: isCurrent
         )
@@ -9915,6 +9907,7 @@ final class AppState {
           paused: paused,
           labels: labels,
           refreshAfterAdd: source.isManual,
+          showSafetyWarning: false,
           canSubmit: canSubmit,
           isCurrent: isCurrent
         )
