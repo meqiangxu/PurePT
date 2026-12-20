@@ -1,10 +1,26 @@
 import AppIntents
 import AppKit
 import Foundation
-import PurePTCore
 import Testing
 
 @testable import PurePT
+@testable import PurePTCore
+
+extension TransmissionRPCClient {
+  fileprivate func switchProfile(to replacement: ServerProfile, before mutation: String) {
+    let original = profileSnapshot
+    beforeSendForTesting = { client, method in
+      guard method == mutation else { return }
+      let expected = BackendProfileBinding(
+        backendID: UInt(bitPattern: ObjectIdentifier(client)),
+        expectedProfileID: original.profile.id,
+        expectedEpoch: original.epoch
+      )
+      #expect(BackendProfileBinding.current == expected)
+      client.updateProfile(replacement)
+    }
+  }
+}
 
 private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
   struct RecordedCall: Sendable {
@@ -1832,14 +1848,9 @@ struct AppIntentsTests {
     private let lock = NSLock()
     private var recordedCalls: [RecordedCall] = []
     private let torrentsJSON: String
-    private let onBeforeResponse: (@Sendable (String, String) async -> Void)?
 
-    init(
-      torrentsJSON: String = "[]",
-      onBeforeResponse: (@Sendable (String, String) async -> Void)? = nil
-    ) {
+    init(torrentsJSON: String = "[]") {
       self.torrentsJSON = torrentsJSON
-      self.onBeforeResponse = onBeforeResponse
     }
 
     var calls: [RecordedCall] {
@@ -1853,10 +1864,6 @@ struct AppIntentsTests {
       let method = bodyObj?["method"] as? String ?? ""
       lock.withLock {
         recordedCalls.append(RecordedCall(host: host, method: method))
-      }
-
-      if let onBeforeResponse {
-        await onBeforeResponse(host, method)
       }
 
       let url = try #require(request.url)
@@ -2021,6 +2028,7 @@ struct AppIntentsTests {
         "id": 1,
         "hashString": "0123456789abcdef0123456789abcdef01234567",
         "name": "ActiveItem",
+        "isPrivate": false,
         "status": 6,
         "totalSize": 1000,
         "percentDone": 1.0,
@@ -2039,19 +2047,9 @@ struct AppIntentsTests {
         "labels": []
       }]
       """
-    let clientRef = LockedLiveClientHolder()
-    let transport = HostAwareSwitchingRPCTransport(
-      torrentsJSON: activeTorrentJSON,
-      onBeforeResponse: { host, method in
-        if host == "safe-a.example.org" && method == "torrent-get",
-          let client = clientRef.client
-        {
-          await client.updateProfile(profileB)
-        }
-      }
-    )
+    let transport = HostAwareSwitchingRPCTransport(torrentsJSON: activeTorrentJSON)
     let liveClient = TransmissionRPCClient(profile: profileA, transport: transport)
-    clientRef.client = liveClient
+    await liveClient.switchProfile(to: profileB, before: "torrent-stop")
     let torrentsChangedCalled = RecordingFlag()
 
     let service = PurePTIntentService(
@@ -2076,7 +2074,8 @@ struct AppIntentsTests {
       #expect(message.contains("changed"))
     }
 
-    #expect(transport.calls.filter { $0.method == "torrent-stop" }.isEmpty)
+    #expect(transport.calls.map(\.method) == ["torrent-get"])
+    #expect(await liveClient.currentProfile == profileB)
     #expect(!(await torrentsChangedCalled.get()))
   }
 
@@ -2095,18 +2094,9 @@ struct AppIntentsTests {
     )
     try persistProfiles([profileA, profileB], selectedID: profileA.id, in: defaults)
 
-    let clientRef = LockedLiveClientHolder()
-    let transport = HostAwareSwitchingRPCTransport(
-      onBeforeResponse: { host, method in
-        if host == "safe-a.example.org" && method == "session-get",
-          let client = clientRef.client
-        {
-          await client.updateProfile(profileB)
-        }
-      }
-    )
+    let transport = HostAwareSwitchingRPCTransport()
     let liveClient = TransmissionRPCClient(profile: profileA, transport: transport)
-    clientRef.client = liveClient
+    await liveClient.switchProfile(to: profileB, before: "session-set")
     let configUpdatedCalled = RecordingFlag()
 
     let service = PurePTIntentService(
@@ -2131,7 +2121,8 @@ struct AppIntentsTests {
       #expect(message.contains("changed"))
     }
 
-    #expect(transport.calls.filter { $0.method == "session-set" }.isEmpty)
+    #expect(transport.calls.map(\.method) == ["session-get"])
+    #expect(await liveClient.currentProfile == profileB)
     #expect(!(await configUpdatedCalled.get()))
   }
 
@@ -2237,14 +2228,9 @@ struct AppIntentsTests {
     #expect(qbTransport.calls.isEmpty)
   }
 
-  private final class QBVersionSwitchTransport: RPCTransport, @unchecked Sendable {
+  private final class QBVersionFailureTransport: RPCTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var recordedPaths: [String] = []
-    private let onAfterAltSpeedMode: @Sendable () async -> Void
-
-    init(onAfterAltSpeedMode: @escaping @Sendable () async -> Void) {
-      self.onAfterAltSpeedMode = onAfterAltSpeedMode
-    }
 
     var paths: [String] {
       lock.withLock { recordedPaths }
@@ -2263,8 +2249,11 @@ struct AppIntentsTests {
         return (Data(json.utf8), response)
       }
       if path.hasSuffix("/transfer/speedLimitsMode") {
-        await onAfterAltSpeedMode()
         return (Data("0".utf8), response)
+      }
+      if path.hasSuffix("/app/webapiVersion") {
+        // Keep the epoch unchanged so only the version refresh can propagate this error.
+        throw TransmissionRPCError.profileChanged
       }
       return (Data("v4.6.5".utf8), response)
     }
@@ -2279,21 +2268,8 @@ struct AppIntentsTests {
       port: 8080,
       engine: .qbittorrent
     )
-    let profileB = ServerProfile(
-      id: UUID(),
-      name: "QB-B",
-      host: "qb-b.example.org",
-      port: 8080,
-      engine: .qbittorrent
-    )
-    let holder = LockedQBBackendHolder()
-    let transport = QBVersionSwitchTransport {
-      if let backend = holder.backend {
-        await backend.updateProfile(profileB)
-      }
-    }
+    let transport = QBVersionFailureTransport()
     let backend = QBittorrentBackend(profile: profileA, transport: transport)
-    holder.backend = backend
     let snapshot = await backend.profileSnapshot
     let binding = BackendProfileBinding(
       backendID: UInt(bitPattern: ObjectIdentifier(backend)),
@@ -2306,27 +2282,7 @@ struct AppIntentsTests {
         try await backend.getSession()
       }
     }
-    #expect(!transport.paths.contains { $0.hasSuffix("/app/webapiVersion") })
+    #expect(transport.paths.contains { $0.hasSuffix("/app/webapiVersion") })
     #expect(!transport.paths.contains { $0.hasSuffix("/app/version") })
-  }
-
-  private final class LockedQBBackendHolder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: QBittorrentBackend?
-
-    var backend: QBittorrentBackend? {
-      get { lock.withLock { stored } }
-      set { lock.withLock { stored = newValue } }
-    }
-  }
-
-  private final class LockedLiveClientHolder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: TransmissionRPCClient?
-
-    var client: TransmissionRPCClient? {
-      get { lock.withLock { stored } }
-      set { lock.withLock { stored = newValue } }
-    }
   }
 }
