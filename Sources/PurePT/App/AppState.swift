@@ -9851,9 +9851,9 @@ final class AppState {
     // Both backends throw CancellationError on a rejected attempt. Keep the reason from
     // that attempt even if the connection changes again before the error reaches us.
     var rejection: RSSAddItemOutcome?
-    @MainActor func canSubmit() -> Bool {
+    let canSubmit: TorrentAddCheck = { @MainActor in
       rejection = preparationFailure()
-      if rejection == nil, !paused, !isDaemonVerifiedPTSafeForAutoAdd {
+      if rejection == nil, !paused, !self.isDaemonVerifiedPTSafeForAutoAdd {
         rejection = blockedBySafeMode()
       }
       return rejection == nil
