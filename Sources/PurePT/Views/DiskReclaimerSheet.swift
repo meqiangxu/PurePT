@@ -947,17 +947,8 @@ struct DiskReclaimerSheet: View {
     let validIDs = Set(currentReport.candidates.map(\.id))
     selectedCandidateIDs.formIntersection(validIDs)
 
-    if let request = pendingRemovalRequest {
-      let remainingIDs = request.torrentIDs.filter { appState.torrent(withID: $0) != nil }
-      if remainingIDs.isEmpty {
-        pendingRemovalRequest = nil
-      } else if remainingIDs != request.torrentIDs {
-        pendingRemovalRequest = PendingRemovalRequest(
-          id: request.id,
-          torrentIDs: remainingIDs,
-          defaultDeleteLocalData: request.defaultDeleteLocalData
-        )
-      }
+    if let request = pendingRemovalRequest, !appState.hasAllRemovalTargets(for: request) {
+      pendingRemovalRequest = nil
     }
   }
 

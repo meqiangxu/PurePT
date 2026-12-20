@@ -661,22 +661,26 @@ struct Issue66SafetyAndStateTests {
     await state.refresh(forceSessionFetch: false)
     #expect(state.pendingPauseConfirmation == nil)
 
-    // Restore both torrents and verify pendingRemoval narrows without changing request ID.
+    // An unchanged refresh keeps the batch. Losing even one target cancels it.
     transport.setTorrentsJSON(twoTorrentsJSON)
     await state.refresh(forceSessionFetch: false, forceFullSync: true)
     let restoredT1 = try #require(state.torrents.first(where: { $0.id == id1 }))
     let restoredT2 = try #require(state.torrents.first(where: { $0.id == id2 }))
     state.requestRemoveTorrents([restoredT1, restoredT2])
-    let originalRequestID = try #require(state.pendingRemoval?.id)
+    let original = try #require(state.pendingRemoval)
+    try #require(original.torrentIDs == [id1, id2])
+    await state.refresh(forceSessionFetch: false, forceFullSync: true)
+    #expect(state.pendingRemoval == original)
 
     transport.setTorrentsJSON(onePausedJSON, removedIDs: [2])
     await state.refresh(forceSessionFetch: false)
 
-    // pendingRemoval preserves request ID and narrows to [1]
-    #expect(state.pendingRemoval?.id == originalRequestID)
-    #expect(state.pendingRemoval?.torrentIDs == [id1])
+    #expect(state.torrents.map(\.id) == [id1])
+    #expect(state.pendingRemoval == nil)
 
-    // Deleting remaining torrent clears pendingRemoval to nil
+    // A new single-target request also expires if its target disappears.
+    state.requestRemoveTorrents(state.torrents)
+    try #require(state.pendingRemoval?.torrentIDs == [id1])
     transport.setTorrentsJSON("[]", removedIDs: [1])
     await state.refresh(forceSessionFetch: false)
     #expect(state.pendingRemoval == nil)

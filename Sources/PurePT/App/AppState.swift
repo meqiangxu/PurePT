@@ -924,6 +924,11 @@ final class AppState {
     request.torrentIDs.compactMap { torrentsByID[$0] }
   }
 
+  /// A refresh must never silently narrow an outstanding removal request.
+  func hasAllRemovalTargets(for request: PendingRemovalRequest) -> Bool {
+    request.torrentIDs.allSatisfy { torrentsByID[$0] != nil }
+  }
+
   func resolvePauseConfirmation(_ pending: PendingPauseConfirmation) -> ResolvedPauseConfirmation {
     let runningTargets: [Torrent]
     switch pending {
@@ -3537,17 +3542,8 @@ final class AppState {
         if let request = trackerEditorRequest, !isTrackerEditorRequestValid(request) {
           trackerEditorRequest = nil
         }
-        if let request = pendingRemoval {
-          let remainingIDs = request.torrentIDs.filter { torrentsByID[$0] != nil }
-          if remainingIDs.isEmpty {
-            pendingRemoval = nil
-          } else if remainingIDs != request.torrentIDs {
-            pendingRemoval = PendingRemovalRequest(
-              id: request.id,
-              torrentIDs: remainingIDs,
-              defaultDeleteLocalData: request.defaultDeleteLocalData
-            )
-          }
+        if let request = pendingRemoval, !hasAllRemovalTargets(for: request) {
+          pendingRemoval = nil
         }
         if let pendingPause = pendingPauseConfirmation {
           switch pendingPause {
@@ -7670,6 +7666,7 @@ final class AppState {
       )
     }
     guard !Task.isCancelled else { return result(.staleEpoch) }
+    guard !selection.hasUninspectablePaths else { return result(.incomplete) }
     guard !candidateIDs.isEmpty else { return result(.skippedNoCandidates) }
     guard connectionState.isConnected else { return result(.disconnected) }
     let epoch = connectionEpoch
@@ -7685,10 +7682,10 @@ final class AppState {
         guard !Task.isCancelled, epoch == connectionEpoch else { return result(.staleEpoch) }
         guard connectionState.isConnected else { return result(.disconnected) }
         for id in chunk {
-          if let files = fetched[id], !files.isEmpty { aggregated[id] = files }
-        }
-        guard chunk.allSatisfy({ fetched[$0]?.isEmpty == false }) else {
-          return result(.incomplete, files: aggregated)
+          guard let files = fetched[id], PayloadCollisionDetector.canInspectFiles(files) else {
+            return result(.incomplete, files: aggregated)
+          }
+          aggregated[id] = files
         }
       }
       return result(.succeeded, files: aggregated)

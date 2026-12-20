@@ -735,6 +735,50 @@ struct Issue104DeletionSafetyTests {
     #expect(state.crossSeedCollisions(for: [target], extraFilesByTorrentID: complete).hasCollisions)
   }
 
+  @Test(
+    "Malformed RPC and embedded file paths cannot clear deletion",
+    arguments: ["", "  ", ".", "/absolute.mkv", "dir/../outside.mkv", "bad\0file"])
+  @MainActor
+  func malformedCollisionPaths(path: String) async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "malformed-collision")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    func torrent(_ id: Int, paths: [String], directory: String = "/data") -> Torrent {
+      makeIssue104Torrent(
+        id: TorrentID("h\(id)"), transmissionID: id, name: "Release-\(id)",
+        downloadDir: directory, hashString: "h\(id)",
+        files: paths.map { TorrentFile(name: $0, length: 10, bytesCompleted: 10) }
+      )
+    }
+    let target = torrent(1, paths: ["shared.mkv"])
+    let sibling = torrent(2, paths: [])
+    let mixed = ["valid.mkv", path]
+    let transport = Issue104MockTransport(
+      torrentsJSON: String(decoding: try JSONEncoder().encode([target, sibling]), as: UTF8.self),
+      filesByID: [2: mixed.map { ["name": $0, "length": 10, "bytesCompleted": 10] }]
+    )
+    let state = AppState(transport: transport, userDefaults: defaults, autoStartPolling: false)
+    await state.refresh(forceSessionFetch: true)
+    let request = PendingRemovalRequest(torrentIDs: [target.id], defaultDeleteLocalData: true)
+    for snapshot in [
+      [target, sibling],
+      [target, torrent(2, paths: mixed)],
+      [torrent(1, paths: mixed)],
+    ] {
+      state.torrents = snapshot
+      let key = state.removalSafetyKey(for: request)
+      let probe = try #require(await state.checkRemovalSafety(for: key))
+      #expect(probe.result.status == .incomplete)
+      #expect(!probe.permitsDeletion(for: key))
+      let fresh = try #require(await state.checkRemovalSafety(for: key))
+      #expect(!fresh.confirms(probe))
+    }
+
+    state.torrents = [target, torrent(2, paths: mixed, directory: "/unrelated")]
+    let key = state.removalSafetyKey(for: request)
+    let unrelated = try #require(await state.checkRemovalSafety(for: key))
+    #expect(unrelated.permitsDeletion(for: key))
+  }
+
   @Test("Removal sheet invalidates clearance on new siblings, renames and target changes")
   @MainActor
   func removalSheetInvalidation() async throws {
