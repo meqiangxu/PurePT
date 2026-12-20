@@ -10402,6 +10402,16 @@ final class AppState {
     }
   }
 
+  func setFleetPausedInBackgroundForTesting(_ paused: Bool) async {
+    await fleetControlTask?.value
+    await fleetMonitor.setPausedInBackground(paused)
+  }
+
+  func cachedFleetSnapshotsForTesting() async -> [UUID: FleetServerSnapshot] {
+    await fleetControlTask?.value
+    return await fleetMonitor.cachedSnapshots()
+  }
+
   private func applyBackgroundFleetSnapshotUpdate(_ update: FleetSnapshotUpdate) {
     let profileID = update.snapshot.id
     guard profileID != selectedProfileID,
