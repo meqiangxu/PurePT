@@ -429,6 +429,7 @@ final class AppState {
     didSet {
       persistProfiles()
       rebuildProfilesByID()
+      discardInvalidWatchImports()
       syncFleetTelemetryCaches()
       fleetSearchRevision &+= 1
     }
@@ -1230,8 +1231,7 @@ final class AppState {
   @ObservationIgnored private var quotaAlertsNeedsRecompute: Bool = true
   @ObservationIgnored private var mainWindowOpener: (@MainActor () -> Void)?
   @ObservationIgnored private var queuedAddTorrentRequests: [QueuedAddTorrentSource] = []
-  @ObservationIgnored private var pendingAutoAddURLs: [URL] = []
-  @ObservationIgnored private var autoAddRetryCounts: [String: Int] = [:]
+  @ObservationIgnored private var pendingWatchImports: [PendingWatchImport] = []
   @ObservationIgnored private var isFlushingPendingAutoAdds: Bool = false
   @ObservationIgnored private var watchFolderGeneration: Int = 0
   @ObservationIgnored private var lastConfiguredWatchFolderPath: String?
@@ -6893,8 +6893,7 @@ final class AppState {
       lastConfiguredWatchFolderPath = nil
       watchFolderStatus = .inactive
       queuedAddTorrentRequests.removeAll { $0.isFromWatchFolder }
-      pendingAutoAddURLs.removeAll()
-      autoAddRetryCounts.removeAll()
+      pendingWatchImports.removeAll()
       return
     }
 
@@ -6905,8 +6904,7 @@ final class AppState {
       watchFolderStatus = .unavailable(
         L10n.string("Choose a folder to watch for .torrent files.")
       )
-      pendingAutoAddURLs.removeAll()
-      autoAddRetryCounts.removeAll()
+      pendingWatchImports.removeAll()
       return
     }
 
@@ -6917,8 +6915,7 @@ final class AppState {
       if watchFolderSettings.importMode == .autoAdd {
         queuedAddTorrentRequests.removeAll { $0.isFromWatchFolder }
       } else {
-        pendingAutoAddURLs.removeAll()
-        autoAddRetryCounts.removeAll()
+        pendingWatchImports.removeAll()
       }
       return
     }
@@ -6927,15 +6924,14 @@ final class AppState {
     let generation = watchFolderGeneration
     lastConfiguredWatchFolderPath = folderURL.path
     queuedAddTorrentRequests.removeAll { $0.isFromWatchFolder }
-    pendingAutoAddURLs.removeAll()
-    autoAddRetryCounts.removeAll()
+    pendingWatchImports.removeAll()
 
     watchFolderMonitor.startAsync(
       directoryURL: folderURL,
-      onDiscovered: { [weak self] urls in
+      onDiscovered: { [weak self] files in
         Task { @MainActor [weak self] in
           guard let self, self.watchFolderGeneration == generation else { return }
-          await self.handleWatchFolderDiscovered(urls)
+          await self.handleWatchFolderDiscovered(files: files)
         }
       },
       onStatusChange: { [weak self] newStatus in
@@ -6953,26 +6949,44 @@ final class AppState {
     lastConfiguredWatchFolderPath = nil
     watchFolderStatus = .inactive
     queuedAddTorrentRequests.removeAll { $0.isFromWatchFolder }
-    pendingAutoAddURLs.removeAll()
-    autoAddRetryCounts.removeAll()
+    pendingWatchImports.removeAll()
   }
 
-  func handleWatchFolderDiscovered(_ urls: [URL]) async {
-    guard watchFolderSettings.isEnabled, !urls.isEmpty else { return }
+  func handleWatchFolderDiscovered(files: [WatchFolderMonitor.ScannedTorrentFile]) async {
+    guard watchFolderSettings.isEnabled, !files.isEmpty else { return }
 
     switch watchFolderSettings.importMode {
     case .openAddSheet:
-      enqueueTorrentFileURLs(urls, fromWatchFolder: true)
+      enqueueTorrentFileURLs(files.map(\.url), fromWatchFolder: true)
 
     case .autoAdd:
+      // Bind the entire discovery batch before the first suspension. A repeat event
+      // for a pending file must never transfer ownership to another profile.
+      let profile = selectedProfile
       let epoch = connectionEpoch
-      if connectionState.isConnected && ptSafeModeEnabled && sessionConfig?.isPTSafe != true {
+      for file in files {
+        if let index = pendingWatchImports.firstIndex(where: { $0.url.path == file.path }) {
+          guard pendingWatchImports[index].signature != file.signature else { continue }
+          pendingWatchImports.remove(at: index)
+        }
+        pendingWatchImports.append(PendingWatchImport(file: file, profile: profile))
+      }
+      if connectionState.isConnected && !isDaemonVerifiedPTSafeForAutoAdd {
         await enforcePTSafeModeIfNeeded(announceIfChanged: true)
       }
-      for url in urls {
-        guard epoch == connectionEpoch else { break }
-        await autoImportWatchedTorrent(at: url, attemptPTSafeEnforcement: false)
+      guard epoch == connectionEpoch, !Task.isCancelled else { return }
+      guard connectionState.isConnected, isDaemonVerifiedPTSafeForAutoAdd else {
+        guard let pending = pendingWatchImports.last(where: { $0.matches(profile) }) else { return }
+        let name = pending.url.lastPathComponent
+        showNotice(
+          connectionState.isConnected
+            ? L10n.format("Watch folder held %@ until PT Safe Mode is verified", name)
+            : L10n.format("Watch folder queued %@ until daemon connects", name),
+          style: .warning
+        )
+        return
       }
+      await flushPendingAutoAddTorrentsIfNeeded()
     }
   }
 
@@ -7080,13 +7094,40 @@ final class AppState {
     !ptSafeModeEnabled || (sessionConfig?.isPTSafe == true)
   }
 
-  private func enqueuePendingAutoAdd(_ url: URL) {
-    let standardized = url.standardizedFileURL
-    let alreadyQueued = pendingAutoAddURLs.contains {
-      $0.standardizedFileURL.path == standardized.path
+  private struct PendingWatchImport {
+    let id = UUID()
+    let url: URL
+    let profileID: UUID
+    let engine: EngineKind
+    let endpoint: String
+    let signature: WatchFolderMonitor.FileSignature
+    var retries = 0
+
+    init(file: WatchFolderMonitor.ScannedTorrentFile, profile: ServerProfile) {
+      url = file.url
+      signature = file.signature
+      profileID = profile.id
+      engine = profile.engine
+      endpoint = profile.normalizedEndpointKey
     }
-    if !alreadyQueued {
-      pendingAutoAddURLs.append(standardized)
+
+    func matches(_ profile: ServerProfile) -> Bool {
+      profileID == profile.id && engine == profile.engine
+        && endpoint == profile.normalizedEndpointKey
+    }
+  }
+
+  private func discardInvalidWatchImports() {
+    let count = pendingWatchImports.count
+    pendingWatchImports.removeAll { pending in
+      guard let profile = profilesByID[pending.profileID] else { return true }
+      return !pending.matches(profile)
+    }
+    if pendingWatchImports.count < count {
+      showNotice(
+        L10n.string("Watch folder imports canceled after a server change. Files kept in place."),
+        style: .warning
+      )
     }
   }
 
@@ -7094,83 +7135,58 @@ final class AppState {
     guard connectionState.isConnected,
       isDaemonVerifiedPTSafeForAutoAdd,
       !isFlushingPendingAutoAdds,
-      !pendingAutoAddURLs.isEmpty,
+      !pendingWatchImports.isEmpty,
       watchFolderSettings.isEnabled,
       watchFolderSettings.importMode == .autoAdd
-    else {
-      return
-    }
+    else { return }
 
     let epoch = connectionEpoch
+    let profile = selectedProfile
     isFlushingPendingAutoAdds = true
     defer { isFlushingPendingAutoAdds = false }
 
-    let batch = pendingAutoAddURLs
-    pendingAutoAddURLs.removeAll()
-
-    for (index, url) in batch.enumerated() {
-      guard watchFolderSettings.isEnabled, watchFolderSettings.importMode == .autoAdd else {
-        break
-      }
-      guard epoch == connectionEpoch,
-        connectionState.isConnected,
-        isDaemonVerifiedPTSafeForAutoAdd
-      else {
-        for remaining in batch[index...] {
-          enqueuePendingAutoAdd(remaining)
-        }
-        break
-      }
-      await autoImportWatchedTorrent(at: url, attemptPTSafeEnforcement: false)
+    // Keep entries in the queue until completion. Interrupted work and retries
+    // retain their destination, and a refresh nested inside addTorrent cannot replay them.
+    // Recheck the live queue after each await, but leave failures for the next flush.
+    var attempted = Set<UUID>()
+    while let pending = pendingWatchImports.first(where: {
+      $0.matches(profile) && !attempted.contains($0.id)
+    }) {
+      attempted.insert(pending.id)
+      guard !Task.isCancelled, epoch == connectionEpoch,
+        connectionState.isConnected, isDaemonVerifiedPTSafeForAutoAdd
+      else { break }
+      await autoImportWatchedTorrent(pending, epoch: epoch)
     }
   }
 
-  private func autoImportWatchedTorrent(
-    at url: URL,
-    attemptPTSafeEnforcement: Bool = true
-  ) async {
-    let epoch = connectionEpoch
-    let standardized = url.standardizedFileURL
-    let exists = await Task.detached(priority: .utility) {
-      FileManager.default.fileExists(atPath: standardized.path)
-    }.value
-    guard epoch == connectionEpoch else { return }
-    guard exists else {
-      autoAddRetryCounts.removeValue(forKey: standardized.path)
-      return
-    }
-    guard connectionState.isConnected else {
-      enqueuePendingAutoAdd(standardized)
-      showNotice(
-        L10n.format("Watch folder queued %@ until daemon connects", standardized.lastPathComponent),
-        style: .warning
-      )
-      return
-    }
-    if ptSafeModeEnabled && sessionConfig?.isPTSafe != true && attemptPTSafeEnforcement {
-      await enforcePTSafeModeIfNeeded(announceIfChanged: true)
-      guard epoch == connectionEpoch else { return }
-    }
-    guard isDaemonVerifiedPTSafeForAutoAdd else {
-      enqueuePendingAutoAdd(standardized)
-      showNotice(
-        L10n.format(
-          "Watch folder held %@ until PT Safe Mode is verified",
-          standardized.lastPathComponent
-        ),
-        style: .warning
-      )
-      return
+  private func autoImportWatchedTorrent(_ pending: PendingWatchImport, epoch: Int) async {
+    func isCurrent() -> Bool {
+      !Task.isCancelled && epoch == connectionEpoch && pending.matches(selectedProfile)
+        && watchFolderSettings.isEnabled && watchFolderSettings.importMode == .autoAdd
+        && pendingWatchImports.contains { $0.id == pending.id }
     }
 
+    guard isCurrent() else { return }
+    let standardized = pending.url
     let metadata: TorrentFileMetadata
     do {
-      metadata = try await Task.detached(priority: .utility) {
-        try TorrentFileParser.parse(url: standardized)
+      let parsed = try await Task.detached(priority: .utility) { () -> TorrentFileMetadata? in
+        guard WatchFolderMonitor.statRegularFileSignature(at: standardized) == pending.signature
+        else { return nil }
+        let result = try TorrentFileParser.parse(url: standardized)
+        guard WatchFolderMonitor.statRegularFileSignature(at: standardized) == pending.signature
+        else { return nil }
+        return result
       }.value
+      guard let parsed else {
+        pendingWatchImports.removeAll { $0.id == pending.id }
+        return
+      }
+      metadata = parsed
     } catch {
-      guard epoch == connectionEpoch else { return }
-      autoAddRetryCounts.removeValue(forKey: standardized.path)
+      guard isCurrent() else { return }
+      pendingWatchImports.removeAll { $0.id == pending.id }
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       showNotice(
         L10n.format(
@@ -7182,7 +7198,8 @@ final class AppState {
       )
       return
     }
-    guard epoch == connectionEpoch else { return }
+    guard isCurrent(), connectionState.isConnected, isDaemonVerifiedPTSafeForAutoAdd
+    else { return }
 
     do {
       let targetDir =
@@ -7193,15 +7210,14 @@ final class AppState {
         paused: watchFolderSettings.autoAddPaused,
         labels: []
       )
-      guard epoch == connectionEpoch else { return }
-      autoAddRetryCounts.removeValue(forKey: standardized.path)
+      guard isCurrent() else { return }
+      pendingWatchImports.removeAll { $0.id == pending.id }
       if watchFolderSettings.moveToTrashAfterImport {
-        await moveWatchedTorrentToTrashOffMainActor(standardized)
+        await moveWatchedTorrentToTrashOffMainActor(standardized, expected: pending.signature)
       }
     } catch {
-      guard epoch == connectionEpoch else { return }
+      guard isCurrent() else { return }
       if error is PTSafeModeGuardError {
-        enqueuePendingAutoAdd(standardized)
         showNotice(
           L10n.format(
             "Watch folder held %@ until PT Safe Mode is verified",
@@ -7215,23 +7231,21 @@ final class AppState {
         return
       }
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-      if Self.isTransientWatchFolderError(error) {
-        let attempts = (autoAddRetryCounts[standardized.path] ?? 0) + 1
-        if attempts <= 3 {
-          autoAddRetryCounts[standardized.path] = attempts
-          enqueuePendingAutoAdd(standardized)
-          showNotice(
-            L10n.format(
-              "Watch folder will retry %@: %@",
-              standardized.lastPathComponent,
-              detail
-            ),
-            style: .warning
-          )
-          return
-        }
+      if Self.isTransientWatchFolderError(error), pending.retries < 3,
+        let index = pendingWatchImports.firstIndex(where: { $0.id == pending.id })
+      {
+        pendingWatchImports[index].retries += 1
+        showNotice(
+          L10n.format(
+            "Watch folder will retry %@: %@",
+            standardized.lastPathComponent,
+            detail
+          ),
+          style: .warning
+        )
+        return
       }
-      autoAddRetryCounts.removeValue(forKey: standardized.path)
+      pendingWatchImports.removeAll { $0.id == pending.id }
       showNotice(
         L10n.format(
           "Watch folder failed to import %@: %@",
@@ -7258,10 +7272,15 @@ final class AppState {
     return (error as NSError).domain == NSURLErrorDomain
   }
 
-  private func moveWatchedTorrentToTrashOffMainActor(_ url: URL) async {
+  private func moveWatchedTorrentToTrashOffMainActor(
+    _ url: URL, expected: WatchFolderMonitor.FileSignature? = nil
+  ) async {
     let trashHandler = trashFileHandler
     let trashError: Error? = await Task.detached(priority: .utility) {
       guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+      if let expected, WatchFolderMonitor.statRegularFileSignature(at: url) != expected {
+        return nil
+      }
       do {
         try trashHandler(url)
         return nil
