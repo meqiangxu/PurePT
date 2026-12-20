@@ -215,11 +215,14 @@ public struct TorrentTrackerReplacement: Equatable, Hashable, Sendable {
   public let id: Int
   /// Replacement announce URL.
   public let announce: String
+  /// Optional expected original announce URL to prevent positional drift across refreshes.
+  public let expectedAnnounce: String?
 
   /// Creates a `TorrentTrackerReplacement`.
-  public init(id: Int, announce: String) {
+  public init(id: Int, announce: String, expectedAnnounce: String? = nil) {
     self.id = id
     self.announce = announce
+    self.expectedAnnounce = expectedAnnounce
   }
 }
 
@@ -229,6 +232,8 @@ public struct TorrentTrackerUpdate: Equatable, Sendable {
   public var trackerAdd: [String]?
   /// Tracker IDs to remove.
   public var trackerRemove: [Int]?
+  /// Optional expected original announce URLs keyed by tracker ID to prevent positional drift.
+  public var expectedTrackerRemoveURLs: [Int: String]?
   /// Tracker IDs and replacement URLs.
   public var trackerReplace: [TorrentTrackerReplacement]?
   /// Full serialized `trackerList` string (Transmission RPC v17+).
@@ -238,11 +243,13 @@ public struct TorrentTrackerUpdate: Equatable, Sendable {
   public init(
     trackerAdd: [String]? = nil,
     trackerRemove: [Int]? = nil,
+    expectedTrackerRemoveURLs: [Int: String]? = nil,
     trackerReplace: [TorrentTrackerReplacement]? = nil,
     trackerList: String? = nil
   ) {
     self.trackerAdd = trackerAdd
     self.trackerRemove = trackerRemove
+    self.expectedTrackerRemoveURLs = expectedTrackerRemoveURLs
     self.trackerReplace = trackerReplace
     self.trackerList = trackerList
   }
@@ -398,7 +405,13 @@ public enum TrackerListBuilder: Sendable {
     return TrackerMutationPlan(
       trackerList: serializeTrackerList(from: updatedTrackers),
       legacyUpdate: TorrentTrackerUpdate(
-        trackerReplace: [TorrentTrackerReplacement(id: trackerID, announce: normalized)]
+        trackerReplace: [
+          TorrentTrackerReplacement(
+            id: trackerID,
+            announce: normalized,
+            expectedAnnounce: target.announce
+          )
+        ]
       ),
       isNoOp: false
     )
@@ -426,7 +439,10 @@ public enum TrackerListBuilder: Sendable {
     let remaining = existing.filter { $0.id != trackerID }
     return TrackerMutationPlan(
       trackerList: serializeTrackerList(from: remaining),
-      legacyUpdate: TorrentTrackerUpdate(trackerRemove: [trackerID]),
+      legacyUpdate: TorrentTrackerUpdate(
+        trackerRemove: [trackerID],
+        expectedTrackerRemoveURLs: [trackerID: target.announce]
+      ),
       isNoOp: false
     )
   }
@@ -684,7 +700,11 @@ public enum BatchTrackerReplacePlanner: Sendable {
             )
           )
           replacements.append(
-            TorrentTrackerReplacement(id: tracker.id, announce: candidate.effectiveURL)
+            TorrentTrackerReplacement(
+              id: tracker.id,
+              announce: candidate.effectiveURL,
+              expectedAnnounce: tracker.announce
+            )
           )
           updatedTrackers.append(
             TrackerStat(
