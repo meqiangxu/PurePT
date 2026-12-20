@@ -643,6 +643,7 @@ struct RSSWatcherTests {
     case unsafeRetry, pausedRetry, unsafeAfterSubmission
     case renameDisabledRule, higherPriorityRule, markPreviewSeen
     case renameWinningRule, markSeenDuringAdd, markSeenBeforeRetry
+    case enablePollingDuringOneOffAdd
   }
 
   @Test(
@@ -653,10 +654,11 @@ struct RSSWatcherTests {
     defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
 
     let retry = change == .unsafeRetry || change == .pausedRetry || change == .markSeenBeforeRetry
-    let followUpLabels = change == .markSeenDuringAdd
+    let oneOff = change == .enablePollingDuringOneOffAdd
+    let followUpLabels = change == .markSeenDuringAdd || oneOff
     let baseline = change == .markPreviewSeen
     let feed = RSSFeed(
-      name: "Feed", redactedURLPreview: "",
+      name: "Feed", redactedURLPreview: "", isEnabled: !oneOff,
       rules: [
         RSSFilterRule(name: "Other", isEnabled: false, includePattern: "Linux"),
         RSSFilterRule(
@@ -740,6 +742,10 @@ struct RSSWatcherTests {
       #expect(state.saveRSSRule(renamed, forFeedID: feed.id))
     case .higherPriorityRule:
       state.rssFeeds[0].rules[0].isEnabled = true
+    case .enablePollingDuringOneOffAdd:
+      var updated = state.rssFeeds[0]
+      updated.isEnabled = true
+      #expect(state.saveRSSFeed(updated, rawURL: nil))
     case .markPreviewSeen, .markSeenDuringAdd, .markSeenBeforeRetry:
       state.markAllRSSItemsSeen(forFeedID: feed.id)
       #expect(state.rssFeeds[0].seenItemKeys == [baseline ? old.id : new.id])
@@ -756,7 +762,7 @@ struct RSSWatcherTests {
     case .markSeenBeforeRetry:
       #expect(result?.addedCount == 0)
     case .pausedRetry, .unsafeAfterSubmission, .renameDisabledRule, .markPreviewSeen,
-      .renameWinningRule, .markSeenDuringAdd:
+      .renameWinningRule, .markSeenDuringAdd, .enablePollingDuringOneOffAdd:
       #expect(result?.matchedCount == 1)
       #expect(result?.addedCount == 1)
       #expect(state.rssFeeds[0].seenItemKeys.contains(new.id))
@@ -768,7 +774,7 @@ struct RSSWatcherTests {
         #expect(args["labels"] as? [String] == ["rss"])
       }
       if baseline { #expect(state.rssFeeds[0].seenItemKeys.contains(old.id)) }
-      let next = await state.pollRSSFeed(id: feed.id)
+      let next = await state.pollRSSFeed(id: feed.id, enabledOnly: oneOff)
       #expect(next?.addedCount == 0)
     }
     let attempts = rpc.methods.filter { $0 == "torrent-add" }.count

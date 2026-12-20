@@ -9595,7 +9595,8 @@ final class AppState {
       selectedProfileID == source.profile.id, selectedProfile.matchesEndpoint(of: source.profile),
       let feed = rssFeeds.first(where: { $0.id == source.feed.id }),
       rssFeedURLRevisions[feed.id] == source.urlRevision,
-      source.isManual || feed.isEnabled == source.feed.isEnabled
+      // Only polls that started with scheduling enabled depend on it staying enabled.
+      source.isManual || !source.feed.isEnabled || feed.isEnabled
     else { return nil }
     return feed
   }
