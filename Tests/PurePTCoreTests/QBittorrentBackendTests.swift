@@ -2302,6 +2302,16 @@ struct QBittorrentBackendTests {
     )
     #expect(QBittorrentBackend.extractSIDCookie(from: legacyResp) == "legacySample")
 
+    let scopedResp = makeQBitHTTPResponse(
+      url: proxyURL,
+      statusCode: 200,
+      headers: [
+        "Set-Cookie": "SID=exact; Path=/qb/api/v2/auth/login,"
+          + " SID=child; Path=/qb/api/v2/auth/login/"
+      ]
+    )
+    #expect(QBittorrentBackend.extractSIDCookie(from: scopedResp) == "exact")
+
     let v52Resp = makeQBitHTTPResponse(
       url: proxyURL,
       statusCode: 204,
@@ -2414,6 +2424,43 @@ struct QBittorrentBackendTests {
       QBittorrentBackend.extractSessionCookie(from: lowerNameResp)
         == QBittorrentBackend.SessionCookie(name: "qbt_sid_8080", value: "lowerTok")
     )
+  }
+
+  @Test("Session cookies must cover the whole API path on login and refresh")
+  func sessionCookiePathIsolation() async throws {
+    for name in ["SID", "QBT_SID_8080"] {
+      let transport = MockQBitTransport { request, history in
+        let url = try #require(request.url)
+        if url.path.hasSuffix("/auth/login") {
+          return makeQBitJSONResponse(
+            url: url,
+            json: "Ok.",
+            headers: ["Set-Cookie": "\(name)=daemon; Path=/qb, \(name)=proxy; Path=/sso"]
+          )
+        }
+
+        let cookie: String
+        switch history.count {
+        case 2: cookie = "\(name)=proxy; Path=/sso"
+        case 3: cookie = "\(name)=partial; Path=/q"
+        case 4: cookie = "\(name)=local; Path=/qb/api/v2/transfer"
+        default: cookie = "\(name)=fresh; Path=/qb/api/v2/, \(name)=; Max-Age=0; Path=/sso"
+        }
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"{"connection_status":"connected"}"#,
+          headers: ["Set-Cookie": cookie]
+        )
+      }
+      let profile = makeQBitProfile(rpcPath: "/qb/api/v2/")
+      let backend = QBittorrentBackend(profile: profile, transport: transport)
+      for _ in 0..<5 {
+        _ = try await backend.portTest()
+      }
+      let sent = transport.requests().dropFirst().map(\.cookieHeader)
+      let expected = Array(repeating: "\(name)=daemon", count: 4) + ["\(name)=fresh"]
+      #expect(sent == expected)
+    }
   }
 
   @Test("qBittorrent 5.2 login, proxy port mismatch, 403 rotation, and unrelated cookies")
@@ -2805,6 +2852,8 @@ struct QBittorrentBackendTests {
     let rawLines = [
       "Cookie: QBT_SID_8080=\(secretA); path=/",
       "Cookie:QBT_SID_8080=\(secretA)",
+      "Cookie=QBT_SID_8080=\(secretA)",
+      "Set-Cookie=QBT_SID_18952=\(secretB); HttpOnly",
       "Set-Cookie: QBT_SID_18952=\(secretB); HttpOnly; SameSite=Lax; path=/",
       "Set-Cookie: theme=dark; Path=/, QBT_SID_8080=\(secretA); HttpOnly; Path=/",
       "{\"QBT_SID_8080\":\"\(secretA)\"}",
@@ -2825,13 +2874,15 @@ struct QBittorrentBackendTests {
       #expect(!sanitized.contains(secretB))
     }
 
-    let rpcError = TransmissionRPCError.httpError(
-      statusCode: 500,
-      message: "Upstream echoed Cookie: QBT_SID_8080=\(secretA)"
-    )
-    let desc = rpcError.errorDescription ?? ""
-    #expect(!desc.contains(secretA))
-    #expect(desc.contains("QBT_SID_8080=REDACTED"))
+    for header in ["Cookie: ", "Cookie=", "Set-Cookie="] {
+      let rpcError = TransmissionRPCError.httpError(
+        statusCode: 500,
+        message: "Upstream echoed \(header)QBT_SID_8080=\(secretA)"
+      )
+      let desc = rpcError.errorDescription ?? ""
+      #expect(!desc.contains(secretA))
+      #expect(desc.contains("\(header)QBT_SID_8080=REDACTED"))
+    }
   }
 }
 

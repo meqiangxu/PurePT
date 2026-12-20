@@ -2148,7 +2148,7 @@ public actor QBittorrentBackend: TorrentBackend {
       throw TransmissionRPCError.unauthorized
     }
 
-    if let extractedCookie = Self.extractSessionCookie(from: http) {
+    if let extractedCookie = Self.extractSessionCookie(from: http, for: snapshot.baseURL) {
       sessionCookie = extractedCookie
       authenticatedEpoch = snapshot.epoch
       authGeneration &+= 1
@@ -2329,7 +2329,9 @@ public actor QBittorrentBackend: TorrentBackend {
     if let sessionCookie,
       authenticatedEpoch == snapshot.epoch,
       authGeneration == expectedAuthGeneration,
-      let refreshedCookie = Self.extractSessionCookie(from: http, matching: sessionCookie.name),
+      let refreshedCookie = Self.extractSessionCookie(
+        from: http, for: snapshot.baseURL, matching: sessionCookie.name
+      ),
       refreshedCookie != sessionCookie
     {
       self.sessionCookie = refreshedCookie
@@ -2388,14 +2390,22 @@ public actor QBittorrentBackend: TorrentBackend {
   /// Preserves the exact cookie name casing returned by the daemon, ignores empty, expired, and
   /// unrelated cookies, and prefers port-qualified `QBT_SID_<port>` over legacy `SID`.
   public static func extractSessionCookie(from response: HTTPURLResponse) -> SessionCookie? {
-    extractSessionCookie(from: response, matching: nil)
+    extractSessionCookie(from: response, for: nil)
   }
 
   private static func extractSessionCookie(
     from response: HTTPURLResponse,
-    matching name: String?
+    for apiBaseURL: URL?,
+    matching name: String? = nil
   ) -> SessionCookie? {
     guard let url = response.url else { return nil }
+    // The actor replays a single cookie across all endpoints. Match the API directory
+    // on a path boundary before considering same-name replacements or clears.
+    var scope = (apiBaseURL ?? url).path(percentEncoded: true)
+    if apiBaseURL != nil {
+      while scope.hasSuffix("/") { scope.removeLast() }
+      scope += "/"
+    }
     var stringHeaders: [String: String] = [:]
     for (rawKey, rawValue) in response.allHeaderFields {
       if let key = rawKey as? String, let value = rawValue as? String {
@@ -2411,6 +2421,8 @@ public actor QBittorrentBackend: TorrentBackend {
     // The last directive wins for each exact name, including empty or expired clears.
     for cookie in cookies.reversed() {
       if let name, cookie.name != name { continue }
+      let directory = cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/"
+      guard scope == cookie.path || scope.hasPrefix(directory) else { continue }
       guard seenNames.insert(cookie.name).inserted, !cookie.value.isEmpty else { continue }
       if let expiry = cookie.expiresDate, expiry <= now { continue }
 

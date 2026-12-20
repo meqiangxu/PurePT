@@ -153,7 +153,7 @@ public enum SensitiveTextRedactor: Sendable {
 
   private static let keyValueRegex: NSRegularExpression? = {
     let pattern =
-      #"(?i)((?:^|[?&\s,(;\[{:'"])([a-z0-9_-]+)\s*=\s*)"#
+      #"(?i)((?:^|[?&\s,(;\[{:'"])(?:(?:set-)?cookie\s*=\s*)?([a-z0-9_-]+)\s*=\s*)"#
       + #"(?:(['"])((?:\\.|(?!\3).)*)\3|([^&\s"',);\]{}#]+))"#
     return try? NSRegularExpression(pattern: pattern)
   }()
