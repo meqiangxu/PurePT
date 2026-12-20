@@ -303,7 +303,7 @@ struct Issue165FleetStalePollTests {
   }
 
   @Test(
-    "Pausing a scheduled tick cannot discard a pending manual safety check",
+    "Cancelled ticks and enforcement cannot discard a pending manual safety check",
     arguments: [true, false]
   )
   func pausedTickPreservesManualRefresh(forceFetch: Bool) async throws {
@@ -353,6 +353,14 @@ struct Issue165FleetStalePollTests {
     try await Task.sleep(for: .milliseconds(80))
     await monitor.setPausedInBackground(true)
     await backgroundGate.release()
+
+    // An enforcement cancelled before actor entry must not supersede the manual poll.
+    let cancelled = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try await monitor.enforcePTSafeMode(for: nas)
+    }
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+
     await manualGate.release()
     let update = try #require(await manual.value)
     #expect(update.snapshot.isPTSafe == false)

@@ -380,6 +380,7 @@ public actor FleetMonitor {
 
   /// Enforces PT Safe Mode on `profile` and refreshes its cached session config.
   public func enforcePTSafeMode(for profile: ServerProfile) async throws -> SessionConfig {
+    try Task.checkCancellation()
     let client: any TorrentBackend
     let expectedGeneration: UInt64?
     let attemptID: UInt64?
