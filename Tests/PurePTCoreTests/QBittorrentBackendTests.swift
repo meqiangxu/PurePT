@@ -3963,6 +3963,111 @@ struct QBittorrentBackendTests {
     }
   }
 
+  @Test("A newer edit supersedes a pending share-limit group", arguments: [true, false])
+  func testOverlappingShareLimitWrites(cached: Bool) async throws {
+    let a = String(repeating: "1", count: 40)
+    let b = String(repeating: "2", count: 40)
+    let gate = QBitAsyncGate()
+    let posts = LockedIntBox(0)
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.15.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {"rid":1,"full_update":true,"torrents":{
+              "\(b)":{"share_limit_action":"RemoveWithContent","ratio_limit":1.0}
+            }}
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        let action = posts.value == 0 ? "RemoveWithContent" : "Stop"
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [{"hash":"\(a)","share_limit_action":"Stop"},
+             {"hash":"\(b)","share_limit_action":"\(action)","ratio_limit":1.0}]
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/setShareLimits") {
+        if posts.increment() == 1 {
+          await gate.signalEnteredAndWait()
+        } else {
+          let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+          #expect(parseFormBody(body)["shareLimitAction"] == "Stop")
+        }
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""), transport: transport
+    )
+    if cached { _ = try await backend.getTorrentDelta(target: .all) }
+    let older = Task {
+      try await backend.setTorrentSeedingLimits(
+        ids: [TorrentID(a), TorrentID(b)],
+        update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 3.0)
+      )
+    }
+    await gate.waitUntilEntered()
+    try await backend.setTorrentSeedingLimits(
+      ids: [TorrentID(b)],
+      update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 1.0)
+    )
+    await gate.open()
+    await #expect(throws: TransmissionRPCError.self) { try await older.value }
+    #expect(posts.value == 2)
+  }
+
+  @Test("Matching or unrelated sync data allows a pending edit", arguments: [true, false])
+  func testNonconflictingShareLimitSync(matching: Bool) async throws {
+    let hash = String(repeating: "b", count: 40)
+    let gate = QBitAsyncGate()
+    let posts = LockedIntBox(0)
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.15.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        let observed = matching ? hash : String(repeating: "c", count: 40)
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {"rid":1,"full_update":true,"torrents":{"\(observed)":{"share_limit_action":"Stop"}}}
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        await gate.signalEnteredAndWait()
+        return makeQBitJSONResponse(
+          url: url, json: #"[{"hash":"\#(hash)","share_limit_action":"Stop"}]"#
+        )
+      }
+      if url.path.hasSuffix("/torrents/setShareLimits") { posts.increment() }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""), transport: transport
+    )
+    let task = Task {
+      try await backend.setTorrentSeedingLimits(
+        ids: [TorrentID(hash)],
+        update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 3.0)
+      )
+    }
+    await gate.waitUntilEntered()
+    _ = try await backend.getTorrentDelta(target: .all)
+    await gate.open()
+    try await task.value
+    #expect(posts.value == 1)
+  }
+
   @Test("A concurrent cache fill conflicting with torrents/info blocks the write")
   func testConcurrentSyncUpdateNotOverwrittenByStaleShareLimitFetch() async throws {
     let hash = String(repeating: "3", count: 40)
