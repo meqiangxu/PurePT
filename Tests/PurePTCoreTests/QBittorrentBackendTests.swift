@@ -3894,10 +3894,10 @@ struct QBittorrentBackendTests {
 
   @Test(
     "A sync invalidates stale share actions during lookup or a grouped POST",
-    arguments: [
-      true, false,
-    ])
-  func testShareActionChangesDuringBatch(duringLookup: Bool) async throws {
+    arguments: ["lookup", "changed", "repeated"]
+  )
+  func testShareActionChangesDuringBatch(scenario: String) async throws {
+    let duringLookup = scenario == "lookup"
     let a = String(repeating: "a", count: 40)
     let b = String(repeating: "b", count: 40)
     let gate = QBitAsyncGate()
@@ -3912,7 +3912,9 @@ struct QBittorrentBackendTests {
       if url.path.hasSuffix("/sync/maindata") {
         let initial = syncStep.increment() == 1
         let first = initial ? "Remove" : (duringLookup ? "" : "Stop")
-        let second = duringLookup ? "" : (initial ? "RemoveWithContent" : "Stop")
+        // A later sync can confirm the original Stop after info reported a different action.
+        let original = scenario == "repeated" ? "Stop" : "RemoveWithContent"
+        let second = duringLookup ? "" : (initial ? original : "Stop")
         return makeQBitJSONResponse(
           url: url,
           json: """
@@ -3961,7 +3963,7 @@ struct QBittorrentBackendTests {
     }
   }
 
-  @Test("Concurrent sync/maindata update wins over in-flight fetchShareLimitSnapshots")
+  @Test("A concurrent cache fill conflicting with torrents/info blocks the write")
   func testConcurrentSyncUpdateNotOverwrittenByStaleShareLimitFetch() async throws {
     let hash = String(repeating: "3", count: 40)
     let infoGate = QBitAsyncGate()
@@ -4052,15 +4054,12 @@ struct QBittorrentBackendTests {
     }
 
     await infoGate.waitUntilEntered()
-    // Complete a newer sync/maindata delta while torrents/info is paused in flight.
+    // Completion order cannot establish whether the sync or the info result is fresher.
     _ = try await backend.getTorrentDelta(target: .recentlyActive)
     await infoGate.open()
 
-    try await limitTask.value
-    let fields = parseFormBody(capturedBody.value)
-    #expect(fields["hashes"] == hash)
-    #expect(fields["ratioLimit"] == "4.0")
-    #expect(fields["shareLimitAction"] == "RemoveWithContent")
+    await #expect(throws: TransmissionRPCError.self) { try await limitTask.value }
+    #expect(capturedBody.value.isEmpty)
   }
 }
 
