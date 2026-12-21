@@ -1168,6 +1168,9 @@ struct QBittorrentBackendTests {
     let hash2 = String(repeating: "2", count: 40)
     let transport = MockQBitTransport { request, _ in
       let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.11.4".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
       if url.path.hasSuffix("/sync/maindata") {
         return makeQBitJSONResponse(
           url: url,
@@ -3307,7 +3310,7 @@ struct QBittorrentBackendTests {
                     "ratio_limit": 1.0,
                     "seeding_time_limit": 1440,
                     "inactive_seeding_time_limit": 60,
-                    "share_limit_action": "Remove"
+                    "share_limit_action": "Default"
                   },
                   "\(hash3)": {
                     "name": "T3",
@@ -3343,6 +3346,20 @@ struct QBittorrentBackendTests {
                 "\(hash4)": { "share_limit_action": "RemoveWithContent" }
               }
             }
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        // A full sync can lag behind torrents/info when another client changes an action.
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [
+              {"hash":"\(hash1)","share_limit_action":"Stop"},
+              {"hash":"\(hash2)","share_limit_action":"Remove"},
+              {"hash":"\(hash3)","share_limit_action":"Stop"},
+              {"hash":"\(hash4)","share_limit_action":"RemoveWithContent"}
+            ]
             """
         )
       }
@@ -3521,6 +3538,10 @@ struct QBittorrentBackendTests {
           url: url,
           json: """
             [
+              {
+                "hash": "\(hash1)",
+                "share_limit_action": "Stop"
+              },
               {
                 "hash": "\(hash2)",
                 "name": "MissingAction",
@@ -3784,14 +3805,15 @@ struct QBittorrentBackendTests {
     #expect(second["shareLimitAction"] == "Remove")
   }
 
-  @Test("Empty share_limit_action delta clears cache and triggers torrents/info refetch")
-  func testEmptyShareLimitActionDeltaClearsCacheAndRefetches() async throws {
+  @Test("Empty action triggers a refetch even without a WebAPI version", arguments: [true, false])
+  func testEmptyShareLimitActionDeltaClearsCacheAndRefetches(knownAPI: Bool) async throws {
     let hash = String(repeating: "4", count: 40)
     let syncStep = LockedIntBox(0)
 
     let transport = MockQBitTransport { request, _ in
       let url = try #require(request.url)
       if url.path.hasSuffix("/app/webapiVersion") {
+        if !knownAPI { return (Data(), makeQBitHTTPResponse(url: url, statusCode: 500)) }
         return (Data("2.15.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
       }
       if url.path.hasSuffix("/app/version") {
@@ -3868,6 +3890,75 @@ struct QBittorrentBackendTests {
     #expect(fields["shareLimitAction"] == "EnableSuperSeeding")
     #expect(fields["seedingTimeLimit"] == "1440")
     #expect(fields["inactiveSeedingTimeLimit"] == "60")
+  }
+
+  @Test(
+    "A sync invalidates stale share actions during lookup or a grouped POST",
+    arguments: [
+      true, false,
+    ])
+  func testShareActionChangesDuringBatch(duringLookup: Bool) async throws {
+    let a = String(repeating: "a", count: 40)
+    let b = String(repeating: "b", count: 40)
+    let gate = QBitAsyncGate()
+    let syncStep = LockedIntBox(0)
+    let posts = LockedIntBox(0)
+    let lastAction = LockedString("")
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.15.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        let initial = syncStep.increment() == 1
+        let first = initial ? "Remove" : (duringLookup ? "" : "Stop")
+        let second = duringLookup ? "" : (initial ? "RemoveWithContent" : "Stop")
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {"rid": \(initial ? 1 : 2), "full_update": \(initial), "torrents": {
+              "\(a)": {"share_limit_action": "\(first)"},
+              "\(b)": {"share_limit_action": "\(second)"}
+            }}
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        if duringLookup { await gate.signalEnteredAndWait() }
+        let first = posts.value == 0 ? "Remove" : "Stop"
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [{"hash":"\(a)","share_limit_action":"\(first)"},
+             {"hash":"\(b)","share_limit_action":"RemoveWithContent"}]
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/setShareLimits") {
+        let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+        lastAction.set(parseFormBody(body)["shareLimitAction"] ?? "")
+        if posts.increment() == 1 && !duringLookup { await gate.signalEnteredAndWait() }
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""), transport: transport
+    )
+    _ = try await backend.getTorrentDelta(target: .all)
+    let update = TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 3.0)
+    let task = Task {
+      try await backend.setTorrentSeedingLimits(ids: [TorrentID(a), TorrentID(b)], update: update)
+    }
+    await gate.waitUntilEntered()
+    _ = try await backend.getTorrentDelta(target: .recentlyActive)
+    await gate.open()
+    await #expect(throws: TransmissionRPCError.self) { try await task.value }
+    #expect(posts.value == (duringLookup ? 0 : 1))
+    if !duringLookup {
+      // The first POST's response must not roll back the newer cached action either.
+      try await backend.setTorrentSeedingLimits(ids: [TorrentID(a)], update: update)
+      #expect(lastAction.value == "Stop")
+    }
   }
 
   @Test("Concurrent sync/maindata update wins over in-flight fetchShareLimitSnapshots")

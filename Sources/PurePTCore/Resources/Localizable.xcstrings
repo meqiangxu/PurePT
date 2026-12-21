@@ -31580,6 +31580,29 @@
         }
       }
     },
+    "Share limits changed during the update. Please try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Share limits changed during the update. Please try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los límites de compartición cambiaron durante la actualización. Vuelve a intentarlo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更新期间做种限制已更改，请重试。"
+          }
+        }
+      }
+    },
     "Shared cross-seed files won't be freed while unselected siblings remain." : {
       "extractionState" : "manual",
       "localizations" : {
