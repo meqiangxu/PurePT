@@ -227,9 +227,52 @@ jobs:
             echo "SPARKLE_EDDSA_PUBLIC_KEY=${derived_pub}"
           } >>"${GITHUB_ENV}"
 
+      - name: Configure WidgetKit extension packaging (optional)
+        env:
+          HOST_PROFILE_BASE64: ${{ secrets.APPLE_HOST_PROVISION_PROFILE_BASE64 }}
+          WIDGET_PROFILE_BASE64: ${{ secrets.APPLE_WIDGET_PROVISION_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ "${SIGNING_CONFIGURED:-false}" != "true" \
+            || -z "${HOST_PROFILE_BASE64}" \
+            || -z "${WIDGET_PROFILE_BASE64}" ]]; then
+            if [[ "${SIGNING_CONFIGURED:-false}" == "true" \
+              || -n "${HOST_PROFILE_BASE64}${WIDGET_PROFILE_BASE64}" ]]; then
+              echo "Warning: WidgetKit requires Developer ID signing plus both host and widget provisioning profiles; building non-widget release variant." >&2
+            else
+              echo "Developer ID signing and WidgetKit provisioning profiles not configured; building non-widget release variant."
+            fi
+            {
+              echo "WIDGET_EXTENSION_ENABLED=false"
+              echo "WIDGET_PROFILES_DIR="
+              echo "HOST_PROVISION_PROFILE="
+              echo "WIDGET_PROVISION_PROFILE="
+            } >>"${GITHUB_ENV}"
+            exit 0
+          fi
+
+          old_umask="$(umask)"
+          umask 077
+          profiles_dir="$(mktemp -d "${RUNNER_TEMP}/purept-profiles.XXXXXX")"
+          echo "WIDGET_PROFILES_DIR=${profiles_dir}" >>"${GITHUB_ENV}"
+          host_profile="${profiles_dir}/host.provisionprofile"
+          widget_profile="${profiles_dir}/widget.provisionprofile"
+          printf '%s' "${HOST_PROFILE_BASE64}" | base64 --decode >"${host_profile}"
+          printf '%s' "${WIDGET_PROFILE_BASE64}" | base64 --decode >"${widget_profile}"
+          chmod 600 "${host_profile}" "${widget_profile}"
+          umask "${old_umask}"
+
+          {
+            echo "WIDGET_EXTENSION_ENABLED=true"
+            echo "HOST_PROVISION_PROFILE=${host_profile}"
+            echo "WIDGET_PROVISION_PROFILE=${widget_profile}"
+          } >>"${GITHUB_ENV}"
+          echo "WidgetKit extension packaging enabled (Developer ID signing and provisioning profiles configured)."
+
       - name: Build and sign PurePT.app
         env:
           SIGN_IDENTITY_SECRET: ${{ secrets.DEVELOPER_ID_APPLICATION }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           bundle_args=()
@@ -238,6 +281,13 @@ jobs:
           fi
           if [[ -n "${SPARKLE_EDDSA_PUBLIC_KEY:-}" ]]; then
             bundle_args+=(--sparkle-public-ed-key "${SPARKLE_EDDSA_PUBLIC_KEY}")
+          fi
+          if [[ "${WIDGET_EXTENSION_ENABLED:-false}" == "true" ]]; then
+            bundle_args+=(
+              --embed-widget-extension
+              --host-provision-profile "${HOST_PROVISION_PROFILE}"
+              --widget-provision-profile "${WIDGET_PROVISION_PROFILE}"
+            )
           fi
           feed_url="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml"
           ./Scripts/bundle_app.sh \
@@ -251,9 +301,17 @@ jobs:
             ${bundle_args[@]+"${bundle_args[@]}"}
 
       - name: Smoke test signed PurePT.app
-        run: >-
-          ./Scripts/smoke_test_app.sh --require-sparkle --require-appintents
-          dist/PurePT.app
+        run: |
+          set -euo pipefail
+          smoke_args=(--require-sparkle --require-appintents)
+          if [[ "${WIDGET_EXTENSION_ENABLED:-false}" == "true" ]]; then
+            smoke_args+=(--require-widget-extension --require-widget-provisioning)
+          else
+            smoke_args+=(--forbid-widget-extension)
+          fi
+          ./Scripts/smoke_test_app.sh \
+            ${smoke_args[@]+"${smoke_args[@]}"} \
+            dist/PurePT.app
 
       - name: Package DMG, ZIP, and SHA256SUMS
         env:
@@ -346,26 +404,71 @@ jobs:
             release_files+=("dist/appcast.xml")
           fi
 
+          notes_marker="WidgetKit limitation:"
+          release_notes=""
+          if [[ "${WIDGET_EXTENSION_ENABLED:-false}" != "true" ]]; then
+            release_notes="> **${notes_marker}** This release artifact was built without Developer ID provisioning profiles and omits \`PurePTWidgetExtension.appex\`. The desktop WidgetKit widget is not installable from this release; \`WidgetSnapshotStore\` continues writing redacted \`0o600\` snapshots locally to \`~/Library/Application Support/PurePT/widget-snapshot.json\`. Ad-hoc packaging fixture checks do not constitute live macOS WidgetKit validation."
+          fi
+
           if gh release view "${tag_name}" >/dev/null 2>&1; then
             gh release upload "${tag_name}" \
               ${release_files[@]+"${release_files[@]}"} \
               --clobber
             is_draft="$(gh release view "${tag_name}" --json isDraft --jq '.isDraft')"
+            existing_body="$(gh release view "${tag_name}" --json body --jq '.body // ""')"
+            edit_args=()
             if [[ "${is_draft}" == "true" ]]; then
-              gh release edit "${tag_name}" \
-                --draft=false \
-                --prerelease="${IS_PRERELEASE}" \
+              edit_args+=(
+                --draft=false
+                --prerelease="${IS_PRERELEASE}"
                 --target "${GITHUB_SHA}"
+              )
+            fi
+            has_banner=0
+            if printf '%s\n' "${existing_body}" | awk -v m="${notes_marker}" '
+              { sub(/\r$/, "") }
+              index($0, "> **" m "**") == 1 { found=1 }
+              END { exit !found }
+            '; then
+              has_banner=1
+            fi
+            if [[ -n "${release_notes}" ]]; then
+              if [[ "${has_banner}" -eq 0 ]]; then
+                if [[ -n "${existing_body}" ]]; then
+                  edit_args+=(--notes "$(printf '%s\n\n%s' "${release_notes}" "${existing_body}")")
+                else
+                  edit_args+=(--notes "${release_notes}")
+                fi
+              fi
+            elif [[ "${has_banner}" -eq 1 ]]; then
+              cleaned_body="$(
+                printf '%s\n' "${existing_body}" | awk -v m="${notes_marker}" '
+                  { sub(/\r$/, "") }
+                  index($0, "> **" m "**") == 1 { skip_blank=1; next }
+                  skip_blank && $0 == "" { next }
+                  { skip_blank=0; print }
+                '
+              )"
+              edit_args+=(--notes "${cleaned_body}")
+            fi
+            if [[ "${#edit_args[@]}" -gt 0 ]]; then
+              gh release edit "${tag_name}" \
+                ${edit_args[@]+"${edit_args[@]}"}
             fi
           else
             prerelease_flag=()
             if [[ "${IS_PRERELEASE}" == "true" ]]; then
               prerelease_flag=(--prerelease)
             fi
+            notes_args=()
+            if [[ -n "${release_notes}" ]]; then
+              notes_args=(--notes "${release_notes}")
+            fi
             gh release create "${tag_name}" \
               ${release_files[@]+"${release_files[@]}"} \
               --title "PurePT v${VERSION}" \
               --target "${GITHUB_SHA}" \
+              ${notes_args[@]+"${notes_args[@]}"} \
               --generate-notes \
               ${prerelease_flag[@]+"${prerelease_flag[@]}"}
           fi
@@ -383,10 +486,13 @@ jobs:
             --tap-repo "meqiangxu/homebrew-tap" \
             --source-repo "${GITHUB_REPOSITORY}"
 
-      - name: Clean up temporary signing keychain
+      - name: Clean up temporary signing materials
         if: always()
         run: |
           if [[ -n "${SIGNING_KEYCHAIN_PATH:-}" ]]; then
             security delete-keychain "${SIGNING_KEYCHAIN_PATH}" >/dev/null 2>&1 || true
             rm -f "${SIGNING_KEYCHAIN_PATH}"
+          fi
+          if [[ -n "${WIDGET_PROFILES_DIR:-}" ]]; then
+            rm -rf "${WIDGET_PROFILES_DIR}"
           fi

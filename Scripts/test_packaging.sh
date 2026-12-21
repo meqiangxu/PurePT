@@ -560,6 +560,8 @@ test_workflow_yaml_and_hygiene() {
     "ci.yml configures qBittorrent 5.2 daemon for validation"
   assert_contains "${ci_yml}" "--require-qbittorrent-integration" \
     "ci.yml enforces --require-qbittorrent-integration"
+  assert_contains "${ci_yml}" "--forbid-widget-extension" \
+    "ci.yml enforces --forbid-widget-extension"
   assert_contains "${release_yml}" "--require-appintents" \
     "release.yml enforces --require-appintents"
   assert_contains "${release_yml}" "test_raycast_extension.sh" \
@@ -582,6 +584,22 @@ test_workflow_yaml_and_hygiene() {
     "release.yml configures qBittorrent 5.2 daemon for validation"
   assert_contains "${release_yml}" "--require-qbittorrent-integration" \
     "release.yml enforces --require-qbittorrent-integration"
+  local rel_marker
+  for rel_marker in \
+    "WIDGET_EXTENSION_ENABLED" \
+    "APPLE_TEAM_ID" \
+    "APPLE_HOST_PROVISION_PROFILE_BASE64" \
+    "APPLE_WIDGET_PROVISION_PROFILE_BASE64" \
+    "--embed-widget-extension" \
+    "--host-provision-profile" \
+    "--widget-provision-profile" \
+    "--require-widget-extension" \
+    "--require-widget-provisioning" \
+    "--forbid-widget-extension" \
+    "WidgetKit limitation:"; do
+    assert_contains "${release_yml}" "${rel_marker}" \
+      "release.yml contains ${rel_marker}"
+  done
 
   local help_out="${TEST_TMP_DIR}/bundle-help.txt"
   "${BUNDLE_SCRIPT}" --help >"${help_out}"
@@ -1039,12 +1057,250 @@ EOF
 
   if command -v swiftc >/dev/null 2>&1 \
     && [[ -x /usr/libexec/PlistBuddy ]]; then
+    assert_fails "bundle_app rejects widget profile without embed flag" \
+      "${BUNDLE_SCRIPT}" --widget-provision-profile "${host_rendered}"
+    assert_fails "bundle_app rejects host-only profile when embedding widget" \
+      "${BUNDLE_SCRIPT}" --embed-widget-extension \
+      --host-provision-profile "${host_rendered}"
+    assert_fails "bundle_app rejects widget-only profile when embedding" \
+      "${BUNDLE_SCRIPT}" --embed-widget-extension \
+      --widget-provision-profile "${widget_rendered}"
+    assert_fails "bundle_app rejects signed widget without Team ID or group" \
+      "${BUNDLE_SCRIPT}" --embed-widget-extension \
+      --sign-identity "Developer ID Application: Test"
+    assert_fails "bundle_app rejects non-prefixed App Group when signed" \
+      "${BUNDLE_SCRIPT}" --embed-widget-extension \
+      --sign-identity "Developer ID Application: Test (ABC123DEF4)" \
+      --app-group "group.com.purept.shared"
+    assert_fails "bundle_app rejects unprefixed App Group w/o Team ID" \
+      "${BUNDLE_SCRIPT}" --embed-widget-extension \
+      --sign-identity "Developer ID Application: Test" \
+      --app-group "group.com.purept.shared"
+    assert_fails "bundle_app rejects mismatched --team-id and identity" \
+      "${BUNDLE_SCRIPT}" --embed-widget-extension \
+      --sign-identity "Developer ID Application: Test (ABC123DEF4)" \
+      --team-id "ZZZ999YYY8"
+
+    local adhoc_grp
+    adhoc_grp="$(
+      bash -c 'source "$1"; resolve_widget_app_group "" "" "" 1' \
+        _ "${BUNDLE_SCRIPT}"
+    )"
+    assert_eq "group.com.purept.shared" "${adhoc_grp}" \
+      "ad-hoc embed widget defaults resolved_app_group"
+
+    local prof_dir="${TEST_TMP_DIR}/profiles"
+    local prof_bin="${TEST_TMP_DIR}/stub-security"
+    mkdir -p "${prof_dir}" "${prof_bin}"
+    cat <<'EOF' >"${prof_bin}/security"
+#!/usr/bin/env bash
+if [[ "$1" == "cms" && "$2" == "-D" && "$3" == "-i" ]]; then
+  if [[ -f "$4" ]] && head -n 1 "$4" | grep -q '^<?xml'; then
+    cat "$4"
+    exit 0
+  fi
+  echo "invalid cms profile" >&2
+  exit 1
+fi
+exec /usr/bin/security "$@"
+EOF
+    chmod 755 "${prof_bin}/security"
+
+    local host_prof="${prof_dir}/host.provisionprofile"
+    local widget_prof="${prof_dir}/widget.provisionprofile"
+    local other_team_wprof="${prof_dir}/other-team-widget.provisionprofile"
+    local bad_team_prof="${prof_dir}/bad-team.provisionprofile"
+    local bad_id_prof="${prof_dir}/bad-id.provisionprofile"
+    local bad_grp_prof="${prof_dir}/bad-grp.provisionprofile"
+    local expired_prof="${prof_dir}/expired.provisionprofile"
+    local no_exp_prof="${prof_dir}/no-exp.provisionprofile"
+    local dev_prof="${prof_dir}/dev.provisionprofile"
+    local ambiguous_prof="${prof_dir}/ambiguous.provisionprofile"
+    local corrupt_prof="${prof_dir}/corrupt.provisionprofile"
+    printf 'not-a-plist\n' >"${corrupt_prof}"
+
+    write_stub_profile() {
+      local dest="$1"
+      local tid="$2"
+      local app_id="$3"
+      local grp="$4"
+      local exp_date="${5-2099-01-01T00:00:00Z}"
+      local mode="${6-dist}"
+      local extra_xml=""
+      if [[ -n "${exp_date}" ]]; then
+        extra_xml+="  <key>ExpirationDate</key>"$'\n'
+        extra_xml+="  <date>${exp_date}</date>"$'\n'
+      fi
+      if [[ "${mode}" == "dist" ]]; then
+        extra_xml+="  <key>ProvisionsAllDevices</key><true/>"$'\n'
+      elif [[ "${mode}" == "dev" ]]; then
+        extra_xml+="  <key>ProvisionedDevices</key>"$'\n'
+        extra_xml+="  <array><string>00008103-TEST</string></array>"$'\n'
+      fi
+      cat <<EOF >"${dest}"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>TeamIdentifier</key>
+  <array><string>${tid}</string></array>
+${extra_xml}  <key>Entitlements</key>
+  <dict>
+    <key>com.apple.application-identifier</key>
+    <string>${app_id}</string>
+    <key>com.apple.security.application-groups</key>
+    <array><string>${grp}</string></array>
+  </dict>
+</dict>
+</plist>
+EOF
+    }
+    write_stub_profile "${host_prof}" "ABC123DEF4" \
+      "ABC123DEF4.com.purept.app" "ABC123DEF4.group.com.purept.shared"
+    write_stub_profile "${widget_prof}" "ABC123DEF4" \
+      "ABC123DEF4.com.purept.app.widget" "ABC123DEF4.group.com.purept.shared"
+    write_stub_profile "${other_team_wprof}" "ZZZ999YYY8" \
+      "ZZZ999YYY8.com.purept.app.widget" "ABC123DEF4.group.com.purept.shared"
+    write_stub_profile "${bad_team_prof}" "ZZZ999YYY8" \
+      "ZZZ999YYY8.com.purept.app" "ABC123DEF4.group.com.purept.shared"
+    write_stub_profile "${bad_id_prof}" "ABC123DEF4" \
+      "ABC123DEF4.com.other.app" "ABC123DEF4.group.com.purept.shared"
+    write_stub_profile "${bad_grp_prof}" "ABC123DEF4" \
+      "ABC123DEF4.com.purept.app.widget" "ABC123DEF4.group.com.other"
+    write_stub_profile "${expired_prof}" "ABC123DEF4" \
+      "ABC123DEF4.com.purept.app.widget" "ABC123DEF4.group.com.purept.shared" \
+      "2020-01-01T00:00:00Z" "dist"
+    write_stub_profile "${no_exp_prof}" "ABC123DEF4" \
+      "ABC123DEF4.com.purept.app.widget" "ABC123DEF4.group.com.purept.shared" \
+      "" "dist"
+    write_stub_profile "${dev_prof}" "ABC123DEF4" \
+      "ABC123DEF4.com.purept.app.widget" "ABC123DEF4.group.com.purept.shared" \
+      "2099-01-01T00:00:00Z" "dev"
+    write_stub_profile "${ambiguous_prof}" "ABC123DEF4" \
+      "ABC123DEF4.com.purept.app.widget" "ABC123DEF4.group.com.purept.shared" \
+      "2099-01-01T00:00:00Z" "none"
+
+    assert_fails "bundle_app main rejects mismatched profile TeamIDs" \
+      env PATH="${prof_bin}:${PATH}" "${BUNDLE_SCRIPT}" \
+      --embed-widget-extension \
+      --host-provision-profile "${host_prof}" \
+      --widget-provision-profile "${other_team_wprof}"
+    assert_fails "bundle_app main rejects expired host profile" \
+      env PATH="${prof_bin}:${PATH}" "${BUNDLE_SCRIPT}" \
+      --embed-widget-extension \
+      --team-id "ABC123DEF4" \
+      --host-provision-profile "${expired_prof}" \
+      --widget-provision-profile "${widget_prof}"
+
+    PATH="${prof_bin}:${PATH}" bash -c \
+      'source "$1"; validate_provision_profile "$2" "$3" "$4" "$5"' \
+      _ "${BUNDLE_SCRIPT}" "${host_prof}" "com.purept.app" \
+      "ABC123DEF4" "${host_rendered}"
+    PATH="${prof_bin}:${PATH}" bash -c \
+      'source "$1"; validate_provision_profile "$2" "$3" "$4" "$5"' \
+      _ "${BUNDLE_SCRIPT}" "${widget_prof}" "com.purept.app.widget" \
+      "ABC123DEF4" "${widget_rendered}"
+    PATH="${prof_bin}:${PATH}" bash -c \
+      'source "$1"; validate_provision_profile "$2" "$3" "$4" "$5"' \
+      _ "${BUNDLE_SCRIPT}" "${dev_prof}" "com.purept.app.widget" \
+      "ABC123DEF4" "${widget_rendered}"
+    PATH="${prof_bin}:${PATH}" bash -c \
+      'source "$1"; validate_provision_profile_pair "$2" "$3" "" "$4" "$5"' \
+      _ "${BUNDLE_SCRIPT}" "${host_prof}" "${widget_prof}" \
+      "${host_rendered}" "${widget_rendered}"
+    assert_fails "validate_provision_profile_pair rejects mismatched teams" \
+      env PATH="${prof_bin}:${PATH}" bash -c \
+      'source "$1"; validate_provision_profile_pair "$2" "$3" "" "$4" "$5"' \
+      _ "${BUNDLE_SCRIPT}" "${host_prof}" "${other_team_wprof}" \
+      "${host_rendered}" "${widget_rendered}"
+    assert_fails "validate_provision_profile rejects corrupt profile" \
+      env PATH="${prof_bin}:${PATH}" bash -c \
+      'source "$1"; validate_provision_profile "$2" "$3" "$4" "$5"' \
+      _ "${BUNDLE_SCRIPT}" "${corrupt_prof}" "com.purept.app" \
+      "ABC123DEF4" "${host_rendered}"
+    assert_fails "validate_provision_profile rejects expired profile" \
+      env PATH="${prof_bin}:${PATH}" bash -c \
+      'source "$1"; validate_provision_profile "$2" "$3" "$4" "$5"' \
+      _ "${BUNDLE_SCRIPT}" "${expired_prof}" "com.purept.app.widget" \
+      "ABC123DEF4" "${widget_rendered}"
+    assert_fails "validate_provision_profile fails in if-conditional" \
+      env PATH="${prof_bin}:${PATH}" bash -c '
+        source "$1"
+        if validate_provision_profile "$2" "$3" "$4" "$5"; then
+          exit 0
+        fi
+        exit 1
+      ' _ "${BUNDLE_SCRIPT}" "${expired_prof}" "com.purept.app.widget" \
+      "ABC123DEF4" "${widget_rendered}"
+    assert_fails "validate_provision_profile_pair fails in if-conditional" \
+      env PATH="${prof_bin}:${PATH}" bash -c '
+        source "$1"
+        if validate_provision_profile_pair "$2" "$3" "ABC123DEF4" "$4" "$5"
+        then
+          exit 0
+        fi
+        exit 1
+      ' _ "${BUNDLE_SCRIPT}" "${expired_prof}" "${widget_prof}" \
+      "${host_rendered}" "${widget_rendered}"
+    assert_fails "validate_provision_profile rejects missing ExpirationDate" \
+      env PATH="${prof_bin}:${PATH}" bash -c \
+      'source "$1"; validate_provision_profile "$2" "$3" "$4" "$5"' \
+      _ "${BUNDLE_SCRIPT}" "${no_exp_prof}" "com.purept.app.widget" \
+      "ABC123DEF4" "${widget_rendered}"
+    assert_fails "validate_provision_profile rejects wrong TeamIdentifier" \
+      env PATH="${prof_bin}:${PATH}" bash -c \
+      'source "$1"; validate_provision_profile "$2" "$3" "$4" "$5"' \
+      _ "${BUNDLE_SCRIPT}" "${bad_team_prof}" "com.purept.app" \
+      "ABC123DEF4" "${host_rendered}"
+    assert_fails "validate_provision_profile rejects wrong app-id" \
+      env PATH="${prof_bin}:${PATH}" bash -c \
+      'source "$1"; validate_provision_profile "$2" "$3" "$4" "$5"' \
+      _ "${BUNDLE_SCRIPT}" "${bad_id_prof}" "com.purept.app" \
+      "ABC123DEF4" "${host_rendered}"
+    assert_fails "validate_provision_profile rejects missing App Group" \
+      env PATH="${prof_bin}:${PATH}" bash -c \
+      'source "$1"; validate_provision_profile "$2" "$3" "$4" "$5"' \
+      _ "${BUNDLE_SCRIPT}" "${bad_grp_prof}" "com.purept.app.widget" \
+      "ABC123DEF4" "${widget_rendered}"
+
     local widget_app="${TEST_TMP_DIR}/PurePTWithWidget.app"
-    "${BUNDLE_SCRIPT}" \
+    PATH="${prof_bin}:${PATH}" "${BUNDLE_SCRIPT}" \
       --output "${widget_app}" \
       --team-id "ABC123DEF4" \
-      --embed-widget-extension
-    "${SMOKE_SCRIPT}" --skip-launch "${widget_app}"
+      --embed-widget-extension \
+      --host-provision-profile "${host_prof}" \
+      --widget-provision-profile "${widget_prof}"
+    local main_host_prof="${widget_app}/Contents/embedded.provisionprofile"
+    local main_widget_prof="${widget_app}/Contents/PlugIns/"
+    main_widget_prof+="PurePTWidgetExtension.appex/Contents/"
+    main_widget_prof+="embedded.provisionprofile"
+    if [[ ! -s "${main_host_prof}" || ! -s "${main_widget_prof}" ]]; then
+      err "FAIL: bundle_app main did not embed provisioning profiles"
+      return 1
+    fi
+    PATH="${prof_bin}:${PATH}" "${SMOKE_SCRIPT}" --skip-launch \
+      --require-widget-extension "${widget_app}"
+    assert_fails "smoke_test rejects conflicting widget flags" \
+      "${SMOKE_SCRIPT}" --skip-launch \
+      --require-widget-extension --forbid-widget-extension "${widget_app}"
+    assert_fails "smoke_test rejects provisioning + forbid flags" \
+      "${SMOKE_SCRIPT}" --skip-launch \
+      --require-widget-provisioning --forbid-widget-extension "${widget_app}"
+    assert_fails "smoke_test --forbid-widget-extension rejects widget app" \
+      "${SMOKE_SCRIPT}" --skip-launch --forbid-widget-extension "${widget_app}"
+    assert_fails "smoke_test --require-widget-provisioning rejects ad-hoc" \
+      "${SMOKE_SCRIPT}" --skip-launch \
+      --require-widget-provisioning "${widget_app}"
+
+    local no_widget_app="${TEST_TMP_DIR}/PurePT.app"
+    if [[ -d "${no_widget_app}" ]]; then
+      "${SMOKE_SCRIPT}" --skip-launch \
+        --forbid-widget-extension "${no_widget_app}"
+      assert_fails "smoke_test --require-widget-extension rejects bare app" \
+        "${SMOKE_SCRIPT}" --skip-launch \
+        --require-widget-extension "${no_widget_app}"
+    fi
 
     local built_appex="${widget_app}/Contents/PlugIns/"
     built_appex+="PurePTWidgetExtension.appex"
@@ -1078,6 +1334,187 @@ EOF
       err "FAIL: widget appex missing es.lproj localization"
       return 1
     fi
+
+    local broken_l10n="${TEST_TMP_DIR}/WidgetBadL10n.app"
+    ditto "${widget_app}" "${broken_l10n}"
+    local broken_strings="${broken_l10n}/Contents/PlugIns/"
+    broken_strings+="PurePTWidgetExtension.appex/Contents/Resources/"
+    broken_strings+="es.lproj/Localizable.strings"
+    rm -f "${broken_strings}"
+    assert_fails "smoke_test rejects widget missing es.lproj strings" \
+      env PATH="${PATH}" bash -c \
+      'source "$1"; validate_widget_extension "$2" 1 0 0' \
+      _ "${SMOKE_SCRIPT}" "${broken_l10n}"
+
+    local broken_grp_plist="${TEST_TMP_DIR}/WidgetBadGroupPlist.app"
+    ditto "${widget_app}" "${broken_grp_plist}"
+    local b_appex="${broken_grp_plist}/Contents/PlugIns/"
+    b_appex+="PurePTWidgetExtension.appex"
+    /usr/libexec/PlistBuddy \
+      -c "Set :PurePTAppGroupIdentifier OTHER.group.com.purept.shared" \
+      "${b_appex}/Contents/Info.plist"
+    assert_fails "smoke_test rejects mismatched PurePTAppGroupIdentifier" \
+      bash -c 'source "$1"; validate_widget_extension "$2" 1 0 0' \
+      _ "${SMOKE_SCRIPT}" "${broken_grp_plist}"
+
+    /usr/libexec/PlistBuddy \
+      -c 'Set :PurePTAppGroupIdentifier $(TeamIdentifierPrefix)group.x' \
+      "${b_appex}/Contents/Info.plist"
+    assert_fails "smoke_test rejects unresolved widget App Group plist" \
+      bash -c 'source "$1"; validate_widget_extension "$2" 1 0 0' \
+      _ "${SMOKE_SCRIPT}" "${broken_grp_plist}"
+
+    local unsandboxed_app="${TEST_TMP_DIR}/WidgetUnsandboxed.app"
+    ditto "${widget_app}" "${unsandboxed_app}"
+    local u_appex="${unsandboxed_app}/Contents/PlugIns/"
+    u_appex+="PurePTWidgetExtension.appex"
+    codesign --force --entitlements "${host_rendered}" --sign - "${u_appex}"
+    codesign --force --entitlements "${host_rendered}" --sign - \
+      "${unsandboxed_app}"
+    assert_fails "smoke_test rejects widget without app-sandbox" \
+      "${SMOKE_SCRIPT}" --skip-launch \
+      --require-widget-extension "${unsandboxed_app}"
+
+    local mismatch_ent="${TEST_TMP_DIR}/mismatch-widget.entitlements"
+    bash -c 'source "$1"; render_entitlements_plist "$2" "$3" "$4" "$5"' \
+      _ "${BUNDLE_SCRIPT}" "${widget_tmpl}" "${mismatch_ent}" \
+      "ZZZ999YYY8" "ZZZ999YYY8.group.com.purept.shared"
+    local mismatch_app="${TEST_TMP_DIR}/WidgetMismatchEnt.app"
+    ditto "${widget_app}" "${mismatch_app}"
+    local m_appex="${mismatch_app}/Contents/PlugIns/"
+    m_appex+="PurePTWidgetExtension.appex"
+    codesign --force --entitlements "${mismatch_ent}" --sign - "${m_appex}"
+    codesign --force --entitlements "${host_rendered}" --sign - \
+      "${mismatch_app}"
+    assert_fails "smoke_test rejects mismatched App Group entitlements" \
+      "${SMOKE_SCRIPT}" --skip-launch \
+      --require-widget-extension "${mismatch_app}"
+
+    local prov_app="${TEST_TMP_DIR}/WidgetProvisioned.app"
+    ditto "${widget_app}" "${prov_app}"
+    local p_appex="${prov_app}/Contents/PlugIns/PurePTWidgetExtension.appex"
+    bash -c 'source "$1"; embed_provision_profile "$2" "$3"' \
+      _ "${BUNDLE_SCRIPT}" "${host_prof}" "${prov_app}/Contents"
+    bash -c 'source "$1"; embed_provision_profile "$2" "$3"' \
+      _ "${BUNDLE_SCRIPT}" "${widget_prof}" "${p_appex}/Contents"
+    local prof_mode
+    prof_mode="$(
+      stat -f '%Lp' "${prov_app}/Contents/embedded.provisionprofile"
+    )"
+    assert_eq "644" "${prof_mode}" "embedded.provisionprofile permissions"
+
+    local prov_cs_bin="${TEST_TMP_DIR}/stub-prov-codesign"
+    mkdir -p "${prov_cs_bin}"
+    cat <<EOF >"${prov_cs_bin}/codesign"
+#!/usr/bin/env bash
+if [[ "\$1" == "-dv" ]]; then
+  echo "Signature=Developer ID Application"
+  if [[ "\$2" == *.appex ]]; then
+    echo "TeamIdentifier=\${STUB_WIDGET_TEAM_ID:-\${STUB_TEAM_ID:-ABC123DEF4}}"
+  else
+    echo "TeamIdentifier=\${STUB_TEAM_ID:-ABC123DEF4}"
+  fi
+  exit 0
+fi
+if [[ "\$1" == "-d" && "\$2" == "--entitlements" ]]; then
+  target="\${@: -1}"
+  if [[ "\${target}" == *.appex ]]; then
+    cat "${widget_rendered}"
+  else
+    cat "${host_rendered}"
+  fi
+  exit 0
+fi
+exec /usr/bin/codesign "\$@"
+EOF
+    chmod 755 "${prov_cs_bin}/codesign"
+
+    PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
+      'source "$1"; validate_widget_extension "$2" 1 0 1' \
+      _ "${SMOKE_SCRIPT}" "${prov_app}"
+    assert_fails "smoke_test rejects missing team prefix on signed App Group" \
+      env STUB_TEAM_ID="ZZZ999YYY8" \
+      PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
+      'source "$1"; validate_widget_extension "$2" 1 0 1' \
+      _ "${SMOKE_SCRIPT}" "${prov_app}"
+    assert_fails "smoke_test rejects host/widget signing TeamID mismatch" \
+      env STUB_WIDGET_TEAM_ID="ZZZ999YYY8" \
+      PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
+      'source "$1"; validate_widget_extension "$2" 1 0 1' \
+      _ "${SMOKE_SCRIPT}" "${prov_app}"
+
+    rm -f "${prov_app}/Contents/embedded.provisionprofile"
+    assert_fails "smoke_test rejects missing host provisioning profile" \
+      env PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
+      'source "$1"; validate_widget_extension "$2" 1 0 1' \
+      _ "${SMOKE_SCRIPT}" "${prov_app}"
+
+    bash -c 'source "$1"; embed_provision_profile "$2" "$3"' \
+      _ "${BUNDLE_SCRIPT}" "${host_prof}" "${prov_app}/Contents"
+    rm -f "${p_appex}/Contents/embedded.provisionprofile"
+    assert_fails "smoke_test rejects missing widget provisioning profile" \
+      env PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
+      'source "$1"; validate_widget_extension "$2" 1 0 1' \
+      _ "${SMOKE_SCRIPT}" "${prov_app}"
+
+    bash -c 'source "$1"; embed_provision_profile "$2" "$3"' \
+      _ "${BUNDLE_SCRIPT}" "${bad_grp_prof}" "${p_appex}/Contents"
+    assert_fails "smoke_test rejects widget profile omitting App Group" \
+      env PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
+      'source "$1"; validate_widget_extension "$2" 1 0 1' \
+      _ "${SMOKE_SCRIPT}" "${prov_app}"
+
+    bash -c 'source "$1"; embed_provision_profile "$2" "$3"' \
+      _ "${BUNDLE_SCRIPT}" "${other_team_wprof}" "${p_appex}/Contents"
+    assert_fails "smoke_test rejects host/widget profile TeamID mismatch" \
+      env PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
+      'source "$1"; validate_widget_extension "$2" 1 0 1' \
+      _ "${SMOKE_SCRIPT}" "${prov_app}"
+
+    bash -c 'source "$1"; embed_provision_profile "$2" "$3"' \
+      _ "${BUNDLE_SCRIPT}" "${expired_prof}" "${p_appex}/Contents"
+    assert_fails "smoke_test rejects expired widget provisioning profile" \
+      env PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
+      'source "$1"; validate_widget_extension "$2" 1 0 1' \
+      _ "${SMOKE_SCRIPT}" "${prov_app}"
+
+    bash -c 'source "$1"; embed_provision_profile "$2" "$3"' \
+      _ "${BUNDLE_SCRIPT}" "${dev_prof}" "${p_appex}/Contents"
+    assert_fails "smoke_test rejects dev profile under require_provisioning" \
+      env PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
+      'source "$1"; validate_widget_extension "$2" 1 0 1' \
+      _ "${SMOKE_SCRIPT}" "${prov_app}"
+
+    bash -c 'source "$1"; embed_provision_profile "$2" "$3"' \
+      _ "${BUNDLE_SCRIPT}" "${ambiguous_prof}" "${p_appex}/Contents"
+    assert_fails "smoke_test rejects profile without ProvisionsAllDevices" \
+      env PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
+      'source "$1"; validate_widget_extension "$2" 1 0 1' \
+      _ "${SMOKE_SCRIPT}" "${prov_app}"
+
+    bash -c 'source "$1"; embed_provision_profile "$2" "$3"' \
+      _ "${BUNDLE_SCRIPT}" "${expired_prof}" "${p_appex}/Contents"
+    assert_fails "validate_widget_extension fails in if-conditional" \
+      env PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c '
+        source "$1"
+        if validate_widget_extension "$2" 1 0 1; then
+          exit 0
+        fi
+        exit 1
+      ' _ "${SMOKE_SCRIPT}" "${prov_app}"
+    assert_fails "validate_profile_matches fails in if-conditional" \
+      env PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c '
+        source "$1"
+        tmp_e="$(mktemp)"
+        trap "rm -f ${tmp_e}" EXIT
+        cp "$3" "${tmp_e}"
+        if validate_profile_matches_signed_target \
+          "$2" "com.purept.app.widget" "ABC123DEF4" "${tmp_e}" "widget" 1
+        then
+          exit 0
+        fi
+        exit 1
+      ' _ "${SMOKE_SCRIPT}" "${expired_prof}" "${widget_rendered}"
   fi
 }
 
