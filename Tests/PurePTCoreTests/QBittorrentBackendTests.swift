@@ -3894,7 +3894,7 @@ struct QBittorrentBackendTests {
 
   @Test(
     "A sync invalidates stale share actions during lookup or a grouped POST",
-    arguments: ["lookup", "changed", "repeated"]
+    arguments: ["lookup", "changed", "repeated", "read"]
   )
   func testShareActionChangesDuringBatch(scenario: String) async throws {
     let duringLookup = scenario == "lookup"
@@ -3928,11 +3928,12 @@ struct QBittorrentBackendTests {
       if url.path.hasSuffix("/torrents/info") {
         if duringLookup { await gate.signalEnteredAndWait() }
         let first = posts.value == 0 ? "Remove" : "Stop"
+        let second = posts.value == 0 ? "RemoveWithContent" : "Stop"
         return makeQBitJSONResponse(
           url: url,
           json: """
             [{"hash":"\(a)","share_limit_action":"\(first)"},
-             {"hash":"\(b)","share_limit_action":"RemoveWithContent"}]
+             {"hash":"\(b)","share_limit_action":"\(second)"}]
             """
         )
       }
@@ -3952,7 +3953,14 @@ struct QBittorrentBackendTests {
       try await backend.setTorrentSeedingLimits(ids: [TorrentID(a), TorrentID(b)], update: update)
     }
     await gate.waitUntilEntered()
-    _ = try await backend.getTorrentDelta(target: .recentlyActive)
+    if scenario == "read" {
+      _ = try await backend.getTorrents(
+        ids: nil, includeFiles: false, includeFileStats: nil, includePeers: false,
+        includePieces: false
+      )
+    } else {
+      _ = try await backend.getTorrentDelta(target: .recentlyActive)
+    }
     await gate.open()
     await #expect(throws: TransmissionRPCError.self) { try await task.value }
     #expect(posts.value == (duringLookup ? 0 : 1))
@@ -3961,6 +3969,88 @@ struct QBittorrentBackendTests {
       try await backend.setTorrentSeedingLimits(ids: [TorrentID(a)], update: update)
       #expect(lastAction.value == "Stop")
     }
+  }
+
+  @Test("An edit stalled in version discovery cannot overwrite a newer share limit")
+  func testShareLimitVersionDiscoveryRace() async throws {
+    let hash = String(repeating: "d", count: 40)
+    let gate = QBitAsyncGate()
+    let versions = LockedIntBox()
+    let posts = LockedIntBox()
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        if versions.increment() == 1 { await gate.signalEnteredAndWait() }
+        return (Data("2.15.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(
+          url: url, json: #"[{"hash":"\#(hash)","share_limit_action":"Stop"}]"#
+        )
+      }
+      if url.path.hasSuffix("/torrents/setShareLimits") {
+        posts.increment()
+        let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+        #expect(parseFormBody(body)["ratioLimit"] == "2.0")
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""), transport: transport
+    )
+    let older = Task {
+      try await backend.setTorrentSeedingLimits(
+        ids: [TorrentID(hash)],
+        update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 1)
+      )
+    }
+    await gate.waitUntilEntered()
+    try await backend.setTorrentSeedingLimits(
+      ids: [TorrentID(hash)],
+      update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 2)
+    )
+    await gate.open()
+    await #expect(throws: TransmissionRPCError.self) { try await older.value }
+    #expect(posts.value == 1)
+  }
+
+  @Test("Action support applies to unselected torrents until a session reset")
+  func testShareLimitActionEvidenceAcrossSelections() async throws {
+    let a = String(repeating: "a", count: 40)
+    let b = String(repeating: "b", count: 40)
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/sync/maindata") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {"rid":1,"full_update":true,"torrents":{
+              "\(a)":{"share_limit_action":"Stop"},"\(b)":{"ratio_limit":1.0}
+            }}
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(url: url, json: #"[{"hash":"\#(b)","ratio_limit":1.0}]"#)
+      }
+      if url.path.hasSuffix("/torrents/setShareLimits") {
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      return (Data(), makeQBitHTTPResponse(url: url, statusCode: 500))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""), transport: transport
+    )
+    _ = try await backend.getTorrentDelta(target: .all)
+    let update = TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 2)
+    await #expect(throws: TransmissionRPCError.self) {
+      try await backend.setTorrentSeedingLimits(ids: [TorrentID(b)], update: update)
+    }
+    #expect(!transport.requests().contains { $0.path.hasSuffix("/torrents/setShareLimits") })
+    await backend.clearSession()
+    try await backend.setTorrentSeedingLimits(ids: [TorrentID(b)], update: update)
+    #expect(
+      transport.requests().filter { $0.path.hasSuffix("/torrents/setShareLimits") }.count == 1)
   }
 
   @Test("A newer edit supersedes a pending share-limit group", arguments: [true, false])
