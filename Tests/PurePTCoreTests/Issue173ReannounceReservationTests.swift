@@ -61,7 +61,6 @@ private actor DelayedMockTorrentBackend: TorrentBackend {
   nonisolated let engineKind: EngineKind = .transmission
   private var profile: ServerProfile
   let torrents: [Torrent]
-  private let onReannounceStart: (@Sendable () -> Void)?
   private let releaseGate: GateSignal?
   private var reannounceBehavior: @Sendable ([TorrentID]) async throws -> Void
   private(set) var reannounceBatches: [[TorrentID]] = []
@@ -69,13 +68,11 @@ private actor DelayedMockTorrentBackend: TorrentBackend {
   init(
     profile: ServerProfile,
     torrents: [Torrent],
-    onReannounceStart: (@Sendable () -> Void)? = nil,
     releaseGate: GateSignal? = nil,
     reannounceBehavior: @escaping @Sendable ([TorrentID]) async throws -> Void = { _ in }
   ) {
     self.profile = profile
     self.torrents = torrents
-    self.onReannounceStart = onReannounceStart
     self.releaseGate = releaseGate
     self.reannounceBehavior = reannounceBehavior
   }
@@ -157,8 +154,7 @@ private actor DelayedMockTorrentBackend: TorrentBackend {
   func verifyTorrents(ids: [TorrentID]) async throws {}
   func reannounceTorrents(ids: [TorrentID]) async throws {
     reannounceBatches.append(ids)
-    onReannounceStart?()
-    if let releaseGate {
+    if reannounceBatches.count == 1, let releaseGate {
       await releaseGate.wait()
     }
     try await reannounceBehavior(ids)
@@ -488,7 +484,6 @@ struct Issue173ReannounceReservationTests {
     let profile = ServerProfile(name: "Tx", host: "127.0.0.1", port: 9091, engine: .transmission)
     let store = try Self.makeStore(defaults: defaults, profile: profile)
     let clock = TestDateBox(Date(timeIntervalSince1970: 1_760_000_000))
-    let enteredFirstRPC = GateSignal()
     let releaseFirstRPC = GateSignal()
 
     let backend = DelayedMockTorrentBackend(
@@ -497,7 +492,6 @@ struct Issue173ReannounceReservationTests {
         Self.makeTorrent(hash: h1, name: "T1"),
         Self.makeTorrent(hash: h2, name: "T2"),
       ],
-      onReannounceStart: { enteredFirstRPC.open() },
       releaseGate: releaseFirstRPC
     )
     let limiter = ReannounceRateLimiter(
@@ -516,7 +510,12 @@ struct Issue173ReannounceReservationTests {
     let firstTask = Task {
       try await service.reannounce(torrentIDs: [h1, h2])
     }
-    await enteredFirstRPC.wait()
+    defer { releaseFirstRPC.open() }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while await backend.reannounceBatches.isEmpty, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(await backend.reannounceBatches.count == 1)
 
     // While Caller 1 is suspended inside the RPC, Caller 2 requests only h1.
     let secondResult = try await service.reannounce(torrentIDs: [h1])
@@ -855,6 +854,58 @@ struct Issue173ReannounceReservationTests {
         profileID: profile, torrentIDs: [TorrentID("b")], now: later)
       let check = await owner.partitionAllowed(profileID: profile, torrentIDs: [id], now: later)
       #expect(check.skipped.map(\.id) == [id])
+    }
+  }
+
+  @Test("A shorter cooldown cannot delete another helper's confirmed timestamp")
+  func testSharedConfirmedRetention() async throws {
+    let dir = try Self.makeTempDir(scope: "retention")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (defaults, suite) = try CoreTestUserDefaults.makeIsolated(scope: "issue173-retention")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let profile = UUID()
+    let id = TorrentID("a")
+    let now = Date(timeIntervalSince1970: 1_760_000_000)
+    for url in [dir.appendingPathComponent("state.json"), nil] {
+      let box = url == nil ? UserDefaultsBox(defaults) : nil
+      let owner = ReannounceRateLimiter(
+        cooldownSeconds: 120, userDefaultsBox: box, stateFileURL: url
+      )
+      let reservation = try await owner.reserveBatch(profileID: profile, torrentIDs: [id], now: now)
+      await owner.commitReservation(reservation, now: now)
+      let short = ReannounceRateLimiter(cooldownSeconds: 1, userDefaultsBox: box, stateFileURL: url)
+      let later = now.addingTimeInterval(65)
+      let eligible = await short.partitionAllowed(profileID: profile, torrentIDs: [id], now: later)
+      #expect(eligible.allowed == [id])
+      let fresh = ReannounceRateLimiter(
+        cooldownSeconds: 120, userDefaultsBox: box, stateFileURL: url
+      )
+      let check = await fresh.partitionAllowed(profileID: profile, torrentIDs: [id], now: later)
+      #expect(check.skipped.first?.retryAfterSeconds == 55)
+    }
+  }
+
+  @Test("An unpersisted commit is recovered once the lock is available")
+  func testCommitLockRecovery() async throws {
+    let dir = try Self.makeTempDir(scope: "commit-recovery")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("state.json")
+    let limiter = ReannounceRateLimiter(stateFileURL: url, reservationTimeoutSeconds: 10)
+    let profile = UUID()
+    let id = TorrentID("a")
+    let now = Date(timeIntervalSince1970: 1_760_000_000)
+    let reservation = try await limiter.reserveBatch(profileID: profile, torrentIDs: [id], now: now)
+    let lockPath = url.appendingPathExtension("lock").path
+    let fd = Darwin.open(lockPath, O_RDWR | O_EXLOCK | O_NONBLOCK)
+    try #require(fd >= 0)
+    await limiter.commitReservation(reservation, now: now)
+    _ = Darwin.close(fd)
+
+    let later = now.addingTimeInterval(11)
+    for reader in [limiter, ReannounceRateLimiter(stateFileURL: url)] {
+      let check = try await reader.reserveBatch(profileID: profile, torrentIDs: [id], now: later)
+      #expect(check.allowed.isEmpty)
+      #expect(check.skipped.first?.retryAfterSeconds == 49)
     }
   }
 

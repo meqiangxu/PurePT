@@ -151,15 +151,18 @@ public actor ReannounceRateLimiter {
   private struct PersistedState: Codable {
     let schemaVersion: Int
     let confirmed: [String: Double]
+    let confirmedRetentionSeconds: TimeInterval?
     let reservations: [String: PersistedReservation]
   }
 
   private struct LimiterState {
     var confirmed: [Key: Date] = [:]
+    var confirmedRetentionSeconds: TimeInterval = 0
     var reservations: [Key: ReservationEntry] = [:]
   }
 
   private struct CoordinatorState {
+    var retentionByPersistenceKey: [String: TimeInterval] = [:]
     var reservationsByPersistenceKey: [String: [Key: ReservationEntry]] = [:]
   }
 
@@ -654,7 +657,12 @@ public actor ReannounceRateLimiter {
         }
       switch outcome {
       case .completed(let value, let updated):
-        lastReannounceByKey = updated.confirmed
+        // Preserve successes recorded by another call while this actor awaited file I/O.
+        var confirmed = updated.confirmed
+        for (key, date) in lastReannounceByKey where context.fallbackState.confirmed[key] != date {
+          confirmed[key] = max(confirmed[key] ?? date, date)
+        }
+        lastReannounceByKey = confirmed
         reservationsByKey = updated.reservations
         return value
       case .fallbackToInProcess:
@@ -719,6 +727,19 @@ public actor ReannounceRateLimiter {
       fileLoadedOK = false
     }
 
+    // Retry confirmations kept locally after a failed lock, read or write. Never replay
+    // reservations from the snapshot, since another helper may already have released them.
+    var recoveredConfirmation = false
+    for (key, date) in context.fallbackState.confirmed {
+      let elapsed = effectiveNow.timeIntervalSince(date)
+      guard elapsed >= -maxFutureClockSkewSeconds, elapsed < context.cooldownSeconds else {
+        continue
+      }
+      if let existing = state.confirmed[key], existing >= date { continue }
+      state.confirmed[key] = date
+      recoveredConfirmation = true
+    }
+
     let defaultsMerge = mergeConfirmedFromDefaults(
       into: &state.confirmed,
       defaultsBox: context.defaultsBox,
@@ -733,7 +754,9 @@ public actor ReannounceRateLimiter {
     )
     let (result, writeState, writeDefaults) = operation(&state, effectiveNow)
 
-    if fileLoadedOK && (sawMalformedState || pruned.stateChanged || writeState) {
+    if fileLoadedOK
+      && (sawMalformedState || pruned.stateChanged || writeState || recoveredConfirmation)
+    {
       if case .failure(let error) = writeStateFile(state, to: context.stateFileURL) {
         let detail = redactedErrorDetail(error)
         logger.error(
@@ -782,6 +805,7 @@ public actor ReannounceRateLimiter {
       let effectiveNow = now ?? nowProvider()
       var state = LimiterState(
         confirmed: [:],
+        confirmedRetentionSeconds: coordState.retentionByPersistenceKey[persistenceKey] ?? 0,
         reservations: coordState.reservationsByPersistenceKey[persistenceKey] ?? [:]
       )
       let defaultsMerge = Self.mergeConfirmedFromDefaults(
@@ -798,6 +822,8 @@ public actor ReannounceRateLimiter {
       )
       let (result, writeState, writeDefaults) = operation(&state, effectiveNow)
 
+      coordState.retentionByPersistenceKey[persistenceKey] =
+        state.confirmed.isEmpty ? nil : state.confirmedRetentionSeconds
       if state.reservations.isEmpty {
         coordState.reservationsByPersistenceKey[persistenceKey] = nil
       } else if pruned.reservationsChanged || writeState {
@@ -853,10 +879,14 @@ public actor ReannounceRateLimiter {
     let previousConfirmedCount = state.confirmed.count
     let previousReservationCount = state.reservations.count
 
+    // Keep timestamps for the longest shared cooldown. Each reader still decides
+    // eligibility using its own cooldown in partitionState.
+    let retention = max(state.confirmedRetentionSeconds, cooldownSeconds)
     state.confirmed = state.confirmed.filter { _, lastDate in
       let elapsed = now.timeIntervalSince(lastDate)
-      return elapsed >= -Self.maxFutureClockSkewSeconds && elapsed < cooldownSeconds
+      return elapsed >= -Self.maxFutureClockSkewSeconds && elapsed < retention
     }
+    state.confirmedRetentionSeconds = state.confirmed.isEmpty ? cooldownSeconds : retention
     state.reservations = state.reservations.filter { _, entry in
       isReservationActive(entry, now: now, currentPID: currentPID)
     }
@@ -1095,6 +1125,9 @@ public actor ReannounceRateLimiter {
     var state = LimiterState()
     var sawMalformed = false
 
+    state.confirmedRetentionSeconds = min(
+      maxCooldownSeconds, max(0, decoded.confirmedRetentionSeconds ?? 60)
+    )
     for (rawKey, timestamp) in decoded.confirmed {
       // Reject future timestamps before they can supersede valid defaults during the merge.
       guard let key = Key(storageKey: rawKey), timestamp.isFinite,
@@ -1169,6 +1202,7 @@ public actor ReannounceRateLimiter {
     let persisted = PersistedState(
       schemaVersion: currentSchemaVersion,
       confirmed: confirmedPayload,
+      confirmedRetentionSeconds: state.confirmed.isEmpty ? nil : state.confirmedRetentionSeconds,
       reservations: reservationsPayload
     )
 
