@@ -35,6 +35,7 @@ struct RemovalSafetyKey: Equatable {
   let mappings: [RemotePathMapping]
   let payloads: [Payload]
   let inspectorID: TorrentID?
+  let inspectorIdentityKey: String?
   let inspectorPaths: [String]
   let requiresWarning: Bool
 }
@@ -44,6 +45,7 @@ struct RemovalSafetyProbe {
   let key: RemovalSafetyKey
   let result: CollisionFileFetchResult
   let hardlinks: BatchHardlinkInspectionSummary
+  let collisionReport: CrossSeedCollisionReport
 
   func permitsDeletion(for liveKey: RemovalSafetyKey) -> Bool {
     key == liveKey && key.isConnected && !result.didFailClosed
@@ -79,13 +81,17 @@ extension AppState {
     else { return nil }
     // A partial batch must show incomplete verification, not clearance for the survivors.
     guard targets.map(\.id) == key.request.torrentIDs else {
+      guard let collisionReport = await detectCrossSeedCollisionsOffMainActor(for: targets),
+        !Task.isCancelled, key == removalSafetyKey(for: key.request)
+      else { return nil }
       return RemovalSafetyProbe(
         key: key,
         result: CollisionFileFetchResult(
           filesByTorrentID: [:], status: .incomplete,
           requestedCandidateCount: 0, truncatedSiblings: false
         ),
-        hardlinks: .empty
+        hardlinks: .empty,
+        collisionReport: collisionReport
       )
     }
     let result = await fetchCandidateFilesForCollisionCheck(targets: targets)
@@ -94,6 +100,17 @@ extension AppState {
       for: targets, filesByTorrentID: result.filesByTorrentID
     )
     guard !Task.isCancelled, key == removalSafetyKey(for: key.request) else { return nil }
-    return RemovalSafetyProbe(key: key, result: result, hardlinks: hardlinks)
+    guard
+      let collisionReport = await detectCrossSeedCollisionsOffMainActor(
+        for: targets, extraFilesByTorrentID: result.filesByTorrentID
+      ),
+      !Task.isCancelled, key == removalSafetyKey(for: key.request)
+    else { return nil }
+    return RemovalSafetyProbe(
+      key: key,
+      result: result,
+      hardlinks: hardlinks,
+      collisionReport: collisionReport
+    )
   }
 }
