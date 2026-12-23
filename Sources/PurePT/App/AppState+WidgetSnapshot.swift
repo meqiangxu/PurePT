@@ -12,6 +12,14 @@ extension AppState {
   static let widgetSnapshotHeartbeatInterval: TimeInterval = 60.0
   static let widgetSnapshotFailureRetryInterval: TimeInterval = 15.0
 
+  func shouldVerifyWidgetSession(at now: Date) -> Bool {
+    guard widgetSnapshotStore != nil else { return false }
+    guard let lastCheck = lastWidgetSessionCheckAt else { return true }
+    let age = now.timeIntervalSince(lastCheck)
+    return age < 0 || age >= Self.widgetSnapshotHeartbeatInterval
+      || shouldPublishWidgetHeartbeat(at: now)
+  }
+
   func shouldPublishWidgetHeartbeat(at now: Date) -> Bool {
     guard widgetSnapshotStore != nil else { return false }
     if let lastFailure = lastWidgetSnapshotFailureAt {
@@ -41,6 +49,7 @@ extension AppState {
     let isConnected: Bool
     let connectionError: String?
     let now: Date
+    let snapshotDate: Date
     var shouldReloadWidget: Bool
   }
 
@@ -107,6 +116,10 @@ extension AppState {
       lastWidgetCenterReloadAt = now
     }
 
+    // Date a safe snapshot by its oldest evidence. Speed-only writes cannot extend PT Safe.
+    let snapshotDate =
+      signature.isConnected && signature.isPTSafe == true
+      ? lastWidgetSessionCheckAt ?? .distantPast : now
     var job = PendingWidgetSnapshotJob(
       profile: selectedProfile,
       sessionStats: sessionStats,
@@ -117,6 +130,7 @@ extension AppState {
       isConnected: connectionState.isConnected,
       connectionError: connectionError,
       now: now,
+      snapshotDate: snapshotDate,
       shouldReloadWidget: shouldReloadWidget
     )
 
@@ -154,7 +168,7 @@ extension AppState {
             precomputedHitAndRunEvaluations: nextJob.precomputedHitAndRunEvaluations,
             isConnected: nextJob.isConnected,
             connectionError: nextJob.connectionError,
-            now: nextJob.now
+            now: nextJob.snapshotDate
           )
           guard !Task.isCancelled else { return true }
           do {
@@ -177,14 +191,24 @@ extension AppState {
           detached.cancel()
         }
         if !succeeded, !Task.isCancelled,
-          self.widgetSnapshotWriteTaskToken == taskToken,
-          self.pendingWidgetSnapshotJob == nil
+          self.widgetSnapshotWriteTaskToken == taskToken
         {
-          self.lastFailedWidgetSnapshotSignature = self.lastWidgetSnapshotSignature
-          self.lastWidgetSnapshotSignature = nil
-          self.lastWidgetSnapshotFailureAt = nextJob.now
+          self.handleWidgetSnapshotFailure(for: nextJob)
         }
       }
     }
+  }
+
+  func handleWidgetSnapshotFailure(for job: PendingWidgetSnapshotJob) {
+    if pendingWidgetSnapshotJob != nil {
+      // The newer write must deliver any reload that the failed save could not request.
+      if job.shouldReloadWidget {
+        pendingWidgetSnapshotJob?.shouldReloadWidget = true
+      }
+      return
+    }
+    lastFailedWidgetSnapshotSignature = lastWidgetSnapshotSignature
+    lastWidgetSnapshotSignature = nil
+    lastWidgetSnapshotFailureAt = job.now
   }
 }

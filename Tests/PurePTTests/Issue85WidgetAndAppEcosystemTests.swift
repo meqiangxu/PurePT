@@ -997,6 +997,46 @@ struct Issue85WidgetAndAppEcosystemTests {
       #expect(updatedUI.badgeState == .unsafe)
     }
 
+    @Test("Speed writes cannot renew a cached PT Safe badge or defer the session check")
+    @MainActor
+    func testIssue170ActiveDaemonSafetyExpiry() async throws {
+      let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue170-active")
+      defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+      let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("purept-issue170-active-\(UUID().uuidString)", isDirectory: true)
+      defer { try? FileManager.default.removeItem(at: tempDir) }
+      let store = WidgetSnapshotStore(fileURL: tempDir.appendingPathComponent("widget.json"))
+      let start = Date(timeIntervalSince1970: 1_760_000_000)
+      let clock = Issue170MutableClock(start)
+      let transport = Issue153WidgetMockTransport()
+      let state = AppState(
+        transport: transport,
+        userDefaults: defaults,
+        autoStartPolling: false,
+        nowProvider: { clock.now },
+        widgetSnapshotStore: store
+      )
+      state.ptSafeModeEnabled = false
+      await state.refresh()
+      await state.flushWidgetSnapshotWritesForTesting()
+      #expect(try store.loadStrict()?.isPTSafe == true)
+
+      transport.setState(dhtEnabled: true, uploadSpeed: 2048)
+      clock.advance(by: 30)
+      await state.refresh()
+      await state.flushWidgetSnapshotWritesForTesting()
+      #expect(try store.loadStrict()?.uploadSpeedBytesPerSecond == 2048)
+      let provider = PurePTStatusTimelineProvider(snapshotStore: store)
+      let timeline = provider.makeTimeline(at: clock.now)
+      #expect(timeline.entries.last?.date == start.addingTimeInterval(300))
+
+      transport.setState(uploadSpeed: 4096)
+      clock.advance(by: 30)
+      await state.refresh()
+      await state.flushWidgetSnapshotWritesForTesting()
+      #expect(try store.loadStrict()?.unsafeProtocols == ["DHT"])
+    }
+
     @Test("Failed widget snapshot save clears signature and retries after backoff")
     @MainActor
     func testIssue170WidgetSnapshotFailureClearsSignatureAndRetries() async throws {
@@ -1071,6 +1111,19 @@ struct Issue85WidgetAndAppEcosystemTests {
       #expect(try store.loadStrict()?.isPTSafe == false)
       #expect(reloader.reloadCount == 2)
       #expect(state.lastWidgetSnapshotFailureAt == nil)
+
+      // Model a slow save already taken by the worker and a disk-only update queued behind it.
+      state.publishWidgetSnapshotIfNeeded(forceImmediate: true)
+      let inFlight = try #require(state.pendingWidgetSnapshotJob)
+      state.pendingWidgetSnapshotJob = nil
+      clock.advance(by: 6)
+      state.publishWidgetSnapshotIfNeeded(forceImmediate: false)
+      #expect(state.pendingWidgetSnapshotJob?.shouldReloadWidget == false)
+      state.handleWidgetSnapshotFailure(for: inFlight)
+      #expect(state.pendingWidgetSnapshotJob?.shouldReloadWidget == true)
+      await state.flushWidgetSnapshotWritesForTesting()
+      #expect(reloader.reloadCount == 3)
+      #expect(try store.loadStrict()?.updatedAt == clock.now)
     }
   #endif
 }

@@ -667,8 +667,10 @@ final class AppState {
       }
     }
   }
+  @ObservationIgnored var lastWidgetSessionCheckAt: Date?
   var sessionConfig: SessionConfig? {
     didSet {
+      lastWidgetSessionCheckAt = sessionConfig == nil ? nil : nowProvider()
       if sessionConfig != oldValue {
         syncFleetTelemetryCaches()
       }
@@ -3272,7 +3274,7 @@ final class AppState {
       // A heartbeat renews the safety badge, so verify the daemon's settings on that poll.
       let shouldFetchSession =
         mustForceSessionFetch || sessionConfig == nil || (pollTickCount % 8 == 0)
-        || shouldPublishWidgetHeartbeat(at: nowProvider())
+        || shouldVerifyWidgetSession(at: nowProvider())
       let newStats: SessionStats
       let fetchedConfig: SessionConfig?
       let usedDelta: Bool
@@ -3464,12 +3466,13 @@ final class AppState {
         sessionStats = newStats
       }
       var configChanged = false
-      if let fetchedConfig,
-        sessionGenAtStart == sessionConfigGeneration,
-        sessionConfig != fetchedConfig
-      {
-        sessionConfig = fetchedConfig
-        configChanged = true
+      if let fetchedConfig, sessionGenAtStart == sessionConfigGeneration {
+        if sessionConfig != fetchedConfig {
+          sessionConfig = fetchedConfig
+          configChanged = true
+        } else {
+          lastWidgetSessionCheckAt = nowProvider()
+        }
       }
       let wasDisconnected = !connectionState.isConnected
       if wasDisconnected {
