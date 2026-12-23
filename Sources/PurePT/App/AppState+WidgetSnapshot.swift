@@ -73,7 +73,9 @@ extension AppState {
       protectedCount: protectedTorrentCount
     )
     let signatureChanged = signature != lastWidgetSnapshotSignature
+    // Back off only a retry of the same status. A new safety state must publish immediately.
     if !forceImmediate,
+      signature == lastFailedWidgetSnapshotSignature,
       let lastFailure = lastWidgetSnapshotFailureAt,
       abs(now.timeIntervalSince(lastFailure)) < Self.widgetSnapshotFailureRetryInterval
     {
@@ -97,6 +99,8 @@ extension AppState {
       shouldReloadWidget = true
     }
 
+    lastWidgetSnapshotFailureAt = nil
+    lastFailedWidgetSnapshotSignature = nil
     lastWidgetSnapshotSignature = signature
     lastWidgetSnapshotPublishedAt = now
     if shouldReloadWidget {
@@ -172,16 +176,13 @@ extension AppState {
         } onCancel: {
           detached.cancel()
         }
-        if !Task.isCancelled,
+        if !succeeded, !Task.isCancelled,
           self.widgetSnapshotWriteTaskToken == taskToken,
           self.pendingWidgetSnapshotJob == nil
         {
-          if succeeded {
-            self.lastWidgetSnapshotFailureAt = nil
-          } else {
-            self.lastWidgetSnapshotSignature = nil
-            self.lastWidgetSnapshotFailureAt = nextJob.now
-          }
+          self.lastFailedWidgetSnapshotSignature = self.lastWidgetSnapshotSignature
+          self.lastWidgetSnapshotSignature = nil
+          self.lastWidgetSnapshotFailureAt = nextJob.now
         }
       }
     }

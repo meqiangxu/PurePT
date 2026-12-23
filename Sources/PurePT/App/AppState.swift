@@ -1227,6 +1227,7 @@ final class AppState {
   @ObservationIgnored var pendingWidgetSnapshotJob: PendingWidgetSnapshotJob?
   @ObservationIgnored var lastWidgetSnapshotPublishedAt: Date?
   @ObservationIgnored var lastWidgetSnapshotFailureAt: Date?
+  @ObservationIgnored var lastFailedWidgetSnapshotSignature: WidgetSnapshotSignature?
   @ObservationIgnored var lastWidgetCenterReloadAt: Date?
   @ObservationIgnored var lastWidgetSnapshotSignature: WidgetSnapshotSignature?
   @ObservationIgnored private var transferHistoryLoadTask: Task<Void, Never>?

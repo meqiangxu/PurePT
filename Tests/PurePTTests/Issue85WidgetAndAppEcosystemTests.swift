@@ -506,7 +506,10 @@ struct Issue85WidgetAndAppEcosystemTests {
       #expect(enOffline.isOffline)
       #expect(!enOffline.isStale)
       #expect(enOffline.badgeState == .offline)
-      #expect(enOffline.lastUpdatedText == "Updated Just now")
+      let timestamp = now.formatted(
+        Date.FormatStyle(date: .numeric, time: .shortened).locale(Locale(identifier: "en"))
+      )
+      #expect(enOffline.lastUpdatedText == "Updated \(timestamp)")
       #expect(enOffline.deepLinkURL == URL(string: "purept://open"))
       #expect(enOffline.turtleBadgeLabel == nil)
       #expect(enOffline.errorPillAccessibilityLabel == nil)
@@ -794,11 +797,13 @@ struct Issue85WidgetAndAppEcosystemTests {
       }
       #expect(liveUI.badgeState == .safe)
       #expect(liveUI.statusBadgeLabel == "PT Safe")
-      #expect(liveUI.lastUpdatedText == "Updated Just now")
+      let dateStyle = Date.FormatStyle(date: .numeric, time: .shortened)
+        .locale(Locale(identifier: "en"))
+      #expect(liveUI.lastUpdatedText == "Updated \(now.formatted(dateStyle))")
       #expect(expiredUI.isStale)
       #expect(expiredUI.badgeState == .stale)
       #expect(expiredUI.statusBadgeLabel == "Stale")
-      #expect(expiredUI.lastUpdatedText == "Updated 5m ago")
+      #expect(expiredUI.lastUpdatedText == liveUI.lastUpdatedText)
       #expect(expiredUI.uploadSpeedText == "—")
       #expect(expiredUI.downloadSpeedText == "—")
       #expect(expiredUI.turtleBadgeLabel == nil)
@@ -836,7 +841,7 @@ struct Issue85WidgetAndAppEcosystemTests {
       #expect(oldUI.isStale)
       #expect(oldUI.badgeState == .stale)
       #expect(oldUI.statusBadgeLabel == "Stale")
-      #expect(oldUI.lastUpdatedText == "Updated 1d ago")
+      #expect(oldUI.lastUpdatedText == "Updated \(oldConnected.updatedAt.formatted(dateStyle))")
       #expect(oldUI.uploadSpeedText == "—")
       #expect(oldEs.statusBadgeLabel != oldUI.statusBadgeLabel)
       #expect(oldZh.statusBadgeLabel != oldUI.statusBadgeLabel)
@@ -904,7 +909,7 @@ struct Issue85WidgetAndAppEcosystemTests {
       #expect(staleOfflineUI.isOffline)
       #expect(staleOfflineUI.isStale)
       #expect(staleOfflineUI.statusBadgeLabel == "Offline · Stale")
-      #expect(staleOfflineUI.lastUpdatedText == "Updated 5m ago")
+      #expect(staleOfflineUI.lastUpdatedText == liveUI.lastUpdatedText)
       #expect(!staleOfflineUI.offlineDetailText.contains("secret999"))
     }
 
@@ -1027,6 +1032,28 @@ struct Issue85WidgetAndAppEcosystemTests {
       #expect(reloader.reloadCount == 1)
       #expect(state.lastWidgetSnapshotFailureAt == nil)
       #expect(state.lastWidgetSnapshotSignature != nil)
+
+      // Fail a heartbeat, then restore the previous safe file before the retry deadline.
+      state.ptSafeModeEnabled = false
+      let backup = tempDir.appendingPathComponent("previous.json")
+      try FileManager.default.moveItem(at: snapshotURL, to: backup)
+      try FileManager.default.createDirectory(at: snapshotURL, withIntermediateDirectories: true)
+      clock.advance(by: 60)
+      await state.refresh(forceSessionFetch: false)
+      await state.flushWidgetSnapshotWritesForTesting()
+      #expect(state.lastWidgetSnapshotFailureAt == clock.now)
+      try FileManager.default.removeItem(at: snapshotURL)
+      try FileManager.default.moveItem(at: backup, to: snapshotURL)
+      #expect(try store.loadStrict()?.isPTSafe == true)
+
+      // A new safety state must immediately replace the safe badge despite the backoff.
+      clock.advance(by: 2)
+      transport.setState(dhtEnabled: true)
+      await state.refresh(forceSessionFetch: true)
+      await state.flushWidgetSnapshotWritesForTesting()
+      #expect(try store.loadStrict()?.isPTSafe == false)
+      #expect(reloader.reloadCount == 2)
+      #expect(state.lastWidgetSnapshotFailureAt == nil)
     }
   #endif
 }

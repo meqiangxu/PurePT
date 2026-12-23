@@ -453,13 +453,10 @@
       guard elapsed.isFinite, elapsed >= -WidgetStatusSnapshot.maximumFutureSkewSeconds else {
         return L10n.string("Updated —")
       }
-      let relative: String
-      if elapsed < 60 {
-        relative = L10n.string("Just now")
-      } else {
-        relative = Formatters.compactRelativeDate(updatedTimestamp, now: now)
-      }
-      return L10n.format("Updated %@", relative)
+      // WidgetKit can keep an entry on screen for minutes without recomputing its text.
+      let style = Date.FormatStyle(date: .numeric, time: .shortened)
+        .locale(Locale(identifier: L10n.currentLocale))
+      return L10n.format("Updated %@", updatedAt.formatted(style))
     }
   }
 
@@ -703,6 +700,7 @@
         if let lastUpdatedText = ui.lastUpdatedText {
           Text(lastUpdatedText)
             .font(.caption2)
+            .minimumScaleFactor(0.7)
             .foregroundStyle(.secondary)
             .lineLimit(1)
         }
@@ -727,6 +725,7 @@
         if let lastUpdatedText = ui.lastUpdatedText {
           Text(lastUpdatedText)
             .font(.caption2)
+            .minimumScaleFactor(0.7)
             .foregroundStyle(ui.isStale ? Color.orange : Color.secondary)
             .lineLimit(1)
         }
@@ -786,6 +785,7 @@
           if let lastUpdatedText = ui.lastUpdatedText {
             Text(lastUpdatedText)
               .font(.caption2)
+              .minimumScaleFactor(0.7)
               .foregroundStyle(.tertiary)
               .lineLimit(1)
           }
@@ -829,6 +829,7 @@
               if let lastUpdatedText = ui.lastUpdatedText {
                 Text(lastUpdatedText)
                   .font(.caption2)
+                  .minimumScaleFactor(0.7)
                   .foregroundStyle(.tertiary)
                   .lineLimit(1)
               }
@@ -863,6 +864,7 @@
               if let lastUpdatedText = ui.lastUpdatedText {
                 Text(lastUpdatedText)
                   .font(.caption2)
+                  .minimumScaleFactor(0.7)
                   .foregroundStyle(.tertiary)
                   .lineLimit(1)
               }
