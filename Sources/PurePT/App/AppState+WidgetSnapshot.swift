@@ -68,6 +68,7 @@ extension AppState {
   }
 
   private func isWidgetCenterReloadDue(at now: Date) -> Bool {
+    guard !widgetCenterReloadInFlight else { return false }
     guard let lastReload = lastWidgetCenterReloadAt else { return true }
     return abs(now.timeIntervalSince(lastReload)) >= Self.widgetCenterReloadInterval
   }
@@ -80,7 +81,10 @@ extension AppState {
     if hasPendingWidgetSnapshotWrite && isWidgetSnapshotWriteDue(at: now) {
       return true
     }
-    return hasPendingWidgetCenterReload && lastWidgetSnapshotSignature != nil
+    // An active worker will reload after a successful save. Queuing an unchanged copy
+    // here would also bypass retry backoff if the in-flight save fails.
+    return widgetSnapshotWriteTask == nil && hasPendingWidgetCenterReload
+      && lastWidgetSnapshotSignature != nil
       && isWidgetCenterReloadDue(at: now)
   }
 
@@ -89,6 +93,7 @@ extension AppState {
     hasPendingWidgetSnapshotWrite = false
     hasPendingWidgetCenterReload = false
     pendingWidgetReloadOnly = false
+    widgetCenterReloadInFlight = false
     widgetSnapshotWriteTaskToken = nil
     if let currentTask = widgetSnapshotWriteTask {
       priorWidgetSnapshotWriteTask = currentTask
@@ -143,9 +148,6 @@ extension AppState {
     lastFailedWidgetSnapshotSignature = nil
     lastWidgetSnapshotSignature = signature
     lastWidgetSnapshotPublishedAt = now
-    if computedReload {
-      lastWidgetCenterReloadAt = now
-    }
 
     // Neither a settings-only shortcut nor a speed-only poll refreshes the entire snapshot.
     let snapshotDate =
@@ -181,10 +183,8 @@ extension AppState {
     if pendingWidgetSnapshotJob != nil {
       pendingWidgetSnapshotJob?.shouldReloadWidget = true
       hasPendingWidgetCenterReload = false
-      lastWidgetCenterReloadAt = now
     } else if widgetSnapshotWriteTask == nil {
       hasPendingWidgetCenterReload = false
-      lastWidgetCenterReloadAt = now
       pendingWidgetReloadOnly = true
       startWidgetSnapshotWorkerIfNeeded(store: store)
     }
@@ -211,6 +211,7 @@ extension AppState {
       while let self, !Task.isCancelled, self.widgetSnapshotWriteTaskToken == taskToken {
         if let nextJob = self.pendingWidgetSnapshotJob {
           self.pendingWidgetSnapshotJob = nil
+          self.widgetCenterReloadInFlight = nextJob.shouldReloadWidget
           let detached = Task.detached(priority: .utility) { () -> Bool in
             guard !Task.isCancelled else { return true }
             let snapshot = WidgetStatusSnapshot.build(
@@ -248,24 +249,28 @@ extension AppState {
           } onCancel: {
             detached.cancel()
           }
-          if !succeeded, !Task.isCancelled,
-            self.widgetSnapshotWriteTaskToken == taskToken
-          {
+          guard !Task.isCancelled, self.widgetSnapshotWriteTaskToken == taskToken else { return }
+          self.widgetCenterReloadInFlight = false
+          if !succeeded {
             self.handleWidgetSnapshotFailure(for: nextJob)
+          } else if nextJob.shouldReloadWidget {
+            // A slow save can delay the reload well beyond the poll that requested it.
+            self.lastWidgetCenterReloadAt = self.nowProvider()
           }
-        } else if self.pendingWidgetReloadOnly {
-          self.pendingWidgetReloadOnly = false
-          await Self.reloadWidgetOffMain(reloader: reloader)
-        } else if self.hasPendingWidgetCenterReload,
-          self.lastWidgetSnapshotFailureAt == nil,
-          self.lastWidgetSnapshotSignature != nil,
-          self.isWidgetCenterReloadDue(at: self.nowProvider())
-        {
-          self.hasPendingWidgetCenterReload = false
-          self.lastWidgetCenterReloadAt = self.nowProvider()
-          await Self.reloadWidgetOffMain(reloader: reloader)
         } else {
-          break
+          guard
+            self.pendingWidgetReloadOnly
+              || (self.hasPendingWidgetCenterReload && self.lastWidgetSnapshotFailureAt == nil
+                && self.lastWidgetSnapshotSignature != nil
+                && self.isWidgetCenterReloadDue(at: self.nowProvider()))
+          else { break }
+          self.pendingWidgetReloadOnly = false
+          self.hasPendingWidgetCenterReload = false
+          self.widgetCenterReloadInFlight = true
+          await Self.reloadWidgetOffMain(reloader: reloader)
+          guard !Task.isCancelled, self.widgetSnapshotWriteTaskToken == taskToken else { return }
+          self.widgetCenterReloadInFlight = false
+          self.lastWidgetCenterReloadAt = self.nowProvider()
         }
       }
     }

@@ -1236,6 +1236,7 @@ final class AppState {
   @ObservationIgnored var pendingWidgetSnapshotJob: PendingWidgetSnapshotJob?
   @ObservationIgnored var hasPendingWidgetSnapshotWrite: Bool = false
   @ObservationIgnored var hasPendingWidgetCenterReload: Bool = false
+  @ObservationIgnored var widgetCenterReloadInFlight: Bool = false
   @ObservationIgnored var pendingWidgetReloadOnly: Bool = false
   @ObservationIgnored var lastWidgetSnapshotPublishedAt: Date?
   @ObservationIgnored var lastWidgetSnapshotFailureAt: Date?

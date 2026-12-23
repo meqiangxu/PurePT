@@ -49,6 +49,13 @@ private final class Issue154MockRPCTransport: RPCTransport, @unchecked Sendable 
   private var errorCode: Int = 0
   private var errorString: String = ""
   private var altSpeedEnabled: Bool = false
+  private var requestGate: Issue171Signal?
+
+  func holdRequests() -> Issue171Signal {
+    let gate = Issue171Signal()
+    lock.withLock { requestGate = gate }
+    return gate
+  }
 
   func setState(
     uploadSpeed: Int64,
@@ -67,6 +74,10 @@ private final class Issue154MockRPCTransport: RPCTransport, @unchecked Sendable 
   }
 
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    if let gate = lock.withLock({ requestGate }) {
+      await gate.wait()
+      try Task.checkCancellation()
+    }
     let body = request.httpBody ?? Data()
     let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
     let method = json["method"] as? String ?? ""
@@ -697,6 +708,12 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     #expect(state.hasPendingWidgetSnapshotWrite)
 
     clock.advance(by: 1)
+    // A profile switch starts a one-shot refresh even with polling disabled.
+    let reconnect = transport.holdRequests()
+    defer {
+      state.stopPolling()
+      reconnect.signal()
+    }
     state.selectProfile(p2.id)
     #expect(!state.hasPendingWidgetSnapshotWrite)
     #expect(!state.hasPendingWidgetCenterReload)
@@ -828,6 +845,8 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     #expect(reloader.reloadCount == 1)
 
     clock.advance(by: 1)
+    let reconnect = transport.holdRequests()
+    defer { reconnect.signal() }
     state.selectProfile(p2.id)
     #expect(!state.hasPendingWidgetCenterReload)
     #expect(!state.pendingWidgetReloadOnly)
@@ -838,7 +857,10 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     // 2. Discard pendingWidgetReloadOnly on profile switch before reload-only task executes.
     clock.advance(by: 6)
     transport.setState(uploadSpeed: 20_000, secondsSeeding: 1_013)
-    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    reconnect.signal()
+    try await TestAsyncWait.waitUntil(description: "Box Two reconnect") {
+      state.connectionState.isConnected
+    }
     await state.flushWidgetSnapshotWritesForTesting()
     let p2ReloadBaseline = reloader.reloadCount
 
@@ -857,6 +879,12 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     #expect(state.pendingWidgetReloadOnly)
     #expect(!state.hasPendingWidgetCenterReload)
 
+    // Keep both remaining switches in the connecting state until the saves are checked.
+    let remainingReconnects = transport.holdRequests()
+    defer {
+      state.stopPolling()
+      remainingReconnects.signal()
+    }
     state.selectProfile(p1.id)
     #expect(!state.pendingWidgetReloadOnly)
     #expect(!state.hasPendingWidgetCenterReload)
@@ -989,12 +1017,77 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     #expect(state.hasPendingWidgetCenterReload)
     #expect(reloader.reloadCount == 2)
 
+    // Even after the disk window opens, a quiet poll must leave the reload to the worker.
+    clock.advance(by: 4)  // t=124
+    await state.refresh()
+    #expect(state.pendingWidgetSnapshotJob == nil)
     failRelease.signal()
     await state.flushWidgetSnapshotWritesForTesting()
     #expect(!state.hasPendingWidgetCenterReload)
     #expect(reloader.reloadCount == 2)
     #expect(state.lastWidgetSnapshotFailureAt == start.addingTimeInterval(118))
     #expect(state.lastWidgetSnapshotSignature == nil)
+  }
+
+  @Test("A delayed save starts the widget reload interval when the reload is delivered")
+  @MainActor
+  func widgetSnapshotDelayedReloadRespectsActualInterval() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue171-delayed")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-issue171-delay-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = WidgetSnapshotStore(fileURL: tempDir.appendingPathComponent("snapshot.json"))
+    let reloader = Issue154MockWidgetReloader()
+    let clock = Issue154MutableClock(Date(timeIntervalSince1970: 1_760_000_000))
+    let transport = Issue154MockRPCTransport()
+    let state = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now },
+      widgetSnapshotStore: store,
+      widgetCenterReloader: reloader
+    )
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    await state.flushWidgetSnapshotWritesForTesting()
+    clock.advance(by: 6)
+    transport.setState(uploadSpeed: 25_000, secondsSeeding: 1_006)
+    await state.refresh()
+    await state.flushWidgetSnapshotWritesForTesting()
+    clock.advance(by: 24)
+    await state.refresh()
+    await state.flushWidgetSnapshotWritesForTesting()
+
+    // The quiet t=60 poll queues a save, but WidgetCenter only receives it at t=70.
+    state.widgetSnapshotSaveOverrideForTesting = { snapshot in
+      clock.advance(by: 10)
+      try store.save(snapshot)
+    }
+    clock.advance(by: 30)
+    await state.refresh()
+    await state.flushWidgetSnapshotWritesForTesting()
+    state.widgetSnapshotSaveOverrideForTesting = nil
+    #expect(reloader.reloadCount == 2)
+    #expect(state.lastWidgetCenterReloadAt == clock.now)
+
+    clock.advance(by: 10)
+    transport.setState(uploadSpeed: 0, secondsSeeding: 1_080)
+    await state.refresh()
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(try store.loadStrict()?.uploadSpeedBytesPerSecond == 0)
+    for _ in 1...2 {
+      clock.advance(by: 20)
+      await state.refresh()
+      await state.flushWidgetSnapshotWritesForTesting()
+    }
+    #expect(reloader.reloadCount == 2)  // t=120, only 50s since delivery.
+    clock.advance(by: 10)
+    await state.refresh()
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(reloader.reloadCount == 3)
   }
 
   @Test("Summary caches stay accurate across multi-token search, selection, and language switches")
