@@ -7659,6 +7659,7 @@ final class AppState {
       mappings: profile.remotePathMappings,
       payloads: torrents.map(RemovalSafetyKey.Payload.init),
       inspectorID: selectedTorrentFilesID,
+      inspectorIdentityKey: selectedTorrentFilesIdentityKey,
       inspectorPaths: selectedTorrentFiles.map(\.name),
       requiresWarning: liveTorrents(for: request).contains {
         hitAndRunEvaluation(for: $0).requiresRemovalWarning
@@ -7666,10 +7667,9 @@ final class AppState {
     )
   }
 
-  func crossSeedCollisions(
-    for targets: [Torrent],
+  func mergedCollisionFiles(
     extraFilesByTorrentID: [TorrentID: [TorrentFile]] = [:]
-  ) -> CrossSeedCollisionReport {
+  ) -> [TorrentID: [TorrentFile]] {
     var mergedFiles = extraFilesByTorrentID
     if let cachedID = selectedTorrentFilesID,
       !selectedTorrentFiles.isEmpty,
@@ -7679,11 +7679,33 @@ final class AppState {
     {
       mergedFiles[cachedID] = selectedTorrentFiles
     }
-    return PayloadCollisionDetector.detectCollisions(
+    return mergedFiles
+  }
+
+  func crossSeedCollisions(
+    for targets: [Torrent],
+    extraFilesByTorrentID: [TorrentID: [TorrentFile]] = [:]
+  ) -> CrossSeedCollisionReport {
+    PayloadCollisionDetector.detectCollisions(
       targets: targets,
       allTorrents: torrents,
-      filesByTorrentID: mergedFiles
+      filesByTorrentID: mergedCollisionFiles(extraFilesByTorrentID: extraFilesByTorrentID)
     )
+  }
+
+  func detectCrossSeedCollisionsOffMainActor(
+    for targets: [Torrent],
+    extraFilesByTorrentID: [TorrentID: [TorrentFile]] = [:]
+  ) async -> CrossSeedCollisionReport {
+    let mergedFiles = mergedCollisionFiles(extraFilesByTorrentID: extraFilesByTorrentID)
+    let allTorrents = torrents
+    return await Task.detached(priority: .userInitiated) {
+      PayloadCollisionDetector.detectCollisions(
+        targets: targets,
+        allTorrents: allTorrents,
+        filesByTorrentID: mergedFiles
+      )
+    }.value
   }
 
   func fetchCandidateFilesForCollisionCheck(targets: [Torrent]) async -> CollisionFileFetchResult {

@@ -39,6 +39,7 @@ struct RemoveTorrentConfirmationSheet: View {
         set: { deleteLocalData = canDelete && $0 }
       ),
       probe: current,
+      collisionReport: current?.collisionReport ?? .empty,
       isProbingSafety: current == nil || confirmation != nil
     )
     .task(id: key) {
@@ -50,12 +51,8 @@ struct RemoveTorrentConfirmationSheet: View {
       guard let completed = await appState.checkRemovalSafety(for: key) else { return }
       probe = completed
       if allowDefault {
-        let collisions = appState.crossSeedCollisions(
-          for: appState.liveTorrents(for: request),
-          extraFilesByTorrentID: completed.result.filesByTorrentID
-        )
         deleteLocalData = completed.shouldPreselectDeletion(
-          for: key, hasCollisions: collisions.hasCollisions)
+          for: key, hasCollisions: completed.collisionReport.hasCollisions)
       }
     }
     .task(id: confirmation) {
@@ -84,6 +81,7 @@ private struct RemovalConfirmationContent: View {
   let onConfirm: (Bool) -> Void
   @Binding var deleteLocalData: Bool
   let probe: RemovalSafetyProbe?
+  let collisionReport: CrossSeedCollisionReport
   let isProbingSafety: Bool
 
   private var fetchedCollisionFiles: [TorrentID: [TorrentFile]] {
@@ -143,10 +141,6 @@ private struct RemovalConfirmationContent: View {
       allTorrents: appState.torrents,
       filesByTorrentID: fetchedCollisionFiles
     )
-  }
-
-  private var collisionReport: CrossSeedCollisionReport {
-    appState.crossSeedCollisions(for: torrents, extraFilesByTorrentID: fetchedCollisionFiles)
   }
 
   private var allTargetsSatisfied: Bool {

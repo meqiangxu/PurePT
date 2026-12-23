@@ -240,9 +240,9 @@ public enum PayloadCollisionDetector: Sendable {
     var targetsByHash: [String: [Int]] = [:]
     var targetsByRoot: [String: [Int]] = [:]
     var targetsByFilePath: [String: [Int]] = [:]
-    var targetsByAncestorOfFilePath: [String: [Int]] = [:]
+    var targetsByAncestorOfFilePath: [String: AncestorBucket] = [:]
     var unloadedTargetsByRoot: [String: [Int]] = [:]
-    var unloadedTargetsByAncestorOfRoot: [String: [Int]] = [:]
+    var unloadedTargetsByAncestorOfRoot: [String: AncestorBucket] = [:]
 
     for (index, target) in targetDescriptors.enumerated() {
       if let hash = target.normalizedHash {
@@ -253,15 +253,21 @@ public enum PayloadCollisionDetector: Sendable {
         targetsByRoot[root, default: []].append(index)
         if isUnloaded {
           unloadedTargetsByRoot[root, default: []].append(index)
-          for ancestor in strictAncestors(of: root) {
-            unloadedTargetsByAncestorOfRoot[ancestor, default: []].append(index)
+          forEachStrictAncestor(of: root) { ancestor in
+            unloadedTargetsByAncestorOfRoot[ancestor, default: AncestorBucket()].append(
+              targetIndex: index,
+              path: root
+            )
           }
         }
       }
       for filePath in target.resolvedFilePaths {
         targetsByFilePath[filePath, default: []].append(index)
-        for ancestor in strictAncestors(of: filePath) {
-          targetsByAncestorOfFilePath[ancestor, default: []].append(index)
+        forEachStrictAncestor(of: filePath) { ancestor in
+          targetsByAncestorOfFilePath[ancestor, default: AncestorBucket()].append(
+            targetIndex: index,
+            path: filePath
+          )
         }
       }
     }
@@ -297,14 +303,16 @@ public enum PayloadCollisionDetector: Sendable {
             matchedTargetIndices.formUnion(unloadedExact)
             matchedFile = true
           }
-          for ancestor in strictAncestors(of: filePath) {
-            if let unloadedParent = unloadedTargetsByRoot[ancestor] {
-              matchedTargetIndices.formUnion(unloadedParent)
-              matchedFile = true
+          if !unloadedTargetsByRoot.isEmpty {
+            forEachStrictAncestor(of: filePath) { ancestor in
+              if let unloadedParent = unloadedTargetsByRoot[ancestor] {
+                matchedTargetIndices.formUnion(unloadedParent)
+                matchedFile = true
+              }
             }
           }
           if let unloadedChild = unloadedTargetsByAncestorOfRoot[filePath] {
-            matchedTargetIndices.formUnion(unloadedChild)
+            matchedTargetIndices.formUnion(unloadedChild.targetIndices)
             matchedFile = true
           }
           if matchedFile {
@@ -317,33 +325,25 @@ public enum PayloadCollisionDetector: Sendable {
             matchedTargetIndices.formUnion(exactFiles)
             overlappingPaths.insert(root)
           }
-          if let childFileTargets = targetsByAncestorOfFilePath[root] {
-            matchedTargetIndices.formUnion(childFileTargets)
-            for idx in childFileTargets {
-              for fp in targetDescriptors[idx].resolvedFilePaths
-              where isStrictPathPrefix(root, of: fp) {
-                overlappingPaths.insert(fp)
-              }
-            }
+          if let childFileBucket = targetsByAncestorOfFilePath[root] {
+            matchedTargetIndices.formUnion(childFileBucket.targetIndices)
+            overlappingPaths.formUnion(childFileBucket.paths)
           }
-          for ancestor in strictAncestors(of: root) {
-            if let parentFiles = targetsByFilePath[ancestor] {
-              matchedTargetIndices.formUnion(parentFiles)
-              overlappingPaths.insert(ancestor)
-            }
-            if let unloadedParents = unloadedTargetsByRoot[ancestor] {
-              matchedTargetIndices.formUnion(unloadedParents)
-              overlappingPaths.insert(root)
+          if !targetsByFilePath.isEmpty || !unloadedTargetsByRoot.isEmpty {
+            forEachStrictAncestor(of: root) { ancestor in
+              if let parentFiles = targetsByFilePath[ancestor] {
+                matchedTargetIndices.formUnion(parentFiles)
+                overlappingPaths.insert(ancestor)
+              }
+              if let unloadedParents = unloadedTargetsByRoot[ancestor] {
+                matchedTargetIndices.formUnion(unloadedParents)
+                overlappingPaths.insert(root)
+              }
             }
           }
           if let unloadedChildren = unloadedTargetsByAncestorOfRoot[root] {
-            matchedTargetIndices.formUnion(unloadedChildren)
-            for idx in unloadedChildren {
-              for targetRoot in targetDescriptors[idx].payloadRoots
-              where isStrictPathPrefix(root, of: targetRoot) {
-                overlappingPaths.insert(targetRoot)
-              }
-            }
+            matchedTargetIndices.formUnion(unloadedChildren.targetIndices)
+            overlappingPaths.formUnion(unloadedChildren.paths)
           }
         }
       }
@@ -371,11 +371,10 @@ public enum PayloadCollisionDetector: Sendable {
         reasons.append(.identicalPayloadPath(matchedPayloadPath))
       }
       if !overlappingPaths.isEmpty {
-        let sortedOverlaps = overlappingPaths.sorted()
         reasons.append(
           .overlappingFilePaths(
-            samplePaths: Array(sortedOverlaps.prefix(3)),
-            totalCount: sortedOverlaps.count
+            samplePaths: samplePaths(from: overlappingPaths),
+            totalCount: overlappingPaths.count
           )
         )
       }
@@ -681,6 +680,18 @@ public enum PayloadCollisionDetector: Sendable {
 
   // MARK: - Private Normalization Helpers
 
+  private struct AncestorBucket {
+    var targetIndices: [Int] = []
+    var paths: [String] = []
+
+    mutating func append(targetIndex: Int, path: String) {
+      if targetIndices.last != targetIndex {
+        targetIndices.append(targetIndex)
+      }
+      paths.append(path)
+    }
+  }
+
   private struct InspectionTargetDescriptor {
     let dirComponents: [String]
     let rootComponentsList: [[String]]
@@ -699,21 +710,33 @@ public enum PayloadCollisionDetector: Sendable {
     let resolvedFilePaths: Set<String>
   }
 
-  private static func strictAncestors(of path: String) -> [String] {
-    guard path.count > 1 else { return [] }
-    var ancestors: [String] = []
+  private static func forEachStrictAncestor(of path: String, _ body: (String) -> Void) {
+    guard path.count > 1 else { return }
     var index = path.startIndex
     while index < path.endIndex {
       if path[index] == "/" {
-        if index == path.startIndex {
-          ancestors.append("/")
-        } else {
-          ancestors.append(String(path[..<index]))
-        }
+        body(index == path.startIndex ? "/" : String(path[..<index]))
       }
       index = path.index(after: index)
     }
-    return ancestors
+  }
+
+  private static func samplePaths(from paths: Set<String>, limit: Int = 3) -> [String] {
+    guard limit > 0 else { return [] }
+    guard paths.count > limit else { return paths.sorted() }
+    var smallest: [String] = []
+    smallest.reserveCapacity(limit + 1)
+    for path in paths {
+      if smallest.count == limit, let last = smallest.last, path >= last {
+        continue
+      }
+      let insertIndex = smallest.firstIndex(where: { path < $0 }) ?? smallest.count
+      smallest.insert(path, at: insertIndex)
+      if smallest.count > limit {
+        smallest.removeLast()
+      }
+    }
+    return smallest
   }
 
   private static func makeDescriptor(
@@ -754,13 +777,6 @@ public enum PayloadCollisionDetector: Sendable {
       payloadRoots: payloadRoots,
       resolvedFilePaths: resolvedFilePaths
     )
-  }
-
-  private static func isStrictPathPrefix(_ prefix: String, of candidate: String) -> Bool {
-    if prefix == "/" {
-      return candidate.hasPrefix("/") && candidate.count > 1
-    }
-    return candidate.hasPrefix(prefix + "/")
   }
 
   private static func areNestingCompatible(_ lhs: [String], _ rhs: [String]) -> Bool {
