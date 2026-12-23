@@ -555,9 +555,26 @@ has_clt_swift_testing() {
 
 has_swift_test_execution_marker() {
   local log_file="$1"
-  local test_run_re="Test run with|Executed [0-9]+ tests?"
+  local test_run_re="Test run (started|with)|Executed [0-9]+ tests?"
   test_run_re="${test_run_re}|✘ Test |Expectation failed:"
   grep -qE "${test_run_re}" "${log_file}"
+}
+
+has_only_missing_testing_errors() {
+  # SwiftPM wraps compiler diagnostics in driver and fatalError summaries.
+  # The direct runner skips some targets, so preserve any other errors.
+  awk -v missing="error: no such module 'Testing'" '
+    /^error: (emit-module|compile) command failed with exit code / { next }
+    /^error: fatalError$/ { next }
+    /(^|:[[:space:]]+)error:/ {
+      # Accept test paths and abbreviated test filenames, never app sources.
+      sub(/^(.*\/)?Tests\/[^:]+\.swift:[0-9]+:[0-9]+: +/, "")
+      sub(/^[^\/:]*Test[^\/:]*\.swift:[0-9]+:[0-9]+: +/, "")
+      if ($0 == missing) found = 1
+      else other = 1
+    }
+    END { exit !(found && !other) }
+  ' "$1"
 }
 
 is_clt_missing_swift_testing_failure() {
@@ -569,9 +586,7 @@ is_clt_missing_swift_testing_failure() {
   if has_swift_test_execution_marker "${log_file}"; then
     return 1
   fi
-  local missing_re="(^|:[[:space:]]+)error:[[:space:]]+"
-  missing_re="${missing_re}no such module 'Testing'([[:space:]]|$)"
-  grep -qE "${missing_re}" "${log_file}" \
+  has_only_missing_testing_errors "${log_file}" \
     && is_clt_developer_dir "${clt_dev}" \
     && has_clt_swift_testing "${dev_fw}" "${dev_lib}" "${plugin}"
 }
