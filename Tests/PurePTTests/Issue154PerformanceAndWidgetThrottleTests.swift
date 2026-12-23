@@ -277,7 +277,7 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     "TorrentRowPresentation caches redacted error banners and diagnoses by error and locale"
   )
   func torrentRowPresentationCaching() {
-    TorrentRowPresentation.clearCachesForTesting()
+    let cache = TorrentRowPresentation.ErrorPresentationCache()
     let torrent = Torrent(
       id: TorrentID("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
       name: "Linux.ISO",
@@ -299,24 +299,52 @@ struct Issue154PerformanceAndWidgetThrottleTests {
       isPrivate: true,
       secondsSeeding: 1_000
     )
+    let unrelatedTorrent = Torrent(
+      id: TorrentID("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+      name: "Other.ISO",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 1_000_000,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 1.0,
+      uploadedEver: 1_000_000,
+      downloadedEver: 1_000_000,
+      eta: -1,
+      error: 2,
+      errorString: "Unrelated parallel cache entry",
+      downloadDir: "/downloads",
+      addedDate: 1_700_000_000,
+      isPrivate: true,
+      secondsSeeding: 500
+    )
 
+    var englishBanner: String?
     L10n.withLanguageMode(.english) {
-      let firstBanner = TorrentRowPresentation.errorBannerText(for: torrent)
-      let secondBanner = TorrentRowPresentation.errorBannerText(for: torrent)
+      let firstBanner = TorrentRowPresentation.errorBannerText(for: torrent, cache: cache)
+      let secondBanner = TorrentRowPresentation.errorBannerText(for: torrent, cache: cache)
+      englishBanner = firstBanner
       #expect(firstBanner == secondBanner)
       #expect(firstBanner?.contains("secret1234567890") == false)
-      #expect(TorrentRowPresentation.bannerCacheCountForTesting == 1)
+      #expect(cache.bannerCount == 1)
 
-      let firstDiag = TorrentRowPresentation.errorDiagnosis(for: torrent)
-      let secondDiag = TorrentRowPresentation.errorDiagnosis(for: torrent)
+      // Populating the shared cache must not perturb the isolated cache.
+      _ = TorrentRowPresentation.errorBannerText(for: unrelatedTorrent)
+      #expect(cache.bannerCount == 1)
+
+      let firstDiag = TorrentRowPresentation.errorDiagnosis(for: torrent, cache: cache)
+      let secondDiag = TorrentRowPresentation.errorDiagnosis(for: torrent, cache: cache)
       #expect(firstDiag == secondDiag)
-      #expect(TorrentRowPresentation.diagnosisCacheCountForTesting == 1)
+      #expect(cache.diagnosisCount == 1)
     }
 
     // Different locale adds a separate cache entry rather than returning wrong-locale text.
     L10n.withLanguageMode(.simplifiedChinese) {
-      _ = TorrentRowPresentation.errorBannerText(for: torrent)
-      #expect(TorrentRowPresentation.bannerCacheCountForTesting == 2)
+      let chineseBanner = TorrentRowPresentation.errorBannerText(for: torrent, cache: cache)
+      #expect(chineseBanner?.contains("secret1234567890") == false)
+      #expect(chineseBanner != englishBanner)
+      #expect(cache.bannerCount == 2)
     }
   }
 

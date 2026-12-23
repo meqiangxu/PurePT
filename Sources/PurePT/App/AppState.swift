@@ -1201,6 +1201,10 @@ final class AppState {
   )
   @ObservationIgnored private var isUpdateCheckInFlight: Bool = false
   @ObservationIgnored private var updateCheckWaiters: [CheckedContinuation<Void, Never>] = []
+
+  var updateCheckWaiterCountForTesting: Int {
+    updateCheckWaiters.count
+  }
   internal var activeLifecycleObserverCountForTesting: Int { lifecycleObserverBag.count }
 
   private enum QueuedAddTorrentSource: Equatable {
