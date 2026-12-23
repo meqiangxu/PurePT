@@ -434,6 +434,569 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     #expect(store.load()?.uploadSpeedBytesPerSecond == 999_000)
   }
 
+  @Test(
+    "Final throttled speed drop to zero flushes and reloads on unchanged polls (issue #171)"
+  )
+  @MainActor
+  func widgetSnapshotFlushesFinalSpeedChangeOnUnchangedPolls() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue171-final-speed-flush"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-issue171-flush-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let snapshotURL = tempDir.appendingPathComponent("snapshot.json")
+    let store = WidgetSnapshotStore(fileURL: snapshotURL)
+    let reloader = Issue154MockWidgetReloader()
+    let start = Date(timeIntervalSince1970: 1_760_000_000)
+    let clock = Issue154MutableClock(start)
+    let transport = Issue154MockRPCTransport()
+    transport.setState(uploadSpeed: 100_000, secondsSeeding: 1_000)
+
+    let state = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now },
+      widgetSnapshotStore: store,
+      widgetCenterReloader: reloader
+    )
+
+    func currentInode() throws -> UInt64 {
+      let attrs = try FileManager.default.attributesOfItem(atPath: snapshotURL.path)
+      let fileNumber = try #require(attrs[.systemFileNumber] as? NSNumber)
+      return fileNumber.uint64Value
+    }
+
+    var writeTimes: [TimeInterval] = []
+    var reloadTimes: [TimeInterval] = []
+    var previousReloadCount = 0
+
+    // t=0: initial connected publish at 100,000 B/s.
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    await state.flushWidgetSnapshotWritesForTesting()
+    var lastInode = try currentInode()
+    writeTimes.append(0)
+    reloadTimes.append(0)
+    previousReloadCount = reloader.reloadCount
+    #expect(store.load()?.uploadSpeedBytesPerSecond == 100_000)
+    #expect(reloader.reloadCount == 1)
+
+    // t=2: speed drops to 0 B/s; throttled by the 5s write window, retained as dirty.
+    clock.advance(by: 2)
+    transport.setState(uploadSpeed: 0, secondsSeeding: 1_002)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(try currentInode() == lastInode)
+    #expect(store.load()?.uploadSpeedBytesPerSecond == 100_000)
+    #expect(reloader.reloadCount == 1)
+    #expect(state.hasPendingWidgetSnapshotWrite)
+
+    // 40 unchanged successful polls 2 seconds apart (t=4 through t=82).
+    for step in 1...40 {
+      clock.advance(by: 2)
+      let elapsed = clock.now.timeIntervalSince(start)
+      await state.refresh(forceSessionFetch: false, forceFullSync: false)
+      await state.flushWidgetSnapshotWritesForTesting()
+
+      let inode = try currentInode()
+      if inode != lastInode {
+        writeTimes.append(elapsed)
+        lastInode = inode
+      }
+      if reloader.reloadCount != previousReloadCount {
+        reloadTimes.append(elapsed)
+        previousReloadCount = reloader.reloadCount
+      }
+
+      if step == 1 {
+        // t=4: still within the 5s write throttle.
+        #expect(store.load()?.uploadSpeedBytesPerSecond == 100_000)
+        #expect(reloader.reloadCount == 1)
+      } else if step == 2 {
+        // t=6: dirty zero speed flushes to disk, reload stays throttled until t=60.
+        #expect(store.load()?.uploadSpeedBytesPerSecond == 0)
+        #expect(reloader.reloadCount == 1)
+        #expect(!state.hasPendingWidgetSnapshotWrite)
+        #expect(state.hasPendingWidgetCenterReload)
+      } else if elapsed < 60 {
+        #expect(store.load()?.uploadSpeedBytesPerSecond == 0)
+        #expect(reloader.reloadCount == 1)
+      } else {
+        // t=60: reload deadline reached (pollTickCount % 8 == 0 verified session at t=48).
+        #expect(store.load()?.uploadSpeedBytesPerSecond == 0)
+        #expect(reloader.reloadCount == 2)
+        #expect(store.load()?.updatedAt == start.addingTimeInterval(48))
+        #expect(!state.hasPendingWidgetCenterReload)
+      }
+    }
+
+    #expect(clock.now.timeIntervalSince(start) == 82)
+    #expect(state.sessionStats?.uploadSpeed == 0)
+    #expect(store.load()?.uploadSpeedBytesPerSecond == 0)
+    #expect(reloader.reloadCount == 2)
+    #expect(writeTimes == [0, 6, 60])
+    #expect(reloadTimes == [0, 60])
+  }
+
+  @Test(
+    "Reload-only deadline fires without violating 5s write throttle while retaining dirty write"
+  )
+  @MainActor
+  func widgetSnapshotReloadOnlyRespectsWriteThrottle() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue171-reload-only"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-issue171-reload-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let snapshotURL = tempDir.appendingPathComponent("snapshot.json")
+    let store = WidgetSnapshotStore(fileURL: snapshotURL)
+    let reloader = Issue154MockWidgetReloader()
+    let start = Date(timeIntervalSince1970: 1_760_000_000)
+    let clock = Issue154MutableClock(start)
+    let transport = Issue154MockRPCTransport()
+    transport.setState(uploadSpeed: 100_000, secondsSeeding: 1_000)
+
+    let state = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now },
+      widgetSnapshotStore: store,
+      widgetCenterReloader: reloader
+    )
+
+    // t=0: initial publish and reload.
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(reloader.reloadCount == 1)
+
+    // t=30: quiet intermediate poll keeps delta age within maxDeltaSyncAge (45s).
+    clock.advance(by: 30)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(reloader.reloadCount == 1)
+
+    // t=58: speed write persists (reload stays throttled until t=60).
+    clock.advance(by: 28)
+    transport.setState(uploadSpeed: 25_000, secondsSeeding: 1_058)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(store.load()?.uploadSpeedBytesPerSecond == 25_000)
+    #expect(reloader.reloadCount == 1)
+    #expect(state.hasPendingWidgetCenterReload)
+
+    // t=59: another speed change drops to 0 (throttled until t=63).
+    clock.advance(by: 1)
+    transport.setState(uploadSpeed: 0, secondsSeeding: 1_059)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(store.load()?.uploadSpeedBytesPerSecond == 25_000)
+    #expect(state.hasPendingWidgetSnapshotWrite)
+
+    // t=60: reload deadline reached while write is still throttled (2s since t=58).
+    clock.advance(by: 1)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(reloader.reloadCount == 2)
+    #expect(!state.hasPendingWidgetCenterReload)
+    #expect(store.load()?.uploadSpeedBytesPerSecond == 25_000)
+    #expect(state.hasPendingWidgetSnapshotWrite)
+    #expect(state.lastWidgetSnapshotPublishedAt == start.addingTimeInterval(58))
+
+    // t=62: still <5s since t=58.
+    clock.advance(by: 2)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(store.load()?.uploadSpeedBytesPerSecond == 25_000)
+    #expect(reloader.reloadCount == 2)
+
+    // t=64: >=5s since t=58, dirty zero flushes with pending reload for the next 60s window.
+    clock.advance(by: 2)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(store.load()?.uploadSpeedBytesPerSecond == 0)
+    #expect(reloader.reloadCount == 2)
+    #expect(!state.hasPendingWidgetSnapshotWrite)
+    #expect(state.hasPendingWidgetCenterReload)
+  }
+
+  @Test(
+    "Structural updates clear pending flags and profile switches discard obsolete widget work"
+  )
+  @MainActor
+  func widgetSnapshotStructuralUpdateAndProfileSwitchDiscardPendingWork() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue171-profile-switch"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-issue171-switch-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = WidgetSnapshotStore(fileURL: tempDir.appendingPathComponent("snapshot.json"))
+    let reloader = Issue154MockWidgetReloader()
+    let start = Date(timeIntervalSince1970: 1_760_000_000)
+    let clock = Issue154MutableClock(start)
+    let transport = Issue154MockRPCTransport()
+    transport.setState(uploadSpeed: 100_000, secondsSeeding: 1_000)
+
+    let p1 = ServerProfile(name: "Box One", host: "127.0.0.1", port: 9091)
+    let p2 = ServerProfile(name: "Box Two", host: "10.0.0.2", port: 9091)
+    let state = AppState(
+      profiles: [p1, p2],
+      selectedProfileID: p1.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now },
+      widgetSnapshotStore: store,
+      widgetCenterReloader: reloader
+    )
+
+    // t=0: initial publish for p1.
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(reloader.reloadCount == 1)
+
+    // t=2: speed drop is deferred as dirty.
+    clock.advance(by: 2)
+    transport.setState(uploadSpeed: 0, secondsSeeding: 1_002)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(state.hasPendingWidgetSnapshotWrite)
+    #expect(store.load()?.uploadSpeedBytesPerSecond == 100_000)
+
+    // t=3: structural change (Turtle Mode) publishes immediately and clears pending dirty flag.
+    clock.advance(by: 1)
+    transport.setState(uploadSpeed: 0, secondsSeeding: 1_003, altSpeedEnabled: true)
+    await state.refresh(forceSessionFetch: true, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(store.load()?.isTurtleModeEnabled == true)
+    #expect(store.load()?.uploadSpeedBytesPerSecond == 0)
+    #expect(reloader.reloadCount == 2)
+    #expect(!state.hasPendingWidgetSnapshotWrite)
+    #expect(!state.hasPendingWidgetCenterReload)
+
+    // t=5: another deferred speed change, then switch to p2 at t=6.
+    clock.advance(by: 2)
+    transport.setState(uploadSpeed: 50_000, secondsSeeding: 1_005, altSpeedEnabled: true)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(state.hasPendingWidgetSnapshotWrite)
+
+    clock.advance(by: 1)
+    state.selectProfile(p2.id)
+    #expect(!state.hasPendingWidgetSnapshotWrite)
+    #expect(!state.hasPendingWidgetCenterReload)
+    await state.flushWidgetSnapshotWritesForTesting()
+    let switched = try #require(store.load())
+    #expect(switched.serverID == p2.id)
+    #expect(switched.serverName == "Box Two")
+    #expect(!switched.isConnected)
+    #expect(reloader.reloadCount == 3)
+  }
+
+  @Test(
+    "Deferred write failure suppresses reload during backoff and retries after 15 seconds"
+  )
+  @MainActor
+  func widgetSnapshotDeferredWriteFailureBackoffAndRetry() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue171-deferred-failure"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-issue171-fail-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let snapshotURL = tempDir.appendingPathComponent("snapshot.json")
+    let store = WidgetSnapshotStore(fileURL: snapshotURL)
+    let reloader = Issue154MockWidgetReloader()
+    let start = Date(timeIntervalSince1970: 1_760_000_000)
+    let clock = Issue154MutableClock(start)
+    let transport = Issue154MockRPCTransport()
+    transport.setState(uploadSpeed: 100_000, secondsSeeding: 1_000)
+
+    let state = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now },
+      widgetSnapshotStore: store,
+      widgetCenterReloader: reloader
+    )
+
+    // t=0: initial publish succeeds.
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(reloader.reloadCount == 1)
+
+    // t=2: drop to 0 is throttled and retained.
+    clock.advance(by: 2)
+    transport.setState(uploadSpeed: 0, secondsSeeding: 1_002)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(state.hasPendingWidgetSnapshotWrite)
+
+    // Block destination path so the deferred flush at t=6 fails.
+    try FileManager.default.removeItem(at: snapshotURL)
+    try FileManager.default.createDirectory(at: snapshotURL, withIntermediateDirectories: true)
+    clock.advance(by: 4)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(reloader.reloadCount == 1)
+    #expect(state.lastWidgetSnapshotFailureAt == start.addingTimeInterval(6))
+    #expect(!state.hasPendingWidgetCenterReload)
+    #expect(!state.hasPendingWidgetSnapshotWrite)
+
+    // Restore writable path; retry remains suppressed before 15s backoff expires (t=16).
+    try FileManager.default.removeItem(at: snapshotURL)
+    clock.advance(by: 10)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(store.load() == nil)
+    #expect(reloader.reloadCount == 1)
+
+    // After 15s backoff (t=21), retry persists 0 and reloads.
+    clock.advance(by: 5)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(store.load()?.uploadSpeedBytesPerSecond == 0)
+    #expect(reloader.reloadCount == 2)
+    #expect(state.lastWidgetSnapshotFailureAt == nil)
+  }
+
+  @Test(
+    "Profile switch discards pending reload flags and serializes behind in-flight save"
+  )
+  @MainActor
+  func widgetSnapshotProfileSwitchDiscardsReloadFlagsAndSerializesSaves() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue171-profile-serialize"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-issue171-ser-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = WidgetSnapshotStore(fileURL: tempDir.appendingPathComponent("snapshot.json"))
+    let reloader = Issue154MockWidgetReloader()
+    let start = Date(timeIntervalSince1970: 1_760_000_000)
+    let clock = Issue154MutableClock(start)
+    let transport = Issue154MockRPCTransport()
+    transport.setState(uploadSpeed: 100_000, secondsSeeding: 1_000)
+
+    let p1 = ServerProfile(name: "Box One", host: "127.0.0.1", port: 9091)
+    let p2 = ServerProfile(name: "Box Two", host: "10.0.0.2", port: 9091)
+    let state = AppState(
+      profiles: [p1, p2],
+      selectedProfileID: p1.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now },
+      widgetSnapshotStore: store,
+      widgetCenterReloader: reloader
+    )
+
+    // 1. Discard hasPendingWidgetCenterReload on profile switch.
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(reloader.reloadCount == 1)
+
+    clock.advance(by: 6)
+    transport.setState(uploadSpeed: 50_000, secondsSeeding: 1_006)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(state.hasPendingWidgetCenterReload)
+    #expect(reloader.reloadCount == 1)
+
+    clock.advance(by: 1)
+    state.selectProfile(p2.id)
+    #expect(!state.hasPendingWidgetCenterReload)
+    #expect(!state.pendingWidgetReloadOnly)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(try store.loadStrict()?.serverID == p2.id)
+    #expect(reloader.reloadCount == 2)
+
+    // 2. Discard pendingWidgetReloadOnly on profile switch before reload-only task executes.
+    clock.advance(by: 6)
+    transport.setState(uploadSpeed: 20_000, secondsSeeding: 1_013)
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    await state.flushWidgetSnapshotWritesForTesting()
+    let p2ReloadBaseline = reloader.reloadCount
+
+    clock.advance(by: 30)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+
+    clock.advance(by: 28)
+    transport.setState(uploadSpeed: 10_000, secondsSeeding: 1_071)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(state.hasPendingWidgetCenterReload)
+
+    clock.advance(by: 2)
+    state.publishWidgetSnapshotIfNeeded(forceImmediate: false, markDirtyIfThrottled: false)
+    #expect(state.pendingWidgetReloadOnly)
+    #expect(!state.hasPendingWidgetCenterReload)
+
+    state.selectProfile(p1.id)
+    #expect(!state.pendingWidgetReloadOnly)
+    #expect(!state.hasPendingWidgetCenterReload)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(try store.loadStrict()?.serverID == p1.id)
+    #expect(reloader.reloadCount == p2ReloadBaseline + 1)
+
+    // 3. Serialize replacement profile write behind an in-flight previous-profile save.
+    let enteredFirstSave = Issue171Signal()
+    let releaseFirstSave = Issue171Signal()
+    let saveOrder = Issue171SavedIDRecorder()
+    let p1ID = p1.id
+    let p2ID = p2.id
+
+    state.widgetSnapshotSaveOverrideForTesting = { snapshot in
+      saveOrder.append(snapshot.serverID)
+      if snapshot.serverID == p1ID {
+        enteredFirstSave.signal()
+        await releaseFirstSave.wait()
+      }
+      try store.save(snapshot)
+    }
+    defer { state.widgetSnapshotSaveOverrideForTesting = nil }
+
+    let reloadBeforeRace = reloader.reloadCount
+    clock.advance(by: 10)
+    state.publishWidgetSnapshotIfNeeded(forceImmediate: true)
+    await enteredFirstSave.wait()
+
+    // Switch while p1 is mid-save; p2 must wait until p1 finishes and win on disk.
+    state.selectProfile(p2ID)
+    try await Task.sleep(nanoseconds: 50_000_000)
+    #expect(saveOrder.snapshot() == [p1ID])
+
+    releaseFirstSave.signal()
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(saveOrder.snapshot() == [p1ID, p2ID])
+    #expect(try store.loadStrict()?.serverID == p2ID)
+    #expect(reloader.reloadCount == reloadBeforeRace + 1)
+  }
+
+  @Test(
+    "Worker-loop pending reload fires after in-flight save succeeds and skips on failure"
+  )
+  @MainActor
+  func widgetSnapshotWorkerLoopPendingReloadSuccessAndFailure() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue171-worker-reload"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-issue171-worker-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = WidgetSnapshotStore(fileURL: tempDir.appendingPathComponent("snapshot.json"))
+    let reloader = Issue154MockWidgetReloader()
+    let start = Date(timeIntervalSince1970: 1_760_000_000)
+    let clock = Issue154MutableClock(start)
+    let transport = Issue154MockRPCTransport()
+    transport.setState(uploadSpeed: 100_000, secondsSeeding: 1_000)
+
+    let state = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now },
+      widgetSnapshotStore: store,
+      widgetCenterReloader: reloader
+    )
+    defer { state.widgetSnapshotSaveOverrideForTesting = nil }
+
+    // t=0: baseline connected write and reload.
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(reloader.reloadCount == 1)
+
+    // Case 1: save succeeds after reload deadline arrives mid-save -> worker triggers reload.
+    clock.advance(by: 30)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+
+    let successEntered = Issue171Signal()
+    let successRelease = Issue171Signal()
+    state.widgetSnapshotSaveOverrideForTesting = { snapshot in
+      successEntered.signal()
+      await successRelease.wait()
+      try store.save(snapshot)
+    }
+
+    clock.advance(by: 28)  // t=58
+    transport.setState(uploadSpeed: 25_000, secondsSeeding: 1_058)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await successEntered.wait()
+
+    clock.advance(by: 2)  // t=60 while t=58 save is still in flight
+    state.publishWidgetSnapshotIfNeeded(forceImmediate: false, markDirtyIfThrottled: false)
+    #expect(state.hasPendingWidgetCenterReload)
+    #expect(reloader.reloadCount == 1)
+
+    successRelease.signal()
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(try store.loadStrict()?.uploadSpeedBytesPerSecond == 25_000)
+    #expect(!state.hasPendingWidgetCenterReload)
+    #expect(reloader.reloadCount == 2)
+    #expect(state.lastWidgetCenterReloadAt == start.addingTimeInterval(60))
+
+    // Case 2: save fails after reload deadline arrives mid-save -> worker skips reload.
+    clock.advance(by: 30)  // t=90
+    state.widgetSnapshotSaveOverrideForTesting = nil
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await state.flushWidgetSnapshotWritesForTesting()
+
+    let failEntered = Issue171Signal()
+    let failRelease = Issue171Signal()
+    state.widgetSnapshotSaveOverrideForTesting = { _ in
+      failEntered.signal()
+      await failRelease.wait()
+      throw CocoaError(.fileWriteNoPermission)
+    }
+
+    clock.advance(by: 28)  // t=118 (58s since t=60 reload)
+    transport.setState(uploadSpeed: 0, secondsSeeding: 1_118)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    await failEntered.wait()
+
+    clock.advance(by: 2)  // t=120 while t=118 save is still in flight
+    state.publishWidgetSnapshotIfNeeded(forceImmediate: false, markDirtyIfThrottled: false)
+    #expect(state.hasPendingWidgetCenterReload)
+    #expect(reloader.reloadCount == 2)
+
+    failRelease.signal()
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(!state.hasPendingWidgetCenterReload)
+    #expect(reloader.reloadCount == 2)
+    #expect(state.lastWidgetSnapshotFailureAt == start.addingTimeInterval(118))
+    #expect(state.lastWidgetSnapshotSignature == nil)
+  }
+
   @Test("Summary caches stay accurate across multi-token search, selection, and language switches")
   @MainActor
   func summaryCacheParityWithMultiTokenSearchAndLanguageMode() throws {
@@ -515,5 +1078,53 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     #expect(!state.hasFilteredTorrents)
     #expect(!state.hasSelectedTorrents)
     #expect(!state.allSelectedTorrentsPaused)
+  }
+}
+
+private final class Issue171Signal: @unchecked Sendable {
+  private let lock = NSLock()
+  private var isSignaled = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func signal() {
+    let pendingWaiters: [CheckedContinuation<Void, Never>] = lock.withLock {
+      isSignaled = true
+      let current = waiters
+      waiters.removeAll()
+      return current
+    }
+    for waiter in pendingWaiters {
+      waiter.resume()
+    }
+  }
+
+  func wait() async {
+    await withCheckedContinuation { continuation in
+      let resumeImmediately: Bool = lock.withLock {
+        if isSignaled {
+          return true
+        }
+        waiters.append(continuation)
+        return false
+      }
+      if resumeImmediately {
+        continuation.resume()
+      }
+    }
+  }
+}
+
+private final class Issue171SavedIDRecorder: @unchecked Sendable {
+  private let lock = NSLock()
+  private var ids: [UUID] = []
+
+  func append(_ id: UUID) {
+    lock.withLock {
+      ids.append(id)
+    }
+  }
+
+  func snapshot() -> [UUID] {
+    lock.withLock { ids }
   }
 }
