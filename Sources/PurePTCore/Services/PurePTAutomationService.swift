@@ -134,6 +134,11 @@ public actor ReannounceRateLimiter {
     }
   }
 
+  private struct PendingRelease: Hashable {
+    let key: Key
+    let token: UUID
+  }
+
   private struct ReservationEntry: Equatable {
     let token: UUID
     let reservedAt: Date
@@ -200,7 +205,7 @@ public actor ReannounceRateLimiter {
   }
 
   private enum FileOperationOutcome<T: Sendable>: Sendable {
-    case completed(value: T, state: LimiterState)
+    case completed(value: T, state: LimiterState, persisted: Bool)
     case fallbackToInProcess
   }
 
@@ -211,6 +216,7 @@ public actor ReannounceRateLimiter {
     let lockFileURL: URL
     let cooldownSeconds: TimeInterval
     let currentPID: Int32
+    let pendingReleases: Set<PendingRelease>
     let fallbackState: LimiterState
   }
 
@@ -241,6 +247,7 @@ public actor ReannounceRateLimiter {
   private let currentPID: Int32
   private let defaultNowProvider: @Sendable () -> Date
   private var lastReannounceByKey: [Key: Date] = [:]
+  private var pendingReleases: Set<PendingRelease> = []
   private var reservationsByKey: [Key: ReservationEntry] = [:]
 
   /// Resolves the Application Support JSON state path for cross-process rate limiting.
@@ -451,7 +458,8 @@ public actor ReannounceRateLimiter {
       try await withSynchronizedState(
         now: now,
         nowProvider: nowProvider,
-        failClosedOnIOError: false
+        failClosedOnIOError: false,
+        finishing: reservation
       ) { state, effectiveNow in
         var stateChanged = false
         var defaultsChanged = false
@@ -505,7 +513,8 @@ public actor ReannounceRateLimiter {
       try await withSynchronizedState(
         now: now,
         nowProvider: nowProvider,
-        failClosedOnIOError: false
+        failClosedOnIOError: false,
+        finishing: reservation
       ) { state, _ in
         var stateChanged = false
         for torrentID in reservation.allowed {
@@ -543,9 +552,6 @@ public actor ReannounceRateLimiter {
         var defaultsChanged = false
         for torrentID in torrentIDs {
           let key = Key(profileID: profileID, torrentID: torrentID)
-          if state.reservations.removeValue(forKey: key) != nil {
-            stateChanged = true
-          }
           if cooldown > 0 {
             if let existing = state.confirmed[key] {
               if effectiveNow > existing {
@@ -615,6 +621,7 @@ public actor ReannounceRateLimiter {
     now: Date?,
     nowProvider: @escaping @Sendable () -> Date,
     failClosedOnIOError: Bool,
+    finishing: ReannounceBatchReservation? = nil,
     operation:
       @escaping @Sendable (inout LimiterState, Date) -> (
         T, writeState: Bool, writeDefaults: Bool
@@ -633,6 +640,7 @@ public actor ReannounceRateLimiter {
         lockFileURL: lockFileURL,
         cooldownSeconds: cooldownSeconds,
         currentPID: currentPID,
+        pendingReleases: pendingReleases,
         fallbackState: LimiterState(
           confirmed: lastReannounceByKey,
           reservations: reservationsByKey
@@ -655,8 +663,16 @@ public actor ReannounceRateLimiter {
             }
           }
         }
+      if case .completed(_, _, persisted: true) = outcome {
+        pendingReleases.subtract(context.pendingReleases)
+      } else if let finishing {
+        for id in finishing.allowed {
+          let key = Key(profileID: finishing.profileID, torrentID: id)
+          pendingReleases.insert(PendingRelease(key: key, token: finishing.token))
+        }
+      }
       switch outcome {
-      case .completed(let value, let updated):
+      case .completed(let value, let updated, _):
         // Preserve successes recorded by another call while this actor awaited file I/O.
         var confirmed = updated.confirmed
         for (key, date) in lastReannounceByKey where context.fallbackState.confirmed[key] != date {
@@ -746,6 +762,15 @@ public actor ReannounceRateLimiter {
       persistenceKey: context.persistenceKey,
       now: effectiveNow
     )
+    // Retry failed releases under the file lock, without touching a successor's token.
+    var released = false
+    for pending in context.pendingReleases {
+      if state.reservations[pending.key]?.token == pending.token {
+        state.reservations[pending.key] = nil
+        released = true
+      }
+    }
+    let priorRetention = state.confirmedRetentionSeconds
     let pruned = pruneState(
       &state,
       now: effectiveNow,
@@ -754,15 +779,20 @@ public actor ReannounceRateLimiter {
     )
     let (result, writeState, writeDefaults) = operation(&state, effectiveNow)
 
-    if fileLoadedOK
-      && (sawMalformedState || pruned.stateChanged || writeState || recoveredConfirmation)
-    {
+    let retentionChanged =
+      !state.confirmed.isEmpty && priorRetention != state.confirmedRetentionSeconds
+    let needsWrite =
+      sawMalformedState || pruned.stateChanged || writeState || recoveredConfirmation
+      || released || retentionChanged || defaultsMerge.mergedAny
+    var persisted = fileLoadedOK
+    if fileLoadedOK && needsWrite {
       if case .failure(let error) = writeStateFile(state, to: context.stateFileURL) {
+        persisted = false
         let detail = redactedErrorDetail(error)
         logger.error(
           "Failed to persist reannounce rate limiter state file: \(detail, privacy: .public)"
         )
-        if failClosedOnIOError && (writeState || sawMalformedState) {
+        if failClosedOnIOError {
           throw PurePTAutomationError.rateLimiterUnavailable(detail: detail)
         }
       }
@@ -775,7 +805,7 @@ public actor ReannounceRateLimiter {
       )
     }
 
-    return .completed(value: result, state: state)
+    return .completed(value: result, state: state, persisted: persisted)
   }
 
   private func runInProcessOperation<T>(

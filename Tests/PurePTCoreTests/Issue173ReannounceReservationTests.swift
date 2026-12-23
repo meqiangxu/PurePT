@@ -909,6 +909,73 @@ struct Issue173ReannounceReservationTests {
     }
   }
 
+  @Test("A release blocked by another lock holder is retried without clearing newer tokens")
+  func testReleaseLockRecovery() async throws {
+    let dir = try Self.makeTempDir(scope: "release-recovery")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("state.json")
+    let limiter = ReannounceRateLimiter(stateFileURL: url)
+    let profile = UUID()
+    let ids = [TorrentID("a"), TorrentID("b")]
+    let now = Date()
+    let batch = try await limiter.reserveBatch(profileID: profile, torrentIDs: ids, now: now)
+    let fd = Darwin.open(url.appendingPathExtension("lock").path, O_RDWR | O_EXLOCK | O_NONBLOCK)
+    try #require(fd >= 0)
+    await limiter.releaseReservation(batch, now: now)
+    _ = Darwin.close(fd)
+
+    // Another helper finishes just the second ID and reserves it again before recovery.
+    let other = ReannounceRateLimiter(stateFileURL: url)
+    let partial = ReannounceBatchReservation(
+      token: batch.token, profileID: profile, allowed: [ids[1]], skipped: [], truncatedCount: 0
+    )
+    await other.releaseReservation(partial, now: now)
+    let newer = try await other.reserveBatch(profileID: profile, torrentIDs: [ids[1]], now: now)
+    #expect(newer.allowed == [ids[1]])
+    let retry = try await limiter.reserveBatch(profileID: profile, torrentIDs: ids, now: now)
+    #expect(retry.allowed == [ids[0]])
+    #expect(retry.skipped.map(\.id) == [ids[1]])
+  }
+
+  @Test("Observing a longer cooldown persists it even if the whole batch is skipped")
+  func testLongerReaderRetention() async throws {
+    let dir = try Self.makeTempDir(scope: "longer-reader")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("state.json")
+    let short = ReannounceRateLimiter(cooldownSeconds: 10, stateFileURL: url)
+    let profile = UUID()
+    let ids = [TorrentID("a")]
+    let now = Date(timeIntervalSince1970: 1_760_000_000)
+    await short.recordReannounce(profileID: profile, torrentIDs: ids, now: now)
+    for offset in [5, 11] {
+      let later = now.addingTimeInterval(Double(offset))
+      if offset == 11 {
+        _ = await short.partitionAllowed(profileID: profile, torrentIDs: ids, now: later)
+      }
+      let reader = ReannounceRateLimiter(cooldownSeconds: 120, stateFileURL: url)
+      let result = try await reader.reserveBatch(profileID: profile, torrentIDs: ids, now: later)
+      #expect(result.skipped.first?.retryAfterSeconds == 120 - offset)
+    }
+  }
+
+  @Test("Recording a success without a token preserves another caller's reservation")
+  func testRecordPreservesReservation() async throws {
+    let dir = try Self.makeTempDir(scope: "record-reserved")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("state.json")
+    let owner = ReannounceRateLimiter(stateFileURL: url)
+    let other = ReannounceRateLimiter(cooldownSeconds: 1, stateFileURL: url)
+    let profile = UUID()
+    let ids = [TorrentID("a")]
+    let now = Date(timeIntervalSince1970: 1_760_000_000)
+    _ = try await owner.reserveBatch(profileID: profile, torrentIDs: ids, now: now)
+    await other.recordReannounce(profileID: profile, torrentIDs: ids, now: now)
+    let retry = try await other.reserveBatch(
+      profileID: profile, torrentIDs: ids, now: now.addingTimeInterval(2)
+    )
+    #expect(retry.skipped.first?.retryAfterSeconds == 58)
+  }
+
   @Test("Oversized reservations fail without replacing another caller's state")
   func testOversizedReservation() async throws {
     let dir = try Self.makeTempDir(scope: "oversized")
