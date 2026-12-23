@@ -31580,6 +31580,29 @@
         }
       }
     },
+    "Share limits changed during the update. Please try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Share limits changed during the update. Please try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los límites de compartición cambiaron durante la actualización. Vuelve a intentarlo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更新期间做种限制已更改，请重试。"
+          }
+        }
+      }
+    },
     "Shared cross-seed files won't be freed while unselected siblings remain." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35555,6 +35578,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法连接 GitHub Releases：%@"
+          }
+        }
+      }
+    },
+    "Unable to update share limits because qBittorrent did not report an existing share limit action for one or more torrents." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unable to update share limits because qBittorrent did not report an existing share limit action for one or more torrents."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pueden actualizar los límites de compartición porque qBittorrent no informó la acción existente para uno o más torrents."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法更新做种限制，因为 qBittorrent 未返回一个或多个种子现有的做种限制操作。"
           }
         }
       }

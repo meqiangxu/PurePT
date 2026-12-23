@@ -10227,17 +10227,25 @@ final class AppState {
     }
     guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
     let targetToken = profile.fleetConnectionToken
+    let priorSequence = lastAppliedFleetSequenceByProfileID[profileID]
     do {
       let updatedConfig = try await fleetMonitor.enforcePTSafeMode(for: profile)
+      let cached = await fleetMonitor.cachedSnapshotUpdates()
       guard !Task.isCancelled,
         let currentProfile = profiles.first(where: { $0.id == profileID }),
         currentProfile.fleetConnectionToken == targetToken
       else {
         return
       }
-      let cached = await fleetMonitor.cachedSnapshotUpdates()
       if let update = cached[profileID] {
         applyBackgroundFleetSnapshotUpdate(update)
+        // A newer poll can supersede verification while its response is in flight.
+        guard let displayed = backgroundFleetSnapshots[profileID],
+          displayed.isPTSafe == updatedConfig.isPTSafe,
+          displayed.unsafeProtocols == updatedConfig.unsafeProtocols
+        else { return }
+      } else if lastAppliedFleetSequenceByProfileID[profileID] != priorSequence {
+        return
       } else if let existing = backgroundFleetSnapshots[profileID] {
         let updatedHealth = FleetServerSnapshot.deriveHealth(
           isMonitoringEnabled: existing.isMonitoringEnabled,
@@ -10412,6 +10420,16 @@ final class AppState {
         isRunning: shouldRun
       )
     }
+  }
+
+  func setFleetPausedInBackgroundForTesting(_ paused: Bool) async {
+    await fleetControlTask?.value
+    await fleetMonitor.setPausedInBackground(paused)
+  }
+
+  func cachedFleetSnapshotsForTesting() async -> [UUID: FleetServerSnapshot] {
+    await fleetControlTask?.value
+    return await fleetMonitor.cachedSnapshots()
   }
 
   private func applyBackgroundFleetSnapshotUpdate(_ update: FleetSnapshotUpdate) {

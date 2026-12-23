@@ -33,7 +33,9 @@ public actor FleetMonitor {
     var client: any TorrentBackend
     var task: Task<Void, Never>?
     var consecutiveFailures: Int = 0
-    var pollGeneration: UInt64 = 1
+    var pollGeneration: UInt64
+    var latestAttemptID: UInt64
+    var foregroundAttemptID: UInt64?
     var tickCount: Int = 0
     var lastSessionConfig: SessionConfig?
     var needsSessionRefresh: Bool = true
@@ -69,6 +71,12 @@ public actor FleetMonitor {
   private var isPausedInBackground = false
   private var isRunning = false
   private var nextCallbackSequence: UInt64 = 0
+  private var nextPollGeneration: UInt64 = 0
+  private var nextAttemptID: UInt64 = 0
+  private var latestAttemptIDByProfile: [UUID: UInt64] = [:]
+  private var inFlightUnmonitoredPollsByProfile: [UUID: Int] = [:]
+  // Writes can outlive a monitoring generation or start before monitoring is enabled.
+  private var pendingEnforcements: [String: Int] = [:]
   private var states: [UUID: ProfileState] = [:]
   private var onSnapshotUpdated: (@Sendable (FleetServerSnapshot) -> Void)?
   private var onSnapshotUpdate: (@Sendable (FleetSnapshotUpdate) -> Void)?
@@ -138,6 +146,8 @@ public actor FleetMonitor {
     for existingID in Array(states.keys) where !targetIDs.contains(existingID) {
       states[existingID]?.task?.cancel()
       states.removeValue(forKey: existingID)
+      _ = advanceAttemptID(for: existingID)
+      pruneAttemptTrackingIfIdle(for: existingID)
     }
 
     for profile in monitoredProfiles {
@@ -153,10 +163,12 @@ public actor FleetMonitor {
             transport: transport
           )
           existing.consecutiveFailures = 0
+          existing.foregroundAttemptID = nil
           existing.tickCount = 0
           existing.lastSessionConfig = nil
           existing.needsSessionRefresh = true
-          existing.pollGeneration &+= 1
+          existing.pollGeneration = allocatePollGeneration()
+          existing.latestAttemptID = advanceAttemptID(for: profile.id)
           existing.snapshot = FleetServerSnapshot.connecting(for: profile, isSelected: false)
           _ = emitUpdate(for: &existing)
           states[profile.id] = existing
@@ -190,9 +202,13 @@ public actor FleetMonitor {
       } else {
         let initial = FleetServerSnapshot.connecting(for: profile, isSelected: false)
         let client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+        let generation = allocatePollGeneration()
+        let attemptID = advanceAttemptID(for: profile.id)
         var state = ProfileState(
           profile: profile,
           client: client,
+          pollGeneration: generation,
+          latestAttemptID: attemptID,
           snapshot: initial
         )
         _ = emitUpdate(for: &state)
@@ -214,21 +230,57 @@ public actor FleetMonitor {
   ) async -> FleetSnapshotUpdate? {
     guard !Task.isCancelled else { return nil }
 
-    let existingState = states[profile.id]
+    let hadExistingState = states[profile.id] != nil
     let client: any TorrentBackend
-    let generation: UInt64
+    let generation: UInt64?
+    let attemptID: UInt64
     let previousSession: SessionConfig?
-    let needsRefresh: Bool
-    if let existingState, existingState.profile.matchesConnection(of: profile) {
-      client = existingState.client
-      generation = existingState.pollGeneration
-      previousSession = existingState.lastSessionConfig
-      needsRefresh = existingState.needsSessionRefresh
-    } else {
+    let fetchSession: Bool
+    let overlapsEnforcement = pendingEnforcements[profile.fleetConnectionToken] != nil
+    var trackedUnmonitored = false
+
+    if var matchingState = states[profile.id],
+      matchingState.profile.matchesConnection(of: profile)
+    {
+      previousSession = matchingState.lastSessionConfig
+      fetchSession =
+        forceSessionFetch || matchingState.needsSessionRefresh || previousSession == nil
+      let newAttemptID = advanceAttemptID(for: profile.id)
+      matchingState.latestAttemptID = newAttemptID
+      if fetchSession {
+        matchingState.foregroundAttemptID = newAttemptID
+        matchingState.needsSessionRefresh = true
+      }
+      states[profile.id] = matchingState
+      client = matchingState.client
+      generation = matchingState.pollGeneration
+      attemptID = newAttemptID
+    } else if !hadExistingState {
+      trackedUnmonitored = true
+      inFlightUnmonitoredPollsByProfile[profile.id, default: 0] += 1
+      let newAttemptID = advanceAttemptID(for: profile.id)
       client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
-      generation = (existingState?.pollGeneration ?? 0) &+ 1
+      generation = nil
+      attemptID = newAttemptID
       previousSession = nil
-      needsRefresh = true
+      fetchSession = true
+    } else {
+      return nil
+    }
+
+    defer {
+      if states[profile.id]?.foregroundAttemptID == attemptID {
+        states[profile.id]?.foregroundAttemptID = nil
+      }
+      if trackedUnmonitored {
+        let remaining = (inFlightUnmonitoredPollsByProfile[profile.id] ?? 1) - 1
+        if remaining > 0 {
+          inFlightUnmonitoredPollsByProfile[profile.id] = remaining
+        } else {
+          inFlightUnmonitoredPollsByProfile.removeValue(forKey: profile.id)
+          pruneAttemptTrackingIfIdle(for: profile.id)
+        }
+      }
     }
 
     guard
@@ -236,7 +288,7 @@ public actor FleetMonitor {
         profile: profile,
         client: client,
         timeout: requestTimeout,
-        fetchSession: forceSessionFetch || needsRefresh || previousSession == nil,
+        fetchSession: fetchSession,
         previousSession: previousSession
       )
     else {
@@ -245,14 +297,21 @@ public actor FleetMonitor {
 
     guard !Task.isCancelled else { return nil }
     if var current = states[profile.id] {
-      guard current.pollGeneration == generation,
+      guard let generation,
+        current.pollGeneration == generation,
+        current.latestAttemptID == attemptID,
         current.profile.matchesConnection(of: profile)
       else {
         return nil
       }
-      return applyOutcome(outcome, to: &current, profileID: profile.id)
+      return applyOutcome(
+        outcome, to: &current, profileID: profile.id, overlapsEnforcement: overlapsEnforcement
+      )
     }
-    if existingState != nil {
+    if hadExistingState {
+      return nil
+    }
+    guard latestAttemptIDByProfile[profile.id] == attemptID else {
       return nil
     }
 
@@ -321,17 +380,42 @@ public actor FleetMonitor {
 
   /// Enforces PT Safe Mode on `profile` and refreshes its cached session config.
   public func enforcePTSafeMode(for profile: ServerProfile) async throws -> SessionConfig {
-    let existingState = states[profile.id]
+    try Task.checkCancellation()
     let client: any TorrentBackend
     let expectedGeneration: UInt64?
-    if let existingState, existingState.profile.matchesConnection(of: profile) {
-      client = existingState.client
-      expectedGeneration = existingState.pollGeneration
+    let attemptID: UInt64?
+    if var matchingState = states[profile.id],
+      matchingState.profile.matchesConnection(of: profile)
+    {
+      let newAttemptID = advanceAttemptID(for: profile.id)
+      matchingState.latestAttemptID = newAttemptID
+      matchingState.foregroundAttemptID = newAttemptID
+      matchingState.needsSessionRefresh = true
+      states[profile.id] = matchingState
+      client = matchingState.client
+      expectedGeneration = matchingState.pollGeneration
+      attemptID = newAttemptID
     } else {
+      if states[profile.id] == nil {
+        _ = advanceAttemptID(for: profile.id)
+        pruneAttemptTrackingIfIdle(for: profile.id)
+      }
       client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
       expectedGeneration = nil
+      attemptID = nil
     }
 
+    let token = profile.fleetConnectionToken
+    pendingEnforcements[token, default: 0] += 1
+    defer {
+      if let attemptID, states[profile.id]?.foregroundAttemptID == attemptID {
+        states[profile.id]?.foregroundAttemptID = nil
+      }
+      pendingEnforcements[token]? -= 1
+      if pendingEnforcements[token] == 0 {
+        pendingEnforcements.removeValue(forKey: token)
+      }
+    }
     try await client.enforcePTSafeMode(timeout: requestTimeout)
     try Task.checkCancellation()
     try verifyEnforcementState(
@@ -346,9 +430,15 @@ public actor FleetMonitor {
       expectedGeneration: expectedGeneration
     )
 
-    if var state = states[profile.id] {
+    if var state = states[profile.id],
+      let expectedGeneration,
+      let attemptID,
+      state.pollGeneration == expectedGeneration,
+      state.latestAttemptID == attemptID,
+      state.profile.matchesConnection(of: profile)
+    {
       state.lastSessionConfig = updatedConfig
-      state.needsSessionRefresh = false
+      state.needsSessionRefresh = pendingEnforcements[token, default: 0] > 1
       let previous = state.snapshot
       let updatedHealth = FleetServerSnapshot.deriveHealth(
         isMonitoringEnabled: true,
@@ -397,7 +487,36 @@ public actor FleetMonitor {
   public func stopAll() {
     isRunning = false
     cancelAllTasks()
+    let trackedIDs = Set(states.keys).union(latestAttemptIDByProfile.keys)
     states.removeAll()
+    for id in trackedIDs {
+      _ = advanceAttemptID(for: id)
+      pruneAttemptTrackingIfIdle(for: id)
+    }
+  }
+
+  private func allocatePollGeneration() -> UInt64 {
+    nextPollGeneration &+= 1
+    if nextPollGeneration == 0 {
+      nextPollGeneration = 1
+    }
+    return nextPollGeneration
+  }
+
+  private func advanceAttemptID(for profileID: UUID) -> UInt64 {
+    nextAttemptID &+= 1
+    if nextAttemptID == 0 {
+      nextAttemptID = 1
+    }
+    latestAttemptIDByProfile[profileID] = nextAttemptID
+    return nextAttemptID
+  }
+
+  private func pruneAttemptTrackingIfIdle(for profileID: UUID) {
+    if states[profileID] == nil, (inFlightUnmonitoredPollsByProfile[profileID] ?? 0) == 0 {
+      latestAttemptIDByProfile.removeValue(forKey: profileID)
+      inFlightUnmonitoredPollsByProfile.removeValue(forKey: profileID)
+    }
   }
 
   private func cancelAllTasks() {
@@ -435,17 +554,29 @@ public actor FleetMonitor {
 
   private func runPollingLoop(for profileID: UUID) async {
     while !Task.isCancelled {
-      guard let state = states[profileID], isRunning, !isPausedInBackground else {
+      guard var state = states[profileID], isRunning, !isPausedInBackground else {
         return
       }
-      let generation = state.pollGeneration
-      let profile = state.profile
-      let client = state.client
+      // A canceled tick must not invalidate a foreground refresh or PT Safe Mode write.
+      if state.foregroundAttemptID == state.latestAttemptID {
+        try? await Task.sleep(for: .seconds(pollingInterval))
+        continue
+      }
+      let overlapsEnforcement = pendingEnforcements[state.profile.fleetConnectionToken] != nil
       let shouldFetchSession =
         state.needsSessionRefresh
         || state.lastSessionConfig == nil
         || (state.tickCount % 4 == 0)
       let previousSession = state.lastSessionConfig
+      let attemptID = advanceAttemptID(for: profileID)
+      state.latestAttemptID = attemptID
+      if shouldFetchSession {
+        state.needsSessionRefresh = true
+      }
+      states[profileID] = state
+      let generation = state.pollGeneration
+      let profile = state.profile
+      let client = state.client
 
       guard
         let outcome = await Self.executePoll(
@@ -467,7 +598,12 @@ public actor FleetMonitor {
         return
       }
 
-      _ = applyOutcome(outcome, to: &latest, profileID: profileID)
+      if latest.latestAttemptID == attemptID {
+        _ = applyOutcome(
+          outcome, to: &latest, profileID: profileID,
+          overlapsEnforcement: overlapsEnforcement
+        )
+      }
 
       let delay: TimeInterval
       if latest.consecutiveFailures > 0 {
@@ -498,13 +634,15 @@ public actor FleetMonitor {
   private func applyOutcome(
     _ outcome: PollOutcome,
     to state: inout ProfileState,
-    profileID: UUID
+    profileID: UUID,
+    overlapsEnforcement: Bool
   ) -> FleetSnapshotUpdate {
     if outcome.succeeded {
       state.consecutiveFailures = 0
       state.tickCount &+= 1
       state.lastSessionConfig = outcome.sessionConfig
-      state.needsSessionRefresh = outcome.needsSessionRefresh
+      // A concurrent session-set may have reached the server after this poll read its config.
+      state.needsSessionRefresh = outcome.needsSessionRefresh || overlapsEnforcement
     } else {
       state.consecutiveFailures += 1
       state.lastSessionConfig = nil
