@@ -20,11 +20,13 @@ private struct Issue165NoopHTTPTransport: RSSHTTPTransport, PushHTTPTransport {
 private actor Issue165Gate {
   private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
   private var cancelledWaiters: Set<UUID> = []
+  private let entry = AsyncStream<Void>.makeStream()
   private var hasEntered = false
   private var isReleased = false
 
   func enterAndWait() async throws {
     hasEntered = true
+    entry.continuation.finish()
     if isReleased {
       return
     }
@@ -39,12 +41,17 @@ private actor Issue165Gate {
     }
   }
 
-  func waitUntilEntered(timeoutNanoseconds: UInt64 = 5_000_000_000) async throws {
+  func waitUntilEntered() async throws {
     if hasEntered { return }
-    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-    while !hasEntered && DispatchTime.now().uptimeNanoseconds < deadline {
-      try await Task.sleep(for: .milliseconds(10))
+    // Wake on entry, with a watchdog for regressions that never reach the gate.
+    let watchdog = Task { [continuation = entry.continuation] in
+      try await Task.sleep(for: .seconds(30))
+      continuation.finish()
     }
+    defer { watchdog.cancel() }
+    var iterator = entry.stream.makeAsyncIterator()
+    _ = await iterator.next()
+    try Task.checkCancellation()
     try #require(hasEntered, "Timed out waiting for gated request to enter")
   }
 
@@ -261,19 +268,16 @@ struct Issue165FleetStalePollTests {
       recorder.record(update)
     }
     await monitor.updatePollingInterval(FleetMonitor.minPollingInterval)
+    await monitor.setPausedInBackground(true)
     await monitor.reconcile(
       profiles: [selected, nas],
       selectedProfileID: selected.id,
       isRunning: true
     )
 
-    let warmed = await waitUntil {
-      await monitor.cachedSnapshots()[nas.id]?.isPTSafe == true
-    }
-    try #require(warmed)
+    let warm = try #require(await monitor.pollProfileUpdateOnce(nas))
+    try #require(warm.snapshot.isPTSafe == true)
 
-    // Pause and resume to start tick #2 immediately with cached safe session (no session-get).
-    await monitor.setPausedInBackground(true)
     gateNextTorrentGet.set(true)
     await monitor.setPausedInBackground(false)
     try await backgroundGate.waitUntilEntered()
@@ -416,18 +420,16 @@ struct Issue165FleetStalePollTests {
       recorder.record(update)
     }
     await monitor.updatePollingInterval(FleetMonitor.minPollingInterval)
+    await monitor.setPausedInBackground(true)
     await monitor.reconcile(
       profiles: [selected, nas],
       selectedProfileID: selected.id,
       isRunning: true
     )
 
-    let warmed = await waitUntil {
-      await monitor.cachedSnapshots()[nas.id]?.isPTSafe == true
-    }
-    try #require(warmed)
+    let warm = try #require(await monitor.pollProfileUpdateOnce(nas))
+    try #require(warm.snapshot.isPTSafe == true)
 
-    await monitor.setPausedInBackground(true)
     failGatedPoll.set(true)
     await monitor.setPausedInBackground(false)
     try await backgroundGate.waitUntilEntered()
@@ -582,20 +584,17 @@ struct Issue165FleetStalePollTests {
       recorder.record(update)
     }
     await monitor.updatePollingInterval(FleetMonitor.minPollingInterval)
+    await monitor.setPausedInBackground(true)
     await monitor.reconcile(
       profiles: [selected, nas],
       selectedProfileID: selected.id,
       isRunning: true
     )
 
-    // Warm the client (completes cold-start handshake and caches unsafe DHT=true).
-    let warmed = await waitUntil {
-      await monitor.cachedSnapshots()[nas.id]?.isPTSafe == false
-    }
-    try #require(warmed)
+    let warm = try #require(await monitor.pollProfileUpdateOnce(nas))
+    try #require(warm.snapshot.isPTSafe == false)
 
     // Direction A: Stale background poll (cached unsafe) completes AFTER newer enforcePTSafeMode.
-    await monitor.setPausedInBackground(true)
     gateNextTorrentGet.set(true)
     await monitor.setPausedInBackground(false)
     try await pollGate.waitUntilEntered()
