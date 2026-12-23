@@ -96,7 +96,7 @@ public struct WidgetSnapshotStore: Sendable {
     try Self.writeAtomicallyRestrictive(data, to: fileURL, in: parentDir)
   }
 
-  private static func writeAtomicallyRestrictive(
+  static func writeAtomicallyRestrictive(
     _ data: Data,
     to destinationURL: URL,
     in parentDir: URL
