@@ -52,6 +52,16 @@ public struct QBittorrentWebAPIVersion: Comparable, Equatable, Sendable {
     self >= Self(major: 2, minor: 11, patch: 0)
   }
 
+  /// True when `torrents/setShareLimits` requires `shareLimitAction` (WebAPI `>= 2.12.0`).
+  public var requiresShareLimitAction: Bool {
+    self >= Self(major: 2, minor: 12, patch: 0)
+  }
+
+  /// True when `torrents/editTracker` requires `url` instead of `origUrl` (WebAPI `>= 2.13.0`).
+  public var usesEditTrackerURLParam: Bool {
+    self >= Self(major: 2, minor: 13, patch: 0)
+  }
+
   /// Compares two semantic WebAPI versions.
   public static func < (lhs: QBittorrentWebAPIVersion, rhs: QBittorrentWebAPIVersion) -> Bool {
     if lhs.major != rhs.major { return lhs.major < rhs.major }
@@ -120,6 +130,7 @@ struct QBittorrentTorrentPatch: Decodable, Sendable {
   let ratioLimit: Double?
   let seedingTimeLimit: Int?
   let inactiveSeedingTimeLimit: Int?
+  let shareLimitAction: String?
   let dlLimit: Int64?
   let upLimit: Int64?
   let priority: Int?
@@ -157,6 +168,7 @@ struct QBittorrentTorrentPatch: Decodable, Sendable {
     case ratioLimit = "ratio_limit"
     case seedingTimeLimit = "seeding_time_limit"
     case inactiveSeedingTimeLimit = "inactive_seeding_time_limit"
+    case shareLimitAction = "share_limit_action"
     case dlLimit = "dl_limit"
     case upLimit = "up_limit"
     case priority
@@ -204,6 +216,7 @@ struct QBittorrentTorrentPatch: Decodable, Sendable {
       Int.self,
       forKey: .inactiveSeedingTimeLimit
     )
+    shareLimitAction = try c.decodeIfPresent(String.self, forKey: .shareLimitAction)
     dlLimit = try c.decodeIfPresent(Int64.self, forKey: .dlLimit)
     upLimit = try c.decodeIfPresent(Int64.self, forKey: .upLimit)
     priority = try c.decodeIfPresent(Int.self, forKey: .priority)
@@ -249,6 +262,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
   var ratioLimit: Double
   var seedingTimeLimit: Int
   var inactiveSeedingTimeLimit: Int
+  var shareLimitAction: String?
   var dlLimit: Int64
   var upLimit: Int64
   var priority: Int
@@ -288,6 +302,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.ratioLimit = patch.ratioLimit ?? -2
     self.seedingTimeLimit = patch.seedingTimeLimit ?? -2
     self.inactiveSeedingTimeLimit = patch.inactiveSeedingTimeLimit ?? -2
+    self.shareLimitAction = Self.normalizeShareLimitAction(patch.shareLimitAction)
     self.dlLimit = patch.dlLimit ?? 0
     self.upLimit = patch.upLimit ?? 0
     self.priority = patch.priority ?? 0
@@ -330,11 +345,24 @@ struct QBittorrentTorrentSnapshot: Sendable {
     if let inactiveSeedingTimeLimit = patch.inactiveSeedingTimeLimit {
       self.inactiveSeedingTimeLimit = inactiveSeedingTimeLimit
     }
+    if let shareLimitAction = patch.shareLimitAction {
+      self.shareLimitAction = Self.normalizeShareLimitAction(shareLimitAction)
+    }
     if let dlLimit = patch.dlLimit { self.dlLimit = dlLimit }
     if let upLimit = patch.upLimit { self.upLimit = upLimit }
     if let priority = patch.priority { self.priority = priority }
     if let trackersCount = patch.trackersCount { self.trackersCount = trackersCount }
     if let isPrivate = patch.isPrivate { self.isPrivate = isPrivate }
+  }
+
+  /// Normalizes a raw `share_limit_action` string, returning `nil` when empty or absent.
+  static func normalizeShareLimitAction(_ raw: String?) -> String? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !trimmed.isEmpty
+    else {
+      return nil
+    }
+    return trimmed
   }
 
   /// Parsed list of normalized tags from comma-separated `tags`.
