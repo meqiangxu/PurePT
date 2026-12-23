@@ -194,10 +194,72 @@ struct Issue153WidgetAndPackagingTests {
 
   @Test("PurePTBuildInfo aligns MCP, CLI versions, and WidgetKit kind identifier")
   func testBuildVersionAndWidgetKindAlignment() {
-    #expect(PurePTBuildInfo.version == "2.0.0")
+    let defaultVersion = PurePTBuildInfo.defaultVersion
+    #expect(!defaultVersion.hasPrefix("v"))
+    #expect(!defaultVersion.hasPrefix("V"))
+    #expect(SemanticVersion(defaultVersion) != nil)
+    #expect(PurePTBuildInfo.version == defaultVersion)
     #expect(PurePTMCPServer.serverVersion == PurePTBuildInfo.version)
     #expect(PurePTCLIRunner.cliVersion == PurePTBuildInfo.version)
     #expect(WidgetStatusSnapshot.widgetKind == "com.purept.app.status-widget")
+  }
+
+  @Test("PurePTBuildInfo resolves trusted bundle versions including prereleases and falls back")
+  func testBuildVersionResolutionAndPrereleases() {
+    let fallback = PurePTBuildInfo.defaultVersion
+
+    for bundleID in PurePTBuildInfo.knownBundleIdentifiers {
+      for version in ["2.1.0", "2.1.0-rc.1", "2.1.0-alpha.1", "0.0.0-dev", "3.0.0-beta.0"] {
+        let resolved = PurePTBuildInfo.resolveVersion(
+          bundleIdentifier: bundleID,
+          infoDictionary: ["CFBundleShortVersionString": version]
+        )
+        #expect(resolved == version)
+      }
+      let trimmed = PurePTBuildInfo.resolveVersion(
+        bundleIdentifier: bundleID,
+        infoDictionary: ["CFBundleShortVersionString": "  2.2.0-rc.2\n"]
+      )
+      #expect(trimmed == "2.2.0-rc.2")
+    }
+
+    for untrustedID in [nil, "", "com.apple.dt.xctest.tool", "com.example.other"] as [String?] {
+      let resolved = PurePTBuildInfo.resolveVersion(
+        bundleIdentifier: untrustedID,
+        infoDictionary: ["CFBundleShortVersionString": "9.9.9-rc.1"]
+      )
+      #expect(resolved == fallback)
+    }
+
+    let invalidVersions: [Any?] = [
+      nil,
+      "",
+      "   ",
+      "not-a-version",
+      "1.5",
+      "1.5-rc.1",
+      "1.5+build.1",
+      "v2.1.0",
+      "V2.1.0-rc.1",
+      "02.1.0",
+      "2.01.0",
+      "2.1.00",
+      "2.1.0-rc.01",
+      "2.1.0-alpha..1",
+      "2.1.0-",
+      42,
+    ]
+    for raw in invalidVersions {
+      var info: [String: Any] = [:]
+      if let raw {
+        info["CFBundleShortVersionString"] = raw
+      }
+      let resolved = PurePTBuildInfo.resolveVersion(
+        bundleIdentifier: "com.purept.app.cli",
+        infoDictionary: info
+      )
+      #expect(resolved == fallback)
+    }
   }
 
   @Test("L10n treats .app and .appex bundles with translations as localized app bundles")
