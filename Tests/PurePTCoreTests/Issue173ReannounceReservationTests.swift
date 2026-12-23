@@ -195,6 +195,11 @@ private final class DelayedTransmissionMockServer: @unchecked Sendable {
   private var acceptThread: Thread?
   private var reannounceBodies: [String] = []
   private var reannounceCountValue = 0
+  private var releaseTimedOut = false
+
+  var didTimeOutWaitingForRelease: Bool {
+    stateLock.withLock { releaseTimedOut }
+  }
 
   var reannounceCount: Int {
     stateLock.withLock { reannounceCountValue }
@@ -347,7 +352,9 @@ private final class DelayedTransmissionMockServer: @unchecked Sendable {
         reannounceBodies.append(bodyString)
       }
       enteredReannounce.signal()
-      _ = releaseReannounce.wait(timeout: .now() + 5)
+      if releaseReannounce.wait(timeout: .now() + 5) == .timedOut {
+        stateLock.withLock { releaseTimedOut = true }
+      }
       responseJSON = "{\"result\":\"success\",\"arguments\":{}}"
     } else {
       responseJSON = "{\"result\":\"success\",\"arguments\":{}}"
@@ -855,6 +862,33 @@ struct Issue173ReannounceReservationTests {
       let check = await owner.partitionAllowed(profileID: profile, torrentIDs: [id], now: later)
       #expect(check.skipped.map(\.id) == [id])
     }
+  }
+
+  @Test("Stale defaults cannot erase an active in-process confirmation")
+  func testStaleDefaultsPreserveLocalCooldown() async throws {
+    let (defaults, suite) = try CoreTestUserDefaults.makeIsolated(scope: "issue173-stale")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let box = UserDefaultsBox(defaults)
+    let limiter = ReannounceRateLimiter(userDefaultsBox: box)
+    let profile = UUID()
+    let ids = [TorrentID("a"), TorrentID("b")]
+    let now = Date(timeIntervalSince1970: 1_760_000_000)
+    await limiter.recordReannounce(profileID: profile, torrentIDs: [ids[0]], now: now)
+    defaults.set(
+      ["\(profile.uuidString):b": now.timeIntervalSince1970],
+      forKey: AppPersistenceKeys.reannounceCooldowns
+    )
+
+    for reader in [limiter, ReannounceRateLimiter(userDefaultsBox: box)] {
+      let check = await reader.partitionAllowed(
+        profileID: profile, torrentIDs: ids, now: now.addingTimeInterval(1)
+      )
+      #expect(check.skipped.map(\.id) == ids)
+    }
+    let expired = await limiter.partitionAllowed(
+      profileID: profile, torrentIDs: ids, now: now.addingTimeInterval(60)
+    )
+    #expect(expired.allowed == ids)
   }
 
   @Test("A shorter cooldown cannot delete another helper's confirmed timestamp")
@@ -1442,7 +1476,7 @@ struct Issue173ReannounceReservationTests {
       }
     }
 
-    #expect(server.waitForReannounceStart(timeoutSeconds: 5))
+    try #require(server.waitForReannounceStart(timeoutSeconds: 5))
 
     // Launch second CLI process while first process is still suspended in torrent-reannounce.
     let second = try launchCLI()
@@ -1484,6 +1518,7 @@ struct Issue173ReannounceReservationTests {
     #expect(firstResult.reannouncedIDs == [h1])
     #expect(firstResult.skippedCooldown.isEmpty)
 
+    #expect(!server.didTimeOutWaitingForRelease)
     #expect(server.reannounceCount == 1)
     #expect(server.capturedReannounceBodies.count == 1)
   }

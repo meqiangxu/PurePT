@@ -167,8 +167,7 @@ public actor ReannounceRateLimiter {
   }
 
   private struct CoordinatorState {
-    var retentionByPersistenceKey: [String: TimeInterval] = [:]
-    var reservationsByPersistenceKey: [String: [Key: ReservationEntry]] = [:]
+    var statesByPersistenceKey: [String: LimiterState] = [:]
   }
 
   private final class InProcessCoordinator: @unchecked Sendable {
@@ -833,11 +832,12 @@ public actor ReannounceRateLimiter {
     let coordinator = Self.coordinatorRegistry.coordinator(for: defaults)
     return coordinator.withLock { coordState in
       let effectiveNow = now ?? nowProvider()
-      var state = LimiterState(
-        confirmed: [:],
-        confirmedRetentionSeconds: coordState.retentionByPersistenceKey[persistenceKey] ?? 0,
-        reservations: coordState.reservationsByPersistenceKey[persistenceKey] ?? [:]
-      )
+      // An external writer can replace the defaults dictionary with an older snapshot.
+      // Merge it with the coordinator's live confirmations before checking eligibility.
+      var state = coordState.statesByPersistenceKey[persistenceKey] ?? LimiterState()
+      state.confirmed = state.confirmed.filter {
+        effectiveNow.timeIntervalSince($0.value) >= -Self.maxFutureClockSkewSeconds
+      }
       let defaultsMerge = Self.mergeConfirmedFromDefaults(
         into: &state.confirmed,
         defaultsBox: defaultsBox,
@@ -850,15 +850,10 @@ public actor ReannounceRateLimiter {
         cooldownSeconds: cooldownSeconds,
         currentPID: currentPID
       )
-      let (result, writeState, writeDefaults) = operation(&state, effectiveNow)
+      let (result, _, writeDefaults) = operation(&state, effectiveNow)
 
-      coordState.retentionByPersistenceKey[persistenceKey] =
-        state.confirmed.isEmpty ? nil : state.confirmedRetentionSeconds
-      if state.reservations.isEmpty {
-        coordState.reservationsByPersistenceKey[persistenceKey] = nil
-      } else if pruned.reservationsChanged || writeState {
-        coordState.reservationsByPersistenceKey[persistenceKey] = state.reservations
-      }
+      coordState.statesByPersistenceKey[persistenceKey] =
+        state.confirmed.isEmpty && state.reservations.isEmpty ? nil : state
       if defaultsMerge.sawMalformed || pruned.confirmedChanged || writeDefaults {
         Self.persistConfirmedToDefaults(
           state.confirmed,
