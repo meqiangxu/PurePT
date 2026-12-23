@@ -407,7 +407,7 @@ jobs:
           notes_marker="WidgetKit limitation:"
           release_notes=""
           if [[ "${WIDGET_EXTENSION_ENABLED:-false}" != "true" ]]; then
-            release_notes="> **${notes_marker}** This release artifact was built without Developer ID provisioning profiles and omits \`PurePTWidgetExtension.appex\`. The desktop WidgetKit widget is not installable from this release; \`WidgetSnapshotStore\` continues writing redacted \`0o600\` snapshots locally to \`~/Library/Application Support/PurePT/widget-snapshot.json\`. Ad-hoc packaging fixture checks do not constitute live macOS WidgetKit validation."
+            release_notes="> **${notes_marker}** This release artifact was built without Developer ID provisioning profiles and omits \`PurePTWidgetExtension.appex\`. You cannot install the desktop widget from this release. PurePT still attempts to save redacted snapshots locally. Ad-hoc packaging fixture checks do not constitute live macOS WidgetKit validation."
           fi
 
           if gh release view "${tag_name}" >/dev/null 2>&1; then

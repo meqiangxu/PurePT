@@ -1057,27 +1057,37 @@ EOF
 
   if command -v swiftc >/dev/null 2>&1 \
     && [[ -x /usr/libexec/PlistBuddy ]]; then
-    assert_fails "bundle_app rejects widget profile without embed flag" \
-      "${BUNDLE_SCRIPT}" --widget-provision-profile "${host_rendered}"
-    assert_fails "bundle_app rejects host-only profile when embedding widget" \
-      "${BUNDLE_SCRIPT}" --embed-widget-extension \
+    assert_widget_option_error() {
+      local description="$1"
+      shift
+      local status=0
+      "${BUNDLE_SCRIPT}" --output "${TEST_TMP_DIR}/Rejected.app" "$@" \
+        >"${TEST_TMP_DIR}/option.log" 2>&1 || status=$?
+      assert_eq "2" "${status}" "${description}"
+    }
+    assert_widget_option_error "reject widget profile without embed flag" \
+      --widget-provision-profile "${host_rendered}"
+    assert_widget_option_error "reject host-only profile when embedding" \
+      --embed-widget-extension \
       --host-provision-profile "${host_rendered}"
-    assert_fails "bundle_app rejects widget-only profile when embedding" \
-      "${BUNDLE_SCRIPT}" --embed-widget-extension \
+    assert_widget_option_error "reject widget-only profile when embedding" \
+      --embed-widget-extension \
       --widget-provision-profile "${widget_rendered}"
-    assert_fails "bundle_app rejects signed widget without Team ID or group" \
-      "${BUNDLE_SCRIPT}" --embed-widget-extension \
+    assert_widget_option_error "reject signed widget without Team ID or group" \
+      --embed-widget-extension \
       --sign-identity "Developer ID Application: Test"
-    assert_fails "bundle_app rejects non-prefixed App Group when signed" \
-      "${BUNDLE_SCRIPT}" --embed-widget-extension \
+    assert_contains "${TEST_TMP_DIR}/option.log" "requires a Team ID" \
+      "missing team diagnostic"
+    assert_widget_option_error "reject non-prefixed App Group when signed" \
+      --embed-widget-extension \
       --sign-identity "Developer ID Application: Test (ABC123DEF4)" \
       --app-group "group.com.purept.shared"
-    assert_fails "bundle_app rejects unprefixed App Group w/o Team ID" \
-      "${BUNDLE_SCRIPT}" --embed-widget-extension \
+    assert_widget_option_error "reject unprefixed App Group w/o Team ID" \
+      --embed-widget-extension \
       --sign-identity "Developer ID Application: Test" \
       --app-group "group.com.purept.shared"
-    assert_fails "bundle_app rejects mismatched --team-id and identity" \
-      "${BUNDLE_SCRIPT}" --embed-widget-extension \
+    assert_widget_option_error "reject mismatched --team-id and identity" \
+      --embed-widget-extension \
       --sign-identity "Developer ID Application: Test (ABC123DEF4)" \
       --team-id "ZZZ999YYY8"
 
@@ -1111,6 +1121,7 @@ EOF
     local other_team_wprof="${prof_dir}/other-team-widget.provisionprofile"
     local bad_team_prof="${prof_dir}/bad-team.provisionprofile"
     local bad_id_prof="${prof_dir}/bad-id.provisionprofile"
+    local foreign_prof="${prof_dir}/foreign.provisionprofile"
     local bad_grp_prof="${prof_dir}/bad-grp.provisionprofile"
     local expired_prof="${prof_dir}/expired.provisionprofile"
     local no_exp_prof="${prof_dir}/no-exp.provisionprofile"
@@ -1143,6 +1154,8 @@ EOF
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>DeveloperCertificates</key>
+  <array><data>b2xk</data><data>bGVhZg==</data></array>
   <key>TeamIdentifier</key>
   <array><string>${tid}</string></array>
 ${extra_xml}  <key>Entitlements</key>
@@ -1159,7 +1172,9 @@ EOF
     write_stub_profile "${host_prof}" "ABC123DEF4" \
       "ABC123DEF4.com.purept.app" "ABC123DEF4.group.com.purept.shared"
     write_stub_profile "${widget_prof}" "ABC123DEF4" \
-      "ABC123DEF4.com.purept.app.widget" "ABC123DEF4.group.com.purept.shared"
+      "ABC123DEF4.com.purept.app.widget" "ABC123DEF4.*"
+    write_stub_profile "${foreign_prof}" "ABC123DEF4" \
+      "ABC123DEF4.com.purept.app.widget" "ZZZ999YYY8.*"
     write_stub_profile "${other_team_wprof}" "ZZZ999YYY8" \
       "ZZZ999YYY8.com.purept.app.widget" "ABC123DEF4.group.com.purept.shared"
     write_stub_profile "${bad_team_prof}" "ZZZ999YYY8" \
@@ -1183,11 +1198,13 @@ EOF
 
     assert_fails "bundle_app main rejects mismatched profile TeamIDs" \
       env PATH="${prof_bin}:${PATH}" "${BUNDLE_SCRIPT}" \
+      --output "${TEST_TMP_DIR}/Rejected.app" \
       --embed-widget-extension \
       --host-provision-profile "${host_prof}" \
       --widget-provision-profile "${other_team_wprof}"
     assert_fails "bundle_app main rejects expired host profile" \
       env PATH="${prof_bin}:${PATH}" "${BUNDLE_SCRIPT}" \
+      --output "${TEST_TMP_DIR}/Rejected.app" \
       --embed-widget-extension \
       --team-id "ABC123DEF4" \
       --host-provision-profile "${expired_prof}" \
@@ -1262,6 +1279,12 @@ EOF
       env PATH="${prof_bin}:${PATH}" bash -c \
       'source "$1"; validate_provision_profile "$2" "$3" "$4" "$5"' \
       _ "${BUNDLE_SCRIPT}" "${bad_grp_prof}" "com.purept.app.widget" \
+      "ABC123DEF4" "${widget_rendered}"
+
+    assert_fails "reject wildcard from another team" \
+      env PATH="${prof_bin}:${PATH}" bash -c \
+      'source "$1"; validate_provision_profile "$2" "$3" "$4" "$5"' \
+      _ "${BUNDLE_SCRIPT}" "${foreign_prof}" "com.purept.app.widget" \
       "ABC123DEF4" "${widget_rendered}"
 
     local widget_app="${TEST_TMP_DIR}/PurePTWithWidget.app"
@@ -1407,6 +1430,15 @@ EOF
     mkdir -p "${prov_cs_bin}"
     cat <<EOF >"${prov_cs_bin}/codesign"
 #!/usr/bin/env bash
+if [[ "\$1" == "-d" && "\$2" == --extract-certificates=* ]]; then
+  prefix="\${2#*=}"
+  if [[ "\$3" == *.appex ]]; then
+    printf '%s' "\${STUB_WIDGET_CERT:-leaf}" >"\${prefix}0"
+  else
+    printf '%s' "\${STUB_HOST_CERT:-leaf}" >"\${prefix}0"
+  fi
+  exit 0
+fi
 if [[ "\$1" == "-dv" ]]; then
   echo "Signature=Developer ID Application"
   if [[ "\$2" == *.appex ]]; then
@@ -1432,6 +1464,13 @@ EOF
     PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
       'source "$1"; validate_widget_extension "$2" 1 0 1' \
       _ "${SMOKE_SCRIPT}" "${prov_app}"
+    local signer
+    for signer in STUB_HOST_CERT STUB_WIDGET_CERT; do
+      assert_fails "reject unauthorized signer (${signer})" \
+        env "${signer}=rotated" PATH="${prof_bin}:${prov_cs_bin}:${PATH}" \
+        bash -c 'source "$1"; validate_widget_extension "$2" 1 0 1' \
+        _ "${SMOKE_SCRIPT}" "${prov_app}"
+    done
     assert_fails "smoke_test rejects missing team prefix on signed App Group" \
       env STUB_TEAM_ID="ZZZ999YYY8" \
       PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
@@ -1453,6 +1492,13 @@ EOF
       _ "${BUNDLE_SCRIPT}" "${host_prof}" "${prov_app}/Contents"
     rm -f "${p_appex}/Contents/embedded.provisionprofile"
     assert_fails "smoke_test rejects missing widget provisioning profile" \
+      env PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
+      'source "$1"; validate_widget_extension "$2" 1 0 1' \
+      _ "${SMOKE_SCRIPT}" "${prov_app}"
+
+    bash -c 'source "$1"; embed_provision_profile "$2" "$3"' \
+      _ "${BUNDLE_SCRIPT}" "${foreign_prof}" "${p_appex}/Contents"
+    assert_fails "smoke_test rejects foreign team wildcard" \
       env PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c \
       'source "$1"; validate_widget_extension "$2" 1 0 1' \
       _ "${SMOKE_SCRIPT}" "${prov_app}"
@@ -1642,6 +1688,12 @@ EOF
 main() {
   trap cleanup EXIT
   TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/purept-pkg-test.XXXXXX")"
+
+  # Never use a developer's signing configuration for packaging fixtures.
+  unset APPLE_TEAM_ID PUREPT_TEAM_ID PUREPT_APP_GROUP DEVELOPER_ID_APPLICATION
+  unset PUREPT_HOST_PROVISION_PROFILE PUREPT_WIDGET_PROVISION_PROFILE
+  unset PUREPT_ENTITLEMENTS PUREPT_WIDGET_ENTITLEMENTS
+  unset PUREPT_EMBED_WIDGET_EXTENSION
 
   test_bundle_output_validation
   test_resolve_compatible_sdk_with_failing_xcrun

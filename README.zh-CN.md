@@ -271,7 +271,7 @@ open ./PurePT.app
 - **`purept` CLI（`Contents/Helpers/purept`）：**
   支持 `servers`、`status`、`errors`、`turtle`（`status|on|off|toggle`）、`add`、`reannounce` 子命令，支持 `--json` 与 `--server <名称|UUID>` 参数。
 - **macOS 桌面小组件（`PurePTWidget`）：**
-  提供小号与中号桌面/通知中心 WidgetKit 小组件源码，读取 `0o600` 权限脱敏快照（`WidgetSnapshotStore`），展示实时速度、PT 安全状态、龟速模式、异常摘要与 H&amp;R 倒计时。**分发支持说明：** 桌面小组件仅在配置了 Developer ID 签名及匹配 `<TEAM_ID>.group.com.purept.shared` App Group 描述文件（同时覆盖 `com.purept.app` 与 `com.purept.app.widget`）的构建中嵌入并可用。Ad-hoc / 未配置描述文件的 GitHub Releases 与 Homebrew Cask 构建不包含 `PurePTWidgetExtension.appex`（仍会在本机 `~/Library/Application Support/PurePT/widget-snapshot.json` 写入 `0o600` 脱敏快照）。Ad-hoc 打包夹具测试仅验证编译、元数据与权限模板渲染，不等同于真实 macOS WidgetKit 安装或干净 Mac 上的 App Group 共享实测。详见 [`Extensions/Widget/README.md`](Extensions/Widget/README.md)。
+  提供小号与中号桌面/通知中心 WidgetKit 小组件源码，读取 `0o600` 权限脱敏快照（`WidgetSnapshotStore`），展示实时速度、PT 安全状态、龟速模式、异常摘要与 H&amp;R 倒计时。**分发支持说明：** 桌面小组件仅在配置了 Developer ID 签名及匹配 `<TEAM_ID>.group.com.purept.shared` App Group 描述文件（同时覆盖 `com.purept.app` 与 `com.purept.app.widget`）的构建中嵌入并可用。Ad-hoc 或未配置描述文件的发布包不包含 `PurePTWidgetExtension.appex`。Homebrew 使用同一份发布版 DMG。PurePT 优先使用 macOS 返回的 App Group 容器地址保存本地快照，仅在未返回地址时才使用 Application Support 目录。Ad-hoc 打包夹具测试仅验证编译、元数据与权限模板渲染，不等同于真实 macOS WidgetKit 安装或干净 Mac 上的 App Group 共享实测。详见 [`Extensions/Widget/README.md`](Extensions/Widget/README.md)。
 - **Raycast 扩展（`Extensions/Raycast`）：**
   通过本机 `purept` CLI 与 `purept://` 路由在 Raycast 中查看状态、搜索种子、排查错误、切换龟速模式和快速添加任务。详见 [`Extensions/Raycast/README.md`](Extensions/Raycast/README.md)。
 

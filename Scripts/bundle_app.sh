@@ -1512,7 +1512,12 @@ validate_provision_profile() {
         for grp in "${req_groups[@]}"; do
           local grp_ok=0
           for pgrp in ${prof_groups[@]+"${prof_groups[@]}"}; do
-            if [[ "${pgrp}" == "${grp}" ]]; then
+            # Mac profiles can authorize all groups for this team.
+            if [[ "${grp}" != *'*'* ]] && {
+              [[ "${pgrp}" == "${grp}" ]] ||
+                [[ "${pgrp}" == "${matched_team}.*" &&
+                  "${grp}" == "${matched_team}."?* ]]
+            }; then
               grp_ok=1
               break
             fi

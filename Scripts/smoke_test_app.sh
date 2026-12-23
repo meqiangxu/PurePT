@@ -455,6 +455,30 @@ check_profile_expiration() {
   fi
 }
 
+validate_profile_signer() {
+  local target="$1"
+  local decoded="$2"
+  local prefix="${decoded}.cert-"
+  if ! codesign -d --extract-certificates="${prefix}" "${target}" \
+    2>/dev/null || [[ ! -s "${prefix}0" ]]; then
+    err "Cannot extract signing certificate for ${target}."
+    return 1
+  fi
+  local signer allowed idx=0
+  signer="$(base64 -i "${prefix}0")" || return 1
+  while allowed="$(
+    plutil -extract "DeveloperCertificates.${idx}" raw -expect data \
+      -o - "${decoded}" 2>/dev/null
+  )"; do
+    if [[ "${allowed}" == "${signer}" ]]; then
+      return 0
+    fi
+    idx=$((idx + 1))
+  done
+  err "Provisioning profile does not authorize the signer of ${target}."
+  return 1
+}
+
 validate_profile_matches_signed_target() {
   local profile_path="$1"
   local expected_bundle_id="$2"
@@ -462,6 +486,7 @@ validate_profile_matches_signed_target() {
   local entitlements_plist="$4"
   local label="$5"
   local require_distribution="${6:-0}"
+  local target="${7:-}"
 
   local tmp_dir
   tmp_dir="$(dirname "${entitlements_plist}")"
@@ -549,7 +574,12 @@ validate_profile_matches_signed_target() {
   for grp in ${req_groups[@]+"${req_groups[@]}"}; do
     local grp_ok=0
     for pgrp in ${prof_groups[@]+"${prof_groups[@]}"}; do
-      if [[ "${pgrp}" == "${grp}" ]]; then
+      # Mac profiles can authorize all groups for this team.
+      if [[ "${grp}" != *'*'* ]] && {
+        [[ "${pgrp}" == "${grp}" ]] ||
+          [[ "${pgrp}" == "${matched_team}.*" &&
+            "${grp}" == "${matched_team}."?* ]]
+      }; then
         grp_ok=1
         break
       fi
@@ -559,6 +589,9 @@ validate_profile_matches_signed_target() {
       return 1
     fi
   done
+  if [[ "${require_distribution}" -eq 1 ]]; then
+    validate_profile_signer "${target}" "${decoded}" || return 1
+  fi
   printf '%s\n' "${matched_team}" >"${tmp_dir}/${label}.team"
 }
 
@@ -784,10 +817,11 @@ validate_widget_extension() {
       fi
       validate_profile_matches_signed_target \
         "${host_profile}" "com.purept.app" "${host_team}" "${host_ent}" \
-        "host" "${require_provisioning}" || exit 1
+        "host" "${require_provisioning}" "${app_path}" || exit 1
       validate_profile_matches_signed_target \
         "${widget_profile}" "com.purept.app.widget" "${widget_team}" \
-        "${widget_ent}" "widget" "${require_provisioning}" || exit 1
+        "${widget_ent}" "widget" "${require_provisioning}" "${appex_dir}" \
+        || exit 1
       local host_prof_team widget_prof_team
       host_prof_team="$(cat "${tmp_dir}/host.team")"
       widget_prof_team="$(cat "${tmp_dir}/widget.team")"

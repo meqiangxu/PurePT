@@ -5,9 +5,11 @@
 ## Supported Distribution Variants
 
 - **Developer ID + Provisioning Profiles (supported for live WidgetKit):**
-  Embed `PurePTWidgetExtension.appex` and matching Developer ID provisioning profiles for both `com.purept.app` (`PurePT.app/Contents/embedded.provisionprofile`) and `com.purept.app.widget` (`PurePTWidgetExtension.appex/Contents/embedded.provisionprofile`) authorizing `<TEAM_ID>.group.com.purept.shared`. Verify installation and App Group snapshot sharing on a clean Mac before announcing live WidgetKit support for a release.
-- **Ad-hoc / Unprovisioned Releases & Homebrew Cask (omits `.appex`):**
-  Default GitHub Releases (when Developer ID signing or provisioning secrets are absent) and ad-hoc CLI builds (`./Scripts/bundle_app.sh`) omit `PurePTWidgetExtension.appex` and enforce `--forbid-widget-extension` in `smoke_test_app.sh`. They still publish redacted `0o600` snapshots via `WidgetSnapshotStore` to `~/Library/Application Support/PurePT/widget-snapshot.json`, but users cannot install a desktop widget from those bundles.
+  Embed `PurePTWidgetExtension.appex` and matching Developer ID provisioning profiles for both `com.purept.app` (`PurePT.app/Contents/embedded.provisionprofile`) and `com.purept.app.widget` (`PurePTWidgetExtension.appex/Contents/embedded.provisionprofile`) authorizing `<TEAM_ID>.group.com.purept.shared`. Each profile must list its signing certificate and can authorize the group explicitly or through the macOS `<TEAM_ID>.*` wildcard. Verify installation and App Group snapshot sharing on a clean Mac before announcing live WidgetKit support for a release.
+- **Ad-hoc / Unprovisioned Releases (omits `.appex`):**
+  Default GitHub Releases (when Developer ID signing or provisioning secrets are absent) and ad-hoc CLI builds (`./Scripts/bundle_app.sh`) omit `PurePTWidgetExtension.appex` and enforce `--forbid-widget-extension` in `smoke_test_app.sh`. Users cannot install a desktop widget from those bundles. Homebrew installs the same DMG as the corresponding GitHub Release.
+
+`WidgetSnapshotStore` attempts to save redacted `0o600` snapshots as `widget-snapshot.json` in the App Group container. It selects `~/Library/Application Support/PurePT/widget-snapshot.json` only when no container URL resolves. A failed write does not trigger a retry in Application Support.
 
 ## App Group & Signing Requirements
 
