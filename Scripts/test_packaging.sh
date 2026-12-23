@@ -163,7 +163,7 @@ error: emit-module command failed with exit code 1 (use -v to see invocation)
 CoreDomainEnginesTests.swift:3:8: error: no such module 'Testing'
 import Testing
        ^
-/tmp/P PT/Tests/PurePTCoreTests/Foo.swift:1:8: error: no such module 'Testing'
+/tmp/Sources/P T/Tests/PurePTTests/F.swift:1:8: error: no such module 'Testing'
     |        `- error: no such module 'Testing'
 error: fatalError
 EOF
@@ -178,6 +178,10 @@ EOF
   cat <<'EOF' >"${production_log}"
 Sources/PurePT/App/PurePTApp.swift:3:8: error: no such module 'Testing'
 EOF
+
+  local nested_log="${fixture_dir}/nested.log"
+  sed 's|^Sources/|/tmp/Tests/PurePT/Sources/|' "${production_log}" \
+    >"${nested_log}"
 
   local crash_log="${fixture_dir}/crash.log"
   cat <<'EOF' >"${crash_log}"
@@ -232,7 +236,8 @@ EOF
     "${fake_clt}" "${fake_fw}" "${fake_lib}" "${fake_plugin}"
 
   local failure_log
-  for failure_log in "${mixed_log}" "${production_log}" "${crash_log}"; do
+  for failure_log in "${mixed_log}" "${production_log}" \
+    "${nested_log}" "${crash_log}"; do
     assert_fails "do not fall back for ${failure_log##*/}" \
       env PATH="${stub_clt}:${PATH}" bash -c "${call_cmd}" _ \
       "${RUN_TESTS_SCRIPT}" "${failure_log}" "test" \

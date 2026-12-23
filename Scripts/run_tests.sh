@@ -567,8 +567,8 @@ has_only_missing_testing_errors() {
     /^error: (emit-module|compile) command failed with exit code / { next }
     /^error: fatalError$/ { next }
     /(^|:[[:space:]]+)error:/ {
-      # Accept test paths and abbreviated test filenames, never app sources.
-      sub(/^(.*\/)?Tests\/[^:]+\.swift:[0-9]+:[0-9]+: +/, "")
+      # Match Tests/<target>Tests/<file>, not a Tests ancestor of the repo.
+      sub(/^(.*\/)?Tests\/[^\/:]+Tests\/[^\/:]+\.swift:[0-9]+:[0-9]+: +/, "")
       sub(/^[^\/:]*Test[^\/:]*\.swift:[0-9]+:[0-9]+: +/, "")
       if ($0 == missing) found = 1
       else other = 1
