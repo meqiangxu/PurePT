@@ -1346,6 +1346,13 @@ EOF
   assert_contains "${mismatch_err}" "serverInfo mismatch" \
     "MCP initialize serverInfo mismatch diagnostic"
 
+  # Sourced functions bypass main's lock. Keep linker inputs and build logs
+  # separate from any real package being built in this checkout.
+  local spm_project="${TEST_TMP_DIR}/spm-project"
+  mkdir -p "${spm_project}/Scripts"
+  spm_project="$(cd "${spm_project}" && pwd)"
+  local spm_script="${spm_project}/Scripts/bundle_app.sh"
+  cp "${BUNDLE_SCRIPT}" "${spm_script}"
   local spm_stub_dir="${TEST_TMP_DIR}/spm-stub-bin"
   local spm_out_dir="${TEST_TMP_DIR}/spm-products"
   local spm_log="${TEST_TMP_DIR}/spm-calls.log"
@@ -1392,7 +1399,7 @@ EOF
   local spm_main
   spm_main="$(
     PATH="${spm_stub_dir}:${PATH}" bash -c \
-      'source "$1"; build_release_binary universal' _ "${BUNDLE_SCRIPT}"
+      'source "$1"; build_release_binary universal' _ "${spm_script}"
   )"
   assert_eq "${spm_out_dir}/PurePT" "${spm_main}" "SwiftPM main path"
   assert_contains "${spm_log}" "--product PurePT" \
@@ -1403,7 +1410,7 @@ EOF
   spm_call='source "$1"; '
   spm_call+='bundle_helper_binaries "$2" universal "$3" "2.1.0-rc.1" "42"'
   PATH="${spm_stub_dir}:${PATH}" bash -c "${spm_call}" \
-    _ "${BUNDLE_SCRIPT}" "${spm_helpers}" "${spm_main}"
+    _ "${spm_script}" "${spm_helpers}" "${spm_main}"
 
   local prod id dest
   local sect_flags="-Xlinker -sectcreate -Xlinker __TEXT"
@@ -1416,7 +1423,7 @@ EOF
     local rest="${entry#*:}"
     prod="${rest%%:*}"
     id="${rest#*:}"
-    local plist_dir="${PROJECT_DIR}/.build/bundle/helpers"
+    local plist_dir="${spm_project}/.build/bundle/helpers"
     local expected_plist
     expected_plist="$(find "${plist_dir}" -name "${dest}-Info.plist.*")"
     [[ -n "${expected_plist}" && -f "${expected_plist}" ]]

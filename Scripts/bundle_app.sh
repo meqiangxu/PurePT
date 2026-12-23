@@ -1732,13 +1732,6 @@ main() {
   validate_sparkle_feed_url "${sparkle_feed_url}"
   validate_sparkle_public_ed_key "${sparkle_public_ed_key}"
 
-  # SwiftPM releases its build lock before we copy the products. Serialize
-  # packaging in this checkout through the copy and signing steps. The shell
-  # keeps the descriptor open, so the lock is released even on failure.
-  mkdir -p "${BUILD_DIR}"
-  exec 9>>"${BUILD_DIR}/package.lock"
-  python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
-
   if [[ -z "${team_id}" && -n "${sign_identity}" ]]; then
     team_id="$(extract_team_id_from_identity "${sign_identity}")"
   fi
@@ -1747,6 +1740,13 @@ main() {
   if [[ -z "${resolved_app_group}" && -n "${team_id}" ]]; then
     resolved_app_group="${team_id}.group.com.purept.shared"
   fi
+
+  # SwiftPM releases its build lock before we copy the products. Serialize
+  # packaging in this checkout through the copy and signing steps. The shell
+  # keeps the descriptor open, so the lock is released even on failure.
+  mkdir -p "${BUILD_DIR}"
+  exec 9>>"${BUILD_DIR}/package.lock"
+  python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
 
   local rendered_host_entitlements=""
   if [[ -z "${host_entitlements}" ]] \
