@@ -667,8 +667,10 @@ final class AppState {
       }
     }
   }
+  @ObservationIgnored var lastWidgetSessionCheckAt: Date?
   var sessionConfig: SessionConfig? {
     didSet {
+      lastWidgetSessionCheckAt = sessionConfig == nil ? nil : nowProvider()
       if sessionConfig != oldValue {
         syncFleetTelemetryCaches()
       }
@@ -1097,7 +1099,7 @@ final class AppState {
   @ObservationIgnored private var refreshGeneration: UInt64 = 0
   @ObservationIgnored private var pendingForceFullSync: Bool = false
   @ObservationIgnored private var pendingForceSessionFetch: Bool = false
-  @ObservationIgnored private var lastSuccessfulSyncAt: Date?
+  @ObservationIgnored private(set) var lastSuccessfulSyncAt: Date?
   @ObservationIgnored private var lastSyncedSessionState: BackendSessionSyncState?
   @ObservationIgnored private var backgroundUpdateCheckTask: Task<Void, Never>?
   @ObservationIgnored private var portTestTask: Task<Void, Never>?
@@ -1201,6 +1203,10 @@ final class AppState {
   )
   @ObservationIgnored private var isUpdateCheckInFlight: Bool = false
   @ObservationIgnored private var updateCheckWaiters: [CheckedContinuation<Void, Never>] = []
+
+  var updateCheckWaiterCountForTesting: Int {
+    updateCheckWaiters.count
+  }
   internal var activeLifecycleObserverCountForTesting: Int { lifecycleObserverBag.count }
 
   private enum QueuedAddTorrentSource: Equatable {
@@ -1226,6 +1232,8 @@ final class AppState {
   @ObservationIgnored var widgetSnapshotWriteTaskToken: UUID?
   @ObservationIgnored var pendingWidgetSnapshotJob: PendingWidgetSnapshotJob?
   @ObservationIgnored var lastWidgetSnapshotPublishedAt: Date?
+  @ObservationIgnored var lastWidgetSnapshotFailureAt: Date?
+  @ObservationIgnored var lastFailedWidgetSnapshotSignature: WidgetSnapshotSignature?
   @ObservationIgnored var lastWidgetCenterReloadAt: Date?
   @ObservationIgnored var lastWidgetSnapshotSignature: WidgetSnapshotSignature?
   @ObservationIgnored private var transferHistoryLoadTask: Task<Void, Never>?
@@ -1747,6 +1755,13 @@ final class AppState {
   func torrent(withID id: TorrentID) -> Torrent? {
     _ = torrents
     return torrentsByID[id]
+  }
+
+  func torrent(withID id: TorrentID, transmissionID: Int?) -> Torrent? {
+    guard let indexed = torrent(withID: id) else { return nil }
+    if indexed.transmissionID == transmissionID { return indexed }
+    // Distinct Transmission entries can share the same hash-based ID.
+    return torrents.first { $0.id == id && $0.transmissionID == transmissionID }
   }
 
   var isLiveSortOrderFrozen: Bool {
@@ -3267,8 +3282,10 @@ final class AppState {
     var didConsumeQBitMainData = false
 
     do {
+      // A heartbeat renews the safety badge, so verify the daemon's settings on that poll.
       let shouldFetchSession =
         mustForceSessionFetch || sessionConfig == nil || (pollTickCount % 8 == 0)
+        || shouldVerifyWidgetSession(at: nowProvider())
       let newStats: SessionStats
       let fetchedConfig: SessionConfig?
       let usedDelta: Bool
@@ -3460,12 +3477,13 @@ final class AppState {
         sessionStats = newStats
       }
       var configChanged = false
-      if let fetchedConfig,
-        sessionGenAtStart == sessionConfigGeneration,
-        sessionConfig != fetchedConfig
-      {
-        sessionConfig = fetchedConfig
-        configChanged = true
+      if let fetchedConfig, sessionGenAtStart == sessionConfigGeneration {
+        if sessionConfig != fetchedConfig {
+          sessionConfig = fetchedConfig
+          configChanged = true
+        } else {
+          lastWidgetSessionCheckAt = nowProvider()
+        }
       }
       let wasDisconnected = !connectionState.isConnected
       if wasDisconnected {
@@ -3474,12 +3492,17 @@ final class AppState {
         }
         connectionState = .connected
       }
-      if torrentsChanged || statsChanged || configChanged || wasDisconnected {
-        syncDockTile()
-        publishWidgetSnapshotIfNeeded(forceImmediate: wasDisconnected)
-      }
       let now = nowProvider()
       lastSuccessfulSyncAt = now
+      let refreshWidgetImmediately = wasDisconnected || deltaAgeExceeded
+      if torrentsChanged || statsChanged || configChanged || refreshWidgetImmediately {
+        syncDockTile()
+        publishWidgetSnapshotIfNeeded(forceImmediate: refreshWidgetImmediately)
+      } else if fetchedConfig != nil, sessionGenAtStart == sessionConfigGeneration,
+        shouldPublishWidgetHeartbeat(at: now)
+      {
+        publishWidgetSnapshotIfNeeded(forceImmediate: false)
+      }
       lastPollCompletedAt = now
       if torrentsChanged
         || statsChanged
@@ -7659,6 +7682,7 @@ final class AppState {
       mappings: profile.remotePathMappings,
       payloads: torrents.map(RemovalSafetyKey.Payload.init),
       inspectorID: selectedTorrentFilesID,
+      inspectorIdentityKey: selectedTorrentFilesIdentityKey,
       inspectorPaths: selectedTorrentFiles.map(\.name),
       requiresWarning: liveTorrents(for: request).contains {
         hitAndRunEvaluation(for: $0).requiresRemovalWarning
@@ -7666,10 +7690,9 @@ final class AppState {
     )
   }
 
-  func crossSeedCollisions(
-    for targets: [Torrent],
+  func mergedCollisionFiles(
     extraFilesByTorrentID: [TorrentID: [TorrentFile]] = [:]
-  ) -> CrossSeedCollisionReport {
+  ) -> [TorrentID: [TorrentFile]] {
     var mergedFiles = extraFilesByTorrentID
     if let cachedID = selectedTorrentFilesID,
       !selectedTorrentFiles.isEmpty,
@@ -7679,11 +7702,39 @@ final class AppState {
     {
       mergedFiles[cachedID] = selectedTorrentFiles
     }
-    return PayloadCollisionDetector.detectCollisions(
+    return mergedFiles
+  }
+
+  func crossSeedCollisions(
+    for targets: [Torrent],
+    extraFilesByTorrentID: [TorrentID: [TorrentFile]] = [:]
+  ) -> CrossSeedCollisionReport {
+    PayloadCollisionDetector.detectCollisions(
       targets: targets,
       allTorrents: torrents,
-      filesByTorrentID: mergedFiles
+      filesByTorrentID: mergedCollisionFiles(extraFilesByTorrentID: extraFilesByTorrentID)
     )
+  }
+
+  func detectCrossSeedCollisionsOffMainActor(
+    for targets: [Torrent],
+    extraFilesByTorrentID: [TorrentID: [TorrentFile]] = [:]
+  ) async -> CrossSeedCollisionReport? {
+    let mergedFiles = mergedCollisionFiles(extraFilesByTorrentID: extraFilesByTorrentID)
+    let allTorrents = torrents
+    let work = Task.detached(priority: .userInitiated) {
+      try PayloadCollisionDetector.detectCollisions(
+        targets: targets,
+        allTorrents: allTorrents,
+        filesByTorrentID: mergedFiles,
+        checkCancellation: Task.checkCancellation
+      )
+    }
+    return await withTaskCancellationHandler {
+      try? await work.value
+    } onCancel: {
+      work.cancel()
+    }
   }
 
   func fetchCandidateFilesForCollisionCheck(targets: [Torrent]) async -> CollisionFileFetchResult {

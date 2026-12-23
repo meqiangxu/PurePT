@@ -3,19 +3,21 @@ import SwiftUI
 
 /// Pure presentation helpers for torrent card rows and passkey-safe error banners.
 enum TorrentRowPresentation: Sendable {
-  private struct ErrorCacheKey: Hashable, Sendable {
+  fileprivate struct ErrorCacheKey: Hashable, Sendable {
     let error: Int
     let errorString: String
     let locale: String
   }
 
-  private final class ErrorPresentationCache: @unchecked Sendable {
+  final class ErrorPresentationCache: @unchecked Sendable {
     private static let maxEntries = 512
     private let lock = NSLock()
     private var bannerCache: [ErrorCacheKey: String] = [:]
     private var diagnosisCache: [ErrorCacheKey: TrackerErrorDiagnosis?] = [:]
 
-    func bannerText(for key: ErrorCacheKey, compute: () -> String) -> String {
+    init() {}
+
+    fileprivate func bannerText(for key: ErrorCacheKey, compute: () -> String) -> String {
       lock.lock()
       if let cached = bannerCache[key] {
         lock.unlock()
@@ -33,7 +35,7 @@ enum TorrentRowPresentation: Sendable {
       return computed
     }
 
-    func diagnosis(
+    fileprivate func diagnosis(
       for key: ErrorCacheKey,
       compute: () -> TrackerErrorDiagnosis?
     ) -> TrackerErrorDiagnosis? {
@@ -54,13 +56,6 @@ enum TorrentRowPresentation: Sendable {
       return computed
     }
 
-    func clear() {
-      lock.lock()
-      bannerCache.removeAll()
-      diagnosisCache.removeAll()
-      lock.unlock()
-    }
-
     var bannerCount: Int {
       lock.lock()
       defer { lock.unlock() }
@@ -74,21 +69,16 @@ enum TorrentRowPresentation: Sendable {
     }
   }
 
-  private static let cache = ErrorPresentationCache()
-
-  static func clearCachesForTesting() {
-    cache.clear()
-  }
-
-  static var bannerCacheCountForTesting: Int {
-    cache.bannerCount
-  }
-
-  static var diagnosisCacheCountForTesting: Int {
-    cache.diagnosisCount
-  }
+  private static let sharedCache = ErrorPresentationCache()
 
   static func errorBannerText(for torrent: Torrent) -> String? {
+    errorBannerText(for: torrent, cache: sharedCache)
+  }
+
+  static func errorBannerText(
+    for torrent: Torrent,
+    cache: ErrorPresentationCache
+  ) -> String? {
     guard torrent.hasError, let message = torrent.displayErrorMessage else {
       return nil
     }
@@ -107,6 +97,20 @@ enum TorrentRowPresentation: Sendable {
     for torrent: Torrent,
     dictionary: TrackerErrorDictionary = .shared,
     locale: String = L10n.currentLocale
+  ) -> TrackerErrorDiagnosis? {
+    errorDiagnosis(
+      for: torrent,
+      dictionary: dictionary,
+      locale: locale,
+      cache: sharedCache
+    )
+  }
+
+  static func errorDiagnosis(
+    for torrent: Torrent,
+    dictionary: TrackerErrorDictionary = .shared,
+    locale: String = L10n.currentLocale,
+    cache: ErrorPresentationCache
   ) -> TrackerErrorDiagnosis? {
     guard torrent.hasError, let message = torrent.displayErrorMessage else {
       return nil

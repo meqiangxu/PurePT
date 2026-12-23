@@ -271,7 +271,7 @@ open ./PurePT.app
 - **`purept` CLI（`Contents/Helpers/purept`）：**
   支持 `servers`、`status`、`errors`、`turtle`（`status|on|off|toggle`）、`add`、`reannounce` 子命令，支持 `--json` 与 `--server <名称|UUID>` 参数。
 - **macOS 桌面小组件（`PurePTWidget`）：**
-  支持小号与中号桌面/通知中心 WidgetKit 小组件，读取 `0o600` 权限脱敏快照（`WidgetSnapshotStore`），展示实时速度、PT 安全状态、龟速模式、异常摘要与 H&amp;R 倒计时。
+  提供小号与中号桌面/通知中心 WidgetKit 小组件源码，读取 `0o600` 权限脱敏快照（`WidgetSnapshotStore`），展示实时速度、PT 安全状态、龟速模式、异常摘要与 H&amp;R 倒计时。**分发支持说明：** 桌面小组件仅在配置了 Developer ID 签名及匹配 `<TEAM_ID>.group.com.purept.shared` App Group 描述文件（同时覆盖 `com.purept.app` 与 `com.purept.app.widget`）的构建中嵌入并可用。Ad-hoc 或未配置描述文件的发布包不包含 `PurePTWidgetExtension.appex`。Homebrew 使用同一份发布版 DMG。PurePT 优先使用 macOS 返回的 App Group 容器地址保存本地快照，仅在未返回地址时才使用 Application Support 目录。Ad-hoc 打包夹具测试仅验证编译、元数据与权限模板渲染，不等同于真实 macOS WidgetKit 安装或干净 Mac 上的 App Group 共享实测。详见 [`Extensions/Widget/README.md`](Extensions/Widget/README.md)。
 - **Raycast 扩展（`Extensions/Raycast`）：**
   通过本机 `purept` CLI 与 `purept://` 路由在 Raycast 中查看状态、搜索种子、排查错误、切换龟速模式和快速添加任务。详见 [`Extensions/Raycast/README.md`](Extensions/Raycast/README.md)。
 
@@ -296,6 +296,7 @@ git push origin v2.1.0
 
 可选仓库 Secrets（未配置时自动平滑降级为 ad-hoc 签名 / GitHub Releases 更新提示）：
 - **签名：** `DEVELOPER_ID_APPLICATION`、`APPLE_DEVELOPER_ID_CERTIFICATE_BASE64`、`APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD`
+- **WidgetKit 描述文件（可选，需同时配置签名与 Team ID）：** `APPLE_HOST_PROVISION_PROFILE_BASE64`、`APPLE_WIDGET_PROVISION_PROFILE_BASE64` *（与 Developer ID 签名同时配置时，`release.yml` 会嵌入 `PurePTWidgetExtension.appex` 并强制执行 `--require-widget-extension --require-widget-provisioning`；否则强制执行 `--forbid-widget-extension` 并在 Release 说明中标注未内置小组件）*
 - **公证：** `APPLE_NOTARY_KEY_BASE64`、`APPLE_NOTARY_KEY_ID`、`APPLE_NOTARY_ISSUER_ID` *（或 `APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD`）*
 - **Sparkle 2 自动更新：** `SPARKLE_EDDSA_PRIVATE_KEY`（及可选 `SPARKLE_EDDSA_PUBLIC_KEY`）
 - **Homebrew Tap 同步：** `HOMEBREW_TAP_TOKEN`（`meqiangxu/homebrew-tap` 细粒度 PAT）

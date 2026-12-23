@@ -271,7 +271,7 @@ open ./PurePT.app
 - **`purept` CLI (`Contents/Helpers/purept`):**
   Supports `servers`, `status`, `errors`, `turtle` (`status|on|off|toggle`), `add`, and `reannounce` with `--json` and `--server <name|uuid>` flags.
 - **macOS WidgetKit (`PurePTWidget`):**
-  Desktop &amp; Notification Center status widgets (small &amp; medium) displaying live speed, PT Safe badge, Turtle Mode state, error summary, and top H&amp;R timers from redacted `0o600` snapshots (`WidgetSnapshotStore`).
+  Small &amp; medium desktop/Notification Center status widget sources displaying live speed, PT Safe badge, Turtle Mode state, error summary, and top H&amp;R timers from redacted `0o600` snapshots (`WidgetSnapshotStore`). **Distribution support:** live widget installation requires a Developer ID-signed build provisioned with matching `<TEAM_ID>.group.com.purept.shared` App Group profiles for both `com.purept.app` and `com.purept.app.widget` (`Contents/PlugIns/PurePTWidgetExtension.appex`). Ad-hoc and unprovisioned releases omit `PurePTWidgetExtension.appex`. Homebrew installs the same release DMG. For local snapshots, PurePT uses the App Group container when macOS returns a URL and falls back to Application Support only if no URL is returned. Ad-hoc packaging fixtures only validate compilation, metadata, and entitlements rendering — not live WidgetKit installation or clean-Mac App Group sharing. See [`Extensions/Widget/README.md`](Extensions/Widget/README.md).
 - **Raycast Extension (`Extensions/Raycast`):**
   Control PurePT directly from Raycast (live status, torrent search, errors, Turtle Mode, and quick add) via the local `purept` CLI and `purept://` URL routing. See [`Extensions/Raycast/README.md`](Extensions/Raycast/README.md).
 
@@ -296,6 +296,7 @@ git push origin v2.1.0
 
 Optional repository secrets (omitting them falls back cleanly to ad-hoc signing / GitHub Releases update prompts):
 - **Signing:** `DEVELOPER_ID_APPLICATION`, `APPLE_DEVELOPER_ID_CERTIFICATE_BASE64`, `APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD`
+- **WidgetKit Provisioning (optional, requires Signing + Team ID):** `APPLE_HOST_PROVISION_PROFILE_BASE64`, `APPLE_WIDGET_PROVISION_PROFILE_BASE64` *(when configured with Developer ID signing, `release.yml` embeds `PurePTWidgetExtension.appex` and enforces `--require-widget-extension --require-widget-provisioning`; otherwise it enforces `--forbid-widget-extension` and notes the omission in release notes)*
 - **Notarization:** `APPLE_NOTARY_KEY_BASE64`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID` *(or `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_SPECIFIC_PASSWORD`)*
 - **Sparkle 2 Auto-Updates:** `SPARKLE_EDDSA_PRIVATE_KEY` (and optional `SPARKLE_EDDSA_PUBLIC_KEY`)
 - **Homebrew Tap Sync:** `HOMEBREW_TAP_TOKEN` (fine-grained PAT on `meqiangxu/homebrew-tap`)
