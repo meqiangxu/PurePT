@@ -4,44 +4,230 @@ import Testing
 
 @testable import PurePT
 
+private enum UpdateCheckGateError: Error, Equatable, CustomStringConvertible, Sendable {
+  case invalidExpectedCall(Int)
+  case timedOutWaitingForCall(expectedCall: Int, actualCalls: Int, timeout: Duration)
+  case timedOutWaitingForPendingArrivals(expectedCount: Int, actualCount: Int, timeout: Duration)
+  case timedOutWaitingForResolution(callNumber: Int, timeout: Duration)
+  case missingPendingInvocation(expectedCall: Int, pendingCalls: [Int], totalCalls: Int)
+
+  var description: String {
+    switch self {
+    case .invalidExpectedCall(let expectedCall):
+      return "Expected update check call number must be >= 1, got \(expectedCall)."
+    case .timedOutWaitingForCall(let expectedCall, let actualCalls, let timeout):
+      return "Timed out after \(timeout) waiting for update check call \(expectedCall) "
+        + "(observed \(actualCalls))."
+    case .timedOutWaitingForPendingArrivals(let expectedCount, let actualCount, let timeout):
+      return "Timed out after \(timeout) waiting for \(expectedCount) pending arrival waiter(s) "
+        + "(observed \(actualCount))."
+    case .timedOutWaitingForResolution(let callNumber, let timeout):
+      return "Timed out after \(timeout) waiting for test to resolve update check call "
+        + "\(callNumber)."
+    case .missingPendingInvocation(let expectedCall, let pendingCalls, let totalCalls):
+      return "Cannot resolve update check call \(expectedCall): no matching pending invocation "
+        + "(pending: \(pendingCalls), totalCalls: \(totalCalls))."
+    }
+  }
+}
+
 private actor UpdateCheckGate {
+  private struct ArrivalWaiter {
+    let expectedCall: Int
+    let timeout: Duration
+    let continuation: CheckedContinuation<Void, Error>
+    let timeoutTask: Task<Void, Never>
+  }
+
+  private struct ReleaseWaiter {
+    let callNumber: Int
+    let timeout: Duration
+    let continuation: CheckedContinuation<UpdateCheckResult, Error>
+    let timeoutTask: Task<Void, Never>
+  }
+
+  private let defaultTimeout: Duration
   private var invocationCount: Int = 0
-  private var arrivalContinuations: [CheckedContinuation<Void, Never>] = []
-  private var releaseContinuations: [CheckedContinuation<UpdateCheckResult, Error>] = []
+  private var arrivalWaiters: [UUID: ArrivalWaiter] = [:]
+  private var releaseWaiters: [UUID: ReleaseWaiter] = [:]
+  private var releaseIDByCall: [Int: UUID] = [:]
+
+  init(defaultTimeout: Duration = .seconds(10)) {
+    self.defaultTimeout = defaultTimeout
+  }
 
   var calls: Int {
     invocationCount
   }
 
-  func waitForCall() async {
-    if invocationCount > 0 { return }
-    await withCheckedContinuation { continuation in
-      arrivalContinuations.append(continuation)
+  var pendingArrivalCount: Int {
+    arrivalWaiters.count
+  }
+
+  var pendingReleaseCount: Int {
+    releaseWaiters.count
+  }
+
+  func waitForPendingArrivals(
+    _ expectedCount: Int,
+    timeout: Duration = .seconds(2)
+  ) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while arrivalWaiters.count < expectedCount {
+      try Task.checkCancellation()
+      let remaining = deadline - ContinuousClock.now
+      guard remaining > .zero else {
+        throw UpdateCheckGateError.timedOutWaitingForPendingArrivals(
+          expectedCount: expectedCount,
+          actualCount: arrivalWaiters.count,
+          timeout: timeout
+        )
+      }
+      try await Task.sleep(for: min(remaining, .milliseconds(5)))
     }
   }
 
-  func awaitResult() async throws -> UpdateCheckResult {
-    invocationCount += 1
-    let arrivals = arrivalContinuations
-    arrivalContinuations.removeAll()
-    for continuation in arrivals {
-      continuation.resume()
+  func waitForCall(_ expectedCall: Int, timeout: Duration? = nil) async throws {
+    guard expectedCall >= 1 else {
+      throw UpdateCheckGateError.invalidExpectedCall(expectedCall)
     }
-
-    return try await withCheckedThrowingContinuation { continuation in
-      releaseContinuations.append(continuation)
+    if invocationCount >= expectedCall {
+      return
+    }
+    try Task.checkCancellation()
+    let waiterID = UUID()
+    let resolvedTimeout = timeout ?? defaultTimeout
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        if invocationCount >= expectedCall {
+          continuation.resume()
+          return
+        }
+        if Task.isCancelled {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        let timeoutTask = Task.detached { [weak self] in
+          do {
+            try await Task.sleep(for: resolvedTimeout)
+          } catch {
+            return
+          }
+          await self?.timeoutArrivalWaiter(id: waiterID)
+        }
+        arrivalWaiters[waiterID] = ArrivalWaiter(
+          expectedCall: expectedCall,
+          timeout: resolvedTimeout,
+          continuation: continuation,
+          timeoutTask: timeoutTask
+        )
+      }
+    } onCancel: {
+      Task { await self.cancelArrivalWaiter(id: waiterID) }
     }
   }
 
-  func resolve(with result: Result<UpdateCheckResult, Error>) {
-    guard !releaseContinuations.isEmpty else { return }
-    let continuation = releaseContinuations.removeFirst()
+  func awaitResult(timeout: Duration? = nil) async throws -> UpdateCheckResult {
+    try Task.checkCancellation()
+    let waiterID = UUID()
+    let resolvedTimeout = timeout ?? defaultTimeout
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        if Task.isCancelled {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        invocationCount += 1
+        let callNumber = invocationCount
+        let timeoutTask = Task.detached { [weak self] in
+          do {
+            try await Task.sleep(for: resolvedTimeout)
+          } catch {
+            return
+          }
+          await self?.timeoutReleaseWaiter(id: waiterID)
+        }
+        releaseWaiters[waiterID] = ReleaseWaiter(
+          callNumber: callNumber,
+          timeout: resolvedTimeout,
+          continuation: continuation,
+          timeoutTask: timeoutTask
+        )
+        releaseIDByCall[callNumber] = waiterID
+        resumeSatisfiedArrivalWaiters()
+      }
+    } onCancel: {
+      Task { await self.cancelReleaseWaiter(id: waiterID) }
+    }
+  }
+
+  func resolve(call callNumber: Int, with result: Result<UpdateCheckResult, Error>) throws {
+    guard
+      let waiterID = releaseIDByCall.removeValue(forKey: callNumber),
+      let waiter = releaseWaiters.removeValue(forKey: waiterID)
+    else {
+      let pendingCalls = releaseWaiters.values.map(\.callNumber).sorted()
+      throw UpdateCheckGateError.missingPendingInvocation(
+        expectedCall: callNumber,
+        pendingCalls: pendingCalls,
+        totalCalls: invocationCount
+      )
+    }
+    waiter.timeoutTask.cancel()
     switch result {
     case .success(let value):
-      continuation.resume(returning: value)
+      waiter.continuation.resume(returning: value)
     case .failure(let error):
-      continuation.resume(throwing: error)
+      waiter.continuation.resume(throwing: error)
     }
+  }
+
+  private func resumeSatisfiedArrivalWaiters() {
+    let satisfiedIDs = arrivalWaiters.compactMap { id, waiter in
+      waiter.expectedCall <= invocationCount ? id : nil
+    }
+    for id in satisfiedIDs {
+      guard let waiter = arrivalWaiters.removeValue(forKey: id) else { continue }
+      waiter.timeoutTask.cancel()
+      waiter.continuation.resume()
+    }
+  }
+
+  private func timeoutArrivalWaiter(id: UUID) {
+    guard let waiter = arrivalWaiters.removeValue(forKey: id) else { return }
+    waiter.timeoutTask.cancel()
+    waiter.continuation.resume(
+      throwing: UpdateCheckGateError.timedOutWaitingForCall(
+        expectedCall: waiter.expectedCall,
+        actualCalls: invocationCount,
+        timeout: waiter.timeout
+      )
+    )
+  }
+
+  private func cancelArrivalWaiter(id: UUID) {
+    guard let waiter = arrivalWaiters.removeValue(forKey: id) else { return }
+    waiter.timeoutTask.cancel()
+    waiter.continuation.resume(throwing: CancellationError())
+  }
+
+  private func timeoutReleaseWaiter(id: UUID) {
+    guard let waiter = releaseWaiters.removeValue(forKey: id) else { return }
+    releaseIDByCall.removeValue(forKey: waiter.callNumber)
+    waiter.timeoutTask.cancel()
+    waiter.continuation.resume(
+      throwing: UpdateCheckGateError.timedOutWaitingForResolution(
+        callNumber: waiter.callNumber,
+        timeout: waiter.timeout
+      )
+    )
+  }
+
+  private func cancelReleaseWaiter(id: UUID) {
+    guard let waiter = releaseWaiters.removeValue(forKey: id) else { return }
+    releaseIDByCall.removeValue(forKey: waiter.callNumber)
+    waiter.timeoutTask.cancel()
+    waiter.continuation.resume(throwing: CancellationError())
   }
 }
 
@@ -658,7 +844,8 @@ struct UpdateCheckerTests {
     let firstTask = Task {
       await appState.checkForUpdates(presentSheet: true)
     }
-    await gate.waitForCall()
+    defer { firstTask.cancel() }
+    try await gate.waitForCall(1)
 
     #expect(appState.updateCheckState == .checking)
     #expect(appState.isUpdateSheetPresented)
@@ -668,7 +855,13 @@ struct UpdateCheckerTests {
     let secondTask = Task {
       await appState.checkForUpdates(presentSheet: true)
     }
-    await Task.yield()
+    defer { secondTask.cancel() }
+    try await TestAsyncWait.waitUntil(
+      description: "second checkForUpdates waiter registration"
+    ) {
+      appState.updateCheckWaiterCountForTesting == 1
+    }
+    #expect(appState.updateCheckWaiterCountForTesting == 1)
     #expect(await gate.calls == 1)
 
     let expectedRelease = UpdateReleaseInfo(
@@ -684,7 +877,7 @@ struct UpdateCheckerTests {
       ),
       publishedAt: nil
     )
-    await gate.resolve(with: .success(.updateAvailable(expectedRelease)))
+    try await gate.resolve(call: 1, with: .success(.updateAvailable(expectedRelease)))
     await firstTask.value
     await secondTask.value
 
@@ -1033,8 +1226,9 @@ struct UpdateCheckerTests {
     let checkTask = Task {
       await appState.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: true)
     }
-    await gate.waitForCall()
-    await gate.resolve(with: .success(.updateAvailable(release130)))
+    defer { checkTask.cancel() }
+    try await gate.waitForCall(1)
+    try await gate.resolve(call: 1, with: .success(.updateAvailable(release130)))
     _ = await checkTask.value
 
     #expect(appState.visibleAvailableUpdate == release130)
@@ -1056,8 +1250,9 @@ struct UpdateCheckerTests {
     let manualTask = Task {
       await appState.checkForUpdates(presentSheet: true)
     }
-    await gate.waitForCall()
-    await gate.resolve(with: .success(.updateAvailable(release130)))
+    defer { manualTask.cancel() }
+    try await gate.waitForCall(2)
+    try await gate.resolve(call: 2, with: .success(.updateAvailable(release130)))
     await manualTask.value
     #expect(appState.isUpdateSheetPresented)
     #expect(appState.updateCheckState == .updateAvailable(release130))
@@ -1069,8 +1264,9 @@ struct UpdateCheckerTests {
     let newerTask = Task {
       await appState.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: false)
     }
-    await gate.waitForCall()
-    await gate.resolve(with: .success(.updateAvailable(release140)))
+    defer { newerTask.cancel() }
+    try await gate.waitForCall(3)
+    try await gate.resolve(call: 3, with: .success(.updateAvailable(release140)))
     _ = await newerTask.value
     #expect(appState.visibleAvailableUpdate == release140)
 
@@ -1109,10 +1305,14 @@ struct UpdateCheckerTests {
     let bgTask = Task {
       await appState.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: true)
     }
-    await gate.waitForCall()
+    defer { bgTask.cancel() }
+    try await gate.waitForCall(1)
     #expect(appState.isBackgroundCheckingForUpdates)
     #expect(appState.updateCheckState == .idle)
-    await gate.resolve(with: .failure(UpdateCheckError.rateLimited(retryAfterSeconds: 60)))
+    try await gate.resolve(
+      call: 1,
+      with: .failure(UpdateCheckError.rateLimited(retryAfterSeconds: 60))
+    )
     _ = await bgTask.value
 
     #expect(appState.updateCheckState == .idle)
@@ -1125,18 +1325,27 @@ struct UpdateCheckerTests {
     let promotedBgTask = Task {
       await appState.performBackgroundUpdateCheckIfNeeded(isLaunchCheck: false)
     }
-    await gate.waitForCall()
+    defer { promotedBgTask.cancel() }
+    try await gate.waitForCall(2)
     #expect(appState.isBackgroundCheckingForUpdates)
 
     let promotedCheckTask = Task {
       await appState.checkForUpdates(presentSheet: true)
     }
-    await Task.yield()
+    defer { promotedCheckTask.cancel() }
+    try await TestAsyncWait.waitUntil(
+      description: "promoted manual check state and waiter registration"
+    ) {
+      appState.isUpdateSheetPresented
+        && appState.updateCheckState == .checking
+        && appState.updateCheckWaiterCountForTesting == 1
+    }
     #expect(await gate.calls == 2)
     #expect(appState.isUpdateSheetPresented)
     #expect(appState.updateCheckState == .checking)
+    #expect(appState.updateCheckWaiterCountForTesting == 1)
 
-    await gate.resolve(with: .failure(UpdateCheckError.noPublishedRelease))
+    try await gate.resolve(call: 2, with: .failure(UpdateCheckError.noPublishedRelease))
     _ = await promotedBgTask.value
     await promotedCheckTask.value
 
@@ -1144,6 +1353,102 @@ struct UpdateCheckerTests {
       appState.updateCheckState
         == .failed(L10n.string("No published releases were found on GitHub yet."))
     )
+  }
+
+  @Test("UpdateCheckGate waits per invocation, fails bounded waits, and cleans up continuations")
+  func updateCheckGateTracksInvocationsTimeoutsAndCancellation() async throws {
+    let release130 = try makeSampleRelease(latest: "1.3.0")
+    let release140 = try makeSampleRelease(latest: "1.4.0")
+    let gate = UpdateCheckGate(defaultTimeout: .milliseconds(80))
+
+    // Call 1 completes before call 2 begins.
+    let call1 = Task { try await gate.awaitResult(timeout: .seconds(2)) }
+    defer { call1.cancel() }
+    try await gate.waitForCall(1, timeout: .seconds(2))
+    try await gate.resolve(call: 1, with: .success(.updateAvailable(release130)))
+    #expect(try await call1.value == .updateAvailable(release130))
+
+    // waitForCall(2) blocks until invocation 2 actually enters awaitResult().
+    let waitFor2 = Task { try await gate.waitForCall(2, timeout: .seconds(2)) }
+    defer { waitFor2.cancel() }
+    try await gate.waitForPendingArrivals(1)
+    #expect(await gate.pendingArrivalCount == 1)
+
+    let call2 = Task { try await gate.awaitResult(timeout: .seconds(2)) }
+    defer { call2.cancel() }
+    try await waitFor2.value
+    #expect(await gate.pendingArrivalCount == 0)
+    try await gate.resolve(call: 2, with: .success(.updateAvailable(release140)))
+    #expect(try await call2.value == .updateAvailable(release140))
+
+    // Missing pending invocation fails loudly instead of silently dropping.
+    do {
+      try await gate.resolve(call: 3, with: .success(.updateAvailable(release140)))
+      Issue.record("Expected missingPendingInvocation error")
+    } catch let error as UpdateCheckGateError {
+      #expect(
+        error
+          == .missingPendingInvocation(expectedCall: 3, pendingCalls: [], totalCalls: 2)
+      )
+    }
+
+    // Bounded arrival wait fails with diagnostic error and removes continuation.
+    do {
+      try await gate.waitForCall(3)
+      Issue.record("Expected timedOutWaitingForCall error")
+    } catch let error as UpdateCheckGateError {
+      #expect(
+        error
+          == .timedOutWaitingForCall(
+            expectedCall: 3,
+            actualCalls: 2,
+            timeout: .milliseconds(80)
+          )
+      )
+    }
+    #expect(await gate.pendingArrivalCount == 0)
+
+    // Bounded release wait fails with diagnostic error and removes continuation.
+    let timedOutCall = Task { try await gate.awaitResult() }
+    defer { timedOutCall.cancel() }
+    try await gate.waitForCall(3, timeout: .seconds(2))
+    do {
+      _ = try await timedOutCall.value
+      Issue.record("Expected timedOutWaitingForResolution error")
+    } catch let error as UpdateCheckGateError {
+      #expect(
+        error
+          == .timedOutWaitingForResolution(callNumber: 3, timeout: .milliseconds(80))
+      )
+    }
+    #expect(await gate.pendingReleaseCount == 0)
+
+    // Cancellation cleans up both arrival and release continuations.
+    let cancelledWait = Task { try await gate.waitForCall(4, timeout: .seconds(5)) }
+    defer { cancelledWait.cancel() }
+    try await gate.waitForPendingArrivals(1)
+    #expect(await gate.pendingArrivalCount == 1)
+    cancelledWait.cancel()
+    do {
+      try await cancelledWait.value
+      Issue.record("Expected CancellationError for cancelled waitForCall")
+    } catch is CancellationError {
+      // Expected.
+    }
+    #expect(await gate.pendingArrivalCount == 0)
+
+    let cancelledCall = Task { try await gate.awaitResult(timeout: .seconds(5)) }
+    defer { cancelledCall.cancel() }
+    try await gate.waitForCall(4, timeout: .seconds(2))
+    #expect(await gate.pendingReleaseCount == 1)
+    cancelledCall.cancel()
+    do {
+      _ = try await cancelledCall.value
+      Issue.record("Expected CancellationError for cancelled awaitResult")
+    } catch is CancellationError {
+      // Expected.
+    }
+    #expect(await gate.pendingReleaseCount == 0)
   }
 
   @Test("lastCheckedDescription formats nil, recent, and elapsed dates in en and zh-Hans")
