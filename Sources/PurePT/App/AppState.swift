@@ -8313,6 +8313,54 @@ final class AppState {
       && lhs.errorString == rhs.errorString
   }
 
+  private func matchesSidebarFilterKey(_ previous: Torrent, _ next: Torrent) -> Bool {
+    switch sidebarFilter {
+    case .status(.all):
+      return true
+    case .status(.hitAndRun):
+      // Checked via applyIncrementalHitAndRunUpdate to avoid duplicate policy evaluation.
+      return true
+    case .status(let filter):
+      return filter.matches(previous, policy: hitAndRunPolicy)
+        == filter.matches(next, policy: hitAndRunPolicy)
+    case .tracker(let host):
+      let prevMatches = previous.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
+      let nextMatches = next.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
+      return prevMatches == nextMatches
+    case .label(let label):
+      return previous.hasLabel(label) == next.hasLabel(label)
+    }
+  }
+
+  private func refreshCachedFilteredTorrentsValues(changedTorrents: [Torrent]) {
+    cachedSelectedTorrents = nil
+    guard !changedTorrents.isEmpty, var refreshed = cachedFilteredTorrents else { return }
+    cachedFilteredTorrents = nil
+    if changedTorrents.count == 1, let single = changedTorrents.first {
+      if let index = refreshed.firstIndex(where: { $0.id == single.id }) {
+        refreshed[index] = single
+      }
+    } else if changedTorrents.count >= refreshed.count / 2 {
+      for index in refreshed.indices {
+        if let updated = torrentsByID[refreshed[index].id] {
+          refreshed[index] = updated
+        }
+      }
+    } else {
+      var changedByID: [TorrentID: Torrent] = [:]
+      changedByID.reserveCapacity(changedTorrents.count)
+      for torrent in changedTorrents {
+        changedByID[torrent.id] = torrent
+      }
+      for index in refreshed.indices {
+        if let updated = changedByID[refreshed[index].id] {
+          refreshed[index] = updated
+        }
+      }
+    }
+    cachedFilteredTorrents = refreshed
+  }
+
   private func applyDeltaTorrents(
     _ merged: [Torrent],
     changedTorrents: [Torrent],
@@ -8321,38 +8369,90 @@ final class AppState {
     suppressTorrentsDidSetRebuild = true
     torrents = merged
     suppressTorrentsDidSetRebuild = false
+
+    let currentLocaleID = L10n.currentLocale
+    let hasSearchQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let shouldUpdateSearchIndex = torrentSearchIndex.isBuilt
+    var canPreserveFilteredCache =
+      cachedFilteredTorrents != nil
+      && cachedFilteredTorrentIDSet != nil
+      && removedIDs.isEmpty
+      && (!hasSearchQuery
+        || (shouldUpdateSearchIndex && torrentSearchIndex.localeIdentifier == currentLocaleID))
+    let activeComparator = TorrentSortComparator(
+      column: sortOption,
+      order: sortAscending ? .forward : .reverse
+    )
+
+    var fleetSearchRelevantChanged = !removedIDs.isEmpty
+    var searchableUpdated: [Torrent] = []
+    if shouldUpdateSearchIndex {
+      searchableUpdated.reserveCapacity(changedTorrents.count)
+    }
+
+    for torrent in changedTorrents {
+      guard let previous = torrentsByID[torrent.id] else {
+        fleetSearchRelevantChanged = true
+        canPreserveFilteredCache = false
+        if shouldUpdateSearchIndex {
+          searchableUpdated.append(torrent)
+        }
+        continue
+      }
+      if !fleetSearchRelevantChanged && !Self.fleetSearchRelevantFieldsMatch(previous, torrent) {
+        fleetSearchRelevantChanged = true
+      }
+      let searchableMatch =
+        (shouldUpdateSearchIndex || (canPreserveFilteredCache && hasSearchQuery))
+        ? TorrentSearchIndex.searchableFieldsMatch(previous, torrent)
+        : true
+      if shouldUpdateSearchIndex && !searchableMatch {
+        searchableUpdated.append(torrent)
+      }
+      if canPreserveFilteredCache {
+        let filterUnchanged: Bool
+        if case .status(.hitAndRun) = sidebarFilter {
+          if let previousEval = hitAndRunEvaluationsByID[torrent.id],
+            previousEval.secondsSeeding == max(0, previous.secondsSeeding),
+            previousEval.currentRatio.bitPattern == previous.uploadRatio.bitPattern
+          {
+            filterUnchanged = true
+          } else {
+            filterUnchanged = false
+          }
+        } else {
+          filterUnchanged = matchesSidebarFilterKey(previous, torrent)
+        }
+        if !filterUnchanged
+          || !activeComparator.sortKeyMatches(previous, torrent)
+          || (hasSearchQuery && !searchableMatch)
+        {
+          canPreserveFilteredCache = false
+        }
+      }
+    }
+
     for id in removedIDs {
       torrentsByID.removeValue(forKey: id)
     }
-    var fleetSearchRelevantChanged = !removedIDs.isEmpty
-    if !fleetSearchRelevantChanged {
-      for torrent in changedTorrents {
-        guard let previous = torrentsByID[torrent.id] else {
-          fleetSearchRelevantChanged = true
-          break
-        }
-        if !Self.fleetSearchRelevantFieldsMatch(previous, torrent) {
-          fleetSearchRelevantChanged = true
-          break
-        }
-      }
-    }
-    if torrentSearchIndex.isBuilt {
-      let searchableUpdated = changedTorrents.filter { torrent in
-        guard let previous = torrentsByID[torrent.id] else { return true }
-        return !TorrentSearchIndex.searchableFieldsMatch(previous, torrent)
-      }
+    if shouldUpdateSearchIndex {
       torrentSearchIndex.applyDelta(
         allTorrents: merged,
         updated: searchableUpdated,
         removedIDs: removedIDs,
-        localeIdentifier: L10n.currentLocale
+        localeIdentifier: currentLocaleID
       )
     }
     for torrent in changedTorrents {
       torrentsByID[torrent.id] = torrent
     }
-    applyIncrementalHitAndRunUpdate(updated: changedTorrents, removedIDs: removedIDs)
+    let hrProtectedChanged = applyIncrementalHitAndRunUpdate(
+      updated: changedTorrents,
+      removedIDs: removedIDs
+    )
+    if case .status(.hitAndRun) = sidebarFilter, hrProtectedChanged {
+      canPreserveFilteredCache = false
+    }
     if !removedIDs.isEmpty {
       selectionObservationStore.prune(removedIDs: removedIDs)
     }
@@ -8360,7 +8460,11 @@ final class AppState {
     cachedReclaimReport = nil
     cachedSeedingAnalytics = nil
     cachedActiveFleetSummaries = nil
-    invalidateFilteredTorrentsCache()
+    if canPreserveFilteredCache {
+      refreshCachedFilteredTorrentsValues(changedTorrents: changedTorrents)
+    } else {
+      invalidateFilteredTorrentsCache()
+    }
     syncStructuralSummaryCaches()
     syncFleetTelemetryCaches()
     if fleetSearchRelevantChanged {
@@ -8836,9 +8940,14 @@ final class AppState {
     }
   }
 
-  private func applyIncrementalHitAndRunUpdate(updated: [Torrent], removedIDs: [TorrentID]) {
-    guard !updated.isEmpty || !removedIDs.isEmpty else { return }
+  @discardableResult
+  private func applyIncrementalHitAndRunUpdate(
+    updated: [Torrent],
+    removedIDs: [TorrentID]
+  ) -> Bool {
+    guard !updated.isEmpty || !removedIDs.isEmpty else { return false }
     var protectedCount = cachedProtectedTorrentCount
+    var protectedStatusChanged = !removedIDs.isEmpty
     for id in removedIDs {
       if let removedEval = hitAndRunEvaluationsByID.removeValue(forKey: id),
         removedEval.isProtected
@@ -8847,9 +8956,13 @@ final class AppState {
       }
     }
     for torrent in updated {
-      let oldWasProtected = hitAndRunEvaluationsByID[torrent.id]?.isProtected ?? false
+      let previousEval = hitAndRunEvaluationsByID[torrent.id]
+      let oldWasProtected = previousEval?.isProtected ?? false
       let newEval = hitAndRunPolicy.evaluate(for: torrent)
       hitAndRunEvaluationsByID[torrent.id] = newEval
+      if previousEval == nil || oldWasProtected != newEval.isProtected {
+        protectedStatusChanged = true
+      }
       if oldWasProtected != newEval.isProtected {
         protectedCount += newEval.isProtected ? 1 : -1
       }
@@ -8858,6 +8971,7 @@ final class AppState {
     if cachedProtectedTorrentCount != clampedCount {
       cachedProtectedTorrentCount = clampedCount
     }
+    return protectedStatusChanged
   }
 
   func handleApplicationDidBecomeActive() async {

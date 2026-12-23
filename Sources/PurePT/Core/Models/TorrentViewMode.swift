@@ -125,6 +125,40 @@ struct TorrentSortComparator: SortComparator, Hashable, Sendable {
     return baseResult == .orderedAscending ? .orderedDescending : .orderedAscending
   }
 
+  /// Returns true when `lhs` and `rhs` produce the same sort key for this comparator's column.
+  func sortKeyMatches(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
+    switch column {
+    case .name:
+      return lhs.name == rhs.name
+    case .size:
+      return lhs.effectiveTotalBytes == rhs.effectiveTotalBytes
+    case .progress:
+      return lhs.displayedProgress == rhs.displayedProgress
+    case .status:
+      return statusSortRank(for: lhs) == statusSortRank(for: rhs)
+    case .downloadSpeed:
+      return lhs.rateDownload == rhs.rateDownload
+    case .uploadSpeed:
+      return lhs.rateUpload == rhs.rateUpload
+    case .ratio:
+      return sortableRatio(lhs.uploadRatio) == sortableRatio(rhs.uploadRatio)
+    case .uploaded:
+      return lhs.uploadedEver == rhs.uploadedEver
+    case .peers:
+      return lhs.peersConnected == rhs.peersConnected
+        && lhs.peersSendingToUs == rhs.peersSendingToUs
+        && lhs.peersGettingFromUs == rhs.peersGettingFromUs
+    case .tracker:
+      return lhs.primaryTrackerHost == rhs.primaryTrackerHost
+    case .addedDate:
+      return lhs.addedDate == rhs.addedDate
+    case .queuePosition:
+      return lhs.queuePosition == rhs.queuePosition
+    case .seedingTime:
+      return lhs.secondsSeeding == rhs.secondsSeeding
+    }
+  }
+
   private func compareBase(_ lhs: Torrent, _ rhs: Torrent) -> ComparisonResult {
     switch column {
     case .name:
