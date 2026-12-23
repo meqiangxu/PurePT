@@ -103,7 +103,7 @@
     public let isStale: Bool
     /// True when the daemon is offline or unreachable.
     public let isOffline: Bool
-    /// Header server title (`"PurePT"` when unavailable).
+    /// The server name shown in the header, defaulting to PurePT when unavailable.
     public let serverName: String
     /// Deep-link target opened when clicking the widget (`purept://errors` or `purept://open`).
     public let deepLinkURL: URL?
@@ -127,9 +127,9 @@
     public let offlineDetailText: String
     /// Localized last-update timestamp text, or `nil` for unavailable/preview entries.
     public let lastUpdatedText: String?
-    /// Formatted upload speed string, or `"—"` when unavailable or stale.
+    /// The formatted upload speed, or a dash when unavailable or stale.
     public let uploadSpeedText: String
-    /// Formatted download speed string, or `"—"` when unavailable or stale.
+    /// The formatted download speed, or a dash when unavailable or stale.
     public let downloadSpeedText: String
     /// Accessibility label for the upload speed readout.
     public let uploadAccessibilityLabel: String
