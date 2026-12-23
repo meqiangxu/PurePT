@@ -810,7 +810,7 @@ public actor ReannounceRateLimiter {
   private func runInProcessOperation<T>(
     now: Date?,
     nowProvider: @escaping @Sendable () -> Date,
-    operation: (inout LimiterState, Date) -> (T, writeState: Bool, writeDefaults: Bool)
+    operation: @Sendable (inout LimiterState, Date) -> (T, writeState: Bool, writeDefaults: Bool)
   ) -> T {
     guard let defaults = defaultsBox?.defaults else {
       let effectiveNow = now ?? nowProvider()
