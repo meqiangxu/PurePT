@@ -39,8 +39,9 @@ struct RemoveTorrentConfirmationSheet: View {
         set: { deleteLocalData = canDelete && $0 }
       ),
       probe: current,
-      collisionReport: current?.collisionReport.refreshingSiblings(appState.torrent(withID:))
-        ?? .empty,
+      collisionReport: current?.collisionReport.refreshingSiblings(
+        appState.torrent(withID:transmissionID:)
+      ) ?? .empty,
       isProbingSafety: current == nil || confirmation != nil
     )
     .task(id: key) {

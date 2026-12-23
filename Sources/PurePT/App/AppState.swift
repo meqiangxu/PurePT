@@ -1749,6 +1749,13 @@ final class AppState {
     return torrentsByID[id]
   }
 
+  func torrent(withID id: TorrentID, transmissionID: Int?) -> Torrent? {
+    guard let indexed = torrent(withID: id) else { return nil }
+    if indexed.transmissionID == transmissionID { return indexed }
+    // Distinct Transmission entries can share the same hash-based ID.
+    return torrents.first { $0.id == id && $0.transmissionID == transmissionID }
+  }
+
   var isLiveSortOrderFrozen: Bool {
     sortOption.isLiveVolatile && (isTorrentListHovered || isTorrentContextMenuOpen)
   }

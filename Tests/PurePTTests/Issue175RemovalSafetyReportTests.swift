@@ -179,12 +179,36 @@ struct Issue175RemovalSafetyReportTests {
 
     state.torrents[5] = torrent(6, active: true)
     #expect(state.removalSafetyKey(for: request) == key)
-    let displayed = cached.refreshingSiblings(state.torrent(withID:))
+    let displayed = cached.refreshingSiblings(state.torrent(withID:transmissionID:))
     let first = try #require(displayed.collisions.first)
     #expect(first.id == sibling.id)
     #expect(first.siblingTorrent.status == .seed)
     #expect(!state.hitAndRunEvaluation(for: first.siblingTorrent).requiresRemovalWarning)
     #expect(displayed == state.crossSeedCollisions(for: [target]))
+  }
+
+  @Test("Refreshing a same-hash sibling keeps its Transmission identity")
+  @MainActor
+  func sameHashSiblingDisplay() throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue175-same-hash")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let state = AppState(userDefaults: defaults, autoStartPolling: false)
+    let target = makeIssue175Torrent(
+      id: TorrentID("shared"), transmissionID: 1, name: "Target", hashString: "shared",
+      status: .stopped
+    )
+    func sibling(_ status: TorrentStatus) -> Torrent {
+      makeIssue175Torrent(
+        id: target.id, transmissionID: 2, name: "Sibling", hashString: "shared", status: status
+      )
+    }
+    state.torrents = [sibling(.stopped), target]
+    let cached = state.crossSeedCollisions(for: [target])
+    state.torrents = [sibling(.seed), target]
+    try #require(state.torrent(withID: target.id)?.transmissionID == target.transmissionID)
+    let displayed = cached.refreshingSiblings(state.torrent(withID:transmissionID:))
+    #expect(displayed.collisions.first?.siblingTorrent == sibling(.seed))
+    #expect(displayed.collisions.first?.reasons == [.matchingInfoHash])
   }
 
   @Test("checkRemovalSafety attaches exact collision report using inspector-cached target files")

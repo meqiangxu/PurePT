@@ -86,10 +86,12 @@ public struct CrossSeedCollisionReport: Equatable, Sendable {
   }
 
   /// Refreshes display data for unchanged payloads without repeating path detection.
-  public func refreshingSiblings(_ lookup: (TorrentID) -> Torrent?) -> Self {
+  public func refreshingSiblings(_ lookup: (TorrentID, Int?) -> Torrent?) -> Self {
     var needsSort = false
     var updated = collisions.map { collision in
-      guard let sibling = lookup(collision.id) else { return collision }
+      guard let sibling = lookup(collision.id, collision.siblingTorrent.transmissionID) else {
+        return collision
+      }
       let live = CrossSeedCollision(
         id: collision.id,
         siblingTorrent: sibling,
