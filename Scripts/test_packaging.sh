@@ -236,8 +236,8 @@ EOF
     /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
       "${built_app}/Contents/Info.plist"
   )"
-  if [[ "${short_ver}" != "2.0.0" ]]; then
-    err "FAIL: Expected default CFBundleShortVersionString 2.0.0, got" \
+  if [[ "${short_ver}" != "2.1.0" ]]; then
+    err "FAIL: Expected default CFBundleShortVersionString 2.1.0, got" \
       "'${short_ver}'"
     return 1
   fi
@@ -642,8 +642,8 @@ test_workflow_yaml_and_hygiene() {
 
   local help_out="${TEST_TMP_DIR}/bundle-help.txt"
   "${BUNDLE_SCRIPT}" --help >"${help_out}"
-  assert_contains "${help_out}" "(default: 2.0.0)" \
-    "bundle_app.sh default version 2.0.0"
+  assert_contains "${help_out}" "(default: 2.1.0)" \
+    "bundle_app.sh default version 2.1.0"
 }
 
 test_sparkle_signing_and_plist_validation() {
@@ -1767,6 +1767,254 @@ EOF
   [[ -x "${installed}" ]]
 }
 
+test_helper_build_failures() {
+  echo "==> Checking that failed helper builds cannot reuse stale binaries..."
+  local fixture="${TEST_TMP_DIR}/helper-failures"
+  mkdir -p "${fixture}/Scripts"
+  cp "${BUNDLE_SCRIPT}" "${fixture}/Scripts/"
+  local failure
+  for failure in none plist arm64 x86_64 lipo; do
+    if bash -c '
+      source "$1/Scripts/bundle_app.sh"
+      failure="$2"
+      mkdir -p "$BUILD_DIR/helpers"
+      cp /usr/bin/true "$BUILD_DIR/helpers/purept"
+      ensure_compatible_sdk() { :; }
+      plutil() { [[ "$failure" != plist ]] && command plutil "$@"; }
+      compile_swiftc_helper_arch() {
+        [[ "$failure" != "$3" ]] || return 1
+        cp /usr/bin/true "$5"
+      }
+      lipo() { [[ "$failure" != lipo ]] && cp /usr/bin/true "$5"; }
+      arch=universal
+      if [[ "$failure" == arm64 ]]; then arch=arm64; fi
+      version="2.1.0-rc$(printf "%0250d" 1)"
+      result="$(resolve_or_build_helper_binary purept purept-cli PurePTCLI \
+        "$1" "$arch" "$BUILD_DIR/PurePT" "$version" 42 com.purept.app.cli)"
+    ' _ "${fixture}" "${failure}"; then
+      if [[ "${failure}" != none ]]; then
+        err "FAIL: helper build ignored failed ${failure}"
+        return 1
+      fi
+    elif [[ "${failure}" == none ]]; then
+      err "FAIL: helper build failed without a simulated error"
+      return 1
+    fi
+  done
+}
+
+test_version_alignment_and_prereleases() {
+  echo "==> Testing helper version alignment, prereleases & SwiftPM path..."
+  local ver
+  for ver in 2.1.0 2.1.0-rc.1 2.1.0-beta.0 0.0.0-dev \
+    9223372036854775807.1.0 1.0.0-9223372036854775808; do
+    bash -c "source '${BUNDLE_SCRIPT}'; validate_version '${ver}'"
+  done
+  for ver in 02.1.0 2.01.0 2.1.00 2.1.0- 2.1.0-alpha..1 2.1.0-rc.01 v2.1.0 \
+    9223372036854775808.1.0 1.9223372036854775808.0 1.0.10000000000000000000-rc
+  do
+    assert_fails "validate_version rejects ${ver}" \
+      bash -c "source '${BUNDLE_SCRIPT}'; validate_version '${ver}'"
+  done
+
+  local pre_app="${TEST_TMP_DIR}/PurePT-prerelease.app"
+  local other_app="${TEST_TMP_DIR}/PurePT-concurrent.app"
+  "${BUNDLE_SCRIPT}" --version 2.2.0 --output "${other_app}" &
+  local other_pid=$! status=0
+  "${BUNDLE_SCRIPT}" \
+    --version "2.1.0-rc.1" \
+    --build "42" \
+    --output "${pre_app}" || status=$?
+  wait "${other_pid}" || status=$?
+  [[ "${status}" -eq 0 ]] || return "${status}"
+  "${SMOKE_SCRIPT}" --skip-launch "${other_app}"
+  assert_eq "purept 2.2.0" \
+    "$("${other_app}/Contents/Helpers/purept" --version)" \
+    "concurrent build keeps its own version"
+
+  local pre_ver pre_build
+  pre_ver="$(
+    /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+      "${pre_app}/Contents/Info.plist"
+  )"
+  pre_build="$(
+    /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" \
+      "${pre_app}/Contents/Info.plist"
+  )"
+  assert_eq "2.1.0-rc.1" "${pre_ver}" "prerelease CFBundleShortVersionString"
+  assert_eq "42" "${pre_build}" "prerelease CFBundleVersion"
+
+  "${SMOKE_SCRIPT}" --skip-launch "${pre_app}"
+
+  local standalone_dir="${TEST_TMP_DIR}/standalone-helpers"
+  mkdir -p "${standalone_dir}"
+  cp "${pre_app}/Contents/Helpers/purept" "${standalone_dir}/purept"
+  cp "${pre_app}/Contents/Helpers/purept-mcp" "${standalone_dir}/purept-mcp"
+  assert_eq "purept 2.1.0-rc.1" "$("${standalone_dir}/purept" --version)" \
+    "standalone copied purept version"
+  assert_eq "purept-mcp 2.1.0-rc.1" \
+    "$("${standalone_dir}/purept-mcp" --version)" \
+    "standalone copied purept-mcp version"
+
+  local mismatch_err="${TEST_TMP_DIR}/mismatch.err"
+  local bad_plist_app="${TEST_TMP_DIR}/MismatchPlist.app"
+  ditto "${pre_app}" "${bad_plist_app}"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 9.9.9" \
+    "${bad_plist_app}/Contents/Info.plist"
+  if bash -c "
+    source '${SMOKE_SCRIPT}'
+    validate_helper_binaries '${bad_plist_app}'
+  " >/dev/null 2>"${mismatch_err}"; then
+    err "FAIL: validate_helper_binaries accepted Info.plist version mismatch"
+    return 1
+  fi
+  assert_contains "${mismatch_err}" "purept --version mismatch" \
+    "Info.plist mismatch diagnostic"
+
+  local bad_cli_app="${TEST_TMP_DIR}/MismatchCLI.app"
+  ditto "${pre_app}" "${bad_cli_app}"
+  cat <<'EOF' >"${bad_cli_app}/Contents/Helpers/purept"
+#!/usr/bin/env bash
+echo "purept 0.0.1"
+EOF
+  chmod 755 "${bad_cli_app}/Contents/Helpers/purept"
+  if bash -c "
+    source '${SMOKE_SCRIPT}'
+    validate_helper_binaries '${bad_cli_app}'
+  " >/dev/null 2>"${mismatch_err}"; then
+    err "FAIL: validate_helper_binaries accepted purept --version mismatch"
+    return 1
+  fi
+  assert_contains "${mismatch_err}" "purept --version mismatch" \
+    "purept --version mismatch diagnostic"
+
+  local bad_mcp_app="${TEST_TMP_DIR}/MismatchMCP.app"
+  ditto "${pre_app}" "${bad_mcp_app}"
+  local bad_mcp_json='{"jsonrpc":"2.0","id":1,"result":{"serverInfo":'
+  bad_mcp_json+='{"name":"purept-mcp","version":"0.0.1"}}}'
+  cat <<EOF >"${bad_mcp_app}/Contents/Helpers/purept-mcp"
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "--version" ]]; then
+  echo "purept-mcp 2.1.0-rc.1"
+  exit 0
+fi
+printf '%s\n' '${bad_mcp_json}'
+EOF
+  chmod 755 "${bad_mcp_app}/Contents/Helpers/purept-mcp"
+  if bash -c "
+    source '${SMOKE_SCRIPT}'
+    validate_helper_binaries '${bad_mcp_app}'
+  " >/dev/null 2>"${mismatch_err}"; then
+    err "FAIL: validate_helper_binaries accepted MCP initialize mismatch"
+    return 1
+  fi
+  assert_contains "${mismatch_err}" "serverInfo mismatch" \
+    "MCP initialize serverInfo mismatch diagnostic"
+
+  # Sourced functions bypass main's lock. Keep linker inputs and build logs
+  # separate from any real package being built in this checkout.
+  local spm_project="${TEST_TMP_DIR}/spm-project"
+  mkdir -p "${spm_project}/Scripts"
+  spm_project="$(cd "${spm_project}" && pwd)"
+  local spm_script="${spm_project}/Scripts/bundle_app.sh"
+  cp "${BUNDLE_SCRIPT}" "${spm_script}"
+  local spm_stub_dir="${TEST_TMP_DIR}/spm-stub-bin"
+  local spm_out_dir="${TEST_TMP_DIR}/spm-products"
+  local spm_log="${TEST_TMP_DIR}/spm-calls.log"
+  local spm_helpers="${TEST_TMP_DIR}/spm-dest-helpers"
+  mkdir -p "${spm_stub_dir}" "${spm_out_dir}"
+  : >"${spm_log}"
+  printf 'stale\n' >"${spm_out_dir}/purept-cli"
+  printf 'stale\n' >"${spm_out_dir}/purept-mcp"
+  chmod 755 "${spm_out_dir}/purept-cli" "${spm_out_dir}/purept-mcp"
+  cp /usr/bin/true "${spm_out_dir}/PurePT"
+  chmod 755 "${spm_out_dir}/PurePT"
+
+  cat <<EOF >"${spm_stub_dir}/swift"
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\$*" >>"${spm_log}"
+if [[ "\$*" == *"--show-bin-path"* ]]; then
+  printf '%s\n' "${spm_out_dir}"
+  exit 0
+fi
+product=""
+while [[ "\$#" -gt 0 ]]; do
+  case "\$1" in
+    --product)
+      product="\$2"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+if [[ -n "\${product}" && "\${product}" != "PurePT" ]]; then
+  if [[ -e "${spm_out_dir}/\${product}" ]]; then
+    echo "stale binary was not removed: \${product}" >&2
+    exit 1
+  fi
+  cp /usr/bin/true "${spm_out_dir}/\${product}"
+  chmod 755 "${spm_out_dir}/\${product}"
+fi
+EOF
+  chmod 755 "${spm_stub_dir}/swift"
+
+  local spm_main
+  spm_main="$(
+    PATH="${spm_stub_dir}:${PATH}" bash -c \
+      'source "$1"; build_release_binary universal' _ "${spm_script}"
+  )"
+  assert_eq "${spm_out_dir}/PurePT" "${spm_main}" "SwiftPM main path"
+  assert_contains "${spm_log}" "--product PurePT" \
+    "SwiftPM builds PurePT product"
+
+  : >"${spm_log}"
+  local spm_call
+  spm_call='source "$1"; '
+  spm_call+='bundle_helper_binaries "$2" universal "$3" "2.1.0-rc.1" "42"'
+  PATH="${spm_stub_dir}:${PATH}" bash -c "${spm_call}" \
+    _ "${spm_script}" "${spm_helpers}" "${spm_main}"
+
+  local prod id dest
+  local sect_flags="-Xlinker -sectcreate -Xlinker __TEXT"
+  sect_flags+=" -Xlinker __info_plist"
+  local prod_line="${TEST_TMP_DIR}/spm-product-line.log"
+  for entry in \
+    "purept:purept-cli:com.purept.app.cli" \
+    "purept-mcp:purept-mcp:com.purept.app.mcp"; do
+    dest="${entry%%:*}"
+    local rest="${entry#*:}"
+    prod="${rest%%:*}"
+    id="${rest#*:}"
+    local plist_dir="${spm_project}/.build/bundle/helpers"
+    local expected_plist
+    expected_plist="$(find "${plist_dir}" -name "${dest}-Info.plist.*")"
+    [[ -n "${expected_plist}" && -f "${expected_plist}" ]]
+    grep -F -- "--product ${prod} " "${spm_log}" >"${prod_line}"
+    assert_eq "1" "$(wc -l <"${prod_line}" | tr -d ' ')" \
+      "single SwiftPM invocation for ${prod}"
+    assert_contains "${prod_line}" "--arch arm64 --arch x86_64" \
+      "SwiftPM passes universal arch flags for ${prod}"
+    assert_contains "${prod_line}" "${sect_flags} -Xlinker ${expected_plist}" \
+      "SwiftPM embeds the generated __TEXT,__info_plist for ${prod}"
+    plutil -lint "${expected_plist}" >/dev/null
+    assert_eq "${id}" \
+      "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
+        "${expected_plist}")" \
+      "${dest} embedded bundle id"
+    assert_eq "2.1.0-rc.1" \
+      "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
+        "${expected_plist}")" \
+      "${dest} embedded short version"
+    assert_eq "42" \
+      "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' \
+        "${expected_plist}")" \
+      "${dest} embedded build number"
+  done
+}
+
 main() {
   trap cleanup EXIT
   TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/purept-pkg-test.XXXXXX")"
@@ -1780,7 +2028,9 @@ main() {
   test_bundle_output_validation
   test_resolve_compatible_sdk_with_failing_xcrun
   test_inside_out_signing_order
+  test_helper_build_failures
   test_bundle_appintents_and_trailing_slash
+  test_version_alignment_and_prereleases
   test_notarize_app_safeguards
   test_package_release_safeguards
   test_lint_script_hygiene
