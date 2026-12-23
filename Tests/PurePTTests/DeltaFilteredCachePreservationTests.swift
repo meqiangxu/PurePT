@@ -283,6 +283,46 @@ struct DeltaFilteredCachePreservationTests {
     #expect(state.selectedTorrents.first?.rateDownload == 4_000)
   }
 
+  @Test("Unrelated speed deltas keep same-hash Transmission entries distinct")
+  @MainActor
+  func sameHashSiblingsKeepTheirRows() async throws {
+    let transport = DeltaCacheMockTransport()
+    let (state, cleanup) = try makeDeltaTestAppState(
+      transport: transport,
+      scope: "same-hash-delta"
+    )
+    defer { cleanup() }
+
+    let siblings = [
+      makeDeltaTorrentJSON(id: 1, name: "Alpha", hashString: "shared", labels: ["movies"]),
+      makeDeltaTorrentJSON(id: 2, name: "Bravo", hashString: "shared"),
+    ]
+    func otherRows(speed: Int64) -> [String] {
+      [
+        makeDeltaTorrentJSON(id: 3, name: "Charlie", hashString: "hash-3", rateDownload: speed),
+        makeDeltaTorrentJSON(id: 4, name: "Delta", hashString: "hash-4", rateDownload: speed),
+      ]
+    }
+    transport.setFullSnapshot(
+      torrentsJSON: torrentArrayJSON(siblings + otherRows(speed: 10)), count: 4)
+    state.sortOption = .name
+    state.sortAscending = true
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(state.filteredTorrents.map(\.transmissionID) == [1, 2, 3, 4])
+
+    transport.setDelta(torrentsJSON: torrentArrayJSON(otherRows(speed: 20)), count: 4)
+    await state.refresh(forceSessionFetch: false)
+    #expect(state.filteredTorrents.last?.rateDownload == 20)
+    #expect(state.filteredTorrents.map(\.transmissionID) == [1, 2, 3, 4])
+
+    state.sidebarFilter = .label("movies")
+    #expect(state.filteredTorrents.map(\.transmissionID) == [1])
+    transport.setDelta(torrentsJSON: torrentArrayJSON(otherRows(speed: 30)), count: 4)
+    await state.refresh(forceSessionFetch: false)
+    #expect(state.torrents.last?.rateDownload == 30)
+    #expect(state.filteredTorrents.map(\.transmissionID) == [1])
+  }
+
   @Test("Rename, membership changes, and speed sorting invalidate filtered cache")
   @MainActor
   func renameMembershipAndSpeedSortInvalidate() async throws {

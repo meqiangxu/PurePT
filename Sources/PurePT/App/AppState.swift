@@ -8373,10 +8373,12 @@ final class AppState {
     let currentLocaleID = L10n.currentLocale
     let hasSearchQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     let shouldUpdateSearchIndex = torrentSearchIndex.isBuilt
+    // Distinct Transmission rows can share a hash, so ID-based refresh needs a unique index.
     var canPreserveFilteredCache =
       cachedFilteredTorrents != nil
       && cachedFilteredTorrentIDSet != nil
       && removedIDs.isEmpty
+      && torrentsByID.count == merged.count
       && (!hasSearchQuery
         || (shouldUpdateSearchIndex && torrentSearchIndex.localeIdentifier == currentLocaleID))
     let activeComparator = TorrentSortComparator(
