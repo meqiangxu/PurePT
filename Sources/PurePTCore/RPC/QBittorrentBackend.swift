@@ -50,6 +50,8 @@ public actor QBittorrentBackend: TorrentBackend {
   private var syncMainDataInFlight = false
   private var syncMainDataWaiters: [SyncSlotWaiter] = []
   private var cachedTorrentsByHash: [String: QBittorrentTorrentSnapshot] = [:]
+  private var hasReportedShareLimitAction = false
+  private var pendingShareLimits: [String: PendingShareLimitUpdate] = [:]
   private var cachedServerState = QBittorrentServerState()
   private var hasServerState = false
   private var cachedTrackersByHash: [String: CachedTrackersEntry] = [:]
@@ -313,6 +315,8 @@ public actor QBittorrentBackend: TorrentBackend {
     syncGeneration &+= 1
     cacheResetGeneration &+= 1
     cachedTorrentsByHash.removeAll()
+    pendingShareLimits.removeAll()
+    hasReportedShareLimitAction = false
     cachedServerState = QBittorrentServerState()
     hasServerState = false
     cachedTrackersByHash.removeAll()
@@ -508,7 +512,7 @@ public actor QBittorrentBackend: TorrentBackend {
         method: "GET",
         timeout: timeout
       )
-      let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: infoData)
+      let patches = try decodeTorrentInfo(from: infoData)
       var tempState = cachedServerState
       tempState.dlInfoSpeed = max(0, transfer.dlInfoSpeed ?? 0)
       tempState.upInfoSpeed = max(0, transfer.upInfoSpeed ?? 0)
@@ -537,7 +541,7 @@ public actor QBittorrentBackend: TorrentBackend {
       method: "GET",
       timeout: timeout
     )
-    let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: infoData)
+    let patches = try decodeTorrentInfo(from: infoData)
     return patches.map { patch in
       let snapshot = QBittorrentTorrentSnapshot(
         hash: patch.hash ?? patch.infohashV1 ?? "",
@@ -561,7 +565,7 @@ public actor QBittorrentBackend: TorrentBackend {
     )
 
     let transfer = try decodeJSON(QBittorrentTransferInfo.self, from: try await transferData)
-    let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: try await infoData)
+    let patches = try decodeTorrentInfo(from: try await infoData)
 
     var tempState = QBittorrentServerState()
     tempState.dlInfoSpeed = max(0, transfer.dlInfoSpeed ?? 0)
@@ -596,6 +600,9 @@ public actor QBittorrentBackend: TorrentBackend {
       queryItems: [URLQueryItem(name: "rid", value: "0")]
     )
     let response = try decodeJSON(QBittorrentSyncMainDataResponse.self, from: data)
+    if let torrents = response.torrents {
+      for (hash, patch) in torrents { observeShareLimits(patch, fallbackHash: hash) }
+    }
     return FreeSpaceResult(
       path: path,
       sizeBytes: response.serverState?.freeSpaceOnDisk ?? -1
@@ -626,7 +633,7 @@ public actor QBittorrentBackend: TorrentBackend {
     let expectedEpoch = profileEpoch
     let expectedResetGen = cacheResetGeneration
     let data = try await requestData(endpoint: "torrents/info", method: "GET")
-    let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: data)
+    let patches = try decodeTorrentInfo(from: data)
     let needsDetails =
       includeFiles || (includeFileStats ?? false) || includePeers || includePieces
     if !needsDetails {
@@ -997,6 +1004,7 @@ public actor QBittorrentBackend: TorrentBackend {
       timeout: deleteLocalData ? 60 : 10
     )
     for id in ids {
+      pendingShareLimits.removeValue(forKey: id.rawValue)
       cachedTorrentsByHash.removeValue(forKey: id.rawValue)
       cachedTrackersByHash.removeValue(forKey: id.rawValue)
       cachedInferredPrivateByHash.removeValue(forKey: id.rawValue)
@@ -1116,42 +1124,37 @@ public actor QBittorrentBackend: TorrentBackend {
     try TransmissionRPCClient.validateTorrentSeedingLimitsUpdate(update)
     guard update.hasAnyUpdate else { return }
 
-    var snapshotsByHash: [String: QBittorrentTorrentSnapshot] = [:]
-    var uncachedHashes: [String] = []
-    for id in ids {
-      if let cached = cachedTorrentsByHash[id.rawValue] {
-        snapshotsByHash[id.rawValue] = cached
-      } else {
-        uncachedHashes.append(id.rawValue)
+    try validateBoundProfile()
+    let expectedReset = cacheResetGeneration
+    // A newer edit supersedes this operation for overlapping hashes, even if the
+    // numeric limits are unchanged or the torrent has never been cached.
+    let operation = UUID()
+    for id in ids { pendingShareLimits[id.rawValue] = PendingShareLimitUpdate(id: operation) }
+    defer {
+      for id in ids where pendingShareLimits[id.rawValue]?.id == operation {
+        pendingShareLimits.removeValue(forKey: id.rawValue)
       }
     }
-
-    if !uncachedHashes.isEmpty {
-      let data = try await requestData(
-        endpoint: "torrents/info",
-        method: "GET",
-        queryItems: [URLQueryItem(name: "hashes", value: uncachedHashes.joined(separator: "|"))]
-      )
-      let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: data)
-      for patch in patches {
-        let hash = TorrentID.normalize(patch.hash ?? "")
-        if !hash.isEmpty {
-          snapshotsByHash[hash] = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
-        }
-      }
-    }
-
-    struct ShareLimitKey: Hashable {
-      let ratioLimit: Double
-      let seedingTimeLimit: Int
-      let inactiveSeedingTimeLimit: Int
-    }
+    try await refreshVersionsIfNeeded()
+    try validateShareLimits(ids, operation: operation, reset: expectedReset)
+    let requiresAction =
+      cachedWebAPIVersion?.requiresShareLimitAction
+      ?? (cachedAppVersion.flatMap(QBittorrentWebAPIVersion.init(parsing:))
+        .map { $0 >= QBittorrentWebAPIVersion(major: 5, minor: 2, patch: 0) } ?? false)
+    let snapshotsByHash = try await shareLimitSnapshots(ids: ids, requiresAction: requiresAction)
+    // A sync may finish after info even though it sampled the torrent first. Neither
+    // response can safely override the other if they disagree.
+    let refreshed = snapshotsByHash.mapValues(ShareLimitKey.from)
+    try validateShareLimits(
+      ids, operation: operation, refreshed: refreshed, reset: expectedReset
+    )
 
     var orderedGroups: [(key: ShareLimitKey, ids: [TorrentID])] = []
     var groupIndexByKey: [ShareLimitKey: Int] = [:]
 
     for id in ids {
       let existing = snapshotsByHash[id.rawValue]
+      let resolvedAction = existing?.shareLimitAction
       let resolvedRatio: Double
       switch update.seedRatioMode {
       case .none:
@@ -1201,7 +1204,8 @@ public actor QBittorrentBackend: TorrentBackend {
       let key = ShareLimitKey(
         ratioLimit: resolvedRatio,
         seedingTimeLimit: resolvedSeedingTime,
-        inactiveSeedingTimeLimit: resolvedIdleLimit
+        inactiveSeedingTimeLimit: resolvedIdleLimit,
+        shareLimitAction: resolvedAction
       )
       if let idx = groupIndexByKey[key] {
         orderedGroups[idx].ids.append(id)
@@ -1212,16 +1216,27 @@ public actor QBittorrentBackend: TorrentBackend {
     }
 
     for group in orderedGroups {
-      _ = try await postForm(
-        endpoint: "torrents/setShareLimits",
-        fields: [
-          ("hashes", joinHashes(group.ids)),
-          ("ratioLimit", String(group.key.ratioLimit)),
-          ("seedingTimeLimit", String(group.key.seedingTimeLimit)),
-          ("inactiveSeedingTimeLimit", String(group.key.inactiveSeedingTimeLimit)),
-        ]
-      )
+      var fields: [(String, String)] = [
+        ("hashes", joinHashes(group.ids)),
+        ("ratioLimit", String(group.key.ratioLimit)),
+        ("seedingTimeLimit", String(group.key.seedingTimeLimit)),
+        ("inactiveSeedingTimeLimit", String(group.key.inactiveSeedingTimeLimit)),
+      ]
+      if let shareLimitAction = group.key.shareLimitAction {
+        fields.append(("shareLimitAction", shareLimitAction))
+      }
+      // Check again after authentication, including a retry following a 403. An earlier
+      // group may have been in flight when a sync changed a later group's action.
+      _ = try await postForm(endpoint: "torrents/setShareLimits", fields: fields) {
+        try await self.validateShareLimits(
+          group.ids, operation: operation, refreshed: refreshed, reset: expectedReset
+        )
+        return true
+      }
       for id in group.ids {
+        guard let pending = pendingShareLimits[id.rawValue], pending.id == operation,
+          pending.observed == nil || pending.observed == refreshed[id.rawValue]
+        else { continue }
         cachedTorrentsByHash[id.rawValue]?.ratioLimit = group.key.ratioLimit
         cachedTorrentsByHash[id.rawValue]?.seedingTimeLimit = group.key.seedingTimeLimit
         cachedTorrentsByHash[id.rawValue]?.inactiveSeedingTimeLimit =
@@ -1253,7 +1268,7 @@ public actor QBittorrentBackend: TorrentBackend {
         method: "GET",
         queryItems: [URLQueryItem(name: "hashes", value: uncachedHashes.joined(separator: "|"))]
       )
-      let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: data)
+      let patches = try decodeTorrentInfo(from: data)
       for patch in patches {
         let hash = TorrentID.normalize(patch.hash ?? "")
         let snapshot = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
@@ -1510,15 +1525,16 @@ public actor QBittorrentBackend: TorrentBackend {
     }
 
     if let trackerReplace = update.trackerReplace, !trackerReplace.isEmpty {
+      try await refreshVersionsIfNeeded()
       for id in ids {
         for replacement in resolvedReplacementsByHash[id.rawValue] ?? [] {
           _ = try await postForm(
             endpoint: "torrents/editTracker",
-            fields: [
-              ("hash", id.rawValue),
-              ("origUrl", replacement.origURL),
-              ("newUrl", replacement.newURL),
-            ]
+            fields: editTrackerFields(
+              hash: id.rawValue,
+              origURL: replacement.origURL,
+              newURL: replacement.newURL
+            )
           )
         }
       }
@@ -1559,6 +1575,7 @@ public actor QBittorrentBackend: TorrentBackend {
         let normalized = TorrentID.normalize(patch.hash ?? key)
         let snapshot = QBittorrentTorrentSnapshot(hash: normalized, patch: patch)
         nextTorrents[normalized] = snapshot
+        observeShareLimits(snapshot)
         if let prev = previousTorrents[normalized],
           prev.tracker != snapshot.tracker || prev.state != snapshot.state
         {
@@ -1573,6 +1590,7 @@ public actor QBittorrentBackend: TorrentBackend {
 
     let removedKeys = previousKeys.subtracting(nextTorrents.keys)
     for removed in removedKeys {
+      pendingShareLimits.removeValue(forKey: removed)
       cachedTrackersByHash.removeValue(forKey: removed)
       cachedInferredPrivateByHash.removeValue(forKey: removed)
       cachedFileIndicesByHash.removeValue(forKey: removed)
@@ -1626,6 +1644,12 @@ public actor QBittorrentBackend: TorrentBackend {
             patch: patch
           )
         }
+        if patch.shareLimitAction != nil || patch.ratioLimit != nil
+          || patch.seedingTimeLimit != nil || patch.inactiveSeedingTimeLimit != nil,
+          let snapshot = cachedTorrentsByHash[normalized]
+        {
+          observeShareLimits(snapshot)
+        }
         updatedHashes.append(normalized)
       }
     }
@@ -1635,6 +1659,7 @@ public actor QBittorrentBackend: TorrentBackend {
       removedIDs.reserveCapacity(removed.count)
       for rawHash in removed {
         let normalized = TorrentID.normalize(rawHash)
+        pendingShareLimits.removeValue(forKey: normalized)
         cachedTorrentsByHash.removeValue(forKey: normalized)
         cachedTrackersByHash.removeValue(forKey: normalized)
         cachedInferredPrivateByHash.removeValue(forKey: normalized)
@@ -1747,11 +1772,12 @@ public actor QBittorrentBackend: TorrentBackend {
         method: "GET",
         queryItems: [URLQueryItem(name: "hashes", value: missingHashes.joined(separator: "|"))]
       )
-      let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: data)
+      let patches = try decodeTorrentInfo(from: data)
       for patch in patches {
         let hash = TorrentID.normalize(patch.hash ?? "")
         if !hash.isEmpty {
-          cachedTorrentsByHash[hash] = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
+          let snapshot = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
+          cachedTorrentsByHash[hash] = snapshot
         }
       }
     }
@@ -1910,6 +1936,162 @@ public actor QBittorrentBackend: TorrentBackend {
       return [(version.usesV5PauseResumeEndpoints ? "stopped" : "paused", value)]
     }
     return [("stopped", value), ("paused", value)]
+  }
+
+  private func editTrackerFields(
+    hash: String,
+    origURL: String,
+    newURL: String
+  ) -> [(String, String)] {
+    if let version = cachedWebAPIVersion {
+      let existingKey = version.usesEditTrackerURLParam ? "url" : "origUrl"
+      return [
+        ("hash", hash),
+        (existingKey, origURL),
+        ("newUrl", newURL),
+      ]
+    }
+    return [
+      ("hash", hash),
+      ("url", origURL),
+      ("origUrl", origURL),
+      ("newUrl", newURL),
+    ]
+  }
+
+  private struct ShareLimitKey: Hashable {
+    let ratioLimit: Double
+    let seedingTimeLimit: Int
+    let inactiveSeedingTimeLimit: Int
+    let shareLimitAction: String?
+
+    static func from(_ snapshot: QBittorrentTorrentSnapshot) -> Self {
+      Self(
+        ratioLimit: snapshot.ratioLimit,
+        seedingTimeLimit: snapshot.seedingTimeLimit,
+        inactiveSeedingTimeLimit: snapshot.inactiveSeedingTimeLimit,
+        shareLimitAction: snapshot.shareLimitAction
+      )
+    }
+  }
+
+  private struct PendingShareLimitUpdate {
+    let id: UUID
+    var observed: ShareLimitKey?
+  }
+
+  // Fleet, inspector and list reads can see changes without advancing the sync cache.
+  private func decodeTorrentInfo(from data: Data) throws -> [QBittorrentTorrentPatch] {
+    let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: data)
+    for patch in patches { observeShareLimits(patch) }
+    return patches
+  }
+
+  private func observeShareLimits(_ patch: QBittorrentTorrentPatch, fallbackHash: String? = nil) {
+    if patch.shareLimitAction != nil { hasReportedShareLimitAction = true }
+    guard !pendingShareLimits.isEmpty else { return }
+    let hash = TorrentID.normalize(patch.hash ?? fallbackHash ?? patch.infohashV1 ?? "")
+    guard pendingShareLimits[hash] != nil else { return }
+    if var snapshot = cachedTorrentsByHash[hash] {
+      snapshot.apply(patch)
+      observeShareLimits(snapshot)
+    } else {
+      observeShareLimits(QBittorrentTorrentSnapshot(hash: hash, patch: patch))
+    }
+  }
+
+  private func observeShareLimits(_ snapshot: QBittorrentTorrentSnapshot) {
+    if snapshot.shareLimitAction != nil { hasReportedShareLimitAction = true }
+    guard let pending = pendingShareLimits[snapshot.hash] else { return }
+    let limits = ShareLimitKey.from(snapshot)
+    if let previous = pending.observed, previous != limits {
+      pendingShareLimits.removeValue(forKey: snapshot.hash)
+    } else {
+      pendingShareLimits[snapshot.hash]?.observed = limits
+    }
+  }
+
+  private func validateShareLimits(
+    _ ids: [TorrentID],
+    operation: UUID,
+    refreshed: [String: ShareLimitKey]? = nil,
+    reset: UInt64
+  ) throws {
+    guard reset == cacheResetGeneration else { throw TransmissionRPCError.profileChanged }
+    for id in ids {
+      guard let pending = pendingShareLimits[id.rawValue], pending.id == operation,
+        refreshed == nil || pending.observed == nil || pending.observed == refreshed?[id.rawValue],
+        refreshed == nil || !hasReportedShareLimitAction
+          || refreshed?[id.rawValue]?.shareLimitAction != nil
+      else {
+        throw TransmissionRPCError.rpcError(
+          result: L10n.string("Share limits changed during the update. Please try again.")
+        )
+      }
+    }
+  }
+
+  private func shareLimitSnapshots(
+    ids: [TorrentID], requiresAction: Bool
+  ) async throws -> [String: QBittorrentTorrentSnapshot] {
+    let reset = cacheResetGeneration
+    var seen = Set<TorrentID>()
+    let uniqueIDs = ids.filter { seen.insert($0).inserted }
+    var snapshots: [String: QBittorrentTorrentSnapshot] = [:]
+    var uncached: [String] = []
+    var cached: [String] = []
+    for id in uniqueIDs {
+      if let snapshot = cachedTorrentsByHash[id.rawValue] {
+        snapshots[id.rawValue] = snapshot
+        cached.append(id.rawValue)
+      } else {
+        uncached.append(id.rawValue)
+      }
+    }
+
+    // Even a full sync can lag behind torrents/info after another client changes an
+    // action. Refresh actions before writing limits, including potentially destructive ones.
+    for (index, hashes) in [uncached, cached].enumerated() {
+      if index == 1 && !requiresAction && !hasReportedShareLimitAction && cachedWebAPIVersion != nil
+      {
+        break
+      }
+      // Bound the GET URL even when selecting the entire torrent list.
+      for start in stride(from: 0, to: hashes.count, by: 100) {
+        let batch = hashes[start...].prefix(100)
+        let data = try await requestData(
+          endpoint: "torrents/info",
+          method: "GET",
+          queryItems: [URLQueryItem(name: "hashes", value: batch.joined(separator: "|"))]
+        )
+        try Task.checkCancellation()
+        guard cacheResetGeneration == reset else { throw TransmissionRPCError.profileChanged }
+        let requested = Set(batch)
+        for hash in batch { snapshots[hash]?.shareLimitAction = nil }
+        for patch in try decodeJSON([QBittorrentTorrentPatch].self, from: data) {
+          let hash = TorrentID.normalize(patch.hash ?? "")
+          guard requested.contains(hash) else { continue }
+          if snapshots[hash] != nil {
+            snapshots[hash]?.apply(patch)
+          } else {
+            snapshots[hash] = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
+          }
+          if patch.shareLimitAction != nil { hasReportedShareLimitAction = true }
+        }
+      }
+    }
+
+    if requiresAction || hasReportedShareLimitAction,
+      uniqueIDs.contains(where: { snapshots[$0.rawValue]?.shareLimitAction == nil })
+    {
+      throw TransmissionRPCError.rpcError(
+        result: L10n.string(
+          "Unable to update share limits because qBittorrent did not report an existing "
+            + "share limit action for one or more torrents."
+        )
+      )
+    }
+    return snapshots
   }
 
   private func setFilesWantedForAddedTorrent(
@@ -2246,11 +2428,13 @@ public actor QBittorrentBackend: TorrentBackend {
     }
   }
 
+  private typealias SubmissionCheck = @Sendable () async throws -> Bool
+
   private func postForm(
     endpoint: String,
     fields: [(String, String)],
     timeout: TimeInterval = 10,
-    canSubmit: TorrentAddCheck? = nil
+    canSubmit: SubmissionCheck? = nil
   ) async throws -> Data {
     try await requestData(
       endpoint: endpoint,
@@ -2265,7 +2449,7 @@ public actor QBittorrentBackend: TorrentBackend {
   private func postMultipartTorrent(
     torrentData: Data,
     fields: [(String, String)],
-    canSubmit: TorrentAddCheck?
+    canSubmit: SubmissionCheck?
   ) async throws -> Data {
     let boundary = "PurePT-\(UUID().uuidString)"
     var body = Data()
@@ -2301,7 +2485,7 @@ public actor QBittorrentBackend: TorrentBackend {
     contentType: String? = nil,
     body: Data? = nil,
     timeout: TimeInterval = 10,
-    canSubmit: TorrentAddCheck? = nil
+    canSubmit: SubmissionCheck? = nil
   ) async throws -> Data {
     let snapshot = try captureProfileSnapshot()
     try await ensureAuthenticated(for: snapshot, timeout: timeout)
@@ -2370,9 +2554,9 @@ public actor QBittorrentBackend: TorrentBackend {
     timeout: TimeInterval,
     sessionCookie: SessionCookie?,
     expectedAuthGeneration: UInt64,
-    canSubmit: TorrentAddCheck?
+    canSubmit: SubmissionCheck?
   ) async throws -> Data {
-    if let canSubmit, !(await canSubmit()) { throw CancellationError() }
+    if let canSubmit, !(try await canSubmit()) { throw CancellationError() }
     guard snapshot.epoch == profileEpoch else {
       throw TransmissionRPCError.profileChanged
     }

@@ -1168,6 +1168,9 @@ struct QBittorrentBackendTests {
     let hash2 = String(repeating: "2", count: 40)
     let transport = MockQBitTransport { request, _ in
       let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.11.4".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
       if url.path.hasSuffix("/sync/maindata") {
         return makeQBitJSONResponse(
           url: url,
@@ -3131,6 +3134,1127 @@ struct QBittorrentBackendTests {
     let batchPosts = transport.requests().dropFirst(beforeBatchCount)
       .filter { $0.method == "POST" }
     #expect(batchPosts.isEmpty)
+  }
+
+  private func parseFormBody(_ body: String) -> [String: String] {
+    var result: [String: String] = [:]
+    for pair in body.split(separator: "&") {
+      let parts = pair.split(separator: "=", maxSplits: 1)
+      let rawKey = String(parts[0]).replacingOccurrences(of: "+", with: " ")
+      let rawValue =
+        parts.count > 1 ? String(parts[1]).replacingOccurrences(of: "+", with: " ") : ""
+      let key = rawKey.removingPercentEncoding ?? rawKey
+      let value = rawValue.removingPercentEncoding ?? rawValue
+      result[key] = value
+    }
+    return result
+  }
+
+  @Test("Strict qBittorrent 5.1 fixture validates editTracker and setShareLimits form bodies")
+  func testStrictQBittorrent51EditTrackerAndShareLimits() async throws {
+    let hash1 = String(repeating: "1", count: 40)
+    let hash2 = String(repeating: "2", count: 40)
+    let origURL = "https://old.example.org/announce"
+    let newURL = "https://new.example.org/announce"
+
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.11.4".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/version") {
+        return (Data("v5.1.4".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {
+              "rid": 1,
+              "full_update": true,
+              "torrents": {
+                "\(hash1)": {
+                  "name": "Legacy1",
+                  "state": "uploading",
+                  "size": 100,
+                  "ratio_limit": 1.5,
+                  "seeding_time_limit": 1440,
+                  "inactive_seeding_time_limit": 60
+                },
+                "\(hash2)": {
+                  "name": "Legacy2",
+                  "state": "uploading",
+                  "size": 100,
+                  "ratio_limit": 2.0,
+                  "seeding_time_limit": 1440,
+                  "inactive_seeding_time_limit": 60
+                }
+              }
+            }
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"[{"url":"\#(origURL)","status":2,"tier":0,"num_peers":0,"msg":""}]"#
+        )
+      }
+      if url.path.hasSuffix("/torrents/editTracker") {
+        let body = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let fields = self.parseFormBody(body)
+        guard fields["hash"] != nil, fields["origUrl"] != nil, fields["newUrl"] != nil else {
+          return (
+            Data("Missing required parameters".utf8),
+            makeQBitHTTPResponse(url: url, statusCode: 400)
+          )
+        }
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/setShareLimits") {
+        let body = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let fields = self.parseFormBody(body)
+        guard fields["hashes"] != nil,
+          fields["ratioLimit"] != nil,
+          fields["seedingTimeLimit"] != nil,
+          fields["inactiveSeedingTimeLimit"] != nil
+        else {
+          return (
+            Data("Missing required parameters".utf8),
+            makeQBitHTTPResponse(url: url, statusCode: 400)
+          )
+        }
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    _ = try await backend.getTorrentDelta(target: .all)
+
+    try await backend.setTorrentTrackers(
+      ids: [TorrentID(hash1)],
+      update: TorrentTrackerUpdate(
+        trackerReplace: [
+          TorrentTrackerReplacement(id: 0, announce: newURL, expectedAnnounce: origURL)
+        ]
+      )
+    )
+    let editReq = try #require(
+      transport.requests().last { $0.path.hasSuffix("/torrents/editTracker") }
+    )
+    let editFields = parseFormBody(editReq.bodyString)
+    #expect(editFields["hash"] == hash1)
+    #expect(editFields["origUrl"] == origURL)
+    #expect(editFields["url"] == nil)
+    #expect(editFields["newUrl"] == newURL)
+
+    try await backend.setTorrentSeedingLimits(
+      ids: [TorrentID(hash1), TorrentID(hash2)],
+      update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 3.0)
+    )
+    let limitPosts = transport.requests().filter { $0.path.hasSuffix("/torrents/setShareLimits") }
+    #expect(limitPosts.count == 1)
+    let limitFields = parseFormBody(limitPosts[0].bodyString)
+    #expect(limitFields["hashes"] == "\(hash1)|\(hash2)")
+    #expect(limitFields["ratioLimit"] == "3.0")
+    #expect(limitFields["seedingTimeLimit"] == "1440")
+    #expect(limitFields["inactiveSeedingTimeLimit"] == "60")
+    #expect(limitFields["shareLimitAction"] == nil)
+  }
+
+  @Test("Strict qBittorrent 5.2 fixture validates url, shareLimitAction, and mixed-action batching")
+  func testStrictQBittorrent52EditTrackerAndMixedActionShareLimits() async throws {
+    let hash1 = String(repeating: "a", count: 40)
+    let hash2 = String(repeating: "b", count: 40)
+    let hash3 = String(repeating: "c", count: 40)
+    let hash4 = String(repeating: "d", count: 40)
+    let origURL = "https://old52.example.org/announce"
+    let newURL = "https://new52.example.org/announce"
+    let syncStep = LockedIntBox(0)
+
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.15.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/version") {
+        return (Data("v5.2.2".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        let step = syncStep.increment()
+        if step == 1 {
+          return makeQBitJSONResponse(
+            url: url,
+            json: """
+              {
+                "rid": 1,
+                "full_update": true,
+                "torrents": {
+                  "\(hash1)": {
+                    "name": "T1",
+                    "state": "uploading",
+                    "size": 100,
+                    "ratio_limit": 1.0,
+                    "seeding_time_limit": 1440,
+                    "inactive_seeding_time_limit": 60,
+                    "share_limit_action": "Stop"
+                  },
+                  "\(hash2)": {
+                    "name": "T2",
+                    "state": "uploading",
+                    "size": 100,
+                    "ratio_limit": 1.0,
+                    "seeding_time_limit": 1440,
+                    "inactive_seeding_time_limit": 60,
+                    "share_limit_action": "Default"
+                  },
+                  "\(hash3)": {
+                    "name": "T3",
+                    "state": "uploading",
+                    "size": 100,
+                    "ratio_limit": 1.0,
+                    "seeding_time_limit": 1440,
+                    "inactive_seeding_time_limit": 60,
+                    "share_limit_action": "Stop"
+                  },
+                  "\(hash4)": {
+                    "name": "T4",
+                    "state": "uploading",
+                    "size": 100,
+                    "ratio_limit": 1.0,
+                    "seeding_time_limit": 1440,
+                    "inactive_seeding_time_limit": 60,
+                    "share_limit_action": "EnableSuperSeeding"
+                  }
+                }
+              }
+              """
+          )
+        }
+        // Delta omits share_limit_action for hash1/hash2/hash3 and updates hash4's action.
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {
+              "rid": 2,
+              "torrents": {
+                "\(hash1)": { "upspeed": 512 },
+                "\(hash4)": { "share_limit_action": "RemoveWithContent" }
+              }
+            }
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        // A full sync can lag behind torrents/info when another client changes an action.
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [
+              {"hash":"\(hash1)","share_limit_action":"Stop"},
+              {"hash":"\(hash2)","share_limit_action":"Remove"},
+              {"hash":"\(hash3)","share_limit_action":"Stop"},
+              {"hash":"\(hash4)","share_limit_action":"RemoveWithContent"}
+            ]
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"[{"url":"\#(origURL)","status":2,"tier":0,"num_peers":0,"msg":""}]"#
+        )
+      }
+      if url.path.hasSuffix("/torrents/editTracker") {
+        let body = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let fields = self.parseFormBody(body)
+        guard fields["hash"] != nil, fields["url"] != nil, fields["newUrl"] != nil else {
+          return (
+            Data("Missing required parameters: url".utf8),
+            makeQBitHTTPResponse(url: url, statusCode: 400)
+          )
+        }
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/setShareLimits") {
+        let body = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let fields = self.parseFormBody(body)
+        guard fields["hashes"] != nil,
+          fields["ratioLimit"] != nil,
+          fields["seedingTimeLimit"] != nil,
+          fields["inactiveSeedingTimeLimit"] != nil,
+          let action = fields["shareLimitAction"], !action.isEmpty
+        else {
+          return (
+            Data("Missing required parameters: shareLimitAction".utf8),
+            makeQBitHTTPResponse(url: url, statusCode: 400)
+          )
+        }
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    _ = try await backend.getTorrentDelta(target: .all)
+    _ = try await backend.getTorrentDelta(target: .recentlyActive)
+
+    try await backend.setTorrentTrackers(
+      ids: [TorrentID(hash1)],
+      update: TorrentTrackerUpdate(
+        trackerReplace: [
+          TorrentTrackerReplacement(id: 0, announce: newURL, expectedAnnounce: origURL)
+        ]
+      )
+    )
+    let editReq = try #require(
+      transport.requests().last { $0.path.hasSuffix("/torrents/editTracker") }
+    )
+    let editFields = parseFormBody(editReq.bodyString)
+    #expect(editFields["hash"] == hash1)
+    #expect(editFields["url"] == origURL)
+    #expect(editFields["origUrl"] == nil)
+    #expect(editFields["newUrl"] == newURL)
+
+    try await backend.setTorrentSeedingLimits(
+      ids: [TorrentID(hash1), TorrentID(hash2), TorrentID(hash3), TorrentID(hash4)],
+      update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 2.5)
+    )
+    let limitPosts = transport.requests().filter { $0.path.hasSuffix("/torrents/setShareLimits") }
+    #expect(limitPosts.count == 3)
+
+    let group1 = parseFormBody(limitPosts[0].bodyString)
+    #expect(group1["hashes"] == "\(hash1)|\(hash3)")
+    #expect(group1["ratioLimit"] == "2.5")
+    #expect(group1["seedingTimeLimit"] == "1440")
+    #expect(group1["inactiveSeedingTimeLimit"] == "60")
+    #expect(group1["shareLimitAction"] == "Stop")
+
+    let group2 = parseFormBody(limitPosts[1].bodyString)
+    #expect(group2["hashes"] == hash2)
+    #expect(group2["shareLimitAction"] == "Remove")
+
+    let group3 = parseFormBody(limitPosts[2].bodyString)
+    #expect(group3["hashes"] == hash4)
+    #expect(group3["shareLimitAction"] == "RemoveWithContent")
+  }
+
+  @Test("editTracker sends both url and origUrl when webapiVersion discovery fails")
+  func testEditTrackerSendsBothFieldsWhenVersionUnknown() async throws {
+    let hash = String(repeating: "e", count: 40)
+    let origURL = "https://old-unknown.example.org/announce"
+    let newURL = "https://new-unknown.example.org/announce"
+
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") || url.path.hasSuffix("/app/version") {
+        return (Data(), makeQBitHTTPResponse(url: url, statusCode: 500))
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"[{"url":"\#(origURL)","status":2,"tier":0,"num_peers":0,"msg":""}]"#
+        )
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    try await backend.setTorrentTrackers(
+      ids: [TorrentID(hash)],
+      update: TorrentTrackerUpdate(
+        trackerReplace: [
+          TorrentTrackerReplacement(id: 0, announce: newURL, expectedAnnounce: origURL)
+        ]
+      )
+    )
+    let editReq = try #require(
+      transport.requests().last { $0.path.hasSuffix("/torrents/editTracker") }
+    )
+    let fields = parseFormBody(editReq.bodyString)
+    #expect(fields["hash"] == hash)
+    #expect(fields["url"] == origURL)
+    #expect(fields["origUrl"] == origURL)
+    #expect(fields["newUrl"] == newURL)
+  }
+
+  @Test("qBittorrent 5.2 setShareLimits fails closed when share_limit_action is unknown")
+  func testQBittorrent52SetShareLimitsFailsClosedOnUnknownAction() async throws {
+    let hash1 = String(repeating: "5", count: 40)
+    let hash2 = String(repeating: "6", count: 40)
+    let infoAction = LockedString("")
+
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.15.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/version") {
+        return (Data("v5.2.2".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {
+              "rid": 1,
+              "full_update": true,
+              "torrents": {
+                "\(hash1)": {
+                  "name": "KnownAction",
+                  "state": "uploading",
+                  "size": 100,
+                  "ratio_limit": 1.5,
+                  "seeding_time_limit": 1440,
+                  "inactive_seeding_time_limit": 60,
+                  "share_limit_action": "Stop"
+                },
+                "\(hash2)": {
+                  "name": "MissingAction",
+                  "state": "uploading",
+                  "size": 100,
+                  "ratio_limit": 1.5,
+                  "seeding_time_limit": 1440,
+                  "inactive_seeding_time_limit": 60
+                }
+              }
+            }
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        let currentAction = infoAction.value
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [
+              {
+                "hash": "\(hash1)",
+                "share_limit_action": "Stop"
+              },
+              {
+                "hash": "\(hash2)",
+                "name": "MissingAction",
+                "state": "uploading",
+                "size": 100,
+                "ratio_limit": 1.5,
+                "seeding_time_limit": 1440,
+                "inactive_seeding_time_limit": 60,
+                "share_limit_action": "\(currentAction)"
+              }
+            ]
+            """
+        )
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    _ = try await backend.getTorrentDelta(target: .all)
+
+    // Missing/empty share_limit_action on hash2 must fail closed before sending any POST.
+    await #expect(throws: TransmissionRPCError.self) {
+      try await backend.setTorrentSeedingLimits(
+        ids: [TorrentID(hash1), TorrentID(hash2)],
+        update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 2.0)
+      )
+    }
+    let failedPosts = transport.requests().filter { $0.path.hasSuffix("/torrents/setShareLimits") }
+    #expect(failedPosts.isEmpty)
+
+    // Once torrents/info reports the action, the mixed batch succeeds and preserves both actions.
+    infoAction.set("RemoveWithContent")
+    try await backend.setTorrentSeedingLimits(
+      ids: [TorrentID(hash1), TorrentID(hash2)],
+      update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 2.0)
+    )
+    let recoveredPosts = transport.requests().filter {
+      $0.path.hasSuffix("/torrents/setShareLimits")
+    }
+    #expect(recoveredPosts.count == 2)
+    #expect(parseFormBody(recoveredPosts[0].bodyString)["shareLimitAction"] == "Stop")
+    #expect(parseFormBody(recoveredPosts[1].bodyString)["shareLimitAction"] == "RemoveWithContent")
+  }
+
+  @Test("WebAPI 2.12.1 and 2.13.0 split shareLimitAction and editTracker url thresholds")
+  func testWebAPI2121And2130ThresholdSplit() async throws {
+    let hash = String(repeating: "7", count: 40)
+    let origURL = "https://old-split.example.org/announce"
+    let newURL = "https://new-split.example.org/announce"
+
+    // 1. WebAPI 2.12.1: requires shareLimitAction on setShareLimits, still uses origUrl on edit.
+    let transport2121 = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.12.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/version") {
+        return (Data("v5.2.0-alpha".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"[{"url":"\#(origURL)","status":2,"tier":0,"num_peers":0,"msg":""}]"#
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [
+              {
+                "hash": "\(hash)",
+                "name": "Split2121",
+                "state": "uploading",
+                "size": 100,
+                "ratio_limit": 1.0,
+                "seeding_time_limit": 1440,
+                "inactive_seeding_time_limit": 60,
+                "share_limit_action": "Stop"
+              }
+            ]
+            """
+        )
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend2121 = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport2121
+    )
+    try await backend2121.setTorrentTrackers(
+      ids: [TorrentID(hash)],
+      update: TorrentTrackerUpdate(
+        trackerReplace: [
+          TorrentTrackerReplacement(id: 0, announce: newURL, expectedAnnounce: origURL)
+        ]
+      )
+    )
+    let edit2121 = try #require(
+      transport2121.requests().last { $0.path.hasSuffix("/torrents/editTracker") }
+    )
+    let editFields2121 = parseFormBody(edit2121.bodyString)
+    #expect(editFields2121["origUrl"] == origURL)
+    #expect(editFields2121["url"] == nil)
+    #expect(editFields2121["newUrl"] == newURL)
+
+    try await backend2121.setTorrentSeedingLimits(
+      ids: [TorrentID(hash)],
+      update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 2.0)
+    )
+    let limit2121 = try #require(
+      transport2121.requests().last { $0.path.hasSuffix("/torrents/setShareLimits") }
+    )
+    #expect(parseFormBody(limit2121.bodyString)["shareLimitAction"] == "Stop")
+
+    // 2. WebAPI 2.13.0: uses url (without origUrl) on editTracker.
+    let transport2130 = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.13.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/version") {
+        return (Data("v5.2.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"[{"url":"\#(origURL)","status":2,"tier":0,"num_peers":0,"msg":""}]"#
+        )
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend2130 = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport2130
+    )
+    try await backend2130.setTorrentTrackers(
+      ids: [TorrentID(hash)],
+      update: TorrentTrackerUpdate(
+        trackerReplace: [
+          TorrentTrackerReplacement(id: 0, announce: newURL, expectedAnnounce: origURL)
+        ]
+      )
+    )
+    let edit2130 = try #require(
+      transport2130.requests().last { $0.path.hasSuffix("/torrents/editTracker") }
+    )
+    let editFields2130 = parseFormBody(edit2130.bodyString)
+    #expect(editFields2130["url"] == origURL)
+    #expect(editFields2130["origUrl"] == nil)
+    #expect(editFields2130["newUrl"] == newURL)
+  }
+
+  @Test("Unknown version setShareLimits runs second-pass fetch and fails closed on missing action")
+  func testUnknownVersionSecondPassFetchAndFailClosed() async throws {
+    let cachedHash = String(repeating: "8", count: 40)
+    let uncachedHash = String(repeating: "9", count: 40)
+    let cachedInfoAction = LockedString("")
+
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") || url.path.hasSuffix("/app/version") {
+        return (Data(), makeQBitHTTPResponse(url: url, statusCode: 500))
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        // Cached torrent omits share_limit_action; uncached torrent is not in cache.
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {
+              "rid": 1,
+              "full_update": true,
+              "torrents": {
+                "\(cachedHash)": {
+                  "name": "CachedNoAction",
+                  "state": "uploading",
+                  "size": 100,
+                  "ratio_limit": 1.2,
+                  "seeding_time_limit": 1440,
+                  "inactive_seeding_time_limit": 45
+                }
+              }
+            }
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        let queryHashes =
+          URLComponents(url: url, resolvingAgainstBaseURL: false)?
+          .queryItems?.first(where: { $0.name == "hashes" })?.value ?? ""
+        if queryHashes == uncachedHash {
+          return makeQBitJSONResponse(
+            url: url,
+            json: """
+              [
+                {
+                  "hash": "\(uncachedHash)",
+                  "name": "UncachedWithAction",
+                  "state": "uploading",
+                  "size": 100,
+                  "ratio_limit": 1.5,
+                  "seeding_time_limit": 1440,
+                  "inactive_seeding_time_limit": 45,
+                  "share_limit_action": "Remove"
+                }
+              ]
+              """
+          )
+        }
+        // Second-pass fetch for cachedHash omits limits to also verify merge preserves existing.
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [
+              {
+                "hash": "\(cachedHash)",
+                "share_limit_action": "\(cachedInfoAction.value)"
+              }
+            ]
+            """
+        )
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    _ = try await backend.getTorrentDelta(target: .all)
+
+    // 1. When second-pass fetch still returns empty action, fail closed with zero POSTs.
+    await #expect(throws: TransmissionRPCError.self) {
+      try await backend.setTorrentSeedingLimits(
+        ids: [TorrentID(cachedHash), TorrentID(uncachedHash)],
+        update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 3.0)
+      )
+    }
+    #expect(transport.requests().filter { $0.path.hasSuffix("/torrents/setShareLimits") }.isEmpty)
+
+    // 2. When second-pass fetch returns "Stop", both actions and cached limits are preserved.
+    cachedInfoAction.set("Stop")
+    try await backend.setTorrentSeedingLimits(
+      ids: [TorrentID(cachedHash), TorrentID(uncachedHash)],
+      update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 3.0)
+    )
+    let posts = transport.requests().filter { $0.path.hasSuffix("/torrents/setShareLimits") }
+    #expect(posts.count == 2)
+    let first = parseFormBody(posts[0].bodyString)
+    let second = parseFormBody(posts[1].bodyString)
+    #expect(first["hashes"] == cachedHash)
+    #expect(first["shareLimitAction"] == "Stop")
+    #expect(first["seedingTimeLimit"] == "1440")
+    #expect(first["inactiveSeedingTimeLimit"] == "45")
+    #expect(second["hashes"] == uncachedHash)
+    #expect(second["shareLimitAction"] == "Remove")
+  }
+
+  @Test("Empty action triggers a refetch even without a WebAPI version", arguments: [true, false])
+  func testEmptyShareLimitActionDeltaClearsCacheAndRefetches(knownAPI: Bool) async throws {
+    let hash = String(repeating: "4", count: 40)
+    let syncStep = LockedIntBox(0)
+
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        if !knownAPI { return (Data(), makeQBitHTTPResponse(url: url, statusCode: 500)) }
+        return (Data("2.15.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/version") {
+        return (Data("v5.2.2".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        if syncStep.increment() == 1 {
+          return makeQBitJSONResponse(
+            url: url,
+            json: """
+              {
+                "rid": 1,
+                "full_update": true,
+                "torrents": {
+                  "\(hash)": {
+                    "name": "ClearedAction",
+                    "state": "uploading",
+                    "size": 100,
+                    "ratio_limit": 1.0,
+                    "seeding_time_limit": 1440,
+                    "inactive_seeding_time_limit": 60,
+                    "share_limit_action": "Stop"
+                  }
+                }
+              }
+              """
+          )
+        }
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {
+              "rid": 2,
+              "torrents": {
+                "\(hash)": { "share_limit_action": "" }
+              }
+            }
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [
+              {
+                "hash": "\(hash)",
+                "share_limit_action": "EnableSuperSeeding"
+              }
+            ]
+            """
+        )
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    _ = try await backend.getTorrentDelta(target: .all)
+    _ = try await backend.getTorrentDelta(target: .recentlyActive)
+
+    try await backend.setTorrentSeedingLimits(
+      ids: [TorrentID(hash)],
+      update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 2.2)
+    )
+    let infoCalls = transport.requests().filter { $0.path.hasSuffix("/torrents/info") }
+    #expect(infoCalls.count == 1)
+    let limitPost = try #require(
+      transport.requests().last { $0.path.hasSuffix("/torrents/setShareLimits") }
+    )
+    let fields = parseFormBody(limitPost.bodyString)
+    #expect(fields["shareLimitAction"] == "EnableSuperSeeding")
+    #expect(fields["seedingTimeLimit"] == "1440")
+    #expect(fields["inactiveSeedingTimeLimit"] == "60")
+  }
+
+  @Test(
+    "A sync invalidates stale share actions during lookup or a grouped POST",
+    arguments: ["lookup", "changed", "repeated", "read"]
+  )
+  func testShareActionChangesDuringBatch(scenario: String) async throws {
+    let duringLookup = scenario == "lookup"
+    let a = String(repeating: "a", count: 40)
+    let b = String(repeating: "b", count: 40)
+    let gate = QBitAsyncGate()
+    let syncStep = LockedIntBox(0)
+    let posts = LockedIntBox(0)
+    let lastAction = LockedString("")
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.15.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        let initial = syncStep.increment() == 1
+        let first = initial ? "Remove" : (duringLookup ? "" : "Stop")
+        // A later sync can confirm the original Stop after info reported a different action.
+        let original = scenario == "repeated" ? "Stop" : "RemoveWithContent"
+        let second = duringLookup ? "" : (initial ? original : "Stop")
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {"rid": \(initial ? 1 : 2), "full_update": \(initial), "torrents": {
+              "\(a)": {"share_limit_action": "\(first)"},
+              "\(b)": {"share_limit_action": "\(second)"}
+            }}
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        if duringLookup { await gate.signalEnteredAndWait() }
+        let first = posts.value == 0 ? "Remove" : "Stop"
+        let second = posts.value == 0 ? "RemoveWithContent" : "Stop"
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [{"hash":"\(a)","share_limit_action":"\(first)"},
+             {"hash":"\(b)","share_limit_action":"\(second)"}]
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/setShareLimits") {
+        let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+        lastAction.set(parseFormBody(body)["shareLimitAction"] ?? "")
+        if posts.increment() == 1 && !duringLookup { await gate.signalEnteredAndWait() }
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""), transport: transport
+    )
+    _ = try await backend.getTorrentDelta(target: .all)
+    let update = TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 3.0)
+    let task = Task {
+      try await backend.setTorrentSeedingLimits(ids: [TorrentID(a), TorrentID(b)], update: update)
+    }
+    await gate.waitUntilEntered()
+    if scenario == "read" {
+      _ = try await backend.getTorrents(
+        ids: nil, includeFiles: false, includeFileStats: nil, includePeers: false,
+        includePieces: false
+      )
+    } else {
+      _ = try await backend.getTorrentDelta(target: .recentlyActive)
+    }
+    await gate.open()
+    await #expect(throws: TransmissionRPCError.self) { try await task.value }
+    #expect(posts.value == (duringLookup ? 0 : 1))
+    if !duringLookup {
+      // The first POST's response must not roll back the newer cached action either.
+      try await backend.setTorrentSeedingLimits(ids: [TorrentID(a)], update: update)
+      #expect(lastAction.value == "Stop")
+    }
+  }
+
+  @Test("An edit stalled in version discovery cannot overwrite a newer share limit")
+  func testShareLimitVersionDiscoveryRace() async throws {
+    let hash = String(repeating: "d", count: 40)
+    let gate = QBitAsyncGate()
+    let versions = LockedIntBox()
+    let posts = LockedIntBox()
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        if versions.increment() == 1 { await gate.signalEnteredAndWait() }
+        return (Data("2.15.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(
+          url: url, json: #"[{"hash":"\#(hash)","share_limit_action":"Stop"}]"#
+        )
+      }
+      if url.path.hasSuffix("/torrents/setShareLimits") {
+        posts.increment()
+        let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+        #expect(parseFormBody(body)["ratioLimit"] == "2.0")
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""), transport: transport
+    )
+    let older = Task {
+      try await backend.setTorrentSeedingLimits(
+        ids: [TorrentID(hash)],
+        update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 1)
+      )
+    }
+    await gate.waitUntilEntered()
+    try await backend.setTorrentSeedingLimits(
+      ids: [TorrentID(hash)],
+      update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 2)
+    )
+    await gate.open()
+    await #expect(throws: TransmissionRPCError.self) { try await older.value }
+    #expect(posts.value == 1)
+  }
+
+  @Test("Action support applies to unselected torrents until a session reset")
+  func testShareLimitActionEvidenceAcrossSelections() async throws {
+    let a = String(repeating: "a", count: 40)
+    let b = String(repeating: "b", count: 40)
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/sync/maindata") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {"rid":1,"full_update":true,"torrents":{
+              "\(a)":{"share_limit_action":"Stop"},"\(b)":{"ratio_limit":1.0}
+            }}
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(url: url, json: #"[{"hash":"\#(b)","ratio_limit":1.0}]"#)
+      }
+      if url.path.hasSuffix("/torrents/setShareLimits") {
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      return (Data(), makeQBitHTTPResponse(url: url, statusCode: 500))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""), transport: transport
+    )
+    _ = try await backend.getTorrentDelta(target: .all)
+    let update = TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 2)
+    await #expect(throws: TransmissionRPCError.self) {
+      try await backend.setTorrentSeedingLimits(ids: [TorrentID(b)], update: update)
+    }
+    #expect(!transport.requests().contains { $0.path.hasSuffix("/torrents/setShareLimits") })
+    await backend.clearSession()
+    try await backend.setTorrentSeedingLimits(ids: [TorrentID(b)], update: update)
+    #expect(
+      transport.requests().filter { $0.path.hasSuffix("/torrents/setShareLimits") }.count == 1)
+  }
+
+  @Test("A newer edit supersedes a pending share-limit group", arguments: [true, false])
+  func testOverlappingShareLimitWrites(cached: Bool) async throws {
+    let a = String(repeating: "1", count: 40)
+    let b = String(repeating: "2", count: 40)
+    let gate = QBitAsyncGate()
+    let posts = LockedIntBox(0)
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.15.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {"rid":1,"full_update":true,"torrents":{
+              "\(b)":{"share_limit_action":"RemoveWithContent","ratio_limit":1.0}
+            }}
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        let action = posts.value == 0 ? "RemoveWithContent" : "Stop"
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [{"hash":"\(a)","share_limit_action":"Stop"},
+             {"hash":"\(b)","share_limit_action":"\(action)","ratio_limit":1.0}]
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/setShareLimits") {
+        if posts.increment() == 1 {
+          await gate.signalEnteredAndWait()
+        } else {
+          let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+          #expect(parseFormBody(body)["shareLimitAction"] == "Stop")
+        }
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""), transport: transport
+    )
+    if cached { _ = try await backend.getTorrentDelta(target: .all) }
+    let older = Task {
+      try await backend.setTorrentSeedingLimits(
+        ids: [TorrentID(a), TorrentID(b)],
+        update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 3.0)
+      )
+    }
+    await gate.waitUntilEntered()
+    try await backend.setTorrentSeedingLimits(
+      ids: [TorrentID(b)],
+      update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 1.0)
+    )
+    await gate.open()
+    await #expect(throws: TransmissionRPCError.self) { try await older.value }
+    #expect(posts.value == 2)
+  }
+
+  @Test("Matching or unrelated sync data allows a pending edit", arguments: [true, false])
+  func testNonconflictingShareLimitSync(matching: Bool) async throws {
+    let hash = String(repeating: "b", count: 40)
+    let gate = QBitAsyncGate()
+    let posts = LockedIntBox(0)
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.15.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        let observed = matching ? hash : String(repeating: "c", count: 40)
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {"rid":1,"full_update":true,"torrents":{"\(observed)":{"share_limit_action":"Stop"}}}
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        await gate.signalEnteredAndWait()
+        return makeQBitJSONResponse(
+          url: url, json: #"[{"hash":"\#(hash)","share_limit_action":"Stop"}]"#
+        )
+      }
+      if url.path.hasSuffix("/torrents/setShareLimits") { posts.increment() }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""), transport: transport
+    )
+    let task = Task {
+      try await backend.setTorrentSeedingLimits(
+        ids: [TorrentID(hash)],
+        update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 3.0)
+      )
+    }
+    await gate.waitUntilEntered()
+    _ = try await backend.getTorrentDelta(target: .all)
+    await gate.open()
+    try await task.value
+    #expect(posts.value == 1)
+  }
+
+  @Test("A concurrent cache fill conflicting with torrents/info blocks the write")
+  func testConcurrentSyncUpdateNotOverwrittenByStaleShareLimitFetch() async throws {
+    let hash = String(repeating: "3", count: 40)
+    let infoGate = QBitAsyncGate()
+    let syncStep = LockedIntBox(0)
+    let capturedBody = LockedString("")
+
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.15.1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/version") {
+        return (Data("v5.2.2".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        if syncStep.increment() == 1 {
+          return makeQBitJSONResponse(
+            url: url,
+            json: """
+              {
+                "rid": 1,
+                "full_update": true,
+                "torrents": {
+                  "\(hash)": {
+                    "name": "RacingTorrent",
+                    "state": "uploading",
+                    "size": 100,
+                    "ratio_limit": 1.0,
+                    "seeding_time_limit": 1440,
+                    "inactive_seeding_time_limit": 60
+                  }
+                }
+              }
+              """
+          )
+        }
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {
+              "rid": 2,
+              "torrents": {
+                "\(hash)": { "share_limit_action": "RemoveWithContent" }
+              }
+            }
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        await infoGate.signalEnteredAndWait()
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [
+              {
+                "hash": "\(hash)",
+                "name": "RacingTorrent",
+                "state": "uploading",
+                "size": 100,
+                "ratio_limit": 1.0,
+                "seeding_time_limit": 1440,
+                "inactive_seeding_time_limit": 60,
+                "share_limit_action": "Stop"
+              }
+            ]
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/setShareLimits") {
+        let body = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        capturedBody.set(body)
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    _ = try await backend.getTorrentDelta(target: .all)
+
+    let limitTask = Task {
+      try await backend.setTorrentSeedingLimits(
+        ids: [TorrentID(hash)],
+        update: TorrentSeedingLimitsUpdate(seedRatioMode: .single, seedRatioLimit: 4.0)
+      )
+    }
+
+    await infoGate.waitUntilEntered()
+    // Completion order cannot establish whether the sync or the info result is fresher.
+    _ = try await backend.getTorrentDelta(target: .recentlyActive)
+    await infoGate.open()
+
+    await #expect(throws: TransmissionRPCError.self) { try await limitTask.value }
+    #expect(capturedBody.value.isEmpty)
   }
 }
 
