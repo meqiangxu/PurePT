@@ -136,7 +136,8 @@ extension AppState {
       return
     }
     let isStructuralChange = forceImmediate || signatureChanged
-    if !isStructuralChange, !isWidgetSnapshotWriteDue(at: now) {
+    // Replacing a queued snapshot keeps its reload and adds no disk write.
+    if !isStructuralChange, pendingWidgetSnapshotJob == nil, !isWidgetSnapshotWriteDue(at: now) {
       if markDirtyIfThrottled {
         hasPendingWidgetSnapshotWrite = true
       }
@@ -181,21 +182,16 @@ extension AppState {
   }
 
   private func schedulePendingWidgetCenterReloadIfDue(at now: Date, store: WidgetSnapshotStore) {
-    guard hasPendingWidgetCenterReload,
+    guard widgetSnapshotWriteTask == nil, hasPendingWidgetCenterReload,
       lastWidgetSnapshotFailureAt == nil,
       lastWidgetSnapshotSignature != nil,
       isWidgetCenterReloadDue(at: now)
     else {
       return
     }
-    if pendingWidgetSnapshotJob != nil {
-      pendingWidgetSnapshotJob?.shouldReloadWidget = true
-      hasPendingWidgetCenterReload = false
-    } else if widgetSnapshotWriteTask == nil {
-      hasPendingWidgetCenterReload = false
-      pendingWidgetReloadOnly = true
-      startWidgetSnapshotWorkerIfNeeded(store: store)
-    }
+    hasPendingWidgetCenterReload = false
+    pendingWidgetReloadOnly = true
+    startWidgetSnapshotWorkerIfNeeded(store: store)
   }
 
   private func startWidgetSnapshotWorkerIfNeeded(store: WidgetSnapshotStore) {

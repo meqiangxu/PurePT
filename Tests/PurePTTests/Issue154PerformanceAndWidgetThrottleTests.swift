@@ -1114,6 +1114,61 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     #expect(reloader.reloadCount == 3)
   }
 
+  @Test("Speed changes update a queued structural snapshot behind an in-flight save")
+  @MainActor
+  func widgetSnapshotCoalescesSpeedIntoQueuedStructuralChange() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue171-queued")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-issue171-queued-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = WidgetSnapshotStore(fileURL: tempDir.appendingPathComponent("snapshot.json"))
+    let reloader = Issue154MockWidgetReloader()
+    let clock = Issue154MutableClock(Date(timeIntervalSince1970: 1_760_000_000))
+    let transport = Issue154MockRPCTransport()
+    let state = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now },
+      widgetSnapshotStore: store,
+      widgetCenterReloader: reloader
+    )
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    await state.flushWidgetSnapshotWritesForTesting()
+
+    let entered = Issue171Signal()
+    let release = Issue171Signal()
+    state.widgetSnapshotSaveOverrideForTesting = { snapshot in
+      entered.signal()
+      await release.wait()
+      try store.save(snapshot)
+    }
+    clock.advance(by: 6)
+    transport.setState(uploadSpeed: 25_000, secondsSeeding: 1_006)
+    await state.refresh()
+    await entered.wait()
+
+    clock.advance(by: 1)
+    transport.setState(uploadSpeed: 25_000, secondsSeeding: 1_007, altSpeedEnabled: true)
+    await state.refresh(forceSessionFetch: true)
+    #expect(state.pendingWidgetSnapshotJob?.shouldReloadWidget == true)
+    clock.advance(by: 6)
+    transport.setState(uploadSpeed: 0, secondsSeeding: 1_013, altSpeedEnabled: true)
+    await state.refresh()
+    clock.advance(by: 1)
+    release.signal()
+    await state.flushWidgetSnapshotWritesForTesting()
+
+    let snapshot = try #require(try store.loadStrict())
+    #expect(snapshot.isTurtleModeEnabled)
+    #expect(snapshot.uploadSpeedBytesPerSecond == 0)
+    #expect(reloader.reloadCount == 2)
+    #expect(!state.hasPendingWidgetSnapshotWrite)
+  }
+
   @Test("Summary caches stay accurate across multi-token search, selection, and language switches")
   @MainActor
   func summaryCacheParityWithMultiTokenSearchAndLanguageMode() throws {
