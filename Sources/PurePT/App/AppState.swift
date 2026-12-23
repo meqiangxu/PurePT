@@ -667,8 +667,10 @@ final class AppState {
       }
     }
   }
+  @ObservationIgnored var lastWidgetSessionCheckAt: Date?
   var sessionConfig: SessionConfig? {
     didSet {
+      lastWidgetSessionCheckAt = sessionConfig == nil ? nil : nowProvider()
       if sessionConfig != oldValue {
         syncFleetTelemetryCaches()
       }
@@ -1097,7 +1099,7 @@ final class AppState {
   @ObservationIgnored private var refreshGeneration: UInt64 = 0
   @ObservationIgnored private var pendingForceFullSync: Bool = false
   @ObservationIgnored private var pendingForceSessionFetch: Bool = false
-  @ObservationIgnored private var lastSuccessfulSyncAt: Date?
+  @ObservationIgnored private(set) var lastSuccessfulSyncAt: Date?
   @ObservationIgnored private var lastSyncedSessionState: BackendSessionSyncState?
   @ObservationIgnored private var backgroundUpdateCheckTask: Task<Void, Never>?
   @ObservationIgnored private var portTestTask: Task<Void, Never>?
@@ -1230,6 +1232,8 @@ final class AppState {
   @ObservationIgnored var widgetSnapshotWriteTaskToken: UUID?
   @ObservationIgnored var pendingWidgetSnapshotJob: PendingWidgetSnapshotJob?
   @ObservationIgnored var lastWidgetSnapshotPublishedAt: Date?
+  @ObservationIgnored var lastWidgetSnapshotFailureAt: Date?
+  @ObservationIgnored var lastFailedWidgetSnapshotSignature: WidgetSnapshotSignature?
   @ObservationIgnored var lastWidgetCenterReloadAt: Date?
   @ObservationIgnored var lastWidgetSnapshotSignature: WidgetSnapshotSignature?
   @ObservationIgnored private var transferHistoryLoadTask: Task<Void, Never>?
@@ -3271,8 +3275,10 @@ final class AppState {
     var didConsumeQBitMainData = false
 
     do {
+      // A heartbeat renews the safety badge, so verify the daemon's settings on that poll.
       let shouldFetchSession =
         mustForceSessionFetch || sessionConfig == nil || (pollTickCount % 8 == 0)
+        || shouldVerifyWidgetSession(at: nowProvider())
       let newStats: SessionStats
       let fetchedConfig: SessionConfig?
       let usedDelta: Bool
@@ -3464,12 +3470,13 @@ final class AppState {
         sessionStats = newStats
       }
       var configChanged = false
-      if let fetchedConfig,
-        sessionGenAtStart == sessionConfigGeneration,
-        sessionConfig != fetchedConfig
-      {
-        sessionConfig = fetchedConfig
-        configChanged = true
+      if let fetchedConfig, sessionGenAtStart == sessionConfigGeneration {
+        if sessionConfig != fetchedConfig {
+          sessionConfig = fetchedConfig
+          configChanged = true
+        } else {
+          lastWidgetSessionCheckAt = nowProvider()
+        }
       }
       let wasDisconnected = !connectionState.isConnected
       if wasDisconnected {
@@ -3478,12 +3485,17 @@ final class AppState {
         }
         connectionState = .connected
       }
-      if torrentsChanged || statsChanged || configChanged || wasDisconnected {
-        syncDockTile()
-        publishWidgetSnapshotIfNeeded(forceImmediate: wasDisconnected)
-      }
       let now = nowProvider()
       lastSuccessfulSyncAt = now
+      let refreshWidgetImmediately = wasDisconnected || deltaAgeExceeded
+      if torrentsChanged || statsChanged || configChanged || refreshWidgetImmediately {
+        syncDockTile()
+        publishWidgetSnapshotIfNeeded(forceImmediate: refreshWidgetImmediately)
+      } else if fetchedConfig != nil, sessionGenAtStart == sessionConfigGeneration,
+        shouldPublishWidgetHeartbeat(at: now)
+      {
+        publishWidgetSnapshotIfNeeded(forceImmediate: false)
+      }
       lastPollCompletedAt = now
       if torrentsChanged
         || statsChanged

@@ -22,10 +22,13 @@ public enum AppPersistenceKeys: Sendable {
 public final class UserDefaultsBox: @unchecked Sendable {
   /// Underlying `UserDefaults` instance.
   public let defaults: UserDefaults
+  /// Optional suite name used to isolate cross-process helper state files.
+  public let suiteName: String?
 
   /// Wraps a `UserDefaults` store for `Sendable` injection.
-  public init(_ defaults: UserDefaults) {
+  public init(_ defaults: UserDefaults, suiteName: String? = nil) {
     self.defaults = defaults
+    self.suiteName = suiteName
   }
 }
 
@@ -216,11 +219,17 @@ public struct PurePTStore: Sendable {
     if resolvedSuite == appBundleIdentifier,
       Bundle.main.bundleIdentifier == appBundleIdentifier
     {
-      return PurePTStore(userDefaults: .standard, credentialStore: credentialStore)
+      return PurePTStore(
+        defaultsBox: UserDefaultsBox(.standard, suiteName: resolvedSuite),
+        credentialStore: credentialStore
+      )
     }
 
     let defaults = UserDefaults(suiteName: resolvedSuite) ?? .standard
-    return PurePTStore(userDefaults: defaults, credentialStore: credentialStore)
+    return PurePTStore(
+      defaultsBox: UserDefaultsBox(defaults, suiteName: resolvedSuite),
+      credentialStore: credentialStore
+    )
   }
 
   /// Creates a store backed by the given `UserDefaults` and `CredentialStoring` implementation.
@@ -240,7 +249,15 @@ public struct PurePTStore: Sendable {
     guard let defaults = UserDefaults(suiteName: suiteName) else {
       return nil
     }
-    self.defaultsBox = UserDefaultsBox(defaults)
+    self.defaultsBox = UserDefaultsBox(defaults, suiteName: suiteName)
+    self.credentialStore = credentialStore
+  }
+
+  private init(
+    defaultsBox: UserDefaultsBox,
+    credentialStore: any CredentialStoring
+  ) {
+    self.defaultsBox = defaultsBox
     self.credentialStore = credentialStore
   }
 

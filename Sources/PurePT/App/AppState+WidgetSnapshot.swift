@@ -1,9 +1,33 @@
 import Foundation
+import OSLog
 import PurePTCore
 
 extension AppState {
+  nonisolated static let widgetSnapshotLogger = Logger(
+    subsystem: "com.purept.app",
+    category: "WidgetSnapshot"
+  )
   static let widgetSnapshotDiskWriteInterval: TimeInterval = 5.0
   static let widgetCenterReloadInterval: TimeInterval = 60.0
+  static let widgetSnapshotHeartbeatInterval: TimeInterval = 60.0
+  static let widgetSnapshotFailureRetryInterval: TimeInterval = 15.0
+
+  func shouldVerifyWidgetSession(at now: Date) -> Bool {
+    guard widgetSnapshotStore != nil else { return false }
+    guard let lastCheck = lastWidgetSessionCheckAt else { return true }
+    let age = now.timeIntervalSince(lastCheck)
+    return age < 0 || age >= Self.widgetSnapshotHeartbeatInterval
+      || shouldPublishWidgetHeartbeat(at: now)
+  }
+
+  func shouldPublishWidgetHeartbeat(at now: Date) -> Bool {
+    guard widgetSnapshotStore != nil else { return false }
+    if let lastFailure = lastWidgetSnapshotFailureAt {
+      return abs(now.timeIntervalSince(lastFailure)) >= Self.widgetSnapshotFailureRetryInterval
+    }
+    guard let lastPublished = lastWidgetSnapshotPublishedAt else { return true }
+    return abs(now.timeIntervalSince(lastPublished)) >= Self.widgetSnapshotHeartbeatInterval
+  }
 
   struct WidgetSnapshotSignature: Equatable {
     let serverID: UUID
@@ -25,6 +49,7 @@ extension AppState {
     let isConnected: Bool
     let connectionError: String?
     let now: Date
+    let snapshotDate: Date
     var shouldReloadWidget: Bool
   }
 
@@ -57,6 +82,14 @@ extension AppState {
       protectedCount: protectedTorrentCount
     )
     let signatureChanged = signature != lastWidgetSnapshotSignature
+    // Back off only a retry of the same status. A new safety state must publish immediately.
+    if !forceImmediate,
+      signature == lastFailedWidgetSnapshotSignature,
+      let lastFailure = lastWidgetSnapshotFailureAt,
+      abs(now.timeIntervalSince(lastFailure)) < Self.widgetSnapshotFailureRetryInterval
+    {
+      return
+    }
     let isStructuralChange = forceImmediate || signatureChanged
     if !isStructuralChange,
       let lastPublished = lastWidgetSnapshotPublishedAt,
@@ -75,12 +108,19 @@ extension AppState {
       shouldReloadWidget = true
     }
 
+    lastWidgetSnapshotFailureAt = nil
+    lastFailedWidgetSnapshotSignature = nil
     lastWidgetSnapshotSignature = signature
     lastWidgetSnapshotPublishedAt = now
     if shouldReloadWidget {
       lastWidgetCenterReloadAt = now
     }
 
+    // Neither a settings-only shortcut nor a speed-only poll refreshes the entire snapshot.
+    let snapshotDate =
+      signature.isConnected
+      ? min(lastSuccessfulSyncAt ?? .distantPast, lastWidgetSessionCheckAt ?? .distantPast)
+      : now
     var job = PendingWidgetSnapshotJob(
       profile: selectedProfile,
       sessionStats: sessionStats,
@@ -91,6 +131,7 @@ extension AppState {
       isConnected: connectionState.isConnected,
       connectionError: connectionError,
       now: now,
+      snapshotDate: snapshotDate,
       shouldReloadWidget: shouldReloadWidget
     )
 
@@ -117,8 +158,8 @@ extension AppState {
         let nextJob = self.pendingWidgetSnapshotJob
       {
         self.pendingWidgetSnapshotJob = nil
-        let detached = Task.detached(priority: .utility) {
-          guard !Task.isCancelled else { return }
+        let detached = Task.detached(priority: .utility) { () -> Bool in
+          guard !Task.isCancelled else { return true }
           let snapshot = WidgetStatusSnapshot.build(
             profile: nextJob.profile,
             sessionStats: nextJob.sessionStats,
@@ -128,24 +169,47 @@ extension AppState {
             precomputedHitAndRunEvaluations: nextJob.precomputedHitAndRunEvaluations,
             isConnected: nextJob.isConnected,
             connectionError: nextJob.connectionError,
-            now: nextJob.now
+            now: nextJob.snapshotDate
           )
-          guard !Task.isCancelled else { return }
+          guard !Task.isCancelled else { return true }
           do {
             try store.save(snapshot)
             if !Task.isCancelled, nextJob.shouldReloadWidget {
               reloader.reloadStatusWidget()
             }
+            return true
           } catch {
-            // Best-effort snapshot publish; never interrupt interactive polling.
+            let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+            Self.widgetSnapshotLogger.error(
+              "Failed to persist widget snapshot: \(redacted, privacy: .public)"
+            )
+            return false
           }
         }
-        await withTaskCancellationHandler {
+        let succeeded = await withTaskCancellationHandler {
           await detached.value
         } onCancel: {
           detached.cancel()
         }
+        if !succeeded, !Task.isCancelled,
+          self.widgetSnapshotWriteTaskToken == taskToken
+        {
+          self.handleWidgetSnapshotFailure(for: nextJob)
+        }
       }
     }
+  }
+
+  func handleWidgetSnapshotFailure(for job: PendingWidgetSnapshotJob) {
+    if pendingWidgetSnapshotJob != nil {
+      // The newer write must deliver any reload that the failed save could not request.
+      if job.shouldReloadWidget {
+        pendingWidgetSnapshotJob?.shouldReloadWidget = true
+      }
+      return
+    }
+    lastFailedWidgetSnapshotSignature = lastWidgetSnapshotSignature
+    lastWidgetSnapshotSignature = nil
+    lastWidgetSnapshotFailureAt = job.now
   }
 }

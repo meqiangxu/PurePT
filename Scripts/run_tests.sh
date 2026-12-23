@@ -476,7 +476,9 @@ SWIFT
       "${VERIFY_DIR}/PurePTCoreTestRunner" \
       "" \
       0
-    "${VERIFY_DIR}/PurePTCoreTestRunner"
+    PUREPT_CLI_BIN="${VERIFY_DIR}/purept" \
+      PUREPT_REQUIRE_CLI_E2E=1 \
+      "${VERIFY_DIR}/PurePTCoreTestRunner"
 
     echo "==> Running PurePTTests (swiftc fallback)..."
     build_fallback_test_runner \
@@ -627,9 +629,30 @@ main() {
   mkdir -p "${PROJECT_DIR}/.build"
   local log_file="${PROJECT_DIR}/.build/swift-test.log"
 
+  local -a swift_test_env=()
+  if [[ "${mode}" != "integration-only" ]]; then
+    if (cd "${PROJECT_DIR}" && swift build --product purept-cli \
+      2>&1 | tee "${log_file}"); then
+      local spm_cli_bin_dir
+      spm_cli_bin_dir="$(cd "${PROJECT_DIR}" && swift build --show-bin-path)"
+      swift_test_env=(
+        "PUREPT_CLI_BIN=${spm_cli_bin_dir}/purept-cli"
+        "PUREPT_REQUIRE_CLI_E2E=1"
+      )
+    elif ! is_swiftpm_toolchain_failure "${log_file}"; then
+      err "SwiftPM purept-cli build failed (see ${log_file})."
+      return 1
+    else
+      err "SwiftPM manifest build failed; falling back to direct swiftc..."
+      run_fallback_tests "${mode}"
+      return $?
+    fi
+  fi
+
   if (
     cd "${PROJECT_DIR}" && \
-    swift test ${swift_test_args[@]+"${swift_test_args[@]}"} \
+    env ${swift_test_env[@]+"${swift_test_env[@]}"} \
+      swift test ${swift_test_args[@]+"${swift_test_args[@]}"} \
       2>&1 | tee "${log_file}"
   ); then
     if [[ "${mode}" != "integration-only" ]]; then
