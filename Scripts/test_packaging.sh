@@ -1465,6 +1465,36 @@ EOF
       "${SMOKE_SCRIPT}" --skip-launch \
       --require-widget-extension "${mismatch_app}"
 
+    # Identical sets in different orders can select different containers.
+    local ordered_app="${TEST_TMP_DIR}/WidgetGroupOrder.app"
+    local ordered_appex="${ordered_app}/Contents/PlugIns/"
+    ordered_appex+="PurePTWidgetExtension.appex"
+    ditto "${widget_app}" "${ordered_app}"
+    rm -f "${ordered_app}/Contents/embedded.provisionprofile" \
+      "${ordered_appex}/Contents/embedded.provisionprofile"
+    local ordered_host="${TEST_TMP_DIR}/ordered-host.entitlements"
+    local ordered_widget="${TEST_TMP_DIR}/ordered-widget.entitlements"
+    cp "${host_rendered}" "${ordered_host}"
+    cp "${widget_rendered}" "${ordered_widget}"
+    local groups_key=":com.apple.security.application-groups"
+    local beta="ABC123DEF4.beta.group.com.purept.shared"
+    /usr/libexec/PlistBuddy -c "Add ${groups_key}:1 string ${beta}" \
+      "${ordered_host}"
+    /usr/libexec/PlistBuddy -c "Add ${groups_key}:0 string ${beta}" \
+      "${ordered_widget}"
+    codesign --force --entitlements "${ordered_widget}" --sign - \
+      "${ordered_appex}"
+    codesign --force --entitlements "${ordered_host}" --sign - "${ordered_app}"
+    assert_widget_error "Different snapshot App Groups" \
+      "${SMOKE_SCRIPT}" --skip-launch \
+      --require-widget-extension "${ordered_app}"
+    /usr/libexec/PlistBuddy -c "Delete ${groups_key}:0" \
+      -c "Add ${groups_key}:1 string ${beta}" "${ordered_widget}"
+    codesign --force --entitlements "${ordered_widget}" --sign - \
+      "${ordered_appex}"
+    codesign --force --entitlements "${ordered_host}" --sign - "${ordered_app}"
+    "${SMOKE_SCRIPT}" --skip-launch --require-widget-extension "${ordered_app}"
+
     local prov_app="${TEST_TMP_DIR}/WidgetProvisioned.app"
     ditto "${widget_app}" "${prov_app}"
     local p_appex="${prov_app}/Contents/PlugIns/PurePTWidgetExtension.appex"

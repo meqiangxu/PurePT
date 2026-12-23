@@ -595,6 +595,21 @@ validate_profile_matches_signed_target() {
   printf '%s\n' "${matched_team}" >"${tmp_dir}/${label}.team"
 }
 
+# Mirror PurePTStore.resolveAppGroupIdentifier without runtime overrides.
+effective_widget_group() {
+  local fallback="${1:-group.com.purept.shared}"
+  shift
+  local group
+  for group in "$@"; do
+    case "${group}" in
+      group.com.purept.shared|*.group.com.purept.shared)
+        printf '%s\n' "${group}"
+        return 0 ;;
+    esac
+  done
+  printf '%s\n' "${fallback}"
+}
+
 validate_widget_extension() {
   local app_path="$1"
   local require_widget="${2:-0}"
@@ -776,6 +791,17 @@ validate_widget_extension() {
       && ! grep -Fxq "${host_group}" <<<"${host_sorted}"; then
       err "Signed App Group entitlements do not include" \
         "PurePTAppGroupIdentifier '${host_group}'."
+      exit 1
+    fi
+
+    local host_container widget_container
+    host_container="$(effective_widget_group "${host_group}" \
+      "${host_groups[@]}")"
+    widget_container="$(effective_widget_group "${widget_group}" \
+      "${widget_groups[@]}")"
+    if [[ "${host_container}" != "${widget_container}" ]]; then
+      err "Different snapshot App Groups:" \
+        "host='${host_container}', widget='${widget_container}'."
       exit 1
     fi
 
