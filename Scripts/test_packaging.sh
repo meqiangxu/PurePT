@@ -518,6 +518,45 @@ test_install_hooks_in_repo_and_worktree() {
     "${std_repo}/Scripts/install_hooks.sh" --bogus
 }
 
+test_widget_release_notes() (
+  echo "==> Testing WidgetKit notices on existing releases..."
+  local publish="${TEST_TMP_DIR}/publish.sh"
+  ruby -ryaml -e '
+    steps = YAML.safe_load(File.read(ARGV[0])).dig("jobs", "release", "steps")
+    puts steps.find { |s| s["name"] == "Publish GitHub Release" }.fetch("run")
+  ' "${PROJECT_DIR}/.github/workflows/release.yml" >"${publish}"
+
+  # Simulate an existing release and capture only the replacement body.
+  gh() {
+    case "$2" in
+      view)
+        case "$*" in
+          *"--json isDraft"*) echo false ;;
+          *"--json body"*) printf '%s\n' "${body}" ;;
+        esac ;;
+      upload) return 0 ;;
+      edit)
+        [[ "$4" == "--notes" ]] || return 1
+        printf '%s\n' "$5" ;;
+      *) return 1 ;;
+    esac
+  }
+  local VERSION=2.1.0 IS_PRERELEASE=false GITHUB_SHA=fixture
+  local custom="> **WidgetKit limitation:** Keep this compatibility warning."
+  local body="${custom}" WIDGET_EXTENSION_ENABLED=false
+  local updated
+  updated="$(source "${publish}")"
+  if [[ "${updated}" != *'PurePTWidgetExtension.appex'* \
+    || "${updated}" != *"${custom}" ]]; then
+    err "FAIL: expected the generated notice and the custom warning"
+    return 1
+  fi
+  body="${updated}"
+  assert_eq "" "$(source "${publish}")" "avoid duplicate widget notices"
+  WIDGET_EXTENSION_ENABLED=true
+  assert_eq "${custom}" "$(source "${publish}")" "preserve custom warning"
+)
+
 test_workflow_yaml_and_hygiene() {
   echo "==> Testing workflow YAML, concurrency, and bundle_app defaults..."
   local ci_yml="${PROJECT_DIR}/.github/workflows/ci.yml"
@@ -1717,6 +1756,7 @@ main() {
   test_lint_script_hygiene
   test_install_hooks_in_repo_and_worktree
   test_workflow_yaml_and_hygiene
+  test_widget_release_notes
   test_qbittorrent_daemon_discovery_and_installer
   test_qbittorrent_replacement
   test_sparkle_signing_and_plist_validation

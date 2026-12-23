@@ -404,10 +404,10 @@ jobs:
             release_files+=("dist/appcast.xml")
           fi
 
-          notes_marker="WidgetKit limitation:"
+          widget_notice="> **WidgetKit limitation:** This release artifact was built without Developer ID provisioning profiles and omits \`PurePTWidgetExtension.appex\`. You cannot install the desktop widget from this release. PurePT still attempts to save redacted snapshots locally. Ad-hoc packaging fixture checks do not constitute live macOS WidgetKit validation."
           release_notes=""
           if [[ "${WIDGET_EXTENSION_ENABLED:-false}" != "true" ]]; then
-            release_notes="> **${notes_marker}** This release artifact was built without Developer ID provisioning profiles and omits \`PurePTWidgetExtension.appex\`. You cannot install the desktop widget from this release. PurePT still attempts to save redacted snapshots locally. Ad-hoc packaging fixture checks do not constitute live macOS WidgetKit validation."
+            release_notes="${widget_notice}"
           fi
 
           if gh release view "${tag_name}" >/dev/null 2>&1; then
@@ -425,9 +425,9 @@ jobs:
               )
             fi
             has_banner=0
-            if printf '%s\n' "${existing_body}" | awk -v m="${notes_marker}" '
+            if printf '%s\n' "${existing_body}" | awk -v notice="${widget_notice}" '
               { sub(/\r$/, "") }
-              index($0, "> **" m "**") == 1 { found=1 }
+              $0 == notice { found=1 }
               END { exit !found }
             '; then
               has_banner=1
@@ -442,10 +442,10 @@ jobs:
               fi
             elif [[ "${has_banner}" -eq 1 ]]; then
               cleaned_body="$(
-                printf '%s\n' "${existing_body}" | awk -v m="${notes_marker}" '
+                printf '%s\n' "${existing_body}" | awk -v notice="${widget_notice}" '
                   { sub(/\r$/, "") }
-                  index($0, "> **" m "**") == 1 { skip_blank=1; next }
-                  skip_blank && $0 == "" { next }
+                  $0 == notice { skip_blank=1; next }
+                  skip_blank && $0 == "" { skip_blank=0; next }
                   { skip_blank=0; print }
                 '
               )"
