@@ -15,6 +15,8 @@
 #   --app-group <id>               Explicit App Group identifier
 #   --entitlements <path>          Host app entitlements plist/template
 #   --widget-entitlements <path>   Widget extension entitlements plist
+#   --host-provision-profile <p>   Host app Developer ID provisioning profile
+#   --widget-provision-profile <p> Widget Developer ID provisioning profile
 #   --embed-widget-extension       Build and embed PurePTWidgetExtension.appex
 #   --output <path>                Output .app path
 #   --require-appintents           Fail if appintentsmetadataprocessor missing
@@ -76,6 +78,8 @@ Options:
   --app-group <id>               Explicit App Group identifier override
   --entitlements <path>          Host app entitlements plist or template
   --widget-entitlements <path>   Widget extension entitlements plist
+  --host-provision-profile <p>   Host app Developer ID provisioning profile
+  --widget-provision-profile <p> Widget Developer ID provisioning profile
   --embed-widget-extension       Build and embed PurePTWidgetExtension.appex
   --output <path>                Output .app bundle path
   --require-appintents           Fail if appintentsmetadataprocessor missing
@@ -1344,6 +1348,252 @@ render_entitlements_plist() {
   fi
 }
 
+plist_read_string_array() {
+  local plist_path="$1"
+  local key_path="$2"
+  local idx=0
+  local value
+  while value="$(
+    /usr/libexec/PlistBuddy -c "Print ${key_path}:${idx}" "${plist_path}" \
+      2>/dev/null
+  )"; do
+    printf '%s\n' "${value}"
+    idx=$((idx + 1))
+  done
+}
+
+decode_provision_profile() {
+  local profile_path="$1"
+  local output_plist="$2"
+  local err_log="${output_plist}.err"
+
+  if [[ ! -f "${profile_path}" || ! -s "${profile_path}" ]]; then
+    err "Provisioning profile missing or empty: ${profile_path}"
+    return 1
+  fi
+  if ! security cms -D -i "${profile_path}" \
+    >"${output_plist}" 2>"${err_log}"; then
+    err "Failed to decode provisioning profile ${profile_path}:" \
+      "$(cat "${err_log}" 2>/dev/null || true)"
+    rm -f "${err_log}" "${output_plist}"
+    return 1
+  fi
+  rm -f "${err_log}"
+  if command -v plutil >/dev/null 2>&1; then
+    if ! plutil -lint "${output_plist}" >/dev/null; then
+      err "Decoded provisioning profile is invalid plist: ${profile_path}"
+      rm -f "${output_plist}"
+      return 1
+    fi
+  fi
+}
+
+check_profile_expiration() {
+  local decoded_plist="$1"
+  local profile_path="$2"
+
+  local exp_raw=""
+  if ! exp_raw="$(
+    plutil -extract ExpirationDate raw -o - "${decoded_plist}" 2>/dev/null
+  )" || [[ -z "${exp_raw}" ]]; then
+    err "Provisioning profile missing ExpirationDate: ${profile_path}"
+    return 1
+  fi
+  local iso_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+  if [[ ! "${exp_raw}" =~ ${iso_re} ]]; then
+    err "Provisioning profile has invalid ExpirationDate '${exp_raw}':" \
+      "${profile_path}"
+    return 1
+  fi
+  local exp_epoch now_epoch
+  if ! exp_epoch="$(
+    TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%SZ" "${exp_raw}" +%s 2>/dev/null
+  )"; then
+    err "Failed to parse ExpirationDate '${exp_raw}': ${profile_path}"
+    return 1
+  fi
+  now_epoch="$(TZ=UTC date +%s)"
+  if [[ "${exp_epoch}" -le "${now_epoch}" ]]; then
+    err "Provisioning profile expired (${exp_raw}): ${profile_path}"
+    return 1
+  fi
+}
+
+read_profile_team_id() {
+  local profile_path="$1"
+  (
+    local tmp_dir=""
+    tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/purept-prof.XXXXXX")"
+    trap 'rm -rf "${tmp_dir}"' EXIT
+    local decoded="${tmp_dir}/profile.plist"
+    decode_provision_profile "${profile_path}" "${decoded}" || exit 1
+    /usr/libexec/PlistBuddy -c "Print :TeamIdentifier:0" "${decoded}" \
+      2>/dev/null || true
+  )
+}
+
+validate_provision_profile() {
+  local profile_path="$1"
+  local expected_bundle_id="$2"
+  local expected_team_id="${3:-}"
+  local entitlements_plist="${4:-}"
+
+  (
+    local tmp_dir=""
+    tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/purept-prof.XXXXXX")"
+    trap 'rm -rf "${tmp_dir}"' EXIT
+    local decoded="${tmp_dir}/profile.plist"
+    decode_provision_profile "${profile_path}" "${decoded}" || exit 1
+    check_profile_expiration "${decoded}" "${profile_path}" || exit 1
+
+    local -a profile_teams=()
+    local team
+    while IFS= read -r team; do
+      [[ -n "${team}" ]] && profile_teams+=("${team}")
+    done < <(plist_read_string_array "${decoded}" ":TeamIdentifier")
+
+    if [[ "${#profile_teams[@]}" -eq 0 ]]; then
+      err "Provisioning profile missing TeamIdentifier: ${profile_path}"
+      exit 1
+    fi
+
+    local matched_team="${profile_teams[0]}"
+    if [[ -n "${expected_team_id}" ]]; then
+      local found_team=0
+      for team in "${profile_teams[@]}"; do
+        if [[ "${team}" == "${expected_team_id}" ]]; then
+          found_team=1
+          matched_team="${team}"
+          break
+        fi
+      done
+      if [[ "${found_team}" -ne 1 ]]; then
+        err "Provisioning profile TeamIdentifier mismatch:" \
+          "${profile_path} (expected '${expected_team_id}')."
+        exit 1
+      fi
+    fi
+
+    local app_id=""
+    if ! app_id="$(
+      /usr/libexec/PlistBuddy \
+        -c "Print :Entitlements:com.apple.application-identifier" \
+        "${decoded}" 2>/dev/null
+    )" || [[ -z "${app_id}" ]]; then
+      err "Provisioning profile missing application-identifier: ${profile_path}"
+      exit 1
+    fi
+
+    local expected_app_id="${matched_team}.${expected_bundle_id}"
+    if [[ "${app_id}" != "${expected_app_id}" ]]; then
+      err "Provisioning profile application-identifier mismatch:" \
+        "got '${app_id}', expected '${expected_app_id}'."
+      exit 1
+    fi
+
+    if [[ -n "${entitlements_plist}" && -f "${entitlements_plist}" ]]; then
+      local -a req_groups=()
+      local grp
+      while IFS= read -r grp; do
+        [[ -n "${grp}" ]] && req_groups+=("${grp}")
+      done < <(
+        plist_read_string_array \
+          "${entitlements_plist}" ":com.apple.security.application-groups"
+      )
+      if [[ "${#req_groups[@]}" -gt 0 ]]; then
+        local -a prof_groups=()
+        local pgrp
+        while IFS= read -r pgrp; do
+          [[ -n "${pgrp}" ]] && prof_groups+=("${pgrp}")
+        done < <(
+          plist_read_string_array \
+            "${decoded}" ":Entitlements:com.apple.security.application-groups"
+        )
+        for grp in "${req_groups[@]}"; do
+          local grp_ok=0
+          for pgrp in ${prof_groups[@]+"${prof_groups[@]}"}; do
+            # Mac profiles can authorize all groups for this team.
+            if [[ "${grp}" != *'*'* ]] && {
+              [[ "${pgrp}" == "${grp}" ]] ||
+                [[ "${pgrp}" == "${matched_team}.*" &&
+                  "${grp}" == "${matched_team}."?* ]]
+            }; then
+              grp_ok=1
+              break
+            fi
+          done
+          if [[ "${grp_ok}" -ne 1 ]]; then
+            err "Provisioning profile ${profile_path} omits" \
+              "App Group '${grp}'."
+            exit 1
+          fi
+        done
+      fi
+    fi
+  )
+}
+
+embed_provision_profile() {
+  local profile_path="$1"
+  local dest_contents_dir="$2"
+  if [[ -z "${profile_path}" ]]; then
+    return 0
+  fi
+  mkdir -p "${dest_contents_dir}"
+  install -m 0644 "${profile_path}" \
+    "${dest_contents_dir}/embedded.provisionprofile"
+}
+
+validate_provision_profile_pair() {
+  local host_profile="$1"
+  local widget_profile="$2"
+  local team_id="${3:-}"
+  local host_entitlements="${4:-}"
+  local widget_entitlements="${5:-}"
+
+  if [[ -n "${host_profile}" ]]; then
+    validate_provision_profile \
+      "${host_profile}" \
+      "com.purept.app" \
+      "${team_id}" \
+      "${host_entitlements}" || return 1
+  fi
+  if [[ -n "${widget_profile}" ]]; then
+    validate_provision_profile \
+      "${widget_profile}" \
+      "com.purept.app.widget" \
+      "${team_id}" \
+      "${widget_entitlements}" || return 1
+    if [[ -z "${team_id}" && -n "${host_profile}" ]]; then
+      local host_prof_team widget_prof_team
+      host_prof_team="$(read_profile_team_id "${host_profile}")"
+      widget_prof_team="$(read_profile_team_id "${widget_profile}")"
+      if [[ -z "${host_prof_team}" \
+        || "${host_prof_team}" != "${widget_prof_team}" ]]; then
+        err "Host and widget provisioning profiles must share a TeamIdentifier."
+        return 1
+      fi
+    fi
+  fi
+}
+
+resolve_widget_app_group() {
+  local app_group="$1"
+  local team_id="$2"
+  local sign_identity="$3"
+  local embed_widget="$4"
+
+  local resolved="${app_group}"
+  if [[ -z "${resolved}" && -n "${team_id}" ]]; then
+    resolved="${team_id}.group.com.purept.shared"
+  fi
+  if [[ "${embed_widget}" -eq 1 && -z "${sign_identity}" \
+    && -z "${resolved}" ]]; then
+    resolved="group.com.purept.shared"
+  fi
+  printf '%s\n' "${resolved}"
+}
+
 codesign_item() {
   local target="$1"
   local sign_identity="$2"
@@ -1465,7 +1715,7 @@ sign_app_bundle() {
   codesign --verify --deep --strict --verbose=2 "${app_path}"
 }
 
-main() {
+main() (
   local version="${PUREPT_VERSION:-2.0.0}"
   local build_number="${PUREPT_BUILD_NUMBER:-1}"
   local arch="${PUREPT_ARCH:-arm64}"
@@ -1474,6 +1724,8 @@ main() {
   local app_group="${PUREPT_APP_GROUP:-}"
   local host_entitlements="${PUREPT_ENTITLEMENTS:-}"
   local widget_entitlements="${PUREPT_WIDGET_ENTITLEMENTS:-}"
+  local host_profile="${PUREPT_HOST_PROVISION_PROFILE:-}"
+  local widget_profile="${PUREPT_WIDGET_PROVISION_PROFILE:-}"
   local embed_widget="${PUREPT_EMBED_WIDGET_EXTENSION:-0}"
   local require_appintents="${PUREPT_REQUIRE_APPINTENTS:-0}"
   local sparkle_framework="${PUREPT_SPARKLE_FRAMEWORK:-}"
@@ -1530,6 +1782,22 @@ main() {
           exit 2
         }
         widget_entitlements="$2"
+        shift 2
+        ;;
+      --host-provision-profile)
+        [[ "$#" -ge 2 ]] || {
+          err "--host-provision-profile requires a value."
+          exit 2
+        }
+        host_profile="$2"
+        shift 2
+        ;;
+      --widget-provision-profile)
+        [[ "$#" -ge 2 ]] || {
+          err "--widget-provision-profile requires a value."
+          exit 2
+        }
+        widget_profile="$2"
         shift 2
         ;;
       --embed-widget-extension)
@@ -1607,13 +1875,54 @@ main() {
   validate_sparkle_feed_url "${sparkle_feed_url}"
   validate_sparkle_public_ed_key "${sparkle_public_ed_key}"
 
-  if [[ -z "${team_id}" && -n "${sign_identity}" ]]; then
-    team_id="$(extract_team_id_from_identity "${sign_identity}")"
+  local identity_team_id=""
+  if [[ -n "${sign_identity}" ]]; then
+    identity_team_id="$(extract_team_id_from_identity "${sign_identity}")"
+  fi
+  if [[ -n "${team_id}" && -n "${identity_team_id}" \
+    && "${team_id}" != "${identity_team_id}" ]]; then
+    err "--team-id '${team_id}' does not match Team ID" \
+      "'${identity_team_id}' in --sign-identity."
+    exit 2
+  fi
+  if [[ -z "${team_id}" && -n "${identity_team_id}" ]]; then
+    team_id="${identity_team_id}"
   fi
 
-  local resolved_app_group="${app_group}"
-  if [[ -z "${resolved_app_group}" && -n "${team_id}" ]]; then
-    resolved_app_group="${team_id}.group.com.purept.shared"
+  if [[ -n "${widget_profile}" && "${embed_widget}" -ne 1 ]]; then
+    err "--widget-provision-profile requires --embed-widget-extension."
+    exit 2
+  fi
+  if [[ "${embed_widget}" -eq 1 ]] \
+    && { [[ -n "${host_profile}" && -z "${widget_profile}" ]] \
+      || [[ -z "${host_profile}" && -n "${widget_profile}" ]]; }; then
+    err "Both --host-provision-profile and --widget-provision-profile" \
+      "are required when provisioning the widget extension."
+    exit 2
+  fi
+
+  local resolved_app_group
+  resolved_app_group="$(
+    resolve_widget_app_group \
+      "${app_group}" "${team_id}" "${sign_identity}" "${embed_widget}"
+  )"
+  if [[ "${embed_widget}" -eq 1 && -n "${sign_identity}" ]]; then
+    if [[ -z "${resolved_app_group}" ]]; then
+      err "--embed-widget-extension with --sign-identity requires a Team ID" \
+        "or --app-group for a team-prefixed App Group."
+      exit 2
+    fi
+    if [[ -n "${team_id}" && "${resolved_app_group}" != "${team_id}."* ]]; then
+      err "App Group '${resolved_app_group}' must start with Team ID" \
+        "prefix '${team_id}.' when signing with --sign-identity."
+      exit 2
+    fi
+    if [[ -z "${team_id}" \
+      && ! "${resolved_app_group}" =~ ^[A-Z0-9]{10}\. ]]; then
+      err "--embed-widget-extension with --sign-identity requires a Team ID" \
+        "or team-prefixed --app-group."
+      exit 2
+    fi
   fi
 
   local rendered_host_entitlements=""
@@ -1649,6 +1958,29 @@ main() {
       "${team_id}" \
       "${resolved_app_group}"
   fi
+
+  # A rebuild may reuse profiles embedded in the app about to be replaced.
+  # Validate and embed the same bytes, even if the originals change.
+  if [[ -n "${host_profile}" ]]; then
+    local profile_dir
+    mkdir -p "${BUILD_DIR}"
+    profile_dir="$(mktemp -d "${BUILD_DIR}/profiles.XXXXXX")"
+    trap 'rm -rf "${profile_dir}"' EXIT
+    install -m 0600 "${host_profile}" "${profile_dir}/host.provisionprofile"
+    host_profile="${profile_dir}/host.provisionprofile"
+    if [[ -n "${widget_profile}" ]]; then
+      install -m 0600 "${widget_profile}" \
+        "${profile_dir}/widget.provisionprofile"
+      widget_profile="${profile_dir}/widget.provisionprofile"
+    fi
+  fi
+
+  validate_provision_profile_pair \
+    "${host_profile}" \
+    "${widget_profile}" \
+    "${team_id}" \
+    "${rendered_host_entitlements}" \
+    "${rendered_widget_entitlements}"
 
   if [[ -n "${sparkle_framework}" ]]; then
     local resolved_explicit_fw
@@ -1698,7 +2030,11 @@ main() {
       "${version}" \
       "${build_number}" \
       "${resolved_app_group}"
+    embed_provision_profile \
+      "${widget_profile}" \
+      "${output_app}/Contents/PlugIns/PurePTWidgetExtension.appex/Contents"
   fi
+  embed_provision_profile "${host_profile}" "${output_app}/Contents"
 
   embed_sparkle_framework \
     "${app_exec}" \
@@ -1730,7 +2066,7 @@ main() {
 
   echo "✅ Successfully created: ${output_app}"
   echo "   Launch with: open \"${output_app}\""
-}
+)
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   main "$@"
