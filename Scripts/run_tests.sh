@@ -2,7 +2,8 @@
 #
 # Runs the PurePT Swift Testing unit and transmission-daemon integration suites.
 # Tries `swift test` first and falls back to direct `swiftc` + Swift Testing
-# when the host Command Line Tools have a PackageDescription manifest mismatch.
+# when Command Line Tools hit a PackageDescription manifest mismatch or lack
+# the Swift Testing module in SwiftPM while CLT's Testing.framework is present.
 
 set -euo pipefail
 
@@ -534,15 +535,66 @@ verify_widget_extension_entrypoint() {
     "${entry_swift}"
 }
 
+is_clt_developer_dir() {
+  local clt_dev="${1:-${CLT_DEV}}"
+  local dev_dir=""
+  dev_dir="$(xcode-select -p 2>/dev/null || true)"
+  dev_dir="${dev_dir%/}"
+  [[ -n "${dev_dir}" && "${dev_dir}" == "${clt_dev%/}" ]]
+}
+
+has_clt_swift_testing() {
+  local dev_fw="${1:-${DEV_FW}}"
+  local dev_lib="${2:-${DEV_LIB}}"
+  local plugin="${3:-${PLUGIN}}"
+  [[ -d "${dev_fw}/Testing.framework" \
+    && -e "${dev_fw}/Testing.framework/Testing" \
+    && -d "${dev_lib}" \
+    && -d "${plugin}" ]]
+}
+
+has_swift_test_execution_marker() {
+  local log_file="$1"
+  local test_run_re="Test run with|Executed [0-9]+ tests?"
+  test_run_re="${test_run_re}|✘ Test |Expectation failed:"
+  grep -qE "${test_run_re}" "${log_file}"
+}
+
+is_clt_missing_swift_testing_failure() {
+  local log_file="$1"
+  local clt_dev="${2:-${CLT_DEV}}"
+  local dev_fw="${3:-${DEV_FW}}"
+  local dev_lib="${4:-${DEV_LIB}}"
+  local plugin="${5:-${PLUGIN}}"
+  if has_swift_test_execution_marker "${log_file}"; then
+    return 1
+  fi
+  local missing_re="(^|:[[:space:]]+)error:[[:space:]]+"
+  missing_re="${missing_re}no such module 'Testing'([[:space:]]|$)"
+  grep -qE "${missing_re}" "${log_file}" \
+    && is_clt_developer_dir "${clt_dev}" \
+    && has_clt_swift_testing "${dev_fw}" "${dev_lib}" "${plugin}"
+}
+
 is_swiftpm_toolchain_failure() {
   local log_file="$1"
-  if grep -qE "Test run with|Executed [0-9]+ tests?" "${log_file}"; then
+  local phase="${2:-test}"
+  local clt_dev="${3:-${CLT_DEV}}"
+  local dev_fw="${4:-${DEV_FW}}"
+  local dev_lib="${5:-${DEV_LIB}}"
+  local plugin="${6:-${PLUGIN}}"
+  if has_swift_test_execution_marker "${log_file}"; then
     return 1
   fi
   local pattern="PackageDescription|SwiftUIMacros|Invalid manifest"
   pattern="${pattern}|manifest parse|unable to load standard library"
   if grep -qE "${pattern}" "${log_file}"; then
     return 0
+  fi
+  if [[ "${phase}" == "test" ]]; then
+    is_clt_missing_swift_testing_failure \
+      "${log_file}" "${clt_dev}" "${dev_fw}" "${dev_lib}" "${plugin}"
+    return $?
   fi
   return 1
 }
@@ -639,7 +691,7 @@ main() {
         "PUREPT_CLI_BIN=${spm_cli_bin_dir}/purept-cli"
         "PUREPT_REQUIRE_CLI_E2E=1"
       )
-    elif ! is_swiftpm_toolchain_failure "${log_file}"; then
+    elif ! is_swiftpm_toolchain_failure "${log_file}" "build"; then
       err "SwiftPM purept-cli build failed (see ${log_file})."
       return 1
     else
@@ -665,12 +717,17 @@ main() {
     return 0
   fi
 
-  if ! is_swiftpm_toolchain_failure "${log_file}"; then
+  if ! is_swiftpm_toolchain_failure "${log_file}" "test"; then
     err "SwiftPM test run failed (see ${log_file})."
     return 1
   fi
 
-  err "SwiftPM manifest test failed; falling back to direct swiftc..."
+  if is_clt_missing_swift_testing_failure "${log_file}"; then
+    err "SwiftPM cannot find 'Testing' on Command Line Tools;" \
+      "falling back to direct swiftc..."
+  else
+    err "SwiftPM manifest test failed; falling back to direct swiftc..."
+  fi
   run_fallback_tests "${mode}"
 }
 

@@ -1767,6 +1767,163 @@ EOF
   [[ -x "${installed}" ]]
 }
 
+test_run_tests_toolchain_classifier() {
+  echo "==> Testing run_tests.sh SwiftPM toolchain failure classifier..."
+  local fixture_dir="${TEST_TMP_DIR}/toolchain-classifier"
+  local fake_clt="${fixture_dir}/clt"
+  local fake_fw="${fake_clt}/Library/Developer/Frameworks"
+  local fake_lib="${fake_clt}/Library/Developer/usr/lib"
+  local fake_plugin="${fake_clt}/usr/lib/swift/host/plugins/testing"
+  local empty_dir="${fixture_dir}/empty"
+  local stub_clt="${fixture_dir}/bin-clt"
+  local stub_xcode="${fixture_dir}/bin-xcode"
+  local stub_fail="${fixture_dir}/bin-fail"
+  mkdir -p \
+    "${fake_fw}/Testing.framework" \
+    "${fake_lib}" \
+    "${fake_plugin}" \
+    "${empty_dir}" \
+    "${stub_clt}" \
+    "${stub_xcode}" \
+    "${stub_fail}"
+  : >"${fake_fw}/Testing.framework/Testing"
+
+  cat <<EOF >"${stub_clt}/xcode-select"
+#!/usr/bin/env bash
+printf '%s/\n' "${fake_clt}"
+EOF
+  cat <<'EOF' >"${stub_xcode}/xcode-select"
+#!/usr/bin/env bash
+printf '/Applications/Xcode.app/Contents/Developer\n'
+EOF
+  cat <<'EOF' >"${stub_fail}/xcode-select"
+#!/usr/bin/env bash
+exit 1
+EOF
+  chmod 755 \
+    "${stub_clt}/xcode-select" \
+    "${stub_xcode}/xcode-select" \
+    "${stub_fail}/xcode-select"
+
+  local missing_testing_log="${fixture_dir}/missing-testing.log"
+  cat <<'EOF' >"${missing_testing_log}"
+Fetching https://github.com/sparkle-project/Sparkle
+CoreDomainEnginesTests.swift:3:8: error: no such module 'Testing'
+import Testing
+       ^
+EOF
+
+  local manifest_log="${fixture_dir}/manifest.log"
+  cat <<'EOF' >"${manifest_log}"
+error: link command failed with exit code 1
+Undefined symbols: PackageDescription.Package.__allocating_init
+EOF
+
+  local valid_run_log="${fixture_dir}/valid-run.log"
+  cat <<'EOF' >"${valid_run_log}"
+Test run with 42 tests in 8 suites passed after 0.451 seconds.
+EOF
+
+  local compile_error_log="${fixture_dir}/compile-error.log"
+  cat <<'EOF' >"${compile_error_log}"
+Sources/PurePTCore/Foo.swift:12:5: error: cannot find 'bar' in scope
+Tests/PurePTCoreTests/Bar.swift:3:8: error: no such module 'OtherModule'
+EOF
+
+  local assertion_log="${fixture_dir}/assertion.log"
+  cat <<'EOF' >"${assertion_log}"
+✘ Test "handles diagnostic" recorded an issue:
+Expectation failed: error: no such module 'Testing'
+Test run with 12 tests in 2 suites failed after 0.120 seconds with 1 issue.
+EOF
+
+  local assertion_quoted_log="${fixture_dir}/assertion-quoted.log"
+  cat <<'EOF' >"${assertion_quoted_log}"
+Assertion failed: expected "error: no such module 'Testing'"
+EOF
+
+  local valid_quoted_log="${fixture_dir}/valid-quoted.log"
+  cat <<'EOF' >"${valid_quoted_log}"
+Test run with 5 tests passed after 0.100 seconds.
+error: no such module 'Testing'
+PackageDescription
+EOF
+
+  local missing_fw="${fixture_dir}/missing-fw"
+  mkdir -p "${missing_fw}/Testing.framework"
+
+  local call_cmd='source "$1"; is_swiftpm_toolchain_failure'
+  call_cmd+=' "$2" "$3" "$4" "$5" "$6" "$7"'
+
+  PATH="${stub_clt}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${missing_testing_log}" "test" \
+    "${fake_clt}" "${fake_fw}" "${fake_lib}" "${fake_plugin}"
+
+  assert_fails "missing Testing in build phase does not fallback" \
+    env PATH="${stub_clt}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${missing_testing_log}" "build" \
+    "${fake_clt}" "${fake_fw}" "${fake_lib}" "${fake_plugin}"
+
+  assert_fails "missing Testing with Xcode active does not fallback" \
+    env PATH="${stub_xcode}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${missing_testing_log}" "test" \
+    "${fake_clt}" "${fake_fw}" "${fake_lib}" "${fake_plugin}"
+
+  assert_fails "missing Testing with failing xcode-select does not fallback" \
+    env PATH="${stub_fail}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${missing_testing_log}" "test" \
+    "${fake_clt}" "${fake_fw}" "${fake_lib}" "${fake_plugin}"
+
+  assert_fails "missing Testing.framework dir does not fallback" \
+    env PATH="${stub_clt}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${missing_testing_log}" "test" \
+    "${fake_clt}" "${empty_dir}" "${fake_lib}" "${fake_plugin}"
+
+  assert_fails "missing Testing binary inside framework does not fallback" \
+    env PATH="${stub_clt}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${missing_testing_log}" "test" \
+    "${fake_clt}" "${missing_fw}" "${fake_lib}" "${fake_plugin}"
+
+  assert_fails "missing CLT dev_lib dir does not fallback" \
+    env PATH="${stub_clt}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${missing_testing_log}" "test" \
+    "${fake_clt}" "${fake_fw}" "${fixture_dir}/nope" "${fake_plugin}"
+
+  assert_fails "missing CLT testing plugin dir does not fallback" \
+    env PATH="${stub_clt}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${missing_testing_log}" "test" \
+    "${fake_clt}" "${fake_fw}" "${fake_lib}" "${fixture_dir}/nope"
+
+  PATH="${stub_xcode}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${manifest_log}" "build" \
+    "${fake_clt}" "${fake_fw}" "${fake_lib}" "${fake_plugin}"
+
+  assert_fails "valid SwiftPM run does not fallback" \
+    env PATH="${stub_clt}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${valid_run_log}" "test" \
+    "${fake_clt}" "${fake_fw}" "${fake_lib}" "${fake_plugin}"
+
+  assert_fails "valid SwiftPM run quoting errors does not fallback" \
+    env PATH="${stub_clt}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${valid_quoted_log}" "test" \
+    "${fake_clt}" "${fake_fw}" "${fake_lib}" "${fake_plugin}"
+
+  assert_fails "source compile error does not fallback" \
+    env PATH="${stub_clt}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${compile_error_log}" "test" \
+    "${fake_clt}" "${fake_fw}" "${fake_lib}" "${fake_plugin}"
+
+  assert_fails "assertion failure does not fallback" \
+    env PATH="${stub_clt}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${assertion_log}" "test" \
+    "${fake_clt}" "${fake_fw}" "${fake_lib}" "${fake_plugin}"
+
+  assert_fails "quoted missing module diagnostic does not fallback" \
+    env PATH="${stub_clt}:${PATH}" bash -c "${call_cmd}" _ \
+    "${RUN_TESTS_SCRIPT}" "${assertion_quoted_log}" "test" \
+    "${fake_clt}" "${fake_fw}" "${fake_lib}" "${fake_plugin}"
+}
+
 main() {
   trap cleanup EXIT
   TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/purept-pkg-test.XXXXXX")"
@@ -1779,6 +1936,7 @@ main() {
 
   test_bundle_output_validation
   test_resolve_compatible_sdk_with_failing_xcrun
+  test_run_tests_toolchain_classifier
   test_inside_out_signing_order
   test_bundle_appintents_and_trailing_slash
   test_notarize_app_safeguards
