@@ -260,7 +260,7 @@ open ./PurePT.app
 <summary><b>v2.1 生态：MCP 服务（<code>purept-mcp</code>）、CLI（<code>purept</code>）、WidgetKit 与 Raycast</b></summary>
 <br />
 
-`PurePT.app` 在 `Contents/Helpers/` 内置两个基于 `PurePTAutomationService` 的隐私安全自动化工具，统一执行 Passkey / Cookie 脱敏、默认关闭发现协议的 PT 安全模式与 H&amp;R 暂停防护：
+`PurePT.app` 在 `Contents/Helpers/` 内置两个基于 `PurePTAutomationService` 的隐私安全自动化工具，统一执行 Passkey / Cookie 脱敏、默认关闭发现协议的 PT 安全模式与 H&amp;R 暂停防护（`bundle_app.sh` 会在 SwiftPM 与直接 `swiftc` 构建中通过 `__TEXT,__info_plist` 写入 `--version`；未经过打包、不含内嵌元数据的独立 `swift build` 二进制回退到 `PurePTBuildInfo.defaultVersion`，当前为 `2.1.0`）：
 
 - **`purept-mcp`（面向 Claude Desktop、Cursor、Codex 的本地 stdio MCP 服务）：**
   提供 7 个隐私安全工具（`purept_list_servers`、`purept_list_torrents`、`purept_diagnose_errors`、`purept_find_reclaimable_seeds`、`purept_reannounce`、`purept_toggle_turtle_mode`、`purept_pause_torrents`）：
@@ -295,8 +295,8 @@ open ./PurePT.app
 推送 `v*` 标签自动触发 `.github/workflows/release.yml`（`macos-15`），完成检查、测试、打包、可选签名公证，并发布 `.dmg`、`.zip`、`purept-companion-chrome-mv3.zip` 与 `SHA256SUMS.txt` 至 GitHub Releases：
 
 ```bash
-git tag v2.0.0
-git push origin v2.0.0
+git tag v2.1.0
+git push origin v2.1.0
 ```
 
 可选仓库 Secrets（未配置时自动平滑降级为 ad-hoc 签名 / GitHub Releases 更新提示）：
@@ -308,9 +308,9 @@ git push origin v2.0.0
 
 本机 Apple Silicon（`arm64`）打包与手动同步 Tap：
 ```bash
-./Scripts/bundle_app.sh --version 2.0.0 --build 1 --arch arm64 --output dist/PurePT.app
-./Scripts/package_release.sh --app dist/PurePT.app --version 2.0.0 --output-dir dist --notarize
-HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 2.0.0 --checksums dist/SHA256SUMS.txt
+./Scripts/bundle_app.sh --version 2.1.0 --build 1 --arch arm64 --output dist/PurePT.app
+./Scripts/package_release.sh --app dist/PurePT.app --version 2.1.0 --output-dir dist --notarize
+HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 2.1.0 --checksums dist/SHA256SUMS.txt
 ```
 
 </details>
