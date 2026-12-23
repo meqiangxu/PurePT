@@ -68,7 +68,7 @@ usage() {
 Usage: $0 [options] [output_app_path]
 
 Options:
-  --version <semver>             Bundle short version (default: 2.0.0)
+  --version <semver>             Bundle short version (default: 2.1.0)
   --build <num>                  Bundle build number (default: 1)
   --arch <arch>                  arm64 | x86_64 | universal (default: arm64)
   --sign-identity <id>           Developer ID identity (default: ad-hoc)
@@ -197,9 +197,11 @@ resolve_sparkle_framework() {
 
 validate_version() {
   local version="$1"
-  local pattern='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+  local num='(0|[1-9][0-9]*)'
+  local pre="(${num}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+  local pattern="^${num}\\.${num}\\.${num}(-${pre}(\\.${pre})*)?\$"
   if [[ ! "${version}" =~ ${pattern} ]]; then
-    err "Invalid --version '${version}'. Expected SemVer (e.g. 1.0.0)."
+    err "Invalid --version '${version}'. Expected SemVer (e.g. 2.1.0)."
     return 1
   fi
 }
@@ -380,12 +382,50 @@ compile_swiftc_arch() {
     -o "${output_bin}"
 }
 
+write_helper_info_plist() {
+  local plist_path="$1"
+  local bundle_id="$2"
+  local bundle_name="$3"
+  local version="$4"
+  local build_number="$5"
+
+  local esc_id esc_name esc_version esc_build
+  esc_id="$(xml_escape "${bundle_id}")"
+  esc_name="$(xml_escape "${bundle_name}")"
+  esc_version="$(xml_escape "${version}")"
+  esc_build="$(xml_escape "${build_number}")"
+
+  mkdir -p "$(dirname "${plist_path}")"
+  cat <<PLIST >"${plist_path}"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>${esc_id}</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>${esc_name}</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${esc_version}</string>
+  <key>CFBundleVersion</key>
+  <string>${esc_build}</string>
+</dict>
+</plist>
+PLIST
+
+  plutil -lint "${plist_path}" >/dev/null
+}
+
 compile_swiftc_helper_arch() {
   local helper_module="$1"
   local source_dir="$2"
   local target_arch="$3"
   local sdk_path="$4"
   local output_bin="$5"
+  local helper_plist="$6"
 
   local core_dir="${BUILD_DIR}/purept-core-${target_arch}"
   local core_lib="${core_dir}/libPurePTCore.a"
@@ -408,10 +448,55 @@ compile_swiftc_helper_arch() {
     -parse-as-library \
     -I "${core_dir}" \
     -Xlinker -dead_strip \
+    -Xlinker -sectcreate \
+    -Xlinker __TEXT \
+    -Xlinker __info_plist \
+    -Xlinker "${helper_plist}" \
     -module-name "${helper_module}" \
     "${helper_sources[@]}" \
     "${core_lib}" \
     -o "${output_bin}"
+}
+
+build_helper_with_spm() {
+  local spm_product="$1"
+  local arch="$2"
+  local spm_bin_dir="$3"
+  local helper_plist="$4"
+
+  local -a arch_flags=()
+  if [[ "${arch}" == "universal" ]]; then
+    arch_flags=(--arch arm64 --arch x86_64)
+  else
+    arch_flags=(--arch "${arch}")
+  fi
+
+  local spm_bin="${spm_bin_dir}/${spm_product}"
+  rm -f "${spm_bin}"
+  mkdir -p "${BUILD_DIR}"
+
+  if ! (
+    cd "${PROJECT_DIR}" && \
+    swift build -c release "${arch_flags[@]}" \
+      --product "${spm_product}" \
+      -Xlinker -dead_strip \
+      -Xlinker -sectcreate \
+      -Xlinker __TEXT \
+      -Xlinker __info_plist \
+      -Xlinker "${helper_plist}" \
+      >>"${BUILD_DIR}/swift-build.log" 2>&1
+  ); then
+    err "SwiftPM build failed for ${spm_product}." \
+      "(See ${BUILD_DIR}/swift-build.log for diagnostics.)"
+    return 1
+  fi
+
+  if [[ ! -x "${spm_bin}" ]]; then
+    err "SwiftPM helper binary missing or not executable: ${spm_bin}"
+    return 1
+  fi
+
+  printf '%s\n' "${spm_bin}"
 }
 
 resolve_or_build_helper_binary() {
@@ -421,31 +506,46 @@ resolve_or_build_helper_binary() {
   local source_dir="$4"
   local arch="$5"
   local main_binary_path="$6"
+  local version="$7"
+  local build_number="$8"
+  local bundle_id="$9"
 
-  local adjacent_bin
-  adjacent_bin="$(dirname "${main_binary_path}")/${spm_product}"
-  if [[ -x "${adjacent_bin}" ]]; then
-    printf '%s\n' "${adjacent_bin}"
-    return 0
+  local helpers_build_dir="${BUILD_DIR}/helpers"
+  mkdir -p "${helpers_build_dir}"
+  rm -f "${helpers_build_dir}/${dest_name}-"*-Info.plist
+  local helper_plist
+  helper_plist="${helpers_build_dir}/${dest_name}-${version}"
+  helper_plist+="-${build_number}-Info.plist"
+  write_helper_info_plist \
+    "${helper_plist}" "${bundle_id}" "${dest_name}" \
+    "${version}" "${build_number}"
+
+  if [[ "${main_binary_path}" != "${BUILD_DIR}/${APP_NAME}" ]]; then
+    local spm_bin_dir
+    spm_bin_dir="$(dirname "${main_binary_path}")"
+    build_helper_with_spm \
+      "${spm_product}" "${arch}" "${spm_bin_dir}" "${helper_plist}"
+    return $?
   fi
 
   ensure_compatible_sdk
   local sdk_path="${RESOLVED_SDK_PATH}"
-  local helpers_build_dir="${BUILD_DIR}/helpers"
-  mkdir -p "${helpers_build_dir}"
   local output_bin="${helpers_build_dir}/${dest_name}"
 
   if [[ "${arch}" == "universal" ]]; then
     local arm64_bin="${helpers_build_dir}/${dest_name}-arm64"
     local x86_bin="${helpers_build_dir}/${dest_name}-x86_64"
     compile_swiftc_helper_arch \
-      "${helper_module}" "${source_dir}" "arm64" "${sdk_path}" "${arm64_bin}"
+      "${helper_module}" "${source_dir}" "arm64" "${sdk_path}" \
+      "${arm64_bin}" "${helper_plist}" >&2
     compile_swiftc_helper_arch \
-      "${helper_module}" "${source_dir}" "x86_64" "${sdk_path}" "${x86_bin}"
+      "${helper_module}" "${source_dir}" "x86_64" "${sdk_path}" \
+      "${x86_bin}" "${helper_plist}" >&2
     lipo -create "${arm64_bin}" "${x86_bin}" -output "${output_bin}"
   else
     compile_swiftc_helper_arch \
-      "${helper_module}" "${source_dir}" "${arch}" "${sdk_path}" "${output_bin}"
+      "${helper_module}" "${source_dir}" "${arch}" "${sdk_path}" \
+      "${output_bin}" "${helper_plist}" >&2
   fi
 
   printf '%s\n' "${output_bin}"
@@ -455,24 +555,29 @@ bundle_helper_binaries() {
   local helpers_dir="$1"
   local arch="$2"
   local main_binary_path="$3"
+  local version="$4"
+  local build_number="$5"
 
   mkdir -p "${helpers_dir}"
 
-  local entry dest_name spm_product helper_module source_rel
+  local entry dest_name spm_product helper_module source_rel bundle_id
   local rest built_helper dest_helper
   for entry in \
-    "purept:purept-cli:PurePTCLI:Sources/PurePTCLI" \
-    "purept-mcp:purept-mcp:PurePTMCP:Sources/PurePTMCP"; do
+    "purept:purept-cli:PurePTCLI:Sources/PurePTCLI:com.purept.app.cli" \
+    "purept-mcp:purept-mcp:PurePTMCP:Sources/PurePTMCP:com.purept.app.mcp"; do
     dest_name="${entry%%:*}"
     rest="${entry#*:}"
     spm_product="${rest%%:*}"
     rest="${rest#*:}"
     helper_module="${rest%%:*}"
-    source_rel="${rest#*:}"
+    rest="${rest#*:}"
+    source_rel="${rest%%:*}"
+    bundle_id="${rest#*:}"
     built_helper="$(
       resolve_or_build_helper_binary \
         "${dest_name}" "${spm_product}" "${helper_module}" \
-        "${PROJECT_DIR}/${source_rel}" "${arch}" "${main_binary_path}"
+        "${PROJECT_DIR}/${source_rel}" "${arch}" "${main_binary_path}" \
+        "${version}" "${build_number}" "${bundle_id}"
     )"
     dest_helper="${helpers_dir}/${dest_name}"
     cp "${built_helper}" "${dest_helper}"
@@ -628,6 +733,7 @@ build_release_binary() {
   if (
     cd "${PROJECT_DIR}" && \
     swift build -c release "${arch_flags[@]}" \
+      --product "${APP_NAME}" \
       -Xlinker -dead_strip \
       >&2 2>"${BUILD_DIR}/swift-build.log"
   ); then
@@ -1466,7 +1572,7 @@ sign_app_bundle() {
 }
 
 main() {
-  local version="${PUREPT_VERSION:-2.0.0}"
+  local version="${PUREPT_VERSION:-2.1.0}"
   local build_number="${PUREPT_BUILD_NUMBER:-1}"
   local arch="${PUREPT_ARCH:-arm64}"
   local sign_identity="${DEVELOPER_ID_APPLICATION:-}"
@@ -1689,7 +1795,9 @@ main() {
   bundle_helper_binaries \
     "${output_app}/Contents/Helpers" \
     "${arch}" \
-    "${binary_path}"
+    "${binary_path}" \
+    "${version}" \
+    "${build_number}"
 
   if [[ "${embed_widget}" -eq 1 ]]; then
     bundle_widget_extension \

@@ -255,7 +255,7 @@ open ./PurePT.app
 <summary><b>v2.1 Ecosystem: MCP Server (<code>purept-mcp</code>), CLI (<code>purept</code>), WidgetKit &amp; Raycast</b></summary>
 <br />
 
-`PurePT.app` bundles two privacy-safe automation helpers inside `Contents/Helpers/`, backed by `PurePTAutomationService` with strict passkey/cookie redaction, fail-closed PT Safe Mode, and H&amp;R pause protection:
+`PurePT.app` bundles two privacy-safe automation helpers inside `Contents/Helpers/`, backed by `PurePTAutomationService` with strict passkey/cookie redaction, fail-closed PT Safe Mode, and H&amp;R pause protection (`bundle_app.sh` embeds `--version` into both helpers via `__TEXT,__info_plist` in both SwiftPM and direct builds; standalone `swift build` binaries without embedded bundle metadata fall back to `PurePTBuildInfo.defaultVersion`, currently `2.1.0`):
 
 - **`purept-mcp` (Local stdio MCP Server for Claude Desktop, Cursor &amp; Codex):**
   Exposes 7 privacy-safe tools (`purept_list_servers`, `purept_list_torrents`, `purept_diagnose_errors`, `purept_find_reclaimable_seeds`, `purept_reannounce`, `purept_toggle_turtle_mode`, `purept_pause_torrents`):
@@ -290,8 +290,8 @@ open ./PurePT.app
 Tagged releases (`v*`) run `.github/workflows/release.yml` on `macos-15` to lint, test, bundle, optionally sign/notarize, and publish `.dmg`, `.zip`, `purept-companion-chrome-mv3.zip`, and `SHA256SUMS.txt` to GitHub Releases:
 
 ```bash
-git tag v2.0.0
-git push origin v2.0.0
+git tag v2.1.0
+git push origin v2.1.0
 ```
 
 Optional repository secrets (omitting them falls back cleanly to ad-hoc signing / GitHub Releases update prompts):
@@ -302,9 +302,9 @@ Optional repository secrets (omitting them falls back cleanly to ad-hoc signing 
 
 Local Apple Silicon (`arm64`) release packaging & manual tap sync:
 ```bash
-./Scripts/bundle_app.sh --version 2.0.0 --build 1 --arch arm64 --output dist/PurePT.app
-./Scripts/package_release.sh --app dist/PurePT.app --version 2.0.0 --output-dir dist --notarize
-HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 2.0.0 --checksums dist/SHA256SUMS.txt
+./Scripts/bundle_app.sh --version 2.1.0 --build 1 --arch arm64 --output dist/PurePT.app
+./Scripts/package_release.sh --app dist/PurePT.app --version 2.1.0 --output-dir dist --notarize
+HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 2.1.0 --checksums dist/SHA256SUMS.txt
 ```
 
 </details>

@@ -126,6 +126,18 @@ validate_bundle_structure() {
 
 validate_helper_binaries() {
   local app_path="$1"
+  local info_plist="${app_path}/Contents/Info.plist"
+  if [[ ! -f "${info_plist}" ]]; then
+    err "Missing Info.plist: ${info_plist}"
+    return 1
+  fi
+  local expected_version=""
+  if ! expected_version="$(plist_print "${info_plist}" \
+    ":CFBundleShortVersionString")" || [[ -z "${expected_version}" ]]; then
+    err "Info.plist missing or empty :CFBundleShortVersionString."
+    return 1
+  fi
+
   local helpers_dir="${app_path}/Contents/Helpers"
   local helper_name
   for helper_name in purept purept-mcp; do
@@ -144,6 +156,47 @@ validate_helper_binaries() {
     if ! ver_out="$("${helper_bin}" --version 2>&1)"; then
       err "Helper ${helper_name} --version failed: ${ver_out}"
       return 1
+    fi
+    local expected_ver_out="${helper_name} ${expected_version}"
+    if [[ "${ver_out}" != "${expected_ver_out}" ]]; then
+      err "Helper ${helper_name} --version mismatch:" \
+        "got '${ver_out}', expected '${expected_ver_out}'."
+      return 1
+    fi
+    if [[ "${helper_name}" == "purept-mcp" ]]; then
+      local init_req
+      init_req='{"jsonrpc":"2.0","id":1,"method":"initialize",'
+      init_req+='"params":{"protocolVersion":"2025-03-26"}}'
+      local init_out=""
+      if ! init_out="$(printf '%s\n' "${init_req}" | "${helper_bin}")"; then
+        err "Helper purept-mcp initialize request failed."
+        return 1
+      fi
+      if ! printf '%s\n' "${init_out}" | python3 -c '
+import json
+import sys
+
+expected_name = sys.argv[1]
+expected_ver = sys.argv[2]
+raw = sys.stdin.read()
+lines = [line for line in raw.splitlines() if line.strip()]
+if len(lines) != 1:
+  raise SystemExit(f"expected 1 JSON line, got {len(lines)}")
+msg = json.loads(lines[0])
+rpc_err = msg.get("error")
+if rpc_err is not None:
+  raise SystemExit(f"unexpected JSON-RPC error: {rpc_err}")
+info = msg.get("result", {}).get("serverInfo", {})
+name = info.get("name")
+ver = info.get("version")
+if name != expected_name:
+  raise SystemExit(f"name mismatch: got {name!r}, expected {expected_name!r}")
+if ver != expected_ver:
+  raise SystemExit(f"version mismatch: got {ver!r}, expected {expected_ver!r}")
+' "purept-mcp" "${expected_version}"; then
+        err "Helper purept-mcp initialize serverInfo mismatch."
+        return 1
+      fi
     fi
   done
 }
@@ -504,8 +557,8 @@ main() {
   fi
 
   validate_bundle_structure "${app_path}"
-  validate_helper_binaries "${app_path}"
   validate_info_plist "${app_path}/Contents/Info.plist"
+  validate_helper_binaries "${app_path}"
   validate_sparkle_framework "${app_path}" "${require_sparkle}"
   validate_resources "${app_path}/Contents/Resources" "${require_appintents}"
 
