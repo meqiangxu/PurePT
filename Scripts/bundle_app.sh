@@ -1715,7 +1715,7 @@ sign_app_bundle() {
   codesign --verify --deep --strict --verbose=2 "${app_path}"
 }
 
-main() {
+main() (
   local version="${PUREPT_VERSION:-2.0.0}"
   local build_number="${PUREPT_BUILD_NUMBER:-1}"
   local arch="${PUREPT_ARCH:-arm64}"
@@ -1959,6 +1959,22 @@ main() {
       "${resolved_app_group}"
   fi
 
+  # A rebuild may reuse profiles embedded in the app about to be replaced.
+  # Validate and embed the same bytes, even if the originals change.
+  if [[ -n "${host_profile}" ]]; then
+    local profile_dir
+    mkdir -p "${BUILD_DIR}"
+    profile_dir="$(mktemp -d "${BUILD_DIR}/profiles.XXXXXX")"
+    trap 'rm -rf "${profile_dir}"' EXIT
+    install -m 0600 "${host_profile}" "${profile_dir}/host.provisionprofile"
+    host_profile="${profile_dir}/host.provisionprofile"
+    if [[ -n "${widget_profile}" ]]; then
+      install -m 0600 "${widget_profile}" \
+        "${profile_dir}/widget.provisionprofile"
+      widget_profile="${profile_dir}/widget.provisionprofile"
+    fi
+  fi
+
   validate_provision_profile_pair \
     "${host_profile}" \
     "${widget_profile}" \
@@ -2050,7 +2066,7 @@ main() {
 
   echo "✅ Successfully created: ${output_app}"
   echo "   Launch with: open \"${output_app}\""
-}
+)
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   main "$@"

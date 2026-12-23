@@ -1288,31 +1288,44 @@ EOF
       "ABC123DEF4" "${widget_rendered}"
 
     local widget_app="${TEST_TMP_DIR}/PurePTWithWidget.app"
-    PATH="${prof_bin}:${PATH}" "${BUNDLE_SCRIPT}" \
-      --output "${widget_app}" \
-      --team-id "ABC123DEF4" \
-      --embed-widget-extension \
-      --host-provision-profile "${host_prof}" \
-      --widget-provision-profile "${widget_prof}"
     local main_host_prof="${widget_app}/Contents/embedded.provisionprofile"
     local main_widget_prof="${widget_app}/Contents/PlugIns/"
     main_widget_prof+="PurePTWidgetExtension.appex/Contents/"
     main_widget_prof+="embedded.provisionprofile"
-    if [[ ! -s "${main_host_prof}" || ! -s "${main_widget_prof}" ]]; then
-      err "FAIL: bundle_app main did not embed provisioning profiles"
-      return 1
-    fi
+    mkdir -p "$(dirname "${main_widget_prof}")"
+    cp "${host_prof}" "${main_host_prof}"
+    cp "${widget_prof}" "${main_widget_prof}"
+    PATH="${prof_bin}:${PATH}" "${BUNDLE_SCRIPT}" \
+      --output "${widget_app}" \
+      --team-id "ABC123DEF4" \
+      --embed-widget-extension \
+      --host-provision-profile "${main_host_prof}" \
+      --widget-provision-profile "${main_widget_prof}"
+    cmp "${host_prof}" "${main_host_prof}"
+    cmp "${widget_prof}" "${main_widget_prof}"
+
+    assert_widget_error() {
+      local expected="$1"
+      shift
+      local log="${TEST_TMP_DIR}/widget-error.log"
+      if PATH="${prof_bin}:${PATH}" "$@" >"${log}" 2>&1; then
+        err "FAIL: expected widget validation error: ${expected}"
+        return 1
+      fi
+      assert_contains "${log}" "${expected}" "widget validation"
+    }
+
     PATH="${prof_bin}:${PATH}" "${SMOKE_SCRIPT}" --skip-launch \
       --require-widget-extension "${widget_app}"
-    assert_fails "smoke_test rejects conflicting widget flags" \
+    assert_widget_error "Cannot combine" \
       "${SMOKE_SCRIPT}" --skip-launch \
       --require-widget-extension --forbid-widget-extension "${widget_app}"
-    assert_fails "smoke_test rejects provisioning + forbid flags" \
+    assert_widget_error "Cannot combine" \
       "${SMOKE_SCRIPT}" --skip-launch \
       --require-widget-provisioning --forbid-widget-extension "${widget_app}"
-    assert_fails "smoke_test --forbid-widget-extension rejects widget app" \
+    assert_widget_error "must not be present" \
       "${SMOKE_SCRIPT}" --skip-launch --forbid-widget-extension "${widget_app}"
-    assert_fails "smoke_test --require-widget-provisioning rejects ad-hoc" \
+    assert_widget_error "requires non-ad-hoc signing" \
       "${SMOKE_SCRIPT}" --skip-launch \
       --require-widget-provisioning "${widget_app}"
 
@@ -1364,9 +1377,8 @@ EOF
     broken_strings+="PurePTWidgetExtension.appex/Contents/Resources/"
     broken_strings+="es.lproj/Localizable.strings"
     rm -f "${broken_strings}"
-    assert_fails "smoke_test rejects widget missing es.lproj strings" \
-      env PATH="${PATH}" bash -c \
-      'source "$1"; validate_widget_extension "$2" 1 0 0' \
+    assert_widget_error "Missing or empty widget localization file" \
+      bash -c 'source "$1"; validate_widget_extension "$2" 1 0 0' \
       _ "${SMOKE_SCRIPT}" "${broken_l10n}"
 
     local broken_grp_plist="${TEST_TMP_DIR}/WidgetBadGroupPlist.app"
@@ -1376,14 +1388,15 @@ EOF
     /usr/libexec/PlistBuddy \
       -c "Set :PurePTAppGroupIdentifier OTHER.group.com.purept.shared" \
       "${b_appex}/Contents/Info.plist"
-    assert_fails "smoke_test rejects mismatched PurePTAppGroupIdentifier" \
+    assert_widget_error "PurePTAppGroupIdentifier mismatch" \
       bash -c 'source "$1"; validate_widget_extension "$2" 1 0 0' \
       _ "${SMOKE_SCRIPT}" "${broken_grp_plist}"
 
     /usr/libexec/PlistBuddy \
       -c 'Set :PurePTAppGroupIdentifier $(TeamIdentifierPrefix)group.x' \
       "${b_appex}/Contents/Info.plist"
-    assert_fails "smoke_test rejects unresolved widget App Group plist" \
+    assert_widget_error \
+      "Widget Info.plist missing valid PurePTAppGroupIdentifier" \
       bash -c 'source "$1"; validate_widget_extension "$2" 1 0 0' \
       _ "${SMOKE_SCRIPT}" "${broken_grp_plist}"
 
@@ -1394,7 +1407,7 @@ EOF
     codesign --force --entitlements "${host_rendered}" --sign - "${u_appex}"
     codesign --force --entitlements "${host_rendered}" --sign - \
       "${unsandboxed_app}"
-    assert_fails "smoke_test rejects widget without app-sandbox" \
+    assert_widget_error "com.apple.security.app-sandbox = true" \
       "${SMOKE_SCRIPT}" --skip-launch \
       --require-widget-extension "${unsandboxed_app}"
 
@@ -1409,7 +1422,7 @@ EOF
     codesign --force --entitlements "${mismatch_ent}" --sign - "${m_appex}"
     codesign --force --entitlements "${host_rendered}" --sign - \
       "${mismatch_app}"
-    assert_fails "smoke_test rejects mismatched App Group entitlements" \
+    assert_widget_error "App Group entitlements mismatch" \
       "${SMOKE_SCRIPT}" --skip-launch \
       --require-widget-extension "${mismatch_app}"
 
@@ -1548,19 +1561,19 @@ EOF
         fi
         exit 1
       ' _ "${SMOKE_SCRIPT}" "${prov_app}"
-    assert_fails "validate_profile_matches fails in if-conditional" \
-      env PATH="${prof_bin}:${prov_cs_bin}:${PATH}" bash -c '
-        source "$1"
-        tmp_e="$(mktemp)"
-        trap "rm -f ${tmp_e}" EXIT
-        cp "$3" "${tmp_e}"
-        if validate_profile_matches_signed_target \
-          "$2" "com.purept.app.widget" "ABC123DEF4" "${tmp_e}" "widget" 1
-        then
-          exit 0
-        fi
-        exit 1
-      ' _ "${SMOKE_SCRIPT}" "${expired_prof}" "${widget_rendered}"
+    local expired_dir="${TEST_TMP_DIR}/expired"
+    mkdir -p "${expired_dir}"
+    cp "${widget_rendered}" "${expired_dir}/widget.entitlements"
+    assert_widget_error "Provisioning profile expired" bash -c '
+      source "$1"
+      if validate_profile_matches_signed_target \
+        "$2" "com.purept.app.widget" "ABC123DEF4" "$3" "widget" 1 "$4"
+      then
+        exit 0
+      fi
+      exit 1
+    ' _ "${SMOKE_SCRIPT}" "${expired_prof}" \
+      "${expired_dir}/widget.entitlements" "${p_appex}"
   fi
 }
 
