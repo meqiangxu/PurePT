@@ -120,19 +120,21 @@ private func makeIssue175Torrent(
   name: String,
   downloadDir: String = "/downloads",
   hashString: String,
+  status: TorrentStatus = .seed,
+  uploadRatio: Double = 2.0,
   files: [TorrentFile] = []
 ) -> Torrent {
   Torrent(
     id: id,
     transmissionID: transmissionID,
     name: name,
-    status: .seed,
+    status: status,
     percentDone: 1.0,
     totalSize: 1_000_000,
     leftUntilDone: 0,
     rateDownload: 0,
     rateUpload: 0,
-    uploadRatio: 2.0,
+    uploadRatio: uploadRatio,
     uploadedEver: 2_000_000,
     downloadedEver: 1_000_000,
     eta: -1,
@@ -149,6 +151,42 @@ private func makeIssue175Torrent(
 
 @Suite("Issue #175 Removal Safety Probe Report Tests")
 struct Issue175RemovalSafetyReportTests {
+  @Test("A cached report follows sibling activity and H&R without invalidating the probe")
+  @MainActor
+  func liveSiblingDisplay() throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue175-live")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let state = AppState(userDefaults: defaults, autoStartPolling: false)
+    state.hitAndRunPolicy = HitAndRunPolicy()
+    func torrent(_ number: Int, active: Bool = false) -> Torrent {
+      makeIssue175Torrent(
+        id: TorrentID("h\(number)"),
+        transmissionID: number,
+        name: "Collection",
+        hashString: "h\(number)",
+        status: active ? .seed : .stopped,
+        uploadRatio: active ? 1.1 : 0.9
+      )
+    }
+    let target = torrent(1)
+    let sibling = torrent(6)
+    state.torrents = [target, torrent(2), torrent(3), torrent(4), torrent(5), sibling]
+    let request = PendingRemovalRequest(torrentIDs: [target.id], defaultDeleteLocalData: true)
+    let key = state.removalSafetyKey(for: request)
+    let cached = state.crossSeedCollisions(for: [target])
+    try #require(cached.collisions.last?.id == sibling.id)
+    #expect(state.hitAndRunEvaluation(for: sibling).requiresRemovalWarning)
+
+    state.torrents[5] = torrent(6, active: true)
+    #expect(state.removalSafetyKey(for: request) == key)
+    let displayed = cached.refreshingSiblings(state.torrent(withID:))
+    let first = try #require(displayed.collisions.first)
+    #expect(first.id == sibling.id)
+    #expect(first.siblingTorrent.status == .seed)
+    #expect(!state.hitAndRunEvaluation(for: first.siblingTorrent).requiresRemovalWarning)
+    #expect(displayed == state.crossSeedCollisions(for: [target]))
+  }
+
   @Test("checkRemovalSafety attaches exact collision report using inspector-cached target files")
   @MainActor
   func probeComputesReportFromInspectorCacheWhenSiblingUnloaded() async throws {

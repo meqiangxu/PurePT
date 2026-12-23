@@ -46,6 +46,23 @@ public struct CrossSeedCollision: Identifiable, Equatable, Hashable, Sendable {
     self.affectedTargetIDs = affectedTargetIDs
     self.reasons = reasons
   }
+
+  fileprivate var isActiveSibling: Bool {
+    siblingTorrent.status.isSeedingGroup || siblingTorrent.isActive
+  }
+
+  fileprivate static func displayOrder(_ lhs: Self, _ rhs: Self) -> Bool {
+    if lhs.isActiveSibling != rhs.isActiveSibling {
+      return lhs.isActiveSibling
+    }
+    let nameOrder = lhs.siblingTorrent.name.localizedCaseInsensitiveCompare(
+      rhs.siblingTorrent.name
+    )
+    if nameOrder != .orderedSame {
+      return nameOrder == .orderedAscending
+    }
+    return lhs.id < rhs.id
+  }
 }
 
 /// Summary of cross-seed collisions detected across non-target torrents on the same server.
@@ -66,6 +83,28 @@ public struct CrossSeedCollisionReport: Equatable, Sendable {
   /// Count of colliding sibling torrents.
   public var affectedSiblingCount: Int {
     collisions.count
+  }
+
+  /// Refreshes display data for unchanged payloads without repeating path detection.
+  public func refreshingSiblings(_ lookup: (TorrentID) -> Torrent?) -> Self {
+    var needsSort = false
+    var updated = collisions.map { collision in
+      guard let sibling = lookup(collision.id) else { return collision }
+      let live = CrossSeedCollision(
+        id: collision.id,
+        siblingTorrent: sibling,
+        affectedTargetIDs: collision.affectedTargetIDs,
+        reasons: collision.reasons
+      )
+      if live.isActiveSibling != collision.isActiveSibling {
+        needsSort = true
+      }
+      return live
+    }
+    if needsSort {
+      updated.sort(by: CrossSeedCollision.displayOrder)
+    }
+    return Self(collisions: updated)
   }
 
   /// Empty collision report with no collisions.
@@ -389,20 +428,7 @@ public enum PayloadCollisionDetector: Sendable {
       )
     }
 
-    collisions.sort { lhs, rhs in
-      let lhsActive = lhs.siblingTorrent.status.isSeedingGroup || lhs.siblingTorrent.isActive
-      let rhsActive = rhs.siblingTorrent.status.isSeedingGroup || rhs.siblingTorrent.isActive
-      if lhsActive != rhsActive {
-        return lhsActive && !rhsActive
-      }
-      let nameOrder = lhs.siblingTorrent.name.localizedCaseInsensitiveCompare(
-        rhs.siblingTorrent.name
-      )
-      if nameOrder != .orderedSame {
-        return nameOrder == .orderedAscending
-      }
-      return lhs.id < rhs.id
-    }
+    collisions.sort(by: CrossSeedCollision.displayOrder)
 
     return CrossSeedCollisionReport(collisions: collisions)
   }
