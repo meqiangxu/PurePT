@@ -39,8 +39,10 @@ public enum PurePTBuildInfo: Sendable {
       return defaultVersion
     }
     let trimmed = rawVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+    // The update checker also accepts two-part versions. Bundles require a patch number.
+    let core = trimmed.prefix { $0 != "-" && $0 != "+" }
     guard
-      !trimmed.isEmpty,
+      core.split(separator: ".").count == 3,
       !trimmed.hasPrefix("v"),
       !trimmed.hasPrefix("V"),
       SemanticVersion(trimmed) != nil

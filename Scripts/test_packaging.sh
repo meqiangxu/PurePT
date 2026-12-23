@@ -1202,6 +1202,42 @@ EOF
   [[ -x "${installed}" ]]
 }
 
+test_helper_build_failures() {
+  echo "==> Checking that failed helper builds cannot reuse stale binaries..."
+  local fixture="${TEST_TMP_DIR}/helper-failures"
+  mkdir -p "${fixture}/Scripts"
+  cp "${BUNDLE_SCRIPT}" "${fixture}/Scripts/"
+  local failure
+  for failure in none plist arm64 x86_64 lipo; do
+    if bash -c '
+      source "$1/Scripts/bundle_app.sh"
+      failure="$2"
+      mkdir -p "$BUILD_DIR/helpers"
+      cp /usr/bin/true "$BUILD_DIR/helpers/purept"
+      ensure_compatible_sdk() { :; }
+      plutil() { [[ "$failure" != plist ]] && command plutil "$@"; }
+      compile_swiftc_helper_arch() {
+        [[ "$failure" != "$3" ]] || return 1
+        cp /usr/bin/true "$5"
+      }
+      lipo() { [[ "$failure" != lipo ]] && cp /usr/bin/true "$5"; }
+      arch=universal
+      if [[ "$failure" == arm64 ]]; then arch=arm64; fi
+      version="2.1.0-rc$(printf "%0250d" 1)"
+      result="$(resolve_or_build_helper_binary purept purept-cli PurePTCLI \
+        "$1" "$arch" "$BUILD_DIR/PurePT" "$version" 42 com.purept.app.cli)"
+    ' _ "${fixture}" "${failure}"; then
+      if [[ "${failure}" != none ]]; then
+        err "FAIL: helper build ignored failed ${failure}"
+        return 1
+      fi
+    elif [[ "${failure}" == none ]]; then
+      err "FAIL: helper build failed without a simulated error"
+      return 1
+    fi
+  done
+}
+
 test_version_alignment_and_prereleases() {
   echo "==> Testing helper version alignment, prereleases & SwiftPM path..."
   local ver
@@ -1369,15 +1405,17 @@ EOF
     local rest="${entry#*:}"
     prod="${rest%%:*}"
     id="${rest#*:}"
-    local expected_plist="${PROJECT_DIR}/.build/bundle/helpers"
-    expected_plist+="/${dest}-2.1.0-rc.1-42-Info.plist"
+    local plist_dir="${PROJECT_DIR}/.build/bundle/helpers"
+    local expected_plist
+    expected_plist="$(find "${plist_dir}" -name "${dest}-Info.plist.*")"
+    [[ -n "${expected_plist}" && -f "${expected_plist}" ]]
     grep -F -- "--product ${prod} " "${spm_log}" >"${prod_line}"
     assert_eq "1" "$(wc -l <"${prod_line}" | tr -d ' ')" \
       "single SwiftPM invocation for ${prod}"
     assert_contains "${prod_line}" "--arch arm64 --arch x86_64" \
       "SwiftPM passes universal arch flags for ${prod}"
     assert_contains "${prod_line}" "${sect_flags} -Xlinker ${expected_plist}" \
-      "SwiftPM embeds versioned __TEXT,__info_plist for ${prod}"
+      "SwiftPM embeds the generated __TEXT,__info_plist for ${prod}"
     plutil -lint "${expected_plist}" >/dev/null
     assert_eq "${id}" \
       "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
@@ -1401,6 +1439,7 @@ main() {
   test_bundle_output_validation
   test_resolve_compatible_sdk_with_failing_xcrun
   test_inside_out_signing_order
+  test_helper_build_failures
   test_bundle_appintents_and_trailing_slash
   test_version_alignment_and_prereleases
   test_notarize_app_safeguards

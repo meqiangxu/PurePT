@@ -395,8 +395,8 @@ write_helper_info_plist() {
   esc_version="$(xml_escape "${version}")"
   esc_build="$(xml_escape "${build_number}")"
 
-  mkdir -p "$(dirname "${plist_path}")"
-  cat <<PLIST >"${plist_path}"
+  mkdir -p "$(dirname "${plist_path}")" || return 1
+  cat <<PLIST >"${plist_path}" || return 1
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -431,7 +431,7 @@ compile_swiftc_helper_arch() {
   local core_lib="${core_dir}/libPurePTCore.a"
   local core_mod="${core_dir}/PurePTCore.swiftmodule"
   if [[ ! -f "${core_lib}" || ! -f "${core_mod}" ]]; then
-    compile_swiftc_core_arch "${target_arch}" "${sdk_path}"
+    compile_swiftc_core_arch "${target_arch}" "${sdk_path}" || return 1
   fi
 
   local -a helper_sources=()
@@ -472,8 +472,8 @@ build_helper_with_spm() {
   fi
 
   local spm_bin="${spm_bin_dir}/${spm_product}"
-  rm -f "${spm_bin}"
-  mkdir -p "${BUILD_DIR}"
+  rm -f "${spm_bin}" || return 1
+  mkdir -p "${BUILD_DIR}" || return 1
 
   if ! (
     cd "${PROJECT_DIR}" && \
@@ -511,14 +511,18 @@ resolve_or_build_helper_binary() {
   local bundle_id="$9"
 
   local helpers_build_dir="${BUILD_DIR}/helpers"
-  mkdir -p "${helpers_build_dir}"
-  rm -f "${helpers_build_dir}/${dest_name}-"*-Info.plist
+  # Command substitution can disable errexit. Propagate build failures before
+  # returning any path that may still contain a previous release.
+  mkdir -p "${helpers_build_dir}" || return 1
+  # A fresh linker input forces SwiftPM to relink even for universal builds.
+  # Keep the filename independent of potentially long prerelease identifiers.
+  local plist_prefix="${helpers_build_dir}/${dest_name}-Info.plist."
+  rm -f "${plist_prefix}"* || return 1
   local helper_plist
-  helper_plist="${helpers_build_dir}/${dest_name}-${version}"
-  helper_plist+="-${build_number}-Info.plist"
+  helper_plist="$(mktemp "${plist_prefix}XXXXXXXX")" || return 1
   write_helper_info_plist \
     "${helper_plist}" "${bundle_id}" "${dest_name}" \
-    "${version}" "${build_number}"
+    "${version}" "${build_number}" || return 1
 
   if [[ "${main_binary_path}" != "${BUILD_DIR}/${APP_NAME}" ]]; then
     local spm_bin_dir
@@ -528,24 +532,26 @@ resolve_or_build_helper_binary() {
     return $?
   fi
 
-  ensure_compatible_sdk
+  ensure_compatible_sdk || return 1
   local sdk_path="${RESOLVED_SDK_PATH}"
   local output_bin="${helpers_build_dir}/${dest_name}"
+  rm -f "${output_bin}" || return 1
 
   if [[ "${arch}" == "universal" ]]; then
     local arm64_bin="${helpers_build_dir}/${dest_name}-arm64"
     local x86_bin="${helpers_build_dir}/${dest_name}-x86_64"
+    rm -f "${arm64_bin}" "${x86_bin}" || return 1
     compile_swiftc_helper_arch \
       "${helper_module}" "${source_dir}" "arm64" "${sdk_path}" \
-      "${arm64_bin}" "${helper_plist}" >&2
+      "${arm64_bin}" "${helper_plist}" >&2 || return 1
     compile_swiftc_helper_arch \
       "${helper_module}" "${source_dir}" "x86_64" "${sdk_path}" \
-      "${x86_bin}" "${helper_plist}" >&2
-    lipo -create "${arm64_bin}" "${x86_bin}" -output "${output_bin}"
+      "${x86_bin}" "${helper_plist}" >&2 || return 1
+    lipo -create "${arm64_bin}" "${x86_bin}" -output "${output_bin}" || return 1
   else
     compile_swiftc_helper_arch \
       "${helper_module}" "${source_dir}" "${arch}" "${sdk_path}" \
-      "${output_bin}" "${helper_plist}" >&2
+      "${output_bin}" "${helper_plist}" >&2 || return 1
   fi
 
   printf '%s\n' "${output_bin}"
@@ -578,7 +584,7 @@ bundle_helper_binaries() {
         "${dest_name}" "${spm_product}" "${helper_module}" \
         "${PROJECT_DIR}/${source_rel}" "${arch}" "${main_binary_path}" \
         "${version}" "${build_number}" "${bundle_id}"
-    )"
+    )" || return 1
     dest_helper="${helpers_dir}/${dest_name}"
     cp "${built_helper}" "${dest_helper}"
     chmod 755 "${dest_helper}"
