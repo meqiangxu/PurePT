@@ -1241,20 +1241,31 @@ test_helper_build_failures() {
 test_version_alignment_and_prereleases() {
   echo "==> Testing helper version alignment, prereleases & SwiftPM path..."
   local ver
-  for ver in 2.1.0 2.1.0-rc.1 2.1.0-beta.0 0.0.0-dev; do
+  for ver in 2.1.0 2.1.0-rc.1 2.1.0-beta.0 0.0.0-dev \
+    9223372036854775807.1.0 1.0.0-9223372036854775808; do
     bash -c "source '${BUNDLE_SCRIPT}'; validate_version '${ver}'"
   done
-  for ver in 02.1.0 2.01.0 2.1.00 2.1.0- 2.1.0-alpha..1 2.1.0-rc.01 v2.1.0
+  for ver in 02.1.0 2.01.0 2.1.00 2.1.0- 2.1.0-alpha..1 2.1.0-rc.01 v2.1.0 \
+    9223372036854775808.1.0 1.9223372036854775808.0 1.0.10000000000000000000-rc
   do
     assert_fails "validate_version rejects ${ver}" \
       bash -c "source '${BUNDLE_SCRIPT}'; validate_version '${ver}'"
   done
 
   local pre_app="${TEST_TMP_DIR}/PurePT-prerelease.app"
+  local other_app="${TEST_TMP_DIR}/PurePT-concurrent.app"
+  "${BUNDLE_SCRIPT}" --version 2.2.0 --output "${other_app}" &
+  local other_pid=$! status=0
   "${BUNDLE_SCRIPT}" \
     --version "2.1.0-rc.1" \
     --build "42" \
-    --output "${pre_app}"
+    --output "${pre_app}" || status=$?
+  wait "${other_pid}" || status=$?
+  [[ "${status}" -eq 0 ]] || return "${status}"
+  "${SMOKE_SCRIPT}" --skip-launch "${other_app}"
+  assert_eq "purept 2.2.0" \
+    "$("${other_app}/Contents/Helpers/purept" --version)" \
+    "concurrent build keeps its own version"
 
   local pre_ver pre_build
   pre_ver="$(

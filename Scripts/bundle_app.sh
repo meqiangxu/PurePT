@@ -197,6 +197,7 @@ resolve_sparkle_framework() {
 
 validate_version() {
   local version="$1"
+  local LC_ALL=C
   local num='(0|[1-9][0-9]*)'
   local pre="(${num}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
   local pattern="^${num}\\.${num}\\.${num}(-${pre}(\\.${pre})*)?\$"
@@ -204,6 +205,18 @@ validate_version() {
     err "Invalid --version '${version}'. Expected SemVer (e.g. 2.1.0)."
     return 1
   fi
+
+  # SemanticVersion stores only the three core components as Swift Int.
+  # Compare decimal strings so shell arithmetic cannot wrap large inputs.
+  local major minor patch part
+  IFS=. read -r major minor patch <<<"${version%%-*}"
+  for part in "${major}" "${minor}" "${patch}"; do
+    if [[ ${#part} -gt 19 || \
+      ( ${#part} -eq 19 && "${part}" > 9223372036854775807 ) ]]; then
+      err "Invalid --version '${version}'. Component exceeds Swift Int.max."
+      return 1
+    fi
+  done
 }
 
 validate_build_number() {
@@ -1718,6 +1731,13 @@ main() {
   validate_arch "${arch}"
   validate_sparkle_feed_url "${sparkle_feed_url}"
   validate_sparkle_public_ed_key "${sparkle_public_ed_key}"
+
+  # SwiftPM releases its build lock before we copy the products. Serialize
+  # packaging in this checkout through the copy and signing steps. The shell
+  # keeps the descriptor open, so the lock is released even on failure.
+  mkdir -p "${BUILD_DIR}"
+  exec 9>>"${BUILD_DIR}/package.lock"
+  python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
 
   if [[ -z "${team_id}" && -n "${sign_identity}" ]]; then
     team_id="$(extract_team_id_from_identity "${sign_identity}")"
