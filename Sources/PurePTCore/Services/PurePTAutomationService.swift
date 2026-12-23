@@ -207,15 +207,8 @@ public actor ReannounceRateLimiter {
     let stateFileURL: URL
     let lockFileURL: URL
     let cooldownSeconds: TimeInterval
-    let maxBatchSize: Int
-    let reservationTimeoutSeconds: TimeInterval
     let currentPID: Int32
     let fallbackState: LimiterState
-
-    var effectiveReservationTimeoutSeconds: TimeInterval {
-      guard cooldownSeconds > 0 else { return 0 }
-      return min(cooldownSeconds, reservationTimeoutSeconds)
-    }
   }
 
   /// Minimum cooldown seconds required between re-announces of the same torrent.
@@ -319,8 +312,6 @@ public actor ReannounceRateLimiter {
     now: Date? = nil
   ) async -> (allowed: [TorrentID], skipped: [(id: TorrentID, retryAfterSeconds: Int)]) {
     let cooldown = cooldownSeconds
-    let resTimeout = reservationTimeoutSeconds
-    let pid = currentPID
     do {
       return try await withSynchronizedState(
         now: now,
@@ -338,9 +329,7 @@ public actor ReannounceRateLimiter {
           profileID: profileID,
           torrentIDs: torrentIDs,
           now: effectiveNow,
-          cooldownSeconds: cooldown,
-          effectiveReservationTimeout: cooldown > 0 ? min(cooldown, resTimeout) : 0,
-          currentPID: pid
+          cooldownSeconds: cooldown
         )
         return (
           (
@@ -408,9 +397,7 @@ public actor ReannounceRateLimiter {
         profileID: profileID,
         torrentIDs: torrentIDs,
         now: effectiveNow,
-        cooldownSeconds: cooldown,
-        effectiveReservationTimeout: effectiveTimeout,
-        currentPID: pid
+        cooldownSeconds: cooldown
       )
       let allowed = Array(partition.eligible.prefix(maxBatch))
       let truncatedCount = max(0, partition.eligible.count - maxBatch)
@@ -585,9 +572,7 @@ public actor ReannounceRateLimiter {
     profileID: UUID,
     torrentIDs: [TorrentID],
     now: Date,
-    cooldownSeconds: TimeInterval,
-    effectiveReservationTimeout: TimeInterval,
-    currentPID: Int32
+    cooldownSeconds: TimeInterval
   ) -> (eligible: [TorrentID], skipped: [SkippedReannounce]) {
     var seen = Set<TorrentID>()
     var eligible: [TorrentID] = []
@@ -607,17 +592,10 @@ public actor ReannounceRateLimiter {
         }
       }
 
-      if cooldownSeconds > 0, let reservation = state.reservations[key],
-        isReservationActive(
-          reservation,
-          now: now,
-          cooldownSeconds: cooldownSeconds,
-          effectiveReservationTimeout: effectiveReservationTimeout,
-          currentPID: currentPID
-        )
-      {
+      // pruneState has already validated every reservation against its owner's expiry.
+      if let reservation = state.reservations[key] {
         let rawRemaining = reservation.expiresAt.timeIntervalSince(now)
-        let boundedRemaining = min(cooldownSeconds, max(1, ceil(rawRemaining)))
+        let boundedRemaining = min(Self.maxCooldownSeconds, max(1, ceil(rawRemaining)))
         remainingSeconds = max(remainingSeconds, max(1, Int(boundedRemaining)))
       }
 
@@ -639,6 +617,11 @@ public actor ReannounceRateLimiter {
         T, writeState: Bool, writeDefaults: Bool
       )
   ) async throws -> T {
+    // A disabled limiter must not prune another caller's shared state.
+    guard cooldownSeconds > 0 else {
+      var empty = LimiterState()
+      return operation(&empty, now ?? nowProvider()).0
+    }
     if let stateFileURL, let lockFileURL {
       let context = FileOperationContext(
         defaultsBox: defaultsBox,
@@ -646,8 +629,6 @@ public actor ReannounceRateLimiter {
         stateFileURL: stateFileURL,
         lockFileURL: lockFileURL,
         cooldownSeconds: cooldownSeconds,
-        maxBatchSize: maxBatchSize,
-        reservationTimeoutSeconds: reservationTimeoutSeconds,
         currentPID: currentPID,
         fallbackState: LimiterState(
           confirmed: lastReannounceByKey,
@@ -716,7 +697,7 @@ public actor ReannounceRateLimiter {
     let effectiveNow = now ?? nowProvider()
     var state = LimiterState()
     var sawMalformedState = false
-    let fileLoad = readStateFile(at: context.stateFileURL)
+    let fileLoad = readStateFile(at: context.stateFileURL, now: effectiveNow)
     let fileLoadedOK: Bool
     switch fileLoad {
     case .loaded(let loadedState, let sawMalformed):
@@ -748,7 +729,6 @@ public actor ReannounceRateLimiter {
       &state,
       now: effectiveNow,
       cooldownSeconds: context.cooldownSeconds,
-      effectiveReservationTimeout: context.effectiveReservationTimeoutSeconds,
       currentPID: context.currentPID
     )
     let (result, writeState, writeDefaults) = operation(&state, effectiveNow)
@@ -787,7 +767,6 @@ public actor ReannounceRateLimiter {
         &state,
         now: effectiveNow,
         cooldownSeconds: cooldownSeconds,
-        effectiveReservationTimeout: effectiveReservationTimeoutSeconds,
         currentPID: currentPID
       )
       let (result, writeState, writeDefaults) = operation(&state, effectiveNow)
@@ -815,7 +794,6 @@ public actor ReannounceRateLimiter {
         &state,
         now: effectiveNow,
         cooldownSeconds: cooldownSeconds,
-        effectiveReservationTimeout: effectiveReservationTimeoutSeconds,
         currentPID: currentPID
       )
       let (result, writeState, writeDefaults) = operation(&state, effectiveNow)
@@ -842,20 +820,18 @@ public actor ReannounceRateLimiter {
   private static func isReservationActive(
     _ entry: ReservationEntry,
     now: Date,
-    cooldownSeconds: TimeInterval,
-    effectiveReservationTimeout: TimeInterval,
     currentPID: Int32
   ) -> Bool {
-    guard cooldownSeconds > 0 else { return false }
     let reservedTS = entry.reservedAt.timeIntervalSince1970
     let expiresTS = entry.expiresAt.timeIntervalSince1970
-    guard reservedTS.isFinite, expiresTS.isFinite, expiresTS > reservedTS else {
+    guard reservedTS.isFinite, expiresTS.isFinite, expiresTS > reservedTS,
+      expiresTS - reservedTS <= maxCooldownSeconds
+    else {
       return false
     }
     let elapsed = now.timeIntervalSince(entry.reservedAt)
     guard elapsed >= -Self.maxFutureClockSkewSeconds,
-      now < entry.expiresAt,
-      elapsed < effectiveReservationTimeout
+      now < entry.expiresAt
     else {
       return false
     }
@@ -872,29 +848,17 @@ public actor ReannounceRateLimiter {
     _ state: inout LimiterState,
     now: Date,
     cooldownSeconds: TimeInterval,
-    effectiveReservationTimeout: TimeInterval,
     currentPID: Int32
   ) -> (confirmedChanged: Bool, reservationsChanged: Bool, stateChanged: Bool) {
     let previousConfirmedCount = state.confirmed.count
     let previousReservationCount = state.reservations.count
 
-    if cooldownSeconds <= 0 {
-      state.confirmed.removeAll()
-      state.reservations.removeAll()
-    } else {
-      state.confirmed = state.confirmed.filter { _, lastDate in
-        let elapsed = now.timeIntervalSince(lastDate)
-        return elapsed >= -Self.maxFutureClockSkewSeconds && elapsed < cooldownSeconds
-      }
-      state.reservations = state.reservations.filter { _, entry in
-        isReservationActive(
-          entry,
-          now: now,
-          cooldownSeconds: cooldownSeconds,
-          effectiveReservationTimeout: effectiveReservationTimeout,
-          currentPID: currentPID
-        )
-      }
+    state.confirmed = state.confirmed.filter { _, lastDate in
+      let elapsed = now.timeIntervalSince(lastDate)
+      return elapsed >= -Self.maxFutureClockSkewSeconds && elapsed < cooldownSeconds
+    }
+    state.reservations = state.reservations.filter { _, entry in
+      isReservationActive(entry, now: now, currentPID: currentPID)
     }
 
     let confirmedChanged = state.confirmed.count != previousConfirmedCount
@@ -1048,18 +1012,23 @@ public actor ReannounceRateLimiter {
       return .failure("lock fchmod failed: \(posixErrorMessage(code))")
     }
 
-    while posixFlock(fd, LOCK_EX) != 0 {
-      if errno == EINTR {
-        continue
-      }
+    let deadline = ContinuousClock.now + .seconds(2)
+    while posixFlock(fd, LOCK_EX | LOCK_NB) != 0 {
       let code = errno
-      _ = Darwin.close(fd)
-      return .failure("flock failed: \(posixErrorMessage(code))")
+      guard code == EWOULDBLOCK || code == EINTR else {
+        _ = Darwin.close(fd)
+        return .failure("flock failed: \(posixErrorMessage(code))")
+      }
+      guard ContinuousClock.now < deadline else {
+        _ = Darwin.close(fd)
+        return .failure("timed out waiting for reannounce lock")
+      }
+      Darwin.usleep(10_000)
     }
     return .success(fd)
   }
 
-  private static func readStateFile(at stateFileURL: URL) -> StateFileLoadResult {
+  private static func readStateFile(at stateFileURL: URL, now: Date) -> StateFileLoadResult {
     let fd: Int32 = stateFileURL.withUnsafeFileSystemRepresentation { ptr in
       guard let ptr else {
         errno = EINVAL
@@ -1127,7 +1096,10 @@ public actor ReannounceRateLimiter {
     var sawMalformed = false
 
     for (rawKey, timestamp) in decoded.confirmed {
-      guard let key = Key(storageKey: rawKey), timestamp.isFinite else {
+      // Reject future timestamps before they can supersede valid defaults during the merge.
+      guard let key = Key(storageKey: rawKey), timestamp.isFinite,
+        timestamp <= now.timeIntervalSince1970 + maxFutureClockSkewSeconds
+      else {
         sawMalformed = true
         continue
       }
@@ -1204,6 +1176,9 @@ public actor ReannounceRateLimiter {
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.sortedKeys]
       let data = try encoder.encode(persisted)
+      guard data.count <= maxStateFileBytes else {
+        return .failure(NSError(domain: NSPOSIXErrorDomain, code: Int(EFBIG)))
+      }
       let parentDir = stateFileURL.deletingLastPathComponent()
       if !FileManager.default.fileExists(atPath: parentDir.path) {
         try FileManager.default.createDirectory(

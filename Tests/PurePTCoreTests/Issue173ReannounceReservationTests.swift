@@ -834,6 +834,48 @@ struct Issue173ReannounceReservationTests {
     await limiter.releaseReservation(afterFIFO, now: now)
   }
 
+  @Test("Readers respect the reserving caller's expiry, even with a shorter or disabled limit")
+  func testSharedReservationExpiry() async throws {
+    let dir = try Self.makeTempDir(scope: "mixed-timeouts")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("state.json")
+    let profile = UUID()
+    let id = TorrentID("a")
+    let now = Date()
+    let owner = ReannounceRateLimiter(stateFileURL: url)
+    let reservation = try await owner.reserveBatch(profileID: profile, torrentIDs: [id], now: now)
+    #expect(reservation.allowed == [id])
+
+    let later = now.addingTimeInterval(2)
+    for cooldown in [60.0, 0.0] {
+      let reader = ReannounceRateLimiter(
+        cooldownSeconds: cooldown, stateFileURL: url, reservationTimeoutSeconds: 1
+      )
+      _ = await reader.partitionAllowed(
+        profileID: profile, torrentIDs: [TorrentID("b")], now: later)
+      let check = await owner.partitionAllowed(profileID: profile, torrentIDs: [id], now: later)
+      #expect(check.skipped.map(\.id) == [id])
+    }
+  }
+
+  @Test("Oversized reservations fail without replacing another caller's state")
+  func testOversizedReservation() async throws {
+    let dir = try Self.makeTempDir(scope: "oversized")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("state.json")
+    let limiter = ReannounceRateLimiter(maxBatchSize: 25_000, stateFileURL: url)
+    let profile = UUID()
+    let now = Date()
+    _ = try await limiter.reserveBatch(profileID: profile, torrentIDs: [TorrentID("a")], now: now)
+    let original = try Data(contentsOf: url)
+    let ids = (0..<25_000).map { TorrentID(String(format: "%040x", $0)) }
+    await #expect(throws: PurePTAutomationError.self) {
+      _ = try await limiter.reserveBatch(profileID: profile, torrentIDs: ids, now: now)
+    }
+    let unchanged = try Data(contentsOf: url) == original
+    #expect(unchanged)
+  }
+
   @Test("Cross-process flock serializes reservations and respects live child PIDs")
   func testCrossProcessFlockAndLivePIDReservation() async throws {
     let pythonURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -878,7 +920,8 @@ struct Issue173ReannounceReservationTests {
         json.dump(payload, f)
       with open(ready_path, "w") as f:
         f.write("ready")
-      while not os.path.exists(release_path):
+      deadline = time.monotonic() + 15
+      while not os.path.exists(release_path) and time.monotonic() < deadline:
         time.sleep(0.02)
       fcntl.flock(lock_fd, fcntl.LOCK_UN)
       os.close(lock_fd)
@@ -925,6 +968,12 @@ struct Issue173ReannounceReservationTests {
         return ts
       }
     )
+    // A stalled holder must fail closed without waiting indefinitely or reading the clock.
+    await #expect(throws: PurePTAutomationError.self) {
+      _ = try await limiter.reserveBatch(profileID: profileID, torrentIDs: [TorrentID(h1)])
+    }
+    #expect(acquiredTimeBox.now.timeIntervalSince1970 == 0)
+
     let reserveTask = Task {
       taskEntered.open()
       return try await limiter.reserveBatch(
@@ -1002,6 +1051,23 @@ struct Issue173ReannounceReservationTests {
       cleanedDefaults["\(profile.id.uuidString):\(h1)"] as? Double
     )
     #expect(abs(restoredTS - now.timeIntervalSince1970) < 0.001)
+
+    // The reverse conflict must also preserve the valid timestamp and repair the file.
+    let skewedFile: [String: Any] = [
+      "schemaVersion": 1,
+      "confirmed": ["\(profile.id.uuidString):\(h1)": now.timeIntervalSince1970 + 120],
+      "reservations": [:] as [String: Any],
+    ]
+    try JSONSerialization.data(withJSONObject: skewedFile).write(to: mergeStateURL)
+    let fromDefaults = await mergeLimiter.partitionAllowed(
+      profileID: profile.id, torrentIDs: [TorrentID(h1)], now: now.addingTimeInterval(10)
+    )
+    #expect(fromDefaults.skipped.map(\.id) == [TorrentID(h1)])
+    let fileOnly = ReannounceRateLimiter(stateFileURL: mergeStateURL)
+    let repaired = await fileOnly.partitionAllowed(
+      profileID: profile.id, torrentIDs: [TorrentID(h1)], now: now.addingTimeInterval(10)
+    )
+    #expect(repaired.skipped.map(\.id) == [TorrentID(h1)])
 
     // 2. Symlinked lock file fails closed without dispatching RPC.
     let symlinkStateURL = tempDir.appendingPathComponent("sym-state.json")
