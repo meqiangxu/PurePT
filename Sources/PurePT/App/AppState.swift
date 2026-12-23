@@ -3269,8 +3269,10 @@ final class AppState {
     var didConsumeQBitMainData = false
 
     do {
+      // A heartbeat renews the safety badge, so verify the daemon's settings on that poll.
       let shouldFetchSession =
         mustForceSessionFetch || sessionConfig == nil || (pollTickCount % 8 == 0)
+        || shouldPublishWidgetHeartbeat(at: nowProvider())
       let newStats: SessionStats
       let fetchedConfig: SessionConfig?
       let usedDelta: Bool
@@ -3480,7 +3482,9 @@ final class AppState {
       if torrentsChanged || statsChanged || configChanged || wasDisconnected {
         syncDockTile()
         publishWidgetSnapshotIfNeeded(forceImmediate: wasDisconnected)
-      } else if shouldPublishWidgetHeartbeat(at: now) {
+      } else if fetchedConfig != nil, sessionGenAtStart == sessionConfigGeneration,
+        shouldPublishWidgetHeartbeat(at: now)
+      {
         publishWidgetSnapshotIfNeeded(forceImmediate: false)
       }
       lastSuccessfulSyncAt = now

@@ -978,6 +978,23 @@ struct Issue85WidgetAndAppEcosystemTests {
       #expect(expiredUI.isStale)
       #expect(expiredUI.badgeState == .stale)
       #expect(expiredUI.statusBadgeLabel == "Stale")
+
+      // If polling continues, the next heartbeat must notice an external settings change
+      // even before the normal eighth-poll session fetch.
+      state.ptSafeModeEnabled = false
+      clock.advance(by: 30)
+      await state.refresh()
+      await state.flushWidgetSnapshotWritesForTesting()
+      #expect(reloader.reloadCount == 2)
+      transport.setState(dhtEnabled: true)
+      clock.advance(by: 30)
+      await state.refresh()
+      await state.flushWidgetSnapshotWritesForTesting()
+      let updated = try #require(try store.loadStrict())
+      #expect(updated.updatedAt == clock.now)
+      #expect(updated.unsafeProtocols == ["DHT"])
+      let updatedUI = PurePTWidgetPresentation(entry: provider.makeEntry(at: clock.now))
+      #expect(updatedUI.badgeState == .unsafe)
     }
 
     @Test("Failed widget snapshot save clears signature and retries after backoff")
