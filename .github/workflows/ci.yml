@@ -76,4 +76,6 @@ jobs:
         run: ./Scripts/bundle_app.sh --require-appintents
 
       - name: Smoke test PurePT.app bundle
-        run: ./Scripts/smoke_test_app.sh --require-appintents PurePT.app
+        run: >-
+          ./Scripts/smoke_test_app.sh --require-appintents
+          --forbid-widget-extension PurePT.app

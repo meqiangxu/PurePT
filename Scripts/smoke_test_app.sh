@@ -9,9 +9,12 @@
 # Options:
 #   --launch-seconds <sec>  Seconds to wait before SIGTERM (default: 3)
 #   --skip-launch           Run static bundle & codesign checks only
-#   --require-appintents    Require Contents/Resources/Metadata.appintents
-#   --require-sparkle       Require embedded Sparkle.framework & metadata
-#   -h, --help              Show this help message
+#   --require-appintents           Require Metadata.appintents directory
+#   --require-sparkle              Require embedded Sparkle.framework & metadata
+#   --require-widget-extension     Require PurePTWidgetExtension.appex
+#   --forbid-widget-extension      Fail if PurePTWidgetExtension.appex exists
+#   --require-widget-provisioning  Require non-ad-hoc signing & profiles
+#   -h, --help                     Show this help message
 
 set -euo pipefail
 
@@ -42,9 +45,12 @@ Usage: $0 [options] [app_path]
 Options:
   --launch-seconds <sec>  Stability window in seconds (default: 3)
   --skip-launch           Run static bundle and signature checks only
-  --require-appintents    Require Contents/Resources/Metadata.appintents
-  --require-sparkle       Require embedded Sparkle.framework & metadata
-  -h, --help              Show this help message
+  --require-appintents           Require Contents/Resources/Metadata.appintents
+  --require-sparkle              Require embedded Sparkle.framework & metadata
+  --require-widget-extension     Require & validate PurePTWidgetExtension.appex
+  --forbid-widget-extension      Fail if PurePTWidgetExtension.appex exists
+  --require-widget-provisioning  Require non-ad-hoc signing & matching profiles
+  -h, --help                     Show this help message
 EOF
 }
 
@@ -358,10 +364,499 @@ validate_resources() {
       err "Missing or empty localization file: ${strings_file}"
       return 1
     fi
-    plutil -lint "${strings_file}" >/dev/null
+    plutil -lint "${strings_file}" >/dev/null || return 1
   done
 
   validate_appintents_metadata "${resources_dir}" "${require_appintents}"
+}
+
+plist_read_string_array() {
+  local plist_path="$1"
+  local key_path="$2"
+  local idx=0
+  local value
+  while value="$(
+    "${PLIST_BUDDY}" -c "Print ${key_path}:${idx}" "${plist_path}" \
+      2>/dev/null
+  )"; do
+    printf '%s\n' "${value}"
+    idx=$((idx + 1))
+  done
+}
+
+extract_signing_team_id() {
+  local target="$1"
+  local info
+  info="$(codesign -dv "${target}" 2>&1 || true)"
+  local line
+  line="$(grep -m 1 '^TeamIdentifier=' <<<"${info}" || true)"
+  local tid="${line#TeamIdentifier=}"
+  if [[ "${tid}" == "not set" ]]; then
+    tid=""
+  fi
+  printf '%s\n' "${tid}"
+}
+
+is_adhoc_signed() {
+  local target="$1"
+  local info
+  info="$(codesign -dv "${target}" 2>&1 || true)"
+  grep -q '^Signature=adhoc$' <<<"${info}"
+}
+
+decode_provision_profile() {
+  local profile_path="$1"
+  local output_plist="$2"
+  local err_log="${output_plist}.err"
+
+  if [[ ! -f "${profile_path}" || ! -s "${profile_path}" ]]; then
+    err "Provisioning profile missing or empty: ${profile_path}"
+    return 1
+  fi
+  if ! security cms -D -i "${profile_path}" \
+    >"${output_plist}" 2>"${err_log}"; then
+    err "Failed to decode provisioning profile ${profile_path}:" \
+      "$(cat "${err_log}" 2>/dev/null || true)"
+    rm -f "${err_log}" "${output_plist}"
+    return 1
+  fi
+  rm -f "${err_log}"
+  plutil -lint "${output_plist}" >/dev/null
+}
+
+check_profile_expiration() {
+  local decoded_plist="$1"
+  local profile_path="$2"
+
+  local exp_raw=""
+  if ! exp_raw="$(
+    plutil -extract ExpirationDate raw -o - "${decoded_plist}" 2>/dev/null
+  )" || [[ -z "${exp_raw}" ]]; then
+    err "Provisioning profile missing ExpirationDate: ${profile_path}"
+    return 1
+  fi
+  local iso_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+  if [[ ! "${exp_raw}" =~ ${iso_re} ]]; then
+    err "Provisioning profile has invalid ExpirationDate '${exp_raw}':" \
+      "${profile_path}"
+    return 1
+  fi
+  local exp_epoch now_epoch
+  if ! exp_epoch="$(
+    TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%SZ" "${exp_raw}" +%s 2>/dev/null
+  )"; then
+    err "Failed to parse ExpirationDate '${exp_raw}': ${profile_path}"
+    return 1
+  fi
+  now_epoch="$(TZ=UTC date +%s)"
+  if [[ "${exp_epoch}" -le "${now_epoch}" ]]; then
+    err "Provisioning profile expired (${exp_raw}): ${profile_path}"
+    return 1
+  fi
+}
+
+validate_profile_signer() {
+  local target="$1"
+  local decoded="$2"
+  local prefix="${decoded}.cert-"
+  if ! codesign -d --extract-certificates="${prefix}" "${target}" \
+    2>/dev/null || [[ ! -s "${prefix}0" ]]; then
+    err "Cannot extract signing certificate for ${target}."
+    return 1
+  fi
+  local signer allowed idx=0
+  signer="$(base64 -i "${prefix}0")" || return 1
+  while allowed="$(
+    plutil -extract "DeveloperCertificates.${idx}" raw -expect data \
+      -o - "${decoded}" 2>/dev/null
+  )"; do
+    if [[ "${allowed}" == "${signer}" ]]; then
+      return 0
+    fi
+    idx=$((idx + 1))
+  done
+  err "Provisioning profile does not authorize the signer of ${target}."
+  return 1
+}
+
+validate_profile_matches_signed_target() {
+  local profile_path="$1"
+  local expected_bundle_id="$2"
+  local expected_team_id="$3"
+  local entitlements_plist="$4"
+  local label="$5"
+  local require_distribution="${6:-0}"
+  local target="${7:-}"
+
+  local tmp_dir
+  tmp_dir="$(dirname "${entitlements_plist}")"
+  local decoded="${tmp_dir}/${label}.profile.plist"
+  decode_provision_profile "${profile_path}" "${decoded}" || return 1
+  check_profile_expiration "${decoded}" "${profile_path}" || return 1
+
+  if [[ "${require_distribution}" -eq 1 ]]; then
+    if plist_print "${decoded}" ":ProvisionedDevices" >/dev/null 2>&1; then
+      err "${label} provisioning profile must be a distribution profile" \
+        "(ProvisionedDevices is not allowed)."
+      return 1
+    fi
+    local provisions_all=""
+    provisions_all="$(
+      plist_print "${decoded}" ":ProvisionsAllDevices" 2>/dev/null || true
+    )"
+    if [[ "${provisions_all}" != "true" ]]; then
+      err "${label} provisioning profile must set" \
+        "ProvisionsAllDevices = true for Developer ID releases."
+      return 1
+    fi
+  fi
+
+  local -a prof_teams=()
+  local team
+  while IFS= read -r team; do
+    [[ -n "${team}" ]] && prof_teams+=("${team}")
+  done < <(plist_read_string_array "${decoded}" ":TeamIdentifier")
+  if [[ "${#prof_teams[@]}" -eq 0 ]]; then
+    err "${label} provisioning profile missing TeamIdentifier:" \
+      "${profile_path}"
+    return 1
+  fi
+
+  local matched_team="${prof_teams[0]}"
+  if [[ -n "${expected_team_id}" ]]; then
+    local found_team=0
+    for team in "${prof_teams[@]}"; do
+      if [[ "${team}" == "${expected_team_id}" ]]; then
+        found_team=1
+        matched_team="${team}"
+        break
+      fi
+    done
+    if [[ "${found_team}" -ne 1 ]]; then
+      err "${label} provisioning profile TeamIdentifier mismatch:" \
+        "expected '${expected_team_id}'."
+      return 1
+    fi
+  fi
+
+  local app_id=""
+  if ! app_id="$(
+    "${PLIST_BUDDY}" \
+      -c "Print :Entitlements:com.apple.application-identifier" \
+      "${decoded}" 2>/dev/null
+  )" || [[ -z "${app_id}" ]]; then
+    err "${label} provisioning profile missing application-identifier."
+    return 1
+  fi
+  local expected_app_id="${matched_team}.${expected_bundle_id}"
+  if [[ "${app_id}" != "${expected_app_id}" ]]; then
+    err "${label} provisioning profile application-identifier mismatch:" \
+      "got '${app_id}', expected '${expected_app_id}'."
+    return 1
+  fi
+
+  local -a req_groups=()
+  local grp
+  while IFS= read -r grp; do
+    [[ -n "${grp}" ]] && req_groups+=("${grp}")
+  done < <(
+    plist_read_string_array \
+      "${entitlements_plist}" ":com.apple.security.application-groups"
+  )
+  local -a prof_groups=()
+  local pgrp
+  while IFS= read -r pgrp; do
+    [[ -n "${pgrp}" ]] && prof_groups+=("${pgrp}")
+  done < <(
+    plist_read_string_array \
+      "${decoded}" ":Entitlements:com.apple.security.application-groups"
+  )
+  for grp in ${req_groups[@]+"${req_groups[@]}"}; do
+    local grp_ok=0
+    for pgrp in ${prof_groups[@]+"${prof_groups[@]}"}; do
+      # Mac profiles can authorize all groups for this team.
+      if [[ "${grp}" != *'*'* ]] && {
+        [[ "${pgrp}" == "${grp}" ]] ||
+          [[ "${pgrp}" == "${matched_team}.*" &&
+            "${grp}" == "${matched_team}."?* ]]
+      }; then
+        grp_ok=1
+        break
+      fi
+    done
+    if [[ "${grp_ok}" -ne 1 ]]; then
+      err "${label} provisioning profile omits App Group '${grp}'."
+      return 1
+    fi
+  done
+  if [[ "${require_distribution}" -eq 1 ]]; then
+    validate_profile_signer "${target}" "${decoded}" || return 1
+  fi
+  printf '%s\n' "${matched_team}" >"${tmp_dir}/${label}.team"
+}
+
+# Mirror PurePTStore.resolveAppGroupIdentifier without runtime overrides.
+effective_widget_group() {
+  local fallback="${1:-group.com.purept.shared}"
+  shift
+  local group
+  for group in "$@"; do
+    case "${group}" in
+      group.com.purept.shared|*.group.com.purept.shared)
+        printf '%s\n' "${group}"
+        return 0 ;;
+    esac
+  done
+  printf '%s\n' "${fallback}"
+}
+
+validate_widget_extension() {
+  local app_path="$1"
+  local require_widget="${2:-0}"
+  local forbid_widget="${3:-0}"
+  local require_provisioning="${4:-0}"
+
+  local appex_dir="${app_path}/Contents/PlugIns/PurePTWidgetExtension.appex"
+  local appex_exec="${appex_dir}/Contents/MacOS/PurePTWidgetExtension"
+  local appex_plist="${appex_dir}/Contents/Info.plist"
+  local host_plist="${app_path}/Contents/Info.plist"
+  local appex_res="${appex_dir}/Contents/Resources"
+  local host_profile="${app_path}/Contents/embedded.provisionprofile"
+  local widget_profile="${appex_dir}/Contents/embedded.provisionprofile"
+
+  if [[ "${forbid_widget}" -eq 1 ]]; then
+    if [[ -e "${appex_dir}" ]]; then
+      err "PurePTWidgetExtension.appex must not be present" \
+        "(--forbid-widget-extension)."
+      return 1
+    fi
+    echo "==> Verified PurePTWidgetExtension.appex is absent."
+    return 0
+  fi
+
+  if [[ "${require_widget}" -eq 0 && ! -e "${appex_dir}" ]]; then
+    echo "==> Skipping widget extension check" \
+      "(PurePTWidgetExtension.appex not present)."
+    return 0
+  fi
+
+  echo "==> Validating PurePTWidgetExtension.appex..."
+  if [[ ! -d "${appex_dir}" ]]; then
+    err "Missing PurePTWidgetExtension.appex: ${appex_dir}"
+    return 1
+  fi
+  if [[ ! -x "${appex_exec}" ]]; then
+    err "Widget executable missing or not executable: ${appex_exec}"
+    return 1
+  fi
+
+  local rpaths
+  rpaths="$(otool -l "${appex_exec}" 2>/dev/null || true)"
+  if grep -Fq "/.build/" <<<"${rpaths}"; then
+    err "PurePTWidgetExtension contains forbidden /.build/ LC_RPATH."
+    return 1
+  fi
+
+  if [[ ! -f "${appex_plist}" ]]; then
+    err "Missing widget Info.plist: ${appex_plist}"
+    return 1
+  fi
+  plutil -lint "${appex_plist}" >/dev/null || return 1
+  assert_plist_equals \
+    "${appex_plist}" ":CFBundleIdentifier" "com.purept.app.widget" || return 1
+  assert_plist_equals \
+    "${appex_plist}" ":CFBundleExecutable" "PurePTWidgetExtension" || return 1
+  assert_plist_equals \
+    "${appex_plist}" ":CFBundleName" "PurePTWidgetExtension" || return 1
+  assert_plist_equals \
+    "${appex_plist}" ":NSExtension:NSExtensionPointIdentifier" \
+    "com.apple.widgetkit-extension" || return 1
+  assert_plist_contains "${appex_plist}" ":CFBundleLocalizations" "en" \
+    || return 1
+  assert_plist_contains "${appex_plist}" ":CFBundleLocalizations" "es" \
+    || return 1
+  assert_plist_contains "${appex_plist}" ":CFBundleLocalizations" "zh-Hans" \
+    || return 1
+
+  local host_group=""
+  local widget_group=""
+  local has_host_group=0
+  local has_widget_group=0
+  if host_group="$(
+    plist_print "${host_plist}" ":PurePTAppGroupIdentifier" 2>/dev/null
+  )"; then
+    has_host_group=1
+  fi
+  if widget_group="$(
+    plist_print "${appex_plist}" ":PurePTAppGroupIdentifier" 2>/dev/null
+  )"; then
+    has_widget_group=1
+  fi
+  if [[ "${require_widget}" -eq 1 \
+    || "${has_host_group}" -eq 1 || "${has_widget_group}" -eq 1 ]]; then
+    if [[ -z "${host_group}" || "${host_group}" == *'$('* ]]; then
+      err "Host Info.plist missing valid PurePTAppGroupIdentifier."
+      return 1
+    fi
+    if [[ -z "${widget_group}" || "${widget_group}" == *'$('* ]]; then
+      err "Widget Info.plist missing valid PurePTAppGroupIdentifier."
+      return 1
+    fi
+    if [[ "${host_group}" != "${widget_group}" ]]; then
+      err "PurePTAppGroupIdentifier mismatch:" \
+        "host='${host_group}', widget='${widget_group}'."
+      return 1
+    fi
+  fi
+
+  local locale
+  for locale in en es zh-Hans; do
+    local strings_file="${appex_res}/${locale}.lproj/Localizable.strings"
+    if [[ ! -s "${strings_file}" ]]; then
+      err "Missing or empty widget localization file: ${strings_file}"
+      return 1
+    fi
+    plutil -lint "${strings_file}" >/dev/null || return 1
+  done
+
+  (
+    local tmp_dir=""
+    tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/purept-widget-smoke.XXXXXX")"
+    trap 'rm -rf "${tmp_dir}"' EXIT
+
+    local host_ent="${tmp_dir}/host.entitlements.plist"
+    local widget_ent="${tmp_dir}/widget.entitlements.plist"
+    if ! codesign -d --entitlements - --xml "${app_path}" \
+      >"${host_ent}" 2>/dev/null || [[ ! -s "${host_ent}" ]]; then
+      err "Missing signed entitlements on host app: ${app_path}"
+      exit 1
+    fi
+    if ! codesign -d --entitlements - --xml "${appex_dir}" \
+      >"${widget_ent}" 2>/dev/null || [[ ! -s "${widget_ent}" ]]; then
+      err "Missing signed entitlements on widget extension: ${appex_dir}"
+      exit 1
+    fi
+    plutil -lint "${host_ent}" >/dev/null || exit 1
+    plutil -lint "${widget_ent}" >/dev/null || exit 1
+
+    local sandbox_val=""
+    sandbox_val="$(
+      plist_print "${widget_ent}" ":com.apple.security.app-sandbox" \
+        2>/dev/null || true
+    )"
+    if [[ "${sandbox_val}" != "true" ]]; then
+      err "Widget extension must be signed with" \
+        "com.apple.security.app-sandbox = true."
+      exit 1
+    fi
+
+    local -a host_groups=()
+    local -a widget_groups=()
+    local grp
+    while IFS= read -r grp; do
+      if [[ -z "${grp}" || "${grp}" == *'$('* ]]; then
+        err "Invalid host App Group entitlement: '${grp}'."
+        exit 1
+      fi
+      host_groups+=("${grp}")
+    done < <(
+      plist_read_string_array \
+        "${host_ent}" ":com.apple.security.application-groups"
+    )
+    while IFS= read -r grp; do
+      if [[ -z "${grp}" || "${grp}" == *'$('* ]]; then
+        err "Invalid widget App Group entitlement: '${grp}'."
+        exit 1
+      fi
+      widget_groups+=("${grp}")
+    done < <(
+      plist_read_string_array \
+        "${widget_ent}" ":com.apple.security.application-groups"
+    )
+
+    if [[ "${#host_groups[@]}" -eq 0 || "${#widget_groups[@]}" -eq 0 ]]; then
+      err "Host and widget must declare com.apple.security.application-groups."
+      exit 1
+    fi
+
+    local host_sorted widget_sorted
+    host_sorted="$(printf '%s\n' "${host_groups[@]}" | sort -u)"
+    widget_sorted="$(printf '%s\n' "${widget_groups[@]}" | sort -u)"
+    if [[ "${host_sorted}" != "${widget_sorted}" ]]; then
+      err "Host and widget App Group entitlements mismatch:" \
+        "host='${host_sorted}', widget='${widget_sorted}'."
+      exit 1
+    fi
+    if [[ -n "${host_group}" ]] \
+      && ! grep -Fxq "${host_group}" <<<"${host_sorted}"; then
+      err "Signed App Group entitlements do not include" \
+        "PurePTAppGroupIdentifier '${host_group}'."
+      exit 1
+    fi
+
+    local host_container widget_container
+    host_container="$(effective_widget_group "${host_group}" \
+      "${host_groups[@]}")"
+    widget_container="$(effective_widget_group "${widget_group}" \
+      "${widget_groups[@]}")"
+    if [[ "${host_container}" != "${widget_container}" ]]; then
+      err "Different snapshot App Groups:" \
+        "host='${host_container}', widget='${widget_container}'."
+      exit 1
+    fi
+
+    local host_team widget_team
+    host_team="$(extract_signing_team_id "${app_path}")"
+    widget_team="$(extract_signing_team_id "${appex_dir}")"
+    if [[ "${host_team}" != "${widget_team}" ]]; then
+      err "Host and widget signing TeamIdentifier mismatch:" \
+        "host='${host_team}', widget='${widget_team}'."
+      exit 1
+    fi
+
+    if [[ -n "${host_team}" ]]; then
+      for grp in "${host_groups[@]}"; do
+        if [[ "${grp}" != "${host_team}."* ]]; then
+          err "App Group '${grp}' does not start with signing Team ID" \
+            "'${host_team}.'."
+          exit 1
+        fi
+      done
+    fi
+
+    local check_profiles=0
+    if [[ "${require_provisioning}" -eq 1 \
+      || -e "${host_profile}" || -e "${widget_profile}" ]]; then
+      check_profiles=1
+    fi
+
+    if [[ "${check_profiles}" -eq 1 ]]; then
+      if [[ "${require_provisioning}" -eq 1 ]]; then
+        if is_adhoc_signed "${app_path}" || is_adhoc_signed "${appex_dir}"; then
+          err "--require-widget-provisioning requires non-ad-hoc signing."
+          exit 1
+        fi
+        if [[ -z "${host_team}" ]]; then
+          err "--require-widget-provisioning requires a signing TeamIdentifier."
+          exit 1
+        fi
+      fi
+      validate_profile_matches_signed_target \
+        "${host_profile}" "com.purept.app" "${host_team}" "${host_ent}" \
+        "host" "${require_provisioning}" "${app_path}" || exit 1
+      validate_profile_matches_signed_target \
+        "${widget_profile}" "com.purept.app.widget" "${widget_team}" \
+        "${widget_ent}" "widget" "${require_provisioning}" "${appex_dir}" \
+        || exit 1
+      local host_prof_team widget_prof_team
+      host_prof_team="$(cat "${tmp_dir}/host.team")"
+      widget_prof_team="$(cat "${tmp_dir}/widget.team")"
+      if [[ "${host_prof_team}" != "${widget_prof_team}" ]]; then
+        err "Host and widget provisioning profile TeamIdentifier mismatch."
+        exit 1
+      fi
+    fi
+  )
 }
 
 verify_isolated_launch() {
@@ -447,6 +942,9 @@ main() {
   local skip_launch=0
   local require_appintents=0
   local require_sparkle=0
+  local require_widget=0
+  local forbid_widget=0
+  local require_widget_provisioning=0
   local app_path=""
 
   while [[ "$#" -gt 0 ]]; do
@@ -476,6 +974,18 @@ main() {
         require_sparkle=1
         shift
         ;;
+      --require-widget-extension)
+        require_widget=1
+        shift
+        ;;
+      --forbid-widget-extension)
+        forbid_widget=1
+        shift
+        ;;
+      --require-widget-provisioning)
+        require_widget_provisioning=1
+        shift
+        ;;
       -h|--help)
         usage
         exit 0
@@ -503,11 +1013,25 @@ main() {
     app_path="$(strip_trailing_slashes "${app_path}")"
   fi
 
+  if [[ "${require_widget_provisioning}" -eq 1 ]]; then
+    require_widget=1
+  fi
+  if [[ "${require_widget}" -eq 1 && "${forbid_widget}" -eq 1 ]]; then
+    err "Cannot combine --require-widget-extension" \
+      "with --forbid-widget-extension."
+    exit 2
+  fi
+
   validate_bundle_structure "${app_path}"
   validate_helper_binaries "${app_path}"
   validate_info_plist "${app_path}/Contents/Info.plist"
   validate_sparkle_framework "${app_path}" "${require_sparkle}"
   validate_resources "${app_path}/Contents/Resources" "${require_appintents}"
+  validate_widget_extension \
+    "${app_path}" \
+    "${require_widget}" \
+    "${forbid_widget}" \
+    "${require_widget_provisioning}"
 
   if [[ "${skip_launch}" -eq 0 ]]; then
     local app_exec="${app_path}/Contents/MacOS/PurePT"
