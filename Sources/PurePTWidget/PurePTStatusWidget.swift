@@ -503,10 +503,14 @@
     /// instead of preview sample data when missing, corrupt, unsupported, or expired.
     public func makeEntry(at date: Date = Date()) -> PurePTWidgetEntry {
       do {
-        guard let loaded = try snapshotStore.loadStrict() else {
+        guard
+          let (loaded, freshness) = try snapshotStore.loadForTimeline(
+            at: date, staleAfter: staleAfterSeconds
+          )
+        else {
           return PurePTWidgetEntry(date: date, state: .unavailable(.missing))
         }
-        switch loaded.freshness(at: date, staleAfter: staleAfterSeconds) {
+        switch freshness {
         case .fresh:
           return PurePTWidgetEntry(date: date, state: .live(loaded))
         case .stale:

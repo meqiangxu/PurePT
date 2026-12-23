@@ -1099,7 +1099,7 @@ final class AppState {
   @ObservationIgnored private var refreshGeneration: UInt64 = 0
   @ObservationIgnored private var pendingForceFullSync: Bool = false
   @ObservationIgnored private var pendingForceSessionFetch: Bool = false
-  @ObservationIgnored private var lastSuccessfulSyncAt: Date?
+  @ObservationIgnored private(set) var lastSuccessfulSyncAt: Date?
   @ObservationIgnored private var lastSyncedSessionState: BackendSessionSyncState?
   @ObservationIgnored private var backgroundUpdateCheckTask: Task<Void, Never>?
   @ObservationIgnored private var portTestTask: Task<Void, Never>?
@@ -3482,15 +3482,16 @@ final class AppState {
         connectionState = .connected
       }
       let now = nowProvider()
-      if torrentsChanged || statsChanged || configChanged || wasDisconnected {
+      lastSuccessfulSyncAt = now
+      let refreshWidgetImmediately = wasDisconnected || deltaAgeExceeded
+      if torrentsChanged || statsChanged || configChanged || refreshWidgetImmediately {
         syncDockTile()
-        publishWidgetSnapshotIfNeeded(forceImmediate: wasDisconnected)
+        publishWidgetSnapshotIfNeeded(forceImmediate: refreshWidgetImmediately)
       } else if fetchedConfig != nil, sessionGenAtStart == sessionConfigGeneration,
         shouldPublishWidgetHeartbeat(at: now)
       {
         publishWidgetSnapshotIfNeeded(forceImmediate: false)
       }
-      lastSuccessfulSyncAt = now
       lastPollCompletedAt = now
       if torrentsChanged
         || statsChanged

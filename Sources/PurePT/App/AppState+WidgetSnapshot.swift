@@ -116,10 +116,11 @@ extension AppState {
       lastWidgetCenterReloadAt = now
     }
 
-    // Date a safe snapshot by its oldest evidence. Speed-only writes cannot extend PT Safe.
+    // Neither a settings-only shortcut nor a speed-only poll refreshes the entire snapshot.
     let snapshotDate =
-      signature.isConnected && signature.isPTSafe == true
-      ? lastWidgetSessionCheckAt ?? .distantPast : now
+      signature.isConnected
+      ? min(lastSuccessfulSyncAt ?? .distantPast, lastWidgetSessionCheckAt ?? .distantPast)
+      : now
     var job = PendingWidgetSnapshotJob(
       profile: selectedProfile,
       sessionStats: sessionStats,

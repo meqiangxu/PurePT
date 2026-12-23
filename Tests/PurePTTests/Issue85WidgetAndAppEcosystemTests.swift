@@ -882,6 +882,15 @@ struct Issue85WidgetAndAppEcosystemTests {
       #expect(futureUI.badgeState == .stale)
       #expect(futureUI.lastUpdatedText == "Updated —")
 
+      // A fresh provider must not revive a rejected file when the clock catches up.
+      let reloaded = PurePTStatusTimelineProvider(snapshotStore: store)
+      let later = now.addingTimeInterval(300)
+      let rejected = try #require(reloaded.makeTimeline(at: later).entries.first)
+      #expect(PurePTWidgetPresentation(entry: rejected).badgeState == .stale)
+      // An atomic replacement is new evidence, even with identical bytes.
+      try store.save(futureSnapshot)
+      #expect(reloaded.makeEntry(at: later).state == .live(futureSnapshot))
+
       // 7. Disconnected snapshots (fresh -> scheduled stale, and already stale).
       let freshOffline = WidgetStatusSnapshot.build(
         profile: profile,
@@ -1035,6 +1044,22 @@ struct Issue85WidgetAndAppEcosystemTests {
       await state.refresh()
       await state.flushWidgetSnapshotWritesForTesting()
       #expect(try store.loadStrict()?.unsafeProtocols == ["DHT"])
+
+      // A settings-only shortcut while polling is paused cannot revive old transfer data.
+      clock.advance(by: 301)
+      state.applyExternalSessionConfig(
+        SessionConfig(
+          dhtEnabled: false, pexEnabled: false, lpdEnabled: false, altSpeedEnabled: true)
+      )
+      await state.flushWidgetSnapshotWritesForTesting()
+      let paused = PurePTWidgetPresentation(entry: provider.makeEntry(at: clock.now))
+      #expect(paused.isStale)
+      #expect(paused.uploadSpeedText == "—")
+      transport.setState(dhtEnabled: false, altSpeedEnabled: true)
+      await state.refresh()
+      await state.flushWidgetSnapshotWritesForTesting()
+      let resumed = PurePTWidgetPresentation(entry: provider.makeEntry(at: clock.now))
+      #expect(resumed.badgeState == .safe)
     }
 
     @Test("Failed widget snapshot save clears signature and retries after backoff")
@@ -1123,7 +1148,7 @@ struct Issue85WidgetAndAppEcosystemTests {
       #expect(state.pendingWidgetSnapshotJob?.shouldReloadWidget == true)
       await state.flushWidgetSnapshotWritesForTesting()
       #expect(reloader.reloadCount == 3)
-      #expect(try store.loadStrict()?.updatedAt == clock.now)
+      #expect(try store.loadStrict()?.updatedAt == inFlight.now)
     }
   #endif
 }

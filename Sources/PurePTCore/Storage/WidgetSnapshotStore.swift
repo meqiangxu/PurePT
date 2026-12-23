@@ -204,6 +204,48 @@ public struct WidgetSnapshotStore: Sendable {
       }
       throw error
     }
+    return try Self.decode(data)
+  }
+
+  /// Loads a timeline snapshot and remembers excessive future skew until atomic replacement.
+  public func loadForTimeline(
+    at date: Date,
+    staleAfter: TimeInterval
+  ) throws -> (snapshot: WidgetStatusSnapshot, freshness: WidgetStatusSnapshot.Freshness)? {
+    // Read and mark the same inode, even if the app publishes a replacement concurrently.
+    let fd = fileURL.withUnsafeFileSystemRepresentation { path in
+      guard let path else {
+        errno = EINVAL
+        return Int32(-1)
+      }
+      return Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    }
+    guard fd >= 0 else {
+      if errno == ENOENT { return nil }
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? file.close() }
+    let snapshot = try Self.decode(file.readToEnd() ?? Data())
+    let marker = "com.purept.widget.future-timestamp"
+    if fgetxattr(fd, marker, nil, 0, 0, 0) >= 0 {
+      return (snapshot, .stale)
+    }
+    guard errno == ENOATTR else {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    let skew = snapshot.updatedAt.timeIntervalSince(date)
+    if skew.isFinite, skew > WidgetStatusSnapshot.maximumFutureSkewSeconds {
+      var flag: UInt8 = 1
+      guard fsetxattr(fd, marker, &flag, 1, 0, 0) == 0 else {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+      }
+      return (snapshot, .stale)
+    }
+    return (snapshot, snapshot.freshness(at: date, staleAfter: staleAfter))
+  }
+
+  private static func decode(_ data: Data) throws -> WidgetStatusSnapshot {
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
     // Check schema version before decoding v1 fields so incompatible future schemas report
