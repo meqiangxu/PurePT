@@ -1029,7 +1029,7 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     #expect(state.lastWidgetSnapshotSignature == nil)
   }
 
-  @Test("A delayed save starts the widget reload interval when the reload is delivered")
+  @Test("A delayed save preserves disk and reload intervals from actual delivery")
   @MainActor
   func widgetSnapshotDelayedReloadRespectsActualInterval() async throws {
     let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue171-delayed")
@@ -1062,24 +1062,48 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     await state.flushWidgetSnapshotWritesForTesting()
 
     // The quiet t=60 poll queues a save, but WidgetCenter only receives it at t=70.
+    let entered = Issue171Signal()
+    let release = Issue171Signal()
     state.widgetSnapshotSaveOverrideForTesting = { snapshot in
-      clock.advance(by: 10)
+      entered.signal()
+      await release.wait()
       try store.save(snapshot)
     }
     clock.advance(by: 30)
     await state.refresh()
+    await entered.wait()
+
+    // A change at t=62 must stay dirty even when the quiet t=68 poll follows.
+    clock.advance(by: 2)
+    transport.setState(uploadSpeed: 10_000, secondsSeeding: 1_062)
+    await state.refresh()
+    clock.advance(by: 6)
+    await state.refresh()
+    #expect(state.pendingWidgetSnapshotJob == nil)
+    #expect(state.hasPendingWidgetSnapshotWrite)
+    clock.advance(by: 2)
+    release.signal()
     await state.flushWidgetSnapshotWritesForTesting()
     state.widgetSnapshotSaveOverrideForTesting = nil
     #expect(reloader.reloadCount == 2)
     #expect(state.lastWidgetCenterReloadAt == clock.now)
+    #expect(try store.loadStrict()?.uploadSpeedBytesPerSecond == 25_000)
 
-    clock.advance(by: 10)
-    transport.setState(uploadSpeed: 0, secondsSeeding: 1_080)
+    // At t=72 only two seconds have elapsed since the write actually completed.
+    clock.advance(by: 2)
+    transport.setState(uploadSpeed: 0, secondsSeeding: 1_072)
+    await state.refresh()
+    await state.flushWidgetSnapshotWritesForTesting()
+    #expect(try store.loadStrict()?.uploadSpeedBytesPerSecond == 25_000)
+    #expect(state.hasPendingWidgetSnapshotWrite)
+
+    clock.advance(by: 3)  // t=75, the latest speed is now eligible.
     await state.refresh()
     await state.flushWidgetSnapshotWritesForTesting()
     #expect(try store.loadStrict()?.uploadSpeedBytesPerSecond == 0)
-    for _ in 1...2 {
-      clock.advance(by: 20)
+    #expect(!state.hasPendingWidgetSnapshotWrite)
+    for interval: TimeInterval in [25, 20] {
+      clock.advance(by: interval)
       await state.refresh()
       await state.flushWidgetSnapshotWritesForTesting()
     }

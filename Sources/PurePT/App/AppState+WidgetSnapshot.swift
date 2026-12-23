@@ -63,6 +63,13 @@ extension AppState {
   }
 
   private func isWidgetSnapshotWriteDue(at now: Date) -> Bool {
+    // Keep the heartbeat tied to the poll, but space disk writes from actual completion.
+    guard !widgetSnapshotSaveInFlight else { return false }
+    if let saved = lastWidgetSnapshotSavedAt,
+      abs(now.timeIntervalSince(saved)) < Self.widgetSnapshotDiskWriteInterval
+    {
+      return false
+    }
     guard let lastPublished = lastWidgetSnapshotPublishedAt else { return true }
     return abs(now.timeIntervalSince(lastPublished)) >= Self.widgetSnapshotDiskWriteInterval
   }
@@ -91,6 +98,7 @@ extension AppState {
   func cancelPendingWidgetSnapshotWrites() {
     pendingWidgetSnapshotJob = nil
     hasPendingWidgetSnapshotWrite = false
+    widgetSnapshotSaveInFlight = false
     hasPendingWidgetCenterReload = false
     pendingWidgetReloadOnly = false
     widgetCenterReloadInFlight = false
@@ -211,6 +219,7 @@ extension AppState {
       while let self, !Task.isCancelled, self.widgetSnapshotWriteTaskToken == taskToken {
         if let nextJob = self.pendingWidgetSnapshotJob {
           self.pendingWidgetSnapshotJob = nil
+          self.widgetSnapshotSaveInFlight = true
           self.widgetCenterReloadInFlight = nextJob.shouldReloadWidget
           let detached = Task.detached(priority: .utility) { () -> Bool in
             guard !Task.isCancelled else { return true }
@@ -250,12 +259,16 @@ extension AppState {
             detached.cancel()
           }
           guard !Task.isCancelled, self.widgetSnapshotWriteTaskToken == taskToken else { return }
+          self.widgetSnapshotSaveInFlight = false
           self.widgetCenterReloadInFlight = false
           if !succeeded {
             self.handleWidgetSnapshotFailure(for: nextJob)
-          } else if nextJob.shouldReloadWidget {
-            // A slow save can delay the reload well beyond the poll that requested it.
-            self.lastWidgetCenterReloadAt = self.nowProvider()
+          } else {
+            let completedAt = self.nowProvider()
+            self.lastWidgetSnapshotSavedAt = completedAt
+            if nextJob.shouldReloadWidget {
+              self.lastWidgetCenterReloadAt = completedAt
+            }
           }
         } else {
           guard

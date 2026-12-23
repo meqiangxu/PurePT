@@ -1235,6 +1235,8 @@ final class AppState {
     (@Sendable (WidgetStatusSnapshot) async throws -> Void)?
   @ObservationIgnored var pendingWidgetSnapshotJob: PendingWidgetSnapshotJob?
   @ObservationIgnored var hasPendingWidgetSnapshotWrite: Bool = false
+  @ObservationIgnored var widgetSnapshotSaveInFlight: Bool = false
+  @ObservationIgnored var lastWidgetSnapshotSavedAt: Date?
   @ObservationIgnored var hasPendingWidgetCenterReload: Bool = false
   @ObservationIgnored var widgetCenterReloadInFlight: Bool = false
   @ObservationIgnored var pendingWidgetReloadOnly: Bool = false
