@@ -192,6 +192,27 @@ struct Issue175CrossSeedScalingTests {
     )
   }
 
+  @Test("Cancellation interrupts large file lists and sibling scans without a partial report")
+  func cancellationDuringScan() {
+    let target = makeTorrent(id: "target", name: "Collection")
+    let siblings = (0..<100).map { makeTorrent(id: "sibling-\($0)", name: "Collection") }
+    let files = makeCollectionFiles(count: 1_000)
+    for (candidates, targetFiles) in [([siblings[0]], files), (siblings, [])] {
+      var checks = 0
+      #expect(throws: CancellationError.self) {
+        try PayloadCollisionDetector.detectCollisions(
+          targets: [target],
+          allTorrents: [target] + candidates,
+          filesByTorrentID: [target.id: targetFiles]
+        ) {
+          checks += 1
+          if checks == 32 { throw CancellationError() }
+        }
+      }
+      #expect(checks == 32)
+    }
+  }
+
   @Test("detectCollisions avoids duplicate ancestor scans at 4k and 10k files")
   func nearLinearScalingAt4kAnd10kFiles() {
     func runSingleCollection(count: Int) -> (CrossSeedCollisionReport, Duration) {

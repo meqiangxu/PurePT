@@ -81,8 +81,9 @@ extension AppState {
     else { return nil }
     // A partial batch must show incomplete verification, not clearance for the survivors.
     guard targets.map(\.id) == key.request.torrentIDs else {
-      let collisionReport = await detectCrossSeedCollisionsOffMainActor(for: targets)
-      guard !Task.isCancelled, key == removalSafetyKey(for: key.request) else { return nil }
+      guard let collisionReport = await detectCrossSeedCollisionsOffMainActor(for: targets),
+        !Task.isCancelled, key == removalSafetyKey(for: key.request)
+      else { return nil }
       return RemovalSafetyProbe(
         key: key,
         result: CollisionFileFetchResult(
@@ -99,10 +100,12 @@ extension AppState {
       for: targets, filesByTorrentID: result.filesByTorrentID
     )
     guard !Task.isCancelled, key == removalSafetyKey(for: key.request) else { return nil }
-    let collisionReport = await detectCrossSeedCollisionsOffMainActor(
-      for: targets, extraFilesByTorrentID: result.filesByTorrentID
-    )
-    guard !Task.isCancelled, key == removalSafetyKey(for: key.request) else { return nil }
+    guard
+      let collisionReport = await detectCrossSeedCollisionsOffMainActor(
+        for: targets, extraFilesByTorrentID: result.filesByTorrentID
+      ),
+      !Task.isCancelled, key == removalSafetyKey(for: key.request)
+    else { return nil }
     return RemovalSafetyProbe(
       key: key,
       result: result,

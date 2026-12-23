@@ -7703,16 +7703,22 @@ final class AppState {
   func detectCrossSeedCollisionsOffMainActor(
     for targets: [Torrent],
     extraFilesByTorrentID: [TorrentID: [TorrentFile]] = [:]
-  ) async -> CrossSeedCollisionReport {
+  ) async -> CrossSeedCollisionReport? {
     let mergedFiles = mergedCollisionFiles(extraFilesByTorrentID: extraFilesByTorrentID)
     let allTorrents = torrents
-    return await Task.detached(priority: .userInitiated) {
-      PayloadCollisionDetector.detectCollisions(
+    let work = Task.detached(priority: .userInitiated) {
+      try PayloadCollisionDetector.detectCollisions(
         targets: targets,
         allTorrents: allTorrents,
-        filesByTorrentID: mergedFiles
+        filesByTorrentID: mergedFiles,
+        checkCancellation: Task.checkCancellation
       )
-    }.value
+    }
+    return await withTaskCancellationHandler {
+      try? await work.value
+    } onCancel: {
+      work.cancel()
+    }
   }
 
   func fetchCandidateFilesForCollisionCheck(targets: [Torrent]) async -> CollisionFileFetchResult {

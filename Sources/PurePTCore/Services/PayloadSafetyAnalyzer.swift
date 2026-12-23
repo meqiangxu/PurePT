@@ -260,6 +260,22 @@ public enum PayloadCollisionDetector: Sendable {
     allTorrents: [Torrent],
     filesByTorrentID: [TorrentID: [TorrentFile]] = [:]
   ) -> CrossSeedCollisionReport {
+    detectCollisions(
+      targets: targets,
+      allTorrents: allTorrents,
+      filesByTorrentID: filesByTorrentID,
+      checkCancellation: {}
+    )
+  }
+
+  /// Stops a scan if the supplied check throws, without returning partial collision data.
+  public static func detectCollisions(
+    targets: [Torrent],
+    allTorrents: [Torrent],
+    filesByTorrentID: [TorrentID: [TorrentFile]] = [:],
+    checkCancellation: () throws -> Void
+  ) rethrows -> CrossSeedCollisionReport {
+    try checkCancellation()
     guard !targets.isEmpty, !allTorrents.isEmpty else {
       return .empty
     }
@@ -274,8 +290,10 @@ public enum PayloadCollisionDetector: Sendable {
       return .empty
     }
 
-    let targetDescriptors = targets.map {
-      makeDescriptor(for: $0, filesByTorrentID: filesByTorrentID)
+    let targetDescriptors = try targets.map {
+      try makeDescriptor(
+        for: $0, filesByTorrentID: filesByTorrentID, checkCancellation: checkCancellation
+      )
     }
 
     var targetsByHash: [String: [Int]] = [:]
@@ -286,11 +304,13 @@ public enum PayloadCollisionDetector: Sendable {
     var unloadedTargetsByAncestorOfRoot: [String: AncestorBucket] = [:]
 
     for (index, target) in targetDescriptors.enumerated() {
+      try checkCancellation()
       if let hash = target.normalizedHash {
         targetsByHash[hash, default: []].append(index)
       }
       let isUnloaded = target.resolvedFilePaths.isEmpty
       for root in target.payloadRoots {
+        try checkCancellation()
         targetsByRoot[root, default: []].append(index)
         if isUnloaded {
           unloadedTargetsByRoot[root, default: []].append(index)
@@ -303,6 +323,7 @@ public enum PayloadCollisionDetector: Sendable {
         }
       }
       for filePath in target.resolvedFilePaths {
+        try checkCancellation()
         targetsByFilePath[filePath, default: []].append(index)
         forEachStrictAncestor(of: filePath) { ancestor in
           targetsByAncestorOfFilePath[ancestor, default: AncestorBucket()].append(
@@ -315,7 +336,9 @@ public enum PayloadCollisionDetector: Sendable {
 
     var collisions: [CrossSeedCollision] = []
     for candidate in candidates {
-      let candidateDescriptor = makeDescriptor(for: candidate, filesByTorrentID: filesByTorrentID)
+      let candidateDescriptor = try makeDescriptor(
+        for: candidate, filesByTorrentID: filesByTorrentID, checkCancellation: checkCancellation
+      )
       var matchedTargetIndices: Set<Int> = []
       var hasHashMatch = false
       var overlappingPaths: Set<String> = []
@@ -328,6 +351,7 @@ public enum PayloadCollisionDetector: Sendable {
       }
 
       for root in candidateDescriptor.payloadRoots {
+        try checkCancellation()
         if let rootTargets = targetsByRoot[root] {
           matchedTargetIndices.formUnion(rootTargets)
         }
@@ -335,6 +359,7 @@ public enum PayloadCollisionDetector: Sendable {
 
       if !candidateDescriptor.resolvedFilePaths.isEmpty {
         for filePath in candidateDescriptor.resolvedFilePaths {
+          try checkCancellation()
           var matchedFile = false
           if let loadedTargets = targetsByFilePath[filePath] {
             matchedTargetIndices.formUnion(loadedTargets)
@@ -414,7 +439,9 @@ public enum PayloadCollisionDetector: Sendable {
       if !overlappingPaths.isEmpty {
         reasons.append(
           .overlappingFilePaths(
-            samplePaths: samplePaths(from: overlappingPaths),
+            samplePaths: try samplePaths(
+              from: overlappingPaths, checkCancellation: checkCancellation
+            ),
             totalCount: overlappingPaths.count
           )
         )
@@ -430,7 +457,9 @@ public enum PayloadCollisionDetector: Sendable {
       )
     }
 
+    try checkCancellation()
     collisions.sort(by: CrossSeedCollision.displayOrder)
+    try checkCancellation()
 
     return CrossSeedCollisionReport(collisions: collisions)
   }
@@ -630,7 +659,9 @@ public enum PayloadCollisionDetector: Sendable {
     var sweepEntries: [(components: [String], torrentIndex: Int, isUnloadedRoot: Bool)] = []
 
     for (index, torrent) in torrents.enumerated() {
-      let descriptor = makeDescriptor(for: torrent, filesByTorrentID: filesByTorrentID)
+      let descriptor = makeDescriptor(
+        for: torrent, filesByTorrentID: filesByTorrentID, checkCancellation: {}
+      )
       if let hash = descriptor.normalizedHash {
         if let existing = firstByHash[hash] {
           union(existing, index)
@@ -749,12 +780,15 @@ public enum PayloadCollisionDetector: Sendable {
     }
   }
 
-  private static func samplePaths(from paths: Set<String>, limit: Int = 3) -> [String] {
+  private static func samplePaths(
+    from paths: Set<String>, limit: Int = 3, checkCancellation: () throws -> Void
+  ) rethrows -> [String] {
     guard limit > 0 else { return [] }
     guard paths.count > limit else { return paths.sorted() }
     var smallest: [String] = []
     smallest.reserveCapacity(limit + 1)
     for path in paths {
+      try checkCancellation()
       if smallest.count == limit, let last = smallest.last, path >= last {
         continue
       }
@@ -769,8 +803,10 @@ public enum PayloadCollisionDetector: Sendable {
 
   private static func makeDescriptor(
     for torrent: Torrent,
-    filesByTorrentID: [TorrentID: [TorrentFile]]
-  ) -> TorrentPayloadDescriptor {
+    filesByTorrentID: [TorrentID: [TorrentFile]],
+    checkCancellation: () throws -> Void
+  ) rethrows -> TorrentPayloadDescriptor {
+    try checkCancellation()
     let trimmedHash = torrent.hashString.trimmingCharacters(in: .whitespacesAndNewlines)
       .lowercased()
     let normalizedHash = trimmedHash.isEmpty ? nil : trimmedHash
@@ -788,6 +824,7 @@ public enum PayloadCollisionDetector: Sendable {
       }
 
       for file in effectiveFiles {
+        try checkCancellation()
         guard let relComponents = sanitizedRelativeComponents(file.name),
           let topLevel = relComponents.first
         else {
