@@ -26,8 +26,7 @@ private final class DelayedQBitFileListTransport: RPCTransport, @unchecked Senda
   private var requestedHosts: [String] = []
   private var requestedCookiesForFileLists: [String?] = []
 
-  private var targetInFlightThreshold: Int?
-  private var thresholdContinuation: CheckedContinuation<Void, Never>?
+  private let inFlightCounts = AsyncStream<Int>.makeStream(bufferingPolicy: .bufferingNewest(1))
   private var isGated = false
   private var gateWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
 
@@ -56,18 +55,17 @@ private final class DelayedQBitFileListTransport: RPCTransport, @unchecked Senda
     }
   }
 
-  func waitUntilFileListInFlight(reaches count: Int) async {
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-      lock.lock()
-      if inFlightFileLists >= count {
-        lock.unlock()
-        continuation.resume()
-        return
-      }
-      targetInFlightThreshold = count
-      thresholdContinuation = continuation
-      lock.unlock()
+  func waitUntilFileListInFlight(reaches count: Int) async throws {
+    // Gated requests stay in flight, so the newest count also covers earlier arrivals.
+    let timeout = Task {
+      try await Task.sleep(for: .seconds(60))
+      inFlightCounts.continuation.finish()
     }
+    defer { timeout.cancel() }
+    let reached = await inFlightCounts.stream.first { $0 >= count }
+    if reached == nil { openGate() }
+    try #require(
+      reached != nil, "Expected \(count) gated file requests, got \(stats().fileListRequests)")
   }
 
   func openGate() {
@@ -123,7 +121,7 @@ private final class DelayedQBitFileListTransport: RPCTransport, @unchecked Senda
     let hostPort = "\(url.host ?? ""):\(url.port ?? 0)"
     let cookie = request.value(forHTTPHeaderField: "Cookie")
 
-    let toResumeThreshold: CheckedContinuation<Void, Never>? = lock.withLock {
+    lock.withLock {
       totalRequests += 1
       inFlightTotal += 1
       peakTotalConcurrency = max(peakTotalConcurrency, inFlightTotal)
@@ -136,16 +134,9 @@ private final class DelayedQBitFileListTransport: RPCTransport, @unchecked Senda
         inFlightFileLists += 1
         peakFileListConcurrency = max(peakFileListConcurrency, inFlightFileLists)
         requestedCookiesForFileLists.append(cookie)
-        if let target = targetInFlightThreshold, inFlightFileLists >= target {
-          let pending = thresholdContinuation
-          thresholdContinuation = nil
-          targetInFlightThreshold = nil
-          return pending
-        }
+        if isGated { inFlightCounts.continuation.yield(inFlightFileLists) }
       }
-      return nil
     }
-    toResumeThreshold?.resume()
 
     defer {
       lock.withLock {
@@ -299,10 +290,7 @@ struct Issue176QBitFileListConcurrencyTests {
     defer { siblings.openGate() }
 
     // Only the first ID can finish and free a slot for the last sibling.
-    let deadline = ContinuousClock.now + .seconds(5)
-    while siblings.stats().fileListRequests < cap && ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(5))
-    }
+    try await siblings.waitUntilFileListInFlight(reaches: cap)
     try #require(siblings.stats().fileListRequests == cap)
     try await backend.setFilesPriority(torrentID: ids[0], fileIndices: [0], priority: .high)
     siblings.openGate()
@@ -372,10 +360,7 @@ struct Issue176QBitFileListConcurrencyTests {
       let siblings = transport.siblings
       defer { siblings.openGate() }
       // The last sibling starts only after the target's result has been consumed.
-      let deadline = ContinuousClock.now + .seconds(5)
-      while siblings.stats().fileListRequests < cap && ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(5))
-      }
+      try await siblings.waitUntilFileListInFlight(reaches: cap)
       try #require(siblings.stats().fileListRequests == cap)
       siblings.openGate()
       do {
@@ -405,10 +390,7 @@ struct Issue176QBitFileListConcurrencyTests {
     let backend = QBittorrentBackend(profile: makeIssue176Profile(), transport: transport)
     let scan = Task { try await backend.getTorrentFileLists(ids: [id]) }
     defer { transport.openGate() }
-    let deadline = ContinuousClock.now + .seconds(5)
-    while transport.stats().fileListRequests == 0 && ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(5))
-    }
+    try await transport.waitUntilFileListInFlight(reaches: 1)
     try #require(transport.stats().fileListRequests == 1)
     try await backend.removeTorrents(ids: [id], deleteLocalData: false)
     transport.openGate()
@@ -547,7 +529,7 @@ struct Issue176QBitFileListConcurrencyTests {
     let failingTask = Task {
       try await failingBackend.getTorrentFileLists(ids: ids)
     }
-    await failingTransport.waitUntilFileListInFlight(reaches: cap)
+    try await failingTransport.waitUntilFileListInFlight(reaches: cap)
     failingTransport.openGate()
     do {
       _ = try await failingTask.value
@@ -575,7 +557,7 @@ struct Issue176QBitFileListConcurrencyTests {
     let decodeTask = Task {
       try await decodeBackend.getTorrentFileLists(ids: ids)
     }
-    await decodeTransport.waitUntilFileListInFlight(reaches: cap)
+    try await decodeTransport.waitUntilFileListInFlight(reaches: cap)
     decodeTransport.openGate()
     do {
       _ = try await decodeTask.value
@@ -606,7 +588,7 @@ struct Issue176QBitFileListConcurrencyTests {
       try await backend.getTorrentFileLists(ids: ids)
     }
 
-    await transport.waitUntilFileListInFlight(reaches: cap)
+    try await transport.waitUntilFileListInFlight(reaches: cap)
     #expect(transport.stats().peakFileListConcurrency == cap)
 
     task.cancel()
@@ -645,7 +627,7 @@ struct Issue176QBitFileListConcurrencyTests {
     let switchTask = Task {
       try await backend.getTorrentFileLists(ids: ids)
     }
-    await transport.waitUntilFileListInFlight(reaches: cap)
+    try await transport.waitUntilFileListInFlight(reaches: cap)
 
     await backend.updateProfile(profileB)
     transport.openGate()
@@ -679,7 +661,7 @@ struct Issue176QBitFileListConcurrencyTests {
     let clearTask = Task {
       try await clearBackend.getTorrentFileLists(ids: ids)
     }
-    await clearTransport.waitUntilFileListInFlight(reaches: cap)
+    try await clearTransport.waitUntilFileListInFlight(reaches: cap)
 
     await clearBackend.clearSession()
     clearTransport.openGate()
@@ -720,7 +702,7 @@ struct Issue176QBitFileListConcurrencyTests {
     let authClearTask = Task {
       try await authClearBackend.getTorrentFileLists(ids: ids)
     }
-    await authClearTransport.waitUntilFileListInFlight(reaches: cap)
+    try await authClearTransport.waitUntilFileListInFlight(reaches: cap)
 
     await authClearBackend.clearSession()
     authClearTransport.openGate()
