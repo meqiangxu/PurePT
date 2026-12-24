@@ -1229,8 +1229,17 @@ final class AppState {
   let widgetSnapshotStore: WidgetSnapshotStore?
   let widgetCenterReloader: any WidgetCenterReloading
   @ObservationIgnored var widgetSnapshotWriteTask: Task<Void, Never>?
+  @ObservationIgnored var priorWidgetSnapshotWriteTask: Task<Void, Never>?
   @ObservationIgnored var widgetSnapshotWriteTaskToken: UUID?
+  @ObservationIgnored var widgetSnapshotSaveOverrideForTesting:
+    (@Sendable (WidgetStatusSnapshot) async throws -> Void)?
   @ObservationIgnored var pendingWidgetSnapshotJob: PendingWidgetSnapshotJob?
+  @ObservationIgnored var hasPendingWidgetSnapshotWrite: Bool = false
+  @ObservationIgnored var widgetSnapshotSaveInFlight: Bool = false
+  @ObservationIgnored var lastWidgetSnapshotSavedAt: Date?
+  @ObservationIgnored var hasPendingWidgetCenterReload: Bool = false
+  @ObservationIgnored var widgetCenterReloadInFlight: Bool = false
+  @ObservationIgnored var pendingWidgetReloadOnly: Bool = false
   @ObservationIgnored var lastWidgetSnapshotPublishedAt: Date?
   @ObservationIgnored var lastWidgetSnapshotFailureAt: Date?
   @ObservationIgnored var lastFailedWidgetSnapshotSignature: WidgetSnapshotSignature?
@@ -3498,10 +3507,11 @@ final class AppState {
       if torrentsChanged || statsChanged || configChanged || refreshWidgetImmediately {
         syncDockTile()
         publishWidgetSnapshotIfNeeded(forceImmediate: refreshWidgetImmediately)
-      } else if fetchedConfig != nil, sessionGenAtStart == sessionConfigGeneration,
-        shouldPublishWidgetHeartbeat(at: now)
+      } else if (fetchedConfig != nil && sessionGenAtStart == sessionConfigGeneration
+        && shouldPublishWidgetHeartbeat(at: now))
+        || shouldFlushPendingWidgetSnapshot(at: now)
       {
-        publishWidgetSnapshotIfNeeded(forceImmediate: false)
+        publishWidgetSnapshotIfNeeded(forceImmediate: false, markDirtyIfThrottled: false)
       }
       lastPollCompletedAt = now
       if torrentsChanged
@@ -4460,6 +4470,7 @@ final class AppState {
     connectionState = .connecting
     syncFleetTelemetryCaches()
     syncDockTile()
+    cancelPendingWidgetSnapshotWrites()
     publishWidgetSnapshotIfNeeded(forceImmediate: true)
     return connectionEpoch
   }
