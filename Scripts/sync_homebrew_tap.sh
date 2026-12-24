@@ -35,7 +35,7 @@ Options:
   --branch <name>            Target base branch (default: ${DEFAULT_BRANCH})
   --mode <push|pr>           Update mode (default: ${DEFAULT_MODE})
   --source-repo <owner/name> PurePT repo (default: ${DEFAULT_SOURCE_REPO})
-  --app <path>               Validate binary stanzas against staged .app
+  --app <path>               Staged .app, required to publish binary stanzas
   --allow-prerelease         Permit syncing prerelease SemVer versions
   --dry-run                  Render, validate, and diff without pushing
   --require-token            Fail with exit 1 if HOMEBREW_TAP_TOKEN is unset
@@ -347,6 +347,11 @@ main() {
   local rendered_cask="${WORK_DIR}/purept.rb"
   invoke_render "${version}" "${raw_sha256}" "${checksums_file}" \
     "${source_repo}" "${app_path}" "${rendered_cask}"
+  if [[ "${dry_run}" -eq 0 && -z "${app_path}" ]] \
+    && grep -Eq '^[[:space:]]*binary[[:space:]]' "${rendered_cask}"; then
+    err "--app is required to publish a Cask with binary stanzas."
+    exit 1
+  fi
 
   local askpass_path=""
   local remote_url="${tap_url}"

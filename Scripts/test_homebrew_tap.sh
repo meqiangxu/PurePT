@@ -223,6 +223,19 @@ EOF
   assert_fails "directory at helper path" \
     "${RENDER_SCRIPT}" --version "2.1.0" --sha256 "${TEST_SHA1}" \
     --app "${dir_helper_app}"
+  local linked_bin_app="${TEST_TMP_DIR}/LinkedBinary.app"
+  local linked_dir_app="${TEST_TMP_DIR}/LinkedDirectory.app"
+  create_fake_app "${linked_bin_app}" "purept"
+  ln -s "${helper_app}/Contents/Helpers/purept-mcp" \
+    "${linked_bin_app}/Contents/Helpers/purept-mcp"
+  create_fake_app "${linked_dir_app}"
+  ln -s "${helper_app}/Contents/Helpers" "${linked_dir_app}/Contents/Helpers"
+  assert_fails "helper linked outside the app" \
+    "${RENDER_SCRIPT}" --version "2.1.0" --sha256 "${TEST_SHA1}" \
+    --app "${linked_bin_app}"
+  assert_fails "Helpers directory linked outside the app" \
+    "${RENDER_SCRIPT}" --version "2.1.0" --sha256 "${TEST_SHA1}" \
+    --app "${linked_dir_app}"
   assert_fails "missing staged app dir" \
     "${RENDER_SCRIPT}" --version "2.1.0" --sha256 "${TEST_SHA1}" \
     --app "${TEST_TMP_DIR}/DoesNotExist.app"
@@ -398,6 +411,9 @@ test_sync_end_to_end() {
   assert_not_contains "${committed_v121}" "${PUREPT_BIN_STANZA}" \
     "updated v1.2.1 omits purept binary stanza"
 
+  assert_fails "publishing helper stanzas requires --app" \
+    env HOMEBREW_TAP_TOKEN="" "${SYNC_SCRIPT}" \
+      --version "2.1.0" --sha256 "${TEST_SHA1}" --tap-url "${tap_url}"
   assert_fails "sync 2.1.0 blocked when staged app misses purept-mcp" \
     env HOMEBREW_TAP_TOKEN="" "${SYNC_SCRIPT}" \
       --version "2.1.0" \
@@ -512,6 +528,10 @@ EOF
   fi
 
   : >"${gh_log}"
+  assert_fails "pr mode requires --app for helper stanzas" \
+    env PATH="${stub_bin}:${PATH}" HOMEBREW_TAP_TOKEN="test-token" \
+      "${SYNC_SCRIPT}" --mode pr --tap-url "${tap_url}" \
+        --version "2.1.0" --sha256 "${TEST_SHA1}"
   local bad_pr_app="${TEST_TMP_DIR}/PrMissing.app"
   create_fake_app "${bad_pr_app}" "purept"
   assert_fails "pr mode rejects 2.1.0 staged app missing purept-mcp" \

@@ -177,6 +177,7 @@ validate_app_binaries() {
   local bin_expr
   local rel_path
   local bin_path
+  local component
 
   while IFS= read -r line || [[ -n "${line}" ]]; do
     [[ "${line}" =~ ${re} ]] || continue
@@ -193,6 +194,15 @@ validate_app_binaries() {
       return 1
     fi
     bin_path="${app_path}/${rel_path}"
+    # Packaging preserves links, but their targets may stay on the build Mac.
+    component="${bin_path}"
+    while [[ "${component}" != "${app_path}" ]]; do
+      if [[ -L "${component}" ]]; then
+        err "Symlink in staged binary path: ${component}"
+        return 1
+      fi
+      component="${component%/*}"
+    done
     if [[ ! -f "${bin_path}" || ! -x "${bin_path}" ]]; then
       err "Referenced binary missing or not executable: ${bin_path}"
       return 1
