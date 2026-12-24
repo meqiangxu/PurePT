@@ -293,7 +293,7 @@ open ./PurePT.app
   - `status [--server <name|id>] [--json]` — Live speeds, PT Safe Mode status, Turtle Mode state, error counts, and top H&amp;R timers.
   - `errors [--server <name|id>] [--json]` — Diagnosed tracker and local torrent errors (redacted).
   - `turtle [status|on|off|toggle] [--server <name|id>] [--json]` — Query or change Turtle Mode (`enable`/`disable` are aliases for `on`/`off`; omitting mode defaults to `status`).
-  - `add <file.torrent|magnet:?...> [--server <name|id>] [--dir <path>] [--paused] [--label <tag> | --labels <tags>] [--json]` — Also accepts `http://` and `https://` `.torrent` URLs; verifies PT Safe Mode unless `--paused` is set.
+  - `add <file.torrent|magnet:?...> [--server <name|id>] [--dir <path>] [--paused] [--label <tag> | --labels <tags>] [--json]` — Also accepts `http://` and `https://` `.torrent` URLs. Verification runs only when PT Safe Mode is enabled and you add the torrent without `--paused`.
   - `reannounce [<id>...] [--errors] [--server <name|id>] [--json]` — Requires at least one `<id>` or `--errors`; rate-limited with per-torrent cooldowns.
   - `version | --version | -v` and `help | --help | -h`
 
@@ -332,6 +332,9 @@ open ./PurePT.app
 **Keychain Access &amp; Headless MCP Hosts:**
 - **Default release workflow vs. custom provisioning:** Neither `.github/workflows/release.yml` nor `Scripts/bundle_app.sh` adds `keychain-access-groups` entitlements to `PurePT.app`, `Contents/Helpers/purept`, or `Contents/Helpers/purept-mcp` — even when Developer ID signing and WidgetKit App Group provisioning profiles are configured (`bundle_app.sh` signs helpers without `--entitlements`, and `Extensions/Widget/*.entitlements` only declare `com.apple.security.application-groups`). `KeychainCredentialStore` uses the shared macOS Data Protection Keychain (`<TEAM_ID>.com.purept.shared`) **only** on custom-signed/provisioned builds where the host app and each helper binary are signed with matching `keychain-access-groups` entitlements outside the default release workflow. Setting `PUREPT_KEYCHAIN_ACCESS_GROUP` only overrides which group name is queried; it does **not** grant entitlements (missing entitlements fall back to the legacy login Keychain).
 - **Ad-hoc, self-built, Homebrew, and default release builds (per-binary ACL recovery):** Credentials live in the login Keychain (`PurePT Server RPC Password`, one item per server profile keyed by profile UUID), where macOS binds ACLs to each executable's CDHash. **Approving `purept` does NOT grant access to `purept-mcp`** — authorize each binary you use separately:
+
+  Use the exact executables your tools launch. In both Terminal and Keychain Access, replace the example paths below with your CLI path (Raycast’s `cliPath` if configured) and your MCP host’s `command` path.
+
   1. **Authorize `purept` (CLI / Raycast):** Run in an interactive **Terminal** session and click **Always Allow** (add `--server "<name|id>"` if the password-protected profile is not the active server):
      ```bash
      /Applications/PurePT.app/Contents/Helpers/purept status

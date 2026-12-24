@@ -10,7 +10,7 @@ This extension ships **5 commands** (there is no general torrent search command)
 - **PurePT Tracker Errors** (`errors`): Diagnosed tracker/local torrent errors with passkeys and credentials redacted.
 - **Toggle PurePT Turtle Mode** (`toggle-turtle`): Toggles Alt-Speed without modifying DHT/PEX/LPD settings.
 - **Re-announce Errored Torrents** (`reannounce-errors`): Rate-limited tracker re-announce for errored torrents.
-- **Add Torrent to PurePT** (`add-torrent`): Adds a `magnet:?`, `http://`/`https://`, or local `.torrent` path via `purept add` (enforcing PT Safe Mode), or opens `purept://add` for `magnet:?`, `http://`, and `https://` targets.
+- **Add Torrent to PurePT** (`add-torrent`) adds a `magnet:?`, `http://`/`https://`, or local `.torrent` path via `purept add`. The CLI checks PT Safe Mode only when it is enabled and the torrent is added unpaused. You can also open `purept://add` for `magnet:?`, `http://`, and `https://` targets.
 
 Optional preferences: `cliPath` (defaults to `PurePT.app/Contents/Helpers/purept` or `PATH`) and `defaultServer` (server profile name or UUID; omits `--server` when unset to use PurePT's active profile).
 
@@ -28,6 +28,6 @@ Neither `.github/workflows/release.yml` nor `Scripts/bundle_app.sh` adds `keycha
 
 On ad-hoc, self-built, Homebrew, and default release builds, credentials live in the login Keychain with per-binary CDHash ACLs. **Approving `purept` grants access to Raycast/CLI only — it does NOT grant access to `purept-mcp`** (which must be authorized separately). If Raycast commands report `errSecInteractionNotAllowed (-25308)` reading Keychain items created by `PurePT.app`:
 
-1. Run `/Applications/PurePT.app/Contents/Helpers/purept status` once in Terminal (append `--server "<name|id>"` if the password-protected profile is not active) and click **Always Allow**, or add `/Applications/PurePT.app/Contents/Helpers/purept` in **Keychain Access → `PurePT Server RPC Password` → Access Control**.
+1. Authorize the exact executable Raycast runs. Use `cliPath` if set. Otherwise Raycast checks the bundled helper in `/Applications`, then `~/Applications`, then `/opt/homebrew/bin/purept` and `/usr/local/bin/purept`, and finally searches its `PATH`. In Terminal, run `/Applications/PurePT.app/Contents/Helpers/purept status` with that path substituted. Append `--server "<name|id>"` for a non-active profile and click **Always Allow**, or add the same executable in **Keychain Access → `PurePT Server RPC Password` → Access Control**.
 2. Re-authorize after upgrading or rebuilding an ad-hoc build (its CDHash changes).
 3. If you also use `purept-mcp`, authorize `/Applications/PurePT.app/Contents/Helpers/purept-mcp` separately as described in the root [`README.md`](../../README.md).

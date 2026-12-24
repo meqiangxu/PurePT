@@ -31,7 +31,8 @@ struct PurePTMCPMain {
         (<TEAM_ID>.\(KeychainCredentialStore.sharedAccessGroupSuffix)).
         On ad-hoc or unentitled builds, approving `purept` does NOT authorize
         \(PurePTMCPServer.serverName) (each binary has its own login Keychain ACL). To authorize
-        \(PurePTMCPServer.serverName) in Terminal, run this and click Always Allow:
+        \(PurePTMCPServer.serverName) in Terminal, use the executable from your MCP host's command
+        in place of the example path below. Click Always Allow when prompted.
           printf '%s\\n' '\(authReq)' \\
             | /Applications/PurePT.app/Contents/Helpers/\(PurePTMCPServer.serverName)
         Add "server":"<name|id>" inside "arguments" for a non-active profile, or add

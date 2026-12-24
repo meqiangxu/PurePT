@@ -37,10 +37,12 @@ public enum KeychainCredentialStoreError: LocalizedError, Equatable, Sendable {
         message = SecCopyErrorMessageString(status, nil) as String? ?? "OSStatus \(status)"
         if status == errSecInteractionNotAllowed {
           return "Keychain error (\(status)): \(message). Unlock the macOS login Keychain or "
-            + "grant Keychain access separately to each binary you run (purept and purept-mcp "
-            + "have separate ACLs: run each once in Terminal and click \"Always Allow\", add each "
-            + "in Keychain Access -> Access Control, or use a custom-signed, provisioned build "
-            + "whose app and helpers share a Keychain Access Group entitlement)."
+            + "grant access to the affected helper. purept and purept-mcp have separate ACLs. "
+            + "In Terminal, use the same executable and server profile that failed. Run "
+            + "purept status for the CLI or send the request shown by purept-mcp --help for MCP. "
+            + "Click \"Always Allow\" when prompted. You can also add the helper in Keychain "
+            + "Access -> Access Control or use a custom-signed, provisioned build whose app and "
+            + "helpers share a Keychain Access Group entitlement."
         }
       #else
         message = "OSStatus \(status)"

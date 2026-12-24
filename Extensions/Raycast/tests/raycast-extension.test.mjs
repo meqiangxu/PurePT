@@ -553,6 +553,15 @@ test("bilingual READMEs and Raycast README align with manifest, URL routes, CLI,
   const expectedHelperMCP =
     "/Applications/PurePT.app/Contents/Helpers/purept-mcp";
 
+  assert.ok(
+    readmeRaycast.split("## Keychain Access")[1]?.includes("`cliPath`"),
+    "Raycast recovery must account for a configured CLI executable",
+  );
+  assert.ok(
+    mcpMainSrc.includes("host's command"),
+    "MCP help must cover hosts configured with a different executable",
+  );
+
   for (const [label, doc] of [
     ["README.md", readmeEn],
     ["README.zh-CN.md", readmeZh],
@@ -623,6 +632,17 @@ test("bilingual READMEs and Raycast README align with manifest, URL routes, CLI,
     ]) {
       assert.ok(doc.includes(route), `${label} missing route ${route}`);
     }
+    const addLine = doc.split("\n").find((line) => line.includes("`add <"));
+    assert.ok(
+      /PT Safe Mode is enabled.*without `--paused`|启用 PT Safe Mode.*未指定 `--paused`/.test(
+        addLine,
+      ),
+      `${label} must describe both conditions for add verification`,
+    );
+    assert.ok(
+      doc.slice(doc.indexOf("**Ad-hoc")).includes("`cliPath`"),
+      `${label} must account for custom helper paths during recovery`,
+    );
     for (const cliSub of [
       "servers [--json]",
       "status [--server <name|id>] [--json]",
@@ -640,7 +660,10 @@ test("bilingual READMEs and Raycast README align with manifest, URL routes, CLI,
       `${label} missing servers --server exit code 2 note`,
     );
     for (const toolName of mcpTools) {
-      assert.ok(doc.includes(`\`${toolName}\``), `${label} missing ${toolName}`);
+      assert.ok(
+        doc.includes(`\`${toolName}\``),
+        `${label} missing ${toolName}`,
+      );
     }
     assert.ok(
       doc.includes(`printf '%s\\n' '${authReqJSON}'`),

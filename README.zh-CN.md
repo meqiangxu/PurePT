@@ -293,7 +293,7 @@ open ./PurePT.app
   - `status [--server <name|id>] [--json]` — 查看实时速率、PT Safe Mode 状态、龟速模式、错误数与 H&amp;R 倒计时。
   - `errors [--server <name|id>] [--json]` — 诊断 Tracker 与本地种子错误（已脱敏）。
   - `turtle [status|on|off|toggle] [--server <name|id>] [--json]` — 查询或切换龟速模式（`enable`/`disable` 等价于 `on`/`off`；省略模式默认 `status`）。
-  - `add <file.torrent|magnet:?...> [--server <name|id>] [--dir <path>] [--paused] [--label <tag> | --labels <tags>] [--json]` — 同时支持 `http://` 与 `https://` 种子链接；未指定 `--paused` 时会先校验 PT Safe Mode。
+  - `add <file.torrent|magnet:?...> [--server <name|id>] [--dir <path>] [--paused] [--label <tag> | --labels <tags>] [--json]` — 同时支持 `http://` 与 `https://` 种子链接。仅当已启用 PT Safe Mode 且未指定 `--paused` 时，CLI 才会在添加前执行校验。
   - `reannounce [<id>...] [--errors] [--server <name|id>] [--json]` — 必须至少提供一个 `<id>` 或 `--errors`；受单任务冷却限流保护。
   - `version | --version | -v` 与 `help | --help | -h`
 
@@ -332,6 +332,9 @@ open ./PurePT.app
 **钥匙串访问与无头 MCP 宿主：**
 - **默认发布流水线与自定义签名配置的区别：** 无论 `.github/workflows/release.yml` 还是 `Scripts/bundle_app.sh`，当前均**不会**为 `PurePT.app`、`Contents/Helpers/purept` 或 `Contents/Helpers/purept-mcp` 写入 `keychain-access-groups` 权限——即便启用了 Developer ID 签名与 WidgetKit App Group 描述文件也是如此（`bundle_app.sh` 签发辅助工具时不传 `--entitlements`，`Extensions/Widget/*.entitlements` 亦仅声明 `com.apple.security.application-groups`）。`KeychainCredentialStore` **仅**在你于默认发布流程之外自行使用带匹配 `keychain-access-groups`（`<TEAM_ID>.com.purept.shared`）权限的证书/描述文件对主应用与各个辅助工具分别签名时，才会启用 Data Protection Keychain 共享。单独设置 `PUREPT_KEYCHAIN_ACCESS_GROUP` 仅指定查询的组名，**不会**授予权限（缺少权限时会回退至登录钥匙串）。
 - **Ad-hoc / 自编译 / Homebrew / 默认发布版本的按二进制 ACL 恢复步骤：** 凭据存储在登录钥匙串中（条目名称为 `PurePT Server RPC Password`，按服务器 UUID 分别存储），macOS 会将 ACL 绑定到各个可执行文件的 CDHash。**授权 `purept` 不会同时授权 `purept-mcp`**，请按实际使用的二进制分别授权：
+
+  请授权实际调用的可执行文件。在终端和钥匙串访问中，都要把下方示例路径替换为实际的 CLI 路径（Raycast 若配置了 `cliPath` 就使用该值）和 MCP 宿主的 `command` 路径。
+
   1. **授权 `purept`（CLI / Raycast）：** 在交互式 **终端 (Terminal)** 中执行以下命令并在系统弹窗中点击 **始终允许 (Always Allow)**（若存有密码的服务器不是当前活跃服务器，请追加 `--server "<name|id>"`）：
      ```bash
      /Applications/PurePT.app/Contents/Helpers/purept status
