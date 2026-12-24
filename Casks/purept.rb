@@ -17,8 +17,6 @@ cask "purept" do
   depends_on formula: "transmission-cli"
 
   app "PurePT.app"
-  binary "#{appdir}/PurePT.app/Contents/Helpers/purept"
-  binary "#{appdir}/PurePT.app/Contents/Helpers/purept-mcp"
 
   zap trash: [
     "~/Library/Application Support/PurePT",

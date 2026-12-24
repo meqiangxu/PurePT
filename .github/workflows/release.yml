@@ -483,6 +483,7 @@ jobs:
           ./Scripts/sync_homebrew_tap.sh \
             --version "${VERSION}" \
             --checksums "dist/SHA256SUMS.txt" \
+            --app "dist/PurePT.app" \
             --tap-repo "meqiangxu/homebrew-tap" \
             --source-repo "${GITHUB_REPOSITORY}"
 
