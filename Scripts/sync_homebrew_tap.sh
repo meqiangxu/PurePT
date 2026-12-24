@@ -35,6 +35,7 @@ Options:
   --branch <name>            Target base branch (default: ${DEFAULT_BRANCH})
   --mode <push|pr>           Update mode (default: ${DEFAULT_MODE})
   --source-repo <owner/name> PurePT repo (default: ${DEFAULT_SOURCE_REPO})
+  --app <path>               Staged .app, required to publish binary stanzas
   --allow-prerelease         Permit syncing prerelease SemVer versions
   --dry-run                  Render, validate, and diff without pushing
   --require-token            Fail with exit 1 if HOMEBREW_TAP_TOKEN is unset
@@ -139,7 +140,8 @@ invoke_render() {
   local raw_sha256="$2"
   local checksums_file="$3"
   local source_repo="$4"
-  local output_path="$5"
+  local app_path="$5"
+  local output_path="$6"
 
   local -a args=(
     --version "${version}"
@@ -149,6 +151,9 @@ invoke_render() {
     args+=(--sha256 "${raw_sha256}")
   else
     args+=(--checksums "${checksums_file}")
+  fi
+  if [[ -n "${app_path}" ]]; then
+    args+=(--app "${app_path}")
   fi
   if [[ -n "${output_path}" ]]; then
     args+=(--output "${output_path}")
@@ -219,6 +224,7 @@ main() {
   local branch="${DEFAULT_BRANCH}"
   local mode="${DEFAULT_MODE}"
   local source_repo="${DEFAULT_SOURCE_REPO}"
+  local app_path=""
   local allow_prerelease=0
   local dry_run=0
   local require_token=0
@@ -263,6 +269,14 @@ main() {
       --source-repo)
         [[ "$#" -ge 2 ]] || { err "--source-repo requires a value."; exit 2; }
         source_repo="$2"
+        shift 2
+        ;;
+      --app)
+        if [[ "$#" -lt 2 || -z "$2" ]]; then
+          err "--app requires a non-empty value."
+          exit 2
+        fi
+        app_path="$2"
         shift 2
         ;;
       --allow-prerelease)
@@ -318,7 +332,7 @@ main() {
     if [[ "${dry_run}" -eq 1 ]]; then
       echo "==> Dry run (no HOMEBREW_TAP_TOKEN); validating rendered Cask..."
       invoke_render "${version}" "${raw_sha256}" "${checksums_file}" \
-        "${source_repo}" ""
+        "${source_repo}" "${app_path}" ""
       exit 0
     fi
     if [[ "${require_token}" -eq 1 ]]; then
@@ -330,6 +344,15 @@ main() {
   fi
 
   init_work_dir
+  local rendered_cask="${WORK_DIR}/purept.rb"
+  invoke_render "${version}" "${raw_sha256}" "${checksums_file}" \
+    "${source_repo}" "${app_path}" "${rendered_cask}"
+  if [[ "${dry_run}" -eq 0 && -z "${app_path}" ]] \
+    && grep -Eq '^[[:space:]]*binary[[:space:]]' "${rendered_cask}"; then
+    err "--app is required to publish a Cask with binary stanzas."
+    exit 1
+  fi
+
   local askpass_path=""
   local remote_url="${tap_url}"
   if [[ -z "${remote_url}" ]]; then
@@ -348,8 +371,7 @@ main() {
   mkdir -p "${repo_dir}/Casks"
   local cask_rel="Casks/purept.rb"
   local cask_abs="${repo_dir}/${cask_rel}"
-  invoke_render "${version}" "${raw_sha256}" "${checksums_file}" \
-    "${source_repo}" "${cask_abs}"
+  install -m 644 "${rendered_cask}" "${cask_abs}"
 
   local status_out
   status_out="$(git -C "${repo_dir}" status --porcelain -- "${cask_rel}")"
