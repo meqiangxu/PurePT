@@ -1099,6 +1099,8 @@ final class AppState {
   @ObservationIgnored private var refreshGeneration: UInt64 = 0
   @ObservationIgnored private var pendingForceFullSync: Bool = false
   @ObservationIgnored private var pendingForceSessionFetch: Bool = false
+  @ObservationIgnored var beforeRefreshSessionStateForTesting: (@MainActor () async -> Void)?
+  @ObservationIgnored private var activeQBitSyncCount: Int = 0
   @ObservationIgnored private(set) var lastSuccessfulSyncAt: Date?
   @ObservationIgnored private var lastSyncedSessionState: BackendSessionSyncState?
   @ObservationIgnored private var backgroundUpdateCheckTask: Task<Void, Never>?
@@ -3247,7 +3249,6 @@ final class AppState {
     if forceSessionFetch {
       pendingForceSessionFetch = true
     }
-    let effectiveForceFullSync = forceFullSync || pendingForceFullSync
     let effectiveForceSessionFetch = forceSessionFetch || pendingForceSessionFetch
     let sessionGenAtStart = sessionConfigGeneration
 
@@ -3266,6 +3267,7 @@ final class AppState {
       }
     }
 
+    await beforeRefreshSessionStateForTesting?()
     let sessionStateBefore = await client.sessionSyncState
     guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
       return false
@@ -3277,8 +3279,14 @@ final class AppState {
       && sessionStateBefore != lastSyncedSessionState
     let deltaAgeExceeded =
       hasCompletedFullTorrentSync && isDeltaSyncAgeExceeded(at: nowProvider())
+    // A superseded refresh can finish during the session read. Check both flags together.
+    let effectiveForceFullSync = forceFullSync || pendingForceFullSync
+    let isQBitClient = client.engineKind == .qbittorrent
     let mustForceFullSync =
-      effectiveForceFullSync || sessionRotatedBeforeFetch || deltaAgeExceeded
+      effectiveForceFullSync
+      || sessionRotatedBeforeFetch
+      || deltaAgeExceeded
+      || (isQBitClient && activeQBitSyncCount > 0)
     let mustForceSessionFetch =
       effectiveForceSessionFetch || sessionRotatedBeforeFetch || deltaAgeExceeded
 
@@ -3288,7 +3296,17 @@ final class AppState {
       && connectionState.isConnected
       && deltaTicksSinceFullSync < Self.fullResyncIntervalTicks
 
-    var didConsumeQBitMainData = false
+    // qBittorrent can advance the RID before tracker and preference requests finish.
+    var awaitingQBitCommit = isQBitClient
+    if isQBitClient {
+      activeQBitSyncCount += 1
+    }
+    defer {
+      if awaitingQBitCommit && epoch == connectionEpoch {
+        activeQBitSyncCount -= 1
+        pendingForceFullSync = true
+      }
+    }
 
     do {
       // A heartbeat renews the safety badge, so verify the daemon's settings on that poll.
@@ -3309,23 +3327,14 @@ final class AppState {
           mode: .delta,
           fetchSession: shouldFetchSession
         )
-        if client.engineKind == .qbittorrent {
-          didConsumeQBitMainData = true
-        }
         let delta = initialBundle.delta
         let stats = initialBundle.stats
         let initialConfig = initialBundle.config
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
-          if didConsumeQBitMainData && epoch == connectionEpoch {
-            pendingForceFullSync = true
-          }
           return false
         }
         let sessionStateAfter = await client.sessionSyncState
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
-          if didConsumeQBitMainData && epoch == connectionEpoch {
-            pendingForceFullSync = true
-          }
           return false
         }
 
@@ -3347,20 +3356,11 @@ final class AppState {
           let (fullTorrents, latestStats, latestConfig) = try await fetchFullResyncBundle(
             from: client
           )
-          if client.engineKind == .qbittorrent {
-            didConsumeQBitMainData = true
-          }
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
-            if didConsumeQBitMainData && epoch == connectionEpoch {
-              pendingForceFullSync = true
-            }
             return false
           }
           let postResyncSessionState = await client.sessionSyncState
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
-            if didConsumeQBitMainData && epoch == connectionEpoch {
-              pendingForceFullSync = true
-            }
             return false
           }
 
@@ -3400,23 +3400,14 @@ final class AppState {
           mode: .full,
           fetchSession: shouldFetchSession
         )
-        if client.engineKind == .qbittorrent {
-          didConsumeQBitMainData = true
-        }
         let fullTorrents = initialBundle.delta.torrents
         let stats = initialBundle.stats
         let initialConfig = initialBundle.config
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
-          if didConsumeQBitMainData && epoch == connectionEpoch {
-            pendingForceFullSync = true
-          }
           return false
         }
         let sessionStateAfter = await client.sessionSyncState
         guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
-          if didConsumeQBitMainData && epoch == connectionEpoch {
-            pendingForceFullSync = true
-          }
           return false
         }
 
@@ -3424,20 +3415,11 @@ final class AppState {
           let (reloadedTorrents, reloadedStats, reloadedConfig) = try await fetchFullResyncBundle(
             from: client
           )
-          if client.engineKind == .qbittorrent {
-            didConsumeQBitMainData = true
-          }
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
-            if didConsumeQBitMainData && epoch == connectionEpoch {
-              pendingForceFullSync = true
-            }
             return false
           }
           let postResyncSessionState = await client.sessionSyncState
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
-            if didConsumeQBitMainData && epoch == connectionEpoch {
-              pendingForceFullSync = true
-            }
             return false
           }
           let resolvedFullTorrents = applyingOptimisticOverlays(to: reloadedTorrents)
@@ -3472,6 +3454,10 @@ final class AppState {
 
       if !usedDelta {
         pendingForceFullSync = false
+      }
+      if awaitingQBitCommit {
+        activeQBitSyncCount -= 1
+        awaitingQBitCommit = false
       }
       if fetchedConfig != nil {
         pendingForceSessionFetch = false
@@ -3648,9 +3634,6 @@ final class AppState {
       await flushPendingAutoAddTorrentsIfNeeded()
       return !Task.isCancelled && epoch == connectionEpoch && refreshGen == refreshGeneration
     } catch {
-      if didConsumeQBitMainData && epoch == connectionEpoch {
-        pendingForceFullSync = true
-      }
       if Self.isCancellationError(error) {
         return false
       }
@@ -4387,6 +4370,7 @@ final class AppState {
 
   private func resetActiveServerState(clearTorrentsAndUI: Bool) -> Int {
     connectionEpoch += 1
+    activeQBitSyncCount = 0
     sessionConfigGeneration += 1
     refreshGeneration += 1
     pollingTask?.cancel()

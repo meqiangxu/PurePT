@@ -756,6 +756,336 @@ struct MultiBackendAppStateTests {
     #expect(staleResult.didFailClosed)
     #expect(transport.snapshot().hostsForFileLists.allSatisfy { $0 == "127.0.0.1:8080" })
   }
+
+  @Test("Cancelling app/preferences after qBittorrent delta forces full sync on next poll")
+  @MainActor
+  func cancelPreferencesAfterQBitDeltaRecoversRate() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "QBitCancelPrefs")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let qbProfile = ServerProfile(
+      id: UUID(),
+      name: "qB",
+      host: "127.0.0.1",
+      port: 8080,
+      rpcPath: "/api/v2",
+      engine: .qbittorrent
+    )
+    let prefsStarted = AsyncGate()
+    let prefsGate = AsyncGate()
+    let transport = ControllableQBitSyncTransport(
+      onPreferences: { callIndex in
+        if callIndex == 2 {
+          await prefsStarted.open()
+          await prefsGate.wait()
+          try Task.checkCancellation()
+        }
+      }
+    )
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.addProfile(qbProfile, selectImmediately: true)
+
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    #expect(appState.sessionStats?.uploadSpeed == 1024)
+
+    let cancelledRefresh = Task {
+      await appState.refresh(forceSessionFetch: true, forceFullSync: false, isManual: false)
+    }
+    await prefsStarted.wait()
+    cancelledRefresh.cancel()
+    await prefsGate.open()
+    await cancelledRefresh.value
+    #expect(appState.sessionStats?.uploadSpeed == 1024)
+
+    // Subsequent poll must send rid=0 and restore 2048 even though rid=2 delta would be empty.
+    await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
+    #expect(appState.sessionStats?.uploadSpeed == 2048)
+    #expect(appState.torrents.first?.rateUpload == 2048)
+    #expect(transport.recordedRids() == [0, 1, 0])
+  }
+
+  @Test("Cancelling tracker hydration after qBittorrent delta forces full sync on next poll")
+  @MainActor
+  func cancelTrackerHydrationAfterQBitDeltaRecoversRate() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "QBitCancelTrackers")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let qbProfile = ServerProfile(
+      id: UUID(),
+      name: "qB",
+      host: "127.0.0.1",
+      port: 8080,
+      rpcPath: "/api/v2",
+      engine: .qbittorrent
+    )
+    let trackerStarted = AsyncGate()
+    let trackerGate = AsyncGate()
+    let transport = ControllableQBitSyncTransport(
+      triggerTrackerProbeOnDelta: true,
+      onTrackers: {
+        await trackerStarted.open()
+        await trackerGate.wait()
+        try Task.checkCancellation()
+      }
+    )
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.addProfile(qbProfile, selectImmediately: true)
+
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    #expect(appState.sessionStats?.uploadSpeed == 1024)
+
+    let cancelledRefresh = Task {
+      await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
+    }
+    await trackerStarted.wait()
+    cancelledRefresh.cancel()
+    await trackerGate.open()
+    await cancelledRefresh.value
+    #expect(appState.sessionStats?.uploadSpeed == 1024)
+
+    await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
+    #expect(appState.sessionStats?.uploadSpeed == 2048)
+    #expect(appState.torrents.first?.rateUpload == 2048)
+    #expect(transport.recordedRids() == [0, 1, 0])
+  }
+
+  enum Supersession: CaseIterable, Sendable {
+    case duringPreferences, duringSessionRead, switchProfile
+  }
+
+  @Test("Superseded qBittorrent refresh restores the rate", arguments: Supersession.allCases)
+  @MainActor
+  func supersededQBitRefreshRestoresRate(timing: Supersession) async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "QBitSuperseded")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let qbProfile = ServerProfile(
+      id: UUID(),
+      name: "qB",
+      host: "127.0.0.1",
+      port: 8080,
+      rpcPath: "/api/v2",
+      engine: .qbittorrent
+    )
+    let prefsStarted = AsyncGate()
+    let prefsGate = AsyncGate()
+    let transport = ControllableQBitSyncTransport(
+      onPreferences: { callIndex in
+        if callIndex == 2 {
+          await prefsStarted.open()
+          await prefsGate.wait()
+        }
+      }
+    )
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.addProfile(qbProfile, selectImmediately: true)
+
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    #expect(appState.sessionStats?.uploadSpeed == 1024)
+
+    let supersededRefresh = Task {
+      await appState.refresh(forceSessionFetch: true, forceFullSync: false, isManual: false)
+    }
+    await prefsStarted.wait()
+
+    if timing == .duringSessionRead {
+      // Finish the old refresh after supersession but before the new sync mode is chosen.
+      appState.beforeRefreshSessionStateForTesting = {
+        await prefsGate.open()
+        await supersededRefresh.value
+      }
+    } else if timing == .switchProfile {
+      let other = ServerProfile(
+        id: UUID(), name: "Other", host: "127.0.0.1", port: 8081,
+        rpcPath: "/api/v2", engine: .qbittorrent
+      )
+      appState.addProfile(other, selectImmediately: true)
+    }
+
+    await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
+    #expect(appState.sessionStats?.uploadSpeed == 2048)
+    #expect(appState.torrents.first?.rateUpload == 2048)
+    #expect(transport.recordedRids() == [0, 1, 0])
+
+    appState.beforeRefreshSessionStateForTesting = nil
+    if timing == .switchProfile {
+      await appState.refresh()
+      #expect(transport.recordedRids() == [0, 1, 0, 3])
+    }
+    await prefsGate.open()
+    await supersededRefresh.value
+    #expect(appState.sessionStats?.uploadSpeed == 2048)
+  }
+}
+
+private actor AsyncGate {
+  private var isOpen = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func open() {
+    isOpen = true
+    let pending = waiters
+    waiters.removeAll()
+    for waiter in pending {
+      waiter.resume()
+    }
+  }
+
+  func wait() async {
+    if isOpen { return }
+    await withCheckedContinuation { continuation in
+      waiters.append(continuation)
+    }
+  }
+}
+
+private final class ControllableQBitSyncTransport: RPCTransport, @unchecked Sendable {
+  private static let torrentHash = String(repeating: "d", count: 40)
+  private let lock = NSLock()
+  private var rids: [Int] = []
+  private var serverRid = 0
+  private var currentUploadRate = 1024
+  private var preferencesCalls = 0
+  private let triggerTrackerProbeOnDelta: Bool
+  private let onPreferences: (@Sendable (Int) async throws -> Void)?
+  private let onTrackers: (@Sendable () async throws -> Void)?
+
+  init(
+    triggerTrackerProbeOnDelta: Bool = false,
+    onPreferences: (@Sendable (Int) async throws -> Void)? = nil,
+    onTrackers: (@Sendable () async throws -> Void)? = nil
+  ) {
+    self.triggerTrackerProbeOnDelta = triggerTrackerProbeOnDelta
+    self.onPreferences = onPreferences
+    self.onTrackers = onTrackers
+  }
+
+  func recordedRids() -> [Int] {
+    lock.withLock { rids }
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    guard let url = request.url else {
+      throw URLError(.badURL)
+    }
+    guard
+      let ok = HTTPURLResponse(
+        url: url,
+        statusCode: 200,
+        httpVersion: "HTTP/1.1",
+        headerFields: [:]
+      )
+    else {
+      preconditionFailure("Failed to construct HTTPURLResponse")
+    }
+    let path = url.path
+
+    if path.hasSuffix("/app/preferences") {
+      let callIndex = lock.withLock { () -> Int in
+        preferencesCalls += 1
+        return preferencesCalls
+      }
+      if let onPreferences {
+        try await onPreferences(callIndex)
+      }
+      let json = #"{"save_path":"/downloads","dht":false,"pex":false,"lsd":false}"#
+      return (Data(json.utf8), ok)
+    }
+    if path.hasSuffix("/transfer/speedLimitsMode") {
+      return (Data("0".utf8), ok)
+    }
+    if path.hasSuffix("/app/version") {
+      return (Data("v5.0.3".utf8), ok)
+    }
+    if path.hasSuffix("/app/webapiVersion") {
+      return (Data("2.11.0".utf8), ok)
+    }
+    if path.hasSuffix("/torrents/trackers") {
+      if let onTrackers {
+        try await onTrackers()
+      }
+      return (Data("[]".utf8), ok)
+    }
+    if path.hasSuffix("/sync/maindata") {
+      let queryRid =
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?
+        .queryItems?.first(where: { $0.name == "rid" })?.value
+        .flatMap(Int.init) ?? 0
+      let (responseRid, rate) = lock.withLock { () -> (Int, Int) in
+        rids.append(queryRid)
+        serverRid += 1
+        if serverRid == 2 {
+          currentUploadRate = 2048
+        }
+        return (serverRid, currentUploadRate)
+      }
+      if queryRid == 0 {
+        let json = """
+          {
+            "rid": \(responseRid),
+            "full_update": true,
+            "torrents": {
+              "\(Self.torrentHash)": {
+                "name": "Fixture",
+                "state": "uploading",
+                "progress": 1.0,
+                "size": 4096,
+                "total_size": 4096,
+                "amount_left": 0,
+                "dlspeed": 0,
+                "upspeed": \(rate),
+                "ratio": 1.0,
+                "save_path": "/downloads",
+                "added_on": 1700000000,
+                "tracker": "https://pt.example.org/announce",
+                "trackers_count": 1,
+                "tags": ""
+              }
+            },
+            "server_state": {
+              "dl_info_speed": 0,
+              "up_info_speed": \(rate),
+              "free_space_on_disk": 500000
+            }
+          }
+          """
+        return (Data(json.utf8), ok)
+      }
+      if responseRid == 2 {
+        let trackerField = triggerTrackerProbeOnDelta ? "" : "https://pt.example.org/announce"
+        let json = """
+          {
+            "rid": 2,
+            "torrents": {
+              "\(Self.torrentHash)": {
+                "upspeed": 2048,
+                "tracker": "\(trackerField)",
+                "trackers_count": 1
+              }
+            },
+            "server_state": {
+              "up_info_speed": 2048
+            }
+          }
+          """
+        return (Data(json.utf8), ok)
+      }
+      return (Data(#"{"rid":\#(responseRid)}"#.utf8), ok)
+    }
+    return (Data("Ok.".utf8), ok)
+  }
 }
 
 private final class StubRSSFeedTransport: RSSHTTPTransport, @unchecked Sendable {
