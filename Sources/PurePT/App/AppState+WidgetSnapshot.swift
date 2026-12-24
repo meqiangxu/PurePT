@@ -54,21 +54,66 @@ extension AppState {
   }
 
   func flushWidgetSnapshotWritesForTesting() async {
-    while let task = widgetSnapshotWriteTask {
+    while let task = widgetSnapshotWriteTask ?? priorWidgetSnapshotWriteTask {
+      if widgetSnapshotWriteTask == nil {
+        priorWidgetSnapshotWriteTask = nil
+      }
       await task.value
     }
   }
 
+  private func isWidgetSnapshotWriteDue(at now: Date) -> Bool {
+    // Keep the heartbeat tied to the poll, but space disk writes from actual completion.
+    guard !widgetSnapshotSaveInFlight else { return false }
+    if let saved = lastWidgetSnapshotSavedAt,
+      abs(now.timeIntervalSince(saved)) < Self.widgetSnapshotDiskWriteInterval
+    {
+      return false
+    }
+    guard let lastPublished = lastWidgetSnapshotPublishedAt else { return true }
+    return abs(now.timeIntervalSince(lastPublished)) >= Self.widgetSnapshotDiskWriteInterval
+  }
+
+  private func isWidgetCenterReloadDue(at now: Date) -> Bool {
+    guard !widgetCenterReloadInFlight else { return false }
+    guard let lastReload = lastWidgetCenterReloadAt else { return true }
+    return abs(now.timeIntervalSince(lastReload)) >= Self.widgetCenterReloadInterval
+  }
+
+  func shouldFlushPendingWidgetSnapshot(at now: Date) -> Bool {
+    guard widgetSnapshotStore != nil else { return false }
+    if lastWidgetSnapshotFailureAt != nil {
+      return false
+    }
+    if hasPendingWidgetSnapshotWrite && isWidgetSnapshotWriteDue(at: now) {
+      return true
+    }
+    // An active worker will reload after a successful save. Queuing an unchanged copy
+    // here would also bypass retry backoff if the in-flight save fails.
+    return widgetSnapshotWriteTask == nil && hasPendingWidgetCenterReload
+      && lastWidgetSnapshotSignature != nil
+      && isWidgetCenterReloadDue(at: now)
+  }
+
   func cancelPendingWidgetSnapshotWrites() {
     pendingWidgetSnapshotJob = nil
+    hasPendingWidgetSnapshotWrite = false
+    widgetSnapshotSaveInFlight = false
+    hasPendingWidgetCenterReload = false
+    pendingWidgetReloadOnly = false
+    widgetCenterReloadInFlight = false
     widgetSnapshotWriteTaskToken = nil
-    widgetSnapshotWriteTask?.cancel()
-    widgetSnapshotWriteTask = nil
+    if let currentTask = widgetSnapshotWriteTask {
+      priorWidgetSnapshotWriteTask = currentTask
+      currentTask.cancel()
+      widgetSnapshotWriteTask = nil
+    }
   }
 
   func publishWidgetSnapshotIfNeeded(
     forceImmediate: Bool,
-    connectionError: String? = nil
+    connectionError: String? = nil,
+    markDirtyIfThrottled: Bool = true
   ) {
     guard let store = widgetSnapshotStore else { return }
     let now = nowProvider()
@@ -91,37 +136,34 @@ extension AppState {
       return
     }
     let isStructuralChange = forceImmediate || signatureChanged
-    if !isStructuralChange,
-      let lastPublished = lastWidgetSnapshotPublishedAt,
-      abs(now.timeIntervalSince(lastPublished)) < Self.widgetSnapshotDiskWriteInterval
-    {
+    // Replacing a queued snapshot keeps its reload and adds no disk write.
+    if !isStructuralChange, pendingWidgetSnapshotJob == nil, !isWidgetSnapshotWriteDue(at: now) {
+      if markDirtyIfThrottled {
+        hasPendingWidgetSnapshotWrite = true
+      }
+      schedulePendingWidgetCenterReloadIfDue(at: now, store: store)
       return
     }
 
-    let shouldReloadWidget: Bool
-    if isStructuralChange {
-      shouldReloadWidget = true
-    } else if let lastReload = lastWidgetCenterReloadAt {
-      shouldReloadWidget =
-        abs(now.timeIntervalSince(lastReload)) >= Self.widgetCenterReloadInterval
-    } else {
-      shouldReloadWidget = true
-    }
+    let computedReload = isStructuralChange || isWidgetCenterReloadDue(at: now)
+    let inheritedReload =
+      (pendingWidgetSnapshotJob?.shouldReloadWidget ?? false) || pendingWidgetReloadOnly
+    let shouldReloadWidget = computedReload || inheritedReload
+    pendingWidgetReloadOnly = false
+    hasPendingWidgetSnapshotWrite = false
+    hasPendingWidgetCenterReload = !shouldReloadWidget
 
     lastWidgetSnapshotFailureAt = nil
     lastFailedWidgetSnapshotSignature = nil
     lastWidgetSnapshotSignature = signature
     lastWidgetSnapshotPublishedAt = now
-    if shouldReloadWidget {
-      lastWidgetCenterReloadAt = now
-    }
 
     // Neither a settings-only shortcut nor a speed-only poll refreshes the entire snapshot.
     let snapshotDate =
       signature.isConnected
       ? min(lastSuccessfulSyncAt ?? .distantPast, lastWidgetSessionCheckAt ?? .distantPast)
       : now
-    var job = PendingWidgetSnapshotJob(
+    let job = PendingWidgetSnapshotJob(
       profile: selectedProfile,
       sessionStats: sessionStats,
       sessionConfig: sessionConfig,
@@ -134,15 +176,30 @@ extension AppState {
       snapshotDate: snapshotDate,
       shouldReloadWidget: shouldReloadWidget
     )
-
-    if let existing = pendingWidgetSnapshotJob {
-      // Coalesce superseded snapshots to latest-only while preserving any pending widget reload.
-      job.shouldReloadWidget = existing.shouldReloadWidget || job.shouldReloadWidget
-    }
+    // Coalesce superseded snapshots to latest-only while preserving any pending widget reload.
     pendingWidgetSnapshotJob = job
+    startWidgetSnapshotWorkerIfNeeded(store: store)
+  }
 
+  private func schedulePendingWidgetCenterReloadIfDue(at now: Date, store: WidgetSnapshotStore) {
+    guard widgetSnapshotWriteTask == nil, hasPendingWidgetCenterReload,
+      lastWidgetSnapshotFailureAt == nil,
+      lastWidgetSnapshotSignature != nil,
+      isWidgetCenterReloadDue(at: now)
+    else {
+      return
+    }
+    hasPendingWidgetCenterReload = false
+    pendingWidgetReloadOnly = true
+    startWidgetSnapshotWorkerIfNeeded(store: store)
+  }
+
+  private func startWidgetSnapshotWorkerIfNeeded(store: WidgetSnapshotStore) {
     guard widgetSnapshotWriteTask == nil else { return }
     let reloader = widgetCenterReloader
+    let saveOverride = widgetSnapshotSaveOverrideForTesting
+    let priorTask = priorWidgetSnapshotWriteTask
+    priorWidgetSnapshotWriteTask = nil
     let taskToken = UUID()
     widgetSnapshotWriteTaskToken = taskToken
     widgetSnapshotWriteTask = Task { @MainActor [weak self] in
@@ -152,51 +209,91 @@ extension AppState {
           self.widgetSnapshotWriteTaskToken = nil
         }
       }
-      while let self,
-        !Task.isCancelled,
-        self.widgetSnapshotWriteTaskToken == taskToken,
-        let nextJob = self.pendingWidgetSnapshotJob
-      {
-        self.pendingWidgetSnapshotJob = nil
-        let detached = Task.detached(priority: .utility) { () -> Bool in
-          guard !Task.isCancelled else { return true }
-          let snapshot = WidgetStatusSnapshot.build(
-            profile: nextJob.profile,
-            sessionStats: nextJob.sessionStats,
-            sessionConfig: nextJob.sessionConfig,
-            torrents: nextJob.torrents,
-            hitAndRunPolicy: nextJob.hitAndRunPolicy,
-            precomputedHitAndRunEvaluations: nextJob.precomputedHitAndRunEvaluations,
-            isConnected: nextJob.isConnected,
-            connectionError: nextJob.connectionError,
-            now: nextJob.snapshotDate
-          )
-          guard !Task.isCancelled else { return true }
-          do {
-            try store.save(snapshot)
-            if !Task.isCancelled, nextJob.shouldReloadWidget {
-              reloader.reloadStatusWidget()
-            }
-            return true
-          } catch {
-            let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
-            Self.widgetSnapshotLogger.error(
-              "Failed to persist widget snapshot: \(redacted, privacy: .public)"
+      if let priorTask {
+        await priorTask.value
+      }
+      while let self, !Task.isCancelled, self.widgetSnapshotWriteTaskToken == taskToken {
+        if let nextJob = self.pendingWidgetSnapshotJob {
+          self.pendingWidgetSnapshotJob = nil
+          self.widgetSnapshotSaveInFlight = true
+          self.widgetCenterReloadInFlight = nextJob.shouldReloadWidget
+          let detached = Task.detached(priority: .utility) { () -> Bool in
+            guard !Task.isCancelled else { return true }
+            let snapshot = WidgetStatusSnapshot.build(
+              profile: nextJob.profile,
+              sessionStats: nextJob.sessionStats,
+              sessionConfig: nextJob.sessionConfig,
+              torrents: nextJob.torrents,
+              hitAndRunPolicy: nextJob.hitAndRunPolicy,
+              precomputedHitAndRunEvaluations: nextJob.precomputedHitAndRunEvaluations,
+              isConnected: nextJob.isConnected,
+              connectionError: nextJob.connectionError,
+              now: nextJob.snapshotDate
             )
-            return false
+            guard !Task.isCancelled else { return true }
+            do {
+              if let saveOverride {
+                try await saveOverride(snapshot)
+              } else {
+                try store.save(snapshot)
+              }
+              if !Task.isCancelled, nextJob.shouldReloadWidget {
+                reloader.reloadStatusWidget()
+              }
+              return true
+            } catch {
+              let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+              Self.widgetSnapshotLogger.error(
+                "Failed to persist widget snapshot: \(redacted, privacy: .public)"
+              )
+              return false
+            }
           }
-        }
-        let succeeded = await withTaskCancellationHandler {
-          await detached.value
-        } onCancel: {
-          detached.cancel()
-        }
-        if !succeeded, !Task.isCancelled,
-          self.widgetSnapshotWriteTaskToken == taskToken
-        {
-          self.handleWidgetSnapshotFailure(for: nextJob)
+          let succeeded = await withTaskCancellationHandler {
+            await detached.value
+          } onCancel: {
+            detached.cancel()
+          }
+          guard !Task.isCancelled, self.widgetSnapshotWriteTaskToken == taskToken else { return }
+          self.widgetSnapshotSaveInFlight = false
+          self.widgetCenterReloadInFlight = false
+          if !succeeded {
+            self.handleWidgetSnapshotFailure(for: nextJob)
+          } else {
+            let completedAt = self.nowProvider()
+            self.lastWidgetSnapshotSavedAt = completedAt
+            if nextJob.shouldReloadWidget {
+              self.lastWidgetCenterReloadAt = completedAt
+            }
+          }
+        } else {
+          guard
+            self.pendingWidgetReloadOnly
+              || (self.hasPendingWidgetCenterReload && self.lastWidgetSnapshotFailureAt == nil
+                && self.lastWidgetSnapshotSignature != nil
+                && self.isWidgetCenterReloadDue(at: self.nowProvider()))
+          else { break }
+          self.pendingWidgetReloadOnly = false
+          self.hasPendingWidgetCenterReload = false
+          self.widgetCenterReloadInFlight = true
+          await Self.reloadWidgetOffMain(reloader: reloader)
+          guard !Task.isCancelled, self.widgetSnapshotWriteTaskToken == taskToken else { return }
+          self.widgetCenterReloadInFlight = false
+          self.lastWidgetCenterReloadAt = self.nowProvider()
         }
       }
+    }
+  }
+
+  private static func reloadWidgetOffMain(reloader: any WidgetCenterReloading) async {
+    let detached = Task.detached(priority: .utility) {
+      guard !Task.isCancelled else { return }
+      reloader.reloadStatusWidget()
+    }
+    await withTaskCancellationHandler {
+      await detached.value
+    } onCancel: {
+      detached.cancel()
     }
   }
 
@@ -205,9 +302,12 @@ extension AppState {
       // The newer write must deliver any reload that the failed save could not request.
       if job.shouldReloadWidget {
         pendingWidgetSnapshotJob?.shouldReloadWidget = true
+        hasPendingWidgetCenterReload = false
       }
       return
     }
+    hasPendingWidgetCenterReload = false
+    pendingWidgetReloadOnly = false
     lastFailedWidgetSnapshotSignature = lastWidgetSnapshotSignature
     lastWidgetSnapshotSignature = nil
     lastWidgetSnapshotFailureAt = job.now
