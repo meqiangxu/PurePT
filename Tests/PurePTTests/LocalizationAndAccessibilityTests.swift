@@ -17,6 +17,14 @@ struct LocalizationAndAccessibilityTests {
     #expect(!catalog.strings.isEmpty)
 
     for (key, entry) in catalog.strings {
+      #expect(
+        entry.extractionState != "manual",
+        Comment(
+          rawValue: "Key '\(key)' must omit extractionState 'manual' so Xcode 26 / Swift 6.4+ "
+            + "swiftbuild xcstringstool symbol generation does not fail on punctuation or "
+            + "case-colliding keys."
+        )
+      )
       let localizations = try #require(
         entry.localizations,
         "Missing localizations dictionary for key: \(key)"
