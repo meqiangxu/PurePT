@@ -494,6 +494,12 @@ struct Issue152AuditFixesTests {
     #if os(macOS)
       #expect(interactionMessage.contains("Always Allow"))
       #expect(interactionMessage.contains("Keychain Access Group"))
+      #expect(interactionMessage.contains("purept-mcp"))
+      #expect(interactionMessage.contains("purept status"))
+      #expect(interactionMessage.contains("purept-mcp --help"))
+      #expect(interactionMessage.contains("separate ACLs"))
+      #expect(interactionMessage.contains("custom-signed"))
+      #expect(interactionMessage.contains("provisioned"))
     #endif
   }
 }

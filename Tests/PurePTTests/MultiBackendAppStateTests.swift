@@ -675,6 +675,87 @@ struct MultiBackendAppStateTests {
     #expect(transport.recordedPaths().contains { $0.hasSuffix("/sync/torrentPeers") })
     #expect(transport.recordedPaths().contains { $0.hasSuffix("/torrents/pieceStates") })
   }
+
+  @Test("qBittorrent collision check uses bounded concurrency, fails closed, and handles switch")
+  @MainActor
+  func qBittorrentRemovalCollisionCheckUsesBoundedConcurrencyAndFailsClosed() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue176-qb-appstate-collision"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let profileA = ServerProfile(
+      name: "qB A",
+      host: "127.0.0.1",
+      port: 8080,
+      rpcPath: "/api/v2",
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let profileB = ServerProfile(
+      name: "qB B",
+      host: "127.0.0.2",
+      port: 8081,
+      rpcPath: "/api/v2",
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+
+    let hashes = (0..<25).map { String(format: "%040x", $0 + 1) }
+    let transport = DelayedQBitCollisionAppTransport(hashes: hashes)
+    let appState = AppState(
+      profiles: [profileA, profileB],
+      selectedProfileID: profileA.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(appState.torrents.count == 25)
+    let target = try #require(appState.torrents.first { $0.id == TorrentID(hashes[0]) })
+
+    // 1. Full 25-candidate collision check runs concurrently within cap and maps all IDs.
+    let result = await appState.fetchCandidateFilesForCollisionCheck(targets: [target])
+    #expect(result.status == .succeeded)
+    #expect(!result.didFailClosed)
+    #expect(result.filesByTorrentID.count == 25)
+    let afterSuccess = transport.snapshot()
+    #expect(afterSuccess.peakFileListConcurrency >= 2)
+    #expect(
+      afterSuccess.peakFileListConcurrency <= QBittorrentBackend.maxConcurrentFileListRequests
+    )
+    let report = appState.crossSeedCollisions(
+      for: [target],
+      extraFilesByTorrentID: result.filesByTorrentID
+    )
+    #expect(report.hasCollisions)
+    #expect(report.collisions.contains { $0.id == TorrentID(hashes[1]) })
+
+    // 2. Empty file list on a sibling fails closed conservatively as .incomplete.
+    transport.setEmptyHash(hashes[2])
+    let incomplete = await appState.fetchCandidateFilesForCollisionCheck(targets: [target])
+    #expect(incomplete.status == .incomplete)
+    #expect(incomplete.didFailClosed)
+    transport.setEmptyHash(nil)
+
+    // 3. Mid-flight profile switch returns .staleEpoch and does not hit profile B.
+    transport.enableFileListGate()
+    let switchTask = Task {
+      await appState.fetchCandidateFilesForCollisionCheck(targets: [target])
+    }
+    await transport.waitUntilFileListInFlight(
+      reaches: QBittorrentBackend.maxConcurrentFileListRequests
+    )
+    appState.selectProfile(profileB.id)
+    transport.openFileListGate()
+    let staleResult = await switchTask.value
+    #expect(staleResult.status == .staleEpoch)
+    #expect(staleResult.didFailClosed)
+    #expect(transport.snapshot().hostsForFileLists.allSatisfy { $0 == "127.0.0.1:8080" })
+  }
 }
 
 private final class StubRSSFeedTransport: RSSHTTPTransport, @unchecked Sendable {
@@ -880,5 +961,206 @@ private final class LockedRidRecorder: @unchecked Sendable {
 
   func snapshot() -> [Int] {
     lock.withLock { rids }
+  }
+}
+
+private final class DelayedQBitCollisionAppTransport: RPCTransport, @unchecked Sendable {
+  struct Snapshot: Sendable {
+    let peakFileListConcurrency: Int
+    let hostsForFileLists: [String]
+  }
+
+  private let hashes: [String]
+  private let lock = NSLock()
+  private var inFlightFileLists = 0
+  private var peakFileListConcurrency = 0
+  private var hostsForFileLists: [String] = []
+  private var emptyHash: String?
+  private var isGated = false
+  private var gateWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+  private var thresholdCount: Int?
+  private var thresholdContinuation: CheckedContinuation<Void, Never>?
+
+  init(hashes: [String]) {
+    self.hashes = hashes
+  }
+
+  func setEmptyHash(_ hash: String?) {
+    lock.withLock { emptyHash = hash }
+  }
+
+  func enableFileListGate() {
+    lock.withLock { isGated = true }
+  }
+
+  func openFileListGate() {
+    let waiters: [CheckedContinuation<Void, Error>] = lock.withLock {
+      isGated = false
+      let pending = Array(gateWaiters.values)
+      gateWaiters.removeAll()
+      return pending
+    }
+    for waiter in waiters {
+      waiter.resume()
+    }
+  }
+
+  func waitUntilFileListInFlight(reaches count: Int) async {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      lock.lock()
+      if inFlightFileLists >= count {
+        lock.unlock()
+        continuation.resume()
+        return
+      }
+      thresholdCount = count
+      thresholdContinuation = continuation
+      lock.unlock()
+    }
+  }
+
+  func snapshot() -> Snapshot {
+    lock.withLock {
+      Snapshot(
+        peakFileListConcurrency: peakFileListConcurrency,
+        hostsForFileLists: hostsForFileLists
+      )
+    }
+  }
+
+  private func waitForGateIfNeeded() async throws {
+    let waiterID = UUID()
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, Error>) in
+        lock.lock()
+        if !isGated {
+          lock.unlock()
+          continuation.resume()
+          return
+        }
+        if Task.isCancelled {
+          lock.unlock()
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        gateWaiters[waiterID] = continuation
+        lock.unlock()
+      }
+    } onCancel: {
+      let waiter: CheckedContinuation<Void, Error>? = lock.withLock {
+        gateWaiters.removeValue(forKey: waiterID)
+      }
+      waiter?.resume(throwing: CancellationError())
+    }
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    guard let url = request.url else {
+      throw URLError(.badURL)
+    }
+    let path = url.path
+    guard
+      let okResponse = HTTPURLResponse(
+        url: url,
+        statusCode: 200,
+        httpVersion: "HTTP/1.1",
+        headerFields: path.hasSuffix("/auth/login")
+          ? ["Set-Cookie": "SID=issue176-sid; Path=/"] : nil
+      )
+    else {
+      throw URLError(.cannotParseResponse)
+    }
+
+    if path.hasSuffix("/auth/login") {
+      return (Data("Ok.".utf8), okResponse)
+    }
+    if path.hasSuffix("/app/preferences") {
+      let json = """
+        {"save_path":"/downloads","dht":false,"pex":false,"lsd":false,
+         "alt_dl_limit":0,"alt_up_limit":0}
+        """
+      return (Data(json.utf8), okResponse)
+    }
+    if path.hasSuffix("/transfer/speedLimitsMode") {
+      return (Data("0".utf8), okResponse)
+    }
+    if path.hasSuffix("/app/webapiVersion") {
+      return (Data("2.11.0".utf8), okResponse)
+    }
+    if path.hasSuffix("/app/version") {
+      return (Data("v5.0.0".utf8), okResponse)
+    }
+    if path.hasSuffix("/sync/maindata") {
+      let entries = hashes.enumerated().map { idx, hash in
+        """
+        "\(hash)":{
+          "name":"Item-\(idx)",
+          "state":"uploading",
+          "progress":1.0,
+          "size":4096,
+          "total_size":4096,
+          "amount_left":0,
+          "dlspeed":0,
+          "upspeed":0,
+          "ratio":2.0,
+          "seeding_time":86400,
+          "private":true,
+          "save_path":"/downloads",
+          "added_on":1700000000,
+          "tracker":"https://pt.example.org/announce",
+          "tags":""
+        }
+        """
+      }.joined(separator: ",")
+      let json = """
+        {
+          "rid":1,
+          "full_update":true,
+          "torrents":{\(entries)},
+          "server_state":{"dl_info_speed":0,"up_info_speed":0,"free_space_on_disk":500000}
+        }
+        """
+      return (Data(json.utf8), okResponse)
+    }
+    if path.hasSuffix("/torrents/files") {
+      let hostPort = "\(url.host ?? ""):\(url.port ?? 0)"
+      let hash =
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?
+        .queryItems?
+        .first(where: { $0.name == "hash" })?
+        .value ?? ""
+
+      let toResume: CheckedContinuation<Void, Never>? = lock.withLock {
+        inFlightFileLists += 1
+        peakFileListConcurrency = max(peakFileListConcurrency, inFlightFileLists)
+        hostsForFileLists.append(hostPort)
+        if let target = thresholdCount, inFlightFileLists >= target {
+          let pending = thresholdContinuation
+          thresholdContinuation = nil
+          thresholdCount = nil
+          return pending
+        }
+        return nil
+      }
+      toResume?.resume()
+
+      defer {
+        lock.withLock { inFlightFileLists -= 1 }
+      }
+
+      try await waitForGateIfNeeded()
+      try await Task.sleep(for: .milliseconds(10))
+      if lock.withLock({ emptyHash }) == hash {
+        return (Data("[]".utf8), okResponse)
+      }
+      // Share the same file path between hashes[0] and hashes[1] to exercise collision detection.
+      let fileName =
+        (hash == hashes[0] || hash == hashes[1]) ? "Shared/movie.mkv" : "Unique/\(hash).mkv"
+      let json =
+        #"[{"index":0,"name":"\#(fileName)","size":4096,"progress":1.0,"priority":1}]"#
+      return (Data(json.utf8), okResponse)
+    }
+    return (Data("Ok.".utf8), okResponse)
   }
 }

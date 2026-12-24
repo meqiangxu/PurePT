@@ -224,6 +224,8 @@ PurePT connects natively to desktop **qBittorrent** and headless **`qbittorrent-
 <br />
 
 - `purept://open` (or `purept://`) — Activate the main window.
+- `purept://status` — Focus the main window and exit Fleet Overview to show live transfer status for the active server.
+- `purept://errors` — Focus the main window and filter to errored torrents.
 - `purept://create` (or `purept://create-torrent`) — Open PT Torrent Creator (<kbd>⌘</kbd> <kbd>N</kbd>).
 - `purept://add` — Open the Add Torrent sheet prefilled with validated query parameters:
   - `url` | `uri` | `magnet`: `magnet:?`, `http://`, or `https://` target (max 16,384 chars, no control chars).
@@ -263,28 +265,88 @@ open ./PurePT.app
 `PurePT.app` bundles two privacy-safe automation helpers inside `Contents/Helpers/`, backed by `PurePTAutomationService` with strict passkey/cookie redaction, fail-closed PT Safe Mode, and H&amp;R pause protection (`bundle_app.sh` embeds `--version` into both helpers via `__TEXT,__info_plist` in both SwiftPM and direct builds; standalone `swift build` binaries without embedded bundle metadata fall back to `PurePTBuildInfo.defaultVersion`, currently `2.1.0`):
 
 - **`purept-mcp` (Local stdio MCP Server for Claude Desktop, Cursor &amp; Codex):**
-  Exposes 7 privacy-safe tools (`purept_list_servers`, `purept_list_torrents`, `purept_diagnose_errors`, `purept_find_reclaimable_seeds`, `purept_reannounce`, `purept_toggle_turtle_mode`, `purept_pause_torrents`):
-  ```json
-  {
-    "mcpServers": {
-      "purept": {
-        "command": "/Applications/PurePT.app/Contents/Helpers/purept-mcp"
+  Installed at `/Applications/PurePT.app/Contents/Helpers/purept-mcp` (Homebrew also links `/opt/homebrew/bin/purept-mcp`). Exposes 7 privacy-safe tools (`purept_list_servers`, `purept_list_torrents`, `purept_diagnose_errors`, `purept_find_reclaimable_seeds`, `purept_reannounce`, `purept_toggle_turtle_mode`, `purept_pause_torrents`). `purept_list_servers` takes no arguments; the other 6 accept an optional `"server"` matching a profile UUID, case-insensitive exact name, or unambiguous substring of name or address (omitting `"server"` targets the active profile, falling back to the first saved profile or `Local Mac` at `127.0.0.1:9091/transmission/rpc`).
+
+  - **Claude Desktop** (`~/Library/Application Support/Claude/claude_desktop_config.json`) and **Cursor** (`~/.cursor/mcp.json` or project `.cursor/mcp.json`):
+    ```json
+    {
+      "mcpServers": {
+        "purept": {
+          "command": "/Applications/PurePT.app/Contents/Helpers/purept-mcp"
+        }
       }
     }
-  }
+    ```
+  - **Codex** (`~/.codex/config.toml` or trusted project `.codex/config.toml`):
+    ```toml
+    [mcp_servers.purept]
+    command = "/Applications/PurePT.app/Contents/Helpers/purept-mcp"
+    ```
+    Or via Codex CLI:
+    ```bash
+    codex mcp add purept -- /Applications/PurePT.app/Contents/Helpers/purept-mcp
+    ```
+
+- **`purept` CLI (`/Applications/PurePT.app/Contents/Helpers/purept`, Homebrew `/opt/homebrew/bin/purept`):**
+  Per-command syntax and flags:
+  - `servers [--json]` — Lists saved server profiles (or the default `Local Mac` entry when none are saved). **Does not accept `--server`** (rejected with exit code `2`).
+  - `status [--server <name|id>] [--json]` — Live speeds, PT Safe Mode status, Turtle Mode state, error counts, and top H&amp;R timers.
+  - `errors [--server <name|id>] [--json]` — Diagnosed tracker and local torrent errors (redacted).
+  - `turtle [status|on|off|toggle] [--server <name|id>] [--json]` — Query or change Turtle Mode (`enable`/`disable` are aliases for `on`/`off`; omitting mode defaults to `status`).
+  - `add <file.torrent|magnet:?...> [--server <name|id>] [--dir <path>] [--paused] [--label <tag> | --labels <tags>] [--json]` — Also accepts `http://` and `https://` `.torrent` URLs. Verification runs only when PT Safe Mode is enabled and you add the torrent without `--paused`.
+  - `reannounce [<id>...] [--errors] [--server <name|id>] [--json]` — Requires at least one `<id>` or `--errors`; rate-limited with per-torrent cooldowns.
+  - `version | --version | -v` and `help | --help | -h`
+
+  **Default server behavior:** Omitting `--server` targets PurePT's currently active (selected) profile (falling back to the first saved profile, or `Local Mac` at `127.0.0.1:9091/transmission/rpc`). `--server` accepts a UUID, case-insensitive exact name, or unambiguous substring of name or address (use `--server=<value>` if `<value>` starts with `-`).
+
+  ```bash
+  # List servers (no --server flag on `servers`)
+  /Applications/PurePT.app/Contents/Helpers/purept servers --json
+
+  # Check active server status or a specific server
+  /Applications/PurePT.app/Contents/Helpers/purept status
+  /Applications/PurePT.app/Contents/Helpers/purept status --server "Seedbox" --json
+
+  # Diagnose and re-announce errored torrents, or toggle Turtle Mode
+  /Applications/PurePT.app/Contents/Helpers/purept errors --server "Seedbox"
+  /Applications/PurePT.app/Contents/Helpers/purept reannounce --errors --server "Seedbox"
+  /Applications/PurePT.app/Contents/Helpers/purept turtle toggle --server "Seedbox"
+
+  # Add a torrent paused with a label and download directory
+  /Applications/PurePT.app/Contents/Helpers/purept add "magnet:?xt=urn:btih:<hash>" \
+    --dir "/path/to/downloads" --label "Movies" --paused
   ```
-- **`purept` CLI (`Contents/Helpers/purept`):**
-  Supports `servers`, `status`, `errors`, `turtle` (`status|on|off|toggle`), `add`, and `reannounce` with `--json` and `--server <name|uuid>` flags.
+
 - **macOS WidgetKit (`PurePTWidget`):**
-  Small &amp; medium desktop/Notification Center status widget sources displaying live speed, PT Safe badge, Turtle Mode state, error summary, and top H&amp;R timers from redacted `0o600` snapshots (`WidgetSnapshotStore`). **Distribution support:** live widget installation requires a Developer ID-signed build provisioned with matching `<TEAM_ID>.group.com.purept.shared` App Group profiles for both `com.purept.app` and `com.purept.app.widget` (`Contents/PlugIns/PurePTWidgetExtension.appex`). Ad-hoc and unprovisioned releases omit `PurePTWidgetExtension.appex`. Homebrew installs the same release DMG. For local snapshots, PurePT uses the App Group container when macOS returns a URL and falls back to Application Support only if no URL is returned. Ad-hoc packaging fixtures only validate compilation, metadata, and entitlements rendering — not live WidgetKit installation or clean-Mac App Group sharing. See [`Extensions/Widget/README.md`](Extensions/Widget/README.md).
+  Small &amp; medium desktop/Notification Center status widget sources displaying live speed, PT Safe badge, Turtle Mode state, error summary, and top H&amp;R timers from redacted `0o600` snapshots (`WidgetSnapshotStore`). **Distribution support:** live widget installation requires a Developer ID-signed build provisioned with matching `<TEAM_ID>.group.com.purept.shared` App Group profiles for both `com.purept.app` and `com.purept.app.widget` (`Contents/PlugIns/PurePTWidgetExtension.appex`). Ad-hoc and unprovisioned releases omit `PurePTWidgetExtension.appex`. Homebrew installs the same release DMG. For local snapshots, PurePT uses the App Group container when macOS returns a URL and falls back to Application Support only if no URL is returned. The WidgetKit entitlement templates (`Extensions/Widget/PurePT.entitlements`, `Extensions/Widget/PurePTWidget.entitlements`) configure `com.apple.security.application-groups` only — they do **not** configure a shared Keychain Access Group on the app or helpers. Ad-hoc packaging fixtures only validate compilation, metadata, and entitlements rendering — not live WidgetKit installation or clean-Mac App Group sharing. See [`Extensions/Widget/README.md`](Extensions/Widget/README.md).
 - **Raycast Extension (`Extensions/Raycast`):**
-  Control PurePT directly from Raycast (live status, torrent search, errors, Turtle Mode, and quick add) via the local `purept` CLI and `purept://` URL routing. See [`Extensions/Raycast/README.md`](Extensions/Raycast/README.md).
+  Controls PurePT via the local `purept` CLI and `purept://` deep links with **5 commands** (there is **no** general torrent search command):
+  - `status` (**PurePT Status**) — Live speeds, PT Safe Mode status, error counts, and H&amp;R timers.
+  - `errors` (**PurePT Tracker Errors**) — Diagnosed tracker and local torrent errors with passkeys redacted.
+  - `toggle-turtle` (**Toggle PurePT Turtle Mode**) — Toggles Alt-Speed without changing DHT/PEX/LPD flags.
+  - `reannounce-errors` (**Re-announce Errored Torrents**) — Rate-limited re-announce for errored torrents.
+  - `add-torrent` (**Add Torrent to PurePT**) — Adds a `magnet:?`, `http://`/`https://`, or local `.torrent` path via `purept add` (or opens `purept://add` for `magnet:?`/`http://`/`https://`).
+
+  Optional extension preferences: `cliPath` (defaults to `PurePT.app/Contents/Helpers/purept` or `PATH`) and `defaultServer` (name or UUID). See [`Extensions/Raycast/README.md#development--offline-verification`](Extensions/Raycast/README.md#development--offline-verification) for import instructions (`npm install` in `Extensions/Raycast`, then Raycast's **Import Extension** command).
 
 **Keychain Access &amp; Headless MCP Hosts:**
-- **Provisioned Developer ID builds:** `KeychainCredentialStore` automatically detects an entitled `<TEAM_ID>.com.purept.shared` Keychain Access Group (or `PUREPT_KEYCHAIN_ACCESS_GROUP`) and stores credentials in the macOS Data Protection Keychain, allowing `PurePT.app`, `purept`, and `purept-mcp` to share credentials without per-binary ACL prompts.
-- **Ad-hoc / self-built / Homebrew builds:** Credentials live in the login Keychain, where macOS binds per-item ACLs to the writing binary's CDHash. If a headless MCP host (Claude Desktop / Cursor) hits `errSecInteractionNotAllowed (-25308)` reading legacy items written by `PurePT.app`:
-  1. Run `PurePT.app/Contents/Helpers/purept status` once in an interactive **Terminal** session and click **Always Allow** on the macOS Keychain prompt (or add `purept` / `purept-mcp` under **Keychain Access → `PurePT Server RPC Password` → Access Control**).
-  2. Re-authorize once after upgrading an ad-hoc build (its CDHash changes on rebuild).
+- **Default release workflow vs. custom provisioning:** Neither `.github/workflows/release.yml` nor `Scripts/bundle_app.sh` adds `keychain-access-groups` entitlements to `PurePT.app`, `Contents/Helpers/purept`, or `Contents/Helpers/purept-mcp` — even when Developer ID signing and WidgetKit App Group provisioning profiles are configured (`bundle_app.sh` signs helpers without `--entitlements`, and `Extensions/Widget/*.entitlements` only declare `com.apple.security.application-groups`). `KeychainCredentialStore` uses the shared macOS Data Protection Keychain (`<TEAM_ID>.com.purept.shared`) **only** on custom-signed/provisioned builds where the host app and each helper binary are signed with matching `keychain-access-groups` entitlements outside the default release workflow. Setting `PUREPT_KEYCHAIN_ACCESS_GROUP` only overrides which group name is queried; it does **not** grant entitlements (missing entitlements fall back to the legacy login Keychain).
+- **Ad-hoc, self-built, Homebrew, and default release builds (per-binary ACL recovery):** Credentials live in the login Keychain (`PurePT Server RPC Password`, one item per server profile keyed by profile UUID), where macOS binds ACLs to each executable's CDHash. **Approving `purept` does NOT grant access to `purept-mcp`** — authorize each binary you use separately:
+
+  Use the exact executables your tools launch. In both Terminal and Keychain Access, replace the example paths below with your CLI path (Raycast’s `cliPath` if configured) and your MCP host’s `command` path.
+
+  1. **Authorize `purept` (CLI / Raycast):** Run in an interactive **Terminal** session and click **Always Allow** (add `--server "<name|id>"` if the password-protected profile is not the active server):
+     ```bash
+     /Applications/PurePT.app/Contents/Helpers/purept status
+     ```
+  2. **Authorize `purept-mcp` (Claude Desktop / Cursor / Codex):** Separately run a read-only stdio JSON-RPC call in an interactive **Terminal** session and click **Always Allow** (add `"server":"<name|id>"` inside `"arguments"` if the password-protected profile is not active):
+     ```bash
+     printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"purept_list_torrents","arguments":{"limit":1}}}' \
+       | /Applications/PurePT.app/Contents/Helpers/purept-mcp
+     ```
+     *(If a headless host reports `errSecInteractionNotAllowed (-25308)`, repeat the step above for the failing binary and profile. `purept_list_servers` and passwordless local daemons do not read RPC passwords from Keychain.)*
+  3. **Alternative GUI method:** Open **Keychain Access**, select the **`PurePT Server RPC Password`** item matching your server profile UUID under **Account**, open **Access Control**, explicitly add `/Applications/PurePT.app/Contents/Helpers/purept` and/or `/Applications/PurePT.app/Contents/Helpers/purept-mcp`, and save.
+  4. **After upgrades/rebuilds:** Re-authorize **each** binary once after upgrading or rebuilding an ad-hoc build (its CDHash changes on rebuild).
 
 </details>
 

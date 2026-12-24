@@ -14,15 +14,30 @@ struct PurePTMCPMain {
       return
     }
     if args.count == 1, args[0] == "--help" || args[0] == "-h" {
+      let authReq =
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+        + "\"params\":{\"name\":\"purept_list_torrents\",\"arguments\":{\"limit\":1}}}"
       print(
         """
         Usage: \(PurePTMCPServer.serverName) [--version] [--help]
 
         Runs PurePT's privacy-safe local MCP server over newline-delimited JSON-RPC 2.0 stdio.
         Reads server profiles from PurePT's shared UserDefaults and Keychain.
-        Set \(KeychainCredentialStore.accessGroupEnvKey) or sign with a shared Keychain Access
-        Group (<TEAM_ID>.\(KeychainCredentialStore.sharedAccessGroupSuffix)) to avoid macOS ACL
-        prompts. For ad-hoc builds, run `purept status` once in Terminal and click Always Allow.
+        Default releases and bundle_app.sh do not entitle helpers with a shared Keychain Access
+        Group; \(KeychainCredentialStore.accessGroupEnvKey) only selects the group name and does
+        not grant entitlements. Shared Data Protection Keychain access requires custom-signing
+        and provisioning PurePT.app and its helpers (purept, \(PurePTMCPServer.serverName)) with
+        matching keychain-access-groups
+        (<TEAM_ID>.\(KeychainCredentialStore.sharedAccessGroupSuffix)).
+        On ad-hoc or unentitled builds, approving `purept` does NOT authorize
+        \(PurePTMCPServer.serverName) (each binary has its own login Keychain ACL). To authorize
+        \(PurePTMCPServer.serverName) in Terminal, use the executable from your MCP host's command
+        in place of the example path below. Click Always Allow when prompted.
+          printf '%s\\n' '\(authReq)' \\
+            | /Applications/PurePT.app/Contents/Helpers/\(PurePTMCPServer.serverName)
+        Add "server":"<name|id>" inside "arguments" for a non-active profile, or add
+        \(PurePTMCPServer.serverName) under Keychain Access -> PurePT Server RPC Password ->
+        Access Control. Re-authorize after rebuilding an ad-hoc build.
         """
       )
       return
