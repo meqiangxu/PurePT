@@ -23,12 +23,16 @@ public actor QBittorrentBackend: TorrentBackend {
   /// Daemon engine kind implemented by this backend.
   public nonisolated var engineKind: EngineKind { .qbittorrent }
 
+  /// Maximum number of concurrent `torrents/files` requests issued by `getTorrentFileLists(ids:)`.
+  public static let maxConcurrentFileListRequests = 8
+
   /// Dedicated ephemeral `URLSession` with shared cookie storage disabled.
   public static let defaultSession: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.httpShouldSetCookies = false
     config.httpCookieAcceptPolicy = .never
     config.httpCookieStorage = nil
+    config.httpMaximumConnectionsPerHost = maxConcurrentFileListRequests
     config.timeoutIntervalForRequest = 10
     config.timeoutIntervalForResource = 120
     config.waitsForConnectivity = false
@@ -826,24 +830,143 @@ public actor QBittorrentBackend: TorrentBackend {
     syncMainDataInFlight = false
   }
 
-  /// Fetches lightweight file lists for collision checks.
+  /// Fetches lightweight file lists for collision checks using bounded concurrency.
   public func getTorrentFileLists(ids: [TorrentID]) async throws -> [TorrentID: [TorrentFile]] {
     guard !ids.isEmpty else { return [:] }
+    try Task.checkCancellation()
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cacheResetGeneration
+
+    var seen = Set<TorrentID>()
+    let uniqueIDs = ids.filter { seen.insert($0).inserted }
+
+    let fetchedEntries: [(id: TorrentID, fileIndices: [Int], files: [TorrentFile])]
+    do {
+      fetchedEntries = try await withThrowingTaskGroup(
+        of: (id: TorrentID, fileIndices: [Int], files: [TorrentFile]).self
+      ) { group in
+        var iterator = uniqueIDs.makeIterator()
+        var entries: [(id: TorrentID, fileIndices: [Int], files: [TorrentFile])] = []
+        entries.reserveCapacity(uniqueIDs.count)
+
+        func enqueueNext() throws -> Bool {
+          try Task.checkCancellation()
+          guard
+            profileEpoch == expectedEpoch,
+            cacheResetGeneration == expectedResetGen
+          else {
+            throw TransmissionRPCError.profileChanged
+          }
+          guard let nextID = iterator.next() else { return false }
+          group.addTask {
+            let data = try await self.fetchFileListData(
+              forHash: nextID.rawValue,
+              expectedEpoch: expectedEpoch,
+              expectedResetGen: expectedResetGen
+            )
+            try Task.checkCancellation()
+            let decoded = try Self.decodeSortedFiles(from: data)
+            return (id: nextID, fileIndices: decoded.indices, files: decoded.files)
+          }
+          return true
+        }
+
+        let initialBatch = min(Self.maxConcurrentFileListRequests, uniqueIDs.count)
+        for _ in 0..<initialBatch {
+          guard try enqueueNext() else { break }
+        }
+
+        while let entry = try await group.next() {
+          try Task.checkCancellation()
+          guard
+            profileEpoch == expectedEpoch,
+            cacheResetGeneration == expectedResetGen
+          else {
+            group.cancelAll()
+            throw TransmissionRPCError.profileChanged
+          }
+          entries.append(entry)
+          _ = try enqueueNext()
+        }
+        return entries
+      }
+    } catch is CancellationError {
+      if Task.isCancelled {
+        throw CancellationError()
+      }
+      if profileEpoch != expectedEpoch || cacheResetGeneration != expectedResetGen {
+        throw TransmissionRPCError.profileChanged
+      }
+      throw CancellationError()
+    } catch {
+      if profileEpoch != expectedEpoch || cacheResetGeneration != expectedResetGen {
+        throw TransmissionRPCError.profileChanged
+      }
+      throw error
+    }
+
+    try Task.checkCancellation()
+    guard
+      profileEpoch == expectedEpoch,
+      cacheResetGeneration == expectedResetGen
+    else {
+      throw TransmissionRPCError.profileChanged
+    }
+
     var result: [TorrentID: [TorrentFile]] = [:]
-    result.reserveCapacity(ids.count)
-    for id in ids {
-      let hash = id.rawValue
-      let data = try await requestData(
-        endpoint: "torrents/files",
-        method: "GET",
-        queryItems: [URLQueryItem(name: "hash", value: hash)]
-      )
-      let dtos = try decodeJSON([QBittorrentFileDTO].self, from: data)
-      let sortedDTOs = Self.sortFileDTOs(dtos)
-      cachedFileIndicesByHash[hash] = Self.extractFileIndices(from: sortedDTOs)
-      result[id] = sortedDTOs.map { $0.toFileAndStat().0 }
+    result.reserveCapacity(fetchedEntries.count)
+    for entry in fetchedEntries {
+      cachedFileIndicesByHash[entry.id.rawValue] = entry.fileIndices
+      result[entry.id] = entry.files
     }
     return result
+  }
+
+  private func fetchFileListData(
+    forHash hash: String,
+    expectedEpoch: UInt64,
+    expectedResetGen: UInt64
+  ) async throws -> Data {
+    try Task.checkCancellation()
+    guard
+      profileEpoch == expectedEpoch,
+      cacheResetGeneration == expectedResetGen
+    else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let data = try await requestData(
+      endpoint: "torrents/files",
+      method: "GET",
+      queryItems: [URLQueryItem(name: "hash", value: hash)],
+      expectedCacheResetGeneration: expectedResetGen
+    )
+    try Task.checkCancellation()
+    guard
+      profileEpoch == expectedEpoch,
+      cacheResetGeneration == expectedResetGen
+    else {
+      throw TransmissionRPCError.profileChanged
+    }
+    return data
+  }
+
+  private static func decodeSortedFiles(
+    from data: Data
+  ) throws -> (indices: [Int], files: [TorrentFile]) {
+    let dtos: [QBittorrentFileDTO]
+    do {
+      dtos = try JSONDecoder().decode([QBittorrentFileDTO].self, from: data)
+    } catch {
+      throw TransmissionRPCError.decodingError(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+    let sortedDTOs = sortFileDTOs(dtos)
+    return (
+      indices: extractFileIndices(from: sortedDTOs),
+      files: sortedDTOs.map { $0.toFileAndStat().0 }
+    )
   }
 
   // MARK: - Torrent Mutations
@@ -2500,10 +2623,17 @@ public actor QBittorrentBackend: TorrentBackend {
     contentType: String? = nil,
     body: Data? = nil,
     timeout: TimeInterval = 10,
-    canSubmit: SubmissionCheck? = nil
+    canSubmit: SubmissionCheck? = nil,
+    expectedCacheResetGeneration: UInt64? = nil
   ) async throws -> Data {
     let snapshot = try captureProfileSnapshot()
+    if let expectedCacheResetGeneration, cacheResetGeneration != expectedCacheResetGeneration {
+      throw TransmissionRPCError.profileChanged
+    }
     try await ensureAuthenticated(for: snapshot, timeout: timeout)
+    if let expectedCacheResetGeneration, cacheResetGeneration != expectedCacheResetGeneration {
+      throw TransmissionRPCError.profileChanged
+    }
 
     let sentCookie = (authenticatedEpoch == snapshot.epoch) ? sessionCookie : nil
     let sentAuthGeneration = authGeneration
@@ -2518,11 +2648,15 @@ public actor QBittorrentBackend: TorrentBackend {
         timeout: timeout,
         sessionCookie: sentCookie,
         expectedAuthGeneration: sentAuthGeneration,
-        canSubmit: canSubmit
+        canSubmit: canSubmit,
+        expectedCacheResetGeneration: expectedCacheResetGeneration
       )
     } catch TransmissionRPCError.forbidden {
       try Task.checkCancellation()
       guard snapshot.epoch == profileEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
+      if let expectedCacheResetGeneration, cacheResetGeneration != expectedCacheResetGeneration {
         throw TransmissionRPCError.profileChanged
       }
       guard hasCredentials(for: snapshot) else {
@@ -2542,6 +2676,9 @@ public actor QBittorrentBackend: TorrentBackend {
       guard snapshot.epoch == profileEpoch else {
         throw TransmissionRPCError.profileChanged
       }
+      if let expectedCacheResetGeneration, cacheResetGeneration != expectedCacheResetGeneration {
+        throw TransmissionRPCError.profileChanged
+      }
       let rotatedCookie = (authenticatedEpoch == snapshot.epoch) ? sessionCookie : nil
       let rotatedAuthGeneration = authGeneration
       return try await sendOnce(
@@ -2554,7 +2691,8 @@ public actor QBittorrentBackend: TorrentBackend {
         timeout: timeout,
         sessionCookie: rotatedCookie,
         expectedAuthGeneration: rotatedAuthGeneration,
-        canSubmit: canSubmit
+        canSubmit: canSubmit,
+        expectedCacheResetGeneration: expectedCacheResetGeneration
       )
     }
   }
@@ -2569,10 +2707,14 @@ public actor QBittorrentBackend: TorrentBackend {
     timeout: TimeInterval,
     sessionCookie: SessionCookie?,
     expectedAuthGeneration: UInt64,
-    canSubmit: SubmissionCheck?
+    canSubmit: SubmissionCheck?,
+    expectedCacheResetGeneration: UInt64? = nil
   ) async throws -> Data {
     if let canSubmit, !(try await canSubmit()) { throw CancellationError() }
     guard snapshot.epoch == profileEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    if let expectedCacheResetGeneration, cacheResetGeneration != expectedCacheResetGeneration {
       throw TransmissionRPCError.profileChanged
     }
     let url = try endpointURL(baseURL: snapshot.baseURL, endpoint: endpoint, queryItems: queryItems)
@@ -2594,6 +2736,9 @@ public actor QBittorrentBackend: TorrentBackend {
 
     let (data, response) = try await executeTransport(request)
     guard snapshot.epoch == profileEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    if let expectedCacheResetGeneration, cacheResetGeneration != expectedCacheResetGeneration {
       throw TransmissionRPCError.profileChanged
     }
     guard let http = response as? HTTPURLResponse else {
