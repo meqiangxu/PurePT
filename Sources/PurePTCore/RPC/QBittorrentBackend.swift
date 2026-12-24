@@ -61,6 +61,7 @@ public actor QBittorrentBackend: TorrentBackend {
   private var cachedTrackersByHash: [String: CachedTrackersEntry] = [:]
   private var cachedInferredPrivateByHash: [String: Bool] = [:]
   private var cachedFileIndicesByHash: [String: [Int]] = [:]
+  private var pendingFileIndexScans: [UUID: Set<String>] = [:]
   private var trackerErrorProbeLastAttempt: [String: Date] = [:]
   private var cachedPropertiesByHash: [String: QBittorrentTorrentProperties] = [:]
   private let transport: any RPCTransport
@@ -326,6 +327,7 @@ public actor QBittorrentBackend: TorrentBackend {
     cachedTrackersByHash.removeAll()
     cachedInferredPrivateByHash.removeAll()
     cachedFileIndicesByHash.removeAll()
+    pendingFileIndexScans.removeAll()
     trackerErrorProbeLastAttempt.removeAll()
     cachedPropertiesByHash.removeAll()
     if let handshake = activeLoginHandshake {
@@ -841,12 +843,17 @@ public actor QBittorrentBackend: TorrentBackend {
     var seen = Set<TorrentID>()
     let uniqueIDs = ids.filter { seen.insert($0).inserted }
 
-    // A slow sibling can outlive a newer inspector fetch or a torrent removal.
-    // Keep collision results separate from the file-selection index cache.
+    // Track missing mappings per scan so removing a torrent invalidates all pending writes.
+    let scanID = UUID()
+    pendingFileIndexScans[scanID] = Set(
+      uniqueIDs.map(\.rawValue).filter { cachedFileIndicesByHash[$0]?.isEmpty ?? true }
+    )
+    defer { pendingFileIndexScans.removeValue(forKey: scanID) }
+    var indicesByHash: [String: [Int]] = [:]
     let result: [TorrentID: [TorrentFile]]
     do {
       result = try await withThrowingTaskGroup(
-        of: (id: TorrentID, files: [TorrentFile]).self
+        of: (id: TorrentID, indices: [Int], files: [TorrentFile]).self
       ) { group in
         var iterator = uniqueIDs.makeIterator()
         var entries: [TorrentID: [TorrentFile]] = [:]
@@ -868,7 +875,8 @@ public actor QBittorrentBackend: TorrentBackend {
               expectedResetGen: expectedResetGen
             )
             try Task.checkCancellation()
-            return (id: nextID, files: try Self.decodeSortedFiles(from: data))
+            let decoded = try Self.decodeSortedFiles(from: data)
+            return (id: nextID, indices: decoded.indices, files: decoded.files)
           }
           return true
         }
@@ -888,6 +896,9 @@ public actor QBittorrentBackend: TorrentBackend {
             throw TransmissionRPCError.profileChanged
           }
           entries[entry.id] = entry.files
+          if !entry.indices.isEmpty {
+            indicesByHash[entry.id.rawValue] = entry.indices
+          }
           _ = try enqueueNext()
         }
         return entries
@@ -915,6 +926,12 @@ public actor QBittorrentBackend: TorrentBackend {
       throw TransmissionRPCError.profileChanged
     }
 
+    // The inspector may have populated the cache while a sibling was still in flight.
+    for hash in pendingFileIndexScans[scanID] ?? [] {
+      if let indices = indicesByHash[hash], cachedFileIndicesByHash[hash]?.isEmpty ?? true {
+        cachedFileIndicesByHash[hash] = indices
+      }
+    }
     return result
   }
 
@@ -946,7 +963,9 @@ public actor QBittorrentBackend: TorrentBackend {
     return data
   }
 
-  private static func decodeSortedFiles(from data: Data) throws -> [TorrentFile] {
+  private static func decodeSortedFiles(
+    from data: Data
+  ) throws -> (indices: [Int], files: [TorrentFile]) {
     let dtos: [QBittorrentFileDTO]
     do {
       dtos = try JSONDecoder().decode([QBittorrentFileDTO].self, from: data)
@@ -955,7 +974,15 @@ public actor QBittorrentBackend: TorrentBackend {
         SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       )
     }
-    return sortFileDTOs(dtos).map { $0.toFileAndStat().0 }
+    let sorted = sortFileDTOs(dtos)
+    return (extractFileIndices(from: sorted), sorted.map { $0.toFileAndStat().0 })
+  }
+
+  private func evictFileIndices(for hash: String) {
+    cachedFileIndicesByHash.removeValue(forKey: hash)
+    for scanID in pendingFileIndexScans.keys {
+      pendingFileIndexScans[scanID]?.remove(hash)
+    }
   }
 
   // MARK: - Torrent Mutations
@@ -1135,7 +1162,7 @@ public actor QBittorrentBackend: TorrentBackend {
       cachedTorrentsByHash.removeValue(forKey: id.rawValue)
       cachedTrackersByHash.removeValue(forKey: id.rawValue)
       cachedInferredPrivateByHash.removeValue(forKey: id.rawValue)
-      cachedFileIndicesByHash.removeValue(forKey: id.rawValue)
+      evictFileIndices(for: id.rawValue)
       trackerErrorProbeLastAttempt.removeValue(forKey: id.rawValue)
       cachedPropertiesByHash.removeValue(forKey: id.rawValue)
     }
@@ -1720,7 +1747,7 @@ public actor QBittorrentBackend: TorrentBackend {
       pendingShareLimits.removeValue(forKey: removed)
       cachedTrackersByHash.removeValue(forKey: removed)
       cachedInferredPrivateByHash.removeValue(forKey: removed)
-      cachedFileIndicesByHash.removeValue(forKey: removed)
+      evictFileIndices(for: removed)
       trackerErrorProbeLastAttempt.removeValue(forKey: removed)
       cachedPropertiesByHash.removeValue(forKey: removed)
     }
@@ -1790,7 +1817,7 @@ public actor QBittorrentBackend: TorrentBackend {
         cachedTorrentsByHash.removeValue(forKey: normalized)
         cachedTrackersByHash.removeValue(forKey: normalized)
         cachedInferredPrivateByHash.removeValue(forKey: normalized)
-        cachedFileIndicesByHash.removeValue(forKey: normalized)
+        evictFileIndices(for: normalized)
         trackerErrorProbeLastAttempt.removeValue(forKey: normalized)
         cachedPropertiesByHash.removeValue(forKey: normalized)
         if let id = TorrentID(validating: normalized) {

@@ -312,6 +312,72 @@ struct Issue176QBitFileListConcurrencyTests {
     #expect(transport.stats().totalRequests == ids.count + 3)
   }
 
+  @Test("A sparse collision result fills missing or empty file indices", arguments: [false, true])
+  func collisionScanSuppliesMissingIndices(initiallyEmpty: Bool) async throws {
+    actor Transport: RPCTransport {
+      var reads = 0
+      var body: String?
+      let emptyFirst: Bool
+
+      init(emptyFirst: Bool) {
+        self.emptyFirst = emptyFirst
+      }
+
+      func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let url = try #require(request.url)
+        let ok = try makeIssue176HTTPResponse(url: url)
+        if url.path.hasSuffix("/torrents/filePrio") {
+          body = String(decoding: try #require(request.httpBody), as: UTF8.self)
+          return (Data("Ok.".utf8), ok)
+        }
+        reads += 1
+        if emptyFirst && reads == 1 { return (Data("[]".utf8), ok) }
+        if reads > (emptyFirst ? 2 : 1) {
+          return (Data(), try makeIssue176HTTPResponse(url: url, statusCode: 500))
+        }
+        let json = #"[{"index":5,"name":"movie.mkv","size":512,"progress":0,"priority":1}]"#
+        return (Data(json.utf8), ok)
+      }
+    }
+
+    let id = TorrentID(makeIssue176Hash(index: 0))
+    let transport = Transport(emptyFirst: initiallyEmpty)
+    let backend = QBittorrentBackend(profile: makeIssue176Profile(), transport: transport)
+    if initiallyEmpty {
+      try await backend.setFilesPriority(torrentID: id, fileIndices: [0], priority: .high)
+    }
+    let files = try await backend.getTorrentFileLists(ids: [id])
+    #expect(files[id]?.first?.name == "movie.mkv")
+    try await backend.setFilesWanted(torrentID: id, fileIndices: [0], wanted: false)
+    let body = try #require(await transport.body)
+    #expect(body.split(separator: "&").contains("id=5"))
+    #expect(await transport.reads == (initiallyEmpty ? 2 : 1))
+  }
+
+  @Test("A pending collision scan cannot restore indices evicted by removal")
+  func removalInvalidatesPendingFileIndices() async throws {
+    let id = TorrentID(makeIssue176Hash(index: 0))
+    let transport = DelayedQBitFileListTransport(gated: true) { request, _ in
+      let url = try #require(request.url)
+      let json = #"[{"index":5,"name":"movie.mkv","size":512,"progress":0,"priority":1}]"#
+      return (Data(json.utf8), try makeIssue176HTTPResponse(url: url))
+    }
+    let backend = QBittorrentBackend(profile: makeIssue176Profile(), transport: transport)
+    let scan = Task { try await backend.getTorrentFileLists(ids: [id]) }
+    defer { transport.openGate() }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while transport.stats().fileListRequests == 0 && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    try #require(transport.stats().fileListRequests == 1)
+    try await backend.removeTorrents(ids: [id], deleteLocalData: false)
+    transport.openGate()
+    _ = try await scan.value
+    // A subsequent use of this hash must look up its own indices.
+    try await backend.setFilesWanted(torrentID: id, fileIndices: [0], wanted: false)
+    #expect(transport.stats().fileListRequests == 2)
+  }
+
   @Test("Cold-start login and mid-batch 403 rotation coalesce under concurrent file-list fetches")
   func loginCoalescingAnd403RotationCoalescing() async throws {
     final class SessionState: @unchecked Sendable {
