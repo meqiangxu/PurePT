@@ -51,6 +51,7 @@ public actor QBittorrentBackend: TorrentBackend {
   private var lastRid = 0
   private var syncGeneration: UInt64 = 0
   private var syncChain = MainDataChain()
+  private var undeliveredRemovals: [String: UInt64] = [:]
   private var cacheResetGeneration: UInt64 = 0
   private var syncMainDataInFlight = false
   private var syncMainDataWaiters: [SyncSlotWaiter] = []
@@ -320,6 +321,7 @@ public actor QBittorrentBackend: TorrentBackend {
     lastRid = 0
     syncGeneration &+= 1
     syncChain = MainDataChain()
+    undeliveredRemovals.removeAll()
     cacheResetGeneration &+= 1
     cachedTorrentsByHash.removeAll()
     pendingShareLimits.removeAll()
@@ -799,6 +801,11 @@ public actor QBittorrentBackend: TorrentBackend {
 
     let chain = syncChain
     let appliedGeneration = syncGeneration
+    // Cache eviction precedes tracker probes. A full read can start before this
+    // response is delivered or discarded, so remember its removals until delivery.
+    for id in pending.removedIDs {
+      undeliveredRemovals[id.rawValue] = appliedGeneration
+    }
     await probeTrackersForSnapshots(
       pending.snapshotsToEmit,
       now: pending.now,
@@ -821,6 +828,9 @@ public actor QBittorrentBackend: TorrentBackend {
     }
     if let cancelled = chain.firstCancelledGeneration, cancelled < appliedGeneration {
       throw TransmissionRPCError.profileChanged
+    }
+    for id in pending.removedIDs where undeliveredRemovals[id.rawValue] == appliedGeneration {
+      undeliveredRemovals.removeValue(forKey: id.rawValue)
     }
     return buildMainDataResponse(from: pending)
   }
@@ -1787,7 +1797,9 @@ public actor QBittorrentBackend: TorrentBackend {
     syncGeneration &+= 1
 
     let allSnapshots = Array(nextTorrents.values)
-    let removedIDs = removedKeys.compactMap { TorrentID(validating: $0) }
+    let missing = undeliveredRemovals.keys.filter { nextTorrents[$0] == nil }
+    undeliveredRemovals.removeAll()
+    let removedIDs = removedKeys.union(missing).compactMap { TorrentID(validating: $0) }
     return PendingMainDataSync(
       snapshotsToEmit: allSnapshots,
       allSnapshotsForStats: allSnapshots,
