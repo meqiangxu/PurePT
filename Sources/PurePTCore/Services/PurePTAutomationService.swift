@@ -1686,17 +1686,28 @@ public struct PurePTAutomationService: Sendable {
     let backend = await backend(for: profile)
 
     // Sequential RPC calls ensure HTTP 409 / SID session negotiation coalesces cleanly.
-    let (config, stats, torrents) = try await performRPC(profile: profile) {
+    let (config, speeds, torrents) = try await performRPC(profile: profile) {
       let fetchedConfig = try await backend.getSession()
-      let fetchedStats = try await backend.getSessionStats()
+      let fetchedSpeeds = try await backend.getTransferSpeeds()
       let fetchedTorrents = try await backend.getTorrents()
-      return (fetchedConfig, fetchedStats, fetchedTorrents)
+      return (fetchedConfig, fetchedSpeeds, fetchedTorrents)
     }
+
+    let pausedCount = torrents.filter { $0.status.isPaused }.count
+    let totalCount = torrents.count
+    let activeCount = max(0, totalCount - pausedCount)
+    let consistentStats = SessionStats(
+      activeTorrentCount: activeCount,
+      downloadSpeed: speeds.downloadSpeed,
+      pausedTorrentCount: pausedCount,
+      torrentCount: totalCount,
+      uploadSpeed: speeds.uploadSpeed
+    )
 
     let policy = store.loadHitAndRunPolicy()
     let snapshot = WidgetStatusSnapshot.build(
       profile: profile,
-      sessionStats: stats,
+      sessionStats: consistentStats,
       sessionConfig: config,
       torrents: torrents,
       hitAndRunPolicy: policy,

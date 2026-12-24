@@ -237,6 +237,11 @@ PurePT 原生支持连接桌面版 **qBittorrent** 以及 NAS / Docker / Seedbox
 <summary><b>从源码构建</b></summary>
 <br />
 
+**开发前置条件：**
+- 推荐使用 **macOS 14+ 与完整 Xcode（Swift 6+）**（与 `macos-15` CI 环境一致；`bundle_app.sh --require-appintents` 与 Safari Web Extension 转换依赖完整 Xcode）。
+- **仅安装 Command Line Tools 的 Mac（Swift 6+）** 也可进行本地开发：当 SwiftPM 出现 `PackageDescription` 清单不匹配或缺少 `Testing` 模块，且 `/Library/Developer/CommandLineTools` 下存在 `Testing.framework`、运行时库目录与 testing 插件时，`./Scripts/run_tests.sh` 会自动回退到直接 `swiftc` 运行器。未安装 Xcode 时运行 `./Scripts/bundle_app.sh` 请省略 `--require-appintents`。
+- **可选：** 安装 `transmission-cli`（及 `qBittorrent` / `qbittorrent-nox`）用于真实守护进程集成测试（`--require-integration` / `--require-qbittorrent-integration`）；安装 Node.js / `npm` 用于 `Extensions/Raycast`。
+
 ```bash
 # 1. 安装并启动本机 transmission-daemon（仅连接远程服务器可跳过）
 brew install transmission-cli
@@ -244,7 +249,7 @@ brew services start transmission-cli
 
 # 2. 规范检查、测试与打包
 ./Scripts/lint.sh          # Google Swift Style 检查（加 --fix 自动格式化）
-./Scripts/run_tests.sh     # 运行单元测试
+./Scripts/run_tests.sh     # 运行单元测试（已安装守护进程时同时运行集成测试；加 --unit-only 仅跑单测）
 ./Scripts/bundle_app.sh    # 编译 Release 版本并打包 PurePT.app
 open ./PurePT.app
 ```

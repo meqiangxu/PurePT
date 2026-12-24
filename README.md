@@ -237,6 +237,11 @@ PurePT connects natively to desktop **qBittorrent** and headless **`qbittorrent-
 <summary><b>Build from Source</b></summary>
 <br />
 
+**Prerequisites:**
+- **macOS 14+ with full Xcode (Swift 6+)** is recommended (matches `macos-15` CI; required for `bundle_app.sh --require-appintents` and Safari Web Extension conversion).
+- **Command Line Tools-only Macs (Swift 6+)** are supported for local development: `./Scripts/run_tests.sh` automatically falls back to direct `swiftc` when SwiftPM hits a `PackageDescription` manifest mismatch or cannot find the `Testing` module while `/Library/Developer/CommandLineTools`'s `Testing.framework`, runtime library directory, and testing plugin are present. Omit `--require-appintents` when running `./Scripts/bundle_app.sh` without Xcode.
+- **Optional:** `transmission-cli` (and `qBittorrent` / `qbittorrent-nox`) for daemon-backed integration tests (`--require-integration` / `--require-qbittorrent-integration`), and Node.js / `npm` for `Extensions/Raycast`.
+
 ```bash
 # 1. Install & start local transmission-daemon (optional for remote servers)
 brew install transmission-cli
@@ -244,7 +249,7 @@ brew services start transmission-cli
 
 # 2. Lint, test, and package PurePT.app
 ./Scripts/lint.sh          # Google Swift Style check (add --fix to auto-format)
-./Scripts/run_tests.sh     # Run Swift Testing unit suite
+./Scripts/run_tests.sh     # Run unit tests (+ integration if daemon installed; add --unit-only to skip)
 ./Scripts/bundle_app.sh    # Build release binary & bundle PurePT.app
 open ./PurePT.app
 ```

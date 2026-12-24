@@ -129,6 +129,20 @@ public struct SessionStats: Codable, Hashable, Sendable {
   }
 }
 
+/// Global daemon transfer speeds without torrent counts or cumulative totals.
+public struct SessionTransferSpeeds: Equatable, Sendable {
+  /// Aggregate download speed in bytes/sec.
+  public let downloadSpeed: Int64
+  /// Aggregate upload speed in bytes/sec.
+  public let uploadSpeed: Int64
+
+  /// Creates a `SessionTransferSpeeds` snapshot with non-negative speeds.
+  public init(downloadSpeed: Int64 = 0, uploadSpeed: Int64 = 0) {
+    self.downloadSpeed = max(0, downloadSpeed)
+    self.uploadSpeed = max(0, uploadSpeed)
+  }
+}
+
 /// Bitmask option set representing days of the week for scheduled Turtle Mode.
 public struct AltSpeedScheduleDays: OptionSet, Codable, Hashable, Sendable {
   /// Raw 7-bit Transmission weekday bitmask.
