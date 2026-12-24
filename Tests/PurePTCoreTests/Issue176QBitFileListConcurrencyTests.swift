@@ -269,6 +269,49 @@ struct Issue176QBitFileListConcurrencyTests {
     #expect(transport.stats().fileListRequests - beforeDupCount == 3)
   }
 
+  @Test("A slow collision scan preserves newer file indices for wanted changes")
+  func collisionScanPreservesNewerFileIndices() async throws {
+    let cap = QBittorrentBackend.maxConcurrentFileListRequests
+    let ids = (0...cap).map { TorrentID(makeIssue176Hash(index: $0)) }
+    let siblings = DelayedQBitFileListTransport(gated: true) { request, _ in
+      let url = try #require(request.url)
+      return (Data("[]".utf8), try makeIssue176HTTPResponse(url: url))
+    }
+    let transport = DelayedQBitFileListTransport { request, hash in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/filePrio") {
+        let body = String(decoding: try #require(request.httpBody), as: UTF8.self)
+        #expect(body.split(separator: "&").contains("id=5"))
+        return (Data("Ok.".utf8), try makeIssue176HTTPResponse(url: url))
+      }
+      if hash != ids[0].rawValue {
+        let (data, response) = try await siblings.data(for: request)
+        return (data, try #require(response as? HTTPURLResponse))
+      }
+      // The first response has no metadata. The next fetch sees a sparse wire index.
+      let json =
+        siblings.stats().fileListRequests < cap
+        ? "[]" : #"[{"index":5,"name":"movie.mkv","size":512,"progress":0,"priority":1}]"#
+      return (Data(json.utf8), try makeIssue176HTTPResponse(url: url))
+    }
+    let backend = QBittorrentBackend(profile: makeIssue176Profile(), transport: transport)
+    let scan = Task { try await backend.getTorrentFileLists(ids: ids) }
+    defer { siblings.openGate() }
+
+    // Only the first ID can finish and free a slot for the last sibling.
+    let deadline = ContinuousClock.now + .seconds(5)
+    while siblings.stats().fileListRequests < cap && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    try #require(siblings.stats().fileListRequests == cap)
+    try await backend.setFilesPriority(torrentID: ids[0], fileIndices: [0], priority: .high)
+    siblings.openGate()
+    let files = try await scan.value
+    #expect(files[ids[0]] == [])
+    try await backend.setFilesWanted(torrentID: ids[0], fileIndices: [0], wanted: false)
+    #expect(transport.stats().totalRequests == ids.count + 3)
+  }
+
   @Test("Cold-start login and mid-batch 403 rotation coalesce under concurrent file-list fetches")
   func loginCoalescingAnd403RotationCoalescing() async throws {
     final class SessionState: @unchecked Sendable {

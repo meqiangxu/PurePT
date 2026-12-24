@@ -841,13 +841,15 @@ public actor QBittorrentBackend: TorrentBackend {
     var seen = Set<TorrentID>()
     let uniqueIDs = ids.filter { seen.insert($0).inserted }
 
-    let fetchedEntries: [(id: TorrentID, fileIndices: [Int], files: [TorrentFile])]
+    // A slow sibling can outlive a newer inspector fetch or a torrent removal.
+    // Keep collision results separate from the file-selection index cache.
+    let result: [TorrentID: [TorrentFile]]
     do {
-      fetchedEntries = try await withThrowingTaskGroup(
-        of: (id: TorrentID, fileIndices: [Int], files: [TorrentFile]).self
+      result = try await withThrowingTaskGroup(
+        of: (id: TorrentID, files: [TorrentFile]).self
       ) { group in
         var iterator = uniqueIDs.makeIterator()
-        var entries: [(id: TorrentID, fileIndices: [Int], files: [TorrentFile])] = []
+        var entries: [TorrentID: [TorrentFile]] = [:]
         entries.reserveCapacity(uniqueIDs.count)
 
         func enqueueNext() throws -> Bool {
@@ -866,8 +868,7 @@ public actor QBittorrentBackend: TorrentBackend {
               expectedResetGen: expectedResetGen
             )
             try Task.checkCancellation()
-            let decoded = try Self.decodeSortedFiles(from: data)
-            return (id: nextID, fileIndices: decoded.indices, files: decoded.files)
+            return (id: nextID, files: try Self.decodeSortedFiles(from: data))
           }
           return true
         }
@@ -886,7 +887,7 @@ public actor QBittorrentBackend: TorrentBackend {
             group.cancelAll()
             throw TransmissionRPCError.profileChanged
           }
-          entries.append(entry)
+          entries[entry.id] = entry.files
           _ = try enqueueNext()
         }
         return entries
@@ -914,12 +915,6 @@ public actor QBittorrentBackend: TorrentBackend {
       throw TransmissionRPCError.profileChanged
     }
 
-    var result: [TorrentID: [TorrentFile]] = [:]
-    result.reserveCapacity(fetchedEntries.count)
-    for entry in fetchedEntries {
-      cachedFileIndicesByHash[entry.id.rawValue] = entry.fileIndices
-      result[entry.id] = entry.files
-    }
     return result
   }
 
@@ -951,9 +946,7 @@ public actor QBittorrentBackend: TorrentBackend {
     return data
   }
 
-  private static func decodeSortedFiles(
-    from data: Data
-  ) throws -> (indices: [Int], files: [TorrentFile]) {
+  private static func decodeSortedFiles(from data: Data) throws -> [TorrentFile] {
     let dtos: [QBittorrentFileDTO]
     do {
       dtos = try JSONDecoder().decode([QBittorrentFileDTO].self, from: data)
@@ -962,11 +955,7 @@ public actor QBittorrentBackend: TorrentBackend {
         SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       )
     }
-    let sortedDTOs = sortFileDTOs(dtos)
-    return (
-      indices: extractFileIndices(from: sortedDTOs),
-      files: sortedDTOs.map { $0.toFileAndStat().0 }
-    )
+    return sortFileDTOs(dtos).map { $0.toFileAndStat().0 }
   }
 
   // MARK: - Torrent Mutations
