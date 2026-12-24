@@ -115,6 +115,10 @@ public protocol TorrentBackend: Actor {
   /// Fetches global daemon transfer statistics with a custom request timeout.
   func getSessionStats(timeout: TimeInterval) async throws -> SessionStats
 
+  /// Fetches global daemon transfer speeds with a custom request timeout without requiring a
+  /// torrent listing.
+  func getTransferSpeeds(timeout: TimeInterval) async throws -> SessionTransferSpeeds
+
   /// Fetches lightweight torrent summaries for background fleet monitoring.
   func getFleetTorrentSummaries(timeout: TimeInterval) async throws -> [FleetTorrentSummary]
 
@@ -234,6 +238,20 @@ extension TorrentBackend {
   /// Enforces PT Safe Mode with a custom request timeout (defaults to `enforcePTSafeMode()`).
   public func enforcePTSafeMode(timeout: TimeInterval) async throws {
     try await enforcePTSafeMode()
+  }
+
+  /// Fetches global daemon transfer speeds with the default 10-second timeout.
+  public func getTransferSpeeds() async throws -> SessionTransferSpeeds {
+    try await getTransferSpeeds(timeout: 10)
+  }
+
+  /// Fetches global daemon transfer speeds via `getSessionStats(timeout:)`.
+  public func getTransferSpeeds(timeout: TimeInterval) async throws -> SessionTransferSpeeds {
+    let stats = try await getSessionStats(timeout: timeout)
+    return SessionTransferSpeeds(
+      downloadSpeed: stats.downloadSpeed,
+      uploadSpeed: stats.uploadSpeed
+    )
   }
 
   /// Fetches lightweight torrent summaries with a default 8-second timeout.
