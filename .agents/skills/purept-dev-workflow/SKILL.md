@@ -19,13 +19,26 @@ Run these in order to match `.github/workflows/ci.yml`:
 ./Scripts/test_packaging.sh                 # validates bundle/smoke/notarize/package
 ./Extensions/Browser/scripts/test_extension.sh  # validates browser companion extension
 npm --prefix Extensions/Raycast test            # validates Raycast extension (when Node/npm installed)
-./Scripts/run_tests.sh --require-integration    # builds & tests PurePTCore, PurePT, PurePTWidget, purept-cli, purept-mcp
+./Scripts/run_tests.sh --require-integration --require-qbittorrent-integration  # builds & tests all targets + live daemons
 ./Scripts/bundle_app.sh                       # bundles PurePT.app + Contents/Helpers/{purept,purept-mcp}; add --require-appintents on Xcode/CI
-./Scripts/smoke_test_app.sh PurePT.app        # validates app + helpers + resources; add --require-appintents on Xcode/CI
+./Scripts/smoke_test_app.sh --forbid-widget-extension PurePT.app  # add --require-appintents on Xcode/CI
 ```
 
 - `--require-appintents` is enforced on `macos-15` CI/Release runners with Xcode
   and optional on CommandLineTools-only local Macs.
+- For provisioned Developer ID releases embedding the widget extension, pass
+  `--require-widget-extension --require-widget-provisioning` instead of
+  `--forbid-widget-extension`.
+- **qBittorrent daemon discovery (`--require-qbittorrent-integration`):** Checks
+  `PUREPT_QBITTORRENT_DAEMON`, `qbittorrent-nox` on `PATH`, Homebrew/MacPorts
+  paths, and `/Applications/qbittorrent.app` (or `~/Applications`). Install a
+  SHA-256-verified copy with `./Scripts/install_qbittorrent.sh` (supports
+  `--cache-dmg <path>` and `--dest-dir <dir>`).
+- **CLT missing-`Testing` fallback:** `run_tests.sh` uses a narrow classifier
+  to fall back to direct `swiftc` only when SwiftPM reports isolated missing
+  `Testing` module diagnostics on CommandLineTools (with CLT
+  `Testing.framework` and plugin present), preserving real compiler and test
+  failures.
 
 - Fast unit-only iteration (`PurePTCoreTests` + `PurePTTests`):
   `./Scripts/run_tests.sh --unit-only`
@@ -48,10 +61,15 @@ npm --prefix Extensions/Raycast test            # validates Raycast extension (w
 4. **Isolated Locale Tests:** Use `L10n.withLanguageMode(.simplifiedChinese) { ... }`
    (or async overload) instead of mutating `L10n.setLanguageMode(...)`, because
    Swift Testing runs suites in parallel.
-5. **Integration Tests:** Place daemon-backed tests in
-   `Tests/PurePTIntegrationTests/` using `TransmissionDaemonHarness`.
-   `Scripts/run_tests.sh` exports `PUREPT_IT_PREFIX` and reaps temp daemon dirs
-   on exit.
+5. **Isolated Presentation Caches & Deterministic Sync:** Inject fresh cache
+   instances (e.g., `TorrentRowPresentation.ErrorPresentationCache()`) rather
+   than clearing shared static caches. Synchronize async/race tests with
+   explicit request-entry signals, warm-up polls, and bounded waits with
+   cancellation cleanup instead of sleeps.
+6. **Integration Tests:** Place daemon-backed tests in
+   `Tests/PurePTIntegrationTests/` using `TransmissionDaemonHarness` or
+   `QBittorrentDaemonHarness`. `Scripts/run_tests.sh` exports `PUREPT_IT_PREFIX`
+   and reaps temp daemon dirs on exit.
 
 ## 3. Updating Localizations (`Localizable.xcstrings`)
 
@@ -88,6 +106,17 @@ npm --prefix Extensions/Raycast test            # validates Raycast extension (w
 - **AppIntents Metadata:** `bundle_app.sh` extracts `Metadata.appintents`
   (`extract.actionsdata` + `version.json`) via `appintentsmetadataprocessor`
   when available (enforce with `--require-appintents`).
+- **WidgetKit Release Variant Gating:** Only embed
+  `PurePTWidgetExtension.appex` for provisioned Developer ID releases via
+  `--embed-widget-extension --host-provision-profile <p> --widget-provision-profile <p>`.
+  Verify provisioned builds with `smoke_test_app.sh --require-widget-extension
+  --require-widget-provisioning` and unprovisioned/ad-hoc builds with
+  `--forbid-widget-extension`.
+- **Helper Version Alignment & Concurrent Build Isolation:**
+  `bundle_app.sh --version <semver>` embeds `__TEXT,__info_plist` into
+  `Contents/Helpers/purept` and `Contents/Helpers/purept-mcp` and isolates
+  concurrent build directories; `smoke_test_app.sh` validates strict 3-part
+  SemVer alignment across the app and helpers.
 - **Resources & Sparkle 2:** `bundle_app.sh` bundles
   `Sources/PurePTCore/Resources/TrackerErrorDictionary.json` and
   `smoke_test_app.sh` validates it (must be valid JSON with `"entries"`).
@@ -96,5 +125,9 @@ npm --prefix Extensions/Raycast test            # validates Raycast extension (w
   and `@executable_path/../Frameworks` without `/.build/` rpaths.
 - **Homebrew Cask:** Keep `Casks/purept.rb` aligned with
   `Scripts/render_homebrew_cask.sh` (including `depends_on arch: :arm64` and
-  `depends_on macos: ">= :sonoma"`), and verify with `ruby -c Casks/purept.rb`
-  and `./Scripts/test_homebrew_tap.sh`.
+  `depends_on macos: ">= :sonoma"`). Pass `--app <staged PurePT.app>` to
+  `Scripts/render_homebrew_cask.sh` and `Scripts/sync_homebrew_tap.sh` so
+  `binary` stanzas (`purept`, `purept-mcp`) are validated against actual staged
+  helpers (and omitted for legacy releases); `sync_homebrew_tap.sh` blocks
+  publishing `binary` stanzas without `--app`. Verify with
+  `ruby -c Casks/purept.rb` and `./Scripts/test_homebrew_tap.sh`.

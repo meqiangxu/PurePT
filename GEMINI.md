@@ -28,29 +28,58 @@
   the `TorrentBackend` actor protocol (`TransmissionRPCClient`,
   `QBittorrentBackend`). `TransmissionRPCClient` maps wire IDs internally and
   must only emit `.hash` for canonical infohashes.
+- **Profile & Generation Binding Across Async Boundaries:** Bind async
+  workflows spanning safety checks, metadata fetches, retries, or deferred
+  execution (`WatchFolderMonitor`, RSS auto-imports, headless
+  `PurePTIntentService`) to the originating `ServerProfile` and monotonic
+  `profileEpoch` via `BackendProfileBinding.withBinding(...)`
+  (`BackendProfileSnapshot`). Revalidate eligibility (`TorrentAddCheck`)
+  immediately before each RPC mutation/retry so profile switches or credential
+  edits cannot redirect in-flight operations.
 - **qBittorrent WebUI API v2 Safety:** Keep `QBittorrentBackend` on an isolated
-  ephemeral `URLSession` with `httpShouldHandleCookies = false`, parse `SID`
-  cookies via `HTTPCookie.cookies`, coalesce single-flight logins, guard 403
-  re-auth with `sentSID`, and filter pseudo-trackers (`[DHT]`/`[PeX]`/`[LSD]`).
+  ephemeral `URLSession` with `httpShouldHandleCookies = false`, parse both
+  `SID` and port-qualified `QBT_SID_<port>` cookies
+  (`QBittorrentBackend.SessionCookie`) via `HTTPCookie.cookies` while
+  respecting reverse-proxy cookie paths, coalesce single-flight logins, guard
+  403 re-auth with `sentSID`, and filter pseudo-trackers
+  (`[DHT]`/`[PeX]`/`[LSD]`). Revalidate exact announce URLs before tracker
+  edits/removals, select `url` vs `origUrl` by WebAPI version
+  (`editTrackerFields`), refresh per-torrent `share_limit_action` before
+  updating share limits (aborting pending writes on concurrent observation
+  conflicts), and use `TorrentBackend.getTransferSpeeds(timeout:)` so
+  CLI/Raycast status reports perform only one `getTorrents()` listing.
 - **Safe Profile Persistence (`PurePTStore`):** Preserve existing Keychain
   secrets on metadata-only `upsertProfile` calls (`ProfileCredentialUpdate.keep`
   default) and use strict decoding (`loadPersistedProfilesStrict()`) before
   mutations so corrupt JSON fails closed instead of overwriting profiles.
 - **Opt-In Fleet Monitoring:** Keep `ServerProfile.fleetMonitoringEnabled`
   default `false`; `FleetMonitor` runs on an isolated `URLSession` with
-  per-profile backoff and generation tracking.
+  per-profile backoff and generation tracking. Reject stale Fleet polls that
+  would overwrite a newer unsafe PT Safe Mode status, track pending PT Safe Mode
+  writes across paused polls/monitoring changes, and reject canceled enforcement
+  before superseding safety checks.
 - **v2.1 Automation, MCP, CLI & Ecosystem (`PurePTAutomationService`):**
   - Keep `purept-mcp` (`Sources/PurePTMCP`), `purept-cli` (`Sources/PurePTCLI`),
-    and `PurePTWidget` (`Sources/PurePTWidget`) strictly backed by `PurePTCore`.
+    and `PurePTWidget` (`Sources/PurePTWidget`) strictly backed by `PurePTCore`,
+    deriving active versions via `PurePTBuildInfo.resolveVersion(...)` from
+    trusted `knownBundleIdentifiers` (`Info.plist` / embedded
+    `__TEXT,__info_plist`) with strict 3-part SemVer validation.
   - Route shared Turtle Mode cap validation, PT Safe Mode verify-and-enforce,
     and H&R-aware pause partitioning through `DaemonSafetyOperations`.
   - Keep all MCP/CLI JSON outputs recursively redacted via
-    `PurePTAutomationService.encodeRedactedJSON` and enforce `ReannounceRateLimiter`
-    cooldowns and `allowExternalPauseOfProtected` H&R guardrails.
+    `PurePTAutomationService.encodeRedactedJSON`, enforce
+    `allowExternalPauseOfProtected` H&R guardrails, and reserve only dispatched
+    torrent IDs in `ReannounceRateLimiter` *before* RPC dispatch using
+    cross-process file locking + `UserDefaults` coordination (with conditional
+    commit/release and timeout expiry).
   - Throttle `WidgetSnapshotStore` disk writes (≥5s) and `WidgetCenter` reloads
     (≥60s on speed-only ticks, immediate on structural changes), build snapshots
-    off `@MainActor` using precomputed H&R evaluations, and coalesce pending
-    writes to latest-only.
+    off `@MainActor` using precomputed H&R evaluations, coalesce pending writes
+    to latest-only, and flush trailing pending speed updates on subsequent
+    unchanged polls (`shouldFlushPendingWidgetSnapshot`). Reserve widget sample
+    data strictly for previews, verify freshness (`WidgetStatusSnapshot.freshness`)
+    against both telemetry and session checks (expiring unverified PT Safe
+    badges), and preserve reloads across snapshot write failures.
 
 ## PT Compliance & Privacy Invariants
 
@@ -64,8 +93,17 @@
 - **Centralized Redaction:** Route all user-visible tracker/announce URLs,
   error messages, notifications, App Intents responses, Fleet snapshots, and
   diagnostics through `SensitiveTextRedactor` (`redactTrackerURL` /
-  `redactSensitiveText`). Never leak passkeys, `SID=` cookies, or reuse Basic
-  Auth credentials across server profiles on HTTP 409 retries.
+  `redactSensitiveText`). Never leak passkeys (including path passkeys in
+  CSV/JSON inventory exports), `SID=` / `QBT_SID_<port>=` cookies (including
+  inside quoted `Cookie`/`Set-Cookie` values), or reuse Basic Auth credentials
+  across server profiles on HTTP 409 retries.
+- **Destructive Deletion & Cross-Seed Safety:** Before local data deletion
+  (Disk Reclaimer and removal confirmation), require a fresh, complete
+  collision/hardlink check (`RemovalSafetyProbe` + `PayloadSafetyAnalyzer`)
+  against refreshed daemon inventory, fail closed on malformed file paths or
+  unresolvable sibling directories, and cancel when batch targets disappear.
+  Keep `PayloadSafetyAnalyzer` O(N) via indexed overlapping payload paths (no
+  quadratic scans) and compute cancellable collision reports off `@MainActor`.
 
 ## App Lifecycle, SwiftUI Performance & Process Safety
 
@@ -80,6 +118,9 @@
   - Avoid `withAnimation` in `.onHover` on list/card rows, prefer lightweight
     `Canvas` sparklines over `Charts`, and keep search indexing lazy and
     debounced (`TorrentSearchIndex`, `SearchInputDebouncer`).
+  - Preserve filtered/sorted torrent order on speed-only deltas when sort and
+    filter keys (`TorrentSortComparator.sortKeyMatches`) are unchanged
+    (rebuilding the cache when Transmission entries share an ID).
   - Keep disk I/O, transfer history persistence/export, torrent piece hashing,
     and RSS rule evaluation off `@MainActor`.
 - **Settings Tabs & Localization Reloads:** Use `SettingsView.settingsTabItem`
@@ -102,6 +143,12 @@
 - **Parallel-Safe Language Overrides:** Never call global
   `L10n.setLanguageMode(...)` in parallel unit tests; wrap assertions in
   `L10n.withLanguageMode(...)` (`@TaskLocal`).
+- **Isolated Caches & Deterministic Async Tests:** Inject isolated cache
+  instances (e.g., `TorrentRowPresentation.ErrorPresentationCache()`) instead
+  of mutating shared static caches in parallel Swift Testing suites. Synchronize
+  async/race tests with explicit request-entry signals, warm-up barriers, and
+  bounded timeouts with cancellation cleanup (e.g., `updateCheckWaiters`)
+  rather than sleeps.
 - **Clean Integration Teardown:** Ensure tests leave no orphan
   `transmission-daemon` processes or `~/Library/Preferences/com.purept.*` files.
 
@@ -110,9 +157,13 @@
 Before committing or pushing, run:
 
 1. `./Scripts/lint.sh` (or `./Scripts/lint.sh --fix`)
-2. `./Scripts/run_tests.sh` (pass `--require-integration` when changing RPC,
-   daemon, or session logic)
-3. `./Scripts/bundle_app.sh` and `./Scripts/smoke_test_app.sh PurePT.app`
+2. `./Scripts/run_tests.sh` (pass `--require-integration` and
+   `--require-qbittorrent-integration` when changing RPC, daemon, or session
+   logic)
+3. `./Scripts/bundle_app.sh` and
+   `./Scripts/smoke_test_app.sh --forbid-widget-extension PurePT.app`
+   (provisioned Developer ID widget builds use `--require-widget-extension
+   --require-widget-provisioning`)
 4. When changing packaging, release, or Homebrew scripts/`Casks/purept.rb`:
    `./Scripts/test_packaging.sh` and `./Scripts/test_homebrew_tap.sh`
 5. When changing `Extensions/Raycast`: `npm --prefix Extensions/Raycast test`
