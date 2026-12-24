@@ -4380,7 +4380,7 @@ struct QBittorrentBackendTests {
   }
 
   enum Overlap: CaseIterable, Sendable {
-    case incremental, full, probingIncremental
+    case incremental, full, probingIncremental, resetDuringProbe
   }
 
   @Test("Only independent syncs survive a cancelled RID", arguments: Overlap.allCases)
@@ -4407,6 +4407,9 @@ struct QBittorrentBackendTests {
 
     let hash = String(repeating: "a", count: 40)
     let otherHash = String(repeating: "b", count: 40)
+    let removedHash = String(repeating: "c", count: 40)
+    let readdedHash = String(repeating: "d", count: 40)
+    let probeSecond = overlap == .probingIncremental || overlap == .resetDuringProbe
     let trackerStarted = AsyncSignal()
     let trackerGate = AsyncGate()
     let secondSyncStarted = AsyncSignal()
@@ -4423,13 +4426,17 @@ struct QBittorrentBackendTests {
           .flatMap(Int.init) ?? 0
         let (responseRid, currentRate, isFirstSync) = await raceState.next(query: query)
         if responseRid == 3 {
-          if overlap == .probingIncremental {
+          if probeSecond {
             return makeQBitJSONResponse(
               url: url,
               json: """
-                {"rid":3,"torrents":{
-                  "\(otherHash)":{"state":"uploading","tracker":"","trackers_count":1}
-                }}
+                {
+                  "rid":3,
+                  "torrents_removed":["\(removedHash)","\(readdedHash)"],
+                  "torrents":{
+                    "\(otherHash)":{"state":"uploading","tracker":"","trackers_count":1}
+                  }
+                }
                 """
             )
           }
@@ -4437,6 +4444,15 @@ struct QBittorrentBackendTests {
           await secondSyncGate.wait()
         }
         if queryRid == 0 {
+          var extraTorrents = ""
+          if probeSecond {
+            let removed = isFirstSync ? "\"\(removedHash)\":{}," : ""
+            extraTorrents = """
+              \(removed)
+              "\(readdedHash)":{"name":"Readded"},
+              "\(otherHash)":{"name":"Other","state":"uploading"},
+              """
+          }
           let trackerField = isFirstSync ? "https://pt.example.org/announce" : ""
           return makeQBitJSONResponse(
             url: url,
@@ -4445,6 +4461,7 @@ struct QBittorrentBackendTests {
                 "rid": \(responseRid),
                 "full_update": true,
                 "torrents": {
+                  \(extraTorrents)
                   "\(hash)": {
                     "name": "Fixture",
                     "state": "uploading",
@@ -4525,6 +4542,9 @@ struct QBittorrentBackendTests {
       _ = try await firstTask.value
     }
 
+    if overlap == .resetDuringProbe {
+      await backend.clearSession()
+    }
     await secondSyncGate.open()
     if overlap == .full {
       let full = try await secondTask.value
@@ -4539,9 +4559,25 @@ struct QBittorrentBackendTests {
 
     let recovered = try await backend.getRecentlyActiveTorrents()
     #expect(recovered.sessionStats?.uploadSpeed == 2048)
-    #expect(recovered.torrents.first?.rateUpload == 2048)
+    #expect(recovered.torrents.first { $0.id == TorrentID(hash) }?.rateUpload == 2048)
+    if probeSecond {
+      #expect(initial.torrents.contains { $0.id == TorrentID(removedHash) })
+      #expect(recovered.torrents.contains { $0.id == TorrentID(readdedHash) })
+      let expectedRemovals = overlap == .resetDuringProbe ? [] : [TorrentID(removedHash)]
+      #expect(recovered.removedIDs == expectedRemovals)
+      if overlap == .probingIncremental {
+        let merged = TorrentDeltaMerger.merge(
+          current: initial.torrents, updated: recovered.torrents, removedIDs: recovered.removedIDs
+        )
+        #expect(Set(merged.map(\.id)) == Set(recovered.torrents.map(\.id)))
+      }
+    }
     let queries = await raceState.queries()
     #expect(queries == ["rid=0", "rid=1", "rid=2", "rid=0"])
+    if probeSecond {
+      let nextFull = try await backend.getTorrentDelta(target: .all)
+      #expect(nextFull.removedIDs.isEmpty)
+    }
   }
 }
 
