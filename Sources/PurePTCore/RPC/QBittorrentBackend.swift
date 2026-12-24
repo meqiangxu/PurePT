@@ -532,6 +532,21 @@ public actor QBittorrentBackend: TorrentBackend {
     return state.toSessionStats(torrents: Array(cachedTorrentsByHash.values))
   }
 
+  /// Fetches global transfer speeds via `transfer/info` without requesting `torrents/info` or
+  /// mutating `sync/maindata` `rid` caches.
+  public func getTransferSpeeds(timeout: TimeInterval) async throws -> SessionTransferSpeeds {
+    let transferData = try await requestData(
+      endpoint: "transfer/info",
+      method: "GET",
+      timeout: timeout
+    )
+    let transfer = try decodeJSON(QBittorrentTransferInfo.self, from: transferData)
+    return SessionTransferSpeeds(
+      downloadSpeed: transfer.dlInfoSpeed ?? 0,
+      uploadSpeed: transfer.upInfoSpeed ?? 0
+    )
+  }
+
   /// Fetches lightweight torrent summaries via `torrents/info` without mutating `rid` caches.
   public func getFleetTorrentSummaries(
     timeout: TimeInterval = 8
