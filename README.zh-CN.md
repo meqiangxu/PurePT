@@ -305,7 +305,7 @@ git push origin v2.1.0
 ```bash
 ./Scripts/bundle_app.sh --version 2.1.0 --build 1 --arch arm64 --output dist/PurePT.app
 ./Scripts/package_release.sh --app dist/PurePT.app --version 2.1.0 --output-dir dist --notarize
-HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 2.1.0 --checksums dist/SHA256SUMS.txt
+HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 2.1.0 --checksums dist/SHA256SUMS.txt --app dist/PurePT.app
 ```
 
 </details>
