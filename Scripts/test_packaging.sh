@@ -2046,6 +2046,204 @@ test_version_alignment_and_prereleases() {
     "$("${standalone_dir}/purept-mcp" --version)" \
     "standalone copied purept-mcp version"
 
+  local mcp_help_file="${TEST_TMP_DIR}/purept-mcp-help.txt"
+  "${standalone_dir}/purept-mcp" --help >"${mcp_help_file}"
+  assert_contains "${mcp_help_file}" "does NOT authorize" \
+    "purept-mcp --help explains separate ACLs"
+  assert_contains "${mcp_help_file}" "and provisioning" \
+    "purept-mcp --help mentions provisioning requirement"
+  if grep -Fq -- 'run `purept status`' "${mcp_help_file}"; then
+    err "FAIL: purept-mcp --help tells users to run purept status"
+    return 1
+  fi
+
+  local iso_suite="com.purept.tests.pkg.$$.${RANDOM}"
+  local verify_rc=0
+  python3 - "${PROJECT_DIR}" "${mcp_help_file}" "${standalone_dir}" \
+    "${iso_suite}" <<'PY' || verify_rc="$?"
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+repo_root, help_path, helper_dir, iso_suite = sys.argv[1:5]
+help_text = Path(help_path).read_text(encoding="utf-8")
+m = re.search(r"printf '%s\\n' '([^']+)'", help_text)
+if not m:
+    raise SystemExit("Missing printf JSON-RPC recovery request in --help")
+auth_req = m.group(1)
+parsed_req = json.loads(auth_req)
+if (
+    parsed_req.get("jsonrpc") != "2.0"
+    or parsed_req.get("method") != "tools/call"
+    or parsed_req.get("params", {}).get("name") != "purept_list_torrents"
+    or parsed_req.get("params", {}).get("arguments") != {"limit": 1}
+):
+    raise SystemExit(f"Unexpected recovery request payload: {parsed_req!r}")
+
+snippet = f"printf '%s\\n' '{auth_req}'"
+for readme_name in ("README.md", "README.zh-CN.md"):
+    readme_text = (Path(repo_root) / readme_name).read_text(encoding="utf-8")
+    if snippet not in readme_text:
+        raise SystemExit(f"{readme_name} recovery snippet diverges from --help")
+
+env = dict(os.environ)
+env["PUREPT_DEFAULTS_SUITE"] = iso_suite
+mcp_bin = str(Path(helper_dir) / "purept-mcp")
+cli_bin = str(Path(helper_dir) / "purept")
+
+def run_mcp(line):
+    proc = subprocess.run(
+        [mcp_bin],
+        input=line + "\n",
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    if proc.returncode != 0:
+        raise SystemExit(f"purept-mcp exited {proc.returncode}: {proc.stderr}")
+    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    if len(lines) != 1:
+        raise SystemExit(f"Expected 1 JSON-RPC line, got {len(lines)}")
+    return json.loads(lines[0])
+
+# 1. Run purept servers --json while iso_suite is empty (no Keychain/network)
+srv_proc = subprocess.run(
+    [cli_bin, "servers", "--json"],
+    capture_output=True,
+    text=True,
+    env=env,
+    timeout=15,
+)
+if srv_proc.returncode != 0:
+    raise SystemExit(f"purept servers --json failed: {srv_proc.stderr}")
+servers = json.loads(srv_proc.stdout)
+if not isinstance(servers, list) or len(servers) != 1:
+    raise SystemExit(f"Expected 1 default server, got {servers!r}")
+if servers[0].get("id") != "00000000-0000-0000-0000-000000000001":
+    raise SystemExit(f"Unexpected default server: {servers[0]!r}")
+
+# 2. Verify tools/list returns exact 7 tools & server argument contract
+list_resp = run_mcp('{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
+if "error" in list_resp:
+    raise SystemExit(f"tools/list failed: {list_resp!r}")
+tools = list_resp["result"]["tools"]
+expected_tools = {
+    "purept_list_servers",
+    "purept_list_torrents",
+    "purept_diagnose_errors",
+    "purept_find_reclaimable_seeds",
+    "purept_reannounce",
+    "purept_toggle_turtle_mode",
+    "purept_pause_torrents",
+}
+actual_tools = {t["name"]: t for t in tools}
+if set(actual_tools) != expected_tools:
+    raise SystemExit(f"Tool catalog mismatch: {sorted(actual_tools)}")
+servers_schema = actual_tools["purept_list_servers"]["inputSchema"]
+if servers_schema.get("properties") != {} or servers_schema.get(
+    "additionalProperties"
+) is not False:
+    raise SystemExit(f"Unexpected purept_list_servers schema: {servers_schema}")
+for name in expected_tools - {"purept_list_servers"}:
+    schema = actual_tools[name]["inputSchema"]
+    props = schema.get("properties", {})
+    req = set(schema.get("required", []))
+    if "server" not in props or "server" in req:
+        raise SystemExit(f"Tool {name} must accept optional 'server'")
+
+# 3. Seed iso_suite with random UUID & unused loopback port to isolate
+#    both Keychain lookup and network before executing auth_req
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+    sock.bind(("127.0.0.1", 0))
+    unused_port = sock.getsockname()[1]
+
+iso_profile_id = str(uuid.uuid4()).upper()
+seeded_profiles = json.dumps(
+    [
+        {
+            "id": iso_profile_id,
+            "name": "Isolated Packaging Test",
+            "host": "127.0.0.1",
+            "port": unused_port,
+            "rpcPath": "/transmission/rpc",
+            "useHTTPS": False,
+            "username": "",
+            "downloadDirPresets": [],
+            "remotePathMappings": [],
+            "fleetMonitoringEnabled": False,
+            "engine": "transmission",
+        }
+    ]
+).encode("utf-8")
+seed_proc = subprocess.run(
+    [
+        "defaults",
+        "write",
+        iso_suite,
+        "PurePT.serverProfiles",
+        "-data",
+        seeded_profiles.hex(),
+    ],
+    capture_output=True,
+    text=True,
+    timeout=10,
+)
+if seed_proc.returncode != 0:
+    raise SystemExit(f"Failed to seed isolated suite: {seed_proc.stderr}")
+
+# Confirm purept reads the seeded isolated profile
+seeded_srv = subprocess.run(
+    [cli_bin, "servers", "--json"],
+    capture_output=True,
+    text=True,
+    env=env,
+    timeout=15,
+)
+if seeded_srv.returncode != 0:
+    raise SystemExit(f"Seeded servers --json failed: {seeded_srv.stderr}")
+seeded_list = json.loads(seeded_srv.stdout)
+if len(seeded_list) != 1 or seeded_list[0].get("id") != iso_profile_id:
+    raise SystemExit(f"Seeded profile not loaded: {seeded_list!r}")
+
+# 4. Execute exact recovery JSON-RPC request against staged purept-mcp
+auth_resp = run_mcp(auth_req)
+if auth_resp.get("jsonrpc") != "2.0" or auth_resp.get("id") != 1:
+    raise SystemExit(f"Bad JSON-RPC envelope: {auth_resp!r}")
+if "error" in auth_resp or not isinstance(auth_resp.get("result"), dict):
+    raise SystemExit(f"Recovery request returned RPC error: {auth_resp!r}")
+content = auth_resp["result"].get("content") or []
+text = content[0].get("text", "") if content else ""
+for bad in (
+    "Unknown or disallowed",
+    "Unexpected argument",
+    "Invalid params",
+    "Keychain error",
+):
+    if bad in text:
+        raise SystemExit(f"Recovery request rejected: {text!r}")
+PY
+  defaults delete "${iso_suite}" >/dev/null 2>&1 || true
+  rm -f "${HOME}/Library/Preferences/${iso_suite}.plist"
+  if [[ "${verify_rc}" -ne 0 ]]; then
+    err "FAIL: staged helper example verification failed (rc=${verify_rc})"
+    return 1
+  fi
+
+  local servers_flag_rc=0
+  PUREPT_DEFAULTS_SUITE="${iso_suite}" \
+    "${standalone_dir}/purept" servers --server Local >/dev/null 2>&1 \
+    || servers_flag_rc="$?"
+  defaults delete "${iso_suite}" >/dev/null 2>&1 || true
+  rm -f "${HOME}/Library/Preferences/${iso_suite}.plist"
+  assert_eq "2" "${servers_flag_rc}" \
+    "staged purept servers rejects --server with exit 2"
+
   local mismatch_err="${TEST_TMP_DIR}/mismatch.err"
   local bad_plist_app="${TEST_TMP_DIR}/MismatchPlist.app"
   ditto "${pre_app}" "${bad_plist_app}"

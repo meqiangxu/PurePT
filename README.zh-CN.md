@@ -224,6 +224,8 @@ PurePT 原生支持连接桌面版 **qBittorrent** 以及 NAS / Docker / Seedbox
 <br />
 
 - `purept://open`（或 `purept://`）— 激活主窗口。
+- `purept://status` — 激活主窗口并退出 Fleet 总览，显示当前活跃服务器的实时传输状态。
+- `purept://errors` — 激活主窗口并筛选出报错的种子。
 - `purept://create`（或 `purept://create-torrent`）— 打开 PT 制种工具（<kbd>⌘</kbd> <kbd>N</kbd>）。
 - `purept://add` — 打开添加种子弹窗并预填校验后的查询参数：
   - `url` | `uri` | `magnet`：`magnet:?`、`http://` 或 `https://` 目标（最长 16,384 字符，禁止控制字符）。
@@ -263,28 +265,85 @@ open ./PurePT.app
 `PurePT.app` 在 `Contents/Helpers/` 内置两个基于 `PurePTAutomationService` 的隐私安全自动化工具，统一执行 Passkey / Cookie 脱敏、默认关闭发现协议的 PT 安全模式与 H&amp;R 暂停防护（`bundle_app.sh` 会在 SwiftPM 与直接 `swiftc` 构建中通过 `__TEXT,__info_plist` 写入 `--version`；未经过打包、不含内嵌元数据的独立 `swift build` 二进制回退到 `PurePTBuildInfo.defaultVersion`，当前为 `2.1.0`）：
 
 - **`purept-mcp`（面向 Claude Desktop、Cursor、Codex 的本地 stdio MCP 服务）：**
-  提供 7 个隐私安全工具（`purept_list_servers`、`purept_list_torrents`、`purept_diagnose_errors`、`purept_find_reclaimable_seeds`、`purept_reannounce`、`purept_toggle_turtle_mode`、`purept_pause_torrents`）：
-  ```json
-  {
-    "mcpServers": {
-      "purept": {
-        "command": "/Applications/PurePT.app/Contents/Helpers/purept-mcp"
+  位于 `/Applications/PurePT.app/Contents/Helpers/purept-mcp`（Homebrew 亦会软链接至 `/opt/homebrew/bin/purept-mcp`）。提供 7 个隐私安全工具（`purept_list_servers`、`purept_list_torrents`、`purept_diagnose_errors`、`purept_find_reclaimable_seeds`、`purept_reannounce`、`purept_toggle_turtle_mode`、`purept_pause_torrents`）。`purept_list_servers` 不接受参数；其余 6 个工具支持可选 `"server"` 参数（匹配 UUID、不区分大小写的精确名称，或名称/地址的唯一子串；省略时使用当前活跃服务器，无已保存配置时回退至 `Local Mac` `127.0.0.1:9091/transmission/rpc`）。
+
+  - **Claude Desktop**（`~/Library/Application Support/Claude/claude_desktop_config.json`）与 **Cursor**（`~/.cursor/mcp.json` 或项目 `.cursor/mcp.json`）：
+    ```json
+    {
+      "mcpServers": {
+        "purept": {
+          "command": "/Applications/PurePT.app/Contents/Helpers/purept-mcp"
+        }
       }
     }
-  }
+    ```
+  - **Codex**（`~/.codex/config.toml` 或受信任项目的 `.codex/config.toml`）：
+    ```toml
+    [mcp_servers.purept]
+    command = "/Applications/PurePT.app/Contents/Helpers/purept-mcp"
+    ```
+    或通过 Codex CLI 添加：
+    ```bash
+    codex mcp add purept -- /Applications/PurePT.app/Contents/Helpers/purept-mcp
+    ```
+
+- **`purept` CLI（`/Applications/PurePT.app/Contents/Helpers/purept`，Homebrew 软链接 `/opt/homebrew/bin/purept`）：**
+  各子命令及参数如下：
+  - `servers [--json]` — 列出已保存服务器（无已保存配置时返回默认 `Local Mac` 条目）。**不接受 `--server` 参数**（传入会以退出码 `2` 报错）。
+  - `status [--server <name|id>] [--json]` — 查看实时速率、PT Safe Mode 状态、龟速模式、错误数与 H&amp;R 倒计时。
+  - `errors [--server <name|id>] [--json]` — 诊断 Tracker 与本地种子错误（已脱敏）。
+  - `turtle [status|on|off|toggle] [--server <name|id>] [--json]` — 查询或切换龟速模式（`enable`/`disable` 等价于 `on`/`off`；省略模式默认 `status`）。
+  - `add <file.torrent|magnet:?...> [--server <name|id>] [--dir <path>] [--paused] [--label <tag> | --labels <tags>] [--json]` — 同时支持 `http://` 与 `https://` 种子链接；未指定 `--paused` 时会先校验 PT Safe Mode。
+  - `reannounce [<id>...] [--errors] [--server <name|id>] [--json]` — 必须至少提供一个 `<id>` 或 `--errors`；受单任务冷却限流保护。
+  - `version | --version | -v` 与 `help | --help | -h`
+
+  **默认服务器行为：** 省略 `--server` 时作用于 PurePT 当前选中的活跃服务器（无选中项时依次回退至首个已保存配置或 `Local Mac` `127.0.0.1:9091/transmission/rpc`）。`--server` 支持 UUID、不区分大小写的精确名称，或名称/地址的唯一子串（若取值以 `-` 开头请写作 `--server=<value>`）。
+
+  ```bash
+  # 列出服务器（注意 `servers` 不接受 --server）
+  /Applications/PurePT.app/Contents/Helpers/purept servers --json
+
+  # 查看活跃服务器或指定服务器状态
+  /Applications/PurePT.app/Contents/Helpers/purept status
+  /Applications/PurePT.app/Contents/Helpers/purept status --server "Seedbox" --json
+
+  # 诊断并重汇报错种子，或切换龟速模式
+  /Applications/PurePT.app/Contents/Helpers/purept errors --server "Seedbox"
+  /Applications/PurePT.app/Contents/Helpers/purept reannounce --errors --server "Seedbox"
+  /Applications/PurePT.app/Contents/Helpers/purept turtle toggle --server "Seedbox"
+
+  # 以暂停状态添加磁力链接并指定目录与标签
+  /Applications/PurePT.app/Contents/Helpers/purept add "magnet:?xt=urn:btih:<hash>" \
+    --dir "/path/to/downloads" --label "Movies" --paused
   ```
-- **`purept` CLI（`Contents/Helpers/purept`）：**
-  支持 `servers`、`status`、`errors`、`turtle`（`status|on|off|toggle`）、`add`、`reannounce` 子命令，支持 `--json` 与 `--server <名称|UUID>` 参数。
+
 - **macOS 桌面小组件（`PurePTWidget`）：**
-  提供小号与中号桌面/通知中心 WidgetKit 小组件源码，读取 `0o600` 权限脱敏快照（`WidgetSnapshotStore`），展示实时速度、PT 安全状态、龟速模式、异常摘要与 H&amp;R 倒计时。**分发支持说明：** 桌面小组件仅在配置了 Developer ID 签名及匹配 `<TEAM_ID>.group.com.purept.shared` App Group 描述文件（同时覆盖 `com.purept.app` 与 `com.purept.app.widget`）的构建中嵌入并可用。Ad-hoc 或未配置描述文件的发布包不包含 `PurePTWidgetExtension.appex`。Homebrew 使用同一份发布版 DMG。PurePT 优先使用 macOS 返回的 App Group 容器地址保存本地快照，仅在未返回地址时才使用 Application Support 目录。Ad-hoc 打包夹具测试仅验证编译、元数据与权限模板渲染，不等同于真实 macOS WidgetKit 安装或干净 Mac 上的 App Group 共享实测。详见 [`Extensions/Widget/README.md`](Extensions/Widget/README.md)。
+  提供小号与中号桌面/通知中心 WidgetKit 小组件源码，读取 `0o600` 权限脱敏快照（`WidgetSnapshotStore`），展示实时速度、PT 安全状态、龟速模式、异常摘要与 H&amp;R 倒计时。**分发支持说明：** 桌面小组件仅在配置了 Developer ID 签名及匹配 `<TEAM_ID>.group.com.purept.shared` App Group 描述文件（同时覆盖 `com.purept.app` 与 `com.purept.app.widget`）的构建中嵌入并可用。Ad-hoc 或未配置描述文件的发布包不包含 `PurePTWidgetExtension.appex`。Homebrew 使用同一份发布版 DMG。PurePT 优先使用 macOS 返回的 App Group 容器地址保存本地快照，仅在未返回地址时才使用 Application Support 目录。WidgetKit 权限模板（`Extensions/Widget/PurePT.entitlements`、`Extensions/Widget/PurePTWidget.entitlements`）仅声明 `com.apple.security.application-groups`，**不会**为应用或辅助工具配置共享 Keychain Access Group。Ad-hoc 打包夹具测试仅验证编译、元数据与权限模板渲染，不等同于真实 macOS WidgetKit 安装或干净 Mac 上的 App Group 共享实测。详见 [`Extensions/Widget/README.md`](Extensions/Widget/README.md)。
 - **Raycast 扩展（`Extensions/Raycast`）：**
-  通过本机 `purept` CLI 与 `purept://` 路由在 Raycast 中查看状态、搜索种子、排查错误、切换龟速模式和快速添加任务。详见 [`Extensions/Raycast/README.md`](Extensions/Raycast/README.md)。
+  通过本机 `purept` CLI 与 `purept://` 路由提供 **5 个命令**（**不包含**通用种子搜索功能）：
+  - `status`（**PurePT Status**）— 实时速率、PT Safe Mode 状态、错误计数与 H&amp;R 倒计时。
+  - `errors`（**PurePT Tracker Errors**）— 脱敏后的 Tracker 与本地种子错误诊断。
+  - `toggle-turtle`（**Toggle PurePT Turtle Mode**）— 切换龟速限速，不修改 DHT/PEX/LPD 开关。
+  - `reannounce-errors`（**Re-announce Errored Torrents**）— 对报错种子执行带冷却限流的重新汇报。
+  - `add-torrent`（**Add Torrent to PurePT**）— 通过 `purept add` 添加 `magnet:?`、`http://`/`https://` 或本地 `.torrent` 文件（`magnet:?`/`http://`/`https://` 亦可直接通过 `purept://add` 打开）。
+
+  可选扩展设置项：`cliPath`（默认查找 `PurePT.app/Contents/Helpers/purept` 或 `PATH`）与 `defaultServer`（服务器名称或 UUID）。导入步骤见 [`Extensions/Raycast/README.md#development--offline-verification`](Extensions/Raycast/README.md#development--offline-verification)（在 `Extensions/Raycast` 目录执行 `npm install` 后，使用 Raycast 的 **Import Extension** 命令导入）。
 
 **钥匙串访问与无头 MCP 宿主：**
-- **带 Provisioning Profile 的 Developer ID 签名版本：** `KeychainCredentialStore` 会自动识别签名权限中的 `<TEAM_ID>.com.purept.shared` Keychain Access Group（或环境变量 `PUREPT_KEYCHAIN_ACCESS_GROUP`），通过 Data Protection Keychain 在 `PurePT.app`、`purept` 与 `purept-mcp` 之间免弹窗共享凭据。
-- **Ad-hoc / 自编译 / Homebrew 版本：** 凭据存储在登录钥匙串中，macOS 会按二进制签名哈希绑定 ACL。若无头 MCP 宿主（Claude Desktop / Cursor）读取 `PurePT.app` 写入的旧凭据时遇到 `errSecInteractionNotAllowed (-25308)`：
-  1. 在交互式 **终端 (Terminal)** 中执行一次 `PurePT.app/Contents/Helpers/purept status`，在系统钥匙串弹窗中点击 **始终允许 (Always Allow)**（或在 **钥匙串访问 → `PurePT Server RPC Password` → 访问控制** 中授权 `purept` / `purept-mcp`）。
-  2. 每次重新自编译或升级 ad-hoc 版本后需重新授权一次。
+- **默认发布流水线与自定义签名配置的区别：** 无论 `.github/workflows/release.yml` 还是 `Scripts/bundle_app.sh`，当前均**不会**为 `PurePT.app`、`Contents/Helpers/purept` 或 `Contents/Helpers/purept-mcp` 写入 `keychain-access-groups` 权限——即便启用了 Developer ID 签名与 WidgetKit App Group 描述文件也是如此（`bundle_app.sh` 签发辅助工具时不传 `--entitlements`，`Extensions/Widget/*.entitlements` 亦仅声明 `com.apple.security.application-groups`）。`KeychainCredentialStore` **仅**在你于默认发布流程之外自行使用带匹配 `keychain-access-groups`（`<TEAM_ID>.com.purept.shared`）权限的证书/描述文件对主应用与各个辅助工具分别签名时，才会启用 Data Protection Keychain 共享。单独设置 `PUREPT_KEYCHAIN_ACCESS_GROUP` 仅指定查询的组名，**不会**授予权限（缺少权限时会回退至登录钥匙串）。
+- **Ad-hoc / 自编译 / Homebrew / 默认发布版本的按二进制 ACL 恢复步骤：** 凭据存储在登录钥匙串中（条目名称为 `PurePT Server RPC Password`，按服务器 UUID 分别存储），macOS 会将 ACL 绑定到各个可执行文件的 CDHash。**授权 `purept` 不会同时授权 `purept-mcp`**，请按实际使用的二进制分别授权：
+  1. **授权 `purept`（CLI / Raycast）：** 在交互式 **终端 (Terminal)** 中执行以下命令并在系统弹窗中点击 **始终允许 (Always Allow)**（若存有密码的服务器不是当前活跃服务器，请追加 `--server "<name|id>"`）：
+     ```bash
+     /Applications/PurePT.app/Contents/Helpers/purept status
+     ```
+  2. **授权 `purept-mcp`（Claude Desktop / Cursor / Codex）：** 单独在交互式 **终端 (Terminal)** 中执行一次只读 stdio JSON-RPC 调用并点击 **始终允许 (Always Allow)**（若目标服务器不是当前活跃服务器，请在 `"arguments"` 内加上 `"server":"<name|id>"`）：
+     ```bash
+     printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"purept_list_torrents","arguments":{"limit":1}}}' \
+       | /Applications/PurePT.app/Contents/Helpers/purept-mcp
+     ```
+     *（若无头宿主报 `errSecInteractionNotAllowed (-25308)`，请对报错的那个二进制与对应服务器重复上述步骤。`purept_list_servers` 与无密码的本机守护进程不会读取钥匙串 RPC 密码。）*
+  3. **图形界面备选方式：** 打开 **钥匙串访问 (Keychain Access)**，找到 **账户 (Account)** 等于目标服务器 UUID 的 **`PurePT Server RPC Password`** 条目，进入 **访问控制 (Access Control)**，分别添加 `/Applications/PurePT.app/Contents/Helpers/purept` 和/或 `/Applications/PurePT.app/Contents/Helpers/purept-mcp` 并保存。
+  4. **升级或重编译后：** 每次升级或重新自编译 ad-hoc 版本（CDHash 会变化）后，需对**每个**用到钥匙串凭据的二进制分别重新授权。
 
 </details>
 

@@ -571,6 +571,9 @@ struct Issue151AuditFixesTests {
       _ = try PurePTCLIParser.parse(["servers", "--", "--json"])
     }
     #expect(throws: PurePTAutomationError.self) {
+      _ = try PurePTCLIParser.parse(["servers", "--server", "Local"])
+    }
+    #expect(throws: PurePTAutomationError.self) {
       _ = try PurePTCLIParser.parse(["status", "--server", "--json"])
     }
     #expect(throws: PurePTAutomationError.self) {
@@ -584,6 +587,9 @@ struct Issue151AuditFixesTests {
     defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
     let runner = PurePTCLIRunner(service: PurePTAutomationService(store: store))
+
+    let serversBadFlag = await runner.run(arguments: ["servers", "--server", "Local"])
+    #expect(serversBadFlag.exitCode == 2)
 
     let output = await runner.run(arguments: ["add", "--", "--json"])
     #expect(output.exitCode == 1)

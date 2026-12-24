@@ -505,3 +505,181 @@ test("redactor handles malformed URLs without stack overflow and matches Sensiti
   const toastMatches = addTorrentSource.match(/redactSensitiveText\(/g) ?? [];
   assert.ok(toastMatches.length >= 2);
 });
+
+test("bilingual READMEs and Raycast README align with manifest, URL routes, CLI, MCP, and Keychain rules", () => {
+  const repoRoot = join(RAYCAST_ROOT, "..", "..");
+  const pkg = JSON.parse(
+    readFileSync(join(RAYCAST_ROOT, "package.json"), "utf8"),
+  );
+  const commandNames = pkg.commands.map((c) => c.name);
+  const prefNames = pkg.preferences.map((p) => p.name);
+  const readmeEn = readFileSync(join(repoRoot, "README.md"), "utf8");
+  const readmeZh = readFileSync(join(repoRoot, "README.zh-CN.md"), "utf8");
+  const readmeRaycast = readFileSync(join(RAYCAST_ROOT, "README.md"), "utf8");
+  const mcpServerSrc = readFileSync(
+    join(repoRoot, "Sources/PurePTCore/Services/PurePTMCPServer.swift"),
+    "utf8",
+  );
+  const mcpMainSrc = readFileSync(
+    join(repoRoot, "Sources/PurePTMCP/PurePTMCPMain.swift"),
+    "utf8",
+  );
+
+  // Extract authoritative 7 MCP tool names from PurePTMCPServer.toolDefinitions
+  const toolCatalogMatch = mcpServerSrc.match(
+    /public static let toolDefinitions: \[MCPToolDefinition\] = \[([\s\S]*?)\n  \]/,
+  );
+  assert.ok(toolCatalogMatch, "Could not locate MCP toolDefinitions");
+  const mcpTools = [
+    ...toolCatalogMatch[1].matchAll(/name:\s*"(purept_[a-z_]+)"/g),
+  ].map((m) => m[1]);
+  assert.equal(mcpTools.length, 7, "Expected 7 MCP tools in catalog");
+
+  // Extract authoritative recovery authReq JSON from PurePTMCPMain.swift
+  const authReqBlockMatch = mcpMainSrc.match(
+    /let authReq =([\s\S]*?)\n\s*print\(/,
+  );
+  assert.ok(authReqBlockMatch, "Could not locate authReq in PurePTMCPMain");
+  const authParts = [
+    ...authReqBlockMatch[1].matchAll(/"((?:\\.|[^"\\])*)"/g),
+  ].map((m) => JSON.parse(`"${m[1]}"`));
+  const authReqJSON = authParts.join("");
+  const parsedAuthReq = JSON.parse(authReqJSON);
+  assert.equal(parsedAuthReq.jsonrpc, "2.0");
+  assert.equal(parsedAuthReq.method, "tools/call");
+  assert.equal(parsedAuthReq.params.name, "purept_list_torrents");
+  assert.equal(parsedAuthReq.params.arguments.limit, 1);
+
+  const expectedHelperMCP =
+    "/Applications/PurePT.app/Contents/Helpers/purept-mcp";
+
+  for (const [label, doc] of [
+    ["README.md", readmeEn],
+    ["README.zh-CN.md", readmeZh],
+    ["Extensions/Raycast/README.md", readmeRaycast],
+  ]) {
+    for (const cmd of commandNames) {
+      assert.ok(
+        doc.includes(`\`${cmd}\``),
+        `${label} missing command \`${cmd}\``,
+      );
+    }
+    for (const pref of prefNames) {
+      assert.ok(
+        doc.includes(`\`${pref}\``),
+        `${label} missing preference \`${pref}\``,
+      );
+    }
+    assert.ok(
+      !/run\s+`(?:PurePT\.app\/Contents\/Helpers\/)?purept status`/i.test(doc),
+      `${label} must not tell users to run \`purept status\` for MCP auth`,
+    );
+    assert.ok(
+      /does NOT (?:authorize|grant access to) `purept-mcp`|不会同时授权 `purept-mcp`/.test(
+        doc,
+      ),
+      `${label} must state approving purept does not grant purept-mcp access`,
+    );
+  }
+
+  // Ensure Raycast search is only mentioned as explicitly absent
+  for (const [label, doc] of [
+    ["README.md", readmeEn],
+    ["README.zh-CN.md", readmeZh],
+    ["Extensions/Raycast/README.md", readmeRaycast],
+  ]) {
+    const raycastLines =
+      label === "Extensions/Raycast/README.md"
+        ? doc.split("\n")
+        : doc
+            .split("\n")
+            .filter((line) =>
+              /raycast|通用种子搜索|搜索种子|torrent search/i.test(line),
+            );
+    for (const line of raycastLines) {
+      const isExplicitNegation =
+        /\bno\b(?:\*\*|\s)*general torrent search/i.test(line) ||
+        /不包含(?:\*\*|\s)*通用种子搜索/.test(line);
+      if (isExplicitNegation) {
+        continue;
+      }
+      assert.ok(
+        !/torrent\s+search/i.test(line) && !/搜索种子|种子搜索/.test(line),
+        `${label} advertises Raycast torrent search: ${line}`,
+      );
+    }
+  }
+
+  for (const [label, doc] of [
+    ["README.md", readmeEn],
+    ["README.zh-CN.md", readmeZh],
+  ]) {
+    for (const route of [
+      "purept://open",
+      "purept://status",
+      "purept://errors",
+      "purept://create",
+      "purept://add",
+    ]) {
+      assert.ok(doc.includes(route), `${label} missing route ${route}`);
+    }
+    for (const cliSub of [
+      "servers [--json]",
+      "status [--server <name|id>] [--json]",
+      "errors [--server <name|id>] [--json]",
+      "turtle [status|on|off|toggle] [--server <name|id>] [--json]",
+      "add <file.torrent|magnet:?...>",
+      "reannounce [<id>...] [--errors] [--server <name|id>] [--json]",
+    ]) {
+      assert.ok(doc.includes(cliSub), `${label} missing CLI syntax: ${cliSub}`);
+    }
+    assert.ok(
+      /servers[\s\S]{0,160}exit code `2`|servers[\s\S]{0,160}退出码 `2`/.test(
+        doc,
+      ),
+      `${label} missing servers --server exit code 2 note`,
+    );
+    for (const toolName of mcpTools) {
+      assert.ok(doc.includes(`\`${toolName}\``), `${label} missing ${toolName}`);
+    }
+    assert.ok(
+      doc.includes(`printf '%s\\n' '${authReqJSON}'`),
+      `${label} recovery command must match PurePTMCPMain authReq verbatim`,
+    );
+    assert.ok(
+      doc.includes(
+        "Extensions/Raycast/README.md#development--offline-verification",
+      ),
+      `${label} missing Raycast import instructions link`,
+    );
+    assert.ok(
+      doc.includes("claude_desktop_config.json") &&
+        doc.includes(".cursor/mcp.json") &&
+        doc.includes(".codex/config.toml") &&
+        doc.includes(`codex mcp add purept -- ${expectedHelperMCP}`) &&
+        doc.includes("keychain-access-groups"),
+      `${label} missing host-specific MCP or Keychain entitlement details`,
+    );
+
+    // Parse fenced JSON MCP block and assert exact helper path
+    const jsonBlocks = [...doc.matchAll(/```json\n([\s\S]*?)\n\s*```/g)];
+    assert.ok(jsonBlocks.length >= 1, `${label} missing JSON MCP example`);
+    const dedentedJSON = jsonBlocks[0][1].replace(/^ {4}/gm, "");
+    const parsedMCP = JSON.parse(dedentedJSON);
+    assert.equal(
+      parsedMCP?.mcpServers?.purept?.command,
+      expectedHelperMCP,
+      `${label} JSON MCP command mismatch`,
+    );
+
+    // Validate Codex TOML block references the exact helper path
+    const tomlBlocks = [...doc.matchAll(/```toml\n([\s\S]*?)\n\s*```/g)];
+    assert.ok(tomlBlocks.length >= 1, `${label} missing TOML MCP example`);
+    const dedentedTOML = tomlBlocks[0][1].replace(/^ {4}/gm, "");
+    assert.ok(
+      dedentedTOML.includes("[mcp_servers.purept]") &&
+        dedentedTOML.includes(`command = "${expectedHelperMCP}"`),
+      `${label} TOML MCP config mismatch`,
+    );
+  }
+});
