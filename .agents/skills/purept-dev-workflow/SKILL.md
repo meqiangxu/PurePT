@@ -57,7 +57,10 @@ npm --prefix Extensions/Raycast test            # validates Raycast extension (w
 
 1. Add or update keys in
    `Sources/PurePTCore/Resources/Localizable.xcstrings` with **all three**
-   locales (`"en"`, `"es"`, and `"zh-Hans"`) `stringUnit` values.
+   locales (`"en"`, `"es"`, and `"zh-Hans"`) `stringUnit` values, and **omit**
+   `"extractionState": "manual"` (Xcode 26 / Swift 6.4+ `swiftbuild` runs
+   `xcstringstool generate-symbols` on manual entries and fails on punctuation
+   or case-colliding keys).
 2. Keep printf format specifiers identical across locales (validated by
    `StringCatalog.formatSpecifiers(in:)` in unit tests).
 3. Validate that `bundle_app.sh` generates and `plutil -lint`s
