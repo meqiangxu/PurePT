@@ -4256,6 +4256,293 @@ struct QBittorrentBackendTests {
     await #expect(throws: TransmissionRPCError.self) { try await limitTask.value }
     #expect(capturedBody.value.isEmpty)
   }
+
+  @Test("Cancelled sync/maindata during tracker hydration resets rid to restore rate")
+  func testCancelledSyncDuringTrackerHydrationResetsRid() async throws {
+    actor SyncState {
+      var servedRate = 1024
+      var syncCount = 0
+      var maindataQueries: [String] = []
+
+      func next(query: String) -> (rid: Int, rate: Int, isFirstSync: Bool) {
+        maindataQueries.append(query)
+        syncCount += 1
+        let isFirstSync = syncCount == 1
+        if syncCount == 2 {
+          servedRate = 2048
+        }
+        return (syncCount, servedRate, isFirstSync)
+      }
+
+      func queries() -> [String] {
+        maindataQueries
+      }
+    }
+
+    let hash = String(repeating: "f", count: 40)
+    let trackerStarted = AsyncSignal()
+    let trackerGate = AsyncGate()
+    let syncState = SyncState()
+
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/sync/maindata") {
+        let query = url.query ?? ""
+        let queryRid =
+          URLComponents(url: url, resolvingAgainstBaseURL: false)?
+          .queryItems?.first(where: { $0.name == "rid" })?.value
+          .flatMap(Int.init) ?? 0
+        let (responseRid, currentRate, isFirstSync) = await syncState.next(query: query)
+        if queryRid == 0 {
+          let trackerField = isFirstSync ? "https://pt.example.org/announce" : ""
+          return makeQBitJSONResponse(
+            url: url,
+            json: """
+              {
+                "rid": \(responseRid),
+                "full_update": true,
+                "torrents": {
+                  "\(hash)": {
+                    "name": "Fixture",
+                    "state": "uploading",
+                    "progress": 1.0,
+                    "size": 4096,
+                    "total_size": 4096,
+                    "amount_left": 0,
+                    "dlspeed": 0,
+                    "upspeed": \(currentRate),
+                    "tracker": "\(trackerField)",
+                    "trackers_count": 1
+                  }
+                },
+                "server_state": {
+                  "dl_info_speed": 0,
+                  "up_info_speed": \(currentRate)
+                }
+              }
+              """
+          )
+        }
+        if responseRid == 2 {
+          return makeQBitJSONResponse(
+            url: url,
+            json: """
+              {
+                "rid": 2,
+                "torrents": {
+                  "\(hash)": {
+                    "upspeed": 2048,
+                    "tracker": "",
+                    "trackers_count": 1
+                  }
+                },
+                "server_state": {
+                  "up_info_speed": 2048
+                }
+              }
+              """
+          )
+        }
+        // Empty subsequent incremental delta simulating an already-consumed RID.
+        return makeQBitJSONResponse(url: url, json: #"{"rid":\#(responseRid)}"#)
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        await trackerStarted.signal()
+        await trackerGate.wait()
+        try Task.checkCancellation()
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    let initial = try await backend.getTorrentDelta(target: .all)
+    #expect(initial.sessionStats?.uploadSpeed == 1024)
+
+    let cancelledTask = Task {
+      try await backend.getRecentlyActiveTorrents()
+    }
+    await trackerStarted.wait()
+    cancelledTask.cancel()
+    await trackerGate.open()
+    await #expect(throws: CancellationError.self) {
+      _ = try await cancelledTask.value
+    }
+
+    let recovered = try await backend.getRecentlyActiveTorrents()
+    #expect(recovered.sessionStats?.uploadSpeed == 2048)
+    #expect(recovered.torrents.first?.rateUpload == 2048)
+    let queries = await syncState.queries()
+    #expect(queries == ["rid=0", "rid=1", "rid=0"])
+  }
+
+  enum Overlap: CaseIterable, Sendable {
+    case incremental, full, probingIncremental
+  }
+
+  @Test("Only independent syncs survive a cancelled RID", arguments: Overlap.allCases)
+  func testOverlappingSyncCannotOverwriteCancelledRidReset(overlap: Overlap) async throws {
+    actor RaceState {
+      var servedRate = 1024
+      var syncCount = 0
+      var maindataQueries: [String] = []
+
+      func next(query: String) -> (rid: Int, rate: Int, isFirstSync: Bool) {
+        maindataQueries.append(query)
+        syncCount += 1
+        let isFirstSync = syncCount == 1
+        if syncCount == 2 {
+          servedRate = 2048
+        }
+        return (syncCount, servedRate, isFirstSync)
+      }
+
+      func queries() -> [String] {
+        maindataQueries
+      }
+    }
+
+    let hash = String(repeating: "a", count: 40)
+    let otherHash = String(repeating: "b", count: 40)
+    let trackerStarted = AsyncSignal()
+    let trackerGate = AsyncGate()
+    let secondSyncStarted = AsyncSignal()
+    let secondSyncGate = AsyncGate()
+    let raceState = RaceState()
+
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/sync/maindata") {
+        let query = url.query ?? ""
+        let queryRid =
+          URLComponents(url: url, resolvingAgainstBaseURL: false)?
+          .queryItems?.first(where: { $0.name == "rid" })?.value
+          .flatMap(Int.init) ?? 0
+        let (responseRid, currentRate, isFirstSync) = await raceState.next(query: query)
+        if responseRid == 3 {
+          if overlap == .probingIncremental {
+            return makeQBitJSONResponse(
+              url: url,
+              json: """
+                {"rid":3,"torrents":{
+                  "\(otherHash)":{"state":"uploading","tracker":"","trackers_count":1}
+                }}
+                """
+            )
+          }
+          await secondSyncStarted.signal()
+          await secondSyncGate.wait()
+        }
+        if queryRid == 0 {
+          let trackerField = isFirstSync ? "https://pt.example.org/announce" : ""
+          return makeQBitJSONResponse(
+            url: url,
+            json: """
+              {
+                "rid": \(responseRid),
+                "full_update": true,
+                "torrents": {
+                  "\(hash)": {
+                    "name": "Fixture",
+                    "state": "uploading",
+                    "progress": 1.0,
+                    "size": 4096,
+                    "total_size": 4096,
+                    "amount_left": 0,
+                    "dlspeed": 0,
+                    "upspeed": \(currentRate),
+                    "tracker": "\(trackerField)",
+                    "trackers_count": 1
+                  }
+                },
+                "server_state": {
+                  "dl_info_speed": 0,
+                  "up_info_speed": \(currentRate)
+                }
+              }
+              """
+          )
+        }
+        if responseRid == 2 {
+          return makeQBitJSONResponse(
+            url: url,
+            json: """
+              {
+                "rid": 2,
+                "torrents": {
+                  "\(hash)": {
+                    "upspeed": 2048,
+                    "tracker": "",
+                    "trackers_count": 1
+                  }
+                },
+                "server_state": {
+                  "up_info_speed": 2048
+                }
+              }
+              """
+          )
+        }
+        return makeQBitJSONResponse(url: url, json: #"{"rid":\#(responseRid)}"#)
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        if url.query?.contains(otherHash) == true {
+          await secondSyncStarted.signal()
+          await secondSyncGate.wait()
+          return makeQBitJSONResponse(url: url, json: "[]")
+        }
+        await trackerStarted.signal()
+        await trackerGate.wait()
+        try Task.checkCancellation()
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    let initial = try await backend.getTorrentDelta(target: .all)
+    #expect(initial.sessionStats?.uploadSpeed == 1024)
+
+    let firstTask = Task {
+      try await backend.getRecentlyActiveTorrents()
+    }
+    await trackerStarted.wait()
+
+    let secondTask = Task {
+      try await backend.getTorrentDelta(target: overlap == .full ? .all : .recentlyActive)
+    }
+    await secondSyncStarted.wait()
+
+    firstTask.cancel()
+    await trackerGate.open()
+    await #expect(throws: CancellationError.self) {
+      _ = try await firstTask.value
+    }
+
+    await secondSyncGate.open()
+    if overlap == .full {
+      let full = try await secondTask.value
+      #expect(full.torrents.first?.rateUpload == 2048)
+      _ = try await backend.getRecentlyActiveTorrents()
+      #expect(await raceState.queries() == ["rid=0", "rid=1", "rid=0", "rid=3"])
+      return
+    }
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      _ = try await secondTask.value
+    }
+
+    let recovered = try await backend.getRecentlyActiveTorrents()
+    #expect(recovered.sessionStats?.uploadSpeed == 2048)
+    #expect(recovered.torrents.first?.rateUpload == 2048)
+    let queries = await raceState.queries()
+    #expect(queries == ["rid=0", "rid=1", "rid=2", "rid=0"])
+  }
 }
 
 private final class LockedIntBox: @unchecked Sendable {

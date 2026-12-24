@@ -50,6 +50,7 @@ public actor QBittorrentBackend: TorrentBackend {
   private var cachedAppVersion: String?
   private var lastRid = 0
   private var syncGeneration: UInt64 = 0
+  private var syncChain = MainDataChain()
   private var cacheResetGeneration: UInt64 = 0
   private var syncMainDataInFlight = false
   private var syncMainDataWaiters: [SyncSlotWaiter] = []
@@ -318,6 +319,7 @@ public actor QBittorrentBackend: TorrentBackend {
     cachedAppVersion = nil
     lastRid = 0
     syncGeneration &+= 1
+    syncChain = MainDataChain()
     cacheResetGeneration &+= 1
     cachedTorrentsByHash.removeAll()
     pendingShareLimits.removeAll()
@@ -746,6 +748,12 @@ public actor QBittorrentBackend: TorrentBackend {
     }
   }
 
+  // A full snapshot starts a new chain. Probes still running on the old chain must
+  // see its cancellations without invalidating the new snapshot or its deltas.
+  private final class MainDataChain {
+    var firstCancelledGeneration: UInt64?
+  }
+
   private struct PendingMainDataSync: Sendable {
     let snapshotsToEmit: [QBittorrentTorrentSnapshot]
     let allSnapshotsForStats: [QBittorrentTorrentSnapshot]
@@ -778,6 +786,9 @@ public actor QBittorrentBackend: TorrentBackend {
       if requestRid == 0 || response.fullUpdate == true {
         pending = applyFullMainDataSyncState(response)
       } else {
+        guard syncChain.firstCancelledGeneration == nil else {
+          throw TransmissionRPCError.profileChanged
+        }
         pending = applyIncrementalMainDataSyncState(response)
       }
       releaseSyncMainDataSlot()
@@ -786,14 +797,29 @@ public actor QBittorrentBackend: TorrentBackend {
       throw error
     }
 
+    let chain = syncChain
+    let appliedGeneration = syncGeneration
     await probeTrackersForSnapshots(
       pending.snapshotsToEmit,
       now: pending.now,
       expectedEpoch: expectedEpoch,
       expectedResetGen: expectedResetGen
     )
-    try Task.checkCancellation()
+    if Task.isCancelled {
+      if profileEpoch == expectedEpoch && cacheResetGeneration == expectedResetGen {
+        chain.firstCancelledGeneration = min(
+          chain.firstCancelledGeneration ?? appliedGeneration, appliedGeneration
+        )
+        if chain === syncChain {
+          lastRid = 0
+        }
+      }
+      throw CancellationError()
+    }
     guard profileEpoch == expectedEpoch && cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    if let cancelled = chain.firstCancelledGeneration, cancelled < appliedGeneration {
       throw TransmissionRPCError.profileChanged
     }
     return buildMainDataResponse(from: pending)
@@ -1751,6 +1777,7 @@ public actor QBittorrentBackend: TorrentBackend {
       cachedPropertiesByHash.removeValue(forKey: removed)
     }
 
+    syncChain = MainDataChain()
     cachedTorrentsByHash = nextTorrents
     if let serverStatePatch = response.serverState {
       cachedServerState.apply(serverStatePatch)
