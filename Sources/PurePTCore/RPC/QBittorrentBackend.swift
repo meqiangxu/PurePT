@@ -849,7 +849,6 @@ public actor QBittorrentBackend: TorrentBackend {
       uniqueIDs.map(\.rawValue).filter { cachedFileIndicesByHash[$0]?.isEmpty ?? true }
     )
     defer { pendingFileIndexScans.removeValue(forKey: scanID) }
-    var indicesByHash: [String: [Int]] = [:]
     let result: [TorrentID: [TorrentFile]]
     do {
       result = try await withThrowingTaskGroup(
@@ -896,8 +895,14 @@ public actor QBittorrentBackend: TorrentBackend {
             throw TransmissionRPCError.profileChanged
           }
           entries[entry.id] = entry.files
-          if !entry.indices.isEmpty {
-            indicesByHash[entry.id.rawValue] = entry.indices
+          // A later sibling failure invalidates the collision report, but this hash's
+          // wire indices are already known. Preserve any newer inspector mapping.
+          let hash = entry.id.rawValue
+          if !entry.indices.isEmpty,
+            pendingFileIndexScans[scanID]?.contains(hash) == true,
+            cachedFileIndicesByHash[hash]?.isEmpty ?? true
+          {
+            cachedFileIndicesByHash[hash] = entry.indices
           }
           _ = try enqueueNext()
         }
@@ -926,12 +931,6 @@ public actor QBittorrentBackend: TorrentBackend {
       throw TransmissionRPCError.profileChanged
     }
 
-    // The inspector may have populated the cache while a sibling was still in flight.
-    for hash in pendingFileIndexScans[scanID] ?? [] {
-      if let indices = indicesByHash[hash], cachedFileIndicesByHash[hash]?.isEmpty ?? true {
-        cachedFileIndicesByHash[hash] = indices
-      }
-    }
     return result
   }
 

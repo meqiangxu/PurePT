@@ -312,15 +312,24 @@ struct Issue176QBitFileListConcurrencyTests {
     #expect(transport.stats().totalRequests == ids.count + 3)
   }
 
-  @Test("A sparse collision result fills missing or empty file indices", arguments: [false, true])
-  func collisionScanSuppliesMissingIndices(initiallyEmpty: Bool) async throws {
+  @Test(
+    "A sparse collision result fills missing or empty file indices even if a sibling fails",
+    arguments: [false, true], [false, true]
+  )
+  func collisionScanSuppliesMissingIndices(initiallyEmpty: Bool, siblingFails: Bool) async throws {
     actor Transport: RPCTransport {
       var reads = 0
       var body: String?
       let emptyFirst: Bool
+      let target: TorrentID
+      let siblings = DelayedQBitFileListTransport(gated: true) { request, _ in
+        let url = try #require(request.url)
+        return (Data(), try makeIssue176HTTPResponse(url: url, statusCode: 500))
+      }
 
-      init(emptyFirst: Bool) {
+      init(emptyFirst: Bool, target: TorrentID) {
         self.emptyFirst = emptyFirst
+        self.target = target
       }
 
       func data(for request: URLRequest) async throws -> (Data, URLResponse) {
@@ -330,25 +339,56 @@ struct Issue176QBitFileListConcurrencyTests {
           body = String(decoding: try #require(request.httpBody), as: UTF8.self)
           return (Data("Ok.".utf8), ok)
         }
+        let hash = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+          .queryItems?.first { $0.name == "hash" }?.value
+        if hash != target.rawValue {
+          return try await siblings.data(for: request)
+        }
         reads += 1
         if emptyFirst && reads == 1 { return (Data("[]".utf8), ok) }
         if reads > (emptyFirst ? 2 : 1) {
           return (Data(), try makeIssue176HTTPResponse(url: url, statusCode: 500))
         }
-        let json = #"[{"index":5,"name":"movie.mkv","size":512,"progress":0,"priority":1}]"#
+        let json = """
+          [
+            {"index":1,"name":"first.mkv","size":512,"progress":0,"priority":1},
+            {"index":5,"name":"movie.mkv","size":512,"progress":0,"priority":1}
+          ]
+          """
         return (Data(json.utf8), ok)
       }
     }
 
     let id = TorrentID(makeIssue176Hash(index: 0))
-    let transport = Transport(emptyFirst: initiallyEmpty)
+    let transport = Transport(emptyFirst: initiallyEmpty, target: id)
     let backend = QBittorrentBackend(profile: makeIssue176Profile(), transport: transport)
     if initiallyEmpty {
       try await backend.setFilesPriority(torrentID: id, fileIndices: [0], priority: .high)
     }
-    let files = try await backend.getTorrentFileLists(ids: [id])
-    #expect(files[id]?.first?.name == "movie.mkv")
-    try await backend.setFilesWanted(torrentID: id, fileIndices: [0], wanted: false)
+    if siblingFails {
+      let cap = QBittorrentBackend.maxConcurrentFileListRequests
+      let ids = (0...cap).map { TorrentID(makeIssue176Hash(index: $0)) }
+      let scan = Task { try await backend.getTorrentFileLists(ids: ids) }
+      let siblings = transport.siblings
+      defer { siblings.openGate() }
+      // The last sibling starts only after the target's result has been consumed.
+      let deadline = ContinuousClock.now + .seconds(5)
+      while siblings.stats().fileListRequests < cap && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+      }
+      try #require(siblings.stats().fileListRequests == cap)
+      siblings.openGate()
+      do {
+        _ = try await scan.value
+        Issue.record("The collision scan must fail when any sibling fails")
+      } catch TransmissionRPCError.httpError(statusCode: 500, message: _) {
+        // Expected. The caller must not receive a partial collision result.
+      }
+    } else {
+      let files = try await backend.getTorrentFileLists(ids: [id])
+      #expect(files[id]?.last?.name == "movie.mkv")
+    }
+    try await backend.setFilesWanted(torrentID: id, fileIndices: [1], wanted: false)
     let body = try #require(await transport.body)
     #expect(body.split(separator: "&").contains("id=5"))
     #expect(await transport.reads == (initiallyEmpty ? 2 : 1))
