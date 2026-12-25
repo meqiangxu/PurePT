@@ -24,6 +24,41 @@ struct WatchFolderSettings: Codable, Equatable, Sendable {
   var autoAddPaused: Bool = false
   var moveToTrashAfterImport: Bool = false
 
+  // Older settings only have the shared, explicitly configured directory.
+  struct DiscoveredDestination: Codable, Equatable, Sendable {
+    let engine: EngineKind
+    let endpoint: String
+    let path: String
+  }
+
+  private(set) var discoveredDestinations: [UUID: DiscoveredDestination]?
+
+  private func discoveredDirectory(for profile: ServerProfile) -> String? {
+    guard let destination = discoveredDestinations?[profile.id],
+      destination.engine == profile.engine, destination.endpoint == profile.normalizedEndpointKey
+    else { return nil }
+    return destination.path
+  }
+
+  func autoAddDirectory(for profile: ServerProfile) -> String {
+    discoveredDirectory(for: profile) ?? autoAddDownloadDir
+  }
+
+  mutating func setAutoAddDirectory(
+    _ path: String, for profile: ServerProfile, discovered: Bool? = nil
+  ) {
+    // Typing a subfolder of a discovered path must not publish that path to other servers.
+    let scoped = discovered ?? (discoveredDirectory(for: profile) != nil)
+    if scoped && !path.isEmpty {
+      if discoveredDestinations == nil { discoveredDestinations = [:] }
+      discoveredDestinations?[profile.id] = DiscoveredDestination(
+        engine: profile.engine, endpoint: profile.normalizedEndpointKey, path: path)
+    } else {
+      discoveredDestinations?[profile.id] = nil
+      autoAddDownloadDir = path
+    }
+  }
+
   var trimmedFolderPath: String {
     folderPath.trimmingCharacters(in: .whitespacesAndNewlines)
   }
@@ -35,8 +70,8 @@ struct WatchFolderSettings: Codable, Equatable, Sendable {
     return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
   }
 
-  var trimmedAutoAddDownloadDir: String? {
-    let trimmed = autoAddDownloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+  func trimmedAutoAddDownloadDir(for profile: ServerProfile) -> String? {
+    let trimmed = autoAddDirectory(for: profile).trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty ? nil : trimmed
   }
 }
