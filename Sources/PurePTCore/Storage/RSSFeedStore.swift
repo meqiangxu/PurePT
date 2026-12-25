@@ -426,7 +426,16 @@ public struct RSSFeedStore {
     var originals: [(UUID, String?)] = []
     do {
       for (id, url) in urls {
-        let previous = try credentials.loadPassword(for: id)
+        let previous: String?
+        do {
+          previous = try credentials.loadPassword(for: id)
+        } catch KeychainCredentialStoreError.invalidData {
+          // An explicit replacement can repair non-UTF-8 data. Only undo a successful
+          // replacement here, since the original has no usable URL to restore.
+          try credentials.savePassword(url, for: id)
+          originals.append((id, nil))
+          continue
+        }
         guard previous != url else { continue }
         originals.append((id, previous))
         try credentials.savePassword(url, for: id)

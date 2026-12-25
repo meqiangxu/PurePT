@@ -9729,10 +9729,10 @@ final class AppState {
   }
 
   func deleteRSSFeed(id: UUID) {
-    guard let existingIndex = rssFeeds.firstIndex(where: { $0.id == id }) else {
-      return
-    }
-    let removedFeed = rssFeeds.remove(at: existingIndex)
+    guard rssFeeds.contains(where: { $0.id == id }) else { return }
+    // A decoded list can contain multiple rows sharing this credential.
+    let previousFeeds = rssFeeds
+    rssFeeds.removeAll { $0.id == id }
     let previousRevision = rssFeedURLRevisions.removeValue(forKey: id)
     let previousPreview = rssPreviewItemsByFeedID.removeValue(forKey: id)
     let wasInFlight = inFlightRSSFeedIDs.remove(id) != nil
@@ -9740,7 +9740,7 @@ final class AppState {
     pendingRSSFeedURLDeletes.insert(id)
 
     guard persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
-      rssFeeds.insert(removedFeed, at: min(existingIndex, rssFeeds.count))
+      rssFeeds = previousFeeds
       if let previousRevision {
         rssFeedURLRevisions[id] = previousRevision
       }

@@ -1593,6 +1593,58 @@ struct RSSWatcherTests {
     #expect(openState().loadRSSFeedURL(for: feed.id) == editedURL)
   }
 
+  @Test("Deleting duplicate saved RSS rows cannot leave a feed without its shared URL")
+  @MainActor
+  func testRSSDuplicateDeletion() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-duplicates")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let feed = RSSFeed(name: "Duplicate", redactedURLPreview: "")
+    let credentials = InMemoryCredentialStore(initialPasswords: [feed.id: "https://example.org"])
+    try JSONEncoder().encode([feed, feed]).write(to: file)
+    let state = AppState(
+      userDefaults: defaults, autoStartPolling: false,
+      rssCredentialStore: credentials, rssFileURL: file)
+    #expect(state.rssFeeds.count == 2)
+    state.deleteRSSFeed(id: feed.id)
+    try state.flushRSSFeeds()
+    #expect(state.rssFeeds.isEmpty)
+    #expect(try JSONDecoder().decode([RSSFeed].self, from: Data(contentsOf: file)).isEmpty)
+    #expect(try credentials.loadPassword(for: feed.id) == nil)
+  }
+
+  @Test("Explicit URL replacement repairs undecodable RSS credentials but respects read errors")
+  @MainActor
+  func testRSSCredentialRepair() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-repair")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    var feed = RSSFeed(name: "Before", redactedURLPreview: "")
+    try JSONEncoder().encode([feed]).write(to: file)
+    feed.name = "After"
+    let url = "https://example.org/replacement"
+    for error in [
+      KeychainCredentialStoreError.unexpectedStatus(errSecInteractionNotAllowed), .invalidData,
+    ] {
+      let credentials = InMemoryCredentialStore(forcedLoadError: error)
+      let state = AppState(
+        userDefaults: defaults, autoStartPolling: false,
+        rssCredentialStore: credentials, rssFileURL: file)
+      #expect(state.saveRSSFeed(feed, rawURL: url))
+      if error == .invalidData {
+        try state.flushRSSFeeds()
+        #expect(credentials.snapshot()[feed.id] == url)
+      } else {
+        #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+        #expect(credentials.snapshot().isEmpty)
+      }
+      let saved = try JSONDecoder().decode([RSSFeed].self, from: Data(contentsOf: file))
+      #expect(saved.first?.name == (error == .invalidData ? "After" : "Before"))
+    }
+  }
+
   @Test("RSSFeedStore records synchronous encoding errors and preserves concurrent write order")
   @MainActor
   func testRSSFeedStoreEncodingErrorAndConcurrentOrder() async throws {
