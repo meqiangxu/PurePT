@@ -115,6 +115,7 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
 
   private let fileURL: URL
   private let minPersistInterval: TimeInterval
+  private let archiveWriter: @Sendable (TransferHistoryArchive, URL) -> Bool
   private let stateLock = NSLock()
   private let writeQueue = DispatchQueue(
     label: "com.purept.transfer-history.write",
@@ -123,19 +124,37 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
 
   private var archive: TransferHistoryArchive
   private var lastPersistedAt: Date?
-  private var hasPendingChanges = false
+  private var lastPersistAttemptAt: Date?
+  private var mutationVersion: UInt64 = 0
+  private var persistedVersion: UInt64 = 0
+  private var hasPendingChanges: Bool { mutationVersion > persistedVersion }
   private var hasLoadedFromDisk: Bool
   private var pendingRemovals: Set<String> = []
   private var loadWaiters: [CheckedContinuation<Void, Never>] = []
 
   /// Creates a file-backed transfer history store at `fileURL`.
-  public init(
+  public convenience init(
     fileURL: URL = FileTransferHistoryStore.defaultFileURL(),
     minPersistInterval: TimeInterval = FileTransferHistoryStore.defaultMinPersistInterval,
     loadSynchronously: Bool = true
   ) {
+    self.init(
+      fileURL: fileURL,
+      minPersistInterval: minPersistInterval,
+      loadSynchronously: loadSynchronously,
+      archiveWriter: Self.writeArchive
+    )
+  }
+
+  internal init(
+    fileURL: URL,
+    minPersistInterval: TimeInterval = FileTransferHistoryStore.defaultMinPersistInterval,
+    loadSynchronously: Bool = true,
+    archiveWriter: @escaping @Sendable (TransferHistoryArchive, URL) -> Bool
+  ) {
     self.fileURL = fileURL
     self.minPersistInterval = max(0, minPersistInterval)
+    self.archiveWriter = archiveWriter
     if loadSynchronously {
       self.archive = Self.loadArchive(from: fileURL)
       self.hasLoadedFromDisk = true
@@ -168,7 +187,7 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
   }
 
   private func finishBackgroundLoad(_ loaded: TransferHistoryArchive) {
-    let (waiters, snapshotToWrite): ([CheckedContinuation<Void, Never>], TransferHistoryArchive?) =
+    let (waiters, shouldPersist): ([CheckedContinuation<Void, Never>], Bool) =
       stateLock.withLock {
         if !loaded.servers.isEmpty {
           let hadInMemory = !archive.servers.isEmpty
@@ -185,13 +204,13 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
           }
           archive.servers = mergedServers
           if hadInMemory {
-            hasPendingChanges = true
+            mutationVersion &+= 1
           }
         }
         if !pendingRemovals.isEmpty {
           for removedKey in pendingRemovals {
             if archive.servers.removeValue(forKey: removedKey) != nil {
-              hasPendingChanges = true
+              mutationVersion &+= 1
             }
           }
           pendingRemovals.removeAll()
@@ -199,18 +218,10 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
         hasLoadedFromDisk = true
         let pending = loadWaiters
         loadWaiters.removeAll()
-        let writeSnapshot: TransferHistoryArchive?
-        if hasPendingChanges {
-          hasPendingChanges = false
-          lastPersistedAt = Date()
-          writeSnapshot = archive
-        } else {
-          writeSnapshot = nil
-        }
-        return (pending, writeSnapshot)
+        return (pending, hasPendingChanges)
       }
-    if let snapshotToWrite {
-      Self.writeArchive(snapshotToWrite, to: fileURL)
+    if shouldPersist {
+      persistPendingSnapshotOnWriteQueue(persistTimestamp: Date())
     }
     for waiter in waiters {
       waiter.resume()
@@ -277,38 +288,38 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
     at timestamp: Date
   ) -> ServerTransferHistory {
     let serverKey = serverID.uuidString
-    let (updatedHistory, snapshotToPersist) = stateLock.withLock {
+    let (updatedHistory, shouldScheduleWrite) = stateLock.withLock {
       pendingRemovals.remove(serverKey)
       var serverHistory = archive.servers[serverKey] ?? .empty
       let result = serverHistory.recordChange(analytics: analytics, at: timestamp)
       guard result.didChange else {
-        return (serverHistory, nil as TransferHistoryArchive?)
+        return (serverHistory, false)
       }
       archive.servers[serverKey] = serverHistory
-      hasPendingChanges = true
+      mutationVersion &+= 1
 
       guard hasLoadedFromDisk else {
-        return (serverHistory, nil as TransferHistoryArchive?)
+        return (serverHistory, false)
       }
 
       let intervalElapsed: Bool
-      if let lastPersistedAt {
-        intervalElapsed = abs(timestamp.timeIntervalSince(lastPersistedAt)) >= minPersistInterval
+      if let lastPersistAttemptAt {
+        intervalElapsed =
+          abs(timestamp.timeIntervalSince(lastPersistAttemptAt)) >= minPersistInterval
       } else {
         intervalElapsed = true
       }
       let shouldPersist = result.insertedBucket || intervalElapsed
       guard shouldPersist else {
-        return (serverHistory, nil as TransferHistoryArchive?)
+        return (serverHistory, false)
       }
-      hasPendingChanges = false
-      lastPersistedAt = timestamp
-      return (serverHistory, archive)
+      lastPersistAttemptAt = timestamp
+      return (serverHistory, true)
     }
 
-    if let snapshotToPersist {
-      writeQueue.async { [fileURL] in
-        Self.writeArchive(snapshotToPersist, to: fileURL)
+    if shouldScheduleWrite {
+      writeQueue.async {
+        self.persistPendingSnapshotOnWriteQueue(persistTimestamp: timestamp)
       }
     }
 
@@ -318,56 +329,51 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
   /// Removes retained transfer history for the specified server profile.
   public func removeHistory(for serverID: UUID) {
     let serverKey = serverID.uuidString
-    let removedSnapshot: TransferHistoryArchive? = stateLock.withLock {
+    let shouldScheduleWrite: Bool = stateLock.withLock {
       let removed = archive.servers.removeValue(forKey: serverKey) != nil
       guard hasLoadedFromDisk else {
         pendingRemovals.insert(serverKey)
         if removed {
-          hasPendingChanges = true
+          mutationVersion &+= 1
         }
-        return nil
+        return false
       }
       guard removed else {
-        return nil
+        return false
       }
-      hasPendingChanges = false
-      lastPersistedAt = Date()
-      return archive
+      mutationVersion &+= 1
+      return true
     }
-    guard let removedSnapshot else { return }
-    writeQueue.async { [fileURL] in
-      Self.writeArchive(removedSnapshot, to: fileURL)
+    guard shouldScheduleWrite else { return }
+    writeQueue.async {
+      self.persistPendingSnapshotOnWriteQueue(persistTimestamp: Date())
     }
   }
 
   /// Synchronously flushes any dirty archive state to disk.
   public func flush() {
-    writeQueue.sync { [fileURL] in
-      let snapshotToWrite: TransferHistoryArchive? = stateLock.withLock {
-        guard hasPendingChanges else { return nil }
-        hasPendingChanges = false
-        lastPersistedAt = Date()
-        return archive
-      }
-      if let snapshotToWrite {
-        Self.writeArchive(snapshotToWrite, to: fileURL)
-      }
+    writeQueue.sync {
+      self.persistPendingSnapshotOnWriteQueue(persistTimestamp: Date())
     }
   }
 
   /// Asynchronously flushes any dirty archive state to disk.
   public func flushAsync() {
-    writeQueue.async { [weak self, fileURL] in
-      guard let self else { return }
-      let snapshotToWrite: TransferHistoryArchive? = self.stateLock.withLock {
-        guard self.hasPendingChanges else { return nil }
-        self.hasPendingChanges = false
-        self.lastPersistedAt = Date()
-        return self.archive
-      }
-      if let snapshotToWrite {
-        Self.writeArchive(snapshotToWrite, to: fileURL)
-      }
+    writeQueue.async { [weak self] in
+      self?.persistPendingSnapshotOnWriteQueue(persistTimestamp: Date())
+    }
+  }
+
+  private func persistPendingSnapshotOnWriteQueue(persistTimestamp: Date) {
+    let pending: (snapshot: TransferHistoryArchive, version: UInt64)? = stateLock.withLock {
+      guard hasLoadedFromDisk, mutationVersion > persistedVersion else { return nil }
+      return (archive, mutationVersion)
+    }
+    guard let pending else { return }
+    guard archiveWriter(pending.snapshot, fileURL) else { return }
+    stateLock.withLock {
+      persistedVersion = max(persistedVersion, pending.version)
+      lastPersistedAt = persistTimestamp
     }
   }
 
@@ -408,7 +414,8 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
     }
   }
 
-  private static func writeArchive(_ archive: TransferHistoryArchive, to fileURL: URL) {
+  @discardableResult
+  private static func writeArchive(_ archive: TransferHistoryArchive, to fileURL: URL) -> Bool {
     do {
       let directory = fileURL.deletingLastPathComponent()
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -417,9 +424,11 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
       encoder.outputFormatting = [.sortedKeys]
       let data = try encoder.encode(archive)
       try data.write(to: fileURL, options: [.atomic])
+      return true
     } catch {
       let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       logger.error("Failed to persist transfer history archive: \(errorDesc, privacy: .public)")
+      return false
     }
   }
 }
