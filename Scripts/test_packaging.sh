@@ -658,12 +658,205 @@ test_lint_script_hygiene() {
   assert_fails "lint.sh rejects empty arg" \
     "${LINT_SCRIPT}" ""
 
-  local custom_tmp="${TEST_TMP_DIR}/custom-lint-tmp"
-  mkdir -p "${custom_tmp}"
-  TMPDIR="${custom_tmp}" "${LINT_SCRIPT}" >/dev/null
-  local leaked
-  leaked="$(find "${custom_tmp}" -mindepth 1)"
-  assert_eq "" "${leaked}" "lint.sh leaves no temp files in TMPDIR"
+  if [[ "${PUREPT_SKIP_FULL_LINT_IN_PKG_TEST:-0}" == "1" ]]; then
+    echo "    Skipping duplicate full lint.sh scan" \
+      "(PUREPT_SKIP_FULL_LINT_IN_PKG_TEST=1)."
+  else
+    local custom_tmp="${TEST_TMP_DIR}/custom-lint-tmp"
+    mkdir -p "${custom_tmp}"
+    TMPDIR="${custom_tmp}" "${LINT_SCRIPT}" >/dev/null
+    local leaked
+    leaked="$(find "${custom_tmp}" -mindepth 1)"
+    assert_eq "" "${leaked}" "lint.sh leaves no temp files in TMPDIR"
+  fi
+}
+
+test_appintents_const_values_cache() {
+  echo "==> Testing AppIntents const-value cache hit and invalidation..."
+  local fx="${TEST_TMP_DIR}/appintents-cache-fx"
+  local stub_bin="${TEST_TMP_DIR}/appintents-cache-stub"
+  local calls_log="${TEST_TMP_DIR}/appintents-swiftc.log"
+  local out_file="${TEST_TMP_DIR}/const-out.swiftconstvalues"
+  local protocols="${TEST_TMP_DIR}/protocols.json"
+  local fw_dir="${TEST_TMP_DIR}/sparkle-cache-dir"
+  local fw_root="${fw_dir}/Sparkle.framework/Versions/B"
+  mkdir -p \
+    "${fx}/Scripts" \
+    "${fx}/Sources/PurePTCore" \
+    "${fx}/Sources/PurePT" \
+    "${stub_bin}" \
+    "${fw_root}/Headers"
+  cp "${BUNDLE_SCRIPT}" "${fx}/Scripts/bundle_app.sh"
+  printf 'public struct CoreA {}\n' >"${fx}/Sources/PurePTCore/CoreA.swift"
+  printf 'struct AppA {}\n' >"${fx}/Sources/PurePT/AppA.swift"
+  printf '// v1\n' >"${fw_root}/Headers/Sparkle.h"
+  ln -s "B" "${fw_dir}/Sparkle.framework/Versions/Current"
+  ln -s "Versions/Current/Headers" "${fw_dir}/Sparkle.framework/Headers"
+  : >"${calls_log}"
+
+  cat <<EOF >"${stub_bin}/swiftc"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "--version" ]]; then
+  echo "Apple Swift version \${STUB_SWIFT_VER:-6.1}"
+  exit 0
+fi
+printf '%s\n' "\$*" >>"${calls_log}"
+out=""
+mod=""
+while [[ "\$#" -gt 0 ]]; do
+  case "\$1" in
+    -emit-const-values-path)
+      out="\$2"
+      shift 2
+      ;;
+    -emit-module-path)
+      mod="\$2"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+if [[ -n "\${mod}" ]]; then
+  mkdir -p "\$(dirname "\${mod}")"
+  printf 'mod\n' >"\${mod}"
+fi
+if [[ -n "\${out}" ]]; then
+  printf 'const:%s\n' "\${STUB_CONST_TAG:-v1}" >"\${out}"
+fi
+EOF
+  chmod 755 "${stub_bin}/swiftc"
+
+  run_emit() {
+    local tag="$1"
+    local sdir="$2"
+    local sver="${3:-6.1}"
+    PATH="${stub_bin}:${PATH}" \
+      STUB_CONST_TAG="${tag}" \
+      STUB_SWIFT_VER="${sver}" \
+      bash -c '
+        source "$1"
+        SPARKLE_FRAMEWORK_SEARCH_DIR="$2"
+        emit_appintents_const_values \
+          arm64 "/fake/sdk" "$3" "$4" "$5/Sources/PurePT/AppA.swift"
+      ' _ "${fx}/Scripts/bundle_app.sh" "${sdir}" \
+      "${protocols}" "${out_file}" "${fx}"
+  }
+
+  # 1. Cold miss runs swiftc (core + app) and populates cache.
+  run_emit "run1" "${fw_dir}"
+  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "cache miss invokes swiftc twice"
+  assert_eq "const:run1" "$(cat "${out_file}")" "cache miss output"
+
+  # 2. Warm hit skips swiftc and returns cached bytes.
+  : >"${calls_log}"
+  run_emit "run2" "${fw_dir}"
+  assert_eq "0" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "cache hit skips swiftc"
+  assert_eq "const:run1" "$(cat "${out_file}")" "cache hit reuses output"
+
+  # 3. Empty cache entry forces recomputation.
+  local cached
+  cached="$(
+    find "${fx}/.build/bundle/appintents-const-cache-arm64" \
+      -name '*.swiftconstvalues' -type f | head -n 1
+  )"
+  [[ -n "${cached}" && -s "${cached}" ]]
+  : >"${cached}"
+  run_emit "run3" "${fw_dir}"
+  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "empty cache entry triggers recomputation"
+  assert_eq "const:run3" "$(cat "${out_file}")" "recomputed output"
+
+  # 4. Source change invalidates cache.
+  : >"${calls_log}"
+  printf 'struct AppA { let x = 1 }\n' >"${fx}/Sources/PurePT/AppA.swift"
+  run_emit "run4" "${fw_dir}"
+  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "source edit invalidates cache"
+
+  # 5. Sparkle header change invalidates cache.
+  : >"${calls_log}"
+  printf '// v2\n' >"${fw_root}/Headers/Sparkle.h"
+  run_emit "run5" "${fw_dir}"
+  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "Sparkle header edit invalidates cache"
+
+  # 6. Swift compiler version change invalidates cache.
+  : >"${calls_log}"
+  run_emit "run6" "${fw_dir}" "6.2"
+  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "swiftc version change invalidates cache"
+
+  # 7. Identical Sparkle.framework at a different directory reuses cache.
+  local fw_dir_alt="${TEST_TMP_DIR}/sparkle-cache-dir-alt"
+  mkdir -p "${fw_dir_alt}"
+  ditto "${fw_dir}/Sparkle.framework" "${fw_dir_alt}/Sparkle.framework"
+  : >"${calls_log}"
+  run_emit "run7" "${fw_dir_alt}" "6.2"
+  assert_eq "0" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "identical Sparkle.framework at different path reuses cache"
+  assert_eq "const:run6" "$(cat "${out_file}")" "alt path reuses output"
+
+  # 8. Missing Sparkle.framework invalidates cache.
+  : >"${calls_log}"
+  run_emit "run8" "" "6.2"
+  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "removing Sparkle.framework invalidates cache"
+
+  # 9. Empty/broken Sparkle.framework fails closed to uncached recomputation.
+  local empty_fw_dir="${TEST_TMP_DIR}/sparkle-empty-dir"
+  mkdir -p "${empty_fw_dir}/Sparkle.framework"
+  : >"${calls_log}"
+  local warn_log="${TEST_TMP_DIR}/empty-fw-warn.log"
+  run_emit "run9" "${empty_fw_dir}" "6.2" 2>"${warn_log}"
+  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "empty Sparkle.framework bypasses cache"
+  assert_contains "${warn_log}" "unable to compute AppIntents cache key" \
+    "empty Sparkle.framework emits cache key warning"
+
+  # 10. Broken symlink in Sparkle.framework fails closed without caching.
+  local bad_fw_dir="${TEST_TMP_DIR}/sparkle-broken-link-dir"
+  mkdir -p "${bad_fw_dir}/Sparkle.framework"
+  ln -s "nonexistent/target" "${bad_fw_dir}/Sparkle.framework/Headers"
+  : >"${calls_log}"
+  : >"${warn_log}"
+  run_emit "run10" "${bad_fw_dir}" "6.2" 2>"${warn_log}"
+  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "broken symlink Sparkle.framework bypasses cache"
+  assert_contains "${warn_log}" "unable to compute AppIntents cache key" \
+    "broken symlink Sparkle.framework emits cache key warning"
+
+  # 11. Failed cache directory creation warns without failing build.
+  local unwritable_fx="${TEST_TMP_DIR}/appintents-unwritable-fx"
+  mkdir -p \
+    "${unwritable_fx}/Scripts" \
+    "${unwritable_fx}/Sources/PurePTCore" \
+    "${unwritable_fx}/Sources/PurePT" \
+    "${unwritable_fx}/.build/bundle"
+  cp "${BUNDLE_SCRIPT}" "${unwritable_fx}/Scripts/bundle_app.sh"
+  printf 'public struct CoreA {}\n' \
+    >"${unwritable_fx}/Sources/PurePTCore/CoreA.swift"
+  printf 'struct AppA {}\n' >"${unwritable_fx}/Sources/PurePT/AppA.swift"
+  printf 'blocker\n' \
+    >"${unwritable_fx}/.build/bundle/appintents-const-cache-arm64"
+  : >"${warn_log}"
+  PATH="${stub_bin}:${PATH}" \
+    STUB_CONST_TAG="run11" \
+    bash -c '
+      source "$1"
+      SPARKLE_FRAMEWORK_SEARCH_DIR=""
+      emit_appintents_const_values \
+        arm64 "/fake/sdk" "$2" "$3" "$4/Sources/PurePT/AppA.swift"
+    ' _ "${unwritable_fx}/Scripts/bundle_app.sh" \
+    "${protocols}" "${out_file}" "${unwritable_fx}" 2>"${warn_log}"
+  assert_eq "const:run11" "$(cat "${out_file}")" \
+    "cache mkdir failure still emits const values"
+  assert_contains "${warn_log}" "failed to persist AppIntents const cache" \
+    "cache mkdir failure logs non-fatal warning"
 }
 
 test_install_hooks_in_repo_and_worktree() {
@@ -791,6 +984,32 @@ test_workflow_yaml_and_hygiene() {
     "ci.yml enforces --require-qbittorrent-integration"
   assert_contains "${ci_yml}" "--forbid-widget-extension" \
     "ci.yml enforces --forbid-widget-extension"
+  assert_contains "${ci_yml}" "PUREPT_SKIP_FULL_LINT_IN_PKG_TEST" \
+    "ci.yml skips duplicate full lint scan in test_packaging.sh"
+  assert_contains "${ci_yml}" "raycast-npm-" \
+    "ci.yml caches Raycast npm dependencies"
+  assert_contains "${ci_yml}" "--prefer-offline" \
+    "ci.yml runs npm ci --prefer-offline"
+  assert_contains "${ci_yml}" "swiftpm-" \
+    "ci.yml caches SwiftPM build artifacts"
+  if grep -Fq ".build/bundle" "${ci_yml}"; then
+    err "FAIL: ci.yml must not cache .build/bundle"
+    return 1
+  fi
+  if grep -Fq ".build/arm64-apple-macosx" "${ci_yml}"; then
+    err "FAIL: ci.yml must not cache .build/arm64-apple-macosx"
+    return 1
+  fi
+  assert_contains "${ci_yml}" "lint_tmp" \
+    "ci.yml verifies lint.sh leaves no temp files in TMPDIR"
+  assert_contains "${release_yml}" "lint_tmp" \
+    "release.yml verifies lint.sh leaves no temp files in TMPDIR"
+  assert_contains "${release_yml}" "PUREPT_SKIP_FULL_LINT_IN_PKG_TEST" \
+    "release.yml skips duplicate full lint scan in test_packaging.sh"
+  assert_contains "${release_yml}" "raycast-npm-" \
+    "release.yml caches Raycast npm dependencies"
+  assert_contains "${release_yml}" "--prefer-offline" \
+    "release.yml runs npm ci --prefer-offline"
   assert_contains "${release_yml}" "--require-appintents" \
     "release.yml enforces --require-appintents"
   assert_contains "${release_yml}" "test_raycast_extension.sh" \
@@ -2422,6 +2641,7 @@ main() {
   test_version_alignment_and_prereleases
   test_notarize_app_safeguards
   test_package_release_safeguards
+  test_appintents_const_values_cache
   test_lint_script_hygiene
   test_install_hooks_in_repo_and_worktree
   test_workflow_yaml_and_hygiene
