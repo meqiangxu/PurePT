@@ -515,6 +515,11 @@ struct QBittorrentTorrentSnapshot: Sendable {
     )
   }
 
+  /// Returns `true` when `state` maps to `.stopped` (paused, stopped, error, or unknown).
+  var isStoppedStatus: Bool {
+    Self.mapStatus(state) == .stopped
+  }
+
   /// Maps qBittorrent 4.x and 5.x `state` strings to `TorrentStatus`.
   static func mapStatus(_ state: String) -> TorrentStatus {
     switch state {
@@ -640,17 +645,16 @@ struct QBittorrentServerState: Sendable {
     if let status = patch.connectionStatus { self.connectionStatus = status }
   }
 
-  /// Builds `SessionStats` from this server state and the current cached torrent snapshots.
-  func toSessionStats(torrents: [QBittorrentTorrentSnapshot]) -> SessionStats {
-    let pausedCount = torrents.filter { QBittorrentTorrentSnapshot.mapStatus($0.state) == .stopped }
-      .count
-    let totalCount = torrents.count
-    let activeCount = max(0, totalCount - pausedCount)
+  /// Builds `SessionStats` from this server state and precomputed torrent counts.
+  func toSessionStats(totalCount: Int, pausedCount: Int) -> SessionStats {
+    let safeTotal = max(0, totalCount)
+    let safePaused = min(safeTotal, max(0, pausedCount))
+    let activeCount = safeTotal - safePaused
     return SessionStats(
       activeTorrentCount: activeCount,
       downloadSpeed: dlInfoSpeed,
-      pausedTorrentCount: pausedCount,
-      torrentCount: totalCount,
+      pausedTorrentCount: safePaused,
+      torrentCount: safeTotal,
       uploadSpeed: upInfoSpeed,
       cumulativeStats: UsageStats(
         uploadedBytes: max(0, alltimeUl),
@@ -661,6 +665,14 @@ struct QBittorrentServerState: Sendable {
         downloadedBytes: max(0, dlInfoData)
       )
     )
+  }
+
+  /// Builds `SessionStats` from this server state and the current cached torrent snapshots.
+  func toSessionStats(torrents: [QBittorrentTorrentSnapshot]) -> SessionStats {
+    let pausedCount = torrents.reduce(0) { count, snapshot in
+      count + (snapshot.isStoppedStatus ? 1 : 0)
+    }
+    return toSessionStats(totalCount: torrents.count, pausedCount: pausedCount)
   }
 }
 

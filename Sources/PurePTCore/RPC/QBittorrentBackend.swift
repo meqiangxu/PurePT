@@ -56,6 +56,7 @@ public actor QBittorrentBackend: TorrentBackend {
   private var syncMainDataInFlight = false
   private var syncMainDataWaiters: [SyncSlotWaiter] = []
   private var cachedTorrentsByHash: [String: QBittorrentTorrentSnapshot] = [:]
+  private var cachedPausedTorrentCount = 0
   private var hasReportedShareLimitAction = false
   private var pendingShareLimits: [String: PendingShareLimitUpdate] = [:]
   private var cachedServerState = QBittorrentServerState()
@@ -312,6 +313,44 @@ public actor QBittorrentBackend: TorrentBackend {
     clearCachedState()
   }
 
+  private func clearCachedTorrents() {
+    cachedTorrentsByHash.removeAll()
+    cachedPausedTorrentCount = 0
+  }
+
+  private func replaceCachedTorrents(
+    _ nextTorrents: [String: QBittorrentTorrentSnapshot],
+    pausedCount: Int
+  ) {
+    cachedTorrentsByHash = nextTorrents
+    cachedPausedTorrentCount = pausedCount
+  }
+
+  private func upsertCachedTorrent(_ snapshot: QBittorrentTorrentSnapshot) {
+    let previousStopped = cachedTorrentsByHash[snapshot.hash]?.isStoppedStatus
+    cachedTorrentsByHash[snapshot.hash] = snapshot
+    let nextStopped = snapshot.isStoppedStatus
+    switch (previousStopped, nextStopped) {
+    case (nil, true), (false?, true):
+      cachedPausedTorrentCount += 1
+    case (true?, false):
+      cachedPausedTorrentCount = max(0, cachedPausedTorrentCount - 1)
+    default:
+      break
+    }
+  }
+
+  @discardableResult
+  private func removeCachedTorrent(forHash hash: String) -> QBittorrentTorrentSnapshot? {
+    guard let removed = cachedTorrentsByHash.removeValue(forKey: hash) else {
+      return nil
+    }
+    if removed.isStoppedStatus {
+      cachedPausedTorrentCount = max(0, cachedPausedTorrentCount - 1)
+    }
+    return removed
+  }
+
   private func clearCachedState() {
     sessionCookie = nil
     authenticatedEpoch = nil
@@ -323,7 +362,7 @@ public actor QBittorrentBackend: TorrentBackend {
     syncChain = MainDataChain()
     undeliveredRemovals.removeAll()
     cacheResetGeneration &+= 1
-    cachedTorrentsByHash.removeAll()
+    clearCachedTorrents()
     pendingShareLimits.removeAll()
     hasReportedShareLimitAction = false
     cachedServerState = QBittorrentServerState()
@@ -539,7 +578,10 @@ public actor QBittorrentBackend: TorrentBackend {
     state.upInfoSpeed = max(0, transfer.upInfoSpeed ?? state.upInfoSpeed)
     state.dlInfoData = max(0, transfer.dlInfoData ?? state.dlInfoData)
     state.upInfoData = max(0, transfer.upInfoData ?? state.upInfoData)
-    return state.toSessionStats(torrents: Array(cachedTorrentsByHash.values))
+    return state.toSessionStats(
+      totalCount: cachedTorrentsByHash.count,
+      pausedCount: cachedPausedTorrentCount
+    )
   }
 
   /// Fetches global transfer speeds via `transfer/info` without requesting `torrents/info` or
@@ -758,8 +800,7 @@ public actor QBittorrentBackend: TorrentBackend {
 
   private struct PendingMainDataSync: Sendable {
     let snapshotsToEmit: [QBittorrentTorrentSnapshot]
-    let allSnapshotsForStats: [QBittorrentTorrentSnapshot]
-    let serverState: QBittorrentServerState
+    let sessionStats: SessionStats
     let removedIDs: [TorrentID]
     let now: Date
   }
@@ -1194,7 +1235,7 @@ public actor QBittorrentBackend: TorrentBackend {
     )
     for id in ids {
       pendingShareLimits.removeValue(forKey: id.rawValue)
-      cachedTorrentsByHash.removeValue(forKey: id.rawValue)
+      removeCachedTorrent(forHash: id.rawValue)
       cachedTrackersByHash.removeValue(forKey: id.rawValue)
       cachedInferredPrivateByHash.removeValue(forKey: id.rawValue)
       evictFileIndices(for: id.rawValue)
@@ -1758,12 +1799,20 @@ public actor QBittorrentBackend: TorrentBackend {
     let previousTorrents = cachedTorrentsByHash
     let previousKeys = Set(previousTorrents.keys)
     var nextTorrents: [String: QBittorrentTorrentSnapshot] = [:]
+    var nextPausedCount = 0
     if let rawTorrents = response.torrents {
       nextTorrents.reserveCapacity(rawTorrents.count)
       for (key, patch) in rawTorrents {
         let normalized = TorrentID.normalize(patch.hash ?? key)
         let snapshot = QBittorrentTorrentSnapshot(hash: normalized, patch: patch)
-        nextTorrents[normalized] = snapshot
+        if let overwritten = nextTorrents.updateValue(snapshot, forKey: normalized),
+          overwritten.isStoppedStatus
+        {
+          nextPausedCount -= 1
+        }
+        if snapshot.isStoppedStatus {
+          nextPausedCount += 1
+        }
         observeShareLimits(snapshot)
         if let prev = previousTorrents[normalized],
           prev.tracker != snapshot.tracker || prev.state != snapshot.state
@@ -1788,7 +1837,7 @@ public actor QBittorrentBackend: TorrentBackend {
     }
 
     syncChain = MainDataChain()
-    cachedTorrentsByHash = nextTorrents
+    replaceCachedTorrents(nextTorrents, pausedCount: nextPausedCount)
     if let serverStatePatch = response.serverState {
       cachedServerState.apply(serverStatePatch)
       hasServerState = true
@@ -1797,13 +1846,16 @@ public actor QBittorrentBackend: TorrentBackend {
     syncGeneration &+= 1
 
     let allSnapshots = Array(nextTorrents.values)
+    let sessionStats = cachedServerState.toSessionStats(
+      totalCount: cachedTorrentsByHash.count,
+      pausedCount: cachedPausedTorrentCount
+    )
     let missing = undeliveredRemovals.keys.filter { nextTorrents[$0] == nil }
     undeliveredRemovals.removeAll()
     let removedIDs = removedKeys.union(missing).compactMap { TorrentID(validating: $0) }
     return PendingMainDataSync(
       snapshotsToEmit: allSnapshots,
-      allSnapshotsForStats: allSnapshots,
-      serverState: cachedServerState,
+      sessionStats: sessionStats,
       removedIDs: removedIDs,
       now: now
     )
@@ -1829,11 +1881,13 @@ public actor QBittorrentBackend: TorrentBackend {
             cachedTrackersByHash.removeValue(forKey: normalized)
           }
           existing.apply(patch)
-          cachedTorrentsByHash[normalized] = existing
+          upsertCachedTorrent(existing)
         } else {
-          cachedTorrentsByHash[normalized] = QBittorrentTorrentSnapshot(
-            hash: normalized,
-            patch: patch
+          upsertCachedTorrent(
+            QBittorrentTorrentSnapshot(
+              hash: normalized,
+              patch: patch
+            )
           )
         }
         if patch.shareLimitAction != nil || patch.ratioLimit != nil
@@ -1852,7 +1906,7 @@ public actor QBittorrentBackend: TorrentBackend {
       for rawHash in removed {
         let normalized = TorrentID.normalize(rawHash)
         pendingShareLimits.removeValue(forKey: normalized)
-        cachedTorrentsByHash.removeValue(forKey: normalized)
+        removeCachedTorrent(forHash: normalized)
         cachedTrackersByHash.removeValue(forKey: normalized)
         cachedInferredPrivateByHash.removeValue(forKey: normalized)
         evictFileIndices(for: normalized)
@@ -1872,11 +1926,13 @@ public actor QBittorrentBackend: TorrentBackend {
     syncGeneration &+= 1
 
     let emittedSnapshots = updatedHashes.compactMap { cachedTorrentsByHash[$0] }
-    let allSnapshots = Array(cachedTorrentsByHash.values)
+    let sessionStats = cachedServerState.toSessionStats(
+      totalCount: cachedTorrentsByHash.count,
+      pausedCount: cachedPausedTorrentCount
+    )
     return PendingMainDataSync(
       snapshotsToEmit: emittedSnapshots,
-      allSnapshotsForStats: allSnapshots,
-      serverState: cachedServerState,
+      sessionStats: sessionStats,
       removedIDs: removedIDs,
       now: now
     )
@@ -1890,12 +1946,11 @@ public actor QBittorrentBackend: TorrentBackend {
         inferredPrivate: cachedInferredPrivateByHash[snapshot.hash]
       )
     }
-    let stats = pending.serverState.toSessionStats(torrents: pending.allSnapshotsForStats)
     return TorrentDeltaResponse(
       torrents: torrents,
       removedIDs: pending.removedIDs,
       hasUnresolvedIdentityChanges: false,
-      sessionStats: stats
+      sessionStats: pending.sessionStats
     )
   }
 
@@ -1969,7 +2024,7 @@ public actor QBittorrentBackend: TorrentBackend {
         let hash = TorrentID.normalize(patch.hash ?? "")
         if !hash.isEmpty {
           let snapshot = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
-          cachedTorrentsByHash[hash] = snapshot
+          upsertCachedTorrent(snapshot)
         }
       }
     }
