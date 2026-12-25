@@ -634,6 +634,16 @@ public enum PayloadCollisionDetector: Sendable {
     for torrents: [Torrent],
     filesByTorrentID: [TorrentID: [TorrentFile]] = [:]
   ) -> [TorrentID: TorrentID] {
+    payloadGroups(for: torrents, filesByTorrentID: filesByTorrentID, checkCancellation: {})
+  }
+
+  /// Cancellable variant of `payloadGroups(for:filesByTorrentID:)`.
+  public static func payloadGroups(
+    for torrents: [Torrent],
+    filesByTorrentID: [TorrentID: [TorrentFile]] = [:],
+    checkCancellation: () throws -> Void
+  ) rethrows -> [TorrentID: TorrentID] {
+    try checkCancellation()
     guard !torrents.isEmpty else { return [:] }
 
     var parent = Array(0..<torrents.count)
@@ -659,8 +669,9 @@ public enum PayloadCollisionDetector: Sendable {
     var sweepEntries: [(components: [String], torrentIndex: Int, isUnloadedRoot: Bool)] = []
 
     for (index, torrent) in torrents.enumerated() {
-      let descriptor = makeDescriptor(
-        for: torrent, filesByTorrentID: filesByTorrentID, checkCancellation: {}
+      try checkCancellation()
+      let descriptor = try makeDescriptor(
+        for: torrent, filesByTorrentID: filesByTorrentID, checkCancellation: checkCancellation
       )
       if let hash = descriptor.normalizedHash {
         if let existing = firstByHash[hash] {
@@ -707,6 +718,7 @@ public enum PayloadCollisionDetector: Sendable {
 
     var ancestorStack: [(components: [String], torrentIndex: Int, isUnloadedRoot: Bool)] = []
     for entry in sweepEntries {
+      try checkCancellation()
       while let last = ancestorStack.last,
         !entry.components.starts(with: last.components)
       {
@@ -731,6 +743,7 @@ public enum PayloadCollisionDetector: Sendable {
     var groupsByTorrentID: [TorrentID: TorrentID] = [:]
     groupsByTorrentID.reserveCapacity(torrents.count)
     for (index, torrent) in torrents.enumerated() {
+      try checkCancellation()
       let root = find(index)
       groupsByTorrentID[torrent.id] = minTorrentIDByRoot[root] ?? torrent.id
     }
