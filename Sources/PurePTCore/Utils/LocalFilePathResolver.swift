@@ -4,15 +4,29 @@ import Foundation
 /// Safe POSIX path normalization, remote-to-local path mapping, and symlink-traversal validation.
 public enum LocalFilePathResolver {
   /// Expands leading `~` or `~/` using `homeDirectory`.
+  ///
+  /// When `homeDirectory` is `nil`, `NSHomeDirectory()` is resolved lazily only if `rawPath`
+  /// actually requires tilde expansion.
   public static func expandingTildePath(
     _ rawPath: String,
-    homeDirectory: String = NSHomeDirectory()
+    homeDirectory: String? = nil
+  ) -> String {
+    expandingTildePath(
+      rawPath,
+      homeDirectoryProvider: { homeDirectory ?? NSHomeDirectory() }
+    )
+  }
+
+  static func expandingTildePath(
+    _ rawPath: String,
+    homeDirectoryProvider: () -> String
   ) -> String {
     guard !rawPath.contains("\0") else { return rawPath }
     if rawPath == "~" {
-      return homeDirectory
+      return homeDirectoryProvider()
     }
     if rawPath.hasPrefix("~/") {
+      let homeDirectory = homeDirectoryProvider()
       let normalizedHome =
         homeDirectory.count > 1 && homeDirectory.hasSuffix("/")
         ? String(homeDirectory.dropLast())
@@ -26,16 +40,31 @@ public enum LocalFilePathResolver {
   }
 
   /// Normalizes an absolute POSIX path, rejecting null bytes and `..` traversal segments.
+  ///
+  /// When `homeDirectory` is `nil`, `NSHomeDirectory()` is resolved lazily only if tilde
+  /// expansion is enabled and needed.
   public static func normalizePOSIXPath(
     _ rawPath: String,
     expandTilde: Bool = false,
-    homeDirectory: String = NSHomeDirectory()
+    homeDirectory: String? = nil
+  ) -> String? {
+    normalizePOSIXPath(
+      rawPath,
+      expandTilde: expandTilde,
+      homeDirectoryProvider: { homeDirectory ?? NSHomeDirectory() }
+    )
+  }
+
+  static func normalizePOSIXPath(
+    _ rawPath: String,
+    expandTilde: Bool,
+    homeDirectoryProvider: () -> String
   ) -> String? {
     guard
       let components = absolutePathComponents(
         rawPath,
         expandTilde: expandTilde,
-        homeDirectory: homeDirectory
+        homeDirectoryProvider: homeDirectoryProvider
       )
     else {
       return nil
@@ -44,10 +73,25 @@ public enum LocalFilePathResolver {
   }
 
   /// Splits an absolute POSIX path into sanitized components, rejecting `..` traversal.
+  ///
+  /// When `homeDirectory` is `nil`, `NSHomeDirectory()` is resolved lazily only if tilde
+  /// expansion is enabled and needed.
   public static func absolutePathComponents(
     _ rawPath: String,
     expandTilde: Bool = false,
-    homeDirectory: String = NSHomeDirectory()
+    homeDirectory: String? = nil
+  ) -> [String]? {
+    absolutePathComponents(
+      rawPath,
+      expandTilde: expandTilde,
+      homeDirectoryProvider: { homeDirectory ?? NSHomeDirectory() }
+    )
+  }
+
+  static func absolutePathComponents(
+    _ rawPath: String,
+    expandTilde: Bool,
+    homeDirectoryProvider: () -> String
   ) -> [String]? {
     guard !rawPath.isEmpty,
       !rawPath.contains("\0")
@@ -57,7 +101,7 @@ public enum LocalFilePathResolver {
 
     let candidatePath =
       expandTilde
-      ? expandingTildePath(rawPath, homeDirectory: homeDirectory)
+      ? expandingTildePath(rawPath, homeDirectoryProvider: homeDirectoryProvider)
       : rawPath
 
     guard candidatePath.hasPrefix("/"),
@@ -76,9 +120,12 @@ public enum LocalFilePathResolver {
   }
 
   /// Resolves a user-entered local directory path into a directory `URL`.
+  ///
+  /// When `homeDirectory` is `nil`, `NSHomeDirectory()` is resolved lazily only if tilde
+  /// expansion is needed.
   public static func expandedLocalDirectoryURL(
     _ rawPath: String,
-    homeDirectory: String = NSHomeDirectory()
+    homeDirectory: String? = nil
   ) -> URL? {
     let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty,
@@ -94,16 +141,31 @@ public enum LocalFilePathResolver {
   }
 
   /// Maps a daemon download directory to a local `URL` via `profile.remotePathMappings`.
+  ///
+  /// When `homeDirectory` is `nil`, `NSHomeDirectory()` is resolved lazily only if tilde
+  /// expansion is needed.
   public static func resolveBaseDirectory(
     downloadDir: String,
     profile: ServerProfile,
-    homeDirectory: String = NSHomeDirectory()
+    homeDirectory: String? = nil
+  ) -> URL? {
+    resolveBaseDirectory(
+      downloadDir: downloadDir,
+      profile: profile,
+      homeDirectoryProvider: { homeDirectory ?? NSHomeDirectory() }
+    )
+  }
+
+  static func resolveBaseDirectory(
+    downloadDir: String,
+    profile: ServerProfile,
+    homeDirectoryProvider: () -> String
   ) -> URL? {
     guard
       let dirComponents = absolutePathComponents(
         downloadDir,
         expandTilde: profile.isLocal,
-        homeDirectory: homeDirectory
+        homeDirectoryProvider: homeDirectoryProvider
       )
     else {
       return nil
@@ -115,12 +177,12 @@ public enum LocalFilePathResolver {
         let remoteComponents = absolutePathComponents(
           mapping.remotePrefix,
           expandTilde: false,
-          homeDirectory: homeDirectory
+          homeDirectoryProvider: homeDirectoryProvider
         ),
         let localNormalized = normalizePOSIXPath(
           mapping.localMountPrefix,
           expandTilde: true,
-          homeDirectory: homeDirectory
+          homeDirectoryProvider: homeDirectoryProvider
         ),
         dirComponents.starts(with: remoteComponents)
       else {
@@ -150,10 +212,13 @@ public enum LocalFilePathResolver {
   }
 
   /// Maps a local folder `URL` back to a daemon-side POSIX path via `profile.remotePathMappings`.
+  ///
+  /// When `homeDirectory` is `nil`, `NSHomeDirectory()` is resolved lazily only if tilde
+  /// expansion is needed.
   public static func reverseMapLocalDirectory(
     _ localURL: URL,
     profile: ServerProfile,
-    homeDirectory: String = NSHomeDirectory()
+    homeDirectory: String? = nil
   ) -> String? {
     let standardizedPath = localURL.standardizedFileURL.path
     guard
