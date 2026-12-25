@@ -728,6 +728,8 @@ final class AppState {
   private(set) var activeServerTelemetry: FleetServerTelemetry
   private(set) var fleetConnectionCounts: FleetConnectionCounts
   private(set) var fleetSearchRevision: UInt64 = 0
+  // Quick Switcher ranks by activity. Keep rate-only updates off Fleet Overview's sync search.
+  private(set) var fleetActivityRevision: UInt64 = 0
   @ObservationIgnored private var profilesByID: [UUID: ServerProfile] = [:]
   @ObservationIgnored private var cachedActiveFleetSummaries: [FleetTorrentSummary]?
   @ObservationIgnored private var activeFleetSummariesGeneration: UInt64 = 0
@@ -8372,6 +8374,7 @@ final class AppState {
     )
 
     var fleetSearchRelevantChanged = !removedIDs.isEmpty
+    var activityChanged = false
     var searchableUpdated: [Torrent] = []
     if shouldUpdateSearchIndex {
       searchableUpdated.reserveCapacity(changedTorrents.count)
@@ -8388,6 +8391,9 @@ final class AppState {
       }
       if !fleetSearchRelevantChanged && !Self.fleetSearchRelevantFieldsMatch(previous, torrent) {
         fleetSearchRelevantChanged = true
+      }
+      if previous.isActive != torrent.isActive {
+        activityChanged = true
       }
       let searchableMatch =
         (shouldUpdateSearchIndex || (canPreserveFilteredCache && hasSearchQuery))
@@ -8456,6 +8462,8 @@ final class AppState {
     syncFleetTelemetryCaches()
     if fleetSearchRelevantChanged {
       fleetSearchRevision &+= 1
+    } else if activityChanged {
+      fleetActivityRevision &+= 1
     }
   }
 

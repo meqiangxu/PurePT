@@ -96,7 +96,7 @@ struct Issue209QuickSwitcherAsyncTests {
     let oldTask = Task { @MainActor in
       await coordinator.performSearch(
         key: oldKey,
-        input: input,
+        makeInput: { input },
         debounceNanoseconds: 0,
         runner: { _, _ in
           oldStarted.continuation.yield()
@@ -113,7 +113,7 @@ struct Issue209QuickSwitcherAsyncTests {
     let newTask = Task { @MainActor in
       await coordinator.performSearch(
         key: newKey,
-        input: input,
+        makeInput: { input },
         debounceNanoseconds: 0,
         runner: { _, _ in
           defer {
@@ -176,7 +176,7 @@ struct Issue209QuickSwitcherAsyncTests {
 
     await coordinator.performSearch(
       key: baseKey,
-      input: input,
+      makeInput: { input },
       debounceNanoseconds: 0,
       runner: { _, _ in
         Self.makeResult(torrentID: "t1", name: "Release 1", profileID: profile.id)
@@ -268,7 +268,7 @@ struct Issue209QuickSwitcherAsyncTests {
     let coordinator = QuickSwitcherSearchCoordinator()
     await coordinator.performSearch(
       key: key,
-      input: unfilteredInput,
+      makeInput: { unfilteredInput },
       debounceNanoseconds: 0,
       onBuiltActiveSummaries: { summaries, revision, summariesGeneration, profileID in
         state.cacheActiveFleetSummariesIfCurrent(
@@ -366,6 +366,87 @@ struct Issue209QuickSwitcherAsyncTests {
   }
 
   @MainActor
+  @Test("Activity changes invalidate in-flight rankings without refreshing Fleet Overview")
+  func activityChangesInvalidateRanking() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "qs-activity")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let transport = Issue209SpeedDeltaMockTransport()
+    let state = AppState(
+      transport: transport, userDefaults: defaults, autoStartPolling: false
+    )
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    let overviewRevision = state.fleetSearchRevision
+    let coordinator = QuickSwitcherSearchCoordinator()
+    func currentKey() -> QuickSwitcherRequestKey {
+      .current(in: state, query: "linux", serverFilterID: nil, errorsOnly: false)
+    }
+
+    for speed: Int64 in [0, 500_000] {
+      let key = currentKey()
+      let input = state.makeFleetSearchInput()
+      await coordinator.performSearch(
+        key: key, makeInput: { input }, debounceNanoseconds: 0,
+        isCurrent: { currentKey() == key },
+        runner: { key, input in
+          transport.setUploadSpeed(speed)
+          await state.refresh(forceSessionFetch: false, forceFullSync: false)
+          return QuickSwitcherSearchCoordinator.computeResult(key: key, input: input)
+        }
+      )
+      #expect(state.fleetSearchRevision == overviewRevision)
+      #expect(currentKey() != key)
+      #expect(coordinator.publishedKey == nil)
+      #expect(!coordinator.canActivate(for: currentKey()))
+      // Warm the cache before capturing the next search.
+      let hits = state.searchFleet(query: "linux")
+      #expect(hits.first?.torrent.isActive == (speed > 0))
+    }
+    let activeKey = currentKey()
+    transport.setUploadSpeed(900_000)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    #expect(currentKey() == activeKey)
+  }
+
+  @MainActor
+  @Test("A superseded row cannot activate while the replacement scope is loading")
+  func staleRowActivation() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "qs-row-activation")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let profile = ServerProfile.defaultLocal
+    let other = ServerProfile(name: "Secondary", host: "10.0.0.2", port: 9091)
+    let state = AppState(
+      profiles: [profile, other], selectedProfileID: profile.id, userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let coordinator = QuickSwitcherSearchCoordinator()
+    let initial = QuickSwitcherRequestKey(
+      query: "", serverFilterID: nil, errorsOnly: false, revision: state.fleetSearchRevision
+    )
+    let scoped = QuickSwitcherRequestKey(
+      query: "", serverFilterID: other.id, errorsOnly: false, revision: state.fleetSearchRevision
+    )
+    await coordinator.performSearch(key: initial, makeInput: { state.makeFleetSearchInput() })
+    let priorRow = try #require(coordinator.entries.first)
+    #expect(coordinator.canActivate(for: initial))
+    await coordinator.performSearch(
+      key: scoped, makeInput: { state.makeFleetSearchInput(serverFilterID: other.id) },
+      runner: { _, _ in
+        await MainActor.run {
+          #expect(!coordinator.canActivate(for: initial))
+          #expect(!coordinator.canActivate(for: scoped))
+          #expect(coordinator.entryForActivation(at: 0, for: scoped, expected: priorRow) == nil)
+        }
+        return Self.makeResult(torrentID: "new", name: "New", profileID: other.id)
+      }
+    )
+    #expect(coordinator.canActivate(for: scoped))
+    #expect(coordinator.entryForActivation(at: 0, for: scoped, expected: priorRow) == nil)
+    let newRow = try #require(coordinator.entries.first)
+    #expect(coordinator.entryForActivation(at: 0, for: scoped, expected: newRow) == newRow)
+    #expect(coordinator.entryForActivation(at: 0, for: scoped) == newRow)
+  }
+
+  @MainActor
   @Test("Cancelling a text edit during debounce does not bypass debounce on retry")
   func debouncePreservedAcrossMidSleepCancellation() async throws {
     let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "qs-debounce-cancel")
@@ -390,7 +471,7 @@ struct Issue209QuickSwitcherAsyncTests {
     )
     await coordinator.performSearch(
       key: initialKey,
-      input: input,
+      makeInput: { input },
       debounceNanoseconds: 0,
       runner: { _, _ in
         Self.makeResult(torrentID: "init", name: "Initial", profileID: profile.id)
@@ -405,20 +486,28 @@ struct Issue209QuickSwitcherAsyncTests {
       revision: 1
     )
     let runnerCalls = CounterBox()
+    var inputCaptures = 0
     let cancelledTask = Task { @MainActor in
       await coordinator.performSearch(
         key: editKey,
-        input: input,
-        debounceNanoseconds: 500_000_000,
+        makeInput: {
+          inputCaptures += 1
+          return input
+        },
+        debounceNanoseconds: 10_000_000_000,
         runner: { _, _ in
           await runnerCalls.increment()
           return Self.makeResult(torrentID: "re", name: "Re", profileID: profile.id)
         }
       )
     }
-    try? await Task.sleep(nanoseconds: 20_000_000)
+    defer { cancelledTask.cancel() }
+    try await TestAsyncWait.waitUntil(description: "first edit entered debounce") {
+      coordinator.requestCount == 2
+    }
     cancelledTask.cancel()
     await cancelledTask.value
+    #expect(inputCaptures == 0)
     #expect(await runnerCalls.value == 0)
 
     // Repeating the same text edit with a long debounce and cancelling quickly must still
@@ -431,17 +520,24 @@ struct Issue209QuickSwitcherAsyncTests {
           errorsOnly: false,
           revision: 2
         ),
-        input: input,
-        debounceNanoseconds: 500_000_000,
+        makeInput: {
+          inputCaptures += 1
+          return input
+        },
+        debounceNanoseconds: 10_000_000_000,
         runner: { _, _ in
           await runnerCalls.increment()
           return Self.makeResult(torrentID: "re2", name: "Re2", profileID: profile.id)
         }
       )
     }
-    try? await Task.sleep(nanoseconds: 20_000_000)
+    defer { retryTask.cancel() }
+    try await TestAsyncWait.waitUntil(description: "retry entered debounce") {
+      coordinator.requestCount == 3
+    }
     retryTask.cancel()
     await retryTask.value
+    #expect(inputCaptures == 0)
     #expect(await runnerCalls.value == 0)
   }
 }

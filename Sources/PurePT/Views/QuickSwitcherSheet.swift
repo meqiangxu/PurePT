@@ -70,6 +70,19 @@ struct QuickSwitcherRequestKey: Equatable, Sendable {
   let serverFilterID: UUID?
   let errorsOnly: Bool
   let revision: UInt64
+  var activityRevision: UInt64 = 0
+
+  @MainActor
+  static func current(
+    in state: AppState, query: String, serverFilterID: UUID?, errorsOnly: Bool
+  ) -> Self {
+    let includesActive = serverFilterID == nil || serverFilterID == state.selectedProfileID
+    return Self(
+      query: query, serverFilterID: serverFilterID, errorsOnly: errorsOnly,
+      revision: state.fleetSearchRevision,
+      activityRevision: includesActive ? state.fleetActivityRevision : 0
+    )
+  }
 }
 
 /// Computed off-main-actor payload produced for a `QuickSwitcherRequestKey`.
@@ -93,7 +106,7 @@ final class QuickSwitcherSearchCoordinator {
   private(set) var requestCount = 0
 
   @ObservationIgnored private var latestGeneration: UInt64 = 0
-  @ObservationIgnored private var latestRequestedKey: QuickSwitcherRequestKey?
+  private var latestRequestedKey: QuickSwitcherRequestKey?
   @ObservationIgnored private var lastEvaluatedQuery: String?
 
   private static let defaultDebounceNanoseconds: UInt64 = 80_000_000
@@ -154,11 +167,13 @@ final class QuickSwitcherSearchCoordinator {
 
   func performSearch(
     key: QuickSwitcherRequestKey,
-    input: AppState.FleetSearchInput,
+    makeInput: () -> AppState.FleetSearchInput,
     debounceNanoseconds: UInt64 = defaultDebounceNanoseconds,
+    isCurrent: () -> Bool = { true },
     onBuiltActiveSummaries: (([FleetTorrentSummary], UInt64, UInt64, UUID) -> Void)? = nil,
     runner: SearchRunner? = nil
   ) async {
+    guard !Task.isCancelled, isCurrent() else { return }
     latestGeneration &+= 1
     let generation = latestGeneration
     latestRequestedKey = key
@@ -169,11 +184,12 @@ final class QuickSwitcherSearchCoordinator {
 
     if isTextEdit && !trimmed.isEmpty && debounceNanoseconds > 0 {
       try? await Task.sleep(nanoseconds: debounceNanoseconds)
-      guard !Task.isCancelled, generation == latestGeneration, key == latestRequestedKey else {
+      guard !Task.isCancelled, generation == latestGeneration, isCurrent() else {
         return
       }
     }
     lastEvaluatedQuery = key.query
+    let input = makeInput()
 
     let result: QuickSwitcherSearchResult?
     if let runner {
@@ -191,7 +207,7 @@ final class QuickSwitcherSearchCoordinator {
 
     guard !Task.isCancelled,
       generation == latestGeneration,
-      key == latestRequestedKey,
+      isCurrent(),
       let result
     else {
       return
@@ -211,7 +227,16 @@ final class QuickSwitcherSearchCoordinator {
   }
 
   func canActivate(for currentKey: QuickSwitcherRequestKey) -> Bool {
-    publishedKey == currentKey && !entries.isEmpty
+    publishedKey == currentKey && latestRequestedKey == currentKey && !entries.isEmpty
+  }
+
+  func entryForActivation(
+    at index: Int, for currentKey: QuickSwitcherRequestKey, expected: QuickSwitcherEntry? = nil
+  ) -> QuickSwitcherEntry? {
+    guard canActivate(for: currentKey), entries.indices.contains(index) else { return nil }
+    let entry = entries[index]
+    guard expected == nil || expected == entry else { return nil }
+    return entry
   }
 }
 
@@ -231,11 +256,8 @@ struct QuickSwitcherSheet: View {
   @State private var keyMonitor: Any?
 
   private var switcherTaskKey: QuickSwitcherRequestKey {
-    QuickSwitcherRequestKey(
-      query: query,
-      serverFilterID: serverFilterID,
-      errorsOnly: errorsOnly,
-      revision: appState.fleetSearchRevision
+    .current(
+      in: appState, query: query, serverFilterID: serverFilterID, errorsOnly: errorsOnly
     )
   }
 
@@ -271,12 +293,11 @@ struct QuickSwitcherSheet: View {
     .onDisappear {
       removeKeyMonitor()
     }
-    .task(id: switcherTaskKey) {
-      let key = switcherTaskKey
-      let input = appState.makeFleetSearchInput(serverFilterID: key.serverFilterID)
+    .task(id: switcherTaskKey) { [key = switcherTaskKey] in
       await coordinator.performSearch(
         key: key,
-        input: input,
+        makeInput: { appState.makeFleetSearchInput(serverFilterID: key.serverFilterID) },
+        isCurrent: { switcherTaskKey == key },
         onBuiltActiveSummaries: { summaries, revision, summariesGeneration, profileID in
           appState.cacheActiveFleetSummariesIfCurrent(
             summaries,
@@ -286,7 +307,7 @@ struct QuickSwitcherSheet: View {
           )
         }
       )
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, switcherTaskKey == key else { return }
       highlightedIndex = QuickSwitcherNavigationPolicy.clampedIndex(
         highlightedIndex,
         count: coordinator.entries.count
@@ -320,7 +341,7 @@ struct QuickSwitcherSheet: View {
         .font(.system(size: 15))
         .focused($isSearchFocused)
         .onSubmit {
-          activateHighlightedEntry()
+          activate(at: highlightedIndex)
         }
         .accessibilityLabel(L10n.string("Quick Switcher search"))
 
@@ -412,8 +433,7 @@ struct QuickSwitcherSheet: View {
             LazyVStack(spacing: 4) {
               ForEach(Array(cachedEntries.enumerated()), id: \.element.id) { index, entry in
                 Button {
-                  highlightedIndex = index
-                  activate(entry)
+                  activate(at: index, expected: entry)
                 } label: {
                   entryRow(entry, isHighlighted: index == highlightedIndex)
                 }
@@ -427,6 +447,7 @@ struct QuickSwitcherSheet: View {
               }
             }
             .padding(8)
+            .disabled(!coordinator.canActivate(for: switcherTaskKey))
           }
           .onChange(of: highlightedIndex) { _, newIndex in
             guard cachedEntries.indices.contains(newIndex) else { return }
@@ -572,7 +593,7 @@ struct QuickSwitcherSheet: View {
         moveHighlight(delta: 1)
         return nil
       case 36, 76:
-        activateHighlightedEntry()
+        activate(at: highlightedIndex)
         return nil
       case 53:
         dismiss()
@@ -598,13 +619,12 @@ struct QuickSwitcherSheet: View {
     )
   }
 
-  private func activateHighlightedEntry() {
-    guard coordinator.canActivate(for: switcherTaskKey) else { return }
-    guard cachedEntries.indices.contains(highlightedIndex) else { return }
-    activate(cachedEntries[highlightedIndex])
-  }
-
-  private func activate(_ entry: QuickSwitcherEntry) {
+  private func activate(at index: Int, expected: QuickSwitcherEntry? = nil) {
+    guard
+      let entry = coordinator.entryForActivation(
+        at: index, for: switcherTaskKey, expected: expected
+      )
+    else { return }
     switch entry {
     case .fleetOverview:
       dismiss()

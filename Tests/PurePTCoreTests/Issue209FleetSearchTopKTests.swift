@@ -349,6 +349,47 @@ struct Issue209FleetSearchTopKTests {
     )
   }
 
+  @Test("Same-hash siblings and localized ties retain input order at the top-50 cutoff")
+  func stableTiesAtCutoff() {
+    func row(
+      id: String, name: String, active: Bool = false, host: String? = nil,
+      error: String? = nil, labels: [String] = []
+    ) -> FleetTorrentSummary {
+      FleetTorrentSummary(
+        id: TorrentID(id), name: name, status: .seed, percentDone: 1, totalSize: 1_000,
+        rateDownload: 0, rateUpload: active ? 100 : 0, hasError: error != nil,
+        redactedErrorMessage: error, primaryTrackerHost: host, labels: labels
+      )
+    }
+    // Distinct Transmission rows can share a hash. Both score 600 for "alpha beta".
+    let first = row(id: "shared", name: "Movie", host: "alpha.test", error: "beta")
+    let second = row(id: "shared", name: "Movie", error: "timeout", labels: ["alpha", "beta"])
+    let higher = (1...49).map {
+      row(id: "other-\($0)", name: "Alpha Beta \($0)", active: true, error: "offline")
+    }
+    // Some system locales compare the accented and full-width spellings both as descending.
+    let accented = row(id: "a", name: "Álpha", error: "timeout")
+    let wide = row(id: "b", name: "ａｌｐｈａ", error: "timeout")
+    for (pair, query) in [
+      ([first, second], ""), ([first, second], "alpha beta"),
+      ([accented, wide], ""), ([wide, accented], "alp"),
+    ] {
+      let snapshot = FleetServerSnapshot(
+        id: UUID(), profileName: "Local", displayAddress: "localhost", isSelected: true,
+        isMonitoringEnabled: true, health: .warning, isConnected: true, downloadSpeed: 0,
+        uploadSpeed: 4_900, activeTorrentCount: 49, totalTorrentCount: 51, errorTorrentCount: 51,
+        isPTSafe: true, torrentSummaries: pair + higher
+      )
+      let matches = FleetSearchEngine.search(
+        query: query, in: [snapshot], limit: 50, locale: Locale(identifier: "en_US")
+      )
+      let expected = Self.referenceSearch(query: query, in: [snapshot])
+      #expect(matches.last?.torrent == expected.last?.torrent)
+      #expect(matches.last?.matchedField == expected.last?.matchedField)
+      #expect(matches.map(\.id) == expected.map(\.id))
+    }
+  }
+
   @Test("Pre-cancelled task returns empty results immediately")
   func cancelledTaskReturnsEmpty() async {
     let (snapshots, _, _) = Self.makeFixtureSnapshots()

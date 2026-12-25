@@ -676,98 +676,80 @@ public enum FleetSearchEngine: Sendable {
       .map { fold($0.trimmingCharacters(in: .whitespacesAndNewlines), locale: locale) }
       .filter { !$0.isEmpty }
 
-    if tokens.isEmpty {
-      return emptyQuerySearch(
-        in: snapshots,
-        serverFilterID: serverFilterID,
-        errorsOnly: errorsOnly,
-        limit: limit
-      )
-    }
-
-    var heap = BoundedMatchHeap(capacity: limit)
-    var scanned = 0
-
-    for snapshot in snapshots {
-      if let serverFilterID, snapshot.id != serverFilterID {
-        continue
+    func scan(useHeap: Bool) throws -> [FleetSearchMatch] {
+      var heap = BoundedMatchHeap(capacity: limit)
+      var buckets: [[SearchCandidate]] = []
+      if !useHeap {
+        buckets = Array(repeating: [], count: tokens.isEmpty ? 4 : 1)
       }
-      let redactedProfileName = SensitiveTextRedactor.redactSensitiveText(snapshot.profileName)
-      let profileIDString = snapshot.id.uuidString
-
-      for torrent in snapshot.torrentSummaries {
-        if scanned & 1023 == 0 && Task.isCancelled {
-          return []
-        }
-        scanned &+= 1
-
-        if errorsOnly && !torrent.hasError {
-          continue
-        }
-        if let evaluated = evaluate(torrent: torrent, tokens: tokens, locale: locale) {
+      var scanned = 0
+      for snapshot in snapshots {
+        if let serverFilterID, snapshot.id != serverFilterID { continue }
+        let redactedProfileName = SensitiveTextRedactor.redactSensitiveText(snapshot.profileName)
+        let profileIDString = snapshot.id.uuidString
+        for torrent in snapshot.torrentSummaries {
+          if scanned & 1023 == 0 && Task.isCancelled { return [] }
+          scanned &+= 1
+          if errorsOnly && !torrent.hasError { continue }
+          let field: FleetSearchMatchedField
+          let score: Int
+          if tokens.isEmpty {
+            score = (torrent.hasError ? 200 : 0) + (torrent.isActive ? 100 : 0)
+            if let worst = heap.worstScoreIfFull, score < worst { continue }
+            field = torrent.hasError ? .error : .name
+          } else {
+            guard let hit = evaluate(torrent: torrent, tokens: tokens, locale: locale) else {
+              continue
+            }
+            (field, score) = hit
+          }
           let candidate = SearchCandidate(
+            scanIndex: scanned,
             profileID: snapshot.id,
             profileIDString: profileIDString,
             profileName: redactedProfileName,
             torrent: torrent,
-            matchedField: evaluated.field,
-            score: evaluated.score
+            matchedField: field,
+            score: score
           )
-          heap.insert(candidate)
+          if useHeap {
+            try heap.insert(candidate)
+          } else {
+            buckets[tokens.isEmpty ? score / 100 : 0].append(candidate)
+          }
         }
       }
+
+      guard !Task.isCancelled else { return [] }
+      if useHeap { return try heap.sortedMatches() }
+
+      // Replay the original stable sort, including the separate empty-query score buckets.
+      var matches: [FleetSearchMatch] = []
+      for index in buckets.indices.reversed() where matches.count < limit {
+        try buckets[index].sort {
+          try Task.checkCancellation()
+          return try ranksBefore($0, $1, forHeap: false)
+        }
+        matches += buckets[index].prefix(limit - matches.count).map { $0.toMatch() }
+      }
+      return matches
     }
 
-    guard !Task.isCancelled else { return [] }
-    return heap.sortedMatches()
+    do {
+      return try scan(useHeap: true)
+    } catch SearchError.inconsistentOrder {
+      return (try? scan(useHeap: false)) ?? []
+    } catch {
+      return []
+    }
   }
 
-  private static func emptyQuerySearch(
-    in snapshots: [FleetServerSnapshot],
-    serverFilterID: UUID?,
-    errorsOnly: Bool,
-    limit: Int
-  ) -> [FleetSearchMatch] {
-    var heap = BoundedMatchHeap(capacity: limit)
-    var scanned = 0
-
-    for snapshot in snapshots {
-      if let serverFilterID, snapshot.id != serverFilterID {
-        continue
-      }
-      let redactedProfileName = SensitiveTextRedactor.redactSensitiveText(snapshot.profileName)
-      let profileIDString = snapshot.id.uuidString
-
-      for torrent in snapshot.torrentSummaries {
-        if scanned & 1023 == 0 && Task.isCancelled {
-          return []
-        }
-        scanned &+= 1
-
-        if errorsOnly && !torrent.hasError {
-          continue
-        }
-        let baseScore = (torrent.hasError ? 200 : 0) + (torrent.isActive ? 100 : 0)
-        if let worstScore = heap.worstScoreIfFull, baseScore < worstScore {
-          continue
-        }
-        let candidate = SearchCandidate(
-          profileID: snapshot.id,
-          profileIDString: profileIDString,
-          profileName: redactedProfileName,
-          torrent: torrent,
-          matchedField: torrent.hasError ? .error : .name,
-          score: baseScore
-        )
-        heap.insert(candidate)
-      }
-    }
-
-    guard !Task.isCancelled else { return [] }
-    return heap.sortedMatches()
+  private enum SearchError: Error {
+    case inconsistentOrder
   }
 
   private struct SearchCandidate {
+    let scanIndex: Int
     let profileID: UUID
     let profileIDString: String
     let profileName: String
@@ -790,22 +772,39 @@ public enum FleetSearchEngine: Sendable {
     }
   }
 
-  private static func ranksBefore(_ lhs: SearchCandidate, _ rhs: SearchCandidate) -> Bool {
+  private static func ranksBefore(
+    _ lhs: SearchCandidate, _ rhs: SearchCandidate, forHeap: Bool = true
+  ) throws -> Bool {
+    func compare(_ left: String, _ right: String) throws -> ComparisonResult {
+      let order = left.localizedStandardCompare(right)
+      // Some accent/width combinations compare descending in both directions.
+      // A heap cannot preserve the stable sort's output without a strict ordering.
+      if forHeap && order == .orderedDescending
+        && right.localizedStandardCompare(left) != .orderedAscending
+      {
+        throw SearchError.inconsistentOrder
+      }
+      return order
+    }
+
     if lhs.score != rhs.score {
       return lhs.score > rhs.score
     }
     if lhs.torrent.isActive != rhs.torrent.isActive {
       return lhs.torrent.isActive && !rhs.torrent.isActive
     }
-    let nameOrder = lhs.torrent.name.localizedStandardCompare(rhs.torrent.name)
+    let nameOrder = try compare(lhs.torrent.name, rhs.torrent.name)
     if nameOrder != .orderedSame {
       return nameOrder == .orderedAscending
     }
-    let serverOrder = lhs.profileName.localizedStandardCompare(rhs.profileName)
+    let serverOrder = try compare(lhs.profileName, rhs.profileName)
     if serverOrder != .orderedSame {
       return serverOrder == .orderedAscending
     }
-    return lhs.matchID < rhs.matchID
+    // Transmission rows sharing a hash can tie even on match ID. Preserve stable sort order.
+    let leftID = lhs.matchID
+    let rightID = rhs.matchID
+    return forHeap && leftID == rightID ? lhs.scanIndex < rhs.scanIndex : leftID < rightID
   }
 
   /// Bounded binary heap keeping the worst-ranked candidate at index 0 for O(N log K) top-K.
@@ -823,27 +822,27 @@ public enum FleetSearchEngine: Sendable {
       return worst.score
     }
 
-    mutating func insert(_ candidate: SearchCandidate) {
+    mutating func insert(_ candidate: SearchCandidate) throws {
       guard capacity > 0 else { return }
       if items.count < capacity {
         items.append(candidate)
-        siftUp(from: items.count - 1)
-      } else if ranksBefore(candidate, items[0]) {
+        try siftUp(from: items.count - 1)
+      } else if try ranksBefore(candidate, items[0]) {
         items[0] = candidate
-        siftDown(from: 0)
+        try siftDown(from: 0)
       }
     }
 
-    func sortedMatches() -> [FleetSearchMatch] {
-      items.sorted(by: ranksBefore).map { $0.toMatch() }
+    func sortedMatches() throws -> [FleetSearchMatch] {
+      try items.sorted { try ranksBefore($0, $1) }.map { $0.toMatch() }
     }
 
-    private mutating func siftUp(from index: Int) {
+    private mutating func siftUp(from index: Int) throws {
       var child = index
       while child > 0 {
         let parent = (child - 1) / 2
         // Maintain worst-ranked element at the root.
-        guard ranksBefore(items[parent], items[child]) else {
+        guard try ranksBefore(items[parent], items[child]) else {
           break
         }
         items.swapAt(parent, child)
@@ -851,17 +850,17 @@ public enum FleetSearchEngine: Sendable {
       }
     }
 
-    private mutating func siftDown(from index: Int) {
+    private mutating func siftDown(from index: Int) throws {
       var parent = index
       let count = items.count
       while true {
         let left = 2 * parent + 1
         let right = left + 1
         var worst = parent
-        if left < count && ranksBefore(items[worst], items[left]) {
+        if left < count, try ranksBefore(items[worst], items[left]) {
           worst = left
         }
-        if right < count && ranksBefore(items[worst], items[right]) {
+        if right < count, try ranksBefore(items[worst], items[right]) {
           worst = right
         }
         if worst == parent {
