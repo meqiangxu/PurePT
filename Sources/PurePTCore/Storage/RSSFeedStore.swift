@@ -399,9 +399,7 @@ public struct RSSFeedStore {
             }
           }
           // Never delete a credential while the published feed list can still reference it.
-          for id in deletingURLs {
-            try credentials.deletePassword(for: id)
-          }
+          try Self.deleteURLs(deletingURLs, from: credentials)
         }
         state.record(result: result, generation: generation)
         completion?(result)
@@ -411,13 +409,26 @@ public struct RSSFeedStore {
         userDefaults.set(data, forKey: userDefaultsKey)
       }
       let result = Result {
-        for id in deletingURLs {
-          try credentials.deletePassword(for: id)
-        }
+        try Self.deleteURLs(deletingURLs, from: credentials)
       }
       writeState.recordImmediate(result)
       completion?(result)
     }
+  }
+
+  private static func deleteURLs(_ ids: Set<UUID>, from credentials: any CredentialStoring) throws {
+    // A denied entry must not prevent cleanup of unrelated credentials in the same snapshot.
+    var firstError: (any Error)?
+    for id in ids {
+      do {
+        try credentials.deletePassword(for: id)
+      } catch {
+        if firstError == nil {
+          firstError = error
+        }
+      }
+    }
+    if let firstError { throw firstError }
   }
 
   private static func commitURLs(

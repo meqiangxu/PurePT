@@ -1645,6 +1645,48 @@ struct RSSWatcherTests {
     }
   }
 
+  @Test("RSS credential cleanup continues past a denied deletion", arguments: [false, true])
+  func testRSSIndependentCredentialCleanup(fileBacked: Bool) throws {
+    struct SelectiveStore: CredentialStoring {
+      let storage: InMemoryCredentialStore
+      let deniedID: UUID
+
+      func loadPassword(for profileID: UUID) throws -> String? {
+        try storage.loadPassword(for: profileID)
+      }
+
+      func savePassword(_ password: String, for profileID: UUID) throws {
+        try storage.savePassword(password, for: profileID)
+      }
+
+      func deletePassword(for profileID: UUID) throws {
+        if profileID == deniedID {
+          throw KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+        }
+        try storage.deletePassword(for: profileID)
+      }
+    }
+
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-cleanup")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let ids: Set<UUID> = [UUID(), UUID()]
+    let denied = try #require(ids.first)
+    let credentials = SelectiveStore(storage: InMemoryCredentialStore(), deniedID: denied)
+    for id in ids {
+      try credentials.savePassword("https://example.org/rss", for: id)
+    }
+    let store = RSSFeedStore(
+      userDefaults: defaults, userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: credentials, fileURL: fileBacked ? file : nil)
+    try store.saveEncodedFeeds(Data("[]".utf8), deletingURLs: ids)
+    #expect(throws: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)) {
+      try store.flush()
+    }
+    #expect(Set(credentials.storage.snapshot().keys) == [denied])
+  }
+
   @Test("RSSFeedStore records synchronous encoding errors and preserves concurrent write order")
   @MainActor
   func testRSSFeedStoreEncodingErrorAndConcurrentOrder() async throws {
