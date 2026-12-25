@@ -181,6 +181,60 @@ private struct LossyRSSFeed: Decodable {
 
 /// Persists RSS feed definitions and stores sensitive feed URLs in `CredentialStoring`.
 public struct RSSFeedStore {
+  private final class WriteState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastError: (any Error)?
+    private var lastCompletedGeneration: UInt64 = 0
+    private var nextGeneration: UInt64 = 0
+
+    func enqueue(
+      on queue: DispatchQueue,
+      operation: @escaping @Sendable (UInt64) -> Void
+    ) {
+      lock.lock()
+      nextGeneration &+= 1
+      let generation = nextGeneration
+      queue.async {
+        operation(generation)
+      }
+      lock.unlock()
+    }
+
+    func record(result: Result<Void, any Error>, generation: UInt64) {
+      lock.lock()
+      defer { lock.unlock() }
+      guard generation >= lastCompletedGeneration else { return }
+      lastCompletedGeneration = generation
+      switch result {
+      case .success:
+        lastError = nil
+      case .failure(let error):
+        lastError = error
+      }
+    }
+
+    func recordImmediate(_ result: Result<Void, any Error>) {
+      lock.lock()
+      defer { lock.unlock() }
+      nextGeneration &+= 1
+      let generation = nextGeneration
+      guard generation >= lastCompletedGeneration else { return }
+      lastCompletedGeneration = generation
+      switch result {
+      case .success:
+        lastError = nil
+      case .failure(let error):
+        lastError = error
+      }
+    }
+
+    func currentError() -> (any Error)? {
+      lock.lock()
+      defer { lock.unlock() }
+      return lastError
+    }
+  }
+
   private let userDefaults: UserDefaults
   private let userDefaultsKey: String
   private let credentialStore: any CredentialStoring
@@ -189,6 +243,7 @@ public struct RSSFeedStore {
     label: "com.purept.rss-feeds.write",
     qos: .utility
   )
+  private let writeState = WriteState()
 
   /// Creates an RSS feed store backed by a JSON file or `UserDefaults`.
   public init(
@@ -294,21 +349,60 @@ public struct RSSFeedStore {
   }
 
   /// Encodes and persists the supplied RSS feed list.
-  public func saveFeeds(_ feeds: [RSSFeed]) throws {
-    let data = try JSONEncoder().encode(feeds)
+  ///
+  /// When file-backed, encoding runs on the caller's thread while disk I/O runs asynchronously on
+  /// a background queue. `completion` is invoked once the write finishes or fails.
+  public func saveFeeds(
+    _ feeds: [RSSFeed],
+    completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
+  ) throws {
+    let data: Data
+    do {
+      data = try JSONEncoder().encode(feeds)
+    } catch {
+      writeState.recordImmediate(.failure(error))
+      throw error
+    }
+    saveEncodedFeeds(data, completion: completion)
+  }
+
+  /// Persists already-encoded RSS feed JSON data without modifying `WriteState` on prior encode
+  /// errors.
+  ///
+  /// Callers that roll back invalid snapshots before writing can pre-encode and pass the data here
+  /// so a discarded encoding error does not poison `flush()`.
+  public func saveEncodedFeeds(
+    _ data: Data,
+    completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
+  ) {
     if let fileURL {
-      writeQueue.async {
-        try? Self.writeDataAtomically(data, to: fileURL)
+      let state = writeState
+      state.enqueue(on: writeQueue) { generation in
+        let result: Result<Void, any Error>
+        do {
+          try Self.writeDataAtomically(data, to: fileURL)
+          result = .success(())
+        } catch {
+          result = .failure(error)
+        }
+        state.record(result: result, generation: generation)
+        completion?(result)
       }
     } else {
       userDefaults.set(data, forKey: userDefaultsKey)
+      writeState.recordImmediate(.success(()))
+      completion?(.success(()))
     }
   }
 
-  /// Waits for pending asynchronous file writes to finish.
-  public func flush() {
-    guard fileURL != nil else { return }
-    writeQueue.sync {}
+  /// Waits for pending asynchronous file writes to finish and throws the latest write error.
+  public func flush() throws {
+    if fileURL != nil {
+      writeQueue.sync {}
+    }
+    if let error = writeState.currentError() {
+      throw error
+    }
   }
 
   private static func writeDataAtomically(_ data: Data, to fileURL: URL) throws {

@@ -1224,4 +1224,382 @@ struct RSSWatcherTests {
     appState.selectProfile(profileB.id)
     #expect(appState.isRSSSchedulerRunning)
   }
+
+  @Test("RSSFeedStore file-backed write failure propagates off main thread and recovers")
+  func testRSSFeedStoreFileBackedFailureAndRecovery() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-file-failure")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-rss-issue211-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let parentPath = tempDir.appendingPathComponent("parent", isDirectory: false)
+    let fileURL = parentPath.appendingPathComponent("feeds.json", isDirectory: false)
+    // Make parent a regular file so directory creation / atomic write fails.
+    try Data("blocker".utf8).write(to: parentPath)
+
+    let store = RSSFeedStore(
+      userDefaults: defaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: InMemoryCredentialStore(),
+      fileURL: fileURL
+    )
+    let feed = RSSFeed(
+      name: "Blocked Feed",
+      redactedURLPreview: "https://tracker.example.org/rss.xml"
+    )
+
+    final class CallbackBox: @unchecked Sendable {
+      let lock = NSLock()
+      var wasMainThread: Bool?
+      var succeeded: Bool?
+    }
+    let failureBox = CallbackBox()
+    let failureDone = DispatchSemaphore(value: 0)
+    try store.saveFeeds([feed]) { result in
+      failureBox.lock.lock()
+      failureBox.wasMainThread = Thread.isMainThread
+      if case .success = result {
+        failureBox.succeeded = true
+      } else {
+        failureBox.succeeded = false
+      }
+      failureBox.lock.unlock()
+      failureDone.signal()
+    }
+    #expect(failureDone.wait(timeout: .now() + 5) == .success)
+    failureBox.lock.lock()
+    #expect(failureBox.wasMainThread == false)
+    #expect(failureBox.succeeded == false)
+    failureBox.lock.unlock()
+
+    var flushError: (any Error)?
+    do {
+      try store.flush()
+    } catch {
+      flushError = error
+    }
+    #expect(flushError != nil)
+    #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+    #expect(store.loadFeeds().isEmpty)
+
+    // Remove the blocking regular file and retry the save.
+    try FileManager.default.removeItem(at: parentPath)
+    let recoveryBox = CallbackBox()
+    let recoveryDone = DispatchSemaphore(value: 0)
+    try store.saveFeeds([feed]) { result in
+      recoveryBox.lock.lock()
+      recoveryBox.wasMainThread = Thread.isMainThread
+      if case .success = result {
+        recoveryBox.succeeded = true
+      } else {
+        recoveryBox.succeeded = false
+      }
+      recoveryBox.lock.unlock()
+      recoveryDone.signal()
+    }
+    #expect(recoveryDone.wait(timeout: .now() + 5) == .success)
+    recoveryBox.lock.lock()
+    #expect(recoveryBox.wasMainThread == false)
+    #expect(recoveryBox.succeeded == true)
+    recoveryBox.lock.unlock()
+
+    try store.flush()
+    let reloaded = store.loadFeeds()
+    #expect(reloaded.count == 1)
+    #expect(reloaded.first?.name == "Blocked Feed")
+  }
+
+  @Test("AppState retains recoverable RSS edits and protects URLs on failed delete until retry")
+  @MainActor
+  func testAppStateRSSFileFailureRecoveryAndDeleteSafety() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-appstate-recovery")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-rss-appstate-\(UUID().uuidString)", isDirectory: true)
+    let feedsDir = tempDir.appendingPathComponent("feeds", isDirectory: true)
+    try FileManager.default.createDirectory(at: feedsDir, withIntermediateDirectories: true)
+    defer {
+      try? FileManager.default.setAttributes(
+        [.posixPermissions: 0o755], ofItemAtPath: feedsDir.path)
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let fileURL = feedsDir.appendingPathComponent("rss-feeds-v1.json", isDirectory: false)
+    let credStore = InMemoryCredentialStore()
+    let localhostURL = try #require(URL(string: "http://localhost"))
+    let feedAID = UUID()
+    let feedBID = UUID()
+    let secretA = "https://tracker.example.org/rss.php?passkey=secretalpha111"
+    let secretAUpdated = "https://tracker.example.org/rss.php?passkey=secretalpha222"
+    let secretB = "https://tracker.example.org/other.php?passkey=secretbeta333"
+
+    let makeState: () -> AppState = {
+      AppState(
+        transport: MockRSSRPCTransport { _ in
+          (Self.makeSessionJSON(ptSafe: true), Self.makeHTTPResponse(url: localhostURL))
+        },
+        userDefaults: defaults,
+        autoStartPolling: false,
+        credentialStore: InMemoryCredentialStore(),
+        rssCredentialStore: credStore,
+        rssFileURL: fileURL,
+        pushSecretStore: InMemoryCredentialStore(),
+        transferHistoryStore: InMemoryTransferHistoryStore()
+      )
+    }
+
+    let initialState = makeState()
+    let initialRule = RSSFilterRule(
+      name: "Initial",
+      matchMode: .keywords,
+      includePattern: "1080p"
+    )
+    let feedA = RSSFeed(
+      id: feedAID,
+      name: "Feed A",
+      redactedURLPreview: "",
+      rules: [initialRule],
+      seenItemKeys: [],
+      hasCompletedInitialBaseline: false
+    )
+    let feedB = RSSFeed(
+      id: feedBID,
+      name: "Feed B",
+      redactedURLPreview: "",
+      hasCompletedInitialBaseline: false
+    )
+    #expect(initialState.saveRSSFeed(feedA, rawURL: secretA))
+    #expect(initialState.saveRSSFeed(feedB, rawURL: secretB))
+    try initialState.flushRSSFeeds()
+    await Self.waitUntil {
+      !initialState.hasPendingRSSSave
+    }
+
+    let initialDiskJSON = try String(contentsOf: fileURL, encoding: .utf8)
+    #expect(!initialDiskJSON.contains("secretalpha111"))
+    #expect(!initialDiskJSON.contains("secretbeta333"))
+    #expect(try credStore.loadPassword(for: feedAID) == secretA)
+    #expect(try credStore.loadPassword(for: feedBID) == secretB)
+
+    // Make the parent directory read-only so subsequent atomic writes fail.
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: feedsDir.path)
+
+    // Update feed A name, URL, rules, baseline, and seen keys.
+    var editedA = try #require(initialState.rssFeeds.first(where: { $0.id == feedAID }))
+    editedA.name = "Feed A Edited"
+    editedA.hasCompletedInitialBaseline = true
+    editedA.markSeenKeys(["item-1", "item-2"])
+    #expect(initialState.saveRSSFeed(editedA, rawURL: secretAUpdated))
+
+    let addedRule = RSSFilterRule(
+      name: "UHD",
+      matchMode: .keywords,
+      includePattern: "2160p"
+    )
+    #expect(initialState.saveRSSRule(addedRule, forFeedID: feedAID))
+
+    // Add feed C while persistence is failing; URL must stay staged in memory only.
+    let feedCID = UUID()
+    let secretC = "https://tracker.example.org/new.php?passkey=secretgamma444"
+    let feedC = RSSFeed(
+      id: feedCID,
+      name: "Feed C",
+      redactedURLPreview: "",
+      hasCompletedInitialBaseline: false
+    )
+    #expect(initialState.saveRSSFeed(feedC, rawURL: secretC))
+    #expect(initialState.loadRSSFeedURL(for: feedCID) == secretC)
+
+    // Delete feed B while persistence is failing; URL must remain in credential storage.
+    initialState.deleteRSSFeed(id: feedBID)
+
+    #expect(throws: (any Error).self) {
+      try initialState.flushRSSFeeds()
+    }
+    await Self.waitUntil {
+      initialState.lastRSSPersistErrorMessage != nil
+    }
+
+    #expect(initialState.hasPendingRSSSave)
+    let errorMessage = try #require(initialState.lastRSSPersistErrorMessage)
+    #expect(!errorMessage.contains("secretalpha222"))
+    #expect(!errorMessage.contains("secretbeta333"))
+    #expect(!errorMessage.contains("secretgamma444"))
+    #expect(initialState.actionNotice?.style == .error)
+    // Failed edit/add/delete must not split-brain or orphan URLs in Keychain.
+    #expect(try credStore.loadPassword(for: feedAID) == secretA)
+    #expect(try credStore.loadPassword(for: feedBID) == secretB)
+    #expect(try credStore.loadPassword(for: feedCID) == nil)
+
+    // Reopening before recovery still sees the previous persisted state with intact URLs.
+    let beforeRecovery = makeState()
+    #expect(beforeRecovery.rssFeeds.count == 2)
+    let diskFeedA = try #require(beforeRecovery.rssFeeds.first(where: { $0.id == feedAID }))
+    #expect(diskFeedA.name == "Feed A")
+    #expect(diskFeedA.rules.count == 1)
+    #expect(!diskFeedA.hasCompletedInitialBaseline)
+    #expect(diskFeedA.seenItemKeys.isEmpty)
+    #expect(beforeRecovery.rssFeeds.contains(where: { $0.id == feedBID }))
+    #expect(!beforeRecovery.rssFeeds.contains(where: { $0.id == feedCID }))
+
+    // Restore directory write permission and retry the pending save.
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: feedsDir.path)
+    #expect(initialState.retryRSSFeedSave())
+    try initialState.flushRSSFeeds()
+    await Self.waitUntil {
+      !initialState.hasPendingRSSSave
+    }
+
+    #expect(!initialState.hasPendingRSSSave)
+    #expect(initialState.lastRSSPersistErrorMessage == nil)
+    // Now that disk state is updated, Keychain matches metadata for all three feeds.
+    #expect(try credStore.loadPassword(for: feedBID) == nil)
+    #expect(try credStore.loadPassword(for: feedAID) == secretAUpdated)
+    #expect(try credStore.loadPassword(for: feedCID) == secretC)
+
+    // Reopen and verify the newest successful state persisted cleanly without raw URLs.
+    let afterRecovery = makeState()
+    #expect(afterRecovery.rssFeeds.count == 2)
+    let recoveredA = try #require(afterRecovery.rssFeeds.first(where: { $0.id == feedAID }))
+    #expect(recoveredA.name == "Feed A Edited")
+    #expect(recoveredA.rules.count == 2)
+    #expect(recoveredA.rules.contains(where: { $0.id == addedRule.id }))
+    #expect(recoveredA.hasCompletedInitialBaseline)
+    #expect(recoveredA.seenItemKeys == ["item-1", "item-2"])
+    #expect(afterRecovery.rssFeeds.contains(where: { $0.id == feedCID }))
+
+    let recoveredJSON = try String(contentsOf: fileURL, encoding: .utf8)
+    #expect(!recoveredJSON.contains("secretalpha222"))
+    #expect(!recoveredJSON.contains("secretalpha111"))
+    #expect(!recoveredJSON.contains("secretbeta333"))
+    #expect(!recoveredJSON.contains("secretgamma444"))
+  }
+
+  @Test("RSSFeedStore records synchronous encoding errors and preserves concurrent write order")
+  @MainActor
+  func testRSSFeedStoreEncodingErrorAndConcurrentOrder() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-encode-concurrent")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-rss-concurrent-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let fileURL = tempDir.appendingPathComponent("feeds.json", isDirectory: false)
+    let store = RSSFeedStore(
+      userDefaults: defaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: InMemoryCredentialStore(),
+      fileURL: fileURL
+    )
+
+    let validFeed = RSSFeed(
+      name: "Valid",
+      redactedURLPreview: "https://tracker.example.org/rss.xml"
+    )
+    try store.saveFeeds([validFeed])
+    try store.flush()
+
+    // Non-finite Date makes JSONEncoder fail synchronously; flush() must throw it too.
+    var invalidFeed = validFeed
+    invalidFeed.lastFetchedAt = Date(timeIntervalSinceReferenceDate: .nan)
+    #expect(throws: (any Error).self) {
+      try store.saveFeeds([invalidFeed])
+    }
+    #expect(throws: (any Error).self) {
+      try store.flush()
+    }
+
+    // Concurrent writes from multiple tasks should succeed without losing the newest state.
+    final class CounterBox: @unchecked Sendable {
+      let lock = NSLock()
+      var completed = 0
+      func increment() {
+        lock.lock()
+        completed += 1
+        lock.unlock()
+      }
+      func value() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return completed
+      }
+    }
+    let counter = CounterBox()
+    let lastIndex = 25
+    for idx in 0...lastIndex {
+      let feed = RSSFeed(
+        name: "Concurrent-\(idx)",
+        redactedURLPreview: "https://tracker.example.org/rss.xml"
+      )
+      try store.saveFeeds([feed]) { _ in
+        counter.increment()
+      }
+    }
+    await Self.waitUntil {
+      counter.value() == lastIndex + 1
+    }
+    #expect(counter.value() == lastIndex + 1)
+    try store.flush()
+    let loaded = store.loadFeeds()
+    #expect(loaded.count == 1)
+    #expect(loaded.first?.name == "Concurrent-\(lastIndex)")
+
+    // AppState synchronous encoding failure rolls back without leaving stale pending state
+    // or poisoning flush().
+    let credStore = InMemoryCredentialStore()
+    let appState = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      rssCredentialStore: credStore,
+      rssFileURL: fileURL
+    )
+    #expect(!appState.saveRSSFeed(invalidFeed, rawURL: "https://tracker.example.org/bad.xml"))
+    #expect(!appState.hasPendingRSSSave)
+    #expect(appState.lastRSSPersistErrorMessage == nil)
+    #expect(try credStore.loadPassword(for: invalidFeed.id) == nil)
+    try appState.flushRSSFeeds()
+
+    // In UserDefaults mode, synchronous Keychain save failure rolls back persisted metadata.
+    let (udDefaults, udSuite) = try TestUserDefaults.makeIsolated(scope: "rss-ud-keychain-fail")
+    defer { TestUserDefaults.cleanup(defaults: udDefaults, suiteName: udSuite) }
+    let failingSaveCreds = InMemoryCredentialStore(
+      forcedSaveError: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    )
+    let udState = AppState(
+      userDefaults: udDefaults,
+      autoStartPolling: false,
+      rssCredentialStore: failingSaveCreds
+    )
+    let newFeed = RSSFeed(
+      name: "Unpersisted",
+      redactedURLPreview: ""
+    )
+    #expect(!udState.saveRSSFeed(newFeed, rawURL: "https://tracker.example.org/rss.xml"))
+    #expect(udState.rssFeeds.isEmpty)
+    #expect(udState.actionNotice?.style == .error)
+    let reopened = AppState(
+      userDefaults: udDefaults,
+      autoStartPolling: false,
+      rssCredentialStore: InMemoryCredentialStore()
+    )
+    #expect(reopened.rssFeeds.isEmpty)
+  }
+
+  @MainActor
+  private static func waitUntil(
+    timeoutSeconds: TimeInterval = 5,
+    condition: @MainActor () -> Bool
+  ) async {
+    let deadline = Date().addingTimeInterval(timeoutSeconds)
+    while !condition() && Date() < deadline {
+      await Task.yield()
+      try? await Task.sleep(nanoseconds: 10_000_000)
+    }
+  }
 }

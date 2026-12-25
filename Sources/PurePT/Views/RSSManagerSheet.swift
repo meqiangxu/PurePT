@@ -40,6 +40,7 @@ struct RSSManagerSheet: View {
 
   @State private var settingsName: String = ""
   @State private var settingsReplacementURL: String = ""
+  @State private var pendingSettingsURLClear: (feedID: UUID, url: String)?
   @State private var settingsPollInterval: Int = RSSFeed.defaultPollIntervalMinutes
   @State private var settingsIsEnabled: Bool = true
   @State private var loadedSettingsFeedID: UUID?
@@ -55,6 +56,25 @@ struct RSSManagerSheet: View {
   var body: some View {
     VStack(spacing: 0) {
       headerBar
+      if appState.hasPendingRSSSave, let errorMessage = appState.lastRSSPersistErrorMessage {
+        Divider()
+        HStack(spacing: 8) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.red)
+          Text(L10n.format("Could not save RSS feeds: %@", errorMessage))
+            .font(.caption)
+            .foregroundStyle(.primary)
+            .lineLimit(2)
+          Spacer()
+          Button("Retry") {
+            appState.retryRSSFeedSave()
+          }
+          .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.red.opacity(0.08))
+      }
       Divider()
       HStack(spacing: 0) {
         feedSidebar
@@ -72,6 +92,17 @@ struct RSSManagerSheet: View {
     .onChange(of: selectedFeed?.id) { _, _ in
       syncSettingsDraftIfNeeded()
     }
+    .onChange(of: appState.hasPendingRSSSave) { _, hasPending in
+      if !hasPending,
+        appState.lastRSSPersistErrorMessage == nil,
+        let pending = pendingSettingsURLClear
+      {
+        pendingSettingsURLClear = nil
+        if selectedFeed?.id == pending.feedID && settingsReplacementURL == pending.url {
+          settingsReplacementURL = ""
+        }
+      }
+    }
     .onDisappear {
       appState.clearRSSPreviewCache()
     }
@@ -80,22 +111,34 @@ struct RSSManagerSheet: View {
         if appState.saveRSSFeed(newFeed, rawURL: rawURL) {
           selectedFeedID = newFeed.id
           syncSettingsDraftIfNeeded()
-          return true
+          return nil
         }
-        return false
+        return appState.actionNotice?.message
+          ?? appState.lastRSSPersistErrorMessage
+          ?? L10n.format("Could not save RSS feeds: %@", "")
       }
     }
     .sheet(isPresented: $isNewRuleSheetPresented) {
       if let feed = selectedFeed {
         RSSRuleEditorSheet(rule: nil) { rule in
-          appState.saveRSSRule(rule, forFeedID: feed.id)
+          if appState.saveRSSRule(rule, forFeedID: feed.id) {
+            return nil
+          }
+          return appState.actionNotice?.message
+            ?? appState.lastRSSPersistErrorMessage
+            ?? L10n.format("Could not save RSS feeds: %@", "")
         }
       }
     }
     .sheet(item: $editingRule) { rule in
       if let feed = selectedFeed {
         RSSRuleEditorSheet(rule: rule) { updated in
-          appState.saveRSSRule(updated, forFeedID: feed.id)
+          if appState.saveRSSRule(updated, forFeedID: feed.id) {
+            return nil
+          }
+          return appState.actionNotice?.message
+            ?? appState.lastRSSPersistErrorMessage
+            ?? L10n.format("Could not save RSS feeds: %@", "")
         }
       }
     }
@@ -568,17 +611,29 @@ struct RSSManagerSheet: View {
 
       Section {
         HStack {
+          if appState.hasPendingRSSSave && appState.lastRSSPersistErrorMessage == nil {
+            ProgressView()
+              .controlSize(.small)
+          }
           Spacer()
           Button("Save Feed Settings") {
             var updated = feed
             updated.name = settingsName
             updated.pollIntervalMinutes = settingsPollInterval
             updated.isEnabled = settingsIsEnabled
+            let submittedURL = settingsReplacementURL
             if appState.saveRSSFeed(
               updated,
-              rawURL: settingsReplacementURL.isEmpty ? nil : settingsReplacementURL
+              rawURL: submittedURL.isEmpty ? nil : submittedURL
             ) {
-              settingsReplacementURL = ""
+              if appState.hasPendingRSSSave {
+                if !submittedURL.isEmpty {
+                  pendingSettingsURLClear = (feedID: feed.id, url: submittedURL)
+                }
+              } else {
+                settingsReplacementURL = ""
+                pendingSettingsURLClear = nil
+              }
             }
           }
           .buttonStyle(.borderedProminent)
@@ -611,7 +666,7 @@ private struct RSSFeedEditorSheet: View {
   @State private var isEnabled: Bool = true
   @State private var validationMessage: String?
 
-  let onSave: (RSSFeed, String) -> Bool
+  let onSave: (RSSFeed, String) -> String?
 
   var body: some View {
     VStack(spacing: 0) {
@@ -657,7 +712,9 @@ private struct RSSFeedEditorSheet: View {
               pollIntervalMinutes: pollIntervalMinutes,
               isEnabled: isEnabled
             )
-            if onSave(feed, rawURL) {
+            if let errorMessage = onSave(feed, rawURL) {
+              validationMessage = errorMessage
+            } else {
               dismiss()
             }
           case .failure(let error):
@@ -690,9 +747,9 @@ private struct RSSRuleEditorSheet: View {
   @State private var addPaused: Bool
   @State private var validationMessage: String?
 
-  let onSave: (RSSFilterRule) -> Bool
+  let onSave: (RSSFilterRule) -> String?
 
-  init(rule: RSSFilterRule?, onSave: @escaping (RSSFilterRule) -> Bool) {
+  init(rule: RSSFilterRule?, onSave: @escaping (RSSFilterRule) -> String?) {
     self.existingID = rule?.id
     _name = State(initialValue: rule?.name ?? "")
     _isEnabled = State(initialValue: rule?.isEnabled ?? true)
@@ -790,7 +847,9 @@ private struct RSSRuleEditorSheet: View {
             validationMessage = error.errorDescription
             return
           }
-          if onSave(rule) {
+          if let errorMessage = onSave(rule) {
+            validationMessage = errorMessage
+          } else {
             dismiss()
           }
         }
