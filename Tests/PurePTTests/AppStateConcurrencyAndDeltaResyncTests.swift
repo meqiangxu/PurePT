@@ -1662,6 +1662,267 @@ struct AppStateConcurrencyAndDeltaResyncTests {
 
     #expect(deliverer.delivered.contains { $0.category == .downloadCompleted })
   }
+
+  @Test("All three full refresh paths commit equivalent state for changed and unchanged rows")
+  func allThreeFullRefreshPathsCommitEquivalentStateAndCounters() async throws {
+    enum FullPath: CaseIterable {
+      case normalFull
+      case fullRetryAfterRotation
+      case deltaFallbackToFull
+    }
+
+    struct NormalizedCommitSnapshot: Equatable {
+      let torrentIDs: [TorrentID]
+      let betaPercentDone: Double?
+      let sessionStats: SessionStats?
+      let isPTSafe: Bool?
+      let deltaTicksSinceFullSync: Int
+      let pollTickDelta: Int
+      let derivedRecomputeDelta: Int
+      let updatedAtChanged: Bool
+      let pendingForceFullSync: Bool
+      let pendingForceSessionFetch: Bool
+    }
+
+    let alpha = makeTorrentJSON(id: 1, name: "Alpha", hashString: "hash-alpha")
+    let betaInitial = makeTorrentJSON(id: 2, name: "Beta", hashString: "hash-beta")
+    let betaUpdated = makeTorrentJSON(
+      id: 2,
+      name: "Beta",
+      hashString: "hash-beta",
+      percentDone: 0.75,
+      leftUntilDone: 250,
+      downloadedEver: 750
+    )
+
+    for shouldChangeRows in [false, true] {
+      let initialJSON = "[\(alpha),\(betaInitial)]"
+      let targetJSON = shouldChangeRows ? "[\(alpha),\(betaUpdated)]" : initialJSON
+      let expectedPercentDone = shouldChangeRows ? 0.75 : 1.0
+      var snapshotsByPath: [FullPath: NormalizedCommitSnapshot] = [:]
+
+      for path in FullPath.allCases {
+        let clock = ControlledClock()
+        let transport = ConcurrencyMockTransport(
+          datasetsByHost: [
+            "127.0.0.1": ConcurrencyMockTransport.ServerDataset(
+              sessionID: "sess-1",
+              torrentsJSON: initialJSON,
+              torrentCount: 2,
+              dhtEnabled: false
+            )
+          ]
+        )
+        let (defaults, suiteName) = try makeConcurrencyDefaults()
+        defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+        let state = AppState(
+          profiles: [.defaultLocal],
+          transport: transport,
+          userDefaults: defaults,
+          autoStartPolling: false,
+          nowProvider: { clock.now() }
+        )
+
+        // Warm up with an initial full sync.
+        await state.refresh(forceSessionFetch: true, forceFullSync: true)
+        #expect(state.torrents.count == 2)
+        #expect(state.isPTSafe == true)
+        #expect(state.deltaTicksSinceFullSyncForTesting == 0)
+
+        // Advance one delta tick so deltaTicksSinceFullSync is non-zero before the full path.
+        transport.updateDataset(for: "127.0.0.1") {
+          $0.useCustomDelta = true
+          $0.deltaTorrentsJSON = "[]"
+          $0.deltaRemovedIDs = []
+        }
+        await state.refresh(forceSessionFetch: false)
+        #expect(state.deltaTicksSinceFullSyncForTesting == 1)
+
+        transport.updateDataset(for: "127.0.0.1") {
+          $0.torrentsJSON = targetJSON
+          $0.torrentCount = 2
+          $0.dhtEnabled = false
+        }
+        transport.resetCalls()
+
+        let previousUpdatedAt = state.lastUpdatedAt
+        let previousPollTickCount = state.pollTickCountForTesting
+        let previousDerivedRecomputeCount = state.derivedSummaryRecomputeCountForTesting
+        clock.advance(by: 5)
+
+        switch path {
+        case .normalFull:
+          await state.refresh(forceSessionFetch: true, forceFullSync: true)
+          let torrentGets = transport.recordedCalls.filter { $0.method == "torrent-get" }
+          #expect(torrentGets.count == 1)
+          #expect(torrentGets.allSatisfy { $0.idsString == nil && $0.ids == nil })
+
+        case .fullRetryAfterRotation:
+          let sessionGate = AsyncGate()
+          transport.setGate(sessionGate, forKey: "127.0.0.1:session-get")
+          let task = Task {
+            await state.refresh(forceSessionFetch: true, forceFullSync: true)
+          }
+          await sessionGate.waitForArrival(targetCount: 1)
+          transport.setGate(nil, forKey: "127.0.0.1:session-get")
+          transport.triggerSessionRotation(for: "127.0.0.1", nextSessionID: "sess-2")
+          await sessionGate.releaseAll()
+          await task.value
+          let fullTorrentGets = transport.recordedCalls.filter {
+            $0.method == "torrent-get" && $0.idsString == nil && $0.ids == nil
+          }
+          #expect(fullTorrentGets.count >= 2)
+
+        case .deltaFallbackToFull:
+          // Keep torrentCount == 2 throughout to avoid any race with concurrent session-stats.
+          // Removing id=2 in delta yields count 1 != 2, triggering fetchFullResyncBundle.
+          transport.updateDataset(for: "127.0.0.1") {
+            $0.useCustomDelta = true
+            $0.deltaTorrentsJSON = "[]"
+            $0.deltaRemovedIDs = [2]
+            $0.torrentCount = 2
+          }
+          await state.refresh(forceSessionFetch: false, forceFullSync: false)
+          let torrentGets = transport.recordedCalls.filter { $0.method == "torrent-get" }
+          #expect(torrentGets.contains { $0.idsString == "recently-active" })
+          #expect(torrentGets.contains { $0.idsString == nil && $0.ids == nil })
+        }
+
+        let snapshot = NormalizedCommitSnapshot(
+          torrentIDs: state.torrents.map(\.id),
+          betaPercentDone: state.torrents.first(where: { $0.id == TorrentID("hash-beta") })?
+            .percentDone,
+          sessionStats: state.sessionStats,
+          isPTSafe: state.isPTSafe,
+          deltaTicksSinceFullSync: state.deltaTicksSinceFullSyncForTesting,
+          pollTickDelta: state.pollTickCountForTesting - previousPollTickCount,
+          derivedRecomputeDelta: state.derivedSummaryRecomputeCountForTesting
+            - previousDerivedRecomputeCount,
+          updatedAtChanged: state.lastUpdatedAt != previousUpdatedAt,
+          pendingForceFullSync: state.pendingForceFullSyncForTesting,
+          pendingForceSessionFetch: state.pendingForceSessionFetchForTesting
+        )
+        snapshotsByPath[path] = snapshot
+
+        #expect(snapshot.torrentIDs.count == 2)
+        #expect(snapshot.betaPercentDone == expectedPercentDone)
+        #expect(snapshot.isPTSafe == true)
+        #expect(snapshot.deltaTicksSinceFullSync == 0)
+        #expect(snapshot.pollTickDelta == 1)
+        #expect(snapshot.pendingForceFullSync == false)
+        #expect(snapshot.pendingForceSessionFetch == false)
+        if shouldChangeRows {
+          #expect(snapshot.updatedAtChanged == true)
+          #expect(snapshot.derivedRecomputeDelta > 0)
+        } else {
+          #expect(snapshot.updatedAtChanged == false)
+          #expect(snapshot.derivedRecomputeDelta == 0)
+        }
+
+        // Next poll must use delta and increment deltaTicksSinceFullSync to 1.
+        transport.updateDataset(for: "127.0.0.1") {
+          $0.useCustomDelta = true
+          $0.deltaTorrentsJSON = "[]"
+          $0.deltaRemovedIDs = []
+          $0.torrentCount = 2
+        }
+        transport.resetCalls()
+        await state.refresh(forceSessionFetch: false)
+        let followUpGets = transport.recordedCalls.filter { $0.method == "torrent-get" }
+        #expect(followUpGets.count == 1)
+        #expect(followUpGets.first?.idsString == "recently-active")
+        #expect(state.deltaTicksSinceFullSyncForTesting == 1)
+      }
+
+      #expect(snapshotsByPath[.normalFull] == snapshotsByPath[.fullRetryAfterRotation])
+      #expect(snapshotsByPath[.normalFull] == snapshotsByPath[.deltaFallbackToFull])
+    }
+  }
+
+  @Test("Superseded full resync cannot publish stale torrents over a newer refresh")
+  func supersededFullResyncCannotPublish() async throws {
+    let clock = ControlledClock()
+    let staleTorrent = makeTorrentJSON(id: 1, name: "Stale", hashString: "hash-stale")
+    let freshTorrent = makeTorrentJSON(id: 1, name: "Fresh", hashString: "hash-fresh")
+    let transport = ConcurrencyMockTransport(
+      datasetsByHost: [
+        "127.0.0.1": ConcurrencyMockTransport.ServerDataset(
+          sessionID: "sess-1",
+          torrentsJSON: "[\(staleTorrent)]",
+          torrentCount: 1,
+          dhtEnabled: false
+        )
+      ]
+    )
+    let (defaults, suiteName) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let state = AppState(
+      profiles: [.defaultLocal],
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now() }
+    )
+
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(state.torrents.map(\.name) == ["Stale"])
+
+    // Force delta fallback to full resync (delta removes id=1 while torrentCount stays 1).
+    transport.updateDataset(for: "127.0.0.1") {
+      $0.useCustomDelta = true
+      $0.deltaTorrentsJSON = "[]"
+      $0.deltaRemovedIDs = [1]
+      $0.torrentCount = 1
+    }
+    transport.resetCalls()
+
+    let staleSessionGate = AsyncGate()
+    transport.setGate(staleSessionGate, forKey: "127.0.0.1:session-get")
+    let staleTask = Task {
+      await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    }
+    await staleSessionGate.waitForArrival(targetCount: 1)
+
+    // Ensure the resync's full torrent-get has already been served with Stale before mutating.
+    for _ in 0..<200 {
+      let sawFullGet = transport.recordedCalls.contains {
+        $0.method == "torrent-get" && $0.idsString == nil && $0.ids == nil
+      }
+      if sawFullGet { break }
+      try? await Task.sleep(nanoseconds: 1_000_000)
+    }
+    #expect(transport.recordedCalls.contains { $0.idsString == "recently-active" })
+    #expect(
+      transport.recordedCalls.contains {
+        $0.method == "torrent-get" && $0.idsString == nil && $0.ids == nil
+      }
+    )
+
+    // Supersede with a newer full refresh returning Fresh.
+    transport.setGate(nil, forKey: "127.0.0.1:session-get")
+    transport.updateDataset(for: "127.0.0.1") {
+      $0.torrentsJSON = "[\(freshTorrent)]"
+      $0.useCustomDelta = false
+      $0.deltaRemovedIDs = []
+      $0.torrentCount = 1
+    }
+    clock.advance(by: 5)
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    let winningStats = state.sessionStats
+    let winningUpdatedAt = state.lastUpdatedAt
+    let winningPollTickCount = state.pollTickCountForTesting
+    #expect(state.torrents.map(\.name) == ["Fresh"])
+    #expect(state.deltaTicksSinceFullSyncForTesting == 0)
+
+    // Release the superseded resync; the final commit guard must reject it.
+    await staleSessionGate.releaseAll()
+    await staleTask.value
+    #expect(state.torrents.map(\.name) == ["Fresh"])
+    #expect(state.sessionStats == winningStats)
+    #expect(state.lastUpdatedAt == winningUpdatedAt)
+    #expect(state.pollTickCountForTesting == winningPollTickCount)
+    #expect(state.deltaTicksSinceFullSyncForTesting == 0)
+  }
 }
 
 private final class LockedURLBox: @unchecked Sendable {
