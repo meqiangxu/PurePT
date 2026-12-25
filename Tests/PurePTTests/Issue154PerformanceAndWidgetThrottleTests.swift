@@ -176,6 +176,92 @@ private final class Issue154MockRPCTransport: RPCTransport, @unchecked Sendable 
   }
 }
 
+private final class Issue214MatrixMockRPCTransport: RPCTransport, @unchecked Sendable {
+  private let lock = NSLock()
+  private var torrents: [[String: Any]] = []
+  private var removed: [Int] = []
+
+  func setPayload(torrents: [[String: Any]], removed: [Int]) {
+    lock.lock()
+    self.torrents = torrents
+    self.removed = removed
+    lock.unlock()
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    let body = request.httpBody ?? Data()
+    let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+    let method = json["method"] as? String ?? ""
+
+    let (currentTorrents, currentRemoved) = lock.withLock { (torrents, removed) }
+    let responseDict: [String: Any]
+    switch method {
+    case "session-get":
+      responseDict = [
+        "result": "success",
+        "arguments": [
+          "dht-enabled": false,
+          "pex-enabled": false,
+          "lpd-enabled": false,
+          "alt-speed-enabled": false,
+          "alt-speed-down": 500,
+          "alt-speed-up": 200,
+          "download-dir": "/downloads",
+          "peer-port": 51413,
+          "rpc-version": 17,
+        ],
+      ]
+    case "session-stats":
+      responseDict = [
+        "result": "success",
+        "arguments": [
+          "activeTorrentCount": currentTorrents.count,
+          "pausedTorrentCount": 0,
+          "torrentCount": currentTorrents.count,
+          "downloadSpeed": 0,
+          "uploadSpeed": 0,
+          "cumulative-stats": [
+            "uploadedBytes": 1_000_000,
+            "downloadedBytes": 500_000,
+            "filesAdded": 1,
+            "sessionCount": 1,
+            "secondsActive": 600,
+          ],
+          "current-stats": [
+            "uploadedBytes": 100_000,
+            "downloadedBytes": 0,
+            "filesAdded": 0,
+            "sessionCount": 1,
+            "secondsActive": 60,
+          ],
+        ],
+      ]
+    case "torrent-get":
+      responseDict = [
+        "result": "success",
+        "arguments": [
+          "torrents": currentTorrents,
+          "removed": currentRemoved,
+        ],
+      ]
+    case "port-test":
+      responseDict = ["result": "success", "arguments": ["port-is-open": true]]
+    default:
+      responseDict = ["result": "success", "arguments": [:]]
+    }
+
+    let data = try JSONSerialization.data(withJSONObject: responseDict)
+    let url = request.url ?? URL(string: "http://127.0.0.1:9091/transmission/rpc")
+    let response = HTTPURLResponse(
+      url: url ?? URL(fileURLWithPath: "/"),
+      statusCode: 200,
+      httpVersion: "HTTP/1.1",
+      headerFields: ["X-Transmission-Session-Id": "session-214"]
+    )
+    return (data, response ?? URLResponse())
+  }
+}
+
 @Suite("Issue #154 Performance, Widget Throttle & Caching Tests")
 struct Issue154PerformanceAndWidgetThrottleTests {
   @Test(
@@ -264,15 +350,33 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     #expect(state.hasAnyTorrents)
     #expect(state.hasFilteredTorrents)
     #expect(!state.hasSelectedTorrents)
+    #expect(state.derivedSummaryRecomputeCountForTesting == 1)
+    #expect(state.filterCounts.active == 1)
+    #expect(state.torrents.first?.rateUpload == 100_000)
     let revisionAfterInitial = state.fleetSearchRevision
 
-    // Speed-only delta update: fleetSearchRevision must stay unchanged.
-    transport.setState(uploadSpeed: 900_000, secondsSeeding: 1_002)
+    // Positive-to-positive upload-rate changes (secondsSeeding fixed at 1,000):
+    // must keep cached derived summary (no extra rebuilds) and keep fleetSearchRevision unchanged.
+    for uploadSpeed: Int64 in [900_000, 900_000, 950_000] {
+      transport.setState(uploadSpeed: uploadSpeed, secondsSeeding: 1_000)
+      await state.refresh(forceSessionFetch: false, forceFullSync: false)
+      #expect(state.fleetSearchRevision == revisionAfterInitial)
+      #expect(state.derivedSummaryRecomputeCountForTesting == 1)
+      #expect(state.filterCounts.active == 1)
+      #expect(state.filterCounts.seeding == 1)
+      #expect(state.torrents.first?.rateUpload == uploadSpeed)
+    }
+
+    // Transition from positive upload rate to zero changes isActive -> rebuilds summary once.
+    transport.setState(uploadSpeed: 0, secondsSeeding: 1_000)
     await state.refresh(forceSessionFetch: false, forceFullSync: false)
     #expect(state.fleetSearchRevision == revisionAfterInitial)
+    #expect(state.derivedSummaryRecomputeCountForTesting == 2)
+    #expect(state.filterCounts.active == 0)
     #expect(state.filterCounts.seeding == 1)
+    #expect(state.torrents.first?.rateUpload == 0)
 
-    // Error state change: fleetSearchRevision must increment.
+    // Error state change: fleetSearchRevision must increment and summary must rebuild.
     transport.setState(
       uploadSpeed: 0,
       secondsSeeding: 1_004,
@@ -281,7 +385,274 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     )
     await state.refresh(forceSessionFetch: false, forceFullSync: false)
     #expect(state.fleetSearchRevision == revisionAfterInitial &+ 1)
+    #expect(state.derivedSummaryRecomputeCountForTesting == 3)
     #expect(state.filterCounts.errors == 1)
+  }
+
+  @Test(
+    "Preserved derived summary still updates displayed rates, H&R evaluations, and selection"
+  )
+  @MainActor
+  func deltaSummaryPreservesRatesHRAndSelection() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue214-hr-selection")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let transport = Issue154MockRPCTransport()
+    transport.setState(uploadSpeed: 100_000, secondsSeeding: 1_000)
+
+    let state = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    state.hitAndRunPolicy = HitAndRunPolicy(
+      isEnabled: true,
+      defaultRule: HitAndRunRule(
+        isEnabled: true,
+        minimumSeedHours: 1,
+        targetRatio: 10.0,
+        conditionMode: .either
+      )
+    )
+
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    let initialTorrent = try #require(state.torrents.first)
+    state.selectedTorrentIDs = [initialTorrent.id]
+    #expect(state.hasSelectedTorrents)
+    #expect(!state.allSelectedTorrentsPaused)
+    let recomputesAfterInitial = state.derivedSummaryRecomputeCountForTesting
+    #expect(recomputesAfterInitial == 2)
+    #expect(state.hitAndRunEvaluation(for: initialTorrent).secondsSeeding == 1_000)
+    #expect(state.filterCounts.hitAndRun == 1)
+
+    // Advance rate and secondsSeeding past H&R threshold (3,600s) while keeping summary unchanged.
+    transport.setState(uploadSpeed: 750_000, secondsSeeding: 4_000)
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    let updatedTorrent = try #require(state.torrents.first)
+    #expect(state.derivedSummaryRecomputeCountForTesting == recomputesAfterInitial)
+    #expect(updatedTorrent.rateUpload == 750_000)
+    #expect(state.filteredTorrents.first?.rateUpload == 750_000)
+    #expect(state.hitAndRunEvaluation(for: updatedTorrent).secondsSeeding == 4_000)
+    #expect(state.filterCounts.hitAndRun == 0)
+    #expect(state.hasSelectedTorrents)
+    #expect(!state.allSelectedTorrentsPaused)
+  }
+
+  @Test(
+    "Summary cache invalidates for status, tracker error, host/label casing, membership, duplicates"
+  )
+  @MainActor
+  func deltaSummaryInvalidationMatchesFreshRebuild() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue214-matrix")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    func makeTorrentJSON(
+      id: Int = 1,
+      hash: String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      name: String = "Linux.ISO",
+      status: Int = 6,
+      rateDownload: Int64 = 0,
+      rateUpload: Int64 = 100_000,
+      error: Int = 0,
+      errorString: String = "",
+      trackerHost: String? = "tracker.example.org",
+      announceSucceeded: Bool = true,
+      labels: [String] = ["linux"]
+    ) -> [String: Any] {
+      var obj: [String: Any] = [
+        "id": id,
+        "hashString": hash,
+        "name": name,
+        "status": status,
+        "percentDone": 1.0,
+        "totalSize": 1_000_000,
+        "leftUntilDone": 0,
+        "rateDownload": rateDownload,
+        "rateUpload": rateUpload,
+        "uploadRatio": 2.0,
+        "uploadedEver": 2_000_000,
+        "downloadedEver": 1_000_000,
+        "secondsSeeding": 1_000,
+        "eta": -1,
+        "error": error,
+        "errorString": errorString,
+        "downloadDir": "/downloads",
+        "addedDate": 1_700_000_000,
+        "labels": labels,
+        "isPrivate": true,
+      ]
+      if let trackerHost {
+        let announce = "https://\(trackerHost)/announce"
+        obj["trackers"] = [["announce": announce, "id": 0, "tier": 0]]
+        obj["trackerStats"] = [
+          [
+            "announce": announce,
+            "host": trackerHost,
+            "id": 0,
+            "tier": 0,
+            "hasAnnounced": true,
+            "lastAnnounceSucceeded": announceSucceeded,
+            "lastAnnounceResult": announceSucceeded ? "Success" : "Tracker failed",
+          ]
+        ]
+      } else {
+        obj["trackers"] = []
+        obj["trackerStats"] = []
+      }
+      return obj
+    }
+
+    let transport = Issue214MatrixMockRPCTransport()
+    transport.setPayload(torrents: [makeTorrentJSON()], removed: [])
+
+    let state = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+
+    func assertMatchesFreshRebuild(
+      _ label: String,
+      torrents: [[String: Any]],
+      removed: [Int] = []
+    ) async throws {
+      transport.setPayload(torrents: torrents, removed: removed)
+      await state.refresh(forceSessionFetch: false, forceFullSync: false)
+
+      let (freshDefaults, freshSuite) = try TestUserDefaults.makeIsolated(
+        scope: "issue214-fresh-\(label)"
+      )
+      defer { TestUserDefaults.cleanup(defaults: freshDefaults, suiteName: freshSuite) }
+
+      let freshTransport = Issue214MatrixMockRPCTransport()
+      freshTransport.setPayload(torrents: torrents, removed: [])
+      let freshState = AppState(
+        transport: freshTransport,
+        userDefaults: freshDefaults,
+        autoStartPolling: false
+      )
+      await freshState.refresh(forceSessionFetch: true, forceFullSync: true)
+
+      #expect(state.filterCounts == freshState.filterCounts, Comment(rawValue: label))
+      #expect(state.trackerGroups == freshState.trackerGroups, Comment(rawValue: label))
+      #expect(state.labelGroups == freshState.labelGroups, Comment(rawValue: label))
+      #expect(state.knownLabels == freshState.knownLabels, Comment(rawValue: label))
+    }
+
+    // Status changes: seed -> download, seed -> stopped, seed -> seedWait.
+    try await assertMatchesFreshRebuild(
+      "status-download",
+      torrents: [makeTorrentJSON(status: 4, rateDownload: 50_000, rateUpload: 0)]
+    )
+    try await assertMatchesFreshRebuild(
+      "status-stopped",
+      torrents: [makeTorrentJSON(status: 0, rateUpload: 0)]
+    )
+    try await assertMatchesFreshRebuild(
+      "status-seed-wait",
+      torrents: [makeTorrentJSON(status: 5, rateUpload: 0)]
+    )
+
+    // Tracker announce error via trackerStats with error == 0.
+    try await assertMatchesFreshRebuild(
+      "tracker-announce-error",
+      torrents: [makeTorrentJSON(status: 6, announceSucceeded: false)]
+    )
+    try await assertMatchesFreshRebuild(
+      "tracker-announce-recovered",
+      torrents: [makeTorrentJSON(status: 6, announceSucceeded: true)]
+    )
+
+    // Host change including casing.
+    try await assertMatchesFreshRebuild(
+      "host-casing",
+      torrents: [makeTorrentJSON(trackerHost: "Tracker.Example.Org")]
+    )
+    try await assertMatchesFreshRebuild(
+      "host-other",
+      torrents: [makeTorrentJSON(trackerHost: "other.example.org")]
+    )
+    try await assertMatchesFreshRebuild(
+      "host-nil",
+      torrents: [makeTorrentJSON(trackerHost: nil)]
+    )
+    try await assertMatchesFreshRebuild(
+      "host-restored",
+      torrents: [makeTorrentJSON(trackerHost: "tracker.example.org")]
+    )
+
+    // Label changes including casing and duplicate-case ordering.
+    try await assertMatchesFreshRebuild(
+      "label-casing",
+      torrents: [makeTorrentJSON(labels: ["Linux"])]
+    )
+    try await assertMatchesFreshRebuild(
+      "label-dup-lower-first",
+      torrents: [makeTorrentJSON(labels: ["linux", "Linux"])]
+    )
+    try await assertMatchesFreshRebuild(
+      "label-dup-upper-first",
+      torrents: [makeTorrentJSON(labels: ["Linux", "linux"])]
+    )
+    try await assertMatchesFreshRebuild(
+      "label-removed",
+      torrents: [makeTorrentJSON(labels: [])]
+    )
+
+    // Membership changes: add and remove.
+    let second = makeTorrentJSON(
+      id: 2,
+      hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      name: "BSD.ISO",
+      status: 4,
+      rateDownload: 120_000,
+      rateUpload: 0,
+      trackerHost: "bsd.example.org",
+      labels: ["bsd"]
+    )
+    try await assertMatchesFreshRebuild(
+      "membership-add",
+      torrents: [makeTorrentJSON(labels: ["linux"]), second]
+    )
+    try await assertMatchesFreshRebuild(
+      "membership-remove",
+      torrents: [makeTorrentJSON(labels: ["linux"])],
+      removed: [2]
+    )
+
+    // Duplicate IDs (same hashString across distinct numeric Transmission IDs).
+    let duplicateSeed = makeTorrentJSON(
+      id: 3,
+      hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      name: "Linux.ISO.Dup",
+      status: 6,
+      rateUpload: 50_000,
+      trackerHost: "dup.example.org",
+      labels: ["dup"]
+    )
+    try await assertMatchesFreshRebuild(
+      "duplicate-id-add",
+      torrents: [makeTorrentJSON(labels: ["linux"]), duplicateSeed]
+    )
+    let duplicateSeedStopped = makeTorrentJSON(
+      id: 3,
+      hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      name: "Linux.ISO.Dup",
+      status: 0,
+      rateUpload: 0,
+      trackerHost: "dup.example.org",
+      labels: ["dup"]
+    )
+    try await assertMatchesFreshRebuild(
+      "duplicate-id-status-change",
+      torrents: [makeTorrentJSON(labels: ["linux"]), duplicateSeedStopped]
+    )
+    try await assertMatchesFreshRebuild(
+      "duplicate-id-collapse",
+      torrents: [makeTorrentJSON(labels: ["linux"])],
+      removed: [3]
+    )
   }
 
   @Test(
