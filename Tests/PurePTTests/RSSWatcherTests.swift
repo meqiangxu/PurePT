@@ -1520,10 +1520,22 @@ struct RSSWatcherTests {
     #expect(reopened.loadRSSFeedURL(for: second.id) == secondURL)
 
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+    // Leaving the replacement blank must keep a pending URL, even after a failed write.
+    #expect(state.loadRSSFeedURL(for: second.id) == "https://example.org/replacement")
     let cleanupError = KeychainCredentialStoreError.invalidData
     credentials.setForcedDeleteError(cleanupError)
+    #expect(state.saveRSSFeed(second, rawURL: nil))
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    #expect(openState().loadRSSFeedURL(for: second.id) == "https://example.org/replacement")
+
+    // The replacement was published. A cleanup retry must not replay it, even before the
+    // main actor processes the completion or when the credential has since changed.
+    let rotated = "https://example.org/rotated"
+    try credentials.savePassword(rotated, for: second.id)
+    #expect(state.loadRSSFeedURL(for: second.id) == rotated)
     #expect(state.retryRSSFeedSave())
     #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    #expect(try credentials.loadPassword(for: second.id) == rotated)
     await Self.waitUntil { state.lastRSSPersistErrorMessage == cleanupError.localizedDescription }
     #expect(state.lastRSSPersistErrorMessage == cleanupError.localizedDescription)
     #expect(state.hasPendingRSSSave)
@@ -1534,7 +1546,7 @@ struct RSSWatcherTests {
     await Self.waitUntil { !state.hasPendingRSSSave }
     #expect(!state.hasPendingRSSSave)
     #expect(try credentials.loadPassword(for: first.id) == nil)
-    #expect(openState().loadRSSFeedURL(for: second.id) == "https://example.org/replacement")
+    #expect(openState().loadRSSFeedURL(for: second.id) == rotated)
   }
 
   @Test("File-backed RSS keeps the last usable snapshot when Keychain rejects a save")
@@ -1671,20 +1683,24 @@ struct RSSWatcherTests {
     defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: file) }
-    let ids: Set<UUID> = [UUID(), UUID()]
-    let denied = try #require(ids.first)
+    let changes = [
+      UUID(): RSSFeedStore.URLChange(replacement: nil),
+      UUID(): RSSFeedStore.URLChange(replacement: nil),
+    ]
+    let denied = try #require(changes.keys.first)
     let credentials = SelectiveStore(storage: InMemoryCredentialStore(), deniedID: denied)
-    for id in ids {
+    for id in changes.keys {
       try credentials.savePassword("https://example.org/rss", for: id)
     }
     let store = RSSFeedStore(
       userDefaults: defaults, userDefaultsKey: "PurePT.rssFeeds",
       credentialStore: credentials, fileURL: fileBacked ? file : nil)
-    try store.saveEncodedFeeds(Data("[]".utf8), deletingURLs: ids)
+    try store.saveEncodedFeeds(Data("[]".utf8), urlChanges: changes)
     #expect(throws: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)) {
       try store.flush()
     }
     #expect(Set(credentials.storage.snapshot().keys) == [denied])
+    #expect(Set(changes.filter { !$0.value.isCommitted }.keys) == [denied])
   }
 
   @Test("RSSFeedStore records synchronous encoding errors and preserves concurrent write order")

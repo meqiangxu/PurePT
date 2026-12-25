@@ -1092,8 +1092,7 @@ final class AppState {
   // Distinguish credential-only URL changes without retaining secrets in import snapshots.
   @ObservationIgnored private var rssFeedURLRevisions: [UUID: UUID] = [:]
   @ObservationIgnored private var rssPersistGeneration: UInt64 = 0
-  @ObservationIgnored private var pendingRSSFeedURLWrites: [UUID: String] = [:]
-  @ObservationIgnored private var pendingRSSFeedURLDeletes: Set<UUID> = []
+  @ObservationIgnored private var pendingRSSURLChanges: [UUID: RSSFeedStore.URLChange] = [:]
   @ObservationIgnored private var profileSwitchTask: Task<Void, Never>?
   @ObservationIgnored private var profileMetadataSyncTask: Task<Void, Never>?
   @ObservationIgnored private var isLabelMutationInFlight: Bool = false
@@ -9570,8 +9569,7 @@ final class AppState {
       // pending values, but cannot change what the writer commits or what shutdown waits for.
       try rssFeedStore.saveEncodedFeeds(
         JSONEncoder().encode(rssFeeds),
-        urlWrites: pendingRSSFeedURLWrites,
-        deletingURLs: pendingRSSFeedURLDeletes
+        urlChanges: pendingRSSURLChanges
       ) { [weak self] result in
         if Thread.isMainThread {
           MainActor.assumeIsolated {
@@ -9606,11 +9604,10 @@ final class AppState {
     _ result: Result<Void, any Error>,
     generation: UInt64
   ) {
+    pendingRSSURLChanges = pendingRSSURLChanges.filter { !$0.value.isCommitted }
     guard generation == rssPersistGeneration else { return }
     switch result {
     case .success:
-      pendingRSSFeedURLWrites.removeAll()
-      pendingRSSFeedURLDeletes.removeAll()
       hasPendingRSSSave = false
       lastRSSPersistErrorMessage = nil
     case .failure(let error):
@@ -9643,13 +9640,13 @@ final class AppState {
     let previousFeed = existingIndex.map { rssFeeds[$0] }
     let previousURLRevision = rssFeedURLRevisions[updated.id]
     let previousPreviewItems = rssPreviewItemsByFeedID[updated.id]
-    let previousPendingURLWrite = pendingRSSFeedURLWrites[updated.id]
+    let previousURLChange = pendingRSSURLChanges[updated.id]
 
     if !trimmedURL.isEmpty {
       switch RSSFeedStore.validateFeedURL(trimmedURL) {
       case .success:
         let currentURL: String?
-        if let pending = previousPendingURLWrite {
+        if let pending = previousURLChange?.pendingURL {
           currentURL = pending
         } else if existingIndex != nil {
           do {
@@ -9669,7 +9666,7 @@ final class AppState {
         }
         let urlChanged = existingIndex == nil || currentURL != trimmedURL
         updated.redactedURLPreview = SensitiveTextRedactor.redactTrackerURL(trimmedURL)
-        pendingRSSFeedURLWrites[updated.id] = trimmedURL
+        pendingRSSURLChanges[updated.id] = RSSFeedStore.URLChange(replacement: trimmedURL)
         if urlChanged {
           rssFeedURLRevisions[updated.id] = UUID()
           rssPreviewItemsByFeedID.removeValue(forKey: updated.id)
@@ -9710,7 +9707,6 @@ final class AppState {
     } else {
       rssFeeds.append(updated)
     }
-    let wasPendingDelete = pendingRSSFeedURLDeletes.remove(updated.id) != nil
     guard persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
       if let existingIndex, let previousFeed {
         rssFeeds[existingIndex] = previousFeed
@@ -9719,10 +9715,7 @@ final class AppState {
       }
       rssFeedURLRevisions[updated.id] = previousURLRevision
       rssPreviewItemsByFeedID[updated.id] = previousPreviewItems
-      pendingRSSFeedURLWrites[updated.id] = previousPendingURLWrite
-      if wasPendingDelete {
-        pendingRSSFeedURLDeletes.insert(updated.id)
-      }
+      pendingRSSURLChanges[updated.id] = previousURLChange
       return false
     }
     return true
@@ -9736,8 +9729,8 @@ final class AppState {
     let previousRevision = rssFeedURLRevisions.removeValue(forKey: id)
     let previousPreview = rssPreviewItemsByFeedID.removeValue(forKey: id)
     let wasInFlight = inFlightRSSFeedIDs.remove(id) != nil
-    let previousPendingURLWrite = pendingRSSFeedURLWrites.removeValue(forKey: id)
-    pendingRSSFeedURLDeletes.insert(id)
+    let previousURLChange = pendingRSSURLChanges[id]
+    pendingRSSURLChanges[id] = RSSFeedStore.URLChange(replacement: nil)
 
     guard persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
       rssFeeds = previousFeeds
@@ -9750,16 +9743,13 @@ final class AppState {
       if wasInFlight {
         inFlightRSSFeedIDs.insert(id)
       }
-      if let previousPendingURLWrite {
-        pendingRSSFeedURLWrites[id] = previousPendingURLWrite
-      }
-      pendingRSSFeedURLDeletes.remove(id)
+      pendingRSSURLChanges[id] = previousURLChange
       return
     }
   }
 
   func loadRSSFeedURL(for feedID: UUID) -> String? {
-    if let pending = pendingRSSFeedURLWrites[feedID] {
+    if let pending = pendingRSSURLChanges[feedID]?.pendingURL {
       return pending
     }
     do {
@@ -10258,7 +10248,7 @@ final class AppState {
 
   private func fetchParsedRSSFeed(id feedID: UUID) async throws -> RSSParsedFeed {
     let storedURL: String?
-    if let pending = pendingRSSFeedURLWrites[feedID] {
+    if let pending = pendingRSSURLChanges[feedID]?.pendingURL {
       storedURL = pending
     } else {
       storedURL = try rssFeedStore.loadFeedURL(for: feedID)

@@ -588,14 +588,14 @@ struct RSSManagerSheet: View {
       Section("Feed Configuration") {
         TextField("Feed Name", text: $settingsName)
 
-        LabeledContent("Stored URL Preview") {
+        LabeledContent("Current URL Preview") {
           Text(feed.redactedURLPreview)
             .font(.caption.monospaced())
             .foregroundStyle(.secondary)
         }
 
         SecureField(
-          "Replace Feed URL (leave blank to keep Keychain URL)",
+          "Replace Feed URL (blank keeps current or pending URL)",
           text: $settingsReplacementURL
         )
 

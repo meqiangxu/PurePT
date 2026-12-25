@@ -182,6 +182,38 @@ private struct LossyRSSFeed: Decodable {
 
 /// Persists RSS feed definitions and stores sensitive feed URLs in `CredentialStoring`.
 public struct RSSFeedStore {
+  /// One credential change shared by snapshots queued before a save completes.
+  ///
+  /// Each new edit gets its own instance, even when it repeats a previous URL. The writer
+  /// acknowledges changes before the next snapshot runs, independently of UI callbacks.
+  public final class URLChange: @unchecked Sendable {
+    private let lock = NSLock()
+    private var replacement: String?
+    private var committed = false
+
+    /// Creates a replacement for a validated URL, or a deletion when the URL is nil.
+    public init(replacement: String?) {
+      self.replacement = replacement
+    }
+
+    /// The URL to use until the writer has published its matching metadata.
+    public var pendingURL: String? {
+      lock.withLock { replacement }
+    }
+
+    /// Whether this change has already been applied.
+    public var isCommitted: Bool {
+      lock.withLock { committed }
+    }
+
+    fileprivate func acknowledge() {
+      lock.withLock {
+        committed = true
+        replacement = nil
+      }
+    }
+  }
+
   private final class WriteState: @unchecked Sendable {
     private let lock = NSLock()
     private var lastError: (any Error)?
@@ -373,8 +405,7 @@ public struct RSSFeedStore {
   /// failures and post-publication cleanup errors reach both the completion and `flush()`.
   public func saveEncodedFeeds(
     _ data: Data,
-    urlWrites: [UUID: String] = [:],
-    deletingURLs: Set<UUID> = [],
+    urlChanges: [UUID: URLChange] = [:],
     completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
   ) throws {
     let credentials = credentialStore
@@ -382,6 +413,7 @@ public struct RSSFeedStore {
       let state = writeState
       state.enqueue(on: writeQueue) { generation in
         let result = Result {
+          let urlWrites = urlChanges.compactMapValues(\.pendingURL)
           if urlWrites.isEmpty {
             try Self.writeDataAtomically(data, to: fileURL)
           } else {
@@ -399,29 +431,34 @@ public struct RSSFeedStore {
             }
           }
           // Never delete a credential while the published feed list can still reference it.
-          try Self.deleteURLs(deletingURLs, from: credentials)
+          try Self.finishURLChanges(urlChanges, in: credentials)
         }
         state.record(result: result, generation: generation)
         completion?(result)
       }
     } else {
-      try Self.commitURLs(urlWrites, in: credentials) {
+      try Self.commitURLs(urlChanges.compactMapValues(\.pendingURL), in: credentials) {
         userDefaults.set(data, forKey: userDefaultsKey)
       }
       let result = Result {
-        try Self.deleteURLs(deletingURLs, from: credentials)
+        try Self.finishURLChanges(urlChanges, in: credentials)
       }
       writeState.recordImmediate(result)
       completion?(result)
     }
   }
 
-  private static func deleteURLs(_ ids: Set<UUID>, from credentials: any CredentialStoring) throws {
+  private static func finishURLChanges(
+    _ changes: [UUID: URLChange], in credentials: any CredentialStoring
+  ) throws {
     // A denied entry must not prevent cleanup of unrelated credentials in the same snapshot.
     var firstError: (any Error)?
-    for id in ids {
+    for (id, change) in changes where !change.isCommitted {
       do {
-        try credentials.deletePassword(for: id)
+        if change.pendingURL == nil {
+          try credentials.deletePassword(for: id)
+        }
+        change.acknowledge()
       } catch {
         if firstError == nil {
           firstError = error
