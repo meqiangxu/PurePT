@@ -208,4 +208,61 @@ struct Issue212LazyHomeDirectoryTests {
     #expect(tildeLocal?.path == "/mock-home/Downloads/PT")
     #expect(lookupCount == 1)
   }
+
+  private let multipleMounts = ServerProfile(
+    name: "NAS",
+    host: "192.168.1.50",
+    remotePathMappings: [
+      RemotePathMapping(remotePrefix: "/data", localMountPrefix: "~/Storage"),
+      RemotePathMapping(remotePrefix: "/data/HD", localMountPrefix: "~/Storage/Movies"),
+      RemotePathMapping(remotePrefix: "/other", localMountPrefix: "/Volumes/Other"),
+    ]
+  )
+
+  @Test("Unrelated tilde mounts never trigger a home lookup")
+  func skipsUnmatchedTildeMounts() {
+    var lookups = 0
+    func resolve(_ path: String) -> String? {
+      LocalFilePathResolver.resolveBaseDirectory(
+        downloadDir: path,
+        profile: multipleMounts,
+        homeDirectoryProvider: {
+          lookups += 1
+          return "/mock-home"
+        }
+      )?.path
+    }
+
+    #expect(resolve("/database/Film") == nil)
+    #expect(resolve("/other/Film") == "/Volumes/Other/Film")
+    #expect(lookups == 0)
+  }
+
+  @Test("Overlapping tilde mounts share one home lookup per mapping operation")
+  func sharesHomeLookupAcrossTildeMounts() throws {
+    var lookups = 0
+    let provider = {
+      lookups += 1
+      return "/mock-home"
+    }
+
+    let local = try #require(
+      LocalFilePathResolver.resolveBaseDirectory(
+        downloadDir: "/data/HD/Film",
+        profile: multipleMounts,
+        homeDirectoryProvider: provider
+      )
+    )
+    #expect(local.path == "/mock-home/Storage/Movies/Film")
+    #expect(lookups == 1)
+
+    lookups = 0
+    let remote = LocalFilePathResolver.reverseMapLocalDirectory(
+      local,
+      profile: multipleMounts,
+      homeDirectoryProvider: provider
+    )
+    #expect(remote == "/data/HD/Film")
+    #expect(lookups == 1)
+  }
 }

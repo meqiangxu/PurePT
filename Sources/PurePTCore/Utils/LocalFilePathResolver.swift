@@ -161,11 +161,12 @@ public enum LocalFilePathResolver {
     profile: ServerProfile,
     homeDirectoryProvider: () -> String
   ) -> URL? {
+    lazy var homeDirectory = homeDirectoryProvider()
     guard
       let dirComponents = absolutePathComponents(
         downloadDir,
         expandTilde: profile.isLocal,
-        homeDirectoryProvider: homeDirectoryProvider
+        homeDirectoryProvider: { homeDirectory }
       )
     else {
       return nil
@@ -177,14 +178,14 @@ public enum LocalFilePathResolver {
         let remoteComponents = absolutePathComponents(
           mapping.remotePrefix,
           expandTilde: false,
-          homeDirectoryProvider: homeDirectoryProvider
+          homeDirectoryProvider: { homeDirectory }
         ),
+        dirComponents.starts(with: remoteComponents),
         let localNormalized = normalizePOSIXPath(
           mapping.localMountPrefix,
           expandTilde: true,
-          homeDirectoryProvider: homeDirectoryProvider
-        ),
-        dirComponents.starts(with: remoteComponents)
+          homeDirectoryProvider: { homeDirectory }
+        )
       else {
         continue
       }
@@ -220,12 +221,25 @@ public enum LocalFilePathResolver {
     profile: ServerProfile,
     homeDirectory: String? = nil
   ) -> String? {
+    reverseMapLocalDirectory(
+      localURL,
+      profile: profile,
+      homeDirectoryProvider: { homeDirectory ?? NSHomeDirectory() }
+    )
+  }
+
+  static func reverseMapLocalDirectory(
+    _ localURL: URL,
+    profile: ServerProfile,
+    homeDirectoryProvider: () -> String
+  ) -> String? {
+    lazy var homeDirectory = homeDirectoryProvider()
     let standardizedPath = localURL.standardizedFileURL.path
     guard
       let localComponents = absolutePathComponents(
         standardizedPath,
         expandTilde: true,
-        homeDirectory: homeDirectory
+        homeDirectoryProvider: { homeDirectory }
       )
     else {
       return nil
@@ -234,15 +248,15 @@ public enum LocalFilePathResolver {
     var bestMatch: (localCount: Int, remoteComponents: [String])?
     for mapping in profile.remotePathMappings {
       guard
-        let mappingLocalComponents = absolutePathComponents(
-          mapping.localMountPrefix,
-          expandTilde: true,
-          homeDirectory: homeDirectory
-        ),
         let mappingRemoteComponents = absolutePathComponents(
           mapping.remotePrefix,
           expandTilde: false,
-          homeDirectory: homeDirectory
+          homeDirectoryProvider: { homeDirectory }
+        ),
+        let mappingLocalComponents = absolutePathComponents(
+          mapping.localMountPrefix,
+          expandTilde: true,
+          homeDirectoryProvider: { homeDirectory }
         ),
         localComponents.starts(with: mappingLocalComponents)
       else {
