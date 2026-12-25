@@ -180,24 +180,116 @@ private struct LossyRSSFeed: Decodable {
 }
 
 /// Persists RSS feed definitions and stores sensitive feed URLs in `CredentialStoring`.
-public struct RSSFeedStore {
+public struct RSSFeedStore: @unchecked Sendable {
+  private enum WritePayload: Sendable {
+    case feeds([RSSFeed])
+    case encodedData(Data)
+  }
+
+  private struct PendingWrite {
+    let payload: WritePayload
+    let generation: UInt64
+    var completions: [@Sendable (Result<Void, any Error>) -> Void]
+  }
+
   private final class WriteState: @unchecked Sendable {
     private let lock = NSLock()
     private var lastError: (any Error)?
     private var lastCompletedGeneration: UInt64 = 0
     private var nextGeneration: UInt64 = 0
+    private var pendingWrite: PendingWrite?
+    private var isWorkerScheduled: Bool = false
+    private var backgroundEncodeCounter: Int = 0
+    private var backgroundWriteCounter: Int = 0
+    private var beforeWriteHook: (@Sendable () -> Void)?
+
+    func setBeforeWriteHook(_ hook: (@Sendable () -> Void)?) {
+      lock.lock()
+      beforeWriteHook = hook
+      lock.unlock()
+    }
+
+    func currentBeforeWriteHook() -> (@Sendable () -> Void)? {
+      lock.lock()
+      defer { lock.unlock() }
+      return beforeWriteHook
+    }
 
     func enqueue(
+      payload: WritePayload,
+      completion: (@Sendable (Result<Void, any Error>) -> Void)?,
       on queue: DispatchQueue,
-      operation: @escaping @Sendable (UInt64) -> Void
+      execute: @escaping @Sendable (WritePayload, UInt64) -> Result<Void, any Error>
     ) {
       lock.lock()
       nextGeneration &+= 1
       let generation = nextGeneration
-      queue.async {
-        operation(generation)
+      var completions: [@Sendable (Result<Void, any Error>) -> Void] =
+        pendingWrite?.completions ?? []
+      if let completion {
+        completions.append(completion)
+      }
+      pendingWrite = PendingWrite(
+        payload: payload,
+        generation: generation,
+        completions: completions
+      )
+      let shouldSchedule = !isWorkerScheduled
+      if shouldSchedule {
+        isWorkerScheduled = true
       }
       lock.unlock()
+
+      if shouldSchedule {
+        queue.async {
+          self.drainPending(execute: execute)
+        }
+      }
+    }
+
+    private func drainPending(
+      execute: @Sendable (WritePayload, UInt64) -> Result<Void, any Error>
+    ) {
+      while true {
+        lock.lock()
+        guard let work = pendingWrite else {
+          isWorkerScheduled = false
+          lock.unlock()
+          return
+        }
+        pendingWrite = nil
+        lock.unlock()
+
+        let result = execute(work.payload, work.generation)
+        record(result: result, generation: work.generation)
+        for completion in work.completions {
+          completion(result)
+        }
+      }
+    }
+
+    func recordBackgroundEncode() {
+      lock.lock()
+      backgroundEncodeCounter += 1
+      lock.unlock()
+    }
+
+    func recordBackgroundWrite() {
+      lock.lock()
+      backgroundWriteCounter += 1
+      lock.unlock()
+    }
+
+    func backgroundEncodeCount() -> Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return backgroundEncodeCounter
+    }
+
+    func backgroundWriteCount() -> Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return backgroundWriteCounter
     }
 
     func record(result: Result<Void, any Error>, generation: UInt64) {
@@ -288,8 +380,66 @@ public struct RSSFeedStore {
     return .success(url)
   }
 
+  /// Whether this store persists feeds to an on-disk JSON file.
+  public var isFileBacked: Bool {
+    fileURL != nil
+  }
+
+  /// Number of JSON encode operations executed on the background write queue.
+  public var backgroundEncodeCount: Int {
+    writeState.backgroundEncodeCount()
+  }
+
+  /// Number of disk write operations executed on the background write queue.
+  public var backgroundWriteCount: Int {
+    writeState.backgroundWriteCount()
+  }
+
+  /// Installs an optional hook invoked on the background queue immediately before each disk write.
+  public func setBeforeWriteHookForTesting(_ hook: (@Sendable () -> Void)?) {
+    writeState.setBeforeWriteHook(hook)
+  }
+
   /// Loads persisted RSS feeds and reports partial decode or read errors.
   public func loadFeedsResult() -> RSSFeedLoadResult {
+    Self.loadFeedsResult(
+      fileURL: fileURL,
+      userDefaults: userDefaults,
+      userDefaultsKey: userDefaultsKey
+    )
+  }
+
+  /// Loads persisted RSS feeds off the caller's thread when file-backed.
+  ///
+  /// When backed by a file, existence checks, legacy `UserDefaults` migration, file reads, and
+  /// JSON decoding all execute on the store's background queue.
+  public func loadFeedsResultAsync() async -> RSSFeedLoadResult {
+    guard let fileURL else {
+      return loadFeedsResult()
+    }
+    let defaultsBox = UncheckedSendableBox(value: userDefaults)
+    let key = userDefaultsKey
+    return await withCheckedContinuation { continuation in
+      writeQueue.async {
+        let result = Self.loadFeedsResult(
+          fileURL: fileURL,
+          userDefaults: defaultsBox.value,
+          userDefaultsKey: key
+        )
+        continuation.resume(returning: result)
+      }
+    }
+  }
+
+  private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+  }
+
+  private static func loadFeedsResult(
+    fileURL: URL?,
+    userDefaults: UserDefaults,
+    userDefaultsKey: String
+  ) -> RSSFeedLoadResult {
     let data: Data?
     if let fileURL {
       if FileManager.default.fileExists(atPath: fileURL.path) {
@@ -351,7 +501,8 @@ public struct RSSFeedStore {
   /// Encodes and persists the supplied RSS feed list.
   ///
   /// When file-backed, encoding runs on the caller's thread while disk I/O runs asynchronously on
-  /// a background queue. `completion` is invoked once the write finishes or fails.
+  /// a coalescing background queue. `completion` is invoked once the write covering this call
+  /// finishes or fails.
   public func saveFeeds(
     _ feeds: [RSSFeed],
     completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
@@ -366,6 +517,32 @@ public struct RSSFeedStore {
     saveEncodedFeeds(data, completion: completion)
   }
 
+  /// Enqueues an RSS feed snapshot to be encoded and written off the caller's thread when
+  /// file-backed.
+  ///
+  /// Pending snapshots are coalesced to the latest accepted state while preserving monotonic
+  /// generation ordering and invoking every caller's completion callback with the covering write's
+  /// outcome. When backed by `UserDefaults`, encoding and persistence run synchronously.
+  public func enqueueSaveFeeds(
+    _ feeds: [RSSFeed],
+    completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
+  ) {
+    if let fileURL {
+      enqueueFileWrite(payload: .feeds(feeds), fileURL: fileURL, completion: completion)
+    } else {
+      let result: Result<Void, any Error>
+      do {
+        let data = try JSONEncoder().encode(feeds)
+        userDefaults.set(data, forKey: userDefaultsKey)
+        result = .success(())
+      } catch {
+        result = .failure(error)
+      }
+      writeState.recordImmediate(result)
+      completion?(result)
+    }
+  }
+
   /// Persists already-encoded RSS feed JSON data without modifying `WriteState` on prior encode
   /// errors.
   ///
@@ -376,22 +553,39 @@ public struct RSSFeedStore {
     completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
   ) {
     if let fileURL {
-      let state = writeState
-      state.enqueue(on: writeQueue) { generation in
-        let result: Result<Void, any Error>
-        do {
-          try Self.writeDataAtomically(data, to: fileURL)
-          result = .success(())
-        } catch {
-          result = .failure(error)
-        }
-        state.record(result: result, generation: generation)
-        completion?(result)
-      }
+      enqueueFileWrite(payload: .encodedData(data), fileURL: fileURL, completion: completion)
     } else {
       userDefaults.set(data, forKey: userDefaultsKey)
       writeState.recordImmediate(.success(()))
       completion?(.success(()))
+    }
+  }
+
+  private func enqueueFileWrite(
+    payload: WritePayload,
+    fileURL: URL,
+    completion: (@Sendable (Result<Void, any Error>) -> Void)?
+  ) {
+    let state = writeState
+    state.enqueue(payload: payload, completion: completion, on: writeQueue) { work, _ in
+      do {
+        let data: Data
+        switch work {
+        case .feeds(let feeds):
+          state.recordBackgroundEncode()
+          data = try JSONEncoder().encode(feeds)
+        case .encodedData(let encoded):
+          data = encoded
+        }
+        state.recordBackgroundWrite()
+        if let beforeWrite = state.currentBeforeWriteHook() {
+          beforeWrite()
+        }
+        try Self.writeDataAtomically(data, to: fileURL)
+        return .success(())
+      } catch {
+        return .failure(error)
+      }
     }
   }
 

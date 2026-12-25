@@ -1353,6 +1353,7 @@ struct RSSWatcherTests {
     }
 
     let initialState = makeState()
+    await initialState.waitForInitialRSSLoad()
     let initialRule = RSSFilterRule(
       name: "Initial",
       matchMode: .keywords,
@@ -1437,6 +1438,7 @@ struct RSSWatcherTests {
 
     // Reopening before recovery still sees the previous persisted state with intact URLs.
     let beforeRecovery = makeState()
+    await beforeRecovery.waitForInitialRSSLoad()
     #expect(beforeRecovery.rssFeeds.count == 2)
     let diskFeedA = try #require(beforeRecovery.rssFeeds.first(where: { $0.id == feedAID }))
     #expect(diskFeedA.name == "Feed A")
@@ -1463,6 +1465,7 @@ struct RSSWatcherTests {
 
     // Reopen and verify the newest successful state persisted cleanly without raw URLs.
     let afterRecovery = makeState()
+    await afterRecovery.waitForInitialRSSLoad()
     #expect(afterRecovery.rssFeeds.count == 2)
     let recoveredA = try #require(afterRecovery.rssFeeds.first(where: { $0.id == feedAID }))
     #expect(recoveredA.name == "Feed A Edited")
@@ -1559,6 +1562,7 @@ struct RSSWatcherTests {
       rssCredentialStore: credStore,
       rssFileURL: fileURL
     )
+    await appState.waitForInitialRSSLoad()
     #expect(!appState.saveRSSFeed(invalidFeed, rawURL: "https://tracker.example.org/bad.xml"))
     #expect(!appState.hasPendingRSSSave)
     #expect(appState.lastRSSPersistErrorMessage == nil)
@@ -1589,6 +1593,646 @@ struct RSSWatcherTests {
       rssCredentialStore: InMemoryCredentialStore()
     )
     #expect(reopened.rssFeeds.isEmpty)
+  }
+
+  @Test("Async RSS startup load preserves pre-load edits, additions, deletions, and blocks polling")
+  @MainActor
+  func testDelayedRSSStartupPreservesMutationsAndBlocksPolling() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-delayed-startup")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-rss-delayed-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let fileURL = tempDir.appendingPathComponent("rss-feeds-v1.json", isDirectory: false)
+    let credStore = InMemoryCredentialStore()
+    let seedStore = RSSFeedStore(
+      userDefaults: defaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: credStore,
+      fileURL: fileURL
+    )
+
+    let keepFeed = RSSFeed(
+      id: UUID(),
+      name: "Keep Feed",
+      redactedURLPreview: "https://tracker.example.org/keep.xml",
+      hasCompletedInitialBaseline: true
+    )
+    let editFeedID = UUID()
+    let editFeed = RSSFeed(
+      id: editFeedID,
+      name: "Original Name",
+      redactedURLPreview: "https://tracker.example.org/edit.xml",
+      hasCompletedInitialBaseline: true
+    )
+    let deleteFeedID = UUID()
+    let deleteFeed = RSSFeed(
+      id: deleteFeedID,
+      name: "Delete Me",
+      redactedURLPreview: "https://tracker.example.org/delete.xml",
+      hasCompletedInitialBaseline: true
+    )
+    let secretKeep = "https://tracker.example.org/keep.xml?passkey=keep111"
+    let secretEditOld = "https://tracker.example.org/edit.xml?passkey=edit111"
+    let secretEditNew = "https://tracker.example.org/edit.xml?passkey=edit222"
+    let secretDelete = "https://tracker.example.org/delete.xml?passkey=del111"
+    let secretAdded = "https://tracker.example.org/added.xml?passkey=add111"
+
+    try credStore.savePassword(secretKeep, for: keepFeed.id)
+    try credStore.savePassword(secretEditOld, for: editFeedID)
+    try credStore.savePassword(secretDelete, for: deleteFeedID)
+    try seedStore.saveFeeds([keepFeed, editFeed, deleteFeed])
+    try seedStore.flush()
+
+    final class LoadGate: @unchecked Sendable {
+      private let lock = NSLock()
+      private var continuation: CheckedContinuation<Void, Never>?
+      private var isOpen = false
+
+      func wait() async {
+        await withCheckedContinuation { cont in
+          lock.lock()
+          if isOpen {
+            lock.unlock()
+            cont.resume()
+          } else {
+            continuation = cont
+            lock.unlock()
+          }
+        }
+      }
+
+      func open() {
+        lock.lock()
+        isOpen = true
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume()
+      }
+    }
+
+    final class RequestCounter: @unchecked Sendable {
+      private let lock = NSLock()
+      private var count = 0
+      func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+      }
+      func value() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+      }
+    }
+
+    let gate = LoadGate()
+    let rssRequests = RequestCounter()
+    let rssTransport = MockRSSHTTPTransport { request in
+      rssRequests.increment()
+      let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Feed</title></channel></rss>
+        """
+      let url = try #require(request.url)
+      return (Data(xml.utf8), Self.makeHTTPResponse(url: url))
+    }
+
+    let appState = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      rssCredentialStore: credStore,
+      rssHTTPTransport: rssTransport,
+      rssFileURL: fileURL,
+      rssInitialLoadGate: { await gate.wait() },
+      transferHistoryStore: InMemoryTransferHistoryStore()
+    )
+
+    // Initial load has not finished yet.
+    #expect(!appState.hasCompletedInitialRSSLoad)
+    #expect(appState.rssFeeds.isEmpty)
+
+    // Polling before the initial load must not execute or make HTTP requests.
+    await appState.pollAllEnabledRSSFeeds(dueOnly: false)
+    let earlyPollResult = await appState.pollRSSFeed(id: keepFeed.id, enabledOnly: false)
+    #expect(earlyPollResult == nil)
+    #expect(rssRequests.value() == 0)
+
+    // Perform an addition, an edit to an on-disk feed, and a deletion before load completes.
+    let addedFeed = RSSFeed(
+      id: UUID(),
+      name: "Added Before Load",
+      redactedURLPreview: "",
+      hasCompletedInitialBaseline: false
+    )
+    #expect(appState.saveRSSFeed(addedFeed, rawURL: secretAdded))
+
+    var editedFeed = editFeed
+    editedFeed.name = "Edited Before Load"
+    #expect(appState.saveRSSFeed(editedFeed, rawURL: secretEditNew))
+
+    appState.deleteRSSFeed(id: deleteFeedID)
+
+    // Pre-load mutations must not overwrite the on-disk archive before initial load finishes.
+    #expect(appState.hasPendingRSSSave)
+    let preLoadDiskFeeds = seedStore.loadFeeds()
+    #expect(preLoadDiskFeeds.count == 3)
+    #expect(preLoadDiskFeeds.contains(where: { $0.id == deleteFeedID }))
+    #expect(try credStore.loadPassword(for: deleteFeedID) == secretDelete)
+    #expect(try credStore.loadPassword(for: addedFeed.id) == nil)
+    #expect(try credStore.loadPassword(for: editFeedID) == secretEditOld)
+
+    // Now release the startup load gate and wait for load + deferred persist to complete.
+    gate.open()
+    await appState.waitForInitialRSSLoad()
+    try appState.flushRSSFeeds()
+    await Self.waitUntil {
+      !appState.hasPendingRSSSave
+    }
+
+    #expect(appState.hasCompletedInitialRSSLoad)
+    #expect(appState.rssFeeds.count == 3)
+    #expect(appState.rssFeeds.contains(where: { $0.id == keepFeed.id }))
+    #expect(appState.rssFeeds.first(where: { $0.id == editFeedID })?.name == "Edited Before Load")
+    #expect(appState.rssFeeds.contains(where: { $0.id == addedFeed.id }))
+    #expect(!appState.rssFeeds.contains(where: { $0.id == deleteFeedID }))
+
+    // Keychain reflects the merged persisted state.
+    #expect(try credStore.loadPassword(for: addedFeed.id) == secretAdded)
+    #expect(try credStore.loadPassword(for: editFeedID) == secretEditNew)
+    #expect(try credStore.loadPassword(for: deleteFeedID) == nil)
+
+    // Reopening from disk matches the merged state.
+    let reopened = seedStore.loadFeeds()
+    #expect(reopened.count == 3)
+    #expect(reopened.first(where: { $0.id == editFeedID })?.name == "Edited Before Load")
+    #expect(reopened.contains(where: { $0.id == addedFeed.id }))
+    #expect(!reopened.contains(where: { $0.id == deleteFeedID }))
+  }
+
+  @Test("Async RSS startup handles legacy UserDefaults migration and partial decode")
+  @MainActor
+  func testAsyncRSSLegacyMigrationAndPartialDecode() async throws {
+    // 1. Legacy UserDefaults migration off the main actor.
+    let (legacyDefaults, legacySuite) = try TestUserDefaults.makeIsolated(
+      scope: "rss-async-legacy-migration"
+    )
+    defer { TestUserDefaults.cleanup(defaults: legacyDefaults, suiteName: legacySuite) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-rss-migrate-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let migratedFileURL = tempDir.appendingPathComponent("migrated.json", isDirectory: false)
+    let legacyFeed = RSSFeed(
+      id: UUID(),
+      name: "Legacy Feed",
+      redactedURLPreview: "https://tracker.example.org/legacy.xml",
+      hasCompletedInitialBaseline: true
+    )
+    let encodedLegacy = try JSONEncoder().encode([legacyFeed])
+    legacyDefaults.set(encodedLegacy, forKey: "PurePT.rssFeeds")
+
+    let migratedState = AppState(
+      userDefaults: legacyDefaults,
+      autoStartPolling: false,
+      rssCredentialStore: InMemoryCredentialStore(),
+      rssFileURL: migratedFileURL,
+      transferHistoryStore: InMemoryTransferHistoryStore()
+    )
+    #expect(!migratedState.hasCompletedInitialRSSLoad)
+    await migratedState.waitForInitialRSSLoad()
+    #expect(migratedState.hasCompletedInitialRSSLoad)
+    #expect(migratedState.rssFeeds.map(\.id) == [legacyFeed.id])
+    #expect(FileManager.default.fileExists(atPath: migratedFileURL.path))
+    #expect(legacyDefaults.data(forKey: "PurePT.rssFeeds") == nil)
+
+    // 2. Partial decode warning surfaces asynchronously without dropping valid feeds.
+    let (partialDefaults, partialSuite) = try TestUserDefaults.makeIsolated(
+      scope: "rss-async-partial-decode"
+    )
+    defer { TestUserDefaults.cleanup(defaults: partialDefaults, suiteName: partialSuite) }
+
+    let partialFileURL = tempDir.appendingPathComponent("partial.json", isDirectory: false)
+    let validFeed = RSSFeed(
+      id: UUID(),
+      name: "Valid Feed",
+      redactedURLPreview: "https://tracker.example.org/valid.xml"
+    )
+    let validData = try JSONEncoder().encode(validFeed)
+    let validJSON = try #require(String(data: validData, encoding: .utf8))
+    let partialJSON = "[\(validJSON), {\"id\": \"not-a-uuid\"}]"
+    try Data(partialJSON.utf8).write(to: partialFileURL)
+
+    let partialState = AppState(
+      userDefaults: partialDefaults,
+      autoStartPolling: false,
+      rssCredentialStore: InMemoryCredentialStore(),
+      rssFileURL: partialFileURL,
+      transferHistoryStore: InMemoryTransferHistoryStore()
+    )
+    await partialState.waitForInitialRSSLoad()
+    #expect(partialState.rssFeeds.count == 1)
+    #expect(partialState.rssFeeds.first?.id == validFeed.id)
+    #expect(partialState.actionNotice?.style == .warning)
+  }
+
+  @Test("RSSFeedStore coalesces save bursts off main actor and flushes final accepted state")
+  @MainActor
+  func testRSSFeedStoreCoalescedBurstAndBenchmark() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-burst-benchmark")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-rss-burst-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let fileURL = tempDir.appendingPathComponent("rss-feeds-v1.json", isDirectory: false)
+    let store = RSSFeedStore(
+      userDefaults: defaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: InMemoryCredentialStore(),
+      fileURL: fileURL
+    )
+
+    // 25 feeds x 2,000 synthetic 64-character keys fixture matching issue #218.
+    let keyPrefix = String(repeating: "a", count: 56)
+    let fixtureFeeds: [RSSFeed] = (0..<25).map { feedIndex in
+      let keys = (0..<RSSFeed.maxSeenItemKeys).map { keyIndex in
+        String(format: "%@%02d%06d", keyPrefix, feedIndex, keyIndex)
+      }
+      return RSSFeed(
+        name: "Fixture-\(feedIndex)",
+        redactedURLPreview: "https://tracker.example.org/rss/\(feedIndex).xml",
+        seenItemKeys: keys,
+        hasCompletedInitialBaseline: true
+      )
+    }
+
+    // Seed file and warm up.
+    try store.saveFeeds(fixtureFeeds)
+    try store.flush()
+    _ = store.loadFeedsResult()
+
+    let clock = ContinuousClock()
+    func ms(_ duration: Duration) -> Double {
+      let c = duration.components
+      return Double(c.seconds) * 1_000.0 + Double(c.attoseconds) / 1_000_000_000_000_000.0
+    }
+
+    // Compare sync vs async load on the 25x2,000 fixture.
+    let syncLoadStart = clock.now
+    let syncLoaded = store.loadFeedsResult()
+    let syncLoadMs = ms(syncLoadStart.duration(to: clock.now))
+    #expect(syncLoaded.feeds.count == 25)
+
+    let asyncLoadCallerStart = clock.now
+    let asyncLoadAppState = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      rssCredentialStore: InMemoryCredentialStore(),
+      rssFileURL: fileURL,
+      transferHistoryStore: InMemoryTransferHistoryStore()
+    )
+    let asyncLoadCallerMs = ms(asyncLoadCallerStart.duration(to: clock.now))
+    await asyncLoadAppState.waitForInitialRSSLoad()
+    let asyncLoadTotalMs = ms(asyncLoadCallerStart.duration(to: clock.now))
+    #expect(asyncLoadAppState.rssFeeds.count == 25)
+
+    // Compare sync caller encode+enqueue vs async caller enqueue on the 25x2,000 fixture.
+    let syncSaveCallerStart = clock.now
+    try store.saveFeeds(fixtureFeeds)
+    let syncSaveCallerMs = ms(syncSaveCallerStart.duration(to: clock.now))
+    try store.flush()
+    let syncSaveTotalMs = ms(syncSaveCallerStart.duration(to: clock.now))
+
+    let asyncSaveCallerStart = clock.now
+    store.enqueueSaveFeeds(fixtureFeeds)
+    let asyncSaveCallerMs = ms(asyncSaveCallerStart.duration(to: clock.now))
+    try store.flush()
+    let asyncSaveTotalMs = ms(asyncSaveCallerStart.duration(to: clock.now))
+
+    let fileSize =
+      (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int) ?? 0
+    let format =
+      "RSSBench bytes=%d syncLoad=%.2fms asyncLoadCaller=%.2fms "
+      + "asyncLoadTotal=%.2fms syncSaveCaller=%.2fms syncSaveTotal=%.2fms "
+      + "asyncSaveCaller=%.2fms asyncSaveTotal=%.2fms"
+    print(
+      String(
+        format: format,
+        fileSize,
+        syncLoadMs,
+        asyncLoadCallerMs,
+        asyncLoadTotalMs,
+        syncSaveCallerMs,
+        syncSaveTotalMs,
+        asyncSaveCallerMs,
+        asyncSaveTotalMs
+      )
+    )
+
+    // Burst test: 40 rapid saves should coalesce queued work and preserve the final state.
+    final class BurstStats: @unchecked Sendable {
+      private let lock = NSLock()
+      private var completed = 0
+      private var sawMainThread = false
+      private var failureCount = 0
+
+      func record(_ result: Result<Void, any Error>) {
+        lock.lock()
+        completed += 1
+        if Thread.isMainThread { sawMainThread = true }
+        if case .failure = result { failureCount += 1 }
+        lock.unlock()
+      }
+
+      func snapshot() -> (completed: Int, sawMainThread: Bool, failureCount: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (completed, sawMainThread, failureCount)
+      }
+    }
+
+    let burstStats = BurstStats()
+    let encodeBefore = store.backgroundEncodeCount
+    let writeBefore = store.backgroundWriteCount
+    let burstCount = 40
+    for idx in 0..<burstCount {
+      var batch = fixtureFeeds
+      batch[0].name = "Burst-\(idx)"
+      store.enqueueSaveFeeds(batch) { result in
+        burstStats.record(result)
+      }
+    }
+    try store.flush()
+
+    let encodesRun = store.backgroundEncodeCount - encodeBefore
+    let writesRun = store.backgroundWriteCount - writeBefore
+    let stats = burstStats.snapshot()
+    #expect(stats.completed == burstCount)
+    #expect(!stats.sawMainThread)
+    #expect(stats.failureCount == 0)
+    #expect(encodesRun < burstCount)
+    #expect(writesRun < burstCount)
+    print("RSSBurst count=\(burstCount) encodesRun=\(encodesRun) writesRun=\(writesRun)")
+
+    // Reopen and verify the final accepted snapshot persisted cleanly.
+    let reopened = await store.loadFeedsResultAsync()
+    #expect(reopened.feeds.count == 25)
+    #expect(reopened.feeds.first?.name == "Burst-\(burstCount - 1)")
+  }
+
+  @Test("AppState edits during an in-flight RSS save and background encode failures propagate")
+  @MainActor
+  func testAppStateEditsDuringInFlightRSSSaveAndBackgroundEncodeError() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-inflight-edit")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-rss-inflight-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let fileURL = tempDir.appendingPathComponent("rss-feeds-v1.json", isDirectory: false)
+    let credStore = InMemoryCredentialStore()
+    let appState = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      rssCredentialStore: credStore,
+      rssFileURL: fileURL,
+      transferHistoryStore: InMemoryTransferHistoryStore()
+    )
+    await appState.waitForInitialRSSLoad()
+
+    final class SignalFlag: @unchecked Sendable {
+      private let lock = NSLock()
+      private var signaled = false
+      func signal() {
+        lock.lock()
+        signaled = true
+        lock.unlock()
+      }
+      func isSignaled() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return signaled
+      }
+    }
+    let enteredFirstWrite = SignalFlag()
+    let releaseFirstWrite = DispatchSemaphore(value: 0)
+    final class OnceFlag: @unchecked Sendable {
+      private let lock = NSLock()
+      private var fired = false
+      func trigger() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if fired { return false }
+        fired = true
+        return true
+      }
+    }
+    let once = OnceFlag()
+    appState.setRSSBeforeWriteHookForTesting {
+      if once.trigger() {
+        enteredFirstWrite.signal()
+        _ = releaseFirstWrite.wait(timeout: .now() + 5)
+      }
+    }
+
+    let feedAID = UUID()
+    let feedBID = UUID()
+    let secretA1 = "https://tracker.example.org/a.xml?passkey=old111"
+    let secretA2 = "https://tracker.example.org/a.xml?passkey=new222"
+    let secretB = "https://tracker.example.org/b.xml?passkey=temp333"
+
+    let feedA = RSSFeed(id: feedAID, name: "Feed A Initial", redactedURLPreview: "")
+    #expect(appState.saveRSSFeed(feedA, rawURL: secretA1))
+
+    // Wait until write #1 is actively blocked inside writeQueue before mutating again.
+    await Self.waitUntil { enteredFirstWrite.isSignaled() }
+    #expect(enteredFirstWrite.isSignaled())
+
+    var editedA = feedA
+    editedA.name = "Feed A Updated"
+    #expect(appState.saveRSSFeed(editedA, rawURL: secretA2))
+    let rule = RSSFilterRule(name: "4K", matchMode: .keywords, includePattern: "2160p")
+    #expect(appState.saveRSSRule(rule, forFeedID: feedAID))
+    let feedB = RSSFeed(id: feedBID, name: "Transient B", redactedURLPreview: "")
+    #expect(appState.saveRSSFeed(feedB, rawURL: secretB))
+    appState.deleteRSSFeed(id: feedBID)
+
+    #expect(appState.hasPendingRSSSave)
+    releaseFirstWrite.signal()
+
+    try appState.flushRSSFeeds()
+    await Self.waitUntil {
+      !appState.hasPendingRSSSave
+    }
+
+    appState.setRSSBeforeWriteHookForTesting(nil)
+    #expect(!appState.hasPendingRSSSave)
+    #expect(appState.lastRSSPersistErrorMessage == nil)
+    #expect(try credStore.loadPassword(for: feedAID) == secretA2)
+    #expect(try credStore.loadPassword(for: feedBID) == nil)
+
+    let reopened = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      rssCredentialStore: credStore,
+      rssFileURL: fileURL,
+      transferHistoryStore: InMemoryTransferHistoryStore()
+    )
+    await reopened.waitForInitialRSSLoad()
+    #expect(reopened.rssFeeds.count == 1)
+    let savedA = try #require(reopened.rssFeeds.first)
+    #expect(savedA.id == feedAID)
+    #expect(savedA.name == "Feed A Updated")
+    #expect(savedA.rules.map(\.id) == [rule.id])
+
+    // Background enqueueSaveFeeds encoding error propagates to all coalesced completions & flush().
+    let store = RSSFeedStore(
+      userDefaults: defaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: InMemoryCredentialStore(),
+      fileURL: fileURL
+    )
+    let encodeGateEntered = SignalFlag()
+    let encodeGateRelease = DispatchSemaphore(value: 0)
+    let encodeOnce = OnceFlag()
+    store.setBeforeWriteHookForTesting {
+      if encodeOnce.trigger() {
+        encodeGateEntered.signal()
+        _ = encodeGateRelease.wait(timeout: .now() + 5)
+      }
+    }
+
+    final class FailureBox: @unchecked Sendable {
+      private let lock = NSLock()
+      var failures = 0
+      var total = 0
+      func record(_ result: Result<Void, any Error>) {
+        lock.lock()
+        total += 1
+        if case .failure = result { failures += 1 }
+        lock.unlock()
+      }
+      func snapshot() -> (total: Int, failures: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (total, failures)
+      }
+    }
+    let failureBox = FailureBox()
+    let blockerFeed = RSSFeed(name: "Blocker", redactedURLPreview: "https://tracker.example.org/1")
+    store.enqueueSaveFeeds([blockerFeed])
+    await Self.waitUntil { encodeGateEntered.isSignaled() }
+    #expect(encodeGateEntered.isSignaled())
+
+    let validSuperseded = RSSFeed(name: "Valid", redactedURLPreview: "https://tracker.example.org")
+    var invalidFinal = validSuperseded
+    invalidFinal.lastFetchedAt = Date(timeIntervalSinceReferenceDate: .nan)
+    store.enqueueSaveFeeds([validSuperseded]) { failureBox.record($0) }
+    store.enqueueSaveFeeds([invalidFinal]) { failureBox.record($0) }
+    encodeGateRelease.signal()
+
+    #expect(throws: (any Error).self) {
+      try store.flush()
+    }
+    let failStats = failureBox.snapshot()
+    #expect(failStats.total == 2)
+    #expect(failStats.failures == 2)
+
+    // Subsequent valid save clears the error cleanly.
+    store.setBeforeWriteHookForTesting(nil)
+    store.enqueueSaveFeeds([validSuperseded])
+    try store.flush()
+  }
+
+  @Test(
+    "Pre-load flush persists deferred mutations and unmatched deletes preserve corrupt archives")
+  @MainActor
+  func testPreLoadFlushAndCorruptArchivePreservation() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-rss-preload-flush-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    // 1. Pre-load flushRSSFeeds() must persist deferred mutations even while load gate is blocked.
+    let (flushDefaults, flushSuite) = try TestUserDefaults.makeIsolated(scope: "rss-preload-flush")
+    defer { TestUserDefaults.cleanup(defaults: flushDefaults, suiteName: flushSuite) }
+    let flushFileURL = tempDir.appendingPathComponent("flush.json", isDirectory: false)
+    let flushCreds = InMemoryCredentialStore()
+    let existingFeed = RSSFeed(
+      id: UUID(),
+      name: "Existing",
+      redactedURLPreview: "https://tracker.example.org/existing.xml"
+    )
+    let seedStore = RSSFeedStore(
+      userDefaults: flushDefaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: flushCreds,
+      fileURL: flushFileURL
+    )
+    try seedStore.saveFeeds([existingFeed])
+    try seedStore.flush()
+
+    let state = AppState(
+      userDefaults: flushDefaults,
+      autoStartPolling: false,
+      rssCredentialStore: flushCreds,
+      rssFileURL: flushFileURL,
+      rssInitialLoadGate: {
+        try? await Task.sleep(for: .seconds(60))
+      },
+      transferHistoryStore: InMemoryTransferHistoryStore()
+    )
+    let preLoadAdded = RSSFeed(id: UUID(), name: "PreLoad Added", redactedURLPreview: "")
+    let preLoadSecret = "https://tracker.example.org/preload.xml?passkey=flush999"
+    #expect(state.saveRSSFeed(preLoadAdded, rawURL: preLoadSecret))
+    try state.flushRSSFeeds()
+
+    let persistedAfterFlush = seedStore.loadFeeds()
+    #expect(persistedAfterFlush.count == 2)
+    #expect(persistedAfterFlush.contains(where: { $0.id == existingFeed.id }))
+    #expect(persistedAfterFlush.contains(where: { $0.id == preLoadAdded.id }))
+
+    // 2. Unmatched pre-load delete and add-then-delete must preserve corrupt archives intact.
+    let (corruptDefaults, corruptSuite) = try TestUserDefaults.makeIsolated(
+      scope: "rss-preload-corrupt"
+    )
+    defer { TestUserDefaults.cleanup(defaults: corruptDefaults, suiteName: corruptSuite) }
+    let corruptFileURL = tempDir.appendingPathComponent("corrupt.json", isDirectory: false)
+    let corruptBytes = Data("{not valid json".utf8)
+    try corruptBytes.write(to: corruptFileURL)
+
+    let corruptState = AppState(
+      userDefaults: corruptDefaults,
+      autoStartPolling: false,
+      rssCredentialStore: InMemoryCredentialStore(),
+      rssFileURL: corruptFileURL,
+      rssInitialLoadGate: {
+        try? await Task.sleep(for: .seconds(60))
+      },
+      transferHistoryStore: InMemoryTransferHistoryStore()
+    )
+    corruptState.deleteRSSFeed(id: UUID())
+    let ephemeralFeed = RSSFeed(id: UUID(), name: "Ephemeral", redactedURLPreview: "")
+    #expect(
+      corruptState.saveRSSFeed(ephemeralFeed, rawURL: "https://tracker.example.org/eph.xml")
+    )
+    corruptState.deleteRSSFeed(id: ephemeralFeed.id)
+    try corruptState.flushRSSFeeds()
+
+    #expect(try Data(contentsOf: corruptFileURL) == corruptBytes)
+    #expect(!corruptState.hasPendingRSSSave)
+    #expect(corruptState.actionNotice?.style == .warning)
   }
 
   @MainActor

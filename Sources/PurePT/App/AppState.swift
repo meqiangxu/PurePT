@@ -973,6 +973,7 @@ final class AppState {
   var isCreateTorrentSheetPresented: Bool = false
   var isRSSManagerPresented: Bool = false
   var rssFeeds: [RSSFeed] = []
+  private(set) var hasCompletedInitialRSSLoad: Bool = false
   private(set) var hasPendingRSSSave: Bool = false
   private(set) var lastRSSPersistErrorMessage: String?
   var rssPreviewItemsByFeedID: [UUID: [RSSFeedItem]] = [:]
@@ -1089,6 +1090,9 @@ final class AppState {
   @ObservationIgnored private var rssPollingTask: Task<Void, Never>?
   @ObservationIgnored private let rssFeedStore: RSSFeedStore
   @ObservationIgnored private let rssFeedFetcher: RSSFeedFetcher
+  @ObservationIgnored private var rssLoadTask: Task<Void, Never>?
+  @ObservationIgnored private var deletedBeforeInitialRSSLoad: Set<UUID> = []
+  @ObservationIgnored private var hasPreLoadRSSMutation: Bool = false
   // Distinguish credential-only URL changes without retaining secrets in import snapshots.
   @ObservationIgnored private var rssFeedURLRevisions: [UUID: UUID] = [:]
   @ObservationIgnored private var rssPersistGeneration: UInt64 = 0
@@ -1315,6 +1319,7 @@ final class AppState {
     rssCredentialStore: (any CredentialStoring)? = nil,
     rssHTTPTransport: (any RSSHTTPTransport)? = nil,
     rssFileURL: URL? = nil,
+    rssInitialLoadGate: (@Sendable () async -> Void)? = nil,
     pushSecretStore: (any PushSecretStoring)? = nil,
     pushTransport: (any PushHTTPTransport)? = nil,
     launchAtLoginService: (any LaunchAtLoginManaging)? = nil,
@@ -1383,8 +1388,17 @@ final class AppState {
     self.rssFeedFetcher = RSSFeedFetcher(
       transport: rssHTTPTransport ?? RSSFeedFetcher.makeDefaultTransport()
     )
-    let rssLoadResult = resolvedRSSStore.loadFeedsResult()
-    self.rssFeeds = rssLoadResult.feeds
+    let rssLoadResult: RSSFeedLoadResult?
+    if resolvedRSSStore.isFileBacked {
+      self.rssFeeds = []
+      self.hasCompletedInitialRSSLoad = false
+      rssLoadResult = nil
+    } else {
+      let loaded = resolvedRSSStore.loadFeedsResult()
+      self.rssFeeds = loaded.feeds
+      self.hasCompletedInitialRSSLoad = true
+      rssLoadResult = loaded
+    }
     let resolvedPushSecretStore =
       pushSecretStore
       ?? (autoStartPolling
@@ -1591,7 +1605,7 @@ final class AppState {
         style: .error
       )
     }
-    if let rssLoadError = rssLoadResult.loadErrorMessage {
+    if let rssLoadError = rssLoadResult?.loadErrorMessage {
       showNotice(rssLoadError, style: .warning)
     }
     if !deferInteractiveStartup {
@@ -1600,6 +1614,10 @@ final class AppState {
     syncLanguage(syncAppleLanguages: languageMode != .system)
     relativeDateReferenceMinute = Self.quantizedMinuteDate(nowProvider())
     syncFleetTelemetryCaches()
+
+    if !hasCompletedInitialRSSLoad {
+      startInitialRSSLoad(gate: rssInitialLoadGate)
+    }
 
     if autoStartPolling {
       transferHistoryLoadTask = Task { @MainActor [weak self] in
@@ -2797,6 +2815,7 @@ final class AppState {
 
   func flushTransferHistory() {
     transferHistoryStore.flush()
+    completePreLoadMutationsBeforeFlush()
     do {
       try rssFeedStore.flush()
     } catch {
@@ -2805,6 +2824,7 @@ final class AppState {
   }
 
   func flushRSSFeeds() throws {
+    completePreLoadMutationsBeforeFlush()
     try rssFeedStore.flush()
   }
 
@@ -9560,17 +9580,107 @@ final class AppState {
     rssPollingTask != nil && !(rssPollingTask?.isCancelled ?? true)
   }
 
+  func waitForInitialRSSLoad() async {
+    await rssLoadTask?.value
+  }
+
+  func setRSSBeforeWriteHookForTesting(_ hook: (@Sendable () -> Void)?) {
+    rssFeedStore.setBeforeWriteHookForTesting(hook)
+  }
+
+  private func completePreLoadMutationsBeforeFlush() {
+    guard !hasCompletedInitialRSSLoad,
+      hasPreLoadRSSMutation || !deletedBeforeInitialRSSLoad.isEmpty
+    else { return }
+    rssLoadTask?.cancel()
+    rssLoadTask = nil
+    // Drain any in-flight background read/migration before performing the synchronous merge load.
+    try? rssFeedStore.flush()
+    let loaded = rssFeedStore.loadFeedsResult()
+    applyInitialRSSLoadResult(loaded)
+  }
+
+  private func startInitialRSSLoad(gate: (@Sendable () async -> Void)? = nil) {
+    rssLoadTask = Task { @MainActor [weak self] in
+      if let gate {
+        await gate()
+      }
+      guard let self, !Task.isCancelled else { return }
+      let loaded = await self.rssFeedStore.loadFeedsResultAsync()
+      guard !Task.isCancelled else { return }
+      self.applyInitialRSSLoadResult(loaded)
+    }
+  }
+
+  private func applyInitialRSSLoadResult(_ loaded: RSSFeedLoadResult) {
+    guard !hasCompletedInitialRSSLoad else { return }
+    let deletedIDs = deletedBeforeInitialRSSLoad
+    let localFeeds = rssFeeds
+    let loadedIDs = Set(loaded.feeds.map(\.id))
+    let didDeleteLoadedFeed = !deletedIDs.isDisjoint(with: loadedIDs)
+    // Drop pre-load deletions for IDs that did not exist in the loaded archive so Keychain is not
+    // touched unnecessarily and corrupt/unreadable files are never overwritten with [].
+    for deletedID in deletedIDs where !loadedIDs.contains(deletedID) {
+      pendingDeletedRSSFeedGenerations.removeValue(forKey: deletedID)
+    }
+    var merged = loaded.feeds.filter { !deletedIDs.contains($0.id) }
+    for localFeed in localFeeds {
+      if let existingIndex = merged.firstIndex(where: { $0.id == localFeed.id }) {
+        merged[existingIndex] = localFeed
+      } else {
+        merged.append(localFeed)
+      }
+    }
+    rssFeeds = merged
+    deletedBeforeInitialRSSLoad.removeAll()
+    hasCompletedInitialRSSLoad = true
+    rssLoadTask = nil
+
+    if let loadError = loaded.loadErrorMessage {
+      showNotice(loadError, style: .warning)
+    }
+    let needsPersist = !localFeeds.isEmpty || didDeleteLoadedFeed
+    hasPreLoadRSSMutation = false
+    if needsPersist {
+      persistRSSFeeds()
+    } else if pendingRSSFeedURLWrites.isEmpty
+      && pendingDeletedRSSFeedGenerations.isEmpty
+      && lastRSSPersistErrorMessage == nil
+    {
+      hasPendingRSSSave = false
+    }
+  }
+
+  private static func validateRSSEncodable(_ feeds: [RSSFeed]) -> (any Error)? {
+    for feed in feeds {
+      if let lastFetchedAt = feed.lastFetchedAt,
+        !lastFetchedAt.timeIntervalSinceReferenceDate.isFinite
+      {
+        return EncodingError.invalidValue(
+          lastFetchedAt,
+          EncodingError.Context(
+            codingPath: [],
+            debugDescription: "RSS feed lastFetchedAt must be a finite date."
+          )
+        )
+      }
+    }
+    return nil
+  }
+
   @discardableResult
-  private func persistRSSFeeds(rollBackStateOnSyncFailure: Bool = false) -> UInt64? {
+  private func persistRSSFeeds(
+    rollBackStateOnSyncFailure: Bool = false,
+    isPreLoadDeleteOnly: Bool = false
+  ) -> UInt64? {
     let snapshot = rssFeeds
     let previousGeneration = rssPersistGeneration
     let previousHasPending = hasPendingRSSSave
     let previousError = lastRSSPersistErrorMessage
-    let data: Data
-    do {
-      data = try JSONEncoder().encode(snapshot)
-    } catch {
-      let redactedDetail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+    if let validationError = Self.validateRSSEncodable(snapshot) {
+      let redactedDetail = SensitiveTextRedactor.redactSensitiveText(
+        validationError.localizedDescription
+      )
       if rollBackStateOnSyncFailure {
         rssPersistGeneration = previousGeneration
         hasPendingRSSSave = previousHasPending
@@ -9588,7 +9698,13 @@ final class AppState {
     let generation = previousGeneration &+ 1
     rssPersistGeneration = generation
     hasPendingRSSSave = true
-    rssFeedStore.saveEncodedFeeds(data) { [weak self] result in
+    if !hasCompletedInitialRSSLoad {
+      if !isPreLoadDeleteOnly {
+        hasPreLoadRSSMutation = true
+      }
+      return generation
+    }
+    rssFeedStore.enqueueSaveFeeds(snapshot) { [weak self] result in
       if Thread.isMainThread {
         MainActor.assumeIsolated {
           self?.handleRSSPersistCompletion(result, generation: generation)
@@ -9820,6 +9936,26 @@ final class AppState {
 
   func deleteRSSFeed(id: UUID) {
     guard let existingIndex = rssFeeds.firstIndex(where: { $0.id == id }) else {
+      if !hasCompletedInitialRSSLoad {
+        let wasDeletedBeforeLoad = deletedBeforeInitialRSSLoad.contains(id)
+        let previousPendingURLWrite = pendingRSSFeedURLWrites.removeValue(forKey: id)
+        let previousPendingDeleteGen = pendingDeletedRSSFeedGenerations[id]
+        deletedBeforeInitialRSSLoad.insert(id)
+        pendingDeletedRSSFeedGenerations[id] = rssPersistGeneration &+ 1
+        if persistRSSFeeds(rollBackStateOnSyncFailure: true, isPreLoadDeleteOnly: true) == nil {
+          if !wasDeletedBeforeLoad {
+            deletedBeforeInitialRSSLoad.remove(id)
+          }
+          if let previousPendingURLWrite {
+            pendingRSSFeedURLWrites[id] = previousPendingURLWrite
+          }
+          if let previousPendingDeleteGen {
+            pendingDeletedRSSFeedGenerations[id] = previousPendingDeleteGen
+          } else {
+            pendingDeletedRSSFeedGenerations.removeValue(forKey: id)
+          }
+        }
+      }
       return
     }
     let removedFeed = rssFeeds.remove(at: existingIndex)
@@ -9828,9 +9964,18 @@ final class AppState {
     let wasInFlight = inFlightRSSFeedIDs.remove(id) != nil
     let previousPendingURLWrite = pendingRSSFeedURLWrites.removeValue(forKey: id)
     let previousPendingDeleteGen = pendingDeletedRSSFeedGenerations[id]
+    let wasDeletedBeforeLoad = deletedBeforeInitialRSSLoad.contains(id)
+    if !hasCompletedInitialRSSLoad {
+      deletedBeforeInitialRSSLoad.insert(id)
+    }
     pendingDeletedRSSFeedGenerations[id] = rssPersistGeneration &+ 1
 
-    guard persistRSSFeeds(rollBackStateOnSyncFailure: true) != nil else {
+    guard
+      persistRSSFeeds(
+        rollBackStateOnSyncFailure: true,
+        isPreLoadDeleteOnly: !hasCompletedInitialRSSLoad
+      ) != nil
+    else {
       rssFeeds.insert(removedFeed, at: min(existingIndex, rssFeeds.count))
       if let previousRevision {
         rssFeedURLRevisions[id] = previousRevision
@@ -9848,6 +9993,9 @@ final class AppState {
         pendingDeletedRSSFeedGenerations[id] = previousPendingDeleteGen
       } else {
         pendingDeletedRSSFeedGenerations.removeValue(forKey: id)
+      }
+      if !wasDeletedBeforeLoad {
+        deletedBeforeInitialRSSLoad.remove(id)
       }
       return
     }
@@ -10014,6 +10162,7 @@ final class AppState {
 
   @discardableResult
   func pollRSSFeed(id feedID: UUID, enabledOnly: Bool = false) async -> RSSFeedPollResult? {
+    guard hasCompletedInitialRSSLoad else { return nil }
     guard !inFlightRSSFeedIDs.contains(feedID) else { return nil }
     // A one-off Poll & Auto-Add still uses the feed's rules when scheduling is off.
     guard let initialFeed = rssFeeds.first(where: { $0.id == feedID }),
@@ -10165,6 +10314,7 @@ final class AppState {
   }
 
   func pollAllEnabledRSSFeeds(dueOnly: Bool = false) async {
+    guard hasCompletedInitialRSSLoad else { return }
     guard !isPollingAllRSSFeeds else { return }
     isPollingAllRSSFeeds = true
     defer { isPollingAllRSSFeeds = false }
@@ -10379,6 +10529,9 @@ final class AppState {
   private func startRSSPollingScheduler() {
     rssPollingTask?.cancel()
     rssPollingTask = Task { [weak self] in
+      if let self {
+        await self.waitForInitialRSSLoad()
+      }
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(60))
         guard !Task.isCancelled, let self else { break }
