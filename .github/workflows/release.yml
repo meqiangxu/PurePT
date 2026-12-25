@@ -40,7 +40,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve release metadata
         id: meta
@@ -97,7 +97,7 @@ jobs:
           transmission-daemon --version
 
       - name: Cache qBittorrent 5.2.2 DMG
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/purept/qbittorrent-5.2.2.dmg
           key: >-
@@ -114,7 +114,16 @@ jobs:
           echo "PUREPT_QBITTORRENT_DAEMON=${qbt_bin}" >>"${GITHUB_ENV}"
 
       - name: Enforce Google coding style
-        run: ./Scripts/lint.sh
+        run: |
+          set -euo pipefail
+          lint_tmp="$(mktemp -d "${RUNNER_TEMP}/purept-lint-tmp.XXXXXX")"
+          trap 'rm -rf "${lint_tmp}"' EXIT
+          TMPDIR="${lint_tmp}" ./Scripts/lint.sh
+          leaked="$(find "${lint_tmp}" -mindepth 1)"
+          if [[ -n "${leaked}" ]]; then
+            echo "lint.sh leaked temp files: ${leaked}" >&2
+            exit 1
+          fi
 
       - name: Run unit and integration tests
         run: >-
@@ -124,8 +133,16 @@ jobs:
       - name: Run browser extension tests and checks
         run: ./Extensions/Browser/scripts/test_extension.sh
 
+      - name: Cache Raycast npm dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: raycast-npm-${{ runner.os }}-${{ hashFiles('Extensions/Raycast/package-lock.json') }}
+          restore-keys: |
+            raycast-npm-${{ runner.os }}-
+
       - name: Install Raycast extension dependencies
-        run: npm ci --prefix Extensions/Raycast
+        run: npm ci --prefer-offline --no-audit --no-fund --prefix Extensions/Raycast
 
       - name: Run Raycast extension tests and checks
         run: >-
@@ -139,6 +156,8 @@ jobs:
         run: ./Scripts/test_homebrew_tap.sh
 
       - name: Validate packaging, signing, and notarization scripts
+        env:
+          PUREPT_SKIP_FULL_LINT_IN_PKG_TEST: "1"
         run: ./Scripts/test_packaging.sh
 
       - name: Configure temporary Developer ID keychain (optional)
@@ -365,7 +384,7 @@ jobs:
             --require-signing
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: PurePT-${{ env.VERSION }}
           path: |
@@ -377,7 +396,7 @@ jobs:
 
       - name: Upload Sparkle appcast artifact (optional)
         if: env.SPARKLE_SIGNING_CONFIGURED == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: PurePT-${{ env.VERSION }}-appcast
           path: dist/appcast.xml

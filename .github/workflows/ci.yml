@@ -17,10 +17,29 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Show Swift version
-        run: swift --version
+        id: swift
+        run: |
+          swift --version
+          xcodebuild -version || true
+          version_hash="$(
+            { swift --version; xcodebuild -version 2>/dev/null || true; } \
+              | shasum -a 256 | awk '{print $1}'
+          )"
+          echo "hash=${version_hash}" >>"${GITHUB_OUTPUT}"
+
+      - name: Cache SwiftPM dependency artifacts
+        uses: actions/cache@v6
+        with:
+          path: |
+            .build/checkouts
+            .build/repositories
+            .build/artifacts
+          key: swiftpm-${{ runner.os }}-${{ steps.swift.outputs.hash }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            swiftpm-${{ runner.os }}-${{ steps.swift.outputs.hash }}-
 
       - name: Install transmission-daemon
         env:
@@ -31,7 +50,7 @@ jobs:
           transmission-daemon --version
 
       - name: Cache qBittorrent 5.2.2 DMG
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/purept/qbittorrent-5.2.2.dmg
           key: >-
@@ -48,12 +67,23 @@ jobs:
           echo "PUREPT_QBITTORRENT_DAEMON=${qbt_bin}" >>"${GITHUB_ENV}"
 
       - name: Enforce Google coding style
-        run: ./Scripts/lint.sh
+        run: |
+          set -euo pipefail
+          lint_tmp="$(mktemp -d "${RUNNER_TEMP}/purept-lint-tmp.XXXXXX")"
+          trap 'rm -rf "${lint_tmp}"' EXIT
+          TMPDIR="${lint_tmp}" ./Scripts/lint.sh
+          leaked="$(find "${lint_tmp}" -mindepth 1)"
+          if [[ -n "${leaked}" ]]; then
+            echo "lint.sh leaked temp files: ${leaked}" >&2
+            exit 1
+          fi
 
       - name: Validate Homebrew Cask & tap sync scripts
         run: ./Scripts/test_homebrew_tap.sh
 
       - name: Validate packaging, signing, and notarization scripts
+        env:
+          PUREPT_SKIP_FULL_LINT_IN_PKG_TEST: "1"
         run: ./Scripts/test_packaging.sh
 
       - name: Run unit and integration tests
@@ -64,14 +94,6 @@ jobs:
       - name: Run browser extension tests and checks
         run: ./Extensions/Browser/scripts/test_extension.sh
 
-      - name: Install Raycast extension dependencies
-        run: npm ci --prefix Extensions/Raycast
-
-      - name: Run Raycast extension tests and checks
-        run: >-
-          ./Extensions/Raycast/scripts/test_raycast_extension.sh
-          --require-typecheck
-
       - name: Build & package PurePT.app
         run: ./Scripts/bundle_app.sh --require-appintents
 
@@ -79,3 +101,43 @@ jobs:
         run: >-
           ./Scripts/smoke_test_app.sh --require-appintents
           --forbid-widget-extension PurePT.app
+
+  raycast-extension:
+    name: Raycast Extension (Ubuntu)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Show Node version
+        id: node
+        run: |
+          node_ver="$(node --version)"
+          echo "${node_ver}"
+          echo "version=${node_ver}" >>"${GITHUB_OUTPUT}"
+
+      - name: Cache Raycast node_modules
+        id: raycast-modules
+        uses: actions/cache@v6
+        with:
+          path: Extensions/Raycast/node_modules
+          key: raycast-node-modules-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.version }}-${{ hashFiles('Extensions/Raycast/package-lock.json') }}
+
+      - name: Cache Raycast npm dependencies
+        if: steps.raycast-modules.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: raycast-npm-${{ runner.os }}-${{ hashFiles('Extensions/Raycast/package-lock.json') }}
+          restore-keys: |
+            raycast-npm-${{ runner.os }}-
+
+      - name: Install Raycast extension dependencies
+        if: steps.raycast-modules.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund --prefix Extensions/Raycast
+
+      - name: Run Raycast extension tests and checks
+        run: >-
+          ./Extensions/Raycast/scripts/test_raycast_extension.sh
+          --require-typecheck

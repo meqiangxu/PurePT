@@ -1741,6 +1741,20 @@ public struct PurePTAutomationService: Sendable {
     server: String? = nil,
     filter: TorrentListFilter = TorrentListFilter()
   ) async throws -> RedactedTorrentListReport {
+    try await listTorrents(
+      server: server,
+      filter: filter,
+      onEvaluateHitAndRun: nil,
+      onBuildSummary: nil
+    )
+  }
+
+  internal func listTorrents(
+    server: String? = nil,
+    filter: TorrentListFilter = TorrentListFilter(),
+    onEvaluateHitAndRun: (@Sendable () -> Void)? = nil,
+    onBuildSummary: (@Sendable () -> Void)? = nil
+  ) async throws -> RedactedTorrentListReport {
     let normalizedStatus = try Self.parseStatusFilter(filter.status)
     let normalizedHNR = try Self.parseHitAndRunFilter(filter.hitAndRunStatus)
     let trackerFilter = filter.tracker.flatMap { raw -> String? in
@@ -1758,57 +1772,97 @@ public struct PurePTAutomationService: Sendable {
     }
     let policy = store.loadHitAndRunPolicy()
 
-    var matched: [RedactedTorrentSummary] = []
-    for torrent in torrents {
-      let evaluation = policy.evaluate(for: torrent)
-      if let normalizedStatus,
-        !Self.matchesStatusFilter(torrent, evaluation: evaluation, filter: normalizedStatus)
-      {
-        continue
-      }
-      if let hasError = filter.hasError, torrent.hasError != hasError {
-        continue
-      }
-      if let normalizedHNR, evaluation.status != normalizedHNR {
-        continue
-      }
-      if let minSize = filter.minSizeBytes, torrent.totalSize < minSize {
-        continue
-      }
-      if let maxSize = filter.maxSizeBytes, torrent.totalSize > maxSize {
-        continue
-      }
-      if let trackerFilter {
-        let hostMatch = torrent.allTrackerHosts.contains {
-          $0.caseInsensitiveCompare(trackerFilter) == .orderedSame
-            || $0.localizedCaseInsensitiveContains(trackerFilter)
+    let hasStatusFilter = normalizedStatus != nil && normalizedStatus != .all
+    let hasSearchFilter = !(searchFilter?.isEmpty ?? true)
+    let hasAnyFilter =
+      hasStatusFilter
+      || filter.hasError != nil
+      || filter.minSizeBytes != nil
+      || filter.maxSizeBytes != nil
+      || trackerFilter != nil
+      || hasSearchFilter
+      || normalizedHNR != nil
+
+    var returned: [RedactedTorrentSummary] = []
+    returned.reserveCapacity(min(torrents.count, max(0, filter.limit)))
+    var totalMatchingCount = 0
+
+    if !hasAnyFilter {
+      totalMatchingCount = torrents.count
+      if filter.limit > 0 {
+        for torrent in torrents.prefix(filter.limit) {
+          onEvaluateHitAndRun?()
+          let evaluation = policy.evaluate(for: torrent)
+          onBuildSummary?()
+          returned.append(Self.makeTorrentSummary(torrent, evaluation: evaluation))
         }
-        if !hostMatch { continue }
       }
-      if let searchFilter, !searchFilter.isEmpty {
-        let matchesName = torrent.name.localizedCaseInsensitiveContains(searchFilter)
-        let matchesLabel = torrent.labels.contains {
-          $0.localizedCaseInsensitiveContains(searchFilter)
-        }
-        let matchesHost = torrent.allTrackerHosts.contains {
-          $0.localizedCaseInsensitiveContains(searchFilter)
-        }
-        let matchesID = torrent.id.rawValue.localizedCaseInsensitiveContains(searchFilter)
-        if !matchesName && !matchesLabel && !matchesHost && !matchesID {
+    } else {
+      for torrent in torrents {
+        if let normalizedStatus,
+          !Self.matchesStatusFilter(torrent, filter: normalizedStatus)
+        {
           continue
         }
-      }
+        if let hasError = filter.hasError, torrent.hasError != hasError {
+          continue
+        }
+        if let minSize = filter.minSizeBytes, torrent.totalSize < minSize {
+          continue
+        }
+        if let maxSize = filter.maxSizeBytes, torrent.totalSize > maxSize {
+          continue
+        }
+        if let trackerFilter {
+          let hostMatch = torrent.allTrackerHosts.contains {
+            $0.caseInsensitiveCompare(trackerFilter) == .orderedSame
+              || $0.localizedCaseInsensitiveContains(trackerFilter)
+          }
+          if !hostMatch { continue }
+        }
+        if let searchFilter, !searchFilter.isEmpty {
+          let matchesName = torrent.name.localizedCaseInsensitiveContains(searchFilter)
+          let matchesLabel = torrent.labels.contains {
+            $0.localizedCaseInsensitiveContains(searchFilter)
+          }
+          let matchesHost = torrent.allTrackerHosts.contains {
+            $0.localizedCaseInsensitiveContains(searchFilter)
+          }
+          let matchesID = torrent.id.rawValue.localizedCaseInsensitiveContains(searchFilter)
+          if !matchesName && !matchesLabel && !matchesHost && !matchesID {
+            continue
+          }
+        }
 
-      matched.append(Self.makeTorrentSummary(torrent, evaluation: evaluation))
+        var evaluation: HitAndRunEvaluation?
+        if let normalizedHNR {
+          onEvaluateHitAndRun?()
+          let evaluated = policy.evaluate(for: torrent)
+          guard evaluated.status == normalizedHNR else { continue }
+          evaluation = evaluated
+        }
+
+        totalMatchingCount += 1
+        if returned.count < filter.limit {
+          let resolvedEvaluation: HitAndRunEvaluation
+          if let evaluation {
+            resolvedEvaluation = evaluation
+          } else {
+            onEvaluateHitAndRun?()
+            resolvedEvaluation = policy.evaluate(for: torrent)
+          }
+          onBuildSummary?()
+          returned.append(Self.makeTorrentSummary(torrent, evaluation: resolvedEvaluation))
+        }
+      }
     }
 
-    let returned = Array(matched.prefix(filter.limit))
     return RedactedTorrentListReport(
       serverID: profile.id,
       serverName: SensitiveTextRedactor.redactSensitiveText(profile.name),
-      totalMatchingCount: matched.count,
+      totalMatchingCount: totalMatchingCount,
       returnedCount: returned.count,
-      truncated: matched.count > returned.count,
+      truncated: totalMatchingCount > returned.count,
       torrents: returned
     )
   }
@@ -2320,7 +2374,6 @@ public struct PurePTAutomationService: Sendable {
 
   private static func matchesStatusFilter(
     _ torrent: Torrent,
-    evaluation: HitAndRunEvaluation,
     filter: NormalizedStatusFilter
   ) -> Bool {
     switch filter {
