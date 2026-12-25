@@ -857,6 +857,304 @@ EOF
     "cache mkdir failure still emits const values"
   assert_contains "${warn_log}" "failed to persist AppIntents const cache" \
     "cache mkdir failure logs non-fatal warning"
+
+  # 12. Prebuilt PurePTCore.swiftmodule reuse skips swiftc -emit-module.
+  local reuse_fx="${TEST_TMP_DIR}/appintents-reuse-fx"
+  local prebuilt_dir="${reuse_fx}/.build/arm64-apple-macosx/release/Modules"
+  mkdir -p \
+    "${reuse_fx}/Scripts" \
+    "${reuse_fx}/Sources/PurePTCore" \
+    "${reuse_fx}/Sources/PurePT" \
+    "${prebuilt_dir}"
+  cp "${BUNDLE_SCRIPT}" "${reuse_fx}/Scripts/bundle_app.sh"
+  printf 'public struct CoreA {}\n' \
+    >"${reuse_fx}/Sources/PurePTCore/CoreA.swift"
+  printf 'struct AppA {}\n' >"${reuse_fx}/Sources/PurePT/AppA.swift"
+  printf 'mod\n' >"${prebuilt_dir}/PurePTCore.swiftmodule"
+  : >"${calls_log}"
+  local reuse_out="${TEST_TMP_DIR}/reuse.log"
+  PATH="${stub_bin}:${PATH}" \
+    STUB_CONST_TAG="run12" \
+    bash -c '
+      source "$1"
+      SPARKLE_FRAMEWORK_SEARCH_DIR=""
+      APPINTENTS_PREBUILT_CORE_DIR="$2"
+      emit_appintents_const_values \
+        arm64 "/fake/sdk" "$3" "$4" "$5/Sources/PurePT/AppA.swift"
+    ' _ "${reuse_fx}/Scripts/bundle_app.sh" "${prebuilt_dir}" \
+    "${protocols}" "${out_file}" "${reuse_fx}" >"${reuse_out}"
+  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "prebuilt module reuse runs probe and typecheck only"
+  if grep -Fq -- "-emit-module " "${calls_log}"; then
+    err "FAIL: prebuilt module reuse unexpectedly ran -emit-module"
+    return 1
+  fi
+  assert_contains "${calls_log}" "-I ${prebuilt_dir}" \
+    "prebuilt module reuse passes -I prebuilt_dir"
+  assert_contains "${reuse_out}" "Reused SwiftPM PurePTCore.swiftmodule" \
+    "prebuilt module reuse logs message"
+  assert_eq "const:run12" "$(cat "${out_file}")" "prebuilt module reuse output"
+
+  # 13. Incompatible prebuilt module falls back to -emit-module + -typecheck.
+  local fb_stub="${TEST_TMP_DIR}/appintents-fb-stub"
+  local fb_fx="${TEST_TMP_DIR}/appintents-fb-fx"
+  local fb_prebuilt="${fb_fx}/.build/out/Products/Release"
+  mkdir -p \
+    "${fb_stub}" \
+    "${fb_fx}/Scripts" \
+    "${fb_fx}/Sources/PurePTCore" \
+    "${fb_fx}/Sources/PurePT" \
+    "${fb_prebuilt}/PurePTCore.swiftmodule"
+  cp "${BUNDLE_SCRIPT}" "${fb_fx}/Scripts/bundle_app.sh"
+  printf 'public struct CoreA {}\n' >"${fb_fx}/Sources/PurePTCore/CoreA.swift"
+  printf 'struct AppA {}\n' >"${fb_fx}/Sources/PurePT/AppA.swift"
+  cat <<EOF >"${fb_stub}/swiftc"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "--version" ]]; then
+  echo "Apple Swift version 6.1"
+  exit 0
+fi
+printf '%s\n' "\$*" >>"${calls_log}"
+out=""
+mod=""
+prev=""
+use_bad=0
+for arg in "\$@"; do
+  if [[ "\${prev}" == "-I" && "\${arg}" == "${fb_prebuilt}" ]]; then
+    use_bad=1
+  fi
+  if [[ "\${prev}" == "-emit-const-values-path" ]]; then
+    out="\${arg}"
+  fi
+  if [[ "\${prev}" == "-emit-module-path" ]]; then
+    mod="\${arg}"
+  fi
+  prev="\${arg}"
+done
+if [[ "\${use_bad}" -eq 1 ]]; then
+  echo "incompatible module" >&2
+  exit 1
+fi
+if [[ -n "\${mod}" ]]; then
+  mkdir -p "\$(dirname "\${mod}")"
+  printf 'mod\n' >"\${mod}"
+fi
+if [[ -n "\${out}" ]]; then
+  printf 'const:run13\n' >"\${out}"
+fi
+EOF
+  chmod 755 "${fb_stub}/swiftc"
+  : >"${calls_log}"
+  : >"${warn_log}"
+  PATH="${fb_stub}:${PATH}" \
+    bash -c '
+      source "$1"
+      SPARKLE_FRAMEWORK_SEARCH_DIR=""
+      APPINTENTS_PREBUILT_CORE_DIR="$2"
+      emit_appintents_const_values \
+        arm64 "/fake/sdk" "$3" "$4" "$5/Sources/PurePT/AppA.swift"
+    ' _ "${fb_fx}/Scripts/bundle_app.sh" "${fb_prebuilt}" \
+    "${protocols}" "${out_file}" "${fb_fx}" 2>"${warn_log}"
+  assert_eq "3" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "incompatible prebuilt module falls back to emit + typecheck"
+  if grep -F -- "-emit-const-values-path" "${calls_log}" \
+    | grep -Fq -- "-I ${fb_prebuilt}"; then
+    err "FAIL: full typecheck ran against incompatible prebuilt module"
+    return 1
+  fi
+  assert_contains "${warn_log}" "prebuilt PurePTCore.swiftmodule incompatible" \
+    "incompatible prebuilt module logs fallback notice"
+  assert_eq "const:run13" "$(cat "${out_file}")" "fallback output"
+
+  # 13b. Passing probe followed by failing full -typecheck falls back cleanly.
+  local fb2_stub="${TEST_TMP_DIR}/appintents-fb2-stub"
+  local fb2_fx="${TEST_TMP_DIR}/appintents-fb2-fx"
+  local fb2_prebuilt="${fb2_fx}/.build/out/Products/Release"
+  mkdir -p \
+    "${fb2_stub}" \
+    "${fb2_fx}/Scripts" \
+    "${fb2_fx}/Sources/PurePTCore" \
+    "${fb2_fx}/Sources/PurePT" \
+    "${fb2_prebuilt}/PurePTCore.swiftmodule"
+  cp "${BUNDLE_SCRIPT}" "${fb2_fx}/Scripts/bundle_app.sh"
+  printf 'public struct CoreA {}\n' >"${fb2_fx}/Sources/PurePTCore/CoreA.swift"
+  printf 'struct AppA {}\n' >"${fb2_fx}/Sources/PurePT/AppA.swift"
+  cat <<EOF >"${fb2_stub}/swiftc"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "--version" ]]; then
+  echo "Apple Swift version 6.1"
+  exit 0
+fi
+printf '%s\n' "\$*" >>"${calls_log}"
+out=""
+mod=""
+prev=""
+is_const=0
+uses_prebuilt=0
+for arg in "\$@"; do
+  if [[ "\${prev}" == "-I" && "\${arg}" == "${fb2_prebuilt}" ]]; then
+    uses_prebuilt=1
+  fi
+  if [[ "\${prev}" == "-emit-const-values-path" ]]; then
+    is_const=1
+    out="\${arg}"
+  fi
+  if [[ "\${prev}" == "-emit-module-path" ]]; then
+    mod="\${arg}"
+  fi
+  prev="\${arg}"
+done
+if [[ "\${uses_prebuilt}" -eq 1 && "\${is_const}" -eq 1 ]]; then
+  echo "full typecheck failed" >&2
+  exit 1
+fi
+if [[ -n "\${mod}" ]]; then
+  mkdir -p "\$(dirname "\${mod}")"
+  printf 'mod\n' >"\${mod}"
+fi
+if [[ -n "\${out}" ]]; then
+  printf 'const:run13b\n' >"\${out}"
+fi
+EOF
+  chmod 755 "${fb2_stub}/swiftc"
+  : >"${calls_log}"
+  : >"${warn_log}"
+  PATH="${fb2_stub}:${PATH}" \
+    bash -c '
+      source "$1"
+      SPARKLE_FRAMEWORK_SEARCH_DIR=""
+      APPINTENTS_PREBUILT_CORE_DIR="$2"
+      emit_appintents_const_values \
+        arm64 "/fake/sdk" "$3" "$4" "$5/Sources/PurePT/AppA.swift"
+    ' _ "${fb2_fx}/Scripts/bundle_app.sh" "${fb2_prebuilt}" \
+    "${protocols}" "${out_file}" "${fb2_fx}" 2>"${warn_log}"
+  assert_eq "4" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "failing full typecheck after probe falls back cleanly"
+  assert_contains "${warn_log}" "prebuilt PurePTCore.swiftmodule incompatible" \
+    "failing full typecheck logs fallback notice"
+  assert_eq "const:run13b" "$(cat "${out_file}")" "run13b fallback output"
+
+  # 14. resolve_prebuilt_core_module_dir validates path boundaries and layouts.
+  local res_file_dir
+  res_file_dir="$(
+    bash -c '
+      source "$1"
+      resolve_prebuilt_core_module_dir \
+        "$2/.build/arm64-apple-macosx/release/PurePT" arm64 arm64
+    ' _ "${reuse_fx}/Scripts/bundle_app.sh" "${reuse_fx}"
+  )"
+  local expected_file_dir
+  expected_file_dir="$(cd "${prebuilt_dir}" && pwd -P)"
+  assert_eq "${expected_file_dir}" "${res_file_dir}" \
+    "resolve_prebuilt_core_module_dir finds Modules/ file"
+  local res_dir_mod
+  res_dir_mod="$(
+    bash -c '
+      source "$1"
+      resolve_prebuilt_core_module_dir \
+        "$2/.build/out/Products/Release/PurePT" arm64 arm64
+    ' _ "${fb_fx}/Scripts/bundle_app.sh" "${fb_fx}"
+  )"
+  local expected_dir_mod
+  expected_dir_mod="$(cd "${fb_prebuilt}" && pwd -P)"
+  assert_eq "${expected_dir_mod}" "${res_dir_mod}" \
+    "resolve_prebuilt_core_module_dir finds directory swiftmodule"
+  local res_univ_rel
+  mkdir -p "${reuse_fx}/.build/apple/Products/Release"
+  res_univ_rel="$(
+    bash -c '
+      source "$1"
+      resolve_prebuilt_core_module_dir \
+        "$2/.build/apple/Products/Release/PurePT" universal arm64
+    ' _ "${reuse_fx}/Scripts/bundle_app.sh" "${reuse_fx}"
+  )"
+  assert_eq "${expected_file_dir}" "${res_univ_rel}" \
+    "resolve_prebuilt_core_module_dir universal finds arch release Modules/"
+  local res_univ_bin
+  res_univ_bin="$(
+    bash -c '
+      source "$1"
+      resolve_prebuilt_core_module_dir \
+        "$2/.build/out/Products/Release/PurePT" universal arm64
+    ' _ "${fb_fx}/Scripts/bundle_app.sh" "${fb_fx}"
+  )"
+  assert_eq "${expected_dir_mod}" "${res_univ_bin}" \
+    "resolve_prebuilt_core_module_dir universal finds bin_dir swiftmodule"
+  assert_fails "reject binary inside .build/bundle" \
+    bash -c '
+      source "$1"
+      resolve_prebuilt_core_module_dir "$2/.build/bundle/PurePT" arm64 arm64
+    ' _ "${reuse_fx}/Scripts/bundle_app.sh" "${reuse_fx}"
+  assert_fails "reject binary outside .build" \
+    bash -c '
+      source "$1"
+      resolve_prebuilt_core_module_dir "$2/PurePT" arm64 arm64
+    ' _ "${reuse_fx}/Scripts/bundle_app.sh" "${reuse_fx}"
+
+  # 15. Verify -num-threads and isolated -O/-Onone widget compilation.
+  local wopt_fx="${TEST_TMP_DIR}/widget-opt-fx"
+  local wopt_stub="${TEST_TMP_DIR}/widget-opt-stub"
+  local wopt_log="${TEST_TMP_DIR}/widget-opt-swiftc.log"
+  mkdir -p \
+    "${wopt_stub}" \
+    "${wopt_fx}/Scripts" \
+    "${wopt_fx}/Sources/PurePTCore" \
+    "${wopt_fx}/Sources/PurePTWidget" \
+    "${wopt_fx}/Extensions/Widget"
+  cp "${BUNDLE_SCRIPT}" "${wopt_fx}/Scripts/bundle_app.sh"
+  printf 'public struct CoreW {}\n' >"${wopt_fx}/Sources/PurePTCore/CoreW.swift"
+  printf 'public struct WidW {}\n' >"${wopt_fx}/Sources/PurePTWidget/WidW.swift"
+  printf 'struct MainW {}\n' \
+    >"${wopt_fx}/Extensions/Widget/PurePTWidgetExtensionMain.swift"
+  cat <<EOF >"${wopt_stub}/swiftc"
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\$*" >>"${wopt_log}"
+prev=""
+for arg in "\$@"; do
+  if [[ "\${prev}" == "-o" || "\${prev}" == "-emit-module-path" ]]; then
+    mkdir -p "\$(dirname "\${arg}")"
+    printf 'stub\n' >"\${arg}"
+  fi
+  prev="\${arg}"
+done
+EOF
+  chmod 755 "${wopt_stub}/swiftc"
+
+  : >"${wopt_log}"
+  PATH="${wopt_stub}:${PATH}" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "default widget build invokes swiftc 3 times"
+  if grep -Fq -- "-Onone" "${wopt_log}"; then
+    err "FAIL: default widget build unexpectedly used -Onone"
+    return 1
+  fi
+  assert_eq "3" "$(grep -Fc -- "-num-threads " "${wopt_log}")" \
+    "default widget build passes -num-threads to all swiftc calls"
+  assert_contains "${wopt_log}" "purept-core-appex-arm64/" \
+    "default widget build uses release appex core dir"
+  assert_contains "${wopt_log}" "purept-widget-arm64/" \
+    "default widget build uses release widget dir"
+
+  : >"${wopt_log}"
+  PATH="${wopt_stub}:${PATH}" PUREPT_WIDGET_SWIFT_OPT="-Onone" bash -c '
+    source "$1"
+    compile_swiftc_core_arch arm64 /fake/sdk 0
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-onone"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "1" "$(head -n 1 "${wopt_log}" | grep -Fc -- "-O ")" \
+    "app_ext_mode=0 stays at -O even with PUREPT_WIDGET_SWIFT_OPT=-Onone"
+  assert_eq "3" "$(tail -n 3 "${wopt_log}" | grep -Fc -- "-Onone")" \
+    "widget build uses -Onone when PUREPT_WIDGET_SWIFT_OPT=-Onone"
+  assert_contains "${wopt_log}" "purept-core-appex-onone-arm64/" \
+    "-Onone widget build isolates appex core dir"
+  assert_contains "${wopt_log}" "purept-widget-onone-arm64/" \
+    "-Onone widget build isolates widget dir"
 }
 
 test_install_hooks_in_repo_and_worktree() {
@@ -956,6 +1254,24 @@ test_workflow_yaml_and_hygiene() {
     if rel.dig("concurrency", "cancel-in-progress") != false
       raise "release.yml must set cancel-in-progress: false"
     end
+    mac_job = ci.dig("jobs", "build-and-test")
+    raise "ci.yml missing build-and-test job" unless mac_job.is_a?(Hash)
+    if mac_job["name"] != "Build & Test (macOS)"
+      raise "ci.yml must preserve Build & Test (macOS) job name"
+    end
+    mac_steps = mac_job["steps"].map { |s| s["run"].to_s }.join("\n")
+    unless mac_steps.include?("Extensions/Browser/scripts/test_extension.sh")
+      raise "ci.yml build-and-test must run browser extension tests"
+    end
+    ray_job = ci.dig("jobs", "raycast-extension")
+    raise "ci.yml missing raycast-extension job" unless ray_job.is_a?(Hash)
+    if ray_job["runs-on"] != "ubuntu-latest"
+      raise "ci.yml raycast-extension must run on ubuntu-latest"
+    end
+    ray_steps = ray_job["steps"].map { |s| s["run"].to_s }.join("\n")
+    unless ray_steps.include?("test_raycast_extension.sh")
+      raise "ci.yml raycast-extension must run test_raycast_extension.sh"
+    end
     rel_text.each_line do |line|
       if line.include?("${existing_keychains[@]}") &&
           !line.include?("${existing_keychains[@]+")
@@ -974,8 +1290,12 @@ test_workflow_yaml_and_hygiene() {
     "ci.yml enforces --require-appintents"
   assert_contains "${ci_yml}" "test_raycast_extension.sh" \
     "ci.yml calls test_raycast_extension.sh"
-  assert_contains "${ci_yml}" "actions/cache@v4" \
-    "ci.yml caches qBittorrent DMG"
+  assert_contains "${ci_yml}" "actions/checkout@v7" \
+    "ci.yml uses actions/checkout@v7"
+  assert_contains "${ci_yml}" "actions/cache@v6" \
+    "ci.yml uses actions/cache@v6"
+  assert_contains "${ci_yml}" "--no-audit --no-fund" \
+    "ci.yml passes --no-audit --no-fund to npm ci"
   assert_contains "${ci_yml}" "install_qbittorrent.sh" \
     "ci.yml calls install_qbittorrent.sh"
   assert_contains "${ci_yml}" "PUREPT_QBITTORRENT_DAEMON" \
@@ -988,6 +1308,8 @@ test_workflow_yaml_and_hygiene() {
     "ci.yml skips duplicate full lint scan in test_packaging.sh"
   assert_contains "${ci_yml}" "raycast-npm-" \
     "ci.yml caches Raycast npm dependencies"
+  assert_contains "${ci_yml}" "raycast-node-modules-" \
+    "ci.yml caches Raycast node_modules"
   assert_contains "${ci_yml}" "--prefer-offline" \
     "ci.yml runs npm ci --prefer-offline"
   assert_contains "${ci_yml}" "swiftpm-" \
@@ -1010,6 +1332,8 @@ test_workflow_yaml_and_hygiene() {
     "release.yml caches Raycast npm dependencies"
   assert_contains "${release_yml}" "--prefer-offline" \
     "release.yml runs npm ci --prefer-offline"
+  assert_contains "${release_yml}" "--no-audit --no-fund" \
+    "release.yml passes --no-audit --no-fund to npm ci"
   assert_contains "${release_yml}" "--require-appintents" \
     "release.yml enforces --require-appintents"
   assert_contains "${release_yml}" "test_raycast_extension.sh" \
@@ -1024,8 +1348,12 @@ test_workflow_yaml_and_hygiene() {
     "release.yml calls package_extension.sh"
   assert_contains "${release_yml}" "purept-companion-chrome-mv3.zip" \
     "release.yml packages purept-companion-chrome-mv3.zip"
-  assert_contains "${release_yml}" "actions/cache@v4" \
-    "release.yml caches qBittorrent DMG"
+  assert_contains "${release_yml}" "actions/checkout@v7" \
+    "release.yml uses actions/checkout@v7"
+  assert_contains "${release_yml}" "actions/cache@v6" \
+    "release.yml uses actions/cache@v6"
+  assert_contains "${release_yml}" "actions/upload-artifact@v7" \
+    "release.yml uses actions/upload-artifact@v7"
   assert_contains "${release_yml}" "install_qbittorrent.sh" \
     "release.yml calls install_qbittorrent.sh"
   assert_contains "${release_yml}" "PUREPT_QBITTORRENT_DAEMON" \
@@ -1735,6 +2063,23 @@ EOF
       _ "${BUNDLE_SCRIPT}" "${foreign_prof}" "com.purept.app.widget" \
       "ABC123DEF4" "${widget_rendered}"
 
+    local opt_status=0
+    env PUREPT_WIDGET_SWIFT_OPT="-Ounchecked" "${BUNDLE_SCRIPT}" \
+      --output "${TEST_TMP_DIR}/Rejected.app" \
+      >"${TEST_TMP_DIR}/option.log" 2>&1 || opt_status=$?
+    assert_eq "2" "${opt_status}" "reject invalid PUREPT_WIDGET_SWIFT_OPT"
+    assert_contains "${TEST_TMP_DIR}/option.log" \
+      "Invalid PUREPT_WIDGET_SWIFT_OPT" "invalid widget opt diagnostic"
+    local signed_opt_status=0
+    env PUREPT_WIDGET_SWIFT_OPT="-Onone" "${BUNDLE_SCRIPT}" \
+      --sign-identity "Developer ID Application: Test (ABC123DEF4)" \
+      --output "${TEST_TMP_DIR}/Rejected.app" \
+      >"${TEST_TMP_DIR}/option.log" 2>&1 || signed_opt_status=$?
+    assert_eq "2" "${signed_opt_status}" \
+      "reject PUREPT_WIDGET_SWIFT_OPT=-Onone with --sign-identity"
+    assert_contains "${TEST_TMP_DIR}/option.log" \
+      "disallowed with --sign-identity" "signed -Onone diagnostic"
+
     local widget_app="${TEST_TMP_DIR}/PurePTWithWidget.app"
     local main_host_prof="${widget_app}/Contents/embedded.provisionprofile"
     local main_widget_prof="${widget_app}/Contents/PlugIns/"
@@ -1743,7 +2088,8 @@ EOF
     mkdir -p "$(dirname "${main_widget_prof}")"
     cp "${host_prof}" "${main_host_prof}"
     cp "${widget_prof}" "${main_widget_prof}"
-    PATH="${prof_bin}:${PATH}" "${BUNDLE_SCRIPT}" \
+    PATH="${prof_bin}:${PATH}" PUREPT_WIDGET_SWIFT_OPT="-Onone" \
+      "${BUNDLE_SCRIPT}" \
       --output "${widget_app}" \
       --team-id "ABC123DEF4" \
       --embed-widget-extension \
@@ -2630,7 +2976,7 @@ main() {
   unset APPLE_TEAM_ID PUREPT_TEAM_ID PUREPT_APP_GROUP DEVELOPER_ID_APPLICATION
   unset PUREPT_HOST_PROVISION_PROFILE PUREPT_WIDGET_PROVISION_PROFILE
   unset PUREPT_ENTITLEMENTS PUREPT_WIDGET_ENTITLEMENTS
-  unset PUREPT_EMBED_WIDGET_EXTENSION
+  unset PUREPT_EMBED_WIDGET_EXTENSION PUREPT_WIDGET_SWIFT_OPT
 
   test_bundle_output_validation
   test_resolve_compatible_sdk_with_failing_xcrun

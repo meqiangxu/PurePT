@@ -277,12 +277,15 @@ resolve_compatible_sdk() {
     return 0
   fi
 
+  local macos_sdk=""
+  macos_sdk="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
   local active_sdk=""
   active_sdk="$(xcrun --show-sdk-path 2>/dev/null || true)"
 
   local -a candidates=()
   local raw_candidate
   for raw_candidate in \
+    "${macos_sdk}" \
     "${active_sdk}" \
     "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk" \
     "/Library/Developer/CommandLineTools/SDKs/MacOSX15.sdk" \
@@ -325,15 +328,46 @@ ensure_compatible_sdk() {
   fi
 }
 
+resolve_swiftc_threads() {
+  local ncpu=""
+  ncpu="$(sysctl -n hw.ncpu 2>/dev/null || true)"
+  if [[ "${ncpu}" =~ ^[1-9][0-9]*$ ]]; then
+    printf '%s\n' "${ncpu}"
+  else
+    printf '1\n'
+  fi
+}
+
+resolve_widget_swift_opt() {
+  local opt="${PUREPT_WIDGET_SWIFT_OPT:--O}"
+  case "${opt}" in
+    -O|-Onone)
+      printf '%s\n' "${opt}"
+      ;;
+    *)
+      err "Invalid PUREPT_WIDGET_SWIFT_OPT '${opt}'. Expected '-O' or '-Onone'."
+      return 2
+      ;;
+  esac
+}
+
 compile_swiftc_core_arch() {
   local target_arch="$1"
   local sdk_path="$2"
   local app_ext_mode="${3:-0}"
 
+  local jobs
+  jobs="$(resolve_swiftc_threads)"
+  local opt_flag="-O"
   local core_dir="${BUILD_DIR}/purept-core-${target_arch}"
   local -a ext_flags=()
   if [[ "${app_ext_mode}" -eq 1 ]]; then
-    core_dir="${BUILD_DIR}/purept-core-appex-${target_arch}"
+    opt_flag="$(resolve_widget_swift_opt)" || return $?
+    if [[ "${opt_flag}" == "-Onone" ]]; then
+      core_dir="${BUILD_DIR}/purept-core-appex-onone-${target_arch}"
+    else
+      core_dir="${BUILD_DIR}/purept-core-appex-${target_arch}"
+    fi
     ext_flags+=(-application-extension)
   fi
   local core_lib="${core_dir}/libPurePTCore.a"
@@ -346,7 +380,8 @@ compile_swiftc_core_arch() {
   done < <(find "${PROJECT_DIR}/Sources/PurePTCore" -name '*.swift' | sort)
 
   swiftc \
-    -O \
+    "${opt_flag}" \
+    -num-threads "${jobs}" \
     -target "${target_arch}-apple-macosx14.0" \
     -sdk "${sdk_path}" \
     -swift-version 6 \
@@ -614,14 +649,23 @@ compile_swiftc_widget_arch() {
   local sdk_path="$2"
   local output_bin="$3"
 
+  local jobs
+  jobs="$(resolve_swiftc_threads)"
+  local opt_flag
+  opt_flag="$(resolve_widget_swift_opt)" || return $?
+
   local core_dir="${BUILD_DIR}/purept-core-appex-${target_arch}"
+  local widget_dir="${BUILD_DIR}/purept-widget-${target_arch}"
+  if [[ "${opt_flag}" == "-Onone" ]]; then
+    core_dir="${BUILD_DIR}/purept-core-appex-onone-${target_arch}"
+    widget_dir="${BUILD_DIR}/purept-widget-onone-${target_arch}"
+  fi
   local core_lib="${core_dir}/libPurePTCore.a"
   local core_mod="${core_dir}/PurePTCore.swiftmodule"
-  if [[ ! -f "${core_lib}" || ! -f "${core_mod}" ]]; then
+  if [[ ! -f "${core_lib}" || ! -e "${core_mod}" ]]; then
     compile_swiftc_core_arch "${target_arch}" "${sdk_path}" 1
   fi
 
-  local widget_dir="${BUILD_DIR}/purept-widget-${target_arch}"
   local widget_lib="${widget_dir}/libPurePTWidget.a"
   mkdir -p "${widget_dir}"
 
@@ -632,7 +676,8 @@ compile_swiftc_widget_arch() {
   done < <(find "${PROJECT_DIR}/Sources/PurePTWidget" -name '*.swift' | sort)
 
   swiftc \
-    -O \
+    "${opt_flag}" \
+    -num-threads "${jobs}" \
     -target "${target_arch}-apple-macosx14.0" \
     -sdk "${sdk_path}" \
     -swift-version 6 \
@@ -652,7 +697,8 @@ compile_swiftc_widget_arch() {
   entry_swift+="PurePTWidgetExtensionMain.swift"
 
   swiftc \
-    -O \
+    "${opt_flag}" \
+    -num-threads "${jobs}" \
     -target "${target_arch}-apple-macosx14.0" \
     -sdk "${sdk_path}" \
     -swift-version 6 \
@@ -1032,6 +1078,50 @@ compute_appintents_cache_key() {
   printf '%s\n' "${key}"
 }
 
+resolve_prebuilt_core_module_dir() {
+  local source_binary="$1"
+  local arch="$2"
+  local const_arch="$3"
+
+  [[ -n "${source_binary}" ]] || return 1
+  local bin_dir=""
+  bin_dir="$(cd "$(dirname "${source_binary}")" 2>/dev/null && pwd -P)" \
+    || return 1
+  local proj_real=""
+  proj_real="$(cd "${PROJECT_DIR}" 2>/dev/null && pwd -P)" || return 1
+  local build_real=""
+  build_real="$(cd "${BUILD_DIR}" 2>/dev/null && pwd -P)" \
+    || build_real="${proj_real}/.build/bundle"
+
+  case "${bin_dir}/" in
+    "${build_real}/"*) return 1 ;;
+    "${proj_real}/.build/"*) ;;
+    *) return 1 ;;
+  esac
+
+  local -a candidates=()
+  if [[ "${arch}" == "universal" ]]; then
+    local rel_dir="${proj_real}/.build/${const_arch}-apple-macosx/release"
+    candidates=(
+      "${rel_dir}/Modules"
+      "${rel_dir}"
+      "${bin_dir}/Modules"
+      "${bin_dir}"
+    )
+  else
+    candidates=("${bin_dir}/Modules" "${bin_dir}")
+  fi
+
+  local dir
+  for dir in "${candidates[@]}"; do
+    if [[ -e "${dir}/PurePTCore.swiftmodule" ]]; then
+      printf '%s\n' "${dir}"
+      return 0
+    fi
+  done
+  return 1
+}
+
 emit_appintents_const_values() {
   local const_arch="$1"
   local sdk_path="$2"
@@ -1092,22 +1182,15 @@ JSON
         && mv -f "${const_vals_tmp}" "${const_vals_file}"; then
         return 0
       fi
-      rm -f "${const_vals_tmp}"
+      rm -f "${const_vals_tmp}" 2>/dev/null || true
       return 1
     fi
   else
     err "Warning: unable to compute AppIntents cache key; emitting fresh."
   fi
 
-  swiftc \
-    -target "${const_arch}-apple-macosx14.0" \
-    -sdk "${sdk_path}" \
-    -swift-version 6 \
-    -parse-as-library \
-    -emit-module \
-    -module-name PurePTCore \
-    -emit-module-path "${core_const_dir}/PurePTCore.swiftmodule" \
-    "${core_sources[@]}" >/dev/null
+  local jobs
+  jobs="$(resolve_swiftc_threads)"
 
   local -a framework_flags=()
   if [[ -n "${SPARKLE_FRAMEWORK_SEARCH_DIR:-}" \
@@ -1115,32 +1198,99 @@ JSON
     framework_flags=(-F "${SPARKLE_FRAMEWORK_SEARCH_DIR}")
   fi
 
+  local prebuilt_dir="${APPINTENTS_PREBUILT_CORE_DIR:-}"
+  local emitted=0
   const_vals_tmp="$(mktemp "${const_vals_file}.$$.XXXXXX")"
-  if ! swiftc \
-    -typecheck \
-    -whole-module-optimization \
-    -target "${const_arch}-apple-macosx14.0" \
-    -sdk "${sdk_path}" \
-    -swift-version 6 \
-    -parse-as-library \
-    -I "${core_const_dir}" \
-    -module-name "${APP_NAME}" \
-    ${framework_flags[@]+"${framework_flags[@]}"} \
-    -Xfrontend -const-gather-protocols-file \
-    -Xfrontend "${protocols_json}" \
-    -emit-const-values-path "${const_vals_tmp}" \
-    "${sources[@]}" >/dev/null; then
-    rm -f "${const_vals_tmp}"
-    return 1
+
+  if [[ -n "${prebuilt_dir}" \
+    && -e "${prebuilt_dir}/PurePTCore.swiftmodule" ]]; then
+    local probe_dir=""
+    local probe_ok=0
+    if probe_dir="$(mktemp -d "${BUILD_DIR}/appintents-probe.$$.XXXXXX")" \
+      && printf 'import PurePTCore\n' >"${probe_dir}/probe.swift" \
+      && swiftc \
+        -typecheck \
+        -target "${const_arch}-apple-macosx14.0" \
+        -sdk "${sdk_path}" \
+        -swift-version 6 \
+        -I "${prebuilt_dir}" \
+        "${probe_dir}/probe.swift" >/dev/null 2>&1; then
+      probe_ok=1
+    fi
+    if [[ -n "${probe_dir}" ]]; then
+      rm -rf "${probe_dir}" 2>/dev/null || true
+    fi
+
+    if [[ "${probe_ok}" -eq 1 ]] \
+      && swiftc \
+        -typecheck \
+        -whole-module-optimization \
+        -num-threads "${jobs}" \
+        -target "${const_arch}-apple-macosx14.0" \
+        -sdk "${sdk_path}" \
+        -swift-version 6 \
+        -parse-as-library \
+        -I "${prebuilt_dir}" \
+        -module-name "${APP_NAME}" \
+        ${framework_flags[@]+"${framework_flags[@]}"} \
+        -Xfrontend -const-gather-protocols-file \
+        -Xfrontend "${protocols_json}" \
+        -emit-const-values-path "${const_vals_tmp}" \
+        "${sources[@]}" >/dev/null 2>&1 \
+      && [[ -s "${const_vals_tmp}" ]]; then
+      echo "    Reused SwiftPM PurePTCore.swiftmodule" \
+        "for AppIntents extraction."
+      emitted=1
+    else
+      rm -f "${const_vals_tmp}" 2>/dev/null || true
+      const_vals_tmp="$(mktemp "${const_vals_file}.$$.XXXXXX")"
+      err "    Note: prebuilt PurePTCore.swiftmodule incompatible;" \
+        "emitting module fresh."
+    fi
+  fi
+
+  if [[ "${emitted}" -eq 0 ]]; then
+    if ! swiftc \
+      -num-threads "${jobs}" \
+      -target "${const_arch}-apple-macosx14.0" \
+      -sdk "${sdk_path}" \
+      -swift-version 6 \
+      -parse-as-library \
+      -emit-module \
+      -module-name PurePTCore \
+      -emit-module-path "${core_const_dir}/PurePTCore.swiftmodule" \
+      "${core_sources[@]}" >/dev/null; then
+      rm -f "${const_vals_tmp}" 2>/dev/null || true
+      return 1
+    fi
+
+    if ! swiftc \
+      -typecheck \
+      -whole-module-optimization \
+      -num-threads "${jobs}" \
+      -target "${const_arch}-apple-macosx14.0" \
+      -sdk "${sdk_path}" \
+      -swift-version 6 \
+      -parse-as-library \
+      -I "${core_const_dir}" \
+      -module-name "${APP_NAME}" \
+      ${framework_flags[@]+"${framework_flags[@]}"} \
+      -Xfrontend -const-gather-protocols-file \
+      -Xfrontend "${protocols_json}" \
+      -emit-const-values-path "${const_vals_tmp}" \
+      "${sources[@]}" >/dev/null; then
+      rm -f "${const_vals_tmp}" 2>/dev/null || true
+      return 1
+    fi
   fi
 
   if [[ ! -s "${const_vals_tmp}" ]]; then
-    rm -f "${const_vals_tmp}"
+    rm -f "${const_vals_tmp}" 2>/dev/null || true
     err "Failed to emit AppIntents const values to ${const_vals_file}"
     return 1
   fi
   if ! mv -f "${const_vals_tmp}" "${const_vals_file}"; then
-    rm -f "${const_vals_tmp}"
+    rm -f "${const_vals_tmp}" 2>/dev/null || true
     return 1
   fi
 
@@ -1162,6 +1312,7 @@ extract_appintents_metadata() {
   local resources_dir="$2"
   local arch="$3"
   local require_appintents="$4"
+  local source_binary="${5:-}"
 
   local processor_bin=""
   if ! processor_bin="$(resolve_appintents_processor)"; then
@@ -1198,6 +1349,12 @@ extract_appintents_metadata() {
     printf '%s\n' "${file}" >>"${source_list_file}"
   done < <(find "${PROJECT_DIR}/Sources/PurePT" -name '*.swift' | sort)
 
+  local prebuilt_core_dir=""
+  prebuilt_core_dir="$(
+    resolve_prebuilt_core_module_dir \
+      "${source_binary}" "${arch}" "${const_arch}" || true
+  )"
+  local APPINTENTS_PREBUILT_CORE_DIR="${prebuilt_core_dir}"
   emit_appintents_const_values \
     "${const_arch}" \
     "${sdk_path}" \
@@ -2114,6 +2271,12 @@ main() (
   validate_version "${version}"
   validate_build_number "${build_number}"
   validate_arch "${arch}"
+  local widget_opt=""
+  widget_opt="$(resolve_widget_swift_opt)" || exit 2
+  if [[ "${widget_opt}" == "-Onone" && -n "${sign_identity}" ]]; then
+    err "PUREPT_WIDGET_SWIFT_OPT=-Onone is disallowed with --sign-identity."
+    exit 2
+  fi
   validate_sparkle_feed_url "${sparkle_feed_url}"
   validate_sparkle_public_ed_key "${sparkle_public_ed_key}"
 
@@ -2308,7 +2471,8 @@ main() (
     "${app_exec}" \
     "${output_app}/Contents/Resources" \
     "${arch}" \
-    "${require_appintents}"
+    "${require_appintents}" \
+    "${binary_path}"
   sign_app_bundle \
     "${output_app}" \
     "${sign_identity}" \
