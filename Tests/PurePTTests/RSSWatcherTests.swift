@@ -1595,6 +1595,53 @@ struct RSSWatcherTests {
     #expect(reopened.rssFeeds.isEmpty)
   }
 
+  @Test("Flushing an older RSS save preserves a rejected edit until a valid retry")
+  @MainActor
+  func testRSSValidationFailureSurvivesFlush() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-invalid-flush")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let fileURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-rss-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: fileURL) }
+    let credentials = InMemoryCredentialStore()
+    let state = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      rssCredentialStore: credentials,
+      rssFileURL: fileURL,
+      transferHistoryStore: InMemoryTransferHistoryStore()
+    )
+    await state.waitForInitialRSSLoad()
+    let feed = RSSFeed(name: "Original", redactedURLPreview: "")
+    let url = "https://tracker.example.org/feed.xml"
+    try #require(state.saveRSSFeed(feed, rawURL: url))
+    // Reject a newer mutation before the queued success can return to the main actor.
+    state.rssFeeds[0].name = "Edited"
+    state.rssFeeds[0].lastFetchedAt = Date(timeIntervalSinceReferenceDate: .nan)
+    #expect(!state.retryRSSFeedSave())
+    let message = try #require(state.lastRSSPersistErrorMessage)
+    await Self.waitUntil { credentials.snapshot()[feed.id] == url }
+    #expect(try credentials.loadPassword(for: feed.id) == url)
+    #expect(state.hasPendingRSSSave)
+    #expect(state.lastRSSPersistErrorMessage == message)
+
+    // An idle store has no new write to acknowledge either.
+    #expect(!state.retryRSSFeedSave())
+    try state.flushRSSFeeds()
+    #expect(state.hasPendingRSSSave)
+    #expect(state.lastRSSPersistErrorMessage == message)
+    let original = try JSONDecoder().decode([RSSFeed].self, from: Data(contentsOf: fileURL))
+    #expect(original.first?.name == "Original")
+
+    state.rssFeeds[0].lastFetchedAt = nil
+    #expect(state.retryRSSFeedSave())
+    try state.flushRSSFeeds()
+    #expect(!state.hasPendingRSSSave)
+    #expect(state.lastRSSPersistErrorMessage == nil)
+    let saved = try JSONDecoder().decode([RSSFeed].self, from: Data(contentsOf: fileURL))
+    #expect(saved.first?.name == "Edited")
+  }
+
   @Test("Async RSS startup load preserves pre-load edits, additions, deletions, and blocks polling")
   @MainActor
   func testDelayedRSSStartupPreservesMutationsAndBlocksPolling() async throws {
@@ -1730,6 +1777,11 @@ struct RSSWatcherTests {
       hasCompletedInitialBaseline: false
     )
     #expect(appState.saveRSSFeed(addedFeed, rawURL: secretAdded))
+    #expect(!appState.canPollAllEnabledRSSFeeds)
+    #expect(!appState.canPollRSSFeed(id: addedFeed.id))
+    await appState.pollAllEnabledRSSFeeds()
+    #expect(await appState.pollRSSFeed(id: addedFeed.id) == nil)
+    #expect(rssRequests.value() == 0)
 
     var editedFeed = editFeed
     editedFeed.name = "Edited Before Load"
@@ -1755,6 +1807,8 @@ struct RSSWatcherTests {
     }
 
     #expect(appState.hasCompletedInitialRSSLoad)
+    #expect(appState.canPollAllEnabledRSSFeeds)
+    #expect(appState.canPollRSSFeed(id: addedFeed.id))
     #expect(appState.rssFeeds.count == 3)
     #expect(appState.rssFeeds.contains(where: { $0.id == keepFeed.id }))
     #expect(appState.rssFeeds.first(where: { $0.id == editFeedID })?.name == "Edited Before Load")

@@ -1097,6 +1097,7 @@ final class AppState {
   // Distinguish credential-only URL changes without retaining secrets in import snapshots.
   @ObservationIgnored private var rssFeedURLRevisions: [UUID: UUID] = [:]
   @ObservationIgnored private var rssPersistGeneration: UInt64 = 0
+  @ObservationIgnored private var pendingRSSWriteGeneration: UInt64?
   @ObservationIgnored private var lastPersistedRSSGeneration: UInt64 = 0
   @ObservationIgnored private var pendingRSSFeedURLWrites:
     [UUID: (rawURL: String, generation: UInt64)] = [:]
@@ -2825,8 +2826,8 @@ final class AppState {
     do {
       try rssFeedStore.flush()
       // Termination cannot yield to the main-actor completion queued by the writer.
-      if rssFeedStore.isFileBacked, hasPendingRSSSave {
-        try finishRSSPersistSuccess(generation: rssPersistGeneration)
+      if rssFeedStore.isFileBacked, let generation = pendingRSSWriteGeneration {
+        try finishRSSPersistSuccess(generation: generation)
       }
     } catch {
       recordRSSPersistFailure(error, generation: rssPersistGeneration)
@@ -9586,6 +9587,14 @@ final class AppState {
     rssPollingTask != nil && !(rssPollingTask?.isCancelled ?? true)
   }
 
+  var canPollAllEnabledRSSFeeds: Bool {
+    hasCompletedInitialRSSLoad && !isPollingAllRSSFeeds && rssFeeds.contains(where: \.isEnabled)
+  }
+
+  func canPollRSSFeed(id: UUID) -> Bool {
+    hasCompletedInitialRSSLoad && !inFlightRSSFeedIDs.contains(id)
+  }
+
   func waitForInitialRSSLoad() async {
     await rssLoadTask?.value
   }
@@ -9679,18 +9688,14 @@ final class AppState {
     isPreLoadDeleteOnly: Bool = false
   ) -> UInt64? {
     let snapshot = rssFeeds
-    let previousGeneration = rssPersistGeneration
-    let previousHasPending = hasPendingRSSSave
-    let previousError = lastRSSPersistErrorMessage
+    let generation = rssPersistGeneration &+ 1
     if let validationError = Self.validateRSSEncodable(snapshot) {
       let redactedDetail = SensitiveTextRedactor.redactSensitiveText(
         validationError.localizedDescription
       )
-      if rollBackStateOnSyncFailure {
-        rssPersistGeneration = previousGeneration
-        hasPendingRSSSave = previousHasPending
-        lastRSSPersistErrorMessage = previousError
-      } else {
+      if !rollBackStateOnSyncFailure {
+        // A retained edit supersedes older completions even if it never reaches the writer.
+        rssPersistGeneration = generation
         hasPendingRSSSave = true
         lastRSSPersistErrorMessage = redactedDetail
       }
@@ -9700,7 +9705,6 @@ final class AppState {
       )
       return nil
     }
-    let generation = previousGeneration &+ 1
     rssPersistGeneration = generation
     hasPendingRSSSave = true
     if !hasCompletedInitialRSSLoad {
@@ -9709,6 +9713,7 @@ final class AppState {
       }
       return generation
     }
+    pendingRSSWriteGeneration = generation
     rssFeedStore.enqueueSaveFeeds(snapshot) { [weak self] result in
       if Thread.isMainThread {
         MainActor.assumeIsolated {
@@ -9747,6 +9752,9 @@ final class AppState {
     let urlCommitError = commitPendingRSSFeedURLWrites(upTo: generation)
     drainPendingDeletedRSSFeedURLs(upTo: generation)
     if let urlCommitError { throw urlCommitError }
+    if pendingRSSWriteGeneration == generation {
+      pendingRSSWriteGeneration = nil
+    }
     if generation == rssPersistGeneration
       && pendingRSSFeedURLWrites.isEmpty
       && pendingDeletedRSSFeedGenerations.isEmpty
@@ -10166,8 +10174,7 @@ final class AppState {
 
   @discardableResult
   func pollRSSFeed(id feedID: UUID, enabledOnly: Bool = false) async -> RSSFeedPollResult? {
-    guard hasCompletedInitialRSSLoad else { return nil }
-    guard !inFlightRSSFeedIDs.contains(feedID) else { return nil }
+    guard canPollRSSFeed(id: feedID) else { return nil }
     // A one-off Poll & Auto-Add still uses the feed's rules when scheduling is off.
     guard let initialFeed = rssFeeds.first(where: { $0.id == feedID }),
       !enabledOnly || initialFeed.isEnabled
@@ -10318,8 +10325,7 @@ final class AppState {
   }
 
   func pollAllEnabledRSSFeeds(dueOnly: Bool = false) async {
-    guard hasCompletedInitialRSSLoad else { return }
-    guard !isPollingAllRSSFeeds else { return }
+    guard canPollAllEnabledRSSFeeds else { return }
     isPollingAllRSSFeeds = true
     defer { isPollingAllRSSFeeds = false }
 
