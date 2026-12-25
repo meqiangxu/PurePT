@@ -971,6 +971,67 @@ resolve_toolchain_dir() {
   dirname "$(dirname "${processor_bin}")"
 }
 
+compute_appintents_cache_key() {
+  local const_arch="$1"
+  local sdk_path="$2"
+  local protocols_json="$3"
+  shift 3
+
+  local compiler_version=""
+  compiler_version="$(swiftc --version 2>/dev/null)" || return 1
+
+  local sparkle_dir="${SPARKLE_FRAMEWORK_SEARCH_DIR:-}"
+  local -a hash_inputs=("${protocols_json}")
+  local input_path
+  for input_path in "$@"; do
+    hash_inputs+=("${input_path}")
+  done
+
+  local sparkle_fw=""
+  local sparkle_present="0"
+  local sparkle_digest=""
+  if [[ -n "${sparkle_dir}" && -d "${sparkle_dir}/Sparkle.framework" ]]; then
+    sparkle_fw="${sparkle_dir}/Sparkle.framework"
+    sparkle_present="1"
+    sparkle_digest="$(
+      set -o pipefail
+      CDPATH="" cd "${sparkle_fw}" || exit 1
+      fw_list="$(
+        find -L . -maxdepth 5 \
+          \( -name '*.h' -o -name '*.modulemap' \
+          -o -name '*.swiftinterface' -o -name 'Info.plist' \) \
+          -type f
+      )" || exit 1
+      [[ -n "${fw_list}" ]] || exit 1
+      local -a fw_files=()
+      while IFS= read -r input_path; do
+        [[ -n "${input_path}" ]] && fw_files+=("${input_path}")
+      done < <(printf '%s\n' "${fw_list}" | sort)
+      [[ "${#fw_files[@]}" -gt 0 ]] || exit 1
+      shasum -a 256 "${fw_files[@]}" || exit 1
+    )" || return 1
+  fi
+
+  local key=""
+  key="$(
+    set -o pipefail
+    {
+      printf 'arch=%s\nsdk=%s\n' "${const_arch}" "${sdk_path}"
+      printf 'swiftc=%s\n' "${compiler_version}"
+      printf 'sparkle_present=%s\n' "${sparkle_present}"
+      if [[ -n "${sparkle_digest}" ]]; then
+        printf '%s\n' "${sparkle_digest}"
+      fi
+      shasum -a 256 ${hash_inputs[@]+"${hash_inputs[@]}"} || exit 1
+    } | shasum -a 256 | awk '{print $1}'
+  )" || return 1
+
+  if [[ ! "${key}" =~ ^[0-9a-f]{64}$ ]]; then
+    return 1
+  fi
+  printf '%s\n' "${key}"
+}
+
 emit_appintents_const_values() {
   local const_arch="$1"
   local sdk_path="$2"
@@ -979,7 +1040,9 @@ emit_appintents_const_values() {
   shift 4
   local -a sources=("$@")
 
-  cat <<'JSON' >"${protocols_json}"
+  local protocols_tmp=""
+  protocols_tmp="$(mktemp "${protocols_json}.$$.XXXXXX")"
+  if ! cat <<'JSON' >"${protocols_tmp}"; then
 [
   "AppIntent",
   "AppEntity",
@@ -993,6 +1056,13 @@ emit_appintents_const_values() {
   "AppIntentsPackage"
 ]
 JSON
+    rm -f "${protocols_tmp}"
+    return 1
+  fi
+  if ! mv -f "${protocols_tmp}" "${protocols_json}"; then
+    rm -f "${protocols_tmp}"
+    return 1
+  fi
 
   local core_const_dir="${BUILD_DIR}/appintents-core-${const_arch}"
   mkdir -p "${core_const_dir}"
@@ -1001,6 +1071,33 @@ JSON
   while IFS= read -r core_file; do
     core_sources+=("${core_file}")
   done < <(find "${PROJECT_DIR}/Sources/PurePTCore" -name '*.swift' | sort)
+
+  local cache_dir="${BUILD_DIR}/appintents-const-cache-${const_arch}"
+  local cache_key=""
+  local cache_file=""
+  local const_vals_tmp=""
+  if cache_key="$(
+    compute_appintents_cache_key \
+      "${const_arch}" \
+      "${sdk_path}" \
+      "${protocols_json}" \
+      ${core_sources[@]+"${core_sources[@]}"} \
+      ${sources[@]+"${sources[@]}"}
+  )"; then
+    cache_file="${cache_dir}/${cache_key}.swiftconstvalues"
+    if [[ -s "${cache_file}" ]]; then
+      echo "    Reusing cached AppIntents const values (${cache_key:0:12})."
+      const_vals_tmp="$(mktemp "${const_vals_file}.$$.XXXXXX")"
+      if cp "${cache_file}" "${const_vals_tmp}" \
+        && mv -f "${const_vals_tmp}" "${const_vals_file}"; then
+        return 0
+      fi
+      rm -f "${const_vals_tmp}"
+      return 1
+    fi
+  else
+    err "Warning: unable to compute AppIntents cache key; emitting fresh."
+  fi
 
   swiftc \
     -target "${const_arch}-apple-macosx14.0" \
@@ -1013,13 +1110,13 @@ JSON
     "${core_sources[@]}" >/dev/null
 
   local -a framework_flags=()
-  if [[ -n "${SPARKLE_FRAMEWORK_SEARCH_DIR}" \
+  if [[ -n "${SPARKLE_FRAMEWORK_SEARCH_DIR:-}" \
     && -d "${SPARKLE_FRAMEWORK_SEARCH_DIR}" ]]; then
     framework_flags=(-F "${SPARKLE_FRAMEWORK_SEARCH_DIR}")
   fi
 
-  rm -f "${const_vals_file}"
-  swiftc \
+  const_vals_tmp="$(mktemp "${const_vals_file}.$$.XXXXXX")"
+  if ! swiftc \
     -typecheck \
     -whole-module-optimization \
     -target "${const_arch}-apple-macosx14.0" \
@@ -1031,12 +1128,32 @@ JSON
     ${framework_flags[@]+"${framework_flags[@]}"} \
     -Xfrontend -const-gather-protocols-file \
     -Xfrontend "${protocols_json}" \
-    -emit-const-values-path "${const_vals_file}" \
-    "${sources[@]}" >/dev/null
+    -emit-const-values-path "${const_vals_tmp}" \
+    "${sources[@]}" >/dev/null; then
+    rm -f "${const_vals_tmp}"
+    return 1
+  fi
 
-  if [[ ! -s "${const_vals_file}" ]]; then
+  if [[ ! -s "${const_vals_tmp}" ]]; then
+    rm -f "${const_vals_tmp}"
     err "Failed to emit AppIntents const values to ${const_vals_file}"
     return 1
+  fi
+  if ! mv -f "${const_vals_tmp}" "${const_vals_file}"; then
+    rm -f "${const_vals_tmp}"
+    return 1
+  fi
+
+  if [[ -n "${cache_file}" ]]; then
+    local cache_tmp="${cache_dir}/.${cache_key}.$$.tmp"
+    if mkdir -p "${cache_dir}" \
+      && cp "${const_vals_file}" "${cache_tmp}" \
+      && mv -f "${cache_tmp}" "${cache_file}"; then
+      :
+    else
+      rm -f "${cache_tmp}" 2>/dev/null || true
+      err "Warning: failed to persist AppIntents const cache at ${cache_file}"
+    fi
   fi
 }
 

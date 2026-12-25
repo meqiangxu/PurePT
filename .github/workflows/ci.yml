@@ -20,7 +20,26 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Show Swift version
-        run: swift --version
+        id: swift
+        run: |
+          swift --version
+          xcodebuild -version || true
+          version_hash="$(
+            { swift --version; xcodebuild -version 2>/dev/null || true; } \
+              | shasum -a 256 | awk '{print $1}'
+          )"
+          echo "hash=${version_hash}" >>"${GITHUB_OUTPUT}"
+
+      - name: Cache SwiftPM dependency artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/checkouts
+            .build/repositories
+            .build/artifacts
+          key: swiftpm-${{ runner.os }}-${{ steps.swift.outputs.hash }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            swiftpm-${{ runner.os }}-${{ steps.swift.outputs.hash }}-
 
       - name: Install transmission-daemon
         env:
@@ -48,12 +67,23 @@ jobs:
           echo "PUREPT_QBITTORRENT_DAEMON=${qbt_bin}" >>"${GITHUB_ENV}"
 
       - name: Enforce Google coding style
-        run: ./Scripts/lint.sh
+        run: |
+          set -euo pipefail
+          lint_tmp="$(mktemp -d "${RUNNER_TEMP}/purept-lint-tmp.XXXXXX")"
+          trap 'rm -rf "${lint_tmp}"' EXIT
+          TMPDIR="${lint_tmp}" ./Scripts/lint.sh
+          leaked="$(find "${lint_tmp}" -mindepth 1)"
+          if [[ -n "${leaked}" ]]; then
+            echo "lint.sh leaked temp files: ${leaked}" >&2
+            exit 1
+          fi
 
       - name: Validate Homebrew Cask & tap sync scripts
         run: ./Scripts/test_homebrew_tap.sh
 
       - name: Validate packaging, signing, and notarization scripts
+        env:
+          PUREPT_SKIP_FULL_LINT_IN_PKG_TEST: "1"
         run: ./Scripts/test_packaging.sh
 
       - name: Run unit and integration tests
@@ -64,8 +94,16 @@ jobs:
       - name: Run browser extension tests and checks
         run: ./Extensions/Browser/scripts/test_extension.sh
 
+      - name: Cache Raycast npm dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: raycast-npm-${{ runner.os }}-${{ hashFiles('Extensions/Raycast/package-lock.json') }}
+          restore-keys: |
+            raycast-npm-${{ runner.os }}-
+
       - name: Install Raycast extension dependencies
-        run: npm ci --prefix Extensions/Raycast
+        run: npm ci --prefer-offline --prefix Extensions/Raycast
 
       - name: Run Raycast extension tests and checks
         run: >-
