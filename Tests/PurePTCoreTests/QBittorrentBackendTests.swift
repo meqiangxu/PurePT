@@ -4579,6 +4579,523 @@ struct QBittorrentBackendTests {
       #expect(nextFull.removedIDs.isEmpty)
     }
   }
+
+  @Test("Incremental session counts match full recomputation across all mutations")
+  func testIncrementalSessionCountsMatchFullRecomputation() async throws {
+    func hexHash(_ index: Int) -> String {
+      String(format: "%040x", index)
+    }
+
+    actor ScriptedState {
+      var step = 0
+      var inspectorHash = ""
+
+      func nextStep() -> Int {
+        step += 1
+        return step
+      }
+
+      func setInspectorHash(_ hash: String) {
+        inspectorHash = hash
+      }
+
+      func currentInspectorHash() -> String {
+        inspectorHash
+      }
+    }
+
+    let script = ScriptedState()
+    let hashes = (1...14).map(hexHash)
+    let inspectorHash = hexHash(99)
+    await script.setInspectorHash(inspectorHash)
+
+    let fullPayload: String = """
+      {
+        "rid": 1,
+        "full_update": true,
+        "torrents": {
+          "\(hashes[0])": {"name": "t0", "state": "stoppedUP"},
+          "\(hashes[1])": {"name": "t1", "state": "pausedDL"},
+          "\(hashes[2])": {"name": "t2", "state": "error"},
+          "\(hashes[3])": {"name": "t3", "state": "missingFiles"},
+          "\(hashes[4])": {"name": "t4", "state": "unknownState"},
+          "\(hashes[5])": {"name": "t5", "state": "uploading"},
+          "\(hashes[6])": {"name": "t6", "state": "downloading"},
+          "\(hashes[7])": {"name": "t7", "state": "stalledUP"},
+          "\(hashes[8])": {"name": "t8", "state": "checkingDL"},
+          "\(hashes[9])": {"name": "t9", "state": "queuedDL"}
+        },
+        "server_state": {
+          "dl_info_speed": 100,
+          "up_info_speed": 200
+        }
+      }
+      """
+
+    let deltaPayload: String = """
+      {
+        "rid": 2,
+        "torrents": {
+          "\(hashes[5])": {"state": "stoppedUP"},
+          "\(hashes[0])": {"state": "uploading"},
+          "\(hashes[6])": {"state": "stalledUP"},
+          "\(hashes[1])": {"state": "error"},
+          "\(hashes[7])": {"upspeed": 50},
+          "\(hashes[10])": {"name": "t10", "state": "uploading"},
+          "\(hashes[11])": {"name": "t11"},
+          "\(hashes[12])": {"name": "t12", "state": "stoppedDL"}
+        },
+        "torrents_removed": [
+          "\(hashes[8])",
+          "\(hashes[2])",
+          "\(hashes[13])",
+          "\(hashes[12])"
+        ],
+        "server_state": {
+          "dl_info_speed": 300,
+          "up_info_speed": 400
+        }
+      }
+      """
+
+    let idlePayload: String = """
+      {
+        "rid": 3,
+        "server_state": {
+          "up_info_speed": 500
+        }
+      }
+      """
+
+    let smallerFullPayload: String = """
+      {
+        "rid": 4,
+        "full_update": true,
+        "torrents": {
+          "\(hashes[0])": {"name": "r0", "state": "stoppedUP"},
+          "\(hashes[1])": {"name": "r1", "state": "uploading"}
+        },
+        "server_state": {
+          "dl_info_speed": 10,
+          "up_info_speed": 20
+        }
+      }
+      """
+
+    let emptyFullPayload: String = """
+      {
+        "rid": 5,
+        "full_update": true,
+        "torrents": {},
+        "server_state": {
+          "dl_info_speed": 0,
+          "up_info_speed": 0
+        }
+      }
+      """
+
+    let afterResetPayload: String = """
+      {
+        "rid": 1,
+        "full_update": true,
+        "torrents": {
+          "\(hashes[3])": {"name": "a0", "state": "downloading"}
+        },
+        "server_state": {
+          "dl_info_speed": 70,
+          "up_info_speed": 80
+        }
+      }
+      """
+
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/sync/maindata") {
+        let step = await script.nextStep()
+        switch step {
+        case 1: return makeQBitJSONResponse(url: url, json: fullPayload)
+        case 2: return makeQBitJSONResponse(url: url, json: deltaPayload)
+        case 3: return makeQBitJSONResponse(url: url, json: idlePayload)
+        case 4: return makeQBitJSONResponse(url: url, json: smallerFullPayload)
+        case 5: return makeQBitJSONResponse(url: url, json: emptyFullPayload)
+        default: return makeQBitJSONResponse(url: url, json: afterResetPayload)
+        }
+      }
+      if url.path.hasSuffix("/transfer/info") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"{"dl_info_speed":300,"up_info_speed":500,"dl_info_data":0,"up_info_data":0}"#
+        )
+      }
+      if url.path.hasSuffix("/torrents/delete") {
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        let targetHash = await script.currentInspectorHash()
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [{"hash":"\(targetHash)","name":"insp","state":"stoppedDL"}]
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+      if url.path.hasSuffix("/torrents/properties") {
+        return makeQBitJSONResponse(url: url, json: "{}")
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    let decoder = JSONDecoder()
+
+    struct RefPatch: Decodable {
+      let hash: String?
+      let state: String?
+    }
+    struct RefServerState: Decodable {
+      let dlInfoSpeed: Int64?
+      let upInfoSpeed: Int64?
+
+      enum CodingKeys: String, CodingKey {
+        case dlInfoSpeed = "dl_info_speed"
+        case upInfoSpeed = "up_info_speed"
+      }
+    }
+    struct RefMainData: Decodable {
+      let fullUpdate: Bool?
+      let torrents: [String: RefPatch]?
+      let torrentsRemoved: [String]?
+      let serverState: RefServerState?
+
+      enum CodingKeys: String, CodingKey {
+        case fullUpdate = "full_update"
+        case torrents
+        case torrentsRemoved = "torrents_removed"
+        case serverState = "server_state"
+      }
+    }
+
+    func isStoppedState(_ state: String) -> Bool {
+      switch state {
+      case "pausedDL", "pausedUP", "stoppedDL", "stoppedUP", "error", "missingFiles":
+        return true
+      case "checkingDL", "checkingUP", "checkingResumeData", "moving",
+        "queuedDL", "queuedUP",
+        "downloading", "forcedDL", "stalledDL", "metaDL", "forcedMetaDL", "allocating",
+        "uploading", "forcedUP", "stalledUP":
+        return false
+      default:
+        return true
+      }
+    }
+
+    var referenceStates: [String: String] = [:]
+    var refDlSpeed: Int64 = 0
+    var refUpSpeed: Int64 = 0
+
+    func expectedStats() -> (total: Int, paused: Int, active: Int, dl: Int64, up: Int64) {
+      let total = referenceStates.count
+      let paused = referenceStates.values.filter(isStoppedState).count
+      return (total, paused, max(0, total - paused), refDlSpeed, refUpSpeed)
+    }
+
+    func applyReference(
+      _ json: String
+    ) throws -> (total: Int, paused: Int, active: Int, dl: Int64, up: Int64) {
+      let response = try decoder.decode(RefMainData.self, from: Data(json.utf8))
+      if response.fullUpdate == true {
+        referenceStates.removeAll()
+        for (key, patch) in response.torrents ?? [:] {
+          let normalized = TorrentID.normalize(patch.hash ?? key)
+          referenceStates[normalized] = patch.state ?? "stoppedDL"
+        }
+      } else {
+        for (key, patch) in response.torrents ?? [:] {
+          let normalized = TorrentID.normalize(patch.hash ?? key)
+          if let existing = referenceStates[normalized] {
+            referenceStates[normalized] = patch.state ?? existing
+          } else {
+            referenceStates[normalized] = patch.state ?? "stoppedDL"
+          }
+        }
+        for rawHash in response.torrentsRemoved ?? [] {
+          referenceStates.removeValue(forKey: TorrentID.normalize(rawHash))
+        }
+      }
+      if let patch = response.serverState {
+        if let dl = patch.dlInfoSpeed { refDlSpeed = max(0, dl) }
+        if let up = patch.upInfoSpeed { refUpSpeed = max(0, up) }
+      }
+      return expectedStats()
+    }
+
+    func assertMatches(
+      _ stats: SessionStats?,
+      _ expected: (total: Int, paused: Int, active: Int, dl: Int64, up: Int64)
+    ) {
+      #expect(stats?.torrentCount == expected.total)
+      #expect(stats?.pausedTorrentCount == expected.paused)
+      #expect(stats?.activeTorrentCount == expected.active)
+      #expect(stats?.downloadSpeed == expected.dl)
+      #expect(stats?.uploadSpeed == expected.up)
+    }
+
+    // 1. Full sync
+    let full = try await backend.getTorrentDelta(target: .all)
+    let expectedFull = try applyReference(fullPayload)
+    assertMatches(full.sessionStats, expectedFull)
+    #expect(full.sessionStats?.torrentCount == 10)
+    #expect(full.sessionStats?.pausedTorrentCount == 5)
+    #expect(full.sessionStats?.activeTorrentCount == 5)
+
+    // 2. Mixed incremental delta
+    let delta = try await backend.getRecentlyActiveTorrents()
+    let expectedDelta = try applyReference(deltaPayload)
+    assertMatches(delta.sessionStats, expectedDelta)
+
+    // 3. Server-state-only idle poll
+    let idle = try await backend.getRecentlyActiveTorrents()
+    let expectedIdle = try applyReference(idlePayload)
+    assertMatches(idle.sessionStats, expectedIdle)
+    #expect(idle.torrents.isEmpty)
+
+    // 4. Cached getSessionStats matches reference
+    let cachedStats = try await backend.getSessionStats()
+    #expect(cachedStats.torrentCount == expectedIdle.total)
+    #expect(cachedStats.pausedTorrentCount == expectedIdle.paused)
+    #expect(cachedStats.activeTorrentCount == expectedIdle.active)
+
+    // 5. Explicit removeTorrents
+    let removeID = try #require(TorrentID(validating: hashes[1]))
+    try await backend.removeTorrents(ids: [removeID], deleteLocalData: false)
+    referenceStates.removeValue(forKey: hashes[1])
+    let afterRemove = try await backend.getSessionStats()
+    let expectedAfterRemove = expectedStats()
+    #expect(afterRemove.torrentCount == expectedAfterRemove.total)
+    #expect(afterRemove.pausedTorrentCount == expectedAfterRemove.paused)
+    #expect(afterRemove.activeTorrentCount == expectedAfterRemove.active)
+
+    // 6. Inspector fetch inserts an uncached stopped torrent
+    let inspID = try #require(TorrentID(validating: inspectorHash))
+    _ = try await backend.getTorrentDelta(target: .ids([inspID]))
+    referenceStates[inspectorHash] = "stoppedDL"
+    let afterInspector = try await backend.getSessionStats()
+    let expectedAfterInspector = expectedStats()
+    #expect(afterInspector.torrentCount == expectedAfterInspector.total)
+    #expect(afterInspector.pausedTorrentCount == expectedAfterInspector.paused)
+    #expect(afterInspector.activeTorrentCount == expectedAfterInspector.active)
+
+    // 7. Full reset to smaller set
+    let smaller = try await backend.getTorrentDelta(target: .all)
+    let expectedSmaller = try applyReference(smallerFullPayload)
+    assertMatches(smaller.sessionStats, expectedSmaller)
+
+    // 8. Full reset to empty set
+    let empty = try await backend.getTorrentDelta(target: .all)
+    let expectedEmpty = try applyReference(emptyFullPayload)
+    assertMatches(empty.sessionStats, expectedEmpty)
+    #expect(empty.sessionStats?.torrentCount == 0)
+    #expect(empty.sessionStats?.pausedTorrentCount == 0)
+    #expect(empty.sessionStats?.activeTorrentCount == 0)
+
+    // 9. Session clear / profile update followed by fresh sync
+    await backend.clearSession()
+    let afterReset = try await backend.getTorrentDelta(target: .all)
+    let expectedAfterReset = try applyReference(afterResetPayload)
+    assertMatches(afterReset.sessionStats, expectedAfterReset)
+    #expect(afterReset.sessionStats?.torrentCount == 1)
+    #expect(afterReset.sessionStats?.pausedTorrentCount == 0)
+    #expect(afterReset.sessionStats?.activeTorrentCount == 1)
+  }
+
+  @Test("Per-RID sessionStats stay isolated across overlapping tracker probes")
+  func testSessionStatsIsolatedPerRidAcrossOverlappingTrackerProbes() async throws {
+    actor SyncCounter {
+      var count = 0
+      func next() -> Int {
+        count += 1
+        return count
+      }
+    }
+
+    let hashA = String(repeating: "a", count: 40)
+    let hashB = String(repeating: "b", count: 40)
+    let counter = SyncCounter()
+    let probeStarted = AsyncSignal()
+    let probeGate = AsyncGate()
+
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/sync/maindata") {
+        let step = await counter.next()
+        switch step {
+        case 1:
+          return makeQBitJSONResponse(
+            url: url,
+            json: """
+              {
+                "rid": 1,
+                "full_update": true,
+                "torrents": {
+                  "\(hashA)": {"name": "A", "state": "stoppedUP"},
+                  "\(hashB)": {"name": "B", "state": "uploading"}
+                },
+                "server_state": {"dl_info_speed": 0, "up_info_speed": 100}
+              }
+              """
+          )
+        case 2:
+          return makeQBitJSONResponse(
+            url: url,
+            json: """
+              {
+                "rid": 2,
+                "torrents": {
+                  "\(hashA)": {
+                    "state": "uploading",
+                    "tracker": "",
+                    "trackers_count": 1
+                  }
+                },
+                "server_state": {"up_info_speed": 200}
+              }
+              """
+          )
+        default:
+          return makeQBitJSONResponse(
+            url: url,
+            json: """
+              {
+                "rid": 3,
+                "torrents": {
+                  "\(hashA)": {"state": "stoppedUP"},
+                  "\(hashB)": {"state": "stoppedUP"}
+                },
+                "server_state": {"up_info_speed": 300}
+              }
+              """
+          )
+        }
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        await probeStarted.signal()
+        await probeGate.wait()
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""),
+      transport: transport
+    )
+    let initial = try await backend.getTorrentDelta(target: .all)
+    #expect(initial.sessionStats?.torrentCount == 2)
+    #expect(initial.sessionStats?.pausedTorrentCount == 1)
+    #expect(initial.sessionStats?.activeTorrentCount == 1)
+    #expect(initial.sessionStats?.uploadSpeed == 100)
+
+    let sync2Task = Task {
+      try await backend.getRecentlyActiveTorrents()
+    }
+    await probeStarted.wait()
+
+    let sync3 = try await backend.getRecentlyActiveTorrents()
+    #expect(sync3.sessionStats?.torrentCount == 2)
+    #expect(sync3.sessionStats?.pausedTorrentCount == 2)
+    #expect(sync3.sessionStats?.activeTorrentCount == 0)
+    #expect(sync3.sessionStats?.uploadSpeed == 300)
+
+    await probeGate.open()
+    let sync2 = try await sync2Task.value
+    #expect(sync2.sessionStats?.torrentCount == 2)
+    #expect(sync2.sessionStats?.pausedTorrentCount == 0)
+    #expect(sync2.sessionStats?.activeTorrentCount == 2)
+    #expect(sync2.sessionStats?.uploadSpeed == 200)
+  }
+
+  @Test("Idle poll counts stay O(1) for 1,000 vs 10,000 cached torrents")
+  func testIdlePollLatencyIndependentOfCacheSize() async throws {
+    func makeFullSyncData(count: Int) -> Data {
+      var entries: [String] = []
+      entries.reserveCapacity(count)
+      for index in 0..<count {
+        let hash = String(format: "%040x", index + 1)
+        let state = index.isMultiple(of: 2) ? "stoppedUP" : "uploading"
+        entries.append("\"\(hash)\":{\"name\":\"t\(index)\",\"state\":\"\(state)\"}")
+      }
+      let joined = entries.joined(separator: ",")
+      let json = """
+        {"rid":1,"full_update":true,"torrents":{\(joined)},\
+        "server_state":{"dl_info_speed":0,"up_info_speed":100}}
+        """
+      return Data(json.utf8)
+    }
+
+    func measureIdlePollMedianNs(cacheSize: Int) async throws -> UInt64 {
+      let fullData = makeFullSyncData(count: cacheSize)
+      let idleData = Data(#"{"rid":2,"server_state":{"up_info_speed":200}}"#.utf8)
+      let isInitial = LockedFlag(true)
+
+      let transport = AsyncQBitTransport { request in
+        let url = try #require(request.url)
+        let response = makeQBitHTTPResponse(url: url, statusCode: 200)
+        if isInitial.consumeIfTrue() {
+          return (fullData, response)
+        }
+        return (idleData, response)
+      }
+
+      let backend = QBittorrentBackend(
+        profile: makeQBitProfile(username: "", password: ""),
+        transport: transport
+      )
+      let initial = try await backend.getTorrentDelta(target: .all)
+      #expect(initial.sessionStats?.torrentCount == cacheSize)
+      #expect(initial.sessionStats?.pausedTorrentCount == cacheSize / 2)
+      #expect(initial.sessionStats?.activeTorrentCount == cacheSize / 2)
+
+      // Warm-up polls
+      for _ in 0..<5 {
+        _ = try await backend.getRecentlyActiveTorrents()
+      }
+
+      let clock = ContinuousClock()
+      var samples: [UInt64] = []
+      samples.reserveCapacity(25)
+      for _ in 0..<25 {
+        let start = clock.now
+        let delta = try await backend.getRecentlyActiveTorrents()
+        let elapsed = start.duration(to: clock.now)
+        let comps = elapsed.components
+        let ns =
+          UInt64(max(0, comps.seconds)) * 1_000_000_000 + UInt64(max(0, comps.attoseconds))
+          / 1_000_000_000
+        samples.append(ns)
+        #expect(delta.torrents.isEmpty)
+        #expect(delta.sessionStats?.torrentCount == cacheSize)
+        #expect(delta.sessionStats?.pausedTorrentCount == cacheSize / 2)
+        #expect(delta.sessionStats?.activeTorrentCount == cacheSize / 2)
+        #expect(delta.sessionStats?.uploadSpeed == 200)
+      }
+      samples.sort()
+      return samples[samples.count / 2]
+    }
+
+    let smallMedianNs = try await measureIdlePollMedianNs(cacheSize: 1_000)
+    let largeMedianNs = try await measureIdlePollMedianNs(cacheSize: 10_000)
+    let boundNs = max(smallMedianNs * 4, 2_000_000)
+    #expect(
+      largeMedianNs <= boundNs,
+      "10k idle poll median (\(largeMedianNs)ns) > \(boundNs)ns (1k: \(smallMedianNs)ns)"
+    )
+  }
 }
 
 private final class LockedIntBox: @unchecked Sendable {
