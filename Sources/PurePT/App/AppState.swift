@@ -728,8 +728,11 @@ final class AppState {
   private(set) var activeServerTelemetry: FleetServerTelemetry
   private(set) var fleetConnectionCounts: FleetConnectionCounts
   private(set) var fleetSearchRevision: UInt64 = 0
+  // Quick Switcher ranks by activity. Keep rate-only updates off Fleet Overview's sync search.
+  private(set) var fleetActivityRevision: UInt64 = 0
   @ObservationIgnored private var profilesByID: [UUID: ServerProfile] = [:]
   @ObservationIgnored private var cachedActiveFleetSummaries: [FleetTorrentSummary]?
+  @ObservationIgnored private var activeFleetSummariesGeneration: UInt64 = 0
   @ObservationIgnored internal private(set) var activeFleetSummaryBuildCountForTesting: Int = 0
   var pendingJumpTarget: PendingFleetJumpTarget?
   @ObservationIgnored private var lastAppliedFleetSequenceByProfileID: [UUID: UInt64] = [:]
@@ -4488,7 +4491,7 @@ final class AppState {
       localDaemonStatus = .unknown
       isStartingLocalDaemon = false
     }
-    cachedActiveFleetSummaries = nil
+    invalidateActiveFleetSummaries()
     lastSuccessfulRefreshAt = nil
     resetThroughputHistories()
     connectionState = .connecting
@@ -8333,7 +8336,7 @@ final class AppState {
     cachedDerivedSummary = nil
     cachedReclaimReport = nil
     cachedSeedingAnalytics = nil
-    cachedActiveFleetSummaries = nil
+    invalidateActiveFleetSummaries()
     invalidateFilteredTorrentsCache()
     rebuildHitAndRunEvaluations()
     selectionObservationStore.prune(retaining: { torrentsByID[$0] != nil })
@@ -8424,6 +8427,7 @@ final class AppState {
     )
 
     var fleetSearchRelevantChanged = !removedIDs.isEmpty
+    var activityChanged = false
     var reuseDirectories = removedIDs.isEmpty && torrentsByID.count == merged.count
     var searchableUpdated: [Torrent] = []
     if shouldUpdateSearchIndex {
@@ -8445,6 +8449,9 @@ final class AppState {
       }
       if !fleetSearchRelevantChanged && !Self.fleetSearchRelevantFieldsMatch(previous, torrent) {
         fleetSearchRelevantChanged = true
+      }
+      if previous.isActive != torrent.isActive {
+        activityChanged = true
       }
       let searchableMatch =
         (shouldUpdateSearchIndex || (canPreserveFilteredCache && hasSearchQuery))
@@ -8503,7 +8510,7 @@ final class AppState {
     cachedDerivedSummary = nil
     cachedReclaimReport = nil
     cachedSeedingAnalytics = nil
-    cachedActiveFleetSummaries = nil
+    invalidateActiveFleetSummaries()
     if canPreserveFilteredCache {
       refreshCachedFilteredTorrentsValues(changedTorrents: changedTorrents)
     } else {
@@ -8513,6 +8520,8 @@ final class AppState {
     syncFleetTelemetryCaches()
     if fleetSearchRelevantChanged {
       fleetSearchRevision &+= 1
+    } else if activityChanged {
+      fleetActivityRevision &+= 1
     }
   }
 
@@ -10322,6 +10331,11 @@ final class AppState {
     }
   }
 
+  private func invalidateActiveFleetSummaries() {
+    cachedActiveFleetSummaries = nil
+    activeFleetSummariesGeneration &+= 1
+  }
+
   private func resolvedActiveFleetSummaries() -> [FleetTorrentSummary] {
     if let cached = cachedActiveFleetSummaries {
       return cached
@@ -10409,6 +10423,135 @@ final class AppState {
 
   var hasMonitoredBackgroundServers: Bool {
     profiles.contains { $0.id != selectedProfileID && $0.fleetMonitoringEnabled }
+  }
+
+  struct FleetSearchInput: Sendable {
+    let revision: UInt64
+    let summariesGeneration: UInt64
+    let localeIdentifier: String
+    let activeProfileID: UUID
+    let activeProfileIndex: Int?
+    let activeTelemetry: FleetServerTelemetry
+    let activeTorrents: [Torrent]?
+    let activeSummaries: [FleetTorrentSummary]?
+    let otherSnapshots: [FleetServerSnapshot]
+    let telemetryList: [FleetServerTelemetry]
+    let aggregate: FleetAggregateSummary
+    let profileCount: Int
+  }
+
+  func makeFleetSearchInput(serverFilterID: UUID? = nil) -> FleetSearchInput {
+    let activeTelemetry = activeServerTelemetry
+    var activeProfileIndex: Int?
+    var otherSnapshots: [FleetServerSnapshot] = []
+    otherSnapshots.reserveCapacity(max(0, profiles.count - 1))
+
+    for (index, profile) in profiles.enumerated() {
+      if profile.id == selectedProfileID {
+        activeProfileIndex = index
+        continue
+      }
+      if !profile.fleetMonitoringEnabled {
+        otherSnapshots.append(FleetServerSnapshot.unmonitored(for: profile, isSelected: false))
+      } else if let cached = backgroundFleetSnapshots[profile.id] {
+        otherSnapshots.append(cached)
+      } else {
+        otherSnapshots.append(FleetServerSnapshot.connecting(for: profile, isSelected: false))
+      }
+    }
+
+    let telemetryList = fleetTelemetryList
+    let aggregate = FleetAggregateSummary.aggregate(from: telemetryList)
+    let needsActiveSummaries = serverFilterID == nil || serverFilterID == selectedProfileID
+    let activeSummaries = needsActiveSummaries ? cachedActiveFleetSummaries : []
+    let activeTorrents =
+      (needsActiveSummaries && cachedActiveFleetSummaries == nil) ? torrents : nil
+
+    return FleetSearchInput(
+      revision: fleetSearchRevision,
+      summariesGeneration: activeFleetSummariesGeneration,
+      localeIdentifier: L10n.currentLocale,
+      activeProfileID: selectedProfileID,
+      activeProfileIndex: activeProfileIndex,
+      activeTelemetry: activeTelemetry,
+      activeTorrents: activeTorrents,
+      activeSummaries: activeSummaries,
+      otherSnapshots: otherSnapshots,
+      telemetryList: telemetryList,
+      aggregate: aggregate,
+      profileCount: profiles.count
+    )
+  }
+
+  nonisolated static func buildFleetSnapshots(
+    from input: FleetSearchInput
+  ) -> (snapshots: [FleetServerSnapshot], builtActiveSummaries: [FleetTorrentSummary]?)? {
+    guard !Task.isCancelled else { return nil }
+    let activeSummaries: [FleetTorrentSummary]
+    var builtActiveSummaries: [FleetTorrentSummary]?
+
+    if let prebuilt = input.activeSummaries {
+      activeSummaries = prebuilt
+    } else if let torrents = input.activeTorrents {
+      var built: [FleetTorrentSummary] = []
+      built.reserveCapacity(torrents.count)
+      for (index, torrent) in torrents.enumerated() {
+        if index & 511 == 0 && Task.isCancelled {
+          return nil
+        }
+        built.append(FleetTorrentSummary(torrent: torrent))
+      }
+      activeSummaries = built
+      builtActiveSummaries = built
+    } else {
+      activeSummaries = []
+    }
+
+    guard !Task.isCancelled else { return nil }
+    var snapshots = input.otherSnapshots
+    if let activeIndex = input.activeProfileIndex {
+      let telemetry = input.activeTelemetry
+      let activeSnapshot = FleetServerSnapshot(
+        id: telemetry.id,
+        profileName: telemetry.profileName,
+        displayAddress: telemetry.displayAddress,
+        engine: telemetry.engine,
+        isSelected: telemetry.isSelected,
+        isMonitoringEnabled: telemetry.isMonitoringEnabled,
+        health: telemetry.health,
+        isConnected: telemetry.isConnected,
+        downloadSpeed: telemetry.downloadSpeed,
+        uploadSpeed: telemetry.uploadSpeed,
+        activeTorrentCount: telemetry.activeTorrentCount,
+        totalTorrentCount: telemetry.totalTorrentCount,
+        errorTorrentCount: telemetry.errorTorrentCount,
+        isPTSafe: telemetry.isPTSafe,
+        unsafeProtocols: telemetry.unsafeProtocols,
+        lastErrorMessage: telemetry.lastErrorMessage,
+        lastUpdatedAt: telemetry.lastUpdatedAt,
+        torrentSummaries: activeSummaries
+      )
+      let insertAt = min(activeIndex, snapshots.count)
+      snapshots.insert(activeSnapshot, at: insertAt)
+    }
+
+    return (snapshots, builtActiveSummaries)
+  }
+
+  func cacheActiveFleetSummariesIfCurrent(
+    _ summaries: [FleetTorrentSummary],
+    revision: UInt64,
+    summariesGeneration: UInt64,
+    profileID: UUID
+  ) {
+    guard cachedActiveFleetSummaries == nil,
+      fleetSearchRevision == revision,
+      activeFleetSummariesGeneration == summariesGeneration,
+      selectedProfileID == profileID
+    else {
+      return
+    }
+    cachedActiveFleetSummaries = summaries
   }
 
   func searchFleet(
