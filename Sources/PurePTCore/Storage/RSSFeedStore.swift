@@ -484,7 +484,7 @@ public struct RSSFeedStore {
           originals.append((id, nil))
           continue
         }
-        guard previous != url else { continue }
+        if let previous, previous.utf8.elementsEqual(url.utf8) { continue }
         originals.append((id, previous))
         try credentials.savePassword(url, for: id)
       }

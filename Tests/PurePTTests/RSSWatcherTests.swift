@@ -1511,7 +1511,10 @@ struct RSSWatcherTests {
 
     try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
     state.deleteRSSFeed(id: first.id)
-    #expect(state.saveRSSFeed(second, rawURL: "https://example.org/replacement"))
+    var draft = RSSSettingsURLDraft()
+    draft.text = "https://example.org/replacement"
+    let acceptedReplacement = draft.save(second, in: state)
+    #expect(acceptedReplacement)
     #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
     await Self.waitUntil { state.lastRSSPersistErrorMessage != nil }
     let reopened = openState()
@@ -1540,6 +1543,16 @@ struct RSSWatcherTests {
     #expect(state.lastRSSPersistErrorMessage == cleanupError.localizedDescription)
     #expect(state.hasPendingRSSSave)
     #expect(try credentials.loadPassword(for: first.id) == firstURL)
+    // Saving only the name while cleanup is pending must not resubmit the old field.
+    var renamed = try #require(state.rssFeeds.first { $0.id == second.id })
+    renamed.name = "Renamed"
+    #expect(draft.isCommitted(in: state))
+    let acceptedRename = draft.save(renamed, in: state)
+    #expect(acceptedRename)
+    #expect(draft.text.isEmpty)
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    #expect(try credentials.loadPassword(for: second.id) == rotated)
+    #expect(openState().rssFeeds.first?.name == "Renamed")
     credentials.setForcedDeleteError(nil)
     #expect(state.retryRSSFeedSave())
     try state.flushRSSFeeds()
@@ -1547,6 +1560,13 @@ struct RSSWatcherTests {
     #expect(!state.hasPendingRSSSave)
     #expect(try credentials.loadPassword(for: first.id) == nil)
     #expect(openState().loadRSSFeedURL(for: second.id) == rotated)
+    draft.text = "https://example.org/replacement"
+    let acceptedNewEdit = draft.save(renamed, in: state)
+    #expect(acceptedNewEdit)
+    draft.text = "https://example.org/next-edit"
+    try state.flushRSSFeeds()
+    #expect(!draft.isCommitted(in: state))
+    #expect(try credentials.loadPassword(for: second.id) == "https://example.org/replacement")
   }
 
   @Test("File-backed RSS keeps the last usable snapshot when Keychain rejects a save")
@@ -1701,6 +1721,35 @@ struct RSSWatcherTests {
     }
     #expect(Set(credentials.storage.snapshot().keys) == [denied])
     #expect(Set(changes.filter { !$0.value.isCommitted }.keys) == [denied])
+  }
+
+  @Test("RSS replacement preserves distinct URL bytes across Unicode normalization forms")
+  @MainActor
+  func testRSSURLByteIdentity() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-url-bytes")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let credentials = InMemoryCredentialStore()
+    let state = AppState(
+      userDefaults: defaults, autoStartPolling: false,
+      rssCredentialStore: credentials, rssFileURL: file)
+    let feed = RSSFeed(name: "Feed", redactedURLPreview: "")
+    let original = "https://example.org/caf\u{e9}"
+    let replacement = "https://example.org/cafe\u{301}"
+    #expect(original == replacement)
+    #expect(URL(string: original)?.absoluteString != URL(string: replacement)?.absoluteString)
+    #expect(state.saveRSSFeed(feed, rawURL: original))
+    try state.flushRSSFeeds()
+    state.rssPreviewItemsByFeedID[feed.id] = [RSSFeedItem(title: "Previous")]
+    #expect(state.saveRSSFeed(feed, rawURL: replacement))
+    try state.flushRSSFeeds()
+    #expect(state.rssPreviewItemsByFeedID[feed.id] == nil)
+    let reopened = AppState(
+      userDefaults: defaults, autoStartPolling: false,
+      rssCredentialStore: credentials, rssFileURL: file)
+    let stored = try #require(reopened.loadRSSFeedURL(for: feed.id))
+    #expect(stored.utf8.elementsEqual(replacement.utf8))
   }
 
   @Test("RSSFeedStore records synchronous encoding errors and preserves concurrent write order")

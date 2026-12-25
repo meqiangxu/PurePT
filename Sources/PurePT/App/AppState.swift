@@ -1092,7 +1092,7 @@ final class AppState {
   // Distinguish credential-only URL changes without retaining secrets in import snapshots.
   @ObservationIgnored private var rssFeedURLRevisions: [UUID: UUID] = [:]
   @ObservationIgnored private var rssPersistGeneration: UInt64 = 0
-  @ObservationIgnored private var pendingRSSURLChanges: [UUID: RSSFeedStore.URLChange] = [:]
+  private var pendingRSSURLChanges: [UUID: RSSFeedStore.URLChange] = [:]
   @ObservationIgnored private var profileSwitchTask: Task<Void, Never>?
   @ObservationIgnored private var profileMetadataSyncTask: Task<Void, Never>?
   @ObservationIgnored private var isLabelMutationInFlight: Bool = false
@@ -9664,7 +9664,9 @@ final class AppState {
         } else {
           currentURL = nil
         }
-        let urlChanged = existingIndex == nil || currentURL != trimmedURL
+        // Canonically equivalent strings can produce different percent-encoded requests.
+        let urlChanged =
+          existingIndex == nil || currentURL?.utf8.elementsEqual(trimmedURL.utf8) != true
         updated.redactedURLPreview = SensitiveTextRedactor.redactTrackerURL(trimmedURL)
         pendingRSSURLChanges[updated.id] = RSSFeedStore.URLChange(replacement: trimmedURL)
         if urlChanged {
@@ -9746,6 +9748,10 @@ final class AppState {
       pendingRSSURLChanges[id] = previousURLChange
       return
     }
+  }
+
+  func hasPendingRSSURLReplacement(for feedID: UUID) -> Bool {
+    pendingRSSURLChanges[feedID]?.pendingURL != nil
   }
 
   func loadRSSFeedURL(for feedID: UUID) -> String? {

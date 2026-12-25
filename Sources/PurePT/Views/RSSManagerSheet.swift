@@ -1,6 +1,35 @@
 import PurePTCore
 import SwiftUI
 
+/// An accepted replacement belongs to AppState until it is committed or superseded.
+///
+/// Subsequent settings saves must only submit text edited since that handoff.
+@MainActor
+struct RSSSettingsURLDraft {
+  var text = "" {
+    didSet { submittedFeedID = nil }
+  }
+  private var submittedFeedID: UUID?
+
+  func isCommitted(in state: AppState) -> Bool {
+    guard let submittedFeedID else { return false }
+    return !state.hasPendingRSSURLReplacement(for: submittedFeedID)
+  }
+
+  @discardableResult
+  mutating func save(_ feed: RSSFeed, in state: AppState) -> Bool {
+    let replacement = submittedFeedID == nil && !text.isEmpty ? text : nil
+    guard state.saveRSSFeed(feed, rawURL: replacement) else { return false }
+    if replacement != nil {
+      submittedFeedID = feed.id
+    }
+    if isCommitted(in: state) {
+      text = ""
+    }
+    return true
+  }
+}
+
 struct RSSManagerSheet: View {
   private enum DetailTab: String, CaseIterable, Identifiable {
     case items
@@ -39,8 +68,7 @@ struct RSSManagerSheet: View {
   }
 
   @State private var settingsName: String = ""
-  @State private var settingsReplacementURL: String = ""
-  @State private var pendingSettingsURLClear: (feedID: UUID, url: String)?
+  @State private var settingsURL = RSSSettingsURLDraft()
   @State private var settingsPollInterval: Int = RSSFeed.defaultPollIntervalMinutes
   @State private var settingsIsEnabled: Bool = true
   @State private var loadedSettingsFeedID: UUID?
@@ -92,15 +120,9 @@ struct RSSManagerSheet: View {
     .onChange(of: selectedFeed?.id) { _, _ in
       syncSettingsDraftIfNeeded()
     }
-    .onChange(of: appState.hasPendingRSSSave) { _, hasPending in
-      if !hasPending,
-        appState.lastRSSPersistErrorMessage == nil,
-        let pending = pendingSettingsURLClear
-      {
-        pendingSettingsURLClear = nil
-        if selectedFeed?.id == pending.feedID && settingsReplacementURL == pending.url {
-          settingsReplacementURL = ""
-        }
+    .onChange(of: settingsURL.isCommitted(in: appState)) { _, committed in
+      if committed && settingsURL.isCommitted(in: appState) {
+        settingsURL.text = ""
       }
     }
     .onDisappear {
@@ -596,7 +618,7 @@ struct RSSManagerSheet: View {
 
         SecureField(
           "Replace Feed URL (blank keeps current or pending URL)",
-          text: $settingsReplacementURL
+          text: $settingsURL.text
         )
 
         Stepper(
@@ -621,20 +643,7 @@ struct RSSManagerSheet: View {
             updated.name = settingsName
             updated.pollIntervalMinutes = settingsPollInterval
             updated.isEnabled = settingsIsEnabled
-            let submittedURL = settingsReplacementURL
-            if appState.saveRSSFeed(
-              updated,
-              rawURL: submittedURL.isEmpty ? nil : submittedURL
-            ) {
-              if appState.hasPendingRSSSave {
-                if !submittedURL.isEmpty {
-                  pendingSettingsURLClear = (feedID: feed.id, url: submittedURL)
-                }
-              } else {
-                settingsReplacementURL = ""
-                pendingSettingsURLClear = nil
-              }
-            }
+            settingsURL.save(updated, in: appState)
           }
           .buttonStyle(.borderedProminent)
         }
@@ -651,7 +660,7 @@ struct RSSManagerSheet: View {
     guard loadedSettingsFeedID != feed.id else { return }
     loadedSettingsFeedID = feed.id
     settingsName = feed.name
-    settingsReplacementURL = ""
+    settingsURL.text = ""
     settingsPollInterval = feed.pollIntervalMinutes
     settingsIsEnabled = feed.isEnabled
   }
