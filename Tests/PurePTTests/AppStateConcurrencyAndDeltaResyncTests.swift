@@ -456,7 +456,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     transport.setGate(gateA, forKey: "server-a.local:torrent-get")
 
     state.startPolling()
-    try await gateA.waitUntilEntered()
+    try await waitForRequests(gateA)
 
     // Switch to Server B while Server A's pollingTask torrent-get is suspended.
     state.selectProfile(profileB.id)
@@ -530,7 +530,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let staleInspectorTask = Task {
       await state.refreshSelectedTorrentInspectorDetails(forcePiecesFetch: true)
     }
-    try await detailGate.waitUntilEntered()
+    try await waitForRequests(detailGate, onFailure: staleInspectorTask.cancel)
 
     var edited = profile
     edited.host = "new.local"
@@ -606,7 +606,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let removeTask = Task {
       await state.removeTorrents([item1], deleteLocalData: false)
     }
-    try await removeGate.waitUntilEntered()
+    try await waitForRequests(removeGate, onFailure: removeTask.cancel)
     state.selectProfile(profileB.id)
     for _ in 0..<40 where state.torrents.count != 2 {
       try? await Task.sleep(nanoseconds: 10_000_000)
@@ -623,7 +623,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let groupTask = Task {
       await state.addLabels(["shared"], to: [item1, item2])
     }
-    try await labelGate.waitUntilEntered()
+    try await waitForRequests(labelGate, onFailure: groupTask.cancel)
     state.selectProfile(profileA.id)
     for _ in 0..<40 where !state.connectionState.isConnected || state.torrents.count != 2 {
       try? await Task.sleep(nanoseconds: 10_000_000)
@@ -647,7 +647,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
         labels: ["movies"]
       )
     }
-    try await addGate.waitUntilEntered()
+    try await waitForRequests(addGate, onFailure: addTask.cancel)
     state.selectProfile(profileB.id)
     for _ in 0..<40 where !state.connectionState.isConnected {
       try? await Task.sleep(nanoseconds: 10_000_000)
@@ -669,7 +669,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let staleRefreshTask = Task {
       await state.refresh(forceSessionFetch: true, forceFullSync: true)
     }
-    try await sessionGetGate.waitUntilEntered()
+    try await waitForRequests(sessionGetGate, onFailure: staleRefreshTask.cancel)
 
     // Unblock session-get only for enforcePTSafeModeNow? Let's release after setting safe mode
     // via a second gate-free updateGlobalBandwidth to bump sessionConfigGeneration mid-refresh.
@@ -692,7 +692,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let staleGate = BoundedRequestGate(operation: "host-a.local:session-get (stale)")
     transport.setGate(staleGate, forKey: "host-a.local:session-get")
     let r1 = Task { await state.refresh(forceSessionFetch: true, forceFullSync: true) }
-    try await staleGate.waitUntilEntered()
+    try await waitForRequests(staleGate, onFailure: r1.cancel)
     transport.setGate(nil, forKey: "host-a.local:session-get")
     // Force PT Safe Mode now while r1's session-get is still parked on stale dhtEnabled = true.
     await state.enforcePTSafeModeNow()
@@ -925,7 +925,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let refreshTask = Task {
       await state.refresh(forceSessionFetch: false, isManual: true)
     }
-    try await pollGate.waitUntilEntered()
+    try await waitForRequests(pollGate, onFailure: refreshTask.cancel)
     refreshTask.cancel()
     await pollGate.release()
     await refreshTask.value
@@ -942,7 +942,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     transport.setGate(slowGate, forKey: "torrent-get")
     state.pollingInterval = 0.5
     state.startPolling(initialManualRefresh: false)
-    try await slowGate.waitUntilEntered()
+    try await waitForRequests(slowGate)
     transport.setGate(nil, forKey: "torrent-get")
     state.refreshNow()
     await slowGate.release()
@@ -984,7 +984,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let r1Task = Task {
       await state.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
     }
-    try await r1Gate.waitUntilEntered()
+    try await waitForRequests(r1Gate, onFailure: r1Task.cancel)
 
     // Meanwhile delete torrent 2 (updating backend mock to [1] as well).
     transport.setGate(nil, forKey: "torrent-get")
@@ -1009,7 +1009,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let forcedTask = Task {
       await state.refresh(forceSessionFetch: true, forceFullSync: true)
     }
-    try await stickyGate.waitUntilEntered()
+    try await waitForRequests(stickyGate, onFailure: forcedTask.cancel)
     transport.setGate(nil, forKey: "torrent-get")
     transport.resetCalls()
     await state.refresh(forceSessionFetch: false, forceFullSync: false)
@@ -1203,7 +1203,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
         forceFileStatsFetch: true
       )
     }
-    try await detailGate.waitUntilEntered()
+    try await waitForRequests(detailGate, onFailure: staleInspectorTask.cancel)
 
     // Daemon restarts and ID 1 now belongs to a different torrent hash.
     transport.setGate(nil, forKey: "torrent-get")
@@ -1292,7 +1292,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let verifyGate = BoundedRequestGate(operation: "host-a.local:torrent-verify")
     transport.setGate(verifyGate, forKey: "host-a.local:torrent-verify")
     let verifyTask = Task { await state.verifyTorrents([item1]) }
-    try await verifyGate.waitUntilEntered()
+    try await waitForRequests(verifyGate, onFailure: verifyTask.cancel)
     state.selectProfile(profileB.id)
     for _ in 0..<40 where !state.connectionState.isConnected {
       try? await Task.sleep(nanoseconds: 10_000_000)
@@ -1306,7 +1306,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let setGate = BoundedRequestGate(operation: "host-b.local:torrent-set (labels)")
     transport.setGate(setGate, forKey: "host-b.local:torrent-set")
     let labelsTask = Task { await state.setLabels(["tag"], for: [item1]) }
-    try await setGate.waitUntilEntered()
+    try await waitForRequests(setGate, onFailure: labelsTask.cancel)
     state.selectProfile(profileA.id)
     for _ in 0..<40 where !state.connectionState.isConnected {
       try? await Task.sleep(nanoseconds: 10_000_000)
@@ -1328,7 +1328,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
         update: TorrentSeedingLimitsUpdate(seedRatioMode: .unlimited)
       )
     }
-    try await limitsGate.waitUntilEntered()
+    try await waitForRequests(limitsGate, onFailure: limitsTask.cancel)
     state.selectProfile(profileA.id)
     for _ in 0..<40 where !state.connectionState.isConnected {
       try? await Task.sleep(nanoseconds: 10_000_000)
@@ -1364,7 +1364,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     transport.resetCalls()
     transport.setGate(addGate, forKey: "host-a.local:torrent-add")
     let watchTask = Task { await state.handleWatchFolderDiscovered([file1, file2]) }
-    try await addGate.waitUntilEntered()
+    try await waitForRequests(addGate, onFailure: watchTask.cancel)
     state.selectProfile(profileB.id)
     for _ in 0..<40 where !state.connectionState.isConnected {
       try? await Task.sleep(nanoseconds: 10_000_000)
@@ -1443,7 +1443,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
       let gate = BoundedRequestGate(operation: "a.example.org:torrent-add (replace)")
       transport.setGate(gate, forKey: "a.example.org:torrent-add")
       let flush = Task { await state.refresh(forceSessionFetch: true) }
-      try await gate.waitUntilEntered()
+      try await waitForRequests(gate, onFailure: flush.cancel)
       try makeMinimalTorrentData(name: "Replacement.mkv").write(to: files[0], options: .atomic)
       let third = directory.appendingPathComponent("third.torrent")
       try makeMinimalTorrentData(name: "Third.mkv").write(to: third)
@@ -1457,7 +1457,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
       let gate = BoundedRequestGate(operation: "a.example.org:torrent-add (switch)")
       transport.setGate(gate, forKey: "a.example.org:torrent-add")
       let flush = Task { await state.refresh(forceSessionFetch: true) }
-      try await gate.waitUntilEntered()
+      try await waitForRequests(gate, onFailure: flush.cancel)
       state.selectProfile(b.id)
       await state.refresh(forceSessionFetch: true)
       await gate.release()
@@ -1608,7 +1608,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let tick2Task = Task {
       await state.refresh(forceSessionFetch: true, forceFullSync: false)
     }
-    try await setSessionGate.waitUntilEntered()
+    try await waitForRequests(setSessionGate, onFailure: tick2Task.cancel)
 
     // Concurrent refresh bumps refreshGeneration while tick2Task is awaiting session-set.
     transport.setGate(nil, forKey: "127.0.0.1:session-set")

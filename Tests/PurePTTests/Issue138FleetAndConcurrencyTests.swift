@@ -261,7 +261,7 @@ struct Issue138FleetAndConcurrencyTests {
     let refreshTask = Task { @MainActor in
       await state.refreshFleetNow()
     }
-    try await gate.waitUntilEntered()
+    try await waitForRequests(gate, onFailure: refreshTask.cancel)
     refreshTask.cancel()
     await refreshTask.value
     #expect(state.backgroundFleetSnapshots[nas.id] == nil)
@@ -364,7 +364,7 @@ struct Issue138FleetAndConcurrencyTests {
     let pauseTask = Task { @MainActor in
       await state.pauseTorrents([torrent], bypassHitAndRunConfirmation: true)
     }
-    try await gate.waitUntilEntered()
+    try await waitForRequests(gate, onFailure: pauseTask.cancel)
     #expect(state.pendingActionTorrentIDs.contains(torrent.id))
     #expect(state.torrents.first?.status == .stopped)
 

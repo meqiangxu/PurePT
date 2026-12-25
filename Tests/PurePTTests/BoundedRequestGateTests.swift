@@ -12,8 +12,10 @@ struct BoundedRequestGateTests {
       try await gate.enterAndWait()
     }
 
-    try await gate.waitForPendingReleaseWaiterCount(1)
-    try await gate.waitUntilEntered(timeout: .seconds(2))
+    try await withRequestGateCleanup([gate], onFailure: enterTask.cancel) {
+      try await gate.waitForPendingReleaseWaiterCount(1)
+      try await gate.waitUntilEntered(timeout: .seconds(2))
+    }
     #expect(await gate.hasEntered == true)
     #expect(await gate.pendingArrivalCount == 0)
 
@@ -30,8 +32,10 @@ struct BoundedRequestGateTests {
       await gate.enterAndWaitIgnoringCancellation()
     }
 
-    try await gate.waitForPendingReleaseWaiterCount(1)
-    try await gate.waitUntilEntered(timeout: .seconds(2))
+    try await withRequestGateCleanup([gate], onFailure: enterTask.cancel) {
+      try await gate.waitForPendingReleaseWaiterCount(1)
+      try await gate.waitUntilEntered(timeout: .seconds(2))
+    }
     #expect(await gate.hasEntered == true)
     #expect(await gate.pendingArrivalCount == 0)
 
@@ -72,14 +76,18 @@ struct BoundedRequestGateTests {
       try await gate.waitUntilEntered(timeout: .seconds(5))
     }
 
-    try await gate.waitForPendingArrivalWaiterCount(1)
+    try await withRequestGateCleanup([gate], onFailure: waitTask.cancel) {
+      try await gate.waitForPendingArrivalWaiterCount(1)
+    }
     let enterTask = Task {
       try await gate.enterAndWait()
     }
 
-    try await waitTask.value
-    #expect(await gate.pendingArrivalCount == 0)
-    try await gate.waitForPendingReleaseWaiterCount(1)
+    try await withRequestGateCleanup([gate], onFailure: enterTask.cancel) {
+      try await waitTask.value
+      #expect(await gate.pendingArrivalCount == 0)
+      try await gate.waitForPendingReleaseWaiterCount(1)
+    }
 
     await gate.release()
     try await enterTask.value
@@ -95,13 +103,18 @@ struct BoundedRequestGateTests {
       }
     }
 
-    try await gate.waitForPendingArrivalWaiterCount(4)
+    let cancelWaiters: @Sendable () -> Void = { waiters.forEach { $0.cancel() } }
+    try await withRequestGateCleanup([gate], onFailure: cancelWaiters) {
+      try await gate.waitForPendingArrivalWaiterCount(4)
+    }
     let enterTask = Task {
       try await gate.enterAndWait()
     }
 
-    for waiter in waiters {
-      try await waiter.value
+    try await withRequestGateCleanup([gate], onFailure: enterTask.cancel) {
+      for waiter in waiters {
+        try await waiter.value
+      }
     }
     #expect(await gate.pendingArrivalCount == 0)
 
@@ -134,13 +147,16 @@ struct BoundedRequestGateTests {
       try await gate.waitUntilEntered(timeout: .seconds(5))
     }
 
-    try await gate.waitForPendingArrivalWaiterCount(1)
+    try await withRequestGateCleanup([gate], onFailure: waitTask.cancel) {
+      try await gate.waitForPendingArrivalWaiterCount(1)
+    }
     waitTask.cancel()
 
     await #expect(throws: CancellationError.self) {
       try await waitTask.value
     }
     #expect(await gate.pendingArrivalCount == 0)
+    #expect(await gate.isReleased == false)
   }
 
   @Test("Pre-cancelled waitUntilEntered throws immediately without parking")
@@ -164,8 +180,10 @@ struct BoundedRequestGateTests {
       try await gate.enterAndWait()
     }
 
-    try await gate.waitUntilEntered(timeout: .seconds(2))
-    try await gate.waitForPendingReleaseWaiterCount(1)
+    try await withRequestGateCleanup([gate], onFailure: enterTask.cancel) {
+      try await gate.waitUntilEntered(timeout: .seconds(2))
+      try await gate.waitForPendingReleaseWaiterCount(1)
+    }
     enterTask.cancel()
 
     await #expect(throws: CancellationError.self) {
@@ -197,11 +215,13 @@ struct BoundedRequestGateTests {
       return Task.isCancelled
     }
 
-    try await gate.waitUntilEntered(timeout: .seconds(2))
-    try await gate.waitForPendingReleaseWaiterCount(1)
+    try await withRequestGateCleanup([gate], onFailure: enterTask.cancel) {
+      try await gate.waitUntilEntered(timeout: .seconds(2))
+      try await gate.waitForPendingReleaseWaiterCount(1)
+    }
 
     enterTask.cancel()
-    try await Task.sleep(for: .milliseconds(30))
+    #expect(enterTask.isCancelled)
     #expect(await gate.pendingReleaseCount == 1)
 
     await gate.release()
@@ -223,8 +243,10 @@ struct BoundedRequestGateTests {
         }
       }
 
-      try await gate.waitUntilEntered(timeout: .seconds(2))
-      try await gate.waitForPendingReleaseWaiterCount(1)
+      try await withRequestGateCleanup([gate], onFailure: enterTask.cancel) {
+        try await gate.waitUntilEntered(timeout: .seconds(2))
+        try await gate.waitForPendingReleaseWaiterCount(1)
+      }
 
       await withTaskGroup(of: Void.self) { group in
         group.addTask {
@@ -244,5 +266,63 @@ struct BoundedRequestGateTests {
       }
       #expect(await gate.pendingReleaseCount == 0)
     }
+  }
+
+  @Test("A missing sibling releases both parked and late requests")
+  func missingSiblingReleasesOwnedGates() async {
+    let first = BoundedRequestGate(operation: "parked")
+    let missing = BoundedRequestGate(operation: "missing", defaultTimeout: .milliseconds(30))
+    let request = Task { await first.enterAndWaitIgnoringCancellation() }
+
+    await #expect(
+      throws: BoundedRequestGateError.timedOutWaitingForArrival(
+        operation: "missing", timeout: .milliseconds(30)
+      )
+    ) {
+      try await waitForRequests(first, missing) { request.cancel() }
+    }
+
+    #expect(request.isCancelled)
+    #expect(await first.pendingReleaseCount == 0)
+    #expect(await missing.pendingArrivalCount == 0)
+    #expect(await first.isReleased)
+    #expect(await missing.isReleased)
+    // Ensure even a failing assertion cannot strand the simulated response.
+    await first.release()
+    await missing.release()
+    await request.value
+  }
+
+  @Test("Cancellation during setup releases a parked request that ignores cancellation")
+  func cancelledSetupReleasesParkedRequest() async {
+    let gate = BoundedRequestGate(operation: "parked")
+    let request = Task { await gate.enterAndWaitIgnoringCancellation() }
+    let owner = Task {
+      try await withRequestGateCleanup([gate], onFailure: request.cancel) {
+        try await gate.waitForPendingReleaseWaiterCount(1)
+        withUnsafeCurrentTask { $0?.cancel() }
+        try Task.checkCancellation()
+      }
+    }
+
+    await #expect(throws: CancellationError.self) { try await owner.value }
+    #expect(request.isCancelled)
+    #expect(await gate.pendingReleaseCount == 0)
+    await gate.release()
+    await request.value
+  }
+
+  @Test("Cancelling the owner before arrival leaves the gate open for late requests")
+  func cancelledOwnerReleasesLateRequest() async throws {
+    let gate = BoundedRequestGate(operation: "late")
+    let owner = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      try await waitForRequests(gate)
+    }
+    await #expect(throws: CancellationError.self) { try await owner.value }
+    #expect(await gate.pendingArrivalCount == 0)
+    try #require(await gate.isReleased)
+    await gate.enterAndWaitIgnoringCancellation()
+    #expect(await gate.pendingReleaseCount == 0)
   }
 }

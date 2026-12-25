@@ -212,7 +212,7 @@ struct Issue165FleetStalePollTests {
 
     gateNextTorrentGet.set(true)
     await monitor.setPausedInBackground(false)
-    try await backgroundGate.waitUntilEntered()
+    try await waitForRequests(backgroundGate) { await monitor.stopAll() }
 
     // Flip DHT on and complete a newer manual forced poll.
     dhtEnabled.set(true)
@@ -276,14 +276,14 @@ struct Issue165FleetStalePollTests {
       let firstGate = BoundedRequestGate(operation: "issue165 first poll")
       nextGate.set(firstGate)
       let first = Task { await monitor.pollProfileUpdateOnce(nas) }
-      try await firstGate.waitUntilEntered()
+      try await waitForRequests(firstGate, onFailure: first.cancel)
       first.cancel()
       await firstGate.release()
       #expect(await first.value == nil)
     }
     nextGate.set(manualGate)
     let manual = Task { await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: forceFetch) }
-    try await manualGate.waitUntilEntered()
+    try await waitForRequests(manualGate, onFailure: manual.cancel)
     nextGate.set(backgroundGate)
     await monitor.reconcile(profiles: [nas], selectedProfileID: selectedID, isRunning: true)
     try await Task.sleep(for: .milliseconds(80))
@@ -364,7 +364,7 @@ struct Issue165FleetStalePollTests {
 
     failGatedPoll.set(true)
     await monitor.setPausedInBackground(false)
-    try await backgroundGate.waitUntilEntered()
+    try await waitForRequests(backgroundGate) { await monitor.stopAll() }
 
     dhtEnabled.set(true)
     let manualUpdate = try #require(
@@ -429,7 +429,7 @@ struct Issue165FleetStalePollTests {
       blockTick.set(true)
     }
     let enforcement = Task { try await monitor.enforcePTSafeMode(for: nas) }
-    try await writeGate.waitUntilEntered()
+    try await waitForRequests(writeGate, onFailure: enforcement.cancel)
     await monitor.reconcile(profiles: [nas], selectedProfileID: selectedID, isRunning: true)
     if initiallyMonitored {
       // Cancel the scheduled tick while the foreground operation is still pending.
@@ -529,7 +529,7 @@ struct Issue165FleetStalePollTests {
     // Direction A: Stale background poll (cached unsafe) completes AFTER newer enforcePTSafeMode.
     gateNextTorrentGet.set(true)
     await monitor.setPausedInBackground(false)
-    try await pollGate.waitUntilEntered()
+    try await waitForRequests(pollGate) { await monitor.stopAll() }
 
     let enforcedConfig = try await monitor.enforcePTSafeMode(for: nas)
     #expect(enforcedConfig.isPTSafe == true)
@@ -554,7 +554,7 @@ struct Issue165FleetStalePollTests {
     let enforceTask = Task {
       try await monitor.enforcePTSafeMode(for: nas)
     }
-    try await enforceGate.waitUntilEntered()
+    try await waitForRequests(enforceGate, onFailure: enforceTask.cancel)
 
     // While enforcePTSafeMode is paused, a newer manual poll observes DHT=true (unsafe).
     dhtEnabled.set(true)
@@ -668,8 +668,10 @@ struct Issue165FleetStalePollTests {
     let enforceTask = Task {
       try await monitor.enforcePTSafeMode(for: nasV1)
     }
-    try await oldHostGate.waitUntilEntered()
-    try await enforceGate.waitUntilEntered()
+    try await waitForRequests(oldHostGate, enforceGate) {
+      pollTask.cancel()
+      enforceTask.cancel()
+    }
 
     // Change endpoint while both requests to nasV1 are in flight.
     await monitor.reconcile(
@@ -786,8 +788,10 @@ struct Issue165FleetStalePollTests {
     let preRemovalEnforce = Task {
       try await monitor.enforcePTSafeMode(for: nas)
     }
-    try await stalePollGate.waitUntilEntered()
-    try await staleEnforceGate.waitUntilEntered()
+    try await waitForRequests(stalePollGate, staleEnforceGate) {
+      preRemovalPoll.cancel()
+      preRemovalEnforce.cancel()
+    }
 
     // Remove and re-add the exact same profile (ABA scenario).
     await monitor.reconcile(
@@ -888,7 +892,7 @@ struct Issue165FleetStalePollTests {
     let staleUnmonitored = Task {
       await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: true)
     }
-    try await firstGate.waitUntilEntered()
+    try await waitForRequests(firstGate, onFailure: staleUnmonitored.cancel)
 
     dhtEnabled.set(true)
     let newerUpdate = try #require(
@@ -907,7 +911,7 @@ struct Issue165FleetStalePollTests {
     let preAddUnmonitored = Task {
       await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: true)
     }
-    try await secondGate.waitUntilEntered()
+    try await waitForRequests(secondGate, onFailure: preAddUnmonitored.cancel)
 
     await monitor.reconcile(
       profiles: [selected, nas],
@@ -1001,7 +1005,7 @@ struct Issue165FleetStalePollTests {
       selectedProfileID: selected.id,
       isRunning: true
     )
-    try await periodicGate.waitUntilEntered()
+    try await waitForRequests(periodicGate) { await monitor.stopAll() }
 
     // A superseding poll with forceSessionFetch: false must inherit needsSessionRefresh == true.
     let supersedingUpdate = try #require(
@@ -1125,7 +1129,7 @@ struct Issue165FleetStalePollTests {
     await state.setFleetPausedInBackgroundForTesting(true)
     gateNextNASTorrentGet.set(true)
     await state.setFleetPausedInBackgroundForTesting(false)
-    try await backgroundGate.waitUntilEntered()
+    try await waitForRequests(backgroundGate)
 
     // Flip DHT on and run manual refreshFleetNow.
     dhtEnabled.set(true)
@@ -1158,7 +1162,7 @@ struct Issue165FleetStalePollTests {
     dhtEnabled.set(false)
     gateVerification.set(true)
     let enforcement = Task { await state.enforceFleetPTSafeMode(for: nas.id) }
-    try await verificationGate.waitUntilEntered()
+    try await waitForRequests(verificationGate, onFailure: enforcement.cancel)
     dhtEnabled.set(true)
     await state.refreshFleetNow()
     state.actionNotice = nil

@@ -244,3 +244,36 @@ actor BoundedRequestGate {
     }
   }
 }
+
+/// Waits for all requests owned by the test and releases them if a wait fails.
+///
+/// Individual observers use `waitUntilEntered` so their cancellation cannot
+/// release a request that another observer still needs to stay parked.
+func waitForRequests(
+  _ gates: BoundedRequestGate...,
+  onFailure: @Sendable () async -> Void = {}
+) async throws {
+  try await withRequestGateCleanup(gates, onFailure: onFailure) {
+    for gate in gates {
+      try await gate.waitUntilEntered()
+    }
+  }
+}
+
+func withRequestGateCleanup(
+  _ gates: [BoundedRequestGate],
+  onFailure: @Sendable () async -> Void,
+  _ body: () async throws -> Void
+) async rethrows {
+  do {
+    try await body()
+  } catch {
+    // Cancel the work, then unblock parked and late requests, including mocks that
+    // ignore cancellation. Joining a request that never arrived could hang the test.
+    await onFailure()
+    for gate in gates {
+      await gate.release()
+    }
+    throw error
+  }
+}
