@@ -1380,6 +1380,68 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     #expect(trashedFiles.urls.isEmpty)
   }
 
+  @Test("Watch Folder does not send a discovered destination to a different server")
+  func watchFolderDiscoveredDirectoryIsolation() async throws {
+    let (defaults, suite) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("new.torrent")
+    try makeMinimalTorrentData(name: "New.mkv").write(to: file)
+    let a = ServerProfile(name: "A", host: "a.example.org", port: 9091)
+    let b = ServerProfile(name: "B", host: "b.example.org", port: 9092)
+    let row = makeTorrentJSON(id: 1, name: "One", hashString: "hash-a")
+      .replacingOccurrences(of: "/downloads", with: "/a/private")
+    let transport = ConcurrencyMockTransport(
+      datasetsByHost: [a.host: .init(torrentsJSON: "[\(row)]", torrentCount: 1)])
+    let state = AppState(
+      profiles: [a, b], selectedProfileID: a.id, transport: transport,
+      userDefaults: defaults, autoStartPolling: false, deferInteractiveStartup: true)
+    state.watchFolderSettings = WatchFolderSettings(
+      isEnabled: true, folderPath: directory.path, importMode: .autoAdd, autoAddPaused: true)
+    await state.refresh(forceSessionFetch: true)
+    let discovered = try #require(
+      state.downloadDirSuggestionsForActiveServer.first { $0.source == .discovered })
+    state.watchFolderSettings.setAutoAddDirectory(
+      discovered.path, for: a, discovered: discovered.source == .discovered)
+    #expect(state.watchFolderSettings.autoAddDirectory(for: a) == "/a/private")
+    state.selectProfile(b.id)
+    await state.refresh(forceSessionFetch: true)
+    #expect(state.watchFolderSettings.autoAddDirectory(for: state.selectedProfile).isEmpty)
+    await state.handleWatchFolderDiscovered([file])
+    let add = try #require(transport.recordedCalls.last { $0.method == "torrent-add" })
+    #expect(add.host == b.host)
+    let args =
+      try JSONSerialization.jsonObject(with: Data(add.argumentsJSON.utf8)) as? [String: Any]
+    #expect(args?["download-dir"] as? String == "/downloads")
+
+    let restored = AppState(
+      profiles: [a, b], selectedProfileID: b.id, transport: transport, userDefaults: defaults,
+      autoStartPolling: false, deferInteractiveStartup: true)
+    #expect(restored.watchFolderSettings.autoAddDirectory(for: b).isEmpty)
+    restored.selectProfile(a.id)
+    #expect(restored.watchFolderSettings.autoAddDirectory(for: a) == "/a/private")
+    await restored.refresh(forceSessionFetch: true)
+    await restored.handleWatchFolderDiscovered([file])
+    let resumed = try #require(transport.recordedCalls.last { $0.method == "torrent-add" })
+    #expect(resumed.host == a.host)
+    let resumedArgs =
+      try JSONSerialization.jsonObject(
+        with: Data(resumed.argumentsJSON.utf8)) as? [String: Any]
+    #expect(resumedArgs?["download-dir"] as? String == "/a/private")
+
+    var edited = a
+    edited.host = "elsewhere.example.org"
+    #expect(restored.watchFolderSettings.autoAddDirectory(for: edited).isEmpty)
+    restored.watchFolderSettings.setAutoAddDirectory("/a/private/tv", for: a)
+    #expect(restored.watchFolderSettings.autoAddDirectory(for: b).isEmpty)
+    restored.watchFolderSettings.setAutoAddDirectory("", for: a)
+    restored.watchFolderSettings.setAutoAddDirectory("/manual", for: a)
+    #expect(restored.watchFolderSettings.autoAddDirectory(for: a) == "/manual")
+    #expect(restored.watchFolderSettings.autoAddDirectory(for: b) == "/manual")
+  }
+
   enum WatchFolderChange: CaseIterable {
     case replacement, duringAdd, staleFile
     case switchServer, editEndpoint, deleteProfile, switchDuringFlush, switchAfterTimeout
