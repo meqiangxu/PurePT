@@ -115,6 +115,7 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
 
   private let fileURL: URL
   private let minPersistInterval: TimeInterval
+  private let nowProvider: @Sendable () -> Date
   private let archiveWriter: @Sendable (TransferHistoryArchive, URL) -> Bool
   private let stateLock = NSLock()
   private let writeQueue = DispatchQueue(
@@ -150,10 +151,12 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
     fileURL: URL,
     minPersistInterval: TimeInterval = FileTransferHistoryStore.defaultMinPersistInterval,
     loadSynchronously: Bool = true,
+    nowProvider: @escaping @Sendable () -> Date = Date.init,
     archiveWriter: @escaping @Sendable (TransferHistoryArchive, URL) -> Bool
   ) {
     self.fileURL = fileURL
     self.minPersistInterval = max(0, minPersistInterval)
+    self.nowProvider = nowProvider
     self.archiveWriter = archiveWriter
     if loadSynchronously {
       self.archive = Self.loadArchive(from: fileURL)
@@ -221,7 +224,7 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
         return (pending, hasPendingChanges)
       }
     if shouldPersist {
-      persistPendingSnapshotOnWriteQueue(persistTimestamp: Date())
+      persistPendingSnapshotOnWriteQueue()
     }
     for waiter in waiters {
       waiter.resume()
@@ -319,7 +322,7 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
 
     if shouldScheduleWrite {
       writeQueue.async {
-        self.persistPendingSnapshotOnWriteQueue(persistTimestamp: timestamp)
+        self.persistPendingSnapshotOnWriteQueue(recordTimestamp: timestamp)
       }
     }
 
@@ -346,27 +349,33 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
     }
     guard shouldScheduleWrite else { return }
     writeQueue.async {
-      self.persistPendingSnapshotOnWriteQueue(persistTimestamp: Date())
+      self.persistPendingSnapshotOnWriteQueue()
     }
   }
 
   /// Synchronously flushes any dirty archive state to disk.
   public func flush() {
     writeQueue.sync {
-      self.persistPendingSnapshotOnWriteQueue(persistTimestamp: Date())
+      self.persistPendingSnapshotOnWriteQueue()
     }
   }
 
   /// Asynchronously flushes any dirty archive state to disk.
   public func flushAsync() {
     writeQueue.async { [weak self] in
-      self?.persistPendingSnapshotOnWriteQueue(persistTimestamp: Date())
+      self?.persistPendingSnapshotOnWriteQueue()
     }
   }
 
-  private func persistPendingSnapshotOnWriteQueue(persistTimestamp: Date) {
+  private func persistPendingSnapshotOnWriteQueue(recordTimestamp: Date? = nil) {
+    let persistTimestamp = recordTimestamp ?? nowProvider()
     let pending: (snapshot: TransferHistoryArchive, version: UInt64)? = stateLock.withLock {
-      guard hasLoadedFromDisk, mutationVersion > persistedVersion else { return nil }
+      guard hasLoadedFromDisk, hasPendingChanges else { return nil }
+      // Records already reserved their interval when scheduled. Count other attempts
+      // before writing so failures also throttle subsequent records.
+      if recordTimestamp == nil {
+        lastPersistAttemptAt = persistTimestamp
+      }
       return (archive, mutationVersion)
     }
     guard let pending else { return }

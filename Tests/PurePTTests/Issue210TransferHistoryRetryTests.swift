@@ -238,6 +238,53 @@ struct Issue210TransferHistoryRetryTests {
     #expect(snap.downloadedBytes == 300)
   }
 
+  @Test("A dirty flush restarts the record throttle even when it fails", arguments: [true, false])
+  func dirtyFlushThrottlesNextRecord(flushSucceeds: Bool) throws {
+    let tempDir = try Self.makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let fileURL = tempDir.appendingPathComponent("history.json")
+    let serverID = UUID()
+    let start = try Self.makeDate("2026-01-10T14:00:00Z")
+    let attempts = LockedCounter()
+    let store = FileTransferHistoryStore(
+      fileURL: fileURL,
+      minPersistInterval: 60,
+      nowProvider: { start.addingTimeInterval(59) },
+      archiveWriter: { archive, url in
+        let attempt = attempts.increment()
+        if attempt == 2 && !flushSucceeds { return false }
+        // Keep the next attempt dirty so a premature automatic write cannot hide behind flush().
+        if attempt == 3 { return false }
+        return Self.realWriteArchive(archive, to: url)
+      }
+    )
+
+    func record(_ uploaded: Int64, atSecond second: TimeInterval) {
+      store.record(
+        analytics: Self.makeAnalytics(uploadedBytes: uploaded, downloadedBytes: 100),
+        for: serverID,
+        at: start.addingTimeInterval(second)
+      )
+    }
+
+    record(1_000, atSecond: 0)
+    store.flush()
+    record(2_000, atSecond: 55)
+    store.flush()
+    #expect(attempts.value == 2)
+
+    // The initial record's interval has elapsed, but the dirty flush was one second ago.
+    record(3_000, atSecond: 60)
+    store.flush()
+    #expect(attempts.value == 3)
+
+    store.flush()
+    #expect(attempts.value == 4)
+    let reloaded = FileTransferHistoryStore(fileURL: fileURL)
+    #expect(reloaded.history(for: serverID).hourlySnapshots.first?.uploadedBytes == 3_000)
+  }
+
   @Test("Record calls stay throttled after write failure until minPersistInterval elapses")
   func recordCallsRemainThrottledAfterFailure() throws {
     let tempDir = try Self.makeTempDir()
