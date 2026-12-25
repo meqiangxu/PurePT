@@ -52,7 +52,7 @@ struct DownloadDirectoryMenuContent: View {
   let suggestions: [DownloadDirectorySuggestion]
   var includeDaemonDefaultReset: Bool = false
   var onResetToDefault: (() -> Void)? = nil
-  let onSelect: (String) -> Void
+  let onSelect: (DownloadDirectorySuggestion) -> Void
 
   var body: some View {
     let presetItems = suggestions.filter {
@@ -75,7 +75,7 @@ struct DownloadDirectoryMenuContent: View {
       Section(L10n.string("Default & Presets")) {
         ForEach(presetItems) { item in
           Button {
-            onSelect(item.path)
+            onSelect(item)
           } label: {
             Text(verbatim: DownloadDirectoryPresentation.menuItemTitle(for: item))
           }
@@ -90,7 +90,7 @@ struct DownloadDirectoryMenuContent: View {
       Section(L10n.string("Discovered on Server")) {
         ForEach(discoveredItems) { item in
           Button {
-            onSelect(item.path)
+            onSelect(item)
           } label: {
             Text(verbatim: DownloadDirectoryPresentation.menuItemTitle(for: item))
           }
@@ -181,7 +181,7 @@ struct DownloadDirectoryPickerSection<TrailingBadge: View, InlineNotice: View>: 
         if !suggestions.isEmpty {
           Menu {
             DownloadDirectoryMenuContent(suggestions: suggestions) { selected in
-              selectPath(selected)
+              selectPath(selected.path)
             }
           } label: {
             Label {

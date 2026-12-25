@@ -342,7 +342,7 @@ struct DaemonSettingsTab: View {
           if !suggestions.isEmpty {
             Menu("Preset") {
               DownloadDirectoryMenuContent(suggestions: suggestions) { selected in
-                downloadDir = selected
+                downloadDir = selected.path
               }
             }
             .controlSize(.small)

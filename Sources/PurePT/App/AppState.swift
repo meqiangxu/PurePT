@@ -655,7 +655,7 @@ final class AppState {
   var torrents: [Torrent] = [] {
     didSet {
       if !suppressTorrentsDidSetRebuild {
-        rebuildTorrentIndexesAndDerivedCaches()
+        rebuildTorrentIndexesAndDerivedCaches(previous: oldValue)
       }
     }
   }
@@ -1174,6 +1174,8 @@ final class AppState {
   }
 
   @ObservationIgnored private var cachedDerivedSummary: DerivedTorrentSummary?
+  @ObservationIgnored private var cachedDirectorySuggestions:
+    (inputs: DirectorySuggestionInputs, values: [DownloadDirectorySuggestion])?
   @ObservationIgnored private var cachedReclaimReport: CachedReclaimReport?
   @ObservationIgnored private var cachedSeedingAnalytics: CachedSeedingAnalytics?
   @ObservationIgnored private var cachedFilteredTorrents: [Torrent]?
@@ -1188,6 +1190,8 @@ final class AppState {
   @ObservationIgnored private var activeOptimisticFileWanted: [TorrentID: [Int: Bool]] = [:]
   @ObservationIgnored private var activeOptimisticFilePriority: [TorrentID: [Int: Int]] = [:]
   @ObservationIgnored internal private(set) var derivedSummaryRecomputeCountForTesting: Int = 0
+  @ObservationIgnored private(set) var directorySummaryRecomputeCountForTesting = 0
+  @ObservationIgnored private(set) var directorySuggestionsRecomputeCountForTesting = 0
   @ObservationIgnored internal private(set) var filteredTorrentsRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal private(set) var reclaimReportRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal private(set) var seedingAnalyticsRecomputeCountForTesting: Int = 0
@@ -2987,12 +2991,30 @@ final class AppState {
     return result
   }
 
+  private struct DirectorySuggestionInputs: Equatable {
+    let defaultPath: String?
+    let presets: [String]
+    let directories: [DiscoveredDownloadDirectory]
+  }
+
   var downloadDirSuggestionsForActiveServer: [DownloadDirectorySuggestion] {
-    DownloadDirectoryCatalog.buildSuggestions(
-      sessionDownloadDir: sessionConfig?.downloadDir,
-      savedPresets: selectedProfile.downloadDirPresets,
-      discovered: discoveredDownloadDirs
+    // Read all observable inputs even on cache hits so an open picker stays subscribed.
+    let inputs = DirectorySuggestionInputs(
+      defaultPath: sessionConfig?.downloadDir,
+      presets: selectedProfile.downloadDirPresets,
+      directories: discoveredDownloadDirs
     )
+    if let cachedDirectorySuggestions, cachedDirectorySuggestions.inputs == inputs {
+      return cachedDirectorySuggestions.values
+    }
+    directorySuggestionsRecomputeCountForTesting += 1
+    let suggestions = DownloadDirectoryCatalog.buildSuggestions(
+      sessionDownloadDir: inputs.defaultPath,
+      savedPresets: inputs.presets,
+      discovered: inputs.directories
+    )
+    cachedDirectorySuggestions = (inputs, suggestions)
+    return suggestions
   }
 
   func isSavedDownloadDirPreset(_ path: String) -> Bool {
@@ -4426,6 +4448,7 @@ final class AppState {
     lastRPCErrorCategory = .none
 
     if clearTorrentsAndUI {
+      cachedDirectorySuggestions = nil
       torrents = []
       sessionStats = nil
       sessionConfig = nil
@@ -7269,7 +7292,8 @@ final class AppState {
 
     do {
       let targetDir =
-        watchFolderSettings.trimmedAutoAddDownloadDir ?? sessionConfig?.downloadDir
+        watchFolderSettings.trimmedAutoAddDownloadDir(for: selectedProfile)
+        ?? sessionConfig?.downloadDir
       _ = try await addTorrent(
         metainfoBase64: metadata.metainfoBase64,
         downloadDir: targetDir,
@@ -8289,11 +8313,20 @@ final class AppState {
     cachedSelectedTorrents = nil
   }
 
-  private func rebuildTorrentIndexesAndDerivedCaches() {
+  private static func directoryInputsMatch(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
+    lhs.downloadDir == rhs.downloadDir && lhs.addedDate == rhs.addedDate
+  }
+
+  private func rebuildTorrentIndexesAndDerivedCaches(previous: [Torrent]) {
     var index: [TorrentID: Torrent] = [:]
     index.reserveCapacity(torrents.count)
-    for torrent in torrents {
+    // Compare rows during indexing. A hash alone may identify multiple Transmission rows.
+    var reuseDirectories = previous.count == torrents.count
+    for (offset, torrent) in torrents.enumerated() {
       index[torrent.id] = torrent
+      if reuseDirectories && !Self.directoryInputsMatch(previous[offset], torrent) {
+        reuseDirectories = false
+      }
     }
     torrentsByID = index
     torrentSearchIndex.invalidate()
@@ -8304,7 +8337,7 @@ final class AppState {
     invalidateFilteredTorrentsCache()
     rebuildHitAndRunEvaluations()
     selectionObservationStore.prune(retaining: { torrentsByID[$0] != nil })
-    syncStructuralSummaryCaches()
+    syncStructuralSummaryCaches(reuseDirectories: reuseDirectories)
     syncFleetTelemetryCaches()
     fleetSearchRevision &+= 1
   }
@@ -8391,6 +8424,7 @@ final class AppState {
     )
 
     var fleetSearchRelevantChanged = !removedIDs.isEmpty
+    var reuseDirectories = removedIDs.isEmpty && torrentsByID.count == merged.count
     var searchableUpdated: [Torrent] = []
     if shouldUpdateSearchIndex {
       searchableUpdated.reserveCapacity(changedTorrents.count)
@@ -8398,12 +8432,16 @@ final class AppState {
 
     for torrent in changedTorrents {
       guard let previous = torrentsByID[torrent.id] else {
+        reuseDirectories = false
         fleetSearchRelevantChanged = true
         canPreserveFilteredCache = false
         if shouldUpdateSearchIndex {
           searchableUpdated.append(torrent)
         }
         continue
+      }
+      if reuseDirectories && !Self.directoryInputsMatch(previous, torrent) {
+        reuseDirectories = false
       }
       if !fleetSearchRelevantChanged && !Self.fleetSearchRelevantFieldsMatch(previous, torrent) {
         fleetSearchRelevantChanged = true
@@ -8471,15 +8509,15 @@ final class AppState {
     } else {
       invalidateFilteredTorrentsCache()
     }
-    syncStructuralSummaryCaches()
+    syncStructuralSummaryCaches(reuseDirectories: reuseDirectories)
     syncFleetTelemetryCaches()
     if fleetSearchRelevantChanged {
       fleetSearchRevision &+= 1
     }
   }
 
-  private func syncStructuralSummaryCaches() {
-    let summary = resolvedDerivedSummary()
+  private func syncStructuralSummaryCaches(reuseDirectories: Bool = false) {
+    let summary = resolvedDerivedSummary(reuseDirectories: reuseDirectories)
     let nextFilterCounts = SidebarFilterCounts(
       all: torrents.count,
       active: summary.activeCount,
@@ -8596,7 +8634,7 @@ final class AppState {
     reconcileInspectedSelection()
   }
 
-  private func resolvedDerivedSummary() -> DerivedTorrentSummary {
+  private func resolvedDerivedSummary(reuseDirectories: Bool) -> DerivedTorrentSummary {
     _ = torrents
     if let cached = cachedDerivedSummary {
       return cached
@@ -8642,7 +8680,9 @@ final class AppState {
         }
       }
 
-      if let dirPath = DownloadDirectoryCatalog.normalizePath(torrent.downloadDir) {
+      if !reuseDirectories,
+        let dirPath = DownloadDirectoryCatalog.normalizePath(torrent.downloadDir)
+      {
         let addedDate = torrent.addedDate.isFinite ? torrent.addedDate : 0
         if var existing = directoryStats[dirPath] {
           existing.count += 1
@@ -8663,9 +8703,13 @@ final class AppState {
       .map { LabelGroup(name: $0.displayName, torrentCount: $0.count) }
       .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
-    let discoveredDownloadDirs = DownloadDirectoryCatalog.sortedDiscoveredDirectories(
-      from: directoryStats
-    )
+    let directories: [DiscoveredDownloadDirectory]
+    if reuseDirectories {
+      directories = discoveredDownloadDirs
+    } else {
+      directorySummaryRecomputeCountForTesting += 1
+      directories = DownloadDirectoryCatalog.sortedDiscoveredDirectories(from: directoryStats)
+    }
 
     let summary = DerivedTorrentSummary(
       activeCount: activeCount,
@@ -8676,7 +8720,7 @@ final class AppState {
       trackerGroups: trackerGroups,
       labelGroups: labelGroups,
       knownLabels: labelGroups.map(\.name),
-      discoveredDownloadDirs: discoveredDownloadDirs
+      discoveredDownloadDirs: directories
     )
     cachedDerivedSummary = summary
     derivedSummaryRecomputeCountForTesting += 1
