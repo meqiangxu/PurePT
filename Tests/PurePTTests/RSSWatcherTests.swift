@@ -2155,6 +2155,70 @@ struct RSSWatcherTests {
     try store.flush()
   }
 
+  @Test("Concurrent producers can flush their accepted saves before returning")
+  func testConcurrentRSSFlushCoversCompletedEnqueues() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-concurrent-flush")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let fileURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-rss-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: fileURL) }
+    let store = RSSFeedStore(
+      userDefaults: defaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: InMemoryCredentialStore(),
+      fileURL: fileURL
+    )
+    DispatchQueue.concurrentPerform(iterations: 64) { index in
+      let completed = DispatchSemaphore(value: 0)
+      let feed = RSSFeed(name: "Feed \(index)", redactedURLPreview: "")
+      store.enqueueSaveFeeds([feed]) { _ in completed.signal() }
+      do {
+        try store.flush()
+        #expect(completed.wait(timeout: .now()) == .success)
+      } catch {
+        Issue.record(error)
+      }
+    }
+    try store.flush()
+    #expect(store.loadFeeds().count == 1)
+  }
+
+  @Test("Termination flush merges legacy feeds and finishes credential changes before returning")
+  @MainActor
+  func testTerminationFlushDuringRSSMigration() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-termination")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let fileURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("purept-rss-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: fileURL) }
+    let keep = RSSFeed(name: "Keep", redactedURLPreview: "")
+    var edit = RSSFeed(name: "Edit", redactedURLPreview: "")
+    let remove = RSSFeed(name: "Remove", redactedURLPreview: "")
+    let key = "PurePT.rssFeeds"
+    defaults.set(try JSONEncoder().encode([keep, edit, remove]), forKey: key)
+    let oldURL = "https://tracker.example.org/old.xml"
+    let newURL = "https://tracker.example.org/new.xml"
+    let creds = InMemoryCredentialStore(initialPasswords: [edit.id: oldURL, remove.id: oldURL])
+    let state = AppState(
+      userDefaults: defaults,
+      autoStartPolling: false,
+      rssCredentialStore: creds,
+      rssFileURL: fileURL,
+      transferHistoryStore: InMemoryTransferHistoryStore()
+    )
+    edit.name = "Updated"
+    #expect(state.saveRSSFeed(edit, rawURL: newURL))
+    state.deleteRSSFeed(id: remove.id)
+    // applicationWillTerminate cannot yield to queued main-actor completions.
+    state.flushTransferHistory()
+    #expect(!state.hasPendingRSSSave)
+    #expect(try creds.loadPassword(for: edit.id) == newURL)
+    #expect(try creds.loadPassword(for: remove.id) == nil)
+    #expect(defaults.data(forKey: key) == nil)
+    let persisted = try JSONDecoder().decode([RSSFeed].self, from: Data(contentsOf: fileURL))
+    #expect(persisted.map(\.name) == ["Keep", "Updated"])
+  }
+
   @Test(
     "Pre-load flush persists deferred mutations and unmatched deletes preserve corrupt archives")
   @MainActor
@@ -2197,11 +2261,30 @@ struct RSSWatcherTests {
     let preLoadSecret = "https://tracker.example.org/preload.xml?passkey=flush999"
     #expect(state.saveRSSFeed(preLoadAdded, rawURL: preLoadSecret))
     try state.flushRSSFeeds()
+    #expect(try flushCreds.loadPassword(for: preLoadAdded.id) == preLoadSecret)
+    #expect(!state.hasPendingRSSSave)
 
     let persistedAfterFlush = seedStore.loadFeeds()
     #expect(persistedAfterFlush.count == 2)
     #expect(persistedAfterFlush.contains(where: { $0.id == existingFeed.id }))
     #expect(persistedAfterFlush.contains(where: { $0.id == preLoadAdded.id }))
+
+    // Credential failure after the disk write must stay visible and retryable.
+    flushCreds.setForcedSaveError(KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed))
+    let replacement = "https://tracker.example.org/replacement.xml"
+    #expect(state.saveRSSFeed(preLoadAdded, rawURL: replacement))
+    #expect(throws: (any Error).self) {
+      try state.flushRSSFeeds()
+    }
+    #expect(state.hasPendingRSSSave)
+    #expect(state.lastRSSPersistErrorMessage != nil)
+    #expect(try flushCreds.loadPassword(for: preLoadAdded.id) == preLoadSecret)
+    flushCreds.setForcedSaveError(nil)
+    #expect(state.retryRSSFeedSave())
+    try state.flushRSSFeeds()
+    #expect(!state.hasPendingRSSSave)
+    #expect(state.lastRSSPersistErrorMessage == nil)
+    #expect(try flushCreds.loadPassword(for: preLoadAdded.id) == replacement)
 
     // 2. Unmatched pre-load delete and add-then-delete must preserve corrupt archives intact.
     let (corruptDefaults, corruptSuite) = try TestUserDefaults.makeIsolated(

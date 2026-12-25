@@ -1091,6 +1091,7 @@ final class AppState {
   @ObservationIgnored private let rssFeedStore: RSSFeedStore
   @ObservationIgnored private let rssFeedFetcher: RSSFeedFetcher
   @ObservationIgnored private var rssLoadTask: Task<Void, Never>?
+  @ObservationIgnored private var initialRSSLoad: RSSFeedStore.PendingLoad?
   @ObservationIgnored private var deletedBeforeInitialRSSLoad: Set<UUID> = []
   @ObservationIgnored private var hasPreLoadRSSMutation: Bool = false
   // Distinguish credential-only URL changes without retaining secrets in import snapshots.
@@ -2815,17 +2816,22 @@ final class AppState {
 
   func flushTransferHistory() {
     transferHistoryStore.flush()
-    completePreLoadMutationsBeforeFlush()
-    do {
-      try rssFeedStore.flush()
-    } catch {
-      recordRSSPersistFailure(error, generation: rssPersistGeneration)
-    }
+    // flushRSSFeeds records the failure for the app before throwing.
+    try? flushRSSFeeds()
   }
 
   func flushRSSFeeds() throws {
     completePreLoadMutationsBeforeFlush()
-    try rssFeedStore.flush()
+    do {
+      try rssFeedStore.flush()
+      // Termination cannot yield to the main-actor completion queued by the writer.
+      if rssFeedStore.isFileBacked, hasPendingRSSSave {
+        try finishRSSPersistSuccess(generation: rssPersistGeneration)
+      }
+    } catch {
+      recordRSSPersistFailure(error, generation: rssPersistGeneration)
+      throw error
+    }
   }
 
   func makeSeedingReportData(
@@ -9589,26 +9595,24 @@ final class AppState {
   }
 
   private func completePreLoadMutationsBeforeFlush() {
-    guard !hasCompletedInitialRSSLoad,
+    guard let initialRSSLoad,
       hasPreLoadRSSMutation || !deletedBeforeInitialRSSLoad.isEmpty
     else { return }
     rssLoadTask?.cancel()
-    rssLoadTask = nil
-    // Drain any in-flight background read/migration before performing the synchronous merge load.
-    try? rssFeedStore.flush()
-    let loaded = rssFeedStore.loadFeedsResult()
-    applyInitialRSSLoadResult(loaded)
+    applyInitialRSSLoadResult(initialRSSLoad.wait())
   }
 
   private func startInitialRSSLoad(gate: (@Sendable () async -> Void)? = nil) {
+    let load = rssFeedStore.startLoadingFeeds()
+    initialRSSLoad = load
     rssLoadTask = Task { @MainActor [weak self] in
       if let gate {
         await gate()
       }
-      guard let self, !Task.isCancelled else { return }
-      let loaded = await self.rssFeedStore.loadFeedsResultAsync()
       guard !Task.isCancelled else { return }
-      self.applyInitialRSSLoadResult(loaded)
+      let loaded = await load.value()
+      guard !Task.isCancelled else { return }
+      self?.applyInitialRSSLoadResult(loaded)
     }
   }
 
@@ -9634,6 +9638,7 @@ final class AppState {
     rssFeeds = merged
     deletedBeforeInitialRSSLoad.removeAll()
     hasCompletedInitialRSSLoad = true
+    initialRSSLoad = nil
     rssLoadTask = nil
 
     if let loadError = loaded.loadErrorMessage {
@@ -9724,31 +9729,30 @@ final class AppState {
   ) {
     switch result {
     case .success:
-      guard generation >= lastPersistedRSSGeneration else { return }
-      lastPersistedRSSGeneration = generation
-      let urlCommitError = commitPendingRSSFeedURLWrites(upTo: generation)
-      drainPendingDeletedRSSFeedURLs(upTo: generation)
-      if let urlCommitError {
-        let redactedDetail = SensitiveTextRedactor.redactSensitiveText(
-          urlCommitError.localizedDescription
-        )
-        lastRSSPersistErrorMessage = redactedDetail
-        hasPendingRSSSave = true
-        showNotice(
-          L10n.format("Could not save RSS feeds: %@", redactedDetail),
-          style: .error
-        )
-      } else if generation == rssPersistGeneration
-        && pendingRSSFeedURLWrites.isEmpty
-        && pendingDeletedRSSFeedGenerations.isEmpty
-      {
-        hasPendingRSSSave = false
-        lastRSSPersistErrorMessage = nil
+      guard generation > lastPersistedRSSGeneration else { return }
+      do {
+        try finishRSSPersistSuccess(generation: generation)
+      } catch {
+        recordRSSPersistFailure(error, generation: generation)
       }
     case .failure(let error):
       guard generation >= lastPersistedRSSGeneration else { return }
       guard generation == rssPersistGeneration else { return }
       recordRSSPersistFailure(error, generation: generation)
+    }
+  }
+
+  private func finishRSSPersistSuccess(generation: UInt64) throws {
+    lastPersistedRSSGeneration = generation
+    let urlCommitError = commitPendingRSSFeedURLWrites(upTo: generation)
+    drainPendingDeletedRSSFeedURLs(upTo: generation)
+    if let urlCommitError { throw urlCommitError }
+    if generation == rssPersistGeneration
+      && pendingRSSFeedURLWrites.isEmpty
+      && pendingDeletedRSSFeedGenerations.isEmpty
+    {
+      hasPendingRSSSave = false
+      lastRSSPersistErrorMessage = nil
     }
   }
 

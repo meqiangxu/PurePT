@@ -234,17 +234,14 @@ public struct RSSFeedStore: @unchecked Sendable {
         generation: generation,
         completions: completions
       )
-      let shouldSchedule = !isWorkerScheduled
-      if shouldSchedule {
+      if !isWorkerScheduled {
+        // Publish the worker before another producer can return and flush an empty queue.
         isWorkerScheduled = true
-      }
-      lock.unlock()
-
-      if shouldSchedule {
         queue.async {
           self.drainPending(execute: execute)
         }
       }
+      lock.unlock()
     }
 
     private func drainPending(
@@ -409,30 +406,46 @@ public struct RSSFeedStore: @unchecked Sendable {
     )
   }
 
-  /// Loads persisted RSS feeds off the caller's thread when file-backed.
-  ///
-  /// When backed by a file, existence checks, legacy `UserDefaults` migration, file reads, and
-  /// JSON decoding all execute on the store's background queue.
-  public func loadFeedsResultAsync() async -> RSSFeedLoadResult {
-    guard let fileURL else {
-      return loadFeedsResult()
+  /// A single background read shared by asynchronous startup and synchronous shutdown.
+  public final class PendingLoad: @unchecked Sendable {
+    private let ready = DispatchGroup()
+    // Written once before leaving the group and only read after the group completes.
+    private var result: RSSFeedLoadResult?
+
+    fileprivate init(store: RSSFeedStore) {
+      ready.enter()
+      store.writeQueue.async {
+        self.result = store.loadFeedsResult()
+        self.ready.leave()
+      }
     }
-    let defaultsBox = UncheckedSendableBox(value: userDefaults)
-    let key = userDefaultsKey
-    return await withCheckedContinuation { continuation in
-      writeQueue.async {
-        let result = Self.loadFeedsResult(
-          fileURL: fileURL,
-          userDefaults: defaultsBox.value,
-          userDefaultsKey: key
-        )
-        continuation.resume(returning: result)
+
+    /// Waits for the background read without requiring the main actor to run a callback.
+    public func wait() -> RSSFeedLoadResult {
+      ready.wait()
+      guard let result else { preconditionFailure("RSS load finished without a result") }
+      return result
+    }
+
+    /// Suspends until the archive is ready.
+    public func value() async -> RSSFeedLoadResult {
+      await withCheckedContinuation { continuation in
+        ready.notify(queue: .global(qos: .utility)) {
+          continuation.resume(returning: self.wait())
+        }
       }
     }
   }
 
-  private struct UncheckedSendableBox<Value>: @unchecked Sendable {
-    let value: Value
+  /// Schedules one archive load on the store's serial queue.
+  public func startLoadingFeeds() -> PendingLoad {
+    PendingLoad(store: self)
+  }
+
+  /// Loads persisted RSS feeds off the caller's thread when file-backed.
+  public func loadFeedsResultAsync() async -> RSSFeedLoadResult {
+    guard isFileBacked else { return loadFeedsResult() }
+    return await startLoadingFeeds().value()
   }
 
   private static func loadFeedsResult(
