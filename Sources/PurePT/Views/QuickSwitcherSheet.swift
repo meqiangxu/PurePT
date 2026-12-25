@@ -46,6 +46,175 @@ enum QuickSwitcherNavigationPolicy: Sendable {
   }
 }
 
+/// Entry rendered in the `QuickSwitcherSheet` results list.
+enum QuickSwitcherEntry: Identifiable, Equatable, Sendable {
+  case fleetOverview
+  case server(FleetServerTelemetry)
+  case torrent(FleetSearchMatch)
+
+  var id: String {
+    switch self {
+    case .fleetOverview:
+      return "fleet-overview"
+    case .server(let telemetry):
+      return "server-\(telemetry.id.uuidString)"
+    case .torrent(let match):
+      return "torrent-\(match.id)"
+    }
+  }
+}
+
+/// Search request identity covering query text, filters, and fleet revision.
+struct QuickSwitcherRequestKey: Equatable, Sendable {
+  let query: String
+  let serverFilterID: UUID?
+  let errorsOnly: Bool
+  let revision: UInt64
+}
+
+/// Computed off-main-actor payload produced for a `QuickSwitcherRequestKey`.
+struct QuickSwitcherSearchResult: Sendable {
+  let entries: [QuickSwitcherEntry]
+  let aggregate: FleetAggregateSummary
+  let builtActiveSummaries: [FleetTorrentSummary]?
+}
+
+/// Coordinates debounced, cancellable, latest-only off-main-actor Quick Switcher searches.
+@MainActor
+@Observable
+final class QuickSwitcherSearchCoordinator {
+  typealias SearchRunner =
+    @Sendable (QuickSwitcherRequestKey, AppState.FleetSearchInput) async ->
+    QuickSwitcherSearchResult?
+
+  private(set) var entries: [QuickSwitcherEntry] = []
+  private(set) var aggregate: FleetAggregateSummary = .empty
+  private(set) var publishedKey: QuickSwitcherRequestKey?
+  private(set) var requestCount = 0
+
+  @ObservationIgnored private var latestGeneration: UInt64 = 0
+  @ObservationIgnored private var latestRequestedKey: QuickSwitcherRequestKey?
+  @ObservationIgnored private var lastEvaluatedQuery: String?
+
+  private static let defaultDebounceNanoseconds: UInt64 = 80_000_000
+
+  nonisolated static func computeResult(
+    key: QuickSwitcherRequestKey,
+    input: AppState.FleetSearchInput,
+    limit: Int = 50
+  ) -> QuickSwitcherSearchResult? {
+    guard !Task.isCancelled else { return nil }
+    guard let built = AppState.buildFleetSnapshots(from: input) else { return nil }
+    guard !Task.isCancelled else { return nil }
+
+    let locale = Locale(identifier: input.localeIdentifier)
+    let trimmed = key.query.trimmingCharacters(in: .whitespacesAndNewlines)
+    var result: [QuickSwitcherEntry] = []
+
+    if input.profileCount > 1 && !key.errorsOnly && key.serverFilterID == nil
+      && (trimmed.isEmpty
+        || QuickSwitcherNavigationPolicy.matchesFleetOverviewEntry(
+          query: trimmed,
+          locale: input.localeIdentifier
+        ))
+    {
+      result.append(.fleetOverview)
+    }
+
+    if !key.errorsOnly && key.serverFilterID == nil {
+      if trimmed.isEmpty {
+        result.append(contentsOf: input.telemetryList.map(QuickSwitcherEntry.server))
+      } else {
+        let foldedQuery = FleetSearchEngine.fold(trimmed, locale: locale)
+        let matchingServers = input.telemetryList.filter {
+          FleetSearchEngine.fold($0.profileName, locale: locale).contains(foldedQuery)
+            || FleetSearchEngine.fold($0.displayAddress, locale: locale).contains(foldedQuery)
+        }
+        result.append(contentsOf: matchingServers.map(QuickSwitcherEntry.server))
+      }
+    }
+
+    let matchingTorrents = FleetSearchEngine.search(
+      query: key.query,
+      in: built.snapshots,
+      serverFilterID: key.serverFilterID,
+      errorsOnly: key.errorsOnly,
+      limit: limit,
+      locale: locale
+    )
+    guard !Task.isCancelled else { return nil }
+
+    result.append(contentsOf: matchingTorrents.map(QuickSwitcherEntry.torrent))
+    return QuickSwitcherSearchResult(
+      entries: result,
+      aggregate: input.aggregate,
+      builtActiveSummaries: built.builtActiveSummaries
+    )
+  }
+
+  func performSearch(
+    key: QuickSwitcherRequestKey,
+    input: AppState.FleetSearchInput,
+    debounceNanoseconds: UInt64 = defaultDebounceNanoseconds,
+    onBuiltActiveSummaries: (([FleetTorrentSummary], UInt64, UInt64, UUID) -> Void)? = nil,
+    runner: SearchRunner? = nil
+  ) async {
+    latestGeneration &+= 1
+    let generation = latestGeneration
+    latestRequestedKey = key
+    requestCount += 1
+
+    let trimmed = key.query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isTextEdit = lastEvaluatedQuery != nil && key.query != lastEvaluatedQuery
+
+    if isTextEdit && !trimmed.isEmpty && debounceNanoseconds > 0 {
+      try? await Task.sleep(nanoseconds: debounceNanoseconds)
+      guard !Task.isCancelled, generation == latestGeneration, key == latestRequestedKey else {
+        return
+      }
+    }
+    lastEvaluatedQuery = key.query
+
+    let result: QuickSwitcherSearchResult?
+    if let runner {
+      result = await runner(key, input)
+    } else {
+      let worker = Task.detached(priority: .userInitiated) {
+        Self.computeResult(key: key, input: input)
+      }
+      result = await withTaskCancellationHandler {
+        await worker.value
+      } onCancel: {
+        worker.cancel()
+      }
+    }
+
+    guard !Task.isCancelled,
+      generation == latestGeneration,
+      key == latestRequestedKey,
+      let result
+    else {
+      return
+    }
+
+    if let builtSummaries = result.builtActiveSummaries {
+      onBuiltActiveSummaries?(
+        builtSummaries,
+        input.revision,
+        input.summariesGeneration,
+        input.activeProfileID
+      )
+    }
+    aggregate = result.aggregate
+    entries = result.entries
+    publishedKey = key
+  }
+
+  func canActivate(for currentKey: QuickSwitcherRequestKey) -> Bool {
+    publishedKey == currentKey && !entries.isEmpty
+  }
+}
+
 /// Spotlight-style `⌘K` Quick Switcher for jumping to any server or torrent across the fleet.
 struct QuickSwitcherSheet: View {
   @Environment(AppState.self) private var appState
@@ -57,38 +226,12 @@ struct QuickSwitcherSheet: View {
   @State private var serverFilterID: UUID?
   @State private var errorsOnly = false
   @State private var highlightedIndex = 0
-  @State private var cachedEntries: [QuickSwitcherEntry] = []
-  @State private var cachedAggregate: FleetAggregateSummary = .empty
-  @State private var lastEvaluatedQuery = ""
+  @State private var coordinator = QuickSwitcherSearchCoordinator()
   @State private var sheetWindow: NSWindow?
   @State private var keyMonitor: Any?
 
-  private struct SwitcherTaskKey: Equatable {
-    let query: String
-    let serverFilterID: UUID?
-    let errorsOnly: Bool
-    let revision: UInt64
-  }
-
-  private enum QuickSwitcherEntry: Identifiable, Equatable {
-    case fleetOverview
-    case server(FleetServerTelemetry)
-    case torrent(FleetSearchMatch)
-
-    var id: String {
-      switch self {
-      case .fleetOverview:
-        return "fleet-overview"
-      case .server(let telemetry):
-        return "server-\(telemetry.id.uuidString)"
-      case .torrent(let match):
-        return "torrent-\(match.id)"
-      }
-    }
-  }
-
-  private var switcherTaskKey: SwitcherTaskKey {
-    SwitcherTaskKey(
+  private var switcherTaskKey: QuickSwitcherRequestKey {
+    QuickSwitcherRequestKey(
       query: query,
       serverFilterID: serverFilterID,
       errorsOnly: errorsOnly,
@@ -96,46 +239,12 @@ struct QuickSwitcherSheet: View {
     )
   }
 
-  private func recomputeEntries() {
-    let aggregate = appState.fleetAggregate
-    cachedAggregate = aggregate
+  private var cachedEntries: [QuickSwitcherEntry] {
+    coordinator.entries
+  }
 
-    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    var result: [QuickSwitcherEntry] = []
-    if appState.profiles.count > 1 && !errorsOnly && serverFilterID == nil
-      && (trimmed.isEmpty
-        || QuickSwitcherNavigationPolicy.matchesFleetOverviewEntry(query: trimmed))
-    {
-      result.append(.fleetOverview)
-    }
-
-    if !errorsOnly && serverFilterID == nil {
-      let telemetryList = appState.fleetTelemetryList
-      if trimmed.isEmpty {
-        result.append(contentsOf: telemetryList.map(QuickSwitcherEntry.server))
-      } else {
-        let locale = Locale(identifier: L10n.currentLocale)
-        let foldedQuery = FleetSearchEngine.fold(trimmed, locale: locale)
-        let matchingServers = telemetryList.filter {
-          FleetSearchEngine.fold($0.profileName, locale: locale).contains(foldedQuery)
-            || FleetSearchEngine.fold($0.displayAddress, locale: locale).contains(foldedQuery)
-        }
-        result.append(contentsOf: matchingServers.map(QuickSwitcherEntry.server))
-      }
-    }
-
-    let matchingTorrents = appState.searchFleet(
-      query: query,
-      serverFilterID: serverFilterID,
-      errorsOnly: errorsOnly,
-      limit: 50
-    )
-    result.append(contentsOf: matchingTorrents.map(QuickSwitcherEntry.torrent))
-    cachedEntries = result
-    highlightedIndex = QuickSwitcherNavigationPolicy.clampedIndex(
-      highlightedIndex,
-      count: result.count
-    )
+  private var cachedAggregate: FleetAggregateSummary {
+    coordinator.aggregate
   }
 
   var body: some View {
@@ -157,21 +266,31 @@ struct QuickSwitcherSheet: View {
     .onAppear {
       isSearchFocused = true
       highlightedIndex = 0
-      recomputeEntries()
       installKeyMonitor()
     }
     .onDisappear {
       removeKeyMonitor()
     }
     .task(id: switcherTaskKey) {
-      let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-      let isTextEdit = query != lastEvaluatedQuery
-      if isTextEdit && !trimmed.isEmpty {
-        try? await Task.sleep(nanoseconds: 80_000_000)
-        guard !Task.isCancelled else { return }
-      }
-      lastEvaluatedQuery = query
-      recomputeEntries()
+      let key = switcherTaskKey
+      let input = appState.makeFleetSearchInput(serverFilterID: key.serverFilterID)
+      await coordinator.performSearch(
+        key: key,
+        input: input,
+        onBuiltActiveSummaries: { summaries, revision, summariesGeneration, profileID in
+          appState.cacheActiveFleetSummariesIfCurrent(
+            summaries,
+            revision: revision,
+            summariesGeneration: summariesGeneration,
+            profileID: profileID
+          )
+        }
+      )
+      guard !Task.isCancelled else { return }
+      highlightedIndex = QuickSwitcherNavigationPolicy.clampedIndex(
+        highlightedIndex,
+        count: coordinator.entries.count
+      )
     }
     .onChange(of: query) { _, _ in
       highlightedIndex = 0
@@ -480,10 +599,7 @@ struct QuickSwitcherSheet: View {
   }
 
   private func activateHighlightedEntry() {
-    if query != lastEvaluatedQuery {
-      lastEvaluatedQuery = query
-      recomputeEntries()
-    }
+    guard coordinator.canActivate(for: switcherTaskKey) else { return }
     guard cachedEntries.indices.contains(highlightedIndex) else { return }
     activate(cachedEntries[highlightedIndex])
   }
