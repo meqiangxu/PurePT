@@ -689,8 +689,30 @@ struct Issue66SafetyAndStateTests {
   @Test("MoveDataPolicy rejects unchanged and empty paths while supporting mixed batches")
   func testMoveDataPolicy() {
     #expect(MoveDataPolicy.normalizedPath("  /Volumes/Storage/PT/  ") == "/Volumes/Storage/PT")
+    #expect(MoveDataPolicy.normalizedPath("D:\\PT\\Movies\\") == "D:\\PT\\Movies")
+    #expect(MoveDataPolicy.normalizedPath("C:\\") == "C:\\")
+    #expect(MoveDataPolicy.normalizedPath("/volume1/PT\r\nbad") == "")
     #expect(MoveDataPolicy.normalizedPath("/") == "/")
     #expect(MoveDataPolicy.normalizedPath("   ") == "")
+
+    #expect(
+      MoveDataPolicy.isUnchangedDestination(
+        "D:\\PT\\Movies",
+        currentDownloadDirs: ["D:\\PT\\Movies\\"]
+      )
+    )
+    #expect(
+      !MoveDataPolicy.canSubmit(
+        destinationPath: "D:\\PT\\Movies",
+        currentDownloadDirs: ["D:\\PT\\Movies\\"]
+      )
+    )
+    #expect(
+      !MoveDataPolicy.canSubmit(
+        destinationPath: "/volume1/PT\r\nbad",
+        currentDownloadDirs: ["/Volumes/Storage/PT"]
+      )
+    )
 
     #expect(
       !MoveDataPolicy.canSubmit(

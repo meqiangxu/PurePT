@@ -1157,6 +1157,7 @@ final class AppState {
   private(set) var trackerGroups: [TrackerGroup] = []
   private(set) var labelGroups: [LabelGroup] = []
   private(set) var knownLabels: [String] = []
+  private(set) var discoveredDownloadDirs: [DiscoveredDownloadDirectory] = []
   private(set) var hasAnyTorrents: Bool = false
   private(set) var hasSelectedTorrents: Bool = false
   private(set) var hasFilteredTorrents: Bool = false
@@ -2986,6 +2987,22 @@ final class AppState {
     return result
   }
 
+  var downloadDirSuggestionsForActiveServer: [DownloadDirectorySuggestion] {
+    DownloadDirectoryCatalog.buildSuggestions(
+      sessionDownloadDir: sessionConfig?.downloadDir,
+      savedPresets: selectedProfile.downloadDirPresets,
+      discovered: discoveredDownloadDirs
+    )
+  }
+
+  func isSavedDownloadDirPreset(_ path: String) -> Bool {
+    DownloadDirectoryCatalog.isSavedPresetOrDefault(
+      path,
+      sessionDownloadDir: sessionConfig?.downloadDir,
+      savedPresets: selectedProfile.downloadDirPresets
+    )
+  }
+
   func count(for filter: TorrentFilter) -> Int {
     filterCounts.count(for: filter)
   }
@@ -4669,12 +4686,14 @@ final class AppState {
   }
 
   func addDownloadDirPreset(_ path: String) {
-    let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty,
+    guard let normalized = DownloadDirectoryCatalog.normalizePath(path),
       let index = profiles.firstIndex(where: { $0.id == selectedProfileID })
     else { return }
-    if !profiles[index].downloadDirPresets.contains(trimmed) {
-      profiles[index].downloadDirPresets.append(trimmed)
+    let alreadyExists = profiles[index].downloadDirPresets.contains {
+      DownloadDirectoryCatalog.normalizePath($0) == normalized
+    }
+    if !alreadyExists {
+      profiles[index].downloadDirPresets.append(normalized)
     }
   }
 
@@ -8195,6 +8214,7 @@ final class AppState {
     let trackerGroups: [TrackerGroup]
     let labelGroups: [LabelGroup]
     let knownLabels: [String]
+    let discoveredDownloadDirs: [DiscoveredDownloadDirectory]
   }
 
   private enum InFlightActionKey: Hashable {
@@ -8481,6 +8501,9 @@ final class AppState {
     if summary.knownLabels != knownLabels {
       knownLabels = summary.knownLabels
     }
+    if summary.discoveredDownloadDirs != discoveredDownloadDirs {
+      discoveredDownloadDirs = summary.discoveredDownloadDirs
+    }
     let nextHasAny = !torrents.isEmpty
     if nextHasAny != hasAnyTorrents {
       hasAnyTorrents = nextHasAny
@@ -8586,6 +8609,7 @@ final class AppState {
     var errorCount = 0
     var countsByHost: [String: (total: Int, errors: Int)] = [:]
     var countsByLabelKey: [String: (displayName: String, count: Int)] = [:]
+    var directoryStats: [String: (count: Int, latestAddedDate: TimeInterval)] = [:]
 
     for torrent in torrents {
       if torrent.isActive { activeCount += 1 }
@@ -8617,6 +8641,17 @@ final class AppState {
           countsByLabelKey[key] = (displayName: label, count: 1)
         }
       }
+
+      if let dirPath = DownloadDirectoryCatalog.normalizePath(torrent.downloadDir) {
+        let addedDate = torrent.addedDate.isFinite ? torrent.addedDate : 0
+        if var existing = directoryStats[dirPath] {
+          existing.count += 1
+          existing.latestAddedDate = max(existing.latestAddedDate, addedDate)
+          directoryStats[dirPath] = existing
+        } else {
+          directoryStats[dirPath] = (count: 1, latestAddedDate: addedDate)
+        }
+      }
     }
 
     let trackerGroups = countsByHost.map { host, entry in
@@ -8628,6 +8663,10 @@ final class AppState {
       .map { LabelGroup(name: $0.displayName, torrentCount: $0.count) }
       .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
+    let discoveredDownloadDirs = DownloadDirectoryCatalog.sortedDiscoveredDirectories(
+      from: directoryStats
+    )
+
     let summary = DerivedTorrentSummary(
       activeCount: activeCount,
       downloadingCount: downloadingCount,
@@ -8636,7 +8675,8 @@ final class AppState {
       errorCount: errorCount,
       trackerGroups: trackerGroups,
       labelGroups: labelGroups,
-      knownLabels: labelGroups.map(\.name)
+      knownLabels: labelGroups.map(\.name),
+      discoveredDownloadDirs: discoveredDownloadDirs
     )
     cachedDerivedSummary = summary
     derivedSummaryRecomputeCountForTesting += 1

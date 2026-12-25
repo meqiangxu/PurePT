@@ -215,17 +215,17 @@ struct GeneralSettingsTab: View {
               .textFieldStyle(.roundedBorder)
               .font(.system(size: 12, design: .monospaced))
 
-              let presets = appState.downloadDirPresetsForActiveServer
-              if !presets.isEmpty {
+              let suggestions = appState.downloadDirSuggestionsForActiveServer
+              if !suggestions.isEmpty {
                 Menu("Preset") {
-                  Button("Daemon Default") {
-                    appState.watchFolderSettings.autoAddDownloadDir = ""
-                  }
-                  Divider()
-                  ForEach(presets, id: \.self) { preset in
-                    Button(preset) {
-                      appState.watchFolderSettings.autoAddDownloadDir = preset
+                  DownloadDirectoryMenuContent(
+                    suggestions: suggestions,
+                    includeDaemonDefaultReset: true,
+                    onResetToDefault: {
+                      appState.watchFolderSettings.autoAddDownloadDir = ""
                     }
+                  ) { selected in
+                    appState.watchFolderSettings.autoAddDownloadDir = selected
                   }
                 }
                 .controlSize(.small)

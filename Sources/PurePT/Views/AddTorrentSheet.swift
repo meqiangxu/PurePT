@@ -575,78 +575,26 @@ struct AddTorrentSheet: View {
   }
 
   private var downloadDirSection: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
-        Text("Download Directory")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.secondary)
-
-        Spacer()
-
+    let canSavePreset =
+      DownloadDirectoryCatalog.normalizePath(downloadDir) != nil
+      && !appState.isSavedDownloadDirPreset(downloadDir)
+    return DownloadDirectoryPickerSection(
+      titleKey: "Download Directory",
+      placeholderKey: "Daemon default directory",
+      path: $downloadDir,
+      suggestions: appState.downloadDirSuggestionsForActiveServer,
+      canSavePreset: canSavePreset,
+      onSavePreset: {
+        appState.addDownloadDirPreset(downloadDir)
+      },
+      isLocalServer: appState.selectedProfile.isLocal,
+      onBrowse: {
+        chooseDownloadDirectory()
+      },
+      trailingBadge: {
         freeSpaceBadge
-
-        let trimmed = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty && !appState.downloadDirPresetsForActiveServer.contains(trimmed) {
-          Button {
-            appState.addDownloadDirPreset(trimmed)
-          } label: {
-            Label("Save Preset", systemImage: "bookmark.fill")
-              .font(.caption2)
-          }
-          .buttonStyle(.bordered)
-          .controlSize(.mini)
-        }
       }
-
-      HStack(spacing: 8) {
-        TextField("Daemon default directory", text: $downloadDir)
-          .textFieldStyle(.roundedBorder)
-          .font(.system(size: 12.5, design: .monospaced))
-
-        if appState.selectedProfile.isLocal {
-          Button("Browse...") {
-            chooseDownloadDirectory()
-          }
-          .buttonStyle(.bordered)
-        }
-      }
-
-      let presets = appState.downloadDirPresetsForActiveServer
-      if !presets.isEmpty {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 6) {
-            ForEach(presets, id: \.self) { preset in
-              let isSelected = downloadDir == preset
-              Button {
-                downloadDir = preset
-              } label: {
-                HStack(spacing: 4) {
-                  Image(systemName: "folder")
-                    .font(.system(size: 10))
-                  Text(shortPresetLabel(preset))
-                    .font(.caption)
-                    .lineLimit(1)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                  Capsule()
-                    .fill(
-                      isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
-                )
-                .overlay(
-                  Capsule()
-                    .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 0.75)
-                )
-                .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-              }
-              .buttonStyle(.plain)
-              .help(preset)
-            }
-          }
-        }
-      }
-    }
+    )
   }
 
   private var labelsSection: some View {
@@ -1360,14 +1308,6 @@ struct AddTorrentSheet: View {
     appState.pendingAddTorrentPrefill = nil
     appState.pendingTorrentFromWatchFolder = false
     dismiss()
-  }
-
-  private func shortPresetLabel(_ path: String) -> String {
-    let components = URL(fileURLWithPath: path).pathComponents.filter { $0 != "/" }
-    if components.count >= 2 {
-      return components.suffix(2).joined(separator: "/")
-    }
-    return components.last ?? path
   }
 
   private func handleLocalFileDrop(providers: [NSItemProvider]) -> Bool {
