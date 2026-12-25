@@ -7685,6 +7685,21 @@ final class AppState {
     )
   }
 
+  func removalReclaimEstimateKey(
+    for request: PendingRemovalRequest,
+    filesByTorrentID: [TorrentID: [TorrentFile]]
+  ) -> RemovalReclaimEstimateKey {
+    let profile = selectedProfile
+    return RemovalReclaimEstimateKey(
+      request: request,
+      profileID: profile.id,
+      epoch: connectionEpoch,
+      targets: liveTorrents(for: request),
+      allTorrents: torrents,
+      filesByTorrentID: filesByTorrentID
+    )
+  }
+
   func mergedCollisionFiles(
     extraFilesByTorrentID: [TorrentID: [TorrentFile]] = [:]
   ) -> [TorrentID: [TorrentFile]] {

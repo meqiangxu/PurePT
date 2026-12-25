@@ -1,5 +1,8 @@
 import Foundation
+import OSLog
 import PurePTCore
+
+private let removalSafetyLogger = Logger(subsystem: "com.purept", category: "RemovalSafety")
 
 /// Inputs used to compare payloads, excluding live transfer progress.
 struct RemovalSafetyKey: Equatable {
@@ -74,7 +77,114 @@ struct RemovalSafetyProbe {
   }
 }
 
+/// Inputs that affect the deduplicated reclaim estimate for a removal sheet.
+///
+/// Separate from ``RemovalSafetyKey`` so completed-byte changes invalidate the estimate
+/// without re-running file-list or hardlink safety verification.
+struct RemovalReclaimEstimateKey: Equatable {
+  struct TorrentSnapshot: Equatable {
+    let id: TorrentID
+    let hash: String
+    let downloadDir: String
+    let name: String
+    let filePaths: [String]
+    let completedBytes: Int64
+
+    init(_ torrent: Torrent) {
+      id = torrent.id
+      hash = torrent.hashString
+      downloadDir = torrent.downloadDir
+      name = torrent.name
+      filePaths = torrent.files.map(\.name)
+      completedBytes = max(0, torrent.completedBytes)
+    }
+  }
+
+  let request: PendingRemovalRequest
+  let profileID: UUID
+  let epoch: Int
+  let targets: [TorrentSnapshot]
+  let universe: [TorrentSnapshot]
+  let fetchedFiles: [TorrentID: [String]]
+
+  init(
+    request: PendingRemovalRequest,
+    profileID: UUID,
+    epoch: Int,
+    targets: [Torrent],
+    allTorrents: [Torrent],
+    filesByTorrentID: [TorrentID: [TorrentFile]]
+  ) {
+    self.request = request
+    self.profileID = profileID
+    self.epoch = epoch
+    self.targets = targets.map(TorrentSnapshot.init)
+    universe = allTorrents.map(TorrentSnapshot.init)
+    var mapped: [TorrentID: [String]] = [:]
+    mapped.reserveCapacity(filesByTorrentID.count)
+    for (id, files) in filesByTorrentID {
+      mapped[id] = files.map(\.name)
+    }
+    fetchedFiles = mapped
+  }
+}
+
+/// Display-only reclaim estimate bound to the exact snapshot key that produced it.
+///
+/// Never authorizes or blocks local data deletion.
+struct RemovalReclaimEstimate: Equatable {
+  let key: RemovalReclaimEstimateKey
+  let bytes: Int64
+
+  func bytes(for liveKey: RemovalReclaimEstimateKey) -> Int64? {
+    key == liveKey ? bytes : nil
+  }
+}
+
 extension AppState {
+  func estimateReclaimableBytesOffMainActor(
+    for key: RemovalReclaimEstimateKey,
+    filesByTorrentID: [TorrentID: [TorrentFile]],
+    estimator:
+      @escaping @Sendable ([Torrent], [Torrent], [TorrentID: [TorrentFile]]) throws ->
+      Int64 = { targets, allTorrents, files in
+        try SeedingReclaimer.estimatedReclaimableBytes(
+          for: targets,
+          allTorrents: allTorrents,
+          filesByTorrentID: files,
+          checkCancellation: Task.checkCancellation
+        )
+      }
+  ) async -> RemovalReclaimEstimate? {
+    let targets = liveTorrents(for: key.request)
+    let allTorrents = torrents
+    guard !targets.isEmpty,
+      !Task.isCancelled,
+      key == removalReclaimEstimateKey(for: key.request, filesByTorrentID: filesByTorrentID)
+    else { return nil }
+    let work = Task.detached(priority: .userInitiated) {
+      try estimator(targets, allTorrents, filesByTorrentID)
+    }
+    let bytes: Int64
+    do {
+      bytes = try await withTaskCancellationHandler {
+        try await work.value
+      } onCancel: {
+        work.cancel()
+      }
+    } catch is CancellationError {
+      return nil
+    } catch {
+      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      removalSafetyLogger.error("Reclaim estimate failed: \(detail, privacy: .public)")
+      return nil
+    }
+    guard !Task.isCancelled,
+      key == removalReclaimEstimateKey(for: key.request, filesByTorrentID: filesByTorrentID)
+    else { return nil }
+    return RemovalReclaimEstimate(key: key, bytes: bytes)
+  }
+
   func checkRemovalSafety(for key: RemovalSafetyKey) async -> RemovalSafetyProbe? {
     let targets = liveTorrents(for: key.request)
     guard !targets.isEmpty, !Task.isCancelled, key == removalSafetyKey(for: key.request)

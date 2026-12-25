@@ -10,6 +10,7 @@ struct RemoveTorrentConfirmationSheet: View {
   let onConfirm: (Bool, RemovalSafetyKey) -> Void
 
   @State private var probe: RemovalSafetyProbe?
+  @State private var reclaimEstimate: RemovalReclaimEstimate?
   @State private var hasStarted = false
   @State private var deleteLocalData = false
   @State private var confirmation: RemovalSafetyKey?
@@ -19,6 +20,23 @@ struct RemoveTorrentConfirmationSheet: View {
     // Do not display stale clearance while SwiftUI schedules the replacement task.
     let current = probe?.key == key ? probe : nil
     let canDelete = current?.permitsDeletion(for: key) == true
+    let needsReclaimEstimate =
+      current != nil
+      && request.defaultDeleteLocalData
+      && deleteLocalData
+      && canDelete
+      && current?.key.requiresWarning == false
+      && current?.collisionReport.hasCollisions == false
+    let estimateKey =
+      needsReclaimEstimate
+      ? current.map {
+        appState.removalReclaimEstimateKey(
+          for: request,
+          filesByTorrentID: $0.result.filesByTorrentID
+        )
+      }
+      : nil
+    let currentEstimateBytes = estimateKey.flatMap { reclaimEstimate?.bytes(for: $0) }
     RemovalConfirmationContent(
       request: request,
       onCancel: {
@@ -42,6 +60,7 @@ struct RemoveTorrentConfirmationSheet: View {
       collisionReport: current?.collisionReport.refreshingSiblings(
         appState.torrent(withID:transmissionID:)
       ) ?? .empty,
+      reclaimEstimateBytes: currentEstimateBytes,
       isProbingSafety: current == nil || confirmation != nil
     )
     .task(id: key) {
@@ -50,12 +69,27 @@ struct RemoveTorrentConfirmationSheet: View {
       confirmation = nil
       deleteLocalData = false
       probe = nil
+      reclaimEstimate = nil
       guard let completed = await appState.checkRemovalSafety(for: key) else { return }
       probe = completed
       if allowDefault {
         deleteLocalData = completed.shouldPreselectDeletion(
           for: key, hasCollisions: completed.collisionReport.hasCollisions)
       }
+    }
+    .task(id: estimateKey) {
+      // Preserve a matching cached estimate if the user toggles deleteLocalData off and back on.
+      guard let estimateKey, let current else { return }
+      if reclaimEstimate?.key == estimateKey { return }
+      reclaimEstimate = nil
+      guard
+        let computed = await appState.estimateReclaimableBytesOffMainActor(
+          for: estimateKey,
+          filesByTorrentID: current.result.filesByTorrentID
+        ),
+        !Task.isCancelled
+      else { return }
+      reclaimEstimate = computed
     }
     .task(id: confirmation) {
       guard let confirmation, let previous = probe, previous.permitsDeletion(for: confirmation)
@@ -84,11 +118,8 @@ private struct RemovalConfirmationContent: View {
   @Binding var deleteLocalData: Bool
   let probe: RemovalSafetyProbe?
   let collisionReport: CrossSeedCollisionReport
+  let reclaimEstimateBytes: Int64?
   let isProbingSafety: Bool
-
-  private var fetchedCollisionFiles: [TorrentID: [TorrentFile]] {
-    probe?.result.filesByTorrentID ?? [:]
-  }
 
   private var hardlinkSummary: BatchHardlinkInspectionSummary {
     probe?.hardlinks ?? .empty
@@ -137,14 +168,6 @@ private struct RemovalConfirmationContent: View {
     !protectedCollidingSiblings.isEmpty
   }
 
-  private var totalReclaimableBytes: Int64 {
-    SeedingReclaimer.estimatedReclaimableBytes(
-      for: torrents,
-      allTorrents: appState.torrents,
-      filesByTorrentID: fetchedCollisionFiles
-    )
-  }
-
   private var allTargetsSatisfied: Bool {
     !evaluations.isEmpty && evaluations.allSatisfy { $0.evaluation.status == .satisfied }
   }
@@ -164,13 +187,15 @@ private struct RemovalConfirmationContent: View {
   }
 
   private var showReclaimEstimateBanner: Bool {
-    request.defaultDeleteLocalData
-      && deleteLocalData
-      && !isProbingSafety
-      && !collisionProbeDidFail
-      && !collisionReport.hasCollisions
-      && !hasProtectedCollidingSiblings
-      && totalReclaimableBytes > 0
+    RemovalConfirmationPolicy.shouldShowReclaimEstimateBanner(
+      defaultDeleteLocalData: request.defaultDeleteLocalData,
+      deleteLocalData: deleteLocalData,
+      isProbingSafety: isProbingSafety,
+      collisionProbeDidFail: collisionProbeDidFail,
+      hasCollisions: collisionReport.hasCollisions,
+      hasProtectedCollidingSiblings: hasProtectedCollidingSiblings,
+      estimatedBytes: reclaimEstimateBytes
+    )
   }
 
   private var hasAnyWarningBanner: Bool {
@@ -289,8 +314,8 @@ private struct RemovalConfirmationContent: View {
         hitAndRunAlertBanner
       } else if showGreenReclaimClearedBanner {
         reclaimClearedBanner
-      } else if showReclaimEstimateBanner {
-        reclaimEstimateBanner
+      } else if showReclaimEstimateBanner, let reclaimEstimateBytes {
+        reclaimEstimateBanner(bytes: reclaimEstimateBytes)
       } else if !isProbingSafety, !collisionProbeDidFail, !collisionReport.hasCollisions,
         let single = singleTorrent, let eval = evaluations.first?.evaluation,
         eval.status == .satisfied
@@ -349,16 +374,16 @@ private struct RemovalConfirmationContent: View {
     greenStatusBanner(
       L10n.format(
         "H&R cleared · Estimated %@ to reclaim",
-        Formatters.bytes(totalReclaimableBytes)
+        reclaimEstimateBytes.map(Formatters.bytes) ?? "—"
       )
     )
   }
 
-  private var reclaimEstimateBanner: some View {
+  private func reclaimEstimateBanner(bytes: Int64) -> some View {
     HStack(spacing: 7) {
       Image(systemName: "externaldrive.badge.minus")
         .foregroundStyle(.secondary)
-      Text(L10n.format("Estimated %@ to reclaim", Formatters.bytes(totalReclaimableBytes)))
+      Text(L10n.format("Estimated %@ to reclaim", Formatters.bytes(bytes)))
         .font(.caption.monospacedDigit())
         .foregroundStyle(.secondary)
     }

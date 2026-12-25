@@ -210,6 +210,25 @@ public enum RemovalConfirmationPolicy: Sendable {
       && !isProbingSafety
       && !hasExternalHardlinks
   }
+
+  /// Returns true when the non-H&R reclaim estimate banner should display `estimatedBytes`.
+  public static func shouldShowReclaimEstimateBanner(
+    defaultDeleteLocalData: Bool,
+    deleteLocalData: Bool,
+    isProbingSafety: Bool,
+    collisionProbeDidFail: Bool,
+    hasCollisions: Bool,
+    hasProtectedCollidingSiblings: Bool,
+    estimatedBytes: Int64?
+  ) -> Bool {
+    guard let estimatedBytes, estimatedBytes > 0 else { return false }
+    return defaultDeleteLocalData
+      && deleteLocalData
+      && !isProbingSafety
+      && !collisionProbeDidFail
+      && !hasCollisions
+      && !hasProtectedCollidingSiblings
+  }
 }
 
 /// Selected target and prioritized sibling IDs for RPC file-list inspection.
@@ -634,6 +653,16 @@ public enum PayloadCollisionDetector: Sendable {
     for torrents: [Torrent],
     filesByTorrentID: [TorrentID: [TorrentFile]] = [:]
   ) -> [TorrentID: TorrentID] {
+    payloadGroups(for: torrents, filesByTorrentID: filesByTorrentID, checkCancellation: {})
+  }
+
+  /// Groups torrents while stopping if `checkCancellation` throws.
+  public static func payloadGroups(
+    for torrents: [Torrent],
+    filesByTorrentID: [TorrentID: [TorrentFile]] = [:],
+    checkCancellation: () throws -> Void
+  ) rethrows -> [TorrentID: TorrentID] {
+    try checkCancellation()
     guard !torrents.isEmpty else { return [:] }
 
     var parent = Array(0..<torrents.count)
@@ -659,8 +688,9 @@ public enum PayloadCollisionDetector: Sendable {
     var sweepEntries: [(components: [String], torrentIndex: Int, isUnloadedRoot: Bool)] = []
 
     for (index, torrent) in torrents.enumerated() {
-      let descriptor = makeDescriptor(
-        for: torrent, filesByTorrentID: filesByTorrentID, checkCancellation: {}
+      try checkCancellation()
+      let descriptor = try makeDescriptor(
+        for: torrent, filesByTorrentID: filesByTorrentID, checkCancellation: checkCancellation
       )
       if let hash = descriptor.normalizedHash {
         if let existing = firstByHash[hash] {
@@ -701,12 +731,14 @@ public enum PayloadCollisionDetector: Sendable {
       }
     }
 
+    try checkCancellation()
     sweepEntries.sort { lhs, rhs in
       lhs.components.lexicographicallyPrecedes(rhs.components)
     }
 
     var ancestorStack: [(components: [String], torrentIndex: Int, isUnloadedRoot: Bool)] = []
     for entry in sweepEntries {
+      try checkCancellation()
       while let last = ancestorStack.last,
         !entry.components.starts(with: last.components)
       {
@@ -718,6 +750,7 @@ public enum PayloadCollisionDetector: Sendable {
       ancestorStack.append(entry)
     }
 
+    try checkCancellation()
     var minTorrentIDByRoot: [Int: TorrentID] = [:]
     for (index, torrent) in torrents.enumerated() {
       let root = find(index)
@@ -728,6 +761,7 @@ public enum PayloadCollisionDetector: Sendable {
       }
     }
 
+    try checkCancellation()
     var groupsByTorrentID: [TorrentID: TorrentID] = [:]
     groupsByTorrentID.reserveCapacity(torrents.count)
     for (index, torrent) in torrents.enumerated() {
