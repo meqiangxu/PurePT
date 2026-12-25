@@ -80,11 +80,12 @@
    * Classify a link href as magnet or torrent download candidate, or null if unrelated/unsafe.
    */
   function classifyTorrentLink(href, baseUrl = undefined) {
-    const raw = String(href ?? "").trim();
-    if (!raw) {
+    const raw = String(href ?? "");
+    const trimmed = raw.trim();
+    if (!trimmed) {
       return null;
     }
-    const lower = raw.toLowerCase();
+    const lower = trimmed.toLowerCase();
     for (const scheme of DANGEROUS_SCHEMES) {
       if (lower.startsWith(scheme)) {
         return null;
@@ -94,14 +95,15 @@
     if (lower.startsWith("magnet:?")) {
       return {
         kind: "magnet",
-        url: raw,
-        infoHash: extractMagnetInfoHash(raw),
+        url: trimmed,
+        infoHash: extractMagnetInfoHash(trimmed),
       };
     }
 
     let parsed;
     try {
-      parsed = baseUrl ? new URL(raw, baseUrl) : new URL(raw);
+      // Resolve the original href so Unicode whitespace in paths and queries survives.
+      parsed = baseUrl ? new URL(raw, baseUrl) : new URL(trimmed);
     } catch {
       return null;
     }

@@ -460,3 +460,29 @@ test("left-click handoff intercepts mixed-case magnet and relative .torrent only
     { type: "handoff_link", linkUrl: "https://tracker.example.org/files/ubuntu.torrent" },
   ]);
 });
+
+test("relative torrent handoff preserves Unicode whitespace in paths and queries", async () => {
+  const filename = new FakeElement("a", { href: "\u3000demo.torrent" });
+  const query = new FakeElement("a", { href: "demo.torrent?name=demo\u00a0" });
+  const { document, sentMessages } = await runContentScripts({
+    anchors: [filename, query],
+    href: "https://tracker.example.org/browse/list",
+    settings: {
+      ...DEFAULT_SETTINGS,
+      approvedOrigins: ["https://tracker.example.org"],
+      interceptLeftClick: true,
+      showDuplicateBadges: false,
+    },
+  });
+
+  assert.equal(document.dispatchClick(filename).defaultPrevented, true);
+  assert.equal(document.dispatchClick(query).defaultPrevented, true);
+  await flushMicrotasks();
+  assert.deepEqual(sentMessages, [
+    { type: "handoff_link", linkUrl: "https://tracker.example.org/browse/%E3%80%80demo.torrent" },
+    {
+      type: "handoff_link",
+      linkUrl: "https://tracker.example.org/browse/demo.torrent?name=demo%C2%A0",
+    },
+  ]);
+});
