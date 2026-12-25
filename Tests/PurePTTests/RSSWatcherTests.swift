@@ -1479,6 +1479,120 @@ struct RSSWatcherTests {
     #expect(!recoveredJSON.contains("secretgamma444"))
   }
 
+  @Test("RSS shutdown flush commits credentials before a later failed edit or deletion")
+  @MainActor
+  func testRSSShutdownFlushAndOverlappingChanges() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-shutdown")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let file = directory.appendingPathComponent("feeds.json")
+    defer {
+      try? FileManager.default.setAttributes(
+        [.posixPermissions: 0o755], ofItemAtPath: directory.path)
+      try? FileManager.default.removeItem(at: directory)
+    }
+    let credentials = InMemoryCredentialStore()
+    func openState() -> AppState {
+      AppState(
+        userDefaults: defaults, autoStartPolling: false,
+        rssCredentialStore: credentials, rssFileURL: file)
+    }
+    let state = openState()
+    let first = RSSFeed(name: "First", redactedURLPreview: "")
+    let second = RSSFeed(name: "Second", redactedURLPreview: "")
+    let firstURL = "https://example.org/first?passkey=one"
+    let secondURL = "https://example.org/second?passkey=two"
+    #expect(state.saveRSSFeed(first, rawURL: firstURL))
+    #expect(state.saveRSSFeed(second, rawURL: secondURL))
+    // Termination does not yield to queued MainActor callbacks.
+    state.flushTransferHistory()
+    #expect(try credentials.loadPassword(for: first.id) == firstURL)
+    #expect(try credentials.loadPassword(for: second.id) == secondURL)
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+    state.deleteRSSFeed(id: first.id)
+    #expect(state.saveRSSFeed(second, rawURL: "https://example.org/replacement"))
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    await Self.waitUntil { state.lastRSSPersistErrorMessage != nil }
+    let reopened = openState()
+    #expect(reopened.rssFeeds.count == 2)
+    #expect(reopened.loadRSSFeedURL(for: first.id) == firstURL)
+    #expect(reopened.loadRSSFeedURL(for: second.id) == secondURL)
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+    let cleanupError = KeychainCredentialStoreError.invalidData
+    credentials.setForcedDeleteError(cleanupError)
+    #expect(state.retryRSSFeedSave())
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    await Self.waitUntil { state.lastRSSPersistErrorMessage == cleanupError.localizedDescription }
+    #expect(state.lastRSSPersistErrorMessage == cleanupError.localizedDescription)
+    #expect(state.hasPendingRSSSave)
+    #expect(try credentials.loadPassword(for: first.id) == firstURL)
+    credentials.setForcedDeleteError(nil)
+    #expect(state.retryRSSFeedSave())
+    try state.flushRSSFeeds()
+    await Self.waitUntil { !state.hasPendingRSSSave }
+    #expect(!state.hasPendingRSSSave)
+    #expect(try credentials.loadPassword(for: first.id) == nil)
+    #expect(openState().loadRSSFeedURL(for: second.id) == "https://example.org/replacement")
+  }
+
+  @Test("File-backed RSS keeps the last usable snapshot when Keychain rejects a save")
+  @MainActor
+  func testRSSFileCredentialFailure() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-credentials")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("feeds.json")
+    let credentials = InMemoryCredentialStore()
+    func openState() -> AppState {
+      AppState(
+        userDefaults: defaults, autoStartPolling: false,
+        rssCredentialStore: credentials, rssFileURL: file)
+    }
+    let state = openState()
+    var feed = RSSFeed(name: "Original", redactedURLPreview: "")
+    let added = RSSFeed(name: "New", redactedURLPreview: "")
+    let originalURL = "https://example.org/original"
+    let editedURL = "https://example.org/edited"
+    let addedURL = "https://example.org/new"
+    #expect(state.saveRSSFeed(feed, rawURL: originalURL))
+    try state.flushRSSFeeds()
+    await Self.waitUntil { !state.hasPendingRSSSave }
+
+    credentials.setForcedSaveError(KeychainCredentialStoreError.invalidData)
+    feed.name = "Edited"
+    #expect(state.saveRSSFeed(feed, rawURL: editedURL))
+    #expect(state.saveRSSFeed(added, rawURL: addedURL))
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    await Self.waitUntil { state.lastRSSPersistErrorMessage != nil }
+    #expect(state.hasPendingRSSSave)
+    let reopened = openState()
+    #expect(reopened.rssFeeds.map(\.name) == ["Original"])
+    #expect(reopened.loadRSSFeedURL(for: feed.id) == originalURL)
+    #expect(reopened.loadRSSFeedURL(for: added.id) == nil)
+
+    credentials.setForcedSaveError(nil)
+    #expect(state.retryRSSFeedSave())
+    try state.flushRSSFeeds()
+    await Self.waitUntil { !state.hasPendingRSSSave }
+    let recovered = openState()
+    #expect(recovered.rssFeeds.map(\.name) == ["Edited", "New"])
+    #expect(recovered.loadRSSFeedURL(for: feed.id) == editedURL)
+    #expect(recovered.loadRSSFeedURL(for: added.id) == addedURL)
+
+    // Allow staging but force the final rename to fail after the credential update.
+    let backup = directory.appendingPathComponent("backup.json")
+    try FileManager.default.moveItem(at: file, to: backup)
+    try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+    #expect(state.saveRSSFeed(feed, rawURL: originalURL))
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    try FileManager.default.removeItem(at: file)
+    try FileManager.default.moveItem(at: backup, to: file)
+    #expect(openState().loadRSSFeedURL(for: feed.id) == editedURL)
+  }
+
   @Test("RSSFeedStore records synchronous encoding errors and preserves concurrent write order")
   @MainActor
   func testRSSFeedStoreEncodingErrorAndConcurrentOrder() async throws {

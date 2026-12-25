@@ -1092,10 +1092,8 @@ final class AppState {
   // Distinguish credential-only URL changes without retaining secrets in import snapshots.
   @ObservationIgnored private var rssFeedURLRevisions: [UUID: UUID] = [:]
   @ObservationIgnored private var rssPersistGeneration: UInt64 = 0
-  @ObservationIgnored private var lastPersistedRSSGeneration: UInt64 = 0
-  @ObservationIgnored private var pendingRSSFeedURLWrites:
-    [UUID: (rawURL: String, generation: UInt64)] = [:]
-  @ObservationIgnored private var pendingDeletedRSSFeedGenerations: [UUID: UInt64] = [:]
+  @ObservationIgnored private var pendingRSSFeedURLWrites: [UUID: String] = [:]
+  @ObservationIgnored private var pendingRSSFeedURLDeletes: Set<UUID> = []
   @ObservationIgnored private var profileSwitchTask: Task<Void, Never>?
   @ObservationIgnored private var profileMetadataSyncTask: Task<Void, Never>?
   @ObservationIgnored private var isLabelMutationInFlight: Bool = false
@@ -2800,7 +2798,7 @@ final class AppState {
     do {
       try rssFeedStore.flush()
     } catch {
-      recordRSSPersistFailure(error, generation: rssPersistGeneration)
+      recordRSSPersistFailure(error)
     }
   }
 
@@ -9561,83 +9559,66 @@ final class AppState {
   }
 
   @discardableResult
-  private func persistRSSFeeds(rollBackStateOnSyncFailure: Bool = false) -> UInt64? {
-    let snapshot = rssFeeds
+  private func persistRSSFeeds(rollBackStateOnSyncFailure: Bool = false) -> Bool {
     let previousGeneration = rssPersistGeneration
     let previousHasPending = hasPendingRSSSave
-    let previousError = lastRSSPersistErrorMessage
-    let data: Data
-    do {
-      data = try JSONEncoder().encode(snapshot)
-    } catch {
-      let redactedDetail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
-      if rollBackStateOnSyncFailure {
-        rssPersistGeneration = previousGeneration
-        hasPendingRSSSave = previousHasPending
-        lastRSSPersistErrorMessage = previousError
-      } else {
-        hasPendingRSSSave = true
-        lastRSSPersistErrorMessage = redactedDetail
-      }
-      showNotice(
-        L10n.format("Could not save RSS feeds: %@", redactedDetail),
-        style: .error
-      )
-      return nil
-    }
     let generation = previousGeneration &+ 1
     rssPersistGeneration = generation
     hasPendingRSSSave = true
-    rssFeedStore.saveEncodedFeeds(data) { [weak self] result in
-      if Thread.isMainThread {
-        MainActor.assumeIsolated {
-          self?.handleRSSPersistCompletion(result, generation: generation)
-        }
-      } else {
-        Task { @MainActor [weak self] in
-          self?.handleRSSPersistCompletion(result, generation: generation)
+    do {
+      // Capture the URL operations with this exact snapshot. Later edits can replace the
+      // pending values, but cannot change what the writer commits or what shutdown waits for.
+      try rssFeedStore.saveEncodedFeeds(
+        JSONEncoder().encode(rssFeeds),
+        urlWrites: pendingRSSFeedURLWrites,
+        deletingURLs: pendingRSSFeedURLDeletes
+      ) { [weak self] result in
+        if Thread.isMainThread {
+          MainActor.assumeIsolated {
+            self?.handleRSSPersistCompletion(result, generation: generation)
+          }
+        } else {
+          Task { @MainActor [weak self] in
+            self?.handleRSSPersistCompletion(result, generation: generation)
+          }
         }
       }
+      return true
+    } catch {
+      if rollBackStateOnSyncFailure {
+        rssPersistGeneration = previousGeneration
+        hasPendingRSSSave = previousHasPending
+        showNotice(
+          L10n.format(
+            "Could not save RSS feeds: %@",
+            SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+          ),
+          style: .error
+        )
+      } else {
+        recordRSSPersistFailure(error)
+      }
+      return false
     }
-    return generation
   }
 
   private func handleRSSPersistCompletion(
     _ result: Result<Void, any Error>,
     generation: UInt64
   ) {
+    guard generation == rssPersistGeneration else { return }
     switch result {
     case .success:
-      guard generation >= lastPersistedRSSGeneration else { return }
-      lastPersistedRSSGeneration = generation
-      let urlCommitError = commitPendingRSSFeedURLWrites(upTo: generation)
-      drainPendingDeletedRSSFeedURLs(upTo: generation)
-      if let urlCommitError {
-        let redactedDetail = SensitiveTextRedactor.redactSensitiveText(
-          urlCommitError.localizedDescription
-        )
-        lastRSSPersistErrorMessage = redactedDetail
-        hasPendingRSSSave = true
-        showNotice(
-          L10n.format("Could not save RSS feeds: %@", redactedDetail),
-          style: .error
-        )
-      } else if generation == rssPersistGeneration
-        && pendingRSSFeedURLWrites.isEmpty
-        && pendingDeletedRSSFeedGenerations.isEmpty
-      {
-        hasPendingRSSSave = false
-        lastRSSPersistErrorMessage = nil
-      }
+      pendingRSSFeedURLWrites.removeAll()
+      pendingRSSFeedURLDeletes.removeAll()
+      hasPendingRSSSave = false
+      lastRSSPersistErrorMessage = nil
     case .failure(let error):
-      guard generation >= lastPersistedRSSGeneration else { return }
-      guard generation == rssPersistGeneration else { return }
-      recordRSSPersistFailure(error, generation: generation)
+      recordRSSPersistFailure(error)
     }
   }
 
-  private func recordRSSPersistFailure(_ error: any Error, generation: UInt64) {
-    guard generation >= lastPersistedRSSGeneration else { return }
+  private func recordRSSPersistFailure(_ error: any Error) {
     let redactedDetail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
     lastRSSPersistErrorMessage = redactedDetail
     hasPendingRSSSave = true
@@ -9647,54 +9628,9 @@ final class AppState {
     )
   }
 
-  private func commitPendingRSSFeedURLWrites(upTo generation: UInt64) -> (any Error)? {
-    let readyEntries = pendingRSSFeedURLWrites.compactMap {
-      feedID, entry -> (UUID, String, UInt64)? in
-      guard entry.generation <= generation else { return nil }
-      guard rssFeeds.contains(where: { $0.id == feedID }) else { return nil }
-      return (feedID, entry.rawURL, entry.generation)
-    }
-    var firstError: (any Error)?
-    for (feedID, rawURL, writeGeneration) in readyEntries {
-      do {
-        _ = try rssFeedStore.saveFeedURL(rawURL, for: feedID)
-        if pendingRSSFeedURLWrites[feedID]?.generation == writeGeneration {
-          pendingRSSFeedURLWrites.removeValue(forKey: feedID)
-        }
-      } catch {
-        if firstError == nil {
-          firstError = error
-        }
-      }
-    }
-    return firstError
-  }
-
-  private func drainPendingDeletedRSSFeedURLs(upTo generation: UInt64) {
-    let readyIDs = pendingDeletedRSSFeedGenerations.compactMap { feedID, deleteGen -> UUID? in
-      guard deleteGen <= generation else { return nil }
-      guard !rssFeeds.contains(where: { $0.id == feedID }) else { return nil }
-      return feedID
-    }
-    for feedID in readyIDs {
-      pendingDeletedRSSFeedGenerations.removeValue(forKey: feedID)
-      do {
-        try rssFeedStore.deleteFeedURL(for: feedID)
-      } catch {
-        showNotice(
-          L10n.format(
-            "Could not remove RSS feed URL from Keychain: %@",
-            SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
-          ),
-          style: .warning
-        )
-      }
-    }
-  }
-
   @discardableResult
   func retryRSSFeedSave() -> Bool {
-    persistRSSFeeds() != nil
+    persistRSSFeeds()
   }
 
   @discardableResult
@@ -9708,14 +9644,13 @@ final class AppState {
     let previousURLRevision = rssFeedURLRevisions[updated.id]
     let previousPreviewItems = rssPreviewItemsByFeedID[updated.id]
     let previousPendingURLWrite = pendingRSSFeedURLWrites[updated.id]
-    var didStageURL = false
 
     if !trimmedURL.isEmpty {
       switch RSSFeedStore.validateFeedURL(trimmedURL) {
       case .success:
         let currentURL: String?
         if let pending = previousPendingURLWrite {
-          currentURL = pending.rawURL
+          currentURL = pending
         } else if existingIndex != nil {
           do {
             currentURL = try rssFeedStore.loadFeedURL(for: updated.id)
@@ -9734,11 +9669,7 @@ final class AppState {
         }
         let urlChanged = existingIndex == nil || currentURL != trimmedURL
         updated.redactedURLPreview = SensitiveTextRedactor.redactTrackerURL(trimmedURL)
-        pendingRSSFeedURLWrites[updated.id] = (
-          rawURL: trimmedURL,
-          generation: rssPersistGeneration &+ 1
-        )
-        didStageURL = true
+        pendingRSSFeedURLWrites[updated.id] = trimmedURL
         if urlChanged {
           rssFeedURLRevisions[updated.id] = UUID()
           rssPreviewItemsByFeedID.removeValue(forKey: updated.id)
@@ -9779,40 +9710,19 @@ final class AppState {
     } else {
       rssFeeds.append(updated)
     }
-    let previousPendingDeleteGen = pendingDeletedRSSFeedGenerations.removeValue(forKey: updated.id)
-    let rollbackSave: () -> Void = {
+    let wasPendingDelete = pendingRSSFeedURLDeletes.remove(updated.id) != nil
+    guard persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
       if let existingIndex, let previousFeed {
-        self.rssFeeds[existingIndex] = previousFeed
-        self.rssFeedURLRevisions[updated.id] = previousURLRevision
-        self.rssPreviewItemsByFeedID[updated.id] = previousPreviewItems
+        rssFeeds[existingIndex] = previousFeed
       } else {
-        self.rssFeeds.removeAll { $0.id == updated.id }
-        self.rssFeedURLRevisions.removeValue(forKey: updated.id)
-        self.rssPreviewItemsByFeedID.removeValue(forKey: updated.id)
+        rssFeeds.removeAll { $0.id == updated.id }
       }
-      if let previousPendingDeleteGen {
-        self.pendingDeletedRSSFeedGenerations[updated.id] = previousPendingDeleteGen
+      rssFeedURLRevisions[updated.id] = previousURLRevision
+      rssPreviewItemsByFeedID[updated.id] = previousPreviewItems
+      pendingRSSFeedURLWrites[updated.id] = previousPendingURLWrite
+      if wasPendingDelete {
+        pendingRSSFeedURLDeletes.insert(updated.id)
       }
-      if didStageURL {
-        if let previousPendingURLWrite {
-          self.pendingRSSFeedURLWrites[updated.id] = previousPendingURLWrite
-        } else {
-          self.pendingRSSFeedURLWrites.removeValue(forKey: updated.id)
-        }
-      }
-    }
-    guard let generation = persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
-      rollbackSave()
-      return false
-    }
-    // If completion ran synchronously (UserDefaults mode) and Keychain commit failed, roll back
-    // metadata and re-persist the previous snapshot so no URL-less feed is left behind.
-    if didStageURL,
-      lastPersistedRSSGeneration >= generation,
-      pendingRSSFeedURLWrites[updated.id] != nil
-    {
-      rollbackSave()
-      persistRSSFeeds(rollBackStateOnSyncFailure: true)
       return false
     }
     return true
@@ -9827,10 +9737,9 @@ final class AppState {
     let previousPreview = rssPreviewItemsByFeedID.removeValue(forKey: id)
     let wasInFlight = inFlightRSSFeedIDs.remove(id) != nil
     let previousPendingURLWrite = pendingRSSFeedURLWrites.removeValue(forKey: id)
-    let previousPendingDeleteGen = pendingDeletedRSSFeedGenerations[id]
-    pendingDeletedRSSFeedGenerations[id] = rssPersistGeneration &+ 1
+    pendingRSSFeedURLDeletes.insert(id)
 
-    guard persistRSSFeeds(rollBackStateOnSyncFailure: true) != nil else {
+    guard persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
       rssFeeds.insert(removedFeed, at: min(existingIndex, rssFeeds.count))
       if let previousRevision {
         rssFeedURLRevisions[id] = previousRevision
@@ -9844,18 +9753,14 @@ final class AppState {
       if let previousPendingURLWrite {
         pendingRSSFeedURLWrites[id] = previousPendingURLWrite
       }
-      if let previousPendingDeleteGen {
-        pendingDeletedRSSFeedGenerations[id] = previousPendingDeleteGen
-      } else {
-        pendingDeletedRSSFeedGenerations.removeValue(forKey: id)
-      }
+      pendingRSSFeedURLDeletes.remove(id)
       return
     }
   }
 
   func loadRSSFeedURL(for feedID: UUID) -> String? {
     if let pending = pendingRSSFeedURLWrites[feedID] {
-      return pending.rawURL
+      return pending
     }
     do {
       return try rssFeedStore.loadFeedURL(for: feedID)
@@ -9897,7 +9802,7 @@ final class AppState {
     } else {
       rssFeeds[feedIndex].rules.append(normalized)
     }
-    guard persistRSSFeeds(rollBackStateOnSyncFailure: true) != nil else {
+    guard persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
       if let currentIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
         rssFeeds[currentIndex].rules = previousRules
       }
@@ -10354,7 +10259,7 @@ final class AppState {
   private func fetchParsedRSSFeed(id feedID: UUID) async throws -> RSSParsedFeed {
     let storedURL: String?
     if let pending = pendingRSSFeedURLWrites[feedID] {
-      storedURL = pending.rawURL
+      storedURL = pending
     } else {
       storedURL = try rssFeedStore.loadFeedURL(for: feedID)
     }

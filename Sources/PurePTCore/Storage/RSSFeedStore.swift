@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// HTTP transport abstraction used by `RSSFeedFetcher`.
@@ -363,35 +364,90 @@ public struct RSSFeedStore {
       writeState.recordImmediate(.failure(error))
       throw error
     }
-    saveEncodedFeeds(data, completion: completion)
+    try saveEncodedFeeds(data, completion: completion)
   }
 
-  /// Persists already-encoded RSS feed JSON data without modifying `WriteState` on prior encode
-  /// errors.
+  /// Saves a snapshot and its credential changes together on the serial writer.
   ///
-  /// Callers that roll back invalid snapshots before writing can pre-encode and pass the data here
-  /// so a discarded encoding error does not poison `flush()`.
+  /// UserDefaults saves throw before publication if credentials cannot be staged. File-backed
+  /// failures and post-publication cleanup errors reach both the completion and `flush()`.
   public func saveEncodedFeeds(
     _ data: Data,
+    urlWrites: [UUID: String] = [:],
+    deletingURLs: Set<UUID> = [],
     completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
-  ) {
+  ) throws {
+    let credentials = credentialStore
     if let fileURL {
       let state = writeState
       state.enqueue(on: writeQueue) { generation in
-        let result: Result<Void, any Error>
-        do {
-          try Self.writeDataAtomically(data, to: fileURL)
-          result = .success(())
-        } catch {
-          result = .failure(error)
+        let result = Result {
+          if urlWrites.isEmpty {
+            try Self.writeDataAtomically(data, to: fileURL)
+          } else {
+            // Stage the bytes first. A blocked directory must leave the Keychain untouched.
+            let directory = fileURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(
+              at: directory, withIntermediateDirectories: true)
+            let staged = directory.appendingPathComponent(".rss-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: staged) }
+            try data.write(to: staged, options: .withoutOverwriting)
+            try Self.commitURLs(urlWrites, in: credentials) {
+              guard Darwin.rename(staged.path, fileURL.path) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+              }
+            }
+          }
+          // Never delete a credential while the published feed list can still reference it.
+          for id in deletingURLs {
+            try credentials.deletePassword(for: id)
+          }
         }
         state.record(result: result, generation: generation)
         completion?(result)
       }
     } else {
-      userDefaults.set(data, forKey: userDefaultsKey)
-      writeState.recordImmediate(.success(()))
-      completion?(.success(()))
+      try Self.commitURLs(urlWrites, in: credentials) {
+        userDefaults.set(data, forKey: userDefaultsKey)
+      }
+      let result = Result {
+        for id in deletingURLs {
+          try credentials.deletePassword(for: id)
+        }
+      }
+      writeState.recordImmediate(result)
+      completion?(result)
+    }
+  }
+
+  private static func commitURLs(
+    _ urls: [UUID: String], in credentials: any CredentialStoring, publish: () throws -> Void
+  ) throws {
+    var originals: [(UUID, String?)] = []
+    do {
+      for (id, url) in urls {
+        let previous = try credentials.loadPassword(for: id)
+        guard previous != url else { continue }
+        originals.append((id, previous))
+        try credentials.savePassword(url, for: id)
+      }
+      try publish()
+    } catch {
+      // A later credential or the atomic rename failed. Attempt every restoration even if
+      // one Keychain entry has become inaccessible.
+      var rollbackError: (any Error)?
+      for (id, previous) in originals {
+        do {
+          if let previous {
+            try credentials.savePassword(previous, for: id)
+          } else {
+            try credentials.deletePassword(for: id)
+          }
+        } catch {
+          rollbackError = error
+        }
+      }
+      throw rollbackError ?? error
     }
   }
 
