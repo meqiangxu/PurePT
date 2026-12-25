@@ -121,6 +121,35 @@ struct DownloadDirectoryDiscoveryAppStateTests {
     #expect(state.downloadDirSuggestionsForActiveServer.isEmpty)
   }
 
+  @Test("Add keeps a directory only for the same profile, backend and endpoint")
+  func addDirectoryTargetIdentity() {
+    typealias Target = AddTorrentSheetPolicy.DirectoryTarget
+    let profile = ServerProfile(name: "NAS", host: "a.example.org", port: 9091)
+    let original = Target(profile)
+    var edited = profile
+    edited.name = "Renamed"
+    edited.downloadDirPresets = ["/a/private"]
+    #expect(Target(edited) == original)
+
+    edited.host = "b.example.org"
+    #expect(Target(edited) != original)
+    edited = profile
+    edited.port = 9092
+    #expect(Target(edited) != original)
+    edited = profile
+    edited.rpcPath = "/other/rpc"
+    #expect(Target(edited) != original)
+    edited = profile
+    edited.useHTTPS.toggle()
+    #expect(Target(edited) != original)
+    edited = profile
+    edited.engine = .qbittorrent
+    #expect(Target(edited) != original)
+    edited = profile
+    edited.id = UUID()
+    #expect(Target(edited) != original)
+  }
+
   @Test("Directory picker localization keys resolve in en, es, and zh-Hans")
   func testDirectoryPickerLocalizationKeys() {
     let keys = [
