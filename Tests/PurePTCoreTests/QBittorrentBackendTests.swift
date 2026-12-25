@@ -4588,26 +4588,17 @@ struct QBittorrentBackendTests {
 
     actor ScriptedState {
       var step = 0
-      var inspectorHash = ""
 
       func nextStep() -> Int {
         step += 1
         return step
-      }
-
-      func setInspectorHash(_ hash: String) {
-        inspectorHash = hash
-      }
-
-      func currentInspectorHash() -> String {
-        inspectorHash
       }
     }
 
     let script = ScriptedState()
     let hashes = (1...14).map(hexHash)
     let inspectorHash = hexHash(99)
-    await script.setInspectorHash(inspectorHash)
+    let otherHost = "other.example.org"
 
     let fullPayload: String = """
       {
@@ -4731,11 +4722,11 @@ struct QBittorrentBackendTests {
         return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
       }
       if url.path.hasSuffix("/torrents/info") {
-        let targetHash = await script.currentInspectorHash()
+        let state = url.host == otherHost ? "uploading" : "stoppedDL"
         return makeQBitJSONResponse(
           url: url,
           json: """
-            [{"hash":"\(targetHash)","name":"insp","state":"stoppedDL"}]
+            [{"hash":"\(inspectorHash)","name":"insp","state":"\(state)"}]
             """
         )
       }
@@ -4904,7 +4895,7 @@ struct QBittorrentBackendTests {
     #expect(empty.sessionStats?.pausedTorrentCount == 0)
     #expect(empty.sessionStats?.activeTorrentCount == 0)
 
-    // 9. Session clear / profile update followed by fresh sync
+    // 9. Session clear followed by fresh sync
     await backend.clearSession()
     let afterReset = try await backend.getTorrentDelta(target: .all)
     let expectedAfterReset = try applyReference(afterResetPayload)
@@ -4912,6 +4903,20 @@ struct QBittorrentBackendTests {
     #expect(afterReset.sessionStats?.torrentCount == 1)
     #expect(afterReset.sessionStats?.pausedTorrentCount == 0)
     #expect(afterReset.sessionStats?.activeTorrentCount == 1)
+
+    // 10. Switch profiles with a nonzero paused count. Read through the inspector
+    // before a full sync can replace a stale counter. The same hash is active on B.
+    _ = try await backend.getTorrentDelta(target: .ids([inspID]))
+    referenceStates[inspectorHash] = "stoppedDL"
+    refDlSpeed = 300
+    refUpSpeed = 500
+    assertMatches(try await backend.getSessionStats(), expectedStats())
+
+    await backend.updateProfile(makeQBitProfile(host: otherHost, username: "", password: ""))
+    let inspected = try await backend.getTorrentDelta(target: .ids([inspID]))
+    #expect(inspected.torrents.map(\.id) == [inspID])
+    referenceStates = [inspectorHash: "uploading"]
+    assertMatches(try await backend.getSessionStats(), expectedStats())
   }
 
   @Test("Per-RID sessionStats stay isolated across overlapping tracker probes")
@@ -5001,23 +5006,42 @@ struct QBittorrentBackendTests {
     #expect(initial.sessionStats?.activeTorrentCount == 1)
     #expect(initial.sessionStats?.uploadSpeed == 100)
 
-    let sync2Task = Task {
-      try await backend.getRecentlyActiveTorrents()
+    try await withThrowingTaskGroup(of: Void.self) { group in
+      group.addTask {
+        let sync2 = try await backend.getRecentlyActiveTorrents()
+        #expect(sync2.sessionStats?.torrentCount == 2)
+        #expect(sync2.sessionStats?.pausedTorrentCount == 0)
+        #expect(sync2.sessionStats?.activeTorrentCount == 2)
+        #expect(sync2.sessionStats?.uploadSpeed == 200)
+      }
+      group.addTask {
+        await probeStarted.wait()
+        try Task.checkCancellation()
+        let sync3 = try await backend.getRecentlyActiveTorrents()
+        #expect(sync3.sessionStats?.torrentCount == 2)
+        #expect(sync3.sessionStats?.pausedTorrentCount == 2)
+        #expect(sync3.sessionStats?.activeTorrentCount == 0)
+        #expect(sync3.sessionStats?.uploadSpeed == 300)
+        await probeGate.open()
+      }
+      group.addTask {
+        try await Task.sleep(for: .seconds(10))
+        throw URLError(.timedOut)
+      }
+
+      // Both syncs must finish before the deadline. Cancellation alone can't
+      // release a task already suspended on either checked continuation.
+      do {
+        try await group.next()
+        try await group.next()
+        group.cancelAll()
+      } catch {
+        group.cancelAll()
+        await probeStarted.signal()
+        await probeGate.open()
+        throw error
+      }
     }
-    await probeStarted.wait()
-
-    let sync3 = try await backend.getRecentlyActiveTorrents()
-    #expect(sync3.sessionStats?.torrentCount == 2)
-    #expect(sync3.sessionStats?.pausedTorrentCount == 2)
-    #expect(sync3.sessionStats?.activeTorrentCount == 0)
-    #expect(sync3.sessionStats?.uploadSpeed == 300)
-
-    await probeGate.open()
-    let sync2 = try await sync2Task.value
-    #expect(sync2.sessionStats?.torrentCount == 2)
-    #expect(sync2.sessionStats?.pausedTorrentCount == 0)
-    #expect(sync2.sessionStats?.activeTorrentCount == 2)
-    #expect(sync2.sessionStats?.uploadSpeed == 200)
   }
 
   @Test("Idle poll counts stay O(1) for 1,000 vs 10,000 cached torrents")
