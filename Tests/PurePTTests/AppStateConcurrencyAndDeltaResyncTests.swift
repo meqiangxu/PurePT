@@ -15,51 +15,6 @@ extension AppState {
   }
 }
 
-private actor AsyncGate {
-  private var waiters: [CheckedContinuation<Void, Never>] = []
-  private var startedWaiters: [CheckedContinuation<Void, Never>] = []
-  private var arrivalCount = 0
-  private var isOpen = false
-
-  func reset(open: Bool = false) {
-    isOpen = open
-    arrivalCount = 0
-  }
-
-  func wait() async {
-    arrivalCount += 1
-    let pending = startedWaiters
-    startedWaiters.removeAll()
-    for waiter in pending {
-      waiter.resume()
-    }
-    if isOpen {
-      return
-    }
-    await withCheckedContinuation { continuation in
-      waiters.append(continuation)
-    }
-  }
-
-  func waitForArrival(targetCount: Int = 1) async {
-    if arrivalCount >= targetCount {
-      return
-    }
-    await withCheckedContinuation { continuation in
-      startedWaiters.append(continuation)
-    }
-  }
-
-  func releaseAll() {
-    isOpen = true
-    let pending = waiters
-    waiters.removeAll()
-    for waiter in pending {
-      waiter.resume()
-    }
-  }
-}
-
 private final class ControlledClock: @unchecked Sendable {
   private let lock = NSLock()
   private var currentDate: Date
@@ -120,6 +75,7 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
     var deltaTorrentsJSON: String = "[]"
     var deltaRemovedIDs: [Int] = []
     var useCustomDelta: Bool = false
+    var onFullResponse: (@MainActor @Sendable () async -> Void)?
     var torrentCount: Int = 0
     var rpcVersion: Int = 17
     var dhtEnabled: Bool = false
@@ -139,11 +95,10 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
   private let lock = NSLock()
   private var calls: [RecordedCall] = []
   private var datasetsByHost: [String: ServerDataset] = [:]
-  private var gatesByKey: [String: AsyncGate] = [:]
+  private var gatesByKey: [String: BoundedRequestGate] = [:]
   private var simulatedErrorByKey: [String: Error] = [:]
   private var failOnceMethods: Set<String> = []
-  private var force409NextForHost: Set<String> = []
-  private var nextSessionIDByHost: [String: String] = [:]
+  private var rotations: [String: (sessionID: String, fullListingOnly: Bool)] = [:]
 
   init(datasetsByHost: [String: ServerDataset] = [:]) {
     self.datasetsByHost = datasetsByHost
@@ -165,7 +120,7 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
     }
   }
 
-  func setGate(_ gate: AsyncGate?, forKey key: String) {
+  func setGate(_ gate: BoundedRequestGate?, forKey key: String) {
     lock.withLock {
       gatesByKey[key] = gate
     }
@@ -177,10 +132,11 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
     }
   }
 
-  func triggerSessionRotation(for host: String, nextSessionID: String) {
+  func triggerSessionRotation(
+    for host: String, nextSessionID: String, fullListingOnly: Bool = false
+  ) {
     lock.withLock {
-      force409NextForHost.insert(host)
-      nextSessionIDByHost[host] = nextSessionID
+      rotations[host] = (nextSessionID, fullListingOnly)
     }
   }
 
@@ -197,7 +153,7 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
     let argsData = try JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys])
     let argsJSON = String(data: argsData, encoding: .utf8) ?? "{}"
 
-    let (gate, simulatedError) = lock.withLock { () -> (AsyncGate?, Error?) in
+    let (gate, simulatedError) = lock.withLock { () -> (BoundedRequestGate?, Error?) in
       calls.append(
         RecordedCall(
           host: host,
@@ -216,7 +172,7 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
     }
 
     if let gate {
-      await gate.wait()
+      await gate.enterAndWaitIgnoringCancellation()
     }
     try Task.checkCancellation()
 
@@ -225,10 +181,13 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
     }
 
     let sentSessionID = request.value(forHTTPHeaderField: "X-Transmission-Session-Id")
+    var onFullResponse: (@MainActor @Sendable () async -> Void)?
     let responseTuple: (Int, String, [String: String]?) = lock.withLock {
       var dataset = datasetsByHost[host] ?? ServerDataset()
-      if force409NextForHost.remove(host) != nil {
-        let rotated = nextSessionIDByHost.removeValue(forKey: host) ?? "sess-rotated"
+      let isFullListing = method == "torrent-get" && ids == nil && idsString == nil
+      if let rotation = rotations[host], !rotation.fullListingOnly || isFullListing {
+        rotations[host] = nil
+        let rotated = rotation.sessionID
         dataset.sessionID = rotated
         datasetsByHost[host] = dataset
         return (409, "", ["X-Transmission-Session-Id": rotated])
@@ -342,6 +301,9 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
             return (200, #"{"result":"success","arguments":{"torrents":\#(encoded)}}"#, nil)
           }
         }
+        if isFullListing {
+          onFullResponse = dataset.onFullResponse
+        }
         return (
           200,
           #"{"result":"success","arguments":{"torrents":\#(dataset.torrentsJSON)}}"#,
@@ -374,6 +336,8 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
     else {
       throw URLError(.badServerResponse)
     }
+    // Let a newer refresh run only after the older response is immutable and the lock is free.
+    await onFullResponse?()
     return (Data(responseTuple.1.utf8), response)
   }
 }
@@ -497,11 +461,11 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     )
     defer { state.stopPolling() }
 
-    let gateA = AsyncGate()
+    let gateA = BoundedRequestGate(operation: "server-a.local:torrent-get")
     transport.setGate(gateA, forKey: "server-a.local:torrent-get")
 
     state.startPolling()
-    await gateA.waitForArrival(targetCount: 1)
+    try await waitForRequests(gateA)
 
     // Switch to Server B while Server A's pollingTask torrent-get is suspended.
     state.selectProfile(profileB.id)
@@ -516,7 +480,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
 
     // Release Server A's late response and ensure it cannot overwrite Server B.
     let callsBeforeRelease = transport.recordedCalls.count
-    await gateA.releaseAll()
+    await gateA.release()
     try? await Task.sleep(nanoseconds: 30_000_000)
 
     #expect(state.selectedProfileID == profileB.id)
@@ -570,12 +534,12 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     }
 
     // Gate a new inspector detail request on old.local before editing endpoint.
-    let detailGate = AsyncGate()
+    let detailGate = BoundedRequestGate(operation: "old.local:torrent-get")
     transport.setGate(detailGate, forKey: "old.local:torrent-get")
     let staleInspectorTask = Task {
       await state.refreshSelectedTorrentInspectorDetails(forcePiecesFetch: true)
     }
-    await detailGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(detailGate, onFailure: staleInspectorTask.cancel)
 
     var edited = profile
     edited.host = "new.local"
@@ -594,7 +558,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     #expect(state.selectedTorrentPeers.isEmpty)
     #expect(state.selectedTorrentPieceMap == nil)
 
-    await detailGate.releaseAll()
+    await detailGate.release()
     await staleInspectorTask.value
     #expect(state.selectedTorrentFiles.isEmpty)
     #expect(state.selectedTorrentPeers.isEmpty)
@@ -646,34 +610,34 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     }
 
     // 1. Gate removeTorrents on host-a, switch to host-b -> item1 must not be removed on B.
-    let removeGate = AsyncGate()
+    let removeGate = BoundedRequestGate(operation: "host-a.local:torrent-remove")
     transport.setGate(removeGate, forKey: "host-a.local:torrent-remove")
     let removeTask = Task {
       await state.removeTorrents([item1], deleteLocalData: false)
     }
-    await removeGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(removeGate, onFailure: removeTask.cancel)
     state.selectProfile(profileB.id)
     for _ in 0..<40 where state.torrents.count != 2 {
       try? await Task.sleep(nanoseconds: 10_000_000)
     }
     #expect(state.torrents.count == 2)
-    await removeGate.releaseAll()
+    await removeGate.release()
     await removeTask.value
     #expect(state.torrents.count == 2)
 
     // 2. Gate applyGroupedLabelUpdates (2 groups) across profile switch -> second group never sent.
     transport.resetCalls()
-    let labelGate = AsyncGate()
+    let labelGate = BoundedRequestGate(operation: "host-b.local:torrent-set")
     transport.setGate(labelGate, forKey: "host-b.local:torrent-set")
     let groupTask = Task {
       await state.addLabels(["shared"], to: [item1, item2])
     }
-    await labelGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(labelGate, onFailure: groupTask.cancel)
     state.selectProfile(profileA.id)
     for _ in 0..<40 where !state.connectionState.isConnected || state.torrents.count != 2 {
       try? await Task.sleep(nanoseconds: 10_000_000)
     }
-    await labelGate.releaseAll()
+    await labelGate.release()
     await groupTask.value
     let labelSetCallsOnB = transport.recordedCalls.filter {
       $0.host == "host-b.local" && $0.method == "torrent-set"
@@ -682,7 +646,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
 
     // 3. Gate addTorrent on RPC v16 (pending labels) -> switch profile -> no label RPC on new host.
     transport.resetCalls()
-    let addGate = AsyncGate()
+    let addGate = BoundedRequestGate(operation: "host-a.local:torrent-add")
     transport.setGate(addGate, forKey: "host-a.local:torrent-add")
     let addTask = Task {
       try? await state.addTorrent(
@@ -692,12 +656,12 @@ struct AppStateConcurrencyAndDeltaResyncTests {
         labels: ["movies"]
       )
     }
-    await addGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(addGate, onFailure: addTask.cancel)
     state.selectProfile(profileB.id)
     for _ in 0..<40 where !state.connectionState.isConnected {
       try? await Task.sleep(nanoseconds: 10_000_000)
     }
-    await addGate.releaseAll()
+    await addGate.release()
     _ = await addTask.value
     let setCallsAfterAddSwitch = transport.recordedCalls.filter { $0.method == "torrent-set" }
     #expect(setCallsAfterAddSwitch.isEmpty)
@@ -709,12 +673,12 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     }
     #expect(state.sessionConfig?.dhtEnabled == true)
 
-    let sessionGetGate = AsyncGate()
+    let sessionGetGate = BoundedRequestGate(operation: "host-a.local:session-get")
     transport.setGate(sessionGetGate, forKey: "host-a.local:session-get")
     let staleRefreshTask = Task {
       await state.refresh(forceSessionFetch: true, forceFullSync: true)
     }
-    await sessionGetGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(sessionGetGate, onFailure: staleRefreshTask.cancel)
 
     // Unblock session-get only for enforcePTSafeModeNow? Let's release after setting safe mode
     // via a second gate-free updateGlobalBandwidth to bump sessionConfigGeneration mid-refresh.
@@ -725,7 +689,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     // Let bandwidthTask complete while staleRefreshTask hasn't committed yet.
     _ = await bandwidthTask.value
     #expect(state.sessionConfig?.speedLimitDown == 3333)
-    await sessionGetGate.releaseAll()
+    await sessionGetGate.release()
     await staleRefreshTask.value
     // Note: if staleRefreshTask resumed after bandwidthTask updated host-a dataset to 3333,
     // verify sessionConfigGeneration prevented reverting if dataset had stale 1000.
@@ -734,15 +698,15 @@ struct AppStateConcurrencyAndDeltaResyncTests {
       $0.dhtEnabled = true
       $0.speedLimitDown = 1000
     }
-    let staleGate = AsyncGate()
+    let staleGate = BoundedRequestGate(operation: "host-a.local:session-get (stale)")
     transport.setGate(staleGate, forKey: "host-a.local:session-get")
     let r1 = Task { await state.refresh(forceSessionFetch: true, forceFullSync: true) }
-    await staleGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(staleGate, onFailure: r1.cancel)
     transport.setGate(nil, forKey: "host-a.local:session-get")
     // Force PT Safe Mode now while r1's session-get is still parked on stale dhtEnabled = true.
     await state.enforcePTSafeModeNow()
     #expect(state.sessionConfig?.dhtEnabled == false)
-    await staleGate.releaseAll()
+    await staleGate.release()
     await r1.value
     #expect(state.sessionConfig?.dhtEnabled == false)
   }
@@ -957,7 +921,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     )
     defer { state.stopPolling() }
 
-    let pollGate = AsyncGate()
+    let pollGate = BoundedRequestGate(operation: "torrent-get (poll)")
     state.startPolling()
     for _ in 0..<40 where !state.connectionState.isConnected {
       try? await Task.sleep(nanoseconds: 10_000_000)
@@ -970,9 +934,9 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let refreshTask = Task {
       await state.refresh(forceSessionFetch: false, isManual: true)
     }
-    await pollGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(pollGate, onFailure: refreshTask.cancel)
     refreshTask.cancel()
-    await pollGate.releaseAll()
+    await pollGate.release()
     await refreshTask.value
 
     #expect(state.connectionState.isConnected)
@@ -983,14 +947,14 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     #expect(deliverer.delivered.isEmpty)
 
     // Also verify refreshNow() cancelling an in-flight pollingTask refresh stays connected.
-    let slowGate = AsyncGate()
+    let slowGate = BoundedRequestGate(operation: "torrent-get (slow)")
     transport.setGate(slowGate, forKey: "torrent-get")
     state.pollingInterval = 0.5
     state.startPolling(initialManualRefresh: false)
-    await slowGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(slowGate)
     transport.setGate(nil, forKey: "torrent-get")
     state.refreshNow()
-    await slowGate.releaseAll()
+    await slowGate.release()
     try? await Task.sleep(nanoseconds: 30_000_000)
 
     #expect(state.connectionState.isConnected)
@@ -1024,12 +988,12 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     #expect(state.torrents.map(\.id) == [TorrentID("hash-1"), TorrentID("hash-2")])
 
     // Gate slow full sync R1 returning [1, 2].
-    let r1Gate = AsyncGate()
+    let r1Gate = BoundedRequestGate(operation: "torrent-get (r1)")
     transport.setGate(r1Gate, forKey: "torrent-get")
     let r1Task = Task {
       await state.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
     }
-    await r1Gate.waitForArrival(targetCount: 1)
+    try await waitForRequests(r1Gate, onFailure: r1Task.cancel)
 
     // Meanwhile delete torrent 2 (updating backend mock to [1] as well).
     transport.setGate(nil, forKey: "torrent-get")
@@ -1043,22 +1007,22 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     #expect(state.torrents.map(\.id) == [TorrentID("hash-1")])
 
     // Release slow R1 returning [1, 2] -> must NOT resurrect torrent 2.
-    await r1Gate.releaseAll()
+    await r1Gate.release()
     await r1Task.value
     #expect(state.torrents.map(\.id) == [TorrentID("hash-1")])
     #expect(!state.isRefreshing)
 
     // Verify sticky pendingForceFullSync survives when a delta refresh supersedes a full sync.
-    let stickyGate = AsyncGate()
+    let stickyGate = BoundedRequestGate(operation: "torrent-get (sticky)")
     transport.setGate(stickyGate, forKey: "torrent-get")
     let forcedTask = Task {
       await state.refresh(forceSessionFetch: true, forceFullSync: true)
     }
-    await stickyGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(stickyGate, onFailure: forcedTask.cancel)
     transport.setGate(nil, forKey: "torrent-get")
     transport.resetCalls()
     await state.refresh(forceSessionFetch: false, forceFullSync: false)
-    await stickyGate.releaseAll()
+    await stickyGate.release()
     await forcedTask.value
 
     let supersedingCalls = transport.recordedCalls.filter { $0.method == "torrent-get" }
@@ -1237,7 +1201,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     #expect(state.inspectedTorrentHistoryIdentityKey == "hash:hash-original")
 
     // Gate a stale inspector detail fetch for hash-original while ID 1 swaps to hash-replacement.
-    let detailGate = AsyncGate()
+    let detailGate = BoundedRequestGate(operation: "torrent-get (detail)")
     transport.updateDataset(for: "127.0.0.1") {
       $0.inspectorHashString = "hash-original"
     }
@@ -1248,7 +1212,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
         forceFileStatsFetch: true
       )
     }
-    await detailGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(detailGate, onFailure: staleInspectorTask.cancel)
 
     // Daemon restarts and ID 1 now belongs to a different torrent hash.
     transport.setGate(nil, forKey: "torrent-get")
@@ -1281,7 +1245,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     #expect(replacement.peers.isEmpty)
     #expect(state.cachedPieceMap(for: replacement) == nil)
 
-    await detailGate.releaseAll()
+    await detailGate.release()
     await staleInspectorTask.value
     #expect(state.selectedTorrent == nil)
     #expect(state.torrent(withID: TorrentID("hash-replacement"))?.files.isEmpty == true)
@@ -1334,34 +1298,35 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     }
 
     // Verify, setLabels, and updateTorrentSeedingLimits suppress stale post-switch notices.
-    let verifyGate = AsyncGate()
+    let verifyGate = BoundedRequestGate(operation: "host-a.local:torrent-verify")
     transport.setGate(verifyGate, forKey: "host-a.local:torrent-verify")
     let verifyTask = Task { await state.verifyTorrents([item1]) }
-    await verifyGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(verifyGate, onFailure: verifyTask.cancel)
     state.selectProfile(profileB.id)
     for _ in 0..<40 where !state.connectionState.isConnected {
       try? await Task.sleep(nanoseconds: 10_000_000)
     }
     state.actionNotice = nil
-    await verifyGate.releaseAll()
+    await verifyGate.release()
     await verifyTask.value
     #expect(state.actionNotice == nil)
 
     // Gate setLabels and updateTorrentSeedingLimits on host-b while switching back to host-a.
-    let setGate = AsyncGate()
+    let setGate = BoundedRequestGate(operation: "host-b.local:torrent-set (labels)")
     transport.setGate(setGate, forKey: "host-b.local:torrent-set")
     let labelsTask = Task { await state.setLabels(["tag"], for: [item1]) }
-    await setGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(setGate, onFailure: labelsTask.cancel)
     state.selectProfile(profileA.id)
     for _ in 0..<40 where !state.connectionState.isConnected {
       try? await Task.sleep(nanoseconds: 10_000_000)
     }
     state.actionNotice = nil
-    await setGate.releaseAll()
+    await setGate.release()
     await labelsTask.value
     #expect(state.actionNotice == nil)
 
-    await setGate.reset()
+    let limitsGate = BoundedRequestGate(operation: "host-b.local:torrent-set (limits)")
+    transport.setGate(limitsGate, forKey: "host-b.local:torrent-set")
     state.selectProfile(profileB.id)
     for _ in 0..<40 where !state.connectionState.isConnected {
       try? await Task.sleep(nanoseconds: 10_000_000)
@@ -1372,13 +1337,13 @@ struct AppStateConcurrencyAndDeltaResyncTests {
         update: TorrentSeedingLimitsUpdate(seedRatioMode: .unlimited)
       )
     }
-    await setGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(limitsGate, onFailure: limitsTask.cancel)
     state.selectProfile(profileA.id)
     for _ in 0..<40 where !state.connectionState.isConnected {
       try? await Task.sleep(nanoseconds: 10_000_000)
     }
     state.actionNotice = nil
-    await setGate.releaseAll()
+    await limitsGate.release()
     await limitsTask.value
     #expect(state.actionNotice == nil)
 
@@ -1404,16 +1369,16 @@ struct AppStateConcurrencyAndDeltaResyncTests {
       moveToTrashAfterImport: true
     )
 
-    let addGate = AsyncGate()
+    let addGate = BoundedRequestGate(operation: "host-a.local:torrent-add (watch)")
     transport.resetCalls()
     transport.setGate(addGate, forKey: "host-a.local:torrent-add")
     let watchTask = Task { await state.handleWatchFolderDiscovered([file1, file2]) }
-    await addGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(addGate, onFailure: watchTask.cancel)
     state.selectProfile(profileB.id)
     for _ in 0..<40 where !state.connectionState.isConnected {
       try? await Task.sleep(nanoseconds: 10_000_000)
     }
-    await addGate.releaseAll()
+    await addGate.release()
     await watchTask.value
 
     let addCalls = transport.recordedCalls.filter {
@@ -1422,6 +1387,68 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     #expect(addCalls.count == 1)
     #expect(addCalls.first?.host == "host-a.local")
     #expect(trashedFiles.urls.isEmpty)
+  }
+
+  @Test("Watch Folder does not send a discovered destination to a different server")
+  func watchFolderDiscoveredDirectoryIsolation() async throws {
+    let (defaults, suite) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("new.torrent")
+    try makeMinimalTorrentData(name: "New.mkv").write(to: file)
+    let a = ServerProfile(name: "A", host: "a.example.org", port: 9091)
+    let b = ServerProfile(name: "B", host: "b.example.org", port: 9092)
+    let row = makeTorrentJSON(id: 1, name: "One", hashString: "hash-a")
+      .replacingOccurrences(of: "/downloads", with: "/a/private")
+    let transport = ConcurrencyMockTransport(
+      datasetsByHost: [a.host: .init(torrentsJSON: "[\(row)]", torrentCount: 1)])
+    let state = AppState(
+      profiles: [a, b], selectedProfileID: a.id, transport: transport,
+      userDefaults: defaults, autoStartPolling: false, deferInteractiveStartup: true)
+    state.watchFolderSettings = WatchFolderSettings(
+      isEnabled: true, folderPath: directory.path, importMode: .autoAdd, autoAddPaused: true)
+    await state.refresh(forceSessionFetch: true)
+    let discovered = try #require(
+      state.downloadDirSuggestionsForActiveServer.first { $0.source == .discovered })
+    state.watchFolderSettings.setAutoAddDirectory(
+      discovered.path, for: a, discovered: discovered.source == .discovered)
+    #expect(state.watchFolderSettings.autoAddDirectory(for: a) == "/a/private")
+    state.selectProfile(b.id)
+    await state.refresh(forceSessionFetch: true)
+    #expect(state.watchFolderSettings.autoAddDirectory(for: state.selectedProfile).isEmpty)
+    await state.handleWatchFolderDiscovered([file])
+    let add = try #require(transport.recordedCalls.last { $0.method == "torrent-add" })
+    #expect(add.host == b.host)
+    let args =
+      try JSONSerialization.jsonObject(with: Data(add.argumentsJSON.utf8)) as? [String: Any]
+    #expect(args?["download-dir"] as? String == "/downloads")
+
+    let restored = AppState(
+      profiles: [a, b], selectedProfileID: b.id, transport: transport, userDefaults: defaults,
+      autoStartPolling: false, deferInteractiveStartup: true)
+    #expect(restored.watchFolderSettings.autoAddDirectory(for: b).isEmpty)
+    restored.selectProfile(a.id)
+    #expect(restored.watchFolderSettings.autoAddDirectory(for: a) == "/a/private")
+    await restored.refresh(forceSessionFetch: true)
+    await restored.handleWatchFolderDiscovered([file])
+    let resumed = try #require(transport.recordedCalls.last { $0.method == "torrent-add" })
+    #expect(resumed.host == a.host)
+    let resumedArgs =
+      try JSONSerialization.jsonObject(
+        with: Data(resumed.argumentsJSON.utf8)) as? [String: Any]
+    #expect(resumedArgs?["download-dir"] as? String == "/a/private")
+
+    var edited = a
+    edited.host = "elsewhere.example.org"
+    #expect(restored.watchFolderSettings.autoAddDirectory(for: edited).isEmpty)
+    restored.watchFolderSettings.setAutoAddDirectory("/a/private/tv", for: a)
+    #expect(restored.watchFolderSettings.autoAddDirectory(for: b).isEmpty)
+    restored.watchFolderSettings.setAutoAddDirectory("", for: a)
+    restored.watchFolderSettings.setAutoAddDirectory("/manual", for: a)
+    #expect(restored.watchFolderSettings.autoAddDirectory(for: a) == "/manual")
+    #expect(restored.watchFolderSettings.autoAddDirectory(for: b) == "/manual")
   }
 
   enum WatchFolderChange: CaseIterable {
@@ -1484,27 +1511,27 @@ struct AppStateConcurrencyAndDeltaResyncTests {
       #expect(trashed.urls == [files[1].standardizedFileURL])
       return
     case .duringAdd:
-      let gate = AsyncGate()
+      let gate = BoundedRequestGate(operation: "a.example.org:torrent-add (replace)")
       transport.setGate(gate, forKey: "a.example.org:torrent-add")
       let flush = Task { await state.refresh(forceSessionFetch: true) }
-      await gate.waitForArrival()
+      try await waitForRequests(gate, onFailure: flush.cancel)
       try makeMinimalTorrentData(name: "Replacement.mkv").write(to: files[0], options: .atomic)
       let third = directory.appendingPathComponent("third.torrent")
       try makeMinimalTorrentData(name: "Third.mkv").write(to: third)
       await state.handleWatchFolderDiscovered([third])
-      await gate.releaseAll()
+      await gate.release()
       await flush.value
       #expect(adds().count == 3)
       #expect(trashed.urls == [files[1], third].map(\.standardizedFileURL))
       return
     case .switchDuringFlush:
-      let gate = AsyncGate()
+      let gate = BoundedRequestGate(operation: "a.example.org:torrent-add (switch)")
       transport.setGate(gate, forKey: "a.example.org:torrent-add")
       let flush = Task { await state.refresh(forceSessionFetch: true) }
-      await gate.waitForArrival()
+      try await waitForRequests(gate, onFailure: flush.cancel)
       state.selectProfile(b.id)
       await state.refresh(forceSessionFetch: true)
-      await gate.releaseAll()
+      await gate.release()
       await flush.value
       #expect(adds().count == 1)
     case .switchAfterTimeout:
@@ -1640,7 +1667,7 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     #expect(deliverer.delivered.isEmpty)
 
     // Tick 2 completes the download AND reports unsafe DHT, triggering enforcePTSafeModeIfNeeded.
-    let setSessionGate = AsyncGate()
+    let setSessionGate = BoundedRequestGate(operation: "127.0.0.1:session-set")
     transport.updateDataset(for: "127.0.0.1") {
       $0.torrentsJSON = "[\(completed)]"
       $0.deltaTorrentsJSON = "[\(completed)]"
@@ -1652,15 +1679,256 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     let tick2Task = Task {
       await state.refresh(forceSessionFetch: true, forceFullSync: false)
     }
-    await setSessionGate.waitForArrival(targetCount: 1)
+    try await waitForRequests(setSessionGate, onFailure: tick2Task.cancel)
 
     // Concurrent refresh bumps refreshGeneration while tick2Task is awaiting session-set.
     transport.setGate(nil, forKey: "127.0.0.1:session-set")
     await state.refresh(forceSessionFetch: false, forceFullSync: false)
-    await setSessionGate.releaseAll()
+    await setSessionGate.release()
     await tick2Task.value
 
     #expect(deliverer.delivered.contains { $0.category == .downloadCompleted })
+  }
+
+  @Test("All three full refresh paths commit equivalent state for changed and unchanged rows")
+  func allThreeFullRefreshPathsCommitEquivalentStateAndCounters() async throws {
+    enum FullPath: CaseIterable {
+      case normalFull
+      case fullRetryAfterRotation
+      case deltaFallbackToFull
+    }
+
+    struct NormalizedCommitSnapshot: Equatable {
+      let torrentIDs: [TorrentID]
+      let betaPercentDone: Double?
+      let sessionStats: SessionStats?
+      let isPTSafe: Bool?
+      let deltaTicksSinceFullSync: Int
+      let pollTickDelta: Int
+      let derivedRecomputeDelta: Int
+      let updatedAtChanged: Bool
+      let pendingForceFullSync: Bool
+      let pendingForceSessionFetch: Bool
+    }
+
+    let alpha = makeTorrentJSON(id: 1, name: "Alpha", hashString: "hash-alpha")
+    let betaInitial = makeTorrentJSON(id: 2, name: "Beta", hashString: "hash-beta")
+    let betaUpdated = makeTorrentJSON(
+      id: 2,
+      name: "Beta",
+      hashString: "hash-beta",
+      percentDone: 0.75,
+      leftUntilDone: 250,
+      downloadedEver: 750
+    )
+
+    for shouldChangeRows in [false, true] {
+      let initialJSON = "[\(alpha),\(betaInitial)]"
+      let targetJSON = shouldChangeRows ? "[\(alpha),\(betaUpdated)]" : initialJSON
+      let expectedPercentDone = shouldChangeRows ? 0.75 : 1.0
+      var snapshotsByPath: [FullPath: NormalizedCommitSnapshot] = [:]
+
+      for path in FullPath.allCases {
+        let clock = ControlledClock()
+        let transport = ConcurrencyMockTransport(
+          datasetsByHost: [
+            "127.0.0.1": ConcurrencyMockTransport.ServerDataset(
+              sessionID: "sess-1",
+              torrentsJSON: initialJSON,
+              torrentCount: 2,
+              dhtEnabled: false
+            )
+          ]
+        )
+        let (defaults, suiteName) = try makeConcurrencyDefaults()
+        defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+        let state = AppState(
+          profiles: [.defaultLocal],
+          transport: transport,
+          userDefaults: defaults,
+          autoStartPolling: false,
+          nowProvider: { clock.now() }
+        )
+
+        // Warm up with an initial full sync.
+        await state.refresh(forceSessionFetch: true, forceFullSync: true)
+        #expect(state.torrents.count == 2)
+        #expect(state.isPTSafe == true)
+        #expect(state.deltaTicksSinceFullSyncForTesting == 0)
+
+        // Advance one delta tick so deltaTicksSinceFullSync is non-zero before the full path.
+        transport.updateDataset(for: "127.0.0.1") {
+          $0.useCustomDelta = true
+          $0.deltaTorrentsJSON = "[]"
+          $0.deltaRemovedIDs = []
+        }
+        await state.refresh(forceSessionFetch: false)
+        #expect(state.deltaTicksSinceFullSyncForTesting == 1)
+
+        transport.updateDataset(for: "127.0.0.1") {
+          $0.torrentsJSON = targetJSON
+          $0.torrentCount = 2
+          $0.dhtEnabled = false
+        }
+        transport.resetCalls()
+
+        let previousUpdatedAt = state.lastUpdatedAt
+        let previousPollTickCount = state.pollTickCountForTesting
+        let previousDerivedRecomputeCount = state.derivedSummaryRecomputeCountForTesting
+        clock.advance(by: 5)
+
+        switch path {
+        case .normalFull:
+          await state.refresh(forceSessionFetch: true, forceFullSync: true)
+          let torrentGets = transport.recordedCalls.filter { $0.method == "torrent-get" }
+          #expect(torrentGets.count == 1)
+          #expect(torrentGets.allSatisfy { $0.idsString == nil && $0.ids == nil })
+
+        case .fullRetryAfterRotation:
+          // Count successful full responses, excluding the transport's HTTP 409 retries.
+          var fullResponses = 0
+          transport.updateDataset(for: "127.0.0.1") {
+            $0.onFullResponse = { fullResponses += 1 }
+          }
+          // A delayed background port-test must not consume the rotation.
+          transport.triggerSessionRotation(
+            for: "127.0.0.1", nextSessionID: "sess-2", fullListingOnly: true
+          )
+          await state.refresh(forceSessionFetch: true, forceFullSync: true)
+          #expect(fullResponses == 2)
+          #expect(transport.recordedCalls.filter { $0.method == "session-get" }.count >= 2)
+
+        case .deltaFallbackToFull:
+          // Keep torrentCount == 2 throughout to avoid any race with concurrent session-stats.
+          // Removing id=2 in delta yields count 1 != 2, triggering fetchFullResyncBundle.
+          transport.updateDataset(for: "127.0.0.1") {
+            $0.useCustomDelta = true
+            $0.deltaTorrentsJSON = "[]"
+            $0.deltaRemovedIDs = [2]
+            $0.torrentCount = 2
+          }
+          await state.refresh(forceSessionFetch: false, forceFullSync: false)
+          let torrentGets = transport.recordedCalls.filter { $0.method == "torrent-get" }
+          #expect(torrentGets.contains { $0.idsString == "recently-active" })
+          #expect(torrentGets.contains { $0.idsString == nil && $0.ids == nil })
+        }
+
+        let snapshot = NormalizedCommitSnapshot(
+          torrentIDs: state.torrents.map(\.id),
+          betaPercentDone: state.torrents.first(where: { $0.id == TorrentID("hash-beta") })?
+            .percentDone,
+          sessionStats: state.sessionStats,
+          isPTSafe: state.isPTSafe,
+          deltaTicksSinceFullSync: state.deltaTicksSinceFullSyncForTesting,
+          pollTickDelta: state.pollTickCountForTesting - previousPollTickCount,
+          derivedRecomputeDelta: state.derivedSummaryRecomputeCountForTesting
+            - previousDerivedRecomputeCount,
+          updatedAtChanged: state.lastUpdatedAt != previousUpdatedAt,
+          pendingForceFullSync: state.pendingForceFullSyncForTesting,
+          pendingForceSessionFetch: state.pendingForceSessionFetchForTesting
+        )
+        snapshotsByPath[path] = snapshot
+
+        #expect(snapshot.torrentIDs.count == 2)
+        #expect(snapshot.betaPercentDone == expectedPercentDone)
+        #expect(snapshot.isPTSafe == true)
+        #expect(snapshot.deltaTicksSinceFullSync == 0)
+        #expect(snapshot.pollTickDelta == 1)
+        #expect(snapshot.pendingForceFullSync == false)
+        #expect(snapshot.pendingForceSessionFetch == false)
+        if shouldChangeRows {
+          #expect(snapshot.updatedAtChanged == true)
+          #expect(snapshot.derivedRecomputeDelta > 0)
+        } else {
+          #expect(snapshot.updatedAtChanged == false)
+          #expect(snapshot.derivedRecomputeDelta == 0)
+        }
+
+        // Next poll must use delta and increment deltaTicksSinceFullSync to 1.
+        transport.updateDataset(for: "127.0.0.1") {
+          $0.useCustomDelta = true
+          $0.deltaTorrentsJSON = "[]"
+          $0.deltaRemovedIDs = []
+          $0.torrentCount = 2
+        }
+        transport.resetCalls()
+        await state.refresh(forceSessionFetch: false)
+        let followUpGets = transport.recordedCalls.filter { $0.method == "torrent-get" }
+        #expect(followUpGets.count == 1)
+        #expect(followUpGets.first?.idsString == "recently-active")
+        #expect(state.deltaTicksSinceFullSyncForTesting == 1)
+      }
+
+      #expect(snapshotsByPath[.normalFull] == snapshotsByPath[.fullRetryAfterRotation])
+      #expect(snapshotsByPath[.normalFull] == snapshotsByPath[.deltaFallbackToFull])
+    }
+  }
+
+  @Test("Superseded full resync cannot publish stale torrents over a newer refresh")
+  func supersededFullResyncCannotPublish() async throws {
+    let clock = ControlledClock()
+    let staleTorrent = makeTorrentJSON(id: 1, name: "Stale", hashString: "hash-stale")
+    let freshTorrent = makeTorrentJSON(id: 1, name: "Fresh", hashString: "hash-fresh")
+    let transport = ConcurrencyMockTransport(
+      datasetsByHost: [
+        "127.0.0.1": ConcurrencyMockTransport.ServerDataset(
+          sessionID: "sess-1",
+          torrentsJSON: "[\(staleTorrent)]",
+          torrentCount: 1,
+          dhtEnabled: false
+        )
+      ]
+    )
+    let (defaults, suiteName) = try makeConcurrencyDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let state = AppState(
+      profiles: [.defaultLocal],
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now() }
+    )
+
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(state.torrents.map(\.name) == ["Stale"])
+
+    // Force delta fallback to full resync (delta removes id=1 while torrentCount stays 1).
+    transport.updateDataset(for: "127.0.0.1") {
+      $0.useCustomDelta = true
+      $0.deltaTorrentsJSON = "[]"
+      $0.deltaRemovedIDs = [1]
+      $0.torrentCount = 1
+    }
+    transport.resetCalls()
+
+    var winner: (stats: SessionStats?, updatedAt: Date?, pollTickCount: Int)?
+    defer { transport.updateDataset(for: "127.0.0.1") { $0.onFullResponse = nil } }
+    transport.updateDataset(for: "127.0.0.1") { dataset in
+      dataset.onFullResponse = {
+        // The fallback already holds Stale. Complete the newer refresh before returning it.
+        transport.updateDataset(for: "127.0.0.1") {
+          $0.onFullResponse = nil
+          $0.torrentsJSON = "[\(freshTorrent)]"
+          $0.useCustomDelta = false
+          $0.deltaRemovedIDs = []
+        }
+        clock.advance(by: 5)
+        await state.refresh(forceSessionFetch: true, forceFullSync: true)
+        #expect(state.torrents.map(\.name) == ["Fresh"])
+        #expect(state.deltaTicksSinceFullSyncForTesting == 0)
+        winner = (state.sessionStats, state.lastUpdatedAt, state.pollTickCountForTesting)
+      }
+    }
+
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
+    #expect(transport.recordedCalls.contains { $0.idsString == "recently-active" })
+    #expect(transport.recordedCalls.filter { $0.method == "session-get" }.count == 2)
+    let committed = try #require(winner, "Expected a full response after the delta mismatch")
+    #expect(state.torrents.map(\.name) == ["Fresh"])
+    #expect(state.sessionStats == committed.stats)
+    #expect(state.lastUpdatedAt == committed.updatedAt)
+    #expect(state.pollTickCountForTesting == committed.pollTickCount)
+    #expect(state.deltaTicksSinceFullSyncForTesting == 0)
   }
 }
 

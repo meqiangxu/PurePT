@@ -277,90 +277,39 @@ struct MoveDataSheet: View {
   }
 
   private var destinationSection: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
-        Text("Destination Directory")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.secondary)
-
-        Spacer()
-
+    let canSavePreset =
+      DownloadDirectoryCatalog.normalizePath(destinationPath) != nil
+      && !appState.isSavedDownloadDirPreset(destinationPath)
+    return DownloadDirectoryPickerSection(
+      titleKey: "Destination Directory",
+      placeholderKey: "/Volumes/Storage/PT",
+      path: $destinationPath,
+      suggestions: appState.downloadDirSuggestionsForActiveServer,
+      canSavePreset: canSavePreset,
+      onSavePreset: {
+        appState.addDownloadDirPreset(destinationPath)
+      },
+      isLocalServer: appState.selectedProfile.isLocal,
+      onBrowse: {
+        chooseDestinationDirectory()
+      },
+      onSelectPath: { _ in
+        errorMessage = nil
+      },
+      trailingBadge: {
         freeSpaceBadge
-
-        let trimmed = destinationPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty && !appState.downloadDirPresetsForActiveServer.contains(trimmed) {
-          Button {
-            appState.addDownloadDirPreset(trimmed)
-          } label: {
-            Label("Save Preset", systemImage: "bookmark.fill")
-              .font(.caption2)
-          }
-          .buttonStyle(.bordered)
-          .controlSize(.mini)
+      },
+      inlineNotice: {
+        if MoveDataPolicy.isUnchangedDestination(
+          destinationPath,
+          currentDownloadDirs: targets.map(\.downloadDir)
+        ) {
+          Text("Choose a different directory from the current location.")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
         }
       }
-
-      HStack(spacing: 8) {
-        TextField("/Volumes/Storage/PT", text: $destinationPath)
-          .textFieldStyle(.roundedBorder)
-          .font(.system(size: 12.5, design: .monospaced))
-
-        if appState.selectedProfile.isLocal {
-          Button("Browse...") {
-            chooseDestinationDirectory()
-          }
-          .buttonStyle(.bordered)
-        }
-      }
-
-      if MoveDataPolicy.isUnchangedDestination(
-        destinationPath,
-        currentDownloadDirs: targets.map(\.downloadDir)
-      ) {
-        Text("Choose a different directory from the current location.")
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-      }
-
-      let presets = appState.downloadDirPresetsForActiveServer
-      if !presets.isEmpty {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 6) {
-            ForEach(presets, id: \.self) { preset in
-              presetChip(for: preset)
-            }
-          }
-        }
-      }
-    }
-  }
-
-  private func presetChip(for preset: String) -> some View {
-    let isSelected = destinationPath == preset
-    let fillColor: Color =
-      isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06)
-    let borderColor: Color = isSelected ? Color.accentColor : Color.clear
-    let labelColor: Color = isSelected ? Color.accentColor : Color.secondary
-
-    return Button {
-      destinationPath = preset
-      errorMessage = nil
-    } label: {
-      HStack(spacing: 4) {
-        Image(systemName: "folder")
-          .font(.system(size: 10))
-        Text(shortPresetLabel(preset))
-          .font(.caption)
-          .lineLimit(1)
-      }
-      .padding(.horizontal, 8)
-      .padding(.vertical, 4)
-      .background(Capsule().fill(fillColor))
-      .overlay(Capsule().strokeBorder(borderColor, lineWidth: 0.75))
-      .foregroundStyle(labelColor)
-    }
-    .buttonStyle(.plain)
-    .help(preset)
+    )
   }
 
   private var canSubmit: Bool {
@@ -513,13 +462,5 @@ struct MoveDataSheet: View {
   private func closeSheet() {
     appState.isMoveDataSheetPresented = false
     dismiss()
-  }
-
-  private func shortPresetLabel(_ path: String) -> String {
-    let components = URL(fileURLWithPath: path).pathComponents.filter { $0 != "/" }
-    if components.count >= 2 {
-      return components.suffix(2).joined(separator: "/")
-    }
-    return components.last ?? path
   }
 }

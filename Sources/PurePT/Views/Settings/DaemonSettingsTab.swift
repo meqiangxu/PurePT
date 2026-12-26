@@ -338,13 +338,11 @@ struct DaemonSettingsTab: View {
             .labelsHidden()
             .accessibilityLabel(L10n.string("Default download directory"))
 
-          let presets = appState.downloadDirPresetsForActiveServer
-          if !presets.isEmpty {
+          let suggestions = appState.downloadDirSuggestionsForActiveServer
+          if !suggestions.isEmpty {
             Menu("Preset") {
-              ForEach(presets, id: \.self) { preset in
-                Button(preset) {
-                  downloadDir = preset
-                }
+              DownloadDirectoryMenuContent(suggestions: suggestions) { selected in
+                downloadDir = selected.path
               }
             }
             .controlSize(.small)
