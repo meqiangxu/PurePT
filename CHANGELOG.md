@@ -5,6 +5,21 @@ All notable changes to **PurePT** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Download Directory Auto-Discovery (#233):** Auto-discover server download directories from existing torrents in `DownloadDirectorySuggestions` and `DownloadDirectoryPickerSection`.
+
+### Changed & Fixed
+- **Performance & Reliability (#209, #210, #212, #216, #217, #222–#225, #234–#237, #241, #242):**
+  - Computed qBittorrent session counts incrementally on idle and sparse polls (#216, #223), avoided rebuilding the torrent list on unchanged sparse deltas (#237), and consolidated full-refresh commit paths in `AppState` (#241).
+  - Kept Quick Switcher responsive when searching large fleets with top-K async search (#209, #235).
+  - Built MCP `purept_list_torrents` summaries only for rows within the requested `limit` (#217, #224).
+  - Retried failed `TransferHistoryStore` writes on subsequent flushes (#210, #225), reported failed RSS saves while keeping feed metadata consistent on retry (#236), and moved RSS archive loading/encoding (#242) and removal sheet reclaim estimates (#234) off `@MainActor`.
+  - Skipped home-directory lookups when normalizing daemon paths without tilde expansion and reused home across tilde mounts (#212, #222).
+- **Browser Extension & Tests (#221, #231, #232):** Unified browser link detection so mixed-case `magnet:` links receive duplicate badges (#221, #231), and shared bounded request gates across fleet and refresh concurrency tests (#232).
+- **CI & Build Tooling (#226–#229):** Parallelized WidgetKit builds with shared `PurePTCore` module reuse, offloaded Raycast extension CI to Ubuntu, and added SwiftPM/npm caching with `lint.sh` temp-file leak checks (#226, #227, #228, #229).
+
 ## [2.1.0] - 2026-12-16
 
 ### Added
@@ -15,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed & Fixed
 - **Multi-Backend Parity, Privacy Redaction & Packaging Hardening (#151, #152, #153):** Hardened `PurePTAutomationService`, Keychain Access Group sharing, external H&R pause guardrails, JSON key/value redaction, `purept://` URL routing, and WidgetKit/Raycast packaging readiness.
 - **120Hz Performance, Widget Throttling & Codebase Modularization (#154):** Decoupled widget snapshot disk writes (5s) from `WidgetCenter` reloads (60s on speed-only ticks, immediate on structural state changes) with off-`@MainActor` snapshot building and latest-only coalescing; eliminated `PurePTApp`/`SidebarView`/`FleetOverviewView`/`SeedingStatisticsView`/`TorrentRowView` poll-tick invalidation and main-thread disk I/O; added O(1) fast-path to `SensitiveTextRedactor`; extracted `DaemonSafetyOperations` and `TorrentLabelsMenuView`; and split `SettingsView`, `TorrentInspectorView`, and `AppState` helpers.
+- **Profile Binding, Cross-Seed & qBittorrent 5.2 Hardening (#166, #182–#188, #191, #195, #202, #204):** Bound Watch Folder, RSS, and Resume All workflows to originating profiles/epochs; required complete, current O(N) collision checks before Disk Reclaimer and removal deletion; added qBittorrent 5.2 port-qualified `QBT_SID_<port>` cookie support, exact tracker URL revalidation, share-limit action preservation, cancellation sync recovery, and single-listing CLI/Raycast status reports.
+- **WidgetKit, Fleet, Reannounce & Packaging Alignment (#189, #192–#194, #198–#200, #203, #205):** Rejected stale Fleet polls overwriting unsafe PT status; gated WidgetKit `.appex` packaging to provisioned Developer ID releases, expired unverified PT Safe widget badges, and flushed trailing widget speed deltas; reserved cross-process `ReannounceRateLimiter` cooldowns before RPC dispatch; preserved sort order on speed-only deltas; aligned CLI/MCP/app SemVer metadata and Homebrew Cask helper `binary` stanzas; and updated bilingual setup, Raycast, and Keychain ACL documentation.
+- **CI & Toolchain Compatibility (#190, #196, #197, #201, #206):** Enforced live qBittorrent CI tests, stabilized parallel Swift Testing suites, detected missing Swift Testing on Command Line Tools, and omitted manual `extractionState` in `Localizable.xcstrings` for Swift 6.4 `swiftbuild`.
 
 ## [2.0.0] - 2026-12-14
 
@@ -81,6 +99,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Initial public release of **PurePT** for macOS 14+ (`transmission-daemon` JSON-RPC frontend, PT Safe Mode, H&R Guardrails, Seeding Statistics, and Menu Bar monitor).
 
+[Unreleased]: https://github.com/meqiangxu/PurePT/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/meqiangxu/PurePT/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/meqiangxu/PurePT/compare/v1.4.0...v2.0.0
 [1.4.0]: https://github.com/meqiangxu/PurePT/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/meqiangxu/PurePT/compare/v1.2.1...v1.3.0

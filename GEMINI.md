@@ -47,7 +47,8 @@
   (`editTrackerFields`), refresh per-torrent `share_limit_action` before
   updating share limits (aborting pending writes on concurrent observation
   conflicts), and use `TorrentBackend.getTransferSpeeds(timeout:)` so
-  CLI/Raycast status reports perform only one `getTorrents()` listing.
+  CLI/Raycast status reports perform only one `getTorrents()` listing. Compute
+  qBittorrent session counts incrementally on idle and sparse polls.
 - **Safe Profile Persistence (`PurePTStore`):** Preserve existing Keychain
   secrets on metadata-only `upsertProfile` calls (`ProfileCredentialUpdate.keep`
   default) and use strict decoding (`loadPersistedProfilesStrict()`) before
@@ -67,11 +68,12 @@
   - Route shared Turtle Mode cap validation, PT Safe Mode verify-and-enforce,
     and H&R-aware pause partitioning through `DaemonSafetyOperations`.
   - Keep all MCP/CLI JSON outputs recursively redacted via
-    `PurePTAutomationService.encodeRedactedJSON`, enforce
-    `allowExternalPauseOfProtected` H&R guardrails, and reserve only dispatched
-    torrent IDs in `ReannounceRateLimiter` *before* RPC dispatch using
-    cross-process file locking + `UserDefaults` coordination (with conditional
-    commit/release and timeout expiry).
+    `PurePTAutomationService.encodeRedactedJSON`, build MCP
+    `purept_list_torrents` summaries only for rows within the requested `limit`,
+    enforce `allowExternalPauseOfProtected` H&R guardrails, and reserve only
+    dispatched torrent IDs in `ReannounceRateLimiter` *before* RPC dispatch
+    using cross-process file locking + `UserDefaults` coordination (with
+    conditional commit/release and timeout expiry).
   - Throttle `WidgetSnapshotStore` disk writes (≥5s) and `WidgetCenter` reloads
     (≥60s on speed-only ticks, immediate on structural changes), build snapshots
     off `@MainActor` using precomputed H&R evaluations, coalesce pending writes
@@ -121,8 +123,11 @@
   - Preserve filtered/sorted torrent order on speed-only deltas when sort and
     filter keys (`TorrentSortComparator.sortKeyMatches`) are unchanged
     (rebuilding the cache when Transmission entries share an ID).
-  - Keep disk I/O, transfer history persistence/export, torrent piece hashing,
-    and RSS rule evaluation off `@MainActor`.
+  - Keep disk I/O, transfer history persistence/export (retrying failed writes
+    on the next flush), torrent piece hashing, RSS archive loading/encoding and
+    rule evaluation, and removal reclaim estimates off `@MainActor`. Skip
+    home-directory lookups in `LocalFilePathResolver` when normalizing daemon
+    paths without tilde expansion.
 - **Settings Tabs & Localization Reloads:** Use `SettingsView.settingsTabItem`
   rather than placing `.id(languageMode)` directly on raw `TabView` tabs
   (prevents duplicate macOS Settings tab labels/icons).
@@ -166,5 +171,8 @@ Before committing or pushing, run:
    --require-widget-provisioning`)
 4. When changing packaging, release, or Homebrew scripts/`Casks/purept.rb`:
    `./Scripts/test_packaging.sh` and `./Scripts/test_homebrew_tap.sh`
-5. When changing `Extensions/Raycast`: `npm --prefix Extensions/Raycast test`
-   (and `Extensions/Browser/scripts/test_extension.sh` for Browser extension changes)
+5. When changing `Extensions/Raycast`:
+   `./Extensions/Raycast/scripts/test_raycast_extension.sh --require-typecheck`
+   (matches Ubuntu CI; `npm --prefix Extensions/Raycast test` for unit-only
+   checks; `Extensions/Browser/scripts/test_extension.sh` for Browser extension
+   changes)

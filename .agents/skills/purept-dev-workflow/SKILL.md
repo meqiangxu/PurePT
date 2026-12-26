@@ -14,11 +14,11 @@ description: >-
 Run these in order to match `.github/workflows/ci.yml`:
 
 ```bash
-./Scripts/lint.sh                           # or --fix to auto-format Swift
+./Scripts/lint.sh                           # or --fix to auto-format Swift (CI also checks TMPDIR for leaked temp files)
 ./Scripts/test_homebrew_tap.sh              # validates Casks/purept.rb & tap sync
-./Scripts/test_packaging.sh                 # validates bundle/smoke/notarize/package
+PUREPT_SKIP_FULL_LINT_IN_PKG_TEST=1 ./Scripts/test_packaging.sh  # validates bundle/smoke/notarize/package (skips duplicate full lint)
 ./Extensions/Browser/scripts/test_extension.sh  # validates browser companion extension
-npm --prefix Extensions/Raycast test            # validates Raycast extension (when Node/npm installed)
+./Extensions/Raycast/scripts/test_raycast_extension.sh --require-typecheck  # runs in a separate ubuntu-latest CI job
 ./Scripts/run_tests.sh --require-integration --require-qbittorrent-integration  # builds & tests all targets + live daemons
 ./Scripts/bundle_app.sh                       # bundles PurePT.app + Contents/Helpers/{purept,purept-mcp}; add --require-appintents on Xcode/CI
 ./Scripts/smoke_test_app.sh --forbid-widget-extension PurePT.app  # add --require-appintents on Xcode/CI
@@ -91,11 +91,11 @@ npm --prefix Extensions/Raycast test            # validates Raycast extension (w
 
 - **Two-Target / Multi-Target CLT Build:** When falling back to direct `swiftc`,
   `bundle_app.sh` builds `Sources/PurePTCore` into a static library
-  (`libPurePTCore.a`) + `PurePTCore.swiftmodule` first, then links it into
-  `PurePT`, `Contents/Helpers/purept` (`Sources/PurePTCLI`),
-  `Contents/Helpers/purept-mcp` (`Sources/PurePTMCP`), and typechecks
-  `Sources/PurePTWidget` (and passes `-I` during AppIntents const-value
-  extraction).
+  (`libPurePTCore.a`) + `PurePTCore.swiftmodule` first, then reuses that module
+  to link `PurePT`, `Contents/Helpers/purept` (`Sources/PurePTCLI`),
+  `Contents/Helpers/purept-mcp` (`Sources/PurePTMCP`), and parallelize
+  `Sources/PurePTWidget` builds/typechecks (and passes `-I` during AppIntents
+  const-value extraction).
 - **ATS (`Info.plist`):** Keep `NSAllowsArbitraryLoads = true` and **do not**
   add `NSAllowsLocalNetworking` (their combination blocks remote HTTP RPC
   servers on macOS; asserted by `smoke_test_app.sh`).

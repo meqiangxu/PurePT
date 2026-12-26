@@ -18,6 +18,10 @@ readonly V200_SHA_A="6be5b7a2facd8897bcb098c42b441e52"
 readonly V200_SHA_B="bd0967db31af29229909cba35789635d"
 readonly V200_SHA="${V200_SHA_A}${V200_SHA_B}"
 
+readonly V210_SHA_A="9a1fd323e03257d4e99b7925267a76a3"
+readonly V210_SHA_B="618afa3af15dc20afad4c42fe06fc31d"
+readonly V210_SHA="${V210_SHA_A}${V210_SHA_B}"
+
 readonly TEST_SHA1_A="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 readonly TEST_SHA1_B="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 readonly TEST_SHA1="${TEST_SHA1_A}${TEST_SHA1_B}"
@@ -108,10 +112,11 @@ test_canonical_cask() {
     "arm64 arch dependency"
   assert_contains "${CANONICAL_CASK}" 'depends_on formula: "transmission-cli"' \
     "transmission-cli dependency"
-  assert_not_contains "${CANONICAL_CASK}" "${PUREPT_BIN_STANZA}" \
-    "v2.0.0 cask omits purept binary stanza"
-  assert_not_contains "${CANONICAL_CASK}" "${MCP_BIN_STANZA}" \
-    "v2.0.0 cask omits purept-mcp binary stanza"
+  assert_contains "${CANONICAL_CASK}" 'version "2.1.0"' "v2.1.0 version"
+  assert_contains "${CANONICAL_CASK}" "${PUREPT_BIN_STANZA}" \
+    "v2.1.0 cask includes purept binary stanza"
+  assert_contains "${CANONICAL_CASK}" "${MCP_BIN_STANZA}" \
+    "v2.1.0 cask includes purept-mcp binary stanza"
   assert_contains "${CANONICAL_CASK}" "livecheck do" "livecheck block"
   assert_contains "${CANONICAL_CASK}" "zap trash:" "zap stanza"
   assert_contains "${CANONICAL_CASK}" \
@@ -119,31 +124,50 @@ test_canonical_cask() {
     "Group Containers zap path"
   assert_contains "${CANONICAL_CASK}" \
     '"~/Library/HTTPStorages/com.purept.app",' "HTTPStorages zap path"
-  assert_contains "${CANONICAL_CASK}" "${V200_SHA}" "v2.0.0 sha256"
+  assert_contains "${CANONICAL_CASK}" "${V210_SHA}" "v2.1.0 sha256"
 }
 
 test_render_cask() {
   echo "==> Testing render_homebrew_cask.sh..."
   local sums_file="${TEST_TMP_DIR}/SHA256SUMS.txt"
-  local rendered="${TEST_TMP_DIR}/rendered-v2.0.0.rb"
+  local rendered="${TEST_TMP_DIR}/rendered-v2.1.0.rb"
 
   cat <<EOF >"${sums_file}"
+${V210_SHA}  PurePT-2.1.0.dmg
+${TEST_SHA1}  PurePT-2.1.0-macOS.zip
+EOF
+
+  "${RENDER_SCRIPT}" \
+    --version "2.1.0" \
+    --checksums "${sums_file}" \
+    --output "${rendered}"
+
+  if ! diff -u "${CANONICAL_CASK}" "${rendered}"; then
+    err "FAIL: rendered v2.1.0 Cask diverges from Casks/purept.rb"
+    return 1
+  fi
+  assert_contains "${rendered}" "${PUREPT_BIN_STANZA}" \
+    "rendered v2.1.0 includes purept binary stanza"
+  assert_contains "${rendered}" "${MCP_BIN_STANZA}" \
+    "rendered v2.1.0 includes purept-mcp binary stanza"
+
+  local legacy_sums_file="${TEST_TMP_DIR}/SHA256SUMS-v2.0.0.txt"
+  local rendered_v200="${TEST_TMP_DIR}/rendered-v2.0.0.rb"
+  cat <<EOF >"${legacy_sums_file}"
 ${V200_SHA}  PurePT-2.0.0.dmg
 ${TEST_SHA1}  PurePT-2.0.0-macOS.zip
 EOF
 
   "${RENDER_SCRIPT}" \
     --version "2.0.0" \
-    --checksums "${sums_file}" \
-    --output "${rendered}"
+    --checksums "${legacy_sums_file}" \
+    --output "${rendered_v200}"
 
-  if ! diff -u "${CANONICAL_CASK}" "${rendered}"; then
-    err "FAIL: rendered v2.0.0 Cask diverges from Casks/purept.rb"
-    return 1
-  fi
-  assert_not_contains "${rendered}" "${PUREPT_BIN_STANZA}" \
+  ruby -c "${rendered_v200}" >/dev/null
+  assert_contains "${rendered_v200}" "${V200_SHA}" "legacy v2.0.0 sha256"
+  assert_not_contains "${rendered_v200}" "${PUREPT_BIN_STANZA}" \
     "rendered v2.0.0 omits purept binary stanza"
-  assert_not_contains "${rendered}" "${MCP_BIN_STANZA}" \
+  assert_not_contains "${rendered_v200}" "${MCP_BIN_STANZA}" \
     "rendered v2.0.0 omits purept-mcp binary stanza"
 
   local upper_sha

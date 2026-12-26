@@ -2,4 +2,4 @@ blank_issues_enabled: true
 contact_links:
   - name: Quick Start & Troubleshooting
     url: https://github.com/meqiangxu/PurePT#readme
-    about: Setup instructions for transmission-daemon and building PurePT.app
+    about: Setup instructions for Transmission, qBittorrent, MCP/CLI, and building PurePT.app

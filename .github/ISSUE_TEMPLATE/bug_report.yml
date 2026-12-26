@@ -16,11 +16,32 @@ body:
     validations:
       required: true
   - type: input
-    id: transmission-version
+    id: purept-version
     attributes:
-      label: transmission-daemon Version & Setup
-      description: Local Homebrew daemon or remote NAS/Linux server
-      placeholder: transmission-daemon 4.0.6 (Local 127.0.0.1:9091)
+      label: PurePT Version
+      description: Version and install method (e.g. Homebrew Cask, DMG, or built from source)
+      placeholder: v2.1.0 (Homebrew / DMG / Source)
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - macOS App
+        - CLI (purept)
+        - MCP Server (purept-mcp)
+        - Raycast Extension
+        - Browser Companion Extension
+        - WidgetKit Extension
+    validations:
+      required: false
+  - type: input
+    id: backend-setup
+    attributes:
+      label: Backend Engine, Version & Setup
+      description: Transmission (`transmission-daemon`) or qBittorrent / `qbittorrent-nox` (local or remote NAS/Docker/seedbox)
+      placeholder: qBittorrent 5.2.2 (Remote HTTPS) or transmission-daemon 4.0.6 (Local 127.0.0.1:9091)
     validations:
       required: true
   - type: dropdown

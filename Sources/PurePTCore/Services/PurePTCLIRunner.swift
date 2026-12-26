@@ -396,11 +396,11 @@ public struct PurePTCLIRunner: Sendable {
       status [--server <name|id>] [--json]
       errors [--server <name|id>] [--json]
       turtle [status|on|off|toggle] [--server <name|id>] [--json]
-      add <file.torrent|magnet:?...> [--server <name|id>] [--dir <path>] [--paused]
-          [--label <tag>] [--json]
+      add <file.torrent|magnet:?...|http(s)://...> [--server <name|id>]
+          [--dir <path>] [--paused] [--label <tag> | --labels <tags>] [--json]
       reannounce [<id>...] [--errors] [--server <name|id>] [--json]
-      version | --version
-      help | --help
+      version | --version | -v
+      help | --help | -h
     """
 
   private let service: PurePTAutomationService
