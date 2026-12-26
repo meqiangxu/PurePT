@@ -1207,6 +1207,10 @@ final class AppState {
   @ObservationIgnored internal private(set) var filteredTorrentsRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal private(set) var reclaimReportRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal private(set) var seedingAnalyticsRecomputeCountForTesting: Int = 0
+  internal var deltaTicksSinceFullSyncForTesting: Int { deltaTicksSinceFullSync }
+  internal var pollTickCountForTesting: Int { pollTickCount }
+  internal var pendingForceFullSyncForTesting: Bool { pendingForceFullSync }
+  internal var pendingForceSessionFetchForTesting: Bool { pendingForceSessionFetch }
   internal var searchIndexEntryCountForTesting: Int {
     torrentSearchIndex.count
   }
@@ -3246,6 +3250,35 @@ final class AppState {
     let config: SessionConfig?
   }
 
+  private struct AcceptedFullRefresh {
+    let torrents: [Torrent]
+    let stats: SessionStats
+    let config: SessionConfig?
+    let finalSessionState: BackendSessionSyncState
+  }
+
+  private enum AcceptedRefresh {
+    case full(AcceptedFullRefresh)
+    case delta(
+      mergeResult: TorrentDeltaMergeResult,
+      stats: SessionStats,
+      config: SessionConfig?,
+      finalSessionState: BackendSessionSyncState
+    )
+  }
+
+  /// Synchronously commits an accepted full refresh after final staleness checks.
+  private func applyFullRefresh(_ accepted: AcceptedFullRefresh) -> Bool {
+    let resolvedFullTorrents = applyingOptimisticOverlays(to: accepted.torrents)
+    hasCompletedFullTorrentSync = true
+    deltaTicksSinceFullSync = 0
+    let torrentsChanged = (resolvedFullTorrents != torrents)
+    if torrentsChanged {
+      torrents = resolvedFullTorrents
+    }
+    return torrentsChanged
+  }
+
   private func fetchSyncBundle(
     from client: any TorrentBackend,
     mode: SyncFetchMode,
@@ -3391,13 +3424,7 @@ final class AppState {
       let shouldFetchSession =
         mustForceSessionFetch || sessionConfig == nil || (pollTickCount % 8 == 0)
         || shouldVerifyWidgetSession(at: nowProvider())
-      let newStats: SessionStats
-      let fetchedConfig: SessionConfig?
-      let usedDelta: Bool
-      let finalSessionState: BackendSessionSyncState
-      let torrentsChanged: Bool
-      let deltaChangedTorrents: [Torrent]
-      let deltaRemovedIDs: [TorrentID]
+      let acceptedRefresh: AcceptedRefresh
 
       if shouldUseDelta {
         let initialBundle = try await fetchSyncBundle(
@@ -3438,39 +3465,21 @@ final class AppState {
             return false
           }
           let postResyncSessionState = await client.sessionSyncState
-          guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
-            return false
-          }
-
-          let resolvedFullTorrents = applyingOptimisticOverlays(to: fullTorrents)
-          usedDelta = false
-          newStats = latestStats
-          fetchedConfig = latestConfig
-          finalSessionState = postResyncSessionState
-          hasCompletedFullTorrentSync = true
-          deltaTicksSinceFullSync = 0
-          torrentsChanged = (resolvedFullTorrents != torrents)
-          deltaChangedTorrents = []
-          deltaRemovedIDs = []
-          if torrentsChanged {
-            torrents = resolvedFullTorrents
-          }
-        } else {
-          usedDelta = true
-          newStats = stats
-          fetchedConfig = initialConfig
-          finalSessionState = sessionStateAfter
-          deltaTicksSinceFullSync += 1
-          torrentsChanged = mergeResult.didChange
-          deltaChangedTorrents = mergeResult.changedTorrents
-          deltaRemovedIDs = mergeResult.actuallyRemovedIDs
-          if torrentsChanged {
-            applyDeltaTorrents(
-              mergeResult.torrents,
-              changedTorrents: deltaChangedTorrents,
-              removedIDs: deltaRemovedIDs
+          acceptedRefresh = .full(
+            AcceptedFullRefresh(
+              torrents: fullTorrents,
+              stats: latestStats,
+              config: latestConfig,
+              finalSessionState: postResyncSessionState
             )
-          }
+          )
+        } else {
+          acceptedRefresh = .delta(
+            mergeResult: mergeResult,
+            stats: stats,
+            config: initialConfig,
+            finalSessionState: sessionStateAfter
+          )
         }
       } else {
         let initialBundle = try await fetchSyncBundle(
@@ -3497,36 +3506,62 @@ final class AppState {
             return false
           }
           let postResyncSessionState = await client.sessionSyncState
-          guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
-            return false
-          }
-          let resolvedFullTorrents = applyingOptimisticOverlays(to: reloadedTorrents)
-          usedDelta = false
-          newStats = reloadedStats
-          fetchedConfig = reloadedConfig
-          finalSessionState = postResyncSessionState
-          hasCompletedFullTorrentSync = true
-          deltaTicksSinceFullSync = 0
-          torrentsChanged = (resolvedFullTorrents != torrents)
-          deltaChangedTorrents = []
-          deltaRemovedIDs = []
-          if torrentsChanged {
-            torrents = resolvedFullTorrents
-          }
+          acceptedRefresh = .full(
+            AcceptedFullRefresh(
+              torrents: reloadedTorrents,
+              stats: reloadedStats,
+              config: reloadedConfig,
+              finalSessionState: postResyncSessionState
+            )
+          )
         } else {
-          let resolvedFullTorrents = applyingOptimisticOverlays(to: fullTorrents)
-          usedDelta = false
-          newStats = stats
-          fetchedConfig = initialConfig
-          finalSessionState = sessionStateAfter
-          hasCompletedFullTorrentSync = true
-          deltaTicksSinceFullSync = 0
-          torrentsChanged = (resolvedFullTorrents != torrents)
-          deltaChangedTorrents = []
-          deltaRemovedIDs = []
-          if torrentsChanged {
-            torrents = resolvedFullTorrents
-          }
+          acceptedRefresh = .full(
+            AcceptedFullRefresh(
+              torrents: fullTorrents,
+              stats: stats,
+              config: initialConfig,
+              finalSessionState: sessionStateAfter
+            )
+          )
+        }
+      }
+
+      guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+        return false
+      }
+
+      let newStats: SessionStats
+      let fetchedConfig: SessionConfig?
+      let usedDelta: Bool
+      let finalSessionState: BackendSessionSyncState
+      let torrentsChanged: Bool
+      let deltaChangedTorrents: [Torrent]
+      let deltaRemovedIDs: [TorrentID]
+
+      switch acceptedRefresh {
+      case .full(let accepted):
+        usedDelta = false
+        newStats = accepted.stats
+        fetchedConfig = accepted.config
+        finalSessionState = accepted.finalSessionState
+        deltaChangedTorrents = []
+        deltaRemovedIDs = []
+        torrentsChanged = applyFullRefresh(accepted)
+      case .delta(let mergeResult, let stats, let initialConfig, let sessionStateAfter):
+        usedDelta = true
+        newStats = stats
+        fetchedConfig = initialConfig
+        finalSessionState = sessionStateAfter
+        deltaTicksSinceFullSync += 1
+        torrentsChanged = mergeResult.didChange
+        deltaChangedTorrents = mergeResult.changedTorrents
+        deltaRemovedIDs = mergeResult.actuallyRemovedIDs
+        if torrentsChanged {
+          applyDeltaTorrents(
+            mergeResult.torrents,
+            changedTorrents: deltaChangedTorrents,
+            removedIDs: deltaRemovedIDs
+          )
         }
       }
 
