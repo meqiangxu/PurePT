@@ -743,3 +743,566 @@ private final class StepCounter: @unchecked Sendable {
     }
   }
 }
+
+private final class SessionRotationTestTransport: RPCTransport, @unchecked Sendable {
+  private let handler: @Sendable (URLRequest, String?) async throws -> (Data, URLResponse)
+
+  init(handler: @escaping @Sendable (URLRequest, String?) async throws -> (Data, URLResponse)) {
+    self.handler = handler
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    let sentSID = request.value(forHTTPHeaderField: "X-Transmission-Session-Id")
+    return try await handler(request, sentSID)
+  }
+}
+
+private final class RecordedRequestsBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: [(method: String, arguments: [String: Any])] = []
+
+  func record(_ request: URLRequest) {
+    guard
+      let body = request.httpBody,
+      let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+      let method = json["method"] as? String
+    else {
+      return
+    }
+    let arguments = json["arguments"] as? [String: Any] ?? [:]
+    lock.withLock {
+      storage.append((method: method, arguments: arguments))
+    }
+  }
+
+  var lastRemoveIDs: [Any]? {
+    lock.withLock {
+      storage.last(where: { $0.method == "torrent-remove" })?.arguments["ids"] as? [Any]
+    }
+  }
+
+  var lastStopIDs: [Any]? {
+    lock.withLock {
+      storage.last(where: { $0.method == "torrent-stop" })?.arguments["ids"] as? [Any]
+    }
+  }
+}
+
+extension TransmissionRPCClientTorrentIDTests {
+  private func makeTorrentJSON(id: Int, hash: String, name: String) -> String {
+    """
+    {
+      "id": \(id),
+      "hashString": "\(hash)",
+      "name": "\(name)",
+      "status": 6,
+      "percentDone": 1.0,
+      "totalSize": 1024,
+      "leftUntilDone": 0,
+      "rateDownload": 0,
+      "rateUpload": 0,
+      "uploadRatio": 1.0,
+      "uploadedEver": 1024,
+      "downloadedEver": 1024,
+      "eta": -1,
+      "error": 0,
+      "errorString": "",
+      "downloadDir": "/data",
+      "addedDate": 1700000000
+    }
+    """
+  }
+
+  private func makeDeltaPayload(torrents: [String], removed: [Int]? = nil) -> Data {
+    let removedField: String
+    if let removed {
+      let joined = removed.map(String.init).joined(separator: ",")
+      removedField = ", \"removed\": [\(joined)]"
+    } else {
+      removedField = ""
+    }
+    return Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "torrents": [\(torrents.joined(separator: ","))]\(removedField)
+        }
+      }
+      """.utf8
+    )
+  }
+
+  @Test("Late S1 200 OK after S1->S2 rotation + S2 sync cannot poison ID maps or mutations")
+  func testPreRotation200DoesNotPoisonPostRotationIDMaps() async throws {
+    let hashA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let hashB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let hashC = "cccccccccccccccccccccccccccccccccccccccc"
+    let idA = TorrentID(hashA)
+    let idB = TorrentID(hashB)
+    let idC = TorrentID(hashC)
+
+    let activeSession = LockedBox("S1")
+    let staleGate = AsyncGate()
+    let shouldHoldNextS1 = LockedBox(false)
+    let staleResponse = LockedBox(Data())
+    let recorded = RecordedRequestsBox()
+
+    let s2SyncPayload = makeDeltaPayload(torrents: [
+      makeTorrentJSON(id: 5, hash: hashB, name: "B-S2"),
+      makeTorrentJSON(id: 12, hash: hashA, name: "A-S2"),
+    ])
+    let s1InitialPayload = makeDeltaPayload(torrents: [
+      makeTorrentJSON(id: 5, hash: hashA, name: "A-S1"),
+      makeTorrentJSON(id: 8, hash: hashB, name: "B-S1"),
+    ])
+
+    let transport = SessionRotationTestTransport { request, sentSID in
+      recorded.record(request)
+      let currentSID = activeSession.value
+      if sentSID == "S1" && shouldHoldNextS1.value {
+        shouldHoldNextS1.set(false)
+        await staleGate.enterAndWait()
+        return (staleResponse.value, makeHTTPResponse())
+      }
+      if sentSID != currentSID {
+        return (
+          Data(),
+          makeHTTPResponse(statusCode: 409, headers: ["X-Transmission-Session-Id": currentSID])
+        )
+      }
+      if let body = request.httpBody,
+        let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        let method = json["method"] as? String,
+        method != "torrent-get"
+      {
+        return (Data(#"{"result":"success","arguments":{}}"#.utf8), makeHTTPResponse())
+      }
+      if currentSID == "S1" {
+        return (s1InitialPayload, makeHTTPResponse())
+      }
+      return (s2SyncPayload, makeHTTPResponse())
+    }
+
+    let client = TransmissionRPCClient(
+      profile: ServerProfile(name: "Test", host: "127.0.0.1", port: 9091),
+      transport: transport
+    )
+
+    // Bootstrap S1: hashA -> 5, hashB -> 8.
+    _ = try await client.getTorrentDelta(target: .all)
+    #expect(await client.cachedTransmissionID(for: idA) == 5)
+    #expect(await client.cachedTransmissionID(for: idB) == 8)
+
+    func runStaleS1Cycle<T: Sendable>(
+      nextSession: String,
+      payload: Data,
+      operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+      await staleGate.reset()
+      staleResponse.set(payload)
+      shouldHoldNextS1.set(true)
+      let task = Task { try await operation() }
+      await staleGate.waitUntilEntered()
+      activeSession.set(nextSession)
+      // Trigger 409 rotation and full sync under the new session.
+      _ = try await client.getTorrentDelta(target: .all)
+      #expect(await client.cachedTorrentID(for: 5) == idB)
+      #expect(await client.cachedTransmissionID(for: idA) == 12)
+      #expect(await client.cachedTransmissionID(for: idB) == 5)
+      await staleGate.open()
+      let result = try await task.value
+      // Post-rotation ID map must remain completely intact.
+      #expect(await client.cachedTorrentID(for: 5) == idB)
+      #expect(await client.cachedTorrentID(for: 12) == idA)
+      #expect(await client.cachedTransmissionID(for: idA) == 12)
+      #expect(await client.cachedTransmissionID(for: idB) == 5)
+      #expect(await client.cachedTransmissionID(for: idC) == nil)
+      return result
+    }
+
+    // 1. Stale getTorrentDelta(.ids) returning hashA -> 5 must not poison S2 or redirect remove.
+    let staleIDsDelta = try await runStaleS1Cycle(
+      nextSession: "S2",
+      payload: makeDeltaPayload(torrents: [makeTorrentJSON(id: 5, hash: hashA, name: "A-S1")])
+    ) {
+      try await client.getTorrentDelta(target: .ids([idA]))
+    }
+    #expect(staleIDsDelta.hasUnresolvedIdentityChanges)
+    #expect(staleIDsDelta.torrents.isEmpty)
+    try await client.removeTorrents(ids: [idA], deleteLocalData: true)
+    #expect(recorded.lastRemoveIDs as? [Int] == [12])
+
+    // Helper resets back to S1 before next S1->S2 scenario.
+    func resetToS1() async throws {
+      activeSession.set("S1")
+      _ = try await client.getTorrentDelta(target: .all)
+      #expect(await client.cachedTransmissionID(for: idA) == 5)
+      #expect(await client.cachedTransmissionID(for: idB) == 8)
+    }
+
+    // 2. Stale getTorrentDelta(.all) must not clear or overwrite S2 map.
+    try await resetToS1()
+    let staleAllDelta = try await runStaleS1Cycle(
+      nextSession: "S2",
+      payload: makeDeltaPayload(torrents: [makeTorrentJSON(id: 5, hash: hashA, name: "A-S1")])
+    ) {
+      try await client.getTorrentDelta(target: .all)
+    }
+    #expect(staleAllDelta.hasUnresolvedIdentityChanges)
+    #expect(staleAllDelta.torrents.isEmpty)
+
+    // 3. Stale getTorrentDelta(.recentlyActive) must not remove hashB or overwrite id 5.
+    try await resetToS1()
+    let staleRecentDelta = try await runStaleS1Cycle(
+      nextSession: "S2",
+      payload: makeDeltaPayload(
+        torrents: [makeTorrentJSON(id: 5, hash: hashA, name: "A-S1")],
+        removed: [5]
+      )
+    ) {
+      try await client.getTorrentDelta(target: .recentlyActive)
+    }
+    #expect(staleRecentDelta.hasUnresolvedIdentityChanges)
+    #expect(staleRecentDelta.torrents.isEmpty)
+    #expect(staleRecentDelta.removedIDs.isEmpty)
+
+    // 4a. Stale getTorrentFileLists (with hashString) must discard and leave S2 intact.
+    try await resetToS1()
+    let staleFilesWithHash = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "torrents": [{
+            "id": 5,
+            "hashString": "\(hashA)",
+            "files": [{"name": "stale.mkv", "length": 100, "bytesCompleted": 100}]
+          }]
+        }
+      }
+      """.utf8
+    )
+    let filesResult = try await runStaleS1Cycle(
+      nextSession: "S2",
+      payload: staleFilesWithHash
+    ) {
+      try await client.getTorrentFileLists(ids: [idA])
+    }
+    #expect(filesResult.isEmpty)
+
+    // 4b. Stale getTorrentFileLists (without hashString) must discard without reading S2 map.
+    try await resetToS1()
+    let staleFilesNoHash = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "torrents": [{
+            "id": 5,
+            "files": [{"name": "stale-no-hash.mkv", "length": 100, "bytesCompleted": 100}]
+          }]
+        }
+      }
+      """.utf8
+    )
+    let noHashFilesResult = try await runStaleS1Cycle(
+      nextSession: "S2",
+      payload: staleFilesNoHash
+    ) {
+      try await client.getTorrentFileLists(ids: [idA])
+    }
+    #expect(noHashFilesResult.isEmpty)
+
+    // 5a. Stale addTorrent(metainfoBase64:) must not poison S2 map or redirect stop.
+    try await resetToS1()
+    let staleAddPayload = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "torrent-added": {
+            "id": 5,
+            "name": "C-S1",
+            "hashString": "\(hashC)"
+          }
+        }
+      }
+      """.utf8
+    )
+    let addedMetainfo = try await runStaleS1Cycle(
+      nextSession: "S2",
+      payload: staleAddPayload
+    ) {
+      try await client.addTorrent(metainfoBase64: "ZHVtbXk=")
+    }
+    #expect(addedMetainfo.id == idC)
+    try await client.stopTorrents(ids: [addedMetainfo.id])
+    #expect(recorded.lastStopIDs as? [String] == [hashC])
+
+    // 5b. Stale addTorrent(filenameOrMagnet:) must not poison S2 map or redirect stop.
+    try await resetToS1()
+    let addedMagnet = try await runStaleS1Cycle(
+      nextSession: "S2",
+      payload: staleAddPayload
+    ) {
+      try await client.addTorrent(filenameOrMagnet: "magnet:?xt=urn:btih:\(hashC)")
+    }
+    #expect(addedMagnet.id == idC)
+    try await client.stopTorrents(ids: [addedMagnet.id])
+    #expect(recorded.lastStopIDs as? [String] == [hashC])
+
+    // 5c. Stale addTorrent lacking canonical hashString throws instead of returning fallback ID.
+    let staleBadHashAdd = Data(
+      """
+      {
+        "result": "success",
+        "arguments": {
+          "torrent-added": {
+            "id": 5,
+            "name": "BadHash-S1",
+            "hashString": "not-a-valid-hash"
+          }
+        }
+      }
+      """.utf8
+    )
+    try await resetToS1()
+    do {
+      _ = try await runStaleS1Cycle(
+        nextSession: "S2",
+        payload: staleBadHashAdd
+      ) {
+        try await client.addTorrent(metainfoBase64: "ZHVtbXk=")
+      }
+      Issue.record("Expected decodingError for stale metainfo addTorrent with invalid hashString")
+    } catch TransmissionRPCError.decodingError {
+      // Expected.
+    }
+
+    try await resetToS1()
+    do {
+      _ = try await runStaleS1Cycle(
+        nextSession: "S2",
+        payload: staleBadHashAdd
+      ) {
+        try await client.addTorrent(filenameOrMagnet: "magnet:?xt=urn:btih:\(hashC)")
+      }
+      Issue.record("Expected decodingError for stale magnet addTorrent with invalid hashString")
+    } catch TransmissionRPCError.decodingError {
+      // Expected.
+    }
+
+    // 6. getTorrents() retries on stale S1 response and returns fresh S2 torrents.
+    try await resetToS1()
+    let retriedTorrents = try await runStaleS1Cycle(
+      nextSession: "S2",
+      payload: makeDeltaPayload(torrents: [makeTorrentJSON(id: 5, hash: hashA, name: "A-S1")])
+    ) {
+      try await client.getTorrents()
+    }
+    #expect(retriedTorrents.count == 2)
+    #expect(retriedTorrents.first(where: { $0.id == idA })?.transmissionID == 12)
+    #expect(retriedTorrents.first(where: { $0.id == idB })?.transmissionID == 5)
+
+    // 7. getTorrents(ids: [.fallback]) does not retry numeric fallback IDs across rotation.
+    try await resetToS1()
+    do {
+      _ = try await runStaleS1Cycle(
+        nextSession: "S2",
+        payload: makeDeltaPayload(torrents: [makeTorrentJSON(id: 5, hash: hashA, name: "A-S1")])
+      ) {
+        try await client.getTorrents(ids: [.fallback(transmissionID: 5)])
+      }
+      Issue.record("Expected networkError for fallback ID getTorrents across session rotation")
+    } catch TransmissionRPCError.networkError {
+      // Expected.
+    }
+  }
+
+  @Test("ABA session rotation (S1->S2->S1) and clearSessionID guard stale 200 OK responses")
+  func testABARotationAndClearSessionIDRejectStale200() async throws {
+    let hashA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let hashB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let idA = TorrentID(hashA)
+    let idB = TorrentID(hashB)
+
+    let activeSession = LockedBox("S1")
+    let staleGate = AsyncGate()
+    let holdNextS1 = LockedBox(false)
+    let s1StalePayload = makeDeltaPayload(torrents: [
+      makeTorrentJSON(id: 5, hash: hashA, name: "A-S1")
+    ])
+    let currentPayload = LockedBox(
+      makeDeltaPayload(torrents: [
+        makeTorrentJSON(id: 5, hash: hashA, name: "A-S1"),
+        makeTorrentJSON(id: 8, hash: hashB, name: "B-S1"),
+      ])
+    )
+
+    let transport = SessionRotationTestTransport { _, sentSID in
+      if sentSID == "S1" && holdNextS1.value {
+        holdNextS1.set(false)
+        await staleGate.enterAndWait()
+        return (s1StalePayload, makeHTTPResponse())
+      }
+      let currentSID = activeSession.value
+      if sentSID != currentSID {
+        return (
+          Data(),
+          makeHTTPResponse(statusCode: 409, headers: ["X-Transmission-Session-Id": currentSID])
+        )
+      }
+      return (currentPayload.value, makeHTTPResponse())
+    }
+
+    let client = TransmissionRPCClient(
+      profile: ServerProfile(name: "Test", host: "127.0.0.1", port: 9091),
+      transport: transport
+    )
+
+    // Bootstrap S1: hashA -> 5, hashB -> 8.
+    _ = try await client.getTorrentDelta(target: .all)
+
+    // ABA rotation: S1 -> S2 -> S1 (with reassigned IDs: hashB -> 5, hashA -> 12).
+    holdNextS1.set(true)
+    let abaTask = Task { try await client.getTorrentDelta(target: .ids([idA])) }
+    await staleGate.waitUntilEntered()
+
+    activeSession.set("S2")
+    _ = try await client.getTorrentDelta(target: .all)
+
+    activeSession.set("S1")
+    currentPayload.set(
+      makeDeltaPayload(torrents: [
+        makeTorrentJSON(id: 5, hash: hashB, name: "B-S1-new"),
+        makeTorrentJSON(id: 12, hash: hashA, name: "A-S1-new"),
+      ])
+    )
+    _ = try await client.getTorrentDelta(target: .all)
+    #expect(await client.currentSessionID == "S1")
+    #expect(await client.sessionIDRotationCount == 3)
+
+    await staleGate.open()
+    let abaResult = try await abaTask.value
+    #expect(abaResult.hasUnresolvedIdentityChanges)
+    #expect(abaResult.torrents.isEmpty)
+    #expect(await client.cachedTorrentID(for: 5) == idB)
+    #expect(await client.cachedTransmissionID(for: idA) == 12)
+
+    // clearSessionID while S1 request is in flight must prevent stale 200 from populating cache.
+    await staleGate.reset()
+    holdNextS1.set(true)
+    let clearTask = Task { try await client.getTorrentDelta(target: .ids([idA])) }
+    await staleGate.waitUntilEntered()
+    await client.clearSessionID()
+    await staleGate.open()
+    let clearResult = try await clearTask.value
+    #expect(clearResult.hasUnresolvedIdentityChanges)
+    #expect(clearResult.torrents.isEmpty)
+    #expect(await client.cachedTorrentID(for: 5) == nil)
+    #expect(await client.cachedTransmissionID(for: idA) == nil)
+  }
+
+  @Test("clearSessionID guards in-flight nil-SID 200 OK and preserves cold-start handshake barrier")
+  func testClearSessionIDDuringNilSIDAndHandshakeBarrier() async throws {
+    let hashA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let idA = TorrentID(hashA)
+    let stalePayload = makeDeltaPayload(torrents: [
+      makeTorrentJSON(id: 5, hash: hashA, name: "A-pre-clear")
+    ])
+
+    // Part A: sentSessionID == nil + clearSessionID() in flight (no 409) must be rejected.
+    let nilGate = AsyncGate()
+    let nilTransport = SessionRotationTestTransport { _, _ in
+      await nilGate.enterAndWait()
+      return (stalePayload, makeHTTPResponse())
+    }
+    let nilClient = TransmissionRPCClient(
+      profile: ServerProfile(name: "Test", host: "127.0.0.1", port: 9091),
+      transport: nilTransport
+    )
+    let nilTask = Task { try await nilClient.getTorrentDelta(target: .all) }
+    await nilGate.waitUntilEntered()
+    await nilClient.clearSessionID()
+    await nilGate.open()
+    let nilResult = try await nilTask.value
+    #expect(nilResult.hasUnresolvedIdentityChanges)
+    #expect(nilResult.torrents.isEmpty)
+    #expect(await nilClient.cachedTorrentID(for: 5) == nil)
+    #expect(await nilClient.cachedTransmissionID(for: idA) == nil)
+
+    // Part B: late S1 200 OK after clearSessionID() must not bypass cold-start coalescing.
+    let activeSession = LockedBox("S1")
+    let staleGate = AsyncGate()
+    let handshakeGate = AsyncGate()
+    let holdS1 = LockedBox(false)
+    let holdFirstNil = LockedBox(false)
+    let nilSIDAttempts = LockedBox(0)
+    let s2Payload = makeDeltaPayload(torrents: [
+      makeTorrentJSON(id: 12, hash: hashA, name: "A-S2")
+    ])
+
+    let barrierTransport = SessionRotationTestTransport { _, sentSID in
+      if sentSID == "S1" && holdS1.value {
+        holdS1.set(false)
+        await staleGate.enterAndWait()
+        return (stalePayload, makeHTTPResponse())
+      }
+      if sentSID == nil {
+        nilSIDAttempts.set(nilSIDAttempts.value + 1)
+        if holdFirstNil.value {
+          holdFirstNil.set(false)
+          await handshakeGate.enterAndWait()
+        }
+        return (
+          Data(),
+          makeHTTPResponse(
+            statusCode: 409,
+            headers: ["X-Transmission-Session-Id": activeSession.value]
+          )
+        )
+      }
+      if sentSID != activeSession.value {
+        return (
+          Data(),
+          makeHTTPResponse(
+            statusCode: 409,
+            headers: ["X-Transmission-Session-Id": activeSession.value]
+          )
+        )
+      }
+      return (s2Payload, makeHTTPResponse())
+    }
+
+    let barrierClient = TransmissionRPCClient(
+      profile: ServerProfile(name: "Test", host: "127.0.0.1", port: 9091),
+      transport: barrierTransport
+    )
+    // Establish S1, hold an S1 request, clear session ID, then release late S1 200 OK.
+    _ = try await barrierClient.getTorrentDelta(target: .all)
+    let initialNilCount = nilSIDAttempts.value
+    holdS1.set(true)
+    let lateS1Task = Task { try await barrierClient.getTorrentDelta(target: .ids([idA])) }
+    await staleGate.waitUntilEntered()
+    await barrierClient.clearSessionID()
+    activeSession.set("S2")
+    await staleGate.open()
+    let lateS1Result = try await lateS1Task.value
+    #expect(lateS1Result.hasUnresolvedIdentityChanges)
+    #expect(await barrierClient.currentSessionID == nil)
+
+    // Two concurrent requests after clearSessionID must coalesce on a single nil-SID 409.
+    holdFirstNil.set(true)
+    let firstTask = Task { try await barrierClient.getTorrentDelta(target: .all) }
+    await handshakeGate.waitUntilEntered()
+    let secondTask = Task { try await barrierClient.getTorrentDelta(target: .all) }
+    // Give secondTask a scheduling turn to wait on the cold-start handshake barrier.
+    await Task.yield()
+    await handshakeGate.open()
+    _ = try await firstTask.value
+    _ = try await secondTask.value
+    // Only the single leader nil-SID attempt should have been sent after clearSessionID.
+    #expect(nilSIDAttempts.value - initialNilCount == 1)
+  }
+}
