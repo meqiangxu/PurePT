@@ -163,13 +163,13 @@ struct RemovalReclaimEstimate: Equatable {
 extension AppState {
   private func runReclaimWork<Value: Sendable>(
     for key: RemovalReclaimGroupingKey,
-    operation: @escaping @Sendable () throws -> Value
+    operation: @escaping @Sendable () async throws -> Value
   ) async -> Value? {
     let request = key.safety.request
     guard !Task.isCancelled, hasAllRemovalTargets(for: request),
       key.safety == removalSafetyKey(for: request)
     else { return nil }
-    let work = Task.detached(priority: .userInitiated) { try operation() }
+    let work = Task.detached(priority: .userInitiated) { try await operation() }
     do {
       let result = try await withTaskCancellationHandler {
         try await work.value
@@ -193,23 +193,23 @@ extension AppState {
     grouper:
       @escaping @Sendable (
         RemovalReclaimGroupingKey, [Torrent], [TorrentID: [TorrentFile]]
-      ) throws -> RemovalReclaimGroups = RemovalReclaimGroups.init
+      ) async throws -> RemovalReclaimGroups = RemovalReclaimGroups.init
   ) async -> RemovalReclaimGroups? {
     guard key.fetchedPaths == filesByTorrentID.mapValues({ $0.map(\.name) }) else { return nil }
     return await runReclaimWork(for: key) { [torrents] in
-      try grouper(key, torrents, filesByTorrentID)
+      try await grouper(key, torrents, filesByTorrentID)
     }
   }
 
   func estimateReclaimableBytesOffMainActor(
     for key: RemovalReclaimEstimateKey,
-    estimator: @escaping @Sendable (RemovalReclaimEstimateKey) throws -> Int64 = {
+    estimator: @escaping @Sendable (RemovalReclaimEstimateKey) async throws -> Int64 = {
       try $0.estimate()
     }
   ) async -> RemovalReclaimEstimate? {
     let groups = key.groups
     guard key == removalReclaimEstimateKey(for: groups, liveKey: groups.key),
-      let bytes = await runReclaimWork(for: groups.key, operation: { try estimator(key) }),
+      let bytes = await runReclaimWork(for: groups.key, operation: { try await estimator(key) }),
       key == removalReclaimEstimateKey(for: groups, liveKey: groups.key)
     else { return nil }
     return RemovalReclaimEstimate(key: key, bytes: bytes)

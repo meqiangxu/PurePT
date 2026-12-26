@@ -26,65 +26,24 @@ private final class Issue213CallCounter: @unchecked Sendable {
   }
 }
 
-private final class Issue213Barrier: @unchecked Sendable {
-  private let releaseGate = DispatchSemaphore(value: 0)
-  private let lock = NSLock()
-  private var didEnter = false
-  private var enteredContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
-  private var released = false
+/// Suspend the worker until the test has changed state, even on a busy main actor.
+private struct Issue213Barrier: Sendable {
+  private let entered = AsyncStream<Void>.makeStream()
+  private let released = AsyncStream<Void>.makeStream()
 
-  /// Signals entry synchronously and blocks for up to `timeoutSeconds` without spawning a Task.
-  func signalEnteredAndWait(timeoutSeconds: Double = 5.0) -> Bool {
-    let waiters: [CheckedContinuation<Bool, Never>] = lock.withLock {
-      didEnter = true
-      let pending = Array(enteredContinuations.values)
-      enteredContinuations.removeAll()
-      return pending
-    }
-    for waiter in waiters {
-      waiter.resume(returning: true)
-    }
-    return releaseGate.wait(timeout: .now() + timeoutSeconds) == .success
+  func signalEnteredAndWait() async {
+    entered.continuation.yield()
+    entered.continuation.finish()
+    for await _ in released.stream {}
   }
 
-  /// Waits up to `timeoutSeconds` for the worker to enter, releasing the gate if cancelled.
-  func waitUntilEntered(timeoutSeconds: Double = 5.0) async -> Bool {
-    let id = UUID()
-    let timeoutTask = Task {
-      try? await Task.sleep(for: .seconds(timeoutSeconds))
-      let waiter = self.lock.withLock { self.enteredContinuations.removeValue(forKey: id) }
-      waiter?.resume(returning: false)
-    }
-    defer { timeoutTask.cancel() }
-    return await withTaskCancellationHandler {
-      await withCheckedContinuation { continuation in
-        let alreadyEntered = lock.withLock {
-          if didEnter {
-            return true
-          }
-          enteredContinuations[id] = continuation
-          return false
-        }
-        if alreadyEntered {
-          continuation.resume(returning: true)
-        }
-      }
-    } onCancel: {
-      let waiter = self.lock.withLock { self.enteredContinuations.removeValue(forKey: id) }
-      waiter?.resume(returning: false)
-      self.release()
-    }
+  func waitUntilEntered() async -> Bool {
+    for await _ in entered.stream { return true }
+    return false
   }
 
   func release() {
-    let shouldSignal = lock.withLock {
-      if released { return false }
-      released = true
-      return true
-    }
-    if shouldSignal {
-      releaseGate.signal()
-    }
+    released.continuation.finish()
   }
 }
 
@@ -146,7 +105,7 @@ extension AppState {
   }
 }
 
-@Suite("Issue #213 Removal Reclaim Estimate Tests")
+@Suite("Issue #213 Removal Reclaim Estimate Tests", .timeLimit(.minutes(1)))
 struct Issue213ReclaimEstimateTests {
   @Test("Estimate runs off main actor and repeated reads reuse cache without regrouping")
   @MainActor
@@ -248,7 +207,7 @@ struct Issue213ReclaimEstimateTests {
       await state.removalReclaimGroupsOffMainActor(for: key, filesByTorrentID: [:]) {
         snapshot, torrents, files in
         counter.record()
-        guard barrier.signalEnteredAndWait() else { throw CancellationError() }
+        await barrier.signalEnteredAndWait()
         return try RemovalReclaimGroups(
           key: snapshot, torrents: torrents, filesByTorrentID: files
         )
@@ -407,8 +366,7 @@ struct Issue213ReclaimEstimateTests {
       await state.estimateReclaimableBytesOffMainActor(
         for: key,
         estimator: { snapshot in
-          let released = barrier.signalEnteredAndWait()
-          guard released else { throw CancellationError() }
+          await barrier.signalEnteredAndWait()
           return try snapshot.estimate()
         }
       )
@@ -459,7 +417,7 @@ struct Issue213ReclaimEstimateTests {
       await state.estimateReclaimableBytesOffMainActor(
         for: key,
         estimator: { snapshot in
-          _ = barrier.signalEnteredAndWait()
+          await barrier.signalEnteredAndWait()
           if Task.isCancelled {
             observedCancel.record()
           }
