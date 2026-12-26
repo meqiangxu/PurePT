@@ -8798,6 +8798,17 @@ final class AppState {
     fleetSearchRevision &+= 1
   }
 
+  private static func derivedSummaryContributionMatches(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
+    lhs.isActive == rhs.isActive
+      && lhs.status.isDownloadingGroup == rhs.status.isDownloadingGroup
+      && lhs.status.isSeedingGroup == rhs.status.isSeedingGroup
+      && lhs.status.isPaused == rhs.status.isPaused
+      && lhs.hasError == rhs.hasError
+      && lhs.hasTrackerAnnounceError == rhs.hasTrackerAnnounceError
+      && lhs.primaryTrackerHost == rhs.primaryTrackerHost
+      && lhs.labels == rhs.labels
+  }
+
   private static func fleetSearchRelevantFieldsMatch(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
     TorrentSearchIndex.searchableFieldsMatch(lhs, rhs)
       && lhs.status == rhs.status
@@ -8877,13 +8888,17 @@ final class AppState {
     let hasSearchQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     let shouldUpdateSearchIndex = torrentSearchIndex.isBuilt
     // Distinct Transmission rows can share a hash, so ID-based refresh needs a unique index.
+    let hasUniqueIndexAndStableCount =
+      removedIDs.isEmpty
+      && torrentsByID.count == previousTorrents.count
+      && previousTorrents.count == merged.count
     var canPreserveFilteredCache =
       cachedFilteredTorrents != nil
       && cachedFilteredTorrentIDSet != nil
-      && removedIDs.isEmpty
-      && torrentsByID.count == merged.count
+      && hasUniqueIndexAndStableCount
       && (!hasSearchQuery
         || (shouldUpdateSearchIndex && torrentSearchIndex.localeIdentifier == currentLocaleID))
+    var canPreserveDerivedSummary = cachedDerivedSummary != nil && hasUniqueIndexAndStableCount
     let activeComparator = TorrentSortComparator(
       column: sortOption,
       order: sortAscending ? .forward : .reverse
@@ -8893,7 +8908,7 @@ final class AppState {
     var reclaimChange: ReclaimChange =
       removedIDs.isEmpty && !hadDuplicateTorrentIDs ? .none : .payload
     var activityChanged = false
-    var reuseDirectories = removedIDs.isEmpty && torrentsByID.count == merged.count
+    var reuseDirectories = hasUniqueIndexAndStableCount
     var searchableUpdated: [Torrent] = []
     if shouldUpdateSearchIndex {
       searchableUpdated.reserveCapacity(changedTorrents.count)
@@ -8905,6 +8920,7 @@ final class AppState {
         fleetSearchRelevantChanged = true
         reclaimChange = .payload
         canPreserveFilteredCache = false
+        canPreserveDerivedSummary = false
         if shouldUpdateSearchIndex {
           searchableUpdated.append(torrent)
         }
@@ -8913,9 +8929,14 @@ final class AppState {
       reclaimChange.include(torrent, previous: previous)
       if reuseDirectories && !Self.directoryInputsMatch(previous, torrent) {
         reuseDirectories = false
+        // The derived summary also contains the discovered download directories.
+        canPreserveDerivedSummary = false
       }
       if !fleetSearchRelevantChanged && !Self.fleetSearchRelevantFieldsMatch(previous, torrent) {
         fleetSearchRelevantChanged = true
+      }
+      if canPreserveDerivedSummary && !Self.derivedSummaryContributionMatches(previous, torrent) {
+        canPreserveDerivedSummary = false
       }
       if previous.isActive != torrent.isActive {
         activityChanged = true
@@ -8974,7 +8995,9 @@ final class AppState {
     if !removedIDs.isEmpty {
       selectionObservationStore.prune(removedIDs: removedIDs)
     }
-    cachedDerivedSummary = nil
+    if !canPreserveDerivedSummary {
+      cachedDerivedSummary = nil
+    }
     invalidateReclaimCaches(for: torrentsByID.count == merged.count ? reclaimChange : .payload)
     cachedSeedingAnalytics = nil
     invalidateActiveFleetSummaries()
