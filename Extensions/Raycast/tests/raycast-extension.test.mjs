@@ -496,7 +496,115 @@ test("redactor handles malformed URLs without stack overflow and matches Sensiti
   assert.ok(!nonSensitiveThenSecret.includes("sec2"));
   assert.ok(nonSensitiveThenSecret.includes("passkey=REDACTED"));
 
-  // 8. add-torrent.tsx redacts toast error messages
+  // 8. Cookie/Set-Cookie SID/QBT_SID_<port> headers and trailing whitespace on known tracker URLs
+  const cookieVectors = [
+    ["Cookie:SID=mysecret12345", "Cookie:SID=REDACTED"],
+    [
+      "Set-Cookie:QBT_SID_8080=mysecret12345",
+      "Set-Cookie:QBT_SID_8080=REDACTED",
+    ],
+    [
+      "Cookie: SID=mysecret12345; theme=dark",
+      "Cookie: SID=REDACTED; theme=dark",
+    ],
+    [
+      "Set-Cookie: QBT_SID_8080=mysecret12345; HttpOnly",
+      "Set-Cookie: QBT_SID_8080=REDACTED; HttpOnly",
+    ],
+    [
+      'cookie="SID=mysecret12345; theme=dark"',
+      'cookie="SID=REDACTED; theme=dark"',
+    ],
+    ["cookie=SID=mysecret12345; path=/", "cookie=SID=REDACTED; path=/"],
+    [
+      '{"Cookie":"SID=mysecret12345; path=/"}',
+      '{"Cookie":"SID=REDACTED; path=/"}',
+    ],
+  ];
+  for (const [raw, expected] of cookieVectors) {
+    const out = redactSensitiveText(raw);
+    assert.equal(out, expected);
+    assert.equal(redactSensitiveText(out), out);
+  }
+  assert.equal(
+    redactTrackerURL("tracker.org/0123456789abcdef0123456789abcdef "),
+    "tracker.org/REDACTED",
+  );
+
+  // 9. Parity vectors: userinfo purept://, percent-encoded queries, and depth-8/9 fail-closed nesting
+  for (const [raw, secret] of [
+    ["purept://user:topsecret@evil.example/foo", "topsecret"],
+    ["query%3Frsskey%3Denc_rss_secret%26id%3D7", "enc_rss_secret"],
+    ["Error: https://tracker.org/announce?a=1%26passkey%3Dsec1%26b=2", "sec1"],
+    [
+      "Error: https://tracker.org/announce?next=https%3A%2F%2Fother.org%2F%3Fpasskey%3Dsec1%26foo%3Dbar",
+      "sec1",
+    ],
+  ]) {
+    const out = redactSensitiveText(raw);
+    assert.ok(!out.includes(secret), `Leaked ${secret} in ${out}`);
+    assert.ok(out.includes("REDACTED"));
+    assert.equal(redactSensitiveText(out), out);
+  }
+
+  const wrapPurePT = (leaf, layers) => {
+    let cur = leaf;
+    for (let i = 0; i < layers; i++) {
+      cur = `purept://add?url=${encodeURIComponent(cur)}`;
+    }
+    return cur;
+  };
+  const wrapMagnet = (leaf, layers) => {
+    let cur = leaf;
+    for (let i = 0; i < layers; i++) {
+      cur = `magnet:?tr=${encodeURIComponent(cur)}`;
+    }
+    return cur;
+  };
+  for (const [sample, secret] of [
+    [
+      wrapPurePT("https://tracker.example.org/announce?passkey=leafsecret", 9),
+      "leafsecret",
+    ],
+    [
+      wrapPurePT("tracker.org/0123456789abcdef0123456789abcdef", 9),
+      "0123456789abcdef0123456789abcdef",
+    ],
+    [wrapPurePT("user:topsecret@tracker.org/announce", 9), "topsecret"],
+    [
+      wrapPurePT(
+        "https%3A%2F%2Ftracker.org%2Fannounce%3Fpasskey%3Dleafsecret",
+        8,
+      ),
+      "leafsecret",
+    ],
+    [
+      wrapMagnet("tracker.org/0123456789abcdef0123456789abcdef", 9),
+      "0123456789abcdef0123456789abcdef",
+    ],
+    [
+      wrapMagnet("https://tracker.example.org/announce?passkey=leafsecret", 9),
+      "leafsecret",
+    ],
+  ]) {
+    const out = redactTrackerURL(sample);
+    assert.ok(!out.includes(secret), `Leaked ${secret} in ${out}`);
+    assert.ok(out.includes("REDACTED"));
+  }
+  let fullyDecodedUrn = redactTrackerURL(
+    wrapMagnet("urn:sha1:ABC123DEF456", 9),
+  );
+  for (let i = 0; i < 10; i++) {
+    fullyDecodedUrn = decodeURIComponent(fullyDecodedUrn);
+  }
+  assert.ok(fullyDecodedUrn.includes("urn:sha1:ABC123DEF456"));
+  assert.ok(
+    !redactTrackerURL(
+      wrapMagnet("urn:evil:https%3A%2F%2Ftracker.org%3Fpasskey%3Durnsec", 9),
+    ).includes("urnsec"),
+  );
+
+  // 10. add-torrent.tsx redacts toast error messages
   const addTorrentSource = readFileSync(
     join(RAYCAST_ROOT, "src/add-torrent.tsx"),
     "utf8",
