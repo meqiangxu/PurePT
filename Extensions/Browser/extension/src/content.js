@@ -12,9 +12,13 @@
         ? globalThis.chrome
         : null;
 
-  if (!api?.storage?.local || !api?.runtime?.sendMessage) {
+  const detector = globalThis[Symbol.for("purept.linkDetector")];
+
+  if (!api?.storage?.local || !api?.runtime?.sendMessage || !detector) {
     return;
   }
+
+  const MAX_DUPLICATE_CHECK_HASHES = 200;
 
   function sendRuntimeMessage(payload) {
     const isPromiseNs = typeof globalThis.browser !== "undefined" && api === globalThis.browser;
@@ -53,99 +57,30 @@
     });
   }
 
-  const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-
-  function normalizeBtih(raw) {
-    const trimmed = String(raw || "").trim();
-    if (/^[a-fA-F0-9]{40}$/.test(trimmed)) {
-      return trimmed.toLowerCase();
-    }
-    if (/^[A-Za-z2-7]{32}$/.test(trimmed)) {
-      const upper = trimmed.toUpperCase();
-      let bits = 0;
-      let value = 0;
-      let hex = "";
-      for (let i = 0; i < upper.length; i += 1) {
-        const idx = BASE32_ALPHABET.indexOf(upper[i]);
-        if (idx === -1) {
-          return null;
+  function collectMagnetAnchors(root) {
+    const anchors = root.querySelectorAll("a[href]");
+    const hashes = [];
+    const anchorsByHash = new Map();
+    for (const anchor of anchors) {
+      if (anchor.querySelector('[data-purept-badge="1"]')) {
+        continue;
+      }
+      const hash = detector.extractMagnetInfoHash(anchor.getAttribute("href"));
+      if (!hash) {
+        continue;
+      }
+      let group = anchorsByHash.get(hash);
+      if (!group) {
+        if (hashes.length >= MAX_DUPLICATE_CHECK_HASHES) {
+          continue;
         }
-        value = (value << 5) | idx;
-        bits += 5;
-        while (bits >= 4) {
-          bits -= 4;
-          hex += ((value >> bits) & 0x0f).toString(16);
-        }
+        group = [];
+        anchorsByHash.set(hash, group);
+        hashes.push(hash);
       }
-      return hex.length === 40 ? hex : null;
+      group.push(anchor);
     }
-    return null;
-  }
-
-  function extractMagnetHash(href) {
-    const raw = String(href || "");
-    if (!raw.toLowerCase().startsWith("magnet:?")) {
-      return null;
-    }
-    try {
-      const params = new URLSearchParams(raw.slice("magnet:?".length));
-      for (const xt of params.getAll("xt")) {
-        const m = /^urn:btih:([a-zA-Z0-9]+)$/i.exec(xt.trim());
-        if (m) {
-          const hex = normalizeBtih(m[1]);
-          if (hex) {
-            return hex;
-          }
-        }
-      }
-    } catch {
-      return null;
-    }
-    return null;
-  }
-
-  function isCandidateLink(rawHref) {
-    const raw = String(rawHref || "").trim();
-    if (!raw) {
-      return false;
-    }
-    const lower = raw.toLowerCase();
-    if (
-      lower.startsWith("javascript:") ||
-      lower.startsWith("data:") ||
-      lower.startsWith("file:") ||
-      lower.startsWith("blob:")
-    ) {
-      return false;
-    }
-    if (lower.startsWith("magnet:?")) {
-      return true;
-    }
-    try {
-      const parsed = new URL(raw, window.location.href);
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        return false;
-      }
-      const p = parsed.pathname.toLowerCase();
-      if (p.endsWith(".torrent")) {
-        return true;
-      }
-      if (p.endsWith("/download.php") && (parsed.searchParams.has("id") || parsed.searchParams.has("torrent"))) {
-        return true;
-      }
-      if (
-        (p.endsWith("/torrents.php") || p.endsWith("/details.php")) &&
-        parsed.searchParams.get("action") === "download"
-      ) {
-        return true;
-      }
-      if (p.includes("/download/") && (p.includes("torrent") || parsed.search.toLowerCase().includes("torrent"))) {
-        return true;
-      }
-    } catch {
-      return false;
-    }
-    return false;
+    return { hashes, anchorsByHash };
   }
 
   function showToast(message, isError = false) {
@@ -210,12 +145,12 @@
       return;
     }
 
-    const anchors = document.querySelectorAll('a[href^="magnet:"], a[href^="MAGNET:"]');
+    const anchors = document.querySelectorAll("a[href]");
     for (const anchor of anchors) {
       if (anchor.querySelector('[data-purept-badge="1"]')) {
         continue;
       }
-      const hash = extractMagnetHash(anchor.getAttribute("href"));
+      const hash = detector.extractMagnetInfoHash(anchor.getAttribute("href"));
       if (!hash || !matches[hash]) {
         continue;
       }
@@ -248,15 +183,13 @@
             return;
           }
           const rawHref = target.getAttribute("href");
-          if (!isCandidateLink(rawHref)) {
+          const classified = detector.classifyTorrentLink(rawHref, window.location.href);
+          if (!classified) {
             return;
           }
           event.preventDefault();
-          const resolvedUrl = rawHref.toLowerCase().startsWith("magnet:?")
-            ? rawHref
-            : new URL(rawHref, window.location.href).toString();
 
-          void sendRuntimeMessage({ type: "handoff_link", linkUrl: resolvedUrl }).then((res) => {
+          void sendRuntimeMessage({ type: "handoff_link", linkUrl: classified.url }).then((res) => {
             if (res?.ok) {
               showToast(res.message || "Sent to PurePT", false);
             } else {
@@ -269,28 +202,7 @@
     }
 
     if (settings.showDuplicateBadges) {
-      const anchors = document.querySelectorAll('a[href^="magnet:"], a[href^="MAGNET:"]');
-      const hashes = [];
-      const anchorsByHash = new Map();
-      for (const anchor of anchors) {
-        if (anchor.querySelector('[data-purept-badge="1"]')) {
-          continue;
-        }
-        const hash = extractMagnetHash(anchor.getAttribute("href"));
-        if (!hash) {
-          continue;
-        }
-        let group = anchorsByHash.get(hash);
-        if (!group) {
-          if (hashes.length >= 200) {
-            continue;
-          }
-          group = [];
-          anchorsByHash.set(hash, group);
-          hashes.push(hash);
-        }
-        group.push(anchor);
-      }
+      const { hashes, anchorsByHash } = collectMagnetAnchors(document);
       if (hashes.length > 0) {
         void sendRuntimeMessage({ type: "check_duplicates", hashes }).then((res) => {
           if (res?.ok && res.matches) {

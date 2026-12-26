@@ -4,11 +4,7 @@ import Foundation
 public enum MoveDataPolicy: Sendable {
   /// Trims surrounding whitespace and trailing directory separators from a path.
   public static func normalizedPath(_ raw: String) -> String {
-    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    while trimmed.count > 1 && trimmed.hasSuffix("/") {
-      trimmed.removeLast()
-    }
-    return trimmed
+    DownloadDirectoryCatalog.normalizePath(raw) ?? ""
   }
 
   /// Returns true when every torrent is already located at `destinationPath`.

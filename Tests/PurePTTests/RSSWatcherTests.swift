@@ -1482,6 +1482,286 @@ struct RSSWatcherTests {
     #expect(!recoveredJSON.contains("secretgamma444"))
   }
 
+  @Test("RSS shutdown flush commits credentials before a later failed edit or deletion")
+  @MainActor
+  func testRSSShutdownFlushAndOverlappingChanges() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-shutdown")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let file = directory.appendingPathComponent("feeds.json")
+    defer {
+      try? FileManager.default.setAttributes(
+        [.posixPermissions: 0o755], ofItemAtPath: directory.path)
+      try? FileManager.default.removeItem(at: directory)
+    }
+    let credentials = InMemoryCredentialStore()
+    func openState() -> AppState {
+      AppState(
+        userDefaults: defaults, autoStartPolling: false,
+        rssCredentialStore: credentials, rssFileURL: file)
+    }
+    let state = openState()
+    let first = RSSFeed(name: "First", redactedURLPreview: "")
+    let second = RSSFeed(name: "Second", redactedURLPreview: "")
+    let firstURL = "https://example.org/first?passkey=one"
+    let secondURL = "https://example.org/second?passkey=two"
+    #expect(state.saveRSSFeed(first, rawURL: firstURL))
+    #expect(state.saveRSSFeed(second, rawURL: secondURL))
+    // Termination does not yield to queued MainActor callbacks.
+    state.flushTransferHistory()
+    #expect(try credentials.loadPassword(for: first.id) == firstURL)
+    #expect(try credentials.loadPassword(for: second.id) == secondURL)
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+    state.deleteRSSFeed(id: first.id)
+    var draft = RSSSettingsURLDraft()
+    draft.text = "https://example.org/replacement"
+    let acceptedReplacement = draft.save(second, in: state)
+    #expect(acceptedReplacement)
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    await Self.waitUntil { state.lastRSSPersistErrorMessage != nil }
+    let reopened = openState()
+    await reopened.waitForInitialRSSLoad()
+    #expect(reopened.rssFeeds.count == 2)
+    #expect(reopened.loadRSSFeedURL(for: first.id) == firstURL)
+    #expect(reopened.loadRSSFeedURL(for: second.id) == secondURL)
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+    // Leaving the replacement blank must keep a pending URL, even after a failed write.
+    #expect(state.loadRSSFeedURL(for: second.id) == "https://example.org/replacement")
+    let cleanupError = KeychainCredentialStoreError.invalidData
+    credentials.setForcedDeleteError(cleanupError)
+    #expect(state.saveRSSFeed(second, rawURL: nil))
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    #expect(openState().loadRSSFeedURL(for: second.id) == "https://example.org/replacement")
+
+    // The replacement was published. A cleanup retry must not replay it, even before the
+    // main actor processes the completion or when the credential has since changed.
+    let rotated = "https://example.org/rotated"
+    try credentials.savePassword(rotated, for: second.id)
+    #expect(state.loadRSSFeedURL(for: second.id) == rotated)
+    #expect(state.retryRSSFeedSave())
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    #expect(try credentials.loadPassword(for: second.id) == rotated)
+    await Self.waitUntil { state.lastRSSPersistErrorMessage == cleanupError.localizedDescription }
+    #expect(state.lastRSSPersistErrorMessage == cleanupError.localizedDescription)
+    #expect(state.hasPendingRSSSave)
+    #expect(try credentials.loadPassword(for: first.id) == firstURL)
+    // Saving only the name while cleanup is pending must not resubmit the old field.
+    var renamed = try #require(state.rssFeeds.first { $0.id == second.id })
+    renamed.name = "Renamed"
+    #expect(draft.isCommitted(in: state))
+    let acceptedRename = draft.save(renamed, in: state)
+    #expect(acceptedRename)
+    #expect(draft.text.isEmpty)
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    #expect(try credentials.loadPassword(for: second.id) == rotated)
+    let renamedState = openState()
+    await renamedState.waitForInitialRSSLoad()
+    #expect(renamedState.rssFeeds.first?.name == "Renamed")
+    credentials.setForcedDeleteError(nil)
+    #expect(state.retryRSSFeedSave())
+    try state.flushRSSFeeds()
+    await Self.waitUntil { !state.hasPendingRSSSave }
+    #expect(!state.hasPendingRSSSave)
+    #expect(try credentials.loadPassword(for: first.id) == nil)
+    #expect(openState().loadRSSFeedURL(for: second.id) == rotated)
+    draft.text = "https://example.org/replacement"
+    let acceptedNewEdit = draft.save(renamed, in: state)
+    #expect(acceptedNewEdit)
+    draft.text = "https://example.org/next-edit"
+    try state.flushRSSFeeds()
+    #expect(!draft.isCommitted(in: state))
+    #expect(try credentials.loadPassword(for: second.id) == "https://example.org/replacement")
+  }
+
+  @Test("File-backed RSS keeps the last usable snapshot when Keychain rejects a save")
+  @MainActor
+  func testRSSFileCredentialFailure() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-credentials")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("feeds.json")
+    let credentials = InMemoryCredentialStore()
+    func openState() -> AppState {
+      AppState(
+        userDefaults: defaults, autoStartPolling: false,
+        rssCredentialStore: credentials, rssFileURL: file)
+    }
+    let state = openState()
+    var feed = RSSFeed(name: "Original", redactedURLPreview: "")
+    let added = RSSFeed(name: "New", redactedURLPreview: "")
+    let originalURL = "https://example.org/original"
+    let editedURL = "https://example.org/edited"
+    let addedURL = "https://example.org/new"
+    #expect(state.saveRSSFeed(feed, rawURL: originalURL))
+    try state.flushRSSFeeds()
+    await Self.waitUntil { !state.hasPendingRSSSave }
+
+    credentials.setForcedSaveError(KeychainCredentialStoreError.invalidData)
+    feed.name = "Edited"
+    #expect(state.saveRSSFeed(feed, rawURL: editedURL))
+    #expect(state.saveRSSFeed(added, rawURL: addedURL))
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    await Self.waitUntil { state.lastRSSPersistErrorMessage != nil }
+    #expect(state.hasPendingRSSSave)
+    let reopened = openState()
+    await reopened.waitForInitialRSSLoad()
+    #expect(reopened.rssFeeds.map(\.name) == ["Original"])
+    #expect(reopened.loadRSSFeedURL(for: feed.id) == originalURL)
+    #expect(reopened.loadRSSFeedURL(for: added.id) == nil)
+
+    credentials.setForcedSaveError(nil)
+    #expect(state.retryRSSFeedSave())
+    try state.flushRSSFeeds()
+    await Self.waitUntil { !state.hasPendingRSSSave }
+    let recovered = openState()
+    await recovered.waitForInitialRSSLoad()
+    #expect(recovered.rssFeeds.map(\.name) == ["Edited", "New"])
+    #expect(recovered.loadRSSFeedURL(for: feed.id) == editedURL)
+    #expect(recovered.loadRSSFeedURL(for: added.id) == addedURL)
+
+    // Allow staging but force the final rename to fail after the credential update.
+    let backup = directory.appendingPathComponent("backup.json")
+    try FileManager.default.moveItem(at: file, to: backup)
+    try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+    #expect(state.saveRSSFeed(feed, rawURL: originalURL))
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    try FileManager.default.removeItem(at: file)
+    try FileManager.default.moveItem(at: backup, to: file)
+    #expect(openState().loadRSSFeedURL(for: feed.id) == editedURL)
+  }
+
+  @Test("Deleting duplicate saved RSS rows cannot leave a feed without its shared URL")
+  @MainActor
+  func testRSSDuplicateDeletion() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-duplicates")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let feed = RSSFeed(name: "Duplicate", redactedURLPreview: "")
+    let credentials = InMemoryCredentialStore(initialPasswords: [feed.id: "https://example.org"])
+    try JSONEncoder().encode([feed, feed]).write(to: file)
+    let state = AppState(
+      userDefaults: defaults, autoStartPolling: false,
+      rssCredentialStore: credentials, rssFileURL: file)
+    await state.waitForInitialRSSLoad()
+    #expect(state.rssFeeds.count == 2)
+    state.deleteRSSFeed(id: feed.id)
+    try state.flushRSSFeeds()
+    #expect(state.rssFeeds.isEmpty)
+    #expect(try JSONDecoder().decode([RSSFeed].self, from: Data(contentsOf: file)).isEmpty)
+    #expect(try credentials.loadPassword(for: feed.id) == nil)
+  }
+
+  @Test("Explicit URL replacement repairs undecodable RSS credentials but respects read errors")
+  @MainActor
+  func testRSSCredentialRepair() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-repair")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    var feed = RSSFeed(name: "Before", redactedURLPreview: "")
+    try JSONEncoder().encode([feed]).write(to: file)
+    feed.name = "After"
+    let url = "https://example.org/replacement"
+    for error in [
+      KeychainCredentialStoreError.unexpectedStatus(errSecInteractionNotAllowed), .invalidData,
+    ] {
+      let credentials = InMemoryCredentialStore(forcedLoadError: error)
+      let state = AppState(
+        userDefaults: defaults, autoStartPolling: false,
+        rssCredentialStore: credentials, rssFileURL: file)
+      await state.waitForInitialRSSLoad()
+      #expect(state.saveRSSFeed(feed, rawURL: url))
+      if error == .invalidData {
+        try state.flushRSSFeeds()
+        #expect(credentials.snapshot()[feed.id] == url)
+      } else {
+        #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+        #expect(credentials.snapshot().isEmpty)
+      }
+      let saved = try JSONDecoder().decode([RSSFeed].self, from: Data(contentsOf: file))
+      #expect(saved.first?.name == (error == .invalidData ? "After" : "Before"))
+    }
+  }
+
+  @Test("RSS credential cleanup continues past a denied deletion", arguments: [false, true])
+  func testRSSIndependentCredentialCleanup(fileBacked: Bool) throws {
+    struct SelectiveStore: CredentialStoring {
+      let storage: InMemoryCredentialStore
+      let deniedID: UUID
+
+      func loadPassword(for profileID: UUID) throws -> String? {
+        try storage.loadPassword(for: profileID)
+      }
+
+      func savePassword(_ password: String, for profileID: UUID) throws {
+        try storage.savePassword(password, for: profileID)
+      }
+
+      func deletePassword(for profileID: UUID) throws {
+        if profileID == deniedID {
+          throw KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+        }
+        try storage.deletePassword(for: profileID)
+      }
+    }
+
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-cleanup")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let changes = [
+      UUID(): RSSFeedStore.URLChange(replacement: nil),
+      UUID(): RSSFeedStore.URLChange(replacement: nil),
+    ]
+    let denied = try #require(changes.keys.first)
+    let credentials = SelectiveStore(storage: InMemoryCredentialStore(), deniedID: denied)
+    for id in changes.keys {
+      try credentials.savePassword("https://example.org/rss", for: id)
+    }
+    let store = RSSFeedStore(
+      userDefaults: defaults, userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: credentials, fileURL: fileBacked ? file : nil)
+    try store.saveEncodedFeeds(Data("[]".utf8), urlChanges: changes)
+    #expect(throws: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)) {
+      try store.flush()
+    }
+    #expect(Set(credentials.storage.snapshot().keys) == [denied])
+    #expect(Set(changes.filter { !$0.value.isCommitted }.keys) == [denied])
+  }
+
+  @Test("RSS replacement preserves distinct URL bytes across Unicode normalization forms")
+  @MainActor
+  func testRSSURLByteIdentity() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-url-bytes")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let credentials = InMemoryCredentialStore()
+    let state = AppState(
+      userDefaults: defaults, autoStartPolling: false,
+      rssCredentialStore: credentials, rssFileURL: file)
+    let feed = RSSFeed(name: "Feed", redactedURLPreview: "")
+    let original = "https://example.org/caf\u{e9}"
+    let replacement = "https://example.org/cafe\u{301}"
+    #expect(original == replacement)
+    #expect(URL(string: original)?.absoluteString != URL(string: replacement)?.absoluteString)
+    #expect(state.saveRSSFeed(feed, rawURL: original))
+    try state.flushRSSFeeds()
+    state.rssPreviewItemsByFeedID[feed.id] = [RSSFeedItem(title: "Previous")]
+    #expect(state.saveRSSFeed(feed, rawURL: replacement))
+    try state.flushRSSFeeds()
+    #expect(state.rssPreviewItemsByFeedID[feed.id] == nil)
+    let reopened = AppState(
+      userDefaults: defaults, autoStartPolling: false,
+      rssCredentialStore: credentials, rssFileURL: file)
+    let stored = try #require(reopened.loadRSSFeedURL(for: feed.id))
+    #expect(stored.utf8.elementsEqual(replacement.utf8))
+  }
+
   @Test("RSSFeedStore records synchronous encoding errors and preserves concurrent write order")
   @MainActor
   func testRSSFeedStoreEncodingErrorAndConcurrentOrder() async throws {
@@ -2235,6 +2515,54 @@ struct RSSWatcherTests {
     }
     try store.flush()
     #expect(store.loadFeeds().count == 1)
+  }
+
+  @Test(
+    "Startup merge retries failed cleanup without replaying accepted URL replacements",
+    arguments: [false, true])
+  @MainActor
+  func testRSSStartupMergeAndCredentialCleanup(replacingDuplicates: Bool) throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-startup-cleanup")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let duplicate = RSSFeed(name: "Duplicate", redactedURLPreview: "")
+    let added = RSSFeed(name: "Added", redactedURLPreview: "")
+    let oldURL = "https://example.org/duplicate"
+    let newURL = "https://example.org/new"
+    let rotatedURL = "https://example.org/rotated"
+    let credentials = InMemoryCredentialStore(
+      initialPasswords: [duplicate.id: oldURL],
+      forcedDeleteError: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    )
+    let archived = [duplicate, duplicate] + (replacingDuplicates ? [added, added] : [])
+    try JSONEncoder().encode(archived).write(to: file)
+    let state = AppState(
+      userDefaults: defaults, autoStartPolling: false,
+      rssCredentialStore: credentials, rssFileURL: file,
+      transferHistoryStore: InMemoryTransferHistoryStore())
+
+    // Re-adding an ID must keep its new URL without resurrecting any old rows.
+    #expect(!state.hasCompletedInitialRSSLoad)
+    state.deleteRSSFeed(id: duplicate.id)
+    state.deleteRSSFeed(id: added.id)
+    #expect(state.saveRSSFeed(added, rawURL: newURL))
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    let saved = try JSONDecoder().decode([RSSFeed].self, from: Data(contentsOf: file))
+    #expect(saved.map(\.id) == [added.id])
+    #expect(try credentials.loadPassword(for: added.id) == newURL)
+    #expect(try credentials.loadPassword(for: duplicate.id) == oldURL)
+    #expect(state.hasPendingRSSSave)
+    #expect(state.lastRSSPersistErrorMessage != nil)
+
+    try credentials.savePassword(rotatedURL, for: added.id)
+    credentials.setForcedDeleteError(nil)
+    #expect(state.retryRSSFeedSave())
+    try state.flushRSSFeeds()
+    #expect(try credentials.loadPassword(for: duplicate.id) == nil)
+    #expect(try credentials.loadPassword(for: added.id) == rotatedURL)
+    #expect(!state.hasPendingRSSSave)
+    #expect(state.lastRSSPersistErrorMessage == nil)
   }
 
   @Test("Termination flush merges legacy feeds and finishes credential changes before returning")

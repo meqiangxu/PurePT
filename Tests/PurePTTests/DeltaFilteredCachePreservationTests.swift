@@ -101,6 +101,8 @@ private func makeDeltaTorrentJSON(
   secondsSeeding: Int64 = 60,
   isPrivate: Bool = true,
   trackerHost: String = "tracker.example.com",
+  downloadDir: String = "/downloads",
+  addedDate: Int = 1_760_000_000,
   labels: [String] = []
 ) -> String {
   let encodedLabels = labels.map { "\"\($0)\"" }.joined(separator: ",")
@@ -121,8 +123,8 @@ private func makeDeltaTorrentJSON(
       "eta": 100,
       "error": 0,
       "errorString": "",
-      "downloadDir": "/downloads",
-      "addedDate": 1760000000,
+      "downloadDir": "\(downloadDir)",
+      "addedDate": \(addedDate),
       "secondsSeeding": \(secondsSeeding),
       "isPrivate": \(isPrivate),
       "trackerStats": [
@@ -182,6 +184,57 @@ private func makeDeltaTestAppState(
 
 @Suite("Delta Filtered Cache Preservation")
 struct DeltaFilteredCachePreservationTests {
+  @Test("Directory caches survive rate changes and refresh on path, date and membership changes")
+  @MainActor
+  func directoryCacheInvalidation() async throws {
+    let transport = DeltaCacheMockTransport()
+    let (state, cleanup) = try makeDeltaTestAppState(transport: transport, scope: "directory-delta")
+    defer { cleanup() }
+    func row(_ dir: String, _ date: Int, speed: Int64 = 0) -> String {
+      makeDeltaTorrentJSON(
+        id: 1, name: "One", hashString: "hash-1", rateDownload: speed, rateUpload: 0,
+        downloadDir: dir, addedDate: date)
+    }
+    transport.setFullSnapshot(torrentsJSON: torrentArrayJSON([row("/a", 10)]), count: 1)
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    let initial = state.downloadDirSuggestionsForActiveServer
+    #expect(initial.last?.path == "/a")
+    let summaries = state.directorySummaryRecomputeCountForTesting
+    let suggestions = state.directorySuggestionsRecomputeCountForTesting
+
+    transport.setDelta(torrentsJSON: torrentArrayJSON([row("/a", 10, speed: 100)]), count: 1)
+    await state.refresh()
+    #expect(state.filterCounts.active == 1)
+    #expect(state.downloadDirSuggestionsForActiveServer == initial)
+    #expect(state.directorySummaryRecomputeCountForTesting == summaries)
+    #expect(state.directorySuggestionsRecomputeCountForTesting == suggestions)
+
+    transport.setFullSnapshot(torrentsJSON: torrentArrayJSON([row("/a", 10)]), count: 1)
+    await state.refresh(forceFullSync: true)
+    #expect(state.filterCounts.active == 0)
+    #expect(state.downloadDirSuggestionsForActiveServer == initial)
+    #expect(state.directorySummaryRecomputeCountForTesting == summaries)
+    #expect(state.directorySuggestionsRecomputeCountForTesting == suggestions)
+
+    transport.setDelta(torrentsJSON: torrentArrayJSON([row("/b", 10)]), count: 1)
+    await state.refresh()
+    #expect(state.downloadDirSuggestionsForActiveServer.last?.path == "/b")
+    transport.setDelta(torrentsJSON: torrentArrayJSON([row("/b", 20)]), count: 1)
+    await state.refresh()
+    #expect(state.downloadDirSuggestionsForActiveServer.last?.latestAddedDate == 20)
+    let other = makeDeltaTorrentJSON(
+      id: 2, name: "Two", hashString: "hash-2", downloadDir: "/b", addedDate: 30)
+    transport.setDelta(torrentsJSON: torrentArrayJSON([other]), count: 2)
+    await state.refresh()
+    #expect(state.downloadDirSuggestionsForActiveServer.last?.torrentCount == 2)
+    transport.setDelta(torrentsJSON: "[]", removedIDs: [2], count: 1)
+    await state.refresh()
+    #expect(
+      state.discoveredDownloadDirs == [
+        DiscoveredDownloadDirectory(path: "/b", torrentCount: 1, latestAddedDate: 20)
+      ])
+  }
+
   @Test("All + Name speed-only deltas preserve ID order and update values without resorting")
   @MainActor
   func allNameSpeedOnlyDeltasPreserveOrder() async throws {

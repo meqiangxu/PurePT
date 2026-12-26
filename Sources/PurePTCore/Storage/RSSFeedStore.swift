@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// HTTP transport abstraction used by `RSSFeedFetcher`.
@@ -188,8 +189,41 @@ public struct RSSFeedStore: @unchecked Sendable {
 
   private struct PendingWrite {
     let payload: WritePayload
+    let urlChanges: [UUID: URLChange]
     let generation: UInt64
     var completions: [@Sendable (Result<Void, any Error>) -> Void]
+  }
+
+  /// One credential change shared by snapshots queued before a save completes.
+  ///
+  /// Each new edit gets its own instance, even when it repeats a previous URL. The writer
+  /// acknowledges changes before the next snapshot runs, independently of UI callbacks.
+  public final class URLChange: @unchecked Sendable {
+    private let lock = NSLock()
+    private var replacement: String?
+    private var committed = false
+
+    /// Creates a replacement for a validated URL, or a deletion when the URL is nil.
+    public init(replacement: String?) {
+      self.replacement = replacement
+    }
+
+    /// The URL to use until the writer has published its matching metadata.
+    public var pendingURL: String? {
+      lock.withLock { replacement }
+    }
+
+    /// Whether this change has already been applied.
+    public var isCommitted: Bool {
+      lock.withLock { committed }
+    }
+
+    fileprivate func acknowledge() {
+      lock.withLock {
+        committed = true
+        replacement = nil
+      }
+    }
   }
 
   private final class WriteState: @unchecked Sendable {
@@ -217,9 +251,10 @@ public struct RSSFeedStore: @unchecked Sendable {
 
     func enqueue(
       payload: WritePayload,
+      urlChanges: [UUID: URLChange],
       completion: (@Sendable (Result<Void, any Error>) -> Void)?,
       on queue: DispatchQueue,
-      execute: @escaping @Sendable (WritePayload, UInt64) -> Result<Void, any Error>
+      execute: @escaping @Sendable (WritePayload, [UUID: URLChange]) -> Result<Void, any Error>
     ) {
       lock.lock()
       nextGeneration &+= 1
@@ -231,6 +266,7 @@ public struct RSSFeedStore: @unchecked Sendable {
       }
       pendingWrite = PendingWrite(
         payload: payload,
+        urlChanges: urlChanges,
         generation: generation,
         completions: completions
       )
@@ -245,7 +281,7 @@ public struct RSSFeedStore: @unchecked Sendable {
     }
 
     private func drainPending(
-      execute: @Sendable (WritePayload, UInt64) -> Result<Void, any Error>
+      execute: @Sendable (WritePayload, [UUID: URLChange]) -> Result<Void, any Error>
     ) {
       while true {
         lock.lock()
@@ -257,7 +293,7 @@ public struct RSSFeedStore: @unchecked Sendable {
         pendingWrite = nil
         lock.unlock()
 
-        let result = execute(work.payload, work.generation)
+        let result = execute(work.payload, work.urlChanges)
         record(result: result, generation: work.generation)
         for completion in work.completions {
           completion(result)
@@ -527,7 +563,7 @@ public struct RSSFeedStore: @unchecked Sendable {
       writeState.recordImmediate(.failure(error))
       throw error
     }
-    saveEncodedFeeds(data, completion: completion)
+    try saveEncodedFeeds(data, completion: completion)
   }
 
   /// Enqueues an RSS feed snapshot to be encoded and written off the caller's thread when
@@ -540,47 +576,154 @@ public struct RSSFeedStore: @unchecked Sendable {
     _ feeds: [RSSFeed],
     completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
   ) {
+    do {
+      try enqueueSaveFeeds(feeds, urlChanges: [:], completion: completion)
+    } catch {
+      writeState.recordImmediate(.failure(error))
+      completion?(.failure(error))
+    }
+  }
+
+  /// Enqueues a complete snapshot including all outstanding credential changes.
+  ///
+  /// Only the latest pending snapshot is written. A file-backed store performs encoding,
+  /// credential updates and publication on its writer. Defaults can fail synchronously.
+  public func enqueueSaveFeeds(
+    _ feeds: [RSSFeed],
+    urlChanges: [UUID: URLChange],
+    completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
+  ) throws {
     if let fileURL {
-      enqueueFileWrite(payload: .feeds(feeds), fileURL: fileURL, completion: completion)
+      enqueueFileWrite(
+        payload: .feeds(feeds), urlChanges: urlChanges, fileURL: fileURL, completion: completion)
     } else {
-      let result: Result<Void, any Error>
-      do {
-        let data = try JSONEncoder().encode(feeds)
+      try saveEncodedFeeds(
+        JSONEncoder().encode(feeds), urlChanges: urlChanges, completion: completion)
+    }
+  }
+
+  /// Saves a snapshot and its credential changes together on the serial writer.
+  ///
+  /// UserDefaults saves throw before publication if credentials cannot be staged. File-backed
+  /// failures and post-publication cleanup errors reach both the completion and `flush()`.
+  public func saveEncodedFeeds(
+    _ data: Data,
+    urlChanges: [UUID: URLChange] = [:],
+    completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
+  ) throws {
+    let credentials = credentialStore
+    if let fileURL {
+      enqueueFileWrite(
+        payload: .encodedData(data), urlChanges: urlChanges, fileURL: fileURL,
+        completion: completion)
+    } else {
+      try Self.commitURLs(urlChanges.compactMapValues(\.pendingURL), in: credentials) {
         userDefaults.set(data, forKey: userDefaultsKey)
-        result = .success(())
-      } catch {
-        result = .failure(error)
+      }
+      let result = Result {
+        try Self.finishURLChanges(urlChanges, in: credentials)
       }
       writeState.recordImmediate(result)
       completion?(result)
     }
   }
 
-  /// Persists already-encoded RSS feed JSON data without modifying `WriteState` on prior encode
-  /// errors.
-  ///
-  /// Callers that roll back invalid snapshots before writing can pre-encode and pass the data here
-  /// so a discarded encoding error does not poison `flush()`.
-  public func saveEncodedFeeds(
-    _ data: Data,
-    completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
-  ) {
-    if let fileURL {
-      enqueueFileWrite(payload: .encodedData(data), fileURL: fileURL, completion: completion)
+  private static func publish(
+    _ data: Data, to fileURL: URL, urlChanges: [UUID: URLChange],
+    in credentials: any CredentialStoring
+  ) throws {
+    let urlWrites = urlChanges.compactMapValues(\.pendingURL)
+    if urlWrites.isEmpty {
+      try Self.writeDataAtomically(data, to: fileURL)
     } else {
-      userDefaults.set(data, forKey: userDefaultsKey)
-      writeState.recordImmediate(.success(()))
-      completion?(.success(()))
+      // Stage the bytes first. A blocked directory must leave the Keychain untouched.
+      let directory = fileURL.deletingLastPathComponent()
+      try FileManager.default.createDirectory(
+        at: directory, withIntermediateDirectories: true)
+      let staged = directory.appendingPathComponent(".rss-" + UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: staged) }
+      try data.write(to: staged, options: .withoutOverwriting)
+      try Self.commitURLs(urlWrites, in: credentials) {
+        guard Darwin.rename(staged.path, fileURL.path) == 0 else {
+          throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+      }
+    }
+    // Never delete a credential while the published feed list can still reference it.
+    try Self.finishURLChanges(urlChanges, in: credentials)
+  }
+
+  private static func finishURLChanges(
+    _ changes: [UUID: URLChange], in credentials: any CredentialStoring
+  ) throws {
+    // A denied entry must not prevent cleanup of unrelated credentials in the same snapshot.
+    var firstError: (any Error)?
+    for (id, change) in changes where !change.isCommitted {
+      do {
+        if change.pendingURL == nil {
+          try credentials.deletePassword(for: id)
+        }
+        change.acknowledge()
+      } catch {
+        if firstError == nil {
+          firstError = error
+        }
+      }
+    }
+    if let firstError { throw firstError }
+  }
+
+  private static func commitURLs(
+    _ urls: [UUID: String], in credentials: any CredentialStoring, publish: () throws -> Void
+  ) throws {
+    var originals: [(UUID, String?)] = []
+    do {
+      for (id, url) in urls {
+        let previous: String?
+        do {
+          previous = try credentials.loadPassword(for: id)
+        } catch KeychainCredentialStoreError.invalidData {
+          // An explicit replacement can repair non-UTF-8 data. Only undo a successful
+          // replacement here, since the original has no usable URL to restore.
+          try credentials.savePassword(url, for: id)
+          originals.append((id, nil))
+          continue
+        }
+        if let previous, previous.utf8.elementsEqual(url.utf8) { continue }
+        originals.append((id, previous))
+        try credentials.savePassword(url, for: id)
+      }
+      try publish()
+    } catch {
+      // A later credential or the atomic rename failed. Attempt every restoration even if
+      // one Keychain entry has become inaccessible.
+      var rollbackError: (any Error)?
+      for (id, previous) in originals {
+        do {
+          if let previous {
+            try credentials.savePassword(previous, for: id)
+          } else {
+            try credentials.deletePassword(for: id)
+          }
+        } catch {
+          rollbackError = error
+        }
+      }
+      throw rollbackError ?? error
     }
   }
 
   private func enqueueFileWrite(
     payload: WritePayload,
+    urlChanges: [UUID: URLChange],
     fileURL: URL,
     completion: (@Sendable (Result<Void, any Error>) -> Void)?
   ) {
     let state = writeState
-    state.enqueue(payload: payload, completion: completion, on: writeQueue) { work, _ in
+    let credentials = credentialStore
+    state.enqueue(
+      payload: payload, urlChanges: urlChanges, completion: completion, on: writeQueue
+    ) { work, changes in
       do {
         let data: Data
         switch work {
@@ -594,7 +737,7 @@ public struct RSSFeedStore: @unchecked Sendable {
         if let beforeWrite = state.currentBeforeWriteHook() {
           beforeWrite()
         }
-        try Self.writeDataAtomically(data, to: fileURL)
+        try Self.publish(data, to: fileURL, urlChanges: changes, in: credentials)
         return .success(())
       } catch {
         return .failure(error)
