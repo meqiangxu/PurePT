@@ -2,19 +2,57 @@ import Charts
 import PurePTCore
 import SwiftUI
 
-struct TransferHistoryChartSection: View {
+struct TransferHistoryChartSection: View, Equatable {
   @Environment(\.colorScheme) private var colorScheme
 
   let history: ServerTransferHistory
-  let analytics: SeedingAnalyticsSnapshot
+  let liveTrackerHosts: [String]
   let alertPolicy: TrackerQuotaAlertPolicy
 
   @State private var selectedRange: TransferHistoryTimeRange = .day24h
   @State private var selectedMetric: TransferHistoryChartMetric = .transferDelta
   @State private var selectedTrackerHost: String?
 
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.history == rhs.history
+      && lhs.liveTrackerHosts == rhs.liveTrackerHosts
+      && lhs.alertPolicy == rhs.alertPolicy
+  }
+
+  /// Extracts sorted, distinct non-empty tracker hostnames from an analytics snapshot.
+  static func liveTrackerHosts(from analytics: SeedingAnalyticsSnapshot) -> [String] {
+    var hosts = Set<String>()
+    for row in analytics.trackerBreakdown {
+      if let host = row.trackerHost, !host.isEmpty {
+        hosts.insert(host)
+      }
+    }
+    return hosts.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+  }
+
+  /// Merges persisted history hosts with live tracker hosts in case-insensitive sorted order.
+  static func mergedTrackerHosts(
+    history: ServerTransferHistory,
+    liveTrackerHosts: [String]
+  ) -> [String] {
+    let historyHosts = history.availableTrackerHosts()
+    guard !liveTrackerHosts.isEmpty else { return historyHosts }
+    var merged = Set(historyHosts)
+    var added = false
+    for host in liveTrackerHosts where !host.isEmpty {
+      if merged.insert(host).inserted {
+        added = true
+      }
+    }
+    guard added else { return historyHosts }
+    return merged.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+  }
+
   var body: some View {
-    let availableHosts = history.availableTrackerHosts(merging: analytics)
+    let availableHosts = Self.mergedTrackerHosts(
+      history: history,
+      liveTrackerHosts: liveTrackerHosts
+    )
     let resolvedHost =
       selectedTrackerHost.flatMap { host in
         availableHosts.contains(host) ? host : nil
