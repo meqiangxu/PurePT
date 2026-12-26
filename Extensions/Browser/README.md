@@ -4,7 +4,7 @@ Lightweight, zero-dependency Manifest V3 browser companion for **Chrome / Edge /
 
 ## Privacy & Least-Privilege Model
 
-- **Zero broad host permissions at install:** `manifest.json` requests only `contextMenus`, `storage`, `activeTab`, and `scripting`. No `<all_urls>`, `cookies`, `webRequest`, `history`, or `tabs`.
+- **Zero broad host permissions at install:** `manifest.json` requests only `contextMenus`, `storage`, `activeTab`, and `scripting` at install on Chrome (`safari/manifest.safari.json` additionally includes `nativeMessaging` at install as required by Safari Web Extensions). No `<all_urls>`, `cookies`, `webRequest`, `history`, or `tabs`.
 - **Per-site opt-in:** Left-click interception and duplicate badges are disabled by default and run only on origins you explicitly approve via the popup.
 - **No passkey persistence:** Handed-off tracker URLs and passkeys are never stored in `storage.*`, never synced, and always redacted via `redactor.js`.
 - **Mode 1 zero-credential guarantee:** Switching to Mode 1 (Local PurePT) or clicking **Clear Stored Password** immediately wipes both `storage.session` and `storage.local`.
@@ -13,7 +13,7 @@ Lightweight, zero-dependency Manifest V3 browser companion for **Chrome / Edge /
 
 ## Permissions & Configuration (`options.html`)
 
-- **Chrome Optional Permissions:** `manifest.json` requests only `contextMenus`, `storage`, `activeTab`, and `scripting` at install; `nativeMessaging` and `downloads` are declared in `optional_permissions` and granted on-demand in `options.html` via **Grant Native Messaging Permission** and **Grant Downloads Permission** (with **Test Native Host** verification).
+- **Optional Permissions (Chrome vs. Safari):** On Chrome (`extension/manifest.json`), `manifest.json` requests only `contextMenus`, `storage`, `activeTab`, and `scripting` at install; `nativeMessaging` and `downloads` are declared in `optional_permissions` and granted on-demand in `options.html` via **Grant Native Messaging Permission** and **Grant Downloads Permission** (with **Test Native Host** verification). On Safari (`safari/manifest.safari.json`), `nativeMessaging` is requested at install time (required by Safari Web Extensions), while `downloads` remains in `optional_permissions`.
 - **Per-Origin Host Permissions:** `optional_host_permissions` (`https://*/*`, `http://localhost/*`, `http://127.0.0.1/*`) are requested strictly per-origin:
   - **Tracker sites:** Opt-in per origin via the toolbar popup (manage or revoke in `options.html` -> **Approved Sites**) for left-click interception and `[PurePT: Seeding/Added]` duplicate badges.
   - **Mode 2 remote server:** Requested for that server's single origin when clicking **Test Remote Connection** or **Save Settings**.
@@ -24,7 +24,9 @@ Lightweight, zero-dependency Manifest V3 browser companion for **Chrome / Edge /
 - **Mode 1 (Local PurePT, Default):**
   - `magnet:` links launch `purept://add?url=...` (via Native Messaging host if installed, or `tabs.create` fallback).
   - `.torrent` links are fetched in-browser, validated (bounded-depth bencode, `<= 16 MiB`, HTML rejection), and handed off via `com.purept.companion` Native Messaging host (or browser download / `purept://add` fallback).
-- **Mode 2 (Remote Transmission RPC):**
+  - Local duplicate checks (`companion-host.json` on Chrome / `SafariWebExtensionHandler.swift` on Safari) target **Transmission RPC only**.
+- **Mode 2 (Remote Transmission RPC — Transmission-only):**
+  - Supports **Transmission JSON-RPC only** (for qBittorrent servers, use **Mode 1** to hand off links to `PurePT.app`).
   - Enforces `https://` for non-loopback hosts (`http://` allowed only for `localhost`, `127.0.0.1`, `[::1]`).
   - Performs `session-get` preflight to verify PT Safe Mode (`dht-enabled`, `pex-enabled`, `lpd-enabled` all `false`) before unpaused `torrent-add`.
 

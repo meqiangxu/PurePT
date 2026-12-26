@@ -1,6 +1,6 @@
 cask "purept" do
-  version "2.0.0"
-  sha256 "6be5b7a2facd8897bcb098c42b441e52bd0967db31af29229909cba35789635d"
+  version "2.1.0"
+  sha256 "9a1fd323e03257d4e99b7925267a76a3618afa3af15dc20afad4c42fe06fc31d"
 
   url "https://github.com/meqiangxu/PurePT/releases/download/v#{version}/PurePT-#{version}.dmg"
   name "PurePT"
@@ -17,6 +17,8 @@ cask "purept" do
   depends_on formula: "transmission-cli"
 
   app "PurePT.app"
+  binary "#{appdir}/PurePT.app/Contents/Helpers/purept"
+  binary "#{appdir}/PurePT.app/Contents/Helpers/purept-mcp"
 
   zap trash: [
     "~/Library/Application Support/PurePT",

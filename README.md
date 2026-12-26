@@ -159,6 +159,7 @@ Download `PurePT-<version>.dmg` (or `.zip`) from **[GitHub Releases](https://git
         <li><b>PT Torrent Creator (<kbd>⌘</kbd> <kbd>N</kbd>)</b> — Native <code>.torrent</code> builder with BEP 27 <code>private=1</code> default, chunked SHA-1 hashing, and instant-seed handoff.</li>
         <li><b>Push &amp; Webhooks</b> — Bark, Telegram, ntfy, Pushover &amp; Generic Webhook (WeCom, Feishu, DingTalk, Discord, Home Assistant) with redacted payloads.</li>
         <li><b>Browser Extension &amp; macOS</b> — Chrome/Edge/Arc &amp; Safari <a href="Extensions/Browser/README.md">companion extension</a>, Watch Folder, Shortcuts/App Intents, <code>purept://</code> URLs, EN/ES/中文 UI, and Sparkle 2 updates.</li>
+        <li><b>MCP Server, CLI, Raycast &amp; WidgetKit</b> — Local stdio <code>purept-mcp</code> server (Claude Desktop, Cursor, Codex), scriptable <code>purept</code> CLI, 5-command <a href="Extensions/Raycast/README.md">Raycast extension</a>, and provisioned <a href="Extensions/Widget/README.md">macOS WidgetKit</a> status widget. See <a href="#developer-guide">Developer Guide</a>.</li>
       </ul>
     </td>
   </tr>
@@ -215,9 +216,26 @@ PurePT connects natively to desktop **qBittorrent** and headless **`qbittorrent-
 | <kbd>⌘</kbd> <kbd>R</kbd> | Refresh Now | <kbd>⌘</kbd> <kbd>,</kbd> | Settings |
 | <kbd>⌘</kbd> <kbd>/</kbd> | Keyboard Shortcuts Sheet | | |
 
+<sub><i>Highlights only — press <kbd>⌘</kbd> <kbd>/</kbd> in PurePT for the full cheat sheet, including <kbd>⌘</kbd> <kbd>A</kbd>, <kbd>↩</kbd>, <kbd>Esc</kbd>, and <kbd>↑</kbd>/<kbd>↓</kbd>/<kbd>⇧↑</kbd>/<kbd>⇧↓</kbd> selection navigation.</i></sub>
+
 <br />
 
 ## Developer Guide
+
+<details>
+<summary><b>macOS Shortcuts &amp; App Intents</b></summary>
+<br />
+
+PurePT exposes 6 headless App Intents for **Shortcuts** and **Siri** (`openAppWhenRun = false`, so they run without activating the main GUI window):
+
+- **Toggle Turtle Mode** — Toggles Alt-Speed on the active server.
+- **Set Turtle Mode** — Explicitly enables, disables, or toggles Alt-Speed.
+- **Pause All Torrents** — Pauses active torrents (**Skip H&amp;R-Protected Torrents** enabled by default).
+- **Resume All Torrents** — Resumes paused torrents (verifies PT Safe Mode before resuming).
+- **Get Transfer Status** — Returns live upload/download speeds, active count, Turtle Mode, and PT Safe Mode status.
+- **Switch Server Profile** — Switches PurePT's active saved server profile.
+
+</details>
 
 <details>
 <summary><b><code>purept://</code> URL Scheme Reference</b></summary>

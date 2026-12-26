@@ -159,6 +159,7 @@ brew install --cask meqiangxu/tap/purept
         <li><b>PT 制种工具（<kbd>⌘</kbd> <kbd>N</kbd>）</b> — 原生创建 <code>.torrent</code>，默认开启 BEP 27 <code>private=1</code>、流式 SHA-1 与一键即时做种。</li>
         <li><b>推送与 Webhook</b> — Bark、Telegram、ntfy、Pushover 与通用 Webhook（企业微信、飞书、钉钉、Discord、Home Assistant），载荷全脱敏。</li>
         <li><b>浏览器扩展与原生生态</b> — Chrome/Edge/Arc 与 Safari <a href="Extensions/Browser/README.md">伴侣扩展</a>、监控目录、快捷指令、<code>purept://</code> 协议、中/英/西三语与 Sparkle 2 更新。</li>
+        <li><b>MCP 服务、CLI、Raycast 与 WidgetKit</b> — 本地 stdio <code>purept-mcp</code>（Claude Desktop、Cursor、Codex）、可脚本化 <code>purept</code> CLI、5 命令 <a href="Extensions/Raycast/README.md">Raycast 扩展</a>，以及需签名描述文件的 <a href="Extensions/Widget/README.md">macOS WidgetKit</a> 小组件。详见<a href="#开发者指南">开发者指南</a>。</li>
       </ul>
     </td>
   </tr>
@@ -215,9 +216,26 @@ PurePT 原生支持连接桌面版 **qBittorrent** 以及 NAS / Docker / Seedbox
 | <kbd>⌘</kbd> <kbd>R</kbd> | 立即刷新 | <kbd>⌘</kbd> <kbd>,</kbd> | 打开设置 |
 | <kbd>⌘</kbd> <kbd>/</kbd> | 快捷键速查表 | | |
 
+<sub><i>以上为常用快捷键 — 在 PurePT 中按 <kbd>⌘</kbd> <kbd>/</kbd> 查看完整速查表（含 <kbd>⌘</kbd> <kbd>A</kbd>、<kbd>↩</kbd>、<kbd>Esc</kbd> 与 <kbd>↑</kbd>/<kbd>↓</kbd>/<kbd>⇧↑</kbd>/<kbd>⇧↓</kbd> 选择导航）。</i></sub>
+
 <br />
 
 ## 开发者指南
+
+<details>
+<summary><b>macOS 快捷指令与 App Intents</b></summary>
+<br />
+
+PurePT 为 **快捷指令（Shortcuts）** 与 **Siri** 提供 6 个无头 App Intents（`openAppWhenRun = false`，执行时不会唤起主窗口）：
+
+- **Toggle Turtle Mode（切换龟速模式）** — 切换当前活跃服务器的 Alt-Speed 状态。
+- **Set Turtle Mode（设置龟速模式）** — 显式启用、禁用或切换 Alt-Speed。
+- **Pause All Torrents（暂停全部任务）** — 暂停活跃任务（默认启用 **跳过受 H&amp;R 保护的任务**）。
+- **Resume All Torrents（恢复全部任务）** — 恢复已暂停任务（恢复前校验 PT Safe Mode）。
+- **Get Transfer Status（获取传输状态）** — 返回实时上传/下载速率、活跃任务数、龟速模式与 PT Safe Mode 状态。
+- **Switch Server Profile（切换服务器配置）** — 切换 PurePT 当前选中的已保存服务器。
+
+</details>
 
 <details>
 <summary><b><code>purept://</code> URL 协议规范</b></summary>

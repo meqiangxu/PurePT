@@ -21,6 +21,6 @@ body:
     id: alternatives
     attributes:
       label: Alternatives / Notes
-      description: Any Transmission RPC fields or UI ideas to consider.
+      description: Any Transmission RPC, qBittorrent WebUI API v2, MCP/CLI/Extension, or UI ideas to consider.
     validations:
       required: false
