@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -794,17 +795,63 @@ def parse_bencode_torrent(data: bytes) -> dict[str, Any]:
   return {"infoHash": info_hash}
 
 
-def sanitize_filename(raw_name: str | None) -> str:
-  """Sanitize filename to prevent path traversal or control characters."""
-  cleaned = re.sub(r"[\x00-\x1f\x7f]", "", str(raw_name or ""))
+MAX_FILENAME_UTF8_BYTES = 200
+MAX_STAGED_FILENAME_UTF8_BYTES = 255
+MAX_STAGED_FILENAME_UTF16 = 255
+_STAGING_PREFIX_UTF16 = 9
+MAX_FILENAME_NFD_UTF16 = MAX_STAGED_FILENAME_UTF16 - _STAGING_PREFIX_UTF16
+_TORRENT_SUFFIX = ".torrent"
+
+
+def _nfd_utf16_len(text: str) -> int:
+  return len(unicodedata.normalize("NFD", text).encode("utf-16-le")) // 2
+
+
+def _truncate_filename_stem(text: str, max_bytes: int, max_utf16: int) -> str:
+  if max_bytes <= 0 or max_utf16 <= 0 or not text:
+    return ""
+  used_bytes = 0
+  used_utf16 = 0
+  chunks: list[str] = []
+  for ch in text:
+    ch_bytes = len(ch.encode("utf-8"))
+    ch_utf16 = _nfd_utf16_len(ch)
+    if used_bytes + ch_bytes > max_bytes or used_utf16 + ch_utf16 > max_utf16:
+      break
+    chunks.append(ch)
+    used_bytes += ch_bytes
+    used_utf16 += ch_utf16
+  return "".join(chunks)
+
+
+def sanitize_filename(
+  raw_name: str | None,
+  max_bytes: int = MAX_FILENAME_UTF8_BYTES,
+  max_utf16: int = MAX_FILENAME_NFD_UTF16,
+) -> str:
+  """Sanitize filename to prevent path traversal, control chars, or NAME_MAX overflow."""
+  text = str(raw_name or "").encode("utf-8", errors="ignore").decode("utf-8")
+  cleaned = re.sub(r"[\x00-\x1f\x7f]", "", text)
   cleaned = cleaned.replace("/", "_").replace("\\", "_")
   cleaned = re.sub(r"\.\.+", ".", cleaned).strip()
   if not cleaned or cleaned in {".", ".."}:
-    cleaned = "download.torrent"
-  if not cleaned.lower().endswith(".torrent"):
-    cleaned = f"{cleaned}.torrent"
-  if len(cleaned) > 200:
-    cleaned = f"{cleaned[:192]}.torrent"
+    cleaned = f"download{_TORRENT_SUFFIX}"
+  if not cleaned.lower().endswith(_TORRENT_SUFFIX):
+    cleaned = f"{cleaned}{_TORRENT_SUFFIX}"
+  suffix_len = len(_TORRENT_SUFFIX)
+  effective_max_bytes = max(suffix_len, max_bytes)
+  effective_max_utf16 = max(suffix_len, max_utf16)
+  if (
+    len(cleaned.encode("utf-8")) > effective_max_bytes
+    or _nfd_utf16_len(cleaned) > effective_max_utf16
+  ):
+    stem = cleaned[:-suffix_len]
+    truncated = _truncate_filename_stem(
+      stem,
+      effective_max_bytes - suffix_len,
+      effective_max_utf16 - suffix_len,
+    )
+    cleaned = f"{truncated}{_TORRENT_SUFFIX}"
   return cleaned
 
 
@@ -1053,9 +1100,17 @@ def handle_request(
       raise ValueError("metainfoBase64 is required")
     raw_bytes = base64.b64decode(b64, validate=True)
     meta = parse_bencode_torrent(raw_bytes)
-    filename = sanitize_filename(request.get("filename"))
+    prefix = f"{uuid.uuid4().hex[:8]}-"
+    max_name_bytes = min(
+      MAX_FILENAME_UTF8_BYTES,
+      MAX_STAGED_FILENAME_UTF8_BYTES - len(prefix.encode("utf-8")),
+    )
+    max_name_utf16 = MAX_STAGED_FILENAME_UTF16 - len(prefix.encode("utf-16-le")) // 2
+    filename = sanitize_filename(
+      request.get("filename"), max_bytes=max_name_bytes, max_utf16=max_name_utf16
+    )
     staging = ensure_private_staging_dir(base_tmp)
-    unique_name = f"{uuid.uuid4().hex[:8]}-{filename}"
+    unique_name = f"{prefix}{filename}"
     target_path = staging / unique_name
     fd = os.open(target_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
