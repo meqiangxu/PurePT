@@ -376,6 +376,120 @@ struct DeltaFilteredCachePreservationTests {
     #expect(state.filteredTorrents.map(\.transmissionID) == [1])
   }
 
+  @Test("Frozen live sort handles duplicate Transmission TorrentIDs without crashing")
+  @MainActor
+  func frozenLiveSortPreservesDuplicateTorrentIDs() async throws {
+    let transport = DeltaCacheMockTransport()
+    let (state, cleanup) = try makeDeltaTestAppState(
+      transport: transport,
+      scope: "frozen-same-hash"
+    )
+    defer { cleanup() }
+
+    let initial = [
+      makeDeltaTorrentJSON(
+        id: 1, name: "SlowSibling", hashString: "shared", rateDownload: 100
+      ),
+      makeDeltaTorrentJSON(
+        id: 2, name: "FastSibling", hashString: "shared", rateDownload: 1_000
+      ),
+    ]
+    transport.setFullSnapshot(torrentsJSON: torrentArrayJSON(initial), count: 2)
+    state.sortOption = .downloadSpeed
+    state.sortAscending = false
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(state.filteredTorrents.map(\.transmissionID) == [2, 1])
+
+    // Freeze live sort order via hover and trigger a full sync that flips speeds,
+    // reverses array order, and introduces newly matching rows (including same-hash siblings
+    // with tied speed).
+    state.setTorrentListHovered(true)
+    #expect(state.isLiveSortOrderFrozen)
+
+    let updated = [
+      makeDeltaTorrentJSON(
+        id: 1, name: "SlowNowFast", hashString: "shared", rateDownload: 5_000
+      ),
+      makeDeltaTorrentJSON(
+        id: 4, name: "NewTiedHigh", hashString: "shared", rateDownload: 800
+      ),
+      makeDeltaTorrentJSON(
+        id: 3, name: "NewTiedLow", hashString: "shared", rateDownload: 800
+      ),
+      makeDeltaTorrentJSON(
+        id: 2, name: "FastNowSlow", hashString: "shared", rateDownload: 50
+      ),
+      makeDeltaTorrentJSON(
+        id: 5, name: "NewOtherHash", hashString: "other", rateDownload: 2_000
+      ),
+    ]
+    transport.setFullSnapshot(torrentsJSON: torrentArrayJSON(updated), count: 5)
+    await state.refresh(forceSessionFetch: false, forceFullSync: true)
+
+    // Frozen sibling order [2, 1] stays intact; newly matching rows follow deterministically.
+    #expect(state.filteredTorrents.map(\.transmissionID) == [2, 1, 5, 3, 4])
+
+    // Removing one frozen sibling keeps the remaining sibling in place ahead of new rows.
+    let afterRemoval = [
+      makeDeltaTorrentJSON(
+        id: 1, name: "SlowNowFast", hashString: "shared", rateDownload: 5_000
+      ),
+      makeDeltaTorrentJSON(
+        id: 5, name: "NewOtherHash", hashString: "other", rateDownload: 2_000
+      ),
+    ]
+    transport.setFullSnapshot(torrentsJSON: torrentArrayJSON(afterRemoval), count: 2)
+    await state.refresh(forceSessionFetch: false, forceFullSync: true)
+    #expect(state.filteredTorrents.map(\.transmissionID) == [1, 5])
+
+    // Unfreezing restores live sort order (TorrentSortComparator keeps tied same-hash rows in
+    // snapshot order: 4 before 3).
+    state.setTorrentListHovered(false)
+    #expect(!state.isLiveSortOrderFrozen)
+    transport.setFullSnapshot(torrentsJSON: torrentArrayJSON(updated), count: 5)
+    await state.refresh(forceSessionFetch: false, forceFullSync: true)
+    #expect(state.filteredTorrents.map(\.transmissionID) == [1, 5, 4, 3, 2])
+  }
+
+  @Test("Frozen live sort handles duplicate (TorrentID, transmissionID) pairs safely")
+  @MainActor
+  func frozenLiveSortPreservesExactDuplicateRowKeys() async throws {
+    let transport = DeltaCacheMockTransport()
+    let (state, cleanup) = try makeDeltaTestAppState(
+      transport: transport,
+      scope: "frozen-exact-dup-key"
+    )
+    defer { cleanup() }
+
+    let initial = [
+      makeDeltaTorrentJSON(id: 7, name: "DupA", hashString: "dup", rateDownload: 100),
+      makeDeltaTorrentJSON(id: 7, name: "DupB", hashString: "dup", rateDownload: 900),
+    ]
+    transport.setFullSnapshot(torrentsJSON: torrentArrayJSON(initial), count: 2)
+    state.sortOption = .downloadSpeed
+    state.sortAscending = false
+    await state.refresh(forceSessionFetch: true, forceFullSync: true)
+    #expect(state.filteredTorrents.map(\.name) == ["DupB", "DupA"])
+
+    state.setTorrentContextMenuOpen(true)
+    #expect(state.isLiveSortOrderFrozen)
+
+    let next = [
+      makeDeltaTorrentJSON(id: 7, name: "DupA", hashString: "dup", rateDownload: 2_000),
+      makeDeltaTorrentJSON(id: 7, name: "DupB", hashString: "dup", rateDownload: 10),
+      makeDeltaTorrentJSON(id: 7, name: "DupC", hashString: "dup", rateDownload: 500),
+    ]
+    transport.setFullSnapshot(torrentsJSON: torrentArrayJSON(next), count: 3)
+    await state.refresh(forceSessionFetch: false, forceFullSync: true)
+
+    let frozenRows = state.filteredTorrents
+    #expect(frozenRows.count == 3)
+    #expect(Set(frozenRows.map(\.name)) == Set(["DupA", "DupB", "DupC"]))
+
+    state.setTorrentContextMenuOpen(false)
+    #expect(!state.isLiveSortOrderFrozen)
+  }
+
   @Test("Rename, membership changes, and speed sorting invalidate filtered cache")
   @MainActor
   func renameMembershipAndSpeedSortInvalidate() async throws {
