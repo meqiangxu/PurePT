@@ -18,6 +18,7 @@ import {
 import { TransmissionRpcClient, validateRemoteServerUrl } from "./transmission-rpc.js";
 
 const CONTENT_SCRIPT_ID = "purept-site-companion";
+export const CONTENT_SCRIPT_FILES = ["src/link-detector-core.js", "src/content.js"];
 const MENU_PARENT_ID = "purept-send";
 const MENU_DEFAULT_DIR_ID = "purept-send-default";
 const MENU_PRESET_PREFIX = "purept-preset:";
@@ -131,7 +132,7 @@ export function syncRegisteredContentScripts(settingsArg = null, apiOverride = n
     await api.scripting.registerContentScripts([
       {
         id: CONTENT_SCRIPT_ID,
-        js: ["src/content.js"],
+        js: [...CONTENT_SCRIPT_FILES],
         matches: permittedMatches,
         runAt: "document_idle",
         persistAcrossSessions: true,

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   classifyTorrentLink,
   extractFilenameFromContentDisposition,
+  extractMagnetInfoHash,
   normalizeBtihToHex,
   sanitizeFilename,
 } from "../extension/src/link-detector.js";
@@ -33,8 +34,25 @@ test("classifyTorrentLink detects magnet, .torrent, and generic download links",
   assert.equal(dlPhp.kind, "torrent");
 
   assert.equal(classifyTorrentLink("javascript:alert(1)"), null);
+  assert.equal(classifyTorrentLink("vbscript:msgbox(1)"), null);
+  assert.equal(classifyTorrentLink("about:blank"), null);
   assert.equal(classifyTorrentLink("file:///tmp/test.torrent"), null);
   assert.equal(classifyTorrentLink("https://example.com/about.html"), null);
+});
+
+test("extractMagnetInfoHash and classifyTorrentLink handle mixed-case and whitespace", () => {
+  const hex = "0123456789abcdef0123456789abcdef01234567";
+  for (const variant of [
+    `magnet:?xt=urn:btih:${hex}`,
+    `MAGNET:?xt=urn:btih:${hex.toUpperCase()}`,
+    `  MaGnEt:?xt=urn:btih:${hex}&dn=Demo  `,
+  ]) {
+    assert.equal(extractMagnetInfoHash(variant), hex);
+    const classified = classifyTorrentLink(variant);
+    assert.equal(classified.kind, "magnet");
+    assert.equal(classified.infoHash, hex);
+    assert.equal(classified.url, variant.trim());
+  }
 });
 
 test("sanitizeFilename and Content-Disposition extraction prevent traversal", () => {
