@@ -63,13 +63,27 @@ check_swift_handler() {
   done
 }
 
+check_packaged_output() {
+  local out_dir="$1"
+  local zip_path="${out_dir}/purept-companion-chrome-mv3.zip"
+  local stage_dir="${out_dir}/safari-staged"
+  [[ -f "${zip_path}" ]]
+  [[ -f "${stage_dir}/manifest.json" ]]
+  [[ -f "${stage_dir}/src/background.js" ]]
+  [[ -f "${stage_dir}/src/link-detector-core.js" ]]
+  [[ -f "${stage_dir}/src/content.js" ]]
+
+  local zip_entries
+  zip_entries="$(unzip -Z1 "${zip_path}")"
+  grep -qx 'src/link-detector-core.js' <<< "${zip_entries}"
+  grep -qx 'src/content.js' <<< "${zip_entries}"
+}
+
 check_packaging() {
   local tmp_out
   tmp_out="$(mktemp -d)"
   "${SCRIPT_DIR}/package_extension.sh" --output-dir "${tmp_out}"
-  [[ -f "${tmp_out}/purept-companion-chrome-mv3.zip" ]]
-  [[ -f "${tmp_out}/safari-staged/manifest.json" ]]
-  [[ -f "${tmp_out}/safari-staged/src/background.js" ]]
+  check_packaged_output "${tmp_out}"
   rm -rf "${tmp_out}"
 
   local tmp_work
@@ -78,9 +92,7 @@ check_packaging() {
     cd "${tmp_work}"
     "${SCRIPT_DIR}/package_extension.sh" --output-dir ./rel-out
   )
-  [[ -f "${tmp_work}/rel-out/purept-companion-chrome-mv3.zip" ]]
-  [[ -f "${tmp_work}/rel-out/safari-staged/manifest.json" ]]
-  [[ -f "${tmp_work}/rel-out/safari-staged/src/background.js" ]]
+  check_packaged_output "${tmp_work}/rel-out"
   rm -rf "${tmp_work}"
 }
 
