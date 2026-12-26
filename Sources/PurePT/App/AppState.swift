@@ -8277,7 +8277,13 @@ final class AppState {
         guard !Task.isCancelled, epoch == connectionEpoch else { return result(.staleEpoch) }
         guard connectionState.isConnected else { return result(.disconnected) }
         for id in chunk {
-          guard let files = fetched[id], PayloadCollisionDetector.canInspectFiles(files) else {
+          let matchingTorrents = torrents.filter { $0.id == id }
+          guard let files = fetched[id],
+            !matchingTorrents.isEmpty,
+            matchingTorrents.allSatisfy({
+              PayloadCollisionDetector.canInspectFiles(files, downloadDir: $0.downloadDir)
+            })
+          else {
             return result(.incomplete, files: aggregated)
           }
           aggregated[id] = files
