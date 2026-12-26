@@ -98,8 +98,7 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
   private var gatesByKey: [String: BoundedRequestGate] = [:]
   private var simulatedErrorByKey: [String: Error] = [:]
   private var failOnceMethods: Set<String> = []
-  private var force409NextForHost: Set<String> = []
-  private var nextSessionIDByHost: [String: String] = [:]
+  private var rotations: [String: (sessionID: String, fullListingOnly: Bool)] = [:]
 
   init(datasetsByHost: [String: ServerDataset] = [:]) {
     self.datasetsByHost = datasetsByHost
@@ -133,10 +132,11 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
     }
   }
 
-  func triggerSessionRotation(for host: String, nextSessionID: String) {
+  func triggerSessionRotation(
+    for host: String, nextSessionID: String, fullListingOnly: Bool = false
+  ) {
     lock.withLock {
-      force409NextForHost.insert(host)
-      nextSessionIDByHost[host] = nextSessionID
+      rotations[host] = (nextSessionID, fullListingOnly)
     }
   }
 
@@ -184,8 +184,10 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
     var onFullResponse: (@MainActor @Sendable () async -> Void)?
     let responseTuple: (Int, String, [String: String]?) = lock.withLock {
       var dataset = datasetsByHost[host] ?? ServerDataset()
-      if force409NextForHost.remove(host) != nil {
-        let rotated = nextSessionIDByHost.removeValue(forKey: host) ?? "sess-rotated"
+      let isFullListing = method == "torrent-get" && ids == nil && idsString == nil
+      if let rotation = rotations[host], !rotation.fullListingOnly || isFullListing {
+        rotations[host] = nil
+        let rotated = rotation.sessionID
         dataset.sessionID = rotated
         datasetsByHost[host] = dataset
         return (409, "", ["X-Transmission-Session-Id": rotated])
@@ -299,7 +301,7 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
             return (200, #"{"result":"success","arguments":{"torrents":\#(encoded)}}"#, nil)
           }
         }
-        if ids == nil && idsString == nil {
+        if isFullListing {
           onFullResponse = dataset.onFullResponse
         }
         return (
@@ -1788,7 +1790,10 @@ struct AppStateConcurrencyAndDeltaResyncTests {
           transport.updateDataset(for: "127.0.0.1") {
             $0.onFullResponse = { fullResponses += 1 }
           }
-          transport.triggerSessionRotation(for: "127.0.0.1", nextSessionID: "sess-2")
+          // A delayed background port-test must not consume the rotation.
+          transport.triggerSessionRotation(
+            for: "127.0.0.1", nextSessionID: "sess-2", fullListingOnly: true
+          )
           await state.refresh(forceSessionFetch: true, forceFullSync: true)
           #expect(fullResponses == 2)
           #expect(transport.recordedCalls.filter { $0.method == "session-get" }.count >= 2)
