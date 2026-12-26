@@ -120,6 +120,7 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
     var deltaTorrentsJSON: String = "[]"
     var deltaRemovedIDs: [Int] = []
     var useCustomDelta: Bool = false
+    var onFullResponse: (@MainActor @Sendable () async -> Void)?
     var torrentCount: Int = 0
     var rpcVersion: Int = 17
     var dhtEnabled: Bool = false
@@ -225,6 +226,7 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
     }
 
     let sentSessionID = request.value(forHTTPHeaderField: "X-Transmission-Session-Id")
+    var onFullResponse: (@MainActor @Sendable () async -> Void)?
     let responseTuple: (Int, String, [String: String]?) = lock.withLock {
       var dataset = datasetsByHost[host] ?? ServerDataset()
       if force409NextForHost.remove(host) != nil {
@@ -342,6 +344,9 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
             return (200, #"{"result":"success","arguments":{"torrents":\#(encoded)}}"#, nil)
           }
         }
+        if ids == nil && idsString == nil {
+          onFullResponse = dataset.onFullResponse
+        }
         return (
           200,
           #"{"result":"success","arguments":{"torrents":\#(dataset.torrentsJSON)}}"#,
@@ -374,6 +379,8 @@ private final class ConcurrencyMockTransport: RPCTransport, @unchecked Sendable 
     else {
       throw URLError(.badServerResponse)
     }
+    // Let a newer refresh run only after the older response is immutable and the lock is free.
+    await onFullResponse?()
     return (Data(responseTuple.1.utf8), response)
   }
 }
@@ -1758,20 +1765,15 @@ struct AppStateConcurrencyAndDeltaResyncTests {
           #expect(torrentGets.allSatisfy { $0.idsString == nil && $0.ids == nil })
 
         case .fullRetryAfterRotation:
-          let sessionGate = AsyncGate()
-          transport.setGate(sessionGate, forKey: "127.0.0.1:session-get")
-          let task = Task {
-            await state.refresh(forceSessionFetch: true, forceFullSync: true)
+          // Count successful full responses, excluding the transport's HTTP 409 retries.
+          var fullResponses = 0
+          transport.updateDataset(for: "127.0.0.1") {
+            $0.onFullResponse = { fullResponses += 1 }
           }
-          await sessionGate.waitForArrival(targetCount: 1)
-          transport.setGate(nil, forKey: "127.0.0.1:session-get")
           transport.triggerSessionRotation(for: "127.0.0.1", nextSessionID: "sess-2")
-          await sessionGate.releaseAll()
-          await task.value
-          let fullTorrentGets = transport.recordedCalls.filter {
-            $0.method == "torrent-get" && $0.idsString == nil && $0.ids == nil
-          }
-          #expect(fullTorrentGets.count >= 2)
+          await state.refresh(forceSessionFetch: true, forceFullSync: true)
+          #expect(fullResponses == 2)
+          #expect(transport.recordedCalls.filter { $0.method == "session-get" }.count >= 2)
 
         case .deltaFallbackToFull:
           // Keep torrentCount == 2 throughout to avoid any race with concurrent session-stats.
@@ -1876,51 +1878,33 @@ struct AppStateConcurrencyAndDeltaResyncTests {
     }
     transport.resetCalls()
 
-    let staleSessionGate = AsyncGate()
-    transport.setGate(staleSessionGate, forKey: "127.0.0.1:session-get")
-    let staleTask = Task {
-      await state.refresh(forceSessionFetch: false, forceFullSync: false)
-    }
-    await staleSessionGate.waitForArrival(targetCount: 1)
-
-    // Ensure the resync's full torrent-get has already been served with Stale before mutating.
-    for _ in 0..<200 {
-      let sawFullGet = transport.recordedCalls.contains {
-        $0.method == "torrent-get" && $0.idsString == nil && $0.ids == nil
+    var winner: (stats: SessionStats?, updatedAt: Date?, pollTickCount: Int)?
+    defer { transport.updateDataset(for: "127.0.0.1") { $0.onFullResponse = nil } }
+    transport.updateDataset(for: "127.0.0.1") { dataset in
+      dataset.onFullResponse = {
+        // The fallback already holds Stale. Complete the newer refresh before returning it.
+        transport.updateDataset(for: "127.0.0.1") {
+          $0.onFullResponse = nil
+          $0.torrentsJSON = "[\(freshTorrent)]"
+          $0.useCustomDelta = false
+          $0.deltaRemovedIDs = []
+        }
+        clock.advance(by: 5)
+        await state.refresh(forceSessionFetch: true, forceFullSync: true)
+        #expect(state.torrents.map(\.name) == ["Fresh"])
+        #expect(state.deltaTicksSinceFullSyncForTesting == 0)
+        winner = (state.sessionStats, state.lastUpdatedAt, state.pollTickCountForTesting)
       }
-      if sawFullGet { break }
-      try? await Task.sleep(nanoseconds: 1_000_000)
     }
+
+    await state.refresh(forceSessionFetch: false, forceFullSync: false)
     #expect(transport.recordedCalls.contains { $0.idsString == "recently-active" })
-    #expect(
-      transport.recordedCalls.contains {
-        $0.method == "torrent-get" && $0.idsString == nil && $0.ids == nil
-      }
-    )
-
-    // Supersede with a newer full refresh returning Fresh.
-    transport.setGate(nil, forKey: "127.0.0.1:session-get")
-    transport.updateDataset(for: "127.0.0.1") {
-      $0.torrentsJSON = "[\(freshTorrent)]"
-      $0.useCustomDelta = false
-      $0.deltaRemovedIDs = []
-      $0.torrentCount = 1
-    }
-    clock.advance(by: 5)
-    await state.refresh(forceSessionFetch: true, forceFullSync: true)
-    let winningStats = state.sessionStats
-    let winningUpdatedAt = state.lastUpdatedAt
-    let winningPollTickCount = state.pollTickCountForTesting
+    #expect(transport.recordedCalls.filter { $0.method == "session-get" }.count == 2)
+    let committed = try #require(winner, "Expected a full response after the delta mismatch")
     #expect(state.torrents.map(\.name) == ["Fresh"])
-    #expect(state.deltaTicksSinceFullSyncForTesting == 0)
-
-    // Release the superseded resync; the final commit guard must reject it.
-    await staleSessionGate.releaseAll()
-    await staleTask.value
-    #expect(state.torrents.map(\.name) == ["Fresh"])
-    #expect(state.sessionStats == winningStats)
-    #expect(state.lastUpdatedAt == winningUpdatedAt)
-    #expect(state.pollTickCountForTesting == winningPollTickCount)
+    #expect(state.sessionStats == committed.stats)
+    #expect(state.lastUpdatedAt == committed.updatedAt)
+    #expect(state.pollTickCountForTesting == committed.pollTickCount)
     #expect(state.deltaTicksSinceFullSyncForTesting == 0)
   }
 }

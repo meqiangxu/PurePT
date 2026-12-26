@@ -1187,13 +1187,13 @@ final class AppState {
   @ObservationIgnored private var activeOptimisticFileWanted: [TorrentID: [Int: Bool]] = [:]
   @ObservationIgnored private var activeOptimisticFilePriority: [TorrentID: [Int: Int]] = [:]
   @ObservationIgnored internal private(set) var derivedSummaryRecomputeCountForTesting: Int = 0
+  @ObservationIgnored internal private(set) var filteredTorrentsRecomputeCountForTesting: Int = 0
+  @ObservationIgnored internal private(set) var reclaimReportRecomputeCountForTesting: Int = 0
+  @ObservationIgnored internal private(set) var seedingAnalyticsRecomputeCountForTesting: Int = 0
   internal var deltaTicksSinceFullSyncForTesting: Int { deltaTicksSinceFullSync }
   internal var pollTickCountForTesting: Int { pollTickCount }
   internal var pendingForceFullSyncForTesting: Bool { pendingForceFullSync }
   internal var pendingForceSessionFetchForTesting: Bool { pendingForceSessionFetch }
-  @ObservationIgnored internal private(set) var filteredTorrentsRecomputeCountForTesting: Int = 0
-  @ObservationIgnored internal private(set) var reclaimReportRecomputeCountForTesting: Int = 0
-  @ObservationIgnored internal private(set) var seedingAnalyticsRecomputeCountForTesting: Int = 0
   internal var searchIndexEntryCountForTesting: Int {
     torrentSearchIndex.count
   }
