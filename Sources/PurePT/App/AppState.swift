@@ -2075,11 +2075,10 @@ final class AppState {
   }
 
   private func computeFilteredTorrents() -> [Torrent] {
-    let rawTrimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     let currentLocaleID = L10n.currentLocale
     let locale = Locale(identifier: currentLocaleID)
-    let normalizedQuery = TorrentSearchIndex.normalizeQuery(rawTrimmedQuery, locale: locale)
-    if !normalizedQuery.isEmpty {
+    let preparedQuery = TorrentSearchIndex.prepareQuery(searchQuery, locale: locale)
+    if !preparedQuery.isEmpty {
       torrentSearchIndex.ensureBuilt(
         torrents: torrents,
         localeIdentifier: currentLocaleID
@@ -2088,13 +2087,8 @@ final class AppState {
 
     return torrents.filter { torrent in
       guard matchesSidebarFilter(torrent) else { return false }
-      guard !normalizedQuery.isEmpty else { return true }
-      return torrentSearchIndex.matches(
-        torrent: torrent,
-        normalizedQuery: normalizedQuery,
-        rawTrimmedQuery: rawTrimmedQuery,
-        locale: locale
-      )
+      guard !preparedQuery.isEmpty else { return true }
+      return torrentSearchIndex.matches(torrent: torrent, preparedQuery: preparedQuery)
     }
   }
 
@@ -3980,7 +3974,8 @@ final class AppState {
           applyDeltaTorrents(
             mergeResult.torrents,
             changedTorrents: deltaChangedTorrents,
-            removedIDs: deltaRemovedIDs
+            removedIDs: deltaRemovedIDs,
+            reboundIdentityIndex: mergeResult.reboundIdentityIndex
           )
         }
       }
@@ -9076,16 +9071,22 @@ final class AppState {
   private func applyDeltaTorrents(
     _ merged: [Torrent],
     changedTorrents: [Torrent],
-    removedIDs: [TorrentID]
+    removedIDs: [TorrentID],
+    reboundIdentityIndex: TorrentDeltaIdentityIndex? = nil
   ) {
     let previousTorrents = torrents
     let hadDuplicateTorrentIDs = torrentsByID.count != previousTorrents.count
-    let reboundIndex = torrentDeltaIdentityIndex?.rebindingAfterInPlaceUpdates(
-      from: previousTorrents,
-      to: merged,
-      changedTorrents: changedTorrents,
-      removedIDs: removedIDs
-    )
+    let reboundIndex: TorrentDeltaIdentityIndex?
+    if let reboundIdentityIndex, reboundIdentityIndex.matches(merged) {
+      reboundIndex = reboundIdentityIndex
+    } else {
+      reboundIndex = torrentDeltaIdentityIndex?.rebindingAfterInPlaceUpdates(
+        from: previousTorrents,
+        to: merged,
+        changedTorrents: changedTorrents,
+        removedIDs: removedIDs
+      )
+    }
     suppressTorrentsDidSetRebuild = true
     torrents = merged
     suppressTorrentsDidSetRebuild = false
@@ -9265,31 +9266,35 @@ final class AppState {
   }
 
   private func syncSelectionAndFilterSummaryCaches() {
-    let rawTrimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-    let hasQuery = !rawTrimmedQuery.isEmpty
     let currentLocaleID = L10n.currentLocale
     if torrentSearchIndex.isBuilt && torrentSearchIndex.localeIdentifier != currentLocaleID {
       torrentSearchIndex.invalidate()
     }
     let locale = Locale(identifier: currentLocaleID)
-    let normalizedQuery =
-      hasQuery ? TorrentSearchIndex.normalizeQuery(rawTrimmedQuery, locale: locale) : ""
+    let preparedQuery = TorrentSearchIndex.prepareQuery(searchQuery, locale: locale)
+
+    let needsVisibilityScanForFiltered = cachedFilteredTorrents == nil && !preparedQuery.isEmpty
+    let needsVisibilityScanForSelection =
+      !selectedTorrentIDs.isEmpty
+      && cachedFilteredTorrentIDSet == nil
+      && !preparedQuery.isEmpty
+    if needsVisibilityScanForFiltered || needsVisibilityScanForSelection {
+      torrentSearchIndex.ensureBuilt(
+        torrents: torrents,
+        localeIdentifier: currentLocaleID
+      )
+    }
 
     func isVisible(_ torrent: Torrent) -> Bool {
       guard matchesSidebarFilter(torrent) else { return false }
-      guard !normalizedQuery.isEmpty else { return true }
-      return torrentSearchIndex.matches(
-        torrent: torrent,
-        normalizedQuery: normalizedQuery,
-        rawTrimmedQuery: rawTrimmedQuery,
-        locale: locale
-      )
+      guard !preparedQuery.isEmpty else { return true }
+      return torrentSearchIndex.matches(torrent: torrent, preparedQuery: preparedQuery)
     }
 
     let nextHasFiltered: Bool
     if let cached = cachedFilteredTorrents {
       nextHasFiltered = !cached.isEmpty
-    } else if !hasQuery {
+    } else if preparedQuery.isEmpty {
       switch sidebarFilter {
       case .status(let filter):
         nextHasFiltered = filterCounts.count(for: filter) > 0
