@@ -27435,24 +27435,24 @@
         }
       }
     },
-    "Replace Feed URL (leave blank to keep Keychain URL)" : {
+    "Replace Feed URL (blank keeps current or pending URL)" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Replace Feed URL (leave blank to keep Keychain URL)"
+            "value" : "Replace Feed URL (blank keeps current or pending URL)"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reemplazar URL del canal (dejar vacío para conservar la del Llavero)"
+            "value" : "Reemplazar URL del canal (en blanco se conserva la URL actual o pendiente)"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "替换订阅地址（留空则保留钥匙串中的地址）"
+            "value" : "替换订阅地址（留空则保留当前地址，包括待保存的更改）"
           }
         }
       }
@@ -31131,24 +31131,24 @@
         }
       }
     },
-    "Stored URL Preview" : {
+    "Current URL Preview" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Stored URL Preview"
+            "value" : "Current URL Preview"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vista previa de URL guardada"
+            "value" : "Vista previa de la URL actual"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已保存地址预览"
+            "value" : "当前地址预览"
           }
         }
       }

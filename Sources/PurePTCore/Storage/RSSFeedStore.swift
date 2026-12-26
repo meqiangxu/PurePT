@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// HTTP transport abstraction used by `RSSFeedFetcher`.
@@ -181,6 +182,92 @@ private struct LossyRSSFeed: Decodable {
 
 /// Persists RSS feed definitions and stores sensitive feed URLs in `CredentialStoring`.
 public struct RSSFeedStore {
+  /// One credential change shared by snapshots queued before a save completes.
+  ///
+  /// Each new edit gets its own instance, even when it repeats a previous URL. The writer
+  /// acknowledges changes before the next snapshot runs, independently of UI callbacks.
+  public final class URLChange: @unchecked Sendable {
+    private let lock = NSLock()
+    private var replacement: String?
+    private var committed = false
+
+    /// Creates a replacement for a validated URL, or a deletion when the URL is nil.
+    public init(replacement: String?) {
+      self.replacement = replacement
+    }
+
+    /// The URL to use until the writer has published its matching metadata.
+    public var pendingURL: String? {
+      lock.withLock { replacement }
+    }
+
+    /// Whether this change has already been applied.
+    public var isCommitted: Bool {
+      lock.withLock { committed }
+    }
+
+    fileprivate func acknowledge() {
+      lock.withLock {
+        committed = true
+        replacement = nil
+      }
+    }
+  }
+
+  private final class WriteState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastError: (any Error)?
+    private var lastCompletedGeneration: UInt64 = 0
+    private var nextGeneration: UInt64 = 0
+
+    func enqueue(
+      on queue: DispatchQueue,
+      operation: @escaping @Sendable (UInt64) -> Void
+    ) {
+      lock.lock()
+      nextGeneration &+= 1
+      let generation = nextGeneration
+      queue.async {
+        operation(generation)
+      }
+      lock.unlock()
+    }
+
+    func record(result: Result<Void, any Error>, generation: UInt64) {
+      lock.lock()
+      defer { lock.unlock() }
+      guard generation >= lastCompletedGeneration else { return }
+      lastCompletedGeneration = generation
+      switch result {
+      case .success:
+        lastError = nil
+      case .failure(let error):
+        lastError = error
+      }
+    }
+
+    func recordImmediate(_ result: Result<Void, any Error>) {
+      lock.lock()
+      defer { lock.unlock() }
+      nextGeneration &+= 1
+      let generation = nextGeneration
+      guard generation >= lastCompletedGeneration else { return }
+      lastCompletedGeneration = generation
+      switch result {
+      case .success:
+        lastError = nil
+      case .failure(let error):
+        lastError = error
+      }
+    }
+
+    func currentError() -> (any Error)? {
+      lock.lock()
+      defer { lock.unlock() }
+      return lastError
+    }
+  }
+
   private let userDefaults: UserDefaults
   private let userDefaultsKey: String
   private let credentialStore: any CredentialStoring
@@ -189,6 +276,7 @@ public struct RSSFeedStore {
     label: "com.purept.rss-feeds.write",
     qos: .utility
   )
+  private let writeState = WriteState()
 
   /// Creates an RSS feed store backed by a JSON file or `UserDefaults`.
   public init(
@@ -294,21 +382,140 @@ public struct RSSFeedStore {
   }
 
   /// Encodes and persists the supplied RSS feed list.
-  public func saveFeeds(_ feeds: [RSSFeed]) throws {
-    let data = try JSONEncoder().encode(feeds)
+  ///
+  /// When file-backed, encoding runs on the caller's thread while disk I/O runs asynchronously on
+  /// a background queue. `completion` is invoked once the write finishes or fails.
+  public func saveFeeds(
+    _ feeds: [RSSFeed],
+    completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
+  ) throws {
+    let data: Data
+    do {
+      data = try JSONEncoder().encode(feeds)
+    } catch {
+      writeState.recordImmediate(.failure(error))
+      throw error
+    }
+    try saveEncodedFeeds(data, completion: completion)
+  }
+
+  /// Saves a snapshot and its credential changes together on the serial writer.
+  ///
+  /// UserDefaults saves throw before publication if credentials cannot be staged. File-backed
+  /// failures and post-publication cleanup errors reach both the completion and `flush()`.
+  public func saveEncodedFeeds(
+    _ data: Data,
+    urlChanges: [UUID: URLChange] = [:],
+    completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
+  ) throws {
+    let credentials = credentialStore
     if let fileURL {
-      writeQueue.async {
-        try? Self.writeDataAtomically(data, to: fileURL)
+      let state = writeState
+      state.enqueue(on: writeQueue) { generation in
+        let result = Result {
+          let urlWrites = urlChanges.compactMapValues(\.pendingURL)
+          if urlWrites.isEmpty {
+            try Self.writeDataAtomically(data, to: fileURL)
+          } else {
+            // Stage the bytes first. A blocked directory must leave the Keychain untouched.
+            let directory = fileURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(
+              at: directory, withIntermediateDirectories: true)
+            let staged = directory.appendingPathComponent(".rss-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: staged) }
+            try data.write(to: staged, options: .withoutOverwriting)
+            try Self.commitURLs(urlWrites, in: credentials) {
+              guard Darwin.rename(staged.path, fileURL.path) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+              }
+            }
+          }
+          // Never delete a credential while the published feed list can still reference it.
+          try Self.finishURLChanges(urlChanges, in: credentials)
+        }
+        state.record(result: result, generation: generation)
+        completion?(result)
       }
     } else {
-      userDefaults.set(data, forKey: userDefaultsKey)
+      try Self.commitURLs(urlChanges.compactMapValues(\.pendingURL), in: credentials) {
+        userDefaults.set(data, forKey: userDefaultsKey)
+      }
+      let result = Result {
+        try Self.finishURLChanges(urlChanges, in: credentials)
+      }
+      writeState.recordImmediate(result)
+      completion?(result)
     }
   }
 
-  /// Waits for pending asynchronous file writes to finish.
-  public func flush() {
-    guard fileURL != nil else { return }
-    writeQueue.sync {}
+  private static func finishURLChanges(
+    _ changes: [UUID: URLChange], in credentials: any CredentialStoring
+  ) throws {
+    // A denied entry must not prevent cleanup of unrelated credentials in the same snapshot.
+    var firstError: (any Error)?
+    for (id, change) in changes where !change.isCommitted {
+      do {
+        if change.pendingURL == nil {
+          try credentials.deletePassword(for: id)
+        }
+        change.acknowledge()
+      } catch {
+        if firstError == nil {
+          firstError = error
+        }
+      }
+    }
+    if let firstError { throw firstError }
+  }
+
+  private static func commitURLs(
+    _ urls: [UUID: String], in credentials: any CredentialStoring, publish: () throws -> Void
+  ) throws {
+    var originals: [(UUID, String?)] = []
+    do {
+      for (id, url) in urls {
+        let previous: String?
+        do {
+          previous = try credentials.loadPassword(for: id)
+        } catch KeychainCredentialStoreError.invalidData {
+          // An explicit replacement can repair non-UTF-8 data. Only undo a successful
+          // replacement here, since the original has no usable URL to restore.
+          try credentials.savePassword(url, for: id)
+          originals.append((id, nil))
+          continue
+        }
+        if let previous, previous.utf8.elementsEqual(url.utf8) { continue }
+        originals.append((id, previous))
+        try credentials.savePassword(url, for: id)
+      }
+      try publish()
+    } catch {
+      // A later credential or the atomic rename failed. Attempt every restoration even if
+      // one Keychain entry has become inaccessible.
+      var rollbackError: (any Error)?
+      for (id, previous) in originals {
+        do {
+          if let previous {
+            try credentials.savePassword(previous, for: id)
+          } else {
+            try credentials.deletePassword(for: id)
+          }
+        } catch {
+          rollbackError = error
+        }
+      }
+      throw rollbackError ?? error
+    }
+  }
+
+  /// Waits for pending asynchronous file writes to finish and throws the latest write error.
+  public func flush() throws {
+    if fileURL != nil {
+      writeQueue.sync {}
+    }
+    if let error = writeState.currentError() {
+      throw error
+    }
   }
 
   private static func writeDataAtomically(_ data: Data, to fileURL: URL) throws {
