@@ -354,6 +354,8 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     #expect(state.filterCounts.active == 1)
     #expect(state.torrents.first?.rateUpload == 100_000)
     let revisionAfterInitial = state.fleetSearchRevision
+    let activityAfterInitial = state.fleetActivityRevision
+    let directoryBuilds = state.directorySummaryRecomputeCountForTesting
 
     // Positive-to-positive upload-rate changes (secondsSeeding fixed at 1,000):
     // must keep cached derived summary (no extra rebuilds) and keep fleetSearchRevision unchanged.
@@ -361,6 +363,8 @@ struct Issue154PerformanceAndWidgetThrottleTests {
       transport.setState(uploadSpeed: uploadSpeed, secondsSeeding: 1_000)
       await state.refresh(forceSessionFetch: false, forceFullSync: false)
       #expect(state.fleetSearchRevision == revisionAfterInitial)
+      #expect(state.fleetActivityRevision == activityAfterInitial)
+      #expect(state.directorySummaryRecomputeCountForTesting == directoryBuilds)
       #expect(state.derivedSummaryRecomputeCountForTesting == 1)
       #expect(state.filterCounts.active == 1)
       #expect(state.filterCounts.seeding == 1)
@@ -371,6 +375,8 @@ struct Issue154PerformanceAndWidgetThrottleTests {
     transport.setState(uploadSpeed: 0, secondsSeeding: 1_000)
     await state.refresh(forceSessionFetch: false, forceFullSync: false)
     #expect(state.fleetSearchRevision == revisionAfterInitial)
+    #expect(state.fleetActivityRevision == activityAfterInitial &+ 1)
+    #expect(state.directorySummaryRecomputeCountForTesting == directoryBuilds)
     #expect(state.derivedSummaryRecomputeCountForTesting == 2)
     #expect(state.filterCounts.active == 0)
     #expect(state.filterCounts.seeding == 1)

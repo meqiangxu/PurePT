@@ -17,74 +17,6 @@ private struct Issue165NoopHTTPTransport: RSSHTTPTransport, PushHTTPTransport {
   }
 }
 
-private actor Issue165Gate {
-  private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
-  private var cancelledWaiters: Set<UUID> = []
-  private let entry = AsyncStream<Void>.makeStream()
-  private var hasEntered = false
-  private var isReleased = false
-
-  func enterAndWait() async throws {
-    hasEntered = true
-    entry.continuation.finish()
-    if isReleased {
-      return
-    }
-    try Task.checkCancellation()
-    let id = UUID()
-    try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { cont in
-        self.registerWaiter(id: id, continuation: cont)
-      }
-    } onCancel: {
-      Task { await self.cancelWaiter(id: id) }
-    }
-  }
-
-  func waitUntilEntered() async throws {
-    if hasEntered { return }
-    // Wake on entry, with a watchdog for regressions that never reach the gate.
-    let watchdog = Task { [continuation = entry.continuation] in
-      try await Task.sleep(for: .seconds(30))
-      continuation.finish()
-    }
-    defer { watchdog.cancel() }
-    var iterator = entry.stream.makeAsyncIterator()
-    _ = await iterator.next()
-    try Task.checkCancellation()
-    try #require(hasEntered, "Timed out waiting for gated request to enter")
-  }
-
-  func release() {
-    isReleased = true
-    let pending = waiters.values
-    waiters.removeAll()
-    for cont in pending {
-      cont.resume()
-    }
-  }
-
-  private func registerWaiter(id: UUID, continuation: CheckedContinuation<Void, Error>) {
-    if isReleased {
-      continuation.resume()
-      return
-    }
-    if cancelledWaiters.remove(id) != nil || Task.isCancelled {
-      continuation.resume(throwing: CancellationError())
-      return
-    }
-    waiters[id] = continuation
-  }
-
-  private func cancelWaiter(id: UUID) {
-    if let cont = waiters.removeValue(forKey: id) {
-      cont.resume(throwing: CancellationError())
-    } else {
-      cancelledWaiters.insert(id)
-    }
-  }
-}
-
 private final class Issue165MockTransport: RPCTransport, @unchecked Sendable {
   typealias Handler = @Sendable (URLRequest, String) async throws -> (Data, URLResponse)
 
@@ -233,7 +165,7 @@ struct Issue165FleetStalePollTests {
 
     let dhtEnabled = Issue165Box(false)
     let gateNextTorrentGet = Issue165Box(false)
-    let backgroundGate = Issue165Gate()
+    let backgroundGate = BoundedRequestGate(operation: "issue165 background poll")
     let recorder = Issue165UpdateRecorder()
 
     let transport = Issue165MockTransport { request, method in
@@ -280,7 +212,7 @@ struct Issue165FleetStalePollTests {
 
     gateNextTorrentGet.set(true)
     await monitor.setPausedInBackground(false)
-    try await backgroundGate.waitUntilEntered()
+    try await waitForRequests(backgroundGate) { await monitor.stopAll() }
 
     // Flip DHT on and complete a newer manual forced poll.
     dhtEnabled.set(true)
@@ -314,10 +246,10 @@ struct Issue165FleetStalePollTests {
     let nas = ServerProfile(
       name: "NAS", host: "10.165.1.11", port: 9091, fleetMonitoringEnabled: true
     )
-    let manualGate = Issue165Gate()
-    let backgroundGate = Issue165Gate()
+    let manualGate = BoundedRequestGate(operation: "issue165 manual poll")
+    let backgroundGate = BoundedRequestGate(operation: "issue165 background poll")
     let dhtEnabled = Issue165Box(false)
-    let nextGate = Issue165Box<Issue165Gate?>(nil)
+    let nextGate = Issue165Box<BoundedRequestGate?>(nil)
     let transport = Issue165MockTransport { request, method in
       let url = try #require(request.url)
       switch method {
@@ -341,17 +273,17 @@ struct Issue165FleetStalePollTests {
 
     dhtEnabled.set(true)
     if !forceFetch {
-      let firstGate = Issue165Gate()
+      let firstGate = BoundedRequestGate(operation: "issue165 first poll")
       nextGate.set(firstGate)
       let first = Task { await monitor.pollProfileUpdateOnce(nas) }
-      try await firstGate.waitUntilEntered()
+      try await waitForRequests(firstGate, onFailure: first.cancel)
       first.cancel()
       await firstGate.release()
       #expect(await first.value == nil)
     }
     nextGate.set(manualGate)
     let manual = Task { await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: forceFetch) }
-    try await manualGate.waitUntilEntered()
+    try await waitForRequests(manualGate, onFailure: manual.cancel)
     nextGate.set(backgroundGate)
     await monitor.reconcile(profiles: [nas], selectedProfileID: selectedID, isRunning: true)
     try await Task.sleep(for: .milliseconds(80))
@@ -384,7 +316,7 @@ struct Issue165FleetStalePollTests {
 
     let dhtEnabled = Issue165Box(false)
     let failGatedPoll = Issue165Box(false)
-    let backgroundGate = Issue165Gate()
+    let backgroundGate = BoundedRequestGate(operation: "issue165 failing background poll")
     let recorder = Issue165UpdateRecorder()
 
     let transport = Issue165MockTransport { request, method in
@@ -432,7 +364,7 @@ struct Issue165FleetStalePollTests {
 
     failGatedPoll.set(true)
     await monitor.setPausedInBackground(false)
-    try await backgroundGate.waitUntilEntered()
+    try await waitForRequests(backgroundGate) { await monitor.stopAll() }
 
     dhtEnabled.set(true)
     let manualUpdate = try #require(
@@ -465,8 +397,8 @@ struct Issue165FleetStalePollTests {
       name: "NAS", host: "10.165.3.11", port: 9091, fleetMonitoringEnabled: true
     )
     let selectedID = UUID()
-    let writeGate = Issue165Gate()
-    let tickGate = Issue165Gate()
+    let writeGate = BoundedRequestGate(operation: "issue165 safe mode write")
+    let tickGate = BoundedRequestGate(operation: "issue165 fleet tick")
     let dhtEnabled = Issue165Box(true)
     let blockTick = Issue165Box(false)
     let transport = Issue165MockTransport { request, method in
@@ -497,7 +429,7 @@ struct Issue165FleetStalePollTests {
       blockTick.set(true)
     }
     let enforcement = Task { try await monitor.enforcePTSafeMode(for: nas) }
-    try await writeGate.waitUntilEntered()
+    try await waitForRequests(writeGate, onFailure: enforcement.cancel)
     await monitor.reconcile(profiles: [nas], selectedProfileID: selectedID, isRunning: true)
     if initiallyMonitored {
       // Cancel the scheduled tick while the foreground operation is still pending.
@@ -532,8 +464,8 @@ struct Issue165FleetStalePollTests {
     let dhtEnabled = Issue165Box(true)
     let gateNextTorrentGet = Issue165Box(false)
     let gateSessionSet = Issue165Box(false)
-    let pollGate = Issue165Gate()
-    let enforceGate = Issue165Gate()
+    let pollGate = BoundedRequestGate(operation: "issue165 poll")
+    let enforceGate = BoundedRequestGate(operation: "issue165 enforce")
     let recorder = Issue165UpdateRecorder()
 
     let transport = Issue165MockTransport { request, method in
@@ -597,7 +529,7 @@ struct Issue165FleetStalePollTests {
     // Direction A: Stale background poll (cached unsafe) completes AFTER newer enforcePTSafeMode.
     gateNextTorrentGet.set(true)
     await monitor.setPausedInBackground(false)
-    try await pollGate.waitUntilEntered()
+    try await waitForRequests(pollGate) { await monitor.stopAll() }
 
     let enforcedConfig = try await monitor.enforcePTSafeMode(for: nas)
     #expect(enforcedConfig.isPTSafe == true)
@@ -622,7 +554,7 @@ struct Issue165FleetStalePollTests {
     let enforceTask = Task {
       try await monitor.enforcePTSafeMode(for: nas)
     }
-    try await enforceGate.waitUntilEntered()
+    try await waitForRequests(enforceGate, onFailure: enforceTask.cancel)
 
     // While enforcePTSafeMode is paused, a newer manual poll observes DHT=true (unsafe).
     dhtEnabled.set(true)
@@ -666,8 +598,8 @@ struct Issue165FleetStalePollTests {
     nasV2.host = "10.165.4.20"
 
     let gateV1Requests = Issue165Box(false)
-    let oldHostGate = Issue165Gate()
-    let enforceGate = Issue165Gate()
+    let oldHostGate = BoundedRequestGate(operation: "issue165 old host")
+    let enforceGate = BoundedRequestGate(operation: "issue165 enforce")
     let recorder = Issue165UpdateRecorder()
 
     let transport = Issue165MockTransport { request, method in
@@ -736,8 +668,10 @@ struct Issue165FleetStalePollTests {
     let enforceTask = Task {
       try await monitor.enforcePTSafeMode(for: nasV1)
     }
-    try await oldHostGate.waitUntilEntered()
-    try await enforceGate.waitUntilEntered()
+    try await waitForRequests(oldHostGate, enforceGate) {
+      pollTask.cancel()
+      enforceTask.cancel()
+    }
 
     // Change endpoint while both requests to nasV1 are in flight.
     await monitor.reconcile(
@@ -786,8 +720,8 @@ struct Issue165FleetStalePollTests {
     let dhtEnabled = Issue165Box(false)
     let gateNextPoll = Issue165Box(false)
     let gateNextEnforce = Issue165Box(false)
-    let stalePollGate = Issue165Gate()
-    let staleEnforceGate = Issue165Gate()
+    let stalePollGate = BoundedRequestGate(operation: "issue165 stale poll")
+    let staleEnforceGate = BoundedRequestGate(operation: "issue165 stale enforce")
     let recorder = Issue165UpdateRecorder()
 
     let transport = Issue165MockTransport { request, method in
@@ -854,8 +788,10 @@ struct Issue165FleetStalePollTests {
     let preRemovalEnforce = Task {
       try await monitor.enforcePTSafeMode(for: nas)
     }
-    try await stalePollGate.waitUntilEntered()
-    try await staleEnforceGate.waitUntilEntered()
+    try await waitForRequests(stalePollGate, staleEnforceGate) {
+      preRemovalPoll.cancel()
+      preRemovalEnforce.cancel()
+    }
 
     // Remove and re-add the exact same profile (ABA scenario).
     await monitor.reconcile(
@@ -916,9 +852,9 @@ struct Issue165FleetStalePollTests {
 
     let dhtEnabled = Issue165Box(false)
     let gateNextTorrentGet = Issue165Box(false)
-    let firstGate = Issue165Gate()
-    let secondGate = Issue165Gate()
-    let activeGate = Issue165Box<Issue165Gate?>(nil)
+    let firstGate = BoundedRequestGate(operation: "issue165 first torrent-get")
+    let secondGate = BoundedRequestGate(operation: "issue165 second torrent-get")
+    let activeGate = Issue165Box<BoundedRequestGate?>(nil)
 
     let transport = Issue165MockTransport { request, method in
       let url = try #require(request.url)
@@ -928,7 +864,8 @@ struct Issue165FleetStalePollTests {
       case "session-stats":
         return try makeStatsResponse(url: url)
       case "torrent-get":
-        let gateToWait: Issue165Gate? = gateNextTorrentGet.withLock { flag -> Issue165Gate? in
+        let gateToWait: BoundedRequestGate? = gateNextTorrentGet.withLock {
+          flag -> BoundedRequestGate? in
           if flag {
             flag = false
             return activeGate.get()
@@ -955,7 +892,7 @@ struct Issue165FleetStalePollTests {
     let staleUnmonitored = Task {
       await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: true)
     }
-    try await firstGate.waitUntilEntered()
+    try await waitForRequests(firstGate, onFailure: staleUnmonitored.cancel)
 
     dhtEnabled.set(true)
     let newerUpdate = try #require(
@@ -974,7 +911,7 @@ struct Issue165FleetStalePollTests {
     let preAddUnmonitored = Task {
       await monitor.pollProfileUpdateOnce(nas, forceSessionFetch: true)
     }
-    try await secondGate.waitUntilEntered()
+    try await waitForRequests(secondGate, onFailure: preAddUnmonitored.cancel)
 
     await monitor.reconcile(
       profiles: [selected, nas],
@@ -1012,7 +949,7 @@ struct Issue165FleetStalePollTests {
 
     let dhtEnabled = Issue165Box(false)
     let gateNextTorrentGet = Issue165Box(false)
-    let periodicGate = Issue165Gate()
+    let periodicGate = BoundedRequestGate(operation: "issue165 periodic poll")
     let recorder = Issue165UpdateRecorder()
 
     let transport = Issue165MockTransport { request, method in
@@ -1068,7 +1005,7 @@ struct Issue165FleetStalePollTests {
       selectedProfileID: selected.id,
       isRunning: true
     )
-    try await periodicGate.waitUntilEntered()
+    try await waitForRequests(periodicGate) { await monitor.stopAll() }
 
     // A superseding poll with forceSessionFetch: false must inherit needsSessionRefresh == true.
     let supersedingUpdate = try #require(
@@ -1115,8 +1052,8 @@ struct Issue165FleetStalePollTests {
     let dhtEnabled = Issue165Box(false)
     let gateNextNASTorrentGet = Issue165Box(false)
     let gateVerification = Issue165Box(false)
-    let verificationGate = Issue165Gate()
-    let backgroundGate = Issue165Gate()
+    let verificationGate = BoundedRequestGate(operation: "issue165 verification")
+    let backgroundGate = BoundedRequestGate(operation: "issue165 background poll")
     let noopHTTP = Issue165NoopHTTPTransport()
 
     let transport = Issue165MockTransport { request, method in
@@ -1192,7 +1129,7 @@ struct Issue165FleetStalePollTests {
     await state.setFleetPausedInBackgroundForTesting(true)
     gateNextNASTorrentGet.set(true)
     await state.setFleetPausedInBackgroundForTesting(false)
-    try await backgroundGate.waitUntilEntered()
+    try await waitForRequests(backgroundGate)
 
     // Flip DHT on and run manual refreshFleetNow.
     dhtEnabled.set(true)
@@ -1225,7 +1162,7 @@ struct Issue165FleetStalePollTests {
     dhtEnabled.set(false)
     gateVerification.set(true)
     let enforcement = Task { await state.enforceFleetPTSafeMode(for: nas.id) }
-    try await verificationGate.waitUntilEntered()
+    try await waitForRequests(verificationGate, onFailure: enforcement.cancel)
     dhtEnabled.set(true)
     await state.refreshFleetNow()
     state.actionNotice = nil
