@@ -2947,8 +2947,11 @@ final class AppState {
     return selected.filter { torrentsByID[$0] != nil }
   }
 
-  func canConfirmReclaimRemoval(_ request: PendingRemovalRequest) -> Bool {
+  func canConfirmReclaimRemoval(_ request: PendingRemovalRequest) async -> Bool {
     guard request.reclaimConnectionEpoch == connectionEpoch,
+      hasAllRemovalTargets(for: request),
+      await loadReclaimReport() != nil,
+      request.reclaimConnectionEpoch == connectionEpoch,
       hasAllRemovalTargets(for: request),
       let report = cachedReclaimReportIfFresh()
     else { return false }
@@ -6334,8 +6337,7 @@ final class AppState {
     if let verifiedKey, let requestEpoch = verifiedKey.request.reclaimConnectionEpoch {
       guard requestEpoch == connectionEpoch,
         targets.map(\.id) == verifiedKey.request.torrentIDs,
-        await loadReclaimReport() != nil,
-        canConfirmReclaimRemoval(verifiedKey.request),
+        await canConfirmReclaimRemoval(verifiedKey.request),
         verifiedKey == removalSafetyKey(for: verifiedKey.request)
       else {
         showNotice(L10n.string("Torrent is no longer available."), style: .warning)

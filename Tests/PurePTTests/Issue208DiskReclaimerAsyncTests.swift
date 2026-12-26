@@ -332,6 +332,31 @@ struct Issue208DiskReclaimerAsyncTests {
     #expect(await builds.value() == 1)
   }
 
+  @Test("An eligible removal waits for report freshness across a poll and minute rollover")
+  @MainActor
+  func confirmationDuringRefresh() async throws {
+    let clock = MutableDateBox(Self.baseNow)
+    let (state, cleanup) = try Self.makeAppState(
+      scope: "confirmation-refresh", nowProvider: { clock.value })
+    defer { cleanup() }
+    let a = Self.makeSeed(id: 1)
+    let b = Self.makeSeed(id: 2)
+    state.torrents = [a, b]
+    let report = try #require(await state.loadReclaimReport())
+    let request = try #require(state.makeReclaimRemovalRequest(for: [a.id], in: report))
+    let safety = state.removalSafetyKey(for: request)
+    let changed = Self.makeSeed(id: 2, secondsSeeding: 86_401)
+    state.applyDeltaTorrentsForTesting([a, changed], changedTorrents: [changed])
+    #expect(state.cachedReclaimReportIfFresh() == nil)
+    #expect(state.removalSafetyKey(for: request) == safety)
+    #expect(await state.canConfirmReclaimRemoval(request))
+    clock.value = Self.baseNow.addingTimeInterval(60)
+    #expect(state.cachedReclaimReportIfFresh() == nil)
+    #expect(await state.canConfirmReclaimRemoval(request))
+    state.reclaimCriteria.minRatio = 5
+    #expect(await !state.canConfirmReclaimRemoval(request))
+  }
+
   @Test("Selection drops missing IDs before a replacement report can finish")
   @MainActor
   func selectionDuringRebuild() async throws {
@@ -344,17 +369,17 @@ struct Issue208DiskReclaimerAsyncTests {
     let report = try #require(await state.loadReclaimReport())
     var selected = Set(report.candidates.map(\.id))
     let request = try #require(state.makeReclaimRemovalRequest(for: selected, in: report))
-    #expect(state.canConfirmReclaimRemoval(request))
+    #expect(await state.canConfirmReclaimRemoval(request))
     state.applyDeltaTorrentsForTesting([b], changedTorrents: [], removedIDs: [a.id])
     selected = state.liveReclaimSelection(selected, from: key)
-    #expect(!state.canConfirmReclaimRemoval(request))
+    #expect(await !state.canConfirmReclaimRemoval(request))
     state.torrents = [Self.makeSeed(id: 1, downloadDir: "/other"), b]
     let next = try #require(await state.loadReclaimReport())
     selected.formIntersection(next.candidates.map(\.id))
     #expect(selected == [b.id])
     state.reclaimCriteria.minRatio = 4
     _ = await state.loadReclaimReport()
-    #expect(!state.canConfirmReclaimRemoval(request))
+    #expect(await !state.canConfirmReclaimRemoval(request))
   }
 
   @Test("Concurrent loadReclaimReport calls coalesce into one background build")

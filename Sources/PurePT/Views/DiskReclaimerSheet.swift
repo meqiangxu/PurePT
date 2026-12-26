@@ -203,7 +203,7 @@ struct DiskReclaimerSheet: View {
         },
         onConfirm: { deleteFiles, key in
           guard pendingRemovalRequest?.id == request.id,
-            appState.canConfirmReclaimRemoval(request)
+            appState.hasAllRemovalTargets(for: request)
           else {
             pendingRemovalRequest = nil
             return
@@ -976,16 +976,25 @@ struct DiskReclaimerSheet: View {
       .keyboardShortcut(.cancelAction)
 
       Button("Remove Selected...", role: .destructive) {
-        guard snapshot.isReportCurrent,
-          let report = snapshot.report,
-          appState.currentReclaimReportRequestKey() == currentReportKey
-        else {
-          return
+        guard snapshot.isReportCurrent, let report = snapshot.report else { return }
+        let key = appState.currentReclaimReportRequestKey()
+        let ids = snapshot.activeSelectedIDs
+        if key == currentReportKey {
+          pendingRemovalRequest = appState.makeReclaimRemovalRequest(for: ids, in: report)
+        } else if appState.currentReclaimReportRequestKey(now: currentReportKey.referenceNow)
+          == currentReportKey
+        {
+          // The clock rolled over before the next poll. Refresh and recheck the exact selection.
+          Task {
+            await loadReport(for: key)
+            guard !Task.isCancelled, !isRemoving, pendingRemovalRequest == nil,
+              loadedReportKey == key, appState.currentReclaimReportRequestKey() == key,
+              makeSnapshot(currentReportKey: key).activeSelectedIDs == ids,
+              let loadedReport
+            else { return }
+            pendingRemovalRequest = appState.makeReclaimRemovalRequest(for: ids, in: loadedReport)
+          }
         }
-        pendingRemovalRequest = appState.makeReclaimRemovalRequest(
-          for: snapshot.activeSelectedIDs,
-          in: report
-        )
       }
       .buttonStyle(.borderedProminent)
       .tint(.red)
