@@ -1522,6 +1522,282 @@ struct FleetMonitorAndSearchTests {
     #expect(hits.first?.profileID == profile.id)
     #expect(hits.first?.torrent.id == t1.id)
   }
+
+  @Test("runPollingLoop recovers with backoff from transient URLError(.cancelled)")
+  func transientTransportCancellationRecoversWithBackoff() async throws {
+    let activeID = UUID()
+    let nasID = UUID()
+    let active = ServerProfile(id: activeID, name: "Active", host: "127.0.0.1", port: 9091)
+    let nas = ServerProfile(
+      id: nasID,
+      name: "NAS",
+      host: "10.0.0.42",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+
+    let shouldCancel = CoreLockedFlag(true)
+    let sleepController = TestSleepController()
+    let transport = FleetMockRPCTransport { _, _, _ in
+      if shouldCancel.value {
+        throw URLError(.cancelled)
+      }
+      return (
+        200,
+        [
+          "result": "success",
+          "arguments": [
+            "activeTorrentCount": 2,
+            "downloadSpeed": 2048,
+            "pausedTorrentCount": 0,
+            "torrentCount": 2,
+            "uploadSpeed": 1024,
+            "version": "4.0.5",
+            "rpc-version": 17,
+            "download-dir": "/downloads",
+            "dht-enabled": false,
+            "pex-enabled": false,
+            "lpd-enabled": false,
+            "torrents": [],
+          ],
+        ]
+      )
+    }
+
+    let monitor = FleetMonitor(
+      transport: transport,
+      requestTimeout: 2.0,
+      sleepHandler: { try await sleepController.sleep($0) }
+    )
+    await monitor.reconcile(
+      profiles: [active, nas],
+      selectedProfileID: activeID,
+      isRunning: true
+    )
+
+    try await sleepController.waitForSleepCount(1)
+    #expect(sleepController.recordedDelays == [FleetMonitor.disconnectedBackoffSchedule[0]])
+    #expect(await monitor.activeTaskID(for: nasID) != nil)
+    let failed = await monitor.cachedSnapshots()[nasID]
+    #expect(failed?.health == .error)
+    #expect(failed?.isConnected == false)
+    #expect(failed?.lastErrorMessage != nil)
+
+    shouldCancel.set(false)
+    sleepController.releaseAll()
+
+    try await sleepController.waitForSleepCount(2)
+    #expect(
+      sleepController.recordedDelays == [
+        FleetMonitor.disconnectedBackoffSchedule[0],
+        FleetMonitor.defaultPollingInterval,
+      ]
+    )
+    let recovered = await monitor.cachedSnapshots()[nasID]
+    #expect(recovered?.health == .healthy)
+    #expect(recovered?.isConnected == true)
+    #expect(recovered?.isPTSafe == true)
+    #expect(recovered?.lastErrorMessage == nil)
+    #expect(recovered?.downloadSpeed == 2048)
+
+    await monitor.stopAll()
+    #expect(await monitor.activeTaskID(for: nasID) == nil)
+  }
+
+  @Test("runPollingLoop treats transient session URLError(.cancelled) as failed refresh")
+  func transientSessionCancellationFailsClosedAndRetries() async throws {
+    let activeID = UUID()
+    let nasID = UUID()
+    let active = ServerProfile(id: activeID, name: "Active", host: "127.0.0.1", port: 9091)
+    let nas = ServerProfile(
+      id: nasID,
+      name: "NAS",
+      host: "10.0.0.43",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+
+    let phase = CoreLockedCounter()
+    let sessionGetCount = CoreLockedCounter()
+    let sleepController = TestSleepController()
+    let transport = FleetMockRPCTransport { _, method, _ in
+      let currentPhase = phase.value
+      if method == "session-get" {
+        sessionGetCount.increment()
+        if currentPhase == 1 {
+          throw URLError(.cancelled)
+        }
+        let dhtEnabled = currentPhase == 0
+        return (
+          200,
+          [
+            "result": "success",
+            "arguments": [
+              "version": "4.0.5",
+              "rpc-version": 17,
+              "download-dir": "/downloads",
+              "dht-enabled": dhtEnabled,
+              "pex-enabled": false,
+              "lpd-enabled": false,
+            ],
+          ]
+        )
+      }
+      return (
+        200,
+        [
+          "result": "success",
+          "arguments": [
+            "activeTorrentCount": 1,
+            "downloadSpeed": 512,
+            "pausedTorrentCount": 0,
+            "torrentCount": 1,
+            "uploadSpeed": 256,
+            "torrents": [],
+          ],
+        ]
+      )
+    }
+
+    let monitor = FleetMonitor(
+      transport: transport,
+      requestTimeout: 2.0,
+      sleepHandler: { try await sleepController.sleep($0) }
+    )
+    await monitor.reconcile(
+      profiles: [active, nas],
+      selectedProfileID: activeID,
+      isRunning: true
+    )
+
+    // Tick 0 (initial): session-get #1 returns unsafe (dht-enabled: true).
+    try await sleepController.waitForSleepCount(1)
+    #expect(sessionGetCount.value == 1)
+    let initial = await monitor.cachedSnapshots()[nasID]
+    #expect(initial?.isConnected == true)
+    #expect(initial?.isPTSafe == false)
+
+    // Advance tickCount from 1 to 4 while paused so the next loop tick fetches session-get.
+    await monitor.setPausedInBackground(true)
+    _ = await monitor.pollProfileOnce(nas, forceSessionFetch: false)
+    _ = await monitor.pollProfileOnce(nas, forceSessionFetch: false)
+    _ = await monitor.pollProfileOnce(nas, forceSessionFetch: false)
+    #expect(sessionGetCount.value == 1)
+
+    // Resume at tick 4 with session-get throwing URLError(.cancelled) while !Task.isCancelled.
+    phase.increment()
+    await monitor.setPausedInBackground(false)
+
+    try await sleepController.waitForSleepCount(2)
+    #expect(sessionGetCount.value == 2)
+    #expect(await monitor.activeTaskID(for: nasID) != nil)
+    let afterSessionCancel = await monitor.cachedSnapshots()[nasID]
+    #expect(afterSessionCancel?.isConnected == true)
+    #expect(afterSessionCancel?.isPTSafe == false)
+
+    // Next tick retries session-get immediately (needsSessionRefresh stayed true) and recovers.
+    phase.increment()
+    sleepController.releaseAll()
+    try await sleepController.waitForSleepCount(3)
+    #expect(sessionGetCount.value == 3)
+    let recovered = await monitor.cachedSnapshots()[nasID]
+    #expect(recovered?.health == .healthy)
+    #expect(recovered?.isConnected == true)
+    #expect(recovered?.isPTSafe == true)
+
+    await monitor.stopAll()
+    #expect(await monitor.activeTaskID(for: nasID) == nil)
+  }
+
+  @Test("runPollingLoop defer does not clear replacement task after pause and resume")
+  func pollingLoopDeferPreservesReplacementTask() async throws {
+    let activeID = UUID()
+    let nasID = UUID()
+    let active = ServerProfile(id: activeID, name: "Active", host: "127.0.0.1", port: 9091)
+    let nas = ServerProfile(
+      id: nasID,
+      name: "NAS",
+      host: "10.0.0.44",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+
+    let firstTaskEntered = TestBoundedSignal()
+    let releaseFirstTask = CoreAsyncGate()
+    let callCount = CoreLockedCounter()
+    let sleepController = TestSleepController()
+    let exitRecorder = TestLoopExitRecorder()
+
+    let transport = FleetMockRPCTransport { _, _, _ in
+      let call = callCount.incrementAndGet()
+      if call == 1 {
+        firstTaskEntered.signal()
+        await releaseFirstTask.wait()
+        throw CancellationError()
+      }
+      return (
+        200,
+        [
+          "result": "success",
+          "arguments": [
+            "activeTorrentCount": 0,
+            "downloadSpeed": 64,
+            "pausedTorrentCount": 0,
+            "torrentCount": 0,
+            "uploadSpeed": 32,
+            "version": "4.0.5",
+            "rpc-version": 17,
+            "download-dir": "/downloads",
+            "dht-enabled": false,
+            "pex-enabled": false,
+            "lpd-enabled": false,
+            "torrents": [],
+          ],
+        ]
+      )
+    }
+
+    let monitor = FleetMonitor(
+      transport: transport,
+      requestTimeout: 2.0,
+      sleepHandler: { try await sleepController.sleep($0) },
+      onPollingLoopExit: { exitRecorder.record(profileID: $0, taskID: $1) }
+    )
+    await monitor.reconcile(
+      profiles: [active, nas],
+      selectedProfileID: activeID,
+      isRunning: true
+    )
+
+    try await firstTaskEntered.wait(description: "first polling task to enter transport")
+    let firstTaskID = try #require(await monitor.activeTaskID(for: nasID))
+
+    // Pause and immediately resume while first task is still blocked inside transport.
+    await monitor.setPausedInBackground(true)
+    await monitor.setPausedInBackground(false)
+    let replacementTaskID = try #require(await monitor.activeTaskID(for: nasID))
+    #expect(replacementTaskID != firstTaskID)
+
+    // Let the first task unwind and wait until its defer has definitely executed.
+    await releaseFirstTask.open()
+    try await exitRecorder.waitForExit(profileID: nasID, taskID: firstTaskID)
+
+    #expect(await monitor.activeTaskID(for: nasID) == replacementTaskID)
+    try await sleepController.waitForSleepCount(1)
+    let snapshot = await monitor.cachedSnapshots()[nasID]
+    #expect(snapshot?.health == .healthy)
+    #expect(snapshot?.isConnected == true)
+    #expect(snapshot?.downloadSpeed == 64)
+
+    // Verify replacement task continues running subsequent polls after first task exited.
+    sleepController.releaseAll()
+    try await sleepController.waitForSleepCount(2)
+    #expect(await monitor.activeTaskID(for: nasID) == replacementTaskID)
+
+    await monitor.stopAll()
+    try await exitRecorder.waitForExit(profileID: nasID, taskID: replacementTaskID)
+    #expect(await monitor.activeTaskID(for: nasID) == nil)
+  }
 }
 
 private final class AsyncFleetMockRPCTransport: RPCTransport, @unchecked Sendable {
@@ -1559,6 +1835,14 @@ private final class CoreLockedCounter: @unchecked Sendable {
 
   func increment() {
     lock.withLock { storage += 1 }
+  }
+
+  @discardableResult
+  func incrementAndGet() -> Int {
+    lock.withLock {
+      storage += 1
+      return storage
+    }
   }
 }
 
@@ -1617,6 +1901,179 @@ private actor CoreAsyncGate {
     if isOpen { return }
     await withCheckedContinuation { continuation in
       waiters.append(continuation)
+    }
+  }
+}
+
+private struct TestWaitTimeoutError: Error, CustomStringConvertible {
+  let description: String
+}
+
+private final class TestBoundedWaiter: @unchecked Sendable {
+  private struct Entry {
+    let predicate: @Sendable () -> Bool
+    let continuation: CheckedContinuation<Void, Error>
+  }
+
+  private let lock = NSLock()
+  private var entries: [UUID: Entry] = [:]
+
+  func notify() {
+    let ready: [CheckedContinuation<Void, Error>] = lock.withLock {
+      var resumed: [CheckedContinuation<Void, Error>] = []
+      var remaining: [UUID: Entry] = [:]
+      for (id, entry) in entries {
+        if entry.predicate() {
+          resumed.append(entry.continuation)
+        } else {
+          remaining[id] = entry
+        }
+      }
+      entries = remaining
+      return resumed
+    }
+    for continuation in ready {
+      continuation.resume()
+    }
+  }
+
+  func wait(
+    timeout: Duration = .seconds(5),
+    description: String,
+    until predicate: @escaping @Sendable () -> Bool
+  ) async throws {
+    let id = UUID()
+    let timeoutTask = Task { [weak self] in
+      try? await Task.sleep(for: timeout)
+      guard !Task.isCancelled, let self else { return }
+      let timedOut = self.lock.withLock { self.entries.removeValue(forKey: id) }
+      timedOut?.continuation.resume(
+        throwing: TestWaitTimeoutError(description: "Timed out waiting for \(description)")
+      )
+    }
+    defer { timeoutTask.cancel() }
+
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, Error>) in
+        lock.lock()
+        if predicate() {
+          lock.unlock()
+          continuation.resume()
+          return
+        }
+        if Task.isCancelled {
+          lock.unlock()
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        entries[id] = Entry(predicate: predicate, continuation: continuation)
+        lock.unlock()
+      }
+    } onCancel: {
+      let cancelled = lock.withLock { entries.removeValue(forKey: id) }
+      cancelled?.continuation.resume(throwing: CancellationError())
+    }
+  }
+}
+
+private final class TestBoundedSignal: @unchecked Sendable {
+  private let lock = NSLock()
+  private var signaled = false
+  private let waiters = TestBoundedWaiter()
+
+  func signal() {
+    lock.withLock { signaled = true }
+    waiters.notify()
+  }
+
+  func wait(timeout: Duration = .seconds(5), description: String) async throws {
+    try await waiters.wait(timeout: timeout, description: description) { [self] in
+      lock.withLock { signaled }
+    }
+  }
+}
+
+private final class TestLoopExitRecorder: @unchecked Sendable {
+  private struct Key: Hashable {
+    let profileID: UUID
+    let taskID: UInt64
+  }
+
+  private let lock = NSLock()
+  private var exited: Set<Key> = []
+  private let waiters = TestBoundedWaiter()
+
+  func record(profileID: UUID, taskID: UInt64) {
+    lock.withLock { _ = exited.insert(Key(profileID: profileID, taskID: taskID)) }
+    waiters.notify()
+  }
+
+  func waitForExit(
+    profileID: UUID,
+    taskID: UInt64,
+    timeout: Duration = .seconds(5)
+  ) async throws {
+    let key = Key(profileID: profileID, taskID: taskID)
+    try await waiters.wait(
+      timeout: timeout,
+      description: "polling loop exit for taskID \(taskID)"
+    ) { [self] in
+      lock.withLock { exited.contains(key) }
+    }
+  }
+}
+
+private final class TestSleepController: @unchecked Sendable {
+  private let lock = NSLock()
+  private var delays: [TimeInterval] = []
+  private var pending: [UUID: CheckedContinuation<Void, Error>] = [:]
+  private let waiters = TestBoundedWaiter()
+
+  var recordedDelays: [TimeInterval] {
+    lock.withLock { delays }
+  }
+
+  func sleep(_ delay: TimeInterval) async throws {
+    let id = UUID()
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, Error>) in
+        lock.lock()
+        delays.append(delay)
+        if Task.isCancelled {
+          lock.unlock()
+          waiters.notify()
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        pending[id] = continuation
+        lock.unlock()
+        waiters.notify()
+      }
+    } onCancel: {
+      let continuation = lock.withLock { pending.removeValue(forKey: id) }
+      continuation?.resume(throwing: CancellationError())
+    }
+  }
+
+  func waitForSleepCount(_ target: Int, timeout: Duration = .seconds(5)) async throws {
+    try await waiters.wait(
+      timeout: timeout,
+      description: "sleep count >= \(target)"
+    ) { [self] in
+      lock.withLock { delays.count >= target }
+    }
+  }
+
+  func releaseAll() {
+    let continuations = lock.withLock {
+      let values = Array(pending.values)
+      pending.removeAll()
+      return values
+    }
+    for continuation in continuations {
+      continuation.resume()
     }
   }
 }
