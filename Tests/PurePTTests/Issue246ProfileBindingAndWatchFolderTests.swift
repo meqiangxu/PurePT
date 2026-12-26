@@ -473,12 +473,14 @@ struct Issue246ProfileBindingAndWatchFolderTests {
       trashed: trashed
     )
 
+    let target = makeSampleTorrent()
+    state.torrents = [target]
     let txClient = try #require(state.activeClientForTesting as? TransmissionRPCClient)
     transport.resetCalls()
     state.actionNotice = nil
     await txClient.switchProfileAtEntry(to: profileB, before: "torrent-set")
     await state.updateTorrentSeedingLimits(
-      for: makeSampleTorrent(),
+      for: target,
       update: TorrentSeedingLimitsUpdate(seedRatioMode: .unlimited)
     )
     #expect(transport.recordedCalls.filter { $0.method == "torrent-set" }.isEmpty)

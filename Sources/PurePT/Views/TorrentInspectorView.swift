@@ -16,6 +16,8 @@ struct TorrentInspectorView: View {
   }
 
   struct InspectorLimitSyncKey: Equatable {
+    let profileID: UUID
+    let connectionEpoch: Int
     let torrentID: TorrentID
     let seedRatioMode: SeedLimitMode
     let seedRatioLimit: Double
@@ -24,6 +26,8 @@ struct TorrentInspectorView: View {
   }
 
   struct InspectorBandwidthSyncKey: Equatable {
+    let profileID: UUID
+    let connectionEpoch: Int
     let torrentID: TorrentID
     let downloadLimited: Bool
     let downloadLimit: Int
@@ -78,10 +82,12 @@ struct TorrentInspectorView: View {
   }
 
   @State var limitDraftTorrent: Torrent?
+  @State var limitDraftOwner: InspectorDraftOwner?
   @FocusState var focusedLimitField: LimitField?
   @State var isSavingBandwidth: Bool = false
   @State var syncedBandwidthTorrentID: TorrentID?
   @State var bandwidthDraftTorrent: Torrent?
+  @State var bandwidthDraftOwner: InspectorDraftOwner?
   @FocusState var focusedBandwidthField: BandwidthField?
   @State var existingLocalURLsByNodeID: [String: URL] = [:]
   @State var hardlinkCountsByNodeID: [String: Int] = [:]
@@ -158,9 +164,13 @@ struct TorrentInspectorView: View {
       .task(id: limitSyncKey(for: torrent)) {
         if let previous = limitDraftTorrent,
           InspectorDraftOwnershipPolicy.shouldCommitPendingLimitsOnSwitch(
+            previousOwner: limitDraftOwner,
             previousTorrentID: previous.id,
             nextTorrentID: torrent.id,
-            draftOwnerTorrentID: syncedLimitTorrentID,
+            activeProfileID: appState.selectedProfileID,
+            activeConnectionEpoch: appState.connectionEpoch,
+            isConnected: appState.connectionState.isConnected,
+            previousTorrentExists: appState.torrent(withID: previous.id) != nil,
             isSaving: isSavingSeedingLimits
           )
         {
@@ -171,9 +181,13 @@ struct TorrentInspectorView: View {
       .task(id: bandwidthSyncKey(for: torrent)) {
         if let previous = bandwidthDraftTorrent,
           InspectorDraftOwnershipPolicy.shouldCommitPendingBandwidthOnSwitch(
+            previousOwner: bandwidthDraftOwner,
             previousTorrentID: previous.id,
             nextTorrentID: torrent.id,
-            draftOwnerTorrentID: syncedBandwidthTorrentID,
+            activeProfileID: appState.selectedProfileID,
+            activeConnectionEpoch: appState.connectionEpoch,
+            isConnected: appState.connectionState.isConnected,
+            previousTorrentExists: appState.torrent(withID: previous.id) != nil,
             isSaving: isSavingBandwidth
           )
         {
@@ -193,7 +207,9 @@ struct TorrentInspectorView: View {
           commitPendingBandwidthDrafts(for: current)
         }
         limitDraftTorrent = nil
+        limitDraftOwner = nil
         bandwidthDraftTorrent = nil
+        bandwidthDraftOwner = nil
         syncedBandwidthTorrentID = nil
         syncedLimitTorrentID = nil
         existingLocalURLsByNodeID = [:]
@@ -216,7 +232,7 @@ struct TorrentInspectorView: View {
       .onChange(of: focusedLimitField) { oldField, newField in
         guard let owner = limitDraftTorrent,
           syncedLimitTorrentID == owner.id,
-          !isSavingSeedingLimits
+          canCommitLimitDraft(for: owner.id)
         else { return }
         if oldField == .ratioLimit && newField != .ratioLimit {
           if InspectorSeedingLimitPolicy.autoApplyRatioOnCommit(
@@ -272,7 +288,7 @@ struct TorrentInspectorView: View {
       .onChange(of: focusedBandwidthField) { oldField, newField in
         guard let owner = bandwidthDraftTorrent,
           syncedBandwidthTorrentID == owner.id,
-          !isSavingBandwidth
+          canCommitBandwidthDraft(for: owner.id)
         else { return }
         if oldField == .downloadLimit && newField != .downloadLimit {
           if InspectorSpeedLimitPolicy.autoApplyValueOnCommit(
@@ -672,13 +688,16 @@ struct TorrentInspectorView: View {
           }
 
           Button("Set Seeding Limits to Unlimited") {
+            guard let owner = resolvedLimitOwnerForAction(torrentID: torrent.id) else { return }
+            isSavingSeedingLimits = true
             Task {
               await saveLimits(
                 for: torrent,
                 update: TorrentSeedingLimitsUpdate(
                   seedRatioMode: .unlimited,
                   seedIdleMode: .unlimited
-                )
+                ),
+                owner: owner
               )
             }
           }
@@ -752,8 +771,68 @@ struct TorrentInspectorView: View {
     return L10n.string("Daemon global: Unlimited")
   }
 
+  func canCommitLimitDraft(for torrentID: TorrentID) -> Bool {
+    InspectorDraftOwnershipPolicy.canCommitDraft(
+      owner: limitDraftOwner,
+      expectedTorrentID: torrentID,
+      activeProfileID: appState.selectedProfileID,
+      activeConnectionEpoch: appState.connectionEpoch,
+      isConnected: appState.connectionState.isConnected,
+      torrentExists: appState.torrent(withID: torrentID) != nil,
+      isSaving: isSavingSeedingLimits
+    )
+  }
+
+  func canCommitBandwidthDraft(for torrentID: TorrentID) -> Bool {
+    InspectorDraftOwnershipPolicy.canCommitDraft(
+      owner: bandwidthDraftOwner,
+      expectedTorrentID: torrentID,
+      activeProfileID: appState.selectedProfileID,
+      activeConnectionEpoch: appState.connectionEpoch,
+      isConnected: appState.connectionState.isConnected,
+      torrentExists: appState.torrent(withID: torrentID) != nil,
+      isSaving: isSavingBandwidth
+    )
+  }
+
+  private func resolvedLimitOwnerForAction(torrentID: TorrentID) -> InspectorDraftOwner? {
+    let candidate =
+      limitDraftOwner
+      ?? InspectorDraftOwner(
+        profileID: appState.selectedProfileID,
+        connectionEpoch: appState.connectionEpoch,
+        torrentID: torrentID
+      )
+    guard
+      InspectorDraftOwnershipPolicy.canDispatchUserEdit(
+        owner: candidate,
+        targetTorrentID: torrentID,
+        selectedTorrentID: appState.selectedTorrentID,
+        activeProfileID: appState.selectedProfileID,
+        activeConnectionEpoch: appState.connectionEpoch,
+        isConnected: appState.connectionState.isConnected,
+        torrentExists: appState.torrent(withID: torrentID) != nil,
+        isSaving: isSavingSeedingLimits
+      )
+    else { return nil }
+    return candidate
+  }
+
+  private func canResyncDraftOwner(_ owner: InspectorDraftOwner?, for torrentID: TorrentID) -> Bool
+  {
+    guard appState.connectionState.isConnected,
+      appState.selectedTorrentID == torrentID,
+      appState.torrent(withID: torrentID) != nil
+    else { return false }
+    guard let owner else { return true }
+    return owner.profileID == appState.selectedProfileID
+      && owner.connectionEpoch == appState.connectionEpoch
+  }
+
   func limitSyncKey(for torrent: Torrent) -> InspectorLimitSyncKey {
     InspectorLimitSyncKey(
+      profileID: appState.selectedProfileID,
+      connectionEpoch: appState.connectionEpoch,
       torrentID: torrent.id,
       seedRatioMode: torrent.seedRatioMode,
       seedRatioLimit: torrent.seedRatioLimit,
@@ -764,6 +843,11 @@ struct TorrentInspectorView: View {
 
   func syncLimitDrafts(from torrent: Torrent) {
     limitDraftTorrent = torrent
+    limitDraftOwner = InspectorDraftOwner(
+      profileID: appState.selectedProfileID,
+      connectionEpoch: appState.connectionEpoch,
+      torrentID: torrent.id
+    )
     syncedLimitTorrentID = torrent.id
     draftRatioMode = torrent.seedRatioMode
     draftRatioLimitText = String(format: "%.2f", max(0, torrent.seedRatioLimit))
@@ -772,7 +856,10 @@ struct TorrentInspectorView: View {
   }
 
   func commitPendingLimitDrafts(for previous: Torrent) {
-    guard !isSavingSeedingLimits, syncedLimitTorrentID == previous.id else { return }
+    guard syncedLimitTorrentID == previous.id,
+      let owner = limitDraftOwner,
+      canCommitLimitDraft(for: previous.id)
+    else { return }
     let pendingRatio = InspectorSeedingLimitPolicy.autoApplyRatioOnCommit(
       mode: draftRatioMode,
       draftText: draftRatioLimitText,
@@ -795,7 +882,7 @@ struct TorrentInspectorView: View {
       seedIdleLimit: pendingIdle
     )
     Task {
-      await saveLimits(for: previous, update: update)
+      await saveLimits(for: previous, update: update, owner: owner)
     }
   }
 
@@ -806,17 +893,23 @@ struct TorrentInspectorView: View {
       },
       set: { newMode in
         if syncedLimitTorrentID != torrent.id {
+          guard canResyncDraftOwner(limitDraftOwner, for: torrent.id) else { return }
           syncLimitDrafts(from: torrent)
         }
-        draftRatioMode = newMode
-        guard
+        guard let owner = limitDraftOwner,
           InspectorDraftOwnershipPolicy.canDispatchUserEdit(
+            owner: owner,
             targetTorrentID: torrent.id,
             selectedTorrentID: appState.selectedTorrentID,
+            activeProfileID: appState.selectedProfileID,
+            activeConnectionEpoch: appState.connectionEpoch,
+            isConnected: appState.connectionState.isConnected,
+            torrentExists: appState.torrent(withID: torrent.id) != nil,
             isSaving: isSavingSeedingLimits
-          ),
-          newMode != torrent.seedRatioMode
+          )
         else { return }
+        draftRatioMode = newMode
+        guard newMode != torrent.seedRatioMode else { return }
         let customRatio =
           parseNonNegativeDouble(draftRatioLimitText) ?? max(0, torrent.seedRatioLimit)
         isSavingSeedingLimits = true
@@ -826,7 +919,8 @@ struct TorrentInspectorView: View {
             update: TorrentSeedingLimitsUpdate(
               seedRatioMode: newMode,
               seedRatioLimit: newMode == .single ? customRatio : nil
-            )
+            ),
+            owner: owner
           )
         }
       }
@@ -840,17 +934,23 @@ struct TorrentInspectorView: View {
       },
       set: { newMode in
         if syncedLimitTorrentID != torrent.id {
+          guard canResyncDraftOwner(limitDraftOwner, for: torrent.id) else { return }
           syncLimitDrafts(from: torrent)
         }
-        draftIdleMode = newMode
-        guard
+        guard let owner = limitDraftOwner,
           InspectorDraftOwnershipPolicy.canDispatchUserEdit(
+            owner: owner,
             targetTorrentID: torrent.id,
             selectedTorrentID: appState.selectedTorrentID,
+            activeProfileID: appState.selectedProfileID,
+            activeConnectionEpoch: appState.connectionEpoch,
+            isConnected: appState.connectionState.isConnected,
+            torrentExists: appState.torrent(withID: torrent.id) != nil,
             isSaving: isSavingSeedingLimits
-          ),
-          newMode != torrent.seedIdleMode
+          )
         else { return }
+        draftIdleMode = newMode
+        guard newMode != torrent.seedIdleMode else { return }
         let customMinutes =
           parsePositiveInt(draftIdleLimitText) ?? max(torrent.seedIdleLimit, 30)
         isSavingSeedingLimits = true
@@ -860,7 +960,8 @@ struct TorrentInspectorView: View {
             update: TorrentSeedingLimitsUpdate(
               seedIdleMode: newMode,
               seedIdleLimit: newMode == .single ? customMinutes : nil
-            )
+            ),
+            owner: owner
           )
         }
       }
@@ -870,13 +971,19 @@ struct TorrentInspectorView: View {
   func submitRatioLimit(for torrent: Torrent, allowPreviousOnBlur: Bool = false) {
     let canDispatch =
       allowPreviousOnBlur
-      ? !isSavingSeedingLimits
+      ? canCommitLimitDraft(for: torrent.id)
       : InspectorDraftOwnershipPolicy.canDispatchUserEdit(
+        owner: limitDraftOwner,
         targetTorrentID: torrent.id,
         selectedTorrentID: appState.selectedTorrentID,
+        activeProfileID: appState.selectedProfileID,
+        activeConnectionEpoch: appState.connectionEpoch,
+        isConnected: appState.connectionState.isConnected,
+        torrentExists: appState.torrent(withID: torrent.id) != nil,
         isSaving: isSavingSeedingLimits
       )
     guard canDispatch,
+      let owner = limitDraftOwner,
       syncedLimitTorrentID == torrent.id,
       let value = InspectorSeedingLimitPolicy.parseNonNegativeRatio(draftRatioLimitText)
     else { return }
@@ -887,7 +994,8 @@ struct TorrentInspectorView: View {
         update: TorrentSeedingLimitsUpdate(
           seedRatioMode: .single,
           seedRatioLimit: value
-        )
+        ),
+        owner: owner
       )
     }
   }
@@ -895,13 +1003,19 @@ struct TorrentInspectorView: View {
   func submitIdleLimit(for torrent: Torrent, allowPreviousOnBlur: Bool = false) {
     let canDispatch =
       allowPreviousOnBlur
-      ? !isSavingSeedingLimits
+      ? canCommitLimitDraft(for: torrent.id)
       : InspectorDraftOwnershipPolicy.canDispatchUserEdit(
+        owner: limitDraftOwner,
         targetTorrentID: torrent.id,
         selectedTorrentID: appState.selectedTorrentID,
+        activeProfileID: appState.selectedProfileID,
+        activeConnectionEpoch: appState.connectionEpoch,
+        isConnected: appState.connectionState.isConnected,
+        torrentExists: appState.torrent(withID: torrent.id) != nil,
         isSaving: isSavingSeedingLimits
       )
     guard canDispatch,
+      let owner = limitDraftOwner,
       syncedLimitTorrentID == torrent.id,
       let minutes = InspectorSeedingLimitPolicy.parsePositiveIdleMinutes(draftIdleLimitText)
     else { return }
@@ -912,22 +1026,34 @@ struct TorrentInspectorView: View {
         update: TorrentSeedingLimitsUpdate(
           seedIdleMode: .single,
           seedIdleLimit: minutes
-        )
+        ),
+        owner: owner
       )
     }
   }
 
-  func saveLimits(for torrent: Torrent, update: TorrentSeedingLimitsUpdate) async {
+  func saveLimits(
+    for torrent: Torrent,
+    update: TorrentSeedingLimitsUpdate,
+    owner: InspectorDraftOwner
+  ) async {
     isSavingSeedingLimits = true
     defer {
       isSavingSeedingLimits = false
       if let current = appState.selectedTorrent,
         current.id == torrent.id || syncedLimitTorrentID != current.id
+          || limitDraftOwner?.profileID != appState.selectedProfileID
+          || limitDraftOwner?.connectionEpoch != appState.connectionEpoch
       {
         syncLimitDrafts(from: current)
       }
     }
-    await appState.updateTorrentSeedingLimits(for: torrent, update: update)
+    await appState.updateTorrentSeedingLimits(
+      for: torrent,
+      update: update,
+      expectedProfileID: owner.profileID,
+      expectedEpoch: owner.connectionEpoch
+    )
   }
 
   func parseNonNegativeDouble(_ text: String) -> Double? {
@@ -944,6 +1070,8 @@ struct TorrentInspectorView: View {
 
   func bandwidthSyncKey(for torrent: Torrent) -> InspectorBandwidthSyncKey {
     InspectorBandwidthSyncKey(
+      profileID: appState.selectedProfileID,
+      connectionEpoch: appState.connectionEpoch,
       torrentID: torrent.id,
       downloadLimited: torrent.downloadLimited,
       downloadLimit: torrent.downloadLimit,
@@ -955,7 +1083,10 @@ struct TorrentInspectorView: View {
   }
 
   func commitPendingBandwidthDrafts(for previous: Torrent) {
-    guard !isSavingBandwidth, syncedBandwidthTorrentID == previous.id else { return }
+    guard syncedBandwidthTorrentID == previous.id,
+      let owner = bandwidthDraftOwner,
+      canCommitBandwidthDraft(for: previous.id)
+    else { return }
     let pendingDownload = InspectorSpeedLimitPolicy.autoApplyValueOnCommit(
       isLimited: draftDownloadLimited,
       draftText: draftDownloadLimitText,
@@ -981,6 +1112,7 @@ struct TorrentInspectorView: View {
       await saveBandwidth(
         for: previous,
         update: update,
+        owner: owner,
         successMessage: L10n.format("Updated bandwidth limits for %@", previous.name)
       )
     }
@@ -989,6 +1121,11 @@ struct TorrentInspectorView: View {
   func syncBandwidthDrafts(from torrent: Torrent) {
     syncedBandwidthTorrentID = torrent.id
     bandwidthDraftTorrent = torrent
+    bandwidthDraftOwner = InspectorDraftOwner(
+      profileID: appState.selectedProfileID,
+      connectionEpoch: appState.connectionEpoch,
+      torrentID: torrent.id
+    )
     draftDownloadLimited = torrent.downloadLimited
     draftDownloadLimitText = "\(torrent.downloadLimit)"
     draftUploadLimited = torrent.uploadLimited
@@ -1005,22 +1142,29 @@ struct TorrentInspectorView: View {
       },
       set: { newPriority in
         if syncedBandwidthTorrentID != torrent.id {
+          guard canResyncDraftOwner(bandwidthDraftOwner, for: torrent.id) else { return }
           syncBandwidthDrafts(from: torrent)
         }
-        draftBandwidthPriority = newPriority
-        guard
+        guard let owner = bandwidthDraftOwner,
           InspectorDraftOwnershipPolicy.canDispatchUserEdit(
+            owner: owner,
             targetTorrentID: torrent.id,
             selectedTorrentID: appState.selectedTorrentID,
+            activeProfileID: appState.selectedProfileID,
+            activeConnectionEpoch: appState.connectionEpoch,
+            isConnected: appState.connectionState.isConnected,
+            torrentExists: appState.torrent(withID: torrent.id) != nil,
             isSaving: isSavingBandwidth
-          ),
-          newPriority != torrent.bandwidthPriority
+          )
         else { return }
+        draftBandwidthPriority = newPriority
+        guard newPriority != torrent.bandwidthPriority else { return }
         isSavingBandwidth = true
         Task {
           await saveBandwidth(
             for: torrent,
             update: TorrentBandwidthUpdate(bandwidthPriority: newPriority),
+            owner: owner,
             successMessage: L10n.format(
               "Set priority to %@ for %@",
               newPriority.label,
@@ -1040,22 +1184,29 @@ struct TorrentInspectorView: View {
       },
       set: { isLimited in
         if syncedBandwidthTorrentID != torrent.id {
+          guard canResyncDraftOwner(bandwidthDraftOwner, for: torrent.id) else { return }
           syncBandwidthDrafts(from: torrent)
         }
-        draftDownloadLimited = isLimited
-        guard
+        guard let owner = bandwidthDraftOwner,
           InspectorDraftOwnershipPolicy.canDispatchUserEdit(
+            owner: owner,
             targetTorrentID: torrent.id,
             selectedTorrentID: appState.selectedTorrentID,
+            activeProfileID: appState.selectedProfileID,
+            activeConnectionEpoch: appState.connectionEpoch,
+            isConnected: appState.connectionState.isConnected,
+            torrentExists: appState.torrent(withID: torrent.id) != nil,
             isSaving: isSavingBandwidth
           )
         else { return }
+        draftDownloadLimited = isLimited
         if !isLimited && torrent.downloadLimited {
           isSavingBandwidth = true
           Task {
             await saveBandwidth(
               for: torrent,
               update: TorrentBandwidthUpdate(downloadLimited: false),
+              owner: owner,
               successMessage: L10n.format("Removed download limit for %@", torrent.name)
             )
           }
@@ -1080,22 +1231,29 @@ struct TorrentInspectorView: View {
       },
       set: { isLimited in
         if syncedBandwidthTorrentID != torrent.id {
+          guard canResyncDraftOwner(bandwidthDraftOwner, for: torrent.id) else { return }
           syncBandwidthDrafts(from: torrent)
         }
-        draftUploadLimited = isLimited
-        guard
+        guard let owner = bandwidthDraftOwner,
           InspectorDraftOwnershipPolicy.canDispatchUserEdit(
+            owner: owner,
             targetTorrentID: torrent.id,
             selectedTorrentID: appState.selectedTorrentID,
+            activeProfileID: appState.selectedProfileID,
+            activeConnectionEpoch: appState.connectionEpoch,
+            isConnected: appState.connectionState.isConnected,
+            torrentExists: appState.torrent(withID: torrent.id) != nil,
             isSaving: isSavingBandwidth
           )
         else { return }
+        draftUploadLimited = isLimited
         if !isLimited && torrent.uploadLimited {
           isSavingBandwidth = true
           Task {
             await saveBandwidth(
               for: torrent,
               update: TorrentBandwidthUpdate(uploadLimited: false),
+              owner: owner,
               successMessage: L10n.format("Removed upload limit for %@", torrent.name)
             )
           }
@@ -1120,22 +1278,29 @@ struct TorrentInspectorView: View {
       },
       set: { honors in
         if syncedBandwidthTorrentID != torrent.id {
+          guard canResyncDraftOwner(bandwidthDraftOwner, for: torrent.id) else { return }
           syncBandwidthDrafts(from: torrent)
         }
-        draftHonorsSessionLimits = honors
-        guard
+        guard let owner = bandwidthDraftOwner,
           InspectorDraftOwnershipPolicy.canDispatchUserEdit(
+            owner: owner,
             targetTorrentID: torrent.id,
             selectedTorrentID: appState.selectedTorrentID,
+            activeProfileID: appState.selectedProfileID,
+            activeConnectionEpoch: appState.connectionEpoch,
+            isConnected: appState.connectionState.isConnected,
+            torrentExists: appState.torrent(withID: torrent.id) != nil,
             isSaving: isSavingBandwidth
-          ),
-          honors != torrent.honorsSessionLimits
+          )
         else { return }
+        draftHonorsSessionLimits = honors
+        guard honors != torrent.honorsSessionLimits else { return }
         isSavingBandwidth = true
         Task {
           await saveBandwidth(
             for: torrent,
-            update: TorrentBandwidthUpdate(honorsSessionLimits: honors)
+            update: TorrentBandwidthUpdate(honorsSessionLimits: honors),
+            owner: owner
           )
         }
       }
@@ -1148,13 +1313,19 @@ struct TorrentInspectorView: View {
   ) {
     let canDispatch =
       allowPreviousOnBlur
-      ? !isSavingBandwidth
+      ? canCommitBandwidthDraft(for: torrent.id)
       : InspectorDraftOwnershipPolicy.canDispatchUserEdit(
+        owner: bandwidthDraftOwner,
         targetTorrentID: torrent.id,
         selectedTorrentID: appState.selectedTorrentID,
+        activeProfileID: appState.selectedProfileID,
+        activeConnectionEpoch: appState.connectionEpoch,
+        isConnected: appState.connectionState.isConnected,
+        torrentExists: appState.torrent(withID: torrent.id) != nil,
         isSaving: isSavingBandwidth
       )
     guard canDispatch,
+      let owner = bandwidthDraftOwner,
       syncedBandwidthTorrentID == torrent.id,
       let value = parsePositiveInt(draftDownloadLimitText)
     else { return }
@@ -1163,6 +1334,7 @@ struct TorrentInspectorView: View {
       await saveBandwidth(
         for: torrent,
         update: TorrentBandwidthUpdate(downloadLimited: true, downloadLimit: value),
+        owner: owner,
         successMessage: L10n.format(
           "Set download limit to %@ for %@",
           Formatters.speedLimitKBps(value),
@@ -1178,13 +1350,19 @@ struct TorrentInspectorView: View {
   ) {
     let canDispatch =
       allowPreviousOnBlur
-      ? !isSavingBandwidth
+      ? canCommitBandwidthDraft(for: torrent.id)
       : InspectorDraftOwnershipPolicy.canDispatchUserEdit(
+        owner: bandwidthDraftOwner,
         targetTorrentID: torrent.id,
         selectedTorrentID: appState.selectedTorrentID,
+        activeProfileID: appState.selectedProfileID,
+        activeConnectionEpoch: appState.connectionEpoch,
+        isConnected: appState.connectionState.isConnected,
+        torrentExists: appState.torrent(withID: torrent.id) != nil,
         isSaving: isSavingBandwidth
       )
     guard canDispatch,
+      let owner = bandwidthDraftOwner,
       syncedBandwidthTorrentID == torrent.id,
       let value = parsePositiveInt(draftUploadLimitText)
     else { return }
@@ -1193,6 +1371,7 @@ struct TorrentInspectorView: View {
       await saveBandwidth(
         for: torrent,
         update: TorrentBandwidthUpdate(uploadLimited: true, uploadLimit: value),
+        owner: owner,
         successMessage: L10n.format(
           "Set upload limit to %@ for %@",
           Formatters.speedLimitKBps(value),
@@ -1205,6 +1384,7 @@ struct TorrentInspectorView: View {
   func saveBandwidth(
     for torrent: Torrent,
     update: TorrentBandwidthUpdate,
+    owner: InspectorDraftOwner,
     successMessage: String? = nil
   ) async {
     isSavingBandwidth = true
@@ -1212,6 +1392,8 @@ struct TorrentInspectorView: View {
       isSavingBandwidth = false
       if let current = appState.selectedTorrent,
         current.id == torrent.id || syncedBandwidthTorrentID != current.id
+          || bandwidthDraftOwner?.profileID != appState.selectedProfileID
+          || bandwidthDraftOwner?.connectionEpoch != appState.connectionEpoch
       {
         syncBandwidthDrafts(from: current)
       }
@@ -1219,7 +1401,9 @@ struct TorrentInspectorView: View {
     await appState.updateTorrentBandwidth(
       for: [torrent],
       update: update,
-      successMessage: successMessage
+      successMessage: successMessage,
+      expectedProfileID: owner.profileID,
+      expectedEpoch: owner.connectionEpoch
     )
   }
 
