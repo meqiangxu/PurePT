@@ -1139,6 +1139,7 @@ final class AppState {
   @ObservationIgnored private var lastTestedPeerPort: Int?
   @ObservationIgnored private var nonTestingPortReachability: PortReachability = .unknown
   @ObservationIgnored private var torrentsByID: [TorrentID: Torrent] = [:]
+  @ObservationIgnored var torrentDeltaIdentityIndex: TorrentDeltaIdentityIndex?
   @ObservationIgnored
   private var torrentSearchIndex = TorrentSearchIndex(localeIdentifier: L10n.currentLocale)
   @ObservationIgnored var hitAndRunEvaluationsByID: [TorrentID: HitAndRunEvaluation] = [:]
@@ -3447,7 +3448,8 @@ final class AppState {
         let mergeResult = TorrentDeltaMerger.mergeWithDiff(
           current: torrents,
           updated: adjustedDeltaTorrents,
-          removedIDs: delta.removedIDs
+          removedIDs: delta.removedIDs,
+          identityIndex: torrentDeltaIdentityIndex
         )
         let sessionRotatedDuringFetch = sessionStateAfter != sessionStateBefore
         let countMismatch = mergeResult.torrents.count != stats.torrentCount
@@ -8403,6 +8405,7 @@ final class AppState {
       }
     }
     torrentsByID = index
+    torrentDeltaIdentityIndex = TorrentDeltaIdentityIndex(torrents: torrents)
     torrentSearchIndex.invalidate()
     cachedDerivedSummary = nil
     cachedReclaimReport = nil
@@ -8477,9 +8480,18 @@ final class AppState {
     changedTorrents: [Torrent],
     removedIDs: [TorrentID]
   ) {
+    let previousTorrents = torrents
+    let reboundIndex = torrentDeltaIdentityIndex?.rebindingAfterInPlaceUpdates(
+      from: previousTorrents,
+      to: merged,
+      changedTorrents: changedTorrents,
+      removedIDs: removedIDs
+    )
     suppressTorrentsDidSetRebuild = true
     torrents = merged
     suppressTorrentsDidSetRebuild = false
+    // An equal full sync skips didSet, so restore the fast path on the structural tick.
+    torrentDeltaIdentityIndex = reboundIndex ?? TorrentDeltaIdentityIndex(torrents: merged)
 
     let currentLocaleID = L10n.currentLocale
     let hasSearchQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
