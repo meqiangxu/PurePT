@@ -782,12 +782,30 @@ public enum SeedingReclaimer {
     allTorrents: [Torrent],
     filesByTorrentID: [TorrentID: [TorrentFile]] = [:]
   ) -> Int64 {
+    estimatedReclaimableBytes(
+      for: targets,
+      allTorrents: allTorrents,
+      filesByTorrentID: filesByTorrentID,
+      checkCancellation: {}
+    )
+  }
+
+  /// Estimates deduplicated bytes freed while stopping if `checkCancellation` throws.
+  public static func estimatedReclaimableBytes(
+    for targets: [Torrent],
+    allTorrents: [Torrent],
+    filesByTorrentID: [TorrentID: [TorrentFile]] = [:],
+    checkCancellation: () throws -> Void
+  ) rethrows -> Int64 {
+    try checkCancellation()
     guard !targets.isEmpty else { return 0 }
     let universe = allTorrents.isEmpty ? targets : allTorrents
-    let groupsByTorrentID = PayloadCollisionDetector.payloadGroups(
+    let groupsByTorrentID = try PayloadCollisionDetector.payloadGroups(
       for: universe,
-      filesByTorrentID: filesByTorrentID
+      filesByTorrentID: filesByTorrentID,
+      checkCancellation: checkCancellation
     )
+    try checkCancellation()
     var groupFootprints: [TorrentID: [TorrentID: Int64]] = [:]
     for torrent in universe {
       let groupID = groupsByTorrentID[torrent.id] ?? torrent.id

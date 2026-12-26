@@ -210,6 +210,25 @@ public enum RemovalConfirmationPolicy: Sendable {
       && !isProbingSafety
       && !hasExternalHardlinks
   }
+
+  /// Returns true when the non-H&R reclaim estimate banner should display `estimatedBytes`.
+  public static func shouldShowReclaimEstimateBanner(
+    defaultDeleteLocalData: Bool,
+    deleteLocalData: Bool,
+    isProbingSafety: Bool,
+    collisionProbeDidFail: Bool,
+    hasCollisions: Bool,
+    hasProtectedCollidingSiblings: Bool,
+    estimatedBytes: Int64?
+  ) -> Bool {
+    guard let estimatedBytes, estimatedBytes > 0 else { return false }
+    return defaultDeleteLocalData
+      && deleteLocalData
+      && !isProbingSafety
+      && !collisionProbeDidFail
+      && !hasCollisions
+      && !hasProtectedCollidingSiblings
+  }
 }
 
 /// Selected target and prioritized sibling IDs for RPC file-list inspection.
@@ -637,7 +656,7 @@ public enum PayloadCollisionDetector: Sendable {
     payloadGroups(for: torrents, filesByTorrentID: filesByTorrentID, checkCancellation: {})
   }
 
-  /// Cancellable variant of `payloadGroups(for:filesByTorrentID:)`.
+  /// Groups torrents while stopping if `checkCancellation` throws.
   public static func payloadGroups(
     for torrents: [Torrent],
     filesByTorrentID: [TorrentID: [TorrentFile]] = [:],
@@ -712,6 +731,7 @@ public enum PayloadCollisionDetector: Sendable {
       }
     }
 
+    try checkCancellation()
     sweepEntries.sort { lhs, rhs in
       lhs.components.lexicographicallyPrecedes(rhs.components)
     }
@@ -730,6 +750,7 @@ public enum PayloadCollisionDetector: Sendable {
       ancestorStack.append(entry)
     }
 
+    try checkCancellation()
     var minTorrentIDByRoot: [Int: TorrentID] = [:]
     for (index, torrent) in torrents.enumerated() {
       let root = find(index)
@@ -740,6 +761,7 @@ public enum PayloadCollisionDetector: Sendable {
       }
     }
 
+    try checkCancellation()
     var groupsByTorrentID: [TorrentID: TorrentID] = [:]
     groupsByTorrentID.reserveCapacity(torrents.count)
     for (index, torrent) in torrents.enumerated() {
