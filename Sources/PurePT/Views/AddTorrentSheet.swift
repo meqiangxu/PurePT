@@ -43,6 +43,18 @@ enum AddTorrentPTSafePolicy: Sendable {
 }
 
 enum AddTorrentSheetPolicy {
+  struct DirectoryTarget: Equatable {
+    private let profileID: UUID
+    private let engine: EngineKind
+    private let endpoint: String
+
+    init(_ profile: ServerProfile) {
+      profileID = profile.id
+      engine = profile.engine
+      endpoint = profile.normalizedEndpointKey
+    }
+  }
+
   static func resolveCrossSeedCandidate(
     selectedTorrentID: TorrentID?,
     candidates: [CrossSeedCandidate]
@@ -96,7 +108,7 @@ struct AddTorrentSheet: View {
   }
 
   private struct FreeSpaceQueryKey: Equatable {
-    let profileID: UUID
+    let target: AddTorrentSheetPolicy.DirectoryTarget?
     let isConnected: Bool
     let path: String
   }
@@ -124,6 +136,7 @@ struct AddTorrentSheet: View {
   @State private var sourceCameFromWatchFolder: Bool = false
   @State private var magnetInput: String = ""
   @State private var downloadDir: String = ""
+  @State private var directoryTarget: AddTorrentSheetPolicy.DirectoryTarget?
   @State private var lastAutoFilledDownloadDir: String = ""
   @State private var labelsInput: String = ""
   @State private var startPaused: Bool = false
@@ -272,6 +285,7 @@ struct AddTorrentSheet: View {
     .padding(20)
     .frame(width: 560)
     .onAppear {
+      directoryTarget = activeDirectoryTarget
       initializeFromPendingState()
     }
     .onDisappear {
@@ -322,7 +336,8 @@ struct AddTorrentSheet: View {
     .onChange(of: selectedFileIndices) { _, _ in
       rebuildSelectionSummaryCache()
     }
-    .onChange(of: appState.selectedProfileID) { _, _ in
+    .onChange(of: activeDirectoryTarget) { _, newTarget in
+      directoryTarget = newTarget
       let defaultDir = AddTorrentSheetPolicy.defaultDownloadDir(
         sessionDownloadDir: appState.sessionConfig?.downloadDir,
         profilePresets: appState.selectedProfile.downloadDirPresets
@@ -575,78 +590,27 @@ struct AddTorrentSheet: View {
   }
 
   private var downloadDirSection: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
-        Text("Download Directory")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.secondary)
-
-        Spacer()
-
+    let canSavePreset =
+      DownloadDirectoryCatalog.normalizePath(downloadDir) != nil
+      && !appState.isSavedDownloadDirPreset(downloadDir)
+    return DownloadDirectoryPickerSection(
+      titleKey: "Download Directory",
+      placeholderKey: "Daemon default directory",
+      path: $downloadDir,
+      suggestions: appState.downloadDirSuggestionsForActiveServer,
+      canSavePreset: canSavePreset,
+      onSavePreset: {
+        guard directoryTarget == activeDirectoryTarget else { return }
+        appState.addDownloadDirPreset(downloadDir)
+      },
+      isLocalServer: appState.selectedProfile.isLocal,
+      onBrowse: {
+        chooseDownloadDirectory()
+      },
+      trailingBadge: {
         freeSpaceBadge
-
-        let trimmed = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty && !appState.downloadDirPresetsForActiveServer.contains(trimmed) {
-          Button {
-            appState.addDownloadDirPreset(trimmed)
-          } label: {
-            Label("Save Preset", systemImage: "bookmark.fill")
-              .font(.caption2)
-          }
-          .buttonStyle(.bordered)
-          .controlSize(.mini)
-        }
       }
-
-      HStack(spacing: 8) {
-        TextField("Daemon default directory", text: $downloadDir)
-          .textFieldStyle(.roundedBorder)
-          .font(.system(size: 12.5, design: .monospaced))
-
-        if appState.selectedProfile.isLocal {
-          Button("Browse...") {
-            chooseDownloadDirectory()
-          }
-          .buttonStyle(.bordered)
-        }
-      }
-
-      let presets = appState.downloadDirPresetsForActiveServer
-      if !presets.isEmpty {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 6) {
-            ForEach(presets, id: \.self) { preset in
-              let isSelected = downloadDir == preset
-              Button {
-                downloadDir = preset
-              } label: {
-                HStack(spacing: 4) {
-                  Image(systemName: "folder")
-                    .font(.system(size: 10))
-                  Text(shortPresetLabel(preset))
-                    .font(.caption)
-                    .lineLimit(1)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                  Capsule()
-                    .fill(
-                      isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
-                )
-                .overlay(
-                  Capsule()
-                    .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 0.75)
-                )
-                .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-              }
-              .buttonStyle(.plain)
-              .help(preset)
-            }
-          }
-        }
-      }
-    }
+    )
   }
 
   private var labelsSection: some View {
@@ -985,9 +949,13 @@ struct AddTorrentSheet: View {
       ?? ""
   }
 
+  private var activeDirectoryTarget: AddTorrentSheetPolicy.DirectoryTarget {
+    AddTorrentSheetPolicy.DirectoryTarget(appState.selectedProfile)
+  }
+
   private var freeSpaceQueryKey: FreeSpaceQueryKey {
     FreeSpaceQueryKey(
-      profileID: appState.selectedProfileID,
+      target: directoryTarget,
       isConnected: appState.connectionState.isConnected,
       path: effectiveDownloadDir
     )
@@ -1146,6 +1114,7 @@ struct AddTorrentSheet: View {
   }
 
   private func queryFreeSpace(for key: FreeSpaceQueryKey) async {
+    guard !Task.isCancelled, key.target == activeDirectoryTarget else { return }
     guard key.isConnected, !key.path.isEmpty else {
       freeSpaceState = .idle
       return
@@ -1159,6 +1128,8 @@ struct AddTorrentSheet: View {
       guard !Task.isCancelled else { return }
     }
 
+    // Settings can repoint the same profile while the sheet is open or a probe is delayed.
+    guard key.target == activeDirectoryTarget, key == freeSpaceQueryKey else { return }
     freeSpaceState = .checking
 
     do {
@@ -1311,7 +1282,7 @@ struct AddTorrentSheet: View {
     downloadDirOverride: String? = nil,
     pausedOverride: Bool? = nil
   ) async {
-    guard !isSubmitting else { return }
+    guard !isSubmitting, directoryTarget == activeDirectoryTarget else { return }
     errorMessage = nil
     isSubmitting = true
     defer { isSubmitting = false }
@@ -1360,14 +1331,6 @@ struct AddTorrentSheet: View {
     appState.pendingAddTorrentPrefill = nil
     appState.pendingTorrentFromWatchFolder = false
     dismiss()
-  }
-
-  private func shortPresetLabel(_ path: String) -> String {
-    let components = URL(fileURLWithPath: path).pathComponents.filter { $0 != "/" }
-    if components.count >= 2 {
-      return components.suffix(2).joined(separator: "/")
-    }
-    return components.last ?? path
   }
 
   private func handleLocalFileDrop(providers: [NSItemProvider]) -> Bool {

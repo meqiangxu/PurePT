@@ -207,25 +207,30 @@ struct GeneralSettingsTab: View {
           }
 
           if appState.watchFolderSettings.importMode == .autoAdd {
+            let profile = appState.selectedProfile
             HStack(spacing: 8) {
               TextField(
                 "Daemon default directory",
-                text: $state.watchFolderSettings.autoAddDownloadDir
+                text: Binding(
+                  get: { appState.watchFolderSettings.autoAddDirectory(for: profile) },
+                  set: { appState.watchFolderSettings.setAutoAddDirectory($0, for: profile) }
+                )
               )
               .textFieldStyle(.roundedBorder)
               .font(.system(size: 12, design: .monospaced))
 
-              let presets = appState.downloadDirPresetsForActiveServer
-              if !presets.isEmpty {
+              let suggestions = appState.downloadDirSuggestionsForActiveServer
+              if !suggestions.isEmpty {
                 Menu("Preset") {
-                  Button("Daemon Default") {
-                    appState.watchFolderSettings.autoAddDownloadDir = ""
-                  }
-                  Divider()
-                  ForEach(presets, id: \.self) { preset in
-                    Button(preset) {
-                      appState.watchFolderSettings.autoAddDownloadDir = preset
+                  DownloadDirectoryMenuContent(
+                    suggestions: suggestions,
+                    includeDaemonDefaultReset: true,
+                    onResetToDefault: {
+                      appState.watchFolderSettings.setAutoAddDirectory("", for: profile)
                     }
+                  ) { selected in
+                    appState.watchFolderSettings.setAutoAddDirectory(
+                      selected.path, for: profile, discovered: selected.source == .discovered)
                   }
                 }
                 .controlSize(.small)
@@ -534,13 +539,14 @@ struct GeneralSettingsTab: View {
     panel.allowsMultipleSelection = false
     panel.canCreateDirectories = true
     panel.prompt = L10n.string("Choose Folder")
-    if let existing = appState.watchFolderSettings.trimmedAutoAddDownloadDir,
+    let profile = appState.selectedProfile
+    if let existing = appState.watchFolderSettings.trimmedAutoAddDownloadDir(for: profile),
       let directoryURL = LocalFilePathResolver.expandedLocalDirectoryURL(existing)
     {
       panel.directoryURL = directoryURL
     }
     if panel.runModal() == .OK, let url = panel.url {
-      appState.watchFolderSettings.autoAddDownloadDir = url.path
+      appState.watchFolderSettings.setAutoAddDirectory(url.path, for: profile, discovered: false)
     }
   }
 
