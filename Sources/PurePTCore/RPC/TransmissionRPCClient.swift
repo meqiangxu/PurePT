@@ -202,6 +202,7 @@ public actor TransmissionRPCClient: TorrentBackend {
   private var coldStartCompletedEpoch: UInt64?
   private var activeColdStartHandshake: ColdStartHandshake?
   private var sessionRotationCount = 0
+  private var sessionGeneration: UInt64 = 0
   private var numericIDByTorrentID: [TorrentID: Int] = [:]
   private var torrentIDByNumericID: [Int: TorrentID] = [:]
   private let transport: any RPCTransport
@@ -315,6 +316,7 @@ public actor TransmissionRPCClient: TorrentBackend {
     if connectionOrCredentialsChanged {
       profileEpoch &+= 1
       sessionID = nil
+      sessionGeneration &+= 1
       coldStartCompletedEpoch = nil
       clearTorrentIDMappings()
       releaseColdStartHandshake()
@@ -325,6 +327,7 @@ public actor TransmissionRPCClient: TorrentBackend {
   /// Clears the cached Transmission session ID and backend numeric ID mappings.
   public func clearSessionID() {
     sessionID = nil
+    sessionGeneration &+= 1
     coldStartCompletedEpoch = nil
     clearTorrentIDMappings()
     releaseColdStartHandshake()
@@ -587,14 +590,28 @@ public actor TransmissionRPCClient: TorrentBackend {
     includePieces: Bool = false
   ) async throws -> [Torrent] {
     let target: TorrentQueryTarget = ids.map(TorrentQueryTarget.ids) ?? .all
-    let delta = try await getTorrentDelta(
-      target: target,
-      includeFiles: includeFiles,
-      includeFileStats: includeFileStats,
-      includePeers: includePeers,
-      includePieces: includePieces
+    let canRetryOnRotation = ids?.allSatisfy { $0.fallbackTransmissionID == nil } ?? true
+    let maxStaleSessionRetries = canRetryOnRotation ? 2 : 0
+    for attempt in 0...maxStaleSessionRetries {
+      let delta = try await getTorrentDelta(
+        target: target,
+        includeFiles: includeFiles,
+        includeFileStats: includeFileStats,
+        includePeers: includePeers,
+        includePieces: includePieces
+      )
+      if !delta.hasUnresolvedIdentityChanges {
+        return delta.torrents
+      }
+      if attempt == maxStaleSessionRetries {
+        throw TransmissionRPCError.networkError(
+          "Session rotated while fetching torrents. Please try again."
+        )
+      }
+    }
+    throw TransmissionRPCError.networkError(
+      "Session rotated while fetching torrents. Please try again."
     )
-    return delta.torrents
   }
 
   /// Queries `recently-active` torrents and resolves removed numeric IDs to `TorrentID`.
@@ -640,13 +657,24 @@ public actor TransmissionRPCClient: TorrentBackend {
       fields.append(contentsOf: ["pieces", "pieceCount", "pieceSize"])
     }
     let expectedEpoch = profileEpoch
-    let response = try await send(method: "torrent-get", responseType: TorrentGetResponse.self) {
+    let rpcResponse = try await sendWithSessionMatch(
+      method: "torrent-get",
+      responseType: TorrentGetResponse.self
+    ) {
       let wireTarget = try resolveWireTarget(target)
       return TorrentGetArguments(target: wireTarget, fields: fields)
     }
     guard profileEpoch == expectedEpoch else {
       throw TransmissionRPCError.profileChanged
     }
+    guard rpcResponse.sessionMatchedCurrent else {
+      return TorrentDeltaResponse(
+        torrents: [],
+        removedIDs: [],
+        hasUnresolvedIdentityChanges: true
+      )
+    }
+    let response = rpcResponse.value
 
     switch target {
     case .all:
@@ -727,7 +755,7 @@ public actor TransmissionRPCClient: TorrentBackend {
   public func getTorrentFileLists(ids: [TorrentID]) async throws -> [TorrentID: [TorrentFile]] {
     guard !ids.isEmpty else { return [:] }
     let expectedEpoch = profileEpoch
-    let response = try await send(
+    let rpcResponse = try await sendWithSessionMatch(
       method: "torrent-get",
       responseType: TorrentFileListsResponse.self
     ) {
@@ -737,6 +765,10 @@ public actor TransmissionRPCClient: TorrentBackend {
     guard profileEpoch == expectedEpoch else {
       throw TransmissionRPCError.profileChanged
     }
+    guard rpcResponse.sessionMatchedCurrent else {
+      return [:]
+    }
+    let response = rpcResponse.value
     var result: [TorrentID: [TorrentFile]] = [:]
     result.reserveCapacity(response.torrents.count)
     for entry in response.torrents {
@@ -775,19 +807,15 @@ public actor TransmissionRPCClient: TorrentBackend {
       filesUnwanted: normalizedUnwanted.isEmpty ? nil : normalizedUnwanted
     )
     let expectedEpoch = profileEpoch
-    let response = try await send(
+    let rpcResponse = try await sendWithSessionMatch(
       method: "torrent-add",
-      arguments: args,
       responseType: TorrentAddResponse.self,
       timeout: 30,
       canSubmit: canSubmit
-    )
-    guard profileEpoch == expectedEpoch else {
-      throw TransmissionRPCError.profileChanged
+    ) {
+      args
     }
-    let result = try response.toResult()
-    registerTorrentIDMapping(torrentID: result.id, transmissionID: result.transmissionID)
-    return result
+    return try finalizeAddTorrent(rpcResponse, expectedEpoch: expectedEpoch)
   }
 
   /// Adds a torrent from a magnet URI or remote file path and registers its ID mapping.
@@ -809,18 +837,32 @@ public actor TransmissionRPCClient: TorrentBackend {
       filesUnwanted: nil
     )
     let expectedEpoch = profileEpoch
-    let response = try await send(
+    let rpcResponse = try await sendWithSessionMatch(
       method: "torrent-add",
-      arguments: args,
       responseType: TorrentAddResponse.self,
       timeout: 30,
       canSubmit: canSubmit
-    )
+    ) {
+      args
+    }
+    return try finalizeAddTorrent(rpcResponse, expectedEpoch: expectedEpoch)
+  }
+
+  private func finalizeAddTorrent(
+    _ rpcResponse: SessionCheckedResponse<TorrentAddResponse>,
+    expectedEpoch: UInt64
+  ) throws -> AddTorrentResult {
     guard profileEpoch == expectedEpoch else {
       throw TransmissionRPCError.profileChanged
     }
-    let result = try response.toResult()
-    registerTorrentIDMapping(torrentID: result.id, transmissionID: result.transmissionID)
+    let result = try rpcResponse.value.toResult()
+    if rpcResponse.sessionMatchedCurrent {
+      registerTorrentIDMapping(torrentID: result.id, transmissionID: result.transmissionID)
+    } else if !result.id.isCanonicalInfoHash {
+      throw TransmissionRPCError.decodingError(
+        "Session rotated before torrent-add completed without a canonical infohash."
+      )
+    }
     return result
   }
 
@@ -1259,6 +1301,7 @@ public actor TransmissionRPCClient: TorrentBackend {
       sessionID = newSessionID
       if changed {
         sessionRotationCount += 1
+        sessionGeneration &+= 1
         onSessionIDRotated?(newSessionID)
       }
     }
@@ -1351,6 +1394,11 @@ public actor TransmissionRPCClient: TorrentBackend {
     )
   }
 
+  private struct SessionCheckedResponse<Res> {
+    let value: Res
+    let sessionMatchedCurrent: Bool
+  }
+
   private func send<Args: Encodable, Res: Decodable>(
     method: String,
     responseType: Res.Type,
@@ -1358,6 +1406,22 @@ public actor TransmissionRPCClient: TorrentBackend {
     canSubmit: TorrentAddCheck? = nil,
     makeArguments: () throws -> Args
   ) async throws -> Res {
+    try await sendWithSessionMatch(
+      method: method,
+      responseType: responseType,
+      timeout: timeout,
+      canSubmit: canSubmit,
+      makeArguments: makeArguments
+    ).value
+  }
+
+  private func sendWithSessionMatch<Args: Encodable, Res: Decodable>(
+    method: String,
+    responseType: Res.Type,
+    timeout: TimeInterval = 10,
+    canSubmit: TorrentAddCheck? = nil,
+    makeArguments: () throws -> Args
+  ) async throws -> SessionCheckedResponse<Res> {
     beforeSendForTesting?(self, method)
     try validateBoundProfile()
     guard let url = profile.rpcURL else {
@@ -1414,6 +1478,8 @@ public actor TransmissionRPCClient: TorrentBackend {
       request.setValue("application/json", forHTTPHeaderField: "Accept")
 
       let sentSessionID = self.sessionID
+      let sentRotationCount = self.sessionRotationCount
+      let sentSessionGeneration = self.sessionGeneration
       if let sentSessionID, !sentSessionID.isEmpty {
         request.setValue(sentSessionID, forHTTPHeaderField: "X-Transmission-Session-Id")
       }
@@ -1447,7 +1513,11 @@ public actor TransmissionRPCClient: TorrentBackend {
 
       switch httpResponse.statusCode {
       case 200...299:
-        if profileEpoch == snapshot.epoch {
+        let sessionMatchedCurrent =
+          sentSessionGeneration == sessionGeneration
+          && sentRotationCount == sessionRotationCount
+          && sentSessionID == sessionID
+        if profileEpoch == snapshot.epoch && sessionMatchedCurrent {
           coldStartCompletedEpoch = snapshot.epoch
         }
         if let handshakeID = leaderHandshakeID {
@@ -1467,10 +1537,16 @@ public actor TransmissionRPCClient: TorrentBackend {
         }
 
         if let arguments = envelope.arguments {
-          return arguments
+          return SessionCheckedResponse(
+            value: arguments,
+            sessionMatchedCurrent: sessionMatchedCurrent
+          )
         }
         if let empty = EmptyResponse() as? Res {
-          return empty
+          return SessionCheckedResponse(
+            value: empty,
+            sessionMatchedCurrent: sessionMatchedCurrent
+          )
         }
         throw TransmissionRPCError.decodingError(
           L10n.format("Missing arguments payload in %@ response.", method)
