@@ -181,7 +181,19 @@ private struct LossyRSSFeed: Decodable {
 }
 
 /// Persists RSS feed definitions and stores sensitive feed URLs in `CredentialStoring`.
-public struct RSSFeedStore {
+public struct RSSFeedStore: @unchecked Sendable {
+  private enum WritePayload: Sendable {
+    case feeds([RSSFeed])
+    case encodedData(Data)
+  }
+
+  private struct PendingWrite {
+    let payload: WritePayload
+    let urlChanges: [UUID: URLChange]
+    let generation: UInt64
+    var completions: [@Sendable (Result<Void, any Error>) -> Void]
+  }
+
   /// One credential change shared by snapshots queued before a save completes.
   ///
   /// Each new edit gets its own instance, even when it repeats a previous URL. The writer
@@ -219,18 +231,98 @@ public struct RSSFeedStore {
     private var lastError: (any Error)?
     private var lastCompletedGeneration: UInt64 = 0
     private var nextGeneration: UInt64 = 0
+    private var pendingWrite: PendingWrite?
+    private var isWorkerScheduled: Bool = false
+    private var backgroundEncodeCounter: Int = 0
+    private var backgroundWriteCounter: Int = 0
+    private var beforeWriteHook: (@Sendable () -> Void)?
+
+    func setBeforeWriteHook(_ hook: (@Sendable () -> Void)?) {
+      lock.lock()
+      beforeWriteHook = hook
+      lock.unlock()
+    }
+
+    func currentBeforeWriteHook() -> (@Sendable () -> Void)? {
+      lock.lock()
+      defer { lock.unlock() }
+      return beforeWriteHook
+    }
 
     func enqueue(
+      payload: WritePayload,
+      urlChanges: [UUID: URLChange],
+      completion: (@Sendable (Result<Void, any Error>) -> Void)?,
       on queue: DispatchQueue,
-      operation: @escaping @Sendable (UInt64) -> Void
+      execute: @escaping @Sendable (WritePayload, [UUID: URLChange]) -> Result<Void, any Error>
     ) {
       lock.lock()
       nextGeneration &+= 1
       let generation = nextGeneration
-      queue.async {
-        operation(generation)
+      var completions: [@Sendable (Result<Void, any Error>) -> Void] =
+        pendingWrite?.completions ?? []
+      if let completion {
+        completions.append(completion)
+      }
+      pendingWrite = PendingWrite(
+        payload: payload,
+        urlChanges: urlChanges,
+        generation: generation,
+        completions: completions
+      )
+      if !isWorkerScheduled {
+        // Publish the worker before another producer can return and flush an empty queue.
+        isWorkerScheduled = true
+        queue.async {
+          self.drainPending(execute: execute)
+        }
       }
       lock.unlock()
+    }
+
+    private func drainPending(
+      execute: @Sendable (WritePayload, [UUID: URLChange]) -> Result<Void, any Error>
+    ) {
+      while true {
+        lock.lock()
+        guard let work = pendingWrite else {
+          isWorkerScheduled = false
+          lock.unlock()
+          return
+        }
+        pendingWrite = nil
+        lock.unlock()
+
+        let result = execute(work.payload, work.urlChanges)
+        record(result: result, generation: work.generation)
+        for completion in work.completions {
+          completion(result)
+        }
+      }
+    }
+
+    func recordBackgroundEncode() {
+      lock.lock()
+      backgroundEncodeCounter += 1
+      lock.unlock()
+    }
+
+    func recordBackgroundWrite() {
+      lock.lock()
+      backgroundWriteCounter += 1
+      lock.unlock()
+    }
+
+    func backgroundEncodeCount() -> Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return backgroundEncodeCounter
+    }
+
+    func backgroundWriteCount() -> Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return backgroundWriteCounter
     }
 
     func record(result: Result<Void, any Error>, generation: UInt64) {
@@ -321,8 +413,82 @@ public struct RSSFeedStore {
     return .success(url)
   }
 
+  /// Whether this store persists feeds to an on-disk JSON file.
+  public var isFileBacked: Bool {
+    fileURL != nil
+  }
+
+  /// Number of JSON encode operations executed on the background write queue.
+  public var backgroundEncodeCount: Int {
+    writeState.backgroundEncodeCount()
+  }
+
+  /// Number of disk write operations executed on the background write queue.
+  public var backgroundWriteCount: Int {
+    writeState.backgroundWriteCount()
+  }
+
+  /// Installs an optional hook invoked on the background queue immediately before each disk write.
+  public func setBeforeWriteHookForTesting(_ hook: (@Sendable () -> Void)?) {
+    writeState.setBeforeWriteHook(hook)
+  }
+
   /// Loads persisted RSS feeds and reports partial decode or read errors.
   public func loadFeedsResult() -> RSSFeedLoadResult {
+    Self.loadFeedsResult(
+      fileURL: fileURL,
+      userDefaults: userDefaults,
+      userDefaultsKey: userDefaultsKey
+    )
+  }
+
+  /// A single background read shared by asynchronous startup and synchronous shutdown.
+  public final class PendingLoad: @unchecked Sendable {
+    private let ready = DispatchGroup()
+    // Written once before leaving the group and only read after the group completes.
+    private var result: RSSFeedLoadResult?
+
+    fileprivate init(store: RSSFeedStore) {
+      ready.enter()
+      store.writeQueue.async {
+        self.result = store.loadFeedsResult()
+        self.ready.leave()
+      }
+    }
+
+    /// Waits for the background read without requiring the main actor to run a callback.
+    public func wait() -> RSSFeedLoadResult {
+      ready.wait()
+      guard let result else { preconditionFailure("RSS load finished without a result") }
+      return result
+    }
+
+    /// Suspends until the archive is ready.
+    public func value() async -> RSSFeedLoadResult {
+      await withCheckedContinuation { continuation in
+        ready.notify(queue: .global(qos: .utility)) {
+          continuation.resume(returning: self.wait())
+        }
+      }
+    }
+  }
+
+  /// Schedules one archive load on the store's serial queue.
+  public func startLoadingFeeds() -> PendingLoad {
+    PendingLoad(store: self)
+  }
+
+  /// Loads persisted RSS feeds off the caller's thread when file-backed.
+  public func loadFeedsResultAsync() async -> RSSFeedLoadResult {
+    guard isFileBacked else { return loadFeedsResult() }
+    return await startLoadingFeeds().value()
+  }
+
+  private static func loadFeedsResult(
+    fileURL: URL?,
+    userDefaults: UserDefaults,
+    userDefaultsKey: String
+  ) -> RSSFeedLoadResult {
     let data: Data?
     if let fileURL {
       if FileManager.default.fileExists(atPath: fileURL.path) {
@@ -384,7 +550,8 @@ public struct RSSFeedStore {
   /// Encodes and persists the supplied RSS feed list.
   ///
   /// When file-backed, encoding runs on the caller's thread while disk I/O runs asynchronously on
-  /// a background queue. `completion` is invoked once the write finishes or fails.
+  /// a coalescing background queue. `completion` is invoked once the write covering this call
+  /// finishes or fails.
   public func saveFeeds(
     _ feeds: [RSSFeed],
     completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
@@ -399,6 +566,42 @@ public struct RSSFeedStore {
     try saveEncodedFeeds(data, completion: completion)
   }
 
+  /// Enqueues an RSS feed snapshot to be encoded and written off the caller's thread when
+  /// file-backed.
+  ///
+  /// Pending snapshots are coalesced to the latest accepted state while preserving monotonic
+  /// generation ordering and invoking every caller's completion callback with the covering write's
+  /// outcome. When backed by `UserDefaults`, encoding and persistence run synchronously.
+  public func enqueueSaveFeeds(
+    _ feeds: [RSSFeed],
+    completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
+  ) {
+    do {
+      try enqueueSaveFeeds(feeds, urlChanges: [:], completion: completion)
+    } catch {
+      writeState.recordImmediate(.failure(error))
+      completion?(.failure(error))
+    }
+  }
+
+  /// Enqueues a complete snapshot including all outstanding credential changes.
+  ///
+  /// Only the latest pending snapshot is written. A file-backed store performs encoding,
+  /// credential updates and publication on its writer. Defaults can fail synchronously.
+  public func enqueueSaveFeeds(
+    _ feeds: [RSSFeed],
+    urlChanges: [UUID: URLChange],
+    completion: (@Sendable (Result<Void, any Error>) -> Void)? = nil
+  ) throws {
+    if let fileURL {
+      enqueueFileWrite(
+        payload: .feeds(feeds), urlChanges: urlChanges, fileURL: fileURL, completion: completion)
+    } else {
+      try saveEncodedFeeds(
+        JSONEncoder().encode(feeds), urlChanges: urlChanges, completion: completion)
+    }
+  }
+
   /// Saves a snapshot and its credential changes together on the serial writer.
   ///
   /// UserDefaults saves throw before publication if credentials cannot be staged. File-backed
@@ -410,32 +613,9 @@ public struct RSSFeedStore {
   ) throws {
     let credentials = credentialStore
     if let fileURL {
-      let state = writeState
-      state.enqueue(on: writeQueue) { generation in
-        let result = Result {
-          let urlWrites = urlChanges.compactMapValues(\.pendingURL)
-          if urlWrites.isEmpty {
-            try Self.writeDataAtomically(data, to: fileURL)
-          } else {
-            // Stage the bytes first. A blocked directory must leave the Keychain untouched.
-            let directory = fileURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(
-              at: directory, withIntermediateDirectories: true)
-            let staged = directory.appendingPathComponent(".rss-" + UUID().uuidString)
-            defer { try? FileManager.default.removeItem(at: staged) }
-            try data.write(to: staged, options: .withoutOverwriting)
-            try Self.commitURLs(urlWrites, in: credentials) {
-              guard Darwin.rename(staged.path, fileURL.path) == 0 else {
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-              }
-            }
-          }
-          // Never delete a credential while the published feed list can still reference it.
-          try Self.finishURLChanges(urlChanges, in: credentials)
-        }
-        state.record(result: result, generation: generation)
-        completion?(result)
-      }
+      enqueueFileWrite(
+        payload: .encodedData(data), urlChanges: urlChanges, fileURL: fileURL,
+        completion: completion)
     } else {
       try Self.commitURLs(urlChanges.compactMapValues(\.pendingURL), in: credentials) {
         userDefaults.set(data, forKey: userDefaultsKey)
@@ -446,6 +626,31 @@ public struct RSSFeedStore {
       writeState.recordImmediate(result)
       completion?(result)
     }
+  }
+
+  private static func publish(
+    _ data: Data, to fileURL: URL, urlChanges: [UUID: URLChange],
+    in credentials: any CredentialStoring
+  ) throws {
+    let urlWrites = urlChanges.compactMapValues(\.pendingURL)
+    if urlWrites.isEmpty {
+      try Self.writeDataAtomically(data, to: fileURL)
+    } else {
+      // Stage the bytes first. A blocked directory must leave the Keychain untouched.
+      let directory = fileURL.deletingLastPathComponent()
+      try FileManager.default.createDirectory(
+        at: directory, withIntermediateDirectories: true)
+      let staged = directory.appendingPathComponent(".rss-" + UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: staged) }
+      try data.write(to: staged, options: .withoutOverwriting)
+      try Self.commitURLs(urlWrites, in: credentials) {
+        guard Darwin.rename(staged.path, fileURL.path) == 0 else {
+          throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+      }
+    }
+    // Never delete a credential while the published feed list can still reference it.
+    try Self.finishURLChanges(urlChanges, in: credentials)
   }
 
   private static func finishURLChanges(
@@ -505,6 +710,38 @@ public struct RSSFeedStore {
         }
       }
       throw rollbackError ?? error
+    }
+  }
+
+  private func enqueueFileWrite(
+    payload: WritePayload,
+    urlChanges: [UUID: URLChange],
+    fileURL: URL,
+    completion: (@Sendable (Result<Void, any Error>) -> Void)?
+  ) {
+    let state = writeState
+    let credentials = credentialStore
+    state.enqueue(
+      payload: payload, urlChanges: urlChanges, completion: completion, on: writeQueue
+    ) { work, changes in
+      do {
+        let data: Data
+        switch work {
+        case .feeds(let feeds):
+          state.recordBackgroundEncode()
+          data = try JSONEncoder().encode(feeds)
+        case .encodedData(let encoded):
+          data = encoded
+        }
+        state.recordBackgroundWrite()
+        if let beforeWrite = state.currentBeforeWriteHook() {
+          beforeWrite()
+        }
+        try Self.publish(data, to: fileURL, urlChanges: changes, in: credentials)
+        return .success(())
+      } catch {
+        return .failure(error)
+      }
     }
   }
 
