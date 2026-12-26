@@ -174,7 +174,15 @@ struct DiskReclaimerSheet: View {
       appState.reclaimCriteria.trackerHostFilter = nil
       freeSpaceProbeNonce += 1
     }
+    .onChange(of: currentReportKey.connectionEpoch) { _, _ in
+      selectedCandidateIDs.removeAll()
+      pendingRemovalRequest = nil
+    }
     .onChange(of: appState.torrents) { _, _ in
+      // A replacement report can be superseded before it ever observes the missing ID.
+      selectedCandidateIDs = appState.liveReclaimSelection(
+        selectedCandidateIDs, from: loadedReportKey
+      )
       prunePendingRequestIfTargetsMissing()
     }
     .onChange(of: appState.hitAndRunPolicy) { _, _ in
@@ -194,7 +202,9 @@ struct DiskReclaimerSheet: View {
           pendingRemovalRequest = nil
         },
         onConfirm: { deleteFiles, key in
-          guard appState.hasAllRemovalTargets(for: request) else {
+          guard pendingRemovalRequest?.id == request.id,
+            appState.canConfirmReclaimRemoval(request)
+          else {
             pendingRemovalRequest = nil
             return
           }
@@ -1062,7 +1072,11 @@ struct DiskReclaimerSheet: View {
 
     let validIDs = Set(report.candidates.map(\.id))
     selectedCandidateIDs.formIntersection(validIDs)
-    prunePendingRequestIfTargetsMissing()
+    if let request = pendingRemovalRequest,
+      !request.torrentIDs.allSatisfy(validIDs.contains)
+    {
+      pendingRemovalRequest = nil
+    }
   }
 
   private func prunePendingRequestIfTargetsMissing() {

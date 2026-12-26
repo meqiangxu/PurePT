@@ -277,6 +277,86 @@ struct Issue208DiskReclaimerAsyncTests {
     #expect(appState.reclaimReportRecomputeCountForTesting == 6)
   }
 
+  @Test("Full refresh preserves unchanged groups across rate changes and reordering")
+  @MainActor
+  func fullRefreshGrouping() async throws {
+    let (state, cleanup) = try Self.makeAppState(scope: "full-refresh")
+    defer { cleanup() }
+    let first = Self.makeSeed(id: 1, rateUpload: 512)
+    let second = Self.makeSeed(id: 2)
+    state.torrents = [first, second]
+    _ = await state.loadReclaimReport()
+    let key = state.currentReclaimReportRequestKey()
+    let faster = first.updatingOptimisticFields(rateUpload: 1024)
+    state.torrents = [second, faster]
+    #expect(state.currentReclaimReportRequestKey() == key)
+    #expect(state.torrent(withID: first.id)?.rateUpload == 1024)
+    _ = await state.loadReclaimReport()
+    #expect(state.payloadGroupsRebuildCountForTesting == 1)
+    state.torrents = [second, Self.makeSeed(id: 1, uploadRatio: 3)]
+    #expect(state.cachedReclaimReportIfFresh() == nil)
+    _ = await state.loadReclaimReport()
+    #expect(state.payloadGroupsRebuildCountForTesting == 1)
+    state.torrents = [second, Self.makeSeed(id: 1, downloadDir: "/new")]
+    _ = await state.loadReclaimReport()
+    #expect(state.payloadGroupsRebuildCountForTesting == 2)
+    state.torrents = [second, second]
+    _ = await state.loadReclaimReport()
+    #expect(state.payloadGroupsRebuildCountForTesting == 3)
+  }
+
+  @Test("An activity update during cold grouping shares progress with the next report")
+  @MainActor
+  func coldGroupingSurvivesActivity() async throws {
+    let (state, cleanup) = try Self.makeAppState(scope: "cold-grouping")
+    defer { cleanup() }
+    let idle = Self.makeSeed(id: 1)
+    state.reclaimCriteria.minInactiveDays = 30
+    state.torrents = [idle]
+    let gate = AsyncGate()
+    let builds = BuildCounter()
+    state.payloadGroupingHookForTesting = {
+      await builds.increment()
+      await gate.arriveAndWait()
+    }
+    async let first = state.loadReclaimReport()
+    try? await TestAsyncWait.waitUntil(description: "cold grouping starts") {
+      await builds.value() == 1
+    }
+    let active = idle.updatingOptimisticFields(rateUpload: 1024)
+    state.applyDeltaTorrentsForTesting([active], changedTorrents: [active])
+    await gate.release()
+    #expect(await first == nil)
+    let report = try #require(await state.loadReclaimReport())
+    #expect(report.candidates.isEmpty)
+    #expect(await builds.value() == 1)
+  }
+
+  @Test("Selection drops missing IDs before a replacement report can finish")
+  @MainActor
+  func selectionDuringRebuild() async throws {
+    let (state, cleanup) = try Self.makeAppState(scope: "reclaim-selection")
+    defer { cleanup() }
+    let a = Self.makeSeed(id: 1)
+    let b = Self.makeSeed(id: 2)
+    state.torrents = [a, b]
+    let key = state.currentReclaimReportRequestKey()
+    let report = try #require(await state.loadReclaimReport())
+    var selected = Set(report.candidates.map(\.id))
+    let request = try #require(state.makeReclaimRemovalRequest(for: selected, in: report))
+    #expect(state.canConfirmReclaimRemoval(request))
+    state.applyDeltaTorrentsForTesting([b], changedTorrents: [], removedIDs: [a.id])
+    selected = state.liveReclaimSelection(selected, from: key)
+    #expect(!state.canConfirmReclaimRemoval(request))
+    state.torrents = [Self.makeSeed(id: 1, downloadDir: "/other"), b]
+    let next = try #require(await state.loadReclaimReport())
+    selected.formIntersection(next.candidates.map(\.id))
+    #expect(selected == [b.id])
+    state.reclaimCriteria.minRatio = 4
+    _ = await state.loadReclaimReport()
+    #expect(!state.canConfirmReclaimRemoval(request))
+  }
+
   @Test("Concurrent loadReclaimReport calls coalesce into one background build")
   @MainActor
   func coalescesConcurrentBuilds() async throws {

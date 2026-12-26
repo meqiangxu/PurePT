@@ -786,6 +786,38 @@ struct Issue104DeletionSafetyTests {
     #expect(unrelated.permitsDeletion(for: key))
   }
 
+  @Test("Reclaim confirmation rechecks eligibility after the final inventory refresh")
+  @MainActor
+  func reclaimRemovalRechecksActivity() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "reclaim-activity")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let target = makeIssue104Torrent(
+      id: TorrentID("h1"), transmissionID: 1, name: "Seed", downloadDir: "/data", hashString: "h1"
+    )
+    let transport = Issue104MockTransport(torrentsJSON: "[]")
+    try transport.setInventory([target])
+    let state = AppState(
+      transport: transport, userDefaults: defaults, autoStartPolling: false,
+      nowProvider: { Date(timeIntervalSince1970: 1_760_000_040) }
+    )
+    await state.refresh(forceSessionFetch: true)
+    state.hitAndRunPolicy.isEnabled = false
+    state.reclaimCriteria = ReclaimCriteria(minInactiveDays: 30, minSizeBytes: 0, minSeeders: 0)
+    let report = try #require(await state.loadReclaimReport())
+    let request = try #require(state.makeReclaimRemovalRequest(for: [target.id], in: report))
+    let key = state.removalSafetyKey(for: request)
+    try transport.setInventory([target.updatingOptimisticFields(rateUpload: 512)])
+    await state.removeTorrents([target], deleteLocalData: true, verifiedKey: key)
+    #expect(transport.removals.isEmpty)
+    #expect(state.torrent(withID: target.id)?.isActive == true)
+    #expect(state.removalSafetyKey(for: request) == key)
+
+    try transport.setInventory([target])
+    await state.refresh(forceFullSync: true)
+    await state.removeTorrents([target], deleteLocalData: true, verifiedKey: key)
+    #expect(transport.removals == [true])
+  }
+
   @Test("Local deletion checks the daemon inventory even between polls")
   @MainActor
   func removalRechecksDaemonInventory() async throws {
