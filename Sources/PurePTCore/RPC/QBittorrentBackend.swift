@@ -69,6 +69,8 @@ public actor QBittorrentBackend: TorrentBackend {
   private var cachedPropertiesByHash: [String: QBittorrentTorrentProperties] = [:]
   private let transport: any RPCTransport
   private let decoder: JSONDecoder
+  private let beforeRequestSnapshot: (@Sendable (String) async -> Void)?
+  private let retrySleep: @Sendable (UInt64) async throws -> Void
 
   private static let trackerCacheTTL: TimeInterval = 60
   private static let trackerErrorProbeCooldown: TimeInterval = 15
@@ -263,6 +265,22 @@ public actor QBittorrentBackend: TorrentBackend {
     self.profile = profile
     self.transport = transport
     self.decoder = JSONDecoder()
+    self.beforeRequestSnapshot = nil
+    self.retrySleep = { try await Task.sleep(nanoseconds: $0) }
+  }
+
+  /// Internal initializer allowing deterministic concurrency hook injection in unit tests.
+  init(
+    profile: ServerProfile,
+    transport: any RPCTransport,
+    beforeRequestSnapshot: (@Sendable (String) async -> Void)?,
+    retrySleep: @escaping @Sendable (UInt64) async throws -> Void
+  ) {
+    self.profile = profile
+    self.transport = transport
+    self.decoder = JSONDecoder()
+    self.beforeRequestSnapshot = beforeRequestSnapshot
+    self.retrySleep = retrySleep
   }
 
   /// Active server profile used for outgoing API requests.
@@ -388,24 +406,36 @@ public actor QBittorrentBackend: TorrentBackend {
 
   /// Fetches daemon preferences, speed-limit mode, and version metadata with a custom timeout.
   public func getSession(timeout: TimeInterval) async throws -> SessionConfig {
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
     async let prefsData = requestData(
       endpoint: "app/preferences",
       method: "GET",
-      timeout: timeout
+      timeout: timeout,
+      expectedEpoch: expectedEpoch
     )
     async let altModeData = requestData(
       endpoint: "transfer/speedLimitsMode",
       method: "GET",
-      timeout: timeout
+      timeout: timeout,
+      expectedEpoch: expectedEpoch
     )
 
-    let preferences = try decodeJSON(QBittorrentPreferences.self, from: try await prefsData)
+    let rawPrefs = try await prefsData
+    let rawAltMode = try await altModeData
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let preferences = try decodeJSON(QBittorrentPreferences.self, from: rawPrefs)
     let altModeRaw =
-      String(data: try await altModeData, encoding: .utf8)?
+      String(data: rawAltMode, encoding: .utf8)?
       .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0"
     let altSpeedEnabled = altModeRaw == "1"
 
-    try await refreshVersionsIfNeeded(timeout: timeout)
+    try await refreshVersionsIfNeeded(timeout: timeout, expectedEpoch: expectedEpoch)
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
     let version = cachedAppVersion ?? "qBittorrent"
     return preferences.toSessionConfig(version: version, altSpeedEnabled: altSpeedEnabled)
   }
@@ -620,19 +650,28 @@ public actor QBittorrentBackend: TorrentBackend {
 
   /// Fetches `transfer/info` and `torrents/info` concurrently without mutating `rid` caches.
   public func getFleetTelemetry(timeout: TimeInterval) async throws -> FleetPollTelemetry {
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
     async let transferData = requestData(
       endpoint: "transfer/info",
       method: "GET",
-      timeout: timeout
+      timeout: timeout,
+      expectedEpoch: expectedEpoch
     )
     async let infoData = requestData(
       endpoint: "torrents/info",
       method: "GET",
-      timeout: timeout
+      timeout: timeout,
+      expectedEpoch: expectedEpoch
     )
 
-    let transfer = try decodeJSON(QBittorrentTransferInfo.self, from: try await transferData)
-    let patches = try decodeTorrentInfo(from: try await infoData)
+    let rawTransfer = try await transferData
+    let rawInfo = try await infoData
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let transfer = try decodeJSON(QBittorrentTransferInfo.self, from: rawTransfer)
+    let patches = try decodeTorrentInfo(from: rawInfo)
 
     var tempState = QBittorrentServerState()
     tempState.dlInfoSpeed = max(0, transfer.dlInfoSpeed ?? 0)
@@ -1083,7 +1122,12 @@ public actor QBittorrentBackend: TorrentBackend {
     let normalizedUnwanted = try Self.validateNonNegativeFileIndices(filesUnwanted)
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
 
-    try await refreshVersionsIfNeeded()
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    try await refreshVersionsIfNeeded(expectedEpoch: expectedEpoch)
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
     let effectivePaused = !normalizedUnwanted.isEmpty ? true : paused
     var fields = pauseFieldsForAddTorrent(paused: effectivePaused)
     if let trimmedDir, !trimmedDir.isEmpty {
@@ -1097,8 +1141,12 @@ public actor QBittorrentBackend: TorrentBackend {
     let responseData = try await postMultipartTorrent(
       torrentData: torrentData,
       fields: fields,
-      canSubmit: canSubmit
+      canSubmit: canSubmit,
+      expectedEpoch: expectedEpoch
     )
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
     let body =
       String(data: responseData, encoding: .utf8)?
       .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1119,10 +1167,18 @@ public actor QBittorrentBackend: TorrentBackend {
         canonicalID: canonicalID,
         hash: hash,
         fileIndices: normalizedUnwanted,
-        wanted: false
+        wanted: false,
+        expectedEpoch: expectedEpoch
       )
+      guard profileEpoch == expectedEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
       if !paused {
-        try await startTorrents(ids: [effectiveTargetID])
+        try await performStartOrStop(
+          ids: [effectiveTargetID],
+          isStart: true,
+          expectedEpoch: expectedEpoch
+        )
       }
     }
 
@@ -1152,7 +1208,12 @@ public actor QBittorrentBackend: TorrentBackend {
     let normalizedLabels = TorrentLabelUtility.normalizeList(labels)
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
 
-    try await refreshVersionsIfNeeded()
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    try await refreshVersionsIfNeeded(expectedEpoch: expectedEpoch)
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
     var fields: [(String, String)] = [("urls", trimmed)]
     fields.append(contentsOf: pauseFieldsForAddTorrent(paused: paused))
     if let trimmedDir, !trimmedDir.isEmpty {
@@ -1164,8 +1225,14 @@ public actor QBittorrentBackend: TorrentBackend {
     }
 
     let responseData = try await postForm(
-      endpoint: "torrents/add", fields: fields, canSubmit: canSubmit
+      endpoint: "torrents/add",
+      fields: fields,
+      canSubmit: canSubmit,
+      expectedEpoch: expectedEpoch
     )
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
     let body =
       String(data: responseData, encoding: .utf8)?
       .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1246,22 +1313,41 @@ public actor QBittorrentBackend: TorrentBackend {
 
   /// Updates wanted/unwanted selection for file indices inside `torrentID`.
   public func setFilesWanted(torrentID: TorrentID, fileIndices: [Int], wanted: Bool) async throws {
+    try await performSetFilesWanted(
+      torrentID: torrentID,
+      fileIndices: fileIndices,
+      wanted: wanted,
+      expectedEpoch: nil
+    )
+  }
+
+  private func performSetFilesWanted(
+    torrentID: TorrentID,
+    fileIndices: [Int],
+    wanted: Bool,
+    expectedEpoch: UInt64?
+  ) async throws {
     guard !fileIndices.isEmpty else {
       throw TransmissionRPCError.invalidArgument(L10n.string("File indices cannot be empty."))
     }
     let normalized = try Self.validateNonNegativeFileIndices(fileIndices)
     let hash = torrentID.rawValue
-    let expectedEpoch = profileEpoch
+    let targetEpoch = expectedEpoch ?? profileEpoch
+    guard profileEpoch == targetEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
     let expectedResetGen = cacheResetGeneration
     if cachedFileIndicesByHash[hash] == nil {
       do {
         let filesData = try await requestData(
           endpoint: "torrents/files",
           method: "GET",
-          queryItems: [URLQueryItem(name: "hash", value: hash)]
+          queryItems: [URLQueryItem(name: "hash", value: hash)],
+          expectedEpoch: targetEpoch,
+          expectedCacheResetGeneration: expectedResetGen
         )
         try Task.checkCancellation()
-        guard profileEpoch == expectedEpoch && cacheResetGeneration == expectedResetGen else {
+        guard profileEpoch == targetEpoch && cacheResetGeneration == expectedResetGen else {
           throw TransmissionRPCError.profileChanged
         }
         let dtos = try decodeJSON([QBittorrentFileDTO].self, from: filesData)
@@ -1283,7 +1369,7 @@ public actor QBittorrentBackend: TorrentBackend {
       }
     }
     try Task.checkCancellation()
-    guard profileEpoch == expectedEpoch && cacheResetGeneration == expectedResetGen else {
+    guard profileEpoch == targetEpoch && cacheResetGeneration == expectedResetGen else {
       throw TransmissionRPCError.profileChanged
     }
     let mappedIndices = mapFileIndices(normalized, for: hash)
@@ -1294,7 +1380,9 @@ public actor QBittorrentBackend: TorrentBackend {
         ("hash", hash),
         ("id", idList),
         ("priority", wanted ? "1" : "0"),
-      ]
+      ],
+      expectedEpoch: targetEpoch,
+      expectedCacheResetGeneration: expectedResetGen
     )
   }
 
@@ -2345,22 +2433,31 @@ public actor QBittorrentBackend: TorrentBackend {
     canonicalID: TorrentID,
     hash: String,
     fileIndices: [Int],
-    wanted: Bool
+    wanted: Bool,
+    expectedEpoch: UInt64
   ) async throws -> TorrentID {
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
     do {
       try await setFilesWantedWithRetry(
         torrentID: canonicalID,
         fileIndices: fileIndices,
-        wanted: wanted
+        wanted: wanted,
+        expectedEpoch: expectedEpoch
       )
       return canonicalID
     } catch TransmissionRPCError.httpError(statusCode: 404, message: _) where hash.count == 64 {
+      guard profileEpoch == expectedEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
       let truncated = String(hash.prefix(40))
       if let truncatedID = TorrentID(validating: truncated) {
         try await setFilesWantedWithRetry(
           torrentID: truncatedID,
           fileIndices: fileIndices,
-          wanted: wanted
+          wanted: wanted,
+          expectedEpoch: expectedEpoch
         )
         return truncatedID
       }
@@ -2397,10 +2494,21 @@ public actor QBittorrentBackend: TorrentBackend {
     }
   }
 
-  private func performStartOrStop(ids: [TorrentID]?, isStart: Bool) async throws {
+  private func performStartOrStop(
+    ids: [TorrentID]?,
+    isStart: Bool,
+    expectedEpoch: UInt64? = nil
+  ) async throws {
     if let ids, ids.isEmpty { return }
+    let targetEpoch = expectedEpoch ?? profileEpoch
+    guard profileEpoch == targetEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
     let hashes = ids.map(joinHashes) ?? "all"
-    try await refreshVersionsIfNeeded()
+    try await refreshVersionsIfNeeded(expectedEpoch: targetEpoch)
+    guard profileEpoch == targetEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
     let useV5 = cachedWebAPIVersion?.usesV5PauseResumeEndpoints ?? true
     let primary =
       isStart
@@ -2412,9 +2520,23 @@ public actor QBittorrentBackend: TorrentBackend {
       : (useV5 ? "torrents/pause" : "torrents/stop")
 
     do {
-      _ = try await postForm(endpoint: primary, fields: [("hashes", hashes)])
+      _ = try await postForm(
+        endpoint: primary,
+        fields: [("hashes", hashes)],
+        expectedEpoch: targetEpoch
+      )
     } catch TransmissionRPCError.httpError(statusCode: 404, message: _) {
-      _ = try await postForm(endpoint: fallback, fields: [("hashes", hashes)])
+      guard profileEpoch == targetEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
+      _ = try await postForm(
+        endpoint: fallback,
+        fields: [("hashes", hashes)],
+        expectedEpoch: targetEpoch
+      )
+      guard profileEpoch == targetEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
       if useV5 {
         cachedWebAPIVersion = QBittorrentWebAPIVersion(major: 2, minor: 9, patch: 0)
       } else {
@@ -2423,17 +2545,23 @@ public actor QBittorrentBackend: TorrentBackend {
     }
   }
 
-  private func refreshVersionsIfNeeded(timeout: TimeInterval = 10) async throws {
+  private func refreshVersionsIfNeeded(
+    timeout: TimeInterval = 10,
+    expectedEpoch: UInt64? = nil
+  ) async throws {
     // Version discovery is best-effort, but a caller must never continue on another daemon.
     try validateBoundProfile()
-    let expectedEpoch = profileEpoch
+    let targetEpoch = expectedEpoch ?? profileEpoch
+    guard profileEpoch == targetEpoch else { throw TransmissionRPCError.profileChanged }
     if cachedWebAPIVersion == nil {
       do {
         let data = try await requestData(
           endpoint: "app/webapiVersion",
           method: "GET",
-          timeout: timeout
+          timeout: timeout,
+          expectedEpoch: targetEpoch
         )
+        guard profileEpoch == targetEpoch else { throw TransmissionRPCError.profileChanged }
         if let raw = String(data: data, encoding: .utf8) {
           cachedWebAPIVersion = QBittorrentWebAPIVersion(parsing: raw)
         }
@@ -2445,14 +2573,16 @@ public actor QBittorrentBackend: TorrentBackend {
         // Ignore non-identity version discovery failures.
       }
     }
-    guard profileEpoch == expectedEpoch else { throw TransmissionRPCError.profileChanged }
+    guard profileEpoch == targetEpoch else { throw TransmissionRPCError.profileChanged }
     if cachedAppVersion == nil {
       do {
         let data = try await requestData(
           endpoint: "app/version",
           method: "GET",
-          timeout: timeout
+          timeout: timeout,
+          expectedEpoch: targetEpoch
         )
+        guard profileEpoch == targetEpoch else { throw TransmissionRPCError.profileChanged }
         if let raw = String(data: data, encoding: .utf8) {
           let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
           if !trimmed.isEmpty {
@@ -2467,22 +2597,37 @@ public actor QBittorrentBackend: TorrentBackend {
         // Ignore non-identity version discovery failures.
       }
     }
-    guard profileEpoch == expectedEpoch else { throw TransmissionRPCError.profileChanged }
+    guard profileEpoch == targetEpoch else { throw TransmissionRPCError.profileChanged }
   }
 
   private func setFilesWantedWithRetry(
     torrentID: TorrentID,
     fileIndices: [Int],
-    wanted: Bool
+    wanted: Bool,
+    expectedEpoch: UInt64
   ) async throws {
     var attempt = 0
     while true {
+      guard profileEpoch == expectedEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
       do {
-        try await setFilesWanted(torrentID: torrentID, fileIndices: fileIndices, wanted: wanted)
+        try await performSetFilesWanted(
+          torrentID: torrentID,
+          fileIndices: fileIndices,
+          wanted: wanted,
+          expectedEpoch: expectedEpoch
+        )
         return
       } catch TransmissionRPCError.httpError(statusCode: 404, message: _) where attempt < 2 {
         attempt += 1
-        try await Task.sleep(nanoseconds: 100_000_000)
+        guard profileEpoch == expectedEpoch else {
+          throw TransmissionRPCError.profileChanged
+        }
+        try await retrySleep(100_000_000)
+        guard profileEpoch == expectedEpoch else {
+          throw TransmissionRPCError.profileChanged
+        }
       }
     }
   }
@@ -2501,8 +2646,11 @@ public actor QBittorrentBackend: TorrentBackend {
     )
   }
 
-  private func captureProfileSnapshot() throws -> ProfileSnapshot {
+  private func captureProfileSnapshot(expectedEpoch: UInt64? = nil) throws -> ProfileSnapshot {
     try validateBoundProfile()
+    if let expectedEpoch, profileEpoch != expectedEpoch {
+      throw TransmissionRPCError.profileChanged
+    }
     guard let baseURL = profile.rpcURL else {
       throw TransmissionRPCError.invalidURL(profile.displayAddress)
     }
@@ -2555,25 +2703,37 @@ public actor QBittorrentBackend: TorrentBackend {
 
   private func ensureAuthenticated(
     for snapshot: ProfileSnapshot,
-    timeout: TimeInterval
+    timeout: TimeInterval,
+    expectedCacheResetGeneration: UInt64? = nil
   ) async throws {
     guard snapshot.epoch == profileEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    if let expectedCacheResetGeneration, cacheResetGeneration != expectedCacheResetGeneration {
       throw TransmissionRPCError.profileChanged
     }
     guard hasCredentials(for: snapshot) else { return }
     if authenticatedEpoch == snapshot.epoch {
       return
     }
-    try await performSingleFlightLogin(for: snapshot, timeout: timeout)
+    try await performSingleFlightLogin(
+      for: snapshot,
+      timeout: timeout,
+      expectedCacheResetGeneration: expectedCacheResetGeneration
+    )
   }
 
   private func performSingleFlightLogin(
     for snapshot: ProfileSnapshot,
-    timeout: TimeInterval
+    timeout: TimeInterval,
+    expectedCacheResetGeneration: UInt64? = nil
   ) async throws {
     while true {
       try Task.checkCancellation()
       guard snapshot.epoch == profileEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
+      if let expectedCacheResetGeneration, cacheResetGeneration != expectedCacheResetGeneration {
         throw TransmissionRPCError.profileChanged
       }
       if authenticatedEpoch == snapshot.epoch {
@@ -2582,7 +2742,7 @@ public actor QBittorrentBackend: TorrentBackend {
       if let existing = activeLoginHandshake, existing.epoch == snapshot.epoch {
         do {
           try await existing.wait()
-          return
+          continue
         } catch is CancellationError where !Task.isCancelled {
           continue
         }
@@ -2619,6 +2779,7 @@ public actor QBittorrentBackend: TorrentBackend {
     guard snapshot.epoch == profileEpoch else {
       throw TransmissionRPCError.profileChanged
     }
+    let expectedResetGeneration = cacheResetGeneration
     let url = try endpointURL(baseURL: snapshot.baseURL, endpoint: "auth/login")
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
@@ -2638,7 +2799,9 @@ public actor QBittorrentBackend: TorrentBackend {
     ])
 
     let (data, response) = try await executeTransport(request)
-    guard snapshot.epoch == profileEpoch else {
+    guard snapshot.epoch == profileEpoch,
+      cacheResetGeneration == expectedResetGeneration
+    else {
       throw TransmissionRPCError.profileChanged
     }
     guard let http = response as? HTTPURLResponse else {
@@ -2681,7 +2844,9 @@ public actor QBittorrentBackend: TorrentBackend {
     endpoint: String,
     fields: [(String, String)],
     timeout: TimeInterval = 10,
-    canSubmit: SubmissionCheck? = nil
+    canSubmit: SubmissionCheck? = nil,
+    expectedEpoch: UInt64? = nil,
+    expectedCacheResetGeneration: UInt64? = nil
   ) async throws -> Data {
     try await requestData(
       endpoint: endpoint,
@@ -2689,14 +2854,17 @@ public actor QBittorrentBackend: TorrentBackend {
       contentType: "application/x-www-form-urlencoded; charset=utf-8",
       body: formEncode(fields),
       timeout: timeout,
-      canSubmit: canSubmit
+      canSubmit: canSubmit,
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedCacheResetGeneration
     )
   }
 
   private func postMultipartTorrent(
     torrentData: Data,
     fields: [(String, String)],
-    canSubmit: SubmissionCheck?
+    canSubmit: SubmissionCheck?,
+    expectedEpoch: UInt64? = nil
   ) async throws -> Data {
     let boundary = "PurePT-\(UUID().uuidString)"
     var body = Data()
@@ -2721,7 +2889,8 @@ public actor QBittorrentBackend: TorrentBackend {
       contentType: "multipart/form-data; boundary=\(boundary)",
       body: body,
       timeout: 30,
-      canSubmit: canSubmit
+      canSubmit: canSubmit,
+      expectedEpoch: expectedEpoch
     )
   }
 
@@ -2733,13 +2902,21 @@ public actor QBittorrentBackend: TorrentBackend {
     body: Data? = nil,
     timeout: TimeInterval = 10,
     canSubmit: SubmissionCheck? = nil,
+    expectedEpoch: UInt64? = nil,
     expectedCacheResetGeneration: UInt64? = nil
   ) async throws -> Data {
-    let snapshot = try captureProfileSnapshot()
+    if let beforeRequestSnapshot {
+      await beforeRequestSnapshot(endpoint)
+    }
+    let snapshot = try captureProfileSnapshot(expectedEpoch: expectedEpoch)
     if let expectedCacheResetGeneration, cacheResetGeneration != expectedCacheResetGeneration {
       throw TransmissionRPCError.profileChanged
     }
-    try await ensureAuthenticated(for: snapshot, timeout: timeout)
+    try await ensureAuthenticated(
+      for: snapshot,
+      timeout: timeout,
+      expectedCacheResetGeneration: expectedCacheResetGeneration
+    )
     if let expectedCacheResetGeneration, cacheResetGeneration != expectedCacheResetGeneration {
       throw TransmissionRPCError.profileChanged
     }
@@ -2773,12 +2950,28 @@ public actor QBittorrentBackend: TorrentBackend {
       }
 
       if let existing = activeLoginHandshake, existing.epoch == snapshot.epoch {
-        try await performSingleFlightLogin(for: snapshot, timeout: timeout)
+        try await performSingleFlightLogin(
+          for: snapshot,
+          timeout: timeout,
+          expectedCacheResetGeneration: expectedCacheResetGeneration
+        )
       } else if authGeneration == sentAuthGeneration {
         sessionCookie = nil
         authenticatedEpoch = nil
         sessionRotationCount += 1
-        try await performSingleFlightLogin(for: snapshot, timeout: timeout)
+        try await performSingleFlightLogin(
+          for: snapshot,
+          timeout: timeout,
+          expectedCacheResetGeneration: expectedCacheResetGeneration
+        )
+      } else if authenticatedEpoch != snapshot.epoch {
+        sessionCookie = nil
+        authenticatedEpoch = nil
+        try await performSingleFlightLogin(
+          for: snapshot,
+          timeout: timeout,
+          expectedCacheResetGeneration: expectedCacheResetGeneration
+        )
       }
 
       try Task.checkCancellation()
