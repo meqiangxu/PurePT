@@ -1,11 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
+  CONTENT_SCRIPT_FILES,
   handleMessage,
   isExtensionPageSender,
   syncRegisteredContentScripts,
 } from "../extension/src/background.js";
 import { DEFAULT_SETTINGS, saveRemotePassword, saveSettings } from "../extension/src/storage.js";
+
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const EXT_DIR = path.resolve(TEST_DIR, "../extension");
 
 function makeMockApi() {
   const local = {};
@@ -222,14 +229,16 @@ test("syncRegisteredContentScripts serializes concurrent calls without overlappi
   api.permissions = {
     contains: async () => true,
   };
+  const registered = [];
   api.scripting = {
     unregisterContentScripts: async () => {
       events.push("unregister:start");
       await new Promise((r) => setTimeout(r, 15));
       events.push("unregister:end");
     },
-    registerContentScripts: async () => {
+    registerContentScripts: async (scripts) => {
       events.push("register:start");
+      registered.push(scripts);
       await new Promise((r) => setTimeout(r, 10));
       events.push("register:end");
     },
@@ -255,4 +264,9 @@ test("syncRegisteredContentScripts serializes concurrent calls without overlappi
     "register:start",
     "register:end",
   ]);
+  assert.deepEqual(CONTENT_SCRIPT_FILES, ["src/link-detector-core.js", "src/content.js"]);
+  assert.deepEqual(registered[0][0].js, ["src/link-detector-core.js", "src/content.js"]);
+  for (const relPath of CONTENT_SCRIPT_FILES) {
+    assert.equal(fs.existsSync(path.join(EXT_DIR, relPath)), true, `${relPath} must exist`);
+  }
 });

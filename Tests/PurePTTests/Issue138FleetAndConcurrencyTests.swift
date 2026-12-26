@@ -41,68 +41,6 @@ private func makeTransmissionJSON(
   return (data, try makeHTTPResponse(url: url))
 }
 
-private actor Issue138AsyncGate {
-  private var enteredContinuation: CheckedContinuation<Void, Never>?
-  private var releaseContinuations: [UUID: CheckedContinuation<Void, Error>] = [:]
-  private var cancelledWaiters: Set<UUID> = []
-  private var hasEntered = false
-  private var isReleased = false
-
-  func enterAndWait() async throws {
-    hasEntered = true
-    enteredContinuation?.resume()
-    enteredContinuation = nil
-    if isReleased {
-      return
-    }
-    try Task.checkCancellation()
-    let waiterID = UUID()
-    try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { cont in
-        Task { await self.registerWaiter(id: waiterID, continuation: cont) }
-      }
-    } onCancel: {
-      Task { await self.cancelWaiter(id: waiterID) }
-    }
-  }
-
-  func waitUntilEntered() async {
-    if hasEntered { return }
-    await withCheckedContinuation { cont in
-      enteredContinuation = cont
-    }
-  }
-
-  func release() {
-    isReleased = true
-    let waiters = releaseContinuations.values
-    releaseContinuations.removeAll()
-    for cont in waiters {
-      cont.resume()
-    }
-  }
-
-  private func registerWaiter(id: UUID, continuation: CheckedContinuation<Void, Error>) {
-    if isReleased {
-      continuation.resume()
-      return
-    }
-    if cancelledWaiters.remove(id) != nil || Task.isCancelled {
-      continuation.resume(throwing: CancellationError())
-      return
-    }
-    releaseContinuations[id] = continuation
-  }
-
-  private func cancelWaiter(id: UUID) {
-    if let cont = releaseContinuations.removeValue(forKey: id) {
-      cont.resume(throwing: CancellationError())
-    } else {
-      cancelledWaiters.insert(id)
-    }
-  }
-}
-
 @Suite("Issue 138 Multi-Backend Fleet & Concurrency")
 struct Issue138FleetAndConcurrencyTests {
   @Test("AppState refreshFleetNow polls Transmission and qBittorrent and verifies PT Safe Mode")
@@ -248,7 +186,7 @@ struct Issue138FleetAndConcurrencyTests {
       fleetMonitoringEnabled: true
     )
 
-    let gate = Issue138AsyncGate()
+    let gate = BoundedRequestGate(operation: "fleet refresh 10.0.2.99")
     let lock = NSLock()
     final class FlagBox: @unchecked Sendable {
       var shouldHang = false
@@ -323,7 +261,7 @@ struct Issue138FleetAndConcurrencyTests {
     let refreshTask = Task { @MainActor in
       await state.refreshFleetNow()
     }
-    await gate.waitUntilEntered()
+    try await waitForRequests(gate, onFailure: refreshTask.cancel)
     refreshTask.cancel()
     await refreshTask.value
     #expect(state.backgroundFleetSnapshots[nas.id] == nil)
@@ -337,7 +275,7 @@ struct Issue138FleetAndConcurrencyTests {
 
     let mac = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
     let torrentHash = "0123456789abcdef0123456789abcdef01234567"
-    let gate = Issue138AsyncGate()
+    let gate = BoundedRequestGate(operation: "pause torrent action")
 
     let transport = Issue138MockTransport { request in
       let url = try #require(request.url)
@@ -426,7 +364,7 @@ struct Issue138FleetAndConcurrencyTests {
     let pauseTask = Task { @MainActor in
       await state.pauseTorrents([torrent], bypassHitAndRunConfirmation: true)
     }
-    await gate.waitUntilEntered()
+    try await waitForRequests(gate, onFailure: pauseTask.cancel)
     #expect(state.pendingActionTorrentIDs.contains(torrent.id))
     #expect(state.torrents.first?.status == .stopped)
 

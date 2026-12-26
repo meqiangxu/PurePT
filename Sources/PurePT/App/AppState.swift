@@ -655,7 +655,7 @@ final class AppState {
   var torrents: [Torrent] = [] {
     didSet {
       if !suppressTorrentsDidSetRebuild {
-        rebuildTorrentIndexesAndDerivedCaches()
+        rebuildTorrentIndexesAndDerivedCaches(previous: oldValue)
       }
     }
   }
@@ -728,8 +728,11 @@ final class AppState {
   private(set) var activeServerTelemetry: FleetServerTelemetry
   private(set) var fleetConnectionCounts: FleetConnectionCounts
   private(set) var fleetSearchRevision: UInt64 = 0
+  // Quick Switcher ranks by activity. Keep rate-only updates off Fleet Overview's sync search.
+  private(set) var fleetActivityRevision: UInt64 = 0
   @ObservationIgnored private var profilesByID: [UUID: ServerProfile] = [:]
   @ObservationIgnored private var cachedActiveFleetSummaries: [FleetTorrentSummary]?
+  @ObservationIgnored private var activeFleetSummariesGeneration: UInt64 = 0
   @ObservationIgnored internal private(set) var activeFleetSummaryBuildCountForTesting: Int = 0
   var pendingJumpTarget: PendingFleetJumpTarget?
   @ObservationIgnored private var lastAppliedFleetSequenceByProfileID: [UUID: UInt64] = [:]
@@ -973,6 +976,9 @@ final class AppState {
   var isCreateTorrentSheetPresented: Bool = false
   var isRSSManagerPresented: Bool = false
   var rssFeeds: [RSSFeed] = []
+  private(set) var hasCompletedInitialRSSLoad: Bool = false
+  private(set) var hasPendingRSSSave: Bool = false
+  private(set) var lastRSSPersistErrorMessage: String?
   var rssPreviewItemsByFeedID: [UUID: [RSSFeedItem]] = [:]
   var inFlightRSSFeedIDs: Set<UUID> = []
   var isPollingAllRSSFeeds: Bool = false
@@ -1087,8 +1093,14 @@ final class AppState {
   @ObservationIgnored private var rssPollingTask: Task<Void, Never>?
   @ObservationIgnored private let rssFeedStore: RSSFeedStore
   @ObservationIgnored private let rssFeedFetcher: RSSFeedFetcher
+  @ObservationIgnored private var rssLoadTask: Task<Void, Never>?
+  @ObservationIgnored private var initialRSSLoad: RSSFeedStore.PendingLoad?
+  @ObservationIgnored private var deletedBeforeInitialRSSLoad: Set<UUID> = []
   // Distinguish credential-only URL changes without retaining secrets in import snapshots.
   @ObservationIgnored private var rssFeedURLRevisions: [UUID: UUID] = [:]
+  @ObservationIgnored private var rssPersistGeneration: UInt64 = 0
+  @ObservationIgnored private var pendingRSSWriteGeneration: UInt64?
+  private var pendingRSSURLChanges: [UUID: RSSFeedStore.URLChange] = [:]
   @ObservationIgnored private var profileSwitchTask: Task<Void, Never>?
   @ObservationIgnored private var profileMetadataSyncTask: Task<Void, Never>?
   @ObservationIgnored private var isLabelMutationInFlight: Bool = false
@@ -1157,6 +1169,7 @@ final class AppState {
   private(set) var trackerGroups: [TrackerGroup] = []
   private(set) var labelGroups: [LabelGroup] = []
   private(set) var knownLabels: [String] = []
+  private(set) var discoveredDownloadDirs: [DiscoveredDownloadDirectory] = []
   private(set) var hasAnyTorrents: Bool = false
   private(set) var hasSelectedTorrents: Bool = false
   private(set) var hasFilteredTorrents: Bool = false
@@ -1173,6 +1186,8 @@ final class AppState {
   }
 
   @ObservationIgnored private var cachedDerivedSummary: DerivedTorrentSummary?
+  @ObservationIgnored private var cachedDirectorySuggestions:
+    (inputs: DirectorySuggestionInputs, values: [DownloadDirectorySuggestion])?
   @ObservationIgnored private var cachedReclaimReport: CachedReclaimReport?
   @ObservationIgnored private var cachedSeedingAnalytics: CachedSeedingAnalytics?
   @ObservationIgnored private var cachedFilteredTorrents: [Torrent]?
@@ -1187,6 +1202,8 @@ final class AppState {
   @ObservationIgnored private var activeOptimisticFileWanted: [TorrentID: [Int: Bool]] = [:]
   @ObservationIgnored private var activeOptimisticFilePriority: [TorrentID: [Int: Int]] = [:]
   @ObservationIgnored internal private(set) var derivedSummaryRecomputeCountForTesting: Int = 0
+  @ObservationIgnored private(set) var directorySummaryRecomputeCountForTesting = 0
+  @ObservationIgnored private(set) var directorySuggestionsRecomputeCountForTesting = 0
   @ObservationIgnored internal private(set) var filteredTorrentsRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal private(set) var reclaimReportRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal private(set) var seedingAnalyticsRecomputeCountForTesting: Int = 0
@@ -1311,6 +1328,8 @@ final class AppState {
     credentialStore: (any CredentialStoring)? = nil,
     rssCredentialStore: (any CredentialStoring)? = nil,
     rssHTTPTransport: (any RSSHTTPTransport)? = nil,
+    rssFileURL: URL? = nil,
+    rssInitialLoadGate: (@Sendable () async -> Void)? = nil,
     pushSecretStore: (any PushSecretStoring)? = nil,
     pushTransport: (any PushHTTPTransport)? = nil,
     launchAtLoginService: (any LaunchAtLoginManaging)? = nil,
@@ -1373,14 +1392,23 @@ final class AppState {
       userDefaults: userDefaults,
       userDefaultsKey: Keys.rssFeeds,
       credentialStore: resolvedRSSCredentialStore,
-      fileURL: autoStartPolling ? RSSFeedStore.defaultFileURL() : nil
+      fileURL: rssFileURL ?? (autoStartPolling ? RSSFeedStore.defaultFileURL() : nil)
     )
     self.rssFeedStore = resolvedRSSStore
     self.rssFeedFetcher = RSSFeedFetcher(
       transport: rssHTTPTransport ?? RSSFeedFetcher.makeDefaultTransport()
     )
-    let rssLoadResult = resolvedRSSStore.loadFeedsResult()
-    self.rssFeeds = rssLoadResult.feeds
+    let rssLoadResult: RSSFeedLoadResult?
+    if resolvedRSSStore.isFileBacked {
+      self.rssFeeds = []
+      self.hasCompletedInitialRSSLoad = false
+      rssLoadResult = nil
+    } else {
+      let loaded = resolvedRSSStore.loadFeedsResult()
+      self.rssFeeds = loaded.feeds
+      self.hasCompletedInitialRSSLoad = true
+      rssLoadResult = loaded
+    }
     let resolvedPushSecretStore =
       pushSecretStore
       ?? (autoStartPolling
@@ -1587,7 +1615,7 @@ final class AppState {
         style: .error
       )
     }
-    if let rssLoadError = rssLoadResult.loadErrorMessage {
+    if let rssLoadError = rssLoadResult?.loadErrorMessage {
       showNotice(rssLoadError, style: .warning)
     }
     if !deferInteractiveStartup {
@@ -1596,6 +1624,10 @@ final class AppState {
     syncLanguage(syncAppleLanguages: languageMode != .system)
     relativeDateReferenceMinute = Self.quantizedMinuteDate(nowProvider())
     syncFleetTelemetryCaches()
+
+    if !hasCompletedInitialRSSLoad {
+      startInitialRSSLoad(gate: rssInitialLoadGate)
+    }
 
     if autoStartPolling {
       transferHistoryLoadTask = Task { @MainActor [weak self] in
@@ -2793,7 +2825,19 @@ final class AppState {
 
   func flushTransferHistory() {
     transferHistoryStore.flush()
-    rssFeedStore.flush()
+    // flushRSSFeeds records the failure for the app before throwing.
+    try? flushRSSFeeds()
+  }
+
+  func flushRSSFeeds() throws {
+    completePreLoadMutationsBeforeFlush()
+    let result = Result { try rssFeedStore.flush() }
+    // Termination cannot yield to the queued main-actor callback. Only acknowledge an
+    // actual submission, never a newer retained edit that failed validation.
+    if let generation = pendingRSSWriteGeneration {
+      handleRSSPersistCompletion(result, generation: generation)
+    }
+    try result.get()
   }
 
   func makeSeedingReportData(
@@ -2988,6 +3032,40 @@ final class AppState {
       }
     }
     return result
+  }
+
+  private struct DirectorySuggestionInputs: Equatable {
+    let defaultPath: String?
+    let presets: [String]
+    let directories: [DiscoveredDownloadDirectory]
+  }
+
+  var downloadDirSuggestionsForActiveServer: [DownloadDirectorySuggestion] {
+    // Read all observable inputs even on cache hits so an open picker stays subscribed.
+    let inputs = DirectorySuggestionInputs(
+      defaultPath: sessionConfig?.downloadDir,
+      presets: selectedProfile.downloadDirPresets,
+      directories: discoveredDownloadDirs
+    )
+    if let cachedDirectorySuggestions, cachedDirectorySuggestions.inputs == inputs {
+      return cachedDirectorySuggestions.values
+    }
+    directorySuggestionsRecomputeCountForTesting += 1
+    let suggestions = DownloadDirectoryCatalog.buildSuggestions(
+      sessionDownloadDir: inputs.defaultPath,
+      savedPresets: inputs.presets,
+      discovered: inputs.directories
+    )
+    cachedDirectorySuggestions = (inputs, suggestions)
+    return suggestions
+  }
+
+  func isSavedDownloadDirPreset(_ path: String) -> Bool {
+    DownloadDirectoryCatalog.isSavedPresetOrDefault(
+      path,
+      sessionDownloadDir: sessionConfig?.downloadDir,
+      savedPresets: selectedProfile.downloadDirPresets
+    )
   }
 
   func count(for filter: TorrentFilter) -> Int {
@@ -4444,6 +4522,7 @@ final class AppState {
     lastRPCErrorCategory = .none
 
     if clearTorrentsAndUI {
+      cachedDirectorySuggestions = nil
       torrents = []
       sessionStats = nil
       sessionConfig = nil
@@ -4483,7 +4562,7 @@ final class AppState {
       localDaemonStatus = .unknown
       isStartingLocalDaemon = false
     }
-    cachedActiveFleetSummaries = nil
+    invalidateActiveFleetSummaries()
     lastSuccessfulRefreshAt = nil
     resetThroughputHistories()
     connectionState = .connecting
@@ -4704,12 +4783,14 @@ final class AppState {
   }
 
   func addDownloadDirPreset(_ path: String) {
-    let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty,
+    guard let normalized = DownloadDirectoryCatalog.normalizePath(path),
       let index = profiles.firstIndex(where: { $0.id == selectedProfileID })
     else { return }
-    if !profiles[index].downloadDirPresets.contains(trimmed) {
-      profiles[index].downloadDirPresets.append(trimmed)
+    let alreadyExists = profiles[index].downloadDirPresets.contains {
+      DownloadDirectoryCatalog.normalizePath($0) == normalized
+    }
+    if !alreadyExists {
+      profiles[index].downloadDirPresets.append(normalized)
     }
   }
 
@@ -7285,7 +7366,8 @@ final class AppState {
 
     do {
       let targetDir =
-        watchFolderSettings.trimmedAutoAddDownloadDir ?? sessionConfig?.downloadDir
+        watchFolderSettings.trimmedAutoAddDownloadDir(for: selectedProfile)
+        ?? sessionConfig?.downloadDir
       _ = try await addTorrent(
         metainfoBase64: metadata.metainfoBase64,
         downloadDir: targetDir,
@@ -8230,6 +8312,7 @@ final class AppState {
     let trackerGroups: [TrackerGroup]
     let labelGroups: [LabelGroup]
     let knownLabels: [String]
+    let discoveredDownloadDirs: [DiscoveredDownloadDirectory]
   }
 
   private enum InFlightActionKey: Hashable {
@@ -8304,22 +8387,31 @@ final class AppState {
     cachedSelectedTorrents = nil
   }
 
-  private func rebuildTorrentIndexesAndDerivedCaches() {
+  private static func directoryInputsMatch(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
+    lhs.downloadDir == rhs.downloadDir && lhs.addedDate == rhs.addedDate
+  }
+
+  private func rebuildTorrentIndexesAndDerivedCaches(previous: [Torrent]) {
     var index: [TorrentID: Torrent] = [:]
     index.reserveCapacity(torrents.count)
-    for torrent in torrents {
+    // Compare rows during indexing. A hash alone may identify multiple Transmission rows.
+    var reuseDirectories = previous.count == torrents.count
+    for (offset, torrent) in torrents.enumerated() {
       index[torrent.id] = torrent
+      if reuseDirectories && !Self.directoryInputsMatch(previous[offset], torrent) {
+        reuseDirectories = false
+      }
     }
     torrentsByID = index
     torrentSearchIndex.invalidate()
     cachedDerivedSummary = nil
     cachedReclaimReport = nil
     cachedSeedingAnalytics = nil
-    cachedActiveFleetSummaries = nil
+    invalidateActiveFleetSummaries()
     invalidateFilteredTorrentsCache()
     rebuildHitAndRunEvaluations()
     selectionObservationStore.prune(retaining: { torrentsByID[$0] != nil })
-    syncStructuralSummaryCaches()
+    syncStructuralSummaryCaches(reuseDirectories: reuseDirectories)
     syncFleetTelemetryCaches()
     fleetSearchRevision &+= 1
   }
@@ -8406,6 +8498,8 @@ final class AppState {
     )
 
     var fleetSearchRelevantChanged = !removedIDs.isEmpty
+    var activityChanged = false
+    var reuseDirectories = removedIDs.isEmpty && torrentsByID.count == merged.count
     var searchableUpdated: [Torrent] = []
     if shouldUpdateSearchIndex {
       searchableUpdated.reserveCapacity(changedTorrents.count)
@@ -8413,6 +8507,7 @@ final class AppState {
 
     for torrent in changedTorrents {
       guard let previous = torrentsByID[torrent.id] else {
+        reuseDirectories = false
         fleetSearchRelevantChanged = true
         canPreserveFilteredCache = false
         if shouldUpdateSearchIndex {
@@ -8420,8 +8515,14 @@ final class AppState {
         }
         continue
       }
+      if reuseDirectories && !Self.directoryInputsMatch(previous, torrent) {
+        reuseDirectories = false
+      }
       if !fleetSearchRelevantChanged && !Self.fleetSearchRelevantFieldsMatch(previous, torrent) {
         fleetSearchRelevantChanged = true
+      }
+      if previous.isActive != torrent.isActive {
+        activityChanged = true
       }
       let searchableMatch =
         (shouldUpdateSearchIndex || (canPreserveFilteredCache && hasSearchQuery))
@@ -8480,21 +8581,23 @@ final class AppState {
     cachedDerivedSummary = nil
     cachedReclaimReport = nil
     cachedSeedingAnalytics = nil
-    cachedActiveFleetSummaries = nil
+    invalidateActiveFleetSummaries()
     if canPreserveFilteredCache {
       refreshCachedFilteredTorrentsValues(changedTorrents: changedTorrents)
     } else {
       invalidateFilteredTorrentsCache()
     }
-    syncStructuralSummaryCaches()
+    syncStructuralSummaryCaches(reuseDirectories: reuseDirectories)
     syncFleetTelemetryCaches()
     if fleetSearchRelevantChanged {
       fleetSearchRevision &+= 1
+    } else if activityChanged {
+      fleetActivityRevision &+= 1
     }
   }
 
-  private func syncStructuralSummaryCaches() {
-    let summary = resolvedDerivedSummary()
+  private func syncStructuralSummaryCaches(reuseDirectories: Bool = false) {
+    let summary = resolvedDerivedSummary(reuseDirectories: reuseDirectories)
     let nextFilterCounts = SidebarFilterCounts(
       all: torrents.count,
       active: summary.activeCount,
@@ -8515,6 +8618,9 @@ final class AppState {
     }
     if summary.knownLabels != knownLabels {
       knownLabels = summary.knownLabels
+    }
+    if summary.discoveredDownloadDirs != discoveredDownloadDirs {
+      discoveredDownloadDirs = summary.discoveredDownloadDirs
     }
     let nextHasAny = !torrents.isEmpty
     if nextHasAny != hasAnyTorrents {
@@ -8608,7 +8714,7 @@ final class AppState {
     reconcileInspectedSelection()
   }
 
-  private func resolvedDerivedSummary() -> DerivedTorrentSummary {
+  private func resolvedDerivedSummary(reuseDirectories: Bool) -> DerivedTorrentSummary {
     _ = torrents
     if let cached = cachedDerivedSummary {
       return cached
@@ -8621,6 +8727,7 @@ final class AppState {
     var errorCount = 0
     var countsByHost: [String: (total: Int, errors: Int)] = [:]
     var countsByLabelKey: [String: (displayName: String, count: Int)] = [:]
+    var directoryStats: [String: (count: Int, latestAddedDate: TimeInterval)] = [:]
 
     for torrent in torrents {
       if torrent.isActive { activeCount += 1 }
@@ -8652,6 +8759,19 @@ final class AppState {
           countsByLabelKey[key] = (displayName: label, count: 1)
         }
       }
+
+      if !reuseDirectories,
+        let dirPath = DownloadDirectoryCatalog.normalizePath(torrent.downloadDir)
+      {
+        let addedDate = torrent.addedDate.isFinite ? torrent.addedDate : 0
+        if var existing = directoryStats[dirPath] {
+          existing.count += 1
+          existing.latestAddedDate = max(existing.latestAddedDate, addedDate)
+          directoryStats[dirPath] = existing
+        } else {
+          directoryStats[dirPath] = (count: 1, latestAddedDate: addedDate)
+        }
+      }
     }
 
     let trackerGroups = countsByHost.map { host, entry in
@@ -8663,6 +8783,14 @@ final class AppState {
       .map { LabelGroup(name: $0.displayName, torrentCount: $0.count) }
       .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
+    let directories: [DiscoveredDownloadDirectory]
+    if reuseDirectories {
+      directories = discoveredDownloadDirs
+    } else {
+      directorySummaryRecomputeCountForTesting += 1
+      directories = DownloadDirectoryCatalog.sortedDiscoveredDirectories(from: directoryStats)
+    }
+
     let summary = DerivedTorrentSummary(
       activeCount: activeCount,
       downloadingCount: downloadingCount,
@@ -8671,7 +8799,8 @@ final class AppState {
       errorCount: errorCount,
       trackerGroups: trackerGroups,
       labelGroups: labelGroups,
-      knownLabels: labelGroups.map(\.name)
+      knownLabels: labelGroups.map(\.name),
+      discoveredDownloadDirs: directories
     )
     cachedDerivedSummary = summary
     derivedSummaryRecomputeCountForTesting += 1
@@ -9579,18 +9708,176 @@ final class AppState {
     rssPollingTask != nil && !(rssPollingTask?.isCancelled ?? true)
   }
 
-  private func persistRSSFeeds() {
-    do {
-      try rssFeedStore.saveFeeds(rssFeeds)
-    } catch {
-      showNotice(
-        L10n.format(
-          "Could not save RSS feeds: %@",
-          SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
-        ),
-        style: .error
-      )
+  var canPollAllEnabledRSSFeeds: Bool {
+    hasCompletedInitialRSSLoad && !isPollingAllRSSFeeds && rssFeeds.contains(where: \.isEnabled)
+  }
+
+  func canPollRSSFeed(id: UUID) -> Bool {
+    hasCompletedInitialRSSLoad && !inFlightRSSFeedIDs.contains(id)
+  }
+
+  func waitForInitialRSSLoad() async {
+    await rssLoadTask?.value
+  }
+
+  func setRSSBeforeWriteHookForTesting(_ hook: (@Sendable () -> Void)?) {
+    rssFeedStore.setBeforeWriteHookForTesting(hook)
+  }
+
+  private func completePreLoadMutationsBeforeFlush() {
+    guard let initialRSSLoad, hasPendingRSSSave else { return }
+    rssLoadTask?.cancel()
+    applyInitialRSSLoadResult(initialRSSLoad.wait())
+  }
+
+  private func startInitialRSSLoad(gate: (@Sendable () async -> Void)? = nil) {
+    let load = rssFeedStore.startLoadingFeeds()
+    initialRSSLoad = load
+    rssLoadTask = Task { @MainActor [weak self] in
+      if let gate {
+        await gate()
+      }
+      guard !Task.isCancelled else { return }
+      let loaded = await load.value()
+      guard !Task.isCancelled else { return }
+      self?.applyInitialRSSLoadResult(loaded)
     }
+  }
+
+  private func applyInitialRSSLoadResult(_ loaded: RSSFeedLoadResult) {
+    guard !hasCompletedInitialRSSLoad else { return }
+    // A re-add supersedes the credential deletion but must still remove all old rows.
+    let deletedIDs = deletedBeforeInitialRSSLoad
+    let localFeeds = rssFeeds
+    let loadedIDs = Set(loaded.feeds.map(\.id))
+    let didDeleteLoadedFeed = !deletedIDs.isDisjoint(with: loadedIDs)
+    // Drop pre-load deletions for IDs that did not exist in the loaded archive so Keychain is not
+    // touched unnecessarily and corrupt/unreadable files are never overwritten with [].
+    for deletedID in deletedIDs
+    where !loadedIDs.contains(deletedID) && pendingRSSURLChanges[deletedID]?.pendingURL == nil {
+      pendingRSSURLChanges.removeValue(forKey: deletedID)
+    }
+    var merged = loaded.feeds.filter { !deletedIDs.contains($0.id) }
+    for localFeed in localFeeds {
+      if let existingIndex = merged.firstIndex(where: { $0.id == localFeed.id }) {
+        merged[existingIndex] = localFeed
+      } else {
+        merged.append(localFeed)
+      }
+    }
+    rssFeeds = merged
+    deletedBeforeInitialRSSLoad.removeAll()
+    hasCompletedInitialRSSLoad = true
+    initialRSSLoad = nil
+    rssLoadTask = nil
+
+    if let loadError = loaded.loadErrorMessage {
+      showNotice(loadError, style: .warning)
+    }
+    let needsPersist = !localFeeds.isEmpty || didDeleteLoadedFeed
+    if needsPersist {
+      persistRSSFeeds()
+    } else if pendingRSSURLChanges.isEmpty && lastRSSPersistErrorMessage == nil {
+      hasPendingRSSSave = false
+    }
+  }
+
+  private static func validateRSSEncodable(_ feeds: [RSSFeed]) -> (any Error)? {
+    for feed in feeds {
+      if let lastFetchedAt = feed.lastFetchedAt,
+        !lastFetchedAt.timeIntervalSinceReferenceDate.isFinite
+      {
+        return EncodingError.invalidValue(
+          lastFetchedAt,
+          EncodingError.Context(
+            codingPath: [],
+            debugDescription: "RSS feed lastFetchedAt must be a finite date."
+          )
+        )
+      }
+    }
+    return nil
+  }
+
+  @discardableResult
+  private func persistRSSFeeds(rollBackStateOnSyncFailure: Bool = false) -> Bool {
+    let previousGeneration = rssPersistGeneration
+    let previousHasPending = hasPendingRSSSave
+    let generation = previousGeneration &+ 1
+    rssPersistGeneration = generation
+    hasPendingRSSSave = true
+    do {
+      let snapshot = rssFeeds
+      if let error = Self.validateRSSEncodable(snapshot) {
+        throw error
+      }
+      guard hasCompletedInitialRSSLoad else { return true }
+      // The coalescing writer needs the full set of outstanding changes for this snapshot.
+      pendingRSSWriteGeneration = generation
+      try rssFeedStore.enqueueSaveFeeds(snapshot, urlChanges: pendingRSSURLChanges) {
+        [weak self] result in
+        if Thread.isMainThread {
+          MainActor.assumeIsolated {
+            self?.handleRSSPersistCompletion(result, generation: generation)
+          }
+        } else {
+          Task { @MainActor [weak self] in
+            self?.handleRSSPersistCompletion(result, generation: generation)
+          }
+        }
+      }
+      return true
+    } catch {
+      if pendingRSSWriteGeneration == generation {
+        pendingRSSWriteGeneration = nil
+      }
+      if rollBackStateOnSyncFailure {
+        rssPersistGeneration = previousGeneration
+        hasPendingRSSSave = previousHasPending
+        showNotice(
+          L10n.format(
+            "Could not save RSS feeds: %@",
+            SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+          ),
+          style: .error
+        )
+      } else {
+        recordRSSPersistFailure(error)
+      }
+      return false
+    }
+  }
+
+  private func handleRSSPersistCompletion(
+    _ result: Result<Void, any Error>,
+    generation: UInt64
+  ) {
+    pendingRSSURLChanges = pendingRSSURLChanges.filter { !$0.value.isCommitted }
+    guard pendingRSSWriteGeneration == generation else { return }
+    pendingRSSWriteGeneration = nil
+    guard generation == rssPersistGeneration else { return }
+    switch result {
+    case .success:
+      hasPendingRSSSave = false
+      lastRSSPersistErrorMessage = nil
+    case .failure(let error):
+      recordRSSPersistFailure(error)
+    }
+  }
+
+  private func recordRSSPersistFailure(_ error: any Error) {
+    let redactedDetail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+    lastRSSPersistErrorMessage = redactedDetail
+    hasPendingRSSSave = true
+    showNotice(
+      L10n.format("Could not save RSS feeds: %@", redactedDetail),
+      style: .error
+    )
+  }
+
+  @discardableResult
+  func retryRSSFeedSave() -> Bool {
+    persistRSSFeeds()
   }
 
   @discardableResult
@@ -9600,19 +9887,44 @@ final class AppState {
 
     let trimmedURL = rawURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let existingIndex = rssFeeds.firstIndex(where: { $0.id == updated.id })
+    let previousFeed = existingIndex.map { rssFeeds[$0] }
+    let previousURLRevision = rssFeedURLRevisions[updated.id]
+    let previousPreviewItems = rssPreviewItemsByFeedID[updated.id]
+    let previousURLChange = pendingRSSURLChanges[updated.id]
 
     if !trimmedURL.isEmpty {
-      do {
+      switch RSSFeedStore.validateFeedURL(trimmedURL) {
+      case .success:
+        let currentURL: String?
+        if let pending = previousURLChange?.pendingURL {
+          currentURL = pending
+        } else if existingIndex != nil {
+          do {
+            currentURL = try rssFeedStore.loadFeedURL(for: updated.id)
+          } catch {
+            showNotice(
+              L10n.format(
+                "Could not read RSS feed URL from Keychain: %@",
+                SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+              ),
+              style: .warning
+            )
+            currentURL = nil
+          }
+        } else {
+          currentURL = nil
+        }
+        // Canonically equivalent strings can produce different percent-encoded requests.
         let urlChanged =
-          existingIndex == nil
-          || (try? rssFeedStore.loadFeedURL(for: updated.id)) != trimmedURL
-        updated.redactedURLPreview = try rssFeedStore.saveFeedURL(trimmedURL, for: updated.id)
+          existingIndex == nil || currentURL?.utf8.elementsEqual(trimmedURL.utf8) != true
+        updated.redactedURLPreview = SensitiveTextRedactor.redactTrackerURL(trimmedURL)
+        pendingRSSURLChanges[updated.id] = RSSFeedStore.URLChange(replacement: trimmedURL)
         if urlChanged {
           rssFeedURLRevisions[updated.id] = UUID()
           rssPreviewItemsByFeedID.removeValue(forKey: updated.id)
         }
-      } catch {
-        let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      case .failure(let validationError):
+        let detail = validationError.errorDescription ?? validationError.localizedDescription
         showNotice(
           SensitiveTextRedactor.redactSensitiveText(detail),
           style: .error
@@ -9647,30 +9959,58 @@ final class AppState {
     } else {
       rssFeeds.append(updated)
     }
-    persistRSSFeeds()
+    guard persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
+      if let existingIndex, let previousFeed {
+        rssFeeds[existingIndex] = previousFeed
+      } else {
+        rssFeeds.removeAll { $0.id == updated.id }
+      }
+      rssFeedURLRevisions[updated.id] = previousURLRevision
+      rssPreviewItemsByFeedID[updated.id] = previousPreviewItems
+      pendingRSSURLChanges[updated.id] = previousURLChange
+      return false
+    }
     return true
   }
 
   func deleteRSSFeed(id: UUID) {
+    guard !hasCompletedInitialRSSLoad || rssFeeds.contains(where: { $0.id == id }) else { return }
+    // A decoded list can contain multiple rows sharing this credential.
+    let previousFeeds = rssFeeds
     rssFeeds.removeAll { $0.id == id }
-    rssFeedURLRevisions.removeValue(forKey: id)
-    rssPreviewItemsByFeedID.removeValue(forKey: id)
-    inFlightRSSFeedIDs.remove(id)
-    persistRSSFeeds()
-    do {
-      try rssFeedStore.deleteFeedURL(for: id)
-    } catch {
-      showNotice(
-        L10n.format(
-          "Could not remove RSS feed URL from Keychain: %@",
-          SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
-        ),
-        style: .warning
-      )
+    let previousRevision = rssFeedURLRevisions.removeValue(forKey: id)
+    let previousPreview = rssPreviewItemsByFeedID.removeValue(forKey: id)
+    let wasInFlight = inFlightRSSFeedIDs.remove(id) != nil
+    let previousURLChange = pendingRSSURLChanges[id]
+    pendingRSSURLChanges[id] = RSSFeedStore.URLChange(replacement: nil)
+
+    guard persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
+      rssFeeds = previousFeeds
+      if let previousRevision {
+        rssFeedURLRevisions[id] = previousRevision
+      }
+      if let previousPreview {
+        rssPreviewItemsByFeedID[id] = previousPreview
+      }
+      if wasInFlight {
+        inFlightRSSFeedIDs.insert(id)
+      }
+      pendingRSSURLChanges[id] = previousURLChange
+      return
+    }
+    if !hasCompletedInitialRSSLoad {
+      deletedBeforeInitialRSSLoad.insert(id)
     }
   }
 
+  func hasPendingRSSURLReplacement(for feedID: UUID) -> Bool {
+    pendingRSSURLChanges[feedID]?.pendingURL != nil
+  }
+
   func loadRSSFeedURL(for feedID: UUID) -> String? {
+    if let pending = pendingRSSURLChanges[feedID]?.pendingURL {
+      return pending
+    }
     do {
       return try rssFeedStore.loadFeedURL(for: feedID)
     } catch {
@@ -9705,12 +10045,18 @@ final class AppState {
     }
     normalized.labels = TorrentLabelUtility.normalizeList(rule.labels)
 
+    let previousRules = rssFeeds[feedIndex].rules
     if let ruleIndex = rssFeeds[feedIndex].rules.firstIndex(where: { $0.id == normalized.id }) {
       rssFeeds[feedIndex].rules[ruleIndex] = normalized
     } else {
       rssFeeds[feedIndex].rules.append(normalized)
     }
-    persistRSSFeeds()
+    guard persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
+      if let currentIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
+        rssFeeds[currentIndex].rules = previousRules
+      }
+      return false
+    }
     return true
   }
 
@@ -9822,7 +10168,7 @@ final class AppState {
 
   @discardableResult
   func pollRSSFeed(id feedID: UUID, enabledOnly: Bool = false) async -> RSSFeedPollResult? {
-    guard !inFlightRSSFeedIDs.contains(feedID) else { return nil }
+    guard canPollRSSFeed(id: feedID) else { return nil }
     // A one-off Poll & Auto-Add still uses the feed's rules when scheduling is off.
     guard let initialFeed = rssFeeds.first(where: { $0.id == feedID }),
       !enabledOnly || initialFeed.isEnabled
@@ -9973,7 +10319,7 @@ final class AppState {
   }
 
   func pollAllEnabledRSSFeeds(dueOnly: Bool = false) async {
-    guard !isPollingAllRSSFeeds else { return }
+    guard canPollAllEnabledRSSFeeds else { return }
     isPollingAllRSSFeeds = true
     defer { isPollingAllRSSFeeds = false }
 
@@ -10160,7 +10506,13 @@ final class AppState {
   }
 
   private func fetchParsedRSSFeed(id feedID: UUID) async throws -> RSSParsedFeed {
-    guard let rawURL = try rssFeedStore.loadFeedURL(for: feedID),
+    let storedURL: String?
+    if let pending = pendingRSSURLChanges[feedID]?.pendingURL {
+      storedURL = pending
+    } else {
+      storedURL = try rssFeedStore.loadFeedURL(for: feedID)
+    }
+    guard let rawURL = storedURL,
       !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else {
       throw RSSFeedStoreError.missingFeedURL
@@ -10181,6 +10533,9 @@ final class AppState {
   private func startRSSPollingScheduler() {
     rssPollingTask?.cancel()
     rssPollingTask = Task { [weak self] in
+      if let self {
+        await self.waitForInitialRSSLoad()
+      }
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(60))
         guard !Task.isCancelled, let self else { break }
@@ -10273,6 +10628,11 @@ final class AppState {
     }
   }
 
+  private func invalidateActiveFleetSummaries() {
+    cachedActiveFleetSummaries = nil
+    activeFleetSummariesGeneration &+= 1
+  }
+
   private func resolvedActiveFleetSummaries() -> [FleetTorrentSummary] {
     if let cached = cachedActiveFleetSummaries {
       return cached
@@ -10360,6 +10720,135 @@ final class AppState {
 
   var hasMonitoredBackgroundServers: Bool {
     profiles.contains { $0.id != selectedProfileID && $0.fleetMonitoringEnabled }
+  }
+
+  struct FleetSearchInput: Sendable {
+    let revision: UInt64
+    let summariesGeneration: UInt64
+    let localeIdentifier: String
+    let activeProfileID: UUID
+    let activeProfileIndex: Int?
+    let activeTelemetry: FleetServerTelemetry
+    let activeTorrents: [Torrent]?
+    let activeSummaries: [FleetTorrentSummary]?
+    let otherSnapshots: [FleetServerSnapshot]
+    let telemetryList: [FleetServerTelemetry]
+    let aggregate: FleetAggregateSummary
+    let profileCount: Int
+  }
+
+  func makeFleetSearchInput(serverFilterID: UUID? = nil) -> FleetSearchInput {
+    let activeTelemetry = activeServerTelemetry
+    var activeProfileIndex: Int?
+    var otherSnapshots: [FleetServerSnapshot] = []
+    otherSnapshots.reserveCapacity(max(0, profiles.count - 1))
+
+    for (index, profile) in profiles.enumerated() {
+      if profile.id == selectedProfileID {
+        activeProfileIndex = index
+        continue
+      }
+      if !profile.fleetMonitoringEnabled {
+        otherSnapshots.append(FleetServerSnapshot.unmonitored(for: profile, isSelected: false))
+      } else if let cached = backgroundFleetSnapshots[profile.id] {
+        otherSnapshots.append(cached)
+      } else {
+        otherSnapshots.append(FleetServerSnapshot.connecting(for: profile, isSelected: false))
+      }
+    }
+
+    let telemetryList = fleetTelemetryList
+    let aggregate = FleetAggregateSummary.aggregate(from: telemetryList)
+    let needsActiveSummaries = serverFilterID == nil || serverFilterID == selectedProfileID
+    let activeSummaries = needsActiveSummaries ? cachedActiveFleetSummaries : []
+    let activeTorrents =
+      (needsActiveSummaries && cachedActiveFleetSummaries == nil) ? torrents : nil
+
+    return FleetSearchInput(
+      revision: fleetSearchRevision,
+      summariesGeneration: activeFleetSummariesGeneration,
+      localeIdentifier: L10n.currentLocale,
+      activeProfileID: selectedProfileID,
+      activeProfileIndex: activeProfileIndex,
+      activeTelemetry: activeTelemetry,
+      activeTorrents: activeTorrents,
+      activeSummaries: activeSummaries,
+      otherSnapshots: otherSnapshots,
+      telemetryList: telemetryList,
+      aggregate: aggregate,
+      profileCount: profiles.count
+    )
+  }
+
+  nonisolated static func buildFleetSnapshots(
+    from input: FleetSearchInput
+  ) -> (snapshots: [FleetServerSnapshot], builtActiveSummaries: [FleetTorrentSummary]?)? {
+    guard !Task.isCancelled else { return nil }
+    let activeSummaries: [FleetTorrentSummary]
+    var builtActiveSummaries: [FleetTorrentSummary]?
+
+    if let prebuilt = input.activeSummaries {
+      activeSummaries = prebuilt
+    } else if let torrents = input.activeTorrents {
+      var built: [FleetTorrentSummary] = []
+      built.reserveCapacity(torrents.count)
+      for (index, torrent) in torrents.enumerated() {
+        if index & 511 == 0 && Task.isCancelled {
+          return nil
+        }
+        built.append(FleetTorrentSummary(torrent: torrent))
+      }
+      activeSummaries = built
+      builtActiveSummaries = built
+    } else {
+      activeSummaries = []
+    }
+
+    guard !Task.isCancelled else { return nil }
+    var snapshots = input.otherSnapshots
+    if let activeIndex = input.activeProfileIndex {
+      let telemetry = input.activeTelemetry
+      let activeSnapshot = FleetServerSnapshot(
+        id: telemetry.id,
+        profileName: telemetry.profileName,
+        displayAddress: telemetry.displayAddress,
+        engine: telemetry.engine,
+        isSelected: telemetry.isSelected,
+        isMonitoringEnabled: telemetry.isMonitoringEnabled,
+        health: telemetry.health,
+        isConnected: telemetry.isConnected,
+        downloadSpeed: telemetry.downloadSpeed,
+        uploadSpeed: telemetry.uploadSpeed,
+        activeTorrentCount: telemetry.activeTorrentCount,
+        totalTorrentCount: telemetry.totalTorrentCount,
+        errorTorrentCount: telemetry.errorTorrentCount,
+        isPTSafe: telemetry.isPTSafe,
+        unsafeProtocols: telemetry.unsafeProtocols,
+        lastErrorMessage: telemetry.lastErrorMessage,
+        lastUpdatedAt: telemetry.lastUpdatedAt,
+        torrentSummaries: activeSummaries
+      )
+      let insertAt = min(activeIndex, snapshots.count)
+      snapshots.insert(activeSnapshot, at: insertAt)
+    }
+
+    return (snapshots, builtActiveSummaries)
+  }
+
+  func cacheActiveFleetSummariesIfCurrent(
+    _ summaries: [FleetTorrentSummary],
+    revision: UInt64,
+    summariesGeneration: UInt64,
+    profileID: UUID
+  ) {
+    guard cachedActiveFleetSummaries == nil,
+      fleetSearchRevision == revision,
+      activeFleetSummariesGeneration == summariesGeneration,
+      selectedProfileID == profileID
+    else {
+      return
+    }
+    cachedActiveFleetSummaries = summaries
   }
 
   func searchFleet(
