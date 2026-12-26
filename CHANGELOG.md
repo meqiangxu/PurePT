@@ -7,17 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-25
+
 ### Added
 - **Download Directory Auto-Discovery (#233):** Auto-discover server download directories from existing torrents in `DownloadDirectorySuggestions` and `DownloadDirectoryPickerSection`.
 
 ### Changed & Fixed
-- **Performance & Reliability (#209, #210, #212, #216, #217, #222–#225, #234–#237, #241, #242):**
-  - Computed qBittorrent session counts incrementally on idle and sparse polls (#216, #223), avoided rebuilding the torrent list on unchanged sparse deltas (#237), and consolidated full-refresh commit paths in `AppState` (#241).
-  - Kept Quick Switcher responsive when searching large fleets with top-K async search (#209, #235).
+- **Performance & Reliability (#208–#210, #212–#218, #222–#225, #234–#238, #240–#242):**
+  - Computed qBittorrent session counts incrementally on idle and sparse polls (#216, #223), avoided rebuilding the torrent list on unchanged sparse deltas (#215, #237), preserved cached sidebar summaries across rate-only deltas (#214, #240), and consolidated full-refresh commit paths in `AppState` (#219, #241).
+  - Moved Disk Reclaimer report building off `@MainActor` with cached payload grouping (#208, #238) and computed removal sheet reclaim estimates once off `@MainActor` (#213, #234).
+  - Kept Quick Switcher responsive when searching large fleets with single-launch top-K async search (#209, #235).
   - Built MCP `purept_list_torrents` summaries only for rows within the requested `limit` (#217, #224).
-  - Retried failed `TransferHistoryStore` writes on subsequent flushes (#210, #225), reported failed RSS saves while keeping feed metadata consistent on retry (#236), and moved RSS archive loading/encoding (#242) and removal sheet reclaim estimates (#234) off `@MainActor`.
+  - Retried failed `TransferHistoryStore` writes on subsequent flushes (#210, #225), reported failed RSS saves while keeping feed metadata consistent on retry (#211, #236), and moved RSS archive loading, decoding, and encoding off `@MainActor` with burst coalescing (#218, #242).
   - Skipped home-directory lookups when normalizing daemon paths without tilde expansion and reused home across tilde mounts (#212, #222).
-- **Browser Extension & Tests (#221, #231, #232):** Unified browser link detection so mixed-case `magnet:` links receive duplicate badges (#221, #231), and shared bounded request gates across fleet and refresh concurrency tests (#232).
+- **Browser Extension & Tests (#220, #221, #231, #232):** Unified browser link detection so mixed-case `magnet:` links receive duplicate badges (#221, #231), and shared bounded request gates across fleet and refresh concurrency tests (#220, #232).
 - **CI & Build Tooling (#226–#229):** Parallelized WidgetKit builds with shared `PurePTCore` module reuse, offloaded Raycast extension CI to Ubuntu, and added SwiftPM/npm caching with `lint.sh` temp-file leak checks (#226, #227, #228, #229).
 
 ## [2.1.0] - 2026-12-16
