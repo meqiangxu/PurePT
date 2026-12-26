@@ -8,7 +8,7 @@ public enum PurePTBuildInfo: Sendable {
   /// `Info.plist` (or embedded `__TEXT,__info_plist`) written by `Scripts/bundle_app.sh`.
   /// Standalone `swift build` binaries without trusted PurePT bundle metadata fall back to this
   /// value.
-  public static let defaultVersion = "2.1.0"
+  public static let defaultVersion = "2.2.0"
 
   /// Bundle identifiers trusted to supply PurePT version metadata via `Info.plist`.
   public static let knownBundleIdentifiers: Set<String> = [

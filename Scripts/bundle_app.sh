@@ -70,7 +70,7 @@ usage() {
 Usage: $0 [options] [output_app_path]
 
 Options:
-  --version <semver>             Bundle short version (default: 2.1.0)
+  --version <semver>             Bundle short version (default: 2.2.0)
   --build <num>                  Bundle build number (default: 1)
   --arch <arch>                  arm64 | x86_64 | universal (default: arm64)
   --sign-identity <id>           Developer ID identity (default: ad-hoc)
@@ -206,7 +206,7 @@ validate_version() {
   local pre="(${num}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
   local pattern="^${num}\\.${num}\\.${num}(-${pre}(\\.${pre})*)?\$"
   if [[ ! "${version}" =~ ${pattern} ]]; then
-    err "Invalid --version '${version}'. Expected SemVer (e.g. 2.1.0)."
+    err "Invalid --version '${version}'. Expected SemVer (e.g. 2.2.0)."
     return 1
   fi
 
@@ -2115,7 +2115,7 @@ sign_app_bundle() {
 }
 
 main() (
-  local version="${PUREPT_VERSION:-2.1.0}"
+  local version="${PUREPT_VERSION:-2.2.0}"
   local build_number="${PUREPT_BUILD_NUMBER:-1}"
   local arch="${PUREPT_ARCH:-arm64}"
   local sign_identity="${DEVELOPER_ID_APPLICATION:-}"
