@@ -8354,7 +8354,7 @@ final class AppState {
     removedIDs: [TorrentID]
   ) {
     let previousTorrents = torrents
-    let nextDeltaIdentityIndex = torrentDeltaIdentityIndex?.rebindingAfterInPlaceUpdates(
+    let reboundIndex = torrentDeltaIdentityIndex?.rebindingAfterInPlaceUpdates(
       from: previousTorrents,
       to: merged,
       changedTorrents: changedTorrents,
@@ -8363,7 +8363,8 @@ final class AppState {
     suppressTorrentsDidSetRebuild = true
     torrents = merged
     suppressTorrentsDidSetRebuild = false
-    torrentDeltaIdentityIndex = nextDeltaIdentityIndex
+    // An equal full sync skips didSet, so restore the fast path on the structural tick.
+    torrentDeltaIdentityIndex = reboundIndex ?? TorrentDeltaIdentityIndex(torrents: merged)
 
     let currentLocaleID = L10n.currentLocale
     let hasSearchQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

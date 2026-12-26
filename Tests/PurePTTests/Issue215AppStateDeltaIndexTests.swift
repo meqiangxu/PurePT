@@ -149,7 +149,7 @@ struct Issue215AppStateDeltaIndexTests {
     return (state, defaults, suiteName)
   }
 
-  @Test("AppState builds, preserves on in-place updates, and invalidates on structural deltas")
+  @Test("AppState rebinds in-place updates and rebuilds after structural deltas")
   func appStateDeltaIndexLifecycle() async throws {
     let hash1 = String(repeating: "a", count: 40)
     let hash2 = String(repeating: "b", count: 40)
@@ -191,25 +191,35 @@ struct Issue215AppStateDeltaIndexTests {
     await state.refresh(forceSessionFetch: false)
     #expect(state.torrentDeltaIdentityIndex?.matches(state.torrents) == true)
 
-    // 5. Adding a new torrent invalidates the index (cannot rebind in place).
+    // 5. Adding a new torrent replaces the old index before the next sparse poll.
+    let beforeAdd = state.torrentDeltaIdentityIndex
     let t3 = Self.torrentJSON(id: 3, hashString: hash3, name: "Gamma")
     transport.setPayload(.init(torrentsJSON: "[\(t3)]", torrentCount: 3))
     await state.refresh(forceSessionFetch: false)
     #expect(state.torrents.count == 3)
-    #expect(state.torrentDeltaIdentityIndex == nil)
+    #expect(beforeAdd?.matches(state.torrents) == false)
+    #expect(state.torrentDeltaIdentityIndex?.matches(state.torrents) == true)
 
-    // 6. Full sync with a removal followed by a 1-for-1 full rebuild restores the index.
+    transport.setPayload(.init(torrentsJSON: "[\(t1),\(t2Fast),\(t3)]", torrentCount: 3))
+    await state.refresh(forceSessionFetch: false, forceFullSync: true)
+    transport.setPayload(.init(torrentsJSON: "[\(t3)]", torrentCount: 3))
+    await state.refresh(forceSessionFetch: false)
+    #expect(state.torrentDeltaIdentityIndex?.matches(state.torrents) == true)
+
+    // 6. Full sync with a removal also rebuilds the index.
     transport.setPayload(.init(torrentsJSON: "[\(t1),\(t2Fast)]", torrentCount: 2))
     await state.refresh(forceSessionFetch: false, forceFullSync: true)
     #expect(state.torrents.count == 2)
     #expect(state.torrentDeltaIdentityIndex?.matches(state.torrents) == true)
 
-    // 7. Same-tick remove + re-add with a new transmissionID invalidates the index.
+    // 7. Same-tick remove + re-add with a new transmissionID replaces the index.
+    let beforeReadd = state.torrentDeltaIdentityIndex
     let t1Readded = Self.torrentJSON(id: 10, hashString: hash1, name: "Alpha Readded")
     transport.setPayload(.init(torrentsJSON: "[\(t1Readded)]", removedJSON: "[1]", torrentCount: 2))
     await state.refresh(forceSessionFetch: false)
     #expect(state.torrents.first(where: { $0.id == TorrentID(hash1) })?.transmissionID == 10)
-    #expect(state.torrentDeltaIdentityIndex == nil)
+    #expect(beforeReadd?.matches(state.torrents) == false)
+    #expect(state.torrentDeltaIdentityIndex?.matches(state.torrents) == true)
 
     // 8. Ambiguous duplicate-hash full sync produces isUnambiguous == false.
     let t1Dup = Self.torrentJSON(id: 11, hashString: hash1, name: "Alpha Duplicate")
@@ -288,7 +298,8 @@ struct Issue215AppStateDeltaIndexTests {
     #expect(state.torrentDeltaIdentityIndex?.isUnambiguous == true)
     #expect(state.torrentDeltaIdentityIndex?.matches(state.torrents) == true)
 
-    // 4. Same-count 1-for-1 replacement (remove id 77, add id 3) invalidates the index.
+    // 4. Same-count 1-for-1 replacement (remove id 77, add id 3) replaces the index.
+    let beforeReplacement = state.torrentDeltaIdentityIndex
     transport.setPayload(
       .init(
         torrentsJSON: "[\(t3)]",
@@ -300,9 +311,10 @@ struct Issue215AppStateDeltaIndexTests {
     await state.refresh(forceSessionFetch: false)
     #expect(state.torrents.count == 2)
     #expect(state.torrents.contains(where: { $0.id == TorrentID(hash3) }))
-    #expect(state.torrentDeltaIdentityIndex == nil)
+    #expect(beforeReplacement?.matches(state.torrents) == false)
+    #expect(state.torrentDeltaIdentityIndex?.matches(state.torrents) == true)
 
-    // 5. Full sync restores the index; a normal removal delta invalidates it cleanly.
+    // 5. A normal removal after a full sync also replaces the index.
     transport.setPayload(
       .init(
         torrentsJSON: "[\(t1),\(t2)]",
@@ -313,6 +325,7 @@ struct Issue215AppStateDeltaIndexTests {
     await state.refresh(forceSessionFetch: false, forceFullSync: true)
     #expect(state.torrentDeltaIdentityIndex?.matches(state.torrents) == true)
 
+    let beforeRemoval = state.torrentDeltaIdentityIndex
     transport.setPayload(
       .init(
         torrentsJSON: "[]",
@@ -323,6 +336,7 @@ struct Issue215AppStateDeltaIndexTests {
     )
     await state.refresh(forceSessionFetch: false)
     #expect(state.torrents.count == 1)
-    #expect(state.torrentDeltaIdentityIndex == nil)
+    #expect(beforeRemoval?.matches(state.torrents) == false)
+    #expect(state.torrentDeltaIdentityIndex?.matches(state.torrents) == true)
   }
 }

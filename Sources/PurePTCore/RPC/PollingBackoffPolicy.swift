@@ -194,6 +194,17 @@ public struct TorrentDeltaIdentityIndex: Sendable {
       }
     }
 
+    // A caller's change list may be incomplete. Before trusting a different buffer,
+    // verify that every row still has its validated identity and position.
+    if matches(updatedSnapshot) { return self }
+    for row in previousSnapshot.indices {
+      guard previousSnapshot[row].id == updatedSnapshot[row].id,
+        previousSnapshot[row].transmissionID == updatedSnapshot[row].transmissionID
+      else {
+        return nil
+      }
+    }
+
     return TorrentDeltaIdentityIndex(
       rowCount: rowCount,
       isUnambiguous: true,

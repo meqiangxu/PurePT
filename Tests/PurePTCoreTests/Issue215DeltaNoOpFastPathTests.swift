@@ -188,6 +188,35 @@ struct Issue215DeltaNoOpFastPathTests {
     )
   }
 
+  @Test("Incomplete change lists cannot certify changed identities")
+  func rebindingRejectsUnreportedChanges() {
+    let previous = Self.makeLibrary(count: 2)
+    let index = TorrentDeltaIdentityIndex(torrents: previous)
+    let first = previous[0]
+    let added = Self.makeTorrent(id: TorrentID(Self.makeHash(3)), transmissionID: 3, name: "New")
+    let collision = Self.makeTorrent(id: previous[1].id, transmissionID: 1, name: "Collision")
+    let duplicate = Self.makeTorrent(id: first.id, transmissionID: 2, name: "Duplicate")
+
+    for other in [added, collision, duplicate] {
+      let current = [first, other]
+      let rebound = index.rebindingAfterInPlaceUpdates(
+        from: previous,
+        to: current,
+        changedTorrents: [],
+        removedIDs: []
+      )
+      #expect(rebound == nil)
+      let removals = other.id == added.id ? [added.id] : []
+      let expected = TorrentDeltaMerger.mergeWithDiff(
+        current: current, updated: [first], removedIDs: removals
+      )
+      let actual = TorrentDeltaMerger.mergeWithDiff(
+        current: current, updated: [first], removedIDs: removals, identityIndex: rebound
+      )
+      #expect(actual == expected)
+    }
+  }
+
   @Test("Optimized merge matches baseline across unchanged, mixed, and ambiguous deltas")
   func matchesBaselineAcrossMixedDeltas() {
     let id1 = TorrentID(Self.makeHash(1))
