@@ -14,24 +14,17 @@ struct SeedingStatisticsView: View {
   @State private var isAlertsPopoverPresented: Bool = false
 
   @State private var cachedReclaimReport: ReclaimReport?
+  @State private var cachedReclaimReportKey: AppState.ReclaimReportRequestKey?
 
   private struct ReclaimRefreshKey: Equatable {
-    let filterCounts: AppState.SidebarFilterCounts
-    let criteria: ReclaimCriteria
-    let hitAndRunPolicy: HitAndRunPolicy
-    let referenceMinute: Date
-    let profileID: UUID
-    let isConnected: Bool
+    let reportKey: AppState.ReclaimReportRequestKey
+    let isCompletelyEmptyOffline: Bool
   }
 
-  private var reclaimRefreshKey: ReclaimRefreshKey {
+  private func reclaimRefreshKey(isCompletelyEmptyOffline: Bool) -> ReclaimRefreshKey {
     ReclaimRefreshKey(
-      filterCounts: appState.filterCounts,
-      criteria: appState.reclaimCriteria,
-      hitAndRunPolicy: appState.hitAndRunPolicy,
-      referenceMinute: appState.relativeDateReferenceMinute,
-      profileID: appState.selectedProfileID,
-      isConnected: appState.connectionState.isConnected
+      reportKey: appState.currentReclaimReportRequestKey(),
+      isCompletelyEmptyOffline: isCompletelyEmptyOffline
     )
   }
 
@@ -44,6 +37,7 @@ struct SeedingStatisticsView: View {
       !appState.connectionState.isConnected
       && appState.sessionStats == nil
       && !appState.hasAnyTorrents
+    let refreshKey = reclaimRefreshKey(isCompletelyEmptyOffline: isCompletelyEmptyOffline)
 
     VStack(spacing: 0) {
       headerBar(snapshot: snapshot)
@@ -69,7 +63,11 @@ struct SeedingStatisticsView: View {
               alertPolicy: appState.trackerQuotaAlertPolicy
             )
 
-            if !isCompletelyEmptyOffline, let reclaimReport = cachedReclaimReport {
+            if !isCompletelyEmptyOffline,
+              let reclaimReport = cachedReclaimReport,
+              cachedReclaimReportKey?.profileID == refreshKey.reportKey.profileID,
+              cachedReclaimReportKey?.connectionEpoch == refreshKey.reportKey.connectionEpoch
+            {
               diskReclaimerBannerSection(report: reclaimReport)
               trackerBreakdownSection(snapshot: snapshot)
             } else if !isCompletelyEmptyOffline {
@@ -81,17 +79,42 @@ struct SeedingStatisticsView: View {
       }
     }
     .background(Color(nsColor: .windowBackgroundColor))
-    .task(id: reclaimRefreshKey) {
-      if isCompletelyEmptyOffline {
-        cachedReclaimReport = nil
-      } else {
-        cachedReclaimReport = appState.reclaimReport()
-      }
+    .task(id: refreshKey) {
+      await refreshReclaimReport(for: refreshKey)
     }
     .frame(minWidth: 740, minHeight: 520)
     .onChange(of: sortOption) { _, newOption in
       sortAscending = newOption.defaultAscending
     }
+  }
+
+  private func refreshReclaimReport(for key: ReclaimRefreshKey) async {
+    if key.isCompletelyEmptyOffline {
+      cachedReclaimReport = nil
+      cachedReclaimReportKey = nil
+      return
+    }
+    if cachedReclaimReportKey?.profileID != key.reportKey.profileID
+      || cachedReclaimReportKey?.connectionEpoch != key.reportKey.connectionEpoch
+    {
+      cachedReclaimReport = nil
+      cachedReclaimReportKey = nil
+    }
+    if let fresh = appState.cachedReclaimReportIfFresh(for: key.reportKey),
+      appState.currentReclaimReportRequestKey() == key.reportKey
+    {
+      cachedReclaimReport = fresh
+      cachedReclaimReportKey = key.reportKey
+      return
+    }
+    guard let report = await appState.loadReclaimReport() else { return }
+    guard !Task.isCancelled,
+      appState.currentReclaimReportRequestKey() == key.reportKey
+    else {
+      return
+    }
+    cachedReclaimReport = report
+    cachedReclaimReportKey = key.reportKey
   }
 
   private func headerBar(snapshot: SeedingAnalyticsSnapshot) -> some View {

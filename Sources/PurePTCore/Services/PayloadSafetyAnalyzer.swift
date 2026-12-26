@@ -765,6 +765,7 @@ public enum PayloadCollisionDetector: Sendable {
     var groupsByTorrentID: [TorrentID: TorrentID] = [:]
     groupsByTorrentID.reserveCapacity(torrents.count)
     for (index, torrent) in torrents.enumerated() {
+      try checkCancellation()
       let root = find(index)
       groupsByTorrentID[torrent.id] = minTorrentIDByRoot[root] ?? torrent.id
     }
