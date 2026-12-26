@@ -151,12 +151,15 @@ struct PendingRemovalRequest: Identifiable, Equatable, Sendable {
   let id: UUID
   let torrentIDs: [TorrentID]
   let defaultDeleteLocalData: Bool
+  let reclaimConnectionEpoch: Int?
 
   init(
     id: UUID = UUID(),
     torrentIDs: [TorrentID],
-    defaultDeleteLocalData: Bool = false
+    defaultDeleteLocalData: Bool = false,
+    reclaimConnectionEpoch: Int? = nil
   ) {
+    self.reclaimConnectionEpoch = reclaimConnectionEpoch
     self.id = id
     self.torrentIDs = torrentIDs
     self.defaultDeleteLocalData = defaultDeleteLocalData
@@ -521,6 +524,7 @@ final class AppState {
       persistHitAndRunPolicy()
       if hitAndRunPolicy != oldValue {
         cachedReclaimReport = nil
+        cancelActiveReclaimReportBuild()
         rebuildHitAndRunEvaluations()
         invalidateFilteredTorrentsCache()
         syncStructuralSummaryCaches()
@@ -536,6 +540,7 @@ final class AppState {
       persistReclaimCriteria()
       if reclaimCriteria != oldValue {
         cachedReclaimReport = nil
+        cancelActiveReclaimReportBuild()
       }
     }
   }
@@ -1175,10 +1180,38 @@ final class AppState {
   private(set) var hasSelectedTorrents: Bool = false
   private(set) var hasFilteredTorrents: Bool = false
   private(set) var allSelectedTorrentsPaused: Bool = false
-  private struct CachedReclaimReport {
+  struct ReclaimReportRequestKey: Equatable, Sendable {
+    let profileID: UUID
+    let connectionEpoch: Int
+    let payloadGroupingRevision: UInt64
+    let reclaimInputsRevision: UInt64
     let criteria: ReclaimCriteria
+    let hitAndRunPolicy: HitAndRunPolicy
     let referenceNow: Date
+  }
+
+  private struct CachedPayloadGroups {
+    let profileID: UUID
+    let connectionEpoch: Int
+    let revision: UInt64
+    let groupsByTorrentID: [TorrentID: TorrentID]
+  }
+
+  private struct CachedReclaimReport {
+    let key: ReclaimReportRequestKey
     let report: ReclaimReport
+  }
+
+  private struct ReclaimBuildOutput: Sendable {
+    let report: ReclaimReport?
+    let payloadGroups: [TorrentID: TorrentID]?
+    let didBuildPayloadGroups: Bool
+  }
+
+  private struct ActiveReclaimReportBuild {
+    let token: UInt64
+    let key: ReclaimReportRequestKey
+    let task: Task<ReclaimBuildOutput, Never>
   }
 
   private struct CachedSeedingAnalytics {
@@ -1186,10 +1219,18 @@ final class AppState {
     let snapshot: SeedingAnalyticsSnapshot
   }
 
+  private(set) var payloadGroupingRevision: UInt64 = 0
+  private(set) var reclaimInputsRevision: UInt64 = 0
   @ObservationIgnored private var cachedDerivedSummary: DerivedTorrentSummary?
+  private typealias PayloadGroupingTask = Task<[TorrentID: TorrentID]?, Never>
+  @ObservationIgnored private var activePayloadGrouping: PayloadGroupingTask?
+  @ObservationIgnored private var cachedPayloadGroups: CachedPayloadGroups?
   @ObservationIgnored private var cachedDirectorySuggestions:
     (inputs: DirectorySuggestionInputs, values: [DownloadDirectorySuggestion])?
   @ObservationIgnored private var cachedReclaimReport: CachedReclaimReport?
+  @ObservationIgnored private var activeReclaimBuild: ActiveReclaimReportBuild?
+  @ObservationIgnored private var nextReclaimBuildToken: UInt64 = 0
+  @ObservationIgnored var payloadGroupingHookForTesting: (@Sendable () async -> Void)?
   @ObservationIgnored private var cachedSeedingAnalytics: CachedSeedingAnalytics?
   @ObservationIgnored private var cachedFilteredTorrents: [Torrent]?
   @ObservationIgnored private var cachedFilteredTorrentIDSet: Set<TorrentID>?
@@ -1207,6 +1248,18 @@ final class AppState {
   @ObservationIgnored private(set) var directorySuggestionsRecomputeCountForTesting = 0
   @ObservationIgnored internal private(set) var filteredTorrentsRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal private(set) var reclaimReportRecomputeCountForTesting: Int = 0
+  @ObservationIgnored internal private(set) var payloadGroupsRebuildCountForTesting: Int = 0
+  @ObservationIgnored internal private(set) var reclaimReportStaleRejectCountForTesting: Int = 0
+  @ObservationIgnored internal private(set) var reclaimReportCoalesceCountForTesting: Int = 0
+  @ObservationIgnored internal private(set) var reclaimReportCancelCountForTesting: Int = 0
+  @ObservationIgnored
+  internal var reclaimReportBuildHookForTesting:
+    (
+      @Sendable (
+        ReclaimReportRequestKey, [Torrent], HitAndRunPolicy, [TorrentID: HitAndRunEvaluation],
+        [TorrentID: TorrentID]?
+      ) async -> ReclaimReport
+    )?
   @ObservationIgnored internal private(set) var seedingAnalyticsRecomputeCountForTesting: Int = 0
   internal var deltaTicksSinceFullSyncForTesting: Int { deltaTicksSinceFullSync }
   internal var pollTickCountForTesting: Int { pollTickCount }
@@ -2624,6 +2677,238 @@ final class AppState {
     requestMainWindowFocus()
   }
 
+  func currentReclaimReportRequestKey(
+    criteria: ReclaimCriteria? = nil,
+    now: Date? = nil
+  ) -> ReclaimReportRequestKey {
+    let effectiveCriteria = criteria ?? reclaimCriteria
+    let effectiveNow: Date
+    if let now {
+      effectiveNow = now
+    } else {
+      _ = relativeDateReferenceMinute
+      effectiveNow = Self.quantizedMinuteDate(nowProvider())
+    }
+    return ReclaimReportRequestKey(
+      profileID: selectedProfileID,
+      connectionEpoch: connectionEpoch,
+      payloadGroupingRevision: payloadGroupingRevision,
+      reclaimInputsRevision: reclaimInputsRevision,
+      criteria: effectiveCriteria,
+      hitAndRunPolicy: hitAndRunPolicy,
+      referenceNow: effectiveNow
+    )
+  }
+
+  func cachedReclaimReportIfFresh(for key: ReclaimReportRequestKey) -> ReclaimReport? {
+    if let cached = cachedReclaimReport, cached.key == key {
+      return cached.report
+    }
+    return nil
+  }
+
+  func cachedReclaimReportIfFresh(
+    criteria: ReclaimCriteria? = nil,
+    now: Date? = nil
+  ) -> ReclaimReport? {
+    cachedReclaimReportIfFresh(for: currentReclaimReportRequestKey(criteria: criteria, now: now))
+  }
+
+  private func cancelActiveReclaimReportBuild() {
+    guard let existing = activeReclaimBuild else { return }
+    activeReclaimBuild = nil
+    existing.task.cancel()
+    reclaimReportCancelCountForTesting += 1
+  }
+
+  private func reusablePayloadGroups(
+    for key: ReclaimReportRequestKey
+  ) -> [TorrentID: TorrentID]? {
+    guard let cached = cachedPayloadGroups,
+      cached.profileID == key.profileID,
+      cached.connectionEpoch == key.connectionEpoch,
+      cached.revision == key.payloadGroupingRevision
+    else {
+      return nil
+    }
+    return cached.groupsByTorrentID
+  }
+
+  // Grouping belongs to the payload revision. Report-only changes can supersede the
+  // evaluation while its replacement still needs the same in-flight grouping.
+  private func sharedPayloadGrouping() -> PayloadGroupingTask {
+    if let activePayloadGrouping { return activePayloadGrouping }
+    let snapshot = torrents
+    let hook = payloadGroupingHookForTesting
+    let task = PayloadGroupingTask.detached(priority: .userInitiated) {
+      await hook?()
+      return try? PayloadCollisionDetector.payloadGroups(
+        for: snapshot,
+        checkCancellation: { try Task.checkCancellation() }
+      )
+    }
+    activePayloadGrouping = task
+    return task
+  }
+
+  func loadReclaimReport(
+    criteria: ReclaimCriteria? = nil,
+    now: Date? = nil
+  ) async -> ReclaimReport? {
+    let usesLiveClock = (now == nil)
+    let requestKey = currentReclaimReportRequestKey(criteria: criteria, now: now)
+    if usesLiveClock, relativeDateReferenceMinute != requestKey.referenceNow {
+      // Keep observable minute key in sync if clock rolled over between view body and task start.
+      relativeDateReferenceMinute = requestKey.referenceNow
+    }
+    if let cached = cachedReclaimReport, cached.key == requestKey {
+      return cached.report
+    }
+
+    let buildToken: UInt64
+    let buildTask: Task<ReclaimBuildOutput, Never>
+    if let existing = activeReclaimBuild, existing.key == requestKey {
+      buildToken = existing.token
+      buildTask = existing.task
+      reclaimReportCoalesceCountForTesting += 1
+    } else {
+      cancelActiveReclaimReportBuild()
+      nextReclaimBuildToken &+= 1
+      let newToken = nextReclaimBuildToken
+      let torrentsSnapshot = torrents
+      let policySnapshot = hitAndRunPolicy
+      let hrEvaluationsSnapshot = hitAndRunEvaluationsByID
+      let existingGroups = reusablePayloadGroups(for: requestKey)
+      let testHook = reclaimReportBuildHookForTesting
+      let grouping = existingGroups == nil && testHook == nil ? sharedPayloadGrouping() : nil
+      let newTask = Task.detached(priority: .userInitiated) { () -> ReclaimBuildOutput in
+        if let testHook {
+          let report = await testHook(
+            requestKey, torrentsSnapshot, policySnapshot, hrEvaluationsSnapshot, existingGroups
+          )
+          return ReclaimBuildOutput(
+            report: Task.isCancelled ? nil : report,
+            payloadGroups: existingGroups,
+            didBuildPayloadGroups: false
+          )
+        }
+        let didBuildGroups = existingGroups == nil
+        let groups: [TorrentID: TorrentID]
+        if let existingGroups {
+          groups = existingGroups
+        } else if let built = await grouping?.value {
+          groups = built
+        } else {
+          return ReclaimBuildOutput(report: nil, payloadGroups: nil, didBuildPayloadGroups: false)
+        }
+        guard !Task.isCancelled else {
+          return ReclaimBuildOutput(
+            report: nil,
+            payloadGroups: groups,
+            didBuildPayloadGroups: didBuildGroups
+          )
+        }
+        do {
+          let report = try SeedingReclaimer.evaluate(
+            torrents: torrentsSnapshot,
+            hitAndRunPolicy: policySnapshot,
+            criteria: requestKey.criteria,
+            now: requestKey.referenceNow,
+            hitAndRunEvaluationsByID: hrEvaluationsSnapshot,
+            precomputedPayloadGroups: groups,
+            checkCancellation: { try Task.checkCancellation() }
+          )
+          return ReclaimBuildOutput(
+            report: report,
+            payloadGroups: groups,
+            didBuildPayloadGroups: didBuildGroups
+          )
+        } catch {
+          return ReclaimBuildOutput(
+            report: nil,
+            payloadGroups: groups,
+            didBuildPayloadGroups: didBuildGroups
+          )
+        }
+      }
+      activeReclaimBuild = ActiveReclaimReportBuild(
+        token: newToken,
+        key: requestKey,
+        task: newTask
+      )
+      buildToken = newToken
+      buildTask = newTask
+    }
+
+    let output = await buildTask.value
+    let latestKey = currentReclaimReportRequestKey(
+      criteria: requestKey.criteria,
+      now: usesLiveClock ? nil : requestKey.referenceNow
+    )
+
+    // Preserve valid payload groups if payload inputs haven't changed even if report became stale.
+    if output.didBuildPayloadGroups,
+      let builtGroups = output.payloadGroups,
+      latestKey.profileID == requestKey.profileID,
+      latestKey.connectionEpoch == requestKey.connectionEpoch,
+      latestKey.payloadGroupingRevision == requestKey.payloadGroupingRevision
+    {
+      activePayloadGrouping = nil
+      let alreadyCached =
+        cachedPayloadGroups?.profileID == requestKey.profileID
+        && cachedPayloadGroups?.connectionEpoch == requestKey.connectionEpoch
+        && cachedPayloadGroups?.revision == requestKey.payloadGroupingRevision
+      if !alreadyCached {
+        cachedPayloadGroups = CachedPayloadGroups(
+          profileID: requestKey.profileID,
+          connectionEpoch: requestKey.connectionEpoch,
+          revision: requestKey.payloadGroupingRevision,
+          groupsByTorrentID: builtGroups
+        )
+        payloadGroupsRebuildCountForTesting += 1
+      }
+    }
+
+    if usesLiveClock,
+      latestKey.referenceNow != requestKey.referenceNow,
+      relativeDateReferenceMinute != latestKey.referenceNow
+    {
+      // Keep observable minute key in sync so views re-run even when polling is paused/offline.
+      relativeDateReferenceMinute = latestKey.referenceNow
+    }
+
+    guard !Task.isCancelled, latestKey == requestKey else {
+      if activeReclaimBuild?.token == buildToken, latestKey != requestKey {
+        activeReclaimBuild = nil
+      }
+      reclaimReportStaleRejectCountForTesting += 1
+      return nil
+    }
+
+    if let cached = cachedReclaimReport, cached.key == requestKey {
+      if activeReclaimBuild?.token == buildToken {
+        activeReclaimBuild = nil
+      }
+      return cached.report
+    }
+
+    guard activeReclaimBuild?.token == buildToken, let report = output.report else {
+      if activeReclaimBuild?.token == buildToken {
+        activeReclaimBuild = nil
+      }
+      reclaimReportStaleRejectCountForTesting += 1
+      return nil
+    }
+
+    activeReclaimBuild = nil
+    cachedReclaimReport = CachedReclaimReport(
+      key: requestKey,
+      report: report
+    )
+    reclaimReportRecomputeCountForTesting += 1
+    return report
+  }
+
   func reclaimReport(
     criteria: ReclaimCriteria? = nil,
     now: Date? = nil
@@ -2631,29 +2916,37 @@ final class AppState {
     _ = torrents
     _ = hitAndRunPolicy
     _ = reclaimCriteria
-    if now == nil {
-      _ = relativeDateReferenceMinute
+
+    let requestKey = currentReclaimReportRequestKey(criteria: criteria, now: now)
+    if let cached = cachedReclaimReport, cached.key == requestKey {
+      return cached.report
     }
 
-    let effectiveCriteria = criteria ?? reclaimCriteria
-    let effectiveNow = now ?? Self.quantizedMinuteDate(nowProvider())
-    if let cached = cachedReclaimReport,
-      cached.criteria == effectiveCriteria,
-      cached.referenceNow == effectiveNow
-    {
-      return cached.report
+    let groups: [TorrentID: TorrentID]
+    if let existingGroups = reusablePayloadGroups(for: requestKey) {
+      groups = existingGroups
+    } else {
+      let built = PayloadCollisionDetector.payloadGroups(for: torrents)
+      cachedPayloadGroups = CachedPayloadGroups(
+        profileID: requestKey.profileID,
+        connectionEpoch: requestKey.connectionEpoch,
+        revision: requestKey.payloadGroupingRevision,
+        groupsByTorrentID: built
+      )
+      payloadGroupsRebuildCountForTesting += 1
+      groups = built
     }
 
     let report = SeedingReclaimer.evaluate(
       torrents: torrents,
       hitAndRunPolicy: hitAndRunPolicy,
-      criteria: effectiveCriteria,
-      now: effectiveNow,
-      hitAndRunEvaluationsByID: hitAndRunEvaluationsByID
+      criteria: requestKey.criteria,
+      now: requestKey.referenceNow,
+      hitAndRunEvaluationsByID: hitAndRunEvaluationsByID,
+      precomputedPayloadGroups: groups
     )
     cachedReclaimReport = CachedReclaimReport(
-      criteria: effectiveCriteria,
-      referenceNow: effectiveNow,
+      key: requestKey,
       report: report
     )
     reclaimReportRecomputeCountForTesting += 1
@@ -2667,7 +2960,7 @@ final class AppState {
     let orderedIDs = report.candidates.map(\.id).filter { candidateIDs.contains($0) }
     guard !orderedIDs.isEmpty else { return nil }
     let liveTargets = orderedIDs.compactMap { torrentsByID[$0] }
-    guard !liveTargets.isEmpty else { return nil }
+    guard liveTargets.count == orderedIDs.count else { return nil }
     let requiresWarning = liveTargets.contains {
       hitAndRunEvaluation(for: $0).requiresRemovalWarning
     }
@@ -2677,8 +2970,29 @@ final class AppState {
     )
     return PendingRemovalRequest(
       torrentIDs: liveTargets.map(\.id),
-      defaultDeleteLocalData: !requiresWarning && !hasCollisions && !selection.truncatedSiblings
+      defaultDeleteLocalData: !requiresWarning && !hasCollisions && !selection.truncatedSiblings,
+      reclaimConnectionEpoch: connectionEpoch
     )
+  }
+
+  func liveReclaimSelection(
+    _ selected: Set<TorrentID>, from key: ReclaimReportRequestKey?
+  ) -> Set<TorrentID> {
+    guard key?.connectionEpoch == connectionEpoch, key?.profileID == selectedProfileID else {
+      return []
+    }
+    return selected.filter { torrentsByID[$0] != nil }
+  }
+
+  func canConfirmReclaimRemoval(_ request: PendingRemovalRequest) async -> Bool {
+    guard request.reclaimConnectionEpoch == connectionEpoch,
+      hasAllRemovalTargets(for: request),
+      await loadReclaimReport() != nil,
+      request.reclaimConnectionEpoch == connectionEpoch,
+      hasAllRemovalTargets(for: request),
+      let report = cachedReclaimReportIfFresh()
+    else { return false }
+    return Set(request.torrentIDs).isSubset(of: report.candidates.lazy.map(\.id))
   }
 
   func openAddTrackerEditor(for torrent: Torrent) {
@@ -4511,6 +4825,11 @@ final class AppState {
     diskSpaceCheckTask?.cancel()
     diskSpaceCheckTask = nil
     diskSpaceCheckToken = nil
+    cancelActiveReclaimReportBuild()
+    cachedReclaimReport = nil
+    cachedPayloadGroups = nil
+    activePayloadGrouping?.cancel()
+    activePayloadGrouping = nil
     cancelActivePushDispatchTasks()
     activeQuotaAlerts = []
     lastTransferHistoryRecordedAt = nil
@@ -6128,6 +6447,18 @@ final class AppState {
           L10n.string("Cross-Seed Verification Incomplete — Local Deletion Disabled"),
           style: .warning
         )
+        return
+      }
+    }
+    // Activity and cleanup criteria can change without changing the file safety key.
+    // Revalidate after the daemon refresh and before sending either kind of removal.
+    if let verifiedKey, let requestEpoch = verifiedKey.request.reclaimConnectionEpoch {
+      guard requestEpoch == connectionEpoch,
+        targets.map(\.id) == verifiedKey.request.torrentIDs,
+        await canConfirmReclaimRemoval(verifiedKey.request),
+        verifiedKey == removalSafetyKey(for: verifiedKey.request)
+      else {
+        showNotice(L10n.string("Torrent is no longer available."), style: .warning)
         return
       }
     }
@@ -8404,26 +8735,59 @@ final class AppState {
     cachedSelectedTorrents = nil
   }
 
+  private enum ReclaimChange {
+    case none, report, payload
+
+    mutating func include(_ torrent: Torrent, previous: Torrent?) {
+      guard self != .payload else { return }
+      guard let previous, SeedingReclaimer.payloadGroupingFieldsMatch(previous, torrent) else {
+        self = .payload
+        return
+      }
+      if self == .none && !SeedingReclaimer.reclaimRelevantFieldsMatch(previous, torrent) {
+        self = .report
+      }
+    }
+  }
+
+  private func invalidateReclaimCaches(for change: ReclaimChange) {
+    guard change != .none else { return }
+    if change == .payload {
+      activePayloadGrouping?.cancel()
+      activePayloadGrouping = nil
+      cachedPayloadGroups = nil
+      payloadGroupingRevision &+= 1
+    }
+    cachedReclaimReport = nil
+    cancelActiveReclaimReportBuild()
+    reclaimInputsRevision &+= 1
+  }
+
   private static func directoryInputsMatch(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
     lhs.downloadDir == rhs.downloadDir && lhs.addedDate == rhs.addedDate
   }
 
   private func rebuildTorrentIndexesAndDerivedCaches(previous: [Torrent]) {
+    var change: ReclaimChange =
+      previous.count == torrents.count && torrentsByID.count == previous.count ? .none : .payload
     var index: [TorrentID: Torrent] = [:]
     index.reserveCapacity(torrents.count)
     // Compare rows during indexing. A hash alone may identify multiple Transmission rows.
     var reuseDirectories = previous.count == torrents.count
     for (offset, torrent) in torrents.enumerated() {
       index[torrent.id] = torrent
+      if change != .payload {
+        change.include(torrent, previous: torrentsByID[torrent.id])
+      }
       if reuseDirectories && !Self.directoryInputsMatch(previous[offset], torrent) {
         reuseDirectories = false
       }
     }
+    invalidateReclaimCaches(for: index.count == torrents.count ? change : .payload)
     torrentsByID = index
     torrentDeltaIdentityIndex = TorrentDeltaIdentityIndex(torrents: torrents)
     torrentSearchIndex.invalidate()
     cachedDerivedSummary = nil
-    cachedReclaimReport = nil
     cachedSeedingAnalytics = nil
     invalidateActiveFleetSummaries()
     invalidateFilteredTorrentsCache()
@@ -8507,6 +8871,7 @@ final class AppState {
     removedIDs: [TorrentID]
   ) {
     let previousTorrents = torrents
+    let hadDuplicateTorrentIDs = torrentsByID.count != previousTorrents.count
     let reboundIndex = torrentDeltaIdentityIndex?.rebindingAfterInPlaceUpdates(
       from: previousTorrents,
       to: merged,
@@ -8540,6 +8905,8 @@ final class AppState {
     )
 
     var fleetSearchRelevantChanged = !removedIDs.isEmpty
+    var reclaimChange: ReclaimChange =
+      removedIDs.isEmpty && !hadDuplicateTorrentIDs ? .none : .payload
     var activityChanged = false
     var reuseDirectories = hasUniqueIndexAndStableCount
     var searchableUpdated: [Torrent] = []
@@ -8551,6 +8918,7 @@ final class AppState {
       guard let previous = torrentsByID[torrent.id] else {
         reuseDirectories = false
         fleetSearchRelevantChanged = true
+        reclaimChange = .payload
         canPreserveFilteredCache = false
         canPreserveDerivedSummary = false
         if shouldUpdateSearchIndex {
@@ -8558,6 +8926,7 @@ final class AppState {
         }
         continue
       }
+      reclaimChange.include(torrent, previous: previous)
       if reuseDirectories && !Self.directoryInputsMatch(previous, torrent) {
         reuseDirectories = false
         // The derived summary also contains the discovered download directories.
@@ -8629,7 +8998,7 @@ final class AppState {
     if !canPreserveDerivedSummary {
       cachedDerivedSummary = nil
     }
-    cachedReclaimReport = nil
+    invalidateReclaimCaches(for: torrentsByID.count == merged.count ? reclaimChange : .payload)
     cachedSeedingAnalytics = nil
     invalidateActiveFleetSummaries()
     if canPreserveFilteredCache {
@@ -8644,6 +9013,14 @@ final class AppState {
     } else if activityChanged {
       fleetActivityRevision &+= 1
     }
+  }
+
+  internal func applyDeltaTorrentsForTesting(
+    _ merged: [Torrent],
+    changedTorrents: [Torrent],
+    removedIDs: [TorrentID] = []
+  ) {
+    applyDeltaTorrents(merged, changedTorrents: changedTorrents, removedIDs: removedIDs)
   }
 
   private func syncStructuralSummaryCaches(reuseDirectories: Bool = false) {

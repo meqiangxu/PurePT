@@ -29,9 +29,14 @@ struct DiskReclaimerSheet: View {
   @State private var freeSpaceProbeNonce: Int = 0
   @State private var pendingRemovalRequest: PendingRemovalRequest?
   @State private var isRemoving: Bool = false
+  @State private var loadedReport: ReclaimReport?
+  @State private var loadedReportKey: AppState.ReclaimReportRequestKey?
+  @State private var isLoadingReport: Bool = false
+  @State private var reportLoadToken: UInt64 = 0
 
   private struct SheetSnapshot {
-    let report: ReclaimReport
+    let report: ReclaimReport?
+    let isReportCurrent: Bool
     let trimmedSearchQuery: String
     let sortedCandidates: [ReclaimCandidate]
     let visibleCandidates: [ReclaimCandidate]
@@ -49,9 +54,18 @@ struct DiskReclaimerSheet: View {
     return nil
   }
 
-  private func makeSnapshot() -> SheetSnapshot {
-    let report = appState.reclaimReport()
-    let sortedCandidates = report.sortedCandidates(by: sortOption, ascending: sortAscending)
+  private func makeSnapshot(
+    currentReportKey: AppState.ReclaimReportRequestKey
+  ) -> SheetSnapshot {
+    let matchesCurrentServer =
+      loadedReportKey?.profileID == currentReportKey.profileID
+      && loadedReportKey?.connectionEpoch == currentReportKey.connectionEpoch
+    let report = matchesCurrentServer ? loadedReport : nil
+    let isReportCurrent =
+      report != nil
+      && loadedReportKey == currentReportKey
+    let sortedCandidates =
+      report?.sortedCandidates(by: sortOption, ascending: sortAscending) ?? []
     let trimmedSearchQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     let visibleCandidates: [ReclaimCandidate]
     if trimmedSearchQuery.isEmpty {
@@ -75,7 +89,7 @@ struct DiskReclaimerSheet: View {
 
     let validVisibleIDs = Set(visibleCandidates.map(\.id))
     let activeSelectedIDs = selectedCandidateIDs.intersection(validVisibleIDs)
-    let selectedBytes = report.selectedReclaimableBytes(for: activeSelectedIDs)
+    let selectedBytes = report?.selectedReclaimableBytes(for: activeSelectedIDs) ?? 0
     let freeBytes = currentFreeBytes
     let projectedFreeBytes: Int64?
     if activeSelectedIDs.isEmpty {
@@ -94,6 +108,7 @@ struct DiskReclaimerSheet: View {
 
     return SheetSnapshot(
       report: report,
+      isReportCurrent: isReportCurrent,
       trimmedSearchQuery: trimmedSearchQuery,
       sortedCandidates: sortedCandidates,
       visibleCandidates: visibleCandidates,
@@ -116,7 +131,8 @@ struct DiskReclaimerSheet: View {
 
   var body: some View {
     @Bindable var state = appState
-    let snapshot = makeSnapshot()
+    let currentReportKey = appState.currentReclaimReportRequestKey()
+    let snapshot = makeSnapshot(currentReportKey: currentReportKey)
     let queryKey = freeSpaceQueryKey(primaryStoragePath: snapshot.primaryStoragePath)
 
     VStack(spacing: 0) {
@@ -127,20 +143,23 @@ struct DiskReclaimerSheet: View {
         summaryStrip(snapshot: snapshot)
         filterControlsSection(
           state: $state,
-          availableTrackerHosts: snapshot.report.availableTrackerHosts
+          availableTrackerHosts: snapshot.report?.availableTrackerHosts ?? []
         )
         candidateListSection(snapshot: snapshot)
-        if !snapshot.report.lockedHitAndRun.isEmpty {
-          lockedHitAndRunSection(report: snapshot.report)
+        if let report = snapshot.report, !report.lockedHitAndRun.isEmpty {
+          lockedHitAndRunSection(report: report)
         }
       }
       .padding(16)
 
       Divider()
-      footerBar(snapshot: snapshot)
+      footerBar(snapshot: snapshot, currentReportKey: currentReportKey)
     }
     .frame(minWidth: 820, idealWidth: 880, minHeight: 620, idealHeight: 680)
     .background(Color(nsColor: .windowBackgroundColor))
+    .task(id: currentReportKey) {
+      await loadReport(for: currentReportKey)
+    }
     .task(id: queryKey) {
       await queryFreeSpace(for: queryKey)
     }
@@ -148,19 +167,29 @@ struct DiskReclaimerSheet: View {
       sortAscending = newOption.defaultAscending
     }
     .onChange(of: appState.selectedProfileID) { _, _ in
+      loadedReport = nil
+      loadedReportKey = nil
       selectedCandidateIDs.removeAll()
       pendingRemovalRequest = nil
       appState.reclaimCriteria.trackerHostFilter = nil
       freeSpaceProbeNonce += 1
     }
+    .onChange(of: currentReportKey.connectionEpoch) { _, _ in
+      selectedCandidateIDs.removeAll()
+      pendingRemovalRequest = nil
+    }
     .onChange(of: appState.torrents) { _, _ in
-      pruneSelectionsAndPendingRequest()
+      // A replacement report can be superseded before it ever observes the missing ID.
+      selectedCandidateIDs = appState.liveReclaimSelection(
+        selectedCandidateIDs, from: loadedReportKey
+      )
+      prunePendingRequestIfTargetsMissing()
     }
     .onChange(of: appState.hitAndRunPolicy) { _, _ in
-      pruneSelectionsAndPendingRequest()
+      prunePendingRequestIfTargetsMissing()
     }
     .onChange(of: appState.reclaimCriteria) { _, _ in
-      pruneSelectionsAndPendingRequest()
+      prunePendingRequestIfTargetsMissing()
     }
     .sheet(item: $pendingRemovalRequest) { request in
       let initialWarning = appState.liveTorrents(for: request).contains {
@@ -173,6 +202,12 @@ struct DiskReclaimerSheet: View {
           pendingRemovalRequest = nil
         },
         onConfirm: { deleteFiles, key in
+          guard pendingRemovalRequest?.id == request.id,
+            appState.hasAllRemovalTargets(for: request)
+          else {
+            pendingRemovalRequest = nil
+            return
+          }
           let liveTargets = appState.liveTorrents(for: request)
           let targetIDs = Set(liveTargets.map(\.id))
           pendingRemovalRequest = nil
@@ -233,13 +268,19 @@ struct DiskReclaimerSheet: View {
   }
 
   private func summaryStrip(snapshot: SheetSnapshot) -> some View {
-    HStack(spacing: 10) {
+    let totalReclaimable = snapshot.report?.totalReclaimableBytes ?? 0
+    let protectedCount = snapshot.report?.exclusions.hitAndRunProtectedCount ?? 0
+    let crossSeedCount = snapshot.report?.crossSeedCandidateCount ?? 0
+    let downloadingCount = snapshot.report?.exclusions.downloadingOrVerifyingCount ?? 0
+
+    return HStack(spacing: 10) {
       summaryCard(
         title: "Reclaimable Space",
-        value: Formatters.bytes(snapshot.report.totalReclaimableBytes),
+        value: snapshot.report == nil
+          ? L10n.string("Checking…") : Formatters.bytes(totalReclaimable),
         subtitle: reclaimableCardSubtitle(snapshot: snapshot),
         symbol: "externaldrive.fill.badge.minus",
-        tint: snapshot.report.totalReclaimableBytes > 0 ? .accentColor : .secondary
+        tint: totalReclaimable > 0 ? .accentColor : .secondary
       )
 
       summaryCard(
@@ -253,32 +294,37 @@ struct DiskReclaimerSheet: View {
 
       summaryCard(
         title: "Safety Guardrails",
-        value: L10n.format("%lld protected", snapshot.report.exclusions.hitAndRunProtectedCount),
-        subtitle: snapshot.report.crossSeedCandidateCount > 0
+        value: snapshot.report == nil
+          ? L10n.string("Checking…")
+          : L10n.format("%lld protected", protectedCount),
+        subtitle: crossSeedCount > 0
           ? L10n.format(
             "%lld downloading/verifying · %lld cross-seeded",
-            snapshot.report.exclusions.downloadingOrVerifyingCount,
-            snapshot.report.crossSeedCandidateCount
+            downloadingCount,
+            crossSeedCount
           )
           : L10n.format(
             "%lld downloading/verifying",
-            snapshot.report.exclusions.downloadingOrVerifyingCount
+            downloadingCount
           ),
         symbol: "checkmark.shield.fill",
-        tint: snapshot.report.exclusions.hitAndRunProtectedCount > 0 ? .orange : .green
+        tint: protectedCount > 0 ? .orange : .green
       )
     }
   }
 
   private func reclaimableCardSubtitle(snapshot: SheetSnapshot) -> String {
+    guard let report = snapshot.report else {
+      return L10n.string("Checking…")
+    }
     let count = snapshot.activeSelectedIDs.count
     if count > 0 {
       return L10n.format("%lld selected (%@)", count, Formatters.bytes(snapshot.selectedBytes))
     }
-    if snapshot.report.candidates.count == 1 {
+    if report.candidates.count == 1 {
       return L10n.string("1 eligible torrent")
     }
-    return L10n.format("%lld eligible torrents", snapshot.report.candidates.count)
+    return L10n.format("%lld eligible torrents", report.candidates.count)
   }
 
   private var freeSpaceCardValue: String {
@@ -504,11 +550,12 @@ struct DiskReclaimerSheet: View {
     VStack(spacing: 0) {
       HStack(spacing: 8) {
         Button("Select All") {
+          guard snapshot.isReportCurrent else { return }
           selectedCandidateIDs.formUnion(snapshot.visibleCandidates.map(\.id))
         }
         .buttonStyle(.bordered)
         .controlSize(.mini)
-        .disabled(snapshot.visibleCandidates.isEmpty)
+        .disabled(snapshot.visibleCandidates.isEmpty || !snapshot.isReportCurrent)
 
         Button("Deselect All") {
           selectedCandidateIDs.removeAll()
@@ -516,6 +563,11 @@ struct DiskReclaimerSheet: View {
         .buttonStyle(.bordered)
         .controlSize(.mini)
         .disabled(snapshot.activeSelectedIDs.isEmpty)
+
+        if isLoadingReport || (snapshot.report != nil && !snapshot.isReportCurrent) {
+          ProgressView()
+            .controlSize(.mini)
+        }
 
         Spacer()
 
@@ -536,7 +588,17 @@ struct DiskReclaimerSheet: View {
 
       Divider()
 
-      if snapshot.visibleCandidates.isEmpty {
+      if snapshot.report == nil {
+        VStack(spacing: 8) {
+          ProgressView()
+            .controlSize(.small)
+          Text("Checking…")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+      } else if snapshot.visibleCandidates.isEmpty {
         emptyCandidatesView(snapshot: snapshot)
       } else {
         ScrollView {
@@ -545,7 +607,8 @@ struct DiskReclaimerSheet: View {
               index, candidate in
               candidateRow(
                 candidate,
-                isSelected: snapshot.activeSelectedIDs.contains(candidate.id)
+                isSelected: snapshot.activeSelectedIDs.contains(candidate.id),
+                selectionEnabled: snapshot.isReportCurrent
               )
               if index < snapshot.visibleCandidates.count - 1 {
                 Divider()
@@ -566,12 +629,17 @@ struct DiskReclaimerSheet: View {
   }
 
   private func emptyCandidatesView(snapshot: SheetSnapshot) -> some View {
-    VStack(spacing: 8) {
+    let reportCandidatesEmpty = snapshot.report?.candidates.isEmpty ?? true
+    let protectedCount = snapshot.report?.exclusions.hitAndRunProtectedCount ?? 0
+    let downloadingCount = snapshot.report?.exclusions.downloadingOrVerifyingCount ?? 0
+    let filteredOutCount = snapshot.report?.exclusions.filteredOutCount ?? 0
+
+    return VStack(spacing: 8) {
       Image(systemName: "checkmark.circle")
         .font(.system(size: 26, weight: .light))
         .foregroundStyle(.secondary)
       Text(
-        snapshot.report.candidates.isEmpty
+        reportCandidatesEmpty
           ? L10n.string("No torrents match the current cleanup filters.")
           : L10n.format("No candidates match \"%@\".", snapshot.trimmedSearchQuery)
       )
@@ -580,9 +648,9 @@ struct DiskReclaimerSheet: View {
       Text(
         L10n.format(
           "%lld H&R protected · %lld downloading/verifying · %lld filtered out",
-          snapshot.report.exclusions.hitAndRunProtectedCount,
-          snapshot.report.exclusions.downloadingOrVerifyingCount,
-          snapshot.report.exclusions.filteredOutCount
+          protectedCount,
+          downloadingCount,
+          filteredOutCount
         )
       )
       .font(.caption.monospacedDigit())
@@ -598,10 +666,15 @@ struct DiskReclaimerSheet: View {
     .padding(24)
   }
 
-  private func candidateRow(_ candidate: ReclaimCandidate, isSelected: Bool) -> some View {
+  private func candidateRow(
+    _ candidate: ReclaimCandidate,
+    isSelected: Bool,
+    selectionEnabled: Bool
+  ) -> some View {
     let toggleBinding = Binding<Bool>(
       get: { isSelected },
       set: { checked in
+        guard selectionEnabled else { return }
         if checked {
           selectedCandidateIDs.insert(candidate.id)
         } else {
@@ -614,6 +687,7 @@ struct DiskReclaimerSheet: View {
       Toggle("", isOn: toggleBinding)
         .toggleStyle(.checkbox)
         .labelsHidden()
+        .disabled(!selectionEnabled)
         .accessibilityLabel(candidate.torrent.name)
 
       VStack(alignment: .leading, spacing: 3) {
@@ -847,7 +921,10 @@ struct DiskReclaimerSheet: View {
     .help(locked.hitAndRunEvaluation.tooltipText)
   }
 
-  private func footerBar(snapshot: SheetSnapshot) -> some View {
+  private func footerBar(
+    snapshot: SheetSnapshot,
+    currentReportKey: AppState.ReclaimReportRequestKey
+  ) -> some View {
     HStack(spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
         if snapshot.activeSelectedIDs.isEmpty {
@@ -872,9 +949,10 @@ struct DiskReclaimerSheet: View {
             }
           }
 
-          let selectedCandidates = snapshot.report.candidates.filter {
-            snapshot.activeSelectedIDs.contains($0.id)
-          }
+          let selectedCandidates =
+            snapshot.report?.candidates.filter {
+              snapshot.activeSelectedIDs.contains($0.id)
+            } ?? []
           if selectedCandidates.contains(where: \.hasProtectedCrossSeedSibling) {
             Text("Selection shares files with an H&R-protected sibling.")
               .font(.caption2)
@@ -898,14 +976,34 @@ struct DiskReclaimerSheet: View {
       .keyboardShortcut(.cancelAction)
 
       Button("Remove Selected...", role: .destructive) {
-        pendingRemovalRequest = appState.makeReclaimRemovalRequest(
-          for: snapshot.activeSelectedIDs,
-          in: snapshot.report
-        )
+        guard snapshot.isReportCurrent, let report = snapshot.report else { return }
+        let key = appState.currentReclaimReportRequestKey()
+        let ids = snapshot.activeSelectedIDs
+        if key == currentReportKey {
+          pendingRemovalRequest = appState.makeReclaimRemovalRequest(for: ids, in: report)
+        } else if appState.currentReclaimReportRequestKey(now: currentReportKey.referenceNow)
+          == currentReportKey
+        {
+          // The clock rolled over before the next poll. Refresh and recheck the exact selection.
+          Task {
+            await loadReport(for: key)
+            guard !Task.isCancelled, !isRemoving, pendingRemovalRequest == nil,
+              loadedReportKey == key, appState.currentReclaimReportRequestKey() == key,
+              makeSnapshot(currentReportKey: key).activeSelectedIDs == ids,
+              let loadedReport
+            else { return }
+            pendingRemovalRequest = appState.makeReclaimRemovalRequest(for: ids, in: loadedReport)
+          }
+        }
       }
       .buttonStyle(.borderedProminent)
       .tint(.red)
-      .disabled(snapshot.activeSelectedIDs.isEmpty || isRemoving)
+      .disabled(
+        snapshot.activeSelectedIDs.isEmpty
+          || isRemoving
+          || !snapshot.isReportCurrent
+          || snapshot.report == nil
+      )
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 12)
@@ -933,20 +1031,64 @@ struct DiskReclaimerSheet: View {
     }
   }
 
-  private func pruneSelectionsAndPendingRequest() {
-    var currentReport = appState.reclaimReport()
+  private func loadReport(for requestKey: AppState.ReclaimReportRequestKey) async {
+    if loadedReportKey?.profileID != requestKey.profileID
+      || loadedReportKey?.connectionEpoch != requestKey.connectionEpoch
+    {
+      loadedReport = nil
+      loadedReportKey = nil
+    }
+    if let fresh = appState.cachedReclaimReportIfFresh(for: requestKey),
+      appState.currentReclaimReportRequestKey() == requestKey
+    {
+      applyLoadedReport(fresh, for: requestKey)
+      reportLoadToken &+= 1
+      isLoadingReport = false
+      return
+    }
+    reportLoadToken &+= 1
+    let myToken = reportLoadToken
+    isLoadingReport = true
+    defer {
+      if reportLoadToken == myToken {
+        isLoadingReport = false
+      }
+    }
+    guard let report = await appState.loadReclaimReport() else { return }
+    guard !Task.isCancelled,
+      appState.currentReclaimReportRequestKey() == requestKey
+    else {
+      return
+    }
+    applyLoadedReport(report, for: requestKey)
+  }
+
+  private func applyLoadedReport(
+    _ report: ReclaimReport,
+    for requestKey: AppState.ReclaimReportRequestKey
+  ) {
+    loadedReport = report
+    loadedReportKey = requestKey
+
     if let hostFilter = appState.reclaimCriteria.trackerHostFilter,
-      !currentReport.availableTrackerHosts.contains(where: {
+      !report.availableTrackerHosts.contains(where: {
         $0.caseInsensitiveCompare(hostFilter) == .orderedSame
       })
     {
       appState.reclaimCriteria.trackerHostFilter = nil
-      currentReport = appState.reclaimReport()
+      return
     }
 
-    let validIDs = Set(currentReport.candidates.map(\.id))
+    let validIDs = Set(report.candidates.map(\.id))
     selectedCandidateIDs.formIntersection(validIDs)
+    if let request = pendingRemovalRequest,
+      !request.torrentIDs.allSatisfy(validIDs.contains)
+    {
+      pendingRemovalRequest = nil
+    }
+  }
 
+  private func prunePendingRequestIfTargetsMissing() {
     if let request = pendingRemovalRequest, !appState.hasAllRemovalTargets(for: request) {
       pendingRemovalRequest = nil
     }

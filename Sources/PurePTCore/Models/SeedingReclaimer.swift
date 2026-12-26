@@ -455,8 +455,31 @@ public enum SeedingReclaimer {
     hitAndRunPolicy: HitAndRunPolicy,
     criteria: ReclaimCriteria = ReclaimCriteria(),
     now: Date = Date(),
-    hitAndRunEvaluationsByID: [TorrentID: HitAndRunEvaluation]? = nil
+    hitAndRunEvaluationsByID: [TorrentID: HitAndRunEvaluation]? = nil,
+    precomputedPayloadGroups: [TorrentID: TorrentID]? = nil
   ) -> ReclaimReport {
+    evaluate(
+      torrents: torrents,
+      hitAndRunPolicy: hitAndRunPolicy,
+      criteria: criteria,
+      now: now,
+      hitAndRunEvaluationsByID: hitAndRunEvaluationsByID,
+      precomputedPayloadGroups: precomputedPayloadGroups,
+      checkCancellation: {}
+    )
+  }
+
+  /// Cancellable variant of `evaluate(...)`.
+  public static func evaluate(
+    torrents: [Torrent],
+    hitAndRunPolicy: HitAndRunPolicy,
+    criteria: ReclaimCriteria = ReclaimCriteria(),
+    now: Date = Date(),
+    hitAndRunEvaluationsByID: [TorrentID: HitAndRunEvaluation]? = nil,
+    precomputedPayloadGroups: [TorrentID: TorrentID]? = nil,
+    checkCancellation: () throws -> Void
+  ) rethrows -> ReclaimReport {
+    try checkCancellation()
     struct DraftCandidate {
       let torrent: Torrent
       let displayTrackerHost: String?
@@ -469,7 +492,15 @@ public enum SeedingReclaimer {
       let payloadGroupID: TorrentID
     }
 
-    let groupsByTorrentID = PayloadCollisionDetector.payloadGroups(for: torrents)
+    let groupsByTorrentID: [TorrentID: TorrentID]
+    if let precomputedPayloadGroups {
+      groupsByTorrentID = precomputedPayloadGroups
+    } else {
+      groupsByTorrentID = try PayloadCollisionDetector.payloadGroups(
+        for: torrents,
+        checkCancellation: checkCancellation
+      )
+    }
     var groupFootprints: [TorrentID: [TorrentID: Int64]] = [:]
     var groupMemberCount: [TorrentID: Int] = [:]
     var candidateCountByGroup: [TorrentID: Int] = [:]
@@ -483,6 +514,7 @@ public enum SeedingReclaimer {
     var trackerHostsSet = Set<String>()
 
     for torrent in torrents {
+      try checkCancellation()
       let groupID = groupsByTorrentID[torrent.id] ?? torrent.id
       let reclaimableBytes = max(0, torrent.completedBytes)
       groupFootprints[groupID, default: [:]][torrent.id] = reclaimableBytes
@@ -668,6 +700,55 @@ public enum SeedingReclaimer {
       lockedHitAndRunBytes: lockedBytes,
       payloadGroupFootprints: groupFootprints
     )
+  }
+
+  /// Returns `true` when two snapshots of the same torrent share identical payload-grouping inputs.
+  public static func payloadGroupingFieldsMatch(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
+    guard lhs.id == rhs.id,
+      lhs.hashString == rhs.hashString,
+      lhs.downloadDir == rhs.downloadDir,
+      lhs.name == rhs.name,
+      lhs.files.count == rhs.files.count
+    else {
+      return false
+    }
+    for index in lhs.files.indices where lhs.files[index].name != rhs.files[index].name {
+      return false
+    }
+    return true
+  }
+
+  /// Returns `true` when two snapshots of the same torrent yield identical reclaim inputs.
+  public static func reclaimRelevantFieldsMatch(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
+    guard payloadGroupingFieldsMatch(lhs, rhs),
+      lhs.completedBytes == rhs.completedBytes,
+      lhs.isCompleted == rhs.isCompleted,
+      lhs.status == rhs.status,
+      lhs.hasAllFilesUnwanted == rhs.hasAllFilesUnwanted,
+      lhs.isActive == rhs.isActive,
+      lhs.activityDate.bitPattern == rhs.activityDate.bitPattern,
+      lhs.doneDate.bitPattern == rhs.doneDate.bitPattern,
+      lhs.addedDate.bitPattern == rhs.addedDate.bitPattern,
+      lhs.uploadRatio.bitPattern == rhs.uploadRatio.bitPattern,
+      lhs.secondsSeeding == rhs.secondsSeeding,
+      lhs.isPrivate == rhs.isPrivate,
+      lhs.isPrivateUnknown == rhs.isPrivateUnknown,
+      lhs.trackerStats.count == rhs.trackerStats.count
+    else {
+      return false
+    }
+    for index in lhs.trackerStats.indices {
+      let left = lhs.trackerStats[index]
+      let right = rhs.trackerStats[index]
+      if left.tier != right.tier
+        || left.seederCount != right.seederCount
+        || left.announce != right.announce
+        || left.host != right.host
+      {
+        return false
+      }
+    }
+    return true
   }
 
   /// Computes deduplicated bytes actually freed when removing `selectedIDs` from payload groups.
