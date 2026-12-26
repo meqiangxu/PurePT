@@ -185,6 +185,174 @@ class NativeHostTests(unittest.TestCase):
     with self.assertRaises(ValueError):
       host.validate_purept_url("purept://add?url=https%3A%2F%2Fa.test%2F1.torrent%00")
 
+  def test_validate_purept_url_does_not_leak_userinfo(self) -> None:
+    with self.assertRaises(ValueError) as ctx:
+      host.validate_purept_url("purept://user:topsecret@evil.example/foo")
+    self.assertNotIn("topsecret", str(ctx.exception))
+    self.assertNotIn("user:", str(ctx.exception))
+    self.assertNotIn("evil.example", str(ctx.exception))
+
+  def test_redactor_parity_vectors(self) -> None:
+    import time
+    import urllib.parse
+
+    # 1. Malformed URLs do not raise or leak
+    malformed = [
+      ("https://tracker.org:99999/announce?passkey=secret123", ["secret123"]),
+      ("http://[::1/announce?torrent_pass=ipv6secret", ["ipv6secret"]),
+      (
+        "https://user:pw@tracker.org:badport/0123456789abcdef/announce?torrent_pass=tp1",
+        [":pw@", "0123456789abcdef", "tp1"],
+      ),
+      (
+        "purept://:99999/add?url=https%3A%2F%2Ftracker.org%2Fannounce%3Fpasskey%3Dsec1",
+        ["sec1"],
+      ),
+    ]
+    for sample, secrets in malformed:
+      as_url = host.redact_url(sample)
+      as_text = host.redact_text(f"Error: {sample}")
+      for secret in secrets:
+        self.assertNotIn(secret, as_url)
+        self.assertNotIn(secret, as_text)
+      self.assertEqual(host.redact_text(as_text), as_text)
+
+    # 2. Deeply nested purept:// and magnet: URLs stay bounded and fail closed at depth 8/9
+    def wrap_purept(leaf: str, layers: int) -> str:
+      cur = leaf
+      for _ in range(layers):
+        cur = f"purept://add?url={urllib.parse.quote(cur, safe='')}"
+      return cur
+
+    def wrap_magnet(leaf: str, layers: int) -> str:
+      cur = leaf
+      for _ in range(layers):
+        cur = f"magnet:?tr={urllib.parse.quote(cur, safe='')}"
+      return cur
+
+    nested_vectors = [
+      (wrap_purept("https://tracker.example.org/announce?passkey=leafsecret", 20), "leafsecret"),
+      (
+        wrap_purept("tracker.org/0123456789abcdef0123456789abcdef", 9),
+        "0123456789abcdef0123456789abcdef",
+      ),
+      (wrap_purept("user:topsecret@tracker.org/announce", 9), "topsecret"),
+      (
+        wrap_purept("https%3A%2F%2Ftracker.org%2Fannounce%3Fpasskey%3Dleafsecret", 8),
+        "leafsecret",
+      ),
+      (
+        wrap_magnet("tracker.org/0123456789abcdef0123456789abcdef", 9),
+        "0123456789abcdef0123456789abcdef",
+      ),
+      (wrap_magnet("https://tracker.example.org/announce?passkey=leafsecret", 9), "leafsecret"),
+    ]
+    for sample, secret in nested_vectors:
+      out = host.redact_url(sample)
+      self.assertNotIn(secret, out, f"Leaked {secret} in {out}")
+      self.assertIn("REDACTED", out)
+
+    nested_urn = host.redact_url(wrap_magnet("urn:sha1:ABC123DEF456", 9))
+    for _ in range(10):
+      nested_urn = urllib.parse.unquote(nested_urn)
+    self.assertIn("urn:sha1:ABC123DEF456", nested_urn)
+    self.assertNotIn(
+      "urnsec",
+      host.redact_url(wrap_magnet("urn:evil:https%3A%2F%2Ftracker.org%3Fpasskey%3Durnsec", 9)),
+    )
+
+    # 3. Free-text keys, cookies, colon/space secrets, userinfo, and percent-encoded params
+    vectors = [
+      (
+        "rsskey=abc1234567890 dlkey=dk_1 passhash=ph_1 downhash=dh_1 sid=s_1 session_id=sid_1",
+        ["abc1234567890", "dk_1", "ph_1", "dh_1", "s_1", "sid_1"],
+      ),
+      (
+        "user_passkey=up_1 client-api_key=cak_1 pid=p_1 pk=pk_1 sig=sg_1 sign=sn_1",
+        ["up_1", "cak_1", "p_1", "pk_1", "sg_1", "sn_1"],
+      ),
+      ("Cookie:SID=mysecret12345", ["mysecret12345"]),
+      ("Set-Cookie:QBT_SID_8080=mysecret12345", ["mysecret12345"]),
+      ("Cookie: SID=mysecret12345; theme=dark", ["mysecret12345"]),
+      ("Set-Cookie: QBT_SID_8080=mysecret12345; HttpOnly", ["mysecret12345"]),
+      ('cookie="SID=mysecret12345; theme=dark"', ["mysecret12345"]),
+      ("cookie=SID=mysecret12345; path=/", ["mysecret12345"]),
+      ('{"Cookie":"SID=mysecret12345; path=/"}', ["mysecret12345"]),
+      ("X-Transmission-Session-Id: tx_hdr_secret", ["tx_hdr_secret"]),
+      ("Invalid passkey: 0123456789abcdef0123456789abcdef", ["0123456789abcdef0123456789abcdef"]),
+      ("Invalid passkey 0123456789abcdef0123456789abcdef", ["0123456789abcdef0123456789abcdef"]),
+      ("purept://user:topsecret@evil.example/foo", ["topsecret"]),
+      ("query%3Frsskey%3Denc_rss_secret%26id%3D7", ["enc_rss_secret"]),
+    ]
+    for raw, secrets in vectors:
+      out = host.redact_text(raw)
+      for secret in secrets:
+        self.assertNotIn(secret, out, f"Leaked {secret} in {out}")
+      self.assertIn("REDACTED", out)
+      self.assertEqual(host.redact_text(out), out)
+
+    for benign in ["Invalid passkey provided", "Passkey: invalid", "Passkey not found"]:
+      self.assertEqual(host.redact_text(benign), benign)
+
+    # 4. Gazelle/MAM path passkeys, explicit labels, trailing whitespace, benign slugs
+    self.assertEqual(
+      host.redact_url("https://gazelle.example.org/myPassKey12345/announce"),
+      "https://gazelle.example.org/REDACTED/announce",
+    )
+    self.assertEqual(
+      host.redact_url("https://gazelle.example.org/abc12345/announce"),
+      "https://gazelle.example.org/REDACTED/announce",
+    )
+    self.assertEqual(
+      host.redact_url("https://tracker.example.org/passkey/short99/announce"),
+      "https://tracker.example.org/passkey/REDACTED/announce",
+    )
+    self.assertEqual(
+      host.redact_url("https://tracker.example.org/pid/12345/announce"),
+      "https://tracker.example.org/pid/REDACTED/announce",
+    )
+    self.assertEqual(
+      host.redact_url("tracker.org/0123456789abcdef0123456789abcdef "),
+      "tracker.org/REDACTED",
+    )
+    benign_slug = "https://tracker.example.org/bittorrent-tracker-announce-v2/"
+    self.assertEqual(host.redact_url(benign_slug), benign_slug)
+
+    # 5. Magnet tr.N, xs, ws, as, mt parameters
+    encoded_xs = urllib.parse.quote(
+      "https://tracker.example.org/torrent.php?id=42&passkey=xs_secret_1", safe=""
+    )
+    encoded_mt = urllib.parse.quote(
+      "https://tracker.example.org/manifest?downhash=dh_secret_1&rsskey=rss_secret_1", safe=""
+    )
+    magnet = (
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      f"&xs={encoded_xs}&mt={encoded_mt}"
+      "&ws.0=https://cdn.example.org/passkey/ws_path_sec/file.torrent"
+      "&as=https://cdn.example.org/dl?authkey=as_auth_sec"
+      "&tr.0=https://gazelle.example.org/abc12345/announce"
+      "&xs.2=urn:sha1:ABC123DEF456"
+    )
+    redacted_magnet = host.redact_url(magnet)
+    for secret in ["xs_secret_1", "dh_secret_1", "rss_secret_1", "ws_path_sec", "as_auth_sec", "abc12345"]:
+      self.assertNotIn(secret, redacted_magnet)
+    self.assertIn("xt=urn:btih:0123456789abcdef0123456789abcdef01234567", redacted_magnet)
+    self.assertIn("xs.2=urn:sha1:ABC123DEF456", redacted_magnet)
+
+    # 6. Malformed percent-encoding and ReDoS safety
+    bad_pct = "purept://add?url=https%3A%2F%2Ftracker.org%2Fannounce%FF%3Fpasskey%3DSECRET2%2"
+    self.assertNotIn("SECRET2", host.redact_url(bad_pct))
+    backslashes = "\\" * 40
+    start = time.monotonic()
+    for sample in [
+      f'{{"passkey":"{backslashes}',
+      f'passkey: "{backslashes}',
+      f'passkey "{backslashes}',
+      f'passkey="{backslashes}',
+    ]:
+      self.assertIsInstance(host.redact_text(sample), str)
+    self.assertLess(time.monotonic() - start, 0.25)
+
 
 if __name__ == "__main__":
   unittest.main()
