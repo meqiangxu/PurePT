@@ -178,7 +178,7 @@ struct RSSManagerSheet: View {
       } label: {
         Label("Poll All Enabled", systemImage: "arrow.triangle.2.circlepath")
       }
-      .disabled(appState.isPollingAllRSSFeeds || appState.rssFeeds.allSatisfy { !$0.isEnabled })
+      .disabled(!appState.canPollAllEnabledRSSFeeds)
 
       Button {
         isNewFeedSheetPresented = true
@@ -378,7 +378,7 @@ struct RSSManagerSheet: View {
         } label: {
           Label("Poll & Auto-Add", systemImage: "bolt.horizontal")
         }
-        .disabled(isBusy)
+        .disabled(!appState.canPollRSSFeed(id: feed.id))
 
         Button("Mark All Seen") {
           appState.markAllRSSItemsSeen(forFeedID: feed.id)
