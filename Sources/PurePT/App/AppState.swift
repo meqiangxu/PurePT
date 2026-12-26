@@ -779,9 +779,19 @@ final class AppState {
       }
     }
   }
+  private struct FrozenTorrentRowKey: Hashable {
+    let id: TorrentID
+    let transmissionID: Int?
+
+    init(_ torrent: Torrent) {
+      self.id = torrent.id
+      self.transmissionID = torrent.transmissionID
+    }
+  }
+
   private(set) var isTorrentListHovered: Bool = false
   private(set) var isTorrentContextMenuOpen: Bool = false
-  @ObservationIgnored private var frozenTorrentOrderIDs: [TorrentID]?
+  @ObservationIgnored private var frozenTorrentOrderKeys: [FrozenTorrentRowKey]?
   @ObservationIgnored private var lastInspectedTorrentID: TorrentID?
   @ObservationIgnored private var lastInspectedTorrentIdentityKey: String?
   var contextMenuHighlightedTorrentID: TorrentID?
@@ -1883,15 +1893,15 @@ final class AppState {
 
   private func updateFrozenSortOrder(forceRecompute: Bool) {
     if isLiveSortOrderFrozen {
-      if forceRecompute || frozenTorrentOrderIDs == nil {
+      if forceRecompute || frozenTorrentOrderKeys == nil {
         if !forceRecompute, let cached = cachedFilteredTorrents {
-          frozenTorrentOrderIDs = cached.map(\.id)
+          frozenTorrentOrderKeys = cached.map(FrozenTorrentRowKey.init)
         } else {
-          frozenTorrentOrderIDs = computeSortedFilteredTorrents().map(\.id)
+          frozenTorrentOrderKeys = computeSortedFilteredTorrents().map(FrozenTorrentRowKey.init)
         }
       }
-    } else if frozenTorrentOrderIDs != nil {
-      frozenTorrentOrderIDs = nil
+    } else if frozenTorrentOrderKeys != nil {
+      frozenTorrentOrderKeys = nil
       invalidateFilteredTorrentsCache()
     }
   }
@@ -1978,34 +1988,70 @@ final class AppState {
     if let cached = cachedFilteredTorrents {
       return cached
     }
-    if isFrozen, let frozenIDs = frozenTorrentOrderIDs {
-      return computeFrozenFilteredTorrents(using: frozenIDs)
+    if isFrozen, let frozenKeys = frozenTorrentOrderKeys {
+      return computeFrozenFilteredTorrents(using: frozenKeys)
     }
     return computeSortedFilteredTorrents()
   }
 
-  private func computeFrozenFilteredTorrents(using frozenIDs: [TorrentID]) -> [Torrent] {
+  private func computeFrozenFilteredTorrents(
+    using frozenKeys: [FrozenTorrentRowKey]
+  ) -> [Torrent] {
     let filtered = computeFilteredTorrents()
-    let byID = Dictionary(uniqueKeysWithValues: filtered.map { ($0.id, $0) })
-    var ordered: [Torrent] = []
-    ordered.reserveCapacity(filtered.count)
-    var seenIDs = Set<TorrentID>()
-    seenIDs.reserveCapacity(frozenIDs.count)
-
-    for id in frozenIDs {
-      if let torrent = byID[id] {
-        ordered.append(torrent)
-        seenIDs.insert(id)
+    var firstIndexByKey: [FrozenTorrentRowKey: Int] = [:]
+    firstIndexByKey.reserveCapacity(filtered.count)
+    var overflowIndicesByKey: [FrozenTorrentRowKey: [Int]] = [:]
+    for (index, torrent) in filtered.enumerated() {
+      let key = FrozenTorrentRowKey(torrent)
+      if firstIndexByKey[key] == nil {
+        firstIndexByKey[key] = index
+      } else {
+        overflowIndicesByKey[key, default: []].append(index)
       }
     }
 
-    let newlyMatching = filtered.filter { !seenIDs.contains($0.id) }
+    var overflowOffsets: [FrozenTorrentRowKey: Int] = [:]
+    var ordered: [Torrent] = []
+    ordered.reserveCapacity(filtered.count)
+    var consumed = [Bool](repeating: false, count: filtered.count)
+
+    for key in frozenKeys {
+      if let firstIndex = firstIndexByKey.removeValue(forKey: key) {
+        consumed[firstIndex] = true
+        ordered.append(filtered[firstIndex])
+      } else if let overflow = overflowIndicesByKey[key] {
+        let offset = overflowOffsets[key, default: 0]
+        if offset < overflow.count {
+          let index = overflow[offset]
+          overflowOffsets[key] = offset + 1
+          consumed[index] = true
+          ordered.append(filtered[index])
+        }
+      }
+    }
+
+    var newlyMatching: [Torrent] = []
+    for (index, torrent) in filtered.enumerated() where !consumed[index] {
+      newlyMatching.append(torrent)
+    }
     if !newlyMatching.isEmpty {
       let comparator = TorrentSortComparator(
         column: sortOption,
         order: sortAscending ? .forward : .reverse
       )
-      ordered.append(contentsOf: newlyMatching.sorted(using: comparator))
+      newlyMatching.sort { lhs, rhs in
+        let result = comparator.compare(lhs, rhs)
+        if result != .orderedSame {
+          return result == .orderedAscending
+        }
+        if lhs.transmissionID == rhs.transmissionID {
+          return false
+        }
+        guard let lhsTxID = lhs.transmissionID else { return true }
+        guard let rhsTxID = rhs.transmissionID else { return false }
+        return lhsTxID < rhsTxID
+      }
+      ordered.append(contentsOf: newlyMatching)
     }
     cachedFilteredTorrents = ordered
     cachedFilteredTorrentIDSet = Set(ordered.map(\.id))
@@ -4849,7 +4895,7 @@ final class AppState {
       sessionConfig = nil
       cancelInFlightInspectorDetailsRefresh()
       clearInspectorDetailCaches()
-      frozenTorrentOrderIDs = nil
+      frozenTorrentOrderKeys = nil
       isTorrentContextMenuOpen = false
       contextMenuHighlightedTorrentID = nil
       lastInspectedTorrentID = nil
