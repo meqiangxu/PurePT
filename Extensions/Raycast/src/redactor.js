@@ -146,6 +146,8 @@ const SCHEMELESS_HOST_URL_RE = new RegExp(
   "g",
 );
 const SCHEMELESS_PATH_RE = /(?<![A-Za-z0-9._~:/-])\/(?:[^\s'"<>?#)]+)/g;
+const ENCODED_KEY_VALUE_RE =
+  /(%3F|%26)([a-z0-9_-]+)%3D((?:(?!%26|%23)[^\s&;"'#])+)/gi;
 const AUTH_HEADER_RE =
   /(\bauthorization\s*:\s*(?:(?:bearer|basic|token)\s+)?)([^\s,;"']+)/gi;
 const BEARER_TOKEN_RE = /(\b(?:bearer|basic)\s+)([A-Za-z0-9._~+/=-]{8,})/gi;
@@ -156,7 +158,7 @@ const COLON_KEY_VALUE_RE =
 const SPACE_KEY_VALUE_RE =
   /(?:^|(?<=[\s([{"',;]))([a-zA-Z0-9_-]+)([ \t]+)(?:(['"])((?:\\.|(?!\3)[^\\])+)\3|([^\s"',);\]{}#:=]+))/g;
 const KEY_VALUE_RE =
-  /((?:^|[?&\s,(;[{"'])([a-z0-9_-]+)\s*=\s*)(?:(['"])((?:\\.|(?!\3)[^\\])*)\3|([^&\s"',);\]{}#]+))/gi;
+  /((?:^|[?&\s,(;[{:'"])(?:(?:set-)?cookie\s*=\s*)?([a-z0-9_-]+)\s*=\s*)(?:(['"])((?:\\.|(?!\3)[^\\])*)\3|([^&\s"',);\]{}#]+))/gi;
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -469,6 +471,48 @@ function redactBaseAuthorityAndPath(base, isKnownTrackerURL) {
 }
 
 /**
+ * Returns true if a decoded nested magnet parameter is a benign non-URL URN.
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isSafeUrn(value) {
+  const lower = decodeURIComponentSafe(String(value ?? "")).toLowerCase();
+  return (
+    lower.startsWith("urn:") &&
+    !lower.includes("://") &&
+    !lower.includes("magnet:?") &&
+    !lower.includes("@") &&
+    !lower.includes("?") &&
+    !lower.includes("=")
+  );
+}
+
+/**
+ * Redacts a nested target URL value with bounded recursion that fails closed.
+ * @param {string} rawKey
+ * @param {string} rawValue
+ * @param {number} depth
+ * @param {boolean} allowUrn
+ * @returns {string}
+ */
+function redactNestedUrlValue(rawKey, rawValue, depth, allowUrn) {
+  const decodedTarget = decodeURIComponentSafe(rawValue);
+  if (depth >= MAX_NESTED_URL_DEPTH) {
+    if (allowUrn && isSafeUrn(decodedTarget)) {
+      return `${rawKey}=${rawValue}`;
+    }
+    return `${rawKey}=${REDACTED}`;
+  }
+  const redactedTarget = redactURL(decodedTarget, true, depth + 1);
+  const wasPercentEncoded =
+    rawValue.includes("%") && decodedTarget !== rawValue;
+  if (wasPercentEncoded) {
+    return `${rawKey}=${encodeURIComponent(redactedTarget)}`;
+  }
+  return `${rawKey}=${redactedTarget}`;
+}
+
+/**
  * Redacts sensitive query parameters and nested purept:// target URLs.
  * @param {string} query
  * @param {boolean} [isPurePTScheme]
@@ -492,18 +536,10 @@ function redactQueryString(query, isPurePTScheme = false, depth = 0) {
       const lowerKey = decodedKey.toLowerCase();
       if (
         isPurePTScheme &&
-        depth < MAX_NESTED_URL_DEPTH &&
         (lowerKey === "url" || lowerKey === "uri" || lowerKey === "magnet") &&
         rawValue
       ) {
-        const decodedTarget = decodeURIComponentSafe(rawValue);
-        const redactedTarget = redactURL(decodedTarget, true, depth + 1);
-        const wasPercentEncoded =
-          rawValue.includes("%") && decodedTarget !== rawValue;
-        if (wasPercentEncoded) {
-          return `${rawKey}=${encodeURIComponent(redactedTarget)}`;
-        }
-        return `${rawKey}=${redactedTarget}`;
+        return redactNestedUrlValue(rawKey, rawValue, depth, false);
       }
       return pair;
     })
@@ -632,14 +668,8 @@ function redactMagnetURI(rawUri, depth = 0) {
       return `${name}=${REDACTED}`;
     }
     const lowerName = decodedName.toLowerCase();
-    if (MAGNET_URL_PARAM_RE.test(lowerName) && depth < MAX_NESTED_URL_DEPTH) {
-      const decodedTarget = decodeURIComponentSafe(value);
-      const redactedTarget = redactURL(decodedTarget, true, depth + 1);
-      const wasPercentEncoded = value.includes("%") && decodedTarget !== value;
-      if (wasPercentEncoded) {
-        return `${name}=${encodeURIComponent(redactedTarget)}`;
-      }
-      return `${name}=${redactedTarget}`;
+    if (MAGNET_URL_PARAM_RE.test(lowerName)) {
+      return redactNestedUrlValue(name, value, depth, true);
     }
     return rawSegment;
   });
@@ -660,17 +690,37 @@ function redactMagnetURI(rawUri, depth = 0) {
  */
 function redactURL(rawUrl, isKnownTrackerURL, depth = 0) {
   const input = String(rawUrl ?? "");
-  if (!input.trim()) {
+  const trimmed = input.trim();
+  if (!trimmed) {
     return input;
   }
+  // Trailing whitespace can hide a final path passkey from the token checks.
+  const url = isKnownTrackerURL ? trimmed : input;
 
-  if (input.toLowerCase().startsWith("magnet:?")) {
-    return redactMagnetURI(input, depth);
+  if (url.toLowerCase().startsWith("magnet:?")) {
+    return redactMagnetURI(url, depth);
   }
 
-  if (input.includes("://")) {
+  if (
+    !url.includes("://") &&
+    !url.includes("/") &&
+    !url.includes("?") &&
+    /%(?:2f|3a|3d|3f|26|40)/i.test(url)
+  ) {
+    const decoded = decodeURIComponentSafe(url);
+    if (decoded !== url) {
+      if (depth >= MAX_NESTED_URL_DEPTH) {
+        return REDACTED;
+      }
+      return encodeURIComponent(
+        redactURL(decoded, isKnownTrackerURL, depth + 1),
+      );
+    }
+  }
+
+  if (url.includes("://")) {
     try {
-      const parsed = new URL(input);
+      const parsed = new URL(url);
       if (parsed.host || parsed.hostname) {
         if (parsed.password) {
           parsed.username = REDACTED;
@@ -706,11 +756,11 @@ function redactURL(rawUrl, isKnownTrackerURL, depth = 0) {
         return parsed.toString();
       }
     } catch {
-      return redactMalformedOrSchemelessURL(input, isKnownTrackerURL, depth);
+      return redactMalformedOrSchemelessURL(url, isKnownTrackerURL, depth);
     }
   }
 
-  return redactMalformedOrSchemelessURL(input, isKnownTrackerURL, depth);
+  return redactMalformedOrSchemelessURL(url, isKnownTrackerURL, depth);
 }
 
 /**
@@ -1044,6 +1094,20 @@ export function redactSensitiveText(rawText) {
     const [core, trailing] = splitTrailingPunctuation(candidate);
     return redactPath(core, false) + trailing;
   });
+  text = text.replace(
+    ENCODED_KEY_VALUE_RE,
+    (
+      /** @type {string} */ full,
+      /** @type {string} */ sep,
+      /** @type {string} */ key,
+      /** @type {string} */ value,
+    ) => {
+      if (!isSensitiveParamName(key) || value.toLowerCase() === "redacted") {
+        return full;
+      }
+      return `${sep}${key}%3D${REDACTED}`;
+    },
+  );
   text = text.replace(AUTH_HEADER_RE, `$1${REDACTED}`);
   text = text.replace(BEARER_TOKEN_RE, `$1${REDACTED}`);
   text = redactJSONKeyValuePairs(text);
