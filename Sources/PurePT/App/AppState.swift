@@ -7686,18 +7686,18 @@ final class AppState {
   }
 
   func removalReclaimEstimateKey(
-    for request: PendingRemovalRequest,
-    filesByTorrentID: [TorrentID: [TorrentFile]]
-  ) -> RemovalReclaimEstimateKey {
-    let profile = selectedProfile
-    return RemovalReclaimEstimateKey(
-      request: request,
-      profileID: profile.id,
-      epoch: connectionEpoch,
-      targets: liveTorrents(for: request),
-      allTorrents: torrents,
-      filesByTorrentID: filesByTorrentID
-    )
+    for groups: RemovalReclaimGroups,
+    liveKey: RemovalReclaimGroupingKey
+  ) -> RemovalReclaimEstimateKey? {
+    guard groups.key == liveKey else { return nil }
+    var bytes: [Int64] = []
+    bytes.reserveCapacity(groups.members.count)
+    for member in groups.members {
+      guard torrents.indices.contains(member.index), torrents[member.index].id == member.id
+      else { return nil }
+      bytes.append(max(0, torrents[member.index].completedBytes))
+    }
+    return RemovalReclaimEstimateKey(groups: groups, completedBytes: bytes)
   }
 
   func mergedCollisionFiles(

@@ -10,6 +10,7 @@ struct RemoveTorrentConfirmationSheet: View {
   let onConfirm: (Bool, RemovalSafetyKey) -> Void
 
   @State private var probe: RemovalSafetyProbe?
+  @State private var reclaimGroups: RemovalReclaimGroups?
   @State private var reclaimEstimate: RemovalReclaimEstimate?
   @State private var hasStarted = false
   @State private var deleteLocalData = false
@@ -20,22 +21,13 @@ struct RemoveTorrentConfirmationSheet: View {
     // Do not display stale clearance while SwiftUI schedules the replacement task.
     let current = probe?.key == key ? probe : nil
     let canDelete = current?.permitsDeletion(for: key) == true
-    let needsReclaimEstimate =
-      current != nil
-      && request.defaultDeleteLocalData
-      && deleteLocalData
-      && canDelete
-      && current?.key.requiresWarning == false
-      && current?.collisionReport.hasCollisions == false
-    let estimateKey =
-      needsReclaimEstimate
-      ? current.map {
-        appState.removalReclaimEstimateKey(
-          for: request,
-          filesByTorrentID: $0.result.filesByTorrentID
-        )
-      }
-      : nil
+    let isProbingSafety = current == nil || confirmation != nil
+    let groupingKey = current?.reclaimGroupingKey(
+      deleteLocalData: deleteLocalData, isProbingSafety: isProbingSafety
+    )
+    let estimateKey = groupingKey.flatMap { liveKey in
+      reclaimGroups.flatMap { appState.removalReclaimEstimateKey(for: $0, liveKey: liveKey) }
+    }
     let currentEstimateBytes = estimateKey.flatMap { reclaimEstimate?.bytes(for: $0) }
     RemovalConfirmationContent(
       request: request,
@@ -61,7 +53,7 @@ struct RemoveTorrentConfirmationSheet: View {
         appState.torrent(withID:transmissionID:)
       ) ?? .empty,
       reclaimEstimateBytes: currentEstimateBytes,
-      isProbingSafety: current == nil || confirmation != nil
+      isProbingSafety: isProbingSafety
     )
     .task(id: key) {
       let allowDefault = !hasStarted && !initialRequiresRemovalWarning
@@ -69,6 +61,7 @@ struct RemoveTorrentConfirmationSheet: View {
       confirmation = nil
       deleteLocalData = false
       probe = nil
+      reclaimGroups = nil
       reclaimEstimate = nil
       guard let completed = await appState.checkRemovalSafety(for: key) else { return }
       probe = completed
@@ -77,16 +70,23 @@ struct RemoveTorrentConfirmationSheet: View {
           for: key, hasCollisions: completed.collisionReport.hasCollisions)
       }
     }
+    .task(id: groupingKey) {
+      guard let groupingKey, let current, reclaimGroups?.key != groupingKey else { return }
+      guard
+        let groups = await appState.removalReclaimGroupsOffMainActor(
+          for: groupingKey, filesByTorrentID: current.result.filesByTorrentID
+        ),
+        !Task.isCancelled
+      else { return }
+      reclaimGroups = groups
+    }
     .task(id: estimateKey) {
       // Preserve a matching cached estimate if the user toggles deleteLocalData off and back on.
-      guard let estimateKey, let current else { return }
+      guard let estimateKey else { return }
       if reclaimEstimate?.key == estimateKey { return }
       reclaimEstimate = nil
       guard
-        let computed = await appState.estimateReclaimableBytesOffMainActor(
-          for: estimateKey,
-          filesByTorrentID: current.result.filesByTorrentID
-        ),
+        let computed = await appState.estimateReclaimableBytesOffMainActor(for: estimateKey),
         !Task.isCancelled
       else { return }
       reclaimEstimate = computed

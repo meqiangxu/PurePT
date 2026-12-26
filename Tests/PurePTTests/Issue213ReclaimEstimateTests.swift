@@ -131,6 +131,21 @@ private func makeIssue213Torrent(
   )
 }
 
+extension AppState {
+  fileprivate func issue213Key(
+    for request: PendingRemovalRequest,
+    filesByTorrentID: [TorrentID: [TorrentFile]] = [:]
+  ) async throws -> RemovalReclaimEstimateKey {
+    let key = RemovalReclaimGroupingKey(
+      safety: removalSafetyKey(for: request), filesByTorrentID: filesByTorrentID
+    )
+    let groups = try #require(
+      await removalReclaimGroupsOffMainActor(for: key, filesByTorrentID: filesByTorrentID)
+    )
+    return try #require(removalReclaimEstimateKey(for: groups, liveKey: key))
+  }
+}
+
 @Suite("Issue #213 Removal Reclaim Estimate Tests")
 struct Issue213ReclaimEstimateTests {
   @Test("Estimate runs off main actor and repeated reads reuse cache without regrouping")
@@ -145,21 +160,15 @@ struct Issue213ReclaimEstimateTests {
     state.torrents = [target, sibling]
 
     let request = PendingRemovalRequest(torrentIDs: [target.id], defaultDeleteLocalData: true)
-    let key = state.removalReclaimEstimateKey(for: request, filesByTorrentID: [:])
+    let key = try await state.issue213Key(for: request)
     let counter = Issue213CallCounter()
 
     let estimate = try #require(
       await state.estimateReclaimableBytesOffMainActor(
         for: key,
-        filesByTorrentID: [:],
-        estimator: { targets, allTorrents, files in
+        estimator: { snapshot in
           counter.record()
-          return try SeedingReclaimer.estimatedReclaimableBytes(
-            for: targets,
-            allTorrents: allTorrents,
-            filesByTorrentID: files,
-            checkCancellation: Task.checkCancellation
-          )
+          return try snapshot.estimate()
         }
       )
     )
@@ -196,15 +205,114 @@ struct Issue213ReclaimEstimateTests {
       rateUpload: 5_678
     )
     #expect(state.removalSafetyKey(for: request) == safetyKeyBefore)
-    let keyAfterSpeed = state.removalReclaimEstimateKey(for: request, filesByTorrentID: [:])
+    let keyAfterSpeed = try #require(
+      state.removalReclaimEstimateKey(for: key.groups, liveKey: key.groups.key)
+    )
     #expect(keyAfterSpeed == key)
     #expect(estimate.bytes(for: keyAfterSpeed) == 8_192)
     #expect(counter.value == 1)
   }
 
+  @Test("A disjoint download cannot interrupt grouping or invalidate the selected estimate")
+  @MainActor
+  func unrelatedProgressDuringGrouping() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue213-progress")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let state = AppState(userDefaults: defaults, autoStartPolling: false)
+    state.connectionState = .connected
+    let target = makeIssue213Torrent(id: "a", transmissionID: 1, name: "A")
+    func download(_ left: Int64) -> Torrent {
+      makeIssue213Torrent(
+        id: "b", transmissionID: 2, name: "B", downloadDir: "/other", leftUntilDone: left
+      )
+    }
+    state.torrents = [target, download(1_000)]
+    let request = PendingRemovalRequest(torrentIDs: [target.id], defaultDeleteLocalData: true)
+    let probe = RemovalSafetyProbe(
+      key: state.removalSafetyKey(for: request),
+      result: CollisionFileFetchResult(
+        filesByTorrentID: [:], status: .skippedNoCandidates, requestedCandidateCount: 0,
+        truncatedSiblings: false
+      ),
+      hardlinks: .empty,
+      collisionReport: .empty
+    )
+    let key = try #require(
+      probe.reclaimGroupingKey(deleteLocalData: true, isProbingSafety: false)
+    )
+    let counter = Issue213CallCounter()
+    let barrier = Issue213Barrier()
+    defer { barrier.release() }
+    let task = Task { @MainActor in
+      await state.removalReclaimGroupsOffMainActor(for: key, filesByTorrentID: [:]) {
+        snapshot, torrents, files in
+        counter.record()
+        guard barrier.signalEnteredAndWait() else { throw CancellationError() }
+        return try RemovalReclaimGroups(
+          key: snapshot, torrents: torrents, filesByTorrentID: files
+        )
+      }
+    }
+    #expect(await barrier.waitUntilEntered())
+    state.torrents[1] = download(500)
+    barrier.release()
+    let groups = try #require(await task.value)
+    let initial = try #require(state.removalReclaimEstimateKey(for: groups, liveKey: key))
+    let estimate = try #require(await state.estimateReclaimableBytesOffMainActor(for: initial))
+    state.torrents[1] = download(200)
+    #expect(state.removalSafetyKey(for: request) == key.safety)
+    let updated = try #require(state.removalReclaimEstimateKey(for: groups, liveKey: key))
+    #expect(estimate.bytes(for: updated) == 8_192)
+    #expect(counter.allOffMain)
+    #expect(counter.value == 1)
+
+    // Both tasks must lose their IDs during the final recheck or while deletion is off.
+    #expect(probe.reclaimGroupingKey(deleteLocalData: true, isProbingSafety: true) == nil)
+    #expect(probe.reclaimGroupingKey(deleteLocalData: false, isProbingSafety: false) == nil)
+    #expect(probe.reclaimGroupingKey(deleteLocalData: true, isProbingSafety: false) == key)
+  }
+
+  @Test("Progress in a transitively shared payload updates bytes without regrouping")
+  @MainActor
+  func sharedProgress() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue213-transitive")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let state = AppState(userDefaults: defaults, autoStartPolling: false)
+    let target = makeIssue213Torrent(id: "a", transmissionID: 1, name: "A")
+    let bridge = makeIssue213Torrent(
+      id: "b", transmissionID: 2, name: "A", hashString: "shared", leftUntilDone: 7_000
+    )
+    func sibling(_ left: Int64) -> Torrent {
+      makeIssue213Torrent(
+        id: "c", transmissionID: 3, name: "C", hashString: "shared", leftUntilDone: left
+      )
+    }
+    state.torrents = [target, bridge, sibling(4_000)]
+    let request = PendingRemovalRequest(torrentIDs: [target.id], defaultDeleteLocalData: true)
+    let initial = try await state.issue213Key(for: request)
+    let estimate = try #require(await state.estimateReclaimableBytesOffMainActor(for: initial))
+    #expect(estimate.bytes == 4_000)
+    state.torrents[2] = sibling(200)
+    #expect(state.removalSafetyKey(for: request) == initial.groups.key.safety)
+    let updated = try #require(
+      state.removalReclaimEstimateKey(for: initial.groups, liveKey: initial.groups.key)
+    )
+    #expect(estimate.bytes(for: updated) == nil)
+    let fresh = try #require(await state.estimateReclaimableBytesOffMainActor(for: updated))
+    #expect(fresh.bytes == 200)
+    #expect(
+      fresh.bytes
+        == SeedingReclaimer.estimatedReclaimableBytes(
+          for: [target], allTorrents: state.torrents
+        )
+    )
+  }
+
   @Test("Invalidates on completed bytes, target, sibling path, and fetched file list changes")
   @MainActor
-  func invalidationMatrix() throws {
+  func invalidationMatrix() async throws {
     let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue213-invalidate")
     defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
 
@@ -227,7 +335,7 @@ struct Issue213ReclaimEstimateTests {
 
     let request = PendingRemovalRequest(torrentIDs: [target.id], defaultDeleteLocalData: true)
     let baselineSafetyKey = state.removalSafetyKey(for: request)
-    let baselineEstimateKey = state.removalReclaimEstimateKey(for: request, filesByTorrentID: [:])
+    let baselineEstimateKey = try await state.issue213Key(for: request)
     let baselineEstimate = RemovalReclaimEstimate(key: baselineEstimateKey, bytes: 8_000)
 
     // 1. Completed bytes change: RemovalSafetyKey stays unchanged, estimate key invalidates.
@@ -239,7 +347,7 @@ struct Issue213ReclaimEstimateTests {
       leftUntilDone: 500
     )
     #expect(state.removalSafetyKey(for: request) == baselineSafetyKey)
-    let bytesKey = state.removalReclaimEstimateKey(for: request, filesByTorrentID: [:])
+    let bytesKey = try await state.issue213Key(for: request)
     #expect(bytesKey != baselineEstimateKey)
     #expect(baselineEstimate.bytes(for: bytesKey) == nil)
 
@@ -252,7 +360,7 @@ struct Issue213ReclaimEstimateTests {
       totalSize: 10_000,
       leftUntilDone: 0
     )
-    let siblingPathKey = state.removalReclaimEstimateKey(for: request, filesByTorrentID: [:])
+    let siblingPathKey = try await state.issue213Key(for: request)
     #expect(siblingPathKey != baselineEstimateKey)
 
     // 3. Target change invalidates estimate key.
@@ -261,14 +369,16 @@ struct Issue213ReclaimEstimateTests {
       torrentIDs: [target.id, sibling.id],
       defaultDeleteLocalData: true
     )
-    let batchKey = state.removalReclaimEstimateKey(for: batchRequest, filesByTorrentID: [:])
+    let batchKey = try await state.issue213Key(for: batchRequest)
     #expect(batchKey != baselineEstimateKey)
 
     // 4. Fetched file list change invalidates estimate key.
     let fetchedFiles: [TorrentID: [TorrentFile]] = [
       sibling.id: [TorrentFile(name: "Release.1.1080p", length: 10_000, bytesCompleted: 10_000)]
     ]
-    let filesKey = state.removalReclaimEstimateKey(for: request, filesByTorrentID: fetchedFiles)
+    let filesKey = try await state.issue213Key(
+      for: request, filesByTorrentID: fetchedFiles
+    )
     #expect(filesKey != baselineEstimateKey)
   }
 
@@ -289,22 +399,17 @@ struct Issue213ReclaimEstimateTests {
     state.torrents = [target]
 
     let request = PendingRemovalRequest(torrentIDs: [target.id], defaultDeleteLocalData: true)
-    let key = state.removalReclaimEstimateKey(for: request, filesByTorrentID: [:])
+    let key = try await state.issue213Key(for: request)
     let barrier = Issue213Barrier()
     defer { barrier.release() }
 
     let task = Task { @MainActor in
       await state.estimateReclaimableBytesOffMainActor(
         for: key,
-        filesByTorrentID: [:],
-        estimator: { targets, allTorrents, files in
+        estimator: { snapshot in
           let released = barrier.signalEnteredAndWait()
           guard released else { throw CancellationError() }
-          return SeedingReclaimer.estimatedReclaimableBytes(
-            for: targets,
-            allTorrents: allTorrents,
-            filesByTorrentID: files
-          )
+          return try snapshot.estimate()
         }
       )
     }
@@ -337,12 +442,12 @@ struct Issue213ReclaimEstimateTests {
     state.torrents = [target, sibling]
 
     let request = PendingRemovalRequest(torrentIDs: [target.id], defaultDeleteLocalData: true)
-    let key = state.removalReclaimEstimateKey(for: request, filesByTorrentID: [:])
+    let key = try await state.issue213Key(for: request)
 
     // 1. Pre-launch cancellation.
     let preCancelledTask = Task { @MainActor in
       withUnsafeCurrentTask { $0?.cancel() }
-      return await state.estimateReclaimableBytesOffMainActor(for: key, filesByTorrentID: [:])
+      return await state.estimateReclaimableBytesOffMainActor(for: key)
     }
     #expect(await preCancelledTask.value == nil)
 
@@ -353,18 +458,12 @@ struct Issue213ReclaimEstimateTests {
     let inFlightTask = Task { @MainActor in
       await state.estimateReclaimableBytesOffMainActor(
         for: key,
-        filesByTorrentID: [:],
-        estimator: { targets, allTorrents, files in
+        estimator: { snapshot in
           _ = barrier.signalEnteredAndWait()
           if Task.isCancelled {
             observedCancel.record()
           }
-          return try SeedingReclaimer.estimatedReclaimableBytes(
-            for: targets,
-            allTorrents: allTorrents,
-            filesByTorrentID: files,
-            checkCancellation: Task.checkCancellation
-          )
+          return try snapshot.estimate()
         }
       )
     }
@@ -380,8 +479,7 @@ struct Issue213ReclaimEstimateTests {
     // 3. Unexpected non-cancellation error returns nil safely without crashing.
     let failedEstimate = await state.estimateReclaimableBytesOffMainActor(
       for: key,
-      filesByTorrentID: [:],
-      estimator: { _, _, _ in throw Issue213TestError.boom }
+      estimator: { _ in throw Issue213TestError.boom }
     )
     #expect(failedEstimate == nil)
 
@@ -445,11 +543,9 @@ struct Issue213ReclaimEstimateTests {
       torrentIDs: [sharedA.id],
       defaultDeleteLocalData: true
     )
-    let singleSharedKey = state.removalReclaimEstimateKey(
-      for: singleSharedRequest, filesByTorrentID: [:]
-    )
+    let singleSharedKey = try await state.issue213Key(for: singleSharedRequest)
     let singleSharedEstimate = try #require(
-      await state.estimateReclaimableBytesOffMainActor(for: singleSharedKey, filesByTorrentID: [:])
+      await state.estimateReclaimableBytesOffMainActor(for: singleSharedKey)
     )
     let expectedSingleShared = SeedingReclaimer.estimatedReclaimableBytes(
       for: [sharedA], allTorrents: universe
@@ -462,11 +558,9 @@ struct Issue213ReclaimEstimateTests {
       torrentIDs: [sharedA.id, sharedB.id],
       defaultDeleteLocalData: true
     )
-    let batchSharedKey = state.removalReclaimEstimateKey(
-      for: batchSharedRequest, filesByTorrentID: [:]
-    )
+    let batchSharedKey = try await state.issue213Key(for: batchSharedRequest)
     let batchSharedEstimate = try #require(
-      await state.estimateReclaimableBytesOffMainActor(for: batchSharedKey, filesByTorrentID: [:])
+      await state.estimateReclaimableBytesOffMainActor(for: batchSharedKey)
     )
     #expect(
       batchSharedEstimate.bytes
@@ -481,9 +575,9 @@ struct Issue213ReclaimEstimateTests {
       torrentIDs: [partialC.id],
       defaultDeleteLocalData: true
     )
-    let partialKey = state.removalReclaimEstimateKey(for: partialRequest, filesByTorrentID: [:])
+    let partialKey = try await state.issue213Key(for: partialRequest)
     let partialEstimate = try #require(
-      await state.estimateReclaimableBytesOffMainActor(for: partialKey, filesByTorrentID: [:])
+      await state.estimateReclaimableBytesOffMainActor(for: partialKey)
     )
     #expect(
       partialEstimate.bytes
