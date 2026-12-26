@@ -1111,6 +1111,13 @@ EOF
   cat <<EOF >"${wopt_stub}/swiftc"
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "\${1:-}" == "--version" ]]; then
+  echo "Apple Swift version \${STUB_SWIFT_VER:-6.1}"
+  exit 0
+fi
+if [[ "\${STUB_FAIL_CORE:-0}" == "1" && "\$*" == *"PurePTCore"* ]]; then
+  exit 1
+fi
 printf '%s\n' "\$*" >>"${wopt_log}"
 prev=""
 for arg in "\$@"; do
@@ -1141,6 +1148,118 @@ EOF
   assert_contains "${wopt_log}" "purept-widget-arm64/" \
     "default widget build uses release widget dir"
 
+  local wcore_dir="${wopt_fx}/.build/bundle/purept-core-appex-arm64"
+  local wcore_fp="${wcore_dir}/.purept-core.fingerprint"
+  [[ -s "${wcore_fp}" ]]
+
+  # Warm widget build reuses fingerprinted PurePTCore cache (2 swiftc calls).
+  : >"${wopt_log}"
+  PATH="${wopt_stub}:${PATH}" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "2" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "warm widget build reuses cached PurePTCore"
+
+  # PurePTCore source edit invalidates cache (3 swiftc calls).
+  : >"${wopt_log}"
+  printf 'public struct CoreW { public init() {} }\n' \
+    >"${wopt_fx}/Sources/PurePTCore/CoreW.swift"
+  PATH="${wopt_stub}:${PATH}" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "PurePTCore source edit invalidates widget core cache"
+
+  # Adding and deleting a PurePTCore file both invalidate the cache.
+  : >"${wopt_log}"
+  printf 'public struct CoreW2 {}\n' \
+    >"${wopt_fx}/Sources/PurePTCore/CoreW2.swift"
+  PATH="${wopt_stub}:${PATH}" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "adding PurePTCore file invalidates widget core cache"
+
+  : >"${wopt_log}"
+  rm -f "${wopt_fx}/Sources/PurePTCore/CoreW2.swift"
+  PATH="${wopt_stub}:${PATH}" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "removing PurePTCore file invalidates widget core cache"
+
+  # Swift compiler version change invalidates cache.
+  : >"${wopt_log}"
+  PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "swiftc version change invalidates widget core cache"
+
+  # SDK path change and SDKSettings.plist edit invalidate cache.
+  local wsdk_dir="${TEST_TMP_DIR}/widget-fake-sdk"
+  mkdir -p "${wsdk_dir}"
+  printf '<plist version="1.0"><dict/></plist>\n' \
+    >"${wsdk_dir}/SDKSettings.plist"
+  : >"${wopt_log}"
+  PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 "$2" "$3/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wsdk_dir}" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "SDK path change invalidates widget core cache"
+
+  : >"${wopt_log}"
+  printf '%s\n' \
+    '<plist version="1.0"><dict><key>V</key><string>2</string></dict></plist>' \
+    >"${wsdk_dir}/SDKSettings.plist"
+  PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 "$2" "$3/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wsdk_dir}" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "SDKSettings.plist edit invalidates widget core cache"
+
+  # Missing fingerprint or empty libPurePTCore.a forces rebuild.
+  : >"${wopt_log}"
+  rm -f "${wcore_fp}"
+  PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 "$2" "$3/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wsdk_dir}" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "missing fingerprint forces widget core rebuild"
+
+  : >"${wopt_log}"
+  : >"${wcore_dir}/libPurePTCore.a"
+  PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 "$2" "$3/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wsdk_dir}" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "empty libPurePTCore.a forces widget core rebuild"
+
+  # Failed core compile clears stale fingerprint so next build recompiles.
+  assert_fails "failed widget core compile returns non-zero" \
+    env PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" STUB_FAIL_CORE="1" \
+    bash -c '
+      source "$1"
+      compile_swiftc_core_arch arm64 "$2" 1
+    ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wsdk_dir}"
+  [[ ! -e "${wcore_fp}" ]]
+  : >"${wopt_log}"
+  PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 "$2" "$3/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wsdk_dir}" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "rebuild after failed core compile recompiles PurePTCore"
+
   : >"${wopt_log}"
   PATH="${wopt_stub}:${PATH}" PUREPT_WIDGET_SWIFT_OPT="-Onone" bash -c '
     source "$1"
@@ -1155,6 +1274,13 @@ EOF
     "-Onone widget build isolates appex core dir"
   assert_contains "${wopt_log}" "purept-widget-onone-arm64/" \
     "-Onone widget build isolates widget dir"
+  : >"${wopt_log}"
+  PATH="${wopt_stub}:${PATH}" PUREPT_WIDGET_SWIFT_OPT="-Onone" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-onone"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "2" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "warm -Onone widget build reuses isolated appex core cache"
 }
 
 test_install_hooks_in_repo_and_worktree() {
@@ -1740,6 +1866,53 @@ EOF
   fi
   assert_contains "${stub_appcast}" "sparkle:edSignature=\"${fake_sig}\"" \
     "appcast uses sign_update signature"
+
+  # Verify resolve_sign_update_bin excludes old_dsa_scripts, requires */bin/,
+  # and sorts deterministically even if PROJECT_DIR contains old_dsa_scripts.
+  local disc_fx="${TEST_TMP_DIR}/old_dsa_scripts/appcast-disc-fx"
+  mkdir -p "${disc_fx}/Scripts"
+  local disc_fx_real
+  disc_fx_real="$(cd "${disc_fx}" && pwd)"
+  local disc_art="${disc_fx_real}/.build/artifacts"
+  local dsa_a="${disc_art}/aaa/old_dsa_scripts/bin/sign_update"
+  local dsa_b="${disc_art}/sparkle/Sparkle/bin/old_dsa_scripts/sign_update"
+  local non_bin="${disc_art}/000/not_bin/sign_update"
+  local good_z="${disc_art}/sparkle/Sparkle/bin/sign_update"
+  local good_a="${disc_art}/aaa/bin/sign_update"
+  mkdir -p \
+    "$(dirname "${dsa_a}")" \
+    "$(dirname "${dsa_b}")" \
+    "$(dirname "${non_bin}")" \
+    "$(dirname "${good_z}")"
+  cp "${APPCAST_SCRIPT}" "${disc_fx}/Scripts/generate_appcast.sh"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"${dsa_a}"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"${dsa_b}"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"${non_bin}"
+  chmod 755 "${dsa_a}" "${dsa_b}" "${non_bin}"
+
+  assert_fails "resolve_sign_update_bin ignores old_dsa_scripts and non-bin" \
+    bash -c 'source "$1"; resolve_sign_update_bin ""' \
+    _ "${disc_fx}/Scripts/generate_appcast.sh"
+
+  printf '#!/usr/bin/env bash\nexit 0\n' >"${good_z}"
+  chmod 755 "${good_z}"
+  local resolved_sign
+  resolved_sign="$(
+    bash -c 'source "$1"; resolve_sign_update_bin ""' \
+      _ "${disc_fx}/Scripts/generate_appcast.sh"
+  )"
+  assert_eq "${good_z}" "${resolved_sign}" \
+    "resolve_sign_update_bin picks Sparkle bin/sign_update over old_dsa_scripts"
+
+  mkdir -p "$(dirname "${good_a}")"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"${good_a}"
+  chmod 755 "${good_a}"
+  resolved_sign="$(
+    bash -c 'source "$1"; resolve_sign_update_bin ""' \
+      _ "${disc_fx}/Scripts/generate_appcast.sh"
+  )"
+  assert_eq "${good_a}" "${resolved_sign}" \
+    "resolve_sign_update_bin sorts */bin/sign_update deterministically"
 }
 
 test_entitlements_and_widget_bundling() {
