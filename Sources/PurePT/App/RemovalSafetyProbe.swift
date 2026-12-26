@@ -1,5 +1,8 @@
 import Foundation
+import OSLog
 import PurePTCore
+
+private let removalSafetyLogger = Logger(subsystem: "com.purept", category: "RemovalSafety")
 
 /// Inputs used to compare payloads, excluding live transfer progress.
 struct RemovalSafetyKey: Equatable {
@@ -60,6 +63,16 @@ struct RemovalSafetyProbe {
       )
   }
 
+  func reclaimGroupingKey(
+    deleteLocalData: Bool,
+    isProbingSafety: Bool
+  ) -> RemovalReclaimGroupingKey? {
+    guard !isProbingSafety, deleteLocalData,
+      shouldPreselectDeletion(for: key, hasCollisions: collisionReport.hasCollisions)
+    else { return nil }
+    return RemovalReclaimGroupingKey(safety: key, filesByTorrentID: result.filesByTorrentID)
+  }
+
   /// Confirmation covers only the file paths and hardlink observations shown to the user.
   func confirms(_ previous: Self) -> Bool {
     guard permitsDeletion(for: previous.key), previous.permitsDeletion(for: key),
@@ -74,7 +87,134 @@ struct RemovalSafetyProbe {
   }
 }
 
+/// Structural inputs stay stable across polls that only change transfer progress.
+struct RemovalReclaimGroupingKey: Equatable {
+  let safety: RemovalSafetyKey
+  let fetchedPaths: [TorrentID: [String]]
+
+  init(safety: RemovalSafetyKey, filesByTorrentID: [TorrentID: [TorrentFile]]) {
+    self.safety = safety
+    fetchedPaths = filesByTorrentID.mapValues { $0.map(\.name) }
+  }
+}
+
+/// Maps selected payload groups to positions in the safety snapshot for progress updates.
+struct RemovalReclaimGroups: Equatable {
+  struct Member: Equatable {
+    let index: Int
+    let id: TorrentID
+    let group: TorrentID
+  }
+
+  let key: RemovalReclaimGroupingKey
+  let members: [Member]
+
+  init(
+    key: RemovalReclaimGroupingKey,
+    torrents: [Torrent],
+    filesByTorrentID: [TorrentID: [TorrentFile]]
+  ) throws {
+    self.key = key
+    let groups = try PayloadCollisionDetector.payloadGroups(
+      for: torrents, filesByTorrentID: filesByTorrentID, checkCancellation: Task.checkCancellation
+    )
+    let selected = Set(key.safety.request.torrentIDs.map { groups[$0] ?? $0 })
+    var relevant: [Member] = []
+    for (index, torrent) in torrents.enumerated() {
+      try Task.checkCancellation()
+      let group = groups[torrent.id] ?? torrent.id
+      if selected.contains(group) {
+        relevant.append(Member(index: index, id: torrent.id, group: group))
+      }
+    }
+    members = relevant
+  }
+}
+
+/// Live bytes are independent of the RPC and hardlink checks in the safety key.
+struct RemovalReclaimEstimateKey: Equatable {
+  let groups: RemovalReclaimGroups
+  let completedBytes: [Int64]
+
+  func estimate() throws -> Int64 {
+    var footprints: [TorrentID: [TorrentID: Int64]] = [:]
+    for (member, bytes) in zip(groups.members, completedBytes) {
+      try Task.checkCancellation()
+      footprints[member.group, default: [:]][member.id] = bytes
+    }
+    return SeedingReclaimer.deduplicatedReclaimableBytes(
+      for: Set(groups.key.safety.request.torrentIDs), groupFootprints: footprints
+    )
+  }
+}
+
+/// Display-only reclaim estimate bound to the exact snapshot key that produced it.
+///
+/// Never authorizes or blocks local data deletion.
+struct RemovalReclaimEstimate: Equatable {
+  let key: RemovalReclaimEstimateKey
+  let bytes: Int64
+
+  func bytes(for liveKey: RemovalReclaimEstimateKey) -> Int64? {
+    key == liveKey ? bytes : nil
+  }
+}
+
 extension AppState {
+  private func runReclaimWork<Value: Sendable>(
+    for key: RemovalReclaimGroupingKey,
+    operation: @escaping @Sendable () async throws -> Value
+  ) async -> Value? {
+    let request = key.safety.request
+    guard !Task.isCancelled, hasAllRemovalTargets(for: request),
+      key.safety == removalSafetyKey(for: request)
+    else { return nil }
+    let work = Task.detached(priority: .userInitiated) { try await operation() }
+    do {
+      let result = try await withTaskCancellationHandler {
+        try await work.value
+      } onCancel: {
+        work.cancel()
+      }
+      guard !Task.isCancelled, key.safety == removalSafetyKey(for: request) else { return nil }
+      return result
+    } catch is CancellationError {
+      return nil
+    } catch {
+      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      removalSafetyLogger.error("Reclaim estimate failed: \(detail, privacy: .public)")
+      return nil
+    }
+  }
+
+  func removalReclaimGroupsOffMainActor(
+    for key: RemovalReclaimGroupingKey,
+    filesByTorrentID: [TorrentID: [TorrentFile]],
+    grouper:
+      @escaping @Sendable (
+        RemovalReclaimGroupingKey, [Torrent], [TorrentID: [TorrentFile]]
+      ) async throws -> RemovalReclaimGroups = RemovalReclaimGroups.init
+  ) async -> RemovalReclaimGroups? {
+    guard key.fetchedPaths == filesByTorrentID.mapValues({ $0.map(\.name) }) else { return nil }
+    return await runReclaimWork(for: key) { [torrents] in
+      try await grouper(key, torrents, filesByTorrentID)
+    }
+  }
+
+  func estimateReclaimableBytesOffMainActor(
+    for key: RemovalReclaimEstimateKey,
+    estimator: @escaping @Sendable (RemovalReclaimEstimateKey) async throws -> Int64 = {
+      try $0.estimate()
+    }
+  ) async -> RemovalReclaimEstimate? {
+    let groups = key.groups
+    guard key == removalReclaimEstimateKey(for: groups, liveKey: groups.key),
+      let bytes = await runReclaimWork(for: groups.key, operation: { try await estimator(key) }),
+      key == removalReclaimEstimateKey(for: groups, liveKey: groups.key)
+    else { return nil }
+    return RemovalReclaimEstimate(key: key, bytes: bytes)
+  }
+
   func checkRemovalSafety(for key: RemovalSafetyKey) async -> RemovalSafetyProbe? {
     let targets = liveTorrents(for: key.request)
     guard !targets.isEmpty, !Task.isCancelled, key == removalSafetyKey(for: key.request)
