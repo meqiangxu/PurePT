@@ -97,8 +97,10 @@ struct TorrentDeltaMergeMetrics: Equatable, Sendable {
   var equalityComparisons: Int = 0
 }
 
-/// Validated identity index for a torrent snapshot, enabling O(|delta|) no-op checks
-/// when the snapshot has no duplicate `TorrentID`s or colliding Transmission numeric IDs.
+/// A validated identity index for a torrent snapshot.
+///
+/// When torrent hashes and non-nil Transmission IDs are unique, checking for a no-op
+/// takes time proportional to the size of the delta.
 ///
 /// The index retains a copy-on-write reference to the exact validated `[Torrent]` buffer so
 /// `TorrentDeltaMerger.mergeWithDiff(current:updated:removedIDs:identityIndex:)` automatically
