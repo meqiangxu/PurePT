@@ -1138,7 +1138,7 @@ final class AppState {
   @ObservationIgnored private var noticeDismissTask: Task<Void, Never>?
   @ObservationIgnored private var hasAttemptedLaunchUpdateCheck: Bool = false
   @ObservationIgnored private var activeUpdateCheckIsManual: Bool = false
-  @ObservationIgnored private var connectionEpoch: Int = 0
+  @ObservationIgnored private(set) var connectionEpoch: Int = 0
   @ObservationIgnored private var sessionConfigGeneration: Int = 0
   @ObservationIgnored private var inspectorDetailsGeneration: Int = 0
   @ObservationIgnored private var pollTickCount: Int = 0
@@ -2081,11 +2081,10 @@ final class AppState {
   }
 
   private func computeFilteredTorrents() -> [Torrent] {
-    let rawTrimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     let currentLocaleID = L10n.currentLocale
     let locale = Locale(identifier: currentLocaleID)
-    let normalizedQuery = TorrentSearchIndex.normalizeQuery(rawTrimmedQuery, locale: locale)
-    if !normalizedQuery.isEmpty {
+    let preparedQuery = TorrentSearchIndex.prepareQuery(searchQuery, locale: locale)
+    if !preparedQuery.isEmpty {
       torrentSearchIndex.ensureBuilt(
         torrents: torrents,
         localeIdentifier: currentLocaleID
@@ -2094,13 +2093,8 @@ final class AppState {
 
     return torrents.filter { torrent in
       guard matchesSidebarFilter(torrent) else { return false }
-      guard !normalizedQuery.isEmpty else { return true }
-      return torrentSearchIndex.matches(
-        torrent: torrent,
-        normalizedQuery: normalizedQuery,
-        rawTrimmedQuery: rawTrimmedQuery,
-        locale: locale
-      )
+      guard !preparedQuery.isEmpty else { return true }
+      return torrentSearchIndex.matches(torrent: torrent, preparedQuery: preparedQuery)
     }
   }
 
@@ -3992,7 +3986,8 @@ final class AppState {
           applyDeltaTorrents(
             mergeResult.torrents,
             changedTorrents: deltaChangedTorrents,
-            removedIDs: deltaRemovedIDs
+            removedIDs: deltaRemovedIDs,
+            reboundIdentityIndex: mergeResult.reboundIdentityIndex
           )
         }
       }
@@ -5890,9 +5885,45 @@ final class AppState {
     )
   }
 
-  func updateTorrentSeedingLimits(for torrent: Torrent, update: TorrentSeedingLimitsUpdate) async {
+  private func matchesOriginatingContext(
+    expectedProfileID: UUID?,
+    expectedEpoch: Int?,
+    epoch: Int
+  ) -> Bool {
+    guard connectionState.isConnected, epoch == connectionEpoch else { return false }
+    if let expectedProfileID, expectedProfileID != selectedProfileID {
+      return false
+    }
+    if let expectedEpoch, expectedEpoch != epoch {
+      return false
+    }
+    return true
+  }
+
+  func updateTorrentSeedingLimits(
+    for torrent: Torrent,
+    update: TorrentSeedingLimitsUpdate,
+    expectedProfileID: UUID? = nil,
+    expectedEpoch: Int? = nil
+  ) async {
     let epoch = connectionEpoch
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      ),
+      torrentsByID[torrent.id] != nil
+    else { return }
     guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      ),
+      torrentsByID[torrent.id] != nil
+    else { return }
     do {
       try await withBoundClient(for: epoch) { client in
         try await client.setTorrentSeedingLimits(ids: [torrent.id], update: update)
@@ -6161,8 +6192,18 @@ final class AppState {
   func updateTorrentBandwidth(
     for targets: [Torrent],
     update: TorrentBandwidthUpdate,
-    successMessage: String? = nil
+    successMessage: String? = nil,
+    expectedProfileID: UUID? = nil,
+    expectedEpoch: Int? = nil
   ) async {
+    let epoch = connectionEpoch
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      )
+    else { return }
     let capabilities = backendCapabilities
     let effectiveUpdate = TorrentBandwidthUpdate(
       downloadLimited: update.downloadLimited,
@@ -6174,7 +6215,7 @@ final class AppState {
       bandwidthPriority: capabilities.supportsTorrentBandwidthPriority
         ? update.bandwidthPriority : nil
     )
-    let uniqueTargets = deduplicatedTorrents(targets)
+    let uniqueTargets = deduplicatedTorrents(targets).filter { torrentsByID[$0.id] != nil }
     guard !uniqueTargets.isEmpty, effectiveUpdate.hasAnyUpdate else { return }
     do {
       try TransmissionRPCClient.validateTorrentBandwidthUpdate(effectiveUpdate)
@@ -6185,10 +6226,16 @@ final class AppState {
       return
     }
 
-    let epoch = connectionEpoch
     guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      )
+    else { return }
     let eligibleTargets = uniqueTargets.filter {
-      !inFlightActionKeys.contains(.bandwidth($0.id))
+      torrentsByID[$0.id] != nil && !inFlightActionKeys.contains(.bandwidth($0.id))
     }
     guard !eligibleTargets.isEmpty else { return }
     let ids = eligibleTargets.map(\.id)
@@ -8470,7 +8517,13 @@ final class AppState {
         guard !Task.isCancelled, epoch == connectionEpoch else { return result(.staleEpoch) }
         guard connectionState.isConnected else { return result(.disconnected) }
         for id in chunk {
-          guard let files = fetched[id], PayloadCollisionDetector.canInspectFiles(files) else {
+          let matchingTorrents = torrents.filter { $0.id == id }
+          guard let files = fetched[id],
+            !matchingTorrents.isEmpty,
+            matchingTorrents.allSatisfy({
+              PayloadCollisionDetector.canInspectFiles(files, downloadDir: $0.downloadDir)
+            })
+          else {
             return result(.incomplete, files: aggregated)
           }
           aggregated[id] = files
@@ -9107,16 +9160,22 @@ final class AppState {
   private func applyDeltaTorrents(
     _ merged: [Torrent],
     changedTorrents: [Torrent],
-    removedIDs: [TorrentID]
+    removedIDs: [TorrentID],
+    reboundIdentityIndex: TorrentDeltaIdentityIndex? = nil
   ) {
     let previousTorrents = torrents
     let hadDuplicateTorrentIDs = torrentsByID.count != previousTorrents.count
-    let reboundIndex = torrentDeltaIdentityIndex?.rebindingAfterInPlaceUpdates(
-      from: previousTorrents,
-      to: merged,
-      changedTorrents: changedTorrents,
-      removedIDs: removedIDs
-    )
+    let reboundIndex: TorrentDeltaIdentityIndex?
+    if let reboundIdentityIndex, reboundIdentityIndex.matches(merged) {
+      reboundIndex = reboundIdentityIndex
+    } else {
+      reboundIndex = torrentDeltaIdentityIndex?.rebindingAfterInPlaceUpdates(
+        from: previousTorrents,
+        to: merged,
+        changedTorrents: changedTorrents,
+        removedIDs: removedIDs
+      )
+    }
     suppressTorrentsDidSetRebuild = true
     torrents = merged
     suppressTorrentsDidSetRebuild = false
@@ -9296,31 +9355,35 @@ final class AppState {
   }
 
   private func syncSelectionAndFilterSummaryCaches() {
-    let rawTrimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-    let hasQuery = !rawTrimmedQuery.isEmpty
     let currentLocaleID = L10n.currentLocale
     if torrentSearchIndex.isBuilt && torrentSearchIndex.localeIdentifier != currentLocaleID {
       torrentSearchIndex.invalidate()
     }
     let locale = Locale(identifier: currentLocaleID)
-    let normalizedQuery =
-      hasQuery ? TorrentSearchIndex.normalizeQuery(rawTrimmedQuery, locale: locale) : ""
+    let preparedQuery = TorrentSearchIndex.prepareQuery(searchQuery, locale: locale)
+
+    let needsVisibilityScanForFiltered = cachedFilteredTorrents == nil && !preparedQuery.isEmpty
+    let needsVisibilityScanForSelection =
+      !selectedTorrentIDs.isEmpty
+      && cachedFilteredTorrentIDSet == nil
+      && !preparedQuery.isEmpty
+    if needsVisibilityScanForFiltered || needsVisibilityScanForSelection {
+      torrentSearchIndex.ensureBuilt(
+        torrents: torrents,
+        localeIdentifier: currentLocaleID
+      )
+    }
 
     func isVisible(_ torrent: Torrent) -> Bool {
       guard matchesSidebarFilter(torrent) else { return false }
-      guard !normalizedQuery.isEmpty else { return true }
-      return torrentSearchIndex.matches(
-        torrent: torrent,
-        normalizedQuery: normalizedQuery,
-        rawTrimmedQuery: rawTrimmedQuery,
-        locale: locale
-      )
+      guard !preparedQuery.isEmpty else { return true }
+      return torrentSearchIndex.matches(torrent: torrent, preparedQuery: preparedQuery)
     }
 
     let nextHasFiltered: Bool
     if let cached = cachedFilteredTorrents {
       nextHasFiltered = !cached.isEmpty
-    } else if !hasQuery {
+    } else if preparedQuery.isEmpty {
       switch sidebarFilter {
       case .status(let filter):
         nextHasFiltered = filterCounts.count(for: filter) > 0

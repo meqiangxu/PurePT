@@ -192,6 +192,48 @@ class NativeHostTests(unittest.TestCase):
     self.assertNotIn("user:", str(ctx.exception))
     self.assertNotIn("evil.example", str(ctx.exception))
 
+    with self.assertRaises(ValueError) as ctx:
+      host.validate_purept_url(
+        "purept://user:topsecret@add?url=https%3A%2F%2Fa.test%2F1.torrent"
+      )
+    self.assertNotIn("topsecret", str(ctx.exception))
+    self.assertNotIn("user:", str(ctx.exception))
+
+  def test_validate_purept_url_empty_host_path_actions_and_controls(self) -> None:
+    valid_path_add = (
+      "purept:///add?url=https%3A%2F%2Ftracker.example.org%2F1.torrent&dir=%2FVolumes%2FMedia"
+    )
+    self.assertEqual(host.validate_purept_url(valid_path_add), valid_path_add)
+    self.assertEqual(host.validate_purept_url("purept:///open"), "purept:///open")
+    self.assertEqual(host.validate_purept_url("purept:/open"), "purept:/open")
+
+    rejected = [
+      "purept:///add?url=file:///etc/passwd&dir=../../etc",
+      "purept:/add?url=javascript:alert(1)",
+      "purept:add?url=file:///etc/passwd",
+      "purept:///add/extra?url=file:///etc/passwd",
+      "purept:///delete",
+      "purept:/delete",
+      "purept:///open;x",
+      "purept:///add;x?url=https%3A%2F%2Fa.test%2F1.torrent",
+      "purept://open?x=%0a",
+      "purept:///%00add",
+      "purept://open?x=%C2%85",
+      "purept://open?x=%0A%FF",
+    ]
+    for bad in rejected:
+      with self.subTest(url=bad):
+        with self.assertRaises(ValueError):
+          host.validate_purept_url(bad)
+
+    invoked = []
+    with self.assertRaises(ValueError):
+      host.handle_request(
+        {"action": "open_purept_url", "url": "purept:///add?url=file:///etc/passwd&dir=../../etc"},
+        open_runner=lambda args: invoked.append(args) or 0,
+      )
+    self.assertEqual(invoked, [])
+
   def test_redactor_parity_vectors(self) -> None:
     import time
     import urllib.parse
@@ -352,6 +394,78 @@ class NativeHostTests(unittest.TestCase):
     ]:
       self.assertIsInstance(host.redact_text(sample), str)
     self.assertLess(time.monotonic() - start, 0.25)
+
+  def test_sanitize_filename_and_handoff_utf8_name_max(self) -> None:
+    cjk = host.sanitize_filename(f"{'中' * 90}.torrent")
+    self.assertEqual(cjk, f"{'中' * 64}.torrent")
+    self.assertLessEqual(len(cjk.encode("utf-8")), host.MAX_FILENAME_UTF8_BYTES)
+    self.assertLessEqual(len(f"deadbeef-{cjk}".encode("utf-8")), 255)
+
+    cjk_offset = host.sanitize_filename(f"a{'中' * 90}.torrent")
+    self.assertEqual(cjk_offset, f"a{'中' * 63}.torrent")
+    self.assertEqual(len(cjk_offset.encode("utf-8")), 198)
+
+    emoji_exact = host.sanitize_filename(f"{'😀' * 50}.torrent")
+    self.assertEqual(emoji_exact, f"{'😀' * 48}.torrent")
+    self.assertEqual(len(emoji_exact.encode("utf-8")), 200)
+
+    emoji_boundary = host.sanitize_filename(f"a{'😀' * 50}.torrent")
+    self.assertEqual(emoji_boundary, f"a{'😀' * 47}.torrent")
+    self.assertEqual(len(emoji_boundary.encode("utf-8")), 197)
+
+    ascii_long = host.sanitize_filename(f"{'a' * 300}.torrent")
+    self.assertEqual(ascii_long, f"{'a' * 192}.torrent")
+    self.assertEqual(len(ascii_long.encode("utf-8")), 200)
+
+    self.assertEqual(host.sanitize_filename("ok\ud800bad.torrent"), "okbad.torrent")
+    self.assertEqual(host.sanitize_filename("\ud800"), "download.torrent")
+    self.assertEqual(host.sanitize_filename(".\x00.\x1f.\x7f"), "download.torrent")
+    self.assertEqual(host.sanitize_filename("a...b\n\tc....torrent"), "a.bc.torrent")
+
+    for ch, count, expected_count in [
+      ("한", 95, 64),
+      ("が", 95, 64),
+      ("\u01d8", 96, 79),
+      ("\u03b0", 96, 79),
+      ("\u1f82", 64, 59),
+      ("\U0001d160", 48, 39),
+    ]:
+      out = host.sanitize_filename(f"{ch * count}.torrent")
+      self.assertEqual(out, f"{ch * expected_count}.torrent")
+      self.assertLessEqual(len(out.encode("utf-8")), host.MAX_FILENAME_UTF8_BYTES)
+      self.assertLessEqual(host._nfd_utf16_len(f"deadbeef-{out}"), 255)
+
+    torrent_bytes, expected_hash = make_torrent_bytes()
+    b64 = base64.b64encode(torrent_bytes).decode("ascii")
+    with tempfile.TemporaryDirectory() as tmp:
+      for raw_name in [
+        "中" * 95 + ".torrent",
+        "a" + "😀" * 60 + ".torrent",
+        "z" * 300 + ".torrent",
+        "한" * 95 + ".torrent",
+        "が" * 95 + ".torrent",
+        "\u01d8" * 96 + ".torrent",
+        "\u03b0" * 96 + ".torrent",
+        "\u1f82" * 64 + ".torrent",
+        "\U0001d160" * 48 + ".torrent",
+      ]:
+        invoked: list[list[str]] = []
+        res = host.handle_request(
+          {
+            "action": "handoff_torrent",
+            "metainfoBase64": b64,
+            "filename": raw_name,
+          },
+          open_runner=lambda args, out=invoked: out.append(args) or 0,
+          base_tmp=tmp,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["infoHash"], expected_hash)
+        staged = Path(invoked[0][3])
+        self.assertTrue(staged.exists())
+        self.assertTrue(staged.name.endswith(".torrent"))
+        self.assertLessEqual(len(staged.name.encode("utf-8")), 255)
+        self.assertLessEqual(host._nfd_utf16_len(staged.name), 255)
 
 
 if __name__ == "__main__":

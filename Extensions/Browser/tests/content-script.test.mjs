@@ -173,6 +173,14 @@ class FakeDocument {
     this.listeners.set(type, list);
   }
 
+  removeEventListener(type, handler, capture = false) {
+    const list = this.listeners.get(type) || [];
+    this.listeners.set(
+      type,
+      list.filter((entry) => entry.handler !== handler || entry.capture !== capture)
+    );
+  }
+
   dispatchClick(target, overrides = {}) {
     let defaultPrevented = false;
     const event = {
@@ -237,10 +245,14 @@ async function runContentScripts({
 
   const document = new FakeDocument(anchors);
   const sentMessages = [];
+  const storageListeners = [];
   const browser = {
     storage: {
       local: {
         get: async (key) => ({ [key]: settings }),
+      },
+      onChanged: {
+        addListener: (fn) => storageListeners.push(fn),
       },
     },
     runtime: {
@@ -250,6 +262,13 @@ async function runContentScripts({
         return onMessage(cloned);
       },
     },
+  };
+
+  const emitStorageChange = (nextSettings, areaName = "local") => {
+    const changes = { pureptSettings: { newValue: nextSettings } };
+    for (const listener of storageListeners) {
+      listener(changes, areaName);
+    }
   };
 
   const context = {
@@ -279,7 +298,7 @@ async function runContentScripts({
   }
 
   await flushMicrotasks();
-  return { document, sentMessages, registeredFiles };
+  return { document, sentMessages, registeredFiles, emitStorageChange };
 }
 
 test("mixed-case magnets, hex/base32, and repeated anchors receive duplicate badges", async () => {
@@ -485,4 +504,216 @@ test("relative torrent handoff preserves Unicode whitespace in paths and queries
       linkUrl: "https://tracker.example.org/browse/demo.torrent?name=demo%C2%A0",
     },
   ]);
+});
+
+test("live site revocation detaches click interception and removes badges", async () => {
+  const hash = makeHashHex(12);
+  const aMag = new FakeElement("a", { href: `magnet:?xt=urn:btih:${hash}` });
+  const { document, sentMessages, emitStorageChange } = await runContentScripts({
+    anchors: [aMag],
+    settings: {
+      ...DEFAULT_SETTINGS,
+      approvedOrigins: ["https://tracker.example.org"],
+      interceptLeftClick: true,
+      showDuplicateBadges: true,
+    },
+    onMessage: async (payload) => {
+      if (payload.type === "check_duplicates") {
+        return { ok: true, matches: { [hash]: { percentDone: 1 } } };
+      }
+      return { ok: true, message: "Sent" };
+    },
+  });
+
+  assert.equal(aMag.querySelectorAll('[data-purept-badge="1"]').length, 1);
+  assert.equal((document.listeners.get("click") || []).length, 1);
+
+  // Ignore unrelated storage area changes
+  emitStorageChange({ ...DEFAULT_SETTINGS, approvedOrigins: [] }, "session");
+  assert.equal(aMag.querySelectorAll('[data-purept-badge="1"]').length, 1);
+  assert.equal((document.listeners.get("click") || []).length, 1);
+
+  // Revoke origin in local storage
+  emitStorageChange({
+    ...DEFAULT_SETTINGS,
+    approvedOrigins: [],
+    interceptLeftClick: true,
+    showDuplicateBadges: true,
+  });
+
+  assert.equal(aMag.querySelectorAll('[data-purept-badge="1"]').length, 0);
+  assert.equal((document.listeners.get("click") || []).length, 0);
+  const countBeforeClick = sentMessages.length;
+  const clickAfterRevoke = document.dispatchClick(aMag);
+  assert.equal(clickAfterRevoke.defaultPrevented, false);
+  await flushMicrotasks();
+  assert.equal(sentMessages.length, countBeforeClick);
+});
+
+test("live toggling of interceptLeftClick and showDuplicateBadges updates open tab", async () => {
+  const hash = makeHashHex(15);
+  const aMag = new FakeElement("a", { href: `magnet:?xt=urn:btih:${hash}` });
+  let dupCallCount = 0;
+  const { document, emitStorageChange } = await runContentScripts({
+    anchors: [aMag],
+    settings: {
+      ...DEFAULT_SETTINGS,
+      approvedOrigins: ["https://tracker.example.org"],
+      interceptLeftClick: true,
+      showDuplicateBadges: true,
+    },
+    onMessage: async (payload) => {
+      if (payload.type === "check_duplicates") {
+        dupCallCount += 1;
+        return { ok: true, matches: { [hash]: { percentDone: 0.5 } } };
+      }
+      return { ok: true };
+    },
+  });
+
+  assert.equal(dupCallCount, 1);
+  assert.equal(aMag.querySelectorAll('[data-purept-badge="1"]').length, 1);
+  assert.equal((document.listeners.get("click") || []).length, 1);
+
+  // Disable left-click only -> badges remain, click listener detached
+  emitStorageChange({
+    ...DEFAULT_SETTINGS,
+    approvedOrigins: ["https://tracker.example.org"],
+    interceptLeftClick: false,
+    showDuplicateBadges: true,
+  });
+  await flushMicrotasks();
+  assert.equal((document.listeners.get("click") || []).length, 0);
+  assert.equal(document.dispatchClick(aMag).defaultPrevented, false);
+  assert.equal(aMag.querySelectorAll('[data-purept-badge="1"]').length, 1);
+  assert.equal(dupCallCount, 1);
+
+  // Disable badges -> badges removed; re-enable both -> listener attached once & check runs again
+  emitStorageChange({
+    ...DEFAULT_SETTINGS,
+    approvedOrigins: ["https://tracker.example.org"],
+    interceptLeftClick: false,
+    showDuplicateBadges: false,
+  });
+  assert.equal(aMag.querySelectorAll('[data-purept-badge="1"]').length, 0);
+
+  emitStorageChange({
+    ...DEFAULT_SETTINGS,
+    approvedOrigins: ["https://tracker.example.org"],
+    interceptLeftClick: true,
+    showDuplicateBadges: true,
+  });
+  await flushMicrotasks();
+  assert.equal((document.listeners.get("click") || []).length, 1);
+  assert.equal(dupCallCount, 2);
+  assert.equal(aMag.querySelectorAll('[data-purept-badge="1"]').length, 1);
+});
+
+test("stale in-flight check_duplicates response does not re-add badges after revocation", async () => {
+  const hash = makeHashHex(18);
+  const aMag = new FakeElement("a", { href: `magnet:?xt=urn:btih:${hash}` });
+  let resolveDup;
+  const { emitStorageChange } = await runContentScripts({
+    anchors: [aMag],
+    settings: {
+      ...DEFAULT_SETTINGS,
+      approvedOrigins: ["https://tracker.example.org"],
+      interceptLeftClick: false,
+      showDuplicateBadges: true,
+    },
+    onMessage: (payload) => {
+      if (payload.type === "check_duplicates") {
+        return new Promise((resolve) => {
+          resolveDup = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true });
+    },
+  });
+
+  assert.equal(typeof resolveDup, "function");
+  emitStorageChange({ ...DEFAULT_SETTINGS, approvedOrigins: [] });
+  resolveDup({ ok: true, matches: { [hash]: { percentDone: 1 } } });
+  await flushMicrotasks();
+  assert.equal(aMag.querySelectorAll('[data-purept-badge="1"]').length, 0);
+});
+
+test("revocation during initial storage.local.get is not overwritten by stale result", async () => {
+  const registeredFiles = await captureRegisteredFiles({
+    ...DEFAULT_SETTINGS,
+    interceptLeftClick: true,
+    showDuplicateBadges: true,
+    approvedOrigins: ["https://tracker.example.org"],
+  });
+  const hash = makeHashHex(21);
+  const aMag = new FakeElement("a", { href: `magnet:?xt=urn:btih:${hash}` });
+  const document = new FakeDocument([aMag]);
+  const storageListeners = [];
+  const sentMessages = [];
+  let resolveGet;
+
+  const browser = {
+    storage: {
+      local: {
+        get: () =>
+          new Promise((resolve) => {
+            resolveGet = resolve;
+          }),
+      },
+      onChanged: {
+        addListener: (fn) => storageListeners.push(fn),
+      },
+    },
+    runtime: {
+      sendMessage: async (payload) => {
+        sentMessages.push(payload);
+        return { ok: true, matches: { [hash]: { percentDone: 1 } } };
+      },
+    },
+  };
+
+  const context = {
+    browser,
+    document,
+    window: {
+      location: {
+        origin: "https://tracker.example.org",
+        href: "https://tracker.example.org/list",
+      },
+    },
+    Element: FakeElement,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Symbol,
+    Object,
+    String,
+    Array,
+    Promise,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  };
+  context.globalThis = context;
+  vm.createContext(context);
+  for (const relPath of registeredFiles) {
+    const fullPath = path.join(EXT_DIR, relPath);
+    vm.runInContext(fs.readFileSync(fullPath, "utf8"), context, { filename: fullPath });
+  }
+
+  for (const listener of storageListeners) {
+    listener({ pureptSettings: { newValue: undefined } }, "local");
+  }
+  resolveGet({
+    pureptSettings: {
+      ...DEFAULT_SETTINGS,
+      approvedOrigins: ["https://tracker.example.org"],
+      interceptLeftClick: true,
+      showDuplicateBadges: true,
+    },
+  });
+  await flushMicrotasks();
+
+  assert.equal((document.listeners.get("click") || []).length, 0);
+  assert.equal(sentMessages.length, 0);
 });
