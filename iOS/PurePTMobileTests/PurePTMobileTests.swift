@@ -17,9 +17,9 @@ struct PurePTMobileTests {
     let english = L10n.withLanguageMode(.english) { L10n.string("PT Safe") }
     let spanish = L10n.withLanguageMode(.spanish) { L10n.string("PT Safe") }
     let chinese = L10n.withLanguageMode(.simplifiedChinese) { L10n.string("PT Safe") }
-    #expect(!english.isEmpty)
-    #expect(!spanish.isEmpty)
-    #expect(!chinese.isEmpty)
+    #expect(english == "PT Safe")
+    #expect(spanish == "PT Seguro")
+    #expect(chinese == "PT 合规保护")
   }
 
   @Test("Stubbed backend probe succeeds without real credentials")
@@ -143,7 +143,7 @@ struct PurePTMobileTests {
     #if os(iOS)
       #expect(CorePlatformAdapter.operatingSystemName == "iOS")
       #expect(CorePlatformAdapter.defaultLocalDownloadsPath == nil)
-      #expect(KeychainCredentialStore().accessGroup == nil)
+      #expect(KeychainCredentialStore.resolveDefaultAccessGroup(environment: [:]) == nil)
     #endif
     let version = PurePTBuildInfo.resolveVersion(
       bundleIdentifier: "com.purept.ios",

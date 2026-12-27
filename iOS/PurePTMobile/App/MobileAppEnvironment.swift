@@ -16,7 +16,7 @@ struct MobileCoreResourceStatus: Equatable, Sendable {
   /// Resolves resource status directly from `PurePTCore`.
   static func checkLive() -> MobileCoreResourceStatus {
     MobileCoreResourceStatus(
-      catalogFound: L10n.catalogURL() != nil,
+      catalogFound: L10n.cachedCatalog() != nil,
       trackerDictionaryFound: TrackerErrorDictionary.dictionaryURL() != nil,
       trackerErrorEntryCount: TrackerErrorDictionary.shared.entries.count,
       localizedPTSafeLabel: L10n.string("PT Safe")
