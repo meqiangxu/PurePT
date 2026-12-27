@@ -135,11 +135,17 @@ resolve_sign_update_bin() {
   fi
 
   local found=""
-  if [[ -d "${PROJECT_DIR}/.build/artifacts" ]]; then
-    found="$(
-      find "${PROJECT_DIR}/.build/artifacts" -maxdepth 5 -type f \
-        -name "sign_update" -perm -111 2>/dev/null | head -n 1 || true
+  local artifacts_dir="${PROJECT_DIR}/.build/artifacts"
+  if [[ -d "${artifacts_dir}" ]]; then
+    local rel=""
+    rel="$(
+      CDPATH="" cd "${artifacts_dir}" && find . -maxdepth 5 -type f \
+        -path "*/bin/sign_update" ! -path "*/old_dsa_scripts/*" \
+        -perm -111 2>/dev/null | LC_ALL=C sort | head -n 1 || true
     )"
+    if [[ -n "${rel}" ]]; then
+      found="${artifacts_dir}/${rel#./}"
+    fi
   fi
   if [[ -n "${found}" && -x "${found}" ]]; then
     printf '%s\n' "${found}"
