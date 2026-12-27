@@ -810,9 +810,20 @@ final class AppState {
     return Date(timeIntervalSince1970: seconds)
   }
 
+  private(set) var selectedLabelsRevision: UInt64 = 0
+  @ObservationIgnored private var cachedSelectedLabelIndex: BatchLabelIndex?
+
+  private func invalidateSelectedLabelsCache() {
+    cachedSelectedLabelIndex = nil
+    selectedLabelsRevision &+= 1
+  }
+
   var selectedTorrentIDs: Set<TorrentID> = [] {
     didSet {
       cachedSelectedTorrents = nil
+      if oldValue != selectedTorrentIDs {
+        invalidateSelectedLabelsCache()
+      }
       selectionObservationStore.updateSelection(oldValue: oldValue, newValue: selectedTorrentIDs)
       syncSelectionAndFilterSummaryCaches()
       reconcileInspectedSelection()
@@ -2162,6 +2173,21 @@ final class AppState {
     let result = filtered.filter { selectedTorrentIDs.contains($0.id) }
     cachedSelectedTorrents = result
     return result
+  }
+
+  /// Cached single-pass label membership index for the currently selected visible torrents.
+  ///
+  /// Tracks only `selectedLabelsRevision` when `cachedSelectedTorrents` is warm or the index is
+  /// cached, so speed-only delta ticks do not rebuild it or invalidate label-menu observers.
+  var selectedTorrentsLabelIndex: BatchLabelIndex {
+    _ = selectedLabelsRevision
+    if let cached = cachedSelectedLabelIndex {
+      return cached
+    }
+    let targets = cachedSelectedTorrents ?? selectedTorrents
+    let index = BatchLabelIndex(targets: targets)
+    cachedSelectedLabelIndex = index
+    return index
   }
 
   var selectedTorrent: Torrent? {
@@ -8941,6 +8967,7 @@ final class AppState {
     cachedFilteredTorrents = nil
     cachedFilteredTorrentIDSet = nil
     cachedSelectedTorrents = nil
+    invalidateSelectedLabelsCache()
   }
 
   private enum ReclaimChange {
@@ -9046,15 +9073,34 @@ final class AppState {
 
   private func refreshCachedFilteredTorrentsValues(changedTorrents: [Torrent]) {
     cachedSelectedTorrents = nil
-    guard !changedTorrents.isEmpty, var refreshed = cachedFilteredTorrents else { return }
+    guard !changedTorrents.isEmpty else { return }
+    guard var refreshed = cachedFilteredTorrents else {
+      if !selectedTorrentIDs.isEmpty {
+        invalidateSelectedLabelsCache()
+      }
+      return
+    }
     cachedFilteredTorrents = nil
+    let checkSelectedLabels = !selectedTorrentIDs.isEmpty
+    var selectedLabelsDidChange = false
     if changedTorrents.count == 1, let single = changedTorrents.first {
       if let index = refreshed.firstIndex(where: { $0.id == single.id }) {
+        if checkSelectedLabels && selectedTorrentIDs.contains(single.id)
+          && refreshed[index].labels != single.labels
+        {
+          selectedLabelsDidChange = true
+        }
         refreshed[index] = single
       }
     } else if changedTorrents.count >= refreshed.count / 2 {
       for index in refreshed.indices {
         if let updated = torrentsByID[refreshed[index].id] {
+          if checkSelectedLabels && !selectedLabelsDidChange
+            && selectedTorrentIDs.contains(updated.id)
+            && refreshed[index].labels != updated.labels
+          {
+            selectedLabelsDidChange = true
+          }
           refreshed[index] = updated
         }
       }
@@ -9066,11 +9112,20 @@ final class AppState {
       }
       for index in refreshed.indices {
         if let updated = changedByID[refreshed[index].id] {
+          if checkSelectedLabels && !selectedLabelsDidChange
+            && selectedTorrentIDs.contains(updated.id)
+            && refreshed[index].labels != updated.labels
+          {
+            selectedLabelsDidChange = true
+          }
           refreshed[index] = updated
         }
       }
     }
     cachedFilteredTorrents = refreshed
+    if selectedLabelsDidChange {
+      invalidateSelectedLabelsCache()
+    }
   }
 
   private func applyDeltaTorrents(
