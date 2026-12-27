@@ -1336,7 +1336,10 @@ public actor QBittorrentBackend: TorrentBackend {
     return AddTorrentResult(
       id: canonicalID,
       transmissionID: 0,
-      name: SensitiveTextRedactor.redactSensitiveText(parsedMagnet?.name ?? trimmed),
+      name: SensitiveTextRedactor.redactTorrentSourceName(
+        parsedMagnet?.name ?? trimmed,
+        matchesSource: trimmed
+      ),
       hashString: hash,
       isDuplicate: false
     )
