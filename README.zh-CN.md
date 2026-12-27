@@ -304,6 +304,10 @@ open ./PurePT.app
     ```bash
     codex mcp add purept -- /Applications/PurePT.app/Contents/Helpers/purept-mcp
     ```
+  - **Glama MCP 目录：**
+    已收录于 [Glama（`meqiangxu/PurePT`）](https://glama.ai/mcp/servers/meqiangxu/PurePT)，可在线查看服务信息、协议与维护评分。
+
+    [![PurePT MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/meqiangxu/PurePT/badges/score.svg)](https://glama.ai/mcp/servers/meqiangxu/PurePT)
 
 - **`purept` CLI（`/Applications/PurePT.app/Contents/Helpers/purept`，Homebrew 软链接 `/opt/homebrew/bin/purept`）：**
   各子命令及参数如下：
