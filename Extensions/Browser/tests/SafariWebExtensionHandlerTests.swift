@@ -278,6 +278,47 @@ private func testPurePTUrlValidation() {
       == nil,
     "control char in labels must be rejected"
   )
+
+  let validPathAdd =
+    "purept:///add?url=https%3A%2F%2Ftracker.example%2Fdl.torrent&dir=%2Ftmp%2Fdl"
+  expect(handler.validatePurePTUrl(validPathAdd) != nil, "valid purept:///add should pass")
+  expect(handler.validatePurePTUrl("purept:///open") != nil, "purept:///open should pass")
+  expect(handler.validatePurePTUrl("purept:/open") != nil, "purept:/open should pass")
+
+  let rejectedUrls = [
+    "purept:///add?url=file:///etc/passwd&dir=../../etc",
+    "purept:/add?url=javascript:alert(1)",
+    "purept:add?url=file:///etc/passwd",
+    "purept:///add/extra?url=file:///etc/passwd",
+    "purept:///delete",
+    "purept:/delete",
+    "purept:///open;x",
+    "purept:///%2Fadd?url=file:///etc/passwd",
+    "purept://user:secret@add?url=https%3A%2F%2Fa.test%2F1.torrent",
+    "purept://:9999/add?url=https%3A%2F%2Fa.test%2F1.torrent",
+    "purept://open?x=%0A",
+    "purept://?x=%00",
+    "purept://open?x=%0A%FF",
+    "purept://open?x=%C2%85",
+    "purept://open?x=%C2%85%FF",
+    "purept://open?x=%C2%9B%FF",
+    "purept://add?url=https%3A%2F%2Fa.test%2F1.torrent&labels=a%C2%85%FFb",
+    "purept:///open%7F",
+  ]
+  for bad in rejectedUrls {
+    expect(handler.validatePurePTUrl(bad) == nil, "unsafe purept URL must be rejected: \(bad)")
+  }
+
+  expect(
+    handler.validatePurePTUrl("purept://open?x=%C3%80") != nil,
+    "valid multibyte UTF-8 %C3%80 should pass"
+  )
+  expect(
+    handler.validatePurePTUrl(
+      "purept://add?url=https%3A%2F%2Fa.test%2F1.torrent&labels=%E4%B8%AD"
+    ) != nil,
+    "valid multibyte UTF-8 label %E4%B8%AD should pass"
+  )
 }
 
 private func testStagingAndHandoff() throws {
@@ -309,6 +350,7 @@ private func testStagingAndHandoff() throws {
   var openedFile: URL?
   handler.openFileHandler = { url in
     openedFile = url
+    return true
   }
 
   let infoDict = Data("d4:name9:test.filee".utf8)
@@ -335,6 +377,51 @@ private func testStagingAndHandoff() throws {
     (try? fm.destinationOfSymbolicLink(atPath: symlinkFile.path)) != nil,
     "symlink should not be followed or removed as regular stale file"
   )
+}
+
+private func testHandoffFailsClosedWhenPurePTMissing() throws {
+  let fm = FileManager.default
+  let tempRoot = fm.temporaryDirectory.appendingPathComponent("purept-missing-\(UUID().uuidString)")
+  try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+  defer { try? fm.removeItem(at: tempRoot) }
+
+  let infoDict = Data("d4:name9:test.filee".utf8)
+  var torrentData = Data("d4:info".utf8)
+  torrentData.append(infoDict)
+  torrentData.append(Data("e".utf8))
+  let payload: [String: Any] = [
+    "action": "handoff_torrent",
+    "metainfoBase64": torrentData.base64EncodedString(),
+    "filename": "test.torrent",
+  ]
+
+  let handler = SafariWebExtensionHandler()
+  handler.stagingBaseDirectory = tempRoot
+  handler.applicationURLResolver = { _ in nil }
+  var openedWithApp: ([URL], URL)?
+  handler.workspaceOpenFileHandler = { urls, appURL, _ in
+    openedWithApp = (urls, appURL)
+  }
+
+  let missingRes = handler.handleRequest(payload)
+  expect(missingRes["ok"] as? Bool == false, "missing PurePT.app must fail closed")
+  expect(
+    missingRes["errorCode"] as? String == "open_failed",
+    "missing PurePT.app must return open_failed"
+  )
+  expect(openedWithApp == nil, "workspaceOpenFileHandler must not be called when app is missing")
+  let stagingDir = try handler.ensureStagingDirectory()
+  let leftover = try fm.contentsOfDirectory(atPath: stagingDir.path)
+  expect(leftover.isEmpty, "staged .torrent must be removed when PurePT.app is missing")
+
+  let expectedAppURL = URL(fileURLWithPath: "/Applications/PurePT.app")
+  handler.applicationURLResolver = { bundleId in
+    bundleId == "com.purept.app" ? expectedAppURL : nil
+  }
+  let okRes = handler.handleRequest(payload)
+  expect(okRes["ok"] as? Bool == true, "present PurePT.app should succeed")
+  expect(openedWithApp?.1 == expectedAppURL, "must open with resolved PurePT.app URL")
+  expect(openedWithApp?.0.count == 1, "must pass staged .torrent URL")
 }
 
 private func testCheckDuplicates() throws {
@@ -418,6 +505,7 @@ struct SafariWebExtensionHandlerTestsMain {
     testBencodeValidation()
     testPurePTUrlValidation()
     try testStagingAndHandoff()
+    try testHandoffFailsClosedWhenPurePTMissing()
     try testCheckDuplicates()
     print("SafariWebExtensionHandlerTests: all checks passed")
   }
