@@ -373,3 +373,118 @@ test("Options Save does not revert Approved Sites updated concurrently by storag
     cleanup();
   }
 });
+
+test("Options manages presets, permissions, native/remote tests, clear password, and site revoke", async () => {
+  const initialSettings = {
+    ...DEFAULT_SETTINGS,
+    mode: "local",
+    approvedOrigins: ["https://keep.example.org", "https://drop.example.org"],
+    downloadDirPresets: [{ id: "preset-1", label: "Movies", path: "/data/movies" }],
+  };
+  const { doc, browser, sentMessages, session, cleanup } = await loadOptionsPage(initialSettings, {
+    pureptRemotePassword: "saved-pw",
+  });
+  try {
+    // Initially in local mode
+    assert.equal(doc.byId.get("localSection").hidden, false);
+    assert.equal(doc.byId.get("remoteSection").hidden, true);
+
+    // Preset validation rejects missing fields and invalid path
+    doc.byId.get("newPresetLabel").value = "";
+    doc.byId.get("newPresetPath").value = "";
+    await doc.byId.get("addPresetBtn").click();
+    assert.match(doc.byId.get("saveStatus").textContent, /required/);
+
+    doc.byId.get("newPresetLabel").value = "Bad";
+    doc.byId.get("newPresetPath").value = "relative/path";
+    await doc.byId.get("addPresetBtn").click();
+    assert.equal(doc.byId.get("saveStatus").className, "inline-status err");
+
+    // Adding valid preset renders it and clears inputs
+    doc.byId.get("newPresetLabel").value = "TV";
+    doc.byId.get("newPresetPath").value = "/data/tv";
+    await doc.byId.get("addPresetBtn").click();
+    assert.equal(doc.byId.get("presetsList").children.length, 2);
+    assert.equal(doc.byId.get("newPresetLabel").value, "");
+
+    // Removing the first preset leaves 1 preset
+    await doc.byId.get("presetsList").children[0].children[1].click();
+    assert.equal(doc.byId.get("presetsList").children.length, 1);
+
+    // Revoking an approved site calls set_site_approval and removes row
+    await doc.byId.get("approvedSitesList").children[1].children[1].click();
+    await flushMicrotasks();
+    assert.ok(
+      sentMessages.some(
+        (m) =>
+          m.type === "set_site_approval" &&
+          m.origin === "https://drop.example.org" &&
+          m.approved === false
+      )
+    );
+    assert.deepEqual(approvedSiteLabels(doc), ["https://keep.example.org"]);
+
+    // Permission buttons report grant & deny
+    let grantFlag = true;
+    browser.permissions.request = async () => grantFlag;
+    await doc.byId.get("grantNativeBtn").click();
+    assert.equal(doc.byId.get("nativeStatus").className, "inline-status ok");
+    grantFlag = false;
+    await doc.byId.get("grantDownloadsBtn").click();
+    assert.equal(doc.byId.get("nativeStatus").className, "inline-status err");
+
+    // Native host test reports success & redacted failure
+    browser.runtime.sendMessage = async (payload) => {
+      sentMessages.push(payload);
+      if (payload.type === "test_native_host") {
+        return { ok: true, data: { protocolVersion: 2, appInstalled: true } };
+      }
+      if (payload.type === "test_remote_rpc") {
+        return { ok: true, info: { version: "4.0.6", ptSafe: { isPtSafe: false } } };
+      }
+      return { ok: true };
+    };
+    await doc.byId.get("testNativeBtn").click();
+    assert.match(doc.byId.get("nativeStatus").textContent, /protocol v2/);
+
+    browser.runtime.sendMessage = async (payload) => {
+      if (payload.type === "test_native_host") {
+        return { ok: false, message: "Broken passkey=natfail9" };
+      }
+      if (payload.type === "test_remote_rpc") {
+        return { ok: true, info: { version: "4.0.6", ptSafe: { isPtSafe: false } } };
+      }
+      return { ok: true };
+    };
+    await doc.byId.get("testNativeBtn").click();
+    assert.equal(doc.byId.get("nativeStatus").className, "inline-status err");
+    assert.ok(!doc.byId.get("nativeStatus").textContent.includes("natfail9"));
+
+    // Remote test checks host permission denial & unsafe PT Safe warning
+    doc.byId.get("remoteUrl").value = "https://rpc.example.org:9091/transmission/rpc";
+    grantFlag = false;
+    await doc.byId.get("testRemoteBtn").click();
+    assert.match(doc.byId.get("remoteStatus").textContent, /denied/);
+
+    grantFlag = true;
+    await doc.byId.get("testRemoteBtn").click();
+    assert.match(doc.byId.get("remoteStatus").textContent, /WARNING: DHT\/PEX\/LPD enabled/);
+
+    // Clear password empties input and session storage
+    doc.byId.get("remotePassword").value = "typed-secret";
+    await doc.byId.get("clearPasswordBtn").click();
+    assert.equal(doc.byId.get("remotePassword").value, "");
+    assert.equal(session.pureptRemotePassword, undefined);
+
+    // Switching mode radio updates section visibility
+    doc.modeRadios[0].checked = false;
+    doc.modeRadios[1].checked = true;
+    for (const fn of doc.modeRadios[1].listeners.get("change") || []) {
+      fn();
+    }
+    assert.equal(doc.byId.get("localSection").hidden, true);
+    assert.equal(doc.byId.get("remoteSection").hidden, false);
+  } finally {
+    cleanup();
+  }
+});

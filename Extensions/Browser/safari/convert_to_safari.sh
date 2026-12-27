@@ -15,8 +15,33 @@ err() {
 }
 
 main() {
+  if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    echo "Usage: convert_to_safari.sh [output_dir]"
+    exit 0
+  fi
+  if [[ $# -gt 1 ]]; then
+    err "Unexpected argument: $2"
+    exit 1
+  fi
   local out_dir="${1:-${BROWSER_DIR}/build/safari-xcode}"
+  if [[ -z "${out_dir}" ]]; then
+    err "output_dir must not be empty"
+    exit 1
+  fi
   local stage_dir="${out_dir}/staged-extension"
+
+  if [[ ! -d "${EXT_SRC}" ]]; then
+    err "Extension source directory not found: ${EXT_SRC}"
+    exit 1
+  fi
+  if [[ ! -f "${SAFARI_MANIFEST}" ]]; then
+    err "Safari manifest not found: ${SAFARI_MANIFEST}"
+    exit 1
+  fi
+  if [[ ! -f "${SWIFT_HANDLER}" ]]; then
+    err "SafariWebExtensionHandler.swift template not found: ${SWIFT_HANDLER}"
+    exit 1
+  fi
 
   rm -rf "${stage_dir}"
   mkdir -p "${stage_dir}"
@@ -43,10 +68,12 @@ main() {
     find "${out_dir}" -name "SafariWebExtensionHandler.swift" \
       | head -n 1 || true
   )"
-  if [[ -n "${handler_dest}" ]]; then
-    cp "${SWIFT_HANDLER}" "${handler_dest}"
-    echo "Copied custom SafariWebExtensionHandler.swift to ${handler_dest}"
+  if [[ -z "${handler_dest}" ]]; then
+    err "SafariWebExtensionHandler.swift not found under ${out_dir}"
+    exit 1
   fi
+  cp "${SWIFT_HANDLER}" "${handler_dest}"
+  echo "Copied custom SafariWebExtensionHandler.swift to ${handler_dest}"
 }
 
 main "$@"

@@ -12,16 +12,30 @@ err() {
   echo "error: $*" >&2
 }
 
+usage() {
+  echo "Usage: package_extension.sh [--output-dir <dir>]"
+}
+
 main() {
   local out_dir="${BROWSER_DIR}/dist"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --output-dir)
-        out_dir="${2:-}"
+        if [[ $# -lt 2 ]]; then
+          err "--output-dir requires a value"
+          usage >&2
+          exit 1
+        fi
+        out_dir="$2"
         shift 2
+        ;;
+      -h|--help)
+        usage
+        exit 0
         ;;
       *)
         err "Unknown argument: $1"
+        usage >&2
         exit 1
         ;;
     esac
@@ -29,6 +43,14 @@ main() {
 
   if [[ -z "${out_dir}" ]]; then
     err "--output-dir must not be empty"
+    exit 1
+  fi
+  if [[ ! -d "${EXT_DIR}" ]]; then
+    err "Extension source directory not found: ${EXT_DIR}"
+    exit 1
+  fi
+  if [[ ! -f "${SAFARI_MANIFEST}" ]]; then
+    err "Safari manifest not found: ${SAFARI_MANIFEST}"
     exit 1
   fi
 
