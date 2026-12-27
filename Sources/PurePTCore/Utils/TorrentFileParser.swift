@@ -9,7 +9,7 @@ public struct TorrentParsedFile: Identifiable, Hashable, Sendable {
   public let pathComponents: [String]
   /// File length in bytes.
   public let length: Int64
-  /// Whether this entry is marked as a BEP 47 padding file (`attr` contains `"p"`)..
+  /// Whether this entry is marked as a BEP 47 padding file via the attr p flag.
   public let isPadding: Bool
 
   /// Stable identifier matching `index`.
