@@ -39974,6 +39974,138 @@
           }
         }
       }
+    },
+    "Added \"%@\" stopped, but could not apply file selection: %@. Review the torrent's files before starting it." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Added \"%@\" stopped, but could not apply file selection: %@. Review the torrent's files before starting it."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se añadió \"%@\" detenido, pero no se pudo aplicar la selección de archivos: %@. Revisa los archivos del torrent antes de iniciarlo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将“%@”以停止状态添加，但无法应用文件选择：%@。请在启动前检查该种子的文件列表。"
+          }
+        }
+      }
+    },
+    "Could not parse torrent metadata to map file selections." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not parse torrent metadata to map file selections."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudieron analizar los metadatos del torrent para asignar la selección de archivos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法解析种子元数据以映射文件选择。"
+          }
+        }
+      }
+    },
+    "Could not uniquely match \"%@\" to a daemon file." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not uniquely match \"%@\" to a daemon file."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo asociar de forma única \"%@\" con un archivo del demonio."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法将“%@”唯一匹配到守护进程中的文件。"
+          }
+        }
+      }
+    },
+    "File index %lld was not found in the torrent metadata." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "File index %lld was not found in the torrent metadata."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se encontró el índice de archivo %lld en los metadatos del torrent."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在种子元数据中未找到文件索引 %lld。"
+          }
+        }
+      }
+    },
+    "The daemon returned an empty file list." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The daemon returned an empty file list."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El demonio devolvió una lista de archivos vacía."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "守护进程返回了空的文件列表。"
+          }
+        }
+      }
+    },
+    "The daemon returned invalid or duplicate file IDs." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The daemon returned invalid or duplicate file IDs."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El demonio devolvió identificadores de archivo inválidos o duplicados."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "守护进程返回了无效或重复的文件 ID。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

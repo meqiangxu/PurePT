@@ -728,6 +728,17 @@ struct QBittorrentBackendTests {
       if url.path.hasSuffix("/app/webapiVersion") {
         return (Data("2.11.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
       }
+      if url.path.hasSuffix("/torrents/files") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [
+              {"index":0,"name":"f0.bin","size":10,"progress":0,"priority":1},
+              {"index":1,"name":"f1.bin","size":10,"progress":0,"priority":1}
+            ]
+            """
+        )
+      }
       return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
     }
 
@@ -737,8 +748,11 @@ struct QBittorrentBackendTests {
     )
     let id = TorrentID(hash)
 
-    // Minimal valid bencoded .torrent (d4:infod4:name4:test12:piece lengthi16384e6:pieces20:...ee)
-    let infoDict = Data("d4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e".utf8)
+    // Minimal valid bencoded .torrent with two files (f0.bin, f1.bin).
+    let infoDict = Data(
+      ("d5:filesld6:lengthi10e4:pathl6:f0.bineed6:lengthi10e4:pathl6:f1.bineee"
+        + "4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e").utf8
+    )
     var torrentBytes = Data("d4:info".utf8)
     torrentBytes.append(infoDict)
     torrentBytes.append(Data("e".utf8))
@@ -1422,6 +1436,14 @@ struct QBittorrentBackendTests {
       if url.path.hasSuffix("/app/webapiVersion") {
         return (Data("2.11.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
       }
+      if url.path.hasSuffix("/torrents/files") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [{"index":0,"name":"test","size":10,"progress":0,"priority":1}]
+            """
+        )
+      }
       return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
     }
 
@@ -1429,7 +1451,9 @@ struct QBittorrentBackendTests {
       profile: makeQBitProfile(username: "", password: ""),
       transport: transport
     )
-    let infoV1 = Data("d4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e".utf8)
+    let infoV1 = Data(
+      "d6:lengthi10e4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e".utf8
+    )
     var v1Bytes = Data("d4:info".utf8)
     v1Bytes.append(infoV1)
     v1Bytes.append(Data("e".utf8))
@@ -1536,7 +1560,11 @@ struct QBittorrentBackendTests {
 
   @Test("addTorrent pure v2 64-char 404 fallback returns 40-char truncated id and hashString")
   func testPureV2AddTorrentTruncatedFallbackResult() async throws {
-    let infoV2 = Data("d12:meta versioni2e4:name2:v212:piece lengthi16384ee".utf8)
+    let infoV2 = Data(
+      ("d5:filesld6:lengthi10e4:pathl6:f0.bineed6:lengthi10e4:pathl6:f1.binee"
+        + "d6:lengthi10e4:pathl6:f2.bineee"
+        + "12:meta versioni2e4:name2:v212:piece lengthi16384ee").utf8
+    )
     var v2Bytes = Data("d4:info".utf8)
     v2Bytes.append(infoV2)
     v2Bytes.append(Data("e".utf8))
@@ -1938,8 +1966,12 @@ struct QBittorrentBackendTests {
       try await backend.setFilesWanted(torrentID: id, fileIndices: [], wanted: true)
     }
 
-    // Minimal valid bencoded .torrent
-    let infoDict = Data("d4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e".utf8)
+    // Minimal valid bencoded .torrent with three files matching the mock /torrents/files list.
+    let infoDict = Data(
+      ("d5:filesld6:lengthi10e4:pathl6:f0.bineed6:lengthi10e4:pathl6:f1.binee"
+        + "d6:lengthi10e4:pathl6:f2.bineee"
+        + "4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e").utf8
+    )
     var torrentBytes = Data("d4:info".utf8)
     torrentBytes.append(infoDict)
     torrentBytes.append(Data("e".utf8))
@@ -1969,7 +2001,7 @@ struct QBittorrentBackendTests {
     #expect(prioBodies.contains { $0.contains("priority=1") })
     #expect(prioBodies.contains { $0.contains("priority=0") })
 
-    // 3 consecutive 404s propagate .httpError(statusCode: 404, ...)
+    // 3 consecutive 404s fail closed with .addedTorrentFileSelectionFailed keeping torrent stopped
     failAllAttempts.set(true)
     do {
       _ = try await backend.addTorrent(
@@ -1979,9 +2011,10 @@ struct QBittorrentBackendTests {
         labels: [],
         filesUnwanted: [0]
       )
-      Issue.record("Expected 404 error after exhausting retries")
-    } catch TransmissionRPCError.httpError(let statusCode, _) {
-      #expect(statusCode == 404)
+      Issue.record("Expected partial-success error after exhausting retries")
+    } catch TransmissionRPCError.addedTorrentFileSelectionFailed(let name, let detail) {
+      #expect(name == "test")
+      #expect(detail.contains("404"))
     }
   }
 
@@ -2168,7 +2201,10 @@ struct QBittorrentBackendTests {
       )
     }
 
-    let infoDict = Data("d4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e".utf8)
+    let infoDict = Data(
+      ("d5:filesld6:lengthi10e4:pathl6:f0.bineee"
+        + "4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e").utf8
+    )
     var torrentBytes = Data("d4:info".utf8)
     torrentBytes.append(infoDict)
     torrentBytes.append(Data("e".utf8))
@@ -5422,7 +5458,10 @@ struct QBittorrentBackendTests {
         return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
       }
       if url.path.hasSuffix("/torrents/files") {
-        return makeQBitJSONResponse(url: url, json: "[]")
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"[{"index":0,"name":"f0.bin","size":10,"progress":0,"priority":1}]"#
+        )
       }
       if url.path.hasSuffix("/torrents/filePrio") {
         prioAttemptsOnA.increment()
@@ -5443,7 +5482,10 @@ struct QBittorrentBackendTests {
       }
     )
 
-    let infoDict = Data("d4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e".utf8)
+    let infoDict = Data(
+      ("d5:filesld6:lengthi10e4:pathl6:f0.bineee"
+        + "4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e").utf8
+    )
     var torrentBytes = Data("d4:info".utf8)
     torrentBytes.append(infoDict)
     torrentBytes.append(Data("e".utf8))
@@ -5482,7 +5524,10 @@ struct QBittorrentBackendTests {
     defer { v2BackendBox.set(nil) }
     let v2FullHash404Count = LockedIntBox()
 
-    let infoV2 = Data("d12:meta versioni2e4:name2:v212:piece lengthi16384ee".utf8)
+    let infoV2 = Data(
+      ("d5:filesld6:lengthi10e4:pathl6:f0.bineee"
+        + "12:meta versioni2e4:name2:v212:piece lengthi16384ee").utf8
+    )
     var v2Bytes = Data("d4:info".utf8)
     v2Bytes.append(infoV2)
     v2Bytes.append(Data("e".utf8))
@@ -5506,7 +5551,10 @@ struct QBittorrentBackendTests {
         return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
       }
       if url.path.hasSuffix("/torrents/files") {
-        return makeQBitJSONResponse(url: url, json: "[]")
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"[{"index":0,"name":"f0.bin","size":10,"progress":0,"priority":1}]"#
+        )
       }
       if url.path.hasSuffix("/torrents/filePrio") {
         v2FullHash404Count.increment()
@@ -5556,7 +5604,10 @@ struct QBittorrentBackendTests {
         return (Data("5.0.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
       }
       if url.path.hasSuffix("/torrents/files") {
-        return makeQBitJSONResponse(url: url, json: "[]")
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"[{"index":0,"name":"f0.bin","size":10,"progress":0,"priority":1}]"#
+        )
       }
       return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
     }
@@ -5573,7 +5624,10 @@ struct QBittorrentBackendTests {
     )
     startBackendBox.set(startBackend)
 
-    let infoDict = Data("d4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e".utf8)
+    let infoDict = Data(
+      ("d5:filesld6:lengthi10e4:pathl6:f0.bineee"
+        + "4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e").utf8
+    )
     var torrentBytes = Data("d4:info".utf8)
     torrentBytes.append(infoDict)
     torrentBytes.append(Data("e".utf8))
