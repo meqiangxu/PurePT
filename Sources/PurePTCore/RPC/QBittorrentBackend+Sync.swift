@@ -64,7 +64,11 @@ extension QBittorrentBackend {
     if let renamePartial = updates.renamePartialFiles {
       prefs["incomplete_files_ext"] = renamePartial
     }
-    if let cacheSize = updates.cacheSizeMB { prefs["disk_cache"] = cacheSize }
+    if updates.diskCacheAutomatic == true {
+      prefs["disk_cache"] = -1
+    } else if let cacheSize = updates.cacheSizeMB {
+      prefs["disk_cache"] = cacheSize
+    }
     if let globalPeers = updates.peerLimitGlobal { prefs["max_connec"] = globalPeers }
     if let torrentPeers = updates.peerLimitPerTorrent {
       prefs["max_connec_per_torrent"] = torrentPeers
@@ -133,7 +137,9 @@ extension QBittorrentBackend {
       case .tolerated: prefs["encryption"] = 2
       }
     }
-    if let utp = updates.utpEnabled {
+    if let protocolMode = updates.bittorrentProtocol {
+      prefs["bittorrent_protocol"] = protocolMode.rawValue
+    } else if let utp = updates.utpEnabled {
       prefs["bittorrent_protocol"] = utp ? 0 : 1
     }
 

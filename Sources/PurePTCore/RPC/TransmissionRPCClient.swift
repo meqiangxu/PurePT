@@ -513,6 +513,18 @@ public actor TransmissionRPCClient: TorrentBackend {
         L10n.string("Disk cache size must be between 0 and 4096 MB.")
       )
     }
+    if let diskCacheAutomatic = updates.diskCacheAutomatic {
+      if diskCacheAutomatic, updates.cacheSizeMB != nil {
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Cannot specify a disk cache size when automatic disk cache is enabled.")
+        )
+      }
+      if !diskCacheAutomatic, updates.cacheSizeMB == nil {
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Disk cache size is required when disabling automatic disk cache.")
+        )
+      }
+    }
   }
 
   /// Applies validated session configuration updates via `session-set`.
