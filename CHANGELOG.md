@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-27
+
+### Security, Privacy & Safety (#246–#249, #253–#255, #260, #262–#264)
+- Bound `AppState` RPC mutations and Watch Folder auto-imports to originating profiles/epochs (#246, #284), guarded Inspector drafts and CreateTorrent auto-seed across profile switches (#247, #289), and tracked H&R-protected verifying and incomplete cross-seed siblings (#260, #285).
+- Eliminated ReDoS in `SensitiveTextRedactor` and `DiagnosticsSanitizer` (#248, #278), redacted path-based passkeys in qBittorrent HTTP(S) torrent-add results and `/<passkey>/tracker.php` URLs (#253, #299), and fixed Browser extension redactor crashes and passkey/cookie alignment (#254, #277).
+- Normalized Windows and UNC paths in `PayloadCollisionDetector` (#249, #280), validated `purept:///` path actions and failed closed when `PurePT.app` is missing (#255, #287), enforced live site revocation and fixed Browser extension state/error handling (#262, #288), capped Browser/Native Host `.torrent` filenames for `NAME_MAX` (#263, #291), and handled hyphen-prefixed Raycast CLI arguments with escaped diagnosis Markdown (#264, #286).
+
+### Multi-Backend & Sync Reliability (#245, #250–#252, #256–#259, #261, #306)
+- Prevented crashes in `computeFrozenFilteredTorrents` on duplicate Transmission `TorrentID`s (#245, #275), guarded Transmission ID maps against pre-rotation 200 OK responses (#250, #276), and applied Transmission RPC v16 post-add label fallback (#261, #290).
+- Guarded `QBittorrentBackend` auth and epoch races (#251, #279), fixed qBittorrent all-files-unwanted size fallback and inspector/label cache consistency (#256, #294) including preserving uncached live torrents across unrelated incremental `sync/maindata` deltas while pruning absent hashes on full syncs (#306), and hardened qBittorrent tag validation, chunked `torrents/info` GETs, and Turtle Mode (#257, #298).
+- Recovered `FleetMonitor` from transient transport cancellations (#252, #281), flushed trailing throttled and failed `TransferHistoryStore` writes on unchanged polls (#258, #283), and preserved unique RSS item identities for path-based IDs (#259, #297).
+
+### Performance & Architecture (#266–#273)
+- Added sparse in-place delta fast path and single-pass search indexing (#266, #292), decoupled removal and reclaim sheets from speed-tick invalidations (#267, #296), throttled `SeedingAnalytics` rebuilds and stabilized chart inputs (#268, #293), indexed candidate selection and offloaded fleet search and RSS rule evaluation (#269, #301), eliminated `O(L*N*K)` label scans and repeated multi-selection aggregations (#270, #295), and parallelized qBittorrent tracker probes and inspector fetches (#271, #300).
+- Decomposed `AppState` into domain coordinators and `ProfileBoundRPCExecutor` (#272, #305) and modularized `QBittorrentBackend` into cohesive auth, sync-cache, and query modules (#273, #302).
+
+### Testing, Packaging & CI (#265, #274, #303)
+- Fixed Sparkle `sign_update` discovery and widget core cache invalidation (#265, #282), closed CLI, MCP stdio, lifecycle, and extension test gaps while fixing flaky `DiskReclaimer` tests (#274, #304), and eliminated macOS CI runner starvation with draft-PR gating and busy `hdiutil` retries (#303).
+
 ## [2.2.0] - 2026-12-25
 
 ### Added
