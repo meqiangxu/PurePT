@@ -462,6 +462,7 @@ extension AppState {
     torrentDeltaIdentityIndex = TorrentDeltaIdentityIndex(torrents: torrents)
     torrentSearchIndex.invalidate()
     cachedDerivedSummary = nil
+    cachedSeedingAggregation = nil
     cachedSeedingAnalytics = nil
     invalidateActiveFleetSummaries()
     invalidateFilteredTorrentsCache()
@@ -622,17 +623,57 @@ extension AppState {
       searchableUpdated.reserveCapacity(changedTorrents.count)
     }
 
+    let removedIDSet = removedIDs.isEmpty ? Set<TorrentID>() : Set(removedIDs)
+    var seedingAnalyticsChanged = hadDuplicateTorrentIDs
+    var canIncrementallyUpdateSeedingAnalytics =
+      cachedSeedingAggregation != nil
+      && cachedSeedingAggregation?.locale == currentLocaleID
+      && !hadDuplicateTorrentIDs
+      && torrentsByID.count == previousTorrents.count
+      && previousTorrents.count - removedIDSet.count == merged.count
+    var seedingDeltas: [(previous: Torrent, current: Torrent)] = []
+    var seenDeltaIDs: Set<TorrentID> = []
+    var removedSeedingTorrents: [Torrent] = []
+    if !removedIDSet.isEmpty {
+      if canIncrementallyUpdateSeedingAnalytics {
+        removedSeedingTorrents.reserveCapacity(removedIDSet.count)
+      }
+      for id in removedIDSet {
+        if let previous = torrentsByID[id] {
+          seedingAnalyticsChanged = true
+          if canIncrementallyUpdateSeedingAnalytics {
+            removedSeedingTorrents.append(previous)
+          }
+        } else {
+          canIncrementallyUpdateSeedingAnalytics = false
+        }
+      }
+    }
+
     for torrent in changedTorrents {
+      if canIncrementallyUpdateSeedingAnalytics
+        && (removedIDSet.contains(torrent.id) || !seenDeltaIDs.insert(torrent.id).inserted)
+      {
+        canIncrementallyUpdateSeedingAnalytics = false
+      }
       guard let previous = torrentsByID[torrent.id] else {
         reuseDirectories = false
         fleetSearchRelevantChanged = true
         reclaimChange = .payload
         canPreserveFilteredCache = false
         canPreserveDerivedSummary = false
+        seedingAnalyticsChanged = true
+        canIncrementallyUpdateSeedingAnalytics = false
         if shouldUpdateSearchIndex {
           searchableUpdated.append(torrent)
         }
         continue
+      }
+      if !SeedingAnalyticsBuilder.aggregationContributionMatches(previous, torrent) {
+        seedingAnalyticsChanged = true
+        if canIncrementallyUpdateSeedingAnalytics {
+          seedingDeltas.append((previous: previous, current: torrent))
+        }
       }
       reclaimChange.include(torrent, previous: previous)
       if reuseDirectories && !Self.directoryInputsMatch(previous, torrent) {
@@ -707,7 +748,25 @@ extension AppState {
       cachedDerivedSummary = nil
     }
     invalidateReclaimCaches(for: torrentsByID.count == merged.count ? reclaimChange : .payload)
-    cachedSeedingAnalytics = nil
+    if seedingAnalyticsChanged {
+      if canIncrementallyUpdateSeedingAnalytics,
+        let cachedAgg = cachedSeedingAggregation,
+        let updatedAgg = SeedingAnalyticsBuilder.updating(
+          aggregation: cachedAgg.aggregation,
+          deltas: seedingDeltas,
+          removed: removedSeedingTorrents
+        )
+      {
+        cachedSeedingAggregation = CachedSeedingAggregation(
+          locale: cachedAgg.locale,
+          aggregation: updatedAgg
+        )
+        seedingAnalyticsIncrementalUpdateCountForTesting += 1
+      } else {
+        cachedSeedingAggregation = nil
+      }
+      cachedSeedingAnalytics = nil
+    }
     invalidateActiveFleetSummaries()
     if canPreserveFilteredCache {
       refreshCachedFilteredTorrentsValues(changedTorrents: changedTorrents)

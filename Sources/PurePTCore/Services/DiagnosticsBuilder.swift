@@ -189,6 +189,8 @@ public enum DiagnosticErrorCategory: Equatable, Sendable {
         return classified == .none ? .networkError : classified
       case .profileChanged:
         return .profileChanged
+      case .addedTorrentFileSelectionFailed:
+        return .rpcError
       }
     }
 

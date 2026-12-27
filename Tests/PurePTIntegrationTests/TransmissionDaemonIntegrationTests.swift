@@ -199,7 +199,8 @@ struct TransmissionDaemonIntegrationTests {
         Issue.record("Unexpected RPC/decoding failure in port-test: \(error)")
       case .rpcError, .networkError, .httpError:
         break
-      case .invalidURL, .invalidArgument, .encodingError, .profileChanged:
+      case .invalidURL, .invalidArgument, .encodingError, .profileChanged,
+        .addedTorrentFileSelectionFailed:
         Issue.record("Unexpected client argument or profile error in port-test: \(error)")
       }
     }

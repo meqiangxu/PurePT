@@ -263,6 +263,33 @@ public enum PeerEncryptionMode: String, CaseIterable, Identifiable, Codable, Has
   }
 }
 
+/// qBittorrent peer transport protocol mode (`bittorrent_protocol`).
+public enum BittorrentTransportProtocol: Int, CaseIterable, Identifiable, Codable, Hashable,
+  Sendable
+{
+  /// Allow both TCP and µTP peer connections (`0`).
+  case tcpAndUTP = 0
+  /// Restrict peer connections to TCP only (`1`).
+  case tcpOnly = 1
+  /// Restrict peer connections to µTP only (`2`).
+  case utpOnly = 2
+
+  /// Raw qBittorrent protocol integer.
+  public var id: Int { rawValue }
+
+  /// Localized short display title.
+  public var label: String {
+    switch self {
+    case .tcpAndUTP:
+      return L10n.string("TCP and µTP")
+    case .tcpOnly:
+      return L10n.string("TCP only")
+    case .utpOnly:
+      return L10n.string("µTP only")
+    }
+  }
+}
+
 /// Transmission daemon session settings decoded from `session-get`.
 public struct SessionConfig: Codable, Hashable, Sendable {
   /// Transmission daemon version string.
@@ -315,6 +342,8 @@ public struct SessionConfig: Codable, Hashable, Sendable {
   public let portForwardingEnabled: Bool
   /// Whether uTP transport is enabled.
   public let utpEnabled: Bool
+  /// qBittorrent peer transport protocol mode when reported by the backend.
+  public let bittorrentProtocol: BittorrentTransportProtocol?
   /// Configured peer encryption mode.
   public let encryption: PeerEncryptionMode
   /// Maximum global peer connections.
@@ -337,6 +366,8 @@ public struct SessionConfig: Codable, Hashable, Sendable {
   public let renamePartialFiles: Bool
   /// Disk cache size in megabytes.
   public let cacheSizeMB: Int
+  /// Whether qBittorrent uses automatic disk cache sizing (`disk_cache = -1`).
+  public let diskCacheAutomatic: Bool
 
   enum CodingKeys: String, CodingKey {
     case version
@@ -441,6 +472,7 @@ public struct SessionConfig: Codable, Hashable, Sendable {
     peerPortRandomOnStart: Bool = false,
     portForwardingEnabled: Bool = false,
     utpEnabled: Bool = true,
+    bittorrentProtocol: BittorrentTransportProtocol? = nil,
     encryption: PeerEncryptionMode = .preferred,
     peerLimitGlobal: Int = 200,
     peerLimitPerTorrent: Int = 50,
@@ -451,7 +483,8 @@ public struct SessionConfig: Codable, Hashable, Sendable {
     incompleteDirEnabled: Bool = false,
     incompleteDir: String = "",
     renamePartialFiles: Bool = true,
-    cacheSizeMB: Int = 4
+    cacheSizeMB: Int = 4,
+    diskCacheAutomatic: Bool = false
   ) {
     self.version = version
     self.rpcVersion = rpcVersion
@@ -478,6 +511,7 @@ public struct SessionConfig: Codable, Hashable, Sendable {
     self.peerPortRandomOnStart = peerPortRandomOnStart
     self.portForwardingEnabled = portForwardingEnabled
     self.utpEnabled = utpEnabled
+    self.bittorrentProtocol = bittorrentProtocol
     self.encryption = encryption
     self.peerLimitGlobal = max(0, peerLimitGlobal)
     self.peerLimitPerTorrent = max(0, peerLimitPerTorrent)
@@ -489,6 +523,7 @@ public struct SessionConfig: Codable, Hashable, Sendable {
     self.incompleteDir = incompleteDir
     self.renamePartialFiles = renamePartialFiles
     self.cacheSizeMB = max(0, cacheSizeMB)
+    self.diskCacheAutomatic = diskCacheAutomatic
   }
 
   /// Decodes `SessionConfig` from kebab-case or snake_case JSON, failing closed for PT discovery.
@@ -604,6 +639,7 @@ public struct SessionConfig: Codable, Hashable, Sendable {
       try c.decodeIfPresent(Bool.self, forKey: .utpEnabled)
       ?? snake.decodeIfPresent(Bool.self, forKey: .utpEnabled)
       ?? true
+    bittorrentProtocol = nil
     let rawEncryption = try c.decodeIfPresent(String.self, forKey: .encryption)
     encryption = PeerEncryptionMode(rpcValue: rawEncryption)
     peerLimitGlobal = max(
@@ -656,6 +692,7 @@ public struct SessionConfig: Codable, Hashable, Sendable {
         ?? snake.decodeIfPresent(Int.self, forKey: .cacheSizeMB)
         ?? 4
     )
+    diskCacheAutomatic = false
   }
 
   /// True when DHT, PEX, and LPD are all disabled.
@@ -749,6 +786,8 @@ public struct SessionUpdate: Encodable, Equatable, Sendable {
   public var portForwardingEnabled: Bool?
   /// Updated uTP enabled flag.
   public var utpEnabled: Bool?
+  /// Updated qBittorrent peer transport protocol mode (not sent to Transmission).
+  public var bittorrentProtocol: BittorrentTransportProtocol?
   /// Updated peer encryption mode.
   public var encryption: PeerEncryptionMode?
   /// Updated global peer limit.
@@ -771,6 +810,8 @@ public struct SessionUpdate: Encodable, Equatable, Sendable {
   public var renamePartialFiles: Bool?
   /// Updated disk cache size in MB.
   public var cacheSizeMB: Int?
+  /// Updated qBittorrent automatic disk cache flag (`disk_cache = -1`; not sent to Transmission).
+  public var diskCacheAutomatic: Bool?
 
   /// Creates a `SessionUpdate` with optional fields to modify.
   public init(
@@ -793,6 +834,7 @@ public struct SessionUpdate: Encodable, Equatable, Sendable {
     peerPortRandomOnStart: Bool? = nil,
     portForwardingEnabled: Bool? = nil,
     utpEnabled: Bool? = nil,
+    bittorrentProtocol: BittorrentTransportProtocol? = nil,
     encryption: PeerEncryptionMode? = nil,
     peerLimitGlobal: Int? = nil,
     peerLimitPerTorrent: Int? = nil,
@@ -803,7 +845,8 @@ public struct SessionUpdate: Encodable, Equatable, Sendable {
     incompleteDirEnabled: Bool? = nil,
     incompleteDir: String? = nil,
     renamePartialFiles: Bool? = nil,
-    cacheSizeMB: Int? = nil
+    cacheSizeMB: Int? = nil,
+    diskCacheAutomatic: Bool? = nil
   ) {
     self.dhtEnabled = dhtEnabled
     self.pexEnabled = pexEnabled
@@ -824,6 +867,7 @@ public struct SessionUpdate: Encodable, Equatable, Sendable {
     self.peerPortRandomOnStart = peerPortRandomOnStart
     self.portForwardingEnabled = portForwardingEnabled
     self.utpEnabled = utpEnabled
+    self.bittorrentProtocol = bittorrentProtocol
     self.encryption = encryption
     self.peerLimitGlobal = peerLimitGlobal
     self.peerLimitPerTorrent = peerLimitPerTorrent
@@ -835,6 +879,7 @@ public struct SessionUpdate: Encodable, Equatable, Sendable {
     self.incompleteDir = incompleteDir
     self.renamePartialFiles = renamePartialFiles
     self.cacheSizeMB = cacheSizeMB
+    self.diskCacheAutomatic = diskCacheAutomatic
   }
 
   enum CodingKeys: String, CodingKey {
