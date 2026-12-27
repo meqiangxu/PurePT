@@ -1,0 +1,990 @@
+import Foundation
+
+extension QBittorrentBackend {
+  // MARK: - Torrent Mutations
+
+  /// Adds a torrent from base64-encoded `.torrent` metainfo via multipart upload.
+  public func addTorrent(
+    metainfoBase64: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    filesUnwanted: [Int],
+    canSubmit: TorrentAddCheck? = nil
+  ) async throws -> AddTorrentResult {
+    guard let torrentData = Data(base64Encoded: metainfoBase64, options: .ignoreUnknownCharacters),
+      !torrentData.isEmpty
+    else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Invalid torrent metainfo data."))
+    }
+
+    let metadata = try? TorrentFileParser.parse(data: torrentData)
+    let normalizedLabels = TorrentLabelUtility.normalizeList(labels)
+    let normalizedUnwanted = try Self.validateNonNegativeFileIndices(filesUnwanted)
+    let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    try await refreshVersionsIfNeeded(expectedEpoch: expectedEpoch)
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let effectivePaused = !normalizedUnwanted.isEmpty ? true : paused
+    var fields = pauseFieldsForAddTorrent(paused: effectivePaused)
+    if let trimmedDir, !trimmedDir.isEmpty {
+      fields.append(("savepath", trimmedDir))
+      fields.append(("autoTMM", "false"))
+    }
+    if !normalizedLabels.isEmpty {
+      fields.append(("tags", normalizedLabels.joined(separator: ",")))
+    }
+
+    let responseData = try await postMultipartTorrent(
+      torrentData: torrentData,
+      fields: fields,
+      canSubmit: canSubmit,
+      expectedEpoch: expectedEpoch
+    )
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let body =
+      String(data: responseData, encoding: .utf8)?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if body == "Fails." {
+      throw TransmissionRPCError.rpcError(result: "Fails.")
+    }
+
+    let hash = metadata?.infoHash?.lowercased() ?? ""
+    let canonicalID =
+      TorrentID(validating: hash)
+      ?? .fallback(
+        transmissionID: QBittorrentTorrentSnapshot.nonTrappingFallbackID(for: metainfoBase64)
+      )
+
+    var effectiveTargetID = canonicalID
+    if !normalizedUnwanted.isEmpty, !hash.isEmpty {
+      effectiveTargetID = try await setFilesWantedForAddedTorrent(
+        canonicalID: canonicalID,
+        hash: hash,
+        fileIndices: normalizedUnwanted,
+        wanted: false,
+        expectedEpoch: expectedEpoch
+      )
+      guard profileEpoch == expectedEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
+      if !paused {
+        try await performStartOrStop(
+          ids: [effectiveTargetID],
+          isStart: true,
+          expectedEpoch: expectedEpoch
+        )
+      }
+    }
+
+    return AddTorrentResult(
+      id: effectiveTargetID,
+      transmissionID: 0,
+      name: SensitiveTextRedactor.redactSensitiveText(metadata?.name ?? "Torrent"),
+      hashString: effectiveTargetID.isFallbackTransmissionID ? hash : effectiveTargetID.rawValue,
+      isDuplicate: false
+    )
+  }
+
+  /// Adds a torrent from a magnet URI or URL via `torrents/add`.
+  public func addTorrent(
+    filenameOrMagnet: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    canSubmit: TorrentAddCheck? = nil
+  ) async throws -> AddTorrentResult {
+    let trimmed = filenameOrMagnet.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Torrent URL or magnet cannot be empty."))
+    }
+
+    let normalizedLabels = TorrentLabelUtility.normalizeList(labels)
+    let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    try await refreshVersionsIfNeeded(expectedEpoch: expectedEpoch)
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    var fields: [(String, String)] = [("urls", trimmed)]
+    fields.append(contentsOf: pauseFieldsForAddTorrent(paused: paused))
+    if let trimmedDir, !trimmedDir.isEmpty {
+      fields.append(("savepath", trimmedDir))
+      fields.append(("autoTMM", "false"))
+    }
+    if !normalizedLabels.isEmpty {
+      fields.append(("tags", normalizedLabels.joined(separator: ",")))
+    }
+
+    let responseData = try await postForm(
+      endpoint: "torrents/add",
+      fields: fields,
+      canSubmit: canSubmit,
+      expectedEpoch: expectedEpoch
+    )
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let body =
+      String(data: responseData, encoding: .utf8)?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if body == "Fails." {
+      throw TransmissionRPCError.rpcError(result: "Fails.")
+    }
+
+    let parsedMagnet = MagnetLinkParser.parse(trimmed)
+    let hash = parsedMagnet?.infoHash ?? ""
+    let canonicalID =
+      TorrentID(validating: hash)
+      ?? .fallback(
+        transmissionID: QBittorrentTorrentSnapshot.nonTrappingFallbackID(for: trimmed)
+      )
+
+    return AddTorrentResult(
+      id: canonicalID,
+      transmissionID: 0,
+      name: SensitiveTextRedactor.redactTorrentSourceName(
+        parsedMagnet?.name ?? trimmed,
+        matchesSource: trimmed
+      ),
+      hashString: hash,
+      isDuplicate: false
+    )
+  }
+
+  /// Starts the specified torrents (or all torrents when `ids` is `nil`).
+  public func startTorrents(ids: [TorrentID]?) async throws {
+    try await performStartOrStop(ids: ids, isStart: true)
+  }
+
+  /// Stops the specified torrents (or all torrents when `ids` is `nil`).
+  public func stopTorrents(ids: [TorrentID]?) async throws {
+    try await performStartOrStop(ids: ids, isStart: false)
+  }
+
+  /// Re-checks local data for the specified torrents.
+  public func verifyTorrents(ids: [TorrentID]) async throws {
+    guard !ids.isEmpty else { return }
+    _ = try await postForm(
+      endpoint: "torrents/recheck",
+      fields: [("hashes", joinHashes(ids))]
+    )
+  }
+
+  /// Re-announces the specified torrents to their trackers.
+  public func reannounceTorrents(ids: [TorrentID]) async throws {
+    guard !ids.isEmpty else { return }
+    _ = try await postForm(
+      endpoint: "torrents/reannounce",
+      fields: [("hashes", joinHashes(ids))]
+    )
+    for id in ids {
+      cache.trackersByHash.removeValue(forKey: id.rawValue)
+      cache.trackerErrorProbeLastAttempt.removeValue(forKey: id.rawValue)
+    }
+  }
+
+  /// Removes the specified torrents, optionally deleting local data.
+  public func removeTorrents(ids: [TorrentID], deleteLocalData: Bool) async throws {
+    guard !ids.isEmpty else { return }
+    _ = try await postForm(
+      endpoint: "torrents/delete",
+      fields: [
+        ("hashes", joinHashes(ids)),
+        ("deleteFiles", deleteLocalData ? "true" : "false"),
+      ],
+      timeout: deleteLocalData ? 60 : 10
+    )
+    for id in ids {
+      cache.evict(hash: id.rawValue)
+    }
+  }
+
+  /// Updates wanted/unwanted selection for file indices inside `torrentID`.
+  public func setFilesWanted(torrentID: TorrentID, fileIndices: [Int], wanted: Bool) async throws {
+    try await performSetFilesWanted(
+      torrentID: torrentID,
+      fileIndices: fileIndices,
+      wanted: wanted,
+      expectedEpoch: nil
+    )
+  }
+
+  private func performSetFilesWanted(
+    torrentID: TorrentID,
+    fileIndices: [Int],
+    wanted: Bool,
+    expectedEpoch: UInt64?
+  ) async throws {
+    guard !fileIndices.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("File indices cannot be empty."))
+    }
+    let normalized = try Self.validateNonNegativeFileIndices(fileIndices)
+    let hash = torrentID.rawValue
+    let targetEpoch = expectedEpoch ?? profileEpoch
+    guard profileEpoch == targetEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let expectedResetGen = cache.cacheResetGeneration
+    if cache.fileIndicesByHash[hash] == nil {
+      do {
+        let filesData = try await requestData(
+          endpoint: "torrents/files",
+          method: "GET",
+          queryItems: [URLQueryItem(name: "hash", value: hash)],
+          expectedEpoch: targetEpoch,
+          expectedCacheResetGeneration: expectedResetGen
+        )
+        try Task.checkCancellation()
+        guard profileEpoch == targetEpoch && cache.cacheResetGeneration == expectedResetGen else {
+          throw TransmissionRPCError.profileChanged
+        }
+        let dtos = try decodeJSON([QBittorrentFileDTO].self, from: filesData)
+        if !dtos.isEmpty {
+          let sortedDTOs = Self.sortFileDTOs(dtos)
+          cache.fileIndicesByHash[hash] = Self.extractFileIndices(from: sortedDTOs)
+        }
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch let rpcError as TransmissionRPCError {
+        switch rpcError {
+        case .profileChanged, .unauthorized, .forbidden:
+          throw rpcError
+        default:
+          break
+        }
+      } catch {
+        // Best-effort fallback to raw positional indices when file listing cannot be decoded.
+      }
+    }
+    try Task.checkCancellation()
+    guard profileEpoch == targetEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let mappedIndices = mapFileIndices(normalized, for: hash)
+    let idList = mappedIndices.map(String.init).joined(separator: "|")
+    _ = try await postForm(
+      endpoint: "torrents/filePrio",
+      fields: [
+        ("hash", hash),
+        ("id", idList),
+        ("priority", wanted ? "1" : "0"),
+      ],
+      expectedEpoch: targetEpoch,
+      expectedCacheResetGeneration: expectedResetGen
+    )
+  }
+
+  /// Updates download priority for file indices inside `torrentID`.
+  public func setFilesPriority(
+    torrentID: TorrentID,
+    fileIndices: [Int],
+    priority: TorrentFilePriority
+  ) async throws {
+    guard !fileIndices.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("File indices cannot be empty."))
+    }
+    let normalized = try Self.validateNonNegativeFileIndices(fileIndices)
+    let hash = torrentID.rawValue
+    try Task.checkCancellation()
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    let expectedSyncGen = cache.syncGeneration
+    let operationID = UUID()
+    cache.pendingFileIndexScans[operationID] = [hash]
+    defer { cache.pendingFileIndexScans.removeValue(forKey: operationID) }
+
+    let filesData = try await requestData(
+      endpoint: "torrents/files",
+      method: "GET",
+      queryItems: [URLQueryItem(name: "hash", value: hash)],
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen
+    )
+    try Task.checkCancellation()
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let dtos = try decodeJSON([QBittorrentFileDTO].self, from: filesData)
+    let sortedDTOs = Self.sortFileDTOs(dtos)
+    if cache.syncGeneration == expectedSyncGen,
+      cache.pendingFileIndexScans[operationID]?.contains(hash) == true
+    {
+      cache.fileIndicesByHash[hash] = Self.extractFileIndices(from: sortedDTOs)
+    }
+
+    var targetWireIDs: [Int] = []
+    for position in normalized {
+      guard position < sortedDTOs.count else { continue }
+      let dto = sortedDTOs[position]
+      guard dto.priority != 0 else { continue }
+      targetWireIDs.append(dto.index ?? position)
+    }
+    guard !targetWireIDs.isEmpty else { return }
+
+    try Task.checkCancellation()
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let qbPriority: String
+    switch priority {
+    case .high: qbPriority = "6"
+    case .normal, .low: qbPriority = "1"
+    }
+    let idList = targetWireIDs.map(String.init).joined(separator: "|")
+    _ = try await postForm(
+      endpoint: "torrents/filePrio",
+      fields: [
+        ("hash", hash),
+        ("id", idList),
+        ("priority", qbPriority),
+      ],
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen
+    )
+  }
+
+  /// Updates per-torrent ratio and idle seeding limits for `ids`, preserving unspecified limits.
+  public func setTorrentSeedingLimits(
+    ids: [TorrentID],
+    update: TorrentSeedingLimitsUpdate
+  ) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
+    }
+    try TransmissionRPCClient.validateTorrentSeedingLimitsUpdate(update)
+    guard update.hasAnyUpdate else { return }
+
+    try validateBoundProfile()
+    let expectedReset = cache.cacheResetGeneration
+    // A newer edit supersedes this operation for overlapping hashes, even if the
+    // numeric limits are unchanged or the torrent has never been cached.
+    let operation = UUID()
+    for id in ids { cache.pendingShareLimits[id.rawValue] = PendingShareLimitUpdate(id: operation) }
+    defer {
+      for id in ids where cache.pendingShareLimits[id.rawValue]?.id == operation {
+        cache.pendingShareLimits.removeValue(forKey: id.rawValue)
+      }
+    }
+    try await refreshVersionsIfNeeded()
+    try validateShareLimits(ids, operation: operation, reset: expectedReset)
+    let requiresAction =
+      cachedWebAPIVersion?.requiresShareLimitAction
+      ?? (cachedAppVersion.flatMap(QBittorrentWebAPIVersion.init(parsing:))
+        .map { $0 >= QBittorrentWebAPIVersion(major: 5, minor: 2, patch: 0) } ?? false)
+    let snapshotsByHash = try await shareLimitSnapshots(ids: ids, requiresAction: requiresAction)
+    // A sync may finish after info even though it sampled the torrent first. Neither
+    // response can safely override the other if they disagree.
+    let refreshed = snapshotsByHash.mapValues(ShareLimitKey.from)
+    try validateShareLimits(
+      ids, operation: operation, refreshed: refreshed, reset: expectedReset
+    )
+
+    var orderedGroups: [(key: ShareLimitKey, ids: [TorrentID])] = []
+    var groupIndexByKey: [ShareLimitKey: Int] = [:]
+
+    for id in ids {
+      let existing = snapshotsByHash[id.rawValue]
+      let resolvedAction = existing?.shareLimitAction
+      let resolvedRatio: Double
+      switch update.seedRatioMode {
+      case .none:
+        if let explicitLimit = update.seedRatioLimit {
+          resolvedRatio = explicitLimit
+        } else {
+          resolvedRatio = existing?.ratioLimit ?? -2
+        }
+      case .global:
+        resolvedRatio = -2
+      case .unlimited:
+        resolvedRatio = -1
+      case .single:
+        if let explicitLimit = update.seedRatioLimit {
+          resolvedRatio = explicitLimit
+        } else if let existingRatio = existing?.ratioLimit, existingRatio >= 0 {
+          resolvedRatio = existingRatio
+        } else {
+          resolvedRatio = 2.0
+        }
+      }
+
+      let resolvedSeedingTime = existing?.seedingTimeLimit ?? -2
+
+      let resolvedIdleLimit: Int
+      switch update.seedIdleMode {
+      case .none:
+        if let explicitIdle = update.seedIdleLimit {
+          resolvedIdleLimit = explicitIdle
+        } else {
+          resolvedIdleLimit = existing?.inactiveSeedingTimeLimit ?? -2
+        }
+      case .global:
+        resolvedIdleLimit = -2
+      case .unlimited:
+        resolvedIdleLimit = -1
+      case .single:
+        if let explicitIdle = update.seedIdleLimit {
+          resolvedIdleLimit = explicitIdle
+        } else if let existingIdle = existing?.inactiveSeedingTimeLimit, existingIdle > 0 {
+          resolvedIdleLimit = existingIdle
+        } else {
+          resolvedIdleLimit = 30
+        }
+      }
+
+      let key = ShareLimitKey(
+        ratioLimit: resolvedRatio,
+        seedingTimeLimit: resolvedSeedingTime,
+        inactiveSeedingTimeLimit: resolvedIdleLimit,
+        shareLimitAction: resolvedAction
+      )
+      if let idx = groupIndexByKey[key] {
+        orderedGroups[idx].ids.append(id)
+      } else {
+        groupIndexByKey[key] = orderedGroups.count
+        orderedGroups.append((key: key, ids: [id]))
+      }
+    }
+
+    for group in orderedGroups {
+      var fields: [(String, String)] = [
+        ("hashes", joinHashes(group.ids)),
+        ("ratioLimit", String(group.key.ratioLimit)),
+        ("seedingTimeLimit", String(group.key.seedingTimeLimit)),
+        ("inactiveSeedingTimeLimit", String(group.key.inactiveSeedingTimeLimit)),
+      ]
+      if let shareLimitAction = group.key.shareLimitAction {
+        fields.append(("shareLimitAction", shareLimitAction))
+      }
+      // Check again after authentication, including a retry following a 403. An earlier
+      // group may have been in flight when a sync changed a later group's action.
+      _ = try await postForm(endpoint: "torrents/setShareLimits", fields: fields) {
+        try await self.validateShareLimits(
+          group.ids, operation: operation, refreshed: refreshed, reset: expectedReset
+        )
+        return true
+      }
+      for id in group.ids {
+        guard let pending = cache.pendingShareLimits[id.rawValue], pending.id == operation,
+          pending.observed == nil || pending.observed == refreshed[id.rawValue]
+        else { continue }
+        cache.torrentsByHash[id.rawValue]?.ratioLimit = group.key.ratioLimit
+        cache.torrentsByHash[id.rawValue]?.seedingTimeLimit = group.key.seedingTimeLimit
+        cache.torrentsByHash[id.rawValue]?.inactiveSeedingTimeLimit =
+          group.key.inactiveSeedingTimeLimit
+      }
+    }
+  }
+
+  /// Replaces the tag list on `ids` by diffing against cached or fetched tags.
+  public func setTorrentLabels(ids: [TorrentID], labels: [String]) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
+    }
+    let targetLabels = Set(try Self.validateOutgoingLabels(labels))
+
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+
+    var existingByHash: [String: Set<String>] = [:]
+    var uncachedHashes: [String] = []
+    for id in ids {
+      if let snapshot = cache.torrentsByHash[id.rawValue] {
+        existingByHash[id.rawValue] = Set(snapshot.parsedTags)
+      } else {
+        uncachedHashes.append(id.rawValue)
+      }
+    }
+
+    if !uncachedHashes.isEmpty {
+      let patches = try await fetchTorrentInfoPatches(
+        hashes: uncachedHashes,
+        expectedEpoch: expectedEpoch,
+        expectedCacheResetGeneration: expectedResetGen
+      )
+      for patch in patches {
+        let hash = TorrentID.normalize(patch.hash ?? "")
+        let snapshot = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
+        existingByHash[hash] = Set(snapshot.parsedTags)
+      }
+    }
+
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+
+    var allExisting = Set<String>()
+    for tags in existingByHash.values {
+      allExisting.formUnion(tags)
+    }
+
+    let toRemove = allExisting.subtracting(targetLabels).sorted()
+    let toAdd = targetLabels.sorted()
+    let hashes = joinHashes(ids)
+
+    if !toRemove.isEmpty {
+      _ = try await postForm(
+        endpoint: "torrents/removeTags",
+        fields: [("hashes", hashes), ("tags", toRemove.joined(separator: ","))],
+        expectedEpoch: expectedEpoch,
+        expectedCacheResetGeneration: expectedResetGen
+      )
+    }
+    if !toAdd.isEmpty {
+      _ = try await postForm(
+        endpoint: "torrents/addTags",
+        fields: [("hashes", hashes), ("tags", toAdd.joined(separator: ","))],
+        expectedEpoch: expectedEpoch,
+        expectedCacheResetGeneration: expectedResetGen
+      )
+    }
+
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let joinedTags = toAdd.joined(separator: ", ")
+    for id in ids {
+      cache.torrentsByHash[id.rawValue]?.tags = joinedTags
+    }
+  }
+
+  private static func validateOutgoingLabels(_ labels: [String]) throws -> [String] {
+    var seenKeys = Set<String>()
+    var normalized: [String] = []
+    for raw in labels {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else {
+        throw TransmissionRPCError.invalidArgument(L10n.string("Label cannot be empty."))
+      }
+      guard !trimmed.contains(",") else {
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Labels cannot contain commas.")
+        )
+      }
+      let key = trimmed.lowercased()
+      if seenKeys.insert(key).inserted {
+        normalized.append(trimmed)
+      }
+    }
+    return normalized
+  }
+
+  /// Relocates the download directory for `ids` via `torrents/setLocation`.
+  public func setLocation(ids: [TorrentID], location: String, move: Bool) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
+    }
+    guard move else {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string(
+          "qBittorrent always moves files on disk when changing location and does not support "
+            + "metadata-only relinking."
+        )
+      )
+    }
+    let trimmed = location.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Destination path cannot be empty."))
+    }
+    _ = try await postForm(
+      endpoint: "torrents/setLocation",
+      fields: [
+        ("hashes", joinHashes(ids)),
+        ("location", trimmed),
+      ],
+      timeout: 60
+    )
+    for id in ids {
+      cache.torrentsByHash[id.rawValue]?.savePath = trimmed
+      cache.propertiesByHash.removeValue(forKey: id.rawValue)
+    }
+  }
+
+  /// Applies per-torrent download and upload limits via `setDownloadLimit` / `setUploadLimit`.
+  public func setTorrentBandwidth(ids: [TorrentID], update: TorrentBandwidthUpdate) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
+    }
+    if update.downloadLimited == true && update.downloadLimit == nil {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Enabled download limit must be at least 1 KB/s.")
+      )
+    }
+    if update.uploadLimited == true && update.uploadLimit == nil {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Enabled upload limit must be at least 1 KB/s.")
+      )
+    }
+    try TransmissionRPCClient.validateTorrentBandwidthUpdate(update)
+    guard update.hasAnyUpdate else { return }
+
+    let hashes = joinHashes(ids)
+    if let dlLimited = update.downloadLimited {
+      let bytes =
+        dlLimited
+        ? QBittorrentTorrentSnapshot.kibToBytesPerSecond(update.downloadLimit ?? 0)
+        : 0
+      _ = try await postForm(
+        endpoint: "torrents/setDownloadLimit",
+        fields: [("hashes", hashes), ("limit", String(bytes))]
+      )
+    } else if let dlLimit = update.downloadLimit {
+      let bytes = QBittorrentTorrentSnapshot.kibToBytesPerSecond(dlLimit)
+      _ = try await postForm(
+        endpoint: "torrents/setDownloadLimit",
+        fields: [("hashes", hashes), ("limit", String(bytes))]
+      )
+    }
+
+    if let upLimited = update.uploadLimited {
+      let bytes =
+        upLimited
+        ? QBittorrentTorrentSnapshot.kibToBytesPerSecond(update.uploadLimit ?? 0)
+        : 0
+      _ = try await postForm(
+        endpoint: "torrents/setUploadLimit",
+        fields: [("hashes", hashes), ("limit", String(bytes))]
+      )
+    } else if let upLimit = update.uploadLimit {
+      let bytes = QBittorrentTorrentSnapshot.kibToBytesPerSecond(upLimit)
+      _ = try await postForm(
+        endpoint: "torrents/setUploadLimit",
+        fields: [("hashes", hashes), ("limit", String(bytes))]
+      )
+    }
+  }
+
+  /// Reorders the specified torrents in the qBittorrent queue.
+  public func moveTorrentQueue(ids: [TorrentID], action: TorrentQueueAction) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
+    }
+    let endpoint: String
+    switch action {
+    case .moveToTop: endpoint = "torrents/topPrio"
+    case .moveUp: endpoint = "torrents/increasePrio"
+    case .moveDown: endpoint = "torrents/decreasePrio"
+    case .moveToBottom: endpoint = "torrents/bottomPrio"
+    }
+    _ = try await postForm(endpoint: endpoint, fields: [("hashes", joinHashes(ids))])
+  }
+
+  /// Applies tracker add/remove/replace mutations on `ids`.
+  public func setTorrentTrackers(ids: [TorrentID], update: TorrentTrackerUpdate) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
+    }
+    try TransmissionRPCClient.validateTorrentTrackerUpdate(update)
+    guard update.hasAnyUpdate else { return }
+    if update.trackerList != nil && !update.hasLegacyMutations {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("qBittorrent does not support replacing trackerList directly.")
+      )
+    }
+
+    defer {
+      for id in ids {
+        cache.trackersByHash.removeValue(forKey: id.rawValue)
+      }
+    }
+
+    let needsPreMutationSnapshot =
+      !(update.trackerRemove ?? []).isEmpty || !(update.trackerReplace ?? []).isEmpty
+    var resolvedRemoveURLsByHash: [String: [String]] = [:]
+    var resolvedReplacementsByHash: [String: [(origURL: String, newURL: String)]] = [:]
+    if needsPreMutationSnapshot {
+      for id in ids {
+        let trackers = try await resolveTrackers(
+          for: id.rawValue,
+          forceRefresh: true
+        ).trackers
+        if let trackerRemove = update.trackerRemove, !trackerRemove.isEmpty {
+          var urlsToRemove: [String] = []
+          var seen = Set<Data>()
+          for targetID in trackerRemove {
+            let expectedURL: String?
+            if let expectedRemoveURLs = update.expectedTrackerRemoveURLs {
+              guard let mappedURL = expectedRemoveURLs[targetID] else {
+                throw TransmissionRPCError.invalidArgument(
+                  L10n.string("Tracker is no longer available on this torrent.")
+                )
+              }
+              expectedURL = mappedURL
+            } else {
+              expectedURL = nil
+            }
+            guard
+              let url = resolveTrackerURL(
+                id: targetID,
+                expectedURL: expectedURL,
+                in: trackers
+              )
+            else {
+              throw TransmissionRPCError.invalidArgument(
+                L10n.string("Tracker is no longer available on this torrent.")
+              )
+            }
+            if seen.insert(TrackerURLValidator.identityBytes(url)).inserted {
+              urlsToRemove.append(url)
+            }
+          }
+          resolvedRemoveURLsByHash[id.rawValue] = urlsToRemove
+        }
+        if let trackerReplace = update.trackerReplace, !trackerReplace.isEmpty {
+          var replacements: [(origURL: String, newURL: String)] = []
+          for replacement in trackerReplace {
+            guard
+              let origURL = resolveTrackerURL(
+                id: replacement.id,
+                expectedURL: replacement.expectedAnnounce,
+                in: trackers
+              )
+            else {
+              throw TransmissionRPCError.invalidArgument(
+                L10n.string("Tracker is no longer available on this torrent.")
+              )
+            }
+            switch TrackerURLValidator.normalizeAndValidate(replacement.announce) {
+            case .success(let newURL):
+              replacements.append((origURL: origURL, newURL: newURL))
+            case .failure(let error):
+              throw TransmissionRPCError.invalidArgument(error.localizedDescription)
+            }
+          }
+          resolvedReplacementsByHash[id.rawValue] = replacements
+        }
+      }
+    }
+
+    if let trackerAdd = update.trackerAdd, !trackerAdd.isEmpty {
+      var seenURLs = Set<String>()
+      var validURLs: [String] = []
+      for raw in trackerAdd {
+        if case .success(let normalized) = TrackerURLValidator.normalizeAndValidate(raw),
+          seenURLs.insert(normalized).inserted
+        {
+          validURLs.append(normalized)
+        }
+      }
+      if !validURLs.isEmpty {
+        let joined = validURLs.joined(separator: "\n")
+        for id in ids {
+          _ = try await postForm(
+            endpoint: "torrents/addTrackers",
+            fields: [("hash", id.rawValue), ("urls", joined)]
+          )
+        }
+      }
+    }
+
+    if let trackerRemove = update.trackerRemove, !trackerRemove.isEmpty {
+      for id in ids {
+        let urlsToRemove = resolvedRemoveURLsByHash[id.rawValue] ?? []
+        if !urlsToRemove.isEmpty {
+          _ = try await postForm(
+            endpoint: "torrents/removeTrackers",
+            fields: [("hash", id.rawValue), ("urls", urlsToRemove.joined(separator: "|"))]
+          )
+        }
+      }
+    }
+
+    if let trackerReplace = update.trackerReplace, !trackerReplace.isEmpty {
+      try await refreshVersionsIfNeeded()
+      for id in ids {
+        for replacement in resolvedReplacementsByHash[id.rawValue] ?? [] {
+          _ = try await postForm(
+            endpoint: "torrents/editTracker",
+            fields: editTrackerFields(
+              hash: id.rawValue,
+              origURL: replacement.origURL,
+              newURL: replacement.newURL
+            )
+          )
+        }
+      }
+    }
+  }
+
+  /// Updates trackers on `ids`, using `fallbackUpdate` since qBittorrent lacks `trackerList`.
+  public func updateTorrentTrackers(
+    ids: [TorrentID],
+    trackerList: String?,
+    fallbackUpdate: TorrentTrackerUpdate,
+    preferTrackerList: Bool
+  ) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
+    }
+    if fallbackUpdate.hasLegacyMutations {
+      try await setTorrentTrackers(ids: ids, update: fallbackUpdate)
+    } else if trackerList != nil {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("qBittorrent does not support replacing trackerList directly.")
+      )
+    }
+  }
+
+  private func pauseFieldsForAddTorrent(paused: Bool) -> [(String, String)] {
+    let value = paused ? "true" : "false"
+    if let version = cachedWebAPIVersion {
+      return [(version.usesV5PauseResumeEndpoints ? "stopped" : "paused", value)]
+    }
+    return [("stopped", value), ("paused", value)]
+  }
+
+  private func editTrackerFields(
+    hash: String,
+    origURL: String,
+    newURL: String
+  ) -> [(String, String)] {
+    if let version = cachedWebAPIVersion {
+      let existingKey = version.usesEditTrackerURLParam ? "url" : "origUrl"
+      return [
+        ("hash", hash),
+        (existingKey, origURL),
+        ("newUrl", newURL),
+      ]
+    }
+    return [
+      ("hash", hash),
+      ("url", origURL),
+      ("origUrl", origURL),
+      ("newUrl", newURL),
+    ]
+  }
+
+  private func setFilesWantedForAddedTorrent(
+    canonicalID: TorrentID,
+    hash: String,
+    fileIndices: [Int],
+    wanted: Bool,
+    expectedEpoch: UInt64
+  ) async throws -> TorrentID {
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    do {
+      try await setFilesWantedWithRetry(
+        torrentID: canonicalID,
+        fileIndices: fileIndices,
+        wanted: wanted,
+        expectedEpoch: expectedEpoch
+      )
+      return canonicalID
+    } catch TransmissionRPCError.httpError(statusCode: 404, message: _) where hash.count == 64 {
+      guard profileEpoch == expectedEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
+      let truncated = String(hash.prefix(40))
+      if let truncatedID = TorrentID(validating: truncated) {
+        try await setFilesWantedWithRetry(
+          torrentID: truncatedID,
+          fileIndices: fileIndices,
+          wanted: wanted,
+          expectedEpoch: expectedEpoch
+        )
+        return truncatedID
+      }
+      throw TransmissionRPCError.httpError(statusCode: 404, message: nil)
+    }
+  }
+
+  private func performStartOrStop(
+    ids: [TorrentID]?,
+    isStart: Bool,
+    expectedEpoch: UInt64? = nil
+  ) async throws {
+    if let ids, ids.isEmpty { return }
+    let targetEpoch = expectedEpoch ?? profileEpoch
+    guard profileEpoch == targetEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let hashes = ids.map(joinHashes) ?? "all"
+    try await refreshVersionsIfNeeded(expectedEpoch: targetEpoch)
+    guard profileEpoch == targetEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let useV5 = cachedWebAPIVersion?.usesV5PauseResumeEndpoints ?? true
+    let primary =
+      isStart
+      ? (useV5 ? "torrents/start" : "torrents/resume")
+      : (useV5 ? "torrents/stop" : "torrents/pause")
+    let fallback =
+      isStart
+      ? (useV5 ? "torrents/resume" : "torrents/start")
+      : (useV5 ? "torrents/pause" : "torrents/stop")
+
+    do {
+      _ = try await postForm(
+        endpoint: primary,
+        fields: [("hashes", hashes)],
+        expectedEpoch: targetEpoch
+      )
+    } catch TransmissionRPCError.httpError(statusCode: 404, message: _) {
+      guard profileEpoch == targetEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
+      _ = try await postForm(
+        endpoint: fallback,
+        fields: [("hashes", hashes)],
+        expectedEpoch: targetEpoch
+      )
+      guard profileEpoch == targetEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
+      if useV5 {
+        cachedWebAPIVersion = QBittorrentWebAPIVersion(major: 2, minor: 9, patch: 0)
+      } else {
+        cachedWebAPIVersion = QBittorrentWebAPIVersion(major: 2, minor: 11, patch: 0)
+      }
+    }
+  }
+
+  private func setFilesWantedWithRetry(
+    torrentID: TorrentID,
+    fileIndices: [Int],
+    wanted: Bool,
+    expectedEpoch: UInt64
+  ) async throws {
+    var attempt = 0
+    while true {
+      guard profileEpoch == expectedEpoch else {
+        throw TransmissionRPCError.profileChanged
+      }
+      do {
+        try await performSetFilesWanted(
+          torrentID: torrentID,
+          fileIndices: fileIndices,
+          wanted: wanted,
+          expectedEpoch: expectedEpoch
+        )
+        return
+      } catch TransmissionRPCError.httpError(statusCode: 404, message: _) where attempt < 2 {
+        attempt += 1
+        guard profileEpoch == expectedEpoch else {
+          throw TransmissionRPCError.profileChanged
+        }
+        try await retrySleep(100_000_000)
+        guard profileEpoch == expectedEpoch else {
+          throw TransmissionRPCError.profileChanged
+        }
+      }
+    }
+  }
+
+  private func joinHashes(_ ids: [TorrentID]) -> String {
+    ids.map(\.rawValue).joined(separator: "|")
+  }
+}
