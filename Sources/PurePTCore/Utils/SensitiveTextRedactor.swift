@@ -85,6 +85,25 @@ public enum SensitiveTextRedactor: Sendable {
     "redacted",
   ]
 
+  private static let genericIdentityPathSegments: Set<String> = [
+    "dl",
+    "download",
+    "downloads",
+    "fetch",
+    "get",
+    "rss",
+    "feed",
+    "feeds",
+    "item",
+    "items",
+    "file",
+    "files",
+    "release",
+    "releases",
+    "details",
+    "info",
+  ]
+
   private static let scriptExtensions: [String] = [
     ".php",
     ".cgi",
@@ -222,9 +241,121 @@ public enum SensitiveTextRedactor: Sendable {
     return allowed
   }()
 
+  /// Path slot identifying a segment position inside a feed item URL.
+  struct FeedPathSlot: Hashable, Sendable {
+    let origin: String
+    let segmentCount: Int
+    let index: Int
+    let prevLiteral: String
+  }
+
   /// Redacts passkeys, credentials, userinfo, and secret query/path segments in a tracker URL.
   public static func redactTrackerURL(_ rawURL: String) -> String {
     redactURL(rawURL, isKnownTrackerURL: true)
+  }
+
+  /// Redacts volatile credentials from an item identity URL while keeping non-secret path
+  /// identifiers intact, reporting when redaction left no distinguishing component.
+  static func redactURLPreservingItemIdentity(
+    _ rawURL: String,
+    invariantSlotTokens: [FeedPathSlot: String] = [:]
+  ) -> (redacted: String, lostDistinguishingComponents: Bool) {
+    let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return (trimmed, false) }
+    var redacted = redactURL(
+      trimmed,
+      isKnownTrackerURL: false,
+      preserveItemIdentity: true
+    )
+    if !invariantSlotTokens.isEmpty {
+      redacted = redactInvariantPathSlots(in: redacted, slotTokens: invariantSlotTokens)
+    }
+    let shouldInspect =
+      redacted != trimmed
+      || redacted.contains("://")
+      || redacted.lowercased().hasPrefix("magnet:?")
+      || redacted.range(of: "REDACTED", options: .caseInsensitive) != nil
+    guard shouldInspect else { return (redacted, false) }
+    return (redacted, !hasDistinguishingURLComponent(in: redacted))
+  }
+
+  /// Redacts embedded URLs and explicit credential key/value pairs in a free-form title
+  /// without treating the whole title as a URL or scrubbing benign space-delimited words.
+  static func redactTitlePreservingItemIdentity(_ title: String) -> String {
+    guard !title.isEmpty, mayContainSensitiveTokens(title) else { return title }
+    var result = redactEmbeddedURLs(in: title)
+    result = redactSchemelessUserinfoURLs(in: result)
+    result = redactSchemelessHostURLs(in: result)
+    result = redactJSONKeyValuePairs(in: result)
+    result = redactKeyValuePairs(in: result)
+    return result
+  }
+
+  /// Identifies high-entropy path tokens that remain strictly invariant across multiple distinct
+  /// items sharing the same URL template (indicating an unlabeled feed-wide path passkey).
+  static func invariantHighEntropyPathSlots(in itemURLGroups: [[String]]) -> [FeedPathSlot: String]
+  {
+    struct SlotStats {
+      var tokens: Set<String> = []
+      var distinctURLs: Set<String> = []
+      var itemIndices: Set<Int> = []
+    }
+
+    var statsBySlot: [FeedPathSlot: SlotStats] = [:]
+
+    for (itemIndex, urls) in itemURLGroups.enumerated() {
+      for rawURL in urls {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.contains("://") else { continue }
+        let redacted = redactURL(trimmed, isKnownTrackerURL: false, preserveItemIdentity: true)
+        guard let components = URLComponents(string: redacted),
+          let origin = normalizedOrigin(for: components),
+          let scheme = components.scheme?.lowercased(),
+          scheme == "http" || scheme == "https"
+        else {
+          continue
+        }
+        let segments = components.path.split(separator: "/").map(String.init)
+        guard segments.count >= 2 else { continue }
+
+        for index in segments.indices {
+          let segment = segments[index]
+          let lower = segment.lowercased()
+          guard !isEndpointSegment(lower),
+            !isTrackerPHPSegment(lower),
+            !isBenignRoutingSegment(lower),
+            !hasScriptExtension(lower),
+            isHighEntropyToken(segment)
+          else {
+            continue
+          }
+          let prevLiteral = pathSlotPrevLiteral(segments: segments, index: index)
+          let slot = FeedPathSlot(
+            origin: origin,
+            segmentCount: segments.count,
+            index: index,
+            prevLiteral: prevLiteral
+          )
+          var stats = statsBySlot[slot] ?? SlotStats()
+          stats.tokens.insert(segment)
+          stats.distinctURLs.insert(redacted)
+          stats.itemIndices.insert(itemIndex)
+          statsBySlot[slot] = stats
+        }
+      }
+    }
+
+    var result: [FeedPathSlot: String] = [:]
+    for (slot, stats) in statsBySlot {
+      if stats.tokens.count == 1,
+        stats.distinctURLs.count >= 2,
+        stats.itemIndices.count >= 2,
+        let token = stats.tokens.first
+      {
+        result[slot] = token
+      }
+    }
+    return result
   }
 
   /// Redacts embedded tracker URLs, userinfo, path passkeys, auth headers, and key=value secrets.
@@ -264,11 +395,17 @@ public enum SensitiveTextRedactor: Sendable {
 
   // MARK: - URL Redaction
 
-  private static func redactURL(_ input: String, isKnownTrackerURL: Bool) -> String {
+  private static func redactURL(
+    _ input: String,
+    isKnownTrackerURL: Bool,
+    preserveItemIdentity: Bool = false,
+    depth: Int = 0
+  ) -> String {
+    guard depth < 4 else { return input }
     let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return input }
     // Trailing whitespace can hide a final path passkey from the token checks.
-    let rawURL = isKnownTrackerURL ? trimmed : input
+    let rawURL = (isKnownTrackerURL || preserveItemIdentity) ? trimmed : input
 
     if rawURL.lowercased().hasPrefix("magnet:?") {
       return redactMagnetURI(rawURL)
@@ -301,7 +438,12 @@ public enum SensitiveTextRedactor: Sendable {
             let value = item.value,
             !value.isEmpty
           {
-            let redactedTarget = redactURL(value, isKnownTrackerURL: true)
+            let redactedTarget = redactURL(
+              value,
+              isKnownTrackerURL: !preserveItemIdentity,
+              preserveItemIdentity: preserveItemIdentity,
+              depth: depth + 1
+            )
             return URLQueryItem(name: item.name, value: redactedTarget)
           }
           return item
@@ -493,6 +635,260 @@ public enum SensitiveTextRedactor: Sendable {
       return redactPath(fragment, isKnownTrackerURL: isKnownTrackerURL)
     }
     return fragment
+  }
+
+  // MARK: - Item Identity Checks
+
+  private static func normalizedOrigin(for components: URLComponents) -> String? {
+    guard let scheme = components.scheme?.lowercased(),
+      let host = components.host?.lowercased(),
+      !host.isEmpty
+    else {
+      return nil
+    }
+    let portSuffix = components.port.map { ":\($0)" } ?? ""
+    return "\(scheme)://\(host)\(portSuffix)"
+  }
+
+  private static func pathSlotPrevLiteral(segments: [String], index: Int) -> String {
+    guard index > 0 else { return "" }
+    let prev = segments[index - 1]
+    return isHighEntropyToken(prev) ? "*" : prev.lowercased()
+  }
+
+  private static func redactInvariantPathSlots(
+    in url: String,
+    slotTokens: [FeedPathSlot: String]
+  ) -> String {
+    guard url.contains("://"),
+      var components = URLComponents(string: url),
+      let origin = normalizedOrigin(for: components),
+      let scheme = components.scheme?.lowercased(),
+      scheme == "http" || scheme == "https"
+    else {
+      return url
+    }
+    var rawComponents = components.path.split(separator: "/", omittingEmptySubsequences: false)
+      .map(String.init)
+    let nonEmptyIndices = rawComponents.indices.filter { !rawComponents[$0].isEmpty }
+    let segments = nonEmptyIndices.map { rawComponents[$0] }
+    guard segments.count >= 2 else { return url }
+
+    var didChange = false
+    for index in segments.indices {
+      let slot = FeedPathSlot(
+        origin: origin,
+        segmentCount: segments.count,
+        index: index,
+        prevLiteral: pathSlotPrevLiteral(segments: segments, index: index)
+      )
+      if slotTokens[slot] == segments[index] {
+        rawComponents[nonEmptyIndices[index]] = "REDACTED"
+        didChange = true
+      }
+    }
+    guard didChange else { return url }
+    components.path = rawComponents.joined(separator: "/")
+    return components.string ?? url
+  }
+
+  private static func isPurePTNestedURLParam(_ lowerName: String) -> Bool {
+    lowerName == "url" || lowerName == "uri" || lowerName == "magnet"
+  }
+
+  private static func hasDistinguishingURLComponent(in url: String, depth: Int = 0) -> Bool {
+    guard depth < 4, !url.isEmpty else { return false }
+
+    if url.lowercased().hasPrefix("magnet:?") {
+      let rest = String(url.dropFirst("magnet:?".count))
+      let fragmentSplit = rest.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+      let queryPart = String(fragmentSplit[0])
+      if hasDistinguishingMagnetQuery(queryPart, depth: depth) {
+        return true
+      }
+      if fragmentSplit.count > 1 {
+        return hasDistinguishingFragment(String(fragmentSplit[1]))
+      }
+      return false
+    }
+
+    if url.contains("://"),
+      let components = URLComponents(string: url),
+      components.host != nil
+    {
+      let isPurePTScheme = components.scheme?.lowercased() == "purept"
+      if !isPurePTScheme && hasDistinguishingPath(components.path) {
+        return true
+      }
+      if let queryItems = components.queryItems,
+        hasDistinguishingQueryItems(queryItems, isPurePTScheme: isPurePTScheme, depth: depth)
+      {
+        return true
+      }
+      if let fragment = components.fragment, hasDistinguishingFragment(fragment) {
+        return true
+      }
+      return false
+    }
+
+    let firstQuery = url.firstIndex(of: "?")
+    let firstFragment = url.firstIndex(of: "#")
+    let baseEnd: String.Index
+    let queryPart: String?
+    let fragmentPart: String?
+
+    switch (firstQuery, firstFragment) {
+    case (let q?, let f?) where q < f:
+      baseEnd = q
+      queryPart = String(url[url.index(after: q)..<f])
+      fragmentPart = String(url[url.index(after: f)...])
+    case (_, let f?):
+      baseEnd = f
+      queryPart = nil
+      fragmentPart = String(url[url.index(after: f)...])
+    case (let q?, nil):
+      baseEnd = q
+      queryPart = String(url[url.index(after: q)...])
+      fragmentPart = nil
+    case (nil, nil):
+      baseEnd = url.endIndex
+      queryPart = nil
+      fragmentPart = nil
+    }
+
+    let base = String(url[..<baseEnd])
+    let isPurePTScheme = base.lowercased().hasPrefix("purept://")
+    let path: String
+    if let schemeRange = base.range(of: "://") {
+      let remainder = base[schemeRange.upperBound...]
+      path = remainder.firstIndex(of: "/").map { String(remainder[$0...]) } ?? ""
+    } else if base.hasPrefix("/") {
+      path = base
+    } else {
+      path = base.firstIndex(of: "/").map { String(base[$0...]) } ?? ""
+    }
+
+    if !isPurePTScheme && hasDistinguishingPath(path) {
+      return true
+    }
+    if let queryPart,
+      hasDistinguishingQueryString(queryPart, isPurePTScheme: isPurePTScheme, depth: depth)
+    {
+      return true
+    }
+    if let fragmentPart, hasDistinguishingFragment(fragmentPart) {
+      return true
+    }
+    return false
+  }
+
+  private static func hasDistinguishingPath(_ path: String) -> Bool {
+    path.split(separator: "/").contains { rawSegment in
+      let lower = rawSegment.lowercased()
+      return lower != "redacted"
+        && !explicitSecretPathLabels.contains(lower)
+        && !isEndpointSegment(lower)
+        && !isTrackerPHPSegment(lower)
+        && !isBenignRoutingSegment(lower)
+        && !genericIdentityPathSegments.contains(lower)
+        && !hasScriptExtension(lower)
+    }
+  }
+
+  private static func hasDistinguishingQueryItems(
+    _ items: [URLQueryItem],
+    isPurePTScheme: Bool,
+    depth: Int
+  ) -> Bool {
+    items.contains { item in
+      guard !isSensitiveParamName(item.name),
+        let value = item.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !value.isEmpty,
+        value.caseInsensitiveCompare("REDACTED") != .orderedSame
+      else {
+        return false
+      }
+      if isPurePTScheme {
+        guard isPurePTNestedURLParam(item.name.lowercased()) else { return false }
+        return hasDistinguishingURLComponent(in: value, depth: depth + 1)
+      }
+      return true
+    }
+  }
+
+  private static func hasDistinguishingQueryString(
+    _ query: String,
+    isPurePTScheme: Bool = false,
+    depth: Int = 0
+  ) -> Bool {
+    query.split(separator: "&", omittingEmptySubsequences: false).contains { pair in
+      let rawPair = String(pair)
+      guard let eqIndex = rawPair.firstIndex(of: "=") else {
+        return false
+      }
+      let key = String(rawPair[..<eqIndex])
+      let rawValue = String(rawPair[rawPair.index(after: eqIndex)...])
+      let value = (rawValue.removingPercentEncoding ?? rawValue)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !isSensitiveParamName(key),
+        !value.isEmpty,
+        value.caseInsensitiveCompare("REDACTED") != .orderedSame
+      else {
+        return false
+      }
+      if isPurePTScheme {
+        guard isPurePTNestedURLParam(key.lowercased()) else { return false }
+        return hasDistinguishingURLComponent(in: value, depth: depth + 1)
+      }
+      return true
+    }
+  }
+
+  private static func hasDistinguishingMagnetQuery(_ query: String, depth: Int) -> Bool {
+    query.split(separator: "&", omittingEmptySubsequences: false).contains { pair in
+      let rawPair = String(pair)
+      guard let eqIndex = rawPair.firstIndex(of: "=") else {
+        return false
+      }
+      let key = String(rawPair[..<eqIndex])
+      let rawValue = String(rawPair[rawPair.index(after: eqIndex)...])
+      let decoded = (rawValue.removingPercentEncoding ?? rawValue)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !decoded.isEmpty,
+        !isSensitiveParamName(key),
+        decoded.caseInsensitiveCompare("REDACTED") != .orderedSame
+      else {
+        return false
+      }
+      if isMagnetURLParamName(key.lowercased()) {
+        return hasDistinguishingURLComponent(in: decoded, depth: depth + 1)
+      }
+      return true
+    }
+  }
+
+  private static func hasDistinguishingFragment(_ fragment: String) -> Bool {
+    let trimmed = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return false }
+    if let qIndex = trimmed.firstIndex(of: "?") {
+      let prefix = String(trimmed[..<qIndex])
+      let query = String(trimmed[trimmed.index(after: qIndex)...])
+      return (prefix.contains("/") && hasDistinguishingPath(prefix))
+        || hasDistinguishingQueryString(query)
+    }
+    if trimmed.contains("=") {
+      return hasDistinguishingQueryString(trimmed)
+    }
+    if trimmed.contains("/") {
+      return hasDistinguishingPath(trimmed)
+    }
+    let lower = trimmed.lowercased()
+    return lower != "redacted"
+      && !explicitSecretPathLabels.contains(lower)
+      && !isEndpointSegment(lower)
+      && !isTrackerPHPSegment(lower)
+      && !isBenignRoutingSegment(lower)
+      && !genericIdentityPathSegments.contains(lower)
   }
 
   // MARK: - Path Redaction
