@@ -3013,13 +3013,69 @@ final class AppState {
       hitAndRunEvaluation(for: $0).requiresRemovalWarning
     }
     let hasCollisions = crossSeedCollisions(for: liveTargets).hasCollisions
-    let selection = PayloadCollisionDetector.selectCandidateIDsForFileInspection(
-      targets: liveTargets, allTorrents: torrents
-    )
+    let defaultDeleteLocalData: Bool
+    if requiresWarning || hasCollisions {
+      defaultDeleteLocalData = false
+    } else {
+      let selection = PayloadCollisionDetector.selectCandidateIDsForFileInspection(
+        targets: liveTargets, allTorrents: torrents
+      )
+      defaultDeleteLocalData = !selection.truncatedSiblings
+    }
     return PendingRemovalRequest(
       torrentIDs: liveTargets.map(\.id),
-      defaultDeleteLocalData: !requiresWarning && !hasCollisions && !selection.truncatedSiblings,
+      defaultDeleteLocalData: defaultDeleteLocalData,
       reclaimConnectionEpoch: connectionEpoch
+    )
+  }
+
+  /// Offloads candidate file-inspection selection from `@MainActor` when preparing a
+  /// reclaim removal request, revalidating epoch and live targets before returning.
+  func prepareReclaimRemovalRequest(
+    for candidateIDs: Set<TorrentID>,
+    in report: ReclaimReport
+  ) async -> PendingRemovalRequest? {
+    let orderedIDs = report.candidates.map(\.id).filter { candidateIDs.contains($0) }
+    guard !orderedIDs.isEmpty else { return nil }
+    let liveTargets = orderedIDs.compactMap { torrentsByID[$0] }
+    guard liveTargets.count == orderedIDs.count else { return nil }
+    let epoch = connectionEpoch
+    let requiresWarning = liveTargets.contains {
+      hitAndRunEvaluation(for: $0).requiresRemovalWarning
+    }
+    let hasCollisions = crossSeedCollisions(for: liveTargets).hasCollisions
+    if requiresWarning || hasCollisions {
+      return PendingRemovalRequest(
+        torrentIDs: liveTargets.map(\.id),
+        defaultDeleteLocalData: false,
+        reclaimConnectionEpoch: epoch
+      )
+    }
+    let snapshotTorrents = torrents
+    let work = Task.detached(priority: .userInitiated) {
+      try? PayloadCollisionDetector.selectCandidateIDsForFileInspection(
+        targets: liveTargets,
+        allTorrents: snapshotTorrents,
+        checkCancellation: { try Task.checkCancellation() }
+      )
+    }
+    let selection = await withTaskCancellationHandler {
+      await work.value
+    } onCancel: {
+      work.cancel()
+    }
+    guard !Task.isCancelled, connectionEpoch == epoch, let selection else { return nil }
+    let currentTargets = orderedIDs.compactMap { torrentsByID[$0] }
+    guard currentTargets.count == orderedIDs.count else { return nil }
+    let stillRequiresWarning = currentTargets.contains {
+      hitAndRunEvaluation(for: $0).requiresRemovalWarning
+    }
+    let stillHasCollisions = crossSeedCollisions(for: currentTargets).hasCollisions
+    return PendingRemovalRequest(
+      torrentIDs: currentTargets.map(\.id),
+      defaultDeleteLocalData: !stillRequiresWarning && !stillHasCollisions
+        && !selection.truncatedSiblings,
+      reclaimConnectionEpoch: epoch
     )
   }
 
@@ -8406,11 +8462,22 @@ final class AppState {
   }
 
   func fetchCandidateFilesForCollisionCheck(targets: [Torrent]) async -> CollisionFileFetchResult {
-    let selection = PayloadCollisionDetector.selectCandidateIDsForFileInspection(
-      targets: targets,
-      allTorrents: torrents
-    )
-    let candidateIDs = selection.allIDs
+    let epoch = connectionEpoch
+    let snapshotTorrents = torrents
+    let work = Task.detached(priority: .userInitiated) {
+      try? PayloadCollisionDetector.selectCandidateIDsForFileInspection(
+        targets: targets,
+        allTorrents: snapshotTorrents,
+        checkCancellation: { try Task.checkCancellation() }
+      )
+    }
+    let selection = await withTaskCancellationHandler {
+      await work.value
+    } onCancel: {
+      work.cancel()
+    }
+    let candidateIDs = selection?.allIDs ?? []
+    let truncatedSiblings = selection?.truncatedSiblings ?? false
     func result(
       _ status: CollisionFileFetchResult.Status,
       files: [TorrentID: [TorrentFile]] = [:]
@@ -8419,14 +8486,15 @@ final class AppState {
         filesByTorrentID: files,
         status: status,
         requestedCandidateCount: candidateIDs.count,
-        truncatedSiblings: selection.truncatedSiblings
+        truncatedSiblings: truncatedSiblings
       )
     }
-    guard !Task.isCancelled else { return result(.staleEpoch) }
+    guard !Task.isCancelled, epoch == connectionEpoch, let selection else {
+      return result(.staleEpoch)
+    }
     guard !selection.hasUninspectablePaths else { return result(.incomplete) }
     guard !candidateIDs.isEmpty else { return result(.skippedNoCandidates) }
     guard connectionState.isConnected else { return result(.disconnected) }
-    let epoch = connectionEpoch
     guard await syncClientProfileIfNeeded(for: epoch) else { return result(.staleEpoch) }
     let chunkSize = 200
     var aggregated: [TorrentID: [TorrentFile]] = [:]
@@ -10776,23 +10844,142 @@ final class AppState {
     }
   }
 
+  @MainActor
+  final class RSSCompiledRuleCache {
+    private(set) var cachedRules: [RSSFilterRule]?
+    private(set) var cachedCompiled: [CompiledRSSRule] = []
+    private(set) var compileCountForTesting = 0
+
+    func cachedCompiledRules(for rules: [RSSFilterRule]) -> [CompiledRSSRule]? {
+      cachedRules == rules ? cachedCompiled : nil
+    }
+
+    func compiledRules(for rules: [RSSFilterRule]) -> [CompiledRSSRule] {
+      if let existing = cachedCompiledRules(for: rules) {
+        return existing
+      }
+      let compiled = RSSRuleEngine.compileRules(rules)
+      cachedRules = rules
+      cachedCompiled = compiled
+      compileCountForTesting += 1
+      return compiled
+    }
+
+    func update(rules: [RSSFilterRule], compiled: [CompiledRSSRule]) {
+      cachedRules = rules
+      cachedCompiled = compiled
+      compileCountForTesting += 1
+    }
+  }
+
+  static func evaluateRSSItemsOffMainActor(
+    items: [RSSFeedItem],
+    rules: [RSSFilterRule],
+    seenKeys: Set<String>,
+    onEvaluated: (@Sendable () -> Void)? = nil
+  ) async -> (evaluations: [RSSItemEvaluation], compiledRules: [CompiledRSSRule]) {
+    let work = Task.detached(priority: .userInitiated) {
+      onEvaluated?()
+      let compiled = RSSRuleEngine.compileRules(rules)
+      let evaluations = RSSRuleEngine.evaluateItems(
+        items,
+        compiledRules: compiled,
+        seenKeys: seenKeys
+      )
+      return (evaluations, compiled)
+    }
+    return await withTaskCancellationHandler {
+      await work.value
+    } onCancel: {
+      work.cancel()
+    }
+  }
+
+  static func resolveRSSCurrentRuleOffMainActor(
+    for item: RSSFeedItem,
+    rules: [RSSFilterRule],
+    cachedCompiled: [CompiledRSSRule]?,
+    onEvaluated: (@Sendable () -> Void)? = nil
+  ) async -> (winner: RSSFilterRule?, compiledRules: [CompiledRSSRule]) {
+    let work = Task.detached(priority: .userInitiated) {
+      onEvaluated?()
+      let compiled = cachedCompiled ?? RSSRuleEngine.compileRules(rules)
+      let winner = RSSRuleEngine.firstMatchingRule(for: item, inCompiled: compiled)
+      return (winner, compiled)
+    }
+    return await withTaskCancellationHandler {
+      await work.value
+    } onCancel: {
+      work.cancel()
+    }
+  }
+
+  private enum RSSCurrentRuleCheck {
+    case staleFeed
+    case revoked
+    case matched(RSSFilterRule, RSSFeed)
+  }
+
+  private static func ruleMatchesOriginalOptions(
+    _ winner: RSSFilterRule,
+    original: RSSFilterRule
+  ) -> Bool {
+    winner.id == original.id
+      && winner.downloadDir == original.downloadDir
+      && winner.labels == original.labels
+      && winner.addPaused == original.addPaused
+  }
+
   private struct RSSImport {
     let profile: ServerProfile
     let epoch: Int
     let feed: RSSFeed
     let urlRevision: UUID?
     let isManual: Bool
+    let compiledRuleCache = RSSCompiledRuleCache()
 
+    @MainActor
     func currentRule(
       for item: RSSFeedItem, matching original: RSSFilterRule, in currentFeed: RSSFeed
     ) -> RSSFilterRule? {
       guard currentFeed.rules != feed.rules else { return original }
       // A rename is harmless if the same rule still wins with the same add options.
-      guard let winner = RSSRuleEngine.firstMatchingRule(for: item, in: currentFeed.rules),
-        winner.id == original.id, winner.downloadDir == original.downloadDir,
-        winner.labels == original.labels, winner.addPaused == original.addPaused
+      let compiled = compiledRuleCache.compiledRules(for: currentFeed.rules)
+      guard let winner = RSSRuleEngine.firstMatchingRule(for: item, inCompiled: compiled),
+        AppState.ruleMatchesOriginalOptions(winner, original: original)
       else { return nil }
       return winner
+    }
+  }
+
+  private func currentRuleOffMainActor(
+    for item: RSSFeedItem,
+    matching original: RSSFilterRule,
+    source: RSSImport
+  ) async -> RSSCurrentRuleCheck {
+    while true {
+      guard let feed = currentRSSFeed(for: source) else { return .staleFeed }
+      guard feed.rules != source.feed.rules else { return .matched(original, feed) }
+      let rulesSnapshot = feed.rules
+      let cachedCompiled = source.compiledRuleCache.cachedCompiledRules(for: rulesSnapshot)
+      let (winner, compiled) = await Self.resolveRSSCurrentRuleOffMainActor(
+        for: item,
+        rules: rulesSnapshot,
+        cachedCompiled: cachedCompiled
+      )
+      if cachedCompiled == nil,
+        source.compiledRuleCache.cachedCompiledRules(for: rulesSnapshot) == nil
+      {
+        source.compiledRuleCache.update(rules: rulesSnapshot, compiled: compiled)
+      }
+      guard let recheckedFeed = currentRSSFeed(for: source) else { return .staleFeed }
+      if recheckedFeed.rules != rulesSnapshot {
+        continue
+      }
+      guard let winner, Self.ruleMatchesOriginalOptions(winner, original: original) else {
+        return .revoked
+      }
+      return .matched(winner, recheckedFeed)
     }
   }
 
@@ -10858,11 +11045,15 @@ final class AppState {
       )
     }
 
-    let evaluations = RSSRuleEngine.evaluateItems(
-      parsed.items,
-      rules: initialFeed.rules,
-      seenKeys: Set(rssFeeds[feedIndex].seenItemKeys)
+    let initialRules = initialFeed.rules
+    let seenKeys = Set(rssFeeds[feedIndex].seenItemKeys)
+    let (evaluations, initialCompiledRules) = await Self.evaluateRSSItemsOffMainActor(
+      items: parsed.items,
+      rules: initialRules,
+      seenKeys: seenKeys
     )
+    source.compiledRuleCache.update(rules: initialRules, compiled: initialCompiledRules)
+    guard currentRSSFeed(for: source) != nil else { return nil }
 
     var matchedCount = 0
     var hadRevokedMatch = false
@@ -10874,19 +11065,39 @@ final class AppState {
     var notificationPayloads: [AppNotificationPayload] = []
 
     for evaluation in evaluations {
-      guard let feed = currentRSSFeed(for: source) else { return nil }
-      guard !evaluation.isSeen, let rule = evaluation.matchedRule,
-        source.currentRule(for: evaluation.item, matching: rule, in: feed) != nil
-      else { continue }
+      guard !evaluation.isSeen, let rule = evaluation.matchedRule else {
+        guard currentRSSFeed(for: source) != nil else { return nil }
+        continue
+      }
+      let preCheck = await currentRuleOffMainActor(
+        for: evaluation.item, matching: rule, source: source
+      )
+      switch preCheck {
+      case .staleFeed:
+        return nil
+      case .revoked:
+        continue
+      case .matched:
+        break
+      }
 
       let outcome = await addRSSItem(
         source: source, item: evaluation.item, rule: rule
       )
-      guard let updatedFeed = currentRSSFeed(for: source) else { return nil }
-      guard let winner = source.currentRule(for: evaluation.item, matching: rule, in: updatedFeed)
-      else {
+      let postCheck = await currentRuleOffMainActor(
+        for: evaluation.item, matching: rule, source: source
+      )
+      let winner: RSSFilterRule
+      let updatedFeed: RSSFeed
+      switch postCheck {
+      case .staleFeed:
+        return nil
+      case .revoked:
         hadRevokedMatch = true
         continue
+      case .matched(let matchedRule, let matchedFeed):
+        winner = matchedRule
+        updatedFeed = matchedFeed
       }
       matchedCount += 1
       switch outcome {
@@ -11074,10 +11285,21 @@ final class AppState {
       return rejection == nil
     }
 
+    func recheckRuleOffMainActor() async -> RSSAddItemOutcome? {
+      guard !source.isManual, let rule else { return nil }
+      switch await currentRuleOffMainActor(for: item, matching: rule, source: source) {
+      case .matched:
+        return nil
+      case .staleFeed, .revoked:
+        return .obsolete
+      }
+    }
+
     if let failure = preparationFailure() { return failure }
     if !source.isManual, !paused, ptSafeModeEnabled {
       if sessionConfig?.isPTSafe != true {
         await enforcePTSafeModeIfNeeded(announceIfChanged: false)
+        if let obsolete = await recheckRuleOffMainActor() { return obsolete }
         if let failure = preparationFailure() { return failure }
       }
       guard isDaemonVerifiedPTSafeForAutoAdd else { return blockedBySafeMode() }
@@ -11115,6 +11337,7 @@ final class AppState {
         )
       } else {
         let metadata = try await rssFeedFetcher.downloadTorrentMetadata(url: downloadURL)
+        if let obsolete = await recheckRuleOffMainActor() { return obsolete }
         if let failure = preparationFailure() { return failure }
         result = try await addTorrent(
           metainfoBase64: metadata.metainfoBase64,

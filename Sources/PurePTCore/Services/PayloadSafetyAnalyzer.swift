@@ -503,6 +503,23 @@ public enum PayloadCollisionDetector: Sendable {
     allTorrents: [Torrent],
     maxSiblings: Int = 200
   ) -> FileInspectionCandidateSelection {
+    selectCandidateIDsForFileInspection(
+      targets: targets,
+      allTorrents: allTorrents,
+      maxSiblings: maxSiblings,
+      checkCancellation: {}
+    )
+  }
+
+  /// Returns target and prioritized sibling torrent IDs lacking `files` while stopping
+  /// if `checkCancellation` throws.
+  public static func selectCandidateIDsForFileInspection(
+    targets: [Torrent],
+    allTorrents: [Torrent],
+    maxSiblings: Int = 200,
+    checkCancellation: () throws -> Void
+  ) rethrows -> FileInspectionCandidateSelection {
+    try checkCancellation()
     guard !targets.isEmpty else {
       return FileInspectionCandidateSelection(
         targetIDs: [],
@@ -514,26 +531,37 @@ public enum PayloadCollisionDetector: Sendable {
     let doubleSlashMode = resolveDoubleSlashMode(for: allTorrents + targets)
     var targetIDs: [TorrentID] = []
     var seenTargetIDs = Set<TorrentID>()
-    var targetDescriptors: [InspectionTargetDescriptor] = []
+    var targetTrie = InspectionTargetTrie()
+    var hasValidTarget = false
     var hasUninspectablePaths = (doubleSlashMode == .ambiguous)
 
-    for target in targets {
+    for (targetIndex, target) in targets.enumerated() {
+      if targetIndex & 63 == 0 {
+        try checkCancellation()
+      }
       guard let parsedDir = parseDirectoryPath(target.downloadDir, doubleSlashMode: doubleSlashMode)
       else {
         hasUninspectablePaths = true
         continue
       }
-      let dirComponents = parsedDir.components
+      hasValidTarget = true
       if target.files.isEmpty, seenTargetIDs.insert(target.id).inserted {
         targetIDs.append(target.id)
       }
-      var rootComponentsList: [[String]] = []
+      let positiveTotalSize: Int64? = target.totalSize > 0 ? target.totalSize : nil
+      let nodeIndex = targetTrie.insert(
+        dirComponents: parsedDir.components,
+        positiveTotalSize: positiveTotalSize
+      )
       let trimmedName = target.name.trimmingCharacters(in: .whitespacesAndNewlines)
       if let rootName = sanitizedSingleComponent(trimmedName) {
         let folded = parsedDir.isCaseInsensitive ? rootName.lowercased() : rootName
-        rootComponentsList.append(dirComponents + [folded])
+        targetTrie.insertRootName(folded, at: nodeIndex)
       }
-      for file in target.files {
+      for (fileIndex, file) in target.files.enumerated() {
+        if fileIndex & 255 == 0 {
+          try checkCancellation()
+        }
         guard
           let relComponents = sanitizedRelativeComponents(
             file.name, isWindowsPath: parsedDir.isCaseInsensitive
@@ -544,21 +572,11 @@ public enum PayloadCollisionDetector: Sendable {
           continue
         }
         let folded = parsedDir.isCaseInsensitive ? topLevel.lowercased() : topLevel
-        let root = dirComponents + [folded]
-        if !rootComponentsList.contains(root) {
-          rootComponentsList.append(root)
-        }
+        targetTrie.insertRootName(folded, at: nodeIndex)
       }
-      targetDescriptors.append(
-        InspectionTargetDescriptor(
-          dirComponents: dirComponents,
-          rootComponentsList: rootComponentsList,
-          positiveTotalSize: target.totalSize > 0 ? target.totalSize : nil
-        )
-      )
     }
 
-    guard !targetDescriptors.isEmpty else {
+    guard hasValidTarget else {
       return FileInspectionCandidateSelection(
         targetIDs: targetIDs,
         siblingIDs: [],
@@ -577,6 +595,9 @@ public enum PayloadCollisionDetector: Sendable {
     where !targetIdentities.contains(
       TargetIdentity(id: candidate.id, transmissionID: candidate.transmissionID)
     ) {
+      if index & 255 == 0 {
+        try checkCancellation()
+      }
       guard
         let parsedCandidateDir = parseDirectoryPath(
           candidate.downloadDir, doubleSlashMode: doubleSlashMode
@@ -587,64 +608,30 @@ public enum PayloadCollisionDetector: Sendable {
       }
       let candidateComponents = parsedCandidateDir.components
       if !candidate.files.isEmpty {
-        if targetDescriptors.contains(where: {
-          areNestingCompatible($0.dirComponents, candidateComponents)
-        }), !canInspectFiles(candidate.files, isWindowsPath: parsedCandidateDir.isCaseInsensitive) {
+        if targetTrie.hasNestingCompatibleTarget(for: candidateComponents),
+          !canInspectFiles(candidate.files, isWindowsPath: parsedCandidateDir.isCaseInsensitive)
+        {
           hasUninspectablePaths = true
         }
         continue
       }
 
       let trimmedCandidateName = candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
-      let candidateRootComponents = sanitizedSingleComponent(trimmedCandidateName).map { name in
-        let folded = parsedCandidateDir.isCaseInsensitive ? name.lowercased() : name
-        return candidateComponents + [folded]
+      let candidateRootName = sanitizedSingleComponent(trimmedCandidateName).map { name in
+        parsedDirFolded(name, isCaseInsensitive: parsedCandidateDir.isCaseInsensitive)
       }
+      let positiveCandidateSize: Int64? = candidate.totalSize > 0 ? candidate.totalSize : nil
 
-      var bestTier: Int?
-      for targetDesc in targetDescriptors {
-        guard areNestingCompatible(targetDesc.dirComponents, candidateComponents) else {
-          continue
-        }
-
-        let tier: Int
-        let isTargetRootNested = targetDesc.rootComponentsList.contains {
-          candidateComponents.starts(with: $0)
-        }
-        let isCandidateRootNested =
-          candidateRootComponents.map { targetDesc.dirComponents.starts(with: $0) } ?? false
-
-        if isTargetRootNested || isCandidateRootNested {
-          tier = 0
-        } else {
-          let isStrictlyNested = candidateComponents != targetDesc.dirComponents
-          let matchesSize =
-            targetDesc.positiveTotalSize != nil
-            && candidate.totalSize > 0
-            && candidate.totalSize == targetDesc.positiveTotalSize
-          if isStrictlyNested && matchesSize {
-            tier = 1
-          } else if isStrictlyNested {
-            tier = 2
-          } else if matchesSize {
-            tier = 3
-          } else {
-            tier = 4
-          }
-        }
-
-        if let currentBest = bestTier {
-          bestTier = min(currentBest, tier)
-        } else {
-          bestTier = tier
-        }
-      }
-
-      if let bestTier, seenSiblingIDs.insert(candidate.id).inserted {
+      if let bestTier = targetTrie.bestTier(
+        for: candidateComponents,
+        candidateRootName: candidateRootName,
+        positiveCandidateSize: positiveCandidateSize
+      ), seenSiblingIDs.insert(candidate.id).inserted {
         rankedSiblings.append((id: candidate.id, tier: bestTier, index: index))
       }
     }
 
+    try checkCancellation()
     rankedSiblings.sort { lhs, rhs in
       if lhs.tier != rhs.tier {
         return lhs.tier < rhs.tier
@@ -819,10 +806,106 @@ public enum PayloadCollisionDetector: Sendable {
     }
   }
 
-  private struct InspectionTargetDescriptor {
-    let dirComponents: [String]
-    let rootComponentsList: [[String]]
-    let positiveTotalSize: Int64?
+  private static func parsedDirFolded(_ name: String, isCaseInsensitive: Bool) -> String {
+    isCaseInsensitive ? name.lowercased() : name
+  }
+
+  /// Arena-backed prefix trie indexing target directories, root names, and sizes for O(depth)
+  /// candidate compatibility and priority tier queries without quadratic scans.
+  private struct InspectionTargetTrie {
+    private struct Node {
+      var children: [String: Int] = [:]
+      var hasTarget = false
+      var targetRootNames: Set<String> = []
+      var targetSizes: Set<Int64> = []
+      var hasStrictDescendantTarget = false
+      var strictDescendantSizes: Set<Int64> = []
+    }
+
+    private var nodes: [Node] = [Node()]
+
+    mutating func insert(dirComponents: [String], positiveTotalSize: Int64?) -> Int {
+      var nodeIndex = 0
+      for component in dirComponents {
+        nodes[nodeIndex].hasStrictDescendantTarget = true
+        if let positiveTotalSize {
+          nodes[nodeIndex].strictDescendantSizes.insert(positiveTotalSize)
+        }
+        if let next = nodes[nodeIndex].children[component] {
+          nodeIndex = next
+        } else {
+          let next = nodes.count
+          nodes.append(Node())
+          nodes[nodeIndex].children[component] = next
+          nodeIndex = next
+        }
+      }
+      nodes[nodeIndex].hasTarget = true
+      if let positiveTotalSize {
+        nodes[nodeIndex].targetSizes.insert(positiveTotalSize)
+      }
+      return nodeIndex
+    }
+
+    mutating func insertRootName(_ rootName: String, at nodeIndex: Int) {
+      nodes[nodeIndex].targetRootNames.insert(rootName)
+    }
+
+    func hasNestingCompatibleTarget(for candidateComponents: [String]) -> Bool {
+      var nodeIndex = 0
+      for component in candidateComponents {
+        if nodes[nodeIndex].hasTarget {
+          return true
+        }
+        guard let next = nodes[nodeIndex].children[component] else {
+          return false
+        }
+        nodeIndex = next
+      }
+      return nodes[nodeIndex].hasTarget || nodes[nodeIndex].hasStrictDescendantTarget
+    }
+
+    func bestTier(
+      for candidateComponents: [String],
+      candidateRootName: String?,
+      positiveCandidateSize: Int64?
+    ) -> Int? {
+      var nodeIndex = 0
+      var bestTier: Int?
+
+      for component in candidateComponents {
+        let node = nodes[nodeIndex]
+        if node.hasTarget {
+          if node.targetRootNames.contains(component) {
+            return 0
+          }
+          let matchesSize = positiveCandidateSize.map { node.targetSizes.contains($0) } ?? false
+          let tier = matchesSize ? 1 : 2
+          bestTier = bestTier.map { min($0, tier) } ?? tier
+        }
+        guard let next = node.children[component] else {
+          return bestTier
+        }
+        nodeIndex = next
+      }
+
+      let node = nodes[nodeIndex]
+      if node.hasTarget {
+        let matchesSize = positiveCandidateSize.map { node.targetSizes.contains($0) } ?? false
+        let tier = matchesSize ? 3 : 4
+        bestTier = bestTier.map { min($0, tier) } ?? tier
+      }
+      if node.hasStrictDescendantTarget {
+        if let candidateRootName, node.children[candidateRootName] != nil {
+          return 0
+        }
+        let matchesSize =
+          positiveCandidateSize.map { node.strictDescendantSizes.contains($0) } ?? false
+        let tier = matchesSize ? 1 : 2
+        bestTier = bestTier.map { min($0, tier) } ?? tier
+      }
+      return bestTier
+    }
   }
 
   private struct TargetIdentity: Hashable {
