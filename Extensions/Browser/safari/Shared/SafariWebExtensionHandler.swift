@@ -209,10 +209,20 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
       return ["ok": false, "errorCode": "invalid_torrent", "message": "Invalid .torrent bencode"]
     }
 
-    let filename = sanitizeFilename(request["filename"] as? String)
+    let prefix = "\(UUID().uuidString.prefix(8))-"
+    let maxNameBytes = min(
+      Self.maxFilenameUtf8Bytes,
+      Self.maxStagedFilenameUtf8Bytes - prefix.utf8.count
+    )
+    let maxNameUtf16 = Self.maxStagedFilenameUtf16 - prefix.utf16.count
+    let filename = sanitizeFilename(
+      request["filename"] as? String,
+      maxBytes: maxNameBytes,
+      maxUtf16: maxNameUtf16
+    )
     do {
       let staging = try ensureStagingDirectory()
-      let target = staging.appendingPathComponent("\(UUID().uuidString.prefix(8))-\(filename)")
+      let target = staging.appendingPathComponent("\(prefix)\(filename)")
       try writePrivateFileAtomically(rawData, to: target)
       guard openTorrentInPurePT(target) else {
         try? FileManager.default.removeItem(at: target)
@@ -325,15 +335,64 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     }
   }
 
-  func sanitizeFilename(_ raw: String?) -> String {
-    let base = (raw ?? "")
+  static let maxFilenameUtf8Bytes = 200
+  static let maxStagedFilenameUtf8Bytes = 255
+  static let maxStagedFilenameUtf16 = 255
+  static let maxFilenameNfdUtf16 = maxStagedFilenameUtf16 - 9
+  private static let torrentSuffix = ".torrent"
+
+  private func truncateFilenameStem(_ text: String, maxBytes: Int, maxUtf16: Int) -> String {
+    guard maxBytes > 0, maxUtf16 > 0 else {
+      return ""
+    }
+    var usedBytes = 0
+    var usedUtf16 = 0
+    var endIndex = text.unicodeScalars.startIndex
+    for scalar in text.unicodeScalars {
+      let scalarBytes = scalar.utf8.count
+      let scalarUtf16 = String(scalar).decomposedStringWithCanonicalMapping.utf16.count
+      if usedBytes + scalarBytes > maxBytes || usedUtf16 + scalarUtf16 > maxUtf16 {
+        break
+      }
+      usedBytes += scalarBytes
+      usedUtf16 += scalarUtf16
+      endIndex = text.unicodeScalars.index(after: endIndex)
+    }
+    return String(text.unicodeScalars[..<endIndex])
+  }
+
+  func sanitizeFilename(
+    _ raw: String?,
+    maxBytes: Int = maxFilenameUtf8Bytes,
+    maxUtf16: Int = maxFilenameNfdUtf16
+  ) -> String {
+    let withoutControls = String(
+      (raw ?? "").unicodeScalars.filter { scalar in
+        scalar.value >= 0x20 && scalar.value != 0x7f
+      }
+    )
+    var name =
+      withoutControls
       .replacingOccurrences(of: "/", with: "_")
       .replacingOccurrences(of: "\\", with: "_")
-      .replacingOccurrences(of: "..", with: ".")
+      .replacingOccurrences(of: "\\.{2,}", with: ".", options: .regularExpression)
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    var name = base.isEmpty ? "download.torrent" : base
-    if !name.lowercased().hasSuffix(".torrent") {
-      name += ".torrent"
+    if name.isEmpty || name == "." || name == ".." {
+      name = "download\(Self.torrentSuffix)"
+    }
+    if !name.lowercased().hasSuffix(Self.torrentSuffix) {
+      name += Self.torrentSuffix
+    }
+    let effectiveMaxBytes = max(Self.torrentSuffix.utf8.count, maxBytes)
+    let effectiveMaxUtf16 = max(Self.torrentSuffix.utf16.count, maxUtf16)
+    let nfdUtf16Count = name.decomposedStringWithCanonicalMapping.utf16.count
+    if name.utf8.count > effectiveMaxBytes || nfdUtf16Count > effectiveMaxUtf16 {
+      let stem = String(name.unicodeScalars.dropLast(Self.torrentSuffix.count))
+      let maxStemBytes = effectiveMaxBytes - Self.torrentSuffix.utf8.count
+      let maxStemUtf16 = effectiveMaxUtf16 - Self.torrentSuffix.utf16.count
+      name =
+        truncateFilenameStem(stem, maxBytes: maxStemBytes, maxUtf16: maxStemUtf16)
+        + Self.torrentSuffix
     }
     return name
   }

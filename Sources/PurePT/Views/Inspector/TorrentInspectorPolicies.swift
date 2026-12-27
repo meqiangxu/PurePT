@@ -114,6 +114,12 @@ enum InspectorSeedingLimitPolicy: Sendable {
   }
 }
 
+struct InspectorDraftOwner: Equatable, Sendable {
+  let profileID: UUID
+  let connectionEpoch: Int
+  let torrentID: TorrentID
+}
+
 enum InspectorDraftOwnershipPolicy: Sendable {
   static func canDispatchUserEdit(
     targetTorrentID: TorrentID,
@@ -121,6 +127,46 @@ enum InspectorDraftOwnershipPolicy: Sendable {
     isSaving: Bool
   ) -> Bool {
     !isSaving && selectedTorrentID == targetTorrentID
+  }
+
+  static func canCommitDraft(
+    owner: InspectorDraftOwner?,
+    expectedTorrentID: TorrentID,
+    activeProfileID: UUID,
+    activeConnectionEpoch: Int,
+    isConnected: Bool,
+    torrentExists: Bool,
+    isSaving: Bool
+  ) -> Bool {
+    guard let owner else { return false }
+    return !isSaving
+      && isConnected
+      && torrentExists
+      && owner.torrentID == expectedTorrentID
+      && owner.profileID == activeProfileID
+      && owner.connectionEpoch == activeConnectionEpoch
+  }
+
+  static func canDispatchUserEdit(
+    owner: InspectorDraftOwner?,
+    targetTorrentID: TorrentID,
+    selectedTorrentID: TorrentID?,
+    activeProfileID: UUID,
+    activeConnectionEpoch: Int,
+    isConnected: Bool,
+    torrentExists: Bool,
+    isSaving: Bool
+  ) -> Bool {
+    selectedTorrentID == targetTorrentID
+      && canCommitDraft(
+        owner: owner,
+        expectedTorrentID: targetTorrentID,
+        activeProfileID: activeProfileID,
+        activeConnectionEpoch: activeConnectionEpoch,
+        isConnected: isConnected,
+        torrentExists: torrentExists,
+        isSaving: isSaving
+      )
   }
 
   static func shouldCommitPendingBandwidthOnSwitch(
@@ -132,6 +178,28 @@ enum InspectorDraftOwnershipPolicy: Sendable {
     !isSaving && previousTorrentID != nextTorrentID && draftOwnerTorrentID == previousTorrentID
   }
 
+  static func shouldCommitPendingBandwidthOnSwitch(
+    previousOwner: InspectorDraftOwner?,
+    previousTorrentID: TorrentID,
+    nextTorrentID: TorrentID,
+    activeProfileID: UUID,
+    activeConnectionEpoch: Int,
+    isConnected: Bool,
+    previousTorrentExists: Bool,
+    isSaving: Bool
+  ) -> Bool {
+    guard previousTorrentID != nextTorrentID else { return false }
+    return canCommitDraft(
+      owner: previousOwner,
+      expectedTorrentID: previousTorrentID,
+      activeProfileID: activeProfileID,
+      activeConnectionEpoch: activeConnectionEpoch,
+      isConnected: isConnected,
+      torrentExists: previousTorrentExists,
+      isSaving: isSaving
+    )
+  }
+
   static func shouldCommitPendingLimitsOnSwitch(
     previousTorrentID: TorrentID,
     nextTorrentID: TorrentID,
@@ -139,6 +207,28 @@ enum InspectorDraftOwnershipPolicy: Sendable {
     isSaving: Bool
   ) -> Bool {
     !isSaving && previousTorrentID != nextTorrentID && draftOwnerTorrentID == previousTorrentID
+  }
+
+  static func shouldCommitPendingLimitsOnSwitch(
+    previousOwner: InspectorDraftOwner?,
+    previousTorrentID: TorrentID,
+    nextTorrentID: TorrentID,
+    activeProfileID: UUID,
+    activeConnectionEpoch: Int,
+    isConnected: Bool,
+    previousTorrentExists: Bool,
+    isSaving: Bool
+  ) -> Bool {
+    guard previousTorrentID != nextTorrentID else { return false }
+    return canCommitDraft(
+      owner: previousOwner,
+      expectedTorrentID: previousTorrentID,
+      activeProfileID: activeProfileID,
+      activeConnectionEpoch: activeConnectionEpoch,
+      isConnected: isConnected,
+      torrentExists: previousTorrentExists,
+      isSaving: isSaving
+    )
   }
 }
 

@@ -320,9 +320,8 @@ struct Issue208DiskReclaimerAsyncTests {
       await gate.arriveAndWait()
     }
     async let first = state.loadReclaimReport()
-    try? await TestAsyncWait.waitUntil(description: "cold grouping starts") {
-      await builds.value() == 1
-    }
+    await gate.waitUntilEntered()
+    #expect(await builds.value() == 1)
     let active = idle.updatingOptimisticFields(rateUpload: 1024)
     state.applyDeltaTorrentsForTesting([active], changedTorrents: [active])
     await gate.release()
@@ -639,8 +638,26 @@ struct Issue208DiskReclaimerAsyncTests {
     defer { cleanup() }
 
     appState.torrents = (1...200).map { Self.makeSeed(id: $0) }
+    let gate = AsyncGate()
+    appState.payloadGroupingHookForTesting = {
+      await gate.arriveAndWait()
+    }
     async let first = appState.loadReclaimReport()
+    await gate.waitUntilEntered()
     async let second = appState.loadReclaimReport()
+    // Keep `first` parked behind `gate` until `second` joins `activeReclaimBuild`.
+    do {
+      try await TestAsyncWait.waitUntil(
+        timeoutNanoseconds: 10_000_000_000,
+        description: "second load coalesces"
+      ) {
+        appState.reclaimReportCoalesceCountForTesting == 1
+      }
+    } catch {
+      await gate.release()
+      throw error
+    }
+    await gate.release()
     let (r1, r2) = await (first, second)
     #expect(r1 != nil)
     #expect(r1 == r2)

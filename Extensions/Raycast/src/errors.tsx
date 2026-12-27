@@ -11,28 +11,11 @@ import { useEffect, useState } from "react";
 import {
   PurePTPreferences,
   RedactedErrorDiagnosisReport,
-  RedactedTorrentErrorDiagnosis,
+  buildDiagnosisMarkdown,
   runPurePTCLI,
 } from "./purept-cli.js";
 import { buildErrorsURL, buildOpenURL } from "./purept-url.js";
 import { redactSensitiveText } from "./redactor.js";
-
-function buildDiagnosisMarkdown(item: RedactedTorrentErrorDiagnosis): string {
-  const sections: string[] = [`# ${item.torrentName}`];
-  if (item.title) {
-    sections.push(`**${item.title}**`);
-  }
-  if (item.redactedErrorMessage) {
-    sections.push(`\`${item.redactedErrorMessage}\``);
-  }
-  if (item.explanation) {
-    sections.push(`## Explanation\n${item.explanation}`);
-  }
-  if (item.recommendedAction) {
-    sections.push(`## Recommended Action\n${item.recommendedAction}`);
-  }
-  return sections.join("\n\n");
-}
 
 export default function ErrorsCommand() {
   const prefs = getPreferenceValues<PurePTPreferences>();

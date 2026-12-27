@@ -499,12 +499,122 @@ private func testCheckDuplicates() throws {
   expect(resTimeout["ok"] as? Bool == false, "timed out request must fail cleanly")
 }
 
+private func testSanitizeFilenameAndHandoffLength() throws {
+  let handler = SafariWebExtensionHandler()
+
+  let cjk = handler.sanitizeFilename(String(repeating: "中", count: 90) + ".torrent")
+  expect(cjk == String(repeating: "中", count: 64) + ".torrent", "CJK should cap at 64 chars")
+  expect(cjk.utf8.count <= 200, "CJK filename must fit in 200 UTF-8 bytes")
+  expect("deadbeef-\(cjk)".utf8.count <= 255, "staged CJK filename must fit in 255 UTF-8 bytes")
+
+  let cjkOffset = handler.sanitizeFilename("a" + String(repeating: "中", count: 90) + ".torrent")
+  expect(cjkOffset == "a" + String(repeating: "中", count: 63) + ".torrent", "CJK offset boundary")
+  expect(cjkOffset.utf8.count == 198, "CJK offset byte length should be 198")
+
+  let emojiExact = handler.sanitizeFilename(String(repeating: "😀", count: 50) + ".torrent")
+  expect(emojiExact == String(repeating: "😀", count: 48) + ".torrent", "emoji exact cap")
+  expect(emojiExact.utf8.count == 200, "emoji exact byte length should be 200")
+
+  let emojiBoundary = handler.sanitizeFilename(
+    "a" + String(repeating: "😀", count: 50) + ".torrent"
+  )
+  expect(
+    emojiBoundary == "a" + String(repeating: "😀", count: 47) + ".torrent",
+    "emoji 4-byte boundary must not split scalars"
+  )
+  expect(emojiBoundary.utf8.count == 197, "emoji boundary byte length should be 197")
+
+  let asciiLong = handler.sanitizeFilename(String(repeating: "a", count: 300) + ".torrent")
+  expect(asciiLong == String(repeating: "a", count: 192) + ".torrent", "ASCII should cap at 192")
+  expect(asciiLong.utf8.count == 200, "ASCII byte length should be 200")
+
+  expect(
+    handler.sanitizeFilename(".\u{0000}.\u{001F}.\u{007F}") == "download.torrent",
+    "control chars and collapsed dots must fall back"
+  )
+  expect(
+    handler.sanitizeFilename("a...b\n\tc....torrent") == "a.bc.torrent",
+    "multi-dot collapse and control stripping must align"
+  )
+  expect(
+    handler.sanitizeFilename("../../etc/passwd") == "._._etc_passwd.torrent",
+    "path traversal separators and dots must sanitize"
+  )
+
+  let fm = FileManager.default
+  let tempRoot = fm.temporaryDirectory.appendingPathComponent("purept-name-\(UUID().uuidString)")
+  try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+  defer { try? fm.removeItem(at: tempRoot) }
+
+  handler.stagingBaseDirectory = tempRoot
+  let infoDict = Data("d4:name9:test.filee".utf8)
+  var torrentData = Data("d4:info".utf8)
+  torrentData.append(infoDict)
+  torrentData.append(Data("e".utf8))
+  let b64 = torrentData.base64EncodedString()
+
+  let nfdCases: [(String, Int, Int)] = [
+    ("한", 95, 64),
+    ("が", 95, 64),
+    ("\u{01D8}", 96, 79),
+    ("\u{03B0}", 96, 79),
+    ("\u{1F82}", 64, 59),
+    ("\u{1D160}", 48, 39),
+  ]
+  for (scalar, count, expectedCount) in nfdCases {
+    let out = handler.sanitizeFilename(String(repeating: scalar, count: count) + ".torrent")
+    expect(
+      out == String(repeating: scalar, count: expectedCount) + ".torrent",
+      "NFD-expanding filename must cap on scalar boundaries"
+    )
+    expect(out.utf8.count <= 200, "sanitized NFD-expanding name must be <= 200 NFC UTF-8 bytes")
+    expect(
+      "deadbeef-\(out)".decomposedStringWithCanonicalMapping.utf16.count <= 255,
+      "staged NFD-expanding name must be <= 255 UTF-16 units"
+    )
+  }
+
+  for rawName in [
+    String(repeating: "中", count: 95) + ".torrent",
+    "a" + String(repeating: "😀", count: 60) + ".torrent",
+    String(repeating: "z", count: 300) + ".torrent",
+    String(repeating: "한", count: 95) + ".torrent",
+    String(repeating: "が", count: 95) + ".torrent",
+    String(repeating: "\u{01D8}", count: 96) + ".torrent",
+    String(repeating: "\u{03B0}", count: 96) + ".torrent",
+    String(repeating: "\u{1F82}", count: 64) + ".torrent",
+    String(repeating: "\u{1D160}", count: 48) + ".torrent",
+  ] {
+    let sanitized = handler.sanitizeFilename(rawName)
+    expect(sanitized.utf8.count <= 200, "sanitized filename must be <= 200 NFC UTF-8 bytes")
+    expect("deadbeef-\(sanitized)".utf8.count <= 255, "prefixed NFC name must be <= 255 bytes")
+    var openedFile: URL?
+    handler.openFileHandler = { url in
+      openedFile = url
+      return true
+    }
+    let res = handler.handleRequest([
+      "action": "handoff_torrent",
+      "metainfoBase64": b64,
+      "filename": rawName,
+    ])
+    expect(res["ok"] as? Bool == true, "long filename handoff must succeed")
+    guard let staged = openedFile else {
+      fail("openFileHandler should be called for long filename")
+    }
+    expect(fm.fileExists(atPath: staged.path), "staged long-name file must exist")
+    expect(staged.lastPathComponent.hasSuffix(".torrent"), "staged file must end with .torrent")
+    expect(staged.lastPathComponent.utf16.count <= 255, "staged filename must be <= 255 UTF-16")
+  }
+}
+
 @main
 struct SafariWebExtensionHandlerTestsMain {
   static func main() throws {
     testBencodeValidation()
     testPurePTUrlValidation()
     try testStagingAndHandoff()
+    try testSanitizeFilenameAndHandoffLength()
     try testHandoffFailsClosedWhenPurePTMissing()
     try testCheckDuplicates()
     print("SafariWebExtensionHandlerTests: all checks passed")

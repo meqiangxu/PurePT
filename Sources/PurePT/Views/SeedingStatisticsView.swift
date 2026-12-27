@@ -59,9 +59,10 @@ struct SeedingStatisticsView: View {
 
             TransferHistoryChartSection(
               history: appState.transferHistory,
-              analytics: snapshot,
+              liveTrackerHosts: TransferHistoryChartSection.liveTrackerHosts(from: snapshot),
               alertPolicy: appState.trackerQuotaAlertPolicy
             )
+            .equatable()
 
             if !isCompletelyEmptyOffline,
               let reclaimReport = cachedReclaimReport,
