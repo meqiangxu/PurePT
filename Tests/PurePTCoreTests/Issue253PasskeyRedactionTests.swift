@@ -28,6 +28,9 @@ private final class Issue253QBitTransport: RPCTransport, @unchecked Sendable {
         """
       return (Data(prefs.utf8), response)
     }
+    if url.path.hasSuffix("/transfer/speedLimitsMode") {
+      return (Data("0".utf8), response)
+    }
     return (Data("Ok.".utf8), response)
   }
 }
