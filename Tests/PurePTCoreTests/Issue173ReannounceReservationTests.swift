@@ -740,27 +740,29 @@ struct Issue173ReannounceReservationTests {
     let storageKey = "\(profileID.uuidString):\(h1)"
     let now = Date(timeIntervalSince1970: 1_760_000_000)
 
-    // Spawn and reap /usr/bin/true to obtain a guaranteed dead PID.
-    let deadProc = Process()
-    deadProc.executableURL = URL(fileURLWithPath: "/usr/bin/true")
-    try deadProc.run()
-    deadProc.waitUntilExit()
-    let deadPID = deadProc.processIdentifier
+    // Spawn and reap /usr/bin/true on macOS to verify dead-PID recovery.
+    #if os(macOS)
+      let deadProc = Process()
+      deadProc.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+      try deadProc.run()
+      deadProc.waitUntilExit()
+      let deadPID = deadProc.processIdentifier
 
-    let deadPayload: [String: Any] = [
-      "schemaVersion": 1,
-      "confirmed": [:] as [String: Double],
-      "reservations": [
-        storageKey: [
-          "token": UUID().uuidString,
-          "reservedAt": now.timeIntervalSince1970,
-          "expiresAt": now.addingTimeInterval(60).timeIntervalSince1970,
-          "ownerPID": deadPID,
-        ] as [String: Any]
-      ],
-    ]
-    let deadData = try JSONSerialization.data(withJSONObject: deadPayload)
-    try deadData.write(to: stateURL)
+      let deadPayload: [String: Any] = [
+        "schemaVersion": 1,
+        "confirmed": [:] as [String: Double],
+        "reservations": [
+          storageKey: [
+            "token": UUID().uuidString,
+            "reservedAt": now.timeIntervalSince1970,
+            "expiresAt": now.addingTimeInterval(60).timeIntervalSince1970,
+            "ownerPID": deadPID,
+          ] as [String: Any]
+        ],
+      ]
+      let deadData = try JSONSerialization.data(withJSONObject: deadPayload)
+      try deadData.write(to: stateURL)
+    #endif
 
     let limiter = ReannounceRateLimiter(
       cooldownSeconds: 60,
@@ -769,13 +771,15 @@ struct Issue173ReannounceReservationTests {
       reservationTimeoutSeconds: 60
     )
 
-    let reclaimed = try await limiter.reserveBatch(
-      profileID: profileID,
-      torrentIDs: [TorrentID(h1)],
-      now: now
-    )
-    #expect(reclaimed.allowed == [TorrentID(h1)])
-    await limiter.releaseReservation(reclaimed, now: now)
+    #if os(macOS)
+      let reclaimed = try await limiter.reserveBatch(
+        profileID: profileID,
+        torrentIDs: [TorrentID(h1)],
+        now: now
+      )
+      #expect(reclaimed.allowed == [TorrentID(h1)])
+      await limiter.releaseReservation(reclaimed, now: now)
+    #endif
 
     // Future clock skew reservation is pruned.
     let skewPayload: [String: Any] = [
@@ -1028,135 +1032,137 @@ struct Issue173ReannounceReservationTests {
     #expect(unchanged)
   }
 
-  @Test("Cross-process flock serializes reservations and respects live child PIDs")
-  func testCrossProcessFlockAndLivePIDReservation() async throws {
-    let pythonURL = URL(fileURLWithPath: "/usr/bin/python3")
-    guard FileManager.default.isExecutableFile(atPath: pythonURL.path) else {
-      Issue.record("/usr/bin/python3 is required for flock verification")
-      return
-    }
-
-    let tempDir = try Self.makeTempDir(scope: "flock")
-    defer { try? FileManager.default.removeItem(at: tempDir) }
-
-    let stateURL = tempDir.appendingPathComponent("shared.json")
-    let lockURL = stateURL.appendingPathExtension("lock")
-    let readyURL = tempDir.appendingPathComponent("ready")
-    let releaseURL = tempDir.appendingPathComponent("release")
-    let exitURL = tempDir.appendingPathComponent("exit")
-
-    let profileID = UUID()
-    let h1 = String(repeating: "e", count: 40)
-    let storageKey = "\(profileID.uuidString):\(h1)"
-    let now = Date()
-
-    let script = """
-      import fcntl, json, os, sys, time, uuid
-      state_path, lock_path, ready_path, release_path, exit_path, key, ts_s = sys.argv[1:8]
-      ts = float(ts_s)
-      lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-      fcntl.flock(lock_fd, fcntl.LOCK_EX)
-      payload = {
-        "schemaVersion": 1,
-        "confirmed": {},
-        "reservations": {
-          key: {
-            "token": str(uuid.uuid4()),
-            "reservedAt": ts,
-            "expiresAt": ts + 60.0,
-            "ownerPID": os.getpid(),
-          }
-        },
+  #if os(macOS)
+    @Test("Cross-process flock serializes reservations and respects live child PIDs")
+    func testCrossProcessFlockAndLivePIDReservation() async throws {
+      let pythonURL = URL(fileURLWithPath: "/usr/bin/python3")
+      guard FileManager.default.isExecutableFile(atPath: pythonURL.path) else {
+        Issue.record("/usr/bin/python3 is required for flock verification")
+        return
       }
-      with open(state_path, "w") as f:
-        json.dump(payload, f)
-      with open(ready_path, "w") as f:
-        f.write("ready")
-      deadline = time.monotonic() + 15
-      while not os.path.exists(release_path) and time.monotonic() < deadline:
-        time.sleep(0.02)
-      fcntl.flock(lock_fd, fcntl.LOCK_UN)
-      os.close(lock_fd)
-      while not os.path.exists(exit_path):
-        time.sleep(0.02)
-      """
 
-    let child = Process()
-    child.executableURL = pythonURL
-    child.arguments = [
-      "-c",
-      script,
-      stateURL.path,
-      lockURL.path,
-      readyURL.path,
-      releaseURL.path,
-      exitURL.path,
-      storageKey,
-      String(now.timeIntervalSince1970),
-    ]
-    try child.run()
-    defer {
-      if child.isRunning {
-        child.terminate()
-        child.waitUntilExit()
+      let tempDir = try Self.makeTempDir(scope: "flock")
+      defer { try? FileManager.default.removeItem(at: tempDir) }
+
+      let stateURL = tempDir.appendingPathComponent("shared.json")
+      let lockURL = stateURL.appendingPathExtension("lock")
+      let readyURL = tempDir.appendingPathComponent("ready")
+      let releaseURL = tempDir.appendingPathComponent("release")
+      let exitURL = tempDir.appendingPathComponent("exit")
+
+      let profileID = UUID()
+      let h1 = String(repeating: "e", count: 40)
+      let storageKey = "\(profileID.uuidString):\(h1)"
+      let now = Date()
+
+      let script = """
+        import fcntl, json, os, sys, time, uuid
+        state_path, lock_path, ready_path, release_path, exit_path, key, ts_s = sys.argv[1:8]
+        ts = float(ts_s)
+        lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        payload = {
+          "schemaVersion": 1,
+          "confirmed": {},
+          "reservations": {
+            key: {
+              "token": str(uuid.uuid4()),
+              "reservedAt": ts,
+              "expiresAt": ts + 60.0,
+              "ownerPID": os.getpid(),
+            }
+          },
+        }
+        with open(state_path, "w") as f:
+          json.dump(payload, f)
+        with open(ready_path, "w") as f:
+          f.write("ready")
+        deadline = time.monotonic() + 15
+        while not os.path.exists(release_path) and time.monotonic() < deadline:
+          time.sleep(0.02)
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+        while not os.path.exists(exit_path):
+          time.sleep(0.02)
+        """
+
+      let child = Process()
+      child.executableURL = pythonURL
+      child.arguments = [
+        "-c",
+        script,
+        stateURL.path,
+        lockURL.path,
+        readyURL.path,
+        releaseURL.path,
+        exitURL.path,
+        storageKey,
+        String(now.timeIntervalSince1970),
+      ]
+      try child.run()
+      defer {
+        if child.isRunning {
+          child.terminate()
+          child.waitUntilExit()
+        }
       }
-    }
 
-    let deadline = Date().addingTimeInterval(5)
-    while !FileManager.default.fileExists(atPath: readyURL.path) && Date() < deadline {
-      try await Task.sleep(for: .milliseconds(20))
-    }
-    #expect(FileManager.default.fileExists(atPath: readyURL.path))
-
-    let acquiredTimeBox = TestDateBox(Date(timeIntervalSince1970: 0))
-    let taskEntered = GateSignal()
-    let limiter = ReannounceRateLimiter(
-      cooldownSeconds: 60,
-      maxBatchSize: 10,
-      stateFileURL: stateURL,
-      nowProvider: {
-        let ts = Date()
-        acquiredTimeBox.advance(by: ts.timeIntervalSince1970)
-        return ts
+      let deadline = Date().addingTimeInterval(5)
+      while !FileManager.default.fileExists(atPath: readyURL.path) && Date() < deadline {
+        try await Task.sleep(for: .milliseconds(20))
       }
-    )
-    // A stalled holder must fail closed without waiting indefinitely or reading the clock.
-    await #expect(throws: PurePTAutomationError.self) {
-      _ = try await limiter.reserveBatch(profileID: profileID, torrentIDs: [TorrentID(h1)])
-    }
-    #expect(acquiredTimeBox.now.timeIntervalSince1970 == 0)
+      #expect(FileManager.default.fileExists(atPath: readyURL.path))
 
-    let reserveTask = Task {
-      taskEntered.open()
-      return try await limiter.reserveBatch(
+      let acquiredTimeBox = TestDateBox(Date(timeIntervalSince1970: 0))
+      let taskEntered = GateSignal()
+      let limiter = ReannounceRateLimiter(
+        cooldownSeconds: 60,
+        maxBatchSize: 10,
+        stateFileURL: stateURL,
+        nowProvider: {
+          let ts = Date()
+          acquiredTimeBox.advance(by: ts.timeIntervalSince1970)
+          return ts
+        }
+      )
+      // A stalled holder must fail closed without waiting indefinitely or reading the clock.
+      await #expect(throws: PurePTAutomationError.self) {
+        _ = try await limiter.reserveBatch(profileID: profileID, torrentIDs: [TorrentID(h1)])
+      }
+      #expect(acquiredTimeBox.now.timeIntervalSince1970 == 0)
+
+      let reserveTask = Task {
+        taskEntered.open()
+        return try await limiter.reserveBatch(
+          profileID: profileID,
+          torrentIDs: [TorrentID(h1)]
+        )
+      }
+
+      await taskEntered.wait()
+      // Give reserveTask a brief window to contend on flock before releasing, then assert
+      // deterministically via the inside-lock nowProvider timestamp that flock blocked acquisition.
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(acquiredTimeBox.now.timeIntervalSince1970 == 0)
+
+      // Unlock flock while child PID is still alive: reserveBatch unblocks and skips h1.
+      let releasedAt = Date()
+      try Data("go".utf8).write(to: releaseURL)
+      let whileAlive = try await reserveTask.value
+      #expect(acquiredTimeBox.now >= releasedAt)
+      #expect(whileAlive.allowed.isEmpty)
+      #expect(whileAlive.skipped.map(\.id) == [TorrentID(h1)])
+
+      // Once child exits, its abandoned reservation is reclaimed immediately.
+      try Data("bye".utf8).write(to: exitURL)
+      child.waitUntilExit()
+      let afterExit = try await limiter.reserveBatch(
         profileID: profileID,
         torrentIDs: [TorrentID(h1)]
       )
+      #expect(afterExit.allowed == [TorrentID(h1)])
     }
-
-    await taskEntered.wait()
-    // Give reserveTask a brief window to contend on flock before releasing, then assert
-    // deterministically via the inside-lock nowProvider timestamp that flock blocked acquisition.
-    try await Task.sleep(for: .milliseconds(100))
-    #expect(acquiredTimeBox.now.timeIntervalSince1970 == 0)
-
-    // Unlock flock while child PID is still alive: reserveBatch unblocks and skips h1.
-    let releasedAt = Date()
-    try Data("go".utf8).write(to: releaseURL)
-    let whileAlive = try await reserveTask.value
-    #expect(acquiredTimeBox.now >= releasedAt)
-    #expect(whileAlive.allowed.isEmpty)
-    #expect(whileAlive.skipped.map(\.id) == [TorrentID(h1)])
-
-    // Once child exits, its abandoned reservation is reclaimed immediately.
-    try Data("bye".utf8).write(to: exitURL)
-    child.waitUntilExit()
-    let afterExit = try await limiter.reserveBatch(
-      profileID: profileID,
-      torrentIDs: [TorrentID(h1)]
-    )
-    #expect(afterExit.allowed == [TorrentID(h1)])
-  }
+  #endif
 
   @Test("Fail-closed on lock/state IO errors, post-reserve cancel, and skewed defaults merge")
   func testFailClosedErrorsPostReserveCancelAndSkewedDefaults() async throws {
@@ -1401,125 +1407,127 @@ struct Issue173ReannounceReservationTests {
     #expect(stillProtected.skipped.map(\.id) == [TorrentID(h1)])
   }
 
-  @Test("Two purept CLI processes racing on delayed RPC send exactly one reannounce")
-  func testTwoPurePTCLIProcessesConcurrentReannounce() async throws {
-    let env = ProcessInfo.processInfo.environment
-    let requireCLI = env["PUREPT_REQUIRE_CLI_E2E"] == "1"
-    guard let cliPath = env["PUREPT_CLI_BIN"], !cliPath.isEmpty else {
-      if requireCLI {
-        Issue.record("PUREPT_CLI_BIN must be set when PUREPT_REQUIRE_CLI_E2E=1")
+  #if os(macOS)
+    @Test("Two purept CLI processes racing on delayed RPC send exactly one reannounce")
+    func testTwoPurePTCLIProcessesConcurrentReannounce() async throws {
+      let env = ProcessInfo.processInfo.environment
+      let requireCLI = env["PUREPT_REQUIRE_CLI_E2E"] == "1"
+      guard let cliPath = env["PUREPT_CLI_BIN"], !cliPath.isEmpty else {
+        if requireCLI {
+          Issue.record("PUREPT_CLI_BIN must be set when PUREPT_REQUIRE_CLI_E2E=1")
+        }
+        return
       }
-      return
-    }
-    guard FileManager.default.isExecutableFile(atPath: cliPath) else {
-      Issue.record("PUREPT_CLI_BIN is not executable: \(cliPath)")
-      return
-    }
-
-    let h1 = String(repeating: "f", count: 40)
-    let server = try DelayedTransmissionMockServer(targetHash: h1)
-    server.start()
-    defer { server.stop() }
-
-    let prefix = env["PUREPT_TEST_DEFAULTS_PREFIX"] ?? "com.purept.tests.issue173"
-    let suiteName = "\(prefix).issue173.\(UUID().uuidString)"
-    let stateURL = ReannounceRateLimiter.defaultStateFileURL(suiteName: suiteName)
-    let lockURL = stateURL.appendingPathExtension("lock")
-    let prefsURL = FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent("Library/Preferences/\(suiteName).plist")
-
-    guard let defaults = UserDefaults(suiteName: suiteName) else {
-      Issue.record("Could not create isolated UserDefaults suite \(suiteName)")
-      return
-    }
-    defer {
-      defaults.removePersistentDomain(forName: suiteName)
-      try? FileManager.default.removeItem(at: prefsURL)
-      try? FileManager.default.removeItem(at: stateURL)
-      try? FileManager.default.removeItem(at: lockURL)
-    }
-
-    let profile = ServerProfile(
-      name: "CLI-Race",
-      host: "127.0.0.1",
-      port: server.port,
-      rpcPath: "/transmission/rpc",
-      engine: .transmission
-    )
-    let encodedProfiles = try JSONEncoder().encode([profile])
-    defaults.set(encodedProfiles, forKey: AppPersistenceKeys.profiles)
-    defaults.set(profile.id.uuidString, forKey: AppPersistenceKeys.selectedProfileID)
-    defaults.synchronize()
-
-    func launchCLI() throws -> (process: Process, stdoutPipe: Pipe, stderrPipe: Pipe) {
-      let proc = Process()
-      proc.executableURL = URL(fileURLWithPath: cliPath)
-      proc.arguments = ["reannounce", h1, "--json"]
-      var childEnv = ProcessInfo.processInfo.environment
-      childEnv[PurePTStore.defaultsSuiteEnvKey] = suiteName
-      proc.environment = childEnv
-      let outPipe = Pipe()
-      let errPipe = Pipe()
-      proc.standardOutput = outPipe
-      proc.standardError = errPipe
-      try proc.run()
-      try? outPipe.fileHandleForWriting.close()
-      try? errPipe.fileHandleForWriting.close()
-      return (proc, outPipe, errPipe)
-    }
-
-    let first = try launchCLI()
-    defer {
-      if first.process.isRunning {
-        first.process.terminate()
-        first.process.waitUntilExit()
+      guard FileManager.default.isExecutableFile(atPath: cliPath) else {
+        Issue.record("PUREPT_CLI_BIN is not executable: \(cliPath)")
+        return
       }
-    }
 
-    try #require(server.waitForReannounceStart(timeoutSeconds: 5))
+      let h1 = String(repeating: "f", count: 40)
+      let server = try DelayedTransmissionMockServer(targetHash: h1)
+      server.start()
+      defer { server.stop() }
 
-    // Launch second CLI process while first process is still suspended in torrent-reannounce.
-    let second = try launchCLI()
-    defer {
-      if second.process.isRunning {
-        second.process.terminate()
-        second.process.waitUntilExit()
+      let prefix = env["PUREPT_TEST_DEFAULTS_PREFIX"] ?? "com.purept.tests.issue173"
+      let suiteName = "\(prefix).issue173.\(UUID().uuidString)"
+      let stateURL = ReannounceRateLimiter.defaultStateFileURL(suiteName: suiteName)
+      let lockURL = stateURL.appendingPathExtension("lock")
+      let prefsURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Preferences/\(suiteName).plist")
+
+      guard let defaults = UserDefaults(suiteName: suiteName) else {
+        Issue.record("Could not create isolated UserDefaults suite \(suiteName)")
+        return
       }
-    }
+      defer {
+        defaults.removePersistentDomain(forName: suiteName)
+        try? FileManager.default.removeItem(at: prefsURL)
+        try? FileManager.default.removeItem(at: stateURL)
+        try? FileManager.default.removeItem(at: lockURL)
+      }
 
-    let secondData = try second.stdoutPipe.fileHandleForReading.readToEnd() ?? Data()
-    let secondErrData = try second.stderrPipe.fileHandleForReading.readToEnd() ?? Data()
-    second.process.waitUntilExit()
-    if second.process.terminationStatus != 0 {
-      Issue.record(
-        "Second CLI failed: \(String(decoding: secondErrData, as: UTF8.self))"
+      let profile = ServerProfile(
+        name: "CLI-Race",
+        host: "127.0.0.1",
+        port: server.port,
+        rpcPath: "/transmission/rpc",
+        engine: .transmission
       )
+      let encodedProfiles = try JSONEncoder().encode([profile])
+      defaults.set(encodedProfiles, forKey: AppPersistenceKeys.profiles)
+      defaults.set(profile.id.uuidString, forKey: AppPersistenceKeys.selectedProfileID)
+      defaults.synchronize()
+
+      func launchCLI() throws -> (process: Process, stdoutPipe: Pipe, stderrPipe: Pipe) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: cliPath)
+        proc.arguments = ["reannounce", h1, "--json"]
+        var childEnv = ProcessInfo.processInfo.environment
+        childEnv[PurePTStore.defaultsSuiteEnvKey] = suiteName
+        proc.environment = childEnv
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        try proc.run()
+        try? outPipe.fileHandleForWriting.close()
+        try? errPipe.fileHandleForWriting.close()
+        return (proc, outPipe, errPipe)
+      }
+
+      let first = try launchCLI()
+      defer {
+        if first.process.isRunning {
+          first.process.terminate()
+          first.process.waitUntilExit()
+        }
+      }
+
+      try #require(server.waitForReannounceStart(timeoutSeconds: 5))
+
+      // Launch second CLI process while first process is still suspended in torrent-reannounce.
+      let second = try launchCLI()
+      defer {
+        if second.process.isRunning {
+          second.process.terminate()
+          second.process.waitUntilExit()
+        }
+      }
+
+      let secondData = try second.stdoutPipe.fileHandleForReading.readToEnd() ?? Data()
+      let secondErrData = try second.stderrPipe.fileHandleForReading.readToEnd() ?? Data()
+      second.process.waitUntilExit()
+      if second.process.terminationStatus != 0 {
+        Issue.record(
+          "Second CLI failed: \(String(decoding: secondErrData, as: UTF8.self))"
+        )
+      }
+      #expect(second.process.terminationStatus == 0)
+
+      let secondResult = try JSONDecoder().decode(RedactedReannounceResult.self, from: secondData)
+      #expect(secondResult.reannouncedIDs.isEmpty)
+      #expect(secondResult.skippedCooldown.map(\.torrentID) == [h1])
+      #expect((secondResult.skippedCooldown.first?.retryAfterSeconds ?? 0) > 0)
+
+      // Only now release the first CLI process's delayed RPC.
+      server.allowReannounceCompletion()
+      let firstData = try first.stdoutPipe.fileHandleForReading.readToEnd() ?? Data()
+      let firstErrData = try first.stderrPipe.fileHandleForReading.readToEnd() ?? Data()
+      first.process.waitUntilExit()
+      if first.process.terminationStatus != 0 {
+        Issue.record(
+          "First CLI failed: \(String(decoding: firstErrData, as: UTF8.self))"
+        )
+      }
+      #expect(first.process.terminationStatus == 0)
+
+      let firstResult = try JSONDecoder().decode(RedactedReannounceResult.self, from: firstData)
+      #expect(firstResult.reannouncedIDs == [h1])
+      #expect(firstResult.skippedCooldown.isEmpty)
+
+      #expect(!server.didTimeOutWaitingForRelease)
+      #expect(server.reannounceCount == 1)
+      #expect(server.capturedReannounceBodies.count == 1)
     }
-    #expect(second.process.terminationStatus == 0)
-
-    let secondResult = try JSONDecoder().decode(RedactedReannounceResult.self, from: secondData)
-    #expect(secondResult.reannouncedIDs.isEmpty)
-    #expect(secondResult.skippedCooldown.map(\.torrentID) == [h1])
-    #expect((secondResult.skippedCooldown.first?.retryAfterSeconds ?? 0) > 0)
-
-    // Only now release the first CLI process's delayed RPC.
-    server.allowReannounceCompletion()
-    let firstData = try first.stdoutPipe.fileHandleForReading.readToEnd() ?? Data()
-    let firstErrData = try first.stderrPipe.fileHandleForReading.readToEnd() ?? Data()
-    first.process.waitUntilExit()
-    if first.process.terminationStatus != 0 {
-      Issue.record(
-        "First CLI failed: \(String(decoding: firstErrData, as: UTF8.self))"
-      )
-    }
-    #expect(first.process.terminationStatus == 0)
-
-    let firstResult = try JSONDecoder().decode(RedactedReannounceResult.self, from: firstData)
-    #expect(firstResult.reannouncedIDs == [h1])
-    #expect(firstResult.skippedCooldown.isEmpty)
-
-    #expect(!server.didTimeOutWaitingForRelease)
-    #expect(server.reannounceCount == 1)
-    #expect(server.capturedReannounceBodies.count == 1)
-  }
+  #endif
 }

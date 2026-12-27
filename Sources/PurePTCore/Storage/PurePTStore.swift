@@ -1,6 +1,5 @@
 import Foundation
 import OSLog
-import Security
 
 /// Shared `UserDefaults` persistence keys accessed across GUI, headless Intents, and extensions.
 public enum AppPersistenceKeys: Sendable {
@@ -173,34 +172,7 @@ public struct PurePTStore: Sendable {
   }
 
   private static func currentProcessEntitledApplicationGroups() -> [String] {
-    #if os(macOS)
-      var code: SecCode?
-      guard SecCodeCopySelf(SecCSFlags(), &code) == errSecSuccess, let code else {
-        return []
-      }
-      var staticCode: SecStaticCode?
-      guard SecCodeCopyStaticCode(code, SecCSFlags(), &staticCode) == errSecSuccess,
-        let staticCode
-      else {
-        return []
-      }
-      var signingInfo: CFDictionary?
-      guard
-        SecCodeCopySigningInformation(
-          staticCode,
-          SecCSFlags(rawValue: kSecCSSigningInformation),
-          &signingInfo
-        ) == errSecSuccess,
-        let info = signingInfo as? [String: Any],
-        let entitlements = info[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
-        let groups = entitlements["com.apple.security.application-groups"] as? [String]
-      else {
-        return []
-      }
-      return groups
-    #else
-      return []
-    #endif
+    CorePlatformAdapter.entitlementStringArray(forKey: "com.apple.security.application-groups")
   }
 
   /// Creates a store backed by the shared PurePT app `UserDefaults` suite and Keychain.

@@ -16,6 +16,7 @@ public enum PurePTBuildInfo: Sendable {
     "com.purept.app.cli",
     "com.purept.app.mcp",
     "com.purept.app.widget",
+    "com.purept.ios",
   ]
 
   /// Canonical semantic version string for the current PurePT app or helper binary.

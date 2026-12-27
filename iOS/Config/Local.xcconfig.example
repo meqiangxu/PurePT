@@ -1,0 +1,9 @@
+// Copy this file to Local.xcconfig (gitignored) to sign with a Personal Team
+// or override the bundle identifier without modifying tracked project files.
+//
+// Find your Team ID in Xcode -> Settings -> Accounts (or Apple Developer).
+// Base.xcconfig uses $(PUREPT_IOS_BUNDLE_ID) for the app and Tests.xcconfig
+// uses $(PUREPT_IOS_BUNDLE_ID).tests for the unit-test bundle.
+
+DEVELOPMENT_TEAM = YOUR_PERSONAL_TEAM_ID
+PUREPT_IOS_BUNDLE_ID = com.yourname.purept.ios
