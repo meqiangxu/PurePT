@@ -813,15 +813,20 @@ def validate_purept_url(raw_url: str) -> str:
   url = str(raw_url or "").strip()
   if (
     not url
-    or re.search(r"[\x00-\x1f\x7f]", url)
-    or re.search(r"[\x00-\x1f\x7f]", urllib.parse.unquote(url))
+    or re.search(r"[\x00-\x1f\x7f-\x9f]", url)
+    or re.search(r"[\x00-\x1f\x7f-\x9f]", urllib.parse.unquote(url))
   ):
     raise ValueError("Invalid purept:// URL")
-  parsed = urllib.parse.urlparse(url)
+  parsed = urllib.parse.urlsplit(url)
   if parsed.scheme.lower() != "purept":
     raise ValueError("URL scheme must be purept://")
 
-  action = parsed.netloc.lower()
+  host = parsed.netloc.lower()
+  if host:
+    action = host
+  else:
+    trimmed_path = parsed.path.strip("/").lower()
+    action = trimmed_path.split("/", 1)[0] if trimmed_path else ""
   if action in {"", "open", "create", "create-torrent"}:
     return url
   if action != "add":
@@ -841,7 +846,7 @@ def validate_purept_url(raw_url: str) -> str:
 
   if not target or len(target) > MAX_TARGET_URL_LENGTH:
     raise ValueError("Missing or oversized target URL in purept://add")
-  if re.search(r"[\x00-\x1f\x7f]", target):
+  if re.search(r"[\x00-\x1f\x7f-\x9f]", target):
     raise ValueError("Target URL contains control characters")
 
   lower_target = target.lower()
@@ -856,14 +861,14 @@ def validate_purept_url(raw_url: str) -> str:
 
   for dir_key in ("dir", "download-dir", "downloaddir"):
     for dir_val in params.get(dir_key, []):
-      if re.search(r"[\x00-\x1f\x7f]", dir_val):
+      if re.search(r"[\x00-\x1f\x7f-\x9f]", dir_val):
         raise ValueError("Download directory contains control characters")
       if not dir_val.startswith("/") or ".." in dir_val.split("/"):
         raise ValueError("Invalid download directory in purept://add")
 
   for label_key in ("labels", "label"):
     for label_val in params.get(label_key, []):
-      if re.search(r"[\x00-\x1f\x7f]", label_val):
+      if re.search(r"[\x00-\x1f\x7f-\x9f]", label_val):
         raise ValueError("Label contains control characters")
 
   return url
