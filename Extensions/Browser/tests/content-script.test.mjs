@@ -344,8 +344,8 @@ test("mixed-case magnets, hex/base32, and repeated anchors receive duplicate bad
         return {
           ok: true,
           matches: {
-            [hash1]: { percentDone: 1 },
-            [hash2]: { percentDone: 0.5 },
+            [hash1]: { status: 6, percentDone: 1 },
+            [hash2]: { status: 4, percentDone: 0.5 },
           },
         };
       }
@@ -366,6 +366,82 @@ test("mixed-case magnets, hex/base32, and repeated anchors receive duplicate bad
   for (const el of [aNoHash, aBadHash, aJs, aVbs, aTorrent]) {
     assert.equal(el.querySelectorAll('[data-purept-badge="1"]').length, 0);
   }
+});
+
+test("badges show Seeding only for actively seeding status", async () => {
+  const stoppedHash = makeHashHex(101);
+  const verifyingHash = makeHashHex(102);
+  const queuedHash = makeHashHex(103);
+  const seedingHash = makeHashHex(104);
+  const downloadingHash = makeHashHex(105);
+  const missingStatusHash = makeHashHex(106);
+  const unknownStatusHash = makeHashHex(107);
+
+  const aStopped = new FakeElement("a", { href: `magnet:?xt=urn:btih:${stoppedHash}` });
+  const aStoppedRepeat = new FakeElement("a", {
+    href: `MaGnEt:?xt=urn:btih:${stoppedHash.toUpperCase()}`,
+  });
+  const aVerifying = new FakeElement("a", { href: `magnet:?xt=urn:btih:${verifyingHash}` });
+  const aQueued = new FakeElement("a", { href: `magnet:?xt=urn:btih:${queuedHash}` });
+  const aSeeding = new FakeElement("a", { href: `magnet:?xt=urn:btih:${seedingHash}` });
+  const aSeedingRepeat = new FakeElement("a", {
+    href: `MAGNET:?xt=urn:btih:${hexToBase32(seedingHash)}`,
+  });
+  const aDownloading = new FakeElement("a", { href: `magnet:?xt=urn:btih:${downloadingHash}` });
+  const aMissingStatus = new FakeElement("a", {
+    href: `magnet:?xt=urn:btih:${missingStatusHash}`,
+  });
+  const aUnknownStatus = new FakeElement("a", {
+    href: `magnet:?xt=urn:btih:${unknownStatusHash}`,
+  });
+
+  await runContentScripts({
+    anchors: [
+      aStopped,
+      aStoppedRepeat,
+      aVerifying,
+      aQueued,
+      aSeeding,
+      aSeedingRepeat,
+      aDownloading,
+      aMissingStatus,
+      aUnknownStatus,
+    ],
+    settings: {
+      ...DEFAULT_SETTINGS,
+      approvedOrigins: ["https://tracker.example.org"],
+      interceptLeftClick: false,
+      showDuplicateBadges: true,
+    },
+    onMessage: async (payload) => {
+      if (payload.type === "check_duplicates") {
+        return {
+          ok: true,
+          matches: {
+            [stoppedHash]: { status: 0, percentDone: 1 },
+            [verifyingHash]: { status: 2, percentDone: 1 },
+            [queuedHash]: { status: 5, percentDone: 1 },
+            [seedingHash]: { status: 6, percentDone: 1 },
+            [downloadingHash]: { status: 4, percentDone: 0.5 },
+            [missingStatusHash]: { percentDone: 1 },
+            [unknownStatusHash]: { status: 99, percentDone: 1 },
+          },
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  const badgeText = (el) => el.querySelector('[data-purept-badge="1"]')?.textContent;
+  assert.equal(badgeText(aStopped), " [PurePT: Added]");
+  assert.equal(badgeText(aStoppedRepeat), " [PurePT: Added]");
+  assert.equal(badgeText(aVerifying), " [PurePT: Added]");
+  assert.equal(badgeText(aQueued), " [PurePT: Added]");
+  assert.equal(badgeText(aSeeding), " [PurePT: Seeding]");
+  assert.equal(badgeText(aSeedingRepeat), " [PurePT: Seeding]");
+  assert.equal(badgeText(aDownloading), " [PurePT: Added]");
+  assert.equal(badgeText(aMissingStatus), " [PurePT: Added]");
+  assert.equal(badgeText(aUnknownStatus), " [PurePT: Added]");
 });
 
 test("duplicate check enforces 200 unique-hash limit while grouping repeated anchors", async () => {
