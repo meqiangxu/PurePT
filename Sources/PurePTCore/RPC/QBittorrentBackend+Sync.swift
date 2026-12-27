@@ -658,10 +658,12 @@ extension QBittorrentBackend {
       }
     }
 
-    let removedKeys = previousKeys.subtracting(nextTorrents.keys)
+    let nextKeys = Set(nextTorrents.keys)
+    let removedKeys = previousKeys.subtracting(nextKeys)
     for removed in removedKeys {
       cache.evict(hash: removed)
     }
+    cache.pruneAbsentHashes(retaining: nextKeys)
 
     cache.syncChain = MainDataChain()
     cache.replaceTorrents(nextTorrents, pausedCount: nextPausedCount)

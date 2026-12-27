@@ -362,6 +362,28 @@ extension QBittorrentBackend {
       propertiesByHash.removeValue(forKey: hash)
     }
 
+    /// Prunes pending scans and cached metadata for hashes absent from a full sync.
+    mutating func pruneAbsentHashes(retaining presentHashes: Set<String>) {
+      for scanID in pendingFileIndexScans.keys {
+        pendingFileIndexScans[scanID]?.formIntersection(presentHashes)
+      }
+      for key in Array(trackersByHash.keys) where !presentHashes.contains(key) {
+        trackersByHash.removeValue(forKey: key)
+      }
+      for key in Array(inferredPrivateByHash.keys) where !presentHashes.contains(key) {
+        inferredPrivateByHash.removeValue(forKey: key)
+      }
+      for key in Array(fileIndicesByHash.keys) where !presentHashes.contains(key) {
+        fileIndicesByHash.removeValue(forKey: key)
+      }
+      for key in Array(trackerErrorProbeLastAttempt.keys) where !presentHashes.contains(key) {
+        trackerErrorProbeLastAttempt.removeValue(forKey: key)
+      }
+      for key in Array(propertiesByHash.keys) where !presentHashes.contains(key) {
+        propertiesByHash.removeValue(forKey: key)
+      }
+    }
+
     /// Clears all sync and inspector caches and advances sync and reset generations.
     mutating func reset() {
       lastRid = 0

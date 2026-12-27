@@ -620,6 +620,244 @@ struct Issue256QBittorrentFixesTests {
     #expect(try await backend.getSessionStats().torrentCount == 1)
   }
 
+  @Test("incremental sync/maindata without uncached inspector hash does not drop torrent")
+  func incrementalSyncWithoutUncachedInspectorHashDoesNotDropTorrent() async throws {
+    let hashA = makeIssue256Hash(index: 32)
+    let hashB = makeIssue256Hash(index: 33)
+    let idA = try #require(TorrentID(validating: hashA))
+    let infoGate = RequestGate()
+
+    let transport = Issue256MockTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/info") {
+        await infoGate.arrive()
+        return try makeIssue256JSONResponse(
+          url: url,
+          json: #"[{"hash":"\#(hashA)","name":"A","state":"uploading"}]"#
+        )
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        let rid = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+          .queryItems?.first { $0.name == "rid" }?.value
+        if rid == "0" {
+          return try makeIssue256JSONResponse(
+            url: url,
+            json: """
+              {
+                "rid": 1,
+                "full_update": true,
+                "torrents": {
+                  "\(hashB)": {"hash": "\(hashB)", "name": "B", "state": "uploading"}
+                }
+              }
+              """
+          )
+        }
+        return try makeIssue256JSONResponse(
+          url: url,
+          json: """
+            {
+              "rid": 2,
+              "torrents": {
+                "\(hashB)": {"upspeed": 1024}
+              }
+            }
+            """
+        )
+      }
+      if url.path.hasSuffix("/transfer/info") {
+        return try makeIssue256JSONResponse(
+          url: url,
+          json: #"{"dl_info_speed":0,"up_info_speed":0,"dl_info_data":0,"up_info_data":0}"#
+        )
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        return try makeIssue256JSONResponse(url: url, json: "[]")
+      }
+      if url.path.hasSuffix("/torrents/properties") {
+        return try makeIssue256JSONResponse(url: url, json: #"{"save_path":"/a"}"#)
+      }
+      return try makeIssue256JSONResponse(url: url, json: "{}")
+    }
+
+    let backend = QBittorrentBackend(profile: makeIssue256Profile(), transport: transport)
+    _ = try await backend.getTorrentDelta(target: .all)
+
+    let inspectorTask = Task {
+      try await backend.getTorrents(
+        ids: [idA],
+        includeFiles: false,
+        includeFileStats: nil,
+        includePeers: false,
+        includePieces: false
+      )
+    }
+    defer { infoGate.open() }
+    try await infoGate.waitUntilEntered()
+
+    _ = try await backend.getRecentlyActiveTorrents()
+    infoGate.open()
+
+    let fetched = try await inspectorTask.value
+    #expect(fetched.count == 1)
+    #expect(fetched.first?.id == idA)
+    #expect(fetched.first?.name == "A")
+    #expect(try await backend.getSessionStats().torrentCount == 1)
+  }
+
+  @Test("incremental sync/maindata removing uncached inspector hash avoids zombie")
+  func incrementalSyncRemovingUncachedInspectorHashAvoidsZombie() async throws {
+    let hashA = makeIssue256Hash(index: 34)
+    let hashB = makeIssue256Hash(index: 36)
+    let idA = try #require(TorrentID(validating: hashA))
+    let infoGate = RequestGate()
+
+    let transport = Issue256MockTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/info") {
+        await infoGate.arrive()
+        return try makeIssue256JSONResponse(
+          url: url,
+          json: #"[{"hash":"\#(hashA)","name":"A","state":"uploading"}]"#
+        )
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        let rid = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+          .queryItems?.first { $0.name == "rid" }?.value
+        if rid == "0" {
+          return try makeIssue256JSONResponse(
+            url: url,
+            json: """
+              {
+                "rid": 1,
+                "full_update": true,
+                "torrents": {
+                  "\(hashB)": {"hash": "\(hashB)", "name": "B", "state": "uploading"}
+                }
+              }
+              """
+          )
+        }
+        return try makeIssue256JSONResponse(
+          url: url,
+          json: """
+            {
+              "rid": 2,
+              "torrents_removed": ["\(hashA)"]
+            }
+            """
+        )
+      }
+      if url.path.hasSuffix("/transfer/info") {
+        return try makeIssue256JSONResponse(
+          url: url,
+          json: #"{"dl_info_speed":0,"up_info_speed":0,"dl_info_data":0,"up_info_data":0}"#
+        )
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        return try makeIssue256JSONResponse(url: url, json: "[]")
+      }
+      if url.path.hasSuffix("/torrents/properties") {
+        return try makeIssue256JSONResponse(url: url, json: #"{"save_path":"/a"}"#)
+      }
+      return try makeIssue256JSONResponse(url: url, json: "{}")
+    }
+
+    let backend = QBittorrentBackend(profile: makeIssue256Profile(), transport: transport)
+    _ = try await backend.getTorrentDelta(target: .all)
+
+    let inspectorTask = Task {
+      try await backend.getTorrents(
+        ids: [idA],
+        includeFiles: false,
+        includeFileStats: nil,
+        includePeers: false,
+        includePieces: false
+      )
+    }
+    defer { infoGate.open() }
+    try await infoGate.waitUntilEntered()
+
+    _ = try await backend.getRecentlyActiveTorrents()
+    infoGate.open()
+
+    let fetched = try await inspectorTask.value
+    #expect(fetched.isEmpty)
+    #expect(transport.count(pathSuffix: "/torrents/trackers") == 0)
+    #expect(transport.count(pathSuffix: "/torrents/properties") == 0)
+    #expect(try await backend.getSessionStats().torrentCount == 1)
+  }
+
+  @Test("warm full sync/maindata removing uncached inspector hash avoids zombie")
+  func warmFullSyncRemovingUncachedInspectorHashAvoidsZombie() async throws {
+    let hashA = makeIssue256Hash(index: 37)
+    let hashB = makeIssue256Hash(index: 38)
+    let idA = try #require(TorrentID(validating: hashA))
+    let infoGate = RequestGate()
+
+    let transport = Issue256MockTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/info") {
+        await infoGate.arrive()
+        return try makeIssue256JSONResponse(
+          url: url,
+          json: #"[{"hash":"\#(hashA)","name":"A","state":"uploading"}]"#
+        )
+      }
+      if url.path.hasSuffix("/sync/maindata") {
+        return try makeIssue256JSONResponse(
+          url: url,
+          json: """
+            {
+              "rid": 2,
+              "full_update": true,
+              "torrents": {
+                "\(hashB)": {"hash": "\(hashB)", "name": "B", "state": "uploading"}
+              }
+            }
+            """
+        )
+      }
+      if url.path.hasSuffix("/transfer/info") {
+        return try makeIssue256JSONResponse(
+          url: url,
+          json: #"{"dl_info_speed":0,"up_info_speed":0,"dl_info_data":0,"up_info_data":0}"#
+        )
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        return try makeIssue256JSONResponse(url: url, json: "[]")
+      }
+      if url.path.hasSuffix("/torrents/properties") {
+        return try makeIssue256JSONResponse(url: url, json: #"{"save_path":"/a"}"#)
+      }
+      return try makeIssue256JSONResponse(url: url, json: "{}")
+    }
+
+    let backend = QBittorrentBackend(profile: makeIssue256Profile(), transport: transport)
+    _ = try await backend.getTorrentDelta(target: .all)
+
+    let inspectorTask = Task {
+      try await backend.getTorrents(
+        ids: [idA],
+        includeFiles: false,
+        includeFileStats: nil,
+        includePeers: false,
+        includePieces: false
+      )
+    }
+    defer { infoGate.open() }
+    try await infoGate.waitUntilEntered()
+
+    _ = try await backend.getTorrentDelta(target: .all)
+    infoGate.open()
+
+    let fetched = try await inspectorTask.value
+    #expect(fetched.isEmpty)
+    #expect(transport.count(pathSuffix: "/torrents/trackers") == 0)
+    #expect(transport.count(pathSuffix: "/torrents/properties") == 0)
+    #expect(try await backend.getSessionStats().torrentCount == 1)
+  }
+
   @Test(
     "resolveTrackers skips cache writes across syncGeneration and removal but returns fresh flag"
   )
