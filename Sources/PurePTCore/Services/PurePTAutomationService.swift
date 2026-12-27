@@ -33,6 +33,8 @@ public enum PurePTAutomationError: LocalizedError, Equatable, Sendable {
   case rateLimited(retryAfterSeconds: Int)
   /// Cross-process re-announce rate limiter could not safely persist or lock state.
   case rateLimiterUnavailable(detail: String)
+  /// Torrent was added, but applying post-add labels via `torrent-set` failed.
+  case labelAssignmentFailed(serverName: String, torrentName: String, detail: String)
 
   /// Localized human-readable error message with passkeys and credentials redacted.
   public var errorDescription: String? {
@@ -57,6 +59,8 @@ public enum PurePTAutomationError: LocalizedError, Equatable, Sendable {
       raw = "Re-announce rate limited; retry after \(retryAfterSeconds)s."
     case .rateLimiterUnavailable(let detail):
       raw = "Re-announce rate limiter unavailable: \(detail)"
+    case .labelAssignmentFailed(let serverName, let torrentName, let detail):
+      raw = "Added '\(torrentName)' on \(serverName), but failed to assign labels: \(detail)"
     }
     return SensitiveTextRedactor.redactSensitiveText(raw)
   }
@@ -2175,6 +2179,7 @@ public struct PurePTAutomationService: Sendable {
       }
     }
 
+    let sessionConfig: SessionConfig?
     if ptSafeRequired {
       let verifiedConfig = try await performRPC(profile: profile) {
         try await DaemonSafetyOperations.verifyOrEnforcePTSafeMode(using: backend)
@@ -2185,7 +2190,20 @@ public struct PurePTAutomationService: Sendable {
           unsafeProtocols: verifiedConfig.unsafeProtocols
         )
       }
+      sessionConfig = verifiedConfig
+    } else if profile.engine == .transmission && !normalizedLabels.isEmpty {
+      sessionConfig = try await performRPC(profile: profile) {
+        try await backend.getSession()
+      }
+    } else {
+      sessionConfig = nil
     }
+
+    let supportsLabels = sessionConfig?.supportsLabels ?? true
+    let supportsLabelsOnAdd = sessionConfig?.supportsLabelsOnAdd ?? true
+    let effectiveLabels = supportsLabels ? normalizedLabels : []
+    let addLabels = supportsLabelsOnAdd ? effectiveLabels : []
+    let pendingLabels = supportsLabelsOnAdd ? [] : effectiveLabels
 
     let addResult = try await performRPC(profile: profile) {
       if let parsedTorrent {
@@ -2193,7 +2211,7 @@ public struct PurePTAutomationService: Sendable {
           metainfoBase64: parsedTorrent.metainfoBase64,
           downloadDir: effectiveDir,
           paused: paused,
-          labels: normalizedLabels,
+          labels: addLabels,
           filesUnwanted: []
         )
       }
@@ -2201,8 +2219,26 @@ public struct PurePTAutomationService: Sendable {
         filenameOrMagnet: trimmedSource,
         downloadDir: effectiveDir,
         paused: paused,
-        labels: normalizedLabels
+        labels: addLabels
       )
+    }
+
+    let displayTorrentName =
+      addResult.name.isEmpty ? (parsedTorrent?.name ?? "Torrent") : addResult.name
+
+    if !addResult.isDuplicate && !pendingLabels.isEmpty {
+      do {
+        try await backend.setTorrentLabels(ids: [addResult.id], labels: pendingLabels)
+      } catch let error as PurePTAutomationError {
+        throw error
+      } catch {
+        let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        throw PurePTAutomationError.labelAssignmentFailed(
+          serverName: SensitiveTextRedactor.redactSensitiveText(profile.name),
+          torrentName: SensitiveTextRedactor.redactSensitiveText(displayTorrentName),
+          detail: SensitiveTextRedactor.redactSensitiveText(rawDetail)
+        )
+      }
     }
 
     let reportedTorrentID: String? =
@@ -2214,9 +2250,7 @@ public struct PurePTAutomationService: Sendable {
       serverID: profile.id,
       serverName: SensitiveTextRedactor.redactSensitiveText(profile.name),
       torrentID: reportedTorrentID,
-      torrentName: SensitiveTextRedactor.redactSensitiveText(
-        addResult.name.isEmpty ? (parsedTorrent?.name ?? "Torrent") : addResult.name
-      ),
+      torrentName: SensitiveTextRedactor.redactSensitiveText(displayTorrentName),
       isDuplicate: addResult.isDuplicate,
       paused: paused,
       ptSafeModeVerified: ptSafeRequired
