@@ -933,7 +933,22 @@ extension AppState {
 
   private func applyCommittedLabelsOptimistically(_ labels: [String], toIDs ids: [TorrentID]) {
     var optimisticByID: [TorrentID: Torrent] = [:]
+    optimisticByID.reserveCapacity(ids.count)
     for id in ids {
+      if let live = torrentsByID[id] {
+        optimisticByID[id] = live.updatingOptimisticFields(labels: labels)
+      }
+    }
+    if !optimisticByID.isEmpty {
+      applyOptimisticTorrentUpdates(optimisticByID)
+    }
+  }
+
+  private func applyCommittedLabelsOptimistically(_ labelsByID: [TorrentID: [String]]) {
+    guard !labelsByID.isEmpty else { return }
+    var optimisticByID: [TorrentID: Torrent] = [:]
+    optimisticByID.reserveCapacity(labelsByID.count)
+    for (id, labels) in labelsByID {
       if let live = torrentsByID[id] {
         optimisticByID[id] = live.updatingOptimisticFields(labels: labels)
       }
@@ -951,6 +966,7 @@ extension AppState {
     var firstError: Error?
     var succeededGroups = 0
     var failedGroups = 0
+    var stagedLabelsByID: [TorrentID: [String]] = [:]
     for group in updates {
       guard epoch == connectionEpoch else { return }
       do {
@@ -958,11 +974,17 @@ extension AppState {
           try await client.setTorrentLabels(ids: group.ids, labels: group.labels)
         }
         guard epoch == connectionEpoch else { return }
-        applyCommittedLabelsOptimistically(group.labels, toIDs: group.ids)
+        for id in group.ids {
+          stagedLabelsByID[id] = group.labels
+        }
         succeededGroups += 1
       } catch {
         guard epoch == connectionEpoch else { return }
         if Self.isCancellationOrProfileChange(error) {
+          if case TransmissionRPCError.profileChanged = error {
+            return
+          }
+          applyCommittedLabelsOptimistically(stagedLabelsByID)
           return
         }
         failedGroups += 1
@@ -973,6 +995,7 @@ extension AppState {
     }
 
     guard epoch == connectionEpoch else { return }
+    applyCommittedLabelsOptimistically(stagedLabelsByID)
     if let firstError {
       let rawDetail =
         (firstError as? LocalizedError)?.errorDescription ?? firstError.localizedDescription
