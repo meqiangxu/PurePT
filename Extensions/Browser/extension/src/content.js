@@ -19,6 +19,7 @@
   }
 
   const MAX_DUPLICATE_CHECK_HASHES = 200;
+  const TORRENT_STATUS_SEED = 6;
 
   function sendRuntimeMessage(payload) {
     const isPromiseNs = typeof globalThis.browser !== "undefined" && api === globalThis.browser;
@@ -120,7 +121,8 @@
     }
     const badge = document.createElement("span");
     badge.setAttribute("data-purept-badge", "1");
-    badge.textContent = info.percentDone >= 1 ? " [PurePT: Seeding]" : " [PurePT: Added]";
+    badge.textContent =
+      info?.status === TORRENT_STATUS_SEED ? " [PurePT: Seeding]" : " [PurePT: Added]";
     badge.style.marginLeft = "4px";
     badge.style.padding = "1px 5px";
     badge.style.borderRadius = "4px";
