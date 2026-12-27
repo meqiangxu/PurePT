@@ -1729,6 +1729,9 @@ struct QBittorrentBackendTests {
     let maindataCount = LockedIntBox()
     let transport = MockQBitTransport { request, _ in
       let url = try #require(request.url)
+      if url.path.hasSuffix("/app/preferences") {
+        return makeQBitJSONResponse(url: url, json: #"{"save_path":"/downloads"}"#)
+      }
       if url.path.hasSuffix("/torrents/trackers") {
         return makeQBitJSONResponse(url: url, json: "[]")
       }
