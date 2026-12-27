@@ -810,9 +810,20 @@ final class AppState {
     return Date(timeIntervalSince1970: seconds)
   }
 
+  private(set) var selectedLabelsRevision: UInt64 = 0
+  @ObservationIgnored private var cachedSelectedLabelIndex: BatchLabelIndex?
+
+  private func invalidateSelectedLabelsCache() {
+    cachedSelectedLabelIndex = nil
+    selectedLabelsRevision &+= 1
+  }
+
   var selectedTorrentIDs: Set<TorrentID> = [] {
     didSet {
       cachedSelectedTorrents = nil
+      if oldValue != selectedTorrentIDs {
+        invalidateSelectedLabelsCache()
+      }
       selectionObservationStore.updateSelection(oldValue: oldValue, newValue: selectedTorrentIDs)
       syncSelectionAndFilterSummaryCaches()
       reconcileInspectedSelection()
@@ -1138,7 +1149,7 @@ final class AppState {
   @ObservationIgnored private var noticeDismissTask: Task<Void, Never>?
   @ObservationIgnored private var hasAttemptedLaunchUpdateCheck: Bool = false
   @ObservationIgnored private var activeUpdateCheckIsManual: Bool = false
-  @ObservationIgnored private var connectionEpoch: Int = 0
+  @ObservationIgnored private(set) var connectionEpoch: Int = 0
   @ObservationIgnored private var sessionConfigGeneration: Int = 0
   @ObservationIgnored private var inspectorDetailsGeneration: Int = 0
   @ObservationIgnored private var pollTickCount: Int = 0
@@ -1192,6 +1203,12 @@ final class AppState {
   private(set) var hasSelectedTorrents: Bool = false
   private(set) var hasFilteredTorrents: Bool = false
   private(set) var allSelectedTorrentsPaused: Bool = false
+  private(set) var removalSafetyRevision: UInt64 = 0
+  private(set) var hitAndRunWarningRevision: UInt64 = 0
+  @ObservationIgnored private var untrackedTorrents: [Torrent] = []
+  @ObservationIgnored private var cachedRemovalSafetyFingerprint:
+    (revision: UInt64, fingerprint: RemovalSafetyKey.PayloadFingerprint)?
+  @ObservationIgnored internal private(set) var removalSafetyFingerprintRecomputeCountForTesting = 0
   struct ReclaimReportRequestKey: Equatable, Sendable {
     let profileID: UUID
     let connectionEpoch: Int
@@ -1243,7 +1260,13 @@ final class AppState {
   @ObservationIgnored private var activeReclaimBuild: ActiveReclaimReportBuild?
   @ObservationIgnored private var nextReclaimBuildToken: UInt64 = 0
   @ObservationIgnored var payloadGroupingHookForTesting: (@Sendable () async -> Void)?
+  static let transferHistoryRecordInterval: TimeInterval = 60
+  static let transferHistoryByteDeltaThreshold: Int64 = 10 * 1_048_576
+  static let transferHistoryMinByteDeltaInterval: TimeInterval = 30
+  static let quotaAlertMinRecomputeInterval: TimeInterval = 30
   @ObservationIgnored private var cachedSeedingAnalytics: CachedSeedingAnalytics?
+  @ObservationIgnored private var lastQuotaAlertsRecomputedAt: Date?
+  @ObservationIgnored private var quotaAlertsDeferredByCooldown: Bool = false
   @ObservationIgnored private var cachedFilteredTorrents: [Torrent]?
   @ObservationIgnored private var cachedFilteredTorrentIDSet: Set<TorrentID>?
   @ObservationIgnored private var cachedSelectedTorrents: [Torrent]?
@@ -1877,6 +1900,14 @@ final class AppState {
     return torrents.first { $0.id == id && $0.transmissionID == transmissionID }
   }
 
+  /// Non-observing lookup backed by `torrentsByID` and the untracked copy-on-write snapshot.
+  func torrentSnapshot(withID id: TorrentID, transmissionID: Int?) -> Torrent? {
+    guard let indexed = torrentsByID[id] else { return nil }
+    if indexed.transmissionID == transmissionID { return indexed }
+    // Distinct Transmission entries can share the same hash-based ID.
+    return untrackedTorrents.first { $0.id == id && $0.transmissionID == transmissionID }
+  }
+
   var isLiveSortOrderFrozen: Bool {
     sortOption.isLiveVolatile && (isTorrentListHovered || isTorrentContextMenuOpen)
   }
@@ -2075,11 +2106,10 @@ final class AppState {
   }
 
   private func computeFilteredTorrents() -> [Torrent] {
-    let rawTrimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     let currentLocaleID = L10n.currentLocale
     let locale = Locale(identifier: currentLocaleID)
-    let normalizedQuery = TorrentSearchIndex.normalizeQuery(rawTrimmedQuery, locale: locale)
-    if !normalizedQuery.isEmpty {
+    let preparedQuery = TorrentSearchIndex.prepareQuery(searchQuery, locale: locale)
+    if !preparedQuery.isEmpty {
       torrentSearchIndex.ensureBuilt(
         torrents: torrents,
         localeIdentifier: currentLocaleID
@@ -2088,13 +2118,8 @@ final class AppState {
 
     return torrents.filter { torrent in
       guard matchesSidebarFilter(torrent) else { return false }
-      guard !normalizedQuery.isEmpty else { return true }
-      return torrentSearchIndex.matches(
-        torrent: torrent,
-        normalizedQuery: normalizedQuery,
-        rawTrimmedQuery: rawTrimmedQuery,
-        locale: locale
-      )
+      guard !preparedQuery.isEmpty else { return true }
+      return torrentSearchIndex.matches(torrent: torrent, preparedQuery: preparedQuery)
     }
   }
 
@@ -2162,6 +2187,21 @@ final class AppState {
     let result = filtered.filter { selectedTorrentIDs.contains($0.id) }
     cachedSelectedTorrents = result
     return result
+  }
+
+  /// Cached single-pass label membership index for the currently selected visible torrents.
+  ///
+  /// Tracks only `selectedLabelsRevision` when `cachedSelectedTorrents` is warm or the index is
+  /// cached, so speed-only delta ticks do not rebuild it or invalidate label-menu observers.
+  var selectedTorrentsLabelIndex: BatchLabelIndex {
+    _ = selectedLabelsRevision
+    if let cached = cachedSelectedLabelIndex {
+      return cached
+    }
+    let targets = cachedSelectedTorrents ?? selectedTorrents
+    let index = BatchLabelIndex(targets: targets)
+    cachedSelectedLabelIndex = index
+    return index
   }
 
   var selectedTorrent: Torrent? {
@@ -3335,16 +3375,22 @@ final class AppState {
     }
   }
 
+  private func clearDisabledQuotaAlertsState() {
+    if !activeQuotaAlerts.isEmpty {
+      activeQuotaAlerts = []
+    }
+    quotaAlertsNeedsRecompute = false
+    quotaAlertsDeferredByCooldown = false
+    lastQuotaAlertsRecomputedAt = nil
+  }
+
   @discardableResult
   private func recomputeQuotaAlerts(
     snapshot: SeedingAnalyticsSnapshot? = nil,
     deliverNotifications: Bool
   ) -> [AppNotificationPayload] {
     guard trackerQuotaAlertPolicy.isEnabled else {
-      if !activeQuotaAlerts.isEmpty {
-        activeQuotaAlerts = []
-      }
-      quotaAlertsNeedsRecompute = false
+      clearDisabledQuotaAlertsState()
       return []
     }
     let resolvedSnapshot = snapshot ?? seedingAnalytics
@@ -4036,7 +4082,8 @@ final class AppState {
           applyDeltaTorrents(
             mergeResult.torrents,
             changedTorrents: deltaChangedTorrents,
-            removedIDs: deltaRemovedIDs
+            removedIDs: deltaRemovedIDs,
+            reboundIdentityIndex: mergeResult.reboundIdentityIndex
           )
         }
       }
@@ -4363,7 +4410,7 @@ final class AppState {
     let currentHourStart = Calendar.current.dateInterval(of: .hour, for: now)?.start
     let currentTotalUploaded = max(0, sessionStats?.cumulativeStats.uploadedBytes ?? 0)
     let currentTotalDownloaded = max(0, sessionStats?.cumulativeStats.downloadedBytes ?? 0)
-    let byteDeltaThreshold: Int64 = 10 * 1_048_576
+    let byteDeltaThreshold = Self.transferHistoryByteDeltaThreshold
     let hasSignificantByteDelta: Bool
     if let prevUp = lastTransferHistoryTotalUploaded,
       let prevDown = lastTransferHistoryTotalDownloaded
@@ -4382,21 +4429,36 @@ final class AppState {
       if let lastRecorded = lastTransferHistoryRecordedAt {
         isManual
           || effectiveForceFullSync
-          || abs(now.timeIntervalSince(lastRecorded)) >= 60
+          || abs(now.timeIntervalSince(lastRecorded)) >= Self.transferHistoryRecordInterval
           || currentHourStart != lastTransferHistoryHourStart
-          || hasSignificantByteDelta
+          || (hasSignificantByteDelta
+            && abs(now.timeIntervalSince(lastRecorded))
+              >= Self.transferHistoryMinByteDeltaInterval)
       } else {
         true
       }
-    let shouldRecomputeQuota =
-      trackerQuotaAlertPolicy.isEnabled
-      && (quotaAlertsNeedsRecompute || torrentsChanged || statsChanged)
-
-    if !trackerQuotaAlertPolicy.isEnabled {
-      if !activeQuotaAlerts.isEmpty {
-        activeQuotaAlerts = []
+    let hasQuotaRelevantChange = torrentsChanged || statsChanged
+    let quotaCooldownElapsed =
+      lastQuotaAlertsRecomputedAt.map {
+        abs(now.timeIntervalSince($0)) >= Self.quotaAlertMinRecomputeInterval
+      } ?? true
+    let shouldRecomputeQuota: Bool
+    if trackerQuotaAlertPolicy.isEnabled {
+      if isManual || effectiveForceFullSync || quotaAlertsNeedsRecompute {
+        shouldRecomputeQuota = true
+      } else if hasQuotaRelevantChange || quotaAlertsDeferredByCooldown {
+        if quotaCooldownElapsed {
+          shouldRecomputeQuota = true
+        } else {
+          quotaAlertsDeferredByCooldown = true
+          shouldRecomputeQuota = false
+        }
+      } else {
+        shouldRecomputeQuota = false
       }
-      quotaAlertsNeedsRecompute = false
+    } else {
+      clearDisabledQuotaAlertsState()
+      shouldRecomputeQuota = false
     }
 
     let analyticsSnapshot: SeedingAnalyticsSnapshot? =
@@ -4418,6 +4480,8 @@ final class AppState {
     }
 
     if shouldRecomputeQuota, let analyticsSnapshot {
+      quotaAlertsDeferredByCooldown = false
+      lastQuotaAlertsRecomputedAt = now
       return recomputeQuotaAlerts(
         snapshot: analyticsSnapshot,
         deliverNotifications: true
@@ -5007,6 +5071,8 @@ final class AppState {
     lastTransferHistoryTotalUploaded = nil
     lastTransferHistoryTotalDownloaded = nil
     quotaAlertsNeedsRecompute = true
+    quotaAlertsDeferredByCooldown = false
+    lastQuotaAlertsRecomputedAt = nil
     transferHistoryStore.flushAsync()
     transferHistory = transferHistoryStore.history(for: selectedProfileID)
     resetPortReachability()
@@ -5915,9 +5981,45 @@ final class AppState {
     )
   }
 
-  func updateTorrentSeedingLimits(for torrent: Torrent, update: TorrentSeedingLimitsUpdate) async {
+  private func matchesOriginatingContext(
+    expectedProfileID: UUID?,
+    expectedEpoch: Int?,
+    epoch: Int
+  ) -> Bool {
+    guard connectionState.isConnected, epoch == connectionEpoch else { return false }
+    if let expectedProfileID, expectedProfileID != selectedProfileID {
+      return false
+    }
+    if let expectedEpoch, expectedEpoch != epoch {
+      return false
+    }
+    return true
+  }
+
+  func updateTorrentSeedingLimits(
+    for torrent: Torrent,
+    update: TorrentSeedingLimitsUpdate,
+    expectedProfileID: UUID? = nil,
+    expectedEpoch: Int? = nil
+  ) async {
     let epoch = connectionEpoch
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      ),
+      torrentsByID[torrent.id] != nil
+    else { return }
     guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      ),
+      torrentsByID[torrent.id] != nil
+    else { return }
     do {
       try await withBoundClient(for: epoch) { client in
         try await client.setTorrentSeedingLimits(ids: [torrent.id], update: update)
@@ -6186,8 +6288,18 @@ final class AppState {
   func updateTorrentBandwidth(
     for targets: [Torrent],
     update: TorrentBandwidthUpdate,
-    successMessage: String? = nil
+    successMessage: String? = nil,
+    expectedProfileID: UUID? = nil,
+    expectedEpoch: Int? = nil
   ) async {
+    let epoch = connectionEpoch
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      )
+    else { return }
     let capabilities = backendCapabilities
     let effectiveUpdate = TorrentBandwidthUpdate(
       downloadLimited: update.downloadLimited,
@@ -6199,7 +6311,7 @@ final class AppState {
       bandwidthPriority: capabilities.supportsTorrentBandwidthPriority
         ? update.bandwidthPriority : nil
     )
-    let uniqueTargets = deduplicatedTorrents(targets)
+    let uniqueTargets = deduplicatedTorrents(targets).filter { torrentsByID[$0.id] != nil }
     guard !uniqueTargets.isEmpty, effectiveUpdate.hasAnyUpdate else { return }
     do {
       try TransmissionRPCClient.validateTorrentBandwidthUpdate(effectiveUpdate)
@@ -6210,10 +6322,16 @@ final class AppState {
       return
     }
 
-    let epoch = connectionEpoch
     guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      )
+    else { return }
     let eligibleTargets = uniqueTargets.filter {
-      !inFlightActionKeys.contains(.bandwidth($0.id))
+      torrentsByID[$0.id] != nil && !inFlightActionKeys.contains(.bandwidth($0.id))
     }
     guard !eligibleTargets.isEmpty else { return }
     let ids = eligibleTargets.map(\.id)
@@ -8378,8 +8496,22 @@ final class AppState {
 
   // MARK: - Deletion & Hardlink Safety
 
+  private func currentRemovalSafetyFingerprint() -> RemovalSafetyKey.PayloadFingerprint {
+    let revision = removalSafetyRevision
+    if let cached = cachedRemovalSafetyFingerprint, cached.revision == revision {
+      return cached.fingerprint
+    }
+    removalSafetyFingerprintRecomputeCountForTesting += 1
+    let fingerprint = RemovalSafetyKey.PayloadFingerprint(torrents: untrackedTorrents)
+    cachedRemovalSafetyFingerprint = (revision, fingerprint)
+    return fingerprint
+  }
+
   func removalSafetyKey(for request: PendingRemovalRequest) -> RemovalSafetyKey {
     let profile = selectedProfile
+    // Track structural and H&R warning revisions without observing `torrents` on speed ticks.
+    _ = payloadGroupingRevision
+    _ = hitAndRunWarningRevision
     return RemovalSafetyKey(
       request: request,
       epoch: connectionEpoch,
@@ -8389,7 +8521,7 @@ final class AppState {
       isConnected: connectionState.isConnected,
       isLocal: profile.isLocal,
       mappings: profile.remotePathMappings,
-      payloads: torrents.map(RemovalSafetyKey.Payload.init),
+      payloadFingerprint: currentRemovalSafetyFingerprint(),
       inspectorID: selectedTorrentFilesID,
       inspectorIdentityKey: selectedTorrentFilesIdentityKey,
       inspectorPaths: selectedTorrentFiles.map(\.name),
@@ -8403,13 +8535,16 @@ final class AppState {
     for groups: RemovalReclaimGroups,
     liveKey: RemovalReclaimGroupingKey
   ) -> RemovalReclaimEstimateKey? {
+    _ = reclaimInputsRevision
+    _ = removalSafetyRevision
     guard groups.key == liveKey else { return nil }
     var bytes: [Int64] = []
     bytes.reserveCapacity(groups.members.count)
     for member in groups.members {
-      guard torrents.indices.contains(member.index), torrents[member.index].id == member.id
+      guard untrackedTorrents.indices.contains(member.index),
+        untrackedTorrents[member.index].id == member.id
       else { return nil }
-      bytes.append(max(0, torrents[member.index].completedBytes))
+      bytes.append(max(0, untrackedTorrents[member.index].completedBytes))
     }
     return RemovalReclaimEstimateKey(groups: groups, completedBytes: bytes)
   }
@@ -9015,34 +9150,72 @@ final class AppState {
     cachedFilteredTorrents = nil
     cachedFilteredTorrentIDSet = nil
     cachedSelectedTorrents = nil
+    invalidateSelectedLabelsCache()
   }
 
-  private enum ReclaimChange {
-    case none, report, payload
+  private struct ReclaimChange: Equatable {
+    static let none = ReclaimChange()
+    static let payload = ReclaimChange(
+      invalidatesReport: true,
+      invalidatesPayload: true,
+      invalidatesRemovalSafety: true
+    )
+
+    var invalidatesReport: Bool = false
+    var invalidatesPayload: Bool = false
+    var invalidatesRemovalSafety: Bool = false
 
     mutating func include(_ torrent: Torrent, previous: Torrent?) {
-      guard self != .payload else { return }
+      if invalidatesPayload && invalidatesReport && invalidatesRemovalSafety { return }
       guard let previous, SeedingReclaimer.payloadGroupingFieldsMatch(previous, torrent) else {
         self = .payload
         return
       }
-      if self == .none && !SeedingReclaimer.reclaimRelevantFieldsMatch(previous, torrent) {
-        self = .report
+      if !invalidatesRemovalSafety
+        && !AppState.removalSafetyMetadataMatches(previous, torrent)
+      {
+        invalidatesRemovalSafety = true
+      }
+      if !invalidatesReport && !SeedingReclaimer.reclaimRelevantFieldsMatch(previous, torrent) {
+        invalidatesReport = true
       }
     }
   }
 
+  nonisolated private static func removalSafetyMetadataMatches(
+    _ lhs: Torrent,
+    _ rhs: Torrent
+  ) -> Bool {
+    lhs.transmissionID == rhs.transmissionID
+      && lhs.addedDate.bitPattern == rhs.addedDate.bitPattern
+      && lhs.totalSize == rhs.totalSize
+  }
+
   private func invalidateReclaimCaches(for change: ReclaimChange) {
     guard change != .none else { return }
-    if change == .payload {
+    if change.invalidatesRemovalSafety {
+      removalSafetyRevision &+= 1
+      if pendingRemoval != nil || isDiskReclaimerPresented {
+        removalSafetyFingerprintRecomputeCountForTesting += 1
+        cachedRemovalSafetyFingerprint = (
+          removalSafetyRevision,
+          RemovalSafetyKey.PayloadFingerprint(torrents: untrackedTorrents)
+        )
+      } else {
+        cachedRemovalSafetyFingerprint = nil
+      }
+    }
+    if change.invalidatesPayload {
       activePayloadGrouping?.cancel()
       activePayloadGrouping = nil
       cachedPayloadGroups = nil
       payloadGroupingRevision &+= 1
     }
-    cachedReclaimReport = nil
-    cancelActiveReclaimReportBuild()
-    reclaimInputsRevision &+= 1
+    if change.invalidatesReport {
+      cachedReclaimReport = nil
+      cancelActiveReclaimReportBuild()
+      reclaimInputsRevision &+= 1
+    }
   }
 
   private static func directoryInputsMatch(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
@@ -9060,11 +9233,15 @@ final class AppState {
       index[torrent.id] = torrent
       if change != .payload {
         change.include(torrent, previous: torrentsByID[torrent.id])
+        if !change.invalidatesRemovalSafety && previous[offset].id != torrent.id {
+          change.invalidatesRemovalSafety = true
+        }
       }
       if reuseDirectories && !Self.directoryInputsMatch(previous[offset], torrent) {
         reuseDirectories = false
       }
     }
+    untrackedTorrents = torrents
     invalidateReclaimCaches(for: index.count == torrents.count ? change : .payload)
     torrentsByID = index
     torrentDeltaIdentityIndex = TorrentDeltaIdentityIndex(torrents: torrents)
@@ -9120,15 +9297,34 @@ final class AppState {
 
   private func refreshCachedFilteredTorrentsValues(changedTorrents: [Torrent]) {
     cachedSelectedTorrents = nil
-    guard !changedTorrents.isEmpty, var refreshed = cachedFilteredTorrents else { return }
+    guard !changedTorrents.isEmpty else { return }
+    guard var refreshed = cachedFilteredTorrents else {
+      if !selectedTorrentIDs.isEmpty {
+        invalidateSelectedLabelsCache()
+      }
+      return
+    }
     cachedFilteredTorrents = nil
+    let checkSelectedLabels = !selectedTorrentIDs.isEmpty
+    var selectedLabelsDidChange = false
     if changedTorrents.count == 1, let single = changedTorrents.first {
       if let index = refreshed.firstIndex(where: { $0.id == single.id }) {
+        if checkSelectedLabels && selectedTorrentIDs.contains(single.id)
+          && refreshed[index].labels != single.labels
+        {
+          selectedLabelsDidChange = true
+        }
         refreshed[index] = single
       }
     } else if changedTorrents.count >= refreshed.count / 2 {
       for index in refreshed.indices {
         if let updated = torrentsByID[refreshed[index].id] {
+          if checkSelectedLabels && !selectedLabelsDidChange
+            && selectedTorrentIDs.contains(updated.id)
+            && refreshed[index].labels != updated.labels
+          {
+            selectedLabelsDidChange = true
+          }
           refreshed[index] = updated
         }
       }
@@ -9140,26 +9336,41 @@ final class AppState {
       }
       for index in refreshed.indices {
         if let updated = changedByID[refreshed[index].id] {
+          if checkSelectedLabels && !selectedLabelsDidChange
+            && selectedTorrentIDs.contains(updated.id)
+            && refreshed[index].labels != updated.labels
+          {
+            selectedLabelsDidChange = true
+          }
           refreshed[index] = updated
         }
       }
     }
     cachedFilteredTorrents = refreshed
+    if selectedLabelsDidChange {
+      invalidateSelectedLabelsCache()
+    }
   }
 
   private func applyDeltaTorrents(
     _ merged: [Torrent],
     changedTorrents: [Torrent],
-    removedIDs: [TorrentID]
+    removedIDs: [TorrentID],
+    reboundIdentityIndex: TorrentDeltaIdentityIndex? = nil
   ) {
     let previousTorrents = torrents
     let hadDuplicateTorrentIDs = torrentsByID.count != previousTorrents.count
-    let reboundIndex = torrentDeltaIdentityIndex?.rebindingAfterInPlaceUpdates(
-      from: previousTorrents,
-      to: merged,
-      changedTorrents: changedTorrents,
-      removedIDs: removedIDs
-    )
+    let reboundIndex: TorrentDeltaIdentityIndex?
+    if let reboundIdentityIndex, reboundIdentityIndex.matches(merged) {
+      reboundIndex = reboundIdentityIndex
+    } else {
+      reboundIndex = torrentDeltaIdentityIndex?.rebindingAfterInPlaceUpdates(
+        from: previousTorrents,
+        to: merged,
+        changedTorrents: changedTorrents,
+        removedIDs: removedIDs
+      )
+    }
     suppressTorrentsDidSetRebuild = true
     torrents = merged
     suppressTorrentsDidSetRebuild = false
@@ -9339,31 +9550,35 @@ final class AppState {
   }
 
   private func syncSelectionAndFilterSummaryCaches() {
-    let rawTrimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-    let hasQuery = !rawTrimmedQuery.isEmpty
     let currentLocaleID = L10n.currentLocale
     if torrentSearchIndex.isBuilt && torrentSearchIndex.localeIdentifier != currentLocaleID {
       torrentSearchIndex.invalidate()
     }
     let locale = Locale(identifier: currentLocaleID)
-    let normalizedQuery =
-      hasQuery ? TorrentSearchIndex.normalizeQuery(rawTrimmedQuery, locale: locale) : ""
+    let preparedQuery = TorrentSearchIndex.prepareQuery(searchQuery, locale: locale)
+
+    let needsVisibilityScanForFiltered = cachedFilteredTorrents == nil && !preparedQuery.isEmpty
+    let needsVisibilityScanForSelection =
+      !selectedTorrentIDs.isEmpty
+      && cachedFilteredTorrentIDSet == nil
+      && !preparedQuery.isEmpty
+    if needsVisibilityScanForFiltered || needsVisibilityScanForSelection {
+      torrentSearchIndex.ensureBuilt(
+        torrents: torrents,
+        localeIdentifier: currentLocaleID
+      )
+    }
 
     func isVisible(_ torrent: Torrent) -> Bool {
       guard matchesSidebarFilter(torrent) else { return false }
-      guard !normalizedQuery.isEmpty else { return true }
-      return torrentSearchIndex.matches(
-        torrent: torrent,
-        normalizedQuery: normalizedQuery,
-        rawTrimmedQuery: rawTrimmedQuery,
-        locale: locale
-      )
+      guard !preparedQuery.isEmpty else { return true }
+      return torrentSearchIndex.matches(torrent: torrent, preparedQuery: preparedQuery)
     }
 
     let nextHasFiltered: Bool
     if let cached = cachedFilteredTorrents {
       nextHasFiltered = !cached.isEmpty
-    } else if !hasQuery {
+    } else if preparedQuery.isEmpty {
       switch sidebarFilter {
       case .status(let filter):
         nextHasFiltered = filterCounts.count(for: filter) > 0
@@ -9786,8 +10001,18 @@ final class AppState {
     var evaluations: [TorrentID: HitAndRunEvaluation] = [:]
     evaluations.reserveCapacity(torrents.count)
     var protectedCount = 0
+    var warningChanged = torrents.count != hitAndRunEvaluationsByID.count
     for torrent in torrents {
       let evaluation = hitAndRunPolicy.evaluate(for: torrent)
+      if !warningChanged {
+        let previous = hitAndRunEvaluationsByID[torrent.id]
+        if previous == nil
+          || previous?.isProtected != evaluation.isProtected
+          || previous?.requiresRemovalWarning != evaluation.requiresRemovalWarning
+        {
+          warningChanged = true
+        }
+      }
       evaluations[torrent.id] = evaluation
       if evaluation.isProtected {
         protectedCount += 1
@@ -9797,6 +10022,9 @@ final class AppState {
     if cachedProtectedTorrentCount != protectedCount {
       cachedProtectedTorrentCount = protectedCount
     }
+    if warningChanged {
+      hitAndRunWarningRevision &+= 1
+    }
   }
 
   @discardableResult
@@ -9804,9 +10032,11 @@ final class AppState {
     updated: [Torrent],
     removedIDs: [TorrentID]
   ) -> Bool {
+    untrackedTorrents = torrents
     guard !updated.isEmpty || !removedIDs.isEmpty else { return false }
     var protectedCount = cachedProtectedTorrentCount
     var protectedStatusChanged = !removedIDs.isEmpty
+    var warningChanged = !removedIDs.isEmpty
     for id in removedIDs {
       if let removedEval = hitAndRunEvaluationsByID.removeValue(forKey: id),
         removedEval.isProtected
@@ -9817,10 +10047,17 @@ final class AppState {
     for torrent in updated {
       let previousEval = hitAndRunEvaluationsByID[torrent.id]
       let oldWasProtected = previousEval?.isProtected ?? false
+      let oldRequiredWarning = previousEval?.requiresRemovalWarning ?? false
       let newEval = hitAndRunPolicy.evaluate(for: torrent)
       hitAndRunEvaluationsByID[torrent.id] = newEval
       if previousEval == nil || oldWasProtected != newEval.isProtected {
         protectedStatusChanged = true
+      }
+      if previousEval == nil
+        || oldWasProtected != newEval.isProtected
+        || oldRequiredWarning != newEval.requiresRemovalWarning
+      {
+        warningChanged = true
       }
       if oldWasProtected != newEval.isProtected {
         protectedCount += newEval.isProtected ? 1 : -1
@@ -9829,6 +10066,9 @@ final class AppState {
     let clampedCount = max(0, protectedCount)
     if cachedProtectedTorrentCount != clampedCount {
       cachedProtectedTorrentCount = clampedCount
+    }
+    if warningChanged {
+      hitAndRunWarningRevision &+= 1
     }
     return protectedStatusChanged
   }

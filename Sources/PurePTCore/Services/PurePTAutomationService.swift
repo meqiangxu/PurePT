@@ -2223,8 +2223,12 @@ public struct PurePTAutomationService: Sendable {
       )
     }
 
-    let displayTorrentName =
+    let rawDisplayTorrentName =
       addResult.name.isEmpty ? (parsedTorrent?.name ?? "Torrent") : addResult.name
+    let displayTorrentName = SensitiveTextRedactor.redactTorrentSourceName(
+      rawDisplayTorrentName,
+      matchesSource: trimmedSource
+    )
 
     if !addResult.isDuplicate && !pendingLabels.isEmpty {
       do {

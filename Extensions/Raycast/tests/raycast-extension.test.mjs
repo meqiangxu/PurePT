@@ -5,7 +5,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  buildAddTorrentArgs,
   buildCLIArgs,
+  buildDiagnosisMarkdown,
   formatAddTorrentHUD,
   formatReannounceHUD,
   formatSpeed,
@@ -84,10 +86,57 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
   assert.deepEqual(buildCLIArgs("turtle", ["toggle"], { server: "Seedbox" }), [
     "turtle",
     "toggle",
-    "--server",
-    "Seedbox",
+    "--server=Seedbox",
     "--json",
   ]);
+  assert.deepEqual(buildCLIArgs("status", [], { server: "--help" }), [
+    "status",
+    "--server=--help",
+    "--json",
+  ]);
+  assert.deepEqual(buildCLIArgs("status", [], { server: "-eu" }), [
+    "status",
+    "--server=-eu",
+    "--json",
+  ]);
+  assert.deepEqual(
+    buildCLIArgs(
+      "add",
+      buildAddTorrentArgs({
+        source: "--help",
+        dir: "-downloads",
+        labels: "-private,4k",
+        paused: true,
+      }),
+      { server: "--json" },
+    ),
+    [
+      "add",
+      "--dir=-downloads",
+      "--labels=-private,4k",
+      "--paused",
+      "--server=--json",
+      "--json",
+      "--",
+      "--help",
+    ],
+  );
+  assert.deepEqual(
+    buildAddTorrentArgs({ source: "  -sample.torrent  ", dir: "  " }),
+    ["--", "-sample.torrent"],
+  );
+  assert.deepEqual(
+    buildCLIArgs("add", ["--dir=/tmp/out", "--", "--help"], {
+      server: "Seedbox=1",
+    }),
+    ["add", "--dir=/tmp/out", "--server=Seedbox=1", "--json", "--", "--help"],
+  );
+  assert.deepEqual(buildCLIArgs("add", ["--", "-a.torrent"], { json: false }), [
+    "add",
+    "--",
+    "-a.torrent",
+  ]);
+  assert.throws(() => buildAddTorrentArgs({ source: "   " }));
   assert.equal(
     resolvePurePTCLIPath("/custom/bin/purept"),
     "/custom/bin/purept",
@@ -265,8 +314,7 @@ test("HUD formatters and TSX commands handle duplicate, paused, truncated, diagn
   assert.ok(reannounceTrunc.includes("4 truncated"));
 
   const errorsSrc = readFileSync(join(RAYCAST_ROOT, "src/errors.tsx"), "utf8");
-  assert.ok(errorsSrc.includes("item.explanation"));
-  assert.ok(errorsSrc.includes("item.recommendedAction"));
+  assert.ok(errorsSrc.includes("buildDiagnosisMarkdown"));
   assert.ok(errorsSrc.includes("List.Item.Detail"));
   assert.ok(errorsSrc.includes("buildOpenURL"));
   assert.ok(errorsSrc.includes("redactSensitiveText"));
@@ -281,8 +329,88 @@ test("HUD formatters and TSX commands handle duplicate, paused, truncated, diagn
     join(RAYCAST_ROOT, "src/add-torrent.tsx"),
     "utf8",
   );
+  assert.ok(addSrc.includes("buildAddTorrentArgs"));
+  assert.ok(!addSrc.includes('"--dir"'));
+  assert.ok(!addSrc.includes('"--labels"'));
   assert.ok(addSrc.includes("isDeepLinkableTarget"));
   assert.ok(addSrc.includes("formatAddTorrentHUD"));
+
+  const injectedMarkdown = buildDiagnosisMarkdown({
+    torrentID: "abc",
+    torrentName:
+      "Linux\n\n![beacon](https://attacker.example/beacon.png) ![x][ref]\n[ref]: https://attacker.example/ref.png <img src=https://attacker.example/h.png> # **bold** \\",
+    trackerHosts: ["tracker.example"],
+    title: "Err\n[click](https://evil.example) **break** \\",
+    redactedErrorMessage:
+      "bad ``` error\r\n\r\n![img](https://attacker.example/err.png)\r\n````",
+    explanation:
+      "1. Step\n2) Next\n= Setext\n- Bullet\n![e](https://attacker.example/e.png)\n<a href='https://evil.example'>x</a>",
+    recommendedAction: "Try `cmd` and + item or [link](https://evil.example)",
+  });
+  const [heading, titleLine] = injectedMarkdown.split("\n\n");
+  assert.ok(!heading.includes("\n"));
+  assert.ok(
+    heading.includes(
+      "\\!\\[beacon\\]\\(https://attacker.example/beacon.png\\)",
+    ),
+  );
+  assert.ok(heading.includes("\\<img src"));
+  assert.ok(heading.includes("\\#"));
+  assert.ok(heading.endsWith("\\\\"));
+  assert.ok(!titleLine.includes("\n"));
+  assert.ok(titleLine.includes("\\[click\\]\\(https://evil.example\\)"));
+  assert.ok(titleLine.includes("\\*\\*break\\*\\*"));
+  assert.ok(titleLine.endsWith("\\\\**"));
+  assert.ok(!injectedMarkdown.includes("\r"));
+  assert.ok(
+    injectedMarkdown.includes(
+      "`````text\nbad ``` error\n\n![img](https://attacker.example/err.png)\n````\n`````",
+    ),
+  );
+  const tailSections = injectedMarkdown.split("## Explanation\n")[1];
+  const [expText, actText] = tailSections.split("\n\n## Recommended Action\n");
+  assert.ok(expText.includes("1\\. Step"));
+  assert.ok(expText.includes("2\\) Next"));
+  assert.ok(expText.includes("\\= Setext"));
+  assert.ok(expText.includes("\\- Bullet"));
+  assert.ok(expText.includes("\\!\\[e\\]\\(https://attacker.example/e.png\\)"));
+  assert.ok(expText.includes("\\<a href='https://evil.example'\\>"));
+  assert.ok(actText.includes("\\`cmd\\`"));
+  assert.ok(actText.includes("\\+ item"));
+  assert.ok(actText.includes("\\[link\\]\\(https://evil.example\\)"));
+
+  const minimalMarkdown = buildDiagnosisMarkdown({
+    torrentID: "min",
+    torrentName: "Ubuntu-24.04.iso",
+    trackerHosts: [],
+    redactedErrorMessage: "timeout\n",
+  });
+  assert.equal(
+    minimalMarkdown,
+    "# Ubuntu\\-24.04.iso\n\n```text\ntimeout\n```",
+  );
+  const tildeMarkdown = buildDiagnosisMarkdown({
+    torrentID: "tilde",
+    torrentName: "Sample",
+    trackerHosts: [],
+    redactedErrorMessage: "~~~\n![x](https://attacker.example/t.png)",
+  });
+  assert.equal(
+    tildeMarkdown,
+    "# Sample\n\n```text\n~~~\n![x](https://attacker.example/t.png)\n```",
+  );
+  // Regression: many backtick runs must not overflow the call stack via Math.max spread
+  const manyBackticks = "`a".repeat(150000);
+  const largeMarkdown = buildDiagnosisMarkdown({
+    torrentID: "large",
+    torrentName: "Large",
+    trackerHosts: [],
+    redactedErrorMessage: manyBackticks,
+  });
+  assert.equal(
+    largeMarkdown,
+    `# Large\n\n\`\`\`text\n${manyBackticks}\n\`\`\``,
+  );
 
   const reannounceSrc = readFileSync(
     join(RAYCAST_ROOT, "src/reannounce-errors.tsx"),

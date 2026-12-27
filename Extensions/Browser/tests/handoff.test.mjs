@@ -299,3 +299,48 @@ test("fetchTorrentBytesInBrowser enforces streaming byte cap and timeout abort",
     /Aborted/
   );
 });
+
+test("Mode 1 .torrent fetch error surfaces directly without downloads permission", async () => {
+  const resFetchErr = await handoffLink({
+    linkUrl: "https://tracker.example.org/download.php?id=101&passkey=secret999",
+    settings: {
+      ...DEFAULT_SETTINGS,
+      mode: "local",
+      localUseNativeHost: true,
+      localTorrentFallback: "download",
+    },
+    deps: {
+      nativeAllowed: true,
+      downloadsAllowed: false,
+      fetchImpl: async () => ({
+        ok: false,
+        status: 403,
+        headers: new Headers(),
+      }),
+    },
+  });
+  assert.equal(resFetchErr.ok, false);
+  assert.equal(resFetchErr.errorCode, "handoff_failed");
+  assert.match(resFetchErr.message, /HTTP 403/);
+  assert.equal(resFetchErr.message.includes("secret999"), false);
+
+  // If fetch succeeded and only Native Host returned non-ok, still ask for downloads permission
+  const validTorrent = makeSampleTorrentBytes();
+  const resNativeFail = await handoffLink({
+    linkUrl: "https://tracker.example.org/download.php?id=102",
+    settings: {
+      ...DEFAULT_SETTINGS,
+      mode: "local",
+      localUseNativeHost: true,
+      localTorrentFallback: "download",
+    },
+    deps: {
+      nativeAllowed: true,
+      downloadsAllowed: false,
+      sendNativeMessage: async () => ({ ok: false }),
+      fetchImpl: async () => new Response(validTorrent, { status: 200 }),
+    },
+  });
+  assert.equal(resNativeFail.ok, false);
+  assert.equal(resNativeFail.errorCode, "downloads_permission_required");
+});
