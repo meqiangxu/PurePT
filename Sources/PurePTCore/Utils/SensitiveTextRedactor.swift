@@ -358,9 +358,11 @@ public enum SensitiveTextRedactor: Sendable {
     return result
   }
 
-  /// Redacts a torrent source URL or fallback display name, applying known-tracker redaction
-  /// independently to each HTTP(S) URL line (including verbatim or percent-decoded source URLs
-  /// containing whitespace, and URL-valued `magnet:` `dn=` parameters).
+  /// Redacts a torrent source URL or fallback display name.
+  ///
+  /// Applies known-tracker redaction independently to each HTTP(S) URL line (including verbatim
+  /// or percent-decoded source URLs containing whitespace, and URL-valued `magnet:` `dn=`
+  /// parameters).
   static func redactTorrentSourceName(_ value: String, matchesSource: String? = nil) -> String {
     let sourceCandidates = torrentSourceMatchCandidates(from: matchesSource)
     let segments = splitPreservingLineBreaks(value)
