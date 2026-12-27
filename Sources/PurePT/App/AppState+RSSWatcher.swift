@@ -183,6 +183,38 @@ extension AppState {
     persistRSSFeeds()
   }
 
+  private static let rssCredentialQueryKeys: Set<String> = [
+    "passkey", "torrent_pass", "authkey", "dlkey", "passhash", "downhash",
+  ]
+
+  /// Returns `true` only when `newURL` identifies the same RSS feed source as `previousURL`.
+  ///
+  /// Ignores value changes exclusively on a narrow allowlist of credential query parameters and
+  /// fails closed (`false`) when `previousURL` is missing or either URL cannot be parsed.
+  private static func isSameRSSFeedSource(previousURL: String?, newURL: String) -> Bool {
+    guard let previousURL,
+      let oldComponents = URLComponents(string: previousURL),
+      let newComponents = URLComponents(string: newURL)
+    else { return false }
+    guard oldComponents.scheme?.lowercased() == newComponents.scheme?.lowercased(),
+      oldComponents.user == newComponents.user,
+      oldComponents.password == newComponents.password,
+      oldComponents.host?.lowercased() == newComponents.host?.lowercased(),
+      oldComponents.port == newComponents.port,
+      oldComponents.percentEncodedPath == newComponents.percentEncodedPath,
+      oldComponents.percentEncodedFragment == newComponents.percentEncodedFragment
+    else { return false }
+    let mask: ([URLQueryItem]?) -> [URLQueryItem]? = { items in
+      items?.map { item in
+        if rssCredentialQueryKeys.contains(item.name.lowercased()) {
+          return URLQueryItem(name: item.name, value: "")
+        }
+        return item
+      }
+    }
+    return mask(oldComponents.queryItems) == mask(newComponents.queryItems)
+  }
+
   @discardableResult
   func saveRSSFeed(_ feed: RSSFeed, rawURL: String?) -> Bool {
     var updated = feed
@@ -220,11 +252,20 @@ extension AppState {
         // Canonically equivalent strings can produce different percent-encoded requests.
         let urlChanged =
           existingIndex == nil || currentURL?.utf8.elementsEqual(trimmedURL.utf8) != true
+        let sourceChanged =
+          existingIndex != nil && urlChanged
+          && !Self.isSameRSSFeedSource(previousURL: currentURL, newURL: trimmedURL)
         updated.redactedURLPreview = SensitiveTextRedactor.redactTrackerURL(trimmedURL)
         pendingRSSURLChanges[updated.id] = RSSFeedStore.URLChange(replacement: trimmedURL)
         if urlChanged {
           rssFeedURLRevisions[updated.id] = UUID()
           rssPreviewItemsByFeedID.removeValue(forKey: updated.id)
+        }
+        if sourceChanged {
+          updated.seenItemKeys = []
+          updated.hasCompletedInitialBaseline = false
+          updated.lastFetchedAt = nil
+          updated.lastErrorMessage = nil
         }
       case .failure(let validationError):
         let detail = validationError.errorDescription ?? validationError.localizedDescription
