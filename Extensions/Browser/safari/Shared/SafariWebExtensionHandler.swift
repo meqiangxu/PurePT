@@ -56,16 +56,14 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
   var openURLHandler: (URL) -> Bool = { url in
     NSWorkspace.shared.open(url)
   }
-  var openFileHandler: (URL) -> Void = { target in
-    if let appUrl = NSWorkspace.shared.urlForApplication(
-      withBundleIdentifier: "com.purept.app"
-    ) {
-      let config = NSWorkspace.OpenConfiguration()
-      NSWorkspace.shared.open([target], withApplicationAt: appUrl, configuration: config)
-    } else {
-      NSWorkspace.shared.open(target)
-    }
+  var applicationURLResolver: (String) -> URL? = { bundleIdentifier in
+    NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier)
   }
+  var workspaceOpenFileHandler: ([URL], URL, NSWorkspace.OpenConfiguration) -> Void = {
+    urls, appURL, config in
+    NSWorkspace.shared.open(urls, withApplicationAt: appURL, configuration: config)
+  }
+  var openFileHandler: ((URL) -> Bool)?
 
   func beginRequest(with context: NSExtensionContext) {
     let item = context.inputItems.first as? NSExtensionItem
@@ -121,16 +119,27 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 
   func validatePurePTUrl(_ raw: String) -> URL? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty || containsControlChars(trimmed) {
+    if trimmed.isEmpty || containsRawOrEncodedControlChars(trimmed) {
       return nil
     }
     guard let components = URLComponents(string: trimmed),
-      components.scheme?.lowercased() == "purept"
+      components.scheme?.lowercased() == "purept",
+      components.user == nil,
+      components.password == nil,
+      components.port == nil
     else {
       return nil
     }
 
-    let action = (components.host ?? "").lowercased()
+    let action: String
+    if let host = components.host?.lowercased(), !host.isEmpty {
+      action = host
+    } else {
+      let trimmedPath = components.path
+        .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        .lowercased()
+      action = trimmedPath.split(separator: "/").first.map(String.init) ?? ""
+    }
     if action.isEmpty || action == "open" || action == "create" || action == "create-torrent" {
       return components.url
     }
@@ -200,16 +209,45 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
       return ["ok": false, "errorCode": "invalid_torrent", "message": "Invalid .torrent bencode"]
     }
 
-    let filename = sanitizeFilename(request["filename"] as? String)
+    let prefix = "\(UUID().uuidString.prefix(8))-"
+    let maxNameBytes = min(
+      Self.maxFilenameUtf8Bytes,
+      Self.maxStagedFilenameUtf8Bytes - prefix.utf8.count
+    )
+    let maxNameUtf16 = Self.maxStagedFilenameUtf16 - prefix.utf16.count
+    let filename = sanitizeFilename(
+      request["filename"] as? String,
+      maxBytes: maxNameBytes,
+      maxUtf16: maxNameUtf16
+    )
     do {
       let staging = try ensureStagingDirectory()
-      let target = staging.appendingPathComponent("\(UUID().uuidString.prefix(8))-\(filename)")
+      let target = staging.appendingPathComponent("\(prefix)\(filename)")
       try writePrivateFileAtomically(rawData, to: target)
-      openFileHandler(target)
+      guard openTorrentInPurePT(target) else {
+        try? FileManager.default.removeItem(at: target)
+        return [
+          "ok": false,
+          "errorCode": "open_failed",
+          "message": "Failed to open .torrent in PurePT",
+        ]
+      }
       return ["ok": true, "infoHash": infoHash]
     } catch {
       return ["ok": false, "errorCode": "handoff_failed", "message": "Failed to stage .torrent"]
     }
+  }
+
+  private func openTorrentInPurePT(_ target: URL) -> Bool {
+    if let openFileHandler {
+      return openFileHandler(target)
+    }
+    guard let appUrl = applicationURLResolver("com.purept.app") else {
+      return false
+    }
+    let config = NSWorkspace.OpenConfiguration()
+    workspaceOpenFileHandler([target], appUrl, config)
+    return true
   }
 
   private func writePrivateFileAtomically(_ data: Data, to target: URL) throws {
@@ -297,22 +335,108 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     }
   }
 
-  func sanitizeFilename(_ raw: String?) -> String {
-    let base = (raw ?? "")
+  static let maxFilenameUtf8Bytes = 200
+  static let maxStagedFilenameUtf8Bytes = 255
+  static let maxStagedFilenameUtf16 = 255
+  static let maxFilenameNfdUtf16 = maxStagedFilenameUtf16 - 9
+  private static let torrentSuffix = ".torrent"
+
+  private func truncateFilenameStem(_ text: String, maxBytes: Int, maxUtf16: Int) -> String {
+    guard maxBytes > 0, maxUtf16 > 0 else {
+      return ""
+    }
+    var usedBytes = 0
+    var usedUtf16 = 0
+    var endIndex = text.unicodeScalars.startIndex
+    for scalar in text.unicodeScalars {
+      let scalarBytes = scalar.utf8.count
+      let scalarUtf16 = String(scalar).decomposedStringWithCanonicalMapping.utf16.count
+      if usedBytes + scalarBytes > maxBytes || usedUtf16 + scalarUtf16 > maxUtf16 {
+        break
+      }
+      usedBytes += scalarBytes
+      usedUtf16 += scalarUtf16
+      endIndex = text.unicodeScalars.index(after: endIndex)
+    }
+    return String(text.unicodeScalars[..<endIndex])
+  }
+
+  func sanitizeFilename(
+    _ raw: String?,
+    maxBytes: Int = maxFilenameUtf8Bytes,
+    maxUtf16: Int = maxFilenameNfdUtf16
+  ) -> String {
+    let withoutControls = String(
+      (raw ?? "").unicodeScalars.filter { scalar in
+        scalar.value >= 0x20 && scalar.value != 0x7f
+      }
+    )
+    var name =
+      withoutControls
       .replacingOccurrences(of: "/", with: "_")
       .replacingOccurrences(of: "\\", with: "_")
-      .replacingOccurrences(of: "..", with: ".")
+      .replacingOccurrences(of: "\\.{2,}", with: ".", options: .regularExpression)
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    var name = base.isEmpty ? "download.torrent" : base
-    if !name.lowercased().hasSuffix(".torrent") {
-      name += ".torrent"
+    if name.isEmpty || name == "." || name == ".." {
+      name = "download\(Self.torrentSuffix)"
+    }
+    if !name.lowercased().hasSuffix(Self.torrentSuffix) {
+      name += Self.torrentSuffix
+    }
+    let effectiveMaxBytes = max(Self.torrentSuffix.utf8.count, maxBytes)
+    let effectiveMaxUtf16 = max(Self.torrentSuffix.utf16.count, maxUtf16)
+    let nfdUtf16Count = name.decomposedStringWithCanonicalMapping.utf16.count
+    if name.utf8.count > effectiveMaxBytes || nfdUtf16Count > effectiveMaxUtf16 {
+      let stem = String(name.unicodeScalars.dropLast(Self.torrentSuffix.count))
+      let maxStemBytes = effectiveMaxBytes - Self.torrentSuffix.utf8.count
+      let maxStemUtf16 = effectiveMaxUtf16 - Self.torrentSuffix.utf16.count
+      name =
+        truncateFilenameStem(stem, maxBytes: maxStemBytes, maxUtf16: maxStemUtf16)
+        + Self.torrentSuffix
     }
     return name
   }
 
   private func containsControlChars(_ text: String) -> Bool {
     return text.unicodeScalars.contains { scalar in
-      scalar.value < 0x20 || scalar.value == 0x7f
+      scalar.value == 0 || CharacterSet.controlCharacters.contains(scalar)
+    }
+  }
+
+  private func containsRawOrEncodedControlChars(_ text: String) -> Bool {
+    if containsControlChars(text) {
+      return true
+    }
+    let bytes = Array(text.utf8)
+    var decodedBytes: [UInt8] = []
+    decodedBytes.reserveCapacity(bytes.count)
+    var index = 0
+    while index < bytes.count {
+      if bytes[index] == 0x25,
+        index + 2 < bytes.count,
+        let high = hexNibble(bytes[index + 1]),
+        let low = hexNibble(bytes[index + 2])
+      {
+        decodedBytes.append((high << 4) | low)
+        index += 3
+        continue
+      }
+      decodedBytes.append(bytes[index])
+      index += 1
+    }
+    return containsControlChars(String(decoding: decodedBytes, as: UTF8.self))
+  }
+
+  private func hexNibble(_ byte: UInt8) -> UInt8? {
+    switch byte {
+    case 0x30...0x39:
+      return byte - 0x30
+    case 0x41...0x46:
+      return byte - 0x41 + 10
+    case 0x61...0x66:
+      return byte - 0x61 + 10
+    default:
+      return nil
     }
   }
 

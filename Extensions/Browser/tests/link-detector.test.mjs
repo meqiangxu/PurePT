@@ -66,3 +66,55 @@ test("sanitizeFilename and Content-Disposition extraction prevent traversal", ()
     "Movie Name.torrent"
   );
 });
+
+test("sanitizeFilename enforces UTF-8 byte cap on valid scalar boundaries", () => {
+  const encoder = new TextEncoder();
+  const cjk = sanitizeFilename(`${"中".repeat(90)}.torrent`);
+  assert.equal(cjk, `${"中".repeat(64)}.torrent`);
+  assert.ok(encoder.encode(cjk).length <= 200);
+  assert.ok(encoder.encode(`deadbeef-${cjk}`).length <= 255);
+
+  const cjkOffset = sanitizeFilename(`a${"中".repeat(90)}.torrent`);
+  assert.equal(cjkOffset, `a${"中".repeat(63)}.torrent`);
+  assert.equal(encoder.encode(cjkOffset).length, 198);
+
+  const emojiExact = sanitizeFilename(`${"😀".repeat(50)}.torrent`);
+  assert.equal(emojiExact, `${"😀".repeat(48)}.torrent`);
+  assert.equal(encoder.encode(emojiExact).length, 200);
+  assert.ok(emojiExact.isWellFormed());
+
+  const emojiBoundary = sanitizeFilename(`a${"😀".repeat(50)}.torrent`);
+  assert.equal(emojiBoundary, `a${"😀".repeat(47)}.torrent`);
+  assert.equal(encoder.encode(emojiBoundary).length, 197);
+  assert.ok(emojiBoundary.isWellFormed());
+
+  const asciiLong = sanitizeFilename(`${"a".repeat(300)}.torrent`);
+  assert.equal(asciiLong, `${"a".repeat(192)}.torrent`);
+  assert.equal(encoder.encode(asciiLong).length, 200);
+  assert.ok(encoder.encode(`deadbeef-${asciiLong}`).length <= 255);
+
+  const loneSurrogate = sanitizeFilename("ok\uD83Dbad.torrent");
+  assert.equal(loneSurrogate, "okbad.torrent");
+  assert.ok(loneSurrogate.isWellFormed());
+
+  const loneOnly = sanitizeFilename("\uD83D");
+  assert.equal(loneOnly, "download.torrent");
+
+  assert.equal(sanitizeFilename(".\x00.\x1f.\x7f"), "download.torrent");
+  assert.equal(sanitizeFilename("a...b\n\tc....torrent"), "a.bc.torrent");
+
+  // NFD-expanding characters (HFS+/APFS 255 UTF-16 code unit limit after NFD)
+  for (const [ch, count, expectedCount] of [
+    ["한", 95, 64],
+    ["が", 95, 64],
+    ["\u01D8", 96, 79],
+    ["\u03B0", 96, 79],
+    ["\u1F82", 64, 59],
+    ["\u{1D160}", 48, 39],
+  ]) {
+    const out = sanitizeFilename(`${ch.repeat(count)}.torrent`);
+    assert.equal(out, `${ch.repeat(expectedCount)}.torrent`);
+    assert.ok(encoder.encode(out).length <= 200);
+    assert.ok(`deadbeef-${out}`.normalize("NFD").length <= 255);
+  }
+});
