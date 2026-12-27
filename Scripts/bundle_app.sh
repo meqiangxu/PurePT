@@ -351,6 +351,64 @@ resolve_widget_swift_opt() {
   esac
 }
 
+compute_widget_core_fingerprint() {
+  local target_arch="$1"
+  local sdk_path="$2"
+  local opt_flag="$3"
+
+  local compiler_version=""
+  compiler_version="$(swiftc --version 2>/dev/null)" || return 1
+
+  local core_src_dir="${PROJECT_DIR}/Sources/PurePTCore"
+  if [[ ! -d "${core_src_dir}" ]]; then
+    return 1
+  fi
+
+  local sdk_settings_hash="absent"
+  if [[ -f "${sdk_path}/SDKSettings.plist" ]]; then
+    sdk_settings_hash="$(
+      shasum -a 256 "${sdk_path}/SDKSettings.plist" 2>/dev/null \
+        | awk '{print $1}'
+    )" || return 1
+    if [[ ! "${sdk_settings_hash}" =~ ^[0-9a-f]{64}$ ]]; then
+      return 1
+    fi
+  fi
+
+  local source_digest=""
+  source_digest="$(
+    set -o pipefail
+    CDPATH="" cd "${core_src_dir}" || exit 1
+    local src_list=""
+    src_list="$(find . -name '*.swift' -type f | LC_ALL=C sort)" || exit 1
+    [[ -n "${src_list}" ]] || exit 1
+    local -a src_files=()
+    local rel=""
+    while IFS= read -r rel; do
+      [[ -n "${rel}" ]] && src_files+=("${rel}")
+    done < <(printf '%s\n' "${src_list}")
+    [[ "${#src_files[@]}" -gt 0 ]] || exit 1
+    shasum -a 256 ${src_files[@]+"${src_files[@]}"} || exit 1
+  )" || return 1
+
+  local fingerprint=""
+  fingerprint="$(
+    set -o pipefail
+    {
+      printf 'arch=%s\ntarget=macosx14.0\nswift_version=6\n' "${target_arch}"
+      printf 'app_extension=1\nopt=%s\nsdk=%s\n' "${opt_flag}" "${sdk_path}"
+      printf 'sdk_settings=%s\n' "${sdk_settings_hash}"
+      printf 'swiftc=%s\n' "${compiler_version}"
+      printf '%s\n' "${source_digest}"
+    } | shasum -a 256 | awk '{print $1}'
+  )" || return 1
+
+  if [[ ! "${fingerprint}" =~ ^[0-9a-f]{64}$ ]]; then
+    return 1
+  fi
+  printf '%s\n' "${fingerprint}"
+}
+
 compile_swiftc_core_arch() {
   local target_arch="$1"
   local sdk_path="$2"
@@ -361,6 +419,8 @@ compile_swiftc_core_arch() {
   local opt_flag="-O"
   local core_dir="${BUILD_DIR}/purept-core-${target_arch}"
   local -a ext_flags=()
+  local core_fingerprint=""
+  local fingerprint_file=""
   if [[ "${app_ext_mode}" -eq 1 ]]; then
     opt_flag="$(resolve_widget_swift_opt)" || return $?
     if [[ "${opt_flag}" == "-Onone" ]]; then
@@ -369,6 +429,15 @@ compile_swiftc_core_arch() {
       core_dir="${BUILD_DIR}/purept-core-appex-${target_arch}"
     fi
     ext_flags+=(-application-extension)
+    fingerprint_file="${core_dir}/.purept-core.fingerprint"
+    rm -f "${fingerprint_file}"
+    if ! core_fingerprint="$(
+      compute_widget_core_fingerprint \
+        "${target_arch}" "${sdk_path}" "${opt_flag}"
+    )"; then
+      err "Warning: unable to compute widget PurePTCore fingerprint."
+      core_fingerprint=""
+    fi
   fi
   local core_lib="${core_dir}/libPurePTCore.a"
   mkdir -p "${core_dir}"
@@ -393,7 +462,22 @@ compile_swiftc_core_arch() {
     -module-name PurePTCore \
     -emit-module-path "${core_dir}/PurePTCore.swiftmodule" \
     "${core_sources[@]}" \
-    -o "${core_lib}"
+    -o "${core_lib}" || return 1
+
+  if [[ "${app_ext_mode}" -eq 1 && -n "${core_fingerprint}" ]]; then
+    local fp_tmp=""
+    if fp_tmp="$(mktemp "${fingerprint_file}.$$.XXXXXX")"; then
+      if printf '%s\n' "${core_fingerprint}" >"${fp_tmp}" \
+        && mv -f "${fp_tmp}" "${fingerprint_file}"; then
+        :
+      else
+        rm -f "${fp_tmp}" 2>/dev/null || true
+        err "Warning: failed to persist widget PurePTCore fingerprint."
+      fi
+    else
+      err "Warning: failed to persist widget PurePTCore fingerprint."
+    fi
+  fi
 }
 
 compile_swiftc_arch() {
@@ -662,8 +746,24 @@ compile_swiftc_widget_arch() {
   fi
   local core_lib="${core_dir}/libPurePTCore.a"
   local core_mod="${core_dir}/PurePTCore.swiftmodule"
-  if [[ ! -f "${core_lib}" || ! -e "${core_mod}" ]]; then
-    compile_swiftc_core_arch "${target_arch}" "${sdk_path}" 1
+  local core_fp_file="${core_dir}/.purept-core.fingerprint"
+  local expected_fp=""
+  local cached_fp=""
+  local needs_core_build=1
+  if expected_fp="$(
+    compute_widget_core_fingerprint \
+      "${target_arch}" "${sdk_path}" "${opt_flag}"
+  )"; then
+    if [[ -s "${core_lib}" && ( -s "${core_mod}" || -d "${core_mod}" ) \
+      && -f "${core_fp_file}" ]]; then
+      cached_fp="$(cat "${core_fp_file}" 2>/dev/null || true)"
+      if [[ "${cached_fp}" == "${expected_fp}" ]]; then
+        needs_core_build=0
+      fi
+    fi
+  fi
+  if [[ "${needs_core_build}" -eq 1 ]]; then
+    compile_swiftc_core_arch "${target_arch}" "${sdk_path}" 1 || return 1
   fi
 
   local widget_lib="${widget_dir}/libPurePTWidget.a"
