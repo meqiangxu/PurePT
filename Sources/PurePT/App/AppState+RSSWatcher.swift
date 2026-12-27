@@ -1,0 +1,1005 @@
+import AppKit
+import Foundation
+import OSLog
+import PurePTCore
+import SwiftUI
+
+extension AppState {
+  // MARK: - RSS Watcher
+
+  var isRSSSchedulerRunning: Bool {
+    rssPollingTask != nil && !(rssPollingTask?.isCancelled ?? true)
+  }
+
+  var canPollAllEnabledRSSFeeds: Bool {
+    hasCompletedInitialRSSLoad && !isPollingAllRSSFeeds && rssFeeds.contains(where: \.isEnabled)
+  }
+
+  func canPollRSSFeed(id: UUID) -> Bool {
+    hasCompletedInitialRSSLoad && !inFlightRSSFeedIDs.contains(id)
+  }
+
+  func waitForInitialRSSLoad() async {
+    await rssLoadTask?.value
+  }
+
+  func setRSSBeforeWriteHookForTesting(_ hook: (@Sendable () -> Void)?) {
+    rssFeedStore.setBeforeWriteHookForTesting(hook)
+  }
+
+  func completePreLoadMutationsBeforeFlush() {
+    guard let initialRSSLoad, hasPendingRSSSave else { return }
+    rssLoadTask?.cancel()
+    applyInitialRSSLoadResult(initialRSSLoad.wait())
+  }
+
+  func startInitialRSSLoad(gate: (@Sendable () async -> Void)? = nil) {
+    let load = rssFeedStore.startLoadingFeeds()
+    initialRSSLoad = load
+    rssLoadTask = Task { @MainActor [weak self] in
+      if let gate {
+        await gate()
+      }
+      guard !Task.isCancelled else { return }
+      let loaded = await load.value()
+      guard !Task.isCancelled else { return }
+      self?.applyInitialRSSLoadResult(loaded)
+    }
+  }
+
+  private func applyInitialRSSLoadResult(_ loaded: RSSFeedLoadResult) {
+    guard !hasCompletedInitialRSSLoad else { return }
+    // A re-add supersedes the credential deletion but must still remove all old rows.
+    let deletedIDs = deletedBeforeInitialRSSLoad
+    let localFeeds = rssFeeds
+    let loadedIDs = Set(loaded.feeds.map(\.id))
+    let didDeleteLoadedFeed = !deletedIDs.isDisjoint(with: loadedIDs)
+    // Drop pre-load deletions for IDs that did not exist in the loaded archive so Keychain is not
+    // touched unnecessarily and corrupt/unreadable files are never overwritten with [].
+    for deletedID in deletedIDs
+    where !loadedIDs.contains(deletedID) && pendingRSSURLChanges[deletedID]?.pendingURL == nil {
+      pendingRSSURLChanges.removeValue(forKey: deletedID)
+    }
+    var merged = loaded.feeds.filter { !deletedIDs.contains($0.id) }
+    for localFeed in localFeeds {
+      if let existingIndex = merged.firstIndex(where: { $0.id == localFeed.id }) {
+        merged[existingIndex] = localFeed
+      } else {
+        merged.append(localFeed)
+      }
+    }
+    rssFeeds = merged
+    deletedBeforeInitialRSSLoad.removeAll()
+    hasCompletedInitialRSSLoad = true
+    initialRSSLoad = nil
+    rssLoadTask = nil
+
+    if let loadError = loaded.loadErrorMessage {
+      showNotice(loadError, style: .warning)
+    }
+    let needsPersist = !localFeeds.isEmpty || didDeleteLoadedFeed
+    if needsPersist {
+      persistRSSFeeds()
+    } else if pendingRSSURLChanges.isEmpty && lastRSSPersistErrorMessage == nil {
+      hasPendingRSSSave = false
+    }
+  }
+
+  private static func validateRSSEncodable(_ feeds: [RSSFeed]) -> (any Error)? {
+    for feed in feeds {
+      if let lastFetchedAt = feed.lastFetchedAt,
+        !lastFetchedAt.timeIntervalSinceReferenceDate.isFinite
+      {
+        return EncodingError.invalidValue(
+          lastFetchedAt,
+          EncodingError.Context(
+            codingPath: [],
+            debugDescription: "RSS feed lastFetchedAt must be a finite date."
+          )
+        )
+      }
+    }
+    return nil
+  }
+
+  @discardableResult
+  private func persistRSSFeeds(rollBackStateOnSyncFailure: Bool = false) -> Bool {
+    let previousGeneration = rssPersistGeneration
+    let previousHasPending = hasPendingRSSSave
+    let generation = previousGeneration &+ 1
+    rssPersistGeneration = generation
+    hasPendingRSSSave = true
+    do {
+      let snapshot = rssFeeds
+      if let error = Self.validateRSSEncodable(snapshot) {
+        throw error
+      }
+      guard hasCompletedInitialRSSLoad else { return true }
+      // The coalescing writer needs the full set of outstanding changes for this snapshot.
+      pendingRSSWriteGeneration = generation
+      try rssFeedStore.enqueueSaveFeeds(snapshot, urlChanges: pendingRSSURLChanges) {
+        [weak self] result in
+        if Thread.isMainThread {
+          MainActor.assumeIsolated {
+            self?.handleRSSPersistCompletion(result, generation: generation)
+          }
+        } else {
+          Task { @MainActor [weak self] in
+            self?.handleRSSPersistCompletion(result, generation: generation)
+          }
+        }
+      }
+      return true
+    } catch {
+      if pendingRSSWriteGeneration == generation {
+        pendingRSSWriteGeneration = nil
+      }
+      if rollBackStateOnSyncFailure {
+        rssPersistGeneration = previousGeneration
+        hasPendingRSSSave = previousHasPending
+        showNotice(
+          L10n.format(
+            "Could not save RSS feeds: %@",
+            SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+          ),
+          style: .error
+        )
+      } else {
+        recordRSSPersistFailure(error)
+      }
+      return false
+    }
+  }
+
+  func handleRSSPersistCompletion(
+    _ result: Result<Void, any Error>,
+    generation: UInt64
+  ) {
+    pendingRSSURLChanges = pendingRSSURLChanges.filter { !$0.value.isCommitted }
+    guard pendingRSSWriteGeneration == generation else { return }
+    pendingRSSWriteGeneration = nil
+    guard generation == rssPersistGeneration else { return }
+    switch result {
+    case .success:
+      hasPendingRSSSave = false
+      lastRSSPersistErrorMessage = nil
+    case .failure(let error):
+      recordRSSPersistFailure(error)
+    }
+  }
+
+  private func recordRSSPersistFailure(_ error: any Error) {
+    let redactedDetail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+    lastRSSPersistErrorMessage = redactedDetail
+    hasPendingRSSSave = true
+    showNotice(
+      L10n.format("Could not save RSS feeds: %@", redactedDetail),
+      style: .error
+    )
+  }
+
+  @discardableResult
+  func retryRSSFeedSave() -> Bool {
+    persistRSSFeeds()
+  }
+
+  @discardableResult
+  func saveRSSFeed(_ feed: RSSFeed, rawURL: String?) -> Bool {
+    var updated = feed
+    updated.pollIntervalMinutes = RSSFeed.clampPollInterval(feed.pollIntervalMinutes)
+
+    let trimmedURL = rawURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let existingIndex = rssFeeds.firstIndex(where: { $0.id == updated.id })
+    let previousFeed = existingIndex.map { rssFeeds[$0] }
+    let previousURLRevision = rssFeedURLRevisions[updated.id]
+    let previousPreviewItems = rssPreviewItemsByFeedID[updated.id]
+    let previousURLChange = pendingRSSURLChanges[updated.id]
+
+    if !trimmedURL.isEmpty {
+      switch RSSFeedStore.validateFeedURL(trimmedURL) {
+      case .success:
+        let currentURL: String?
+        if let pending = previousURLChange?.pendingURL {
+          currentURL = pending
+        } else if existingIndex != nil {
+          do {
+            currentURL = try rssFeedStore.loadFeedURL(for: updated.id)
+          } catch {
+            showNotice(
+              L10n.format(
+                "Could not read RSS feed URL from Keychain: %@",
+                SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+              ),
+              style: .warning
+            )
+            currentURL = nil
+          }
+        } else {
+          currentURL = nil
+        }
+        // Canonically equivalent strings can produce different percent-encoded requests.
+        let urlChanged =
+          existingIndex == nil || currentURL?.utf8.elementsEqual(trimmedURL.utf8) != true
+        updated.redactedURLPreview = SensitiveTextRedactor.redactTrackerURL(trimmedURL)
+        pendingRSSURLChanges[updated.id] = RSSFeedStore.URLChange(replacement: trimmedURL)
+        if urlChanged {
+          rssFeedURLRevisions[updated.id] = UUID()
+          rssPreviewItemsByFeedID.removeValue(forKey: updated.id)
+        }
+      case .failure(let validationError):
+        let detail = validationError.errorDescription ?? validationError.localizedDescription
+        showNotice(
+          SensitiveTextRedactor.redactSensitiveText(detail),
+          style: .error
+        )
+        return false
+      }
+    } else if existingIndex == nil {
+      showNotice(
+        RSSFeedURLValidationError.emptyURL.errorDescription ?? "RSS feed URL cannot be empty.",
+        style: .error
+      )
+      return false
+    } else if let existingIndex {
+      updated.redactedURLPreview = rssFeeds[existingIndex].redactedURLPreview
+    }
+
+    let trimmedName = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmedName.isEmpty {
+      if let host = URL(string: trimmedURL)?.host, !host.isEmpty {
+        updated.name = host
+      } else if !updated.redactedURLPreview.isEmpty {
+        updated.name = updated.redactedURLPreview
+      } else {
+        updated.name = L10n.string("RSS Feed")
+      }
+    } else {
+      updated.name = trimmedName
+    }
+
+    if let existingIndex {
+      rssFeeds[existingIndex] = updated
+    } else {
+      rssFeeds.append(updated)
+    }
+    guard persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
+      if let existingIndex, let previousFeed {
+        rssFeeds[existingIndex] = previousFeed
+      } else {
+        rssFeeds.removeAll { $0.id == updated.id }
+      }
+      rssFeedURLRevisions[updated.id] = previousURLRevision
+      rssPreviewItemsByFeedID[updated.id] = previousPreviewItems
+      pendingRSSURLChanges[updated.id] = previousURLChange
+      return false
+    }
+    return true
+  }
+
+  func deleteRSSFeed(id: UUID) {
+    guard !hasCompletedInitialRSSLoad || rssFeeds.contains(where: { $0.id == id }) else { return }
+    // A decoded list can contain multiple rows sharing this credential.
+    let previousFeeds = rssFeeds
+    rssFeeds.removeAll { $0.id == id }
+    let previousRevision = rssFeedURLRevisions.removeValue(forKey: id)
+    let previousPreview = rssPreviewItemsByFeedID.removeValue(forKey: id)
+    let wasInFlight = inFlightRSSFeedIDs.remove(id) != nil
+    let previousURLChange = pendingRSSURLChanges[id]
+    pendingRSSURLChanges[id] = RSSFeedStore.URLChange(replacement: nil)
+
+    guard persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
+      rssFeeds = previousFeeds
+      if let previousRevision {
+        rssFeedURLRevisions[id] = previousRevision
+      }
+      if let previousPreview {
+        rssPreviewItemsByFeedID[id] = previousPreview
+      }
+      if wasInFlight {
+        inFlightRSSFeedIDs.insert(id)
+      }
+      pendingRSSURLChanges[id] = previousURLChange
+      return
+    }
+    if !hasCompletedInitialRSSLoad {
+      deletedBeforeInitialRSSLoad.insert(id)
+    }
+  }
+
+  func hasPendingRSSURLReplacement(for feedID: UUID) -> Bool {
+    pendingRSSURLChanges[feedID]?.pendingURL != nil
+  }
+
+  func loadRSSFeedURL(for feedID: UUID) -> String? {
+    if let pending = pendingRSSURLChanges[feedID]?.pendingURL {
+      return pending
+    }
+    do {
+      return try rssFeedStore.loadFeedURL(for: feedID)
+    } catch {
+      showNotice(
+        L10n.format(
+          "Could not read RSS feed URL from Keychain: %@",
+          SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+        ),
+        style: .error
+      )
+      return nil
+    }
+  }
+
+  @discardableResult
+  func saveRSSRule(_ rule: RSSFilterRule, forFeedID feedID: UUID) -> Bool {
+    if let validationError = RSSRuleEngine.validateRule(rule) {
+      showNotice(
+        validationError.errorDescription ?? validationError.localizedDescription,
+        style: .error
+      )
+      return false
+    }
+    guard let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) else { return false }
+
+    var normalized = rule
+    normalized.name = rule.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let dir = rule.downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines), !dir.isEmpty {
+      normalized.downloadDir = dir
+    } else {
+      normalized.downloadDir = nil
+    }
+    normalized.labels = TorrentLabelUtility.normalizeList(rule.labels)
+
+    let previousRules = rssFeeds[feedIndex].rules
+    if let ruleIndex = rssFeeds[feedIndex].rules.firstIndex(where: { $0.id == normalized.id }) {
+      rssFeeds[feedIndex].rules[ruleIndex] = normalized
+    } else {
+      rssFeeds[feedIndex].rules.append(normalized)
+    }
+    guard persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
+      if let currentIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
+        rssFeeds[currentIndex].rules = previousRules
+      }
+      return false
+    }
+    return true
+  }
+
+  func deleteRSSRule(id ruleID: UUID, fromFeedID feedID: UUID) {
+    guard let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) else { return }
+    rssFeeds[feedIndex].rules.removeAll { $0.id == ruleID }
+    persistRSSFeeds()
+  }
+
+  func moveRSSRule(id ruleID: UUID, offset: Int, inFeedID feedID: UUID) {
+    guard let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) else { return }
+    var rules = rssFeeds[feedIndex].rules
+    guard let currentIndex = rules.firstIndex(where: { $0.id == ruleID }) else { return }
+    let targetIndex = min(max(0, currentIndex + offset), rules.count - 1)
+    guard targetIndex != currentIndex else { return }
+    let rule = rules.remove(at: currentIndex)
+    rules.insert(rule, at: targetIndex)
+    rssFeeds[feedIndex].rules = rules
+    persistRSSFeeds()
+  }
+
+  func markAllRSSItemsSeen(forFeedID feedID: UUID) {
+    guard let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }),
+      let items = rssPreviewItemsByFeedID[feedID],
+      !items.isEmpty
+    else {
+      return
+    }
+    rssFeeds[feedIndex].markSeenKeys(items.map(\.id))
+    rssFeeds[feedIndex].hasCompletedInitialBaseline = true
+    persistRSSFeeds()
+  }
+
+  func clearRSSPreviewCache() {
+    rssPreviewItemsByFeedID.removeAll()
+  }
+
+  func rssItemEvaluations(forFeedID feedID: UUID) -> [RSSItemEvaluation] {
+    guard let feed = rssFeeds.first(where: { $0.id == feedID }) else { return [] }
+    let items = rssPreviewItemsByFeedID[feedID] ?? []
+    return RSSRuleEngine.evaluateItems(
+      items,
+      rules: feed.rules,
+      seenKeys: Set(feed.seenItemKeys)
+    )
+  }
+
+  @discardableResult
+  func testFetchRSSFeed(id feedID: UUID) async -> [RSSFeedItem] {
+    guard !inFlightRSSFeedIDs.contains(feedID) else {
+      return rssPreviewItemsByFeedID[feedID] ?? []
+    }
+    inFlightRSSFeedIDs.insert(feedID)
+    defer { inFlightRSSFeedIDs.remove(feedID) }
+
+    let urlRevision = rssFeedURLRevisions[feedID]
+    do {
+      let parsed = try await fetchParsedRSSFeed(id: feedID)
+      guard urlRevision == rssFeedURLRevisions[feedID] else { return [] }
+      if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
+        rssPreviewItemsByFeedID[feedID] = parsed.items
+        rssFeeds[feedIndex].lastFetchedAt = nowProvider()
+        rssFeeds[feedIndex].lastErrorMessage = nil
+        persistRSSFeeds()
+      }
+      return parsed.items
+    } catch {
+      guard urlRevision == rssFeedURLRevisions[feedID] else { return [] }
+      let detail = redactedRSSErrorMessage(error)
+      if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
+        rssFeeds[feedIndex].lastErrorMessage = detail
+        persistRSSFeeds()
+      }
+      showNotice(detail, style: .error)
+      return rssPreviewItemsByFeedID[feedID] ?? []
+    }
+  }
+
+  @MainActor
+  final class RSSCompiledRuleCache {
+    private(set) var cachedRules: [RSSFilterRule]?
+    private(set) var cachedCompiled: [CompiledRSSRule] = []
+    private(set) var compileCountForTesting = 0
+
+    func cachedCompiledRules(for rules: [RSSFilterRule]) -> [CompiledRSSRule]? {
+      cachedRules == rules ? cachedCompiled : nil
+    }
+
+    func compiledRules(for rules: [RSSFilterRule]) -> [CompiledRSSRule] {
+      if let existing = cachedCompiledRules(for: rules) {
+        return existing
+      }
+      let compiled = RSSRuleEngine.compileRules(rules)
+      cachedRules = rules
+      cachedCompiled = compiled
+      compileCountForTesting += 1
+      return compiled
+    }
+
+    func update(rules: [RSSFilterRule], compiled: [CompiledRSSRule]) {
+      cachedRules = rules
+      cachedCompiled = compiled
+      compileCountForTesting += 1
+    }
+  }
+
+  static func evaluateRSSItemsOffMainActor(
+    items: [RSSFeedItem],
+    rules: [RSSFilterRule],
+    seenKeys: Set<String>,
+    onEvaluated: (@Sendable () -> Void)? = nil
+  ) async -> (evaluations: [RSSItemEvaluation], compiledRules: [CompiledRSSRule]) {
+    let work = Task.detached(priority: .userInitiated) {
+      onEvaluated?()
+      let compiled = RSSRuleEngine.compileRules(rules)
+      let evaluations = RSSRuleEngine.evaluateItems(
+        items,
+        compiledRules: compiled,
+        seenKeys: seenKeys
+      )
+      return (evaluations, compiled)
+    }
+    return await withTaskCancellationHandler {
+      await work.value
+    } onCancel: {
+      work.cancel()
+    }
+  }
+
+  static func resolveRSSCurrentRuleOffMainActor(
+    for item: RSSFeedItem,
+    rules: [RSSFilterRule],
+    cachedCompiled: [CompiledRSSRule]?,
+    onEvaluated: (@Sendable () -> Void)? = nil
+  ) async -> (winner: RSSFilterRule?, compiledRules: [CompiledRSSRule]) {
+    let work = Task.detached(priority: .userInitiated) {
+      onEvaluated?()
+      let compiled = cachedCompiled ?? RSSRuleEngine.compileRules(rules)
+      let winner = RSSRuleEngine.firstMatchingRule(for: item, inCompiled: compiled)
+      return (winner, compiled)
+    }
+    return await withTaskCancellationHandler {
+      await work.value
+    } onCancel: {
+      work.cancel()
+    }
+  }
+
+  private enum RSSCurrentRuleCheck {
+    case staleFeed
+    case revoked
+    case matched(RSSFilterRule, RSSFeed)
+  }
+
+  private static func ruleMatchesOriginalOptions(
+    _ winner: RSSFilterRule,
+    original: RSSFilterRule
+  ) -> Bool {
+    winner.id == original.id
+      && winner.downloadDir == original.downloadDir
+      && winner.labels == original.labels
+      && winner.addPaused == original.addPaused
+  }
+
+  private struct RSSImport {
+    let profile: ServerProfile
+    let epoch: Int
+    let feed: RSSFeed
+    let urlRevision: UUID?
+    let isManual: Bool
+    let compiledRuleCache = RSSCompiledRuleCache()
+
+    @MainActor
+    func currentRule(
+      for item: RSSFeedItem, matching original: RSSFilterRule, in currentFeed: RSSFeed
+    ) -> RSSFilterRule? {
+      guard currentFeed.rules != feed.rules else { return original }
+      // A rename is harmless if the same rule still wins with the same add options.
+      let compiled = compiledRuleCache.compiledRules(for: currentFeed.rules)
+      guard let winner = RSSRuleEngine.firstMatchingRule(for: item, inCompiled: compiled),
+        AppState.ruleMatchesOriginalOptions(winner, original: original)
+      else { return nil }
+      return winner
+    }
+  }
+
+  private func currentRuleOffMainActor(
+    for item: RSSFeedItem,
+    matching original: RSSFilterRule,
+    source: RSSImport
+  ) async -> RSSCurrentRuleCheck {
+    while true {
+      guard let feed = currentRSSFeed(for: source) else { return .staleFeed }
+      guard feed.rules != source.feed.rules else { return .matched(original, feed) }
+      let rulesSnapshot = feed.rules
+      let cachedCompiled = source.compiledRuleCache.cachedCompiledRules(for: rulesSnapshot)
+      let (winner, compiled) = await Self.resolveRSSCurrentRuleOffMainActor(
+        for: item,
+        rules: rulesSnapshot,
+        cachedCompiled: cachedCompiled
+      )
+      if cachedCompiled == nil,
+        source.compiledRuleCache.cachedCompiledRules(for: rulesSnapshot) == nil
+      {
+        source.compiledRuleCache.update(rules: rulesSnapshot, compiled: compiled)
+      }
+      guard let recheckedFeed = currentRSSFeed(for: source) else { return .staleFeed }
+      if recheckedFeed.rules != rulesSnapshot {
+        continue
+      }
+      guard let winner, Self.ruleMatchesOriginalOptions(winner, original: original) else {
+        return .revoked
+      }
+      return .matched(winner, recheckedFeed)
+    }
+  }
+
+  private func currentRSSFeed(for source: RSSImport) -> RSSFeed? {
+    guard !Task.isCancelled, connectionEpoch == source.epoch,
+      selectedProfileID == source.profile.id, selectedProfile.matchesEndpoint(of: source.profile),
+      let feed = rssFeeds.first(where: { $0.id == source.feed.id }),
+      rssFeedURLRevisions[feed.id] == source.urlRevision,
+      // Only polls that started with scheduling enabled depend on it staying enabled.
+      source.isManual || !source.feed.isEnabled || feed.isEnabled
+    else { return nil }
+    return feed
+  }
+
+  @discardableResult
+  func pollRSSFeed(id feedID: UUID, enabledOnly: Bool = false) async -> RSSFeedPollResult? {
+    guard canPollRSSFeed(id: feedID) else { return nil }
+    // A one-off Poll & Auto-Add still uses the feed's rules when scheduling is off.
+    guard let initialFeed = rssFeeds.first(where: { $0.id == feedID }),
+      !enabledOnly || initialFeed.isEnabled
+    else { return nil }
+    let source = RSSImport(
+      profile: selectedProfile, epoch: connectionEpoch, feed: initialFeed,
+      urlRevision: rssFeedURLRevisions[feedID], isManual: false
+    )
+    inFlightRSSFeedIDs.insert(feedID)
+    defer { inFlightRSSFeedIDs.remove(feedID) }
+
+    let parsed: RSSParsedFeed
+    do {
+      parsed = try await fetchParsedRSSFeed(id: feedID)
+      guard currentRSSFeed(for: source) != nil else { return nil }
+      if isRSSManagerPresented {
+        rssPreviewItemsByFeedID[feedID] = parsed.items
+      }
+    } catch {
+      guard currentRSSFeed(for: source) != nil else { return nil }
+      let detail = redactedRSSErrorMessage(error)
+      if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
+        rssFeeds[feedIndex].lastErrorMessage = detail
+        persistRSSFeeds()
+      }
+      showNotice(detail, style: .error)
+      return nil
+    }
+
+    // Mark All Seen can complete the baseline while the feed request is in flight.
+    guard let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) else { return nil }
+    if !rssFeeds[feedIndex].hasCompletedInitialBaseline {
+      rssFeeds[feedIndex].markSeenKeys(parsed.items.map(\.id))
+      rssFeeds[feedIndex].hasCompletedInitialBaseline = true
+      rssFeeds[feedIndex].lastFetchedAt = nowProvider()
+      rssFeeds[feedIndex].lastErrorMessage = nil
+      persistRSSFeeds()
+      return RSSFeedPollResult(
+        feedID: feedID,
+        fetchedCount: parsed.items.count,
+        matchedCount: 0,
+        addedCount: 0,
+        duplicateCount: 0,
+        blockedCount: 0,
+        failedCount: 0
+      )
+    }
+
+    let initialRules = initialFeed.rules
+    let seenKeys = Set(rssFeeds[feedIndex].seenItemKeys)
+    let (evaluations, initialCompiledRules) = await Self.evaluateRSSItemsOffMainActor(
+      items: parsed.items,
+      rules: initialRules,
+      seenKeys: seenKeys
+    )
+    source.compiledRuleCache.update(rules: initialRules, compiled: initialCompiledRules)
+    guard currentRSSFeed(for: source) != nil else { return nil }
+
+    var matchedCount = 0
+    var hadRevokedMatch = false
+    var addedCount = 0
+    var duplicateCount = 0
+    var blockedCount = 0
+    var failedCount = 0
+    var lastItemError: String?
+    var notificationPayloads: [AppNotificationPayload] = []
+
+    for evaluation in evaluations {
+      guard !evaluation.isSeen, let rule = evaluation.matchedRule else {
+        guard currentRSSFeed(for: source) != nil else { return nil }
+        continue
+      }
+      let preCheck = await currentRuleOffMainActor(
+        for: evaluation.item, matching: rule, source: source
+      )
+      switch preCheck {
+      case .staleFeed:
+        return nil
+      case .revoked:
+        continue
+      case .matched:
+        break
+      }
+
+      let outcome = await addRSSItem(
+        source: source, item: evaluation.item, rule: rule
+      )
+      let postCheck = await currentRuleOffMainActor(
+        for: evaluation.item, matching: rule, source: source
+      )
+      let winner: RSSFilterRule
+      let updatedFeed: RSSFeed
+      switch postCheck {
+      case .staleFeed:
+        return nil
+      case .revoked:
+        hadRevokedMatch = true
+        continue
+      case .matched(let matchedRule, let matchedFeed):
+        winner = matchedRule
+        updatedFeed = matchedFeed
+      }
+      matchedCount += 1
+      switch outcome {
+      case .obsolete:
+        continue
+      case .added(let torrentName):
+        addedCount += 1
+        if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
+          rssFeeds[feedIndex].recordSeenKey(evaluation.item.id)
+        }
+        if let payload = NotificationEventTracker.rssAutoAddedPayload(
+          torrentName: torrentName,
+          feedName: updatedFeed.name,
+          ruleName: winner.name,
+          settings: notificationSettings
+        ) {
+          notificationPayloads.append(payload)
+        }
+      case .duplicate:
+        duplicateCount += 1
+        if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
+          rssFeeds[feedIndex].recordSeenKey(evaluation.item.id)
+        }
+      case .disconnected(let detail):
+        lastItemError = detail
+      case .blockedByPTSafeMode(let detail):
+        blockedCount += 1
+        lastItemError = detail
+      case .failed(let detail):
+        failedCount += 1
+        lastItemError = detail
+      }
+    }
+
+    // Preserve the empty result for a fully revoked poll without losing other matches.
+    guard currentRSSFeed(for: source) != nil, !hadRevokedMatch || matchedCount > 0 else {
+      return nil
+    }
+
+    if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
+      rssFeeds[feedIndex].lastFetchedAt = nowProvider()
+      rssFeeds[feedIndex].lastErrorMessage = lastItemError
+      persistRSSFeeds()
+    }
+
+    if addedCount > 0 {
+      refreshGeneration += 1
+      await refresh(forceSessionFetch: false)
+    }
+
+    if blockedCount > 0 {
+      showNotice(
+        L10n.format("RSS held %lld item(s) until PT Safe Mode is verified.", Int64(blockedCount)),
+        style: .warning
+      )
+    }
+
+    if !notificationPayloads.isEmpty {
+      await deliverNotifications(notificationPayloads)
+    }
+
+    return RSSFeedPollResult(
+      feedID: feedID,
+      fetchedCount: parsed.items.count,
+      matchedCount: matchedCount,
+      addedCount: addedCount,
+      duplicateCount: duplicateCount,
+      blockedCount: blockedCount,
+      failedCount: failedCount
+    )
+  }
+
+  func pollAllEnabledRSSFeeds(dueOnly: Bool = false) async {
+    guard canPollAllEnabledRSSFeeds else { return }
+    isPollingAllRSSFeeds = true
+    defer { isPollingAllRSSFeeds = false }
+
+    let now = nowProvider()
+    let targetFeedIDs = rssFeeds.compactMap { feed -> UUID? in
+      guard feed.isEnabled else { return nil }
+      if dueOnly, let lastFetchedAt = feed.lastFetchedAt {
+        let interval = TimeInterval(RSSFeed.clampPollInterval(feed.pollIntervalMinutes) * 60)
+        if now.timeIntervalSince(lastFetchedAt) < interval {
+          return nil
+        }
+      }
+      return feed.id
+    }
+
+    for feedID in targetFeedIDs {
+      if Task.isCancelled { break }
+      _ = await pollRSSFeed(id: feedID, enabledOnly: true)
+    }
+  }
+
+  @discardableResult
+  func addRSSItemNow(
+    feedID: UUID,
+    item: RSSFeedItem,
+    matchedRule: RSSFilterRule?
+  ) async -> Bool {
+    guard let feed = rssFeeds.first(where: { $0.id == feedID }) else { return false }
+    let source = RSSImport(
+      profile: selectedProfile, epoch: connectionEpoch, feed: feed,
+      urlRevision: rssFeedURLRevisions[feedID], isManual: true
+    )
+    let outcome = await addRSSItem(source: source, item: item, rule: matchedRule)
+    guard currentRSSFeed(for: source) != nil else { return false }
+    switch outcome {
+    case .obsolete:
+      return false
+    case .added, .duplicate:
+      if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
+        rssFeeds[feedIndex].recordSeenKey(item.id)
+        persistRSSFeeds()
+      }
+      return true
+    case .disconnected(let detail), .blockedByPTSafeMode(let detail), .failed(let detail):
+      showNotice(detail, style: .warning)
+      return false
+    }
+  }
+
+  private enum RSSAddItemOutcome {
+    case obsolete
+    case added(torrentName: String)
+    case duplicate
+    case disconnected(String)
+    case blockedByPTSafeMode(String)
+    case failed(String)
+  }
+
+  private func addRSSItem(
+    source: RSSImport,
+    item: RSSFeedItem,
+    rule: RSSFilterRule?
+  ) async -> RSSAddItemOutcome {
+    @MainActor func currentFeedForItem() -> RSSFeed? {
+      guard let feed = currentRSSFeed(for: source) else { return nil }
+      if source.isManual { return feed }
+      guard let rule, source.currentRule(for: item, matching: rule, in: feed) != nil else {
+        return nil
+      }
+      return feed
+    }
+
+    // Seen state gates new attempts, but must not interrupt finalization of an accepted add.
+    @MainActor func isCurrent() -> Bool {
+      currentFeedForItem() != nil
+    }
+
+    let paused = rule?.addPaused ?? false
+    @MainActor func preparationFailure() -> RSSAddItemOutcome? {
+      guard let feed = currentFeedForItem(),
+        source.isManual || !feed.seenItemKeys.contains(item.id)
+      else { return .obsolete }
+      guard connectionState.isConnected else {
+        return .disconnected(
+          L10n.format(
+            "RSS skipped %@ because daemon is disconnected.",
+            SensitiveTextRedactor.redactSensitiveText(item.title)
+          )
+        )
+      }
+      return nil
+    }
+
+    func blockedBySafeMode() -> RSSAddItemOutcome {
+      .blockedByPTSafeMode(
+        L10n.format(
+          "RSS held %@ until PT Safe Mode is verified.",
+          SensitiveTextRedactor.redactSensitiveText(item.title)
+        )
+      )
+    }
+
+    // Both backends throw CancellationError on a rejected attempt. Keep the reason from
+    // that attempt even if the connection changes again before the error reaches us.
+    var rejection: RSSAddItemOutcome?
+    let canSubmit: TorrentAddCheck = { @MainActor in
+      rejection = preparationFailure()
+      if rejection == nil, !paused, !self.isDaemonVerifiedPTSafeForAutoAdd {
+        rejection = blockedBySafeMode()
+      }
+      return rejection == nil
+    }
+
+    func recheckRuleOffMainActor() async -> RSSAddItemOutcome? {
+      guard !source.isManual, let rule else { return nil }
+      switch await currentRuleOffMainActor(for: item, matching: rule, source: source) {
+      case .matched:
+        return nil
+      case .staleFeed, .revoked:
+        return .obsolete
+      }
+    }
+
+    if let failure = preparationFailure() { return failure }
+    if !source.isManual, !paused, ptSafeModeEnabled {
+      if sessionConfig?.isPTSafe != true {
+        await enforcePTSafeModeIfNeeded(announceIfChanged: false)
+        if let obsolete = await recheckRuleOffMainActor() { return obsolete }
+        if let failure = preparationFailure() { return failure }
+      }
+      guard isDaemonVerifiedPTSafeForAutoAdd else { return blockedBySafeMode() }
+    }
+
+    guard let rawDownloadURL = item.downloadURL,
+      let downloadURL = URL(string: rawDownloadURL),
+      let scheme = downloadURL.scheme?.lowercased(),
+      scheme == "http" || scheme == "https" || scheme == "magnet"
+    else {
+      return .failed(
+        L10n.format(
+          "RSS item has no valid download URL: %@",
+          SensitiveTextRedactor.redactSensitiveText(item.title)
+        )
+      )
+    }
+
+    let trimmedDir = rule?.downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let targetDir = (trimmedDir?.isEmpty == false) ? trimmedDir : sessionConfig?.downloadDir
+    let labels = rule?.labels ?? []
+
+    do {
+      let result: AddTorrentResult
+      if scheme == "magnet" {
+        result = try await addTorrent(
+          filenameOrMagnet: rawDownloadURL,
+          downloadDir: targetDir,
+          paused: paused,
+          labels: labels,
+          refreshAfterAdd: source.isManual,
+          showSafetyWarning: false,
+          canSubmit: canSubmit,
+          isCurrent: isCurrent
+        )
+      } else {
+        let metadata = try await rssFeedFetcher.downloadTorrentMetadata(url: downloadURL)
+        if let obsolete = await recheckRuleOffMainActor() { return obsolete }
+        if let failure = preparationFailure() { return failure }
+        result = try await addTorrent(
+          metainfoBase64: metadata.metainfoBase64,
+          downloadDir: targetDir,
+          paused: paused,
+          labels: labels,
+          refreshAfterAdd: source.isManual,
+          showSafetyWarning: false,
+          canSubmit: canSubmit,
+          isCurrent: isCurrent
+        )
+      }
+      return result.isDuplicate
+        ? .duplicate : .added(torrentName: SensitiveTextRedactor.redactSensitiveText(result.name))
+    } catch is CancellationError {
+      return rejection ?? .obsolete
+    } catch is PTSafeModeGuardError {
+      return preparationFailure() ?? blockedBySafeMode()
+    } catch {
+      let detail = redactedRSSErrorMessage(error)
+      return .failed(
+        L10n.format(
+          "RSS failed to add %@ (%@): %@",
+          SensitiveTextRedactor.redactSensitiveText(item.title),
+          SensitiveTextRedactor.redactSensitiveText(source.feed.name),
+          detail
+        )
+      )
+    }
+  }
+
+  private func fetchParsedRSSFeed(id feedID: UUID) async throws -> RSSParsedFeed {
+    let storedURL: String?
+    if let pending = pendingRSSURLChanges[feedID]?.pendingURL {
+      storedURL = pending
+    } else {
+      storedURL = try rssFeedStore.loadFeedURL(for: feedID)
+    }
+    guard let rawURL = storedURL,
+      !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
+      throw RSSFeedStoreError.missingFeedURL
+    }
+    switch RSSFeedStore.validateFeedURL(rawURL) {
+    case .success(let url):
+      return try await rssFeedFetcher.fetchFeed(url: url)
+    case .failure(let validationError):
+      throw RSSFeedStoreError.invalidURL(validationError)
+    }
+  }
+
+  private func redactedRSSErrorMessage(_ error: Error) -> String {
+    let raw = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    return SensitiveTextRedactor.redactSensitiveText(raw)
+  }
+
+  func startRSSPollingScheduler() {
+    rssPollingTask?.cancel()
+    rssPollingTask = Task { [weak self] in
+      if let self {
+        await self.waitForInitialRSSLoad()
+      }
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(60))
+        guard !Task.isCancelled, let self else { break }
+        await self.pollAllEnabledRSSFeeds(dueOnly: true)
+      }
+    }
+  }
+
+}

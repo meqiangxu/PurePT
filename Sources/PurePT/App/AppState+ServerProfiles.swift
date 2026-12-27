@@ -1,0 +1,601 @@
+import AppKit
+import Foundation
+import OSLog
+import PurePTCore
+import SwiftUI
+
+extension AppState {
+  // MARK: - Server Profile Management
+
+  func resetActiveServerState(clearTorrentsAndUI: Bool) -> Int {
+    let nextEpoch = rpcExecutor.advanceConnectionEpoch()
+    activeQBitSyncCount = 0
+    sessionConfigGeneration += 1
+    refreshGeneration += 1
+    pollingTask?.cancel()
+    pollingTask = nil
+    profileSwitchTask?.cancel()
+    profileSwitchTask = nil
+    profileMetadataSyncTask?.cancel()
+    profileMetadataSyncTask = nil
+    clearInFlightActionsAndOverlays()
+    pollTickCount = 0
+    hasCompletedFullTorrentSync = false
+    deltaTicksSinceFullSync = 0
+    pendingForceFullSync = true
+    pendingForceSessionFetch = true
+    lastSuccessfulSyncAt = nil
+    lastSyncedSessionState = nil
+    pollingBackoff.reset()
+    currentBackoffDelay = nil
+    notificationsPush.resetForServerSwitch()
+    removalReclaimer.resetForServerSwitch(clearTorrentsAndUI: clearTorrentsAndUI)
+    lastTransferHistoryRecordedAt = nil
+    lastTransferHistoryHourStart = nil
+    lastTransferHistoryTotalUploaded = nil
+    lastTransferHistoryTotalDownloaded = nil
+    transferHistoryStore.flushAsync()
+    transferHistory = transferHistoryStore.history(for: selectedProfileID)
+    resetPortReachability()
+    updateDiagnostics.resetForServerSwitch()
+    watchFolder.resetForServerSwitch()
+    rssWatcher.resetForServerSwitch()
+
+    if clearTorrentsAndUI {
+      cachedDirectorySuggestions = nil
+      torrents = []
+      sessionStats = nil
+      sessionConfig = nil
+      cancelInFlightInspectorDetailsRefresh()
+      clearInspectorDetailCaches()
+      frozenTorrentOrderKeys = nil
+      isTorrentContextMenuOpen = false
+      contextMenuHighlightedTorrentID = nil
+      lastInspectedTorrentID = nil
+      lastInspectedTorrentIdentityKey = nil
+      sidebarFilter = .status(.all)
+      selectedTorrentIDs = []
+      selectionAnchorID = nil
+      selectionFocusID = nil
+      setKeyboardScrollTarget(nil)
+      isLabelEditorPresented = false
+      labelEditorTargetIDs = []
+      isMoveDataSheetPresented = false
+      moveDataTargetIDs = []
+      trackerEditorRequest = nil
+      isBatchTrackerReplaceSheetPresented = false
+      batchTrackerReplaceTargetIDs = []
+      switch pendingMainWindowSheet {
+      case .labelEditor, .moveData, .trackerEditor, .batchTrackerReplace, .removal,
+        .pauseConfirmation:
+        pendingMainWindowSheet = nil
+      default:
+        break
+      }
+    }
+
+    isUpdatingGlobalBandwidth = false
+    isUpdatingDaemonSettings = false
+    if !selectedProfile.isLocalTransmission {
+      localDaemonStatus = .unknown
+      isStartingLocalDaemon = false
+    }
+    fleetBridge.resetForServerSwitch()
+    resetThroughputHistories()
+    connectionState = .connecting
+    syncFleetTelemetryCaches()
+    syncDockTile()
+    cancelPendingWidgetSnapshotWrites()
+    publishWidgetSnapshotIfNeeded(forceImmediate: true)
+    return nextEpoch
+  }
+
+  private func scheduleProfileSynchronization(
+    profile: ServerProfile,
+    epoch: Int,
+    checkLocalDaemon: Bool
+  ) {
+    profileSwitchTask = Task { [weak self] in
+      guard let self else { return }
+      guard await self.syncClientProfileIfNeeded(for: epoch) else { return }
+      guard !Task.isCancelled, epoch == self.connectionEpoch else { return }
+      if self.isPollingDesired {
+        self.profileSwitchTask = nil
+        self.startPolling(initialManualRefresh: false)
+      } else if self.lastRefreshStartedEpoch != epoch {
+        await self.refresh(forceSessionFetch: true, forceFullSync: true)
+      }
+      if checkLocalDaemon && profile.isLocalTransmission {
+        guard !Task.isCancelled, epoch == self.connectionEpoch else { return }
+        await self.checkLocalDaemonStatus()
+      }
+    }
+  }
+
+  func selectSidebarFilter(_ filter: SidebarFilter) {
+    isFleetOverviewActive = false
+    sidebarFilter = filter
+  }
+
+  func selectProfile(_ id: UUID) {
+    guard let profile = profilesByID[id] ?? profiles.first(where: { $0.id == id }) else { return }
+    if id == selectedProfileID {
+      isFleetOverviewActive = false
+      pendingJumpTarget = nil
+      return
+    }
+    selectedProfileID = id
+    isFleetOverviewActive = false
+    pendingJumpTarget = nil
+    backgroundFleetSnapshots.removeValue(forKey: id)
+    let epoch = resetActiveServerState(clearTorrentsAndUI: true)
+    scheduleProfileSynchronization(profile: profile, epoch: epoch, checkLocalDaemon: true)
+    reconcileFleetMonitor()
+  }
+
+  func hasPendingCredentialSave(for profileID: UUID) -> Bool {
+    pendingCredentialSaveIDs.contains(profileID)
+  }
+
+  func hasFailedCredentialLoad(for profileID: UUID) -> Bool {
+    failedCredentialLoadIDs.contains(profileID)
+  }
+
+  @discardableResult
+  func retryPendingCredentialSaves() -> Bool {
+    retryPendingCredentialSavesInternal()
+    return pendingCredentialSaveIDs.isEmpty
+  }
+
+  @discardableResult
+  func updateProfile(
+    _ updated: ServerProfile,
+    clearStoredPasswordIfEmpty: Bool = false
+  ) -> CredentialSaveStatus {
+    let previousProfile = profiles.first(where: { $0.id == updated.id })
+    let status = syncCredentialStore(
+      for: updated,
+      clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty
+    )
+    do {
+      suppressPendingCredentialRetryInPersist = true
+      defer { suppressPendingCredentialRetryInPersist = false }
+      if let index = profiles.firstIndex(where: { $0.id == updated.id }) {
+        profiles[index] = updated
+      } else {
+        profiles.append(updated)
+      }
+    }
+
+    let endpointOrCredentialsChanged = Self.connectionOrCredentialsChanged(
+      from: previousProfile,
+      to: updated
+    )
+    if updated.id == selectedProfileID {
+      if endpointOrCredentialsChanged {
+        let epoch = resetActiveServerState(clearTorrentsAndUI: true)
+        scheduleProfileSynchronization(
+          profile: updated,
+          epoch: epoch,
+          checkLocalDaemon: updated.isLocalTransmission
+        )
+      } else {
+        if previousProfile?.name != updated.name {
+          publishWidgetSnapshotIfNeeded(forceImmediate: true)
+        }
+        let epoch = connectionEpoch
+        profileMetadataSyncTask?.cancel()
+        profileMetadataSyncTask = Task { [weak self] in
+          guard let self else { return }
+          guard !Task.isCancelled,
+            epoch == self.connectionEpoch,
+            self.selectedProfileID == updated.id
+          else {
+            return
+          }
+          await self.client.updateProfile(updated)
+        }
+      }
+    }
+    if !updated.fleetMonitoringEnabled || updated.id == selectedProfileID
+      || endpointOrCredentialsChanged
+    {
+      backgroundFleetSnapshots.removeValue(forKey: updated.id)
+    }
+    reconcileFleetMonitor()
+    return status
+  }
+
+  @discardableResult
+  func clearStoredPassword(for profileID: UUID) -> CredentialSaveStatus {
+    let status: CredentialSaveStatus
+    do {
+      try credentialStore.deletePassword(for: profileID)
+      pendingCredentialMigrationIDs.remove(profileID)
+      pendingCredentialSaveIDs.remove(profileID)
+      failedCredentialLoadIDs.remove(profileID)
+      status = .saved
+    } catch {
+      pendingCredentialSaveIDs.insert(profileID)
+      let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      Self.logger.error(
+        "Failed to delete RPC credential from Keychain: \(errorDesc, privacy: .public)"
+      )
+      showNotice(
+        L10n.format(
+          "Could not clear RPC password from Keychain: %@",
+          errorDesc
+        ),
+        style: .error
+      )
+      status = .failed(errorDesc)
+    }
+
+    if let index = profiles.firstIndex(where: { $0.id == profileID }) {
+      let hadPassword = !profiles[index].password.isEmpty
+      suppressPendingCredentialRetryInPersist = true
+      defer { suppressPendingCredentialRetryInPersist = false }
+      profiles[index].password = ""
+      let updated = profiles[index]
+      if profileID == selectedProfileID, hadPassword {
+        let epoch = resetActiveServerState(clearTorrentsAndUI: true)
+        if isPollingDesired {
+          scheduleProfileSynchronization(profile: updated, epoch: epoch, checkLocalDaemon: false)
+        } else {
+          profileSwitchTask = Task { [weak self] in
+            guard let self else { return }
+            guard !Task.isCancelled,
+              epoch == self.connectionEpoch,
+              self.selectedProfileID == profileID
+            else {
+              return
+            }
+            _ = await self.syncClientProfileIfNeeded(for: epoch)
+          }
+        }
+      } else if profileID != selectedProfileID && hadPassword {
+        backgroundFleetSnapshots.removeValue(forKey: profileID)
+      }
+      reconcileFleetMonitor()
+    }
+
+    return status
+  }
+
+  @discardableResult
+  func addProfile(_ profile: ServerProfile, selectImmediately: Bool = false) -> CredentialSaveStatus
+  {
+    let status = syncCredentialStore(for: profile, clearStoredPasswordIfEmpty: false)
+    do {
+      suppressPendingCredentialRetryInPersist = true
+      defer { suppressPendingCredentialRetryInPersist = false }
+      profiles.append(profile)
+    }
+    if selectImmediately {
+      selectProfile(profile.id)
+    } else {
+      reconcileFleetMonitor()
+    }
+    return status
+  }
+
+  func deleteProfile(_ id: UUID) {
+    guard profiles.count > 1 else { return }
+    deleteCredentialFromStore(for: id)
+    transferHistoryStore.removeHistory(for: id)
+    backgroundFleetSnapshots.removeValue(forKey: id)
+    lastAppliedFleetSequenceByProfileID.removeValue(forKey: id)
+    if pendingJumpTarget?.profileID == id {
+      pendingJumpTarget = nil
+    }
+    profiles.removeAll { $0.id == id }
+    if profiles.count <= 1 {
+      isFleetOverviewActive = false
+    }
+    if selectedProfileID == id, let first = profiles.first {
+      selectProfile(first.id)
+    } else {
+      reconcileFleetMonitor()
+    }
+  }
+
+  func addDownloadDirPreset(_ path: String) {
+    guard let normalized = DownloadDirectoryCatalog.normalizePath(path),
+      let index = profiles.firstIndex(where: { $0.id == selectedProfileID })
+    else { return }
+    let alreadyExists = profiles[index].downloadDirPresets.contains {
+      DownloadDirectoryCatalog.normalizePath($0) == normalized
+    }
+    if !alreadyExists {
+      profiles[index].downloadDirPresets.append(normalized)
+    }
+  }
+
+  func testConnection(for profile: ServerProfile) async -> Result<
+    SessionConfig, TransmissionRPCError
+  > {
+    let testClient = makeBackend(for: profile)
+    do {
+      let config = try await testClient.getSession()
+      return .success(config)
+    } catch let error as TransmissionRPCError {
+      return .failure(error)
+    } catch {
+      return .failure(
+        .networkError(SensitiveTextRedactor.redactSensitiveText(error.localizedDescription))
+      )
+    }
+  }
+
+  // MARK: - Onboarding & Launch at Login
+
+  static func shouldPresentOnboardingOnLaunch(userDefaults: UserDefaults) -> Bool {
+    if userDefaults.object(forKey: Keys.hasCompletedOnboarding) != nil {
+      return !userDefaults.bool(forKey: Keys.hasCompletedOnboarding)
+    }
+    if userDefaults.data(forKey: Keys.profiles) != nil {
+      return false
+    }
+    return true
+  }
+
+  func openOnboardingWizard() {
+    refreshLaunchAtLoginStatus()
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .onboarding
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || isOnboardingPresented else { return }
+    isOnboardingPresented = true
+    requestMainWindowFocus()
+  }
+
+  func dismissOnboarding() {
+    hasCompletedOnboarding = true
+    isOnboardingPresented = false
+    if pollingTask == nil && !isPollingDesired {
+      startPolling()
+    }
+  }
+
+  @discardableResult
+  func applyOnboardingServerProfile(
+    _ profile: ServerProfile,
+    isRemote: Bool
+  ) -> CredentialSaveStatus {
+    let targetIndex: Int? =
+      if selectedProfile.isLocal == !isRemote,
+        let selectedIndex = profiles.firstIndex(where: { $0.id == selectedProfileID })
+      {
+        selectedIndex
+      } else if !isRemote {
+        profiles.firstIndex(where: { $0.isLocal })
+      } else {
+        profiles.firstIndex(where: {
+          !$0.isLocal && ($0.id == profile.id || $0.matchesEndpoint(of: profile))
+        })
+      }
+
+    if let targetIndex {
+      let existing = profiles[targetIndex]
+      var updated = profile
+      updated.id = existing.id
+      if !existing.downloadDirPresets.isEmpty {
+        updated.downloadDirPresets = existing.downloadDirPresets
+      }
+      if updated.remotePathMappings.isEmpty && !existing.remotePathMappings.isEmpty {
+        updated.remotePathMappings = existing.remotePathMappings
+      }
+      if !isRemote {
+        updated.name = existing.name
+      }
+      let status = updateProfile(updated)
+      if updated.id != selectedProfileID {
+        selectProfile(updated.id)
+      }
+      return status
+    }
+
+    return addProfile(profile, selectImmediately: true)
+  }
+
+  func enforcePTSafeMode(for profile: ServerProfile) async -> Result<
+    SessionConfig, TransmissionRPCError
+  > {
+    let testClient = makeBackend(for: profile)
+    do {
+      try await testClient.enforcePTSafeMode()
+      let config = try await testClient.getSession()
+      return .success(config)
+    } catch let error as TransmissionRPCError {
+      return .failure(error)
+    } catch {
+      return .failure(
+        .networkError(SensitiveTextRedactor.redactSensitiveText(error.localizedDescription))
+      )
+    }
+  }
+
+  func fetchFreeSpace(for profile: ServerProfile, path: String) async -> Result<
+    FreeSpaceResult, TransmissionRPCError
+  > {
+    let testClient = makeBackend(for: profile)
+    do {
+      let result = try await testClient.getFreeSpace(path: path)
+      return .success(result)
+    } catch let error as TransmissionRPCError {
+      return .failure(error)
+    } catch {
+      return .failure(
+        .networkError(SensitiveTextRedactor.redactSensitiveText(error.localizedDescription))
+      )
+    }
+  }
+
+  @discardableResult
+  func applyOnboardingStep2(
+    ptSafeMode: Bool,
+    downloadDir: String?,
+    launchAtLogin: Bool
+  ) async -> Bool {
+    let epoch = connectionEpoch
+    ptSafeModeEnabled = ptSafeMode
+
+    let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !trimmedDir.isEmpty {
+      addDownloadDirPreset(trimmedDir)
+    }
+
+    if launchAtLoginStatus != .unavailable, launchAtLogin != isLaunchAtLoginEnabled {
+      setLaunchAtLogin(launchAtLogin)
+    }
+
+    _ = await syncClientProfileIfNeeded(for: epoch)
+    guard epoch == connectionEpoch else { return false }
+
+    let testResult = await testConnection(for: selectedProfile)
+    guard epoch == connectionEpoch else { return false }
+    switch testResult {
+    case .success(var currentConfig):
+      sessionConfigGeneration += 1
+      let mutationGen = sessionConfigGeneration
+      var ptSafeEnforcementFailed = false
+      if ptSafeMode && !currentConfig.isPTSafe {
+        do {
+          try await withBoundClient(for: epoch) { client in
+            try await client.enforcePTSafeMode()
+          }
+        } catch {
+          guard epoch == connectionEpoch else { return false }
+          if Self.isCancellationOrProfileChange(error) {
+            return false
+          }
+          ptSafeEnforcementFailed = true
+          recordRPCError(error)
+          let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+          showNotice(
+            L10n.format("Failed to enforce PT Safe Mode: %@", redacted),
+            style: .error
+          )
+        }
+        guard epoch == connectionEpoch else { return false }
+      }
+      if !trimmedDir.isEmpty && trimmedDir != currentConfig.downloadDir {
+        do {
+          try await withBoundClient(for: epoch) { client in
+            try await client.setSession(SessionUpdate(downloadDir: trimmedDir))
+          }
+        } catch {
+          guard epoch == connectionEpoch else { return false }
+          if Self.isCancellationOrProfileChange(error) {
+            return false
+          }
+          recordRPCError(error)
+          let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+          showNotice(
+            L10n.format("Could not update default save folder: %@", redacted),
+            style: .error
+          )
+        }
+        guard epoch == connectionEpoch else { return false }
+      }
+      do {
+        currentConfig = try await withBoundClient(for: epoch) { client in
+          try await client.getSession()
+        }
+      } catch {
+        if Self.isCancellationOrProfileChange(error) {
+          return false
+        }
+        let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+        Self.logger.warning(
+          "Could not refresh session after onboarding: \(redacted, privacy: .public)"
+        )
+      }
+      guard epoch == connectionEpoch else { return false }
+      if mutationGen == sessionConfigGeneration {
+        sessionConfig = currentConfig
+      }
+      if ptSafeMode && !currentConfig.isPTSafe && !ptSafeEnforcementFailed {
+        showNotice(
+          L10n.format(
+            "Daemon still reports %@ enabled",
+            currentConfig.unsafeProtocols.joined(separator: ", ")
+          ),
+          style: .warning
+        )
+      }
+    case .failure(let error):
+      if Self.isCancellationOrProfileChange(error) {
+        return false
+      }
+      recordRPCError(error)
+      let rawDetail = error.errorDescription ?? error.localizedDescription
+      let redacted = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      Self.logger.warning(
+        "Onboarding connection check failed: \(redacted, privacy: .public)"
+      )
+      if ptSafeMode {
+        showNotice(
+          L10n.format(
+            "Could not reach daemon (%@). PT Safe Mode will be enforced on first connect.",
+            redacted
+          ),
+          style: .warning
+        )
+      } else {
+        showNotice(
+          L10n.format(
+            "Could not reach daemon (%@). Settings saved locally.",
+            redacted
+          ),
+          style: .warning
+        )
+      }
+    }
+
+    guard epoch == connectionEpoch else { return false }
+    hasCompletedOnboarding = true
+    isOnboardingPresented = false
+    if pollingTask == nil && !isPollingDesired {
+      startPolling()
+    } else {
+      await refresh(forceSessionFetch: true, forceFullSync: true)
+    }
+    return true
+  }
+
+  func refreshLaunchAtLoginStatus() {
+    launchAtLoginStatus = launchAtLoginService.status
+  }
+
+  @discardableResult
+  func setLaunchAtLogin(_ enabled: Bool) -> Bool {
+    do {
+      let updatedStatus = try launchAtLoginService.setEnabled(enabled)
+      launchAtLoginStatus = updatedStatus
+      if updatedStatus == .requiresApproval {
+        showNotice(
+          L10n.string(
+            "Approve PurePT in System Settings → Login Items to finish enabling Launch at Login."
+          ),
+          style: .info
+        )
+      }
+      return true
+    } catch {
+      refreshLaunchAtLoginStatus()
+      showNotice(
+        L10n.format("Could not update Launch at Login: %@", error.localizedDescription),
+        style: .error
+      )
+      return false
+    }
+  }
+
+  func openSystemSettingsLoginItems() {
+    launchAtLoginService.openSystemSettingsLoginItems()
+  }
+
+}

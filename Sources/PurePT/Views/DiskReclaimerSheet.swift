@@ -35,6 +35,9 @@ struct DiskReclaimerSheet: View {
   @State private var candidateCache = CandidateSnapshotCache()
   @State private var isLoadingReport: Bool = false
   @State private var reportLoadToken: UInt64 = 0
+  @State private var prepareRemovalTask: Task<Void, Never>?
+  @State private var prepareRemovalToken: UInt64 = 0
+  @State private var isPreparingRemoval: Bool = false
 
   struct CandidateSnapshot: Equatable {
     let sortedCandidates: [ReclaimCandidate]
@@ -282,6 +285,7 @@ struct DiskReclaimerSheet: View {
       sortAscending = newOption.defaultAscending
     }
     .onChange(of: appState.selectedProfileID) { _, _ in
+      cancelPrepareRemovalTask()
       loadedReport = nil
       loadedReportKey = nil
       loadedReportRevision &+= 1
@@ -292,8 +296,12 @@ struct DiskReclaimerSheet: View {
       freeSpaceProbeNonce += 1
     }
     .onChange(of: currentReportKey.connectionEpoch) { _, _ in
+      cancelPrepareRemovalTask()
       selectedCandidateIDs.removeAll()
       pendingRemovalRequest = nil
+    }
+    .onDisappear {
+      cancelPrepareRemovalTask()
     }
     .onChange(of: currentReportKey.payloadGroupingRevision) { _, _ in
       // A replacement report can be superseded before it ever observes the missing ID.
@@ -1093,24 +1101,18 @@ struct DiskReclaimerSheet: View {
       .keyboardShortcut(.cancelAction)
 
       Button("Remove Selected...", role: .destructive) {
-        guard snapshot.isReportCurrent, let report = snapshot.report else { return }
+        guard !isPreparingRemoval, snapshot.isReportCurrent, let report = snapshot.report else {
+          return
+        }
         let key = appState.currentReclaimReportRequestKey()
         let ids = snapshot.activeSelectedIDs
         if key == currentReportKey {
-          pendingRemovalRequest = appState.makeReclaimRemovalRequest(for: ids, in: report)
+          startPrepareRemoval(key: key, ids: ids, report: report, reloadFirst: false)
         } else if appState.currentReclaimReportRequestKey(now: currentReportKey.referenceNow)
           == currentReportKey
         {
           // The clock rolled over before the next poll. Refresh and recheck the exact selection.
-          Task {
-            await loadReport(for: key)
-            guard !Task.isCancelled, !isRemoving, pendingRemovalRequest == nil,
-              loadedReportKey == key, appState.currentReclaimReportRequestKey() == key,
-              makeSnapshot(currentReportKey: key).activeSelectedIDs == ids,
-              let loadedReport
-            else { return }
-            pendingRemovalRequest = appState.makeReclaimRemovalRequest(for: ids, in: loadedReport)
-          }
+          startPrepareRemoval(key: key, ids: ids, report: report, reloadFirst: true)
         }
       }
       .buttonStyle(.borderedProminent)
@@ -1118,12 +1120,59 @@ struct DiskReclaimerSheet: View {
       .disabled(
         snapshot.activeSelectedIDs.isEmpty
           || isRemoving
+          || isPreparingRemoval
           || !snapshot.isReportCurrent
           || snapshot.report == nil
       )
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 12)
+  }
+
+  private func cancelPrepareRemovalTask() {
+    prepareRemovalToken &+= 1
+    prepareRemovalTask?.cancel()
+    prepareRemovalTask = nil
+    isPreparingRemoval = false
+  }
+
+  private func startPrepareRemoval(
+    key: AppState.ReclaimReportRequestKey,
+    ids: Set<TorrentID>,
+    report: ReclaimReport,
+    reloadFirst: Bool
+  ) {
+    cancelPrepareRemovalTask()
+    let token = prepareRemovalToken
+    isPreparingRemoval = true
+    prepareRemovalTask = Task {
+      defer {
+        if prepareRemovalToken == token {
+          prepareRemovalTask = nil
+          isPreparingRemoval = false
+        }
+      }
+      let targetReport: ReclaimReport
+      if reloadFirst {
+        await loadReport(for: key)
+        guard !Task.isCancelled, prepareRemovalToken == token, !isRemoving,
+          pendingRemovalRequest == nil, loadedReportKey == key,
+          appState.currentReclaimReportRequestKey() == key,
+          makeSnapshot(currentReportKey: key).activeSelectedIDs == ids,
+          let loadedReport
+        else { return }
+        targetReport = loadedReport
+      } else {
+        targetReport = report
+      }
+      guard let request = await appState.prepareReclaimRemovalRequest(for: ids, in: targetReport),
+        !Task.isCancelled, prepareRemovalToken == token, !isRemoving,
+        pendingRemovalRequest == nil, loadedReportKey == key,
+        appState.currentReclaimReportRequestKey() == key,
+        makeSnapshot(currentReportKey: key).activeSelectedIDs == ids
+      else { return }
+      pendingRemovalRequest = request
+    }
   }
 
   private func queryFreeSpace(for key: FreeSpaceQueryKey) async {

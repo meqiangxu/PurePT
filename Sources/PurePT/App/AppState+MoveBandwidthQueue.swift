@@ -1,0 +1,1441 @@
+import AppKit
+import Foundation
+import OSLog
+import PurePTCore
+import SwiftUI
+
+extension AppState {
+  // MARK: - Move Data, Per-Torrent Bandwidth & Queue Controls
+
+  func moveTorrents(_ targets: [Torrent], to location: String, move: Bool) async throws {
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("No torrents selected to move."))
+    }
+    let trimmed = location.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Destination path cannot be empty."))
+    }
+
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
+    }
+    if !move && !client.capabilities.supportsLocationChangeWithoutMove {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string(
+          "qBittorrent always moves files on disk when changing location and does not support "
+            + "metadata-only relinking."
+        )
+      )
+    }
+    try await withBoundClient(for: epoch) { client in
+      try await client.setLocation(ids: uniqueTargets.map(\.id), location: trimmed, move: move)
+    }
+    guard epoch == connectionEpoch else { return }
+    refreshGeneration += 1
+
+    if uniqueTargets.count == 1, let first = uniqueTargets.first {
+      let key = move ? "Moved %@ to %@" : "Updated location for %@ to %@"
+      showNotice(L10n.format(key, first.name, trimmed), style: .success)
+    } else {
+      let key = move ? "Moved %lld torrents to %@" : "Updated location for %lld torrents to %@"
+      showNotice(L10n.format(key, uniqueTargets.count, trimmed), style: .success)
+    }
+    await refresh(forceSessionFetch: false)
+  }
+
+  func updateTorrentBandwidth(
+    for targets: [Torrent],
+    update: TorrentBandwidthUpdate,
+    successMessage: String? = nil,
+    expectedProfileID: UUID? = nil,
+    expectedEpoch: Int? = nil
+  ) async {
+    let epoch = connectionEpoch
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      )
+    else { return }
+    let capabilities = backendCapabilities
+    let effectiveUpdate = TorrentBandwidthUpdate(
+      downloadLimited: update.downloadLimited,
+      downloadLimit: update.downloadLimit,
+      uploadLimited: update.uploadLimited,
+      uploadLimit: update.uploadLimit,
+      honorsSessionLimits: capabilities.supportsHonorsSessionLimits
+        ? update.honorsSessionLimits : nil,
+      bandwidthPriority: capabilities.supportsTorrentBandwidthPriority
+        ? update.bandwidthPriority : nil
+    )
+    let uniqueTargets = deduplicatedTorrents(targets).filter { torrentsByID[$0.id] != nil }
+    guard !uniqueTargets.isEmpty, effectiveUpdate.hasAnyUpdate else { return }
+    do {
+      try TransmissionRPCClient.validateTorrentBandwidthUpdate(effectiveUpdate)
+    } catch {
+      recordRPCError(error)
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      showNotice(L10n.format("Could not update torrent bandwidth: %@", detail), style: .error)
+      return
+    }
+
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      )
+    else { return }
+    let eligibleTargets = uniqueTargets.filter {
+      torrentsByID[$0.id] != nil && !inFlightActionKeys.contains(.bandwidth($0.id))
+    }
+    guard !eligibleTargets.isEmpty else { return }
+    let ids = eligibleTargets.map(\.id)
+    let keys = ids.map { InFlightActionKey.bandwidth($0) }
+    for key in keys {
+      inFlightActionKeys.insert(key)
+    }
+    syncPendingActionTorrentIDs()
+
+    var snapshotsByID: [TorrentID: Torrent] = [:]
+    var optimisticByID: [TorrentID: Torrent] = [:]
+    for target in eligibleTargets {
+      let current = torrentsByID[target.id] ?? target
+      snapshotsByID[current.id] = current
+      var overlay = activeOptimisticTorrentOverlays[current.id] ?? OptimisticTorrentOverlay()
+      overlay.bandwidthUpdate = effectiveUpdate
+      activeOptimisticTorrentOverlays[current.id] = overlay
+      optimisticByID[current.id] = overlay.applying(to: current)
+    }
+    applyOptimisticTorrentUpdates(optimisticByID)
+
+    do {
+      try await withBoundClient(for: epoch) { client in
+        try await client.setTorrentBandwidth(ids: ids, update: effectiveUpdate)
+      }
+      guard epoch == connectionEpoch else { return }
+      refreshGeneration += 1
+      clearBandwidthOptimisticState(for: ids, keys: keys)
+      if let successMessage {
+        showNotice(successMessage, style: .success)
+      } else if eligibleTargets.count == 1, let first = eligibleTargets.first {
+        showNotice(L10n.format("Updated bandwidth settings for %@", first.name), style: .success)
+      } else {
+        showNotice(
+          L10n.format("Updated bandwidth settings for %lld torrents", eligibleTargets.count),
+          style: .success
+        )
+      }
+      await refresh(forceSessionFetch: false)
+    } catch {
+      guard epoch == connectionEpoch else { return }
+      clearBandwidthOptimisticState(for: ids, keys: keys)
+      rollbackBandwidthFields(from: snapshotsByID)
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
+      recordRPCError(error)
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      showNotice(L10n.format("Could not update torrent bandwidth: %@", detail), style: .error)
+    }
+  }
+
+  func setBandwidthPriority(
+    _ priority: TorrentBandwidthPriority,
+    for targets: [Torrent]
+  ) async {
+    guard backendCapabilities.supportsTorrentBandwidthPriority else { return }
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    let message: String
+    if uniqueTargets.count == 1, let first = uniqueTargets.first {
+      message = L10n.format("Set priority to %@ for %@", priority.label, first.name)
+    } else {
+      message = L10n.format(
+        "Set priority to %@ for %lld torrents",
+        priority.label,
+        uniqueTargets.count
+      )
+    }
+    await updateTorrentBandwidth(
+      for: uniqueTargets,
+      update: TorrentBandwidthUpdate(bandwidthPriority: priority),
+      successMessage: message
+    )
+  }
+
+  func moveTorrentsInQueue(_ targets: [Torrent], action: TorrentQueueAction) async {
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    guard !inFlightActionKeys.contains(.queueAll) else { return }
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    let eligibleTargets = uniqueTargets.filter { !inFlightActionKeys.contains(.queue($0.id)) }
+    guard !eligibleTargets.isEmpty else { return }
+    let ids = eligibleTargets.map(\.id)
+
+    let targetIDSet = Set(ids)
+    let newPositions = TorrentQueueOrderPlanner.reorderedQueuePositions(
+      torrents: torrents,
+      targetIDs: targetIDSet,
+      action: action
+    )
+    var oldPositionsByID: [TorrentID: Int] = [:]
+    var optimisticByID: [TorrentID: Torrent] = [:]
+    for torrent in torrents {
+      guard let nextPos = newPositions[torrent.id], nextPos != torrent.queuePosition else {
+        continue
+      }
+      oldPositionsByID[torrent.id] = torrent.queuePosition
+      var overlay = activeOptimisticTorrentOverlays[torrent.id] ?? OptimisticTorrentOverlay()
+      overlay.queuePosition = nextPos
+      activeOptimisticTorrentOverlays[torrent.id] = overlay
+      optimisticByID[torrent.id] = torrent.updatingOptimisticFields(queuePosition: nextPos)
+    }
+    let affectedIDs = Array(oldPositionsByID.keys)
+    let lockedIDs = Array(Set(affectedIDs + ids))
+    let keys = [InFlightActionKey.queueAll] + lockedIDs.map { InFlightActionKey.queue($0) }
+    for key in keys {
+      inFlightActionKeys.insert(key)
+    }
+    syncPendingActionTorrentIDs()
+    applyOptimisticTorrentUpdates(optimisticByID)
+
+    do {
+      try await withBoundClient(for: epoch) { client in
+        try await client.moveTorrentQueue(ids: ids, action: action)
+      }
+      guard epoch == connectionEpoch else { return }
+      refreshGeneration += 1
+      clearQueueOptimisticState(for: affectedIDs, keys: keys)
+      if eligibleTargets.count == 1, let first = eligibleTargets.first {
+        showNotice(L10n.format("Moved %@ %@", first.name, action.noticePhrase), style: .info)
+      } else {
+        showNotice(
+          L10n.format("Moved %lld torrents %@", eligibleTargets.count, action.noticePhrase),
+          style: .info
+        )
+      }
+      await refresh(forceSessionFetch: false)
+    } catch {
+      guard epoch == connectionEpoch else { return }
+      clearQueueOptimisticState(for: affectedIDs, keys: keys)
+      rollbackQueuePositions(oldPositionsByID)
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
+      recordRPCError(error)
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      showNotice(L10n.format("Could not update queue order: %@", detail), style: .error)
+    }
+  }
+
+  func verifyTorrent(_ torrent: Torrent) async {
+    await verifyTorrents([torrent])
+  }
+
+  func verifyTorrents(_ targets: [Torrent]) async {
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    do {
+      try await withBoundClient(for: epoch) { client in
+        try await client.verifyTorrents(ids: uniqueTargets.map(\.id))
+      }
+      guard epoch == connectionEpoch else { return }
+      refreshGeneration += 1
+      if uniqueTargets.count == 1, let first = uniqueTargets.first {
+        showNotice(L10n.format("Verifying local data for %@", first.name), style: .info)
+      } else {
+        showNotice(
+          L10n.format("Verifying local data for %lld torrents", uniqueTargets.count),
+          style: .info
+        )
+      }
+      await refresh(forceSessionFetch: false)
+    } catch {
+      guard epoch == connectionEpoch else { return }
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
+      recordRPCError(error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(L10n.format("Verify failed: %@", redacted), style: .error)
+    }
+  }
+
+  func reannounceTorrent(_ torrent: Torrent) async {
+    await reannounceTorrents([torrent])
+  }
+
+  func reannounceTorrents(_ targets: [Torrent]) async {
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    do {
+      try await withBoundClient(for: epoch) { client in
+        try await client.reannounceTorrents(ids: uniqueTargets.map(\.id))
+      }
+      guard epoch == connectionEpoch else { return }
+      refreshGeneration += 1
+      if uniqueTargets.count == 1, let first = uniqueTargets.first {
+        showNotice(L10n.format("Reannounced %@ to tracker", first.name), style: .info)
+      } else {
+        showNotice(
+          L10n.format("Reannounced %lld torrents to trackers", uniqueTargets.count),
+          style: .info
+        )
+      }
+      await refresh(forceSessionFetch: false)
+    } catch {
+      guard epoch == connectionEpoch else { return }
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
+      recordRPCError(error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(L10n.format("Reannounce failed: %@", redacted), style: .error)
+    }
+  }
+
+  private func withSerializedLabelMutation(
+    epoch: Int,
+    body: () async -> Void
+  ) async {
+    if isLabelMutationInFlight {
+      await withCheckedContinuation { continuation in
+        labelMutationWaiters.append(continuation)
+      }
+    } else {
+      isLabelMutationInFlight = true
+    }
+    defer {
+      if !labelMutationWaiters.isEmpty {
+        let next = labelMutationWaiters.removeFirst()
+        next.resume()
+      } else {
+        isLabelMutationInFlight = false
+      }
+    }
+    guard epoch == connectionEpoch else { return }
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    await body()
+  }
+
+  func addLabels(_ rawLabels: [String], to targets: [Torrent]) async {
+    guard ensureLabelsSupported() else { return }
+    let normalized = TorrentLabelUtility.normalizeList(rawLabels)
+    let targetIDs = deduplicatedTorrents(targets).map(\.id)
+    guard !normalized.isEmpty, !targetIDs.isEmpty else { return }
+    let epoch = connectionEpoch
+    await withSerializedLabelMutation(epoch: epoch) {
+      await performAddLabels(normalized, toIDs: targetIDs, epoch: epoch)
+    }
+  }
+
+  private func performAddLabels(
+    _ normalized: [String],
+    toIDs targetIDs: [TorrentID],
+    epoch: Int
+  ) async {
+    let liveTargets = targetIDs.compactMap { torrentsByID[$0] }
+    guard !liveTargets.isEmpty else { return }
+
+    let updates = groupedLabelUpdates(for: liveTargets) { torrent in
+      TorrentLabelUtility.merging(existing: torrent.labels, adding: normalized)
+    }
+    guard !updates.isEmpty else {
+      showNotice(L10n.string("Selected torrents already have those labels"), style: .info)
+      return
+    }
+
+    let labelSummary = normalized.joined(separator: ", ")
+    let successMessage =
+      liveTargets.count == 1
+      ? L10n.format("Added label %@ to %@", labelSummary, liveTargets[0].name)
+      : L10n.format("Added label %@ to %lld torrents", labelSummary, liveTargets.count)
+    await applyGroupedLabelUpdates(updates, successMessage: successMessage, epoch: epoch)
+  }
+
+  func removeLabel(_ label: String, from targets: [Torrent]) async {
+    guard ensureLabelsSupported() else { return }
+    guard let normalized = TorrentLabelUtility.normalizeSingleLabel(label) else { return }
+    let targetIDs = deduplicatedTorrents(targets).map(\.id)
+    guard !targetIDs.isEmpty else { return }
+    let epoch = connectionEpoch
+    await withSerializedLabelMutation(epoch: epoch) {
+      await performRemoveLabel(normalized, fromIDs: targetIDs, epoch: epoch)
+    }
+  }
+
+  private func performRemoveLabel(
+    _ normalized: String,
+    fromIDs targetIDs: [TorrentID],
+    epoch: Int
+  ) async {
+    let liveTargets = targetIDs.compactMap { torrentsByID[$0] }
+    guard !liveTargets.isEmpty else { return }
+
+    let updates = groupedLabelUpdates(for: liveTargets) { torrent in
+      TorrentLabelUtility.removing(normalized, from: torrent.labels)
+    }
+    guard !updates.isEmpty else { return }
+
+    let successMessage =
+      liveTargets.count == 1
+      ? L10n.format("Removed label %@ from %@", normalized, liveTargets[0].name)
+      : L10n.format("Removed label %@ from %lld torrents", normalized, liveTargets.count)
+    await applyGroupedLabelUpdates(updates, successMessage: successMessage, epoch: epoch)
+  }
+
+  func toggleLabel(_ label: String, for targets: [Torrent]) async {
+    guard ensureLabelsSupported() else { return }
+    guard let normalized = TorrentLabelUtility.normalizeSingleLabel(label) else { return }
+    let targetIDs = deduplicatedTorrents(targets).map(\.id)
+    guard !targetIDs.isEmpty else { return }
+    let epoch = connectionEpoch
+    await withSerializedLabelMutation(epoch: epoch) {
+      let liveTargets = targetIDs.compactMap { torrentsByID[$0] }
+      guard !liveTargets.isEmpty else { return }
+      if labelMembership(normalized, in: liveTargets) == .all {
+        await performRemoveLabel(normalized, fromIDs: liveTargets.map(\.id), epoch: epoch)
+      } else {
+        await performAddLabels([normalized], toIDs: liveTargets.map(\.id), epoch: epoch)
+      }
+    }
+  }
+
+  func setLabels(_ rawLabels: [String], for targets: [Torrent]) async {
+    guard ensureLabelsSupported() else { return }
+    let normalized = TorrentLabelUtility.normalizeList(rawLabels)
+    let targetIDs = deduplicatedTorrents(targets).map(\.id)
+    guard !targetIDs.isEmpty else { return }
+    let epoch = connectionEpoch
+    await withSerializedLabelMutation(epoch: epoch) {
+      await performSetLabels(normalized, forIDs: targetIDs, epoch: epoch)
+    }
+  }
+
+  private func performSetLabels(
+    _ normalized: [String],
+    forIDs targetIDs: [TorrentID],
+    epoch: Int
+  ) async {
+    let liveTargets = targetIDs.compactMap { torrentsByID[$0] }
+    guard !liveTargets.isEmpty else { return }
+    let ids = liveTargets.map(\.id)
+
+    do {
+      try await withBoundClient(for: epoch) { client in
+        try await client.setTorrentLabels(ids: ids, labels: normalized)
+      }
+      guard epoch == connectionEpoch else { return }
+      applyCommittedLabelsOptimistically(normalized, toIDs: ids)
+      refreshGeneration += 1
+      if normalized.isEmpty {
+        if liveTargets.count == 1 {
+          showNotice(L10n.format("Cleared labels on %@", liveTargets[0].name), style: .info)
+        } else {
+          showNotice(
+            L10n.format("Cleared labels on %lld torrents", liveTargets.count),
+            style: .info
+          )
+        }
+      } else if liveTargets.count == 1 {
+        showNotice(L10n.format("Updated labels for %@", liveTargets[0].name), style: .success)
+      } else {
+        showNotice(
+          L10n.format("Updated labels for %lld torrents", liveTargets.count),
+          style: .success
+        )
+      }
+      if labelMutationWaiters.isEmpty {
+        await refresh(forceSessionFetch: false)
+      }
+    } catch {
+      guard epoch == connectionEpoch else { return }
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
+      recordRPCError(error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(
+        L10n.format("Could not update labels: %@", redacted),
+        style: .error
+      )
+    }
+  }
+
+  func clearLabels(for targets: [Torrent]) async {
+    guard ensureLabelsSupported() else { return }
+    let targetIDs = deduplicatedTorrents(targets).filter { !$0.labels.isEmpty }.map(\.id)
+    guard !targetIDs.isEmpty else { return }
+    let epoch = connectionEpoch
+    await withSerializedLabelMutation(epoch: epoch) {
+      let liveWithLabels = targetIDs.compactMap { torrentsByID[$0] }.filter { !$0.labels.isEmpty }
+      guard !liveWithLabels.isEmpty else { return }
+      await performSetLabels([], forIDs: liveWithLabels.map(\.id), epoch: epoch)
+    }
+  }
+
+  func requestRemoveTorrent(_ torrent: Torrent) {
+    requestRemoveTorrents([torrent])
+  }
+
+  func requestRemoveTorrents(_ targets: [Torrent]) {
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    let requiresWarning = uniqueTargets.contains {
+      hitAndRunEvaluation(for: $0).requiresRemovalWarning
+    }
+    if confirmBeforeDelete || requiresWarning {
+      let request = PendingRemovalRequest(torrentIDs: uniqueTargets.map(\.id))
+      if !isMainWindowOpen {
+        pendingMainWindowSheet = .removal(request)
+        requestMainWindowFocus()
+        return
+      }
+      guard !isAnyModalSheetPresented || pendingRemoval != nil else { return }
+      pendingRemoval = request
+      requestMainWindowFocus()
+    } else {
+      Task { await removeTorrents(uniqueTargets, deleteLocalData: false) }
+    }
+  }
+
+  func presentPauseConfirmation(_ confirmation: PendingPauseConfirmation) {
+    if !isMainWindowOpen {
+      pendingMainWindowSheet = .pauseConfirmation(confirmation)
+      requestMainWindowFocus()
+      return
+    }
+    guard !isAnyModalSheetPresented || pendingPauseConfirmation != nil else { return }
+    pendingPauseConfirmation = confirmation
+    requestMainWindowFocus()
+  }
+
+  func removeTorrent(_ torrent: Torrent, deleteLocalData: Bool) async {
+    await removeTorrents([torrent], deleteLocalData: deleteLocalData)
+  }
+
+  func removeTorrents(
+    _ targets: [Torrent],
+    deleteLocalData: Bool,
+    verifiedKey: RemovalSafetyKey? = nil
+  ) async {
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    // File-list probes only cover known IDs. Another client may have added a
+    // cross-seed since the last poll, so require a full inventory before deletion.
+    if let verifiedKey, deleteLocalData {
+      guard verifiedKey == removalSafetyKey(for: verifiedKey.request),
+        targets.map(\.id) == verifiedKey.request.torrentIDs,
+        await performRefresh(forceSessionFetch: false, forceFullSync: true, isManual: false),
+        verifiedKey == removalSafetyKey(for: verifiedKey.request)
+      else {
+        showNotice(
+          L10n.string("Cross-Seed Verification Incomplete — Local Deletion Disabled"),
+          style: .warning
+        )
+        return
+      }
+    }
+    // Activity and cleanup criteria can change without changing the file safety key.
+    // Revalidate after the daemon refresh and before sending either kind of removal.
+    if let verifiedKey, let requestEpoch = verifiedKey.request.reclaimConnectionEpoch {
+      guard requestEpoch == connectionEpoch,
+        targets.map(\.id) == verifiedKey.request.torrentIDs,
+        await canConfirmReclaimRemoval(verifiedKey.request),
+        verifiedKey == removalSafetyKey(for: verifiedKey.request)
+      else {
+        showNotice(L10n.string("Torrent is no longer available."), style: .warning)
+        return
+      }
+    }
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    let ids = uniqueTargets.map(\.id)
+    let idSet = Set(ids)
+
+    do {
+      try await withBoundClient(for: epoch) { client in
+        try await client.removeTorrents(ids: ids, deleteLocalData: deleteLocalData)
+      }
+      guard epoch == connectionEpoch else { return }
+      refreshGeneration += 1
+      torrents.removeAll { idSet.contains($0.id) }
+      notificationTracker.removeTorrents(uniqueTargets)
+      pushEventTracker.removeTorrents(uniqueTargets)
+      selectedTorrentIDs.subtract(idSet)
+      if let anchor = selectionAnchorID, idSet.contains(anchor) {
+        selectionAnchorID =
+          filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
+      }
+      if let focus = selectionFocusID, idSet.contains(focus) {
+        selectionFocusID =
+          filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
+      }
+      if let scrollTarget = keyboardScrollTargetID, idSet.contains(scrollTarget) {
+        setKeyboardScrollTarget(nil)
+      }
+      if uniqueTargets.count == 1, let first = uniqueTargets.first {
+        let key = deleteLocalData ? "Removed %@ and local files" : "Removed %@"
+        showNotice(L10n.format(key, first.name), style: .info)
+      } else {
+        let key =
+          deleteLocalData ? "Removed %lld torrents and local files" : "Removed %lld torrents"
+        showNotice(L10n.format(key, uniqueTargets.count), style: .info)
+      }
+      await refresh(forceSessionFetch: false)
+    } catch {
+      guard epoch == connectionEpoch else { return }
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
+      recordRPCError(error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(
+        L10n.format("Failed to remove torrent: %@", redacted),
+        style: .error
+      )
+    }
+  }
+
+  func setFileWanted(torrentID: TorrentID, fileIndex: Int, wanted: Bool) async {
+    await setFilesWanted(torrentID: torrentID, fileIndices: [fileIndex], wanted: wanted)
+  }
+
+  func setFilesWanted(torrentID: TorrentID, fileIndices: [Int], wanted: Bool) async {
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    let uniqueIndices = Array(Set(fileIndices.filter { $0 >= 0 })).sorted()
+    let eligibleIndices = uniqueIndices.filter {
+      !inFlightActionKeys.contains(.fileWanted(torrentID: torrentID, fileIndex: $0))
+    }
+    guard !eligibleIndices.isEmpty else { return }
+    let keys = eligibleIndices.map {
+      InFlightActionKey.fileWanted(torrentID: torrentID, fileIndex: $0)
+    }
+    for key in keys {
+      inFlightActionKeys.insert(key)
+    }
+    syncPendingActionTorrentIDs()
+
+    let previousWantedByIndex = snapshotFileWanted(torrentID: torrentID, indices: eligibleIndices)
+    var overlayMap = activeOptimisticFileWanted[torrentID] ?? [:]
+    for index in eligibleIndices {
+      overlayMap[index] = wanted
+    }
+    activeOptimisticFileWanted[torrentID] = overlayMap
+    applyOptimisticFileStats(
+      torrentID: torrentID,
+      wantedUpdates: Dictionary(uniqueKeysWithValues: eligibleIndices.map { ($0, wanted) }),
+      priorityUpdates: [:]
+    )
+
+    do {
+      try await withBoundClient(for: epoch) { client in
+        try await client.setFilesWanted(
+          torrentID: torrentID,
+          fileIndices: eligibleIndices,
+          wanted: wanted
+        )
+      }
+      guard epoch == connectionEpoch else { return }
+      refreshGeneration += 1
+      clearFileWantedOptimisticState(torrentID: torrentID, indices: eligibleIndices, keys: keys)
+      await refresh(forceSessionFetch: false)
+      guard epoch == connectionEpoch else { return }
+      if selectedTorrentID == torrentID,
+        isInspectorPresented || hasMatchingCachedFileStats(for: torrentID)
+      {
+        await refreshSelectedTorrentInspectorDetails(
+          forcePiecesFetch: false,
+          forceFileStatsFetch: true
+        )
+      }
+    } catch {
+      guard epoch == connectionEpoch else { return }
+      clearFileWantedOptimisticState(torrentID: torrentID, indices: eligibleIndices, keys: keys)
+      applyOptimisticFileStats(
+        torrentID: torrentID,
+        wantedUpdates: previousWantedByIndex,
+        priorityUpdates: [:]
+      )
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
+      recordRPCError(error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(
+        L10n.format("Could not update file selection: %@", redacted),
+        style: .error
+      )
+    }
+  }
+
+  func setFilesPriority(
+    torrentID: TorrentID,
+    fileIndices: [Int],
+    priority: TorrentFilePriority
+  ) async {
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    let uniqueIndices = Array(Set(fileIndices.filter { $0 >= 0 })).sorted()
+    let eligibleIndices = uniqueIndices.filter {
+      !inFlightActionKeys.contains(.filePriority(torrentID: torrentID, fileIndex: $0))
+    }
+    guard !eligibleIndices.isEmpty else { return }
+    let keys = eligibleIndices.map {
+      InFlightActionKey.filePriority(torrentID: torrentID, fileIndex: $0)
+    }
+    for key in keys {
+      inFlightActionKeys.insert(key)
+    }
+    syncPendingActionTorrentIDs()
+
+    let previousPriorityByIndex = snapshotFilePriority(
+      torrentID: torrentID,
+      indices: eligibleIndices
+    )
+    var overlayMap = activeOptimisticFilePriority[torrentID] ?? [:]
+    for index in eligibleIndices {
+      overlayMap[index] = priority.rawValue
+    }
+    activeOptimisticFilePriority[torrentID] = overlayMap
+    applyOptimisticFileStats(
+      torrentID: torrentID,
+      wantedUpdates: [:],
+      priorityUpdates: Dictionary(
+        uniqueKeysWithValues: eligibleIndices.map { ($0, priority.rawValue) }
+      )
+    )
+
+    do {
+      try await withBoundClient(for: epoch) { client in
+        try await client.setFilesPriority(
+          torrentID: torrentID,
+          fileIndices: eligibleIndices,
+          priority: priority
+        )
+      }
+      guard epoch == connectionEpoch else { return }
+      refreshGeneration += 1
+      clearFilePriorityOptimisticState(torrentID: torrentID, indices: eligibleIndices, keys: keys)
+      await refresh(forceSessionFetch: false)
+      guard epoch == connectionEpoch else { return }
+      if selectedTorrentID == torrentID,
+        isInspectorPresented || hasMatchingCachedFileStats(for: torrentID)
+      {
+        await refreshSelectedTorrentInspectorDetails(
+          forcePiecesFetch: false,
+          forceFileStatsFetch: true
+        )
+      }
+    } catch {
+      guard epoch == connectionEpoch else { return }
+      clearFilePriorityOptimisticState(torrentID: torrentID, indices: eligibleIndices, keys: keys)
+      applyOptimisticFileStats(
+        torrentID: torrentID,
+        wantedUpdates: [:],
+        priorityUpdates: previousPriorityByIndex
+      )
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
+      recordRPCError(error)
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(
+        L10n.format("Could not update file priority: %@", redacted),
+        style: .error
+      )
+    }
+  }
+
+  private func prepareTorrentAdd(epoch: Int, paused: Bool, showSafetyWarning: Bool) async throws {
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
+    }
+    guard !paused, ptSafeModeEnabled else { return }
+    let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
+    guard epoch == connectionEpoch else { throw TransmissionRPCError.profileChanged }
+    guard isSafe else {
+      let error = PTSafeModeGuardError.blockedAdd(
+        unsafeProtocols: sessionConfig?.unsafeProtocols ?? []
+      )
+      // RSS checks for revoked rules and disconnects before reporting the failure.
+      if showSafetyWarning {
+        showNotice(error.errorDescription ?? error.localizedDescription, style: .warning)
+      }
+      throw error
+    }
+  }
+
+  func addTorrent(
+    metainfoBase64: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String] = [],
+    filesUnwanted: [Int] = [],
+    refreshAfterAdd: Bool = true,
+    showSafetyWarning: Bool = true,
+    canSubmit: TorrentAddCheck? = nil,
+    isCurrent: () -> Bool = { true }
+  ) async throws -> AddTorrentResult {
+    let epoch = connectionEpoch
+    try await prepareTorrentAdd(epoch: epoch, paused: paused, showSafetyWarning: showSafetyWarning)
+    let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
+    let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
+    let result = try await withBoundClient(for: epoch, isCurrent: isCurrent) { client in
+      try await client.addTorrent(
+        metainfoBase64: metainfoBase64,
+        downloadDir: downloadDir,
+        paused: paused,
+        labels: addLabels,
+        filesUnwanted: filesUnwanted,
+        canSubmit: canSubmit
+      )
+    }
+    guard isCurrent() else { throw CancellationError() }
+    await finalizeAddedTorrent(
+      result,
+      pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels,
+      epoch: epoch,
+      refreshAfterAdd: refreshAfterAdd,
+      isCurrent: isCurrent
+    )
+    return result
+  }
+
+  func addTorrent(
+    filenameOrMagnet: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String] = [],
+    refreshAfterAdd: Bool = true,
+    showSafetyWarning: Bool = true,
+    canSubmit: TorrentAddCheck? = nil,
+    isCurrent: () -> Bool = { true }
+  ) async throws -> AddTorrentResult {
+    let epoch = connectionEpoch
+    try await prepareTorrentAdd(epoch: epoch, paused: paused, showSafetyWarning: showSafetyWarning)
+    let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
+    let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
+    let result = try await withBoundClient(for: epoch, isCurrent: isCurrent) { client in
+      try await client.addTorrent(
+        filenameOrMagnet: filenameOrMagnet,
+        downloadDir: downloadDir,
+        paused: paused,
+        labels: addLabels,
+        canSubmit: canSubmit
+      )
+    }
+    guard isCurrent() else { throw CancellationError() }
+    await finalizeAddedTorrent(
+      result,
+      pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels,
+      epoch: epoch,
+      refreshAfterAdd: refreshAfterAdd,
+      isCurrent: isCurrent
+    )
+    return result
+  }
+
+  private func finalizeAddedTorrent(
+    _ result: AddTorrentResult,
+    pendingLabels: [String],
+    epoch: Int,
+    refreshAfterAdd: Bool,
+    isCurrent: () -> Bool
+  ) async {
+    guard epoch == connectionEpoch else { return }
+    let displayName = SensitiveTextRedactor.redactSensitiveText(result.name)
+    if result.isDuplicate {
+      showNotice(L10n.format("Already in daemon: %@", displayName), style: .warning)
+    } else if !pendingLabels.isEmpty {
+      do {
+        try await withBoundClient(for: epoch) { client in
+          try await client.setTorrentLabels(ids: [result.id], labels: pendingLabels)
+        }
+        guard epoch == connectionEpoch, isCurrent() else { return }
+        showNotice(L10n.format("Added %@", displayName), style: .success)
+      } catch {
+        guard epoch == connectionEpoch, isCurrent() else { return }
+        if Self.isCancellationOrProfileChange(error) {
+          return
+        }
+        let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+        showNotice(
+          L10n.format("Added %@, but failed to assign labels: %@", displayName, detail),
+          style: .warning
+        )
+      }
+    } else {
+      showNotice(L10n.format("Added %@", displayName), style: .success)
+    }
+    guard refreshAfterAdd, epoch == connectionEpoch else { return }
+    refreshGeneration += 1
+    await refresh(forceSessionFetch: false)
+    guard epoch == connectionEpoch, isCurrent() else { return }
+    selectSingleTorrent(result.id)
+  }
+
+  func ensureLabelsSupported() -> Bool {
+    guard supportsLabels else {
+      showNotice(
+        L10n.string("Torrent labels require Transmission 3.0+ (RPC v16+)"),
+        style: .warning
+      )
+      return false
+    }
+    return true
+  }
+
+  func deduplicatedTorrents(_ targets: [Torrent]) -> [Torrent] {
+    var seen = Set<TorrentID>()
+    var result: [Torrent] = []
+    for torrent in targets where seen.insert(torrent.id).inserted {
+      result.append(torrent)
+    }
+    return result
+  }
+
+  private func groupedLabelUpdates(
+    for targets: [Torrent],
+    transform: (Torrent) -> [String]
+  ) -> [(labels: [String], ids: [TorrentID])] {
+    var order: [[String]] = []
+    var grouped: [[String]: [TorrentID]] = [:]
+    for torrent in targets {
+      let updated = transform(torrent)
+      guard updated != torrent.labels else { continue }
+      if grouped[updated] == nil {
+        order.append(updated)
+        grouped[updated] = [torrent.id]
+      } else {
+        grouped[updated]?.append(torrent.id)
+      }
+    }
+    return order.compactMap { labels in
+      guard let ids = grouped[labels], !ids.isEmpty else { return nil }
+      return (labels: labels, ids: ids)
+    }
+  }
+
+  private func applyCommittedLabelsOptimistically(_ labels: [String], toIDs ids: [TorrentID]) {
+    var optimisticByID: [TorrentID: Torrent] = [:]
+    for id in ids {
+      if let live = torrentsByID[id] {
+        optimisticByID[id] = live.updatingOptimisticFields(labels: labels)
+      }
+    }
+    if !optimisticByID.isEmpty {
+      applyOptimisticTorrentUpdates(optimisticByID)
+    }
+  }
+
+  private func applyGroupedLabelUpdates(
+    _ updates: [(labels: [String], ids: [TorrentID])],
+    successMessage: String,
+    epoch: Int
+  ) async {
+    var firstError: Error?
+    var succeededGroups = 0
+    var failedGroups = 0
+    for group in updates {
+      guard epoch == connectionEpoch else { return }
+      do {
+        try await withBoundClient(for: epoch) { client in
+          try await client.setTorrentLabels(ids: group.ids, labels: group.labels)
+        }
+        guard epoch == connectionEpoch else { return }
+        applyCommittedLabelsOptimistically(group.labels, toIDs: group.ids)
+        succeededGroups += 1
+      } catch {
+        guard epoch == connectionEpoch else { return }
+        if Self.isCancellationOrProfileChange(error) {
+          return
+        }
+        failedGroups += 1
+        if firstError == nil {
+          firstError = error
+        }
+      }
+    }
+
+    guard epoch == connectionEpoch else { return }
+    if let firstError {
+      let rawDetail =
+        (firstError as? LocalizedError)?.errorDescription ?? firstError.localizedDescription
+      let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      if succeededGroups > 0 {
+        showNotice(
+          L10n.format(
+            "Updated %lld/%lld label groups; %lld failed: %@",
+            succeededGroups,
+            updates.count,
+            failedGroups,
+            detail
+          ),
+          style: .warning
+        )
+      } else {
+        showNotice(L10n.format("Could not update labels: %@", detail), style: .error)
+      }
+    } else {
+      showNotice(successMessage, style: .success)
+    }
+
+    refreshGeneration += 1
+    if labelMutationWaiters.isEmpty {
+      await refresh(forceSessionFetch: false)
+    }
+  }
+
+  // MARK: - Tracker Mutations
+
+  func addTracker(announce: String, to torrent: Torrent) async throws {
+    if let existing = torrentsByID[torrent.id],
+      existing.stableIdentityKey != torrent.stableIdentityKey
+    {
+      let err = TransmissionRPCError.invalidArgument(L10n.string("Torrent is no longer available."))
+      showNotice(err.localizedDescription, style: .error)
+      throw err
+    }
+    let liveTorrent = torrentsByID[torrent.id] ?? torrent
+    let plan = try TrackerListBuilder.planAdd(announce: announce, to: liveTorrent.trackerStats)
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
+    }
+
+    let preferTrackerList = supportsTrackerList
+    do {
+      try await withBoundClient(for: epoch) { client in
+        try await client.updateTorrentTrackers(
+          ids: [liveTorrent.id],
+          trackerList: plan.trackerList,
+          fallbackUpdate: plan.legacyUpdate,
+          preferTrackerList: preferTrackerList
+        )
+      }
+    } catch {
+      if Self.isCancellationOrProfileChange(error) {
+        throw error
+      }
+      if epoch == connectionEpoch {
+        recordRPCError(error)
+        let redacted = redactedTrackerError(error)
+        let detail =
+          (redacted as? LocalizedError)?.errorDescription ?? redacted.localizedDescription
+        showNotice(SensitiveTextRedactor.redactSensitiveText(detail), style: .error)
+        throw redacted
+      }
+      throw redactedTrackerError(error)
+    }
+
+    guard epoch == connectionEpoch else { return }
+    let addedURL = plan.legacyUpdate.trackerAdd?.first ?? announce
+    let redactedURL = SensitiveTextRedactor.redactTrackerURL(addedURL)
+    showNotice(
+      L10n.format("Added tracker (%@) to %@", redactedURL, liveTorrent.name),
+      style: .success
+    )
+    refreshGeneration += 1
+    await refresh(forceSessionFetch: false)
+  }
+
+  func replaceTracker(
+    trackerID: Int,
+    expectedAnnounce: String? = nil,
+    newAnnounce: String,
+    in torrent: Torrent
+  ) async throws {
+    if let existing = torrentsByID[torrent.id] {
+      guard existing.stableIdentityKey == torrent.stableIdentityKey else {
+        let err = TransmissionRPCError.invalidArgument(
+          L10n.string("Torrent is no longer available.")
+        )
+        showNotice(err.localizedDescription, style: .error)
+        throw err
+      }
+    } else if expectedAnnounce != nil {
+      let err = TransmissionRPCError.invalidArgument(
+        L10n.string("Torrent is no longer available.")
+      )
+      showNotice(err.localizedDescription, style: .error)
+      throw err
+    }
+    let liveTorrent = torrentsByID[torrent.id] ?? torrent
+    let plan = try TrackerListBuilder.planReplace(
+      trackerID: trackerID,
+      expectedAnnounce: expectedAnnounce,
+      newAnnounce: newAnnounce,
+      in: liveTorrent.trackerStats
+    )
+    guard !plan.isNoOp else { return }
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
+    }
+
+    let preferTrackerList = supportsTrackerList
+    do {
+      try await withBoundClient(for: epoch) { client in
+        try await client.updateTorrentTrackers(
+          ids: [liveTorrent.id],
+          trackerList: plan.trackerList,
+          fallbackUpdate: plan.legacyUpdate,
+          preferTrackerList: preferTrackerList
+        )
+      }
+    } catch {
+      if Self.isCancellationOrProfileChange(error) {
+        throw error
+      }
+      if epoch == connectionEpoch {
+        recordRPCError(error)
+        let redacted = redactedTrackerError(error)
+        let detail =
+          (redacted as? LocalizedError)?.errorDescription ?? redacted.localizedDescription
+        showNotice(SensitiveTextRedactor.redactSensitiveText(detail), style: .error)
+        throw redacted
+      }
+      throw redactedTrackerError(error)
+    }
+
+    guard epoch == connectionEpoch else { return }
+    let updatedURL = plan.legacyUpdate.trackerReplace?.first?.announce ?? newAnnounce
+    let redactedURL = SensitiveTextRedactor.redactTrackerURL(updatedURL)
+    showNotice(
+      L10n.format("Updated tracker (%@) on %@", redactedURL, liveTorrent.name),
+      style: .success
+    )
+    refreshGeneration += 1
+    await refresh(forceSessionFetch: false)
+  }
+
+  func removeTracker(
+    trackerID: Int,
+    expectedAnnounce: String? = nil,
+    from torrent: Torrent
+  ) async {
+    if let existing = torrentsByID[torrent.id] {
+      guard existing.stableIdentityKey == torrent.stableIdentityKey else {
+        showNotice(L10n.string("Torrent is no longer available."), style: .error)
+        return
+      }
+    } else if expectedAnnounce != nil {
+      showNotice(L10n.string("Torrent is no longer available."), style: .error)
+      return
+    }
+    let liveTorrent = torrentsByID[torrent.id] ?? torrent
+    let targetTracker = liveTorrent.trackerStats.first(where: { $0.id == trackerID })
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return }
+
+    let preferTrackerList = supportsTrackerList
+    do {
+      let plan = try TrackerListBuilder.planRemove(
+        trackerID: trackerID,
+        expectedAnnounce: expectedAnnounce,
+        from: liveTorrent.trackerStats
+      )
+      try await withBoundClient(for: epoch) { client in
+        try await client.updateTorrentTrackers(
+          ids: [liveTorrent.id],
+          trackerList: plan.trackerList,
+          fallbackUpdate: plan.legacyUpdate,
+          preferTrackerList: preferTrackerList
+        )
+      }
+      guard epoch == connectionEpoch else { return }
+      let redactedURL =
+        targetTracker?.redactedAnnounceURL ?? targetTracker?.displayHost ?? L10n.string("Tracker")
+      showNotice(
+        L10n.format("Removed tracker (%@) from %@", redactedURL, liveTorrent.name),
+        style: .success
+      )
+      refreshGeneration += 1
+      await refresh(forceSessionFetch: false)
+    } catch {
+      guard epoch == connectionEpoch else { return }
+      if Self.isCancellationOrProfileChange(error) {
+        return
+      }
+      recordRPCError(error)
+      let redacted = redactedTrackerError(error)
+      let detail = (redacted as? LocalizedError)?.errorDescription ?? redacted.localizedDescription
+      showNotice(
+        L10n.format(
+          "Could not remove tracker: %@", SensitiveTextRedactor.redactSensitiveText(detail)),
+        style: .error
+      )
+    }
+  }
+
+  @discardableResult
+  func applyBatchTrackerReplacement(
+    _ preview: BatchTrackerReplacePreview
+  ) async -> BatchTrackerReplaceOutcome {
+    guard preview.canApply else {
+      return BatchTrackerReplaceOutcome(
+        updatedTorrentCount: 0,
+        updatedTrackerCount: 0,
+        failedTorrentCount: 0,
+        firstErrorMessage: nil
+      )
+    }
+
+    let epoch = connectionEpoch
+    guard await syncClientProfileIfNeeded(for: epoch) else {
+      return BatchTrackerReplaceOutcome(
+        updatedTorrentCount: 0,
+        updatedTrackerCount: 0,
+        failedTorrentCount: 0,
+        firstErrorMessage: nil
+      )
+    }
+    var updatedTorrentCount = 0
+    var updatedTrackerCount = 0
+    var failedTorrentCount = 0
+    var firstErrorMessage: String?
+
+    func recordFailure(_ error: Error, torrentCount: Int) {
+      failedTorrentCount += torrentCount
+      recordRPCError(error)
+      if firstErrorMessage == nil {
+        let redacted = redactedTrackerError(error)
+        let raw = (redacted as? LocalizedError)?.errorDescription ?? redacted.localizedDescription
+        firstErrorMessage = SensitiveTextRedactor.redactSensitiveText(raw)
+      }
+    }
+
+    func applySinglePlan(
+      _ plan: BatchTrackerReplacePreview.TorrentPlan,
+      preferTrackerList: Bool
+    ) async -> Bool {
+      guard epoch == connectionEpoch else { return false }
+      do {
+        try await withBoundClient(for: epoch) { client in
+          try await client.updateTorrentTrackers(
+            ids: [plan.torrentID],
+            trackerList: plan.trackerList,
+            fallbackUpdate: TorrentTrackerUpdate(trackerReplace: plan.replacements),
+            preferTrackerList: preferTrackerList
+          )
+        }
+        guard epoch == connectionEpoch else { return false }
+        updatedTorrentCount += 1
+        updatedTrackerCount += plan.replacements.count
+      } catch {
+        guard epoch == connectionEpoch else { return false }
+        if Self.isCancellationOrProfileChange(error) {
+          return false
+        }
+        recordFailure(error, torrentCount: 1)
+      }
+      return true
+    }
+
+    if supportsTrackerList {
+      let groups = BatchTrackerReplacePlanner.groupedPlansByTrackerList(preview.torrentPlans)
+      for group in groups {
+        guard epoch == connectionEpoch else {
+          return BatchTrackerReplaceOutcome(
+            updatedTorrentCount: updatedTorrentCount,
+            updatedTrackerCount: updatedTrackerCount,
+            failedTorrentCount: failedTorrentCount,
+            firstErrorMessage: firstErrorMessage
+          )
+        }
+        if group.plans.count == 1 {
+          guard await applySinglePlan(group.plans[0], preferTrackerList: true) else {
+            return BatchTrackerReplaceOutcome(
+              updatedTorrentCount: updatedTorrentCount,
+              updatedTrackerCount: updatedTrackerCount,
+              failedTorrentCount: failedTorrentCount,
+              firstErrorMessage: firstErrorMessage
+            )
+          }
+          continue
+        }
+
+        do {
+          try await withBoundClient(for: epoch) { client in
+            try await client.setTorrentTrackers(
+              ids: group.plans.map(\.torrentID),
+              update: TorrentTrackerUpdate(trackerList: group.trackerList)
+            )
+          }
+          guard epoch == connectionEpoch else {
+            return BatchTrackerReplaceOutcome(
+              updatedTorrentCount: updatedTorrentCount,
+              updatedTrackerCount: updatedTrackerCount,
+              failedTorrentCount: failedTorrentCount,
+              firstErrorMessage: firstErrorMessage
+            )
+          }
+          updatedTorrentCount += group.plans.count
+          updatedTrackerCount += group.plans.reduce(0) { $0 + $1.replacements.count }
+        } catch let error as TransmissionRPCError {
+          guard epoch == connectionEpoch else {
+            return BatchTrackerReplaceOutcome(
+              updatedTorrentCount: updatedTorrentCount,
+              updatedTrackerCount: updatedTrackerCount,
+              failedTorrentCount: failedTorrentCount,
+              firstErrorMessage: firstErrorMessage
+            )
+          }
+          if case .rpcError = error {
+            for plan in group.plans {
+              guard await applySinglePlan(plan, preferTrackerList: true) else {
+                return BatchTrackerReplaceOutcome(
+                  updatedTorrentCount: updatedTorrentCount,
+                  updatedTrackerCount: updatedTrackerCount,
+                  failedTorrentCount: failedTorrentCount,
+                  firstErrorMessage: firstErrorMessage
+                )
+              }
+            }
+          } else {
+            recordFailure(error, torrentCount: group.plans.count)
+          }
+        } catch is TrackerURLValidationError {
+          guard epoch == connectionEpoch else {
+            return BatchTrackerReplaceOutcome(
+              updatedTorrentCount: updatedTorrentCount,
+              updatedTrackerCount: updatedTrackerCount,
+              failedTorrentCount: failedTorrentCount,
+              firstErrorMessage: firstErrorMessage
+            )
+          }
+          for plan in group.plans {
+            guard await applySinglePlan(plan, preferTrackerList: false) else {
+              return BatchTrackerReplaceOutcome(
+                updatedTorrentCount: updatedTorrentCount,
+                updatedTrackerCount: updatedTrackerCount,
+                failedTorrentCount: failedTorrentCount,
+                firstErrorMessage: firstErrorMessage
+              )
+            }
+          }
+        } catch {
+          guard epoch == connectionEpoch else {
+            return BatchTrackerReplaceOutcome(
+              updatedTorrentCount: updatedTorrentCount,
+              updatedTrackerCount: updatedTrackerCount,
+              failedTorrentCount: failedTorrentCount,
+              firstErrorMessage: firstErrorMessage
+            )
+          }
+          recordFailure(error, torrentCount: group.plans.count)
+        }
+      }
+    } else {
+      for plan in preview.torrentPlans {
+        guard await applySinglePlan(plan, preferTrackerList: false) else {
+          return BatchTrackerReplaceOutcome(
+            updatedTorrentCount: updatedTorrentCount,
+            updatedTrackerCount: updatedTrackerCount,
+            failedTorrentCount: failedTorrentCount,
+            firstErrorMessage: firstErrorMessage
+          )
+        }
+      }
+    }
+
+    guard epoch == connectionEpoch else {
+      return BatchTrackerReplaceOutcome(
+        updatedTorrentCount: updatedTorrentCount,
+        updatedTrackerCount: updatedTrackerCount,
+        failedTorrentCount: failedTorrentCount,
+        firstErrorMessage: firstErrorMessage
+      )
+    }
+
+    if failedTorrentCount == 0 && updatedTorrentCount > 0 {
+      showNotice(
+        L10n.format(
+          "Updated %lld trackers across %lld torrents",
+          updatedTrackerCount,
+          updatedTorrentCount
+        ),
+        style: .success
+      )
+    } else if updatedTorrentCount > 0 && failedTorrentCount > 0 {
+      showNotice(
+        L10n.format(
+          "Updated %lld of %lld torrents (%lld failed): %@",
+          updatedTorrentCount,
+          preview.torrentPlans.count,
+          failedTorrentCount,
+          firstErrorMessage ?? ""
+        ),
+        style: .warning
+      )
+    } else if let firstErrorMessage {
+      showNotice(
+        L10n.format("Failed to update trackers: %@", firstErrorMessage),
+        style: .error
+      )
+    }
+
+    if updatedTorrentCount > 0 {
+      refreshGeneration += 1
+      await refresh(forceSessionFetch: false)
+    }
+
+    return BatchTrackerReplaceOutcome(
+      updatedTorrentCount: updatedTorrentCount,
+      updatedTrackerCount: updatedTrackerCount,
+      failedTorrentCount: failedTorrentCount,
+      firstErrorMessage: firstErrorMessage
+    )
+  }
+
+  private func redactedTrackerError(_ error: Error) -> Error {
+    if let rpcError = error as? TransmissionRPCError {
+      switch rpcError {
+      case .rpcError(let result):
+        return TransmissionRPCError.rpcError(
+          result: SensitiveTextRedactor.redactSensitiveText(result)
+        )
+      case .httpError(let code, let message):
+        return TransmissionRPCError.httpError(
+          statusCode: code,
+          message: message.map(SensitiveTextRedactor.redactSensitiveText)
+        )
+      case .networkError(let detail):
+        return TransmissionRPCError.networkError(
+          SensitiveTextRedactor.redactSensitiveText(detail)
+        )
+      case .invalidArgument(let detail):
+        return TransmissionRPCError.invalidArgument(
+          SensitiveTextRedactor.redactSensitiveText(detail)
+        )
+      case .encodingError(let detail):
+        return TransmissionRPCError.encodingError(
+          SensitiveTextRedactor.redactSensitiveText(detail)
+        )
+      case .decodingError(let detail):
+        return TransmissionRPCError.decodingError(
+          SensitiveTextRedactor.redactSensitiveText(detail)
+        )
+      case .invalidURL, .unauthorized, .forbidden, .missingSessionID, .profileChanged:
+        return rpcError
+      }
+    }
+    return error
+  }
+
+}
