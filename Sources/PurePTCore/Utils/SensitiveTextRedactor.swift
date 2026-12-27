@@ -358,6 +358,99 @@ public enum SensitiveTextRedactor: Sendable {
     return result
   }
 
+  /// Redacts a torrent source URL or fallback display name, applying known-tracker redaction
+  /// independently to each HTTP(S) URL line (including verbatim or percent-decoded source URLs
+  /// containing whitespace, and URL-valued `magnet:` `dn=` parameters).
+  static func redactTorrentSourceName(_ value: String, matchesSource: String? = nil) -> String {
+    let sourceCandidates = torrentSourceMatchCandidates(from: matchesSource)
+    let segments = splitPreservingLineBreaks(value)
+    guard !segments.isEmpty else { return value }
+
+    var output = ""
+    output.reserveCapacity(value.count)
+    for (line, breakText) in segments {
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      let lower = trimmed.lowercased()
+      if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+        if !trimmed.contains(where: \.isWhitespace) || sourceCandidates.contains(trimmed) {
+          output += redactTrackerURL(trimmed)
+        } else {
+          output += redactSensitiveText(line)
+        }
+      } else {
+        output += redactSensitiveText(line)
+      }
+      output += breakText
+    }
+    return output
+  }
+
+  private static func torrentSourceMatchCandidates(from matchesSource: String?) -> Set<String> {
+    guard let matchesSource, !matchesSource.isEmpty else { return [] }
+    var candidates: Set<String> = []
+    for (rawLine, _) in splitPreservingLineBreaks(matchesSource) {
+      let trimmedLine = rawLine.trimmingCharacters(in: .whitespaces)
+      guard !trimmedLine.isEmpty else { continue }
+      candidates.insert(trimmedLine)
+      if let decoded = trimmedLine.removingPercentEncoding {
+        for (decodedLine, _) in splitPreservingLineBreaks(decoded) {
+          let trimmedDecoded = decodedLine.trimmingCharacters(in: .whitespaces)
+          if !trimmedDecoded.isEmpty {
+            candidates.insert(trimmedDecoded)
+          }
+        }
+      }
+      if trimmedLine.lowercased().hasPrefix("magnet:?"),
+        let rawDN = lastNonEmptyRawMagnetDN(in: trimmedLine),
+        !rawDN.contains(where: \.isWhitespace),
+        let decodedDN = rawDN.removingPercentEncoding
+      {
+        for (decodedLine, _) in splitPreservingLineBreaks(decodedDN) {
+          let trimmedDecoded = decodedLine.trimmingCharacters(in: .whitespaces)
+          if !trimmedDecoded.isEmpty {
+            candidates.insert(trimmedDecoded)
+          }
+        }
+      }
+    }
+    return candidates
+  }
+
+  private static func lastNonEmptyRawMagnetDN(in magnetURI: String) -> String? {
+    guard let items = URLComponents(string: magnetURI)?.percentEncodedQueryItems else {
+      return nil
+    }
+    var lastDN: String?
+    for item in items where item.name.lowercased() == "dn" {
+      if let value = item.value, !value.isEmpty {
+        lastDN = value
+      }
+    }
+    return lastDN
+  }
+
+  private static func splitPreservingLineBreaks(
+    _ text: String
+  ) -> [(line: String, breakText: String)] {
+    var result: [(String, String)] = []
+    var lineStart = text.startIndex
+    var index = text.startIndex
+    while index < text.endIndex {
+      let ch = text[index]
+      if ch == "\r\n" || ch == "\n" || ch == "\r" {
+        result.append((String(text[lineStart..<index]), String(ch)))
+        index = text.index(after: index)
+        lineStart = index
+      } else {
+        index = text.index(after: index)
+      }
+    }
+    if lineStart < text.endIndex {
+      result.append((String(text[lineStart..<text.endIndex]), ""))
+    }
+    return result
+  }
+
   /// Redacts embedded tracker URLs, userinfo, path passkeys, auth headers, and key=value secrets.
   public static func redactSensitiveText(_ text: String) -> String {
     guard !text.isEmpty else { return text }
@@ -935,20 +1028,25 @@ public enum SensitiveTextRedactor: Sendable {
         continue
       }
 
-      // Rule 3: Segment immediately before /announce or /scrape (Gazelle, MAM, etc.).
-      if index + 1 < segments.count && isEndpointSegment(segments[index + 1].lowercased()) {
-        if segment.count >= 8
-          || segment.unicodeScalars.contains(where: CharacterSet.decimalDigits.contains)
-        {
-          shouldRedact[index] = true
-          continue
+      // Rule 3: Segment immediately before /announce, /scrape, or /tracker.php (Gazelle, MAM,
+      // etc.).
+      if index + 1 < segments.count {
+        let nextLower = segments[index + 1].lowercased()
+        if isEndpointSegment(nextLower) || isTrackerPHPSegment(nextLower) {
+          if segment.count >= 8
+            || segment.unicodeScalars.contains(where: CharacterSet.decimalDigits.contains)
+          {
+            shouldRedact[index] = true
+            continue
+          }
         }
       }
 
-      // Rule 4: Earlier high-entropy token segment preceding an endpoint, or any high-entropy
-      // segment in a known tracker URL.
+      // Rule 4: Earlier high-entropy token segment preceding an endpoint or /tracker.php, or any
+      // high-entropy segment in a known tracker URL.
       let hasFollowingEndpoint = ((index + 1)..<segments.count).contains {
-        isEndpointSegment(segments[$0].lowercased())
+        let next = segments[$0].lowercased()
+        return isEndpointSegment(next) || isTrackerPHPSegment(next)
       }
       if (hasFollowingEndpoint || isKnownTrackerURL) && isHighEntropyToken(segment) {
         shouldRedact[index] = true
