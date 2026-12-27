@@ -56,6 +56,8 @@ public actor QBittorrentBackend: TorrentBackend {
   private var cacheResetGeneration: UInt64 = 0
   private var syncMainDataInFlight = false
   private var syncMainDataWaiters: [SyncSlotWaiter] = []
+  private var altSpeedUpdateInFlight = false
+  private var altSpeedUpdateWaiters: [SyncSlotWaiter] = []
   private var cachedTorrentsByHash: [String: QBittorrentTorrentSnapshot] = [:]
   private var cachedPausedTorrentCount = 0
   private var hasReportedShareLimitAction = false
@@ -71,11 +73,13 @@ public actor QBittorrentBackend: TorrentBackend {
   private let transport: any RPCTransport
   private let decoder: JSONDecoder
   private let beforeRequestSnapshot: (@Sendable (String) async -> Void)?
+  private let onAltSpeedUpdateQueued: (@Sendable () -> Void)?
   private let retrySleep: @Sendable (UInt64) async throws -> Void
 
   private static let trackerCacheTTL: TimeInterval = 60
   private static let trackerErrorProbeCooldown: TimeInterval = 15
   private static let maxTrackerProbesPerSync = 8
+  private static let torrentInfoHashChunkSize = 100
 
   private struct CachedTrackersEntry: Sendable {
     let trackers: [TrackerStat]
@@ -267,6 +271,7 @@ public actor QBittorrentBackend: TorrentBackend {
     self.transport = transport
     self.decoder = JSONDecoder()
     self.beforeRequestSnapshot = nil
+    self.onAltSpeedUpdateQueued = nil
     self.retrySleep = { try await Task.sleep(nanoseconds: $0) }
   }
 
@@ -275,12 +280,14 @@ public actor QBittorrentBackend: TorrentBackend {
     profile: ServerProfile,
     transport: any RPCTransport,
     beforeRequestSnapshot: (@Sendable (String) async -> Void)?,
+    onAltSpeedUpdateQueued: (@Sendable () -> Void)? = nil,
     retrySleep: @escaping @Sendable (UInt64) async throws -> Void
   ) {
     self.profile = profile
     self.transport = transport
     self.decoder = JSONDecoder()
     self.beforeRequestSnapshot = beforeRequestSnapshot
+    self.onAltSpeedUpdateQueued = onAltSpeedUpdateQueued
     self.retrySleep = retrySleep
   }
 
@@ -429,10 +436,7 @@ public actor QBittorrentBackend: TorrentBackend {
       throw TransmissionRPCError.profileChanged
     }
     let preferences = try decodeJSON(QBittorrentPreferences.self, from: rawPrefs)
-    let altModeRaw =
-      String(data: rawAltMode, encoding: .utf8)?
-      .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0"
-    let altSpeedEnabled = altModeRaw == "1"
+    let altSpeedEnabled = try Self.parseSpeedLimitsMode(rawAltMode)
 
     try await refreshVersionsIfNeeded(timeout: timeout, expectedEpoch: expectedEpoch)
     guard profileEpoch == expectedEpoch else {
@@ -538,23 +542,68 @@ public actor QBittorrentBackend: TorrentBackend {
       prefs["bittorrent_protocol"] = utp ? 0 : 1
     }
 
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cacheResetGeneration
+
     if !prefs.isEmpty {
       let jsonData = try JSONSerialization.data(withJSONObject: prefs, options: [.sortedKeys])
       guard let jsonString = String(data: jsonData, encoding: .utf8) else {
         throw TransmissionRPCError.encodingError("Failed to encode preferences JSON.")
       }
-      _ = try await postForm(endpoint: "app/setPreferences", fields: [("json", jsonString)])
+      _ = try await postForm(
+        endpoint: "app/setPreferences",
+        fields: [("json", jsonString)],
+        expectedEpoch: expectedEpoch,
+        expectedCacheResetGeneration: expectedResetGen
+      )
     }
 
     if let desiredAltSpeed = updates.altSpeedEnabled {
-      let currentData = try await requestData(endpoint: "transfer/speedLimitsMode", method: "GET")
-      let currentRaw =
-        String(data: currentData, encoding: .utf8)?
-        .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0"
-      let currentlyEnabled = currentRaw == "1"
-      if currentlyEnabled != desiredAltSpeed {
-        _ = try await postForm(endpoint: "transfer/toggleSpeedLimitsMode", fields: [])
+      try await acquireAltSpeedUpdateSlot()
+      defer { releaseAltSpeedUpdateSlot() }
+      guard profileEpoch == expectedEpoch && cacheResetGeneration == expectedResetGen else {
+        throw TransmissionRPCError.profileChanged
       }
+      let currentData = try await requestData(
+        endpoint: "transfer/speedLimitsMode",
+        method: "GET",
+        expectedEpoch: expectedEpoch,
+        expectedCacheResetGeneration: expectedResetGen
+      )
+      guard profileEpoch == expectedEpoch && cacheResetGeneration == expectedResetGen else {
+        throw TransmissionRPCError.profileChanged
+      }
+      let currentlyEnabled = try Self.parseSpeedLimitsMode(currentData)
+      if currentlyEnabled != desiredAltSpeed {
+        _ = try await postForm(
+          endpoint: "transfer/toggleSpeedLimitsMode",
+          fields: [],
+          expectedEpoch: expectedEpoch,
+          expectedCacheResetGeneration: expectedResetGen
+        )
+      }
+    }
+  }
+
+  private static func parseSpeedLimitsMode(_ data: Data) throws -> Bool {
+    guard
+      let raw = String(data: data, encoding: .utf8)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    else {
+      throw TransmissionRPCError.decodingError(
+        "Malformed speedLimitsMode response: expected UTF-8 \"0\" or \"1\"."
+      )
+    }
+    switch raw {
+    case "0":
+      return false
+    case "1":
+      return true
+    default:
+      let preview = String(SensitiveTextRedactor.redactSensitiveText(raw).prefix(32))
+      throw TransmissionRPCError.decodingError(
+        "Malformed speedLimitsMode response: expected \"0\" or \"1\", got \"\(preview)\"."
+      )
     }
   }
 
@@ -948,6 +997,40 @@ public actor QBittorrentBackend: TorrentBackend {
       }
     }
     syncMainDataInFlight = false
+  }
+
+  private func acquireAltSpeedUpdateSlot() async throws {
+    try Task.checkCancellation()
+    if !altSpeedUpdateInFlight {
+      altSpeedUpdateInFlight = true
+      return
+    }
+    let waiter = SyncSlotWaiter()
+    altSpeedUpdateWaiters.append(waiter)
+    onAltSpeedUpdateQueued?()
+    do {
+      try await waiter.wait()
+    } catch {
+      altSpeedUpdateWaiters.removeAll { $0 === waiter }
+      if waiter.wasGranted {
+        releaseAltSpeedUpdateSlot()
+      }
+      throw error
+    }
+    if Task.isCancelled {
+      releaseAltSpeedUpdateSlot()
+      throw CancellationError()
+    }
+  }
+
+  private func releaseAltSpeedUpdateSlot() {
+    while !altSpeedUpdateWaiters.isEmpty {
+      let next = altSpeedUpdateWaiters.removeFirst()
+      if next.tryGrant() {
+        return
+      }
+    }
+    altSpeedUpdateInFlight = false
   }
 
   /// Fetches lightweight file lists for collision checks using bounded concurrency.
@@ -1598,7 +1681,11 @@ public actor QBittorrentBackend: TorrentBackend {
     guard !ids.isEmpty else {
       throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
     }
-    let targetLabels = Set(TorrentLabelUtility.normalizeList(labels))
+    let targetLabels = Set(try Self.validateOutgoingLabels(labels))
+
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cacheResetGeneration
 
     var existingByHash: [String: Set<String>] = [:]
     var uncachedHashes: [String] = []
@@ -1611,17 +1698,20 @@ public actor QBittorrentBackend: TorrentBackend {
     }
 
     if !uncachedHashes.isEmpty {
-      let data = try await requestData(
-        endpoint: "torrents/info",
-        method: "GET",
-        queryItems: [URLQueryItem(name: "hashes", value: uncachedHashes.joined(separator: "|"))]
+      let patches = try await fetchTorrentInfoPatches(
+        hashes: uncachedHashes,
+        expectedEpoch: expectedEpoch,
+        expectedCacheResetGeneration: expectedResetGen
       )
-      let patches = try decodeTorrentInfo(from: data)
       for patch in patches {
         let hash = TorrentID.normalize(patch.hash ?? "")
         let snapshot = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
         existingByHash[hash] = Set(snapshot.parsedTags)
       }
+    }
+
+    guard profileEpoch == expectedEpoch && cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
     }
 
     var allExisting = Set<String>()
@@ -1636,20 +1726,48 @@ public actor QBittorrentBackend: TorrentBackend {
     if !toRemove.isEmpty {
       _ = try await postForm(
         endpoint: "torrents/removeTags",
-        fields: [("hashes", hashes), ("tags", toRemove.joined(separator: ","))]
+        fields: [("hashes", hashes), ("tags", toRemove.joined(separator: ","))],
+        expectedEpoch: expectedEpoch,
+        expectedCacheResetGeneration: expectedResetGen
       )
     }
     if !toAdd.isEmpty {
       _ = try await postForm(
         endpoint: "torrents/addTags",
-        fields: [("hashes", hashes), ("tags", toAdd.joined(separator: ","))]
+        fields: [("hashes", hashes), ("tags", toAdd.joined(separator: ","))],
+        expectedEpoch: expectedEpoch,
+        expectedCacheResetGeneration: expectedResetGen
       )
     }
 
+    guard profileEpoch == expectedEpoch && cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
     let joinedTags = toAdd.joined(separator: ", ")
     for id in ids {
       cachedTorrentsByHash[id.rawValue]?.tags = joinedTags
     }
+  }
+
+  private static func validateOutgoingLabels(_ labels: [String]) throws -> [String] {
+    var seenKeys = Set<String>()
+    var normalized: [String] = []
+    for raw in labels {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else {
+        throw TransmissionRPCError.invalidArgument(L10n.string("Label cannot be empty."))
+      }
+      guard !trimmed.contains(",") else {
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Labels cannot contain commas.")
+        )
+      }
+      let key = trimmed.lowercased()
+      if seenKeys.insert(key).inserted {
+        normalized.append(trimmed)
+      }
+    }
+    return normalized
   }
 
   /// Relocates the download directory for `ids` via `torrents/setLocation`.
@@ -2158,15 +2276,12 @@ public actor QBittorrentBackend: TorrentBackend {
     var localSnapshotsByHash: [String: QBittorrentTorrentSnapshot] = [:]
     let missingHashes = ids.map(\.rawValue).filter { cachedTorrentsByHash[$0] == nil }
     if !missingHashes.isEmpty {
-      let data = try await requestData(
-        endpoint: "torrents/info",
-        method: "GET",
-        queryItems: [URLQueryItem(name: "hashes", value: missingHashes.joined(separator: "|"))],
+      let patches = try await fetchTorrentInfoPatches(
+        hashes: missingHashes,
         expectedEpoch: expectedEpoch,
         expectedCacheResetGeneration: expectedResetGen
       )
       try requireSameSession()
-      let patches = try decodeTorrentInfo(from: data)
       for patch in patches {
         let hash = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? "")
         if !hash.isEmpty {
@@ -2512,27 +2627,22 @@ public actor QBittorrentBackend: TorrentBackend {
         break
       }
       // Bound the GET URL even when selecting the entire torrent list.
-      for start in stride(from: 0, to: hashes.count, by: 100) {
-        let batch = hashes[start...].prefix(100)
-        let data = try await requestData(
-          endpoint: "torrents/info",
-          method: "GET",
-          queryItems: [URLQueryItem(name: "hashes", value: batch.joined(separator: "|"))]
-        )
-        try Task.checkCancellation()
-        guard cacheResetGeneration == reset else { throw TransmissionRPCError.profileChanged }
-        let requested = Set(batch)
-        for hash in batch { snapshots[hash]?.shareLimitAction = nil }
-        for patch in try decodeJSON([QBittorrentTorrentPatch].self, from: data) {
-          let hash = TorrentID.normalize(patch.hash ?? "")
-          guard requested.contains(hash) else { continue }
-          if snapshots[hash] != nil {
-            snapshots[hash]?.apply(patch)
-          } else {
-            snapshots[hash] = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
-          }
-          if patch.shareLimitAction != nil { hasReportedShareLimitAction = true }
+      for hash in hashes { snapshots[hash]?.shareLimitAction = nil }
+      let requested = Set(hashes)
+      let patches = try await fetchTorrentInfoPatches(
+        hashes: hashes,
+        expectedCacheResetGeneration: reset,
+        observeShareLimits: false
+      )
+      for patch in patches {
+        let hash = TorrentID.normalize(patch.hash ?? "")
+        guard requested.contains(hash) else { continue }
+        if snapshots[hash] != nil {
+          snapshots[hash]?.apply(patch)
+        } else {
+          snapshots[hash] = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
         }
+        if patch.shareLimitAction != nil { hasReportedShareLimitAction = true }
       }
     }
 
@@ -2547,6 +2657,44 @@ public actor QBittorrentBackend: TorrentBackend {
       )
     }
     return snapshots
+  }
+
+  /// Fetches `torrents/info` patches for `hashes` in bounded GET URL chunks of 100 unique hashes.
+  private func fetchTorrentInfoPatches(
+    hashes: [String],
+    expectedEpoch: UInt64? = nil,
+    expectedCacheResetGeneration: UInt64? = nil,
+    observeShareLimits: Bool = true
+  ) async throws -> [QBittorrentTorrentPatch] {
+    var seen = Set<String>()
+    let uniqueHashes = hashes.filter { seen.insert($0).inserted }
+    guard !uniqueHashes.isEmpty else { return [] }
+
+    var allPatches: [QBittorrentTorrentPatch] = []
+    for start in stride(from: 0, to: uniqueHashes.count, by: Self.torrentInfoHashChunkSize) {
+      let end = min(start + Self.torrentInfoHashChunkSize, uniqueHashes.count)
+      let batch = uniqueHashes[start..<end]
+      let data = try await requestData(
+        endpoint: "torrents/info",
+        method: "GET",
+        queryItems: [URLQueryItem(name: "hashes", value: batch.joined(separator: "|"))],
+        expectedEpoch: expectedEpoch,
+        expectedCacheResetGeneration: expectedCacheResetGeneration
+      )
+      try Task.checkCancellation()
+      if let expectedEpoch, profileEpoch != expectedEpoch {
+        throw TransmissionRPCError.profileChanged
+      }
+      if let expectedCacheResetGeneration, cacheResetGeneration != expectedCacheResetGeneration {
+        throw TransmissionRPCError.profileChanged
+      }
+      let patches =
+        observeShareLimits
+        ? try decodeTorrentInfo(from: data)
+        : try decodeJSON([QBittorrentTorrentPatch].self, from: data)
+      allPatches.append(contentsOf: patches)
+    }
+    return allPatches
   }
 
   private func setFilesWantedForAddedTorrent(

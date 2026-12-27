@@ -192,6 +192,48 @@ class NativeHostTests(unittest.TestCase):
     self.assertNotIn("user:", str(ctx.exception))
     self.assertNotIn("evil.example", str(ctx.exception))
 
+    with self.assertRaises(ValueError) as ctx:
+      host.validate_purept_url(
+        "purept://user:topsecret@add?url=https%3A%2F%2Fa.test%2F1.torrent"
+      )
+    self.assertNotIn("topsecret", str(ctx.exception))
+    self.assertNotIn("user:", str(ctx.exception))
+
+  def test_validate_purept_url_empty_host_path_actions_and_controls(self) -> None:
+    valid_path_add = (
+      "purept:///add?url=https%3A%2F%2Ftracker.example.org%2F1.torrent&dir=%2FVolumes%2FMedia"
+    )
+    self.assertEqual(host.validate_purept_url(valid_path_add), valid_path_add)
+    self.assertEqual(host.validate_purept_url("purept:///open"), "purept:///open")
+    self.assertEqual(host.validate_purept_url("purept:/open"), "purept:/open")
+
+    rejected = [
+      "purept:///add?url=file:///etc/passwd&dir=../../etc",
+      "purept:/add?url=javascript:alert(1)",
+      "purept:add?url=file:///etc/passwd",
+      "purept:///add/extra?url=file:///etc/passwd",
+      "purept:///delete",
+      "purept:/delete",
+      "purept:///open;x",
+      "purept:///add;x?url=https%3A%2F%2Fa.test%2F1.torrent",
+      "purept://open?x=%0a",
+      "purept:///%00add",
+      "purept://open?x=%C2%85",
+      "purept://open?x=%0A%FF",
+    ]
+    for bad in rejected:
+      with self.subTest(url=bad):
+        with self.assertRaises(ValueError):
+          host.validate_purept_url(bad)
+
+    invoked = []
+    with self.assertRaises(ValueError):
+      host.handle_request(
+        {"action": "open_purept_url", "url": "purept:///add?url=file:///etc/passwd&dir=../../etc"},
+        open_runner=lambda args: invoked.append(args) or 0,
+      )
+    self.assertEqual(invoked, [])
+
   def test_redactor_parity_vectors(self) -> None:
     import time
     import urllib.parse
