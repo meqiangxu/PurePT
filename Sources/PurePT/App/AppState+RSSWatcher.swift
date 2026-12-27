@@ -577,9 +577,13 @@ extension AppState {
     }
   }
 
+  private func isCurrentRSSConnection(profile: ServerProfile, epoch: Int) -> Bool {
+    !Task.isCancelled && connectionEpoch == epoch && selectedProfileID == profile.id
+      && selectedProfile.matchesEndpoint(of: profile)
+  }
+
   private func currentRSSFeed(for source: RSSImport) -> RSSFeed? {
-    guard !Task.isCancelled, connectionEpoch == source.epoch,
-      selectedProfileID == source.profile.id, selectedProfile.matchesEndpoint(of: source.profile),
+    guard isCurrentRSSConnection(profile: source.profile, epoch: source.epoch),
       let feed = rssFeeds.first(where: { $0.id == source.feed.id }),
       rssFeedURLRevisions[feed.id] == source.urlRevision,
       // Only polls that started with scheduling enabled depend on it staying enabled.
@@ -766,6 +770,8 @@ extension AppState {
 
   func pollAllEnabledRSSFeeds(dueOnly: Bool = false) async {
     guard canPollAllEnabledRSSFeeds else { return }
+    let initialProfile = selectedProfile
+    let initialEpoch = connectionEpoch
     isPollingAllRSSFeeds = true
     defer { isPollingAllRSSFeeds = false }
 
@@ -782,7 +788,7 @@ extension AppState {
     }
 
     for feedID in targetFeedIDs {
-      if Task.isCancelled { break }
+      guard isCurrentRSSConnection(profile: initialProfile, epoch: initialEpoch) else { break }
       _ = await pollRSSFeed(id: feedID, enabledOnly: true)
     }
   }
