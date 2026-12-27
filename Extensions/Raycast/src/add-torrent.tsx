@@ -12,6 +12,7 @@ import { useState } from "react";
 import {
   PurePTPreferences,
   RedactedAddTorrentResult,
+  buildAddTorrentArgs,
   formatAddTorrentHUD,
   runPurePTCLI,
 } from "./purept-cli.js";
@@ -35,16 +36,12 @@ export default function AddTorrentCommand() {
       return;
     }
 
-    const args = [trimmed];
-    if (downloadDir.trim()) {
-      args.push("--dir", downloadDir.trim());
-    }
-    if (labels.trim()) {
-      args.push("--labels", labels.trim());
-    }
-    if (paused) {
-      args.push("--paused");
-    }
+    const args = buildAddTorrentArgs({
+      source: trimmed,
+      dir: downloadDir,
+      labels,
+      paused,
+    });
 
     await showToast({
       style: Toast.Style.Animated,

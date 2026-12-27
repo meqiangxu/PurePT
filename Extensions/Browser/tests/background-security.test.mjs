@@ -99,7 +99,16 @@ test("test_remote_rpc never reuses stored password for a different origin", asyn
 
 test("handleMessage rejects privileged actions from content-script senders", async () => {
   const api = makeMockApi();
-  await saveSettings({ ...DEFAULT_SETTINGS, mode: "local", localUseNativeHost: false }, api);
+  await saveSettings(
+    {
+      ...DEFAULT_SETTINGS,
+      mode: "local",
+      localUseNativeHost: false,
+      approvedOrigins: ["https://tracker.example.org"],
+      interceptLeftClick: true,
+    },
+    api
+  );
 
   const contentSender = {
     id: "ext-id-123",
@@ -269,4 +278,111 @@ test("syncRegisteredContentScripts serializes concurrent calls without overlappi
   for (const relPath of CONTENT_SCRIPT_FILES) {
     assert.equal(fs.existsSync(path.join(EXT_DIR, relPath)), true, `${relPath} must exist`);
   }
+});
+
+test("handleMessage enforces approvedOrigins, host permission, and interceptLeftClick on content scripts", async () => {
+  const api = makeMockApi();
+  let hostPermGranted = true;
+  api.permissions = {
+    contains: async () => hostPermGranted,
+  };
+  api.tabs.create = async () => ({ id: 1 });
+
+  const approvedSender = {
+    id: "ext-id-123",
+    tab: { id: 10 },
+    url: "https://tracker.example.org/browse.php",
+    origin: "https://tracker.example.org",
+  };
+  const magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+
+  // Revoked / unapproved origin -> rejected for both handoff_link and check_duplicates
+  await saveSettings(
+    {
+      ...DEFAULT_SETTINGS,
+      mode: "local",
+      localUseNativeHost: false,
+      approvedOrigins: [],
+      interceptLeftClick: true,
+      showDuplicateBadges: true,
+    },
+    api
+  );
+  const unapprovedHandoff = await handleMessage(
+    { type: "handoff_link", linkUrl: magnet },
+    approvedSender,
+    api,
+    { nativeAllowed: false }
+  );
+  assert.equal(unapprovedHandoff.ok, false);
+  assert.equal(unapprovedHandoff.errorCode, "unauthorized_sender");
+
+  const unapprovedDup = await handleMessage(
+    { type: "check_duplicates", hashes: ["0123456789abcdef0123456789abcdef01234567"] },
+    approvedSender,
+    api,
+    { nativeAllowed: false }
+  );
+  assert.equal(unapprovedDup.ok, false);
+  assert.equal(unapprovedDup.errorCode, "unauthorized_sender");
+
+  // Missing/invalid sender.url or mismatched sender.origin -> rejected
+  await saveSettings(
+    {
+      ...DEFAULT_SETTINGS,
+      mode: "local",
+      localUseNativeHost: false,
+      approvedOrigins: ["https://tracker.example.org"],
+      interceptLeftClick: true,
+    },
+    api
+  );
+  for (const badSender of [
+    { id: "ext-id-123", tab: { id: 11 } },
+    { id: "ext-id-123", tab: { id: 12 }, url: "http://tracker.example.org/browse.php" },
+    {
+      id: "ext-id-123",
+      tab: { id: 13 },
+      url: "https://tracker.example.org/browse.php",
+      origin: "null",
+    },
+  ]) {
+    const res = await handleMessage({ type: "handoff_link", linkUrl: magnet }, badSender, api, {
+      nativeAllowed: false,
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.errorCode, "unauthorized_sender");
+  }
+
+  // Host permission revoked -> rejected even if origin remains in approvedOrigins
+  hostPermGranted = false;
+  const noPermRes = await handleMessage(
+    { type: "handoff_link", linkUrl: magnet },
+    approvedSender,
+    api,
+    { nativeAllowed: false }
+  );
+  assert.equal(noPermRes.ok, false);
+  assert.equal(noPermRes.errorCode, "unauthorized_sender");
+  hostPermGranted = true;
+
+  // interceptLeftClick disabled -> rejected for content script handoff_link
+  await saveSettings(
+    {
+      ...DEFAULT_SETTINGS,
+      mode: "local",
+      localUseNativeHost: false,
+      approvedOrigins: ["https://tracker.example.org"],
+      interceptLeftClick: false,
+    },
+    api
+  );
+  const disabledRes = await handleMessage(
+    { type: "handoff_link", linkUrl: magnet },
+    approvedSender,
+    api,
+    { nativeAllowed: false }
+  );
+  assert.equal(disabledRes.ok, false);
+  assert.equal(disabledRes.errorCode, "left_click_disabled");
 });

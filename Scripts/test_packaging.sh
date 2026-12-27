@@ -624,6 +624,65 @@ test_package_release_safeguards() {
     env APPLE_NOTARY_KEY_PATH="${TEST_TMP_DIR}/missing.p8" \
       "${PACKAGE_SCRIPT}" --app "${built_app}/" --version "1.2.3" \
       --output-dir "${dist_dir}" --notarize
+
+  local retry_root="${TEST_TMP_DIR}/hdiutil-retry"
+  local retry_bin="${retry_root}/bin"
+  local retry_dist="${retry_root}/dist"
+  local busy_count="${retry_root}/busy.count"
+  local fatal_count="${retry_root}/fatal.count"
+  mkdir -p "${retry_bin}"
+  cat >"${retry_bin}/hdiutil" <<'EOF'
+#!/bin/bash
+set -eu
+count_file="${PUREPT_TEST_HDIUTIL_COUNT}"
+count=0
+if [[ -f "${count_file}" ]]; then
+  count="$(cat "${count_file}")"
+fi
+count=$((count + 1))
+printf '%s' "${count}" >"${count_file}"
+if [[ "${PUREPT_TEST_HDIUTIL_MODE}" == "busy" && "${count}" -eq 1 ]]; then
+  echo "hdiutil: create failed - Resource busy" >&2
+  exit 1
+fi
+if [[ "${PUREPT_TEST_HDIUTIL_MODE}" == "fatal" ]]; then
+  echo "hdiutil: create failed - No space left on device" >&2
+  exit 1
+fi
+out_path=""
+for arg in "$@"; do
+  out_path="${arg}"
+done
+printf 'fake-dmg' >"${out_path}"
+EOF
+  chmod 755 "${retry_bin}/hdiutil"
+
+  PATH="${retry_bin}:${PATH}" \
+    PUREPT_HDIUTIL_RETRY_SLEEP_SECONDS=0 \
+    PUREPT_TEST_HDIUTIL_MODE="busy" \
+    PUREPT_TEST_HDIUTIL_COUNT="${busy_count}" \
+    "${PACKAGE_SCRIPT}" \
+      --app "${built_app}/" \
+      --version "1.2.3" \
+      --output-dir "${retry_dist}"
+  assert_eq "2" "$(cat "${busy_count}")" \
+    "hdiutil retries once on transient Resource busy"
+  if [[ ! -s "${retry_dist}/PurePT-1.2.3.dmg" ]]; then
+    err "Missing recovered dmg: ${retry_dist}/PurePT-1.2.3.dmg"
+    return 1
+  fi
+
+  assert_fails "hdiutil fails fast on non-transient error" \
+    env PATH="${retry_bin}:${PATH}" \
+      PUREPT_HDIUTIL_RETRY_SLEEP_SECONDS=0 \
+      PUREPT_TEST_HDIUTIL_MODE="fatal" \
+      PUREPT_TEST_HDIUTIL_COUNT="${fatal_count}" \
+      "${PACKAGE_SCRIPT}" \
+        --app "${built_app}/" \
+        --version "1.2.3" \
+        --output-dir "${retry_root}/fatal-dist"
+  assert_eq "1" "$(cat "${fatal_count}")" \
+    "hdiutil does not retry non-transient errors"
 }
 
 test_lint_script_hygiene() {
@@ -1111,6 +1170,13 @@ EOF
   cat <<EOF >"${wopt_stub}/swiftc"
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "\${1:-}" == "--version" ]]; then
+  echo "Apple Swift version \${STUB_SWIFT_VER:-6.1}"
+  exit 0
+fi
+if [[ "\${STUB_FAIL_CORE:-0}" == "1" && "\$*" == *"PurePTCore"* ]]; then
+  exit 1
+fi
 printf '%s\n' "\$*" >>"${wopt_log}"
 prev=""
 for arg in "\$@"; do
@@ -1141,6 +1207,118 @@ EOF
   assert_contains "${wopt_log}" "purept-widget-arm64/" \
     "default widget build uses release widget dir"
 
+  local wcore_dir="${wopt_fx}/.build/bundle/purept-core-appex-arm64"
+  local wcore_fp="${wcore_dir}/.purept-core.fingerprint"
+  [[ -s "${wcore_fp}" ]]
+
+  # Warm widget build reuses fingerprinted PurePTCore cache (2 swiftc calls).
+  : >"${wopt_log}"
+  PATH="${wopt_stub}:${PATH}" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "2" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "warm widget build reuses cached PurePTCore"
+
+  # PurePTCore source edit invalidates cache (3 swiftc calls).
+  : >"${wopt_log}"
+  printf 'public struct CoreW { public init() {} }\n' \
+    >"${wopt_fx}/Sources/PurePTCore/CoreW.swift"
+  PATH="${wopt_stub}:${PATH}" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "PurePTCore source edit invalidates widget core cache"
+
+  # Adding and deleting a PurePTCore file both invalidate the cache.
+  : >"${wopt_log}"
+  printf 'public struct CoreW2 {}\n' \
+    >"${wopt_fx}/Sources/PurePTCore/CoreW2.swift"
+  PATH="${wopt_stub}:${PATH}" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "adding PurePTCore file invalidates widget core cache"
+
+  : >"${wopt_log}"
+  rm -f "${wopt_fx}/Sources/PurePTCore/CoreW2.swift"
+  PATH="${wopt_stub}:${PATH}" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "removing PurePTCore file invalidates widget core cache"
+
+  # Swift compiler version change invalidates cache.
+  : >"${wopt_log}"
+  PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "swiftc version change invalidates widget core cache"
+
+  # SDK path change and SDKSettings.plist edit invalidate cache.
+  local wsdk_dir="${TEST_TMP_DIR}/widget-fake-sdk"
+  mkdir -p "${wsdk_dir}"
+  printf '<plist version="1.0"><dict/></plist>\n' \
+    >"${wsdk_dir}/SDKSettings.plist"
+  : >"${wopt_log}"
+  PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 "$2" "$3/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wsdk_dir}" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "SDK path change invalidates widget core cache"
+
+  : >"${wopt_log}"
+  printf '%s\n' \
+    '<plist version="1.0"><dict><key>V</key><string>2</string></dict></plist>' \
+    >"${wsdk_dir}/SDKSettings.plist"
+  PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 "$2" "$3/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wsdk_dir}" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "SDKSettings.plist edit invalidates widget core cache"
+
+  # Missing fingerprint or empty libPurePTCore.a forces rebuild.
+  : >"${wopt_log}"
+  rm -f "${wcore_fp}"
+  PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 "$2" "$3/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wsdk_dir}" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "missing fingerprint forces widget core rebuild"
+
+  : >"${wopt_log}"
+  : >"${wcore_dir}/libPurePTCore.a"
+  PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 "$2" "$3/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wsdk_dir}" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "empty libPurePTCore.a forces widget core rebuild"
+
+  # Failed core compile clears stale fingerprint so next build recompiles.
+  assert_fails "failed widget core compile returns non-zero" \
+    env PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" STUB_FAIL_CORE="1" \
+    bash -c '
+      source "$1"
+      compile_swiftc_core_arch arm64 "$2" 1
+    ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wsdk_dir}"
+  [[ ! -e "${wcore_fp}" ]]
+  : >"${wopt_log}"
+  PATH="${wopt_stub}:${PATH}" STUB_SWIFT_VER="6.2" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 "$2" "$3/out-opt"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wsdk_dir}" "${wopt_fx}"
+  assert_eq "3" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "rebuild after failed core compile recompiles PurePTCore"
+
   : >"${wopt_log}"
   PATH="${wopt_stub}:${PATH}" PUREPT_WIDGET_SWIFT_OPT="-Onone" bash -c '
     source "$1"
@@ -1155,6 +1333,13 @@ EOF
     "-Onone widget build isolates appex core dir"
   assert_contains "${wopt_log}" "purept-widget-onone-arm64/" \
     "-Onone widget build isolates widget dir"
+  : >"${wopt_log}"
+  PATH="${wopt_stub}:${PATH}" PUREPT_WIDGET_SWIFT_OPT="-Onone" bash -c '
+    source "$1"
+    compile_swiftc_widget_arch arm64 /fake/sdk "$2/out-onone"
+  ' _ "${wopt_fx}/Scripts/bundle_app.sh" "${wopt_fx}"
+  assert_eq "2" "$(wc -l <"${wopt_log}" | tr -d ' ')" \
+    "warm -Onone widget build reuses isolated appex core cache"
 }
 
 test_install_hooks_in_repo_and_worktree() {
@@ -1248,6 +1433,20 @@ test_workflow_yaml_and_hygiene() {
     rel_text = File.read(ARGV[1])
     rel = YAML.safe_load(rel_text)
     raise "ci.yml missing concurrency" unless ci["concurrency"].is_a?(Hash)
+    on_cfg = ci["on"] || ci[true]
+    raise "ci.yml missing on trigger block" unless on_cfg.is_a?(Hash)
+    if on_cfg.key?("push")
+      raise "ci.yml must not trigger on push to avoid starving PR runners"
+    end
+    pr_types = on_cfg.dig("pull_request", "types")
+    req_types = %w[opened synchronize reopened ready_for_review]
+    missing = req_types - (pr_types.is_a?(Array) ? pr_types : [])
+    unless missing.empty?
+      raise "ci.yml pull_request.types missing #{missing.join(",")}"
+    end
+    %w[merge_group schedule workflow_dispatch].each do |evt|
+      raise "ci.yml missing #{evt} trigger" unless on_cfg.key?(evt)
+    end
     unless rel["concurrency"].is_a?(Hash)
       raise "release.yml missing concurrency"
     end
@@ -1259,6 +1458,11 @@ test_workflow_yaml_and_hygiene() {
     if mac_job["name"] != "Build & Test (macOS)"
       raise "ci.yml must preserve Build & Test (macOS) job name"
     end
+    mac_if = mac_job["if"].to_s
+    unless mac_if.include?("github.event.pull_request.draft == false") &&
+        mac_if.include?("github.event_name != '\''pull_request'\''")
+      raise "ci.yml build-and-test must skip draft PRs"
+    end
     mac_steps = mac_job["steps"].map { |s| s["run"].to_s }.join("\n")
     unless mac_steps.include?("Extensions/Browser/scripts/test_extension.sh")
       raise "ci.yml build-and-test must run browser extension tests"
@@ -1267,6 +1471,11 @@ test_workflow_yaml_and_hygiene() {
     raise "ci.yml missing raycast-extension job" unless ray_job.is_a?(Hash)
     if ray_job["runs-on"] != "ubuntu-latest"
       raise "ci.yml raycast-extension must run on ubuntu-latest"
+    end
+    ray_if = ray_job["if"].to_s
+    unless ray_if.include?("github.event.pull_request.draft == false") &&
+        ray_if.include?("github.event_name != '\''pull_request'\''")
+      raise "ci.yml raycast-extension must skip draft PRs"
     end
     ray_steps = ray_job["steps"].map { |s| s["run"].to_s }.join("\n")
     unless ray_steps.include?("test_raycast_extension.sh")
@@ -1740,6 +1949,53 @@ EOF
   fi
   assert_contains "${stub_appcast}" "sparkle:edSignature=\"${fake_sig}\"" \
     "appcast uses sign_update signature"
+
+  # Verify resolve_sign_update_bin excludes old_dsa_scripts, requires */bin/,
+  # and sorts deterministically even if PROJECT_DIR contains old_dsa_scripts.
+  local disc_fx="${TEST_TMP_DIR}/old_dsa_scripts/appcast-disc-fx"
+  mkdir -p "${disc_fx}/Scripts"
+  local disc_fx_real
+  disc_fx_real="$(cd "${disc_fx}" && pwd)"
+  local disc_art="${disc_fx_real}/.build/artifacts"
+  local dsa_a="${disc_art}/aaa/old_dsa_scripts/bin/sign_update"
+  local dsa_b="${disc_art}/sparkle/Sparkle/bin/old_dsa_scripts/sign_update"
+  local non_bin="${disc_art}/000/not_bin/sign_update"
+  local good_z="${disc_art}/sparkle/Sparkle/bin/sign_update"
+  local good_a="${disc_art}/aaa/bin/sign_update"
+  mkdir -p \
+    "$(dirname "${dsa_a}")" \
+    "$(dirname "${dsa_b}")" \
+    "$(dirname "${non_bin}")" \
+    "$(dirname "${good_z}")"
+  cp "${APPCAST_SCRIPT}" "${disc_fx}/Scripts/generate_appcast.sh"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"${dsa_a}"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"${dsa_b}"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"${non_bin}"
+  chmod 755 "${dsa_a}" "${dsa_b}" "${non_bin}"
+
+  assert_fails "resolve_sign_update_bin ignores old_dsa_scripts and non-bin" \
+    bash -c 'source "$1"; resolve_sign_update_bin ""' \
+    _ "${disc_fx}/Scripts/generate_appcast.sh"
+
+  printf '#!/usr/bin/env bash\nexit 0\n' >"${good_z}"
+  chmod 755 "${good_z}"
+  local resolved_sign
+  resolved_sign="$(
+    bash -c 'source "$1"; resolve_sign_update_bin ""' \
+      _ "${disc_fx}/Scripts/generate_appcast.sh"
+  )"
+  assert_eq "${good_z}" "${resolved_sign}" \
+    "resolve_sign_update_bin picks Sparkle bin/sign_update over old_dsa_scripts"
+
+  mkdir -p "$(dirname "${good_a}")"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"${good_a}"
+  chmod 755 "${good_a}"
+  resolved_sign="$(
+    bash -c 'source "$1"; resolve_sign_update_bin ""' \
+      _ "${disc_fx}/Scripts/generate_appcast.sh"
+  )"
+  assert_eq "${good_a}" "${resolved_sign}" \
+    "resolve_sign_update_bin sorts */bin/sign_update deterministically"
 }
 
 test_entitlements_and_widget_bundling() {

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OSLog
 import PurePTCore
@@ -6,25 +7,52 @@ private let removalSafetyLogger = Logger(subsystem: "com.purept", category: "Rem
 
 /// Inputs used to compare payloads, excluding live transfer progress.
 struct RemovalSafetyKey: Equatable {
-  struct Payload: Equatable {
-    let id: TorrentID
-    let transmissionID: Int?
-    let hash: String
-    let addedDate: TimeInterval
-    let directory: String
-    let name: String
-    let size: Int64
-    let paths: [String]
+  /// Compact structural fingerprint of the torrent inventory, cached per structural revision.
+  struct PayloadFingerprint: Equatable, Sendable {
+    let count: Int
+    let digest: Data
 
-    init(_ torrent: Torrent) {
-      id = torrent.id
-      transmissionID = torrent.transmissionID
-      hash = torrent.hashString
-      addedDate = torrent.addedDate
-      directory = torrent.downloadDir
-      name = torrent.name
-      size = torrent.totalSize
-      paths = torrent.files.map(\.name)
+    init(torrents: [Torrent]) {
+      var hasher = SHA256()
+
+      func feed(_ value: UInt64) {
+        var littleEndian = value.littleEndian
+        withUnsafeBytes(of: &littleEndian) { hasher.update(bufferPointer: $0) }
+      }
+
+      func feed(_ value: Int64) {
+        feed(UInt64(bitPattern: value))
+      }
+
+      func feed(_ string: String) {
+        let bytes = Array(string.utf8)
+        feed(UInt64(bytes.count))
+        bytes.withUnsafeBytes { hasher.update(bufferPointer: $0) }
+      }
+
+      count = torrents.count
+      feed(UInt64(torrents.count))
+      for torrent in torrents {
+        feed(torrent.id.rawValue)
+        if let transmissionID = torrent.transmissionID {
+          var present: UInt8 = 1
+          withUnsafeBytes(of: &present) { hasher.update(bufferPointer: $0) }
+          feed(Int64(transmissionID))
+        } else {
+          var absent: UInt8 = 0
+          withUnsafeBytes(of: &absent) { hasher.update(bufferPointer: $0) }
+        }
+        feed(torrent.hashString)
+        feed(torrent.addedDate.bitPattern)
+        feed(torrent.downloadDir)
+        feed(torrent.name)
+        feed(torrent.totalSize)
+        feed(UInt64(torrent.files.count))
+        for file in torrent.files {
+          feed(file.name)
+        }
+      }
+      digest = Data(hasher.finalize())
     }
   }
 
@@ -36,7 +64,7 @@ struct RemovalSafetyKey: Equatable {
   let isConnected: Bool
   let isLocal: Bool
   let mappings: [RemotePathMapping]
-  let payloads: [Payload]
+  let payloadFingerprint: PayloadFingerprint
   let inspectorID: TorrentID?
   let inspectorIdentityKey: String?
   let inspectorPaths: [String]
