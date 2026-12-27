@@ -237,6 +237,41 @@ export async function handleMessage(message, sender, api, deps = {}) {
 
   const settings = await loadSettings(api);
 
+  if (!fromExtensionPage) {
+    const senderOrigin = normalizeOrigin(sender?.url);
+    if (
+      !senderOrigin ||
+      (sender?.origin !== undefined && normalizeOrigin(sender.origin) !== senderOrigin) ||
+      !settings.approvedOrigins.includes(senderOrigin)
+    ) {
+      return {
+        ok: false,
+        errorCode: "unauthorized_sender",
+        message: "Site is not approved for PurePT Companion",
+      };
+    }
+    if (api?.permissions?.contains) {
+      const pattern = originToMatchPattern(senderOrigin);
+      const granted = pattern
+        ? await api.permissions.contains({ origins: [pattern] }).catch(() => false)
+        : false;
+      if (!granted) {
+        return {
+          ok: false,
+          errorCode: "unauthorized_sender",
+          message: "Site host permission is not granted",
+        };
+      }
+    }
+    if (type === "handoff_link" && !settings.interceptLeftClick) {
+      return {
+        ok: false,
+        errorCode: "left_click_disabled",
+        message: "Left-click interception is disabled",
+      };
+    }
+  }
+
   switch (type) {
     case "handoff_link": {
       const res = await handoffLink({
