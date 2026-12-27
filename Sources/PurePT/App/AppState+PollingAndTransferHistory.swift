@@ -1,0 +1,1294 @@
+import AppKit
+import Foundation
+import OSLog
+import PurePTCore
+import SwiftUI
+
+extension AppState {
+  var totalDownloadSpeed: Int64 {
+    guard connectionState.isConnected else { return 0 }
+    return sessionStats?.downloadSpeed
+      ?? torrents.reduce(Int64(0)) { $0.saturatingAdding(max(0, $1.rateDownload)) }
+  }
+
+  var totalUploadSpeed: Int64 {
+    guard connectionState.isConnected else { return 0 }
+    return sessionStats?.uploadSpeed
+      ?? torrents.reduce(Int64(0)) { $0.saturatingAdding(max(0, $1.rateUpload)) }
+  }
+
+  var seedingAnalytics: SeedingAnalyticsSnapshot {
+    _ = sessionStats
+    _ = torrents
+    _ = languageMode
+    let currentLocale = L10n.currentLocale
+    if let cached = cachedSeedingAnalytics, cached.locale == currentLocale {
+      return cached.snapshot
+    }
+    let snapshot = SeedingAnalyticsBuilder.build(sessionStats: sessionStats, torrents: torrents)
+    cachedSeedingAnalytics = CachedSeedingAnalytics(locale: currentLocale, snapshot: snapshot)
+    seedingAnalyticsRecomputeCountForTesting += 1
+    return snapshot
+  }
+
+  func focusTracker(_ host: String) {
+    let normalized = TrackerHitAndRunOverride.normalizeHost(host)
+    guard !normalized.isEmpty else { return }
+    sidebarFilter = .tracker(normalized)
+  }
+
+  func focusTorrentInMainWindow(_ torrentID: TorrentID) {
+    guard let torrent = torrentsByID[torrentID] else { return }
+    sidebarFilter = .status(.all)
+    selectedTorrentIDs = [torrent.id]
+    selectionAnchorID = torrent.id
+    selectionFocusID = torrent.id
+    setKeyboardScrollTarget(torrent.id)
+  }
+
+  func flushTransferHistory() {
+    transferHistoryStore.flush()
+    // flushRSSFeeds records the failure for the app before throwing.
+    try? flushRSSFeeds()
+  }
+
+  func flushRSSFeeds() throws {
+    completePreLoadMutationsBeforeFlush()
+    let result = Result { try rssFeedStore.flush() }
+    // Termination cannot yield to the queued main-actor callback. Only acknowledge an
+    // actual submission, never a newer retained edit that failed validation.
+    if let generation = pendingRSSWriteGeneration {
+      handleRSSPersistCompletion(result, generation: generation)
+    }
+    try result.get()
+  }
+
+  func makeSeedingReportData(
+    scope: SeedingExportScope,
+    format: SeedingExportFormat
+  ) throws -> Data {
+    try SeedingReportExporter.exportData(
+      scope: scope,
+      format: format,
+      snapshot: seedingAnalytics,
+      torrents: torrents,
+      profile: selectedProfile,
+      exportedAt: nowProvider()
+    )
+  }
+
+  @discardableResult
+  func exportSeedingReport(
+    scope: SeedingExportScope,
+    format: SeedingExportFormat,
+    to destinationURL: URL
+  ) -> Bool {
+    do {
+      let data = try makeSeedingReportData(scope: scope, format: format)
+      try data.write(to: destinationURL, options: [.atomic])
+      showNotice(
+        L10n.format("Exported seeding report to %@", destinationURL.lastPathComponent),
+        style: .success
+      )
+      return true
+    } catch {
+      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(
+        L10n.format("Could not export seeding report: %@", detail),
+        style: .error
+      )
+      return false
+    }
+  }
+
+  @discardableResult
+  func exportSeedingReportAsync(
+    scope: SeedingExportScope,
+    format: SeedingExportFormat,
+    to destinationURL: URL
+  ) async -> Bool {
+    let snapshot = seedingAnalytics
+    let currentTorrents = torrents
+    let profile = selectedProfile
+    let exportedAt = nowProvider()
+
+    do {
+      try await Task.detached(priority: .userInitiated) {
+        let data = try SeedingReportExporter.exportData(
+          scope: scope,
+          format: format,
+          snapshot: snapshot,
+          torrents: currentTorrents,
+          profile: profile,
+          exportedAt: exportedAt
+        )
+        try data.write(to: destinationURL, options: [.atomic])
+      }.value
+      showNotice(
+        L10n.format("Exported seeding report to %@", destinationURL.lastPathComponent),
+        style: .success
+      )
+      return true
+    } catch {
+      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(
+        L10n.format("Could not export seeding report: %@", detail),
+        style: .error
+      )
+      return false
+    }
+  }
+
+  private func clearDisabledQuotaAlertsState() {
+    if !activeQuotaAlerts.isEmpty {
+      activeQuotaAlerts = []
+    }
+    quotaAlertsNeedsRecompute = false
+    quotaAlertsDeferredByCooldown = false
+    lastQuotaAlertsRecomputedAt = nil
+  }
+
+  @discardableResult
+  func recomputeQuotaAlerts(
+    snapshot: SeedingAnalyticsSnapshot? = nil,
+    deliverNotifications: Bool
+  ) -> [AppNotificationPayload] {
+    guard trackerQuotaAlertPolicy.isEnabled else {
+      clearDisabledQuotaAlertsState()
+      return []
+    }
+    let resolvedSnapshot = snapshot ?? seedingAnalytics
+    let alerts = TrackerQuotaAlertEvaluator.evaluate(
+      snapshot: resolvedSnapshot,
+      torrents: torrents,
+      policy: trackerQuotaAlertPolicy
+    )
+    if alerts != activeQuotaAlerts {
+      activeQuotaAlerts = alerts
+    }
+    quotaAlertsNeedsRecompute = false
+    guard deliverNotifications else { return [] }
+    return notificationTracker.processQuotaAlerts(
+      alerts,
+      profileName: selectedProfile.name,
+      settings: notificationSettings
+    )
+  }
+
+  // MARK: - Polling Lifecycle
+
+  var isUIOccluded: Bool {
+    !isMenuBarPopoverVisible && (!isAppActive || isWindowOccluded)
+  }
+
+  var isPollingIdle: Bool {
+    torrents.allSatisfy { torrent in
+      torrent.rateDownload == 0
+        && torrent.rateUpload == 0
+        && torrent.status != .download
+        && torrent.status != .check
+    }
+  }
+
+  var effectivePollingDelay: TimeInterval {
+    pollingBackoff.nextDelay(
+      baseInterval: pollingInterval,
+      isOccluded: isUIOccluded,
+      isIdle: isPollingIdle
+    )
+  }
+
+  func setMenuBarPopoverVisible(_ visible: Bool) {
+    let wasOccluded = isUIOccluded
+    isMenuBarPopoverVisible = visible
+    if visible && wasOccluded {
+      refreshNow()
+    }
+  }
+
+  func startPolling(initialManualRefresh: Bool = false) {
+    isPollingDesired = true
+    reconcileFleetMonitor()
+    profileSwitchTask?.cancel()
+    profileSwitchTask = nil
+    pollingTask?.cancel()
+    pollingTask = Task { [weak self] in
+      guard let self, !Task.isCancelled else { return }
+      await self.refresh(
+        forceSessionFetch: true,
+        forceFullSync: true,
+        isManual: initialManualRefresh
+      )
+
+      while !Task.isCancelled {
+        let sleepDuration = self.effectivePollingDelay
+        try? await Task.sleep(nanoseconds: Self.pollingSleepNanoseconds(for: sleepDuration))
+        if Task.isCancelled { break }
+        if self.pausePollingInBackground && !self.isAppActive {
+          continue
+        }
+        await self.refresh(forceSessionFetch: false, isManual: false)
+      }
+    }
+  }
+
+  func stopPolling() {
+    isPollingDesired = false
+    profileSwitchTask?.cancel()
+    profileSwitchTask = nil
+    profileMetadataSyncTask?.cancel()
+    profileMetadataSyncTask = nil
+    pollingTask?.cancel()
+    pollingTask = nil
+    rssPollingTask?.cancel()
+    rssPollingTask = nil
+    noticeDismissTask?.cancel()
+    noticeDismissTask = nil
+    cancelPendingWidgetSnapshotWrites()
+    stopBackgroundUpdateChecks()
+    transferHistoryLoadTask?.cancel()
+    transferHistoryLoadTask = nil
+    diskSpaceCheckTask?.cancel()
+    diskSpaceCheckTask = nil
+    enqueueFleetControl { monitor in
+      await monitor.stopAll()
+    }
+    diskSpaceCheckToken = nil
+    cancelActivePushDispatchTasks()
+    cancelInFlightPortTest()
+    cancelInFlightInspectorDetailsRefresh()
+  }
+
+  func refreshNow() {
+    pollingBackoff.reset()
+    if currentBackoffDelay != nil {
+      currentBackoffDelay = nil
+    }
+    if !connectionState.isConnected {
+      connectionState = .connecting
+    }
+    if isPollingDesired || pollingTask != nil {
+      startPolling(initialManualRefresh: true)
+      return
+    }
+    let epoch = connectionEpoch
+    Task { [weak self] in
+      guard let self else { return }
+      await self.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+      guard epoch == self.connectionEpoch else { return }
+      if self.selectedProfile.isLocalTransmission && !self.connectionState.isConnected {
+        await self.checkLocalDaemonStatus()
+      }
+    }
+  }
+
+  private enum SyncFetchMode {
+    case delta
+    case full
+  }
+
+  private struct SyncBundle {
+    let delta: TorrentDeltaResponse
+    let stats: SessionStats
+    let config: SessionConfig?
+  }
+
+  private struct AcceptedFullRefresh {
+    let torrents: [Torrent]
+    let stats: SessionStats
+    let config: SessionConfig?
+    let finalSessionState: BackendSessionSyncState
+  }
+
+  private enum AcceptedRefresh {
+    case full(AcceptedFullRefresh)
+    case delta(
+      mergeResult: TorrentDeltaMergeResult,
+      stats: SessionStats,
+      config: SessionConfig?,
+      finalSessionState: BackendSessionSyncState
+    )
+  }
+
+  /// Synchronously commits an accepted full refresh after final staleness checks.
+  private func applyFullRefresh(_ accepted: AcceptedFullRefresh) -> Bool {
+    let resolvedFullTorrents = applyingOptimisticOverlays(to: accepted.torrents)
+    hasCompletedFullTorrentSync = true
+    deltaTicksSinceFullSync = 0
+    let torrentsChanged = (resolvedFullTorrents != torrents)
+    if torrentsChanged {
+      torrents = resolvedFullTorrents
+    }
+    return torrentsChanged
+  }
+
+  private nonisolated static func fetchSyncBundle(
+    from client: any TorrentBackend,
+    mode: SyncFetchMode,
+    fetchSession: Bool
+  ) async throws -> SyncBundle {
+    if client.engineKind == .qbittorrent {
+      let delta: TorrentDeltaResponse
+      switch mode {
+      case .delta:
+        delta = try await client.getRecentlyActiveTorrents()
+      case .full:
+        delta = try await client.getTorrentDelta(target: .all)
+      }
+      let config = fetchSession ? try await client.getSession() : nil
+      let stats: SessionStats
+      if let bundledStats = delta.sessionStats {
+        stats = bundledStats
+      } else {
+        stats = try await client.getSessionStats()
+      }
+      return SyncBundle(delta: delta, stats: stats, config: config)
+    }
+
+    let delta: TorrentDeltaResponse
+    let stats: SessionStats
+    let config: SessionConfig?
+    switch mode {
+    case .delta:
+      async let fetchedDelta = client.getRecentlyActiveTorrents()
+      async let fetchedStats = client.getSessionStats()
+      config = fetchSession ? try await client.getSession() : nil
+      (delta, stats) = try await (fetchedDelta, fetchedStats)
+    case .full:
+      async let fetchedTorrents = client.getTorrents()
+      async let fetchedStats = client.getSessionStats()
+      config = fetchSession ? try await client.getSession() : nil
+      let (torrents, loadedStats) = try await (fetchedTorrents, fetchedStats)
+      delta = TorrentDeltaResponse(torrents: torrents, removedIDs: [])
+      stats = loadedStats
+    }
+    return SyncBundle(delta: delta, stats: stats, config: config)
+  }
+
+  private nonisolated static func fetchFullResyncBundle(
+    from client: any TorrentBackend
+  ) async throws -> (torrents: [Torrent], stats: SessionStats, config: SessionConfig) {
+    let bundle = try await fetchSyncBundle(from: client, mode: .full, fetchSession: true)
+    guard let config = bundle.config else {
+      throw TransmissionRPCError.decodingError("Missing session configuration in full resync.")
+    }
+    return (bundle.delta.torrents, bundle.stats, config)
+  }
+
+  func refresh(
+    forceSessionFetch: Bool = false,
+    forceFullSync: Bool = false,
+    isManual: Bool = false
+  ) async {
+    _ = await performRefresh(
+      forceSessionFetch: forceSessionFetch, forceFullSync: forceFullSync, isManual: isManual
+    )
+  }
+
+  /// Only a successful, unsuperseded refresh can authorize a destructive action.
+  func performRefresh(
+    forceSessionFetch: Bool, forceFullSync: Bool, isManual: Bool
+  ) async -> Bool {
+    guard !Task.isCancelled else { return false }
+    let epoch = connectionEpoch
+    lastRefreshStartedEpoch = epoch
+    guard await syncClientProfileIfNeeded(for: epoch) else { return false }
+
+    refreshGeneration += 1
+    let refreshGen = refreshGeneration
+
+    if forceFullSync {
+      pendingForceFullSync = true
+    }
+    if forceSessionFetch {
+      pendingForceSessionFetch = true
+    }
+    let effectiveForceSessionFetch = forceSessionFetch || pendingForceSessionFetch
+    let sessionGenAtStart = sessionConfigGeneration
+
+    if isManual {
+      activeManualRefreshCount += 1
+      if !isRefreshing {
+        isRefreshing = true
+      }
+    }
+    defer {
+      if isManual {
+        activeManualRefreshCount = max(0, activeManualRefreshCount - 1)
+        if activeManualRefreshCount == 0 && isRefreshing {
+          isRefreshing = false
+        }
+      }
+    }
+
+    await beforeRefreshSessionStateForTesting?()
+    let sessionStateBefore = await client.sessionSyncState
+    guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+      return false
+    }
+
+    let sessionRotatedBeforeFetch =
+      hasCompletedFullTorrentSync
+      && lastSyncedSessionState != nil
+      && sessionStateBefore != lastSyncedSessionState
+    let deltaAgeExceeded =
+      hasCompletedFullTorrentSync && isDeltaSyncAgeExceeded(at: nowProvider())
+    // A superseded refresh can finish during the session read. Check both flags together.
+    let effectiveForceFullSync = forceFullSync || pendingForceFullSync
+    let isQBitClient = client.engineKind == .qbittorrent
+    let mustForceFullSync =
+      effectiveForceFullSync
+      || sessionRotatedBeforeFetch
+      || deltaAgeExceeded
+      || (isQBitClient && activeQBitSyncCount > 0)
+    let mustForceSessionFetch =
+      effectiveForceSessionFetch || sessionRotatedBeforeFetch || deltaAgeExceeded
+
+    let shouldUseDelta =
+      hasCompletedFullTorrentSync
+      && !mustForceFullSync
+      && connectionState.isConnected
+      && deltaTicksSinceFullSync < Self.fullResyncIntervalTicks
+
+    // qBittorrent can advance the RID before tracker and preference requests finish.
+    var awaitingQBitCommit = isQBitClient
+    if isQBitClient {
+      activeQBitSyncCount += 1
+    }
+    defer {
+      if awaitingQBitCommit && epoch == connectionEpoch {
+        activeQBitSyncCount -= 1
+        pendingForceFullSync = true
+      }
+    }
+
+    do {
+      // A heartbeat renews the safety badge, so verify the daemon's settings on that poll.
+      let shouldFetchSession =
+        mustForceSessionFetch || sessionConfig == nil || (pollTickCount % 8 == 0)
+        || shouldVerifyWidgetSession(at: nowProvider())
+      let acceptedRefresh: AcceptedRefresh
+
+      if shouldUseDelta {
+        let initialBundle = try await withBoundClient(for: epoch) { boundClient in
+          try await Self.fetchSyncBundle(
+            from: boundClient,
+            mode: .delta,
+            fetchSession: shouldFetchSession
+          )
+        }
+        let delta = initialBundle.delta
+        let stats = initialBundle.stats
+        let initialConfig = initialBundle.config
+        guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+          return false
+        }
+        let sessionStateAfter = await client.sessionSyncState
+        guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+          return false
+        }
+
+        let adjustedDeltaTorrents = applyingOptimisticOverlays(to: delta.torrents)
+        let mergeResult = TorrentDeltaMerger.mergeWithDiff(
+          current: torrents,
+          updated: adjustedDeltaTorrents,
+          removedIDs: delta.removedIDs,
+          identityIndex: torrentDeltaIdentityIndex
+        )
+        let sessionRotatedDuringFetch = sessionStateAfter != sessionStateBefore
+        let countMismatch = mergeResult.torrents.count != stats.torrentCount
+        let needsFullResync =
+          sessionRotatedDuringFetch
+          || delta.hasUnresolvedIdentityChanges
+          || mergeResult.hasIdentityMismatch
+          || countMismatch
+
+        if needsFullResync {
+          let (fullTorrents, latestStats, latestConfig) = try await withBoundClient(
+            for: epoch
+          ) { boundClient in
+            try await Self.fetchFullResyncBundle(from: boundClient)
+          }
+          guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+            return false
+          }
+          let postResyncSessionState = await client.sessionSyncState
+          acceptedRefresh = .full(
+            AcceptedFullRefresh(
+              torrents: fullTorrents,
+              stats: latestStats,
+              config: latestConfig,
+              finalSessionState: postResyncSessionState
+            )
+          )
+        } else {
+          acceptedRefresh = .delta(
+            mergeResult: mergeResult,
+            stats: stats,
+            config: initialConfig,
+            finalSessionState: sessionStateAfter
+          )
+        }
+      } else {
+        let initialBundle = try await withBoundClient(for: epoch) { boundClient in
+          try await Self.fetchSyncBundle(
+            from: boundClient,
+            mode: .full,
+            fetchSession: shouldFetchSession
+          )
+        }
+        let fullTorrents = initialBundle.delta.torrents
+        let stats = initialBundle.stats
+        let initialConfig = initialBundle.config
+        guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+          return false
+        }
+        let sessionStateAfter = await client.sessionSyncState
+        guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+          return false
+        }
+
+        if sessionStateBefore.sessionID != nil && sessionStateAfter != sessionStateBefore {
+          let (reloadedTorrents, reloadedStats, reloadedConfig) = try await withBoundClient(
+            for: epoch
+          ) { boundClient in
+            try await Self.fetchFullResyncBundle(from: boundClient)
+          }
+          guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+            return false
+          }
+          let postResyncSessionState = await client.sessionSyncState
+          acceptedRefresh = .full(
+            AcceptedFullRefresh(
+              torrents: reloadedTorrents,
+              stats: reloadedStats,
+              config: reloadedConfig,
+              finalSessionState: postResyncSessionState
+            )
+          )
+        } else {
+          acceptedRefresh = .full(
+            AcceptedFullRefresh(
+              torrents: fullTorrents,
+              stats: stats,
+              config: initialConfig,
+              finalSessionState: sessionStateAfter
+            )
+          )
+        }
+      }
+
+      guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
+        return false
+      }
+
+      let newStats: SessionStats
+      let fetchedConfig: SessionConfig?
+      let usedDelta: Bool
+      let finalSessionState: BackendSessionSyncState
+      let torrentsChanged: Bool
+      let deltaChangedTorrents: [Torrent]
+      let deltaRemovedIDs: [TorrentID]
+
+      switch acceptedRefresh {
+      case .full(let accepted):
+        usedDelta = false
+        newStats = accepted.stats
+        fetchedConfig = accepted.config
+        finalSessionState = accepted.finalSessionState
+        deltaChangedTorrents = []
+        deltaRemovedIDs = []
+        torrentsChanged = applyFullRefresh(accepted)
+      case .delta(let mergeResult, let stats, let initialConfig, let sessionStateAfter):
+        usedDelta = true
+        newStats = stats
+        fetchedConfig = initialConfig
+        finalSessionState = sessionStateAfter
+        deltaTicksSinceFullSync += 1
+        torrentsChanged = mergeResult.didChange
+        deltaChangedTorrents = mergeResult.changedTorrents
+        deltaRemovedIDs = mergeResult.actuallyRemovedIDs
+        if torrentsChanged {
+          applyDeltaTorrents(
+            mergeResult.torrents,
+            changedTorrents: deltaChangedTorrents,
+            removedIDs: deltaRemovedIDs,
+            reboundIdentityIndex: mergeResult.reboundIdentityIndex
+          )
+        }
+      }
+
+      if !usedDelta {
+        pendingForceFullSync = false
+      }
+      if awaitingQBitCommit {
+        activeQBitSyncCount -= 1
+        awaitingQBitCommit = false
+      }
+      if fetchedConfig != nil {
+        pendingForceSessionFetch = false
+      }
+      lastSyncedSessionState = finalSessionState
+      pollingBackoff.recordSuccess()
+      if currentBackoffDelay != nil {
+        currentBackoffDelay = nil
+      }
+      let statsChanged = (sessionStats != newStats)
+      if statsChanged {
+        sessionStats = newStats
+      }
+      var configChanged = false
+      if let fetchedConfig, sessionGenAtStart == sessionConfigGeneration {
+        if sessionConfig != fetchedConfig {
+          sessionConfig = fetchedConfig
+          configChanged = true
+        } else {
+          lastWidgetSessionCheckAt = nowProvider()
+        }
+      }
+      let wasDisconnected = !connectionState.isConnected
+      if wasDisconnected {
+        if lastRPCErrorCategory != .none {
+          lastRPCErrorCategory = .none
+        }
+        connectionState = .connected
+      }
+      let now = nowProvider()
+      lastSuccessfulSyncAt = now
+      let refreshWidgetImmediately = wasDisconnected || deltaAgeExceeded
+      if torrentsChanged || statsChanged || configChanged || refreshWidgetImmediately {
+        syncDockTile()
+        publishWidgetSnapshotIfNeeded(forceImmediate: refreshWidgetImmediately)
+      } else if (fetchedConfig != nil && sessionGenAtStart == sessionConfigGeneration
+        && shouldPublishWidgetHeartbeat(at: now))
+        || shouldFlushPendingWidgetSnapshot(at: now)
+      {
+        publishWidgetSnapshotIfNeeded(forceImmediate: false, markDirtyIfThrottled: false)
+      }
+      lastPollCompletedAt = now
+      if torrentsChanged
+        || statsChanged
+        || wasDisconnected
+        || lastUpdatedAt == nil
+        || abs(now.timeIntervalSince(lastUpdatedAt ?? .distantPast)) >= 60
+      {
+        lastUpdatedAt = now
+      }
+      let quantizedMinute = Self.quantizedMinuteDate(now)
+      if quantizedMinute != relativeDateReferenceMinute {
+        relativeDateReferenceMinute = quantizedMinute
+      }
+      pollTickCount += 1
+      let (lifecycleNotifications, pushEvents) = evaluateRefreshNotificationsAndPushEvents(
+        usedDelta: usedDelta,
+        torrentsChanged: torrentsChanged,
+        deltaChangedTorrents: deltaChangedTorrents,
+        deltaRemovedIDs: deltaRemovedIDs,
+        now: now
+      )
+      let quotaNotifications = recordTransferHistoryAndQuotaAlerts(
+        now: now,
+        isManual: isManual,
+        effectiveForceFullSync: effectiveForceFullSync,
+        torrentsChanged: torrentsChanged,
+        statsChanged: statsChanged
+      )
+      let allNotifications = lifecycleNotifications + quotaNotifications
+      scheduleBackgroundRefreshProbes(now: now, epoch: epoch)
+
+      guard !Task.isCancelled, epoch == connectionEpoch else { return false }
+
+      if torrentsChanged {
+        let existingSelected = selectedTorrentIDs.filter { torrentsByID[$0] != nil }
+        if existingSelected != selectedTorrentIDs {
+          selectedTorrentIDs = existingSelected
+        }
+        reconcileInspectedSelection()
+        if let anchor = selectionAnchorID, torrentsByID[anchor] == nil {
+          selectionAnchorID =
+            filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
+        }
+        if let focus = selectionFocusID, torrentsByID[focus] == nil {
+          selectionFocusID =
+            filteredTorrents.first(where: { selectedTorrentIDs.contains($0.id) })?.id
+        }
+        if let scrollTarget = keyboardScrollTargetID, torrentsByID[scrollTarget] == nil {
+          setKeyboardScrollTarget(nil)
+        }
+        if !labelEditorTargetIDs.isEmpty {
+          labelEditorTargetIDs = labelEditorTargetIDs.filter { torrentsByID[$0] != nil }
+          if labelEditorTargetIDs.isEmpty {
+            isLabelEditorPresented = false
+          }
+        }
+        if !moveDataTargetIDs.isEmpty {
+          moveDataTargetIDs = moveDataTargetIDs.filter { torrentsByID[$0] != nil }
+          if moveDataTargetIDs.isEmpty {
+            isMoveDataSheetPresented = false
+          }
+        }
+        if !batchTrackerReplaceTargetIDs.isEmpty {
+          batchTrackerReplaceTargetIDs = batchTrackerReplaceTargetIDs.filter {
+            torrentsByID[$0] != nil
+          }
+          if batchTrackerReplaceTargetIDs.isEmpty {
+            isBatchTrackerReplaceSheetPresented = false
+          }
+        }
+        if let request = trackerEditorRequest, !isTrackerEditorRequestValid(request) {
+          trackerEditorRequest = nil
+        }
+        if let request = pendingRemoval, !hasAllRemovalTargets(for: request) {
+          pendingRemoval = nil
+        }
+        if let pendingPause = pendingPauseConfirmation {
+          switch pendingPause {
+          case .single(let id):
+            if let torrent = torrentsByID[id], !torrent.status.isPaused {
+              break
+            }
+            pendingPauseConfirmation = nil
+          case .batch(let ids):
+            let remainingIDs = ids.filter { id in
+              guard let torrent = torrentsByID[id] else { return false }
+              return !torrent.status.isPaused
+            }
+            if remainingIDs.isEmpty {
+              pendingPauseConfirmation = nil
+            } else if remainingIDs != ids {
+              pendingPauseConfirmation = .batch(torrentIDs: remainingIDs)
+            }
+          case .all:
+            if !torrents.contains(where: { !$0.status.isPaused }) {
+              pendingPauseConfirmation = nil
+            }
+          }
+        }
+      }
+
+      recordThroughputSample(at: now)
+      lastSuccessfulRefreshAt = now
+
+      if ptSafeModeEnabled, sessionConfig?.isPTSafe != true {
+        await enforcePTSafeModeIfNeeded(announceIfChanged: true)
+      }
+      consumePendingJumpTargetIfReady()
+
+      if !Task.isCancelled,
+        epoch == connectionEpoch,
+        refreshGen == refreshGeneration,
+        isInspectorPresented,
+        selectedTorrentID != nil
+      {
+        let shouldSkipIdleInspectorRefresh =
+          usedDelta
+          && !torrentsChanged
+          && canSkipIdleInspectorDetailsRefresh()
+        if !shouldSkipIdleInspectorRefresh {
+          await refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false)
+        }
+      }
+
+      guard epoch == connectionEpoch else { return false }
+      if !allNotifications.isEmpty {
+        await deliverNotifications(allNotifications)
+      }
+      if !pushEvents.isEmpty {
+        enqueuePushEvents(pushEvents)
+      }
+      guard !Task.isCancelled, epoch == connectionEpoch else { return false }
+      await flushPendingAutoAddTorrentsIfNeeded()
+      return !Task.isCancelled && epoch == connectionEpoch && refreshGen == refreshGeneration
+    } catch {
+      if Self.isCancellationError(error) {
+        return false
+      }
+      if let rpcError = error as? TransmissionRPCError, rpcError == .profileChanged {
+        return false
+      }
+      guard epoch == connectionEpoch, refreshGen == refreshGeneration else { return false }
+      pendingJumpTarget = nil
+      hasCompletedFullTorrentSync = false
+      deltaTicksSinceFullSync = 0
+      lastSuccessfulSyncAt = nil
+      lastSyncedSessionState = nil
+      pollingBackoff.recordFailure()
+      currentBackoffDelay = pollingBackoff.nextDelay(baseInterval: pollingInterval)
+      cancelInFlightInspectorDetailsRefresh()
+      clearInspectorDetailCaches()
+      let rawMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let message = SensitiveTextRedactor.redactSensitiveText(rawMessage)
+      recordRPCError(error)
+      connectionState = .disconnected(message)
+      syncDockTile()
+      sessionConfig = nil
+      sessionStats = nil
+      resetPortReachability()
+      publishWidgetSnapshotIfNeeded(forceImmediate: true, connectionError: message)
+      let disconnectPayload = notificationTracker.recordDisconnected(
+        profileName: selectedProfile.name,
+        address: selectedProfile.displayAddress,
+        errorMessage: message,
+        settings: notificationSettings
+      )
+      let disconnectPushEvent = pushEventTracker.recordDisconnected(
+        serverID: selectedProfile.id,
+        profileName: selectedProfile.name,
+        address: selectedProfile.displayAddress,
+        errorMessage: message,
+        settings: pushNotificationSettings,
+        now: nowProvider()
+      )
+      if selectedProfile.isLocalTransmission {
+        await checkLocalDaemonStatus()
+      }
+      guard epoch == connectionEpoch else { return false }
+      if let disconnectPayload {
+        await deliverNotifications([disconnectPayload])
+      }
+      if let disconnectPushEvent {
+        enqueuePushEvents([disconnectPushEvent])
+      }
+      return false
+    }
+  }
+
+  func refreshSelectedTorrentPeers() async {
+    await refreshSelectedTorrentInspectorDetails(forcePiecesFetch: false)
+  }
+
+  private func evaluateRefreshNotificationsAndPushEvents(
+    usedDelta: Bool,
+    torrentsChanged: Bool,
+    deltaChangedTorrents: [Torrent],
+    deltaRemovedIDs: [TorrentID],
+    now: Date
+  ) -> ([AppNotificationPayload], [PushNotificationEvent]) {
+    notificationTracker.recordConnected()
+    let hasPushTarget = pushNotificationSettings.hasActiveDeliveryTarget
+    if hasPushTarget {
+      pushEventTracker.recordConnected()
+    }
+    let lifecycleNotifications: [AppNotificationPayload]
+    var pushEvents: [PushNotificationEvent] = []
+    if usedDelta {
+      lifecycleNotifications = notificationTracker.processTorrentDelta(
+        updated: deltaChangedTorrents,
+        removedIDs: deltaRemovedIDs,
+        profileName: selectedProfile.name,
+        settings: notificationSettings
+      )
+      if hasPushTarget {
+        pushEvents = pushEventTracker.processTorrentDelta(
+          updated: deltaChangedTorrents,
+          removedIDs: deltaRemovedIDs,
+          serverID: selectedProfile.id,
+          profileName: selectedProfile.name,
+          hitAndRunPolicy: hitAndRunPolicy,
+          settings: pushNotificationSettings,
+          now: now
+        )
+      }
+    } else if !notificationTracker.hasBaseline || torrentsChanged {
+      lifecycleNotifications = notificationTracker.processTorrentSnapshot(
+        torrents,
+        profileName: selectedProfile.name,
+        settings: notificationSettings
+      )
+      if hasPushTarget {
+        pushEvents = pushEventTracker.processTorrentSnapshot(
+          torrents,
+          serverID: selectedProfile.id,
+          profileName: selectedProfile.name,
+          hitAndRunPolicy: hitAndRunPolicy,
+          settings: pushNotificationSettings,
+          now: now
+        )
+      }
+    } else {
+      lifecycleNotifications = []
+      if hasPushTarget {
+        if !pushEventTracker.hasBaseline {
+          pushEvents = pushEventTracker.processTorrentSnapshot(
+            torrents,
+            serverID: selectedProfile.id,
+            profileName: selectedProfile.name,
+            hitAndRunPolicy: hitAndRunPolicy,
+            settings: pushNotificationSettings,
+            now: now
+          )
+        } else {
+          pushEvents = pushEventTracker.evaluatePendingPersistentTrackerErrors(
+            serverID: selectedProfile.id,
+            profileName: selectedProfile.name,
+            settings: pushNotificationSettings,
+            now: now
+          )
+        }
+      }
+    }
+    return (lifecycleNotifications, pushEvents)
+  }
+
+  private func recordTransferHistoryAndQuotaAlerts(
+    now: Date,
+    isManual: Bool,
+    effectiveForceFullSync: Bool,
+    torrentsChanged: Bool,
+    statsChanged: Bool
+  ) -> [AppNotificationPayload] {
+    let currentHourStart = Calendar.current.dateInterval(of: .hour, for: now)?.start
+    let currentTotalUploaded = max(0, sessionStats?.cumulativeStats.uploadedBytes ?? 0)
+    let currentTotalDownloaded = max(0, sessionStats?.cumulativeStats.downloadedBytes ?? 0)
+    let byteDeltaThreshold = Self.transferHistoryByteDeltaThreshold
+    let hasSignificantByteDelta: Bool
+    if let prevUp = lastTransferHistoryTotalUploaded,
+      let prevDown = lastTransferHistoryTotalDownloaded
+    {
+      let upDelta =
+        currentTotalUploaded >= prevUp ? (currentTotalUploaded - prevUp) : currentTotalUploaded
+      let downDelta =
+        currentTotalDownloaded >= prevDown
+        ? (currentTotalDownloaded - prevDown)
+        : currentTotalDownloaded
+      hasSignificantByteDelta = upDelta >= byteDeltaThreshold || downDelta >= byteDeltaThreshold
+    } else {
+      hasSignificantByteDelta = false
+    }
+    let shouldRecordHistory: Bool =
+      if let lastRecorded = lastTransferHistoryRecordedAt {
+        isManual
+          || effectiveForceFullSync
+          || abs(now.timeIntervalSince(lastRecorded)) >= Self.transferHistoryRecordInterval
+          || currentHourStart != lastTransferHistoryHourStart
+          || (hasSignificantByteDelta
+            && abs(now.timeIntervalSince(lastRecorded))
+              >= Self.transferHistoryMinByteDeltaInterval)
+      } else {
+        true
+      }
+    let hasQuotaRelevantChange = torrentsChanged || statsChanged
+    let quotaCooldownElapsed =
+      lastQuotaAlertsRecomputedAt.map {
+        abs(now.timeIntervalSince($0)) >= Self.quotaAlertMinRecomputeInterval
+      } ?? true
+    let shouldRecomputeQuota: Bool
+    if trackerQuotaAlertPolicy.isEnabled {
+      if isManual || effectiveForceFullSync || quotaAlertsNeedsRecompute {
+        shouldRecomputeQuota = true
+      } else if hasQuotaRelevantChange || quotaAlertsDeferredByCooldown {
+        if quotaCooldownElapsed {
+          shouldRecomputeQuota = true
+        } else {
+          quotaAlertsDeferredByCooldown = true
+          shouldRecomputeQuota = false
+        }
+      } else {
+        shouldRecomputeQuota = false
+      }
+    } else {
+      clearDisabledQuotaAlertsState()
+      shouldRecomputeQuota = false
+    }
+
+    let analyticsSnapshot: SeedingAnalyticsSnapshot? =
+      (shouldRecordHistory || shouldRecomputeQuota) ? seedingAnalytics : nil
+
+    if shouldRecordHistory, let analyticsSnapshot {
+      let updatedHistory = transferHistoryStore.record(
+        analytics: analyticsSnapshot,
+        for: selectedProfileID,
+        at: now
+      )
+      if updatedHistory != transferHistory {
+        transferHistory = updatedHistory
+      }
+      lastTransferHistoryRecordedAt = now
+      lastTransferHistoryHourStart = currentHourStart
+      lastTransferHistoryTotalUploaded = currentTotalUploaded
+      lastTransferHistoryTotalDownloaded = currentTotalDownloaded
+    }
+
+    if shouldRecomputeQuota, let analyticsSnapshot {
+      quotaAlertsDeferredByCooldown = false
+      lastQuotaAlertsRecomputedAt = now
+      return recomputeQuotaAlerts(
+        snapshot: analyticsSnapshot,
+        deliverNotifications: true
+      )
+    }
+    return []
+  }
+
+  private func scheduleBackgroundRefreshProbes(now: Date, epoch: Int) {
+    if let config = sessionConfig,
+      portReachability == .unknown
+        || lastTestedPeerPort != config.peerPort
+        || (pushNotificationSettings.hasActiveDeliveryTarget
+          && pushNotificationSettings.triggers.notifyOnPortUnreachable
+          && lastPortTestedAt.map { now.timeIntervalSince($0) >= 900 } ?? false),
+      portTestTask == nil
+    {
+      schedulePortReachabilityCheck()
+    }
+
+    if pushNotificationSettings.hasActiveDeliveryTarget,
+      pushNotificationSettings.triggers.notifyOnLowDiskSpace,
+      let dir = sessionConfig?.downloadDir,
+      !dir.isEmpty,
+      diskSpaceCheckTask == nil,
+      lastDiskSpaceAlertCheckAt.map({ now.timeIntervalSince($0) >= 60 }) ?? true
+    {
+      lastDiskSpaceAlertCheckAt = now
+      let serverID = selectedProfile.id
+      let profileName = selectedProfile.name
+      let settingsSnapshot = pushNotificationSettings
+      let checkToken = UUID()
+      diskSpaceCheckToken = checkToken
+      diskSpaceCheckTask = Task { @MainActor [weak self] in
+        guard let self else { return }
+        defer {
+          if self.diskSpaceCheckToken == checkToken {
+            self.diskSpaceCheckTask = nil
+            self.diskSpaceCheckToken = nil
+          }
+        }
+        do {
+          guard !Task.isCancelled, epoch == self.connectionEpoch else { return }
+          guard await self.syncClientProfileIfNeeded(for: epoch) else { return }
+          let freeSpace = try await self.withBoundClient(for: epoch) { rpcClient in
+            try await rpcClient.getFreeSpace(path: dir)
+          }
+          guard !Task.isCancelled, epoch == self.connectionEpoch else { return }
+          if let diskEvent = self.pushEventTracker.recordDiskFreeSpace(
+            freeSpace,
+            serverID: serverID,
+            profileName: profileName,
+            settings: settingsSnapshot,
+            now: now
+          ) {
+            self.enqueuePushEvents([diskEvent])
+          }
+        } catch {
+          guard !Task.isCancelled else { return }
+          let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+          Self.logger.debug("Low disk space check failed: \(redacted, privacy: .public)")
+        }
+      }
+    }
+  }
+
+  func refreshSelectedTorrentInspectorDetails(
+    forcePiecesFetch: Bool = false,
+    forceFileStatsFetch: Bool = false
+  ) async {
+    inspectorDetailsTask?.cancel()
+    inspectorDetailsTask = nil
+    inspectorDetailsGeneration += 1
+    let generation = inspectorDetailsGeneration
+    await performSelectedTorrentInspectorDetailsRefresh(
+      forcePiecesFetch: forcePiecesFetch,
+      forceFileStatsFetch: forceFileStatsFetch,
+      generation: generation
+    )
+  }
+
+  func scheduleSelectedTorrentInspectorDetailsRefresh() {
+    inspectorDetailsTask?.cancel()
+    inspectorDetailsGeneration += 1
+    let generation = inspectorDetailsGeneration
+    guard isInspectorPresented, selectedTorrentID != nil else {
+      inspectorDetailsTask = nil
+      return
+    }
+    inspectorDetailsTask = Task { [weak self] in
+      guard let self, !Task.isCancelled, generation == self.inspectorDetailsGeneration else {
+        return
+      }
+      guard self.isInspectorPresented, self.selectedTorrentID != nil else { return }
+      await self.performSelectedTorrentInspectorDetailsRefresh(
+        forcePiecesFetch: false,
+        forceFileStatsFetch: false,
+        generation: generation
+      )
+    }
+  }
+
+  func cancelInFlightInspectorDetailsRefresh() {
+    inspectorDetailsTask?.cancel()
+    inspectorDetailsTask = nil
+    inspectorDetailsGeneration += 1
+    isLoadingSelectedTorrentFiles = false
+    isLoadingSelectedTorrentPieceMap = false
+  }
+
+  private func canSkipIdleInspectorDetailsRefresh() -> Bool {
+    guard let torrentID = selectedTorrentID,
+      let currentTorrent = torrentsByID[torrentID]
+    else {
+      return false
+    }
+    let identityKey = currentTorrent.stableIdentityKey
+    let hasCachedStaticFiles =
+      selectedTorrentFilesID == torrentID
+      && selectedTorrentFilesIdentityKey == identityKey
+      && !selectedTorrentFiles.isEmpty
+    let hasSyncedFileStats =
+      hasCachedStaticFiles && selectedTorrentFileStats.count == selectedTorrentFiles.count
+    let isPausedWithNoPeers =
+      currentTorrent.status.isPaused
+      && currentTorrent.peersConnected == 0
+      && selectedTorrentPeersIdentityKey == identityKey
+      && selectedTorrentPeers.isEmpty
+    let hasCachedPieceMap =
+      selectedTorrentPieceMap?.torrentID == torrentID
+      && selectedTorrentPieceMapIdentityKey == identityKey
+    return hasCachedStaticFiles && hasSyncedFileStats && isPausedWithNoPeers && hasCachedPieceMap
+  }
+
+  private func performSelectedTorrentInspectorDetailsRefresh(
+    forcePiecesFetch: Bool,
+    forceFileStatsFetch: Bool,
+    generation: Int
+  ) async {
+    guard !Task.isCancelled,
+      generation == inspectorDetailsGeneration,
+      let torrentID = selectedTorrentID,
+      connectionState.isConnected
+    else {
+      return
+    }
+    let epoch = connectionEpoch
+    let currentTorrent = torrentsByID[torrentID]
+    let expectedIdentityKey = currentTorrent?.stableIdentityKey
+    let hasCachedStaticFiles =
+      selectedTorrentFilesID == torrentID
+      && selectedTorrentFilesIdentityKey == expectedIdentityKey
+      && !selectedTorrentFiles.isEmpty
+    let shouldFetchStaticFiles = !hasCachedStaticFiles
+    let hasSyncedFileStats =
+      hasCachedStaticFiles && selectedTorrentFileStats.count == selectedTorrentFiles.count
+    let isTorrentStableForFileStats =
+      currentTorrent?.status.isPaused == true
+      || (currentTorrent?.isCompleted == true && currentTorrent?.status != .check)
+    let shouldFetchFileStats =
+      forceFileStatsFetch || !hasSyncedFileStats || !isTorrentStableForFileStats
+    let shouldFetchPeers =
+      !(currentTorrent?.status.isPaused == true
+      && (currentTorrent?.peersConnected ?? 0) == 0
+      && selectedTorrentPeersIdentityKey == expectedIdentityKey
+      && selectedTorrentPeers.isEmpty)
+    let hasCompleteCachedPieceMap =
+      selectedTorrentPieceMap?.torrentID == torrentID
+      && selectedTorrentPieceMapIdentityKey == expectedIdentityKey
+      && selectedTorrentPieceMap?.isComplete == true
+      && (currentTorrent?.isCompleted == true)
+      && currentTorrent?.status != .check
+    let hasPausedCachedPieceMap =
+      selectedTorrentPieceMap?.torrentID == torrentID
+      && selectedTorrentPieceMapIdentityKey == expectedIdentityKey
+      && currentTorrent?.status.isPaused == true
+    let shouldFetchPieces =
+      forcePiecesFetch || (!hasCompleteCachedPieceMap && !hasPausedCachedPieceMap)
+
+    if selectedTorrentFilesID != torrentID || selectedTorrentFilesIdentityKey != expectedIdentityKey
+    {
+      isLoadingSelectedTorrentFiles = true
+    }
+    if shouldFetchPieces,
+      selectedTorrentPieceMap?.torrentID != torrentID
+        || selectedTorrentPieceMapIdentityKey != expectedIdentityKey
+    {
+      isLoadingSelectedTorrentPieceMap = true
+    }
+
+    defer {
+      if epoch == connectionEpoch,
+        generation == inspectorDetailsGeneration,
+        selectedTorrentID == torrentID
+      {
+        if isLoadingSelectedTorrentFiles {
+          isLoadingSelectedTorrentFiles = false
+        }
+        if isLoadingSelectedTorrentPieceMap {
+          isLoadingSelectedTorrentPieceMap = false
+        }
+        inspectorDetailsTask = nil
+      }
+    }
+
+    do {
+      guard await syncClientProfileIfNeeded(for: epoch),
+        generation == inspectorDetailsGeneration,
+        selectedTorrentID == torrentID
+      else {
+        return
+      }
+      let detailed = try await withBoundClient(for: epoch) { client in
+        try await client.getTorrents(
+          ids: [torrentID],
+          includeFiles: shouldFetchStaticFiles,
+          includeFileStats: shouldFetchFileStats,
+          includePeers: shouldFetchPeers,
+          includePieces: shouldFetchPieces
+        )
+      }
+      guard !Task.isCancelled,
+        epoch == connectionEpoch,
+        generation == inspectorDetailsGeneration,
+        selectedTorrentID == torrentID
+      else {
+        return
+      }
+      guard let fetched = detailed.first else { return }
+      let fetchedIdentityKey = fetched.stableIdentityKey
+      if let expectedIdentityKey, fetchedIdentityKey != expectedIdentityKey {
+        clearInspectorDetailCaches()
+        return
+      }
+      if let liveTorrent = torrentsByID[torrentID],
+        liveTorrent.stableIdentityKey != fetchedIdentityKey
+      {
+        clearInspectorDetailCaches()
+        return
+      }
+      if shouldFetchStaticFiles && selectedTorrentFiles != fetched.files {
+        selectedTorrentFiles = fetched.files
+      }
+      if shouldFetchFileStats {
+        let adjustedFileStats = applyingOptimisticFileOverrides(
+          to: fetched.fileStats,
+          torrentID: torrentID
+        )
+        if selectedTorrentFileStats != adjustedFileStats {
+          selectedTorrentFileStats = adjustedFileStats
+        }
+      }
+      if selectedTorrentFilesID != torrentID {
+        selectedTorrentFilesID = torrentID
+      }
+      if selectedTorrentFilesIdentityKey != fetchedIdentityKey {
+        selectedTorrentFilesIdentityKey = fetchedIdentityKey
+      }
+      if shouldFetchPeers {
+        if selectedTorrentPeers != fetched.peers {
+          selectedTorrentPeers = fetched.peers
+        }
+        if selectedTorrentPeersIdentityKey != fetchedIdentityKey {
+          selectedTorrentPeersIdentityKey = fetchedIdentityKey
+        }
+      }
+      if shouldFetchPieces, let pieceMap = fetched.pieceMap {
+        if selectedTorrentPieceMap != pieceMap {
+          selectedTorrentPieceMap = pieceMap
+        }
+        if selectedTorrentPieceMapIdentityKey != fetchedIdentityKey {
+          selectedTorrentPieceMapIdentityKey = fetchedIdentityKey
+        }
+      }
+    } catch {
+      // Inspector detail refresh is supplementary; keep existing snapshot on transient hiccup.
+    }
+  }
+
+}

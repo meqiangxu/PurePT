@@ -239,19 +239,30 @@ struct Issue140AppPrivacyTests {
     }
   }
 
-  @Test("Source audit: AppState does not log raw error.localizedDescription with privacy: .public")
+  @Test("Source audit: PurePT/App avoids public error.localizedDescription logging")
   func appStateSourceAuditNoRawPublicErrorLogging() throws {
-    let appStateURL = URL(fileURLWithPath: #filePath)
+    let appDirURL = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
-      .appendingPathComponent("Sources/PurePT/App/AppState.swift")
-    let source = try String(contentsOf: appStateURL, encoding: .utf8)
-    let lines = source.components(separatedBy: .newlines)
+      .appendingPathComponent("Sources/PurePT/App", isDirectory: true)
+    let files = try FileManager.default.contentsOfDirectory(
+      at: appDirURL,
+      includingPropertiesForKeys: nil
+    )
+    .filter { $0.pathExtension == "swift" }
+    .sorted { $0.lastPathComponent < $1.lastPathComponent }
 
-    for (index, line) in lines.enumerated() {
-      if line.contains("privacy: .public") && line.contains("error.localizedDescription") {
-        Issue.record("AppState.swift line \(index + 1) logs raw error.localizedDescription")
+    #expect(!files.isEmpty)
+    for fileURL in files {
+      let source = try String(contentsOf: fileURL, encoding: .utf8)
+      let lines = source.components(separatedBy: .newlines)
+      for (index, line) in lines.enumerated() {
+        if line.contains("privacy: .public") && line.contains("error.localizedDescription") {
+          Issue.record(
+            "\(fileURL.lastPathComponent) line \(index + 1) logs raw error.localizedDescription"
+          )
+        }
       }
     }
   }
