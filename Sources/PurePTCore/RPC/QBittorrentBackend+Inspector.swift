@@ -640,13 +640,7 @@ extension QBittorrentBackend {
       guard cache.pendingFileIndexScans[operationID]?.contains(hash) == true,
         let partial = partialResultsByHash[hash]
       else { continue }
-      let latestSnapshot: QBittorrentTorrentSnapshot
-      if cache.hasCompletedFullSync && cache.syncGeneration != expectedSyncGen {
-        guard let syncedSnapshot = cache.torrentsByHash[hash] else { continue }
-        latestSnapshot = syncedSnapshot
-      } else {
-        latestSnapshot = cache.torrentsByHash[hash] ?? partial.snapshot
-      }
+      let latestSnapshot = cache.torrentsByHash[hash] ?? partial.snapshot
       torrents.append(
         latestSnapshot.toTorrent(
           cachedTrackers: partial.trackers,

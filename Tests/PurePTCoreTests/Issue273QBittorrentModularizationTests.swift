@@ -192,6 +192,83 @@ struct Issue273QBittorrentModularizationTests {
     #expect(store.undeliveredRemovals[target] == 7)
   }
 
+  @Test(
+    "MainDataCacheStore pruneAbsentHashes prunes metadata and scans while keeping pending edits"
+  )
+  func testMainDataCacheStorePruneAbsentHashes() throws {
+    var store = QBittorrentBackend.MainDataCacheStore()
+    let present = String(repeating: "1", count: 40)
+    let absent = String(repeating: "2", count: 40)
+    let mixedScanID = UUID()
+    let absentOnlyScanID = UUID()
+    let now = Date()
+    let pendingPresentID = UUID()
+    let pendingAbsentID = UUID()
+
+    store.pendingShareLimits[present] = QBittorrentBackend.PendingShareLimitUpdate(
+      id: pendingPresentID
+    )
+    store.pendingShareLimits[absent] = QBittorrentBackend.PendingShareLimitUpdate(
+      id: pendingAbsentID
+    )
+    store.trackersByHash[present] = QBittorrentBackend.CachedTrackersEntry(
+      trackers: [],
+      fetchedAt: now
+    )
+    store.trackersByHash[absent] = QBittorrentBackend.CachedTrackersEntry(
+      trackers: [],
+      fetchedAt: now
+    )
+    store.inferredPrivateByHash[present] = true
+    store.inferredPrivateByHash[absent] = false
+    store.fileIndicesByHash[present] = [0, 2]
+    store.fileIndicesByHash[absent] = [1, 3]
+    store.pendingFileIndexScans[mixedScanID] = [present, absent]
+    store.pendingFileIndexScans[absentOnlyScanID] = [absent]
+    store.trackerErrorProbeLastAttempt[present] = now
+    store.trackerErrorProbeLastAttempt[absent] = now
+    store.propertiesByHash[present] = try Self.makeProperties(piecesNum: 12)
+    store.propertiesByHash[absent] = try Self.makeProperties(piecesNum: 24)
+    store.undeliveredRemovals[absent] = 9
+
+    store.pruneAbsentHashes(retaining: [present])
+
+    // Absent entries are removed from scan sets and all five metadata caches.
+    #expect(store.pendingFileIndexScans[mixedScanID] == [present])
+    #expect(store.pendingFileIndexScans[absentOnlyScanID] == [])
+    #expect(store.trackersByHash[absent] == nil)
+    #expect(store.inferredPrivateByHash[absent] == nil)
+    #expect(store.fileIndicesByHash[absent] == nil)
+    #expect(store.trackerErrorProbeLastAttempt[absent] == nil)
+    #expect(store.propertiesByHash[absent] == nil)
+
+    // Present entries remain intact.
+    #expect(store.trackersByHash[present] != nil)
+    #expect(store.inferredPrivateByHash[present] == true)
+    #expect(store.fileIndicesByHash[present] == [0, 2])
+    #expect(store.trackerErrorProbeLastAttempt[present] == now)
+    #expect(store.propertiesByHash[present]?.piecesNum == 12)
+
+    // pendingShareLimits and undeliveredRemovals are intentionally preserved.
+    #expect(store.pendingShareLimits[present]?.id == pendingPresentID)
+    #expect(store.pendingShareLimits[absent]?.id == pendingAbsentID)
+    #expect(store.undeliveredRemovals[absent] == 9)
+
+    // Empty full sync clears all scan sets and metadata caches while preserving pending edits.
+    store.pruneAbsentHashes(retaining: [])
+
+    #expect(store.pendingFileIndexScans[mixedScanID] == [])
+    #expect(store.pendingFileIndexScans[absentOnlyScanID] == [])
+    #expect(store.trackersByHash.isEmpty)
+    #expect(store.inferredPrivateByHash.isEmpty)
+    #expect(store.fileIndicesByHash.isEmpty)
+    #expect(store.trackerErrorProbeLastAttempt.isEmpty)
+    #expect(store.propertiesByHash.isEmpty)
+    #expect(store.pendingShareLimits[present]?.id == pendingPresentID)
+    #expect(store.pendingShareLimits[absent]?.id == pendingAbsentID)
+    #expect(store.undeliveredRemovals[absent] == 9)
+  }
+
   @Test("MainDataCacheStore reset() clears all caches and advances generations")
   func testMainDataCacheStoreReset() throws {
     var store = QBittorrentBackend.MainDataCacheStore()
