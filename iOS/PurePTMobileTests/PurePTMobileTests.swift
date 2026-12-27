@@ -75,6 +75,48 @@ struct PurePTMobileTests {
     #expect(message.contains("REDACTED"))
   }
 
+  @Test("The shell probes the injected stub and stays offline in live mode")
+  @MainActor
+  func testShellStubVerification() async {
+    var profile = StubTorrentBackend.defaultProfile
+    profile.name = "Injected fixture"
+    let backend = StubTorrentBackend(profile: profile, forcedError: URLError(.timedOut))
+    let stub = MobileAppEnvironment.stub(backend: backend)
+    let model = MobileShellModel(environment: stub)
+
+    await model.runStubVerificationProbe()
+    guard case .failed = model.probeState else {
+      Issue.record("The shell ignored the injected failure")
+      return
+    }
+
+    await backend.setForcedError(nil)
+    await model.runStubVerificationProbe()
+    guard case .succeeded(let summary) = model.probeState else {
+      Issue.record("Expected the injected backend to recover")
+      return
+    }
+    #expect(summary.serverName == profile.name)
+    #expect(summary.usedStubBackend)
+
+    let live = MobileAppEnvironment(
+      store: stub.store,
+      backendFactory: { _ in
+        Issue.record("Stub verification must never request a live backend")
+        return backend
+      },
+      resourceChecker: stub.resourceChecker,
+      usesStubBackendByDefault: false
+    )
+    let liveModel = MobileShellModel(environment: live)
+    await liveModel.runStubVerificationProbe()
+    guard case .succeeded(let local) = liveModel.probeState else {
+      Issue.record("Expected an offline verification probe")
+      return
+    }
+    #expect(local.usedStubBackend)
+  }
+
   @Test("Launch argument and environment variable activate stub backend mode")
   func testLiveEnvironmentDetectsStubFlags() {
     let argEnv = MobileAppEnvironment.live(

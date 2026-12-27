@@ -83,11 +83,13 @@ final class MobileShellModel {
     )
   }
 
-  /// Runs a credential-free verification probe using a fresh `StubTorrentBackend`.
+  /// Probes the injected stub or uses an offline fixture in live mode.
   func runStubVerificationProbe() async {
-    let profile = StubTorrentBackend.defaultProfile
-    let backend = StubTorrentBackend(profile: profile)
-    await executeProbe(using: backend, profile: profile, usedStubBackend: true)
+    let backend: any TorrentBackend =
+      usesStubBackend
+      ? environment.backendFactory(StubTorrentBackend.defaultProfile)
+      : StubTorrentBackend()
+    await executeProbe(using: backend, profile: backend.currentProfile, usedStubBackend: true)
   }
 
   private func executeProbe(

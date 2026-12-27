@@ -282,7 +282,7 @@ public enum DiagnosticErrorCategory: Equatable, Sendable {
 
 /// Sanitized runtime environment metadata included in diagnostic summaries.
 public struct DiagnosticsEnvironment: Equatable, Sendable {
-  /// Host OS platform display name (for example, `"macOS"` or `"iOS"`).
+  /// Display name of the host operating system.
   public let osName: String
   /// Host OS version string.
   public let macOSVersion: String
