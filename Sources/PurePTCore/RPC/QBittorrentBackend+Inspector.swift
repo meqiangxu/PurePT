@@ -770,4 +770,127 @@ extension QBittorrentBackend {
       pos < cached.count ? cached[pos] : pos
     }
   }
+
+  enum FileMappingError: LocalizedError, Equatable, Sendable {
+    case emptyDaemonFileList
+    case invalidDaemonFileIDs
+    case unknownMetainfoFileIndex(Int)
+    case ambiguousFileMapping(String)
+
+    var errorDescription: String? {
+      switch self {
+      case .emptyDaemonFileList:
+        return L10n.string("The daemon returned an empty file list.")
+      case .invalidDaemonFileIDs:
+        return L10n.string("The daemon returned invalid or duplicate file IDs.")
+      case .unknownMetainfoFileIndex(let index):
+        return L10n.format("File index %lld was not found in the torrent metadata.", index)
+      case .ambiguousFileMapping(let fileName):
+        return L10n.format(
+          "Could not uniquely match \"%@\" to a daemon file.",
+          SensitiveTextRedactor.redactSensitiveText(fileName)
+        )
+      }
+    }
+  }
+
+  static func normalizeTorrentFilePath(_ rawPath: String) -> String {
+    rawPath
+      .replacingOccurrences(of: "\\", with: "/")
+      .split(separator: "/", omittingEmptySubsequences: true)
+      .filter { $0 != "." }
+      .joined(separator: "/")
+  }
+
+  static func mapParsedUnwantedFileIDs(
+    metadata: TorrentFileMetadata,
+    unwantedIndices: [Int],
+    daemonFiles: [QBittorrentFileDTO]
+  ) throws -> [Int] {
+    guard !unwantedIndices.isEmpty else { return [] }
+    guard !daemonFiles.isEmpty else { throw FileMappingError.emptyDaemonFileList }
+
+    let filesByIndex = Dictionary(
+      metadata.files.map { ($0.index, $0) },
+      uniquingKeysWith: { first, _ in first }
+    )
+    var unwantedFiles: [TorrentParsedFile] = []
+    unwantedFiles.reserveCapacity(unwantedIndices.count)
+    for index in unwantedIndices {
+      guard let file = filesByIndex[index] else {
+        throw FileMappingError.unknownMetainfoFileIndex(index)
+      }
+      if !file.isPadding {
+        unwantedFiles.append(file)
+      }
+    }
+    guard !unwantedFiles.isEmpty else { return [] }
+
+    let sortedDTOs = sortFileDTOs(daemonFiles)
+    var wireIDs: [Int] = []
+    wireIDs.reserveCapacity(sortedDTOs.count)
+    var seenWireIDs = Set<Int>()
+    for (offset, dto) in sortedDTOs.enumerated() {
+      let wireID = dto.index ?? offset
+      guard wireID >= 0, seenWireIDs.insert(wireID).inserted else {
+        throw FileMappingError.invalidDaemonFileIDs
+      }
+      wireIDs.append(wireID)
+    }
+
+    let normalizedDaemonPaths = sortedDTOs.map { normalizeTorrentFilePath($0.name) }
+    let rootPrefix = metadata.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalizedRoot = normalizeTorrentFilePath(rootPrefix)
+    let includeRoot =
+      !normalizedRoot.isEmpty
+      && normalizedDaemonPaths.allSatisfy { $0.hasPrefix(normalizedRoot + "/") }
+
+    func expectedPath(for file: TorrentParsedFile) -> String {
+      if includeRoot {
+        return normalizeTorrentFilePath(
+          ([normalizedRoot] + file.pathComponents).joined(separator: "/")
+        )
+      }
+      return normalizeTorrentFilePath(file.pathComponents.joined(separator: "/"))
+    }
+
+    func matches(parsed: TorrentParsedFile, daemonOffset: Int) -> Bool {
+      let dto = sortedDTOs[daemonOffset]
+      guard dto.size >= 0, dto.size == max(0, parsed.length) else { return false }
+      return expectedPath(for: parsed) == normalizedDaemonPaths[daemonOffset]
+    }
+
+    func exactSequenceMapping(for candidates: [TorrentParsedFile]) -> [Int: Int]? {
+      guard candidates.count == sortedDTOs.count else { return nil }
+      var map: [Int: Int] = [:]
+      map.reserveCapacity(candidates.count)
+      for (offset, file) in candidates.enumerated() {
+        guard matches(parsed: file, daemonOffset: offset) else { return nil }
+        map[file.index] = wireIDs[offset]
+      }
+      return map
+    }
+
+    let payloadFiles = metadata.files.filter { !$0.isPadding }
+    if let fullMap = exactSequenceMapping(for: payloadFiles)
+      ?? exactSequenceMapping(for: metadata.files)
+    {
+      return Array(Set(unwantedFiles.compactMap { fullMap[$0.index] })).sorted()
+    }
+
+    var mapped: [Int] = []
+    mapped.reserveCapacity(unwantedFiles.count)
+    for file in unwantedFiles {
+      let matchingOffsets = sortedDTOs.indices.filter { matches(parsed: file, daemonOffset: $0) }
+      guard matchingOffsets.count == 1, let offset = matchingOffsets.first else {
+        throw FileMappingError.ambiguousFileMapping(file.relativePath)
+      }
+      let claimingPayloadFiles = payloadFiles.filter { matches(parsed: $0, daemonOffset: offset) }
+      guard claimingPayloadFiles.count == 1 else {
+        throw FileMappingError.ambiguousFileMapping(file.relativePath)
+      }
+      mapped.append(wireIDs[offset])
+    }
+    return Array(Set(mapped)).sorted()
+  }
 }

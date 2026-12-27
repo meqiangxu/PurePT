@@ -2700,6 +2700,210 @@ struct RSSWatcherTests {
     #expect(corruptState.actionNotice?.style == .warning)
   }
 
+  enum PollAllContextChange: CaseIterable, Sendable {
+    case switchServer
+    case roundTripSwitch
+    case editEndpoint
+  }
+
+  @Test(
+    "Poll All stops before launching remaining feeds when the active server context changes",
+    arguments: PollAllContextChange.allCases)
+  @MainActor
+  func pollAllStopsWhenActiveServerChanges(_ change: PollAllContextChange) async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-poll-all-context")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let a = ServerProfile(name: "A", host: "a.example.org", port: 9091)
+    let b = ServerProfile(name: "B", host: "b.example.org", port: 9091)
+    let feed1URL = "https://example.org/feed-1.xml"
+    let feed2URL = "https://example.org/feed-2.xml"
+    let torrentURL = "https://example.org/linux-iso.torrent"
+    let rule = RSSFilterRule(
+      name: "Linux",
+      includePattern: "Linux",
+      downloadDir: "/A",
+      addPaused: true
+    )
+    let feed1 = RSSFeed(
+      name: "Feed 1",
+      redactedURLPreview: "",
+      isEnabled: true,
+      rules: [],
+      hasCompletedInitialBaseline: true
+    )
+    let feed2 = RSSFeed(
+      name: "Feed 2",
+      redactedURLPreview: "",
+      isEnabled: true,
+      rules: [rule],
+      hasCompletedInitialBaseline: true
+    )
+    let feed1XML = """
+      <rss version="2.0"><channel><title>Feed 1</title></channel></rss>
+      """
+    let feed2XML = """
+      <rss version="2.0"><channel><title>Feed 2</title><item>
+      <title>Linux ISO</title>
+      <enclosure url="\(torrentURL)" type="application/x-bittorrent" />
+      </item></channel></rss>
+      """
+
+    final class GateFlag: @unchecked Sendable {
+      private let lock = NSLock()
+      private var shouldGate = true
+      func consumeGate() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let value = shouldGate
+        shouldGate = false
+        return value
+      }
+    }
+
+    struct TorrentAddRecord: Sendable {
+      let host: String?
+      let port: Int?
+      let downloadDir: String?
+      let paused: Bool?
+    }
+
+    final class RPCLog: @unchecked Sendable {
+      private let lock = NSLock()
+      private var adds: [TorrentAddRecord] = []
+      func recordAdd(_ record: TorrentAddRecord) {
+        lock.lock()
+        adds.append(record)
+        lock.unlock()
+      }
+      func snapshot() -> [TorrentAddRecord] {
+        lock.lock()
+        defer { lock.unlock() }
+        return adds
+      }
+    }
+
+    let gateFlag = GateFlag()
+    let arrival = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    let rpcLog = RPCLog()
+
+    let http = MockRSSHTTPTransport { request in
+      let url = try #require(request.url)
+      switch url.absoluteString {
+      case feed1URL:
+        if gateFlag.consumeGate() {
+          arrival.continuation.finish()
+          for await _ in release.stream {}
+        }
+        return (Data(feed1XML.utf8), Self.makeHTTPResponse(url: url))
+      case feed2URL:
+        return (Data(feed2XML.utf8), Self.makeHTTPResponse(url: url))
+      case torrentURL:
+        return (Self.makeMinimalTorrentData(), Self.makeHTTPResponse(url: url))
+      default:
+        Issue.record("Unexpected RSS HTTP request: \(url.absoluteString)")
+        return (Data(), Self.makeHTTPResponse(url: url, statusCode: 404))
+      }
+    }
+
+    let rpc = MockRSSRPCTransport { request in
+      let url = try #require(request.url)
+      let response = Self.makeHTTPResponse(url: url)
+      let body =
+        try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+      switch body?["method"] as? String {
+      case "session-get":
+        return (Self.makeSessionJSON(ptSafe: true), response)
+      case "torrent-add":
+        let args = body?["arguments"] as? [String: Any]
+        rpcLog.recordAdd(
+          TorrentAddRecord(
+            host: url.host,
+            port: url.port,
+            downloadDir: args?["download-dir"] as? String,
+            paused: args?["paused"] as? Bool
+          )
+        )
+        let json =
+          #"{"result":"success","arguments":{"torrent-added":"#
+          + #"{"id":42,"name":"Linux ISO","hashString":"deadbeef"}}}"#
+        return (Data(json.utf8), response)
+      default:
+        return (Data(#"{"result":"success","arguments":{"torrents":[]}}"#.utf8), response)
+      }
+    }
+
+    let state = AppState(
+      profiles: [a, b],
+      selectedProfileID: a.id,
+      transport: rpc,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      rssCredentialStore: InMemoryCredentialStore(),
+      rssHTTPTransport: http
+    )
+    state.connectionState = .connected
+    state.sessionConfig = SessionConfig()
+    try #require(state.saveRSSFeed(feed1, rawURL: feed1URL))
+    try #require(state.saveRSSFeed(feed2, rawURL: feed2URL))
+
+    let pollTask = Task {
+      await state.pollAllEnabledRSSFeeds(dueOnly: false)
+    }
+    for await _ in arrival.stream {}
+
+    switch change {
+    case .switchServer:
+      state.selectProfile(b.id)
+      state.connectionState = .connected
+    case .roundTripSwitch:
+      state.selectProfile(b.id)
+      state.selectProfile(a.id)
+      state.connectionState = .connected
+    case .editEndpoint:
+      state.profiles[0].port += 1
+    }
+
+    release.continuation.finish()
+    await pollTask.value
+
+    #expect(!state.isPollingAllRSSFeeds)
+    #expect(!http.requestedURLs.map(\.absoluteString).contains(feed2URL))
+    #expect(rpcLog.snapshot().isEmpty)
+    let feed2AfterAbort = try #require(state.rssFeeds.first(where: { $0.id == feed2.id }))
+    #expect(feed2AfterAbort.seenItemKeys.isEmpty)
+    #expect(feed2AfterAbort.lastFetchedAt == nil)
+
+    // Subsequent independent polls must continue working on the currently selected server.
+    await state.pollAllEnabledRSSFeeds(dueOnly: false)
+
+    #expect(!state.isPollingAllRSSFeeds)
+    #expect(http.requestedURLs.map(\.absoluteString).contains(feed2URL))
+    let expectedHost: String
+    let expectedPort: Int
+    switch change {
+    case .switchServer:
+      expectedHost = b.host
+      expectedPort = b.port
+    case .roundTripSwitch:
+      expectedHost = a.host
+      expectedPort = a.port
+    case .editEndpoint:
+      expectedHost = a.host
+      expectedPort = a.port + 1
+    }
+    let adds = rpcLog.snapshot()
+    #expect(adds.count == 1)
+    #expect(adds.first?.host == expectedHost)
+    #expect(adds.first?.port == expectedPort)
+    #expect(adds.first?.downloadDir == "/A")
+    #expect(adds.first?.paused == true)
+    let feed2AfterNextPoll = try #require(state.rssFeeds.first(where: { $0.id == feed2.id }))
+    #expect(!feed2AfterNextPoll.seenItemKeys.isEmpty)
+    #expect(feed2AfterNextPoll.lastFetchedAt != nil)
+  }
+
   @MainActor
   private static func waitUntil(
     timeoutSeconds: TimeInterval = 5,

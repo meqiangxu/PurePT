@@ -34,6 +34,8 @@ extension AppState {
     lastTransferHistoryHourStart = nil
     lastTransferHistoryTotalUploaded = nil
     lastTransferHistoryTotalDownloaded = nil
+    cachedSeedingAggregation = nil
+    cachedSeedingAnalytics = nil
     transferHistoryStore.flushAsync()
     transferHistory = transferHistoryStore.history(for: selectedProfileID)
     resetPortReachability()

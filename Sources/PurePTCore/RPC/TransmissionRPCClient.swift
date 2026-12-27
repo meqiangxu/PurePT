@@ -32,6 +32,8 @@ public enum TransmissionRPCError: LocalizedError, Equatable, Sendable {
   case networkError(String)
   /// Active server profile changed while the RPC request was in flight.
   case profileChanged
+  /// Torrent was added in a stopped state, but requested file selection could not be applied.
+  case addedTorrentFileSelectionFailed(name: String, detail: String)
 
   /// Localized, passkey-redacted description of the RPC error.
   public var errorDescription: String? {
@@ -83,6 +85,13 @@ public enum TransmissionRPCError: LocalizedError, Equatable, Sendable {
       return SensitiveTextRedactor.redactSensitiveText(detail)
     case .profileChanged:
       return L10n.string("Server profile changed while the RPC request was in flight.")
+    case .addedTorrentFileSelectionFailed(let name, let detail):
+      return L10n.format(
+        "Added \"%@\" stopped, but could not apply file selection: %@. "
+          + "Review the torrent's files before starting it.",
+        SensitiveTextRedactor.redactSensitiveText(name),
+        SensitiveTextRedactor.redactSensitiveText(detail)
+      )
     }
   }
 }
@@ -503,6 +512,18 @@ public actor TransmissionRPCClient: TorrentBackend {
       throw TransmissionRPCError.invalidArgument(
         L10n.string("Disk cache size must be between 0 and 4096 MB.")
       )
+    }
+    if let diskCacheAutomatic = updates.diskCacheAutomatic {
+      if diskCacheAutomatic, updates.cacheSizeMB != nil {
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Cannot specify a disk cache size when automatic disk cache is enabled.")
+        )
+      }
+      if !diskCacheAutomatic, updates.cacheSizeMB == nil {
+        throw TransmissionRPCError.invalidArgument(
+          L10n.string("Disk cache size is required when disabling automatic disk cache.")
+        )
+      }
     }
   }
 

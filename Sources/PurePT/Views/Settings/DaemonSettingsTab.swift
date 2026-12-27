@@ -48,12 +48,13 @@ enum DaemonSettingsValidationPolicy: Sendable {
     downloadQueueSizeText: String,
     seedQueueEnabled: Bool,
     seedQueueSizeText: String,
-    cacheSizeMBText: String
+    cacheSizeMBText: String,
+    diskCacheAutomatic: Bool = false
   ) -> Bool {
     guard normalizePath(downloadDir) != nil,
       parsePeerLimit(peerLimitGlobalText) != nil,
       parsePeerLimit(peerLimitPerTorrentText) != nil,
-      parseCacheSizeMB(cacheSizeMBText) != nil
+      diskCacheAutomatic || parseCacheSizeMB(cacheSizeMBText) != nil
     else {
       return false
     }
@@ -88,8 +89,12 @@ enum DaemonSettingsValidationPolicy: Sendable {
     downloadQueueSizeText: String,
     seedQueueEnabled: Bool,
     seedQueueSizeText: String,
-    cacheSizeMBText: String
+    cacheSizeMBText: String,
+    bittorrentProtocol: BittorrentTransportProtocol? = nil,
+    diskCacheAutomatic: Bool? = nil,
+    baseline: SessionConfig? = nil
   ) -> SessionUpdate? {
+    let isAutomaticCache = diskCacheAutomatic == true
     guard
       isValid(
         downloadDir: downloadDir,
@@ -103,13 +108,18 @@ enum DaemonSettingsValidationPolicy: Sendable {
         downloadQueueSizeText: downloadQueueSizeText,
         seedQueueEnabled: seedQueueEnabled,
         seedQueueSizeText: seedQueueSizeText,
-        cacheSizeMBText: cacheSizeMBText
+        cacheSizeMBText: cacheSizeMBText,
+        diskCacheAutomatic: isAutomaticCache
       ),
       let normalizedDownloadDir = normalizePath(downloadDir),
       let globalLimit = parsePeerLimit(peerLimitGlobalText),
-      let perTorrentLimit = parsePeerLimit(peerLimitPerTorrentText),
-      let cacheSizeMB = parseCacheSizeMB(cacheSizeMBText)
+      let perTorrentLimit = parsePeerLimit(peerLimitPerTorrentText)
     else {
+      return nil
+    }
+
+    let resolvedCacheSizeMB = isAutomaticCache ? nil : parseCacheSizeMB(cacheSizeMBText)
+    if !isAutomaticCache && resolvedCacheSizeMB == nil {
       return nil
     }
 
@@ -118,24 +128,94 @@ enum DaemonSettingsValidationPolicy: Sendable {
     let resolvedDownloadQueueSize = parseQueueSize(downloadQueueSizeText)
     let resolvedSeedQueueSize = parseQueueSize(seedQueueSizeText)
 
-    return SessionUpdate(
-      downloadDir: normalizedDownloadDir,
-      peerPort: resolvedPeerPort,
-      peerPortRandomOnStart: peerPortRandomOnStart,
-      portForwardingEnabled: portForwardingEnabled,
-      utpEnabled: utpEnabled,
-      encryption: encryption,
-      peerLimitGlobal: globalLimit,
-      peerLimitPerTorrent: perTorrentLimit,
-      downloadQueueEnabled: downloadQueueEnabled,
-      downloadQueueSize: resolvedDownloadQueueSize,
-      seedQueueEnabled: seedQueueEnabled,
-      seedQueueSize: resolvedSeedQueueSize,
-      incompleteDirEnabled: incompleteDirEnabled,
-      incompleteDir: resolvedIncompleteDir,
-      renamePartialFiles: renamePartialFiles,
-      cacheSizeMB: cacheSizeMB
-    )
+    guard let baseline else {
+      return SessionUpdate(
+        downloadDir: normalizedDownloadDir,
+        peerPort: resolvedPeerPort,
+        peerPortRandomOnStart: peerPortRandomOnStart,
+        portForwardingEnabled: portForwardingEnabled,
+        utpEnabled: bittorrentProtocol == nil ? utpEnabled : nil,
+        bittorrentProtocol: bittorrentProtocol,
+        encryption: encryption,
+        peerLimitGlobal: globalLimit,
+        peerLimitPerTorrent: perTorrentLimit,
+        downloadQueueEnabled: downloadQueueEnabled,
+        downloadQueueSize: resolvedDownloadQueueSize,
+        seedQueueEnabled: seedQueueEnabled,
+        seedQueueSize: resolvedSeedQueueSize,
+        incompleteDirEnabled: incompleteDirEnabled,
+        incompleteDir: resolvedIncompleteDir,
+        renamePartialFiles: renamePartialFiles,
+        cacheSizeMB: resolvedCacheSizeMB,
+        diskCacheAutomatic: diskCacheAutomatic
+      )
+    }
+
+    var update = SessionUpdate()
+    if normalizedDownloadDir != baseline.downloadDir {
+      update.downloadDir = normalizedDownloadDir
+    }
+    if let resolvedPeerPort, resolvedPeerPort != baseline.peerPort {
+      update.peerPort = resolvedPeerPort
+    }
+    if peerPortRandomOnStart != baseline.peerPortRandomOnStart {
+      update.peerPortRandomOnStart = peerPortRandomOnStart
+    }
+    if portForwardingEnabled != baseline.portForwardingEnabled {
+      update.portForwardingEnabled = portForwardingEnabled
+    }
+    if let bittorrentProtocol {
+      if bittorrentProtocol != baseline.bittorrentProtocol {
+        update.bittorrentProtocol = bittorrentProtocol
+      }
+    } else if utpEnabled != baseline.utpEnabled {
+      update.utpEnabled = utpEnabled
+    }
+    if encryption != baseline.encryption {
+      update.encryption = encryption
+    }
+    if globalLimit != baseline.peerLimitGlobal {
+      update.peerLimitGlobal = globalLimit
+    }
+    if perTorrentLimit != baseline.peerLimitPerTorrent {
+      update.peerLimitPerTorrent = perTorrentLimit
+    }
+    if downloadQueueEnabled != baseline.downloadQueueEnabled {
+      update.downloadQueueEnabled = downloadQueueEnabled
+    }
+    if let resolvedDownloadQueueSize, resolvedDownloadQueueSize != baseline.downloadQueueSize {
+      update.downloadQueueSize = resolvedDownloadQueueSize
+    }
+    if seedQueueEnabled != baseline.seedQueueEnabled {
+      update.seedQueueEnabled = seedQueueEnabled
+    }
+    if let resolvedSeedQueueSize, resolvedSeedQueueSize != baseline.seedQueueSize {
+      update.seedQueueSize = resolvedSeedQueueSize
+    }
+    if incompleteDirEnabled != baseline.incompleteDirEnabled {
+      update.incompleteDirEnabled = incompleteDirEnabled
+    }
+    if let resolvedIncompleteDir, resolvedIncompleteDir != baseline.incompleteDir {
+      update.incompleteDir = resolvedIncompleteDir
+    }
+    if renamePartialFiles != baseline.renamePartialFiles {
+      update.renamePartialFiles = renamePartialFiles
+    }
+    if let diskCacheAutomatic {
+      if diskCacheAutomatic {
+        if !baseline.diskCacheAutomatic {
+          update.diskCacheAutomatic = true
+        }
+      } else if let resolvedCacheSizeMB,
+        baseline.diskCacheAutomatic || resolvedCacheSizeMB != baseline.cacheSizeMB
+      {
+        update.diskCacheAutomatic = false
+        update.cacheSizeMB = resolvedCacheSizeMB
+      }
+    } else if let resolvedCacheSizeMB, resolvedCacheSizeMB != baseline.cacheSizeMB {
+      update.cacheSizeMB = resolvedCacheSizeMB
+    }
+    return update
   }
 
   private static func parseInt(_ text: String, in range: ClosedRange<Int>) -> Int? {
@@ -154,6 +234,7 @@ struct DaemonSettingsDraft: Equatable, Sendable {
   var peerPortRandomOnStart: Bool
   var portForwardingEnabled: Bool
   var utpEnabled: Bool
+  var bittorrentProtocol: BittorrentTransportProtocol?
   var encryption: PeerEncryptionMode
   var peerLimitGlobalText: String
   var peerLimitPerTorrentText: String
@@ -162,6 +243,7 @@ struct DaemonSettingsDraft: Equatable, Sendable {
   var seedQueueEnabled: Bool
   var seedQueueSizeText: String
   var cacheSizeMBText: String
+  var diskCacheAutomatic: Bool
 
   init(
     downloadDir: String,
@@ -179,7 +261,9 @@ struct DaemonSettingsDraft: Equatable, Sendable {
     downloadQueueSizeText: String,
     seedQueueEnabled: Bool,
     seedQueueSizeText: String,
-    cacheSizeMBText: String
+    cacheSizeMBText: String,
+    bittorrentProtocol: BittorrentTransportProtocol? = nil,
+    diskCacheAutomatic: Bool = false
   ) {
     self.downloadDir = downloadDir
     self.incompleteDirEnabled = incompleteDirEnabled
@@ -189,6 +273,7 @@ struct DaemonSettingsDraft: Equatable, Sendable {
     self.peerPortRandomOnStart = peerPortRandomOnStart
     self.portForwardingEnabled = portForwardingEnabled
     self.utpEnabled = utpEnabled
+    self.bittorrentProtocol = bittorrentProtocol
     self.encryption = encryption
     self.peerLimitGlobalText = peerLimitGlobalText
     self.peerLimitPerTorrentText = peerLimitPerTorrentText
@@ -197,6 +282,7 @@ struct DaemonSettingsDraft: Equatable, Sendable {
     self.seedQueueEnabled = seedQueueEnabled
     self.seedQueueSizeText = seedQueueSizeText
     self.cacheSizeMBText = cacheSizeMBText
+    self.diskCacheAutomatic = diskCacheAutomatic
   }
 
   init(from config: SessionConfig) {
@@ -208,6 +294,7 @@ struct DaemonSettingsDraft: Equatable, Sendable {
     self.peerPortRandomOnStart = config.peerPortRandomOnStart
     self.portForwardingEnabled = config.portForwardingEnabled
     self.utpEnabled = config.utpEnabled
+    self.bittorrentProtocol = config.bittorrentProtocol
     self.encryption = config.encryption
     self.peerLimitGlobalText = "\(config.peerLimitGlobal)"
     self.peerLimitPerTorrentText = "\(config.peerLimitPerTorrent)"
@@ -220,6 +307,7 @@ struct DaemonSettingsDraft: Equatable, Sendable {
       for: config.seedQueueSize
     )
     self.cacheSizeMBText = "\(config.cacheSizeMB)"
+    self.diskCacheAutomatic = config.diskCacheAutomatic
   }
 }
 
@@ -252,6 +340,7 @@ struct DaemonSettingsTab: View {
     let peerPortRandomOnStart: Bool
     let portForwardingEnabled: Bool
     let utpEnabled: Bool
+    let bittorrentProtocol: BittorrentTransportProtocol?
     let encryption: PeerEncryptionMode
     let peerLimitGlobal: Int
     let peerLimitPerTorrent: Int
@@ -260,6 +349,7 @@ struct DaemonSettingsTab: View {
     let seedQueueEnabled: Bool
     let seedQueueSize: Int
     let cacheSizeMB: Int
+    let diskCacheAutomatic: Bool
   }
 
   @Environment(AppState.self) private var appState
@@ -276,6 +366,7 @@ struct DaemonSettingsTab: View {
   @State private var peerPortRandomOnStart: Bool = false
   @State private var portForwardingEnabled: Bool = false
   @State private var utpEnabled: Bool = true
+  @State private var bittorrentProtocol: BittorrentTransportProtocol?
   @State private var encryption: PeerEncryptionMode = .preferred
   @State private var peerLimitGlobalText: String = "200"
   @State private var peerLimitPerTorrentText: String = "50"
@@ -284,6 +375,7 @@ struct DaemonSettingsTab: View {
   @State private var seedQueueEnabled: Bool = false
   @State private var seedQueueSizeText: String = "10"
   @State private var cacheSizeMBText: String = "4"
+  @State private var diskCacheAutomatic: Bool = false
 
   var body: some View {
     Form {
@@ -456,7 +548,24 @@ struct DaemonSettingsTab: View {
       }
 
       Toggle("Enable UPnP / NAT-PMP port forwarding", isOn: $portForwardingEnabled)
-      Toggle("Enable uTP (µTP) peer transport", isOn: $utpEnabled)
+      if bittorrentProtocol != nil {
+        Picker(
+          "Peer Transport Protocol",
+          selection: Binding(
+            get: { bittorrentProtocol ?? .tcpAndUTP },
+            set: { selected in
+              bittorrentProtocol = selected
+              utpEnabled = selected != .tcpOnly
+            }
+          )
+        ) {
+          ForEach(BittorrentTransportProtocol.allCases) { mode in
+            Text(mode.label).tag(mode)
+          }
+        }
+      } else {
+        Toggle("Enable uTP (µTP) peer transport", isOn: $utpEnabled)
+      }
     }
   }
 
@@ -575,13 +684,20 @@ struct DaemonSettingsTab: View {
         }
       }
 
+      if appState.selectedProfile.engine == .qbittorrent {
+        Toggle("Automatic disk cache size", isOn: $diskCacheAutomatic)
+      }
+
       numericSettingRow(
         titleKey: "Disk cache size",
         text: $cacheSizeMBText,
         prompt: "0–4096",
-        unit: "MB"
+        unit: "MB",
+        disabled: appState.selectedProfile.engine == .qbittorrent && diskCacheAutomatic
       )
-      if DaemonSettingsValidationPolicy.parseCacheSizeMB(cacheSizeMBText) == nil {
+      if !(appState.selectedProfile.engine == .qbittorrent && diskCacheAutomatic)
+        && DaemonSettingsValidationPolicy.parseCacheSizeMB(cacheSizeMBText) == nil
+      {
         Text("Enter a disk cache size between 0 and 4096 MB.")
           .font(.caption2)
           .foregroundStyle(.orange)
@@ -720,6 +836,7 @@ struct DaemonSettingsTab: View {
       peerPortRandomOnStart: config.peerPortRandomOnStart,
       portForwardingEnabled: config.portForwardingEnabled,
       utpEnabled: config.utpEnabled,
+      bittorrentProtocol: config.bittorrentProtocol,
       encryption: config.encryption,
       peerLimitGlobal: config.peerLimitGlobal,
       peerLimitPerTorrent: config.peerLimitPerTorrent,
@@ -727,7 +844,8 @@ struct DaemonSettingsTab: View {
       downloadQueueSize: config.downloadQueueSize,
       seedQueueEnabled: config.seedQueueEnabled,
       seedQueueSize: config.seedQueueSize,
-      cacheSizeMB: config.cacheSizeMB
+      cacheSizeMB: config.cacheSizeMB,
+      diskCacheAutomatic: config.diskCacheAutomatic
     )
   }
 
@@ -744,7 +862,8 @@ struct DaemonSettingsTab: View {
       downloadQueueSizeText: downloadQueueSizeText,
       seedQueueEnabled: seedQueueEnabled,
       seedQueueSizeText: seedQueueSizeText,
-      cacheSizeMBText: cacheSizeMBText
+      cacheSizeMBText: cacheSizeMBText,
+      diskCacheAutomatic: appState.selectedProfile.engine == .qbittorrent && diskCacheAutomatic
     )
   }
 
@@ -765,7 +884,9 @@ struct DaemonSettingsTab: View {
       downloadQueueSizeText: downloadQueueSizeText,
       seedQueueEnabled: seedQueueEnabled,
       seedQueueSizeText: seedQueueSizeText,
-      cacheSizeMBText: cacheSizeMBText
+      cacheSizeMBText: cacheSizeMBText,
+      bittorrentProtocol: bittorrentProtocol,
+      diskCacheAutomatic: diskCacheAutomatic
     )
   }
 
@@ -808,6 +929,7 @@ struct DaemonSettingsTab: View {
     peerPortRandomOnStart = config.peerPortRandomOnStart
     portForwardingEnabled = config.portForwardingEnabled
     utpEnabled = config.utpEnabled
+    bittorrentProtocol = config.bittorrentProtocol
     encryption = config.encryption
     peerLimitGlobalText = "\(config.peerLimitGlobal)"
     peerLimitPerTorrentText = "\(config.peerLimitPerTorrent)"
@@ -820,6 +942,7 @@ struct DaemonSettingsTab: View {
       for: config.seedQueueSize
     )
     cacheSizeMBText = "\(config.cacheSizeMB)"
+    diskCacheAutomatic = config.diskCacheAutomatic
     lastSyncedDraft = DaemonSettingsDraft(from: config)
   }
 
@@ -841,10 +964,20 @@ struct DaemonSettingsTab: View {
         downloadQueueSizeText: downloadQueueSizeText,
         seedQueueEnabled: seedQueueEnabled,
         seedQueueSizeText: seedQueueSizeText,
-        cacheSizeMBText: cacheSizeMBText
+        cacheSizeMBText: cacheSizeMBText,
+        bittorrentProtocol: bittorrentProtocol,
+        diskCacheAutomatic: appState.selectedProfile.engine == .qbittorrent
+          ? diskCacheAutomatic : nil,
+        baseline: appState.sessionConfig
       )
     else {
       return false
+    }
+    if update == SessionUpdate(), let config = appState.sessionConfig {
+      syncDrafts(from: config)
+      lastSyncedProfileID = appState.selectedProfileID
+      notifyDirtyState()
+      return true
     }
     let succeeded = await appState.updateDaemonSettings(update)
     if succeeded, let config = appState.sessionConfig {

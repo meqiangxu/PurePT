@@ -1454,6 +1454,11 @@ extension AppState {
         return TransmissionRPCError.decodingError(
           SensitiveTextRedactor.redactSensitiveText(detail)
         )
+      case .addedTorrentFileSelectionFailed(let name, let detail):
+        return TransmissionRPCError.addedTorrentFileSelectionFailed(
+          name: SensitiveTextRedactor.redactSensitiveText(name),
+          detail: SensitiveTextRedactor.redactSensitiveText(detail)
+        )
       case .invalidURL, .unauthorized, .forbidden, .missingSessionID, .profileChanged:
         return rpcError
       }
