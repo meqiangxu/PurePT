@@ -26,6 +26,15 @@ final class PurePTAppDelegate: NSObject, NSApplicationDelegate {
     boundLaunchConfig = launchConfig
   }
 
+  static func snapshotBoundStateForTesting() -> (AppState?, AppLaunchConfiguration?) {
+    (boundAppState, boundLaunchConfig)
+  }
+
+  static func restoreBoundStateForTesting(_ snapshot: (AppState?, AppLaunchConfiguration?)) {
+    boundAppState = snapshot.0
+    boundLaunchConfig = snapshot.1
+  }
+
   func applicationDidFinishLaunching(_ notification: Notification) {
     let launchConfig = Self.boundLaunchConfig ?? AppLaunchConfiguration.from()
     if launchConfig.isSmokeTest {
