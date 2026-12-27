@@ -329,6 +329,12 @@ extension AppState {
       config: SessionConfig?,
       finalSessionState: BackendSessionSyncState
     )
+    case sparseDelta(
+      plan: SparseTorrentDeltaPlan,
+      stats: SessionStats,
+      config: SessionConfig?,
+      finalSessionState: BackendSessionSyncState
+    )
   }
 
   /// Synchronously commits an accepted full refresh after final staleness checks.
@@ -510,45 +516,70 @@ extension AppState {
         }
 
         let adjustedDeltaTorrents = applyingOptimisticOverlays(to: delta.torrents)
-        let mergeResult = TorrentDeltaMerger.mergeWithDiff(
-          current: torrents,
-          updated: adjustedDeltaTorrents,
-          removedIDs: delta.removedIDs,
-          identityIndex: torrentDeltaIdentityIndex
-        )
         let sessionRotatedDuringFetch = sessionStateAfter != sessionStateBefore
-        let countMismatch = mergeResult.torrents.count != stats.torrentCount
-        let needsFullResync =
-          sessionRotatedDuringFetch
-          || delta.hasUnresolvedIdentityChanges
-          || mergeResult.hasIdentityMismatch
-          || countMismatch
-
-        if needsFullResync {
-          let (fullTorrents, latestStats, latestConfig) = try await withBoundClient(
-            for: epoch
-          ) { boundClient in
-            try await Self.fetchFullResyncBundle(from: boundClient)
-          }
-          guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
-            return false
-          }
-          let postResyncSessionState = await client.sessionSyncState
-          acceptedRefresh = .full(
-            AcceptedFullRefresh(
-              torrents: fullTorrents,
-              stats: latestStats,
-              config: latestConfig,
-              finalSessionState: postResyncSessionState
-            )
+        let canAttemptInPlaceMerge =
+          !sessionRotatedDuringFetch
+          && !delta.hasUnresolvedIdentityChanges
+          && delta.removedIDs.isEmpty
+          && torrents.count == stats.torrentCount
+          && torrentDeltaIdentityIndex?.matches(torrents) == true
+        let sparsePlan: SparseTorrentDeltaPlan? =
+          canAttemptInPlaceMerge
+          ? TorrentDeltaMerger.planSparseInPlaceUpdate(
+            current: torrents,
+            updated: adjustedDeltaTorrents,
+            removedIDs: delta.removedIDs,
+            identityIndex: torrentDeltaIdentityIndex
           )
-        } else {
-          acceptedRefresh = .delta(
-            mergeResult: mergeResult,
+          : nil
+        if let sparsePlan {
+          acceptedRefresh = .sparseDelta(
+            plan: sparsePlan,
             stats: stats,
             config: initialConfig,
             finalSessionState: sessionStateAfter
           )
+        } else {
+          let mergeResult = TorrentDeltaMerger.mergeWithDiff(
+            current: torrents,
+            updated: adjustedDeltaTorrents,
+            removedIDs: delta.removedIDs,
+            identityIndex: torrentDeltaIdentityIndex
+          )
+          let countMismatch = mergeResult.torrents.count != stats.torrentCount
+          let needsFullResync =
+            sessionRotatedDuringFetch
+            || delta.hasUnresolvedIdentityChanges
+            || mergeResult.hasIdentityMismatch
+            || countMismatch
+
+          if needsFullResync {
+            let (fullTorrents, latestStats, latestConfig) = try await withBoundClient(
+              for: epoch
+            ) { boundClient in
+              try await Self.fetchFullResyncBundle(from: boundClient)
+            }
+            guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration
+            else {
+              return false
+            }
+            let postResyncSessionState = await client.sessionSyncState
+            acceptedRefresh = .full(
+              AcceptedFullRefresh(
+                torrents: fullTorrents,
+                stats: latestStats,
+                config: latestConfig,
+                finalSessionState: postResyncSessionState
+              )
+            )
+          } else {
+            acceptedRefresh = .delta(
+              mergeResult: mergeResult,
+              stats: stats,
+              config: initialConfig,
+              finalSessionState: sessionStateAfter
+            )
+          }
         }
       } else {
         let initialBundle = try await withBoundClient(for: epoch) { boundClient in
@@ -636,6 +667,30 @@ extension AppState {
             removedIDs: deltaRemovedIDs,
             reboundIdentityIndex: mergeResult.reboundIdentityIndex
           )
+        }
+      case .sparseDelta(let plan, let stats, let initialConfig, let sessionStateAfter):
+        usedDelta = true
+        newStats = stats
+        fetchedConfig = initialConfig
+        finalSessionState = sessionStateAfter
+        deltaTicksSinceFullSync += 1
+        if let mergeResult = applySparseInPlaceTorrentUpdate(plan: plan) {
+          torrentsChanged = mergeResult.didChange
+          deltaChangedTorrents = mergeResult.changedTorrents
+          deltaRemovedIDs = mergeResult.actuallyRemovedIDs
+          if torrentsChanged {
+            applyDeltaTorrents(
+              mergeResult.torrents,
+              changedTorrents: deltaChangedTorrents,
+              removedIDs: deltaRemovedIDs,
+              reboundIdentityIndex: mergeResult.reboundIdentityIndex
+            )
+          }
+        } else {
+          torrentsChanged = false
+          deltaChangedTorrents = []
+          deltaRemovedIDs = []
+          pendingForceFullSync = true
         }
       }
 

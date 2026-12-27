@@ -100,12 +100,27 @@ public struct TorrentDeltaMergeResult: Equatable, Sendable {
   }
 }
 
+/// Read-only, pre-validated sparse update plan produced without mutating or copying the snapshot.
+///
+/// Apply synchronously at commit time via `TorrentDeltaMerger.applySparseInPlaceUpdate` so
+/// cancellation or resync checks never observe partially mutated state.
+public struct SparseTorrentDeltaPlan: Sendable {
+  /// True when at least one row value differs from the validated snapshot.
+  public let didChange: Bool
+  /// Rows that differ from the validated snapshot (empty for no-op deltas).
+  public let changedTorrents: [Torrent]
+  fileprivate let pendingUpdates: [(rowIndex: Int, torrent: Torrent)]
+  fileprivate let expectedRowCount: Int
+  fileprivate let expectedBufferID: UInt
+}
+
 /// Deterministic work counters captured when merging a delta with instrumentation.
 struct TorrentDeltaMergeMetrics: Equatable, Sendable {
   var usedNoOpFastPath: Bool = false
   var usedSparseUpdateFastPath: Bool = false
   var allocatedLibraryBuffers: Bool = false
   var allocatedTransmissionIDMap: Bool = false
+  var copiedLibraryBuffer: Bool = false
   var libraryRowsVisited: Int = 0
   var updatedRowsChecked: Int = 0
   var removedIDsChecked: Int = 0
@@ -127,7 +142,7 @@ public struct TorrentDeltaIdentityIndex: Sendable {
   /// True when every row has a distinct `TorrentID` and no two rows share a `transmissionID`.
   public let isUnambiguous: Bool
   fileprivate let indexByID: [TorrentID: Int]
-  fileprivate let validatedSnapshot: [Torrent]
+  fileprivate var validatedSnapshot: [Torrent]
 
   /// Validates identity uniqueness across `torrents` and builds a reusable lookup index.
   public init(torrents: [Torrent]) {
@@ -307,6 +322,239 @@ public enum TorrentDeltaMerger {
     return (result, metrics ?? TorrentDeltaMergeMetrics())
   }
 
+  /// Validates an unambiguous sparse delta without mutating or copying `current`.
+  ///
+  /// Returns `nil` whenever a general merge or full resync may be required (ambiguous index, stale
+  /// snapshot, removals, additions, or transmission ID changes).
+  public static func planSparseInPlaceUpdate(
+    current: [Torrent],
+    updated: [Torrent],
+    removedIDs: [TorrentID],
+    identityIndex: TorrentDeltaIdentityIndex?
+  ) -> SparseTorrentDeltaPlan? {
+    guard !updated.isEmpty || !removedIDs.isEmpty else {
+      guard let matchingIndex = identityIndex, matchingIndex.matches(current) else {
+        return nil
+      }
+      return SparseTorrentDeltaPlan(
+        didChange: false,
+        changedTorrents: [],
+        pendingUpdates: [],
+        expectedRowCount: current.count,
+        expectedBufferID: UInt(bitPattern: arrayBufferBaseAddress(current))
+      )
+    }
+
+    guard let existingIndex = identityIndex, existingIndex.matches(current) else {
+      return nil
+    }
+    var unusedMetrics: TorrentDeltaMergeMetrics?
+    guard
+      let pendingUpdates = collectSparsePendingUpdates(
+        current: current,
+        updated: updated,
+        removedIDs: removedIDs,
+        identityIndex: existingIndex,
+        metrics: &unusedMetrics
+      )
+    else {
+      return nil
+    }
+    var changedTorrents: [Torrent] = []
+    if !pendingUpdates.isEmpty {
+      changedTorrents.reserveCapacity(pendingUpdates.count)
+      for update in pendingUpdates {
+        changedTorrents.append(update.torrent)
+      }
+    }
+    return SparseTorrentDeltaPlan(
+      didChange: !pendingUpdates.isEmpty,
+      changedTorrents: changedTorrents,
+      pendingUpdates: pendingUpdates,
+      expectedRowCount: current.count,
+      expectedBufferID: UInt(bitPattern: arrayBufferBaseAddress(current))
+    )
+  }
+
+  /// Applies a previously validated `SparseTorrentDeltaPlan` in place when `current` and
+  /// `identityIndex` hold unique ownership of the backing array buffer.
+  ///
+  /// Returns `nil` without mutating `current` or `identityIndex` if the snapshot no longer matches
+  /// the index or expected row count.
+  public static func applySparseInPlaceUpdate(
+    current: inout [Torrent],
+    plan: SparseTorrentDeltaPlan,
+    identityIndex: inout TorrentDeltaIdentityIndex?
+  ) -> TorrentDeltaMergeResult? {
+    guard var existingIndex = identityIndex,
+      existingIndex.matches(current),
+      current.count == plan.expectedRowCount,
+      UInt(bitPattern: arrayBufferBaseAddress(current)) == plan.expectedBufferID
+    else {
+      return nil
+    }
+    guard plan.didChange else {
+      return TorrentDeltaMergeResult(
+        torrents: current,
+        didChange: false,
+        changedTorrents: [],
+        actuallyRemovedIDs: [],
+        hasIdentityMismatch: false,
+        reboundIdentityIndex: existingIndex
+      )
+    }
+
+    identityIndex = nil
+    // Temporarily release the index's strong ref to `current` so CoW mutates in place when the
+    // caller holds the only other reference to the array buffer.
+    existingIndex.validatedSnapshot = []
+    for update in plan.pendingUpdates {
+      current[update.rowIndex] = update.torrent
+    }
+    existingIndex.validatedSnapshot = current
+    identityIndex = existingIndex
+    return TorrentDeltaMergeResult(
+      torrents: current,
+      didChange: true,
+      changedTorrents: plan.changedTorrents,
+      actuallyRemovedIDs: [],
+      hasIdentityMismatch: false,
+      reboundIdentityIndex: existingIndex
+    )
+  }
+
+  /// Attempts an unambiguous sparse in-place update without allocating a new library buffer when
+  /// `current` and `identityIndex` hold unique ownership of the backing array.
+  ///
+  /// Returns `nil` without mutating `current` or `identityIndex` whenever a general merge or
+  /// full resync may be required (ambiguous index, stale snapshot, removals, additions, or
+  /// transmission ID changes).
+  public static func trySparseInPlaceUpdate(
+    current: inout [Torrent],
+    updated: [Torrent],
+    removedIDs: [TorrentID],
+    identityIndex: inout TorrentDeltaIdentityIndex?
+  ) -> TorrentDeltaMergeResult? {
+    guard
+      let plan = planSparseInPlaceUpdate(
+        current: current,
+        updated: updated,
+        removedIDs: removedIDs,
+        identityIndex: identityIndex
+      )
+    else {
+      return nil
+    }
+    return applySparseInPlaceUpdate(
+      current: &current,
+      plan: plan,
+      identityIndex: &identityIndex
+    )
+  }
+
+  /// Merges incremental updates and removals in place when `current` and `identityIndex` hold
+  /// unique ownership of the backing array buffer, avoiding copy-on-write library copies on
+  /// unambiguous sparse updates.
+  ///
+  /// Falls back safely to copy-on-write or the general merge path if another reference retains
+  /// `current`, if `identityIndex` is `nil`/ambiguous/stale, or if rows are added or removed.
+  public static func mergeWithDiffInPlace(
+    current: inout [Torrent],
+    updated: [Torrent],
+    removedIDs: [TorrentID],
+    identityIndex: inout TorrentDeltaIdentityIndex?
+  ) -> TorrentDeltaMergeResult {
+    var unusedMetrics: TorrentDeltaMergeMetrics?
+    return mergeWithDiffInPlaceCore(
+      current: &current,
+      updated: updated,
+      removedIDs: removedIDs,
+      identityIndex: &identityIndex,
+      metrics: &unusedMetrics
+    )
+  }
+
+  /// Internal helper returning deterministic operation counts and copy detection for in-place
+  /// delta merges.
+  static func mergeWithDiffInPlaceRecordingMetrics(
+    current: inout [Torrent],
+    updated: [Torrent],
+    removedIDs: [TorrentID],
+    identityIndex: inout TorrentDeltaIdentityIndex?
+  ) -> (result: TorrentDeltaMergeResult, metrics: TorrentDeltaMergeMetrics) {
+    var metrics: TorrentDeltaMergeMetrics? = TorrentDeltaMergeMetrics()
+    let result = mergeWithDiffInPlaceCore(
+      current: &current,
+      updated: updated,
+      removedIDs: removedIDs,
+      identityIndex: &identityIndex,
+      metrics: &metrics
+    )
+    return (result, metrics ?? TorrentDeltaMergeMetrics())
+  }
+
+  private static func arrayBufferBaseAddress(_ array: [Torrent]) -> UnsafeRawPointer? {
+    array.withUnsafeBufferPointer { buffer in
+      guard buffer.count > 0 else { return nil }
+      return UnsafeRawPointer(buffer.baseAddress)
+    }
+  }
+
+  private static func mergeWithDiffInPlaceCore(
+    current: inout [Torrent],
+    updated: [Torrent],
+    removedIDs: [TorrentID],
+    identityIndex: inout TorrentDeltaIdentityIndex?,
+    metrics: inout TorrentDeltaMergeMetrics?
+  ) -> TorrentDeltaMergeResult {
+    let baseBefore = arrayBufferBaseAddress(current)
+    let countBefore = current.count
+    guard !updated.isEmpty || !removedIDs.isEmpty else {
+      metrics?.usedNoOpFastPath = true
+      let matchingIndex = (identityIndex?.matches(current) == true) ? identityIndex : nil
+      return TorrentDeltaMergeResult(
+        torrents: current,
+        didChange: false,
+        changedTorrents: [],
+        actuallyRemovedIDs: [],
+        hasIdentityMismatch: false,
+        reboundIdentityIndex: matchingIndex
+      )
+    }
+
+    if var existingIndex = identityIndex, existingIndex.matches(current) {
+      identityIndex = nil
+      if let sparseResult = trySparseInPlaceMergeMutating(
+        current: &current,
+        updated: updated,
+        removedIDs: removedIDs,
+        identityIndex: &existingIndex,
+        baseBefore: baseBefore,
+        countBefore: countBefore,
+        metrics: &metrics
+      ) {
+        identityIndex = sparseResult.reboundIdentityIndex
+        return sparseResult
+      }
+      identityIndex = existingIndex
+    }
+
+    let fallback = mergeWithDiffCore(
+      current: current,
+      updated: updated,
+      removedIDs: removedIDs,
+      identityIndex: identityIndex,
+      metrics: &metrics
+    )
+    current = fallback.torrents
+    identityIndex = fallback.reboundIdentityIndex
+    let baseAfter = arrayBufferBaseAddress(current)
+    if countBefore > 0 || current.count > 0 {
+      metrics?.copiedLibraryBuffer = baseBefore != baseAfter
+    }
+    return fallback
+  }
+
   private static func mergeWithDiffCore(
     current: [Torrent],
     updated: [Torrent],
@@ -314,6 +562,8 @@ public enum TorrentDeltaMerger {
     identityIndex: TorrentDeltaIdentityIndex?,
     metrics: inout TorrentDeltaMergeMetrics?
   ) -> TorrentDeltaMergeResult {
+    let baseBefore = arrayBufferBaseAddress(current)
+    let countBefore = current.count
     guard !updated.isEmpty || !removedIDs.isEmpty else {
       metrics?.usedNoOpFastPath = true
       let matchingIndex = (identityIndex?.matches(current) == true) ? identityIndex : nil
@@ -334,6 +584,8 @@ public enum TorrentDeltaMerger {
         updated: updated,
         removedIDs: removedIDs,
         identityIndex: identityIndex,
+        baseBefore: baseBefore,
+        countBefore: countBefore,
         metrics: &metrics
       )
     {
@@ -424,8 +676,12 @@ public enum TorrentDeltaMerger {
 
     metrics?.allocatedTransmissionIDMap = seenIDByTransmissionID.capacity > 0
     let didChange = !actuallyRemovedIDs.isEmpty || !changedTorrents.isEmpty
+    let finalTorrents = didChange ? result : current
+    if countBefore > 0 || finalTorrents.count > 0 {
+      metrics?.copiedLibraryBuffer = baseBefore != arrayBufferBaseAddress(finalTorrents)
+    }
     return TorrentDeltaMergeResult(
-      torrents: didChange ? result : current,
+      torrents: finalTorrents,
       didChange: didChange,
       changedTorrents: changedTorrents,
       actuallyRemovedIDs: actuallyRemovedIDs,
@@ -433,13 +689,13 @@ public enum TorrentDeltaMerger {
     )
   }
 
-  private static func trySparseInPlaceMerge(
+  private static func collectSparsePendingUpdates(
     current: [Torrent],
     updated: [Torrent],
     removedIDs: [TorrentID],
     identityIndex: TorrentDeltaIdentityIndex,
     metrics: inout TorrentDeltaMergeMetrics?
-  ) -> TorrentDeltaMergeResult? {
+  ) -> [(rowIndex: Int, torrent: Torrent)]? {
     for removedID in removedIDs {
       metrics?.removedIDsChecked += 1
       if identityIndex.indexByID[removedID] != nil {
@@ -474,6 +730,33 @@ public enum TorrentDeltaMerger {
       }
     }
 
+    if pendingUpdates.count > 1 {
+      pendingUpdates.sort { $0.rowIndex < $1.rowIndex }
+    }
+    return pendingUpdates
+  }
+
+  private static func trySparseInPlaceMergeMutating(
+    current: inout [Torrent],
+    updated: [Torrent],
+    removedIDs: [TorrentID],
+    identityIndex: inout TorrentDeltaIdentityIndex,
+    baseBefore: UnsafeRawPointer?,
+    countBefore: Int,
+    metrics: inout TorrentDeltaMergeMetrics?
+  ) -> TorrentDeltaMergeResult? {
+    guard
+      let pendingUpdates = collectSparsePendingUpdates(
+        current: current,
+        updated: updated,
+        removedIDs: removedIDs,
+        identityIndex: identityIndex,
+        metrics: &metrics
+      )
+    else {
+      return nil
+    }
+
     guard !pendingUpdates.isEmpty else {
       metrics?.usedNoOpFastPath = true
       return TorrentDeltaMergeResult(
@@ -486,8 +769,62 @@ public enum TorrentDeltaMerger {
       )
     }
 
-    if pendingUpdates.count > 1 {
-      pendingUpdates.sort { $0.rowIndex < $1.rowIndex }
+    var changedTorrents: [Torrent] = []
+    changedTorrents.reserveCapacity(pendingUpdates.count)
+    // Temporarily release the index's strong ref to `current` so CoW mutates in place when the
+    // caller holds the only other reference to the array buffer.
+    identityIndex.validatedSnapshot = []
+    for update in pendingUpdates {
+      current[update.rowIndex] = update.torrent
+      changedTorrents.append(update.torrent)
+    }
+    identityIndex.validatedSnapshot = current
+    if countBefore > 0 || current.count > 0 {
+      metrics?.copiedLibraryBuffer = baseBefore != arrayBufferBaseAddress(current)
+    }
+
+    metrics?.usedSparseUpdateFastPath = true
+    return TorrentDeltaMergeResult(
+      torrents: current,
+      didChange: true,
+      changedTorrents: changedTorrents,
+      actuallyRemovedIDs: [],
+      hasIdentityMismatch: false,
+      reboundIdentityIndex: identityIndex
+    )
+  }
+
+  private static func trySparseInPlaceMerge(
+    current: [Torrent],
+    updated: [Torrent],
+    removedIDs: [TorrentID],
+    identityIndex: TorrentDeltaIdentityIndex,
+    baseBefore: UnsafeRawPointer?,
+    countBefore: Int,
+    metrics: inout TorrentDeltaMergeMetrics?
+  ) -> TorrentDeltaMergeResult? {
+    guard
+      let pendingUpdates = collectSparsePendingUpdates(
+        current: current,
+        updated: updated,
+        removedIDs: removedIDs,
+        identityIndex: identityIndex,
+        metrics: &metrics
+      )
+    else {
+      return nil
+    }
+
+    guard !pendingUpdates.isEmpty else {
+      metrics?.usedNoOpFastPath = true
+      return TorrentDeltaMergeResult(
+        torrents: current,
+        didChange: false,
+        changedTorrents: [],
+        actuallyRemovedIDs: [],
+        hasIdentityMismatch: false,
+        reboundIdentityIndex: identityIndex
+      )
     }
 
     var updatedTorrents = current
@@ -496,6 +833,9 @@ public enum TorrentDeltaMerger {
     for update in pendingUpdates {
       updatedTorrents[update.rowIndex] = update.torrent
       changedTorrents.append(update.torrent)
+    }
+    if countBefore > 0 || updatedTorrents.count > 0 {
+      metrics?.copiedLibraryBuffer = baseBefore != arrayBufferBaseAddress(updatedTorrents)
     }
 
     metrics?.usedSparseUpdateFastPath = true

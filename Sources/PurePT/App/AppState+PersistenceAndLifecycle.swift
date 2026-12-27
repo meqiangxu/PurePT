@@ -511,18 +511,28 @@ extension AppState {
     }
   }
 
-  private func refreshCachedFilteredTorrentsValues(changedTorrents: [Torrent]) {
+  private static let maxSparseReorderChangedRows = 64
+
+  @discardableResult
+  private func refreshCachedFilteredTorrentsValues(changedTorrents: [Torrent]) -> Int? {
     cachedSelectedTorrents = nil
-    guard !changedTorrents.isEmpty else { return }
+    guard !changedTorrents.isEmpty else { return nil }
     guard var refreshed = cachedFilteredTorrents else {
       if !selectedTorrentIDs.isEmpty {
         invalidateSelectedLabelsCache()
       }
-      return
+      return nil
+    }
+    if changedTorrents.count == 1, let single = changedTorrents.first,
+      let cachedIDSet = cachedFilteredTorrentIDSet,
+      !cachedIDSet.contains(single.id)
+    {
+      return nil
     }
     cachedFilteredTorrents = nil
     let checkSelectedLabels = !selectedTorrentIDs.isEmpty
     var selectedLabelsDidChange = false
+    var singleUpdatedIndex: Int?
     if changedTorrents.count == 1, let single = changedTorrents.first {
       if let index = refreshed.firstIndex(where: { $0.id == single.id }) {
         if checkSelectedLabels && selectedTorrentIDs.contains(single.id)
@@ -531,6 +541,7 @@ extension AppState {
           selectedLabelsDidChange = true
         }
         refreshed[index] = single
+        singleUpdatedIndex = index
       }
     } else if changedTorrents.count >= refreshed.count / 2 {
       for index in refreshed.indices {
@@ -547,18 +558,24 @@ extension AppState {
     } else {
       var changedByID: [TorrentID: Torrent] = [:]
       changedByID.reserveCapacity(changedTorrents.count)
+      let cachedIDSet = cachedFilteredTorrentIDSet
       for torrent in changedTorrents {
+        if let cachedIDSet, !cachedIDSet.contains(torrent.id) {
+          continue
+        }
         changedByID[torrent.id] = torrent
       }
-      for index in refreshed.indices {
-        if let updated = changedByID[refreshed[index].id] {
-          if checkSelectedLabels && !selectedLabelsDidChange
-            && selectedTorrentIDs.contains(updated.id)
-            && refreshed[index].labels != updated.labels
-          {
-            selectedLabelsDidChange = true
+      if !changedByID.isEmpty {
+        for index in refreshed.indices {
+          if let updated = changedByID[refreshed[index].id] {
+            if checkSelectedLabels && !selectedLabelsDidChange
+              && selectedTorrentIDs.contains(updated.id)
+              && refreshed[index].labels != updated.labels
+            {
+              selectedLabelsDidChange = true
+            }
+            refreshed[index] = updated
           }
-          refreshed[index] = updated
         }
       }
     }
@@ -566,6 +583,145 @@ extension AppState {
     if selectedLabelsDidChange {
       invalidateSelectedLabelsCache()
     }
+    return singleUpdatedIndex
+  }
+
+  /// Incrementally reorders `cachedFilteredTorrents` when a small number of visible rows changed
+  /// sort keys without any membership changes.
+  ///
+  /// Returns `false` when the cache is unavailable, ambiguous, or exceeds the sparse threshold so
+  /// the caller falls back cleanly to a full invalidation and sort.
+  private func reorderCachedFilteredTorrents(
+    changedTorrents: [Torrent],
+    sortKeyChangedIDs: [TorrentID],
+    comparator: TorrentSortComparator
+  ) -> Bool {
+    guard !sortKeyChangedIDs.isEmpty,
+      let existingCount = cachedFilteredTorrents?.count,
+      let cachedIDSetCount = cachedFilteredTorrentIDSet?.count,
+      existingCount == cachedIDSetCount,
+      sortKeyChangedIDs.count <= Self.maxSparseReorderChangedRows,
+      sortKeyChangedIDs.count * 8 <= existingCount
+    else {
+      return false
+    }
+
+    let singleUpdatedIndex = refreshCachedFilteredTorrentsValues(changedTorrents: changedTorrents)
+    guard var refreshed = cachedFilteredTorrents else { return false }
+    cachedFilteredTorrents = nil
+
+    if sortKeyChangedIDs.count == 1, let movedID = sortKeyChangedIDs.first {
+      let oldIndex: Int
+      if let singleUpdatedIndex,
+        singleUpdatedIndex < refreshed.count,
+        refreshed[singleUpdatedIndex].id == movedID
+      {
+        oldIndex = singleUpdatedIndex
+      } else if let found = refreshed.firstIndex(where: { $0.id == movedID }) {
+        oldIndex = found
+      } else {
+        cachedFilteredTorrents = refreshed
+        return false
+      }
+      let moved = refreshed[oldIndex]
+      let leftOK =
+        oldIndex == 0 || comparator.compare(refreshed[oldIndex - 1], moved) != .orderedDescending
+      let rightOK =
+        oldIndex == refreshed.count - 1
+        || comparator.compare(moved, refreshed[oldIndex + 1]) != .orderedDescending
+      if !(leftOK && rightOK) {
+        let targetIndex: Int
+        if oldIndex > 0 && comparator.compare(moved, refreshed[oldIndex - 1]) == .orderedAscending {
+          var lo = 0
+          var hi = oldIndex
+          while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if comparator.compare(refreshed[mid], moved) == .orderedAscending {
+              lo = mid + 1
+            } else {
+              hi = mid
+            }
+          }
+          targetIndex = lo
+        } else {
+          var lo = oldIndex + 1
+          var hi = refreshed.count
+          while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if comparator.compare(refreshed[mid], moved) == .orderedAscending {
+              lo = mid + 1
+            } else {
+              hi = mid
+            }
+          }
+          targetIndex = lo - 1
+        }
+        if targetIndex < oldIndex {
+          refreshed.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            let movedValue = (base + oldIndex).move()
+            (base + targetIndex + 1).moveInitialize(
+              from: base + targetIndex,
+              count: oldIndex - targetIndex
+            )
+            (base + targetIndex).initialize(to: movedValue)
+          }
+        } else if targetIndex > oldIndex {
+          refreshed.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            let movedValue = (base + oldIndex).move()
+            (base + oldIndex).moveInitialize(
+              from: base + oldIndex + 1,
+              count: targetIndex - oldIndex
+            )
+            (base + targetIndex).initialize(to: movedValue)
+          }
+        }
+      }
+      cachedFilteredTorrents = refreshed
+      filteredTorrentsSparseReorderCountForTesting += 1
+      return true
+    }
+
+    let movedIDSet = Set(sortKeyChangedIDs)
+    var stable: [Torrent] = []
+    stable.reserveCapacity(max(0, refreshed.count - movedIDSet.count))
+    var moved: [Torrent] = []
+    moved.reserveCapacity(movedIDSet.count)
+    for torrent in refreshed {
+      if movedIDSet.contains(torrent.id) {
+        moved.append(torrent)
+      } else {
+        stable.append(torrent)
+      }
+    }
+    guard moved.count == movedIDSet.count else {
+      cachedFilteredTorrents = nil
+      return false
+    }
+    moved.sort { comparator.compare($0, $1) == .orderedAscending }
+    var merged: [Torrent] = []
+    merged.reserveCapacity(refreshed.count)
+    var stableIndex = 0
+    var movedIndex = 0
+    while stableIndex < stable.count && movedIndex < moved.count {
+      if comparator.compare(stable[stableIndex], moved[movedIndex]) != .orderedDescending {
+        merged.append(stable[stableIndex])
+        stableIndex += 1
+      } else {
+        merged.append(moved[movedIndex])
+        movedIndex += 1
+      }
+    }
+    if stableIndex < stable.count {
+      merged.append(contentsOf: stable[stableIndex...])
+    }
+    if movedIndex < moved.count {
+      merged.append(contentsOf: moved[movedIndex...])
+    }
+    cachedFilteredTorrents = merged
+    filteredTorrentsSparseReorderCountForTesting += 1
+    return true
   }
 
   func applyDeltaTorrents(
@@ -574,12 +730,13 @@ extension AppState {
     removedIDs: [TorrentID],
     reboundIdentityIndex: TorrentDeltaIdentityIndex? = nil
   ) {
-    let previousTorrents = torrents
-    let hadDuplicateTorrentIDs = torrentsByID.count != previousTorrents.count
+    let previousCount = torrents.count
+    let hadDuplicateTorrentIDs = torrentsByID.count != previousCount
     let reboundIndex: TorrentDeltaIdentityIndex?
     if let reboundIdentityIndex, reboundIdentityIndex.matches(merged) {
       reboundIndex = reboundIdentityIndex
     } else {
+      let previousTorrents = torrents
       reboundIndex = torrentDeltaIdentityIndex?.rebindingAfterInPlaceUpdates(
         from: previousTorrents,
         to: merged,
@@ -599,8 +756,8 @@ extension AppState {
     // Distinct Transmission rows can share a hash, so ID-based refresh needs a unique index.
     let hasUniqueIndexAndStableCount =
       removedIDs.isEmpty
-      && torrentsByID.count == previousTorrents.count
-      && previousTorrents.count == merged.count
+      && torrentsByID.count == previousCount
+      && previousCount == merged.count
     var canPreserveFilteredCache =
       cachedFilteredTorrents != nil
       && cachedFilteredTorrentIDSet != nil
@@ -612,6 +769,10 @@ extension AppState {
       column: sortOption,
       order: sortAscending ? .forward : .reverse
     )
+    let cachedVisibleIDSet = canPreserveFilteredCache ? cachedFilteredTorrentIDSet : nil
+    let isSortFrozen = isLiveSortOrderFrozen
+    var sortKeyChangedVisibleIDs: [TorrentID] = []
+    var seenSortKeyChangedIDs: Set<TorrentID> = []
 
     var fleetSearchRelevantChanged = !removedIDs.isEmpty
     var reclaimChange: ReclaimChange =
@@ -629,8 +790,8 @@ extension AppState {
       cachedSeedingAggregation != nil
       && cachedSeedingAggregation?.locale == currentLocaleID
       && !hadDuplicateTorrentIDs
-      && torrentsByID.count == previousTorrents.count
-      && previousTorrents.count - removedIDSet.count == merged.count
+      && torrentsByID.count == previousCount
+      && previousCount - removedIDSet.count == merged.count
     var seedingDeltas: [(previous: Torrent, current: Torrent)] = []
     var seenDeltaIDs: Set<TorrentID> = []
     var removedSeedingTorrents: [Torrent] = []
@@ -711,11 +872,20 @@ extension AppState {
         } else {
           filterUnchanged = matchesSidebarFilterKey(previous, torrent)
         }
-        if !filterUnchanged
-          || !activeComparator.sortKeyMatches(previous, torrent)
-          || (hasSearchQuery && !searchableMatch)
-        {
+        if !filterUnchanged || (hasSearchQuery && !searchableMatch) {
           canPreserveFilteredCache = false
+        } else if !isSortFrozen,
+          let cachedVisibleIDSet,
+          cachedVisibleIDSet.contains(torrent.id),
+          !activeComparator.sortKeyMatches(previous, torrent)
+        {
+          if sortKeyChangedVisibleIDs.count < Self.maxSparseReorderChangedRows {
+            if seenSortKeyChangedIDs.insert(torrent.id).inserted {
+              sortKeyChangedVisibleIDs.append(torrent.id)
+            }
+          } else {
+            canPreserveFilteredCache = false
+          }
         }
       }
     }
@@ -769,7 +939,17 @@ extension AppState {
     }
     invalidateActiveFleetSummaries()
     if canPreserveFilteredCache {
-      refreshCachedFilteredTorrentsValues(changedTorrents: changedTorrents)
+      if !sortKeyChangedVisibleIDs.isEmpty {
+        if !reorderCachedFilteredTorrents(
+          changedTorrents: changedTorrents,
+          sortKeyChangedIDs: sortKeyChangedVisibleIDs,
+          comparator: activeComparator
+        ) {
+          invalidateFilteredTorrentsCache()
+        }
+      } else {
+        refreshCachedFilteredTorrentsValues(changedTorrents: changedTorrents)
+      }
     } else {
       invalidateFilteredTorrentsCache()
     }
