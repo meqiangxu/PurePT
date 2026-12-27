@@ -3,7 +3,133 @@ import PurePTCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct CreateTorrentAutoSeedOrigin: Equatable, Sendable {
+  let profileID: UUID
+  let connectionEpoch: Int
+
+  func matches(
+    activeProfileID: UUID,
+    activeConnectionEpoch: Int,
+    isConnected: Bool
+  ) -> Bool {
+    isConnected && profileID == activeProfileID && connectionEpoch == activeConnectionEpoch
+  }
+}
+
+enum CreateTorrentAutoSeedOutcome: Equatable, Sendable {
+  case added
+  case aborted(String)
+}
+
 enum CreateTorrentSheetPolicy: Sendable {
+  @MainActor
+  private final class RejectionBox {
+    var notice: String?
+  }
+
+  static func canAutoSeed(
+    origin: CreateTorrentAutoSeedOrigin,
+    activeProfileID: UUID,
+    activeConnectionEpoch: Int,
+    isConnected: Bool
+  ) -> Bool {
+    origin.matches(
+      activeProfileID: activeProfileID,
+      activeConnectionEpoch: activeConnectionEpoch,
+      isConnected: isConnected
+    )
+  }
+
+  static func autoSeedAbortedNotice(
+    origin: CreateTorrentAutoSeedOrigin,
+    activeProfileID: UUID,
+    activeConnectionEpoch: Int,
+    isConnected: Bool
+  ) -> String? {
+    if origin.profileID != activeProfileID || origin.connectionEpoch != activeConnectionEpoch {
+      return L10n.string("Server profile changed while the RPC request was in flight.")
+    }
+    if !isConnected {
+      return L10n.string("Daemon Disconnected")
+    }
+    return nil
+  }
+
+  @MainActor
+  static func performAutoSeed(
+    appState: AppState,
+    origin: CreateTorrentAutoSeedOrigin,
+    metainfoBase64Provider: @Sendable () async -> String,
+    downloadDir: String?,
+    paused: Bool
+  ) async -> CreateTorrentAutoSeedOutcome {
+    if let notice = autoSeedAbortedNotice(
+      origin: origin,
+      activeProfileID: appState.selectedProfileID,
+      activeConnectionEpoch: appState.connectionEpoch,
+      isConnected: appState.connectionState.isConnected
+    ) {
+      return .aborted(notice)
+    }
+
+    let metainfoBase64 = await metainfoBase64Provider()
+    if let notice = autoSeedAbortedNotice(
+      origin: origin,
+      activeProfileID: appState.selectedProfileID,
+      activeConnectionEpoch: appState.connectionEpoch,
+      isConnected: appState.connectionState.isConnected
+    ) {
+      return .aborted(notice)
+    }
+
+    let rejection = RejectionBox()
+    let isOriginCurrent: @MainActor @Sendable () -> Bool = { [weak appState] in
+      guard let appState else {
+        rejection.notice = L10n.string(
+          "Server profile changed while the RPC request was in flight."
+        )
+        return false
+      }
+      if let notice = autoSeedAbortedNotice(
+        origin: origin,
+        activeProfileID: appState.selectedProfileID,
+        activeConnectionEpoch: appState.connectionEpoch,
+        isConnected: appState.connectionState.isConnected
+      ) {
+        rejection.notice = notice
+        return false
+      }
+      return true
+    }
+
+    do {
+      _ = try await appState.addTorrent(
+        metainfoBase64: metainfoBase64,
+        downloadDir: downloadDir,
+        paused: paused,
+        canSubmit: isOriginCurrent,
+        isCurrent: isOriginCurrent
+      )
+      return .added
+    } catch {
+      if let notice = rejection.notice {
+        return .aborted(SensitiveTextRedactor.redactSensitiveText(notice))
+      }
+      if error is CancellationError {
+        let notice =
+          autoSeedAbortedNotice(
+            origin: origin,
+            activeProfileID: appState.selectedProfileID,
+            activeConnectionEpoch: appState.connectionEpoch,
+            isConnected: appState.connectionState.isConnected
+          ) ?? TorrentCreationError.cancelled.errorDescription ?? error.localizedDescription
+        return .aborted(SensitiveTextRedactor.redactSensitiveText(notice))
+      }
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      return .aborted(SensitiveTextRedactor.redactSensitiveText(detail))
+    }
+  }
+
   static func defaultSeedingDirectory(
     for sourceURL: URL,
     profile: ServerProfile,
@@ -621,6 +747,24 @@ struct CreateTorrentSheet: View {
 
   private func beginTorrentCreation() {
     guard let inventory else { return }
+    let rawAnnounce = announceURLInput
+    let options = TorrentCreationOptions(
+      inventory: inventory,
+      announceURL: rawAnnounce,
+      pieceSizeOption: pieceSizeOption,
+      isPrivate: isPrivate,
+      sourceTag: sourceTagInput,
+      comment: commentInput,
+      createdBy: "PurePT/\(appState.currentAppVersion)"
+    )
+    let shouldAddForSeeding = addToPurePTAfterCreation
+    let autoSeedOrigin = CreateTorrentAutoSeedOrigin(
+      profileID: appState.selectedProfileID,
+      connectionEpoch: appState.connectionEpoch
+    )
+    let targetSeedingDir = seedingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+    let paused = startSeedingPaused
+
     let savePanel = NSSavePanel()
     savePanel.allowedContentTypes = [UTType(filenameExtension: "torrent") ?? .data]
     savePanel.nameFieldStringValue = "\(inventory.name).torrent"
@@ -643,21 +787,6 @@ struct CreateTorrentSheet: View {
       totalBytes: inventory.totalSize
     )
 
-    let rawAnnounce = announceURLInput
-    let options = TorrentCreationOptions(
-      inventory: inventory,
-      announceURL: rawAnnounce,
-      pieceSizeOption: pieceSizeOption,
-      isPrivate: isPrivate,
-      sourceTag: sourceTagInput,
-      comment: commentInput,
-      createdBy: "PurePT/\(appState.currentAppVersion)"
-    )
-
-    let shouldAddForSeeding = addToPurePTAfterCreation
-    let targetSeedingDir = seedingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-    let paused = startSeedingPaused
-
     creationTask = Task {
       do {
         let result = try await TorrentCreator.createTorrent(options: options) { progress in
@@ -674,20 +803,22 @@ struct CreateTorrentSheet: View {
         completionResult = result
 
         if shouldAddForSeeding {
-          do {
-            let metainfoBase64 = await Task.detached(priority: .userInitiated) {
-              result.metainfoBase64
-            }.value
-            _ = try await appState.addTorrent(
-              metainfoBase64: metainfoBase64,
-              downloadDir: targetSeedingDir.isEmpty ? nil : targetSeedingDir,
-              paused: paused
-            )
+          let outcome = await CreateTorrentSheetPolicy.performAutoSeed(
+            appState: appState,
+            origin: autoSeedOrigin,
+            metainfoBase64Provider: {
+              await Task.detached(priority: .userInitiated) {
+                result.metainfoBase64
+              }.value
+            },
+            downloadDir: targetSeedingDir.isEmpty ? nil : targetSeedingDir,
+            paused: paused
+          )
+          switch outcome {
+          case .added:
             didAddForSeeding = true
-          } catch {
-            let detail =
-              (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            seedingErrorMessage = SensitiveTextRedactor.redactSensitiveText(detail)
+          case .aborted(let message):
+            seedingErrorMessage = message
           }
         }
       } catch is CancellationError {
