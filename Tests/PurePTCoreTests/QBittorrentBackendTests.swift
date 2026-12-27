@@ -1,6 +1,7 @@
 import Foundation
-import PurePTCore
 import Testing
+
+@testable import PurePTCore
 
 private final class MockQBitTransport: RPCTransport, @unchecked Sendable {
   struct RecordedRequest: Sendable {
@@ -5119,6 +5120,500 @@ struct QBittorrentBackendTests {
       largeMedianNs <= boundNs,
       "10k idle poll median (\(largeMedianNs)ns) > \(boundNs)ns (1k: \(smallMedianNs)ns)"
     )
+  }
+
+  @Test("403 re-auth triggers login when authGeneration advanced and authenticatedEpoch is nil")
+  func forbidden403ReloginsWhenAuthGenerationAdvancedAndUnauthenticated() async throws {
+    let loginCount = LockedIntBox()
+    let requestACookies = LockedStringList()
+    let requestAGate = QBitAsyncGate()
+    let requestAFirstEntered = LockedCounter()
+    let requestBRefreshed = AsyncSignal()
+    let requestCFailedLogin = AsyncSignal()
+
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      let cookie = request.value(forHTTPHeaderField: "Cookie")
+
+      if url.path.hasSuffix("/auth/login") {
+        let attempt = loginCount.increment()
+        if attempt == 1 {
+          return (
+            Data("Ok.".utf8),
+            makeQBitHTTPResponse(
+              url: url,
+              statusCode: 200,
+              headers: ["Set-Cookie": "SID=sid-1; path=/"]
+            )
+          )
+        }
+        if attempt == 2 {
+          // Request C's re-login fails, leaving activeLoginHandshake = nil and
+          // authenticatedEpoch = nil while authGeneration remains at 2.
+          await requestCFailedLogin.signal()
+          return (Data("boom".utf8), makeQBitHTTPResponse(url: url, statusCode: 500))
+        }
+        return (
+          Data("Ok.".utf8),
+          makeQBitHTTPResponse(
+            url: url,
+            statusCode: 200,
+            headers: ["Set-Cookie": "SID=sid-3; path=/"]
+          )
+        )
+      }
+
+      if url.path.hasSuffix("/transfer/info") {
+        requestACookies.append(cookie ?? "<nil>")
+        if requestAFirstEntered.value == 0 {
+          requestAFirstEntered.increment()
+          await requestAGate.signalEnteredAndWait()
+          return (Data("Forbidden".utf8), makeQBitHTTPResponse(url: url, statusCode: 403))
+        }
+        guard cookie == "SID=sid-3" else {
+          return (Data("Forbidden".utf8), makeQBitHTTPResponse(url: url, statusCode: 403))
+        }
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"{"dl_info_speed": 100, "up_info_speed": 200, "connection_status": "connected"}"#
+        )
+      }
+
+      if url.path.hasSuffix("/app/preferences") {
+        return makeQBitJSONResponse(url: url, json: "{}")
+      }
+
+      if url.path.hasSuffix("/transfer/speedLimitsMode") {
+        return (Data("0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+
+      if url.path.hasSuffix("/app/version") {
+        // Refresh cookie to sid-2 so authGeneration advances from 1 to 2.
+        await requestBRefreshed.signal()
+        return (
+          Data("5.0.0".utf8),
+          makeQBitHTTPResponse(
+            url: url,
+            statusCode: 200,
+            headers: ["Set-Cookie": "SID=sid-2; path=/"]
+          )
+        )
+      }
+
+      if url.path.hasSuffix("/torrents/info") {
+        return (Data("Forbidden".utf8), makeQBitHTTPResponse(url: url, statusCode: 403))
+      }
+
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "admin", password: "secret"),
+      transport: transport
+    )
+
+    // Request A logs in with sid-1 (authGeneration = 1) and blocks in transfer/info.
+    let taskA = Task { try await backend.portTest() }
+    await requestAGate.waitUntilEntered()
+
+    // Request B refreshes cookie to sid-2 (authGeneration = 2).
+    _ = try await backend.getSession(timeout: 5)
+    await requestBRefreshed.wait()
+
+    // Request C hits 403 on authGeneration = 2, clears authenticatedEpoch = nil,
+    // and its login fails with HTTP 500.
+    await #expect(throws: TransmissionRPCError.self) {
+      _ = try await backend.getFleetTorrentSummaries()
+    }
+    await requestCFailedLogin.wait()
+    #expect(await backend.activeSessionCookie == nil)
+
+    // Release Request A so it receives 403 with sentAuthGeneration = 1 != authGeneration = 2.
+    await requestAGate.open()
+    let portOpen = try await taskA.value
+    #expect(portOpen == true)
+    #expect(requestACookies.values == ["SID=sid-1", "SID=sid-3"])
+    #expect(loginCount.value == 3)
+    #expect(await backend.activeSessionCookie?.value == "sid-3")
+  }
+
+  @Test("clearSession prevents stale executeLogin from reviving cleared session cookie")
+  func clearSessionPreventsStaleExecuteLoginCookieRevival() async throws {
+    let loginCount = LockedIntBox()
+    let loginGate = QBitAsyncGate()
+    let transferCookies = LockedStringList()
+
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/auth/login") {
+        let attempt = loginCount.increment()
+        if attempt == 1 {
+          await loginGate.signalEnteredAndWait()
+          return (
+            Data("Ok.".utf8),
+            makeQBitHTTPResponse(
+              url: url,
+              statusCode: 200,
+              headers: ["Set-Cookie": "SID=stale-sid; path=/"]
+            )
+          )
+        }
+        return (
+          Data("Ok.".utf8),
+          makeQBitHTTPResponse(
+            url: url,
+            statusCode: 200,
+            headers: ["Set-Cookie": "SID=fresh-sid; path=/"]
+          )
+        )
+      }
+      if url.path.hasSuffix("/transfer/info") {
+        transferCookies.append(request.value(forHTTPHeaderField: "Cookie") ?? "<nil>")
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"{"dl_info_speed": 0, "up_info_speed": 0, "connection_status": "connected"}"#
+        )
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "admin", password: "secret"),
+      transport: transport
+    )
+
+    let loginTask = Task { try await backend.portTest() }
+    await loginGate.waitUntilEntered()
+    await backend.clearSession()
+    await loginGate.open()
+
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      _ = try await loginTask.value
+    }
+    #expect(await backend.activeSessionCookie == nil)
+
+    let portOpen = try await backend.portTest()
+    #expect(portOpen == true)
+    #expect(loginCount.value == 2)
+    #expect(transferCookies.values == ["SID=fresh-sid"])
+    #expect(await backend.activeSessionCookie?.value == "fresh-sid")
+  }
+
+  @Test("getSession rejects split-epoch profile switch across async let sub-requests")
+  func getSessionRejectsSplitEpochProfileSwitch() async throws {
+    let serverBRequests = LockedStringList()
+    let prefsCompleted = AsyncSignal()
+    let backendBox = BackendBox()
+    defer { backendBox.set(nil) }
+
+    let profileA = makeQBitProfile(port: 8080, username: "", password: "")
+    let profileB = makeQBitProfile(port: 9090, username: "", password: "")
+
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.port == 9090 {
+        serverBRequests.append(url.path)
+        return (Data("1".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/preferences") {
+        await prefsCompleted.signal()
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"{"dht": false, "pex": false, "lsd": false, "save_path": "/a"}"#
+        )
+      }
+      if url.path.hasSuffix("/transfer/speedLimitsMode") {
+        return (Data("0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.11.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/version") {
+        return (Data("5.0.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: profileA,
+      transport: transport,
+      beforeRequestSnapshot: { endpoint in
+        guard endpoint == "transfer/speedLimitsMode" else { return }
+        await prefsCompleted.wait()
+        await backendBox.get()?.updateProfile(profileB)
+      },
+      retrySleep: { try await Task.sleep(nanoseconds: $0) }
+    )
+    backendBox.set(backend)
+
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      _ = try await backend.getSession(timeout: 5)
+    }
+    #expect(serverBRequests.values.isEmpty)
+  }
+
+  @Test("getFleetTelemetry rejects split-epoch profile switch across async let sub-requests")
+  func getFleetTelemetryRejectsSplitEpochProfileSwitch() async throws {
+    let serverBRequests = LockedStringList()
+    let transferCompleted = AsyncSignal()
+    let backendBox = BackendBox()
+    defer { backendBox.set(nil) }
+
+    let profileA = makeQBitProfile(port: 8080, username: "", password: "")
+    let profileB = makeQBitProfile(port: 9090, username: "", password: "")
+
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.port == 9090 {
+        serverBRequests.append(url.path)
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+      if url.path.hasSuffix("/transfer/info") {
+        await transferCompleted.signal()
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"{"dl_info_speed": 100, "up_info_speed": 200}"#
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let backend = QBittorrentBackend(
+      profile: profileA,
+      transport: transport,
+      beforeRequestSnapshot: { endpoint in
+        guard endpoint == "torrents/info" else { return }
+        await transferCompleted.wait()
+        await backendBox.get()?.updateProfile(profileB)
+      },
+      retrySleep: { try await Task.sleep(nanoseconds: $0) }
+    )
+    backendBox.set(backend)
+
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      _ = try await backend.getFleetTelemetry(timeout: 5)
+    }
+    #expect(serverBRequests.values.isEmpty)
+  }
+
+  @Test("addTorrent 404 retry aborts with profileChanged on profile switch during sleep")
+  func addTorrent404RetryAbortsOnProfileSwitch() async throws {
+    let serverBRequests = LockedStringList()
+    let sleepGate = QBitAsyncGate()
+    let sleepCount = LockedIntBox()
+    let prioAttemptsOnA = LockedIntBox()
+
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.port == 9090 {
+        serverBRequests.append(url.path)
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.11.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/version") {
+        return (Data("5.0.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/add") {
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/files") {
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+      if url.path.hasSuffix("/torrents/filePrio") {
+        prioAttemptsOnA.increment()
+        return (Data("Not Found".utf8), makeQBitHTTPResponse(url: url, statusCode: 404))
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let profileA = makeQBitProfile(port: 8080, username: "", password: "")
+    let profileB = makeQBitProfile(port: 9090, username: "", password: "")
+    let backend = QBittorrentBackend(
+      profile: profileA,
+      transport: transport,
+      beforeRequestSnapshot: nil,
+      retrySleep: { _ in
+        sleepCount.increment()
+        await sleepGate.signalEnteredAndWait()
+      }
+    )
+
+    let infoDict = Data("d4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e".utf8)
+    var torrentBytes = Data("d4:info".utf8)
+    torrentBytes.append(infoDict)
+    torrentBytes.append(Data("e".utf8))
+
+    let addTask = Task {
+      try await backend.addTorrent(
+        metainfoBase64: torrentBytes.base64EncodedString(),
+        downloadDir: "/downloads",
+        paused: false,
+        labels: [],
+        filesUnwanted: [0]
+      )
+    }
+
+    await sleepGate.waitUntilEntered()
+    await backend.updateProfile(profileB)
+    await sleepGate.open()
+
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      _ = try await addTask.value
+    }
+    #expect(prioAttemptsOnA.value == 1)
+    #expect(sleepCount.value == 1)
+    #expect(serverBRequests.values.isEmpty)
+  }
+
+  @Test("addTorrent v2 404 fallback and post-filePrio start abort on profile switch")
+  func addTorrentV2FallbackAndStartAbortOnProfileSwitch() async throws {
+    let profileA = makeQBitProfile(port: 8080, username: "", password: "")
+    let profileB = makeQBitProfile(port: 9090, username: "", password: "")
+
+    // Case 1: Pure v2 64-char hash exhausts 404 retries, then profile switches
+    // before the truncated 40-char fallback.
+    let v2ServerBRequests = LockedStringList()
+    let v2BackendBox = BackendBox()
+    defer { v2BackendBox.set(nil) }
+    let v2FullHash404Count = LockedIntBox()
+
+    let infoV2 = Data("d12:meta versioni2e4:name2:v212:piece lengthi16384ee".utf8)
+    var v2Bytes = Data("d4:info".utf8)
+    v2Bytes.append(infoV2)
+    v2Bytes.append(Data("e".utf8))
+    let parsedV2 = try TorrentFileParser.parse(data: v2Bytes)
+    let fullV2Hash = try #require(parsedV2.infoHash)
+    #expect(fullV2Hash.count == 64)
+
+    let v2Transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.port == 9090 {
+        v2ServerBRequests.append(url.path)
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.11.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/version") {
+        return (Data("5.0.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/add") {
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/files") {
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+      if url.path.hasSuffix("/torrents/filePrio") {
+        v2FullHash404Count.increment()
+        return (Data("Not Found".utf8), makeQBitHTTPResponse(url: url, statusCode: 404))
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let v2Backend = QBittorrentBackend(
+      profile: profileA,
+      transport: v2Transport,
+      beforeRequestSnapshot: { endpoint in
+        if endpoint == "torrents/files", v2FullHash404Count.value == 3 {
+          await v2BackendBox.get()?.updateProfile(profileB)
+        }
+      },
+      retrySleep: { _ in }
+    )
+    v2BackendBox.set(v2Backend)
+
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      _ = try await v2Backend.addTorrent(
+        metainfoBase64: v2Bytes.base64EncodedString(),
+        downloadDir: "/downloads",
+        paused: false,
+        labels: [],
+        filesUnwanted: [0]
+      )
+    }
+    #expect(v2FullHash404Count.value == 3)
+    #expect(v2ServerBRequests.values.isEmpty)
+
+    // Case 2: filePrio succeeds on Server A, profile switches before torrents/start.
+    let startServerBRequests = LockedStringList()
+    let startBackendBox = BackendBox()
+    defer { startBackendBox.set(nil) }
+    let startTransport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      if url.port == 9090 {
+        startServerBRequests.append(url.path)
+        return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.11.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/version") {
+        return (Data("5.0.0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/torrents/files") {
+        return makeQBitJSONResponse(url: url, json: "[]")
+      }
+      return (Data("Ok.".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let startBackend = QBittorrentBackend(
+      profile: profileA,
+      transport: startTransport,
+      beforeRequestSnapshot: { endpoint in
+        if endpoint == "torrents/start" {
+          await startBackendBox.get()?.updateProfile(profileB)
+        }
+      },
+      retrySleep: { _ in }
+    )
+    startBackendBox.set(startBackend)
+
+    let infoDict = Data("d4:name4:test12:piece lengthi16384e6:pieces20:01234567890123456789e".utf8)
+    var torrentBytes = Data("d4:info".utf8)
+    torrentBytes.append(infoDict)
+    torrentBytes.append(Data("e".utf8))
+
+    await #expect(throws: TransmissionRPCError.profileChanged) {
+      _ = try await startBackend.addTorrent(
+        metainfoBase64: torrentBytes.base64EncodedString(),
+        downloadDir: "/downloads",
+        paused: false,
+        labels: [],
+        filesUnwanted: [0]
+      )
+    }
+    #expect(startServerBRequests.values.isEmpty)
+  }
+}
+
+private final class BackendBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: QBittorrentBackend?
+
+  func get() -> QBittorrentBackend? {
+    lock.withLock { storage }
+  }
+
+  func set(_ value: QBittorrentBackend?) {
+    lock.withLock { storage = value }
+  }
+}
+
+private final class LockedStringList: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: [String] = []
+
+  var values: [String] {
+    lock.withLock { storage }
+  }
+
+  func append(_ value: String) {
+    lock.withLock { storage.append(value) }
   }
 }
 
