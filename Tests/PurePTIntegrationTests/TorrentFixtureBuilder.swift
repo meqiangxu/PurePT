@@ -161,6 +161,89 @@ enum TorrentFixtureBuilder {
     )
   }
 
+  /// Creates a private v1 fixture containing a BEP 47 padding file (`attr = "p"`):
+  /// `A.bin` (8 KiB), `.pad/8192` (8 KiB, `attr=p`), `B.bin` (16 KiB), `C.bin` (16 KiB).
+  static func makePrivatePaddedMultiFileFixture(
+    name: String = "PurePT.Padded.Pack",
+    passkey: String = "supersecretptkey123456"
+  ) -> SyntheticTorrentFixture {
+    let rawPasskey = passkey
+    let announceURL = "https://tracker.example.invalid/announce.php?passkey=\(rawPasskey)"
+    let pieceLength = 16_384
+
+    let fileSpecs = [
+      SyntheticTorrentFileSpec(
+        pathComponents: ["A.bin"],
+        content: deterministicData(byte: 0x41, count: 8_192)
+      ),
+      SyntheticTorrentFileSpec(
+        pathComponents: [".pad", "8192"],
+        content: Data(count: 8_192)
+      ),
+      SyntheticTorrentFileSpec(
+        pathComponents: ["B.bin"],
+        content: deterministicData(byte: 0x42, count: 16_384)
+      ),
+      SyntheticTorrentFileSpec(
+        pathComponents: ["C.bin"],
+        content: deterministicData(byte: 0x43, count: 16_384)
+      ),
+    ]
+
+    var combinedPayload = Data()
+    combinedPayload.reserveCapacity(49_152)
+    for spec in fileSpecs {
+      combinedPayload.append(spec.content)
+    }
+
+    var pieceHashes = Data()
+    var offset = 0
+    var pieceCount = 0
+    while offset < combinedPayload.count {
+      let end = min(offset + pieceLength, combinedPayload.count)
+      let slice = combinedPayload[offset..<end]
+      let digest = Insecure.SHA1.hash(data: slice)
+      pieceHashes.append(contentsOf: digest)
+      offset = end
+      pieceCount += 1
+    }
+
+    let bencodeFiles: [BencodeNode] = fileSpecs.enumerated().map { idx, spec in
+      var dict: [String: BencodeNode] = [
+        "length": .integer(Int64(spec.content.count)),
+        "path": .list(spec.pathComponents.map(BencodeNode.string)),
+      ]
+      if idx == 1 {
+        dict["attr"] = .string("p")
+      }
+      return .dictionary(dict)
+    }
+
+    let infoDict: BencodeNode = .dictionary([
+      "files": .list(bencodeFiles),
+      "name": .string(name),
+      "piece length": .integer(Int64(pieceLength)),
+      "pieces": .bytes(pieceHashes),
+      "private": .integer(1),
+    ])
+
+    let rootDict: BencodeNode = .dictionary([
+      "announce": .string(announceURL),
+      "created by": .string("PurePT Integration Suite"),
+      "info": infoDict,
+    ])
+
+    return SyntheticTorrentFixture(
+      name: name,
+      announceURL: announceURL,
+      rawPasskey: rawPasskey,
+      pieceLength: pieceLength,
+      pieceCount: pieceCount,
+      files: fileSpecs,
+      torrentData: rootDict.encoded()
+    )
+  }
+
   private static func deterministicData(byte: UInt8, count: Int) -> Data {
     var data = Data(count: count)
     data.withUnsafeMutableBytes { rawBuffer in

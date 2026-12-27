@@ -404,4 +404,71 @@ struct QBittorrentDaemonIntegrationTests {
       #expect((info2["share_limit_action"] as? String) == "Remove")
     }
   }
+
+  @Test("Padded torrent file selection maps B and C to actual qBittorrent files")
+  func paddedTorrentFileSelectionMapsActualFiles() async throws {
+    let harness = try await QBittorrentDaemonHarness.start()
+    defer { harness.stop() }
+
+    let backend = QBittorrentBackend(profile: harness.profile)
+
+    // Exclude B (metainfo index 2) while paused.
+    let fixtureB = TorrentFixtureBuilder.makePrivatePaddedMultiFileFixture(
+      name: "PurePT.Padded.SkipB",
+      passkey: "qbtpadb11111111111111"
+    )
+    let parsedB = try TorrentFileParser.parse(data: fixtureB.torrentData)
+    #expect(parsedB.files.map(\.isPadding) == [false, true, false, false])
+
+    let addedB = try await backend.addTorrent(
+      metainfoBase64: fixtureB.metainfoBase64,
+      downloadDir: harness.downloadDir.path,
+      paused: true,
+      labels: [],
+      filesUnwanted: [2]
+    )
+    let torrentsB = try await backend.getTorrents(
+      ids: [addedB.id],
+      includeFiles: true,
+      includeFileStats: true,
+      includePeers: false,
+      includePieces: false
+    )
+    let filesB = try #require(torrentsB.first?.files)
+    let statsB = try #require(torrentsB.first?.fileStats)
+    let byNameB = Dictionary(
+      uniqueKeysWithValues: zip(filesB, statsB).map { ($0.0.name, $0.1.wanted) }
+    )
+    #expect(byNameB["PurePT.Padded.SkipB/A.bin"] == true)
+    #expect(byNameB["PurePT.Padded.SkipB/B.bin"] == false)
+    #expect(byNameB["PurePT.Padded.SkipB/C.bin"] == true)
+
+    // Exclude C (metainfo index 3) while paused.
+    let fixtureC = TorrentFixtureBuilder.makePrivatePaddedMultiFileFixture(
+      name: "PurePT.Padded.SkipC",
+      passkey: "qbtpadc22222222222222"
+    )
+    let addedC = try await backend.addTorrent(
+      metainfoBase64: fixtureC.metainfoBase64,
+      downloadDir: harness.downloadDir.path,
+      paused: true,
+      labels: [],
+      filesUnwanted: [3]
+    )
+    let torrentsC = try await backend.getTorrents(
+      ids: [addedC.id],
+      includeFiles: true,
+      includeFileStats: true,
+      includePeers: false,
+      includePieces: false
+    )
+    let filesC = try #require(torrentsC.first?.files)
+    let statsC = try #require(torrentsC.first?.fileStats)
+    let byNameC = Dictionary(
+      uniqueKeysWithValues: zip(filesC, statsC).map { ($0.0.name, $0.1.wanted) }
+    )
+    #expect(byNameC["PurePT.Padded.SkipC/A.bin"] == true)
+    #expect(byNameC["PurePT.Padded.SkipC/B.bin"] == true)
+    #expect(byNameC["PurePT.Padded.SkipC/C.bin"] == false)
+  }
 }
