@@ -81,26 +81,17 @@ struct LabelAssignmentSheet: View {
     appState.labelEditorTargetTorrents
   }
 
-  private var allCandidateLabels: [String] {
-    var combined = appState.knownLabels
-    for torrent in targets {
-      combined.append(contentsOf: torrent.labels)
-    }
-    return TorrentLabelUtility.normalizeList(combined).sorted {
-      $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
-    }
-  }
-
-  private var quickSuggestions: [String] {
-    let existingKeys = Set(allCandidateLabels.map { $0.lowercased() })
+  private func quickSuggestions(excluding candidateLabels: [String]) -> [String] {
+    let existingKeys = Set(candidateLabels.map { $0.lowercased() })
     return TorrentLabelUtility.suggestedLabels.filter { !existingKeys.contains($0.lowercased()) }
   }
 
-  private var anyTargetHasLabels: Bool {
-    targets.contains { !$0.labels.isEmpty }
-  }
-
   var body: some View {
+    let currentTargets = targets
+    let labelIndex = BatchLabelIndex(targets: currentTargets)
+    let candidateLabels = labelIndex.candidateLabels(including: appState.knownLabels)
+    let suggestions = quickSuggestions(excluding: candidateLabels)
+
     VStack(alignment: .leading, spacing: 14) {
       HStack(alignment: .top, spacing: 10) {
         Image(systemName: "tag.circle.fill")
@@ -109,13 +100,13 @@ struct LabelAssignmentSheet: View {
 
         VStack(alignment: .leading, spacing: 2) {
           Text(
-            targets.count == 1
+            currentTargets.count == 1
               ? L10n.string("Manage Labels")
-              : L10n.format("Assign Labels (%lld Torrents)", targets.count)
+              : L10n.format("Assign Labels (%lld Torrents)", currentTargets.count)
           )
           .font(.headline)
 
-          if targets.count == 1, let first = targets.first {
+          if currentTargets.count == 1, let first = currentTargets.first {
             Text(first.name)
               .font(.caption)
               .foregroundStyle(.secondary)
@@ -160,7 +151,7 @@ struct LabelAssignmentSheet: View {
           TextField("e.g. Movies, Cross-Seed, 4K", text: $newLabelInput)
             .textFieldStyle(.roundedBorder)
             .font(.system(size: 12.5))
-            .disabled(!appState.supportsLabels || isUpdating || targets.isEmpty)
+            .disabled(!appState.supportsLabels || isUpdating || currentTargets.isEmpty)
             .onSubmit {
               Task { await submitNewLabels() }
             }
@@ -172,14 +163,14 @@ struct LabelAssignmentSheet: View {
           .disabled(
             !appState.supportsLabels
               || isUpdating
-              || targets.isEmpty
+              || currentTargets.isEmpty
               || TorrentLabelUtility.parseInput(newLabelInput).isEmpty
           )
         }
       }
 
       // Existing labels with tri-state toggle
-      if !allCandidateLabels.isEmpty {
+      if !candidateLabels.isEmpty {
         VStack(alignment: .leading, spacing: 6) {
           Text("Labels")
             .font(.caption.weight(.semibold))
@@ -187,8 +178,12 @@ struct LabelAssignmentSheet: View {
 
           ScrollView {
             VStack(spacing: 5) {
-              ForEach(allCandidateLabels, id: \.self) { label in
-                labelToggleRow(label)
+              ForEach(candidateLabels, id: \.self) { label in
+                labelToggleRow(
+                  label,
+                  membership: labelIndex.membership(for: label),
+                  targets: currentTargets
+                )
               }
             }
           }
@@ -197,7 +192,7 @@ struct LabelAssignmentSheet: View {
       }
 
       // Quick suggestions for common PT categories
-      if !quickSuggestions.isEmpty {
+      if !suggestions.isEmpty {
         VStack(alignment: .leading, spacing: 6) {
           Text("Quick Suggestions")
             .font(.caption.weight(.semibold))
@@ -205,7 +200,7 @@ struct LabelAssignmentSheet: View {
 
           ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-              ForEach(quickSuggestions, id: \.self) { suggestion in
+              ForEach(suggestions, id: \.self) { suggestion in
                 Button {
                   Task { await addSingleLabel(suggestion) }
                 } label: {
@@ -221,7 +216,7 @@ struct LabelAssignmentSheet: View {
                   .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .disabled(!appState.supportsLabels || isUpdating || targets.isEmpty)
+                .disabled(!appState.supportsLabels || isUpdating || currentTargets.isEmpty)
               }
             }
           }
@@ -231,7 +226,7 @@ struct LabelAssignmentSheet: View {
       Divider()
 
       HStack {
-        if anyTargetHasLabels {
+        if labelIndex.hasAnyLabels {
           Button("Clear All Labels", role: .destructive) {
             Task {
               isUpdating = true
@@ -262,8 +257,11 @@ struct LabelAssignmentSheet: View {
     .frame(width: 430)
   }
 
-  private func labelToggleRow(_ label: String) -> some View {
-    let membership = appState.labelMembership(label, in: targets)
+  private func labelToggleRow(
+    _ label: String,
+    membership: BatchLabelMembership,
+    targets currentTargets: [Torrent]
+  ) -> some View {
     let tint = LabelPalette.tint(for: label, colorScheme: colorScheme)
     let iconName: String
     switch membership {
@@ -316,7 +314,7 @@ struct LabelAssignmentSheet: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .disabled(!appState.supportsLabels || isUpdating || targets.isEmpty)
+    .disabled(!appState.supportsLabels || isUpdating || currentTargets.isEmpty)
     .accessibilityLabel(label)
     .accessibilityValue(
       membership == .all

@@ -158,59 +158,129 @@
     }
   }
 
-  async function init() {
-    const data = await api.storage.local.get("pureptSettings");
-    const settings = data?.pureptSettings;
-    if (!settings || !Array.isArray(settings.approvedOrigins)) {
+  let siteApproved = false;
+  let activeInterceptLeftClick = false;
+  let activeShowDuplicateBadges = false;
+  let clickListenerAttached = false;
+  let duplicateCheckStarted = false;
+  let duplicateCheckGeneration = 0;
+  let stateVersion = 0;
+
+  function removeDuplicateBadges() {
+    const badges = document.querySelectorAll('[data-purept-badge="1"]');
+    for (const badge of badges) {
+      badge.remove();
+    }
+  }
+
+  function handleClick(event) {
+    if (!siteApproved || !activeInterceptLeftClick) {
       return;
     }
-    if (!settings.approvedOrigins.includes(window.location.origin)) {
+    if (event.defaultPrevented || event.button !== 0) {
       return;
     }
-
-    if (settings.interceptLeftClick) {
-      document.addEventListener(
-        "click",
-        (event) => {
-          if (event.defaultPrevented || event.button !== 0) {
-            return;
-          }
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-            return;
-          }
-          const target = event.target instanceof Element ? event.target.closest("a[href]") : null;
-          if (!target) {
-            return;
-          }
-          const rawHref = target.getAttribute("href");
-          const classified = detector.classifyTorrentLink(rawHref, window.location.href);
-          if (!classified) {
-            return;
-          }
-          event.preventDefault();
-
-          void sendRuntimeMessage({ type: "handoff_link", linkUrl: classified.url }).then((res) => {
-            if (res?.ok) {
-              showToast(res.message || "Sent to PurePT", false);
-            } else {
-              showToast(res?.message || "PurePT handoff failed", true);
-            }
-          });
-        },
-        true
-      );
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
     }
+    const target = event.target instanceof Element ? event.target.closest("a[href]") : null;
+    if (!target) {
+      return;
+    }
+    const rawHref = target.getAttribute("href");
+    const classified = detector.classifyTorrentLink(rawHref, window.location.href);
+    if (!classified) {
+      return;
+    }
+    event.preventDefault();
 
-    if (settings.showDuplicateBadges) {
-      const { hashes, anchorsByHash } = collectMagnetAnchors(document);
-      if (hashes.length > 0) {
-        void sendRuntimeMessage({ type: "check_duplicates", hashes }).then((res) => {
-          if (res?.ok && res.matches) {
-            applyDuplicateBadges(res.matches, anchorsByHash);
-          }
-        });
+    void sendRuntimeMessage({ type: "handoff_link", linkUrl: classified.url }).then((res) => {
+      if (res?.ok) {
+        showToast(res.message || "Sent to PurePT", false);
+      } else {
+        showToast(res?.message || "PurePT handoff failed", true);
       }
+    });
+  }
+
+  function attachClickListener() {
+    if (clickListenerAttached) {
+      return;
     }
+    document.addEventListener("click", handleClick, true);
+    clickListenerAttached = true;
+  }
+
+  function detachClickListener() {
+    if (!clickListenerAttached) {
+      return;
+    }
+    document.removeEventListener("click", handleClick, true);
+    clickListenerAttached = false;
+  }
+
+  function runDuplicateCheck() {
+    const { hashes, anchorsByHash } = collectMagnetAnchors(document);
+    if (hashes.length === 0) {
+      return;
+    }
+    const runGeneration = duplicateCheckGeneration;
+    void sendRuntimeMessage({ type: "check_duplicates", hashes }).then((res) => {
+      if (!siteApproved || !activeShowDuplicateBadges || runGeneration !== duplicateCheckGeneration) {
+        return;
+      }
+      if (res?.ok && res.matches) {
+        applyDuplicateBadges(res.matches, anchorsByHash);
+      }
+    });
+  }
+
+  function applySettings(settings) {
+    const approved =
+      Boolean(settings) &&
+      Array.isArray(settings.approvedOrigins) &&
+      settings.approvedOrigins.includes(window.location.origin);
+
+    siteApproved = approved;
+    activeInterceptLeftClick = approved && Boolean(settings.interceptLeftClick);
+    activeShowDuplicateBadges = approved && Boolean(settings.showDuplicateBadges);
+
+    if (activeInterceptLeftClick) {
+      attachClickListener();
+    } else {
+      detachClickListener();
+    }
+
+    if (activeShowDuplicateBadges) {
+      if (!duplicateCheckStarted) {
+        duplicateCheckStarted = true;
+        runDuplicateCheck();
+      }
+    } else {
+      duplicateCheckGeneration += 1;
+      duplicateCheckStarted = false;
+      removeDuplicateBadges();
+    }
+  }
+
+  function handleStorageChange(changes, areaName) {
+    if (areaName !== "local" || !changes?.pureptSettings) {
+      return;
+    }
+    stateVersion += 1;
+    applySettings(changes.pureptSettings.newValue);
+  }
+
+  async function init() {
+    if (api.storage?.onChanged?.addListener) {
+      api.storage.onChanged.addListener(handleStorageChange);
+    }
+    const initialVersion = stateVersion;
+    const data = await api.storage.local.get("pureptSettings");
+    if (stateVersion !== initialVersion) {
+      return;
+    }
+    applySettings(data?.pureptSettings);
   }
 
   void init();

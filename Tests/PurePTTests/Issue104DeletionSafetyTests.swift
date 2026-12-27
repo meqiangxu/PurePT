@@ -786,6 +786,44 @@ struct Issue104DeletionSafetyTests {
     #expect(unrelated.permitsDeletion(for: key))
   }
 
+  @Test(
+    "Fetched Windows file lists with ADS, control chars, or trailing dots/spaces fail closed",
+    arguments: [
+      "Season 1\\ep01.mkv:zone.identifier",
+      "dir\\file\rname.mkv",
+      "Season 1\\.. \\ep01.mkv",
+      "Season 1\\ep01.mkv.",
+      "Season 1\\ep01.mkv ",
+    ])
+  @MainActor
+  func fetchedWindowsInvalidFileListFailsClosed(invalidFile: String) async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "windows-fetched-invalid")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let target = makeIssue104Torrent(
+      id: TorrentID("h1"), transmissionID: 1, name: "Show",
+      downloadDir: "D:\\Torrents", hashString: "h1"
+    )
+    let sibling = makeIssue104Torrent(
+      id: TorrentID("h2"), transmissionID: 2, name: "Show",
+      downloadDir: "D:\\Torrents", hashString: "h2"
+    )
+    let transport = Issue104MockTransport(
+      torrentsJSON: String(decoding: try JSONEncoder().encode([target, sibling]), as: UTF8.self),
+      filesByID: [
+        1: [["name": "Season 1\\ep01.mkv", "length": 10, "bytesCompleted": 10]],
+        2: [["name": invalidFile, "length": 10, "bytesCompleted": 10]],
+      ]
+    )
+    let state = AppState(transport: transport, userDefaults: defaults, autoStartPolling: false)
+    await state.refresh(forceSessionFetch: true)
+    let request = PendingRemovalRequest(torrentIDs: [target.id], defaultDeleteLocalData: true)
+    let key = state.removalSafetyKey(for: request)
+    let probe = try #require(await state.checkRemovalSafety(for: key))
+    #expect(probe.result.status == .incomplete)
+    #expect(probe.result.didFailClosed)
+    #expect(!probe.permitsDeletion(for: key))
+  }
+
   @Test("Reclaim confirmation rechecks eligibility after the final inventory refresh")
   @MainActor
   func reclaimRemovalRechecksActivity() async throws {

@@ -237,7 +237,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
   var name: String
   var state: String
   var progress: Double
-  var size: Int64
+  var size: Int64?
   var totalSize: Int64
   var amountLeft: Int64
   var dlspeed: Int64
@@ -277,7 +277,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.name = patch.name ?? "Untitled Torrent"
     self.state = patch.state ?? "stoppedDL"
     self.progress = patch.progress ?? 0
-    self.size = patch.size ?? 0
+    self.size = patch.size
     self.totalSize = patch.totalSize ?? patch.size ?? 0
     self.amountLeft = patch.amountLeft ?? 0
     self.dlspeed = patch.dlspeed ?? 0
@@ -396,8 +396,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
       ? L10n.string("Missing files on disk.")
       : (state == "error" ? L10n.string("Torrent reported an error.") : "")
 
-    let clampedTotalSize = max(0, totalSize > 0 ? totalSize : size)
-    let clampedSizeWhenDone = max(0, size > 0 ? size : clampedTotalSize)
+    let clampedTotalSize = max(0, totalSize > 0 ? totalSize : (size ?? 0))
+    let clampedSizeWhenDone = max(0, size ?? clampedTotalSize)
     let clampedEta: Int64 = (eta < 0 || eta >= 8_640_000) ? -1 : eta
 
     let trackerStats: [TrackerStat]

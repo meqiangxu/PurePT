@@ -31,8 +31,137 @@ struct DiskReclaimerSheet: View {
   @State private var isRemoving: Bool = false
   @State private var loadedReport: ReclaimReport?
   @State private var loadedReportKey: AppState.ReclaimReportRequestKey?
+  @State private var loadedReportRevision: UInt64 = 0
+  @State private var candidateCache = CandidateSnapshotCache()
   @State private var isLoadingReport: Bool = false
   @State private var reportLoadToken: UInt64 = 0
+
+  struct CandidateSnapshot: Equatable {
+    let sortedCandidates: [ReclaimCandidate]
+    let visibleCandidates: [ReclaimCandidate]
+    let validVisibleIDs: Set<TorrentID>
+
+    static let empty = CandidateSnapshot(
+      sortedCandidates: [],
+      visibleCandidates: [],
+      validVisibleIDs: []
+    )
+  }
+
+  /// Memoizes sorted/filtered reclaim candidates across unrelated SwiftUI body evaluations.
+  final class CandidateSnapshotCache {
+    private struct SortKey: Equatable {
+      let reportRevision: UInt64
+      let sortOption: ReclaimSortOption
+      let sortAscending: Bool
+    }
+
+    private struct FilterKey: Equatable {
+      let sortKey: SortKey
+      let trimmedSearchQuery: String
+    }
+
+    private var cachedSortKey: SortKey?
+    private var cachedSortedCandidates: [ReclaimCandidate] = []
+    private var cachedFilterKey: FilterKey?
+    private var cachedSnapshot: CandidateSnapshot = .empty
+
+    private(set) var sortRecomputeCount: Int = 0
+    private(set) var filterRecomputeCount: Int = 0
+
+    func reset() {
+      cachedSortKey = nil
+      cachedSortedCandidates = []
+      cachedFilterKey = nil
+      cachedSnapshot = .empty
+    }
+
+    func snapshot(
+      for report: ReclaimReport?,
+      reportRevision: UInt64,
+      sortOption: ReclaimSortOption,
+      sortAscending: Bool,
+      trimmedSearchQuery: String
+    ) -> CandidateSnapshot {
+      guard let report else {
+        return .empty
+      }
+      let sortKey = SortKey(
+        reportRevision: reportRevision,
+        sortOption: sortOption,
+        sortAscending: sortAscending
+      )
+      let filterKey = FilterKey(
+        sortKey: sortKey,
+        trimmedSearchQuery: trimmedSearchQuery
+      )
+      if cachedFilterKey == filterKey {
+        return cachedSnapshot
+      }
+
+      let sortedCandidates: [ReclaimCandidate]
+      if cachedSortKey == sortKey {
+        sortedCandidates = cachedSortedCandidates
+      } else {
+        sortedCandidates = report.sortedCandidates(by: sortOption, ascending: sortAscending)
+        cachedSortKey = sortKey
+        cachedSortedCandidates = sortedCandidates
+        sortRecomputeCount += 1
+      }
+
+      let visibleCandidates: [ReclaimCandidate]
+      if trimmedSearchQuery.isEmpty {
+        visibleCandidates = sortedCandidates
+      } else {
+        visibleCandidates = sortedCandidates.filter { candidate in
+          if candidate.torrent.name.localizedCaseInsensitiveContains(trimmedSearchQuery) {
+            return true
+          }
+          if let host = candidate.displayTrackerHost,
+            host.localizedCaseInsensitiveContains(trimmedSearchQuery)
+          {
+            return true
+          }
+          if candidate.torrent.downloadDir.localizedCaseInsensitiveContains(trimmedSearchQuery) {
+            return true
+          }
+          return false
+        }
+      }
+      let snapshot = CandidateSnapshot(
+        sortedCandidates: sortedCandidates,
+        visibleCandidates: visibleCandidates,
+        validVisibleIDs: Set(visibleCandidates.map(\.id))
+      )
+      cachedFilterKey = filterKey
+      cachedSnapshot = snapshot
+      filterRecomputeCount += 1
+      return snapshot
+    }
+  }
+
+  /// Derives the primary storage path from cached directory metadata without observing `torrents`.
+  static func primaryStoragePath(
+    sessionDownloadDir: String?,
+    discoveredDirectories: [DiscoveredDownloadDirectory],
+    presets: [String]
+  ) -> String? {
+    if let sessionDir = sessionDownloadDir?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !sessionDir.isEmpty
+    {
+      return sessionDir
+    }
+    if let bestDir = discoveredDirectories.first(where: { !$0.path.isEmpty })?.path {
+      return bestDir
+    }
+    for preset in presets {
+      let trimmed = preset.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty {
+        return trimmed
+      }
+    }
+    return nil
+  }
 
   private struct SheetSnapshot {
     let report: ReclaimReport?
@@ -40,6 +169,7 @@ struct DiskReclaimerSheet: View {
     let trimmedSearchQuery: String
     let sortedCandidates: [ReclaimCandidate]
     let visibleCandidates: [ReclaimCandidate]
+    let validVisibleIDs: Set<TorrentID>
     let activeSelectedIDs: Set<TorrentID>
     let selectedBytes: Int64
     let currentFreeBytes: Int64?
@@ -64,31 +194,15 @@ struct DiskReclaimerSheet: View {
     let isReportCurrent =
       report != nil
       && loadedReportKey == currentReportKey
-    let sortedCandidates =
-      report?.sortedCandidates(by: sortOption, ascending: sortAscending) ?? []
     let trimmedSearchQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-    let visibleCandidates: [ReclaimCandidate]
-    if trimmedSearchQuery.isEmpty {
-      visibleCandidates = sortedCandidates
-    } else {
-      visibleCandidates = sortedCandidates.filter { candidate in
-        if candidate.torrent.name.localizedCaseInsensitiveContains(trimmedSearchQuery) {
-          return true
-        }
-        if let host = candidate.displayTrackerHost,
-          host.localizedCaseInsensitiveContains(trimmedSearchQuery)
-        {
-          return true
-        }
-        if candidate.torrent.downloadDir.localizedCaseInsensitiveContains(trimmedSearchQuery) {
-          return true
-        }
-        return false
-      }
-    }
-
-    let validVisibleIDs = Set(visibleCandidates.map(\.id))
-    let activeSelectedIDs = selectedCandidateIDs.intersection(validVisibleIDs)
+    let candidates = candidateCache.snapshot(
+      for: report,
+      reportRevision: loadedReportRevision,
+      sortOption: sortOption,
+      sortAscending: sortAscending,
+      trimmedSearchQuery: trimmedSearchQuery
+    )
+    let activeSelectedIDs = selectedCandidateIDs.intersection(candidates.validVisibleIDs)
     let selectedBytes = report?.selectedReclaimableBytes(for: activeSelectedIDs) ?? 0
     let freeBytes = currentFreeBytes
     let projectedFreeBytes: Int64?
@@ -100,9 +214,9 @@ struct DiskReclaimerSheet: View {
       projectedFreeBytes = nil
     }
 
-    let primaryStoragePath = SeedingReclaimer.primaryStoragePath(
+    let primaryStoragePath = Self.primaryStoragePath(
       sessionDownloadDir: appState.sessionConfig?.downloadDir,
-      torrents: appState.torrents,
+      discoveredDirectories: appState.discoveredDownloadDirs,
       presets: appState.downloadDirPresetsForActiveServer
     )
 
@@ -110,8 +224,9 @@ struct DiskReclaimerSheet: View {
       report: report,
       isReportCurrent: isReportCurrent,
       trimmedSearchQuery: trimmedSearchQuery,
-      sortedCandidates: sortedCandidates,
-      visibleCandidates: visibleCandidates,
+      sortedCandidates: candidates.sortedCandidates,
+      visibleCandidates: candidates.visibleCandidates,
+      validVisibleIDs: candidates.validVisibleIDs,
       activeSelectedIDs: activeSelectedIDs,
       selectedBytes: selectedBytes,
       currentFreeBytes: freeBytes,
@@ -169,6 +284,8 @@ struct DiskReclaimerSheet: View {
     .onChange(of: appState.selectedProfileID) { _, _ in
       loadedReport = nil
       loadedReportKey = nil
+      loadedReportRevision &+= 1
+      candidateCache.reset()
       selectedCandidateIDs.removeAll()
       pendingRemovalRequest = nil
       appState.reclaimCriteria.trackerHostFilter = nil
@@ -178,7 +295,7 @@ struct DiskReclaimerSheet: View {
       selectedCandidateIDs.removeAll()
       pendingRemovalRequest = nil
     }
-    .onChange(of: appState.torrents) { _, _ in
+    .onChange(of: currentReportKey.payloadGroupingRevision) { _, _ in
       // A replacement report can be superseded before it ever observes the missing ID.
       selectedCandidateIDs = appState.liveReclaimSelection(
         selectedCandidateIDs, from: loadedReportKey
@@ -551,7 +668,7 @@ struct DiskReclaimerSheet: View {
       HStack(spacing: 8) {
         Button("Select All") {
           guard snapshot.isReportCurrent else { return }
-          selectedCandidateIDs.formUnion(snapshot.visibleCandidates.map(\.id))
+          selectedCandidateIDs.formUnion(snapshot.validVisibleIDs)
         }
         .buttonStyle(.bordered)
         .controlSize(.mini)
@@ -1037,6 +1154,8 @@ struct DiskReclaimerSheet: View {
     {
       loadedReport = nil
       loadedReportKey = nil
+      loadedReportRevision &+= 1
+      candidateCache.reset()
     }
     if let fresh = appState.cachedReclaimReportIfFresh(for: requestKey),
       appState.currentReclaimReportRequestKey() == requestKey
@@ -1067,7 +1186,10 @@ struct DiskReclaimerSheet: View {
     _ report: ReclaimReport,
     for requestKey: AppState.ReclaimReportRequestKey
   ) {
-    loadedReport = report
+    if loadedReport != report {
+      loadedReport = report
+      loadedReportRevision &+= 1
+    }
     loadedReportKey = requestKey
 
     if let hostFilter = appState.reclaimCriteria.trackerHostFilter,
