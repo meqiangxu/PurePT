@@ -273,6 +273,12 @@ public enum PayloadCollisionDetector: Sendable {
     !files.isEmpty && files.allSatisfy { sanitizedRelativeComponents($0.name) != nil }
   }
 
+  /// Validates every relative file path using the path semantics inferred from `downloadDir`.
+  public static func canInspectFiles(_ files: [TorrentFile], downloadDir: String) -> Bool {
+    guard let parsedDir = parseDirectoryPath(downloadDir) else { return false }
+    return canInspectFiles(files, isWindowsPath: parsedDir.isCaseInsensitive)
+  }
+
   /// Detects infohash, payload root, and file-path collisions between `targets` and `allTorrents`.
   public static func detectCollisions(
     targets: [Torrent],
@@ -309,9 +315,13 @@ public enum PayloadCollisionDetector: Sendable {
       return .empty
     }
 
+    let doubleSlashMode = resolveDoubleSlashMode(for: targets + candidates)
     let targetDescriptors = try targets.map {
       try makeDescriptor(
-        for: $0, filesByTorrentID: filesByTorrentID, checkCancellation: checkCancellation
+        for: $0,
+        filesByTorrentID: filesByTorrentID,
+        doubleSlashMode: doubleSlashMode,
+        checkCancellation: checkCancellation
       )
     }
 
@@ -356,7 +366,10 @@ public enum PayloadCollisionDetector: Sendable {
     var collisions: [CrossSeedCollision] = []
     for candidate in candidates {
       let candidateDescriptor = try makeDescriptor(
-        for: candidate, filesByTorrentID: filesByTorrentID, checkCancellation: checkCancellation
+        for: candidate,
+        filesByTorrentID: filesByTorrentID,
+        doubleSlashMode: doubleSlashMode,
+        checkCancellation: checkCancellation
       )
       var matchedTargetIndices: Set<Int> = []
       var hasHashMatch = false
@@ -490,6 +503,23 @@ public enum PayloadCollisionDetector: Sendable {
     allTorrents: [Torrent],
     maxSiblings: Int = 200
   ) -> FileInspectionCandidateSelection {
+    selectCandidateIDsForFileInspection(
+      targets: targets,
+      allTorrents: allTorrents,
+      maxSiblings: maxSiblings,
+      checkCancellation: {}
+    )
+  }
+
+  /// Returns target and prioritized sibling torrent IDs lacking `files` while stopping
+  /// if `checkCancellation` throws.
+  public static func selectCandidateIDsForFileInspection(
+    targets: [Torrent],
+    allTorrents: [Torrent],
+    maxSiblings: Int = 200,
+    checkCancellation: () throws -> Void
+  ) rethrows -> FileInspectionCandidateSelection {
+    try checkCancellation()
     guard !targets.isEmpty else {
       return FileInspectionCandidateSelection(
         targetIDs: [],
@@ -498,44 +528,55 @@ public enum PayloadCollisionDetector: Sendable {
       )
     }
 
+    let doubleSlashMode = resolveDoubleSlashMode(for: allTorrents + targets)
     var targetIDs: [TorrentID] = []
     var seenTargetIDs = Set<TorrentID>()
-    var targetDescriptors: [InspectionTargetDescriptor] = []
-    var hasUninspectablePaths = false
+    var targetTrie = InspectionTargetTrie()
+    var hasValidTarget = false
+    var hasUninspectablePaths = (doubleSlashMode == .ambiguous)
 
-    for target in targets {
-      guard let dirComponents = normalizedPathComponents(target.downloadDir) else {
+    for (targetIndex, target) in targets.enumerated() {
+      if targetIndex & 63 == 0 {
+        try checkCancellation()
+      }
+      guard let parsedDir = parseDirectoryPath(target.downloadDir, doubleSlashMode: doubleSlashMode)
+      else {
         hasUninspectablePaths = true
         continue
       }
+      hasValidTarget = true
       if target.files.isEmpty, seenTargetIDs.insert(target.id).inserted {
         targetIDs.append(target.id)
       }
-      var rootComponentsList: [[String]] = []
+      let positiveTotalSize: Int64? = target.totalSize > 0 ? target.totalSize : nil
+      let nodeIndex = targetTrie.insert(
+        dirComponents: parsedDir.components,
+        positiveTotalSize: positiveTotalSize
+      )
       let trimmedName = target.name.trimmingCharacters(in: .whitespacesAndNewlines)
       if let rootName = sanitizedSingleComponent(trimmedName) {
-        rootComponentsList.append(dirComponents + [rootName])
+        let folded = parsedDir.isCaseInsensitive ? rootName.lowercased() : rootName
+        targetTrie.insertRootName(folded, at: nodeIndex)
       }
-      for file in target.files {
-        guard let topLevel = sanitizedRelativeComponents(file.name)?.first else {
+      for (fileIndex, file) in target.files.enumerated() {
+        if fileIndex & 255 == 0 {
+          try checkCancellation()
+        }
+        guard
+          let relComponents = sanitizedRelativeComponents(
+            file.name, isWindowsPath: parsedDir.isCaseInsensitive
+          ),
+          let topLevel = relComponents.first
+        else {
           hasUninspectablePaths = true
           continue
         }
-        let root = dirComponents + [topLevel]
-        if !rootComponentsList.contains(root) {
-          rootComponentsList.append(root)
-        }
+        let folded = parsedDir.isCaseInsensitive ? topLevel.lowercased() : topLevel
+        targetTrie.insertRootName(folded, at: nodeIndex)
       }
-      targetDescriptors.append(
-        InspectionTargetDescriptor(
-          dirComponents: dirComponents,
-          rootComponentsList: rootComponentsList,
-          positiveTotalSize: target.totalSize > 0 ? target.totalSize : nil
-        )
-      )
     }
 
-    guard !targetDescriptors.isEmpty else {
+    guard hasValidTarget else {
       return FileInspectionCandidateSelection(
         targetIDs: targetIDs,
         siblingIDs: [],
@@ -554,68 +595,43 @@ public enum PayloadCollisionDetector: Sendable {
     where !targetIdentities.contains(
       TargetIdentity(id: candidate.id, transmissionID: candidate.transmissionID)
     ) {
-      guard let candidateComponents = normalizedPathComponents(candidate.downloadDir) else {
+      if index & 255 == 0 {
+        try checkCancellation()
+      }
+      guard
+        let parsedCandidateDir = parseDirectoryPath(
+          candidate.downloadDir, doubleSlashMode: doubleSlashMode
+        )
+      else {
         hasUninspectablePaths = true
         continue
       }
+      let candidateComponents = parsedCandidateDir.components
       if !candidate.files.isEmpty {
-        if targetDescriptors.contains(where: {
-          areNestingCompatible($0.dirComponents, candidateComponents)
-        }), !canInspectFiles(candidate.files) {
+        if targetTrie.hasNestingCompatibleTarget(for: candidateComponents),
+          !canInspectFiles(candidate.files, isWindowsPath: parsedCandidateDir.isCaseInsensitive)
+        {
           hasUninspectablePaths = true
         }
         continue
       }
 
       let trimmedCandidateName = candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
-      let candidateRootComponents = sanitizedSingleComponent(trimmedCandidateName).map {
-        candidateComponents + [$0]
+      let candidateRootName = sanitizedSingleComponent(trimmedCandidateName).map { name in
+        parsedDirFolded(name, isCaseInsensitive: parsedCandidateDir.isCaseInsensitive)
       }
+      let positiveCandidateSize: Int64? = candidate.totalSize > 0 ? candidate.totalSize : nil
 
-      var bestTier: Int?
-      for targetDesc in targetDescriptors {
-        guard areNestingCompatible(targetDesc.dirComponents, candidateComponents) else {
-          continue
-        }
-
-        let tier: Int
-        let isTargetRootNested = targetDesc.rootComponentsList.contains {
-          candidateComponents.starts(with: $0)
-        }
-        let isCandidateRootNested =
-          candidateRootComponents.map { targetDesc.dirComponents.starts(with: $0) } ?? false
-
-        if isTargetRootNested || isCandidateRootNested {
-          tier = 0
-        } else {
-          let isStrictlyNested = candidateComponents != targetDesc.dirComponents
-          let matchesSize =
-            targetDesc.positiveTotalSize != nil
-            && candidate.totalSize > 0
-            && candidate.totalSize == targetDesc.positiveTotalSize
-          if isStrictlyNested && matchesSize {
-            tier = 1
-          } else if isStrictlyNested {
-            tier = 2
-          } else if matchesSize {
-            tier = 3
-          } else {
-            tier = 4
-          }
-        }
-
-        if let currentBest = bestTier {
-          bestTier = min(currentBest, tier)
-        } else {
-          bestTier = tier
-        }
-      }
-
-      if let bestTier, seenSiblingIDs.insert(candidate.id).inserted {
+      if let bestTier = targetTrie.bestTier(
+        for: candidateComponents,
+        candidateRootName: candidateRootName,
+        positiveCandidateSize: positiveCandidateSize
+      ), seenSiblingIDs.insert(candidate.id).inserted {
         rankedSiblings.append((id: candidate.id, tier: bestTier, index: index))
       }
     }
 
+    try checkCancellation()
     rankedSiblings.sort { lhs, rhs in
       if lhs.tier != rhs.tier {
         return lhs.tier < rhs.tier
@@ -682,6 +698,7 @@ public enum PayloadCollisionDetector: Sendable {
       }
     }
 
+    let doubleSlashMode = resolveDoubleSlashMode(for: torrents)
     var firstByHash: [String: Int] = [:]
     var firstByRoot: [String: Int] = [:]
     var firstByFilePath: [String: Int] = [:]
@@ -690,7 +707,10 @@ public enum PayloadCollisionDetector: Sendable {
     for (index, torrent) in torrents.enumerated() {
       try checkCancellation()
       let descriptor = try makeDescriptor(
-        for: torrent, filesByTorrentID: filesByTorrentID, checkCancellation: checkCancellation
+        for: torrent,
+        filesByTorrentID: filesByTorrentID,
+        doubleSlashMode: doubleSlashMode,
+        checkCancellation: checkCancellation
       )
       if let hash = descriptor.normalizedHash {
         if let existing = firstByHash[hash] {
@@ -786,10 +806,106 @@ public enum PayloadCollisionDetector: Sendable {
     }
   }
 
-  private struct InspectionTargetDescriptor {
-    let dirComponents: [String]
-    let rootComponentsList: [[String]]
-    let positiveTotalSize: Int64?
+  private static func parsedDirFolded(_ name: String, isCaseInsensitive: Bool) -> String {
+    isCaseInsensitive ? name.lowercased() : name
+  }
+
+  /// Arena-backed prefix trie indexing target directories, root names, and sizes for O(depth)
+  /// candidate compatibility and priority tier queries without quadratic scans.
+  private struct InspectionTargetTrie {
+    private struct Node {
+      var children: [String: Int] = [:]
+      var hasTarget = false
+      var targetRootNames: Set<String> = []
+      var targetSizes: Set<Int64> = []
+      var hasStrictDescendantTarget = false
+      var strictDescendantSizes: Set<Int64> = []
+    }
+
+    private var nodes: [Node] = [Node()]
+
+    mutating func insert(dirComponents: [String], positiveTotalSize: Int64?) -> Int {
+      var nodeIndex = 0
+      for component in dirComponents {
+        nodes[nodeIndex].hasStrictDescendantTarget = true
+        if let positiveTotalSize {
+          nodes[nodeIndex].strictDescendantSizes.insert(positiveTotalSize)
+        }
+        if let next = nodes[nodeIndex].children[component] {
+          nodeIndex = next
+        } else {
+          let next = nodes.count
+          nodes.append(Node())
+          nodes[nodeIndex].children[component] = next
+          nodeIndex = next
+        }
+      }
+      nodes[nodeIndex].hasTarget = true
+      if let positiveTotalSize {
+        nodes[nodeIndex].targetSizes.insert(positiveTotalSize)
+      }
+      return nodeIndex
+    }
+
+    mutating func insertRootName(_ rootName: String, at nodeIndex: Int) {
+      nodes[nodeIndex].targetRootNames.insert(rootName)
+    }
+
+    func hasNestingCompatibleTarget(for candidateComponents: [String]) -> Bool {
+      var nodeIndex = 0
+      for component in candidateComponents {
+        if nodes[nodeIndex].hasTarget {
+          return true
+        }
+        guard let next = nodes[nodeIndex].children[component] else {
+          return false
+        }
+        nodeIndex = next
+      }
+      return nodes[nodeIndex].hasTarget || nodes[nodeIndex].hasStrictDescendantTarget
+    }
+
+    func bestTier(
+      for candidateComponents: [String],
+      candidateRootName: String?,
+      positiveCandidateSize: Int64?
+    ) -> Int? {
+      var nodeIndex = 0
+      var bestTier: Int?
+
+      for component in candidateComponents {
+        let node = nodes[nodeIndex]
+        if node.hasTarget {
+          if node.targetRootNames.contains(component) {
+            return 0
+          }
+          let matchesSize = positiveCandidateSize.map { node.targetSizes.contains($0) } ?? false
+          let tier = matchesSize ? 1 : 2
+          bestTier = bestTier.map { min($0, tier) } ?? tier
+        }
+        guard let next = node.children[component] else {
+          return bestTier
+        }
+        nodeIndex = next
+      }
+
+      let node = nodes[nodeIndex]
+      if node.hasTarget {
+        let matchesSize = positiveCandidateSize.map { node.targetSizes.contains($0) } ?? false
+        let tier = matchesSize ? 3 : 4
+        bestTier = bestTier.map { min($0, tier) } ?? tier
+      }
+      if node.hasStrictDescendantTarget {
+        if let candidateRootName, node.children[candidateRootName] != nil {
+          return 0
+        }
+        let matchesSize =
+          positiveCandidateSize.map { node.strictDescendantSizes.contains($0) } ?? false
+        let tier = matchesSize ? 1 : 2
+        bestTier = bestTier.map { min($0, tier) } ?? tier
+      }
+      return bestTier
+    }
   }
 
   private struct TargetIdentity: Hashable {
@@ -804,8 +920,94 @@ public enum PayloadCollisionDetector: Sendable {
     let resolvedFilePaths: Set<String>
   }
 
+  private enum DoubleSlashMode {
+    case unc
+    case posix
+    case ambiguous
+  }
+
+  private struct ParsedDirectoryPath {
+    let normalizedPath: String
+    let components: [String]
+    let isCaseInsensitive: Bool
+  }
+
+  private static func resolveDoubleSlashMode(for torrents: [Torrent]) -> DoubleSlashMode {
+    var hasAmbiguousDoubleSlash = false
+    var hasSingleSlashPOSIX = false
+    var hasWindowsPath = false
+
+    for torrent in torrents {
+      let trimmed = torrent.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.hasPrefix("\\\\") || hasWindowsDrivePrefix(trimmed) {
+        hasWindowsPath = true
+      } else if trimmed.hasPrefix("//"), !trimmed.hasPrefix("///") {
+        if trimmed.contains("\\") {
+          hasWindowsPath = true
+        } else {
+          hasAmbiguousDoubleSlash = true
+        }
+      } else if trimmed.hasPrefix("/"), !hasLeadingMixedSlashPrefix(trimmed) {
+        hasSingleSlashPOSIX = true
+      }
+      if hasAmbiguousDoubleSlash && hasSingleSlashPOSIX && hasWindowsPath {
+        return .ambiguous
+      }
+    }
+
+    if hasAmbiguousDoubleSlash && hasSingleSlashPOSIX {
+      return hasWindowsPath ? .ambiguous : .posix
+    }
+    return .unc
+  }
+
+  private static func hasLeadingMixedSlashPrefix(_ path: String) -> Bool {
+    guard path.hasPrefix("/") else { return false }
+    guard let firstNonForwardSlash = path.firstIndex(where: { $0 != "/" }) else {
+      return false
+    }
+    return path[firstNonForwardSlash] == "\\"
+  }
+
+  private static func canInspectFiles(_ files: [TorrentFile], isWindowsPath: Bool) -> Bool {
+    !files.isEmpty
+      && files.allSatisfy {
+        sanitizedRelativeComponents($0.name, isWindowsPath: isWindowsPath) != nil
+      }
+  }
+
   private static func forEachStrictAncestor(of path: String, _ body: (String) -> Void) {
     guard path.count > 1 else { return }
+
+    if hasWindowsDriveRootPrefix(path) {
+      let rootEnd = path.index(path.startIndex, offsetBy: 3)
+      guard rootEnd < path.endIndex else { return }
+      body(String(path[..<rootEnd]))
+      var index = rootEnd
+      while index < path.endIndex {
+        if path[index] == "/" {
+          body(String(path[..<index]))
+        }
+        index = path.index(after: index)
+      }
+      return
+    }
+
+    if path.hasPrefix("//"), !path.hasPrefix("///") {
+      let afterPrefix = path.index(path.startIndex, offsetBy: 2)
+      guard let serverSlash = path[afterPrefix...].firstIndex(of: "/") else { return }
+      let afterServer = path.index(after: serverSlash)
+      guard let shareSlash = path[afterServer...].firstIndex(of: "/") else { return }
+      var index = shareSlash
+      while index < path.endIndex {
+        if path[index] == "/" {
+          body(String(path[..<index]))
+        }
+        index = path.index(after: index)
+      }
+      return
+    }
+
     var index = path.startIndex
     while index < path.endIndex {
       if path[index] == "/" {
@@ -839,6 +1041,7 @@ public enum PayloadCollisionDetector: Sendable {
   private static func makeDescriptor(
     for torrent: Torrent,
     filesByTorrentID: [TorrentID: [TorrentFile]],
+    doubleSlashMode: DoubleSlashMode = .unc,
     checkCancellation: () throws -> Void
   ) rethrows -> TorrentPayloadDescriptor {
     try checkCancellation()
@@ -847,27 +1050,40 @@ public enum PayloadCollisionDetector: Sendable {
     let normalizedHash = trimmedHash.isEmpty ? nil : trimmedHash
 
     let effectiveFiles = filesByTorrentID[torrent.id] ?? torrent.files
-    let normalizedDir = normalizeDirectoryPath(torrent.downloadDir)
+    let parsedDir = parseDirectoryPath(torrent.downloadDir, doubleSlashMode: doubleSlashMode)
 
     var payloadRoots: Set<String> = []
     var resolvedFilePaths: Set<String> = []
 
-    if let normalizedDir {
+    if let parsedDir {
       let trimmedName = torrent.name.trimmingCharacters(in: .whitespacesAndNewlines)
       if let rootName = sanitizedSingleComponent(trimmedName) {
-        payloadRoots.insert(joinPath(directory: normalizedDir, relative: rootName))
+        let effectiveRoot = parsedDir.isCaseInsensitive ? rootName.lowercased() : rootName
+        payloadRoots.insert(
+          joinPath(directory: parsedDir.normalizedPath, relative: effectiveRoot)
+        )
       }
 
       for file in effectiveFiles {
         try checkCancellation()
-        guard let relComponents = sanitizedRelativeComponents(file.name),
+        guard
+          let relComponents = sanitizedRelativeComponents(
+            file.name, isWindowsPath: parsedDir.isCaseInsensitive
+          ),
           let topLevel = relComponents.first
         else {
           continue
         }
-        payloadRoots.insert(joinPath(directory: normalizedDir, relative: topLevel))
-        let joinedRelative = relComponents.joined(separator: "/")
-        resolvedFilePaths.insert(joinPath(directory: normalizedDir, relative: joinedRelative))
+        let effectiveComponents =
+          parsedDir.isCaseInsensitive ? relComponents.map { $0.lowercased() } : relComponents
+        let effectiveTopLevel = parsedDir.isCaseInsensitive ? topLevel.lowercased() : topLevel
+        payloadRoots.insert(
+          joinPath(directory: parsedDir.normalizedPath, relative: effectiveTopLevel)
+        )
+        let joinedRelative = effectiveComponents.joined(separator: "/")
+        resolvedFilePaths.insert(
+          joinPath(directory: parsedDir.normalizedPath, relative: joinedRelative)
+        )
       }
     }
 
@@ -884,33 +1100,186 @@ public enum PayloadCollisionDetector: Sendable {
   }
 
   private static func normalizedPathComponents(_ rawDir: String) -> [String]? {
-    let trimmed = rawDir.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, !trimmed.contains("\0") else { return nil }
-    if trimmed.hasPrefix("/") {
-      return LocalFilePathResolver.absolutePathComponents(trimmed, expandTilde: false)
-    }
-    guard !containsParentTraversal(trimmed) else { return nil }
-    let components =
-      trimmed
-      .split(separator: "/", omittingEmptySubsequences: true)
-      .map(String.init)
-      .filter { !$0.isEmpty && $0 != "." }
-    return components.isEmpty ? nil : components
+    parseDirectoryPath(rawDir)?.components
   }
 
-  private static func normalizeDirectoryPath(_ rawDir: String) -> String? {
+  private static func parseDirectoryPath(
+    _ rawDir: String,
+    doubleSlashMode: DoubleSlashMode = .unc
+  ) -> ParsedDirectoryPath? {
     let trimmed = rawDir.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !trimmed.contains("\0") else { return nil }
+
+    if hasLeadingMixedSlashPrefix(trimmed) {
+      return nil
+    }
+    if trimmed.hasPrefix("\\\\") {
+      guard !rawDir.hasSuffix(" ") else { return nil }
+      return parseUNCPath(trimmed)
+    }
+    if trimmed.hasPrefix("//"), !trimmed.hasPrefix("///") {
+      if trimmed.contains("\\") {
+        guard !rawDir.hasSuffix(" ") else { return nil }
+        return parseUNCPath(trimmed)
+      }
+      switch doubleSlashMode {
+      case .unc:
+        guard !rawDir.hasSuffix(" ") else { return nil }
+        return parseUNCPath(trimmed)
+      case .posix:
+        break
+      case .ambiguous:
+        return nil
+      }
+    }
+    if trimmed.hasPrefix("\\") {
+      return nil
+    }
+    if hasWindowsDrivePrefix(trimmed) {
+      guard !rawDir.hasSuffix(" ") else { return nil }
+      return parseWindowsDrivePath(trimmed)
+    }
     if trimmed.hasPrefix("/") {
-      return LocalFilePathResolver.normalizePOSIXPath(trimmed, expandTilde: false)
+      guard
+        let components = LocalFilePathResolver.absolutePathComponents(
+          trimmed, expandTilde: false
+        )
+      else {
+        return nil
+      }
+      let normalized = components.isEmpty ? "/" : "/\(components.joined(separator: "/"))"
+      return ParsedDirectoryPath(
+        normalizedPath: normalized,
+        components: components,
+        isCaseInsensitive: false
+      )
     }
     guard !containsParentTraversal(trimmed) else { return nil }
     let components =
       trimmed
-      .split(separator: "/", omittingEmptySubsequences: true)
+      .split { $0 == "/" || $0 == "\\" }
       .map(String.init)
       .filter { !$0.isEmpty && $0 != "." }
-    return components.isEmpty ? nil : components.joined(separator: "/")
+    guard !components.isEmpty else { return nil }
+    return ParsedDirectoryPath(
+      normalizedPath: components.joined(separator: "/"),
+      components: components,
+      isCaseInsensitive: false
+    )
+  }
+
+  private static func parseWindowsDrivePath(_ trimmed: String) -> ParsedDirectoryPath? {
+    guard hasWindowsDriveRootPrefix(trimmed),
+      !containsParentTraversal(trimmed)
+    else {
+      return nil
+    }
+    let driveLower = String(trimmed.prefix(1)).lowercased()
+    let driveRoot = "\(driveLower):/"
+    let remainderStart = trimmed.index(trimmed.startIndex, offsetBy: 3)
+    let rawComponents = trimmed[remainderStart...]
+      .split { $0 == "/" || $0 == "\\" }
+      .map(String.init)
+      .filter { !$0.isEmpty && $0 != "." }
+
+    for component in rawComponents where !isValidWindowsComponent(component) {
+      return nil
+    }
+
+    let foldedComponents = rawComponents.map { $0.lowercased() }
+    let normalizedPath =
+      foldedComponents.isEmpty
+      ? driveRoot
+      : "\(driveRoot)\(foldedComponents.joined(separator: "/"))"
+    return ParsedDirectoryPath(
+      normalizedPath: normalizedPath,
+      components: [driveRoot] + foldedComponents,
+      isCaseInsensitive: true
+    )
+  }
+
+  private static func parseUNCPath(_ trimmed: String) -> ParsedDirectoryPath? {
+    guard !trimmed.hasPrefix("\\\\\\"),
+      !trimmed.hasPrefix("///"),
+      !containsParentTraversal(trimmed)
+    else {
+      return nil
+    }
+    let afterPrefix = trimmed.index(trimmed.startIndex, offsetBy: 2)
+    // Preserve empty segments for server/share validation so "\\server\\share" fails closed.
+    let rawSegments = trimmed[afterPrefix...].split(
+      omittingEmptySubsequences: false,
+      whereSeparator: { $0 == "/" || $0 == "\\" }
+    )
+    guard rawSegments.count >= 2 else { return nil }
+
+    let server = String(rawSegments[0])
+    let share = String(rawSegments[1])
+    guard isValidUNCServerComponent(server),
+      isValidWindowsComponent(share),
+      share != "."
+    else {
+      return nil
+    }
+
+    let restComponents =
+      rawSegments
+      .dropFirst(2)
+      .map(String.init)
+      .filter { !$0.isEmpty && $0 != "." }
+    for component in restComponents where !isValidWindowsComponent(component) {
+      return nil
+    }
+
+    let shareRoot = "//\(server.lowercased())/\(share.lowercased())"
+    let foldedRest = restComponents.map { $0.lowercased() }
+    let normalizedPath =
+      foldedRest.isEmpty
+      ? shareRoot
+      : "\(shareRoot)/\(foldedRest.joined(separator: "/"))"
+    return ParsedDirectoryPath(
+      normalizedPath: normalizedPath,
+      components: [shareRoot] + foldedRest,
+      isCaseInsensitive: true
+    )
+  }
+
+  private static func hasWindowsDrivePrefix(_ path: String) -> Bool {
+    var iterator = path.makeIterator()
+    guard let first = iterator.next(),
+      first.isASCII && first.isLetter,
+      let second = iterator.next(),
+      second == ":"
+    else {
+      return false
+    }
+    return true
+  }
+
+  private static func hasWindowsDriveRootPrefix(_ path: String) -> Bool {
+    var iterator = path.makeIterator()
+    guard let first = iterator.next(),
+      first.isASCII && first.isLetter,
+      let second = iterator.next(),
+      second == ":",
+      let third = iterator.next(),
+      third == "/" || third == "\\"
+    else {
+      return false
+    }
+    return true
+  }
+
+  private static func isValidWindowsComponent(_ component: String) -> Bool {
+    !component.isEmpty
+      && !component.contains(where: { $0 == "\0" || $0 == "\r" || $0 == "\n" || $0 == ":" })
+      && component != ".."
+      && !component.hasSuffix(" ")
+      && !component.hasSuffix(".")
+  }
+
+  private static func isValidUNCServerComponent(_ component: String) -> Bool {
+    isValidWindowsComponent(component) && component != "." && component != "?"
   }
 
   private static func sanitizedSingleComponent(_ raw: String) -> String? {
@@ -926,27 +1295,40 @@ public enum PayloadCollisionDetector: Sendable {
     return raw
   }
 
-  private static func sanitizedRelativeComponents(_ rawPath: String) -> [String]? {
+  private static func sanitizedRelativeComponents(
+    _ rawPath: String,
+    isWindowsPath: Bool = false
+  ) -> [String]? {
     let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty,
       !trimmed.contains("\0"),
       !trimmed.hasPrefix("/"),
       !trimmed.hasPrefix("\\"),
+      !hasWindowsDriveRootPrefix(trimmed),
+      !(isWindowsPath && hasWindowsDrivePrefix(trimmed)),
       !containsParentTraversal(trimmed)
     else {
       return nil
     }
     let components =
       trimmed
-      .split(separator: "/", omittingEmptySubsequences: true)
+      .split { $0 == "/" || $0 == "\\" }
       .map(String.init)
       .filter { !$0.isEmpty && $0 != "." }
-    return components.isEmpty ? nil : components
+    guard !components.isEmpty else { return nil }
+    if isWindowsPath {
+      guard !rawPath.hasSuffix(" "),
+        !components.contains(where: { !isValidWindowsComponent($0) })
+      else {
+        return nil
+      }
+    }
+    return components
   }
 
   private static func joinPath(directory: String, relative: String) -> String {
-    if directory == "/" {
-      return "/\(relative)"
+    if directory.hasSuffix("/") {
+      return "\(directory)\(relative)"
     }
     return "\(directory)/\(relative)"
   }

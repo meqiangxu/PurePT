@@ -16,6 +16,15 @@ struct RemoveTorrentConfirmationSheet: View {
   @State private var deleteLocalData = false
   @State private var confirmation: RemovalSafetyKey?
 
+  static func refreshedCollisionReport(
+    from rawReport: CrossSeedCollisionReport,
+    appState: AppState
+  ) -> CrossSeedCollisionReport {
+    _ = appState.reclaimInputsRevision
+    _ = appState.hitAndRunWarningRevision
+    return rawReport.refreshingSiblings(appState.torrentSnapshot(withID:transmissionID:))
+  }
+
   var body: some View {
     let key = appState.removalSafetyKey(for: request)
     // Do not display stale clearance while SwiftUI schedules the replacement task.
@@ -49,9 +58,7 @@ struct RemoveTorrentConfirmationSheet: View {
         set: { deleteLocalData = canDelete && $0 }
       ),
       probe: current,
-      collisionReport: current?.collisionReport.refreshingSiblings(
-        appState.torrent(withID:transmissionID:)
-      ) ?? .empty,
+      rawCollisionReport: current?.collisionReport ?? .empty,
       reclaimEstimateBytes: currentEstimateBytes,
       isProbingSafety: isProbingSafety
     )
@@ -117,16 +124,24 @@ private struct RemovalConfirmationContent: View {
   let onConfirm: (Bool) -> Void
   @Binding var deleteLocalData: Bool
   let probe: RemovalSafetyProbe?
-  let collisionReport: CrossSeedCollisionReport
+  let rawCollisionReport: CrossSeedCollisionReport
   let reclaimEstimateBytes: Int64?
   let isProbingSafety: Bool
+
+  private var collisionReport: CrossSeedCollisionReport {
+    RemoveTorrentConfirmationSheet.refreshedCollisionReport(
+      from: rawCollisionReport,
+      appState: appState
+    )
+  }
 
   private var hardlinkSummary: BatchHardlinkInspectionSummary {
     probe?.hardlinks ?? .empty
   }
 
   private var torrents: [Torrent] {
-    appState.liveTorrents(for: request)
+    _ = appState.reclaimInputsRevision
+    return appState.liveTorrents(for: request)
   }
 
   private var isBatch: Bool {

@@ -3,6 +3,22 @@ import PurePTCore
 
 /// Incrementally maintained case-folded search cache over a torrent's searchable fields.
 struct TorrentSearchIndex: Sendable {
+  /// Pre-normalized and pre-tokenized query reused across every row in a search pass.
+  struct PreparedQuery: Sendable {
+    let normalizedQuery: String
+    let tokens: [String]
+    let usesRawPerField: Bool
+    let locale: Locale
+
+    var isEmpty: Bool {
+      tokens.isEmpty
+    }
+
+    static func empty(locale: Locale) -> PreparedQuery {
+      PreparedQuery(normalizedQuery: "", tokens: [], usesRawPerField: false, locale: locale)
+    }
+  }
+
   static let fieldSeparator: Character = "\u{0000}"
 
   private var entriesByID: [TorrentID: String] = [:]
@@ -29,6 +45,40 @@ struct TorrentSearchIndex: Sendable {
 
   static func normalizeQuery(_ rawQuery: String, locale: Locale) -> String {
     normalize(rawQuery.trimmingCharacters(in: .whitespacesAndNewlines), locale: locale)
+  }
+
+  static func prepareQuery(_ rawQuery: String, locale: Locale) -> PreparedQuery {
+    let rawTrimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !rawTrimmed.isEmpty else {
+      return .empty(locale: locale)
+    }
+    let normalized = normalize(rawTrimmed, locale: locale)
+    guard !normalized.isEmpty else {
+      return .empty(locale: locale)
+    }
+    if normalized.contains(fieldSeparator) {
+      let tokens =
+        rawTrimmed
+        .components(separatedBy: .whitespacesAndNewlines)
+        .map { normalize($0, locale: locale) }
+        .filter { !$0.isEmpty }
+      return PreparedQuery(
+        normalizedQuery: normalized,
+        tokens: tokens,
+        usesRawPerField: true,
+        locale: locale
+      )
+    }
+    let tokens =
+      normalized
+      .components(separatedBy: .whitespacesAndNewlines)
+      .filter { !$0.isEmpty }
+    return PreparedQuery(
+      normalizedQuery: normalized,
+      tokens: tokens,
+      usesRawPerField: false,
+      locale: locale
+    )
   }
 
   static func searchableFieldsMatch(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
@@ -126,6 +176,22 @@ struct TorrentSearchIndex: Sendable {
     }
   }
 
+  func matches(torrent: Torrent, preparedQuery: PreparedQuery) -> Bool {
+    guard !preparedQuery.isEmpty else { return true }
+
+    if preparedQuery.usesRawPerField {
+      return Self.matchesRawPerField(
+        torrent: torrent,
+        tokens: preparedQuery.tokens,
+        locale: preparedQuery.locale
+      )
+    }
+
+    let indexedText =
+      entriesByID[torrent.id] ?? Self.makeIndexedText(for: torrent, locale: preparedQuery.locale)
+    return preparedQuery.tokens.allSatisfy { indexedText.contains($0) }
+  }
+
   func matches(
     torrent: Torrent,
     normalizedQuery: String,
@@ -134,30 +200,34 @@ struct TorrentSearchIndex: Sendable {
   ) -> Bool {
     guard !normalizedQuery.isEmpty else { return true }
 
-    if normalizedQuery.contains(Self.fieldSeparator) {
-      return Self.matchesRawPerField(torrent: torrent, query: rawTrimmedQuery, locale: locale)
+    let usesRawPerField = normalizedQuery.contains(Self.fieldSeparator)
+    let tokens: [String]
+    if usesRawPerField {
+      tokens =
+        rawTrimmedQuery
+        .components(separatedBy: .whitespacesAndNewlines)
+        .map { Self.normalize($0, locale: locale) }
+        .filter { !$0.isEmpty }
+    } else {
+      tokens =
+        normalizedQuery
+        .components(separatedBy: .whitespacesAndNewlines)
+        .filter { !$0.isEmpty }
     }
-
-    let tokens = normalizedQuery.components(separatedBy: .whitespacesAndNewlines).filter {
-      !$0.isEmpty
-    }
-    guard !tokens.isEmpty else { return true }
-
-    let indexedText =
-      entriesByID[torrent.id] ?? Self.makeIndexedText(for: torrent, locale: locale)
-    return tokens.allSatisfy { indexedText.contains($0) }
+    let preparedQuery = PreparedQuery(
+      normalizedQuery: normalizedQuery,
+      tokens: tokens,
+      usesRawPerField: usesRawPerField,
+      locale: locale
+    )
+    return matches(torrent: torrent, preparedQuery: preparedQuery)
   }
 
   private static func matchesRawPerField(
     torrent: Torrent,
-    query: String,
+    tokens: [String],
     locale: Locale
   ) -> Bool {
-    let tokens =
-      query
-      .components(separatedBy: .whitespacesAndNewlines)
-      .map { normalize($0, locale: locale) }
-      .filter { !$0.isEmpty }
     guard !tokens.isEmpty else { return true }
 
     let foldedName = normalize(torrent.name, locale: locale)

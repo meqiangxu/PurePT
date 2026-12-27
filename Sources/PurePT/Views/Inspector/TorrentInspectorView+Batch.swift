@@ -2,38 +2,157 @@ import AppKit
 import PurePTCore
 import SwiftUI
 
+/// Single-pass O(N * K) aggregate summary of a multi-torrent selection for the batch Inspector.
+struct BatchSelectionSummary: Sendable {
+  struct TrackerEntry: Equatable, Sendable {
+    let host: String
+    let count: Int
+  }
+
+  let selectedCount: Int
+  let totalSize: Int64
+  let completedBytes: Int64
+  let totalDownloadSpeed: Int64
+  let totalUploadSpeed: Int64
+  let totalUploaded: Int64
+  let totalDownloaded: Int64
+  let progress: Double
+  let pausedCount: Int
+  let runningCount: Int
+  let seedingCount: Int
+  let downloadingCount: Int
+  let errorCount: Int
+  let protectedCount: Int
+  let hasAnyTrackers: Bool
+  let trackerEntries: [TrackerEntry]
+  let labelIndex: BatchLabelIndex
+  private let lowPriorityCount: Int
+  private let normalPriorityCount: Int
+  private let highPriorityCount: Int
+
+  init(
+    torrents selected: [Torrent],
+    isProtected: (Torrent) -> Bool
+  ) {
+    var totalSize: Int64 = 0
+    var completedBytes: Int64 = 0
+    var totalDownloadSpeed: Int64 = 0
+    var totalUploadSpeed: Int64 = 0
+    var totalUploaded: Int64 = 0
+    var totalDownloaded: Int64 = 0
+    var displayedProgressSum: Double = 0
+    var pausedCount = 0
+    var seedingCount = 0
+    var downloadingCount = 0
+    var errorCount = 0
+    var protectedCount = 0
+    var hasAnyTrackers = false
+    var lowPriorityCount = 0
+    var normalPriorityCount = 0
+    var highPriorityCount = 0
+    var trackerCountsByKey: [String: (host: String, count: Int)] = [:]
+    var labelBuilder = BatchLabelIndex.Builder()
+
+    for torrent in selected {
+      totalSize += torrent.effectiveTotalBytes
+      completedBytes += torrent.completedBytes
+      totalDownloadSpeed += torrent.rateDownload
+      totalUploadSpeed += torrent.rateUpload
+      totalUploaded += torrent.uploadedEver
+      totalDownloaded += torrent.downloadedEver
+      displayedProgressSum += torrent.displayedProgress
+
+      if torrent.status.isPaused { pausedCount += 1 }
+      if torrent.status.isSeedingGroup { seedingCount += 1 }
+      if torrent.status.isDownloadingGroup { downloadingCount += 1 }
+      if torrent.hasError { errorCount += 1 }
+      if isProtected(torrent) { protectedCount += 1 }
+
+      switch torrent.bandwidthPriority {
+      case .low:
+        lowPriorityCount += 1
+      case .normal:
+        normalPriorityCount += 1
+      case .high:
+        highPriorityCount += 1
+      }
+
+      if !hasAnyTrackers && !torrent.trackerStats.isEmpty {
+        hasAnyTrackers = true
+      }
+
+      if let host = torrent.primaryTrackerHost {
+        let key = host.lowercased()
+        if let existing = trackerCountsByKey[key] {
+          trackerCountsByKey[key] = (host: existing.host, count: existing.count + 1)
+        } else {
+          trackerCountsByKey[key] = (host: host, count: 1)
+        }
+      }
+
+      labelBuilder.record(labels: torrent.labels)
+    }
+
+    let count = selected.count
+    self.selectedCount = count
+    self.totalSize = totalSize
+    self.completedBytes = completedBytes
+    self.totalDownloadSpeed = totalDownloadSpeed
+    self.totalUploadSpeed = totalUploadSpeed
+    self.totalUploaded = totalUploaded
+    self.totalDownloaded = totalDownloaded
+    self.progress =
+      totalSize > 0
+      ? min(max(Double(completedBytes) / Double(totalSize), 0), 1)
+      : (displayedProgressSum / Double(max(1, count)))
+    self.pausedCount = pausedCount
+    self.runningCount = count - pausedCount
+    self.seedingCount = seedingCount
+    self.downloadingCount = downloadingCount
+    self.errorCount = errorCount
+    self.protectedCount = protectedCount
+    self.hasAnyTrackers = hasAnyTrackers
+    self.trackerEntries = trackerCountsByKey.values
+      .map { TrackerEntry(host: $0.host, count: $0.count) }
+      .sorted { $0.host.localizedCaseInsensitiveCompare($1.host) == .orderedAscending }
+    self.labelIndex = labelBuilder.build()
+    self.lowPriorityCount = lowPriorityCount
+    self.normalPriorityCount = normalPriorityCount
+    self.highPriorityCount = highPriorityCount
+  }
+
+  func priorityMembership(for priority: TorrentBandwidthPriority) -> BatchLabelMembership {
+    guard selectedCount > 0 else { return .none }
+    let count: Int
+    switch priority {
+    case .low:
+      count = lowPriorityCount
+    case .normal:
+      count = normalPriorityCount
+    case .high:
+      count = highPriorityCount
+    }
+    if count == 0 { return .none }
+    if count >= selectedCount { return .all }
+    return .partial
+  }
+}
+
 extension TorrentInspectorView {
   // MARK: - Batch Selection Summary & Labels Card
 
   func batchSelectionSummaryView(for selected: [Torrent]) -> some View {
-    let totalSize = selected.reduce(Int64(0)) { $0 + $1.effectiveTotalBytes }
-    let completedBytes = selected.reduce(Int64(0)) { $0 + $1.completedBytes }
-    let totalDownloadSpeed = selected.reduce(Int64(0)) { $0 + $1.rateDownload }
-    let totalUploadSpeed = selected.reduce(Int64(0)) { $0 + $1.rateUpload }
-    let totalUploaded = selected.reduce(Int64(0)) { $0 + $1.uploadedEver }
-    let totalDownloaded = selected.reduce(Int64(0)) { $0 + $1.downloadedEver }
-    let progress =
-      totalSize > 0
-      ? min(max(Double(completedBytes) / Double(totalSize), 0), 1)
-      : (selected.reduce(0.0) { $0 + $1.displayedProgress } / Double(max(1, selected.count)))
-
-    let pausedCount = selected.filter { $0.status.isPaused }.count
-    let runningCount = selected.count - pausedCount
-    let seedingCount = selected.filter { $0.status.isSeedingGroup }.count
-    let downloadingCount = selected.filter { $0.status.isDownloadingGroup }.count
-    let errorCount = selected.filter { $0.hasError }.count
-    let protectedCount = selected.filter { appState.hitAndRunEvaluation(for: $0).isProtected }.count
-    let trackerHosts = Array(Set(selected.compactMap(\.primaryTrackerHost))).sorted {
-      $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+    let summary = BatchSelectionSummary(torrents: selected) {
+      appState.hitAndRunEvaluation(for: $0).isProtected
     }
 
     return VStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 8) {
         HStack {
           VStack(alignment: .leading, spacing: 2) {
-            Text(L10n.format("%lld Torrents Selected", selected.count))
+            Text(L10n.format("%lld Torrents Selected", summary.selectedCount))
               .font(.system(size: 14, weight: .semibold))
-            Text(L10n.format("%@ combined", Formatters.bytes(totalSize)))
+            Text(L10n.format("%@ combined", Formatters.bytes(summary.totalSize)))
               .font(.caption.monospacedDigit())
               .foregroundStyle(.secondary)
           }
@@ -46,7 +165,7 @@ extension TorrentInspectorView {
         }
 
         HStack(spacing: 6) {
-          if pausedCount > 0 {
+          if summary.pausedCount > 0 {
             Button {
               Task { await appState.startTorrents(selected) }
             } label: {
@@ -57,7 +176,7 @@ extension TorrentInspectorView {
             .controlSize(.small)
           }
 
-          if runningCount > 0 {
+          if summary.runningCount > 0 {
             Button {
               Task { await appState.pauseTorrents(selected) }
             } label: {
@@ -129,20 +248,26 @@ extension TorrentInspectorView {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
               Spacer()
-              Text(Formatters.percent(progress))
+              Text(Formatters.percent(summary.progress))
                 .font(.caption.weight(.semibold).monospacedDigit())
             }
-            ProgressView(value: progress)
-              .tint(errorCount > 0 ? .red : .accentColor)
+            ProgressView(value: summary.progress)
+              .tint(summary.errorCount > 0 ? .red : .accentColor)
           }
 
           LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-            metricTile(title: "Total Size", value: Formatters.bytes(totalSize))
-            metricTile(title: "Completed", value: Formatters.bytes(completedBytes))
-            metricTile(title: "Download Speed", value: Formatters.compactSpeed(totalDownloadSpeed))
-            metricTile(title: "Upload Speed", value: Formatters.compactSpeed(totalUploadSpeed))
-            metricTile(title: "Total Downloaded", value: Formatters.bytes(totalDownloaded))
-            metricTile(title: "Total Uploaded", value: Formatters.bytes(totalUploaded))
+            metricTile(title: "Total Size", value: Formatters.bytes(summary.totalSize))
+            metricTile(title: "Completed", value: Formatters.bytes(summary.completedBytes))
+            metricTile(
+              title: "Download Speed",
+              value: Formatters.compactSpeed(summary.totalDownloadSpeed)
+            )
+            metricTile(
+              title: "Upload Speed",
+              value: Formatters.compactSpeed(summary.totalUploadSpeed)
+            )
+            metricTile(title: "Total Downloaded", value: Formatters.bytes(summary.totalDownloaded))
+            metricTile(title: "Total Uploaded", value: Formatters.bytes(summary.totalUploaded))
           }
 
           // Status & Guardrail breakdown
@@ -152,24 +277,27 @@ extension TorrentInspectorView {
               .foregroundStyle(.secondary)
 
             HStack(spacing: 6) {
-              if seedingCount > 0 {
-                batchBadge(L10n.format("%lld Seeding", seedingCount), tint: .green)
+              if summary.seedingCount > 0 {
+                batchBadge(L10n.format("%lld Seeding", summary.seedingCount), tint: .green)
               }
-              if downloadingCount > 0 {
-                batchBadge(L10n.format("%lld Active DL", downloadingCount), tint: .blue)
+              if summary.downloadingCount > 0 {
+                batchBadge(L10n.format("%lld Active DL", summary.downloadingCount), tint: .blue)
               }
-              if pausedCount > 0 {
-                batchBadge(L10n.format("%lld Paused", pausedCount), tint: .secondary)
+              if summary.pausedCount > 0 {
+                batchBadge(L10n.format("%lld Paused", summary.pausedCount), tint: .secondary)
               }
             }
 
-            if protectedCount > 0 || errorCount > 0 {
+            if summary.protectedCount > 0 || summary.errorCount > 0 {
               HStack(spacing: 6) {
-                if protectedCount > 0 {
-                  batchBadge(L10n.format("%lld H&R Protected", protectedCount), tint: .orange)
+                if summary.protectedCount > 0 {
+                  batchBadge(
+                    L10n.format("%lld H&R Protected", summary.protectedCount),
+                    tint: .orange
+                  )
                 }
-                if errorCount > 0 {
-                  batchBadge(L10n.format("%lld Errors", errorCount), tint: .red)
+                if summary.errorCount > 0 {
+                  batchBadge(L10n.format("%lld Errors", summary.errorCount), tint: .red)
                 }
               }
             }
@@ -179,19 +307,18 @@ extension TorrentInspectorView {
           .background(
             RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
 
-          labelsCard(for: selected)
+          labelsCard(for: selected, labelIndex: summary.labelIndex)
 
-          batchBandwidthAndQueueCard(for: selected)
+          batchBandwidthAndQueueCard(for: selected, summary: summary)
 
-          let hasAnyTrackers = selected.contains { !$0.trackerStats.isEmpty }
-          if !trackerHosts.isEmpty || hasAnyTrackers {
+          if !summary.trackerEntries.isEmpty || summary.hasAnyTrackers {
             VStack(alignment: .leading, spacing: 6) {
               HStack {
-                Text(L10n.format("Trackers (%lld)", trackerHosts.count))
+                Text(L10n.format("Trackers (%lld)", summary.trackerEntries.count))
                   .font(.caption.weight(.semibold))
                   .foregroundStyle(.secondary)
                 Spacer()
-                if hasAnyTrackers {
+                if summary.hasAnyTrackers {
                   Button("Replace URL...") {
                     appState.openBatchTrackerReplaceSheet(for: selected)
                   }
@@ -200,25 +327,22 @@ extension TorrentInspectorView {
                 }
               }
 
-              ForEach(trackerHosts.prefix(8), id: \.self) { host in
-                let hostCount = selected.filter {
-                  $0.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
-                }.count
+              ForEach(summary.trackerEntries.prefix(8), id: \.host) { entry in
                 HStack(spacing: 6) {
-                  TrackerMonogramBadge(host: host, size: 15)
-                  Text(host)
+                  TrackerMonogramBadge(host: entry.host, size: 15)
+                  Text(entry.host)
                     .font(.caption)
                     .lineLimit(1)
                     .truncationMode(.middle)
                   Spacer()
-                  Text("\(hostCount)")
+                  Text("\(entry.count)")
                     .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.secondary)
                 }
               }
 
-              if trackerHosts.count > 8 {
-                Text(L10n.format("+%lld more trackers", trackerHosts.count - 8))
+              if summary.trackerEntries.count > 8 {
+                Text(L10n.format("+%lld more trackers", summary.trackerEntries.count - 8))
                   .font(.caption2)
                   .foregroundStyle(.tertiary)
               }
@@ -267,10 +391,9 @@ extension TorrentInspectorView {
     }
   }
 
-  func labelsCard(for targets: [Torrent]) -> some View {
-    let appliedLabels = TorrentLabelUtility.normalizeList(targets.flatMap(\.labels)).sorted {
-      $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
-    }
+  func labelsCard(for targets: [Torrent], labelIndex: BatchLabelIndex? = nil) -> some View {
+    let resolvedLabelIndex = labelIndex ?? BatchLabelIndex(targets: targets)
+    let appliedLabels = resolvedLabelIndex.sortedLabels
 
     return VStack(alignment: .leading, spacing: 7) {
       HStack {
@@ -303,7 +426,7 @@ extension TorrentInspectorView {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 6) {
             ForEach(appliedLabels, id: \.self) { label in
-              let membership = appState.labelMembership(label, in: targets)
+              let membership = resolvedLabelIndex.membership(for: label)
               TorrentLabelChip(
                 label: label,
                 suffix: membership == .partial ? L10n.string("(partial)") : nil,
@@ -511,7 +634,10 @@ extension TorrentInspectorView {
     }
   }
 
-  func batchBandwidthAndQueueCard(for selected: [Torrent]) -> some View {
+  func batchBandwidthAndQueueCard(
+    for selected: [Torrent],
+    summary: BatchSelectionSummary? = nil
+  ) -> some View {
     VStack(alignment: .leading, spacing: 9) {
       Text("Bandwidth & Queue")
         .font(.caption.weight(.semibold))
@@ -524,7 +650,9 @@ extension TorrentInspectorView {
             .foregroundStyle(.secondary)
           Spacer()
           ForEach(TorrentBandwidthPriority.allCases) { priority in
-            let membership = appState.priorityMembership(priority, in: selected)
+            let membership =
+              summary?.priorityMembership(for: priority)
+              ?? appState.priorityMembership(priority, in: selected)
             Button(priority.label) {
               Task { await appState.setBandwidthPriority(priority, for: selected) }
             }

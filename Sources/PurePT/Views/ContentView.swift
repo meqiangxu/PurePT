@@ -983,8 +983,8 @@ private struct SelectionToolbarContent: ToolbarContent {
           }
           .help("Verify Local Data")
 
-          TorrentLabelsMenuView(
-            targets: [single],
+          SelectionLabelsToolbarMenuView(
+            revision: appState.selectedLabelsRevision,
             titleKey: "Labels",
             includeHelpTooltip: true
           )
@@ -1031,8 +1031,8 @@ private struct SelectionToolbarContent: ToolbarContent {
           }
           .help(L10n.format("Verify Local Data for %lld Torrents", selected.count))
 
-          TorrentLabelsMenuView(
-            targets: selected,
+          SelectionLabelsToolbarMenuView(
+            revision: appState.selectedLabelsRevision,
             titleKey: "Labels",
             includeHelpTooltip: true
           )

@@ -78,12 +78,45 @@ create_dmg_image() {
 
   echo "==> Creating ${dmg_path}..."
   rm -f "${dmg_path}"
-  hdiutil create \
-    -volname "PurePT ${version}" \
-    -srcfolder "${STAGING_DIR}" \
-    -ov \
-    -format UDZO \
-    "${dmg_path}" >/dev/null
+
+  local retry_sleep="${PUREPT_HDIUTIL_RETRY_SLEEP_SECONDS:-2}"
+  if [[ ! "${retry_sleep}" =~ ^[0-9]+$ ]]; then
+    retry_sleep=2
+  fi
+
+  local attempt=1
+  local max_attempts=3
+  local hdiutil_out=""
+  local status=0
+  while true; do
+    status=0
+    hdiutil_out="$(
+      hdiutil create \
+        -volname "PurePT ${version}" \
+        -srcfolder "${STAGING_DIR}" \
+        -ov \
+        -format UDZO \
+        "${dmg_path}" 2>&1
+    )" || status=$?
+    if [[ "${status}" -eq 0 ]]; then
+      break
+    fi
+    if [[ "${attempt}" -lt "${max_attempts}" ]] \
+      && [[ "${hdiutil_out}" == *"Resource busy"* ]]; then
+      err "hdiutil create hit 'Resource busy' (attempt" \
+        "${attempt}/${max_attempts}); retrying..."
+      rm -f "${dmg_path}"
+      if [[ "${retry_sleep}" -gt 0 ]]; then
+        sleep $((attempt * retry_sleep))
+      fi
+      attempt=$((attempt + 1))
+      continue
+    fi
+    if [[ -n "${hdiutil_out}" ]]; then
+      printf '%s\n' "${hdiutil_out}" >&2
+    fi
+    return "${status}"
+  done
 }
 
 sign_dmg_if_configured() {

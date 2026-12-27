@@ -32,6 +32,7 @@ public actor FleetMonitor {
     var profile: ServerProfile
     var client: any TorrentBackend
     var task: Task<Void, Never>?
+    var taskID: UInt64 = 0
     var consecutiveFailures: Int = 0
     var pollGeneration: UInt64
     var latestAttemptID: UInt64
@@ -67,11 +68,14 @@ public actor FleetMonitor {
 
   private let transport: any RPCTransport
   private let requestTimeout: TimeInterval
+  private let sleepHandler: @Sendable (TimeInterval) async throws -> Void
+  private let onPollingLoopExit: (@Sendable (UUID, UInt64) -> Void)?
   private var pollingInterval: Double = defaultPollingInterval
   private var isPausedInBackground = false
   private var isRunning = false
   private var nextCallbackSequence: UInt64 = 0
   private var nextPollGeneration: UInt64 = 0
+  private var nextTaskID: UInt64 = 0
   private var nextAttemptID: UInt64 = 0
   private var latestAttemptIDByProfile: [UUID: UInt64] = [:]
   private var inFlightUnmonitoredPollsByProfile: [UUID: Int] = [:]
@@ -86,11 +90,26 @@ public actor FleetMonitor {
     transport: (any RPCTransport)? = nil,
     requestTimeout: TimeInterval = defaultRequestTimeout
   ) {
+    self.init(
+      transport: transport,
+      requestTimeout: requestTimeout,
+      sleepHandler: { try await Task.sleep(for: .seconds($0)) }
+    )
+  }
+
+  init(
+    transport: (any RPCTransport)? = nil,
+    requestTimeout: TimeInterval = defaultRequestTimeout,
+    sleepHandler: @escaping @Sendable (TimeInterval) async throws -> Void,
+    onPollingLoopExit: (@Sendable (UUID, UInt64) -> Void)? = nil
+  ) {
     self.transport = transport ?? Self.defaultSession
     self.requestTimeout =
       requestTimeout.isFinite && requestTimeout > 0
       ? requestTimeout
       : Self.defaultRequestTimeout
+    self.sleepHandler = sleepHandler
+    self.onPollingLoopExit = onPollingLoopExit
   }
 
   deinit {
@@ -158,6 +177,7 @@ public actor FleetMonitor {
         if endpointOrAuthChanged {
           existing.task?.cancel()
           existing.task = nil
+          existing.taskID = 0
           existing.client = TorrentBackendFactory.makeBackend(
             profile: profile,
             transport: transport
@@ -503,6 +523,14 @@ public actor FleetMonitor {
     return nextPollGeneration
   }
 
+  private func allocateTaskID() -> UInt64 {
+    nextTaskID &+= 1
+    if nextTaskID == 0 {
+      nextTaskID = 1
+    }
+    return nextTaskID
+  }
+
   private func advanceAttemptID(for profileID: UUID) -> UInt64 {
     nextAttemptID &+= 1
     if nextAttemptID == 0 {
@@ -523,15 +551,24 @@ public actor FleetMonitor {
     for id in Array(states.keys) {
       states[id]?.task?.cancel()
       states[id]?.task = nil
+      states[id]?.taskID = 0
     }
   }
 
   private func startMissingTasks() {
     for id in Array(states.keys) where states[id]?.task == nil {
+      guard let generation = states[id]?.pollGeneration else { continue }
+      let taskID = allocateTaskID()
+      states[id]?.taskID = taskID
       states[id]?.task = Task { [weak self] in
-        await self?.runPollingLoop(for: id)
+        await self?.runPollingLoop(for: id, generation: generation, taskID: taskID)
       }
     }
+  }
+
+  func activeTaskID(for profileID: UUID) -> UInt64? {
+    guard states[profileID]?.task != nil else { return nil }
+    return states[profileID]?.taskID
   }
 
   private func verifyEnforcementState(
@@ -552,14 +589,28 @@ public actor FleetMonitor {
     }
   }
 
-  private func runPollingLoop(for profileID: UUID) async {
+  private func runPollingLoop(for profileID: UUID, generation: UInt64, taskID: UInt64) async {
+    defer {
+      if states[profileID]?.pollGeneration == generation,
+        states[profileID]?.taskID == taskID
+      {
+        states[profileID]?.task = nil
+        states[profileID]?.taskID = 0
+      }
+      onPollingLoopExit?(profileID, taskID)
+    }
     while !Task.isCancelled {
-      guard var state = states[profileID], isRunning, !isPausedInBackground else {
+      guard var state = states[profileID],
+        isRunning,
+        !isPausedInBackground,
+        state.pollGeneration == generation,
+        state.taskID == taskID
+      else {
         return
       }
       // A canceled tick must not invalidate a foreground refresh or PT Safe Mode write.
       if state.foregroundAttemptID == state.latestAttemptID {
-        try? await Task.sleep(for: .seconds(pollingInterval))
+        try? await sleepHandler(pollingInterval)
         continue
       }
       let overlapsEnforcement = pendingEnforcements[state.profile.fleetConnectionToken] != nil
@@ -574,7 +625,6 @@ public actor FleetMonitor {
         state.needsSessionRefresh = true
       }
       states[profileID] = state
-      let generation = state.pollGeneration
       let profile = state.profile
       let client = state.client
 
@@ -592,7 +642,10 @@ public actor FleetMonitor {
 
       guard !Task.isCancelled else { return }
       guard var latest = states[profileID],
+        isRunning,
+        !isPausedInBackground,
         latest.pollGeneration == generation,
+        latest.taskID == taskID,
         latest.profile.matchesConnection(of: profile)
       else {
         return
@@ -616,7 +669,7 @@ public actor FleetMonitor {
         delay = pollingInterval
       }
 
-      try? await Task.sleep(for: .seconds(delay))
+      try? await sleepHandler(delay)
     }
   }
 
@@ -804,14 +857,11 @@ public actor FleetMonitor {
   }
 
   private static func isCancellationError(_ error: Error) -> Bool {
-    if Task.isCancelled || error is CancellationError {
-      return true
-    }
-    if let urlError = error as? URLError, urlError.code == .cancelled {
-      return true
-    }
-    let nsError = error as NSError
-    if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+    // Only treat genuine task cancellation or profile/generation changes as cancellation.
+    // Transient transport cancellations (URLError(.cancelled), which RPC clients map to
+    // CancellationError) while !Task.isCancelled must retry with backoff instead of
+    // terminating the polling loop.
+    if Task.isCancelled {
       return true
     }
     if case TransmissionRPCError.profileChanged = error {

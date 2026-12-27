@@ -3,8 +3,11 @@ import { validateDownloadDir } from "../src/purept-url.js";
 import { redactSensitiveText } from "../src/redactor.js";
 import {
   clearRemotePassword,
+  loadRemotePassword,
   loadSettings,
+  normalizeOrigin,
   originToMatchPattern,
+  sanitizeSettings,
   saveRemotePassword,
   saveSettings,
 } from "../src/storage.js";
@@ -49,6 +52,7 @@ const saveBtn = document.getElementById("saveBtn");
 
 let currentPresets = [];
 let currentOrigins = [];
+let originsVersion = 0;
 
 function showInlineStatus(el, text, ok = true) {
   el.hidden = false;
@@ -144,7 +148,21 @@ function renderApprovedSites() {
   }
 }
 
+function handleStorageChange(changes, areaName) {
+  if (areaName !== "local" || !changes?.pureptSettings) {
+    return;
+  }
+  originsVersion += 1;
+  const nextSettings = sanitizeSettings(changes.pureptSettings.newValue);
+  currentOrigins = [...nextSettings.approvedOrigins];
+  renderApprovedSites();
+}
+
 async function init() {
+  if (api?.storage?.onChanged?.addListener) {
+    api.storage.onChanged.addListener(handleStorageChange);
+  }
+  const initialOriginsVersion = originsVersion;
   const settings = await loadSettings(api);
   for (const radio of modeRadios) {
     radio.checked = radio.value === settings.mode;
@@ -165,7 +183,9 @@ async function init() {
   defaultPaused.checked = settings.defaultPaused;
 
   currentPresets = [...(settings.downloadDirPresets || [])];
-  currentOrigins = [...(settings.approvedOrigins || [])];
+  if (originsVersion === initialOriginsVersion) {
+    currentOrigins = [...(settings.approvedOrigins || [])];
+  }
   interceptLeftClick.checked = settings.interceptLeftClick;
   showDuplicateBadges.checked = settings.showDuplicateBadges;
 
@@ -284,6 +304,8 @@ saveBtn.addEventListener("click", async () => {
       if (pattern && api?.permissions?.request) {
         await api.permissions.request({ origins: [pattern] });
       }
+    } else if (mode === "remote" && remotePassword.value) {
+      throw new Error("Remote server URL is required to save a password");
     }
 
     const labels = defaultLabels.value
@@ -291,6 +313,10 @@ saveBtn.addEventListener("click", async () => {
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const latestSettings = await loadSettings(api);
+    const prevRemoteOrigin = normalizeOrigin(latestSettings.remote.url);
+    const nextRemoteOrigin = normalizeOrigin(validatedRemoteUrl);
+    const saveOriginsVersion = originsVersion;
     const saved = await saveSettings(
       {
         mode,
@@ -306,16 +332,37 @@ saveBtn.addEventListener("click", async () => {
         defaultDownloadDir: validDefaultDir,
         defaultPaused: defaultPaused.checked,
         defaultLabels: labels,
-        approvedOrigins: currentOrigins,
+        approvedOrigins: latestSettings.approvedOrigins,
         interceptLeftClick: interceptLeftClick.checked,
         showDuplicateBadges: showDuplicateBadges.checked,
       },
       api
     );
 
-    if (saved.mode === "remote" && remotePassword.value) {
-      await saveRemotePassword(remotePassword.value, saved.remote.rememberPassword, api);
-      remotePassword.value = "";
+    if (originsVersion === saveOriginsVersion) {
+      currentOrigins = [...saved.approvedOrigins];
+      renderApprovedSites();
+    }
+
+    if (saved.mode === "remote") {
+      if (!nextRemoteOrigin || prevRemoteOrigin !== nextRemoteOrigin) {
+        await clearRemotePassword(api);
+      }
+      if (nextRemoteOrigin) {
+        if (remotePassword.value) {
+          await saveRemotePassword(remotePassword.value, saved.remote.rememberPassword, api);
+          remotePassword.value = "";
+        } else if (
+          saved.remote.rememberPassword &&
+          prevRemoteOrigin &&
+          prevRemoteOrigin === nextRemoteOrigin
+        ) {
+          const existingPassword = await loadRemotePassword(api);
+          if (existingPassword) {
+            await saveRemotePassword(existingPassword, true, api);
+          }
+        }
+      }
     }
 
     await sendMessage({ type: "sync_settings" });
