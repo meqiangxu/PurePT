@@ -1243,7 +1243,13 @@ final class AppState {
   @ObservationIgnored private var activeReclaimBuild: ActiveReclaimReportBuild?
   @ObservationIgnored private var nextReclaimBuildToken: UInt64 = 0
   @ObservationIgnored var payloadGroupingHookForTesting: (@Sendable () async -> Void)?
+  static let transferHistoryRecordInterval: TimeInterval = 60
+  static let transferHistoryByteDeltaThreshold: Int64 = 10 * 1_048_576
+  static let transferHistoryMinByteDeltaInterval: TimeInterval = 30
+  static let quotaAlertMinRecomputeInterval: TimeInterval = 30
   @ObservationIgnored private var cachedSeedingAnalytics: CachedSeedingAnalytics?
+  @ObservationIgnored private var lastQuotaAlertsRecomputedAt: Date?
+  @ObservationIgnored private var quotaAlertsDeferredByCooldown: Bool = false
   @ObservationIgnored private var cachedFilteredTorrents: [Torrent]?
   @ObservationIgnored private var cachedFilteredTorrentIDSet: Set<TorrentID>?
   @ObservationIgnored private var cachedSelectedTorrents: [Torrent]?
@@ -3273,16 +3279,22 @@ final class AppState {
     }
   }
 
+  private func clearDisabledQuotaAlertsState() {
+    if !activeQuotaAlerts.isEmpty {
+      activeQuotaAlerts = []
+    }
+    quotaAlertsNeedsRecompute = false
+    quotaAlertsDeferredByCooldown = false
+    lastQuotaAlertsRecomputedAt = nil
+  }
+
   @discardableResult
   private func recomputeQuotaAlerts(
     snapshot: SeedingAnalyticsSnapshot? = nil,
     deliverNotifications: Bool
   ) -> [AppNotificationPayload] {
     guard trackerQuotaAlertPolicy.isEnabled else {
-      if !activeQuotaAlerts.isEmpty {
-        activeQuotaAlerts = []
-      }
-      quotaAlertsNeedsRecompute = false
+      clearDisabledQuotaAlertsState()
       return []
     }
     let resolvedSnapshot = snapshot ?? seedingAnalytics
@@ -4302,7 +4314,7 @@ final class AppState {
     let currentHourStart = Calendar.current.dateInterval(of: .hour, for: now)?.start
     let currentTotalUploaded = max(0, sessionStats?.cumulativeStats.uploadedBytes ?? 0)
     let currentTotalDownloaded = max(0, sessionStats?.cumulativeStats.downloadedBytes ?? 0)
-    let byteDeltaThreshold: Int64 = 10 * 1_048_576
+    let byteDeltaThreshold = Self.transferHistoryByteDeltaThreshold
     let hasSignificantByteDelta: Bool
     if let prevUp = lastTransferHistoryTotalUploaded,
       let prevDown = lastTransferHistoryTotalDownloaded
@@ -4321,21 +4333,36 @@ final class AppState {
       if let lastRecorded = lastTransferHistoryRecordedAt {
         isManual
           || effectiveForceFullSync
-          || abs(now.timeIntervalSince(lastRecorded)) >= 60
+          || abs(now.timeIntervalSince(lastRecorded)) >= Self.transferHistoryRecordInterval
           || currentHourStart != lastTransferHistoryHourStart
-          || hasSignificantByteDelta
+          || (hasSignificantByteDelta
+            && abs(now.timeIntervalSince(lastRecorded))
+              >= Self.transferHistoryMinByteDeltaInterval)
       } else {
         true
       }
-    let shouldRecomputeQuota =
-      trackerQuotaAlertPolicy.isEnabled
-      && (quotaAlertsNeedsRecompute || torrentsChanged || statsChanged)
-
-    if !trackerQuotaAlertPolicy.isEnabled {
-      if !activeQuotaAlerts.isEmpty {
-        activeQuotaAlerts = []
+    let hasQuotaRelevantChange = torrentsChanged || statsChanged
+    let quotaCooldownElapsed =
+      lastQuotaAlertsRecomputedAt.map {
+        abs(now.timeIntervalSince($0)) >= Self.quotaAlertMinRecomputeInterval
+      } ?? true
+    let shouldRecomputeQuota: Bool
+    if trackerQuotaAlertPolicy.isEnabled {
+      if isManual || effectiveForceFullSync || quotaAlertsNeedsRecompute {
+        shouldRecomputeQuota = true
+      } else if hasQuotaRelevantChange || quotaAlertsDeferredByCooldown {
+        if quotaCooldownElapsed {
+          shouldRecomputeQuota = true
+        } else {
+          quotaAlertsDeferredByCooldown = true
+          shouldRecomputeQuota = false
+        }
+      } else {
+        shouldRecomputeQuota = false
       }
-      quotaAlertsNeedsRecompute = false
+    } else {
+      clearDisabledQuotaAlertsState()
+      shouldRecomputeQuota = false
     }
 
     let analyticsSnapshot: SeedingAnalyticsSnapshot? =
@@ -4357,6 +4384,8 @@ final class AppState {
     }
 
     if shouldRecomputeQuota, let analyticsSnapshot {
+      quotaAlertsDeferredByCooldown = false
+      lastQuotaAlertsRecomputedAt = now
       return recomputeQuotaAlerts(
         snapshot: analyticsSnapshot,
         deliverNotifications: true
@@ -4946,6 +4975,8 @@ final class AppState {
     lastTransferHistoryTotalUploaded = nil
     lastTransferHistoryTotalDownloaded = nil
     quotaAlertsNeedsRecompute = true
+    quotaAlertsDeferredByCooldown = false
+    lastQuotaAlertsRecomputedAt = nil
     transferHistoryStore.flushAsync()
     transferHistory = transferHistoryStore.history(for: selectedProfileID)
     resetPortReachability()
