@@ -186,7 +186,8 @@ struct PerformanceWave3Tests {
       snapshotZH.trackerBreakdown.first?.displayHost == L10n.string("No Tracker", locale: "zh-Hans")
     )
 
-    // Changing sessionStats invalidates.
+    // Changing sessionStats alone reuses the tracker aggregation without a full rebuild,
+    // while updating the assembled snapshot with live session counters.
     appState.sessionStats = SessionStats(
       activeTorrentCount: 1,
       downloadSpeed: 100,
@@ -194,10 +195,13 @@ struct PerformanceWave3Tests {
       torrentCount: 1,
       uploadSpeed: 200
     )
-    _ = L10n.withLanguageMode(.simplifiedChinese) {
+    let snapshotAfterSession = L10n.withLanguageMode(.simplifiedChinese) {
       appState.seedingAnalytics
     }
-    #expect(appState.seedingAnalyticsRecomputeCountForTesting == 3)
+    #expect(appState.seedingAnalyticsRecomputeCountForTesting == 2)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == 3)
+    #expect(snapshotAfterSession.liveUploadSpeed == 200)
+    #expect(snapshotAfterSession.liveDownloadSpeed == 100)
   }
 
   @Test("CrossSeedMatcher.findCandidates remains exact without reserveCapacity overhead")
