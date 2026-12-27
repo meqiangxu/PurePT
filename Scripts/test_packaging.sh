@@ -624,6 +624,65 @@ test_package_release_safeguards() {
     env APPLE_NOTARY_KEY_PATH="${TEST_TMP_DIR}/missing.p8" \
       "${PACKAGE_SCRIPT}" --app "${built_app}/" --version "1.2.3" \
       --output-dir "${dist_dir}" --notarize
+
+  local retry_root="${TEST_TMP_DIR}/hdiutil-retry"
+  local retry_bin="${retry_root}/bin"
+  local retry_dist="${retry_root}/dist"
+  local busy_count="${retry_root}/busy.count"
+  local fatal_count="${retry_root}/fatal.count"
+  mkdir -p "${retry_bin}"
+  cat >"${retry_bin}/hdiutil" <<'EOF'
+#!/bin/bash
+set -eu
+count_file="${PUREPT_TEST_HDIUTIL_COUNT}"
+count=0
+if [[ -f "${count_file}" ]]; then
+  count="$(cat "${count_file}")"
+fi
+count=$((count + 1))
+printf '%s' "${count}" >"${count_file}"
+if [[ "${PUREPT_TEST_HDIUTIL_MODE}" == "busy" && "${count}" -eq 1 ]]; then
+  echo "hdiutil: create failed - Resource busy" >&2
+  exit 1
+fi
+if [[ "${PUREPT_TEST_HDIUTIL_MODE}" == "fatal" ]]; then
+  echo "hdiutil: create failed - No space left on device" >&2
+  exit 1
+fi
+out_path=""
+for arg in "$@"; do
+  out_path="${arg}"
+done
+printf 'fake-dmg' >"${out_path}"
+EOF
+  chmod 755 "${retry_bin}/hdiutil"
+
+  PATH="${retry_bin}:${PATH}" \
+    PUREPT_HDIUTIL_RETRY_SLEEP_SECONDS=0 \
+    PUREPT_TEST_HDIUTIL_MODE="busy" \
+    PUREPT_TEST_HDIUTIL_COUNT="${busy_count}" \
+    "${PACKAGE_SCRIPT}" \
+      --app "${built_app}/" \
+      --version "1.2.3" \
+      --output-dir "${retry_dist}"
+  assert_eq "2" "$(cat "${busy_count}")" \
+    "hdiutil retries once on transient Resource busy"
+  if [[ ! -s "${retry_dist}/PurePT-1.2.3.dmg" ]]; then
+    err "Missing recovered dmg: ${retry_dist}/PurePT-1.2.3.dmg"
+    return 1
+  fi
+
+  assert_fails "hdiutil fails fast on non-transient error" \
+    env PATH="${retry_bin}:${PATH}" \
+      PUREPT_HDIUTIL_RETRY_SLEEP_SECONDS=0 \
+      PUREPT_TEST_HDIUTIL_MODE="fatal" \
+      PUREPT_TEST_HDIUTIL_COUNT="${fatal_count}" \
+      "${PACKAGE_SCRIPT}" \
+        --app "${built_app}/" \
+        --version "1.2.3" \
+        --output-dir "${retry_root}/fatal-dist"
+  assert_eq "1" "$(cat "${fatal_count}")" \
+    "hdiutil does not retry non-transient errors"
 }
 
 test_lint_script_hygiene() {
@@ -1374,6 +1433,20 @@ test_workflow_yaml_and_hygiene() {
     rel_text = File.read(ARGV[1])
     rel = YAML.safe_load(rel_text)
     raise "ci.yml missing concurrency" unless ci["concurrency"].is_a?(Hash)
+    on_cfg = ci["on"] || ci[true]
+    raise "ci.yml missing on trigger block" unless on_cfg.is_a?(Hash)
+    if on_cfg.key?("push")
+      raise "ci.yml must not trigger on push to avoid starving PR runners"
+    end
+    pr_types = on_cfg.dig("pull_request", "types")
+    req_types = %w[opened synchronize reopened ready_for_review]
+    missing = req_types - (pr_types.is_a?(Array) ? pr_types : [])
+    unless missing.empty?
+      raise "ci.yml pull_request.types missing #{missing.join(",")}"
+    end
+    %w[merge_group schedule workflow_dispatch].each do |evt|
+      raise "ci.yml missing #{evt} trigger" unless on_cfg.key?(evt)
+    end
     unless rel["concurrency"].is_a?(Hash)
       raise "release.yml missing concurrency"
     end
@@ -1385,6 +1458,11 @@ test_workflow_yaml_and_hygiene() {
     if mac_job["name"] != "Build & Test (macOS)"
       raise "ci.yml must preserve Build & Test (macOS) job name"
     end
+    mac_if = mac_job["if"].to_s
+    unless mac_if.include?("github.event.pull_request.draft == false") &&
+        mac_if.include?("github.event_name != '\''pull_request'\''")
+      raise "ci.yml build-and-test must skip draft PRs"
+    end
     mac_steps = mac_job["steps"].map { |s| s["run"].to_s }.join("\n")
     unless mac_steps.include?("Extensions/Browser/scripts/test_extension.sh")
       raise "ci.yml build-and-test must run browser extension tests"
@@ -1393,6 +1471,11 @@ test_workflow_yaml_and_hygiene() {
     raise "ci.yml missing raycast-extension job" unless ray_job.is_a?(Hash)
     if ray_job["runs-on"] != "ubuntu-latest"
       raise "ci.yml raycast-extension must run on ubuntu-latest"
+    end
+    ray_if = ray_job["if"].to_s
+    unless ray_if.include?("github.event.pull_request.draft == false") &&
+        ray_if.include?("github.event_name != '\''pull_request'\''")
+      raise "ci.yml raycast-extension must skip draft PRs"
     end
     ray_steps = ray_job["steps"].map { |s| s["run"].to_s }.join("\n")
     unless ray_steps.include?("test_raycast_extension.sh")
