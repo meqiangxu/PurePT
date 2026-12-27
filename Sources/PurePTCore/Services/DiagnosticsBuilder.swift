@@ -527,7 +527,7 @@ public enum DiagnosticsSanitizer: Sendable {
       ),
       // Bracketed IPv6 addresses with optional zone ID (e.g. [::1]:9091 or [fe80::1%en0]:9091)
       (
-        #"\[[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*(?:%(?:25)?[A-Za-z0-9_.-]+)?\]"#
+        #"\[[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:.]*(?:%(?:25)?[A-Za-z0-9_.-]+)?\]"#
           + #"(?::\d{1,5})?"#,
         "[REDACTED_IP]"
       ),

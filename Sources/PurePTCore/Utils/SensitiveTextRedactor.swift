@@ -131,30 +131,38 @@ public enum SensitiveTextRedactor: Sendable {
     return try? NSRegularExpression(pattern: pattern)
   }()
 
+  // Matches any character matched by ICU `.` (default options) except `\`.
+  private static let nonBackslashSingleLineChar = #"[^\\\r\n\u000B\u000C\u0085\u2028\u2029]"#
+
   private static let jsonKeyValueRegex: NSRegularExpression? = {
     let pattern =
-      #"(?i)(["'])([a-z0-9_-]+)\1(\s*:\s*)(?:(["'])((?:\\.|(?!\4).)*)\4|([A-Za-z0-9._~+/=-]+))"#
+      #"(?i)(["'])([a-z0-9_-]+)\1(\s*:\s*)"#
+      + #"(?:(["'])((?:\\.|(?!\4)"# + nonBackslashSingleLineChar + #")*)\4"#
+      + #"|([A-Za-z0-9._~+/=-]+))"#
     return try? NSRegularExpression(pattern: pattern)
   }()
 
   private static let colonKeyValueRegex: NSRegularExpression? = {
     let pattern =
       #"(?:^|(?<=[\s(\[{"',;]))([a-zA-Z0-9_-]+)(\s*:\s*)"#
-      + #"(?:(['"])((?:\\.|(?!\3).)+)\3|([^\s"',);\]{}#]+))"#
+      + #"(?:(['"])((?:\\.|(?!\3)"# + nonBackslashSingleLineChar + #")+)\3"#
+      + #"|([^\s"',);\]{}#]+))"#
     return try? NSRegularExpression(pattern: pattern)
   }()
 
   private static let spaceKeyValueRegex: NSRegularExpression? = {
     let pattern =
       #"(?:^|(?<=[\s(\[{"',;]))([a-zA-Z0-9_-]+)([ \t]+)"#
-      + #"(?:(['"])((?:\\.|(?!\3).)+)\3|([^\s"',);\]{}#:=]+))"#
+      + #"(?:(['"])((?:\\.|(?!\3)"# + nonBackslashSingleLineChar + #")+)\3"#
+      + #"|([^\s"',);\]{}#:=]+))"#
     return try? NSRegularExpression(pattern: pattern)
   }()
 
   private static let keyValueRegex: NSRegularExpression? = {
     let pattern =
       #"(?i)((?:^|[?&\s,(;\[{:'"])(?:(?:set-)?cookie\s*=\s*)?([a-z0-9_-]+)\s*=\s*)"#
-      + #"(?:(['"])((?:\\.|(?!\3).)*)\3|([^&\s"',);\]{}#]+))"#
+      + #"(?:(['"])((?:\\.|(?!\3)"# + nonBackslashSingleLineChar + #")*)\3"#
+      + #"|([^&\s"',);\]{}#]+))"#
     return try? NSRegularExpression(pattern: pattern)
   }()
 
