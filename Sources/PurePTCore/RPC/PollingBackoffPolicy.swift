@@ -70,6 +70,8 @@ public struct TorrentDeltaMergeResult: Equatable, Sendable {
   public let actuallyRemovedIDs: [TorrentID]
   /// True when Transmission numeric IDs collided or shifted unexpectedly, requiring a full sync.
   public let hasIdentityMismatch: Bool
+  /// Pre-validated identity index rebound to `torrents` when a fast path proves identity parity.
+  public let reboundIdentityIndex: TorrentDeltaIdentityIndex?
 
   /// Creates a delta merge result.
   public init(
@@ -77,20 +79,33 @@ public struct TorrentDeltaMergeResult: Equatable, Sendable {
     didChange: Bool,
     changedTorrents: [Torrent],
     actuallyRemovedIDs: [TorrentID],
-    hasIdentityMismatch: Bool
+    hasIdentityMismatch: Bool,
+    reboundIdentityIndex: TorrentDeltaIdentityIndex? = nil
   ) {
     self.torrents = torrents
     self.didChange = didChange
     self.changedTorrents = changedTorrents
     self.actuallyRemovedIDs = actuallyRemovedIDs
     self.hasIdentityMismatch = hasIdentityMismatch
+    self.reboundIdentityIndex = reboundIdentityIndex
+  }
+
+  /// Compares semantic merge output while ignoring cached identity-index metadata.
+  public static func == (lhs: TorrentDeltaMergeResult, rhs: TorrentDeltaMergeResult) -> Bool {
+    lhs.torrents == rhs.torrents
+      && lhs.didChange == rhs.didChange
+      && lhs.changedTorrents == rhs.changedTorrents
+      && lhs.actuallyRemovedIDs == rhs.actuallyRemovedIDs
+      && lhs.hasIdentityMismatch == rhs.hasIdentityMismatch
   }
 }
 
 /// Deterministic work counters captured when merging a delta with instrumentation.
 struct TorrentDeltaMergeMetrics: Equatable, Sendable {
   var usedNoOpFastPath: Bool = false
+  var usedSparseUpdateFastPath: Bool = false
   var allocatedLibraryBuffers: Bool = false
+  var allocatedTransmissionIDMap: Bool = false
   var libraryRowsVisited: Int = 0
   var updatedRowsChecked: Int = 0
   var removedIDsChecked: Int = 0
@@ -214,6 +229,16 @@ public struct TorrentDeltaIdentityIndex: Sendable {
       validatedSnapshot: updatedSnapshot
     )
   }
+
+  /// Rebinds this validated index directly after a sparse fast path guarantees identity parity.
+  fileprivate func reboundTrusted(to updatedSnapshot: [Torrent]) -> TorrentDeltaIdentityIndex {
+    TorrentDeltaIdentityIndex(
+      rowCount: rowCount,
+      isUnambiguous: true,
+      indexByID: indexByID,
+      validatedSnapshot: updatedSnapshot
+    )
+  }
 }
 
 /// Merges incremental `recently-active` torrent updates onto an existing snapshot by `TorrentID`.
@@ -291,18 +316,20 @@ public enum TorrentDeltaMerger {
   ) -> TorrentDeltaMergeResult {
     guard !updated.isEmpty || !removedIDs.isEmpty else {
       metrics?.usedNoOpFastPath = true
+      let matchingIndex = (identityIndex?.matches(current) == true) ? identityIndex : nil
       return TorrentDeltaMergeResult(
         torrents: current,
         didChange: false,
         changedTorrents: [],
         actuallyRemovedIDs: [],
-        hasIdentityMismatch: false
+        hasIdentityMismatch: false,
+        reboundIdentityIndex: matchingIndex
       )
     }
 
     if let identityIndex,
       identityIndex.matches(current),
-      isUnambiguousNoOp(
+      let sparseResult = trySparseInPlaceMerge(
         current: current,
         updated: updated,
         removedIDs: removedIDs,
@@ -310,17 +337,11 @@ public enum TorrentDeltaMerger {
         metrics: &metrics
       )
     {
-      metrics?.usedNoOpFastPath = true
-      return TorrentDeltaMergeResult(
-        torrents: current,
-        didChange: false,
-        changedTorrents: [],
-        actuallyRemovedIDs: [],
-        hasIdentityMismatch: false
-      )
+      return sparseResult
     }
 
     metrics?.allocatedLibraryBuffers = true
+    let expectedCapacity = current.count + updated.count
     let removedSet = Set(removedIDs)
     var updatedByID: [TorrentID: Torrent] = [:]
     updatedByID.reserveCapacity(updated.count)
@@ -329,10 +350,10 @@ public enum TorrentDeltaMerger {
     }
 
     var result: [Torrent] = []
-    result.reserveCapacity(current.count + updated.count)
+    result.reserveCapacity(expectedCapacity)
     var seenIDs = Set<TorrentID>()
+    seenIDs.reserveCapacity(expectedCapacity)
     var seenIDByTransmissionID: [Int: TorrentID] = [:]
-    seenIDByTransmissionID.reserveCapacity(current.count + updated.count)
     var changedTorrents: [Torrent] = []
     var actuallyRemovedIDs: [TorrentID] = []
     var hasIdentityMismatch = false
@@ -347,6 +368,7 @@ public enum TorrentDeltaMerger {
           recordTransmissionIdentity(
             for: replacement,
             seenIDByTransmissionID: &seenIDByTransmissionID,
+            reservedCapacity: expectedCapacity,
             mismatch: &hasIdentityMismatch
           )
           result.append(replacement)
@@ -380,6 +402,7 @@ public enum TorrentDeltaMerger {
       recordTransmissionIdentity(
         for: appended,
         seenIDByTransmissionID: &seenIDByTransmissionID,
+        reservedCapacity: expectedCapacity,
         mismatch: &hasIdentityMismatch
       )
       result.append(appended)
@@ -391,6 +414,7 @@ public enum TorrentDeltaMerger {
       recordTransmissionIdentity(
         for: candidate,
         seenIDByTransmissionID: &seenIDByTransmissionID,
+        reservedCapacity: expectedCapacity,
         mismatch: &hasIdentityMismatch
       )
       result.append(candidate)
@@ -398,6 +422,7 @@ public enum TorrentDeltaMerger {
       seenIDs.insert(candidate.id)
     }
 
+    metrics?.allocatedTransmissionIDMap = seenIDByTransmissionID.capacity > 0
     let didChange = !actuallyRemovedIDs.isEmpty || !changedTorrents.isEmpty
     return TorrentDeltaMergeResult(
       torrents: didChange ? result : current,
@@ -408,43 +433,92 @@ public enum TorrentDeltaMerger {
     )
   }
 
-  private static func isUnambiguousNoOp(
+  private static func trySparseInPlaceMerge(
     current: [Torrent],
     updated: [Torrent],
     removedIDs: [TorrentID],
     identityIndex: TorrentDeltaIdentityIndex,
     metrics: inout TorrentDeltaMergeMetrics?
-  ) -> Bool {
+  ) -> TorrentDeltaMergeResult? {
     for removedID in removedIDs {
       metrics?.removedIDsChecked += 1
       if identityIndex.indexByID[removedID] != nil {
-        return false
+        return nil
       }
     }
+
+    var seenUpdatedIndices: Set<Int> = []
+    if updated.count > 1 {
+      seenUpdatedIndices.reserveCapacity(updated.count)
+    }
+    var pendingUpdates: [(rowIndex: Int, torrent: Torrent)] = []
 
     for candidate in updated {
       metrics?.updatedRowsChecked += 1
       guard let rowIndex = identityIndex.indexByID[candidate.id],
         rowIndex >= 0,
-        rowIndex < current.count
+        rowIndex < current.count,
+        current[rowIndex].transmissionID == candidate.transmissionID
       else {
-        return false
+        return nil
+      }
+      if updated.count > 1, !seenUpdatedIndices.insert(rowIndex).inserted {
+        return nil
       }
       metrics?.equalityComparisons += 1
       if current[rowIndex] != candidate {
-        return false
+        if pendingUpdates.isEmpty {
+          pendingUpdates.reserveCapacity(updated.count)
+        }
+        pendingUpdates.append((rowIndex: rowIndex, torrent: candidate))
       }
     }
 
-    return true
+    guard !pendingUpdates.isEmpty else {
+      metrics?.usedNoOpFastPath = true
+      return TorrentDeltaMergeResult(
+        torrents: current,
+        didChange: false,
+        changedTorrents: [],
+        actuallyRemovedIDs: [],
+        hasIdentityMismatch: false,
+        reboundIdentityIndex: identityIndex
+      )
+    }
+
+    if pendingUpdates.count > 1 {
+      pendingUpdates.sort { $0.rowIndex < $1.rowIndex }
+    }
+
+    var updatedTorrents = current
+    var changedTorrents: [Torrent] = []
+    changedTorrents.reserveCapacity(pendingUpdates.count)
+    for update in pendingUpdates {
+      updatedTorrents[update.rowIndex] = update.torrent
+      changedTorrents.append(update.torrent)
+    }
+
+    metrics?.usedSparseUpdateFastPath = true
+    return TorrentDeltaMergeResult(
+      torrents: updatedTorrents,
+      didChange: true,
+      changedTorrents: changedTorrents,
+      actuallyRemovedIDs: [],
+      hasIdentityMismatch: false,
+      reboundIdentityIndex: identityIndex.reboundTrusted(to: updatedTorrents)
+    )
   }
 
   private static func recordTransmissionIdentity(
     for torrent: Torrent,
     seenIDByTransmissionID: inout [Int: TorrentID],
+    reservedCapacity: Int,
     mismatch: inout Bool
   ) {
     guard let txID = torrent.transmissionID else { return }
+    if seenIDByTransmissionID.isEmpty {
+      seenIDByTransmissionID.reserveCapacity(reservedCapacity)
+    }
     if let existingID = seenIDByTransmissionID[txID] {
       if existingID != torrent.id {
         mismatch = true
