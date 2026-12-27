@@ -34,6 +34,17 @@ test("validateTargetUrl rejects dangerous schemes, control chars, and > 16384 ch
   assert.throws(() => validateTargetUrl("https://example.com/\x00test"), /control/);
   const longUrl = `https://example.com/${"a".repeat(MAX_TARGET_URL_LENGTH)}`;
   assert.throws(() => validateTargetUrl(longUrl), /maximum length/);
+  for (const emptyHostUrl of [
+    "http://",
+    "https://",
+    "http:///path/to/file.torrent",
+    "https:///path/to/file.torrent",
+    "http://\\evil.example/file.torrent",
+    "http://?query=1",
+    "http://#fragment",
+  ]) {
+    assert.throws(() => validateTargetUrl(emptyHostUrl), /valid host/);
+  }
 });
 
 test("validateDownloadDir rejects relative paths and '..' traversal", () => {

@@ -1138,7 +1138,7 @@ final class AppState {
   @ObservationIgnored private var noticeDismissTask: Task<Void, Never>?
   @ObservationIgnored private var hasAttemptedLaunchUpdateCheck: Bool = false
   @ObservationIgnored private var activeUpdateCheckIsManual: Bool = false
-  @ObservationIgnored private var connectionEpoch: Int = 0
+  @ObservationIgnored private(set) var connectionEpoch: Int = 0
   @ObservationIgnored private var sessionConfigGeneration: Int = 0
   @ObservationIgnored private var inspectorDetailsGeneration: Int = 0
   @ObservationIgnored private var pollTickCount: Int = 0
@@ -5854,9 +5854,45 @@ final class AppState {
     )
   }
 
-  func updateTorrentSeedingLimits(for torrent: Torrent, update: TorrentSeedingLimitsUpdate) async {
+  private func matchesOriginatingContext(
+    expectedProfileID: UUID?,
+    expectedEpoch: Int?,
+    epoch: Int
+  ) -> Bool {
+    guard connectionState.isConnected, epoch == connectionEpoch else { return false }
+    if let expectedProfileID, expectedProfileID != selectedProfileID {
+      return false
+    }
+    if let expectedEpoch, expectedEpoch != epoch {
+      return false
+    }
+    return true
+  }
+
+  func updateTorrentSeedingLimits(
+    for torrent: Torrent,
+    update: TorrentSeedingLimitsUpdate,
+    expectedProfileID: UUID? = nil,
+    expectedEpoch: Int? = nil
+  ) async {
     let epoch = connectionEpoch
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      ),
+      torrentsByID[torrent.id] != nil
+    else { return }
     guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      ),
+      torrentsByID[torrent.id] != nil
+    else { return }
     do {
       try await withBoundClient(for: epoch) { client in
         try await client.setTorrentSeedingLimits(ids: [torrent.id], update: update)
@@ -6125,8 +6161,18 @@ final class AppState {
   func updateTorrentBandwidth(
     for targets: [Torrent],
     update: TorrentBandwidthUpdate,
-    successMessage: String? = nil
+    successMessage: String? = nil,
+    expectedProfileID: UUID? = nil,
+    expectedEpoch: Int? = nil
   ) async {
+    let epoch = connectionEpoch
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      )
+    else { return }
     let capabilities = backendCapabilities
     let effectiveUpdate = TorrentBandwidthUpdate(
       downloadLimited: update.downloadLimited,
@@ -6138,7 +6184,7 @@ final class AppState {
       bandwidthPriority: capabilities.supportsTorrentBandwidthPriority
         ? update.bandwidthPriority : nil
     )
-    let uniqueTargets = deduplicatedTorrents(targets)
+    let uniqueTargets = deduplicatedTorrents(targets).filter { torrentsByID[$0.id] != nil }
     guard !uniqueTargets.isEmpty, effectiveUpdate.hasAnyUpdate else { return }
     do {
       try TransmissionRPCClient.validateTorrentBandwidthUpdate(effectiveUpdate)
@@ -6149,10 +6195,16 @@ final class AppState {
       return
     }
 
-    let epoch = connectionEpoch
     guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    guard
+      matchesOriginatingContext(
+        expectedProfileID: expectedProfileID,
+        expectedEpoch: expectedEpoch,
+        epoch: epoch
+      )
+    else { return }
     let eligibleTargets = uniqueTargets.filter {
-      !inFlightActionKeys.contains(.bandwidth($0.id))
+      torrentsByID[$0.id] != nil && !inFlightActionKeys.contains(.bandwidth($0.id))
     }
     guard !eligibleTargets.isEmpty else { return }
     let ids = eligibleTargets.map(\.id)
@@ -8434,7 +8486,13 @@ final class AppState {
         guard !Task.isCancelled, epoch == connectionEpoch else { return result(.staleEpoch) }
         guard connectionState.isConnected else { return result(.disconnected) }
         for id in chunk {
-          guard let files = fetched[id], PayloadCollisionDetector.canInspectFiles(files) else {
+          let matchingTorrents = torrents.filter { $0.id == id }
+          guard let files = fetched[id],
+            !matchingTorrents.isEmpty,
+            matchingTorrents.allSatisfy({
+              PayloadCollisionDetector.canInspectFiles(files, downloadDir: $0.downloadDir)
+            })
+          else {
             return result(.incomplete, files: aggregated)
           }
           aggregated[id] = files

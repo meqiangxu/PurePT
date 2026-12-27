@@ -1,0 +1,560 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import * as pureptCli from "../src/purept-cli.js";
+import * as pureptUrl from "../src/purept-url.js";
+import * as redactor from "../src/redactor.js";
+
+const require = createRequire(import.meta.url);
+let ts = null;
+try {
+  ts = require("typescript");
+} catch {
+  if (process.env.PUREPT_REQUIRE_TYPESCRIPT === "1") {
+    throw new Error(
+      "typescript is required when PUREPT_REQUIRE_TYPESCRIPT=1; " +
+        "run 'npm ci --prefix Extensions/Raycast'",
+    );
+  }
+}
+const tsSkipOption = ts
+  ? {}
+  : {
+      skip: "typescript not installed; run 'npm ci --prefix Extensions/Raycast'",
+    };
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const RAYCAST_ROOT = join(__dirname, "..");
+
+function createReactHarness() {
+  const states = [];
+  const effects = [];
+  let stateCursor = 0;
+  let effectCursor = 0;
+
+  const React = {
+    Fragment: Symbol.for("react.fragment"),
+    createElement(type, props, ...children) {
+      return {
+        type,
+        props: props ?? {},
+        children: children
+          .flat(Infinity)
+          .filter((c) => c != null && c !== false),
+      };
+    },
+    useState(initial) {
+      const idx = stateCursor;
+      stateCursor += 1;
+      if (!(idx in states)) {
+        states[idx] = typeof initial === "function" ? initial() : initial;
+      }
+      const setState = (next) => {
+        states[idx] = typeof next === "function" ? next(states[idx]) : next;
+      };
+      return [states[idx], setState];
+    },
+    useEffect(fn) {
+      const idx = effectCursor;
+      effectCursor += 1;
+      if (!(idx in effects)) {
+        effects[idx] = fn;
+      }
+    },
+  };
+
+  function render(Component) {
+    stateCursor = 0;
+    effectCursor = 0;
+    return Component();
+  }
+
+  async function flushEffectsAndMicrotasks() {
+    for (const fn of effects.splice(0, effects.length)) {
+      fn?.();
+    }
+    for (let i = 0; i < 8; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+
+  return { React, render, flushEffectsAndMicrotasks };
+}
+
+function createRaycastMock({ prefs = {}, onOpen, onToast, onHUD } = {}) {
+  const makeTag = (name) => {
+    const fn = Object.assign(
+      (props, ...children) => ({ type: name, props: props ?? {}, children }),
+      { __name: name },
+    );
+    return fn;
+  };
+  const List = Object.assign(makeTag("List"), {
+    EmptyView: makeTag("List.EmptyView"),
+    Section: makeTag("List.Section"),
+    Item: Object.assign(makeTag("List.Item"), {
+      Detail: Object.assign(makeTag("List.Item.Detail"), {
+        Metadata: Object.assign(makeTag("List.Item.Detail.Metadata"), {
+          Label: makeTag("List.Item.Detail.Metadata.Label"),
+        }),
+      }),
+    }),
+  });
+  const Action = Object.assign(makeTag("Action"), {
+    SubmitForm: makeTag("Action.SubmitForm"),
+    CopyToClipboard: makeTag("Action.CopyToClipboard"),
+  });
+  const Form = Object.assign(makeTag("Form"), {
+    TextField: makeTag("Form.TextField"),
+    Checkbox: makeTag("Form.Checkbox"),
+  });
+
+  return {
+    Action,
+    ActionPanel: makeTag("ActionPanel"),
+    Color: {
+      Green: "green",
+      Red: "red",
+      Orange: "orange",
+      SecondaryText: "secondary",
+    },
+    Form,
+    Icon: {
+      ArrowClockwise: "arrow-clockwise",
+      ArrowUpCircle: "arrow-up-circle",
+      CheckCircle: "check-circle",
+      Clock: "clock",
+      ExclamationMark: "exclamation",
+      Tray: "tray",
+      Warning: "warning",
+    },
+    List,
+    Toast: { Style: { Animated: "animated", Failure: "failure" } },
+    getPreferenceValues: () => prefs,
+    open: async (url) => onOpen?.(url),
+    showToast: async (toast) => onToast?.(toast),
+    showHUD: async (msg) => onHUD?.(msg),
+  };
+}
+
+function loadTSXCommand(relPath, { react, raycast, cliOverride = {} }) {
+  const source = readFileSync(join(RAYCAST_ROOT, relPath), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    fileName: relPath,
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.React,
+      esModuleInterop: true,
+    },
+  });
+  const mod = { exports: {} };
+  const fakeRequire = (specifier) => {
+    if (specifier === "react") {
+      return react;
+    }
+    if (specifier === "@raycast/api") {
+      return raycast;
+    }
+    if (specifier === "./purept-cli.js") {
+      return { ...pureptCli, ...cliOverride };
+    }
+    if (specifier === "./purept-url.js") {
+      return pureptUrl;
+    }
+    if (specifier === "./redactor.js") {
+      return redactor;
+    }
+    throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
+  };
+  const fn = new Function("React", "require", "module", "exports", outputText);
+  fn(react, fakeRequire, mod, mod.exports);
+  return mod.exports.default;
+}
+
+function findNodes(node, predicate, results = []) {
+  if (!node || typeof node !== "object") {
+    return results;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      findNodes(item, predicate, results);
+    }
+    return results;
+  }
+  if (predicate(node)) {
+    results.push(node);
+  }
+  if (node.children) {
+    findNodes(node.children, predicate, results);
+  }
+  if (node.props?.actions) {
+    findNodes(node.props.actions, predicate, results);
+  }
+  if (node.props?.detail) {
+    findNodes(node.props.detail, predicate, results);
+  }
+  return results;
+}
+
+test(
+  "ToggleTurtleCommand and ReannounceErrorsCommand handle success HUD and redacted failure toasts",
+  tsSkipOption,
+  async () => {
+    const toasts = [];
+    const huds = [];
+    const harness = createReactHarness();
+    const raycast = createRaycastMock({
+      prefs: { cliPath: "/custom/purept", defaultServer: "Alpha" },
+      onToast: (t) => toasts.push(t),
+      onHUD: (m) => huds.push(m),
+    });
+
+    const ToggleTurtle = loadTSXCommand("src/toggle-turtle.tsx", {
+      react: harness.React,
+      raycast,
+      cliOverride: {
+        runPurePTCLI: async (cmd, args, opts) => {
+          assert.equal(cmd, "turtle");
+          assert.deepEqual(args, ["toggle"]);
+          assert.equal(opts.server, "Alpha");
+          return {
+            serverName: "Alpha",
+            isEnabled: true,
+            altSpeedDownKBps: 100,
+            altSpeedUpKBps: 50,
+          };
+        },
+      },
+    });
+    await ToggleTurtle();
+    assert.equal(toasts[0].style, "animated");
+    assert.match(huds[0], /Turtle Mode Enabled/);
+
+    const ToggleTurtleFail = loadTSXCommand("src/toggle-turtle.tsx", {
+      react: harness.React,
+      raycast,
+      cliOverride: {
+        runPurePTCLI: async () => {
+          throw new Error("RPC failed passkey=turtleleak1");
+        },
+      },
+    });
+    await ToggleTurtleFail();
+    assert.equal(toasts.at(-1).style, "failure");
+    assert.ok(!toasts.at(-1).message.includes("turtleleak1"));
+
+    const Reannounce = loadTSXCommand("src/reannounce-errors.tsx", {
+      react: harness.React,
+      raycast,
+      cliOverride: {
+        runPurePTCLI: async (cmd, args) => {
+          assert.equal(cmd, "reannounce");
+          assert.deepEqual(args, ["--errors"]);
+          return {
+            serverName: "Alpha",
+            reannouncedIDs: ["id1"],
+            skippedCooldown: [],
+            truncatedCount: 2,
+          };
+        },
+      },
+    });
+    await Reannounce();
+    assert.match(huds.at(-1), /2 truncated/);
+
+    const ReannounceFail = loadTSXCommand("src/reannounce-errors.tsx", {
+      react: harness.React,
+      raycast,
+      cliOverride: {
+        runPurePTCLI: async () => {
+          throw new Error("Timeout sid=reannleak2");
+        },
+      },
+    });
+    await ReannounceFail();
+    assert.equal(toasts.at(-1).style, "failure");
+    assert.ok(!toasts.at(-1).message.includes("reannleak2"));
+  },
+);
+
+test(
+  "StatusCommand renders unsafe warning, H&R timers, and redacted error EmptyView",
+  tsSkipOption,
+  async () => {
+    const opened = [];
+    const harness = createReactHarness();
+    const raycast = createRaycastMock({
+      onOpen: (u) => opened.push(u),
+    });
+    const Status = loadTSXCommand("src/status.tsx", {
+      react: harness.React,
+      raycast,
+      cliOverride: {
+        runPurePTCLI: async () => ({
+          serverName: "Seedbox",
+          engine: "transmission",
+          uploadSpeedBytesPerSecond: 2048,
+          downloadSpeedBytesPerSecond: 4096,
+          isPTSafe: false,
+          unsafeProtocols: ["DHT", "PEX"],
+          isTurtleModeEnabled: true,
+          activeTorrentCount: 2,
+          seedingTorrentCount: 1,
+          pausedTorrentCount: 0,
+          errorTorrentCount: 1,
+          protectedHitAndRunCount: 1,
+          topHitAndRunTimers: [
+            {
+              id: "h1",
+              torrentName: "Linux.ISO",
+              trackerHost: "tracker.example.org",
+              remainingSummary: "2h left",
+            },
+          ],
+        }),
+      },
+    });
+
+    harness.render(Status);
+    await harness.flushEffectsAndMicrotasks();
+    const tree = harness.render(Status);
+    const items = findNodes(tree, (n) => n.type === raycast.List.Item);
+    assert.ok(items.some((i) => i.props.title === "PT Safe Mode Warning"));
+    assert.ok(items.some((i) => i.props.title === "Linux.ISO"));
+    const errorsAction = findNodes(
+      tree,
+      (n) =>
+        n.type === raycast.Action && n.props.title === "Open Errors in PurePT",
+    )[0];
+    await errorsAction.props.onAction();
+    assert.equal(opened[0], "purept://errors");
+
+    // Error branch redacts secret
+    const errHarness = createReactHarness();
+    const StatusErr = loadTSXCommand("src/status.tsx", {
+      react: errHarness.React,
+      raycast,
+      cliOverride: {
+        runPurePTCLI: async () => {
+          throw new Error("Bad host passkey=statusleak9");
+        },
+      },
+    });
+    errHarness.render(StatusErr);
+    await errHarness.flushEffectsAndMicrotasks();
+    const errTree = errHarness.render(StatusErr);
+    const emptyViews = findNodes(
+      errTree,
+      (n) => n.type === raycast.List.EmptyView,
+    );
+    assert.equal(emptyViews.length, 1);
+    assert.ok(!emptyViews[0].props.description.includes("statusleak9"));
+  },
+);
+
+test(
+  "ErrorsCommand renders healthy EmptyView, diagnosis detail, and redacted failure",
+  tsSkipOption,
+  async () => {
+    const raycast = createRaycastMock();
+    const okHarness = createReactHarness();
+    const ErrorsHealthy = loadTSXCommand("src/errors.tsx", {
+      react: okHarness.React,
+      raycast,
+      cliOverride: {
+        runPurePTCLI: async () => ({ serverName: "Seedbox", diagnoses: [] }),
+      },
+    });
+    okHarness.render(ErrorsHealthy);
+    await okHarness.flushEffectsAndMicrotasks();
+    const okTree = okHarness.render(ErrorsHealthy);
+    assert.equal(okTree.props.isShowingDetail, false);
+    const healthyEmpty = findNodes(
+      okTree,
+      (n) => n.type === raycast.List.EmptyView,
+    );
+    assert.equal(healthyEmpty[0].props.title, "No Errored Torrents");
+
+    const listHarness = createReactHarness();
+    const ErrorsList = loadTSXCommand("src/errors.tsx", {
+      react: listHarness.React,
+      raycast,
+      cliOverride: {
+        runPurePTCLI: async () => ({
+          serverName: "Seedbox",
+          diagnoses: [
+            {
+              torrentID: "t1",
+              torrentName: "Broken.ISO",
+              category: "tracker",
+              trackerHosts: ["tracker.example.org"],
+              title: "Unregistered",
+              redactedErrorMessage: "unregistered torrent",
+            },
+          ],
+        }),
+      },
+    });
+    listHarness.render(ErrorsList);
+    await listHarness.flushEffectsAndMicrotasks();
+    const listTree = listHarness.render(ErrorsList);
+    assert.equal(listTree.props.isShowingDetail, true);
+    const detail = findNodes(
+      listTree,
+      (n) => n.type === raycast.List.Item.Detail,
+    );
+    assert.equal(detail.length, 1);
+    assert.match(detail[0].props.markdown, /Broken\.ISO/);
+
+    // Error branch renders EmptyView and redacts sensitive tokens
+    const errHarness = createReactHarness();
+    const ErrorsFail = loadTSXCommand("src/errors.tsx", {
+      react: errHarness.React,
+      raycast,
+      cliOverride: {
+        runPurePTCLI: async () => {
+          throw new Error("RPC error passkey=errleak7");
+        },
+      },
+    });
+    errHarness.render(ErrorsFail);
+    await errHarness.flushEffectsAndMicrotasks();
+    const errTree = errHarness.render(ErrorsFail);
+    const errEmpty = findNodes(
+      errTree,
+      (n) => n.type === raycast.List.EmptyView,
+    );
+    assert.equal(errEmpty.length, 1);
+    assert.equal(errEmpty[0].props.title, "Could Not Load Errors");
+    assert.ok(!errEmpty[0].props.description.includes("errleak7"));
+  },
+);
+
+test(
+  "AddTorrentCommand validates source, submits via CLI, handles local path deep link, and redacts errors",
+  tsSkipOption,
+  async () => {
+    const toasts = [];
+    const huds = [];
+    const opened = [];
+    const cliCalls = [];
+    const harness = createReactHarness();
+    const raycast = createRaycastMock({
+      prefs: { defaultServer: "Seedbox" },
+      onToast: (t) => toasts.push(t),
+      onHUD: (m) => huds.push(m),
+      onOpen: (u) => opened.push(u),
+    });
+
+    const AddTorrent = loadTSXCommand("src/add-torrent.tsx", {
+      react: harness.React,
+      raycast,
+      cliOverride: {
+        runPurePTCLI: async (cmd, args, opts) => {
+          cliCalls.push({ cmd, args, opts });
+          return {
+            serverName: "Seedbox",
+            torrentName: "Debian.ISO",
+            isDuplicate: true,
+            paused: true,
+          };
+        },
+      },
+    });
+
+    // Empty submit shows failure toast without calling CLI
+    let tree = harness.render(AddTorrent);
+    const getSubmit = (t) =>
+      findNodes(t, (n) => n.type === raycast.Action.SubmitForm)[0];
+    await getSubmit(tree).props.onSubmit();
+    assert.equal(toasts.at(-1).title, "Torrent source is required");
+    assert.equal(cliCalls.length, 0);
+
+    // Set local path -> deep-link action hidden
+    const fields = findNodes(tree, (n) => n.type === raycast.Form.TextField);
+    fields
+      .find((f) => f.props.id === "source")
+      .props.onChange("/tmp/local.torrent");
+    fields.find((f) => f.props.id === "dir").props.onChange("/data/linux");
+    fields.find((f) => f.props.id === "labels").props.onChange("Linux,ISO");
+    const checkbox = findNodes(
+      tree,
+      (n) => n.type === raycast.Form.Checkbox,
+    )[0];
+    checkbox.props.onChange(true);
+
+    tree = harness.render(AddTorrent);
+    assert.equal(
+      findNodes(
+        tree,
+        (n) =>
+          n.type === raycast.Action && n.props.title === "Open in PurePT App",
+      ).length,
+      0,
+    );
+    await getSubmit(tree).props.onSubmit();
+    await harness.flushEffectsAndMicrotasks();
+    assert.equal(cliCalls.length, 1);
+    assert.equal(cliCalls[0].cmd, "add");
+    assert.ok(cliCalls[0].args.includes("--paused"));
+    assert.match(huds.at(-1), /duplicate/);
+
+    // Magnet source -> deep-link action visible and opens purept://add
+    const magnet =
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    findNodes(tree, (n) => n.type === raycast.Form.TextField)
+      .find((f) => f.props.id === "source")
+      .props.onChange(magnet);
+    tree = harness.render(AddTorrent);
+    const openAction = findNodes(
+      tree,
+      (n) =>
+        n.type === raycast.Action && n.props.title === "Open in PurePT App",
+    )[0];
+    await openAction.props.onAction();
+    await harness.flushEffectsAndMicrotasks();
+    assert.ok(opened[0].startsWith("purept://add?"));
+
+    // Invalid download dir surfaces redacted error toast on deep link
+    findNodes(tree, (n) => n.type === raycast.Form.TextField)
+      .find((f) => f.props.id === "dir")
+      .props.onChange("relative/../passkey=dirleak5");
+    tree = harness.render(AddTorrent);
+    const badOpen = findNodes(
+      tree,
+      (n) =>
+        n.type === raycast.Action && n.props.title === "Open in PurePT App",
+    )[0];
+    await badOpen.props.onAction();
+    await harness.flushEffectsAndMicrotasks();
+    assert.equal(toasts.at(-1).title, "Invalid deep-link parameters");
+    assert.ok(!toasts.at(-1).message.includes("dirleak5"));
+
+    // Submit failure shows failure toast with redacted message
+    const failHarness = createReactHarness();
+    const AddTorrentFail = loadTSXCommand("src/add-torrent.tsx", {
+      react: failHarness.React,
+      raycast,
+      cliOverride: {
+        runPurePTCLI: async () => {
+          throw new Error("Daemon rejected passkey=addleak6");
+        },
+      },
+    });
+    let failTree = failHarness.render(AddTorrentFail);
+    findNodes(failTree, (n) => n.type === raycast.Form.TextField)
+      .find((f) => f.props.id === "source")
+      .props.onChange(magnet);
+    failTree = failHarness.render(AddTorrentFail);
+    await getSubmit(failTree).props.onSubmit();
+    await failHarness.flushEffectsAndMicrotasks();
+    assert.equal(toasts.at(-1).style, "failure");
+    assert.equal(toasts.at(-1).title, "Could not add torrent");
+    assert.ok(!toasts.at(-1).message.includes("addleak6"));
+  },
+);
