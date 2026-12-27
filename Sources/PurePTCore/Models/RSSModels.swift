@@ -297,19 +297,74 @@ public struct RSSFeedItem: Identifiable, Equatable, Hashable, Sendable {
   }
 
   /// Computes a deterministic SHA-256 deduplication key without exposing raw passkeys.
+  ///
+  /// Preserves non-secret item identifiers (path UUIDs, infohashes, and release slugs) while
+  /// stripping volatile credentials. Falls back to subsequent candidates or the item title when
+  /// redaction removes all distinguishing components from a URL.
+  ///
+  /// - Note: When called standalone for a single item, unlabeled high-entropy path passkeys
+  ///   (for example `/download/<32-hex>/1.torrent`) cannot be distinguished from release
+  ///   identifiers without feed-level context; `RSSFeedParser.parse` automatically detects and
+  ///   redacts feed-invariant unlabeled path tokens when computing parsed item IDs.
   public static func makeDedupeKey(
     guid: String?,
     downloadURL: String?,
     link: String?,
     title: String
   ) -> String {
-    let candidates: [String?] = [guid, downloadURL, link, title]
-    let rawIdentity =
-      candidates
-      .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .first(where: { !$0.isEmpty }) ?? ""
-    let redacted = SensitiveTextRedactor.redactTrackerURL(rawIdentity)
-    let digest = SHA256.hash(data: Data(redacted.utf8))
+    makeDedupeKey(
+      guid: guid,
+      downloadURL: downloadURL,
+      link: link,
+      title: title,
+      invariantSlotTokens: [:]
+    )
+  }
+
+  static func makeDedupeKey(
+    guid: String?,
+    downloadURL: String?,
+    link: String?,
+    title: String,
+    invariantSlotTokens: [SensitiveTextRedactor.FeedPathSlot: String]
+  ) -> String {
+    let urlCandidates: [String?] = [guid, downloadURL, link]
+    var firstFallback: String?
+
+    for candidate in urlCandidates {
+      guard let raw = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty
+      else {
+        continue
+      }
+      let (redacted, lostDistinguishing) =
+        SensitiveTextRedactor.redactURLPreservingItemIdentity(
+          raw,
+          invariantSlotTokens: invariantSlotTokens
+        )
+      if !lostDistinguishing {
+        return sha256Hex(redacted)
+      }
+      if firstFallback == nil {
+        firstFallback = redacted
+      }
+    }
+
+    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let redactedTitle =
+      trimmedTitle.isEmpty
+      ? ""
+      : SensitiveTextRedactor.redactTitlePreservingItemIdentity(trimmedTitle)
+    let identity: String
+    if let firstFallback {
+      identity = redactedTitle.isEmpty ? firstFallback : "\(firstFallback)\n\(redactedTitle)"
+    } else {
+      identity = redactedTitle
+    }
+    return sha256Hex(identity)
+  }
+
+  private static func sha256Hex(_ value: String) -> String {
+    let digest = SHA256.hash(data: Data(value.utf8))
     return digest.map { String(format: "%02x", $0) }.joined()
   }
 }

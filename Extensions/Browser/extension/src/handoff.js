@@ -327,7 +327,11 @@ export async function handoffLink({
       };
     }
 
-    // Default fallback: fetch in browser (with cookies) -> trigger downloads.download
+    // Default fallback: surface prior fetch/parse errors directly, otherwise check Downloads permission.
+    if (fetchError) {
+      throw fetchError;
+    }
+
     const canDownload =
       typeof deps.downloadsAllowed === "boolean"
         ? deps.downloadsAllowed
@@ -342,9 +346,6 @@ export async function handoffLink({
     }
 
     if (!fetched) {
-      if (fetchError) {
-        throw fetchError;
-      }
       fetched = await fetchTorrentBytesInBrowser(classified.url, fetchImpl);
     }
     const dataUrl = `data:application/x-bittorrent;base64,${fetched.base64}`;
