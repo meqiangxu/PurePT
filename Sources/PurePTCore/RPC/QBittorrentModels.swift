@@ -102,6 +102,7 @@ struct QBittorrentSyncMainDataResponse: Decodable, Sendable {
 struct QBittorrentTorrentPatch: Decodable, Sendable {
   let hash: String?
   let infohashV1: String?
+  let infohashV2: String?
   let name: String?
   let state: String?
   let progress: Double?
@@ -140,6 +141,7 @@ struct QBittorrentTorrentPatch: Decodable, Sendable {
   enum CodingKeys: String, CodingKey {
     case hash
     case infohashV1 = "infohash_v1"
+    case infohashV2 = "infohash_v2"
     case name
     case state
     case progress
@@ -185,6 +187,7 @@ struct QBittorrentTorrentPatch: Decodable, Sendable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     hash = try c.decodeIfPresent(String.self, forKey: .hash)
     infohashV1 = try c.decodeIfPresent(String.self, forKey: .infohashV1)
+    infohashV2 = try c.decodeIfPresent(String.self, forKey: .infohashV2)
     name = try c.decodeIfPresent(String.self, forKey: .name)
     state = try c.decodeIfPresent(String.self, forKey: .state)
     progress = try c.decodeIfPresent(Double.self, forKey: .progress)
