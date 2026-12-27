@@ -43,6 +43,8 @@ public enum PurePTStoreError: LocalizedError, Equatable, Sendable {
   case credentialLoadFailed(profileName: String, detail: String)
   /// Writing a server profile credential to secure storage failed.
   case credentialSaveFailed(profileName: String, detail: String)
+  /// Deleting a server profile credential from secure storage failed.
+  case credentialDeleteFailed(profileName: String, detail: String)
   /// Decoding persisted configuration data failed.
   case decodingFailed(String)
   /// Encoding persisted configuration data failed.
@@ -74,6 +76,12 @@ public enum PurePTStoreError: LocalizedError, Equatable, Sendable {
     case .credentialSaveFailed(let profileName, let detail):
       return L10n.format(
         "Could not save Keychain credentials for %@: %@",
+        SensitiveTextRedactor.redactSensitiveText(profileName),
+        SensitiveTextRedactor.redactSensitiveText(detail)
+      )
+    case .credentialDeleteFailed(let profileName, let detail):
+      return L10n.format(
+        "Could not delete Keychain credentials for %@: %@",
         SensitiveTextRedactor.redactSensitiveText(profileName),
         SensitiveTextRedactor.redactSensitiveText(detail)
       )
@@ -257,19 +265,19 @@ public struct PurePTStore: Sendable {
   public func loadProfilesWithCredentials() -> ProfileLoadResult {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
-    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.profiles) else {
-      return ProfileLoadResult(
-        profiles: [.defaultLocal],
-        pendingMigrationIDs: [],
-        failedLoadIDs: []
-      )
-    }
-
-    var decoded: [ServerProfile]
     do {
-      decoded = try JSONDecoder().decode([ServerProfile].self, from: data)
+      let result = try loadPersistedProfilesWithCredentials()
+      if result.profiles.isEmpty {
+        return ProfileLoadResult(
+          profiles: [.defaultLocal],
+          pendingMigrationIDs: [],
+          failedLoadIDs: []
+        )
+      }
+      return result
     } catch {
-      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let redacted = SensitiveTextRedactor.redactSensitiveText(rawDetail)
       Self.logger.error(
         "Failed to decode stored server profiles for credentials: \(redacted, privacy: .public)"
       )
@@ -279,12 +287,29 @@ public struct PurePTStore: Sendable {
         failedLoadIDs: []
       )
     }
-    guard !decoded.isEmpty else {
-      return ProfileLoadResult(
-        profiles: [.defaultLocal],
-        pendingMigrationIDs: [],
-        failedLoadIDs: []
+  }
+
+  /// Strictly loads persisted server profiles and hydrates credentials without default fallbacks.
+  ///
+  /// Returns an empty `ProfileLoadResult` when no profiles are persisted, and throws
+  /// `PurePTStoreError.decodingFailed` when stored JSON is corrupt.
+  public func loadPersistedProfilesWithCredentials() throws -> ProfileLoadResult {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.profiles) else {
+      return ProfileLoadResult(profiles: [], pendingMigrationIDs: [], failedLoadIDs: [])
+    }
+
+    var decoded: [ServerProfile]
+    do {
+      decoded = try JSONDecoder().decode([ServerProfile].self, from: data)
+    } catch {
+      throw PurePTStoreError.decodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       )
+    }
+    guard !decoded.isEmpty else {
+      return ProfileLoadResult(profiles: [], pendingMigrationIDs: [], failedLoadIDs: [])
     }
 
     let hadLegacyPasswordKey = Self.containsLegacyPasswordKey(in: data)
@@ -478,6 +503,50 @@ public struct PurePTStore: Sendable {
         "Failed to delete RPC credential from Keychain: \(errorDesc, privacy: .public)"
       )
     }
+  }
+
+  /// Removes a server profile only after deleting its associated Keychain credential succeeds.
+  ///
+  /// Throws `PurePTStoreError.credentialDeleteFailed` if Keychain removal fails so metadata stays
+  /// intact for retry without leaving an orphaned secret behind.
+  public func deleteProfileRemovingCredentialStrict(id: UUID) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    var profiles = try loadPersistedProfilesStrict()
+    guard let removeIndex = profiles.firstIndex(where: { $0.id == id }) else {
+      throw PurePTStoreError.profileNotFound(id.uuidString)
+    }
+    let target = profiles[removeIndex]
+
+    do {
+      try credentialStore.deletePassword(for: id)
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      throw PurePTStoreError.credentialDeleteFailed(
+        profileName: target.name,
+        detail: SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      )
+    }
+
+    profiles.remove(at: removeIndex)
+    if profiles.isEmpty {
+      defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.profiles)
+      defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.selectedProfileID)
+    } else {
+      let pendingMigrationIDs = migrateOrPreserveLegacyPasswords(in: profiles, excluding: id)
+      try saveProfiles(profiles, pendingMigrationIDs: pendingMigrationIDs)
+      if selectedProfileID() == id, let next = profiles.first {
+        setSelectedProfileID(next.id)
+      }
+    }
+  }
+
+  /// Returns whether a non-empty credential is stored in Keychain for `profileID`.
+  public func hasStoredCredential(for profileID: UUID) throws -> Bool {
+    guard let password = try credentialStore.loadPassword(for: profileID) else {
+      return false
+    }
+    return !password.isEmpty
   }
 
   private func migrateOrPreserveLegacyPasswords(

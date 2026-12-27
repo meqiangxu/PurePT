@@ -1,66 +1,238 @@
 import PurePTCore
 import SwiftUI
 
-/// Adaptive iPhone and iPad foundation shell verifying `PurePTCore` linkage and stub injection.
+/// Adaptive iPhone and iPad shell supporting single-server setup and `PurePTCore` diagnostics.
 struct MobileShellView: View {
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-  @State private var selectedSection: ShellSection? = .overview
+  @State private var selectedSection: ShellSection? = .server
+  @State private var editorPresentation: ServerEditorPresentation?
+  @State private var showingRemoveConfirmation = false
 
   let model: MobileShellModel
 
   enum ShellSection: String, CaseIterable, Identifiable {
-    case overview
+    case server
     case verification
 
     var id: String { rawValue }
 
     var title: String {
       switch self {
-      case .overview: return "Overview"
-      case .verification: return "Core Verification"
+      case .server: return "Server"
+      case .verification: return "Diagnostics"
       }
     }
 
     var systemImage: String {
       switch self {
-      case .overview: return "shield.checkered"
+      case .server: return "server.rack"
       case .verification: return "checkmark.seal"
       }
     }
   }
 
   var body: some View {
-    if horizontalSizeClass == .regular {
-      NavigationSplitView {
-        List(ShellSection.allCases, selection: $selectedSection) { section in
-          NavigationLink(value: section) {
-            Label(section.title, systemImage: section.systemImage)
+    Group {
+      if horizontalSizeClass == .regular {
+        NavigationSplitView {
+          List(ShellSection.allCases, selection: $selectedSection) { section in
+            NavigationLink(value: section) {
+              Label(section.title, systemImage: section.systemImage)
+            }
+          }
+          .navigationTitle("PurePT")
+        } detail: {
+          detailContent(for: selectedSection ?? .server)
+        }
+      } else {
+        NavigationStack {
+          detailContent(for: .server)
+        }
+      }
+    }
+    .sheet(item: $editorPresentation) { presentation in
+      ServerEditorSheet(presentation: presentation, model: model)
+    }
+    .confirmationDialog(
+      "Remove Saved Server?",
+      isPresented: $showingRemoveConfirmation,
+      titleVisibility: .visible
+    ) {
+      Button("Remove Server & Credentials", role: .destructive) {
+        model.removeSavedServer()
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text(
+        "This removes the saved server configuration and deletes only its stored password from "
+          + "this device's Keychain."
+      )
+    }
+    .alert(
+      "Action Failed",
+      isPresented: Binding(
+        get: { model.lastActionError != nil },
+        set: { presented in
+          if !presented {
+            model.clearLastActionError()
           }
         }
-        .navigationTitle("PurePT")
-      } detail: {
-        detailContent(for: selectedSection ?? .overview)
+      )
+    ) {
+      Button("OK", role: .cancel) {
+        model.clearLastActionError()
       }
-    } else {
-      NavigationStack {
-        detailContent(for: .overview)
-      }
+    } message: {
+      Text(model.lastActionError ?? "")
     }
   }
 
   @ViewBuilder
   private func detailContent(for section: ShellSection) -> some View {
     List {
-      if section == .overview || horizontalSizeClass != .regular {
-        foundationSection
+      if section == .server || horizontalSizeClass != .regular {
+        serverSection
       }
-      resourcesSection
-      stubProbeSection
-      if section == .overview {
-        roadmapSection
+      if section == .verification || horizontalSizeClass != .regular {
+        foundationSection
+        resourcesSection
+        stubProbeSection
       }
     }
     .navigationTitle(horizontalSizeClass == .regular ? section.title : "PurePT")
+  }
+
+  @ViewBuilder
+  private var serverSection: some View {
+    if let storeLoadError = model.storeLoadError {
+      Section("Storage Error") {
+        Label(storeLoadError, systemImage: "exclamationmark.triangle.fill")
+          .font(.footnote)
+          .foregroundStyle(.red)
+        Button("Retry Loading Server") {
+          model.reloadSavedServer()
+        }
+      }
+    }
+
+    if let saved = model.savedServer {
+      Section("Connected Server") {
+        LabeledContent("Name", value: saved.profile.name)
+        LabeledContent("Engine", value: saved.profile.engine.displayName)
+        LabeledContent("Endpoint") {
+          Text(saved.redactedEndpoint)
+            .font(.caption.monospaced())
+            .multilineTextAlignment(.trailing)
+            .textSelection(.enabled)
+        }
+        LabeledContent(
+          "Network",
+          value: ServerEndpointScope.classify(host: saved.profile.host).displayLabel
+        )
+        LabeledContent(
+          "Username",
+          value: saved.profile.username.isEmpty ? "None" : saved.profile.username
+        )
+        LabeledContent("Keychain") {
+          Label(
+            saved.hasStoredPassword ? "Password Stored" : "No Password",
+            systemImage: saved.hasStoredPassword ? "key.fill" : "key"
+          )
+          .foregroundStyle(saved.hasStoredPassword ? .green : .secondary)
+        }
+        if let warning = saved.credentialLoadWarning {
+          Label(warning, systemImage: "exclamationmark.triangle.fill")
+            .font(.caption)
+            .foregroundStyle(.orange)
+        }
+      }
+
+      Section("Connection Status") {
+        Button {
+          Task {
+            await model.testSavedServerConnection()
+          }
+        } label: {
+          Label("Test Connection", systemImage: "network")
+        }
+        .disabled(model.serverTestState == .testing)
+
+        switch model.serverTestState {
+        case .idle:
+          Text("Tap Test Connection to verify reachability and credentials.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        case .testing:
+          HStack(spacing: 8) {
+            ProgressView()
+            Text("Testing connection...")
+              .foregroundStyle(.secondary)
+          }
+        case .succeeded(let summary):
+          LabeledContent("Status") {
+            Label("Connected", systemImage: "checkmark.circle.fill")
+              .foregroundStyle(.green)
+          }
+          LabeledContent("Version", value: summary.daemonVersion)
+          LabeledContent("PT Safe", value: summary.isPTSafe ? "Yes" : "No")
+          LabeledContent("Active Torrents", value: "\(summary.activeTorrentCount)")
+        case .failed(let diagnosis):
+          ConnectionDiagnosisCard(
+            diagnosis: diagnosis,
+            onRetry: {
+              Task {
+                await model.testSavedServerConnection()
+              }
+            },
+            onEditServer: {
+              editorPresentation = .edit(saved)
+            },
+            onEditCredentials: {
+              editorPresentation = .edit(saved)
+            }
+          )
+        }
+      }
+
+      Section("Manage Server") {
+        Button {
+          editorPresentation = .edit(saved)
+        } label: {
+          Label("Edit Server", systemImage: "pencil")
+        }
+        Button {
+          editorPresentation = .replace(saved)
+        } label: {
+          Label("Replace Server", systemImage: "arrow.triangle.2.circlepath")
+        }
+        Button(role: .destructive) {
+          showingRemoveConfirmation = true
+        } label: {
+          Label("Remove Server", systemImage: "trash")
+        }
+      }
+    } else if model.storeLoadError == nil {
+      Section("Direct Server Connection") {
+        VStack(alignment: .leading, spacing: 8) {
+          Label("No Server Configured", systemImage: "server.rack")
+            .font(.headline)
+          Text(
+            "Connect directly to one Transmission or qBittorrent server over LAN, Tailscale, "
+              + "or an HTTPS reverse proxy. No Mac app, account, or iCloud is required."
+          )
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+          Button {
+            editorPresentation = .add
+          } label: {
+            Label("Add Server", systemImage: "plus.circle.fill")
+          }
+          .buttonStyle(.borderedProminent)
+          .padding(.top, 4)
+        }
+        .padding(.vertical, 6)
+      }
+    }
   }
 
   private var foundationSection: some View {
@@ -142,16 +314,6 @@ struct MobileShellView: View {
           .foregroundStyle(.red)
       }
     }
-  }
-
-  private var roadmapSection: some View {
-    Section("Next Milestones") {
-      Label("Server configuration & Keychain (#335)", systemImage: "server.rack")
-      Label("Remote transfer list & search (#336)", systemImage: "list.bullet")
-      Label("PT Safe Mode & H&R controls (#342)", systemImage: "checkmark.shield")
-    }
-    .font(.subheadline)
-    .foregroundStyle(.secondary)
   }
 
   private func statusBadge(available: Bool) -> some View {
