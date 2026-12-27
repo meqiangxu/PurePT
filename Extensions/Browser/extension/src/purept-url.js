@@ -51,6 +51,9 @@ export function validateTargetUrl(rawUrl) {
     return value;
   }
   if (lower.startsWith("http://") || lower.startsWith("https://")) {
+    if (/^https?:\/\/(?:$|[/?#\\])/i.test(value)) {
+      throw new Error("Target URL must include a valid host");
+    }
     let parsed;
     try {
       parsed = new URL(value);
@@ -59,6 +62,9 @@ export function validateTargetUrl(rawUrl) {
     }
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       throw new Error("Unsupported target URL scheme");
+    }
+    if (!parsed.hostname) {
+      throw new Error("Target URL must include a valid host");
     }
     return value;
   }

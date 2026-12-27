@@ -99,6 +99,15 @@ export function buildCLIArgs(
   subArgs?: string[],
   options?: { server?: string; json?: boolean },
 ): string[];
+export function buildAddTorrentArgs(input: {
+  source: string;
+  dir?: string;
+  labels?: string;
+  paused?: boolean;
+}): string[];
+export function buildDiagnosisMarkdown(
+  item: RedactedTorrentErrorDiagnosis,
+): string;
 export function runPurePTCLI<T = unknown>(
   subcommand: string,
   subArgs?: string[],

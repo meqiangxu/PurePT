@@ -77,14 +77,36 @@ EOF
   chmod 0755 "${SHIM_PATH}"
 }
 
-install_for_browser() {
+validate_target_dir() {
   local browser="$1"
-  local ext_id="$2"
+  local explicit_target="${2:-false}"
   local host_dir
   host_dir="$(browser_host_dir "${browser}")"
   local parent_dir
   parent_dir="$(dirname "${host_dir}")"
   if [[ "${browser}" != "chrome" && ! -d "${parent_dir}" ]]; then
+    if [[ "${explicit_target}" == "true" ]]; then
+      err "Browser directory not found for ${browser}: ${parent_dir}"
+      return 1
+    fi
+  fi
+  return 0
+}
+
+install_for_browser() {
+  local browser="$1"
+  local ext_id="$2"
+  local explicit_target="${3:-false}"
+  local host_dir
+  host_dir="$(browser_host_dir "${browser}")"
+  local parent_dir
+  parent_dir="$(dirname "${host_dir}")"
+  if [[ "${browser}" != "chrome" && ! -d "${parent_dir}" ]]; then
+    if [[ "${explicit_target}" == "true" ]]; then
+      err "Browser directory not found for ${browser}: ${parent_dir}"
+      return 1
+    fi
+    echo "Skipping ${browser}: ${parent_dir} not found"
     return 0
   fi
   mkdir -p "${host_dir}"
@@ -106,6 +128,16 @@ uninstall_for_browser() {
   fi
 }
 
+require_value() {
+  local flag="$1"
+  local remaining="$2"
+  if [[ "${remaining}" -lt 2 ]]; then
+    err "${flag} requires a value"
+    usage >&2
+    exit 1
+  fi
+}
+
 main() {
   local ext_id=""
   local browser="all"
@@ -114,11 +146,13 @@ main() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --extension-id)
-        ext_id="${2:-}"
+        require_value "$1" "$#"
+        ext_id="$2"
         shift 2
         ;;
       --browser)
-        browser="${2:-}"
+        require_value "$1" "$#"
+        browser="$2"
         shift 2
         ;;
       --uninstall)
@@ -131,14 +165,23 @@ main() {
         ;;
       *)
         err "Unknown argument: $1"
-        usage
+        usage >&2
         exit 1
         ;;
     esac
   done
 
+  if [[ -z "${browser}" ]]; then
+    err "--browser must not be empty"
+    exit 1
+  fi
+
   local targets
   targets="$(resolve_targets "${browser}")"
+  local explicit_target="false"
+  if [[ "${browser}" != "all" ]]; then
+    explicit_target="true"
+  fi
 
   if [[ "${uninstall}" == "true" ]]; then
     local b
@@ -154,10 +197,14 @@ main() {
     exit 1
   fi
 
-  write_launcher_shim
   local b
   for b in ${targets}; do
-    install_for_browser "${b}" "${ext_id}"
+    validate_target_dir "${b}" "${explicit_target}"
+  done
+
+  write_launcher_shim
+  for b in ${targets}; do
+    install_for_browser "${b}" "${ext_id}" "${explicit_target}"
   done
 }
 

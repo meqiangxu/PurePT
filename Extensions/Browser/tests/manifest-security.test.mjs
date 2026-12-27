@@ -34,8 +34,27 @@ function validateManifest(manifestPath) {
 }
 
 test("Chrome and Safari MV3 manifests enforce least-privilege permissions and valid paths", () => {
-  validateManifest(path.join(EXT_DIR, "manifest.json"));
-  validateManifest(path.join(BROWSER_DIR, "safari", "manifest.safari.json"));
+  const chromePath = path.join(EXT_DIR, "manifest.json");
+  const safariPath = path.join(BROWSER_DIR, "safari", "manifest.safari.json");
+  validateManifest(chromePath);
+  validateManifest(safariPath);
+
+  for (const manifestPath of [chromePath, safariPath]) {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    const optionalHosts = manifest.optional_host_permissions || [];
+    for (const expected of [
+      "https://*/*",
+      "http://localhost/*",
+      "http://127.0.0.1/*",
+      "http://[::1]/*",
+    ]) {
+      assert.equal(
+        optionalHosts.includes(expected),
+        true,
+        `${path.basename(manifestPath)} missing ${expected}`
+      );
+    }
+  }
 });
 
 test("Extension JS/HTML files contain zero innerHTML/outerHTML/eval usage", () => {

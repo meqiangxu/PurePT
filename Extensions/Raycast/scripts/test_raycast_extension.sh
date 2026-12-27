@@ -98,7 +98,11 @@ main() {
   done
 
   echo "==> Running Raycast extension offline Node.js tests"
-  node --test "${RAYCAST_DIR}"/tests/*.test.mjs
+  if [[ "${require_typecheck}" -eq 1 ]]; then
+    PUREPT_REQUIRE_TYPESCRIPT=1 node --test "${RAYCAST_DIR}"/tests/*.test.mjs
+  else
+    node --test "${RAYCAST_DIR}"/tests/*.test.mjs
+  fi
 
   echo "==> Checking Raycast shell scripts (bash -n & <= 80 cols)"
   check_shell_scripts

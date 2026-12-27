@@ -72,7 +72,7 @@ public enum RSSFeedParser {
       throw RSSFeedParserError.unsupportedFormat
     }
 
-    return RSSParsedFeed(title: delegate.feedTitle, items: delegate.items)
+    return RSSParsedFeed(title: delegate.feedTitle, items: delegate.finalizeItems())
   }
 
   /// Parses ISO-8601 or RFC 2822 publication timestamps commonly emitted by RSS feeds.
@@ -166,7 +166,7 @@ private final class XMLFeedDelegate: NSObject, XMLParserDelegate {
   var didRecognizeFeedRoot = false
   var didReachItemLimit = false
   var feedTitle: String?
-  var items: [RSSFeedItem] = []
+  private var draftItems: [DraftItem] = []
 
   private var flavor: FeedFlavor?
   private var elementStack: [String] = []
@@ -206,7 +206,7 @@ private final class XMLFeedDelegate: NSObject, XMLParserDelegate {
     case .rss:
       if lower == "channel" {
         inChannel = true
-      } else if lower == "item", currentItem == nil, items.count < maxItems {
+      } else if lower == "item", currentItem == nil, draftItems.count < maxItems {
         currentItem = DraftItem()
       } else if var item = currentItem {
         handleRSSStartAttribute(lower: lower, attributes: attributeDict, item: &item)
@@ -214,7 +214,7 @@ private final class XMLFeedDelegate: NSObject, XMLParserDelegate {
       }
 
     case .atom:
-      if lower == "entry", currentItem == nil, items.count < maxItems {
+      if lower == "entry", currentItem == nil, draftItems.count < maxItems {
         currentItem = DraftItem()
       } else if var item = currentItem, lower == "link" {
         handleAtomLinkAttribute(attributes: attributeDict, item: &item)
@@ -256,9 +256,9 @@ private final class XMLFeedDelegate: NSObject, XMLParserDelegate {
       switch flavor {
       case .rss:
         if lower == "item", let finished = currentItem {
-          appendDraftItem(finished)
+          draftItems.append(finished)
           currentItem = nil
-          if items.count >= maxItems {
+          if draftItems.count >= maxItems {
             didReachItemLimit = true
             parser.abortParsing()
           }
@@ -275,9 +275,9 @@ private final class XMLFeedDelegate: NSObject, XMLParserDelegate {
 
       case .atom:
         if lower == "entry", let finished = currentItem {
-          appendDraftItem(finished)
+          draftItems.append(finished)
           currentItem = nil
-          if items.count >= maxItems {
+          if draftItems.count >= maxItems {
             didReachItemLimit = true
             parser.abortParsing()
           }
@@ -407,33 +407,50 @@ private final class XMLFeedDelegate: NSObject, XMLParserDelegate {
     }
   }
 
-  private func appendDraftItem(_ draft: DraftItem) {
-    let resolvedDownloadURL =
-      draft.bittorrentEnclosureURL
-      ?? draft.anyEnclosureURL
-      ?? draft.atomEnclosureURL
-      ?? draft.magnetURI
-      ?? draft.link
+  func finalizeItems() -> [RSSFeedItem] {
+    typealias ResolvedDraft = (draft: DraftItem, download: String?, title: String)
+    let resolvedDrafts: [ResolvedDraft] = draftItems.map { draft in
+      let resolvedDownloadURL =
+        draft.bittorrentEnclosureURL
+        ?? draft.anyEnclosureURL
+        ?? draft.atomEnclosureURL
+        ?? draft.magnetURI
+        ?? draft.link
+      let resolvedTitle =
+        draft.title.isEmpty
+        ? (resolvedDownloadURL.map { SensitiveTextRedactor.redactTrackerURL($0) } ?? "Untitled")
+        : draft.title
+      return (draft, resolvedDownloadURL, resolvedTitle)
+    }
 
-    let resolvedTitle =
-      draft.title.isEmpty
-      ? (resolvedDownloadURL.map { SensitiveTextRedactor.redactTrackerURL($0) } ?? "Untitled")
-      : draft.title
-    let resolvedSize =
-      draft.torrentContentLength
-      ?? draft.torznabSize
-      ?? draft.enclosureLength
+    let itemURLGroups: [[String]] = resolvedDrafts.map { entry in
+      [entry.draft.guid, entry.download, entry.draft.link].compactMap { $0 }
+    }
+    let invariantSlotTokens = SensitiveTextRedactor.invariantHighEntropyPathSlots(in: itemURLGroups)
 
-    let item = RSSFeedItem(
-      title: resolvedTitle,
-      guid: draft.guid,
-      link: draft.link,
-      downloadURL: resolvedDownloadURL,
-      sizeBytes: resolvedSize,
-      publishedAt: draft.publishedAt,
-      categories: draft.categories
-    )
-    items.append(item)
+    return resolvedDrafts.map { entry in
+      let resolvedSize =
+        entry.draft.torrentContentLength
+        ?? entry.draft.torznabSize
+        ?? entry.draft.enclosureLength
+      let id = RSSFeedItem.makeDedupeKey(
+        guid: entry.draft.guid,
+        downloadURL: entry.download,
+        link: entry.draft.link,
+        title: entry.title,
+        invariantSlotTokens: invariantSlotTokens
+      )
+      return RSSFeedItem(
+        id: id,
+        title: entry.title,
+        guid: entry.draft.guid,
+        link: entry.draft.link,
+        downloadURL: entry.download,
+        sizeBytes: resolvedSize,
+        publishedAt: entry.draft.publishedAt,
+        categories: entry.draft.categories
+      )
+    }
   }
 
   private func normalizedAllowedURL(_ raw: String) -> String? {

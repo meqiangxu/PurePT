@@ -375,9 +375,14 @@ struct Issue125PerformanceAuditTests {
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
     #expect(appState.seedingAnalyticsRecomputeCountForTesting == countAfterInitial + 1)
 
-    // 2s later with >= 10 MiB byte delta triggers recording immediately
+    // 2s later with >= 10 MiB byte delta is throttled until minimum cooldown elapses
     clock.advance(by: 2)
     transport.setTotals(uploaded: 3_000 + 12 * 1_048_576, downloaded: 500)
+    await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
+    #expect(appState.seedingAnalyticsRecomputeCountForTesting == countAfterInitial + 1)
+
+    // Once minimum byte-delta cooldown (30s) elapses, recording triggers immediately
+    clock.advance(by: AppState.transferHistoryMinByteDeltaInterval - 2)
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
     #expect(appState.seedingAnalyticsRecomputeCountForTesting == countAfterInitial + 2)
   }
