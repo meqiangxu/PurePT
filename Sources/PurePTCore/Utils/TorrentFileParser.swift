@@ -9,6 +9,8 @@ public struct TorrentParsedFile: Identifiable, Hashable, Sendable {
   public let pathComponents: [String]
   /// File length in bytes.
   public let length: Int64
+  /// Whether this entry is marked as a BEP 47 padding file (`attr` contains `"p"`).
+  public let isPadding: Bool
 
   /// Stable identifier matching `index`.
   public var id: Int { index }
@@ -24,10 +26,11 @@ public struct TorrentParsedFile: Identifiable, Hashable, Sendable {
   }
 
   /// Creates a parsed `.torrent` file entry.
-  public init(index: Int, pathComponents: [String], length: Int64) {
+  public init(index: Int, pathComponents: [String], length: Int64, isPadding: Bool = false) {
     self.index = index
     self.pathComponents = pathComponents
     self.length = length
+    self.isPadding = isPadding
   }
 }
 
@@ -252,10 +255,17 @@ public enum TorrentFileParser {
           throw ParseError.invalidBencode
         }
         let safeLength = max(0, fileDict["length"]?.intValue ?? 0)
+        let attr = fileDict["attr"]?.stringValue ?? ""
+        let isPadding = attr.contains("p")
         sum = sum.saturatingAdding(safeLength)
         let components = extractPathComponents(from: fileDict, fallbackIndex: idx)
         extracted.append(
-          TorrentParsedFile(index: idx, pathComponents: components, length: safeLength)
+          TorrentParsedFile(
+            index: idx,
+            pathComponents: components,
+            length: safeLength,
+            isPadding: isPadding
+          )
         )
       }
       totalSize = sum
