@@ -71,15 +71,123 @@ export function resolvePurePTCLIPath(configuredPath, deps = {}) {
  * @returns {string[]}
  */
 export function buildCLIArgs(subcommand, subArgs = [], options = {}) {
-  const args = [subcommand, ...subArgs];
   const server = String(options.server ?? "").trim();
+  const flags = [];
   if (server) {
-    args.push("--server", server);
+    flags.push(`--server=${server}`);
   }
   if (options.json !== false) {
-    args.push("--json");
+    flags.push("--json");
   }
+  const sepIndex = subArgs.indexOf("--");
+  if (sepIndex === -1) {
+    return [subcommand, ...subArgs, ...flags];
+  }
+  return [
+    subcommand,
+    ...subArgs.slice(0, sepIndex),
+    ...flags,
+    ...subArgs.slice(sepIndex),
+  ];
+}
+
+/**
+ * Builds `purept add` arguments with `--flag=<value>` and `--` before
+ * `<source>` so hyphen-prefixed values never trigger flag parsing.
+ * @param {{ source: string, dir?: string, labels?: string, paused?: boolean }} input
+ * @returns {string[]}
+ */
+export function buildAddTorrentArgs(input) {
+  const source = String(input.source ?? "").trim();
+  if (!source) {
+    throw new Error("Torrent source is required");
+  }
+  const args = [];
+  const dir = String(input.dir ?? "").trim();
+  if (dir) {
+    args.push(`--dir=${dir}`);
+  }
+  const labels = String(input.labels ?? "").trim();
+  if (labels) {
+    args.push(`--labels=${labels}`);
+  }
+  if (input.paused) {
+    args.push("--paused");
+  }
+  args.push("--", source);
   return args;
+}
+
+/**
+ * Escapes CommonMark/GFM punctuation so untrusted strings render as plain text.
+ * @param {string} value
+ * @param {{ singleLine?: boolean }} [options]
+ * @returns {string}
+ */
+function escapeMarkdownText(value, options = {}) {
+  let text = String(value ?? "").replace(/\r\n|\r/g, "\n");
+  if (options.singleLine) {
+    text = text.replace(/\n+/g, " ");
+  }
+  text = text.replace(/([\\`*_{}[\]()#+\-!<>|~])/g, "\\$1");
+  if (!options.singleLine) {
+    text = text
+      .replace(/^([ \t]*)=/gm, "$1\\=")
+      .replace(/^([ \t]*\d+)([.)])/gm, "$1\\$2");
+  }
+  return text;
+}
+
+/**
+ * Wraps untrusted text in a fenced code block that inner backticks cannot close.
+ * @param {string} value
+ * @returns {string}
+ */
+function formatFencedCodeBlock(value) {
+  const normalized = String(value ?? "").replace(/\r\n|\r/g, "\n");
+  let maxRun = 0;
+  for (const match of normalized.matchAll(/`+/g)) {
+    if (match[0].length > maxRun) {
+      maxRun = match[0].length;
+    }
+  }
+  const fence = "`".repeat(Math.max(3, maxRun + 1));
+  const trailingNewline = normalized.endsWith("\n") ? "" : "\n";
+  return `${fence}text\n${normalized}${trailingNewline}${fence}`;
+}
+
+/**
+ * Builds escaped Markdown details for a diagnosed tracker error item.
+ * @param {{
+ *   torrentName: string,
+ *   title?: string,
+ *   redactedErrorMessage: string,
+ *   explanation?: string,
+ *   recommendedAction?: string
+ * }} item
+ * @returns {string}
+ */
+export function buildDiagnosisMarkdown(item) {
+  const sections = [
+    `# ${escapeMarkdownText(item.torrentName, { singleLine: true })}`,
+  ];
+  if (item.title) {
+    sections.push(
+      `**${escapeMarkdownText(item.title, { singleLine: true })}**`,
+    );
+  }
+  if (item.redactedErrorMessage) {
+    sections.push(formatFencedCodeBlock(item.redactedErrorMessage));
+  }
+  if (item.explanation) {
+    sections.push(`## Explanation\n${escapeMarkdownText(item.explanation)}`);
+  }
+  if (item.recommendedAction) {
+    sections.push(
+      `## Recommended Action\n${escapeMarkdownText(item.recommendedAction)}`,
+    );
+  }
+  return sections.join("\n\n");
 }
 
 /**
