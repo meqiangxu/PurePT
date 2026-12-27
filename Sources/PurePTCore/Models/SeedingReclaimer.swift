@@ -525,17 +525,8 @@ public enum SeedingReclaimer {
         trackerHostsSet.insert(displayHost)
       }
 
-      let isIncompleteOrVerifying =
-        !torrent.isCompleted
-        || torrent.status.isDownloadingGroup
-        || torrent.hasAllFilesUnwanted
-        || reclaimableBytes == 0
-      if isIncompleteOrVerifying {
-        downloadingOrVerifyingCount += 1
-        continue
-      }
-
-      // Fail-closed H&R protection: any protected or pendingCompletion torrent is locked out.
+      // Fail-closed H&R protection: evaluate before skipping incomplete/verifying torrents
+      // so cross-seed siblings still record `protectedGroupIDs` without double counting.
       let hnrEvaluation: HitAndRunEvaluation
       if let cached = hitAndRunEvaluationsByID?[torrent.id],
         cached.secondsSeeding == max(0, torrent.secondsSeeding),
@@ -545,10 +536,25 @@ public enum SeedingReclaimer {
       } else {
         hnrEvaluation = hitAndRunPolicy.evaluate(for: torrent)
       }
-      if hnrEvaluation.requiresRemovalWarning
+      let isHitAndRunLocked =
+        hnrEvaluation.requiresRemovalWarning
         || hnrEvaluation.status == .protected
         || hnrEvaluation.status == .pendingCompletion
-      {
+
+      let isIncompleteOrVerifying =
+        !torrent.isCompleted
+        || torrent.status.isDownloadingGroup
+        || torrent.hasAllFilesUnwanted
+        || reclaimableBytes == 0
+      if isIncompleteOrVerifying {
+        downloadingOrVerifyingCount += 1
+        if isHitAndRunLocked {
+          protectedGroupIDs.insert(groupID)
+        }
+        continue
+      }
+
+      if isHitAndRunLocked {
         hitAndRunProtectedCount += 1
         protectedGroupIDs.insert(groupID)
         lockedHitAndRun.append(

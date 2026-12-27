@@ -750,4 +750,227 @@ struct Issue85MCPAndCLITests {
     #expect(JSONValue.double(.infinity).intValue == nil)
     #expect(JSONValue.double(.nan).intValue == nil)
   }
+
+  @Test("findReclaimableSeeds flags verifying and pendingCompletion H&R cross-seed siblings")
+  func testFindReclaimableSeedsProtectedVerifyingAndPartialSiblings() async throws {
+    let now = Date(timeIntervalSince1970: 1_760_000_000)
+    let tenGiB: Int64 = 10 * 1_073_741_824
+    let fiveGiB: Int64 = 5 * 1_073_741_824
+    let candidateHash = String(repeating: "a", count: 40)
+    let verifyingHash = String(repeating: "b", count: 40)
+    let partialHash = String(repeating: "c", count: 40)
+    let satisfiedHash = String(repeating: "d", count: 40)
+    let publicHash = String(repeating: "e", count: 40)
+
+    let completedCandidate = Torrent(
+      id: TorrentID(candidateHash),
+      transmissionID: 1,
+      name: "Shared.Release.2160p",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: tenGiB,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 3.0,
+      uploadedEver: 30 * 1_073_741_824,
+      downloadedEver: tenGiB,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/data/media",
+      addedDate: now.timeIntervalSince1970 - 60 * 86_400,
+      trackerStats: [
+        TrackerStat(
+          id: 1,
+          announce: "https://tracker-a.org/announce",
+          host: "tracker-a.org",
+          seederCount: 20
+        )
+      ],
+      hashString: candidateHash,
+      isPrivate: true,
+      secondsSeeding: 200 * 3_600,
+      doneDate: now.timeIntervalSince1970 - 59 * 86_400,
+      activityDate: now.timeIntervalSince1970 - 45 * 86_400
+    )
+
+    let verifyingHNR = Torrent(
+      id: TorrentID(verifyingHash),
+      transmissionID: 2,
+      name: "Shared.Release.2160p",
+      status: .check,
+      percentDone: 1.0,
+      totalSize: tenGiB,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 0.1,
+      uploadedEver: 1_073_741_824,
+      downloadedEver: tenGiB,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/data/media",
+      addedDate: now.timeIntervalSince1970 - 3_600,
+      trackerStats: [
+        TrackerStat(
+          id: 2,
+          announce: "https://tracker-b.org/announce",
+          host: "tracker-b.org",
+          seederCount: 20
+        )
+      ],
+      hashString: verifyingHash,
+      isPrivate: true,
+      secondsSeeding: 120,
+      doneDate: now.timeIntervalSince1970 - 1_800,
+      activityDate: now.timeIntervalSince1970 - 60
+    )
+
+    let partialHNR = Torrent(
+      id: TorrentID(partialHash),
+      transmissionID: 3,
+      name: "Shared.Release.2160p",
+      status: .download,
+      percentDone: 0.5,
+      totalSize: tenGiB,
+      leftUntilDone: fiveGiB,
+      rateDownload: 1_024,
+      rateUpload: 0,
+      uploadRatio: 0.0,
+      uploadedEver: 0,
+      downloadedEver: fiveGiB,
+      eta: 500,
+      error: 0,
+      errorString: "",
+      downloadDir: "/data/media",
+      addedDate: now.timeIntervalSince1970 - 600,
+      trackerStats: [
+        TrackerStat(
+          id: 3,
+          announce: "https://tracker-c.org/announce",
+          host: "tracker-c.org",
+          seederCount: 20
+        )
+      ],
+      hashString: partialHash,
+      isPrivate: true,
+      secondsSeeding: 0,
+      doneDate: 0,
+      activityDate: now.timeIntervalSince1970 - 10
+    )
+
+    // (a) Verifying H&R-protected sibling
+    let verifyingEnv = try makeFixtureEnvironment(
+      torrents: [completedCandidate, verifyingHNR],
+      now: now
+    )
+    defer {
+      CoreTestUserDefaults.cleanup(
+        defaults: verifyingEnv.defaults,
+        suiteName: verifyingEnv.suiteName
+      )
+    }
+    let verifyingReport = try await verifyingEnv.service.findReclaimableSeeds()
+    #expect(verifyingReport.candidates.count == 1)
+    #expect(verifyingReport.candidates[0].torrentID == candidateHash)
+    #expect(verifyingReport.candidates[0].crossSeedSiblingCount == 1)
+    #expect(verifyingReport.candidates[0].hasProtectedCrossSeedSibling)
+    #expect(verifyingReport.lockedHitAndRunCount == 0)
+    #expect(verifyingReport.totalReclaimableBytes == 0)
+
+    // (b) Incomplete .pendingCompletion H&R sibling
+    let partialEnv = try makeFixtureEnvironment(
+      torrents: [completedCandidate, partialHNR],
+      now: now
+    )
+    defer {
+      CoreTestUserDefaults.cleanup(defaults: partialEnv.defaults, suiteName: partialEnv.suiteName)
+    }
+    let partialReport = try await partialEnv.service.findReclaimableSeeds()
+    #expect(partialReport.candidates.count == 1)
+    #expect(partialReport.candidates[0].torrentID == candidateHash)
+    #expect(partialReport.candidates[0].crossSeedSiblingCount == 1)
+    #expect(partialReport.candidates[0].hasProtectedCrossSeedSibling)
+    #expect(partialReport.lockedHitAndRunCount == 0)
+    #expect(partialReport.totalReclaimableBytes == fiveGiB)
+
+    // (c) Negative controls: satisfied verifying & incomplete public siblings stay false
+    let satisfiedVerifying = Torrent(
+      id: TorrentID(satisfiedHash),
+      transmissionID: 4,
+      name: "Shared.Release.2160p",
+      status: .checkWait,
+      percentDone: 1.0,
+      totalSize: tenGiB,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 2.5,
+      uploadedEver: 25 * 1_073_741_824,
+      downloadedEver: tenGiB,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/data/media",
+      addedDate: now.timeIntervalSince1970 - 60 * 86_400,
+      trackerStats: [
+        TrackerStat(
+          id: 4,
+          announce: "https://tracker-d.org/announce",
+          host: "tracker-d.org",
+          seederCount: 20
+        )
+      ],
+      hashString: satisfiedHash,
+      isPrivate: true,
+      secondsSeeding: 200 * 3_600,
+      doneDate: now.timeIntervalSince1970 - 59 * 86_400,
+      activityDate: now.timeIntervalSince1970 - 45 * 86_400
+    )
+    let incompletePublic = Torrent(
+      id: TorrentID(publicHash),
+      transmissionID: 5,
+      name: "Shared.Release.2160p",
+      status: .download,
+      percentDone: 0.4,
+      totalSize: tenGiB,
+      leftUntilDone: 6 * 1_073_741_824,
+      rateDownload: 512,
+      rateUpload: 0,
+      uploadRatio: 0.0,
+      uploadedEver: 0,
+      downloadedEver: 4 * 1_073_741_824,
+      eta: 500,
+      error: 0,
+      errorString: "",
+      downloadDir: "/data/media",
+      addedDate: now.timeIntervalSince1970 - 600,
+      trackerStats: [
+        TrackerStat(
+          id: 5,
+          announce: "https://public.example.org/announce",
+          host: "public.example.org",
+          seederCount: 20
+        )
+      ],
+      hashString: publicHash,
+      isPrivate: false,
+      secondsSeeding: 0,
+      doneDate: 0,
+      activityDate: now.timeIntervalSince1970 - 10
+    )
+    let controlEnv = try makeFixtureEnvironment(
+      torrents: [completedCandidate, satisfiedVerifying, incompletePublic],
+      now: now
+    )
+    defer {
+      CoreTestUserDefaults.cleanup(defaults: controlEnv.defaults, suiteName: controlEnv.suiteName)
+    }
+    let controlReport = try await controlEnv.service.findReclaimableSeeds()
+    #expect(controlReport.candidates.count == 1)
+    #expect(!controlReport.candidates[0].hasProtectedCrossSeedSibling)
+    #expect(controlReport.lockedHitAndRunCount == 0)
+  }
 }

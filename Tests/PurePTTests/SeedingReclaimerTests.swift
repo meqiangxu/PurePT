@@ -882,4 +882,215 @@ struct SeedingReclaimerTests {
       ) == "/pool/b"
     )
   }
+
+  @Test("Verifying and incomplete H&R cross-seed siblings mark candidates as protected")
+  func verifyingAndPendingCompletionCrossSeedSiblings() {
+    let tenGiB: Int64 = 10 * Self.gib
+    let fiveGiB: Int64 = 5 * Self.gib
+    let policy = HitAndRunPolicy(isEnabled: true)
+
+    let completedCandidate = Self.makeTorrent(
+      id: 1,
+      name: "Shared.Movie.1080p",
+      totalSize: tenGiB,
+      uploadRatio: 2.5,
+      downloadDir: "/pool/media",
+      secondsSeeding: 200 * 3_600,
+      isPrivate: true,
+      trackerHost: "https://tracker-a.org/announce"
+    )
+
+    // (a) Completed H&R-protected siblings undergoing verification (.check and .checkWait)
+    for (offset, verifyStatus) in [TorrentStatus.check, .checkWait].enumerated() {
+      let verifyingSibling = Self.makeTorrent(
+        id: 10 + offset,
+        name: "Shared.Movie.1080p",
+        status: verifyStatus,
+        totalSize: tenGiB,
+        uploadRatio: 0.1,
+        downloadDir: "/pool/media",
+        secondsSeeding: 60,
+        isPrivate: true,
+        trackerHost: "https://tracker-b.org/announce"
+      )
+      #expect(policy.evaluate(for: verifyingSibling).status == .protected)
+
+      let report = SeedingReclaimer.evaluate(
+        torrents: [completedCandidate, verifyingSibling],
+        hitAndRunPolicy: policy,
+        criteria: ReclaimCriteria(),
+        now: Self.now
+      )
+      #expect(report.candidates.count == 1)
+      #expect(report.candidates[0].hasProtectedCrossSeedSibling)
+      #expect(report.candidates[0].crossSeedSiblingCount == 1)
+      #expect(report.protectedCrossSeedSiblingCandidateCount == 1)
+      #expect(report.exclusions.downloadingOrVerifyingCount == 1)
+      #expect(report.exclusions.hitAndRunProtectedCount == 0)
+      #expect(report.lockedHitAndRun.isEmpty)
+      #expect(report.exclusions.totalExcludedCount == 1)
+      #expect(report.totalReclaimableBytes == 0)
+    }
+
+    // (b) Incomplete partially downloaded H&R sibling (.pendingCompletion with downloaded data)
+    let partialSibling = Self.makeTorrent(
+      id: 20,
+      name: "Shared.Movie.1080p",
+      status: .download,
+      percentDone: 0.5,
+      totalSize: tenGiB,
+      leftUntilDone: fiveGiB,
+      uploadRatio: 0.0,
+      uploadedEver: 0,
+      downloadedEver: fiveGiB,
+      downloadDir: "/pool/media",
+      secondsSeeding: 0,
+      isPrivate: true,
+      trackerHost: "https://tracker-c.org/announce"
+    )
+    let partialEval = policy.evaluate(for: partialSibling)
+    #expect(partialEval.status == .pendingCompletion)
+    #expect(partialEval.requiresRemovalWarning)
+
+    let partialReport = SeedingReclaimer.evaluate(
+      torrents: [completedCandidate, partialSibling],
+      hitAndRunPolicy: policy,
+      criteria: ReclaimCriteria(),
+      now: Self.now
+    )
+    #expect(partialReport.candidates.count == 1)
+    #expect(partialReport.candidates[0].hasProtectedCrossSeedSibling)
+    #expect(partialReport.candidates[0].crossSeedSiblingCount == 1)
+    #expect(partialReport.protectedCrossSeedSiblingCandidateCount == 1)
+    #expect(partialReport.exclusions.downloadingOrVerifyingCount == 1)
+    #expect(partialReport.exclusions.hitAndRunProtectedCount == 0)
+    #expect(partialReport.lockedHitAndRun.isEmpty)
+    #expect(partialReport.exclusions.totalExcludedCount == 1)
+    #expect(partialReport.totalReclaimableBytes == fiveGiB)
+
+    // (c) Zero-byte private .pendingCompletion sibling stays fail-closed without locking UI list
+    let zeroBytePrivateSibling = Self.makeTorrent(
+      id: 25,
+      name: "Shared.Movie.1080p",
+      status: .download,
+      percentDone: 0.0,
+      totalSize: tenGiB,
+      leftUntilDone: tenGiB,
+      uploadRatio: 0.0,
+      uploadedEver: 0,
+      downloadedEver: 0,
+      downloadDir: "/pool/media",
+      secondsSeeding: 0,
+      isPrivate: true,
+      trackerHost: "https://tracker-d.org/announce"
+    )
+    let zeroByteEval = policy.evaluate(for: zeroBytePrivateSibling)
+    #expect(zeroByteEval.status == .pendingCompletion)
+    #expect(!zeroByteEval.requiresRemovalWarning)
+
+    let zeroByteReport = SeedingReclaimer.evaluate(
+      torrents: [completedCandidate, zeroBytePrivateSibling],
+      hitAndRunPolicy: policy,
+      criteria: ReclaimCriteria(),
+      now: Self.now
+    )
+    #expect(zeroByteReport.candidates.count == 1)
+    #expect(zeroByteReport.candidates[0].hasProtectedCrossSeedSibling)
+    #expect(zeroByteReport.exclusions.downloadingOrVerifyingCount == 1)
+    #expect(zeroByteReport.exclusions.hitAndRunProtectedCount == 0)
+    #expect(zeroByteReport.lockedHitAndRun.isEmpty)
+
+    // (d) Negative controls: satisfied verifying private sibling and incomplete public sibling
+    let satisfiedVerifying = Self.makeTorrent(
+      id: 30,
+      name: "Shared.Movie.1080p",
+      status: .check,
+      totalSize: tenGiB,
+      uploadRatio: 2.5,
+      downloadDir: "/pool/media",
+      secondsSeeding: 200 * 3_600,
+      isPrivate: true,
+      trackerHost: "https://tracker-e.org/announce"
+    )
+    #expect(policy.evaluate(for: satisfiedVerifying).status == .satisfied)
+    let satisfiedReport = SeedingReclaimer.evaluate(
+      torrents: [completedCandidate, satisfiedVerifying],
+      hitAndRunPolicy: policy,
+      criteria: ReclaimCriteria(),
+      now: Self.now
+    )
+    #expect(satisfiedReport.candidates.count == 1)
+    #expect(!satisfiedReport.candidates[0].hasProtectedCrossSeedSibling)
+    #expect(satisfiedReport.exclusions.downloadingOrVerifyingCount == 1)
+    #expect(satisfiedReport.exclusions.hitAndRunProtectedCount == 0)
+
+    let incompletePublic = Self.makeTorrent(
+      id: 31,
+      name: "Shared.Movie.1080p",
+      status: .download,
+      percentDone: 0.4,
+      totalSize: tenGiB,
+      leftUntilDone: 6 * Self.gib,
+      uploadRatio: 0.0,
+      uploadedEver: 0,
+      downloadedEver: 4 * Self.gib,
+      downloadDir: "/pool/media",
+      secondsSeeding: 0,
+      isPrivate: false,
+      trackerHost: "https://public.example.org/announce"
+    )
+    #expect(policy.evaluate(for: incompletePublic).status == .notApplicable)
+    let publicReport = SeedingReclaimer.evaluate(
+      torrents: [completedCandidate, incompletePublic],
+      hitAndRunPolicy: policy,
+      criteria: ReclaimCriteria(),
+      now: Self.now
+    )
+    #expect(publicReport.candidates.count == 1)
+    #expect(!publicReport.candidates[0].hasProtectedCrossSeedSibling)
+    #expect(publicReport.exclusions.downloadingOrVerifyingCount == 1)
+    #expect(publicReport.exclusions.hitAndRunProtectedCount == 0)
+
+    // (e) Mixed group with verifying, partial, and completed locked H&R siblings: no double count
+    let completedLocked = Self.makeTorrent(
+      id: 40,
+      name: "Shared.Movie.1080p",
+      status: .seed,
+      totalSize: tenGiB,
+      uploadRatio: 0.1,
+      downloadDir: "/pool/media",
+      secondsSeeding: 60,
+      isPrivate: true,
+      trackerHost: "https://tracker-f.org/announce"
+    )
+    let verifyingLocked = Self.makeTorrent(
+      id: 41,
+      name: "Shared.Movie.1080p",
+      status: .check,
+      totalSize: tenGiB,
+      uploadRatio: 0.1,
+      downloadDir: "/pool/media",
+      secondsSeeding: 60,
+      isPrivate: true,
+      trackerHost: "https://tracker-g.org/announce"
+    )
+    let mixedReport = SeedingReclaimer.evaluate(
+      torrents: [completedCandidate, verifyingLocked, partialSibling, completedLocked],
+      hitAndRunPolicy: policy,
+      criteria: ReclaimCriteria(),
+      now: Self.now
+    )
+    #expect(mixedReport.candidates.count == 1)
+    #expect(mixedReport.candidates[0].hasProtectedCrossSeedSibling)
+    #expect(mixedReport.candidates[0].crossSeedSiblingCount == 3)
+    #expect(mixedReport.exclusions.totalTorrentCount == 4)
+    #expect(mixedReport.exclusions.downloadingOrVerifyingCount == 2)
+    #expect(mixedReport.exclusions.hitAndRunProtectedCount == 1)
+    #expect(mixedReport.lockedHitAndRun.map(\.id) == [completedLocked.id])
+    #expect(mixedReport.exclusions.totalExcludedCount == 3)
+    #expect(
+      mixedReport.candidates.count + mixedReport.exclusions.totalExcludedCount
+        == mixedReport.exclusions.totalTorrentCount
+    )
+  }
 }

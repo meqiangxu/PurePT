@@ -295,13 +295,12 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
       pendingRemovals.remove(serverKey)
       var serverHistory = archive.servers[serverKey] ?? .empty
       let result = serverHistory.recordChange(analytics: analytics, at: timestamp)
-      guard result.didChange else {
-        return (serverHistory, false)
+      if result.didChange {
+        archive.servers[serverKey] = serverHistory
+        mutationVersion &+= 1
       }
-      archive.servers[serverKey] = serverHistory
-      mutationVersion &+= 1
 
-      guard hasLoadedFromDisk else {
+      guard hasLoadedFromDisk, hasPendingChanges else {
         return (serverHistory, false)
       }
 
@@ -312,7 +311,7 @@ public final class FileTransferHistoryStore: TransferHistoryStoring, @unchecked 
       } else {
         intervalElapsed = true
       }
-      let shouldPersist = result.insertedBucket || intervalElapsed
+      let shouldPersist = (result.didChange && result.insertedBucket) || intervalElapsed
       guard shouldPersist else {
         return (serverHistory, false)
       }

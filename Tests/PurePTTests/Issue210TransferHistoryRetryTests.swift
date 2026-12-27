@@ -361,6 +361,269 @@ struct Issue210TransferHistoryRetryTests {
     #expect(snap.uploadedBytes == 1_600)
     #expect(snap.downloadedBytes == 160)
   }
+
+  @Test("Throttled dirty update flushes on unchanged record once minPersistInterval elapses")
+  func throttledUpdateFlushesOnUnchangedPollAfterInterval() throws {
+    let tempDir = try Self.makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let fileURL = tempDir.appendingPathComponent("history.json", isDirectory: false)
+    let serverID = UUID()
+    let t0 = try Self.makeDate("2026-01-10T15:00:00Z")
+    let t15 = try Self.makeDate("2026-01-10T15:00:15Z")
+    let t60 = try Self.makeDate("2026-01-10T15:01:00Z")
+    let t120 = try Self.makeDate("2026-01-10T15:02:00Z")
+
+    let firstWriteDone = DispatchSemaphore(value: 0)
+    let secondWriteDone = DispatchSemaphore(value: 0)
+    let attempts = LockedCounter()
+
+    let store = FileTransferHistoryStore(
+      fileURL: fileURL,
+      minPersistInterval: 60,
+      archiveWriter: { archive, url in
+        let attempt = attempts.increment()
+        let ok = Self.realWriteArchive(archive, to: url)
+        if attempt == 1 {
+          firstWriteDone.signal()
+        } else if attempt == 2 {
+          secondWriteDone.signal()
+        }
+        return ok
+      }
+    )
+
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 1_000, downloadedBytes: 100),
+      for: serverID,
+      at: t0
+    )
+    #expect(firstWriteDone.wait(timeout: .now() + .seconds(5)) == .success)
+    store.flush()
+    #expect(attempts.value == 1)
+
+    // Updated within minPersistInterval: kept in memory only (no write attempt yet).
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 2_000, downloadedBytes: 200),
+      for: serverID,
+      at: t15
+    )
+
+    // Unchanged poll after minPersistInterval: must flush trailing dirty update automatically.
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 2_000, downloadedBytes: 200),
+      for: serverID,
+      at: t60
+    )
+    #expect(secondWriteDone.wait(timeout: .now() + .seconds(5)) == .success)
+    store.flush()
+    #expect(attempts.value == 2)
+
+    let reloaded = FileTransferHistoryStore(fileURL: fileURL, minPersistInterval: 60)
+    let snap = try #require(reloaded.history(for: serverID).hourlySnapshots.first)
+    #expect(snap.uploadedBytes == 2_000)
+    #expect(snap.downloadedBytes == 200)
+
+    // Subsequent unchanged poll after successful trailing flush must not rewrite.
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 2_000, downloadedBytes: 200),
+      for: serverID,
+      at: t120
+    )
+    store.flush()
+    #expect(attempts.value == 2)
+  }
+
+  @Test("Throttled dirty update stays throttled on unchanged record before minPersistInterval")
+  func throttledUpdateStaysThrottledOnUnchangedPollBeforeInterval() throws {
+    let tempDir = try Self.makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let fileURL = tempDir.appendingPathComponent("history.json", isDirectory: false)
+    let serverID = UUID()
+    let t0 = try Self.makeDate("2026-01-10T15:30:00Z")
+    let t15 = try Self.makeDate("2026-01-10T15:30:15Z")
+    let t45 = try Self.makeDate("2026-01-10T15:30:45Z")
+    let t60 = try Self.makeDate("2026-01-10T15:31:00Z")
+
+    let thirdWriteDone = DispatchSemaphore(value: 0)
+    let attempts = LockedCounter()
+
+    let store = FileTransferHistoryStore(
+      fileURL: fileURL,
+      minPersistInterval: 60,
+      nowProvider: { t0 },
+      archiveWriter: { archive, url in
+        let attempt = attempts.increment()
+        // Fail the flush barrier write so a premature async write at t45 yields 3 attempts.
+        if attempt == 2 { return false }
+        let ok = Self.realWriteArchive(archive, to: url)
+        if attempt == 3 {
+          thirdWriteDone.signal()
+        }
+        return ok
+      }
+    )
+
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 1_000, downloadedBytes: 100),
+      for: serverID,
+      at: t0
+    )
+    store.flush()
+    #expect(attempts.value == 1)
+
+    // Dirty update within minPersistInterval stays in memory.
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 2_000, downloadedBytes: 200),
+      for: serverID,
+      at: t15
+    )
+    // Unchanged poll still inside minPersistInterval must not enqueue a write.
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 2_000, downloadedBytes: 200),
+      for: serverID,
+      at: t45
+    )
+    store.flush()
+    #expect(attempts.value == 2)
+
+    // Once minPersistInterval elapses, the unchanged poll persists the still-dirty update.
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 2_000, downloadedBytes: 200),
+      for: serverID,
+      at: t60
+    )
+    #expect(thirdWriteDone.wait(timeout: .now() + .seconds(5)) == .success)
+    store.flush()
+    #expect(attempts.value == 3)
+
+    let reloaded = FileTransferHistoryStore(fileURL: fileURL, minPersistInterval: 60)
+    let snap = try #require(reloaded.history(for: serverID).hourlySnapshots.first)
+    #expect(snap.uploadedBytes == 2_000)
+    #expect(snap.downloadedBytes == 200)
+  }
+
+  @Test("Failed write retries on unchanged records while respecting minPersistInterval")
+  func failedWriteRetriesOnUnchangedPollAfterInterval() throws {
+    let tempDir = try Self.makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let fileURL = tempDir.appendingPathComponent("history.json", isDirectory: false)
+    let serverID = UUID()
+    let t0 = try Self.makeDate("2026-01-10T16:00:00Z")
+    let t30 = try Self.makeDate("2026-01-10T16:00:30Z")
+    let t60 = try Self.makeDate("2026-01-10T16:01:00Z")
+    let t90 = try Self.makeDate("2026-01-10T16:01:30Z")
+    let t120 = try Self.makeDate("2026-01-10T16:02:00Z")
+    let t180 = try Self.makeDate("2026-01-10T16:03:00Z")
+
+    let firstAttemptDone = DispatchSemaphore(value: 0)
+    let thirdAttemptDone = DispatchSemaphore(value: 0)
+    let fifthAttemptDone = DispatchSemaphore(value: 0)
+    let gate = LockedWriteGate()
+    let clock = LockedDate(t0)
+
+    let store = FileTransferHistoryStore(
+      fileURL: fileURL,
+      minPersistInterval: 60,
+      nowProvider: { clock.value },
+      archiveWriter: { archive, url in
+        let attempt = gate.recordAttempt()
+        let result = gate.shouldFail ? false : Self.realWriteArchive(archive, to: url)
+        if attempt == 1 {
+          firstAttemptDone.signal()
+        } else if attempt == 3 {
+          thirdAttemptDone.signal()
+        } else if attempt == 5 {
+          fifthAttemptDone.signal()
+        }
+        return result
+      }
+    )
+
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 1_500, downloadedBytes: 300),
+      for: serverID,
+      at: t0
+    )
+    #expect(firstAttemptDone.wait(timeout: .now() + .seconds(5)) == .success)
+    #expect(gate.attempts == 1)
+
+    // Unchanged poll inside minPersistInterval must stay throttled; flush barrier yields 2.
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 1_500, downloadedBytes: 300),
+      for: serverID,
+      at: t30
+    )
+    store.flush()
+    #expect(gate.attempts == 2)
+
+    // Advance clock to t60 so a later flush barrier preserves t60 as lastPersistAttemptAt.
+    clock.set(t60)
+
+    // Unchanged poll after minPersistInterval retries automatically (attempt 3, fails again).
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 1_500, downloadedBytes: 300),
+      for: serverID,
+      at: t60
+    )
+    #expect(thirdAttemptDone.wait(timeout: .now() + .seconds(5)) == .success)
+    #expect(gate.attempts == 3)
+
+    // Failed retry must reset lastPersistAttemptAt to t60 so t90 stays throttled (yields 4).
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 1_500, downloadedBytes: 300),
+      for: serverID,
+      at: t90
+    )
+    store.flush()
+    #expect(gate.attempts == 4)
+
+    // Once minPersistInterval elapses again, unchanged poll retries and succeeds (attempt 5).
+    gate.allowSuccess()
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 1_500, downloadedBytes: 300),
+      for: serverID,
+      at: t120
+    )
+    #expect(fifthAttemptDone.wait(timeout: .now() + .seconds(5)) == .success)
+    store.flush()
+    #expect(gate.attempts == 5)
+
+    let reloaded = FileTransferHistoryStore(fileURL: fileURL, minPersistInterval: 60)
+    let snap = try #require(reloaded.history(for: serverID).hourlySnapshots.first)
+    #expect(snap.uploadedBytes == 1_500)
+    #expect(snap.downloadedBytes == 300)
+
+    // Once clean, subsequent unchanged polls must not perform redundant writes.
+    store.record(
+      analytics: Self.makeAnalytics(uploadedBytes: 1_500, downloadedBytes: 300),
+      for: serverID,
+      at: t180
+    )
+    store.flush()
+    #expect(gate.attempts == 5)
+  }
+}
+
+private final class LockedDate: @unchecked Sendable {
+  private let lock = NSLock()
+  private var current: Date
+
+  init(_ initial: Date) {
+    self.current = initial
+  }
+
+  var value: Date {
+    lock.withLock { current }
+  }
+
+  func set(_ date: Date) {
+    lock.withLock {
+      current = date
+    }
+  }
 }
 
 private final class LockedCounter: @unchecked Sendable {
