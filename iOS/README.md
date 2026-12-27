@@ -1,0 +1,104 @@
+# PurePT for iOS and iPadOS
+
+Native SwiftUI remote controller target for iOS 17+ and iPadOS 17+ linked directly against the
+shared `PurePTCore` Swift package. No paid Apple Developer capabilities, AppKit, Sparkle, desktop
+helpers, or embedded BitTorrent engine are included in the mobile binary.
+
+## Prerequisites
+
+- Xcode 16 or newer with the iOS 17+ SDK (and an iOS Simulator runtime to run booted simulators).
+- A clean checkout of this repository. The Xcode project references the local root Swift package
+  (`..`) and links only `PurePTCore` and its resources (`PurePT_PurePTCore.bundle`).
+
+## Simulator Builds & Tests (Clean Checkout)
+
+No signing configuration is required for Simulator builds.
+
+```bash
+# Compile app and unit tests for any iOS/iPadOS Simulator (no runtime required)
+xcodebuild \
+  -project iOS/PurePTMobile.xcodeproj \
+  -scheme PurePTMobile \
+  -destination 'generic/platform=iOS Simulator' \
+  build-for-testing
+
+# Run app unit tests on an installed iPhone Simulator
+xcodebuild \
+  -project iOS/PurePTMobile.xcodeproj \
+  -scheme PurePTMobile \
+  -destination 'platform=iOS Simulator,name=iPhone 16' \
+  test
+
+# Run app unit tests on an installed iPad Simulator
+xcodebuild \
+  -project iOS/PurePTMobile.xcodeproj \
+  -scheme PurePTMobile \
+  -destination 'platform=iOS Simulator,name=iPad (10th generation)' \
+  test
+
+# Run shared PurePTCore tests against iOS Simulator
+xcodebuild \
+  -scheme PurePTCoreTests \
+  -destination 'platform=iOS Simulator,name=iPhone 16' \
+  test
+```
+
+## Personal Team Physical Device Build
+
+Free Personal Teams can build and run PurePT on a personal iPhone or iPad without editing any
+tracked files:
+
+1. Copy the local override template:
+   ```bash
+   cp iOS/Config/Local.xcconfig.example iOS/Config/Local.xcconfig
+   ```
+2. Edit `iOS/Config/Local.xcconfig` (gitignored) and set your Team ID and a unique bundle ID:
+   ```xcconfig
+   DEVELOPMENT_TEAM = YOUR_PERSONAL_TEAM_ID
+   PUREPT_IOS_BUNDLE_ID = com.yourname.purept.ios
+   ```
+   Defaults live in `iOS/Config/Base.xcconfig` (`PUREPT_IOS_BUNDLE_ID = com.purept.ios`), and
+   `iOS/Config/Tests.xcconfig` derives `$(PUREPT_IOS_BUNDLE_ID).tests` for `PurePTMobileTests`.
+   Because both configs include `Local.xcconfig`, your overrides apply cleanly across app and
+   test targets in Debug and Release builds.
+3. Open `iOS/PurePTMobile.xcodeproj` in Xcode, select your connected iPhone or iPad, and run.
+4. On the device, trust your Personal Team certificate under
+   **Settings -> General -> VPN & Device Management**.
+5. If connecting to a LAN server in later milestones, approve the Local Network permission prompt
+   (`NSLocalNetworkUsageDescription`).
+
+To verify device compilation without signing (for CI):
+
+```bash
+xcodebuild \
+  -project iOS/PurePTMobile.xcodeproj \
+  -scheme PurePTMobile \
+  -destination 'generic/platform=iOS' \
+  CODE_SIGNING_ALLOWED=NO \
+  build
+```
+
+## Credential-Free Verification
+
+The foundation shell can verify both `PurePTCore` resource lookup and a stubbed `TorrentBackend`
+request without real server credentials:
+
+- **In-app**: Tap **Re-check Core Resources** to verify `Localizable.xcstrings` and
+  `TrackerErrorDictionary.json`, then tap **Run Stubbed Backend Probe** to execute `getSession()`
+  and `getSessionStats()` against `StubTorrentBackend`.
+- **Launch flag**: Pass `--use-stub-backend` in Xcode's Run scheme arguments or set
+  `PUREPT_MOBILE_STUB_BACKEND=1` to boot `MobileAppEnvironment.stub()` as the default backend.
+
+## iOS CI Contract (`#358`)
+
+For `.github/workflows/ci-ios.yml`:
+
+- **Project**: `iOS/PurePTMobile.xcodeproj`
+- **Scheme**: `PurePTMobile`
+- **iPhone & iPad Simulator destinations**:
+  - `platform=iOS Simulator,name=iPhone 16` (or runner-available iPhone model)
+  - `platform=iOS Simulator,name=iPad (10th generation)` (or runner-available iPad model)
+- **Device compile gate**: `-destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`
+- **Core package test gate**: `-scheme PurePTCoreTests -destination 'platform=iOS Simulator,name=iPhone 16' test`
+- **Isolation**: PR simulator builds must require zero signing certificates or App Store Connect
+  credentials, and must leave the existing macOS `ci.yml` and `release.yml` untouched.
