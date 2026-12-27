@@ -26,9 +26,9 @@
 
 <br />
 
-<img src="Assets/readme/showcase-main.png" alt="PurePT 主工作区" width="100%" />
+<img src="Assets/readme/showcase-demo.gif" alt="PurePT 核心流程演示" width="100%" />
 
-<sub><b>主工作区</b> — 种子卡片、行内 Tracker 错误红条与一键 Retry、H&amp;R 保护角标、实时速率折线图、分块分布图，以及底部 PT Safe 与端口状态栏。</sub>
+<sub><b>核心流程演示</b> — 实时速率折线图、一键重试 Tracker 报错、<kbd>⌘</kbd> <kbd>K</kbd> 跨 Transmission / qBittorrent 秒搜切换、紧凑表格视图（<kbd>⌘</kbd> <kbd>2</kbd>）与多服务器 Fleet 总览。</sub>
 
 </div>
 
