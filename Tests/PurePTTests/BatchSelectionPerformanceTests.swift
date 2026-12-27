@@ -617,13 +617,21 @@ struct BatchSelectionPerformanceTests {
     } onChange: {
       didObserveFullLabelChange.set()
     }
-    let fullLabelDelta = (1...6).map { idx in
-      makeBatchTorrentJSON(
+    let fullLabelDelta: [String] = (1...6).map { idx in
+      let labels: [String]
+      if idx <= 3 {
+        labels = ["Movies", "Anime"]
+      } else if idx == 4 {
+        labels = ["TV", "Anime"]
+      } else {
+        labels = ["TV"]
+      }
+      return makeBatchTorrentJSON(
         id: idx,
         name: "Item-\(idx)",
         hashString: "hash-\(idx)",
         rateDownload: Int64(idx * 600),
-        labels: idx <= 3 ? ["Movies", "Anime"] : (idx == 4 ? ["TV", "Anime"] : ["TV"])
+        labels: labels
       )
     }
     transport.setDelta(torrentsJSON: "[\(fullLabelDelta.joined(separator: ","))]", count: 6)
