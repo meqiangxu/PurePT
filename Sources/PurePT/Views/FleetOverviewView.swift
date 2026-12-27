@@ -9,22 +9,85 @@ struct FleetOverviewView: View {
   @State private var searchText = ""
   @State private var selectedServerID: UUID?
   @State private var errorsOnly = false
-  @State private var cachedSearchMatches: [FleetSearchMatch] = []
-  @State private var lastSearchedText = ""
+  @State private var searchCoordinator = QuickSwitcherSearchCoordinator()
 
-  private struct SearchTaskKey: Equatable {
-    let searchText: String
-    let selectedServerID: UUID?
-    let errorsOnly: Bool
-    let revision: UInt64
+  nonisolated static let searchResultLimit = 80
+  nonisolated static let searchDebounceNanoseconds: UInt64 = 100_000_000
+
+  private var searchTaskKey: QuickSwitcherRequestKey {
+    .current(
+      in: appState,
+      query: searchText,
+      serverFilterID: selectedServerID,
+      errorsOnly: errorsOnly
+    )
   }
 
-  private var searchTaskKey: SearchTaskKey {
-    SearchTaskKey(
-      searchText: searchText,
-      selectedServerID: selectedServerID,
-      errorsOnly: errorsOnly,
-      revision: appState.fleetSearchRevision
+  private var cachedSearchMatches: [FleetSearchMatch] {
+    searchCoordinator.entries.compactMap { entry in
+      if case .torrent(let match) = entry { return match }
+      return nil
+    }
+  }
+
+  nonisolated static func computeTorrentMatches(
+    key: QuickSwitcherRequestKey,
+    input: AppState.FleetSearchInput,
+    limit: Int = searchResultLimit
+  ) -> QuickSwitcherSearchResult? {
+    guard !Task.isCancelled else { return nil }
+    guard let built = AppState.buildFleetSnapshots(from: input) else { return nil }
+    guard !Task.isCancelled else { return nil }
+    let locale = Locale(identifier: input.localeIdentifier)
+    let matchingTorrents = FleetSearchEngine.search(
+      query: key.query,
+      in: built.snapshots,
+      serverFilterID: key.serverFilterID,
+      errorsOnly: key.errorsOnly,
+      limit: limit,
+      locale: locale
+    )
+    guard !Task.isCancelled else { return nil }
+    return QuickSwitcherSearchResult(
+      entries: matchingTorrents.map(QuickSwitcherEntry.torrent),
+      aggregate: input.aggregate,
+      builtActiveSummaries: built.builtActiveSummaries
+    )
+  }
+
+  static func performFleetSearch(
+    coordinator: QuickSwitcherSearchCoordinator,
+    key: QuickSwitcherRequestKey,
+    appState: AppState,
+    debounceNanoseconds: UInt64 = searchDebounceNanoseconds,
+    isCurrent: @escaping () -> Bool,
+    runner: QuickSwitcherSearchCoordinator.SearchRunner? = nil
+  ) async {
+    let effectiveRunner: QuickSwitcherSearchCoordinator.SearchRunner =
+      runner ?? { requestKey, input in
+        let worker = Task.detached(priority: .userInitiated) {
+          computeTorrentMatches(key: requestKey, input: input, limit: searchResultLimit)
+        }
+        return await withTaskCancellationHandler {
+          await worker.value
+        } onCancel: {
+          worker.cancel()
+        }
+      }
+    await coordinator.performSearch(
+      key: key,
+      makeInput: { appState.makeFleetSearchInput(serverFilterID: key.serverFilterID) },
+      debounceNanoseconds: debounceNanoseconds,
+      isCurrent: isCurrent,
+      onBuiltActiveSummaries: { summaries, revision, summariesGeneration, profileID in
+        appState.cacheActiveFleetSummariesIfCurrent(
+          summaries,
+          revision: revision,
+          summariesGeneration: summariesGeneration,
+          profileID: profileID
+        )
+      },
+      runner: effectiveRunner
     )
   }
 
@@ -42,20 +105,13 @@ struct FleetOverviewView: View {
       .padding(20)
     }
     .background(Color(nsColor: .windowBackgroundColor))
-    .task(id: searchTaskKey) {
+    .task(id: searchTaskKey) { [key = searchTaskKey] in
       guard appState.isFleetOverviewActive else { return }
-      let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-      let isTextEdit = searchText != lastSearchedText
-      if isTextEdit && !trimmed.isEmpty {
-        try? await Task.sleep(nanoseconds: 100_000_000)
-        guard !Task.isCancelled else { return }
-      }
-      lastSearchedText = searchText
-      cachedSearchMatches = appState.searchFleet(
-        query: searchText,
-        serverFilterID: selectedServerID,
-        errorsOnly: errorsOnly,
-        limit: 80
+      await Self.performFleetSearch(
+        coordinator: searchCoordinator,
+        key: key,
+        appState: appState,
+        isCurrent: { appState.isFleetOverviewActive && searchTaskKey == key }
       )
     }
     .onChange(of: appState.profiles) { _, newProfiles in
