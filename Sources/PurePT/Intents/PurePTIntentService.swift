@@ -500,8 +500,16 @@ struct PurePTIntentService: Sendable {
     // fetch because the user can edit both rules and links while it is in flight.
     _ = try profileStore.loadTrackerProfilesStrict()
     let outcome = try await performRPC(for: profile, using: resolved) {
-      let torrents = try await client.getTorrents()
-      let trackerProfiles = try profileStore.loadTrackerProfilesStrict() ?? []
+      var torrents = try await client.getTorrents()
+      var trackerProfiles = try profileStore.loadTrackerProfilesStrict() ?? []
+      if client.engineKind == .qbittorrent,
+        trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID != nil })
+      {
+        torrents = try await DaemonSafetyOperations.loadPauseTargetsWithTrackers(
+          torrents, using: client
+        )
+        trackerProfiles = try profileStore.loadTrackerProfilesStrict() ?? []
+      }
       let partition = DaemonSafetyOperations.partitionForPause(
         targets: torrents,
         policy: profileStore.loadHitAndRunPolicy(),

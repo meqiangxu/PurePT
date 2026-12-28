@@ -42329,6 +42329,28 @@
         }
       }
     },
+    "Could not verify all trackers. No torrents were paused." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not verify all trackers. No torrents were paused."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudieron verificar todos los trackers. No se pausó ningún torrent."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法验证所有 Tracker。未暂停任何种子。"
+          }
+        }
+      }
+    },
     "Default PT Rule (%@)" : {
       "localizations" : {
         "en" : {

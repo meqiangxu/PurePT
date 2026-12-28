@@ -328,11 +328,21 @@ public struct TrackerProfile: Codable, Identifiable, Hashable, Sendable {
   /// Decodes a tracker profile while sanitizing names, hosts, presets, labels, and hold invariants.
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
-    self.id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-    let rawName = try container.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+    self.id = try container.decode(UUID.self, forKey: .id)
+    let rawName = try container.decode(String.self, forKey: .displayName)
     self.displayName = Self.sanitizeDisplayName(rawName)
-    let rawRules = try container.decodeIfPresent([TrackerHostRule].self, forKey: .hostRules) ?? []
-    self.hostRules = rawRules.filter { !$0.host.isEmpty }
+    guard !displayName.isEmpty else {
+      throw DecodingError.dataCorruptedError(
+        forKey: .displayName, in: container, debugDescription: "Empty tracker profile name"
+      )
+    }
+    // Dropping even one malformed rule could silently remove an alias's H&R protection.
+    self.hostRules = try container.decode([TrackerHostRule].self, forKey: .hostRules)
+    guard !hostRules.isEmpty, hostRules.allSatisfy(\.isValid) else {
+      throw DecodingError.dataCorruptedError(
+        forKey: .hostRules, in: container, debugDescription: "Missing or invalid tracker hosts"
+      )
+    }
     self.serverID = try container.decodeIfPresent(UUID.self, forKey: .serverID)
     let rawPreset = try container.decodeIfPresent(String.self, forKey: .downloadDirectoryPreset)
     self.downloadDirectoryPreset = Self.normalizePresetPath(rawPreset)

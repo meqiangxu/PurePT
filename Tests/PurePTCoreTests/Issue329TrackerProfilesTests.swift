@@ -694,6 +694,34 @@ struct Issue329TrackerProfilesTests {
     #expect(try store.loadTrackerProfilesStrict() == sample)
     #expect(store.loadTrackerProfiles() == sample)
 
+    let duplicate = TrackerProfile(displayName: "Other", hostRules: sample[0].hostRules)
+    let reusedID = TrackerProfile(
+      id: sample[0].id, displayName: "Other", hostRules: [TrackerHostRule(host: "two.test")]
+    )
+    for invalid in [[duplicate], [reusedID], [TrackerProfile(displayName: "Empty", hostRules: [])]]
+    {
+      #expect(throws: PurePTStoreError.self) { try store.saveTrackerProfiles(sample + invalid) }
+      #expect(try store.loadTrackerProfilesStrict() == sample)
+      let bytes = try JSONEncoder().encode(sample + invalid)
+      defaults.set(bytes, forKey: AppPersistenceKeys.trackerProfiles)
+      #expect(throws: PurePTStoreError.self) { _ = try store.loadTrackerProfilesStrict() }
+      defaults.set(try JSONEncoder().encode(sample), forKey: AppPersistenceKeys.trackerProfiles)
+    }
+    for rules in [#"[{}]"#, #"[{"host":"valid.test"},{}]"#, #"[{"host":"bad host"}]"#] {
+      let json = """
+        [{"id":"\(sample[0].id)","displayName":"Site","hostRules":\(rules)}]
+        """
+      let bytes = Data(json.utf8)
+      defaults.set(bytes, forKey: AppPersistenceKeys.trackerProfiles)
+      #expect(throws: PurePTStoreError.self) { _ = try store.loadTrackerProfilesStrict() }
+      #expect(throws: PurePTStoreError.self) { try store.saveTrackerProfiles(sample) }
+      #expect(defaults.data(forKey: AppPersistenceKeys.trackerProfiles) == bytes)
+      let section = Data(#"{"schemaVersion":1,"trackerProfiles":\#(json)}"#.utf8)
+      #expect(throws: DecodingError.self) {
+        _ = try JSONDecoder().decode(TrackerProfilesArchiveSection.self, from: section)
+      }
+    }
+
     defaults.set(Data("not-json".utf8), forKey: AppPersistenceKeys.trackerProfiles)
     #expect(store.loadTrackerProfiles().isEmpty)
     #expect(throws: PurePTStoreError.self) {

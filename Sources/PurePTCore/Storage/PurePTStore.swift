@@ -1069,6 +1069,26 @@ public struct PurePTStore: Sendable {
     }
   }
 
+  // Check stored identities and ownership independently of current server availability.
+  private static func validateStoredTrackerProfiles(_ profiles: [TrackerProfile]) throws {
+    var ids = Set<UUID>()
+    var rules = Set<TrackerHostRule>()
+    for profile in profiles {
+      guard ids.insert(profile.id).inserted else {
+        throw TrackerProfileValidationError.duplicateProfileID
+      }
+      guard !profile.displayName.isEmpty else {
+        throw TrackerProfileValidationError.emptyDisplayName
+      }
+      guard !profile.hostRules.isEmpty else { throw TrackerProfileValidationError.noHostRules }
+      for rule in profile.hostRules {
+        guard rule.isValid, rules.insert(rule).inserted else {
+          throw CocoaError(.fileReadCorruptFile)
+        }
+      }
+    }
+  }
+
   /// Strictly loads persisted tracker profiles, returning `nil` when absent.
   ///
   /// Throws `PurePTStoreError.decodingFailed` when stored JSON is corrupt.
@@ -1082,7 +1102,9 @@ public struct PurePTStore: Sendable {
       throw PurePTStoreError.decodingFailed(CocoaError(.fileReadCorruptFile).localizedDescription)
     }
     do {
-      return try JSONDecoder().decode([TrackerProfile].self, from: data)
+      let profiles = try JSONDecoder().decode([TrackerProfile].self, from: data)
+      try Self.validateStoredTrackerProfiles(profiles)
+      return profiles
     } catch {
       throw PurePTStoreError.decodingFailed(
         SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
@@ -1098,6 +1120,7 @@ public struct PurePTStore: Sendable {
     _ = try loadTrackerProfilesStrict()
     let data: Data
     do {
+      try Self.validateStoredTrackerProfiles(profiles)
       data = try JSONEncoder().encode(profiles)
     } catch {
       throw PurePTStoreError.encodingFailed(

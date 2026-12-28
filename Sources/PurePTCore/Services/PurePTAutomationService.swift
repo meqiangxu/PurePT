@@ -2095,10 +2095,10 @@ public struct PurePTAutomationService: Sendable {
     let torrents = try await performRPC(profile: profile) {
       try await backend.getTorrents()
     }
-    let policy = store.loadHitAndRunPolicy()
+    var policy = store.loadHitAndRunPolicy()
     let shouldSpareProtected =
       policy.isEnabled && !(includeProtected && policy.allowExternalPauseOfProtected)
-    let trackerProfiles = shouldSpareProtected ? try store.loadTrackerProfilesStrict() ?? [] : []
+    var trackerProfiles = shouldSpareProtected ? try store.loadTrackerProfilesStrict() ?? [] : []
 
     let targets: [Torrent]
     let missingIDs: [String]
@@ -2111,8 +2111,20 @@ public struct PurePTAutomationService: Sendable {
       missingIDs = resolved.missingIDs
     }
 
+    let verifiedTargets: [Torrent]
+    if backend.engineKind == .qbittorrent,
+      trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID != nil })
+    {
+      verifiedTargets = try await performRPC(profile: profile) {
+        try await DaemonSafetyOperations.loadPauseTargetsWithTrackers(targets, using: backend)
+      }
+      policy = store.loadHitAndRunPolicy()
+      trackerProfiles = try store.loadTrackerProfilesStrict() ?? []
+    } else {
+      verifiedTargets = targets
+    }
     let partition = DaemonSafetyOperations.partitionForPause(
-      targets: targets,
+      targets: verifiedTargets,
       policy: policy,
       includeProtected: includeProtected,
       trackerProfiles: trackerProfiles

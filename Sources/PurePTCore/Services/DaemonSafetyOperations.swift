@@ -84,6 +84,32 @@ public enum DaemonSafetyOperations: Sendable {
     return config
   }
 
+  /// Loads the full tracker list for active qBittorrent targets before a guarded pause.
+  ///
+  /// The summary can report only the working tracker. Preserve selection and order.
+  public static func loadPauseTargetsWithTrackers(
+    _ targets: [Torrent], using backend: any TorrentBackend
+  ) async throws -> [Torrent] {
+    let ids = targets.filter { !$0.status.isPaused }.map(\.id)
+    guard !ids.isEmpty else { return targets }
+    let details = try await backend.getTorrents(ids: ids)
+    let byID = Dictionary(grouping: details, by: \.id)
+    return try targets.map { target in
+      if target.status.isPaused { return target }
+      guard let matches = byID[target.id], matches.count == 1, let torrent = matches.first else {
+        throw TransmissionRPCError.decodingError(
+          L10n.string("Could not verify all trackers. No torrents were paused.")
+        )
+      }
+      // The inspector may reuse a cached snapshot. Keep the fresh list's progress,
+      // ratio and status, replacing only the tracker list fetched on this request.
+      return target.withInspectorDetails(
+        files: target.files, fileStats: target.fileStats, peers: target.peers,
+        trackerStats: torrent.trackerStats
+      )
+    }
+  }
+
   /// Partitions `targets` into pausable, already-paused, and H&R-blocked torrents.
   public static func partitionForPause(
     targets: [Torrent],
