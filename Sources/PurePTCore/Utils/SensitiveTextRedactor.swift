@@ -152,6 +152,14 @@ public enum SensitiveTextRedactor: Sendable {
     return try? NSRegularExpression(pattern: pattern)
   }()
 
+  // In a transfer title, "Basic" can introduce an ordinary word. Explicit authorization
+  // headers are always scrubbed first, even if the credential looks like a word.
+  private static let transferTitleTokenRegex: NSRegularExpression? = {
+    let basic = #"(?i:basic)\s+(?![A-Z]?[a-z]+(?:[\s.,:;!?()]|$))"#
+    let pattern = #"(\b(?:(?i:bearer)\s+|\#(basic)))([A-Za-z0-9._~+/=-]{8,})"#
+    return try? NSRegularExpression(pattern: pattern)
+  }()
+
   // Matches any character matched by ICU `.` (default options) except `\`.
   private static let nonBackslashSingleLineChar = #"[^\\\r\n\u000B\u000C\u0085\u2028\u2029]"#
 
@@ -365,7 +373,9 @@ public enum SensitiveTextRedactor: Sendable {
   /// Applies known-tracker redaction independently to each HTTP(S) URL line (including verbatim
   /// or percent-decoded source URLs containing whitespace, and URL-valued `magnet:` `dn=`
   /// parameters).
-  static func redactTorrentSourceName(_ value: String, matchesSource: String? = nil) -> String {
+  static func redactTorrentSourceName(
+    _ value: String, matchesSource: String? = nil, isTransferTitle: Bool = false
+  ) -> String {
     let sourceCandidates = torrentSourceMatchCandidates(from: matchesSource)
     let segments = splitPreservingLineBreaks(value)
     guard !segments.isEmpty else { return value }
@@ -382,7 +392,7 @@ public enum SensitiveTextRedactor: Sendable {
           output += redactSensitiveText(line)
         }
       } else {
-        output += redactSensitiveText(line)
+        output += redactSensitiveText(line, isTransferTitle: isTransferTitle)
       }
       output += breakText
     }
@@ -457,6 +467,10 @@ public enum SensitiveTextRedactor: Sendable {
 
   /// Redacts embedded tracker URLs, userinfo, path passkeys, auth headers, and key=value secrets.
   public static func redactSensitiveText(_ text: String) -> String {
+    redactSensitiveText(text, isTransferTitle: false)
+  }
+
+  private static func redactSensitiveText(_ text: String, isTransferTitle: Bool) -> String {
     guard !text.isEmpty else { return text }
     guard mayContainSensitiveTokens(text) else { return text }
 
@@ -465,7 +479,8 @@ public enum SensitiveTextRedactor: Sendable {
     result = redactSchemelessHostURLs(in: result)
     result = redactSchemelessPaths(in: result)
     result = replaceRegex(authHeaderRegex, in: result, template: "$1REDACTED")
-    result = replaceRegex(bearerTokenRegex, in: result, template: "$1REDACTED")
+    let tokens = isTransferTitle ? transferTitleTokenRegex ?? bearerTokenRegex : bearerTokenRegex
+    result = replaceRegex(tokens, in: result, template: "$1REDACTED")
     result = redactJSONKeyValuePairs(in: result)
     result = redactColonKeyValuePairs(in: result)
     result = redactSpaceDelimitedSecrets(in: result)

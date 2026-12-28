@@ -237,15 +237,15 @@ struct QBittorrentTorrentPatch: Decodable, Sendable {
 struct QBittorrentTorrentSnapshot: Sendable {
   var hash: String
   var infohashV1: String?
-  var name: String
+  var name: String?
   var state: String
-  var progress: Double
+  var progress: Double?
   var size: Int64?
   var totalSize: Int64
   var amountLeft: Int64
-  var dlspeed: Int64
-  var upspeed: Int64
-  var ratio: Double
+  var dlspeed: Int64?
+  var upspeed: Int64?
+  var ratio: Double?
   var uploaded: Int64
   var downloaded: Int64
   var eta: Int64
@@ -277,15 +277,15 @@ struct QBittorrentTorrentSnapshot: Sendable {
     let normalizedHash = TorrentID.normalize(patch.hash ?? hash)
     self.hash = normalizedHash
     self.infohashV1 = patch.infohashV1
-    self.name = patch.name ?? "Untitled Torrent"
-    self.state = patch.state ?? "stoppedDL"
-    self.progress = patch.progress ?? 0
+    self.name = patch.name
+    self.state = patch.state ?? ""
+    self.progress = patch.progress
     self.size = patch.size
     self.totalSize = patch.totalSize ?? patch.size ?? 0
     self.amountLeft = patch.amountLeft ?? 0
-    self.dlspeed = patch.dlspeed ?? 0
-    self.upspeed = patch.upspeed ?? 0
-    self.ratio = patch.ratio ?? 0
+    self.dlspeed = patch.dlspeed
+    self.upspeed = patch.upspeed
+    self.ratio = patch.ratio
     self.uploaded = patch.uploaded ?? 0
     self.downloaded = patch.downloaded ?? 0
     self.eta = patch.eta ?? -1
@@ -392,7 +392,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
       ?? TorrentID(validating: infohashV1 ?? "")
       ?? .fallback(transmissionID: Self.nonTrappingFallbackID(for: hash))
 
-    let mappedStatus = Self.mapStatus(state)
+    let wireStatus = Self.recognizedStatus(state)
+    let mappedStatus = wireStatus ?? .stopped
     var resolvedError = (state == "error" || state == "missingFiles") ? 3 : 0
     var resolvedErrorString =
       state == "missingFiles"
@@ -460,23 +461,24 @@ struct QBittorrentTorrentSnapshot: Sendable {
     let resolvedPieceCount = max(0, properties?.piecesNum ?? 0)
     let resolvedPieceSize = max(0, properties?.pieceSize ?? 0)
     let resolvedDownloadDir = !savePath.isEmpty ? savePath : (properties?.savePath ?? "")
-    let resolvedRecheck: Double = mappedStatus == .check ? progress : 0
+    let resolvedRecheck: Double = mappedStatus == .check ? (progress ?? 0) : 0
 
     let downloadingSeconds = max(0, timeActive - seedingTime)
     let clampedDoneDate = completionOn > 0 ? completionOn : 0
     let clampedActivityDate = lastActivity > 0 ? lastActivity : 0
 
-    return Torrent(
+    let validRatio = ratio.flatMap { $0.isFinite ? $0 : nil }
+    var torrent = Torrent(
       id: id,
       transmissionID: nil,
-      name: name,
+      name: name ?? "Untitled Torrent",
       status: mappedStatus,
-      percentDone: progress,
+      percentDone: progress ?? 0,
       totalSize: clampedTotalSize,
       leftUntilDone: max(0, amountLeft),
-      rateDownload: max(0, dlspeed),
-      rateUpload: max(0, upspeed),
-      uploadRatio: ratio.isFinite ? ratio : 0,
+      rateDownload: max(0, dlspeed ?? 0),
+      rateUpload: max(0, upspeed ?? 0),
+      uploadRatio: validRatio ?? 0,
       uploadedEver: max(0, uploaded),
       downloadedEver: max(0, downloaded),
       eta: clampedEta,
@@ -516,6 +518,13 @@ struct QBittorrentTorrentSnapshot: Sendable {
       bandwidthPriority: .normal,
       queuePosition: max(0, priority)
     )
+    torrent.telemetry = .init(
+      name: name != nil, status: wireStatus != nil, progress: progress != nil,
+      recheck: progress != nil,
+      download: dlspeed != nil,
+      upload: upspeed != nil, ratio: validRatio != nil
+    )
+    return torrent
   }
 
   /// Returns `true` when `state` maps to `.stopped` (paused, stopped, error, or unknown).
@@ -525,6 +534,10 @@ struct QBittorrentTorrentSnapshot: Sendable {
 
   /// Maps qBittorrent 4.x and 5.x `state` strings to `TorrentStatus`.
   static func mapStatus(_ state: String) -> TorrentStatus {
+    recognizedStatus(state) ?? .stopped
+  }
+
+  private static func recognizedStatus(_ state: String) -> TorrentStatus? {
     switch state {
     case "pausedDL", "pausedUP", "stoppedDL", "stoppedUP", "error", "missingFiles":
       return .stopped
@@ -539,7 +552,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     case "uploading", "forcedUP", "stalledUP":
       return .seed
     default:
-      return .stopped
+      return nil
     }
   }
 
@@ -622,6 +635,7 @@ struct QBittorrentServerStatePatch: Decodable, Sendable {
 
 /// Cached global server state merged across `sync/maindata` deltas.
 struct QBittorrentServerState: Sendable {
+  var rateAvailability = TorrentDeltaResponse.RateAvailability()
   var dlInfoSpeed: Int64 = 0
   var upInfoSpeed: Int64 = 0
   var dlInfoData: Int64 = 0
@@ -637,8 +651,14 @@ struct QBittorrentServerState: Sendable {
 
   /// Applies a partial `server_state` patch in place.
   mutating func apply(_ patch: QBittorrentServerStatePatch) {
-    if let dlInfoSpeed = patch.dlInfoSpeed { self.dlInfoSpeed = max(0, dlInfoSpeed) }
-    if let upInfoSpeed = patch.upInfoSpeed { self.upInfoSpeed = max(0, upInfoSpeed) }
+    if let dlInfoSpeed = patch.dlInfoSpeed {
+      rateAvailability.download = true
+      self.dlInfoSpeed = max(0, dlInfoSpeed)
+    }
+    if let upInfoSpeed = patch.upInfoSpeed {
+      rateAvailability.upload = true
+      self.upInfoSpeed = max(0, upInfoSpeed)
+    }
     if let dlInfoData = patch.dlInfoData { self.dlInfoData = max(0, dlInfoData) }
     if let upInfoData = patch.upInfoData { self.upInfoData = max(0, upInfoData) }
     if let alltimeDl = patch.alltimeDl { self.alltimeDl = max(0, alltimeDl) }
