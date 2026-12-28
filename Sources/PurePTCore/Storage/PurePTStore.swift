@@ -43,6 +43,8 @@ public enum PurePTStoreError: LocalizedError, Equatable, Sendable {
   case credentialLoadFailed(profileName: String, detail: String)
   /// Writing a server profile credential to secure storage failed.
   case credentialSaveFailed(profileName: String, detail: String)
+  /// Deleting a server profile credential from secure storage failed.
+  case credentialDeleteFailed(profileName: String, detail: String)
   /// Decoding persisted configuration data failed.
   case decodingFailed(String)
   /// Encoding persisted configuration data failed.
@@ -74,6 +76,12 @@ public enum PurePTStoreError: LocalizedError, Equatable, Sendable {
     case .credentialSaveFailed(let profileName, let detail):
       return L10n.format(
         "Could not save Keychain credentials for %@: %@",
+        SensitiveTextRedactor.redactSensitiveText(profileName),
+        SensitiveTextRedactor.redactSensitiveText(detail)
+      )
+    case .credentialDeleteFailed(let profileName, let detail):
+      return L10n.format(
+        "Could not delete Keychain credentials for %@: %@",
         SensitiveTextRedactor.redactSensitiveText(profileName),
         SensitiveTextRedactor.redactSensitiveText(detail)
       )
@@ -257,19 +265,19 @@ public struct PurePTStore: Sendable {
   public func loadProfilesWithCredentials() -> ProfileLoadResult {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
-    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.profiles) else {
-      return ProfileLoadResult(
-        profiles: [.defaultLocal],
-        pendingMigrationIDs: [],
-        failedLoadIDs: []
-      )
-    }
-
-    var decoded: [ServerProfile]
     do {
-      decoded = try JSONDecoder().decode([ServerProfile].self, from: data)
+      let result = try loadPersistedProfilesWithCredentials()
+      if result.profiles.isEmpty {
+        return ProfileLoadResult(
+          profiles: [.defaultLocal],
+          pendingMigrationIDs: [],
+          failedLoadIDs: []
+        )
+      }
+      return result
     } catch {
-      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let redacted = SensitiveTextRedactor.redactSensitiveText(rawDetail)
       Self.logger.error(
         "Failed to decode stored server profiles for credentials: \(redacted, privacy: .public)"
       )
@@ -279,12 +287,29 @@ public struct PurePTStore: Sendable {
         failedLoadIDs: []
       )
     }
-    guard !decoded.isEmpty else {
-      return ProfileLoadResult(
-        profiles: [.defaultLocal],
-        pendingMigrationIDs: [],
-        failedLoadIDs: []
+  }
+
+  /// Strictly loads persisted server profiles and hydrates credentials without default fallbacks.
+  ///
+  /// Returns an empty `ProfileLoadResult` when no profiles are persisted, and throws
+  /// `PurePTStoreError.decodingFailed` when stored JSON is corrupt.
+  public func loadPersistedProfilesWithCredentials() throws -> ProfileLoadResult {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.profiles) else {
+      return ProfileLoadResult(profiles: [], pendingMigrationIDs: [], failedLoadIDs: [])
+    }
+
+    var decoded: [ServerProfile]
+    do {
+      decoded = try JSONDecoder().decode([ServerProfile].self, from: data)
+    } catch {
+      throw PurePTStoreError.decodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       )
+    }
+    guard !decoded.isEmpty else {
+      return ProfileLoadResult(profiles: [], pendingMigrationIDs: [], failedLoadIDs: [])
     }
 
     let hadLegacyPasswordKey = Self.containsLegacyPasswordKey(in: data)
@@ -478,6 +503,337 @@ public struct PurePTStore: Sendable {
         "Failed to delete RPC credential from Keychain: \(errorDesc, privacy: .public)"
       )
     }
+  }
+
+  private static let pendingReplacementKey = "PurePT.pendingReplacementCredential"
+
+  private static var cleanupError: SingleServerSaveError {
+    .persistenceFailed(
+      L10n.string("Could not clean up the previous replacement in Keychain. Retry later."))
+  }
+
+  /// Use the single persisted profile as the commit point.
+  ///
+  /// Before the swap it owns the old credential, afterwards it owns the new one.
+  /// Never infer the survivor from selection.
+  func retryReplacementCleanup() {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    let defaults = defaultsBox.defaults
+    guard let pair = defaults.stringArray(forKey: Self.pendingReplacementKey),
+      pair.count == 2, let oldID = UUID(uuidString: pair[0]),
+      let newID = UUID(uuidString: pair[1]), oldID != newID,
+      let profiles = try? loadPersistedProfilesStrict(), profiles.count == 1,
+      let active = profiles.first?.id, active == oldID || active == newID
+    else { return }
+
+    setSelectedProfileID(active)
+    guard defaults.synchronize() else { return }
+    do {
+      try credentialStore.deletePassword(for: active == oldID ? newID : oldID)
+      defaults.removeObject(forKey: Self.pendingReplacementKey)
+    } catch {
+      // Keep both IDs for the next load. The active server is still usable.
+    }
+  }
+
+  private func finishPendingReplacement() throws {
+    retryReplacementCleanup()
+    guard defaultsBox.defaults.object(forKey: Self.pendingReplacementKey) == nil else {
+      throw Self.cleanupError
+    }
+  }
+
+  private enum PendingMembershipChange: Codable {
+    case add(UUID)
+    case remove(UUID)
+  }
+
+  private static let membershipKey = "PurePT.pendingServerMembership"
+
+  /// Record only the affected ID before crossing the Keychain boundary.
+  private func beginMembershipChange(_ change: PendingMembershipChange) throws {
+    let defaults = defaultsBox.defaults
+    defaults.set(try JSONEncoder().encode(change), forKey: Self.membershipKey)
+    guard defaults.synchronize() else {
+      defaults.removeObject(forKey: Self.membershipKey)
+      throw Self.cleanupError
+    }
+  }
+
+  private func finishMembershipChange() {
+    let defaults = defaultsBox.defaults
+    if defaults.synchronize() {
+      defaults.removeObject(forKey: Self.membershipKey)
+      defaults.synchronize()
+    }
+  }
+
+  /// Recover adds by metadata presence and confirmed removals by credential absence.
+  func recoverMembershipChange() throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    let defaults = defaultsBox.defaults
+    guard let data = defaults.data(forKey: Self.membershipKey) else { return }
+    let profiles = try loadPersistedProfilesStrict()
+    switch try JSONDecoder().decode(PendingMembershipChange.self, from: data) {
+    case .add(let id):
+      if !profiles.contains(where: { $0.id == id }) {
+        try credentialStore.deletePassword(for: id)
+      }
+    case .remove(let id):
+      if profiles.count == 1, profiles.first?.id == id, try !hasStoredCredential(for: id) {
+        defaults.removeObject(forKey: AppPersistenceKeys.profiles)
+        defaults.removeObject(forKey: AppPersistenceKeys.selectedProfileID)
+      }
+    }
+    finishMembershipChange()
+    guard defaults.object(forKey: Self.membershipKey) == nil else { throw Self.cleanupError }
+  }
+
+  private struct PendingEdit: Codable {
+    // ServerProfile encoding omits the password. Only Keychain holds the comparison value.
+    let profile: ServerProfile
+    let stagedPasswordID: UUID?
+  }
+
+  private static let pendingEditKey = "PurePT.pendingServerEdit"
+
+  /// Finish the metadata update only if the credential write reached the original UUID.
+  func recoverPendingEdit(requireCleanup: Bool = true) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    let defaults = defaultsBox.defaults
+    guard let data = defaults.data(forKey: Self.pendingEditKey) else { return }
+    let edit = try JSONDecoder().decode(PendingEdit.self, from: data)
+    let profiles = try loadPersistedProfilesStrict()
+    guard profiles.count == 1, profiles.first?.id == edit.profile.id,
+      edit.stagedPasswordID != edit.profile.id
+    else { throw Self.cleanupError }
+
+    let current = try credentialStore.loadPassword(for: edit.profile.id) ?? ""
+    let applied: Bool
+    if let id = edit.stagedPasswordID {
+      let staged = try credentialStore.loadPassword(for: id)
+      applied = staged.map { $0.utf8.elementsEqual(current.utf8) } ?? false
+    } else {
+      applied = current.isEmpty
+    }
+    if applied {
+      try saveProfiles([edit.profile])
+    }
+    // A committed profile remains usable while cleanup is retried. Never overwrite a live journal.
+    do {
+      try clearPendingEdit(edit)
+    } catch {
+      if requireCleanup { throw error }
+    }
+  }
+
+  private func clearPendingEdit(_ edit: PendingEdit) throws {
+    let defaults = defaultsBox.defaults
+    guard defaults.synchronize() else { throw Self.cleanupError }
+    if let id = edit.stagedPasswordID {
+      try credentialStore.deletePassword(for: id)
+    }
+    defaults.removeObject(forKey: Self.pendingEditKey)
+    guard defaults.synchronize() else { throw Self.cleanupError }
+  }
+
+  private func editSingleServer(
+    _ original: ServerProfile, with candidate: ServerProfile, migratingLegacyPassword: Bool
+  ) throws {
+    if original.password.utf8.elementsEqual(candidate.password.utf8) {
+      // A legacy plaintext password still has to migrate before metadata can be scrubbed.
+      if migratingLegacyPassword {
+        try credentialStore.savePassword(candidate.password, for: candidate.id)
+      }
+      try saveProfiles([candidate])
+      return
+    }
+    let defaults = defaultsBox.defaults
+    let edit = PendingEdit(
+      profile: candidate, stagedPasswordID: candidate.password.isEmpty ? nil : UUID())
+    let data = try JSONEncoder().encode([candidate])
+    defaults.set(try JSONEncoder().encode(edit), forKey: Self.pendingEditKey)
+    guard defaults.synchronize() else {
+      defaults.removeObject(forKey: Self.pendingEditKey)
+      throw Self.cleanupError
+    }
+    do {
+      if let id = edit.stagedPasswordID {
+        try credentialStore.savePassword(candidate.password, for: id)
+        if let keychain = credentialStore as? KeychainCredentialStore {
+          try keychain.updatePasswordWithoutReset(candidate.password, for: candidate.id)
+        } else {
+          try credentialStore.savePassword(candidate.password, for: candidate.id)
+        }
+      } else {
+        try credentialStore.deletePassword(for: candidate.id)
+      }
+    } catch {
+      try clearPendingEdit(edit)
+      throw PurePTStoreError.credentialSaveFailed(
+        profileName: original.name, detail: error.localizedDescription)
+    }
+    defaults.set(data, forKey: AppPersistenceKeys.profiles)
+    // The edit is committed. Retain the journal if temporary credential cleanup needs a retry.
+    try? clearPendingEdit(edit)
+  }
+
+  /// Verify the editor snapshot and commit under the same lock after asynchronous testing.
+  func saveSingleServer(
+    _ candidate: ServerProfile,
+    mode: SingleServerSaveMode,
+    existingProfile: ServerProfile?,
+    credentialUpdate: ProfileCredentialUpdate
+  ) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    try recoverMembershipChange()
+    try recoverPendingEdit()
+    let profiles = try loadPersistedProfilesStrict()
+    let changed = SingleServerSaveError.persistenceFailed(
+      L10n.string("The server configuration changed while testing. Please try again."))
+    switch mode {
+    case .add:
+      guard profiles.isEmpty else { throw changed }
+    case .edit(let id), .replace(let id):
+      guard profiles.count == 1, let current = profiles.first, current.id == id,
+        let expected = existingProfile
+      else { throw changed }
+      // Empty is a real password snapshot. A failed read must throw, never compare as empty.
+      let stored = try loadingCredentialIfNeeded(for: current)
+      guard stored == expected, stored.password.utf8.elementsEqual(expected.password.utf8),
+        credentialUpdate != .keep || stored.password.utf8.elementsEqual(candidate.password.utf8)
+      else { throw changed }
+      if case .edit = mode {
+        try editSingleServer(
+          stored, with: candidate, migratingLegacyPassword: !current.password.isEmpty)
+        setSelectedProfileID(candidate.id)
+        return
+      }
+    }
+
+    if case .replace = mode {
+      try finishPendingReplacement()
+      try replaceSingleServer(profiles[0], with: candidate)
+    } else {
+      if !candidate.password.isEmpty {
+        try beginMembershipChange(.add(candidate.id))
+      }
+      do {
+        try upsertProfile(candidate, credentialUpdate: credentialUpdate)
+      } catch let error as PurePTStoreError {
+        if case .credentialSaveFailed = error { finishMembershipChange() }
+        throw error
+      }
+      setSelectedProfileID(candidate.id)
+      if !candidate.password.isEmpty { finishMembershipChange() }
+    }
+  }
+
+  /// Flush the profile choice before deleting either password, including on rollback.
+  ///
+  /// Called under persistenceLock. Recovery needs only the two profile IDs.
+  private func replaceSingleServer(_ original: ServerProfile, with candidate: ServerProfile) throws
+  {
+    let defaults = defaultsBox.defaults
+    guard let originalData = defaults.data(forKey: AppPersistenceKeys.profiles) else {
+      throw PurePTStoreError.noServerProfiles
+    }
+    let data = try JSONEncoder().encode([candidate])
+    defaults.set(
+      [original.id.uuidString, candidate.id.uuidString], forKey: Self.pendingReplacementKey)
+    guard defaults.synchronize() else {
+      defaults.removeObject(forKey: Self.pendingReplacementKey)
+      throw Self.cleanupError
+    }
+    if !candidate.password.isEmpty {
+      do {
+        try credentialStore.savePassword(candidate.password, for: candidate.id)
+      } catch {
+        defaults.removeObject(forKey: Self.pendingReplacementKey)
+        throw PurePTStoreError.credentialSaveFailed(
+          profileName: candidate.name, detail: error.localizedDescription)
+      }
+    }
+
+    defaults.set(data, forKey: AppPersistenceKeys.profiles)
+    setSelectedProfileID(candidate.id)
+    do {
+      guard defaults.synchronize() else { throw Self.cleanupError }
+      try credentialStore.deletePassword(for: original.id)
+    } catch {
+      let primary = PurePTStoreError.credentialDeleteFailed(
+        profileName: original.name, detail: error.localizedDescription)
+      defaults.set(originalData, forKey: AppPersistenceKeys.profiles)
+      setSelectedProfileID(original.id)
+      do {
+        guard defaults.synchronize() else { throw Self.cleanupError }
+        if !candidate.password.isEmpty {
+          try credentialStore.deletePassword(for: candidate.id)
+        }
+        defaults.removeObject(forKey: Self.pendingReplacementKey)
+      } catch {
+        throw SingleServerSaveError.persistenceFailed(
+          L10n.format(
+            "%@ (Rollback also failed: %@)", primary.localizedDescription,
+            error.localizedDescription))
+      }
+      throw primary
+    }
+    defaults.removeObject(forKey: Self.pendingReplacementKey)
+  }
+
+  /// Removes a server profile only after deleting its associated Keychain credential succeeds.
+  ///
+  /// Throws `PurePTStoreError.credentialDeleteFailed` if Keychain removal fails so metadata stays
+  /// intact for retry without leaving an orphaned secret behind.
+  public func deleteProfileRemovingCredentialStrict(id: UUID) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    try recoverMembershipChange()
+    try recoverPendingEdit()
+    var profiles = try loadPersistedProfilesStrict()
+    guard let removeIndex = profiles.firstIndex(where: { $0.id == id }) else {
+      throw PurePTStoreError.profileNotFound(id.uuidString)
+    }
+    try finishPendingReplacement()
+    let target = profiles[removeIndex]
+    if profiles.count == 1 { try beginMembershipChange(.remove(id)) }
+
+    do {
+      try credentialStore.deletePassword(for: id)
+    } catch {
+      if profiles.count == 1 { finishMembershipChange() }
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      throw PurePTStoreError.credentialDeleteFailed(
+        profileName: target.name,
+        detail: SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      )
+    }
+
+    profiles.remove(at: removeIndex)
+    if profiles.isEmpty {
+      defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.profiles)
+      defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.selectedProfileID)
+      finishMembershipChange()
+    } else {
+      let pendingMigrationIDs = migrateOrPreserveLegacyPasswords(in: profiles, excluding: id)
+      try saveProfiles(profiles, pendingMigrationIDs: pendingMigrationIDs)
+      if selectedProfileID() == id, let next = profiles.first {
+        setSelectedProfileID(next.id)
+      }
+    }
+  }
+
+  /// Returns whether a non-empty credential is stored in Keychain for `profileID`.
+  public func hasStoredCredential(for profileID: UUID) throws -> Bool {
+    guard let password = try credentialStore.loadPassword(for: profileID) else {
+      return false
+    }
+    return !password.isEmpty
   }
 
   private func migrateOrPreserveLegacyPasswords(

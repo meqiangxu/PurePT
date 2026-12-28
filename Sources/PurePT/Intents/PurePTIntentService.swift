@@ -240,6 +240,8 @@ struct PurePTIntentProfileStore: Sendable {
         return .credentialLoadFailed(profileName: profileName, detail: detail)
       case .credentialSaveFailed(let profileName, let detail):
         return .credentialSaveFailed(profileName: profileName, detail: detail)
+      case .credentialDeleteFailed(_, let detail):
+        return .persistenceFailed(storeError.errorDescription ?? detail)
       case .decodingFailed(let detail), .encodingFailed(let detail):
         return .persistenceFailed(detail)
       }

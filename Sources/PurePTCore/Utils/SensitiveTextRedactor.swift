@@ -30,6 +30,7 @@ public enum SensitiveTextRedactor: Sendable {
     "sid",
     "sig",
     "sign",
+    "signature",
     "pass",
   ]
 
@@ -58,6 +59,7 @@ public enum SensitiveTextRedactor: Sendable {
     "pwd",
     "sig",
     "sign",
+    "signature",
   ]
 
   private static let benignRoutingWords: Set<String> = [
@@ -1006,7 +1008,8 @@ public enum SensitiveTextRedactor: Sendable {
 
       // Rule 1: Segment immediately following an explicit secret label (e.g., /passkey/<token>).
       if index > 0 {
-        let prevLower = segments[index - 1].lowercased()
+        let previous = segments[index - 1]
+        let prevLower = (previous.removingPercentEncoding ?? previous).lowercased()
         if explicitSecretPathLabels.contains(prevLower) && !isEndpointSegment(lower) {
           shouldRedact[index] = true
           continue

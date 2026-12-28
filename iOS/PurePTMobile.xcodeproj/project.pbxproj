@@ -16,6 +16,8 @@
 		A10000040000000000000007 /* PurePTCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000080000000000000004 /* PurePTCore */; };
 		A10000040000000000000008 /* PurePTMobileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000010 /* PurePTMobileTests.swift */; };
 		A10000040000000000000009 /* PurePTCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000080000000000000005 /* PurePTCore */; };
+		A10000040000000000000010 /* ConnectionDiagnosisCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000014 /* ConnectionDiagnosisCard.swift */; };
+		A10000040000000000000011 /* ServerEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000015 /* ServerEditorSheet.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -42,6 +44,8 @@
 		A10000030000000000000010 /* PurePTMobileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PurePTMobileTests.swift; sourceTree = "<group>"; };
 		A10000030000000000000011 /* PurePTMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PurePTMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000030000000000000012 /* PurePTMobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PurePTMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000030000000000000014 /* ConnectionDiagnosisCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionDiagnosisCard.swift; sourceTree = "<group>"; };
+		A10000030000000000000015 /* ServerEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerEditorSheet.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -109,7 +113,9 @@
 		A10000020000000000000005 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				A10000030000000000000014 /* ConnectionDiagnosisCard.swift */,
 				A10000030000000000000009 /* MobileShellView.swift */,
+				A10000030000000000000015 /* ServerEditorSheet.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -246,6 +252,8 @@
 				A10000040000000000000004 /* MobileAppEnvironment.swift in Sources */,
 				A10000040000000000000005 /* MobileShellModel.swift in Sources */,
 				A10000040000000000000006 /* MobileShellView.swift in Sources */,
+				A10000040000000000000010 /* ConnectionDiagnosisCard.swift in Sources */,
+				A10000040000000000000011 /* ServerEditorSheet.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

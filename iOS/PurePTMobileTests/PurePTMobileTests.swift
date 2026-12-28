@@ -163,4 +163,295 @@ struct PurePTMobileTests {
     )
     #expect(invalidVersionFallback == PurePTBuildInfo.defaultVersion)
   }
+
+  private final class MobileTestDefaults: UserDefaults, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Any] = [:]
+
+    override func object(forKey key: String) -> Any? {
+      lock.withLock { values[key] }
+    }
+
+    override func set(_ value: Any?, forKey key: String) {
+      lock.withLock { values[key] = value }
+    }
+
+    override func removeObject(forKey key: String) {
+      lock.withLock { values[key] = nil }
+    }
+  }
+
+  private struct OfflineProber: LocalNetworkPermissionProbing {
+    func checkLocalNetworkAccess(host: String, port: Int) async -> LocalNetworkAccessStatus {
+      .allowed
+    }
+  }
+
+  @Test("MobileShellModel adds, persists, preserves on failed edit, replaces, and removes server")
+  @MainActor
+  func testSingleServerLifecycleOnMobileShellModel() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+
+    let unrelatedID = UUID()
+    let credentials = InMemoryCredentialStore(initialPasswords: [unrelatedID: "unrelated-secret"])
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+    let stubBackend = StubTorrentBackend()
+    let env = MobileAppEnvironment.stub(
+      backend: stubBackend, store: store, localNetworkProber: OfflineProber())
+    let model = MobileShellModel(environment: env)
+
+    #expect(model.savedServer == nil)
+
+    let addDraft = ServerEndpointDraft(
+      name: "Stub NAS",
+      engine: .transmission,
+      host: "192.168.1.25",
+      portText: "9091",
+      basePath: "/transmission/rpc",
+      username: "user",
+      password: "initial-password"
+    )
+    guard case .success(let added) = await model.saveServer(draft: addDraft, mode: .add) else {
+      Issue.record("Expected add server to succeed")
+      return
+    }
+    let originalID = added.state.profile.id
+    #expect(model.savedServer?.profile.id == originalID)
+    #expect(credentials.snapshot()[originalID] == "initial-password")
+
+    // Failed edit preserves working server and password.
+    await stubBackend.setForcedError(URLError(.timedOut))
+    var failedEdit = ServerEndpointDraft(editing: added.state.profile, hasStoredPassword: true)
+    failedEdit.name = "Should Not Save"
+    failedEdit.credentialMode = .replace
+    failedEdit.password = "bad-new-password"
+    guard
+      case .failure(.connectionFailed(let diagnosis)) = await model.saveServer(
+        draft: failedEdit,
+        mode: .edit(existingID: originalID)
+      )
+    else {
+      Issue.record("Expected failed edit with timeout diagnosis")
+      return
+    }
+    #expect(diagnosis.kind == .timeout)
+    #expect(model.savedServer?.profile.name == "Stub NAS")
+    #expect(credentials.snapshot()[originalID] == "initial-password")
+
+    // Relaunch restores saved server.
+    await stubBackend.setForcedError(nil)
+    let relaunched = MobileShellModel(environment: env)
+    #expect(relaunched.savedServer?.profile.id == originalID)
+    #expect(relaunched.savedServer?.profile.password == "initial-password")
+
+    // Confirmed removal cleans up only the server's credential.
+    #expect(relaunched.removeSavedServer(confirmedID: originalID))
+    #expect(relaunched.savedServer == nil)
+    #expect(credentials.snapshot()[originalID] == nil)
+    #expect(credentials.snapshot()[unrelatedID] == "unrelated-secret")
+
+    let next = try await relaunched.saveServer(draft: addDraft, mode: .add).get()
+    #expect(!relaunched.removeSavedServer(confirmedID: originalID))
+    #expect(relaunched.savedServer == next.state)
+    #expect(credentials.snapshot()[next.state.profile.id] == "initial-password")
+  }
+
+  @Test("Test and Retry cannot send a newer password to a stale editor's host")
+  @MainActor
+  func testStaleDraftDoesNotProbeAnotherCredential() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let credentials = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+    let original = ServerProfile(name: "NAS", host: "old.local", username: "alice", password: "old")
+    try store.upsertProfile(original, credentialUpdate: .set)
+    let backend = StubTorrentBackend()
+    let model = MobileShellModel(environment: .stub(backend: backend, store: store))
+    let mode = SingleServerSaveMode.edit(existingID: original.id)
+    let stale = ServerEndpointDraft(editing: original, hasStoredPassword: true)
+    var updated = stale
+    updated.host = "new.local"
+    updated.credentialMode = .replace
+    updated.password = "new"
+    let current = try await model.saveServer(
+      draft: updated, mode: mode, expectedProfile: original, verifyConnection: false
+    ).get().state.profile
+    let result = await model.testDraftConnection(stale, mode: mode, expectedProfile: original)
+    guard case .failure(.persistenceFailed) = result else {
+      Issue.record("Old editor used the current server credential")
+      return
+    }
+    #expect(await backend.getSessionCallCount == 0)
+    let valid = ServerEndpointDraft(editing: current, hasStoredPassword: true)
+    _ = try await model.testDraftConnection(valid, mode: mode, expectedProfile: current).get()
+    #expect(await backend.getSessionCallCount == 1)
+  }
+
+  @Test("The recovery action matches the translated retry instruction")
+  func testRetryActionTranslations() {
+    for locale in ["es", "zh-Hans"] {
+      let title = L10n.string("Retry Test", locale: locale)
+      let instruction = L10n.string("Return to PurePT and tap Retry Test.", locale: locale)
+      #expect(title != "Retry Test")
+      #expect(instruction.localizedCaseInsensitiveContains(title))
+    }
+  }
+
+  @Test("Saved connection retries wait for Keychain recovery")
+  @MainActor
+  func testRetryAfterCredentialLoadFailure() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let profile = ServerProfile(name: "Home", host: "nas.local", password: "stored")
+    final class RecoveringStore: CredentialStoring, @unchecked Sendable {
+      private let lock = NSLock()
+      private var locked = true
+      private let credentials = InMemoryCredentialStore()
+      func unlock() { lock.withLock { locked = false } }
+      func loadPassword(for profileID: UUID) throws -> String? {
+        if lock.withLock({ locked }) { throw URLError(.cannotOpenFile) }
+        return try credentials.loadPassword(for: profileID)
+      }
+      func savePassword(_ password: String, for profileID: UUID) throws {
+        try credentials.savePassword(password, for: profileID)
+      }
+      func deletePassword(for profileID: UUID) throws {
+        try credentials.deletePassword(for: profileID)
+      }
+    }
+    let unavailable = RecoveringStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: unavailable)
+    try store.upsertProfile(profile, credentialUpdate: .set)
+    let backend = StubTorrentBackend()
+    let model = MobileShellModel(environment: .stub(backend: backend, store: store))
+    #expect(model.savedServer?.credentialLoadWarning != nil)
+    await model.testSavedServerConnection()
+    #expect(await backend.getSessionCallCount == 0)
+    let editor = MobileShellModel(environment: .stub(backend: backend, store: store))
+    let snapshot = try #require(editor.savedServer?.profile)
+    var draft = ServerEndpointDraft(editing: snapshot, hasStoredPassword: true)
+    draft.name = "Renamed"
+    let locked = await editor.saveServer(
+      draft: draft, mode: .edit(existingID: profile.id), expectedProfile: snapshot)
+    guard case .failure(.persistenceFailed) = locked else {
+      Issue.record("Cannot verify an edit while the password is unavailable")
+      return
+    }
+    #expect(await backend.getSessionCallCount == 0)
+    let otherEditor = MobileShellModel(environment: .stub(backend: backend, store: store))
+    unavailable.unlock()
+    await model.testSavedServerConnection()
+    #expect(model.savedServer?.profile == profile)
+    #expect(model.savedServer?.credentialLoadWarning == nil)
+    #expect(await backend.getSessionCallCount == 1)
+
+    let updated = try await editor.saveServer(
+      draft: draft, mode: .edit(existingID: profile.id), expectedProfile: snapshot
+    ).get()
+    #expect(updated.state.profile.name == "Renamed")
+    #expect(updated.state.profile.password == profile.password)
+
+    var changed = updated.state.profile
+    changed.host = "different.local"
+    changed.password = "different-password"
+    try store.upsertProfile(changed, credentialUpdate: .set)
+    let mode = SingleServerSaveMode.edit(existingID: profile.id)
+    let calls = await backend.getSessionCallCount
+    let probe = await otherEditor.testDraftConnection(draft, mode: mode, expectedProfile: snapshot)
+    let save = await otherEditor.saveServer(draft: draft, mode: mode, expectedProfile: snapshot)
+    guard case .failure(.persistenceFailed) = probe, case .failure(.persistenceFailed) = save else {
+      Issue.record("Recovered credentials must still belong to the editor's server")
+      return
+    }
+    #expect(await backend.getSessionCallCount == calls)
+  }
+
+  @Test("Stale testSavedServerConnection completion does not overwrite state after removal")
+  @MainActor
+  func testStaleServerTestIgnoredAfterRemoval() async throws {
+    final class GatedTransport: RPCTransport, @unchecked Sendable {
+      private let lock = NSLock()
+      private var pending: CheckedContinuation<(Data, URLResponse), Error>?
+      private var enteredHandler: CheckedContinuation<Void, Never>?
+      private var didEnter = false
+
+      func waitForRequestEntry() async {
+        await withCheckedContinuation { continuation in
+          registerEntryWaiter(continuation)
+        }
+      }
+
+      private func registerEntryWaiter(_ continuation: CheckedContinuation<Void, Never>) {
+        lock.lock()
+        if didEnter {
+          lock.unlock()
+          continuation.resume()
+          return
+        }
+        enteredHandler = continuation
+        lock.unlock()
+      }
+
+      func resumeWithTimeout() {
+        lock.lock()
+        let cont = pending
+        pending = nil
+        lock.unlock()
+        cont?.resume(throwing: URLError(.timedOut))
+      }
+
+      func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await withCheckedThrowingContinuation { continuation in
+          store(continuation)
+        }
+      }
+
+      private func store(_ continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+        lock.lock()
+        didEnter = true
+        pending = continuation
+        let entry = enteredHandler
+        enteredHandler = nil
+        lock.unlock()
+        entry?.resume()
+      }
+    }
+
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+
+    let credentials = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+    let profile = ServerProfile(
+      name: "Live TR",
+      host: "192.168.1.30",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      engine: .transmission
+    )
+    try? store.upsertProfile(profile, credentialUpdate: .set)
+    store.setSelectedProfileID(profile.id)
+
+    let transport = GatedTransport()
+    let env = MobileAppEnvironment(
+      store: store,
+      backendFactory: { TorrentBackendFactory.makeBackend(profile: $0, transport: transport) },
+      transportFactory: { _ in transport },
+      localNetworkProber: OfflineProber(),
+      resourceChecker: MobileCoreResourceStatus.checkLive,
+      usesStubBackendByDefault: false
+    )
+    let model = MobileShellModel(environment: env)
+    #expect(model.savedServer?.profile.id == profile.id)
+
+    let entryTask = Task { await transport.waitForRequestEntry() }
+    let testTask = Task { await model.testSavedServerConnection() }
+    await entryTask.value
+
+    #expect(model.removeSavedServer(confirmedID: profile.id))
+    #expect(model.serverTestState == .idle)
+
+    transport.resumeWithTimeout()
+    await testTask.value
+
+    #expect(model.savedServer == nil)
+    #expect(model.serverTestState == .idle)
+  }
 }

@@ -20,7 +20,15 @@ enum BackendProbeState: Equatable, Sendable {
   case failed(String)
 }
 
-/// Observable state model for the PurePT iPhone and iPad foundation shell.
+/// Lifecycle state for testing connectivity against the configured server profile.
+enum MobileServerTestState: Equatable, Sendable {
+  case idle
+  case testing
+  case succeeded(ServerConnectionTestSummary)
+  case failed(ServerConnectionDiagnosis)
+}
+
+/// Observable state model for the PurePT iPhone and iPad application shell.
 @MainActor
 @Observable
 final class MobileShellModel {
@@ -32,7 +40,14 @@ final class MobileShellModel {
   private(set) var resourceStatus: MobileCoreResourceStatus
   private(set) var probeState: BackendProbeState = .idle
 
+  private(set) var savedServer: SavedServerState?
+  private(set) var storeLoadError: String?
+  private(set) var serverTestState: MobileServerTestState = .idle
+  private(set) var lastActionError: String?
+
   private let environment: MobileAppEnvironment
+  private let serverController: SingleServerProfileController
+  private var serverTestGeneration: UInt64 = 0
 
   /// Resolves the iOS app version from `CFBundleShortVersionString`, including custom
   /// Personal Team bundle identifiers, falling back to `PurePTBuildInfo.resolveVersion()`.
@@ -60,16 +75,176 @@ final class MobileShellModel {
   /// Initializes the shell model against the supplied environment.
   init(environment: MobileAppEnvironment = .live()) {
     self.environment = environment
+    self.serverController = environment.makeServerController()
     self.appVersion = Self.resolveAppVersion()
     self.operatingSystemName = CorePlatformAdapter.operatingSystemName
     self.ptSafeModeEnabled = environment.store.isPTSafeModeEnabled()
     self.usesStubBackend = environment.usesStubBackendByDefault
     self.resourceStatus = environment.resourceChecker()
+    reloadSavedServer()
+  }
+
+  /// Reloads the single persisted server profile and its local Keychain credential status.
+  func reloadSavedServer() {
+    serverTestGeneration &+= 1
+    serverTestState = .idle
+    switch serverController.loadSavedServer() {
+    case .empty:
+      savedServer = nil
+      storeLoadError = nil
+    case .loaded(let state):
+      savedServer = state
+      storeLoadError = nil
+    case .corruptStore(let detail):
+      savedServer = nil
+      storeLoadError = detail
+    }
   }
 
   /// Re-evaluates `PurePTCore` localization and tracker error dictionary lookup.
   func refreshResourceStatus() {
     resourceStatus = environment.resourceChecker()
+  }
+
+  /// Tests connectivity against the currently saved server profile.
+  func testSavedServerConnection() async {
+    if savedServer?.credentialLoadWarning != nil {
+      reloadSavedServer()
+      if let warning = savedServer?.credentialLoadWarning {
+        lastActionError = warning
+        return
+      }
+      lastActionError = nil
+    }
+    guard let current = savedServer else { return }
+    serverTestGeneration &+= 1
+    let generation = serverTestGeneration
+    let targetID = current.profile.id
+    serverTestState = .testing
+    let result = await serverController.testConnection(
+      profile: current.profile,
+      usedStubBackend: usesStubBackend
+    )
+    guard generation == serverTestGeneration, savedServer?.profile.id == targetID else {
+      return
+    }
+    switch result {
+    case .success(let summary):
+      serverTestState = .succeeded(summary)
+    case .failure(let diagnosis):
+      serverTestState = .failed(diagnosis)
+    }
+  }
+
+  private func editorProfile(
+    matching expected: ServerProfile?, recoverPassword: Bool
+  ) throws(SingleServerSaveError) -> ServerProfile? {
+    let changed = SingleServerSaveError.persistenceFailed(
+      L10n.string("The server configuration changed while testing. Please try again."))
+    guard expected == savedServer?.profile else { throw changed }
+    guard recoverPassword, let warning = savedServer?.credentialLoadWarning, var expected else {
+      return expected
+    }
+    // A previously unreadable password may now belong to a different endpoint under the same ID.
+    let current: ServerProfile
+    do {
+      current = try environment.store.resolveProfile(id: expected.id)
+    } catch {
+      throw .persistenceFailed(warning)
+    }
+    expected.password = current.password
+    guard expected == current else { throw changed }
+    return current
+  }
+
+  /// Validates and tests a server draft without mutating persisted metadata or Keychain.
+  func testDraftConnection(
+    _ draft: ServerEndpointDraft,
+    mode: SingleServerSaveMode,
+    expectedProfile: ServerProfile?
+  ) async -> Result<ServerConnectionTestSummary, SingleServerSaveError> {
+    let snapshot: ServerProfile?
+    do {
+      snapshot = try editorProfile(
+        matching: expectedProfile, recoverPassword: draft.credentialMode == .keepExisting)
+    } catch {
+      return .failure(error)
+    }
+    return await serverController.testConnection(
+      draft: draft,
+      mode: mode,
+      existingProfile: snapshot,
+      usedStubBackend: usesStubBackend
+    )
+  }
+
+  /// Saves a new, edited, or replacement server while preserving the working profile on failure.
+  func saveServer(
+    draft: ServerEndpointDraft,
+    mode: SingleServerSaveMode,
+    expectedProfile: ServerProfile? = nil,
+    verifyConnection: Bool = true
+  ) async -> Result<SavedServerResult, SingleServerSaveError> {
+    let snapshot = savedServer?.profile
+    let expected: ServerProfile?
+    do {
+      expected = try editorProfile(matching: expectedProfile ?? snapshot, recoverPassword: true)
+    } catch {
+      return .failure(error)
+    }
+    let result = await serverController.saveServer(
+      draft: draft,
+      mode: mode,
+      existingProfile: expected,
+      verifyConnection: verifyConnection,
+      usedStubBackend: usesStubBackend
+    )
+    if case .success(let savedResult) = result {
+      guard savedServer?.profile == snapshot else {
+        reloadSavedServer()
+        return result
+      }
+      serverTestGeneration &+= 1
+      savedServer = savedResult.state
+      storeLoadError = nil
+      lastActionError = nil
+      if let summary = savedResult.summary {
+        serverTestState = .succeeded(summary)
+      } else {
+        serverTestState = .idle
+      }
+    }
+    return result
+  }
+
+  /// Removes the saved server profile and only its associated Keychain credentials.
+  @discardableResult
+  func removeSavedServer(confirmedID: UUID) -> Bool {
+    guard let current = savedServer, current.profile.id == confirmedID else {
+      lastActionError = L10n.string("Server Changed")
+      return false
+    }
+    do {
+      try serverController.removeServer(id: current.profile.id)
+      serverTestGeneration &+= 1
+      savedServer = nil
+      storeLoadError = nil
+      lastActionError = nil
+      serverTestState = .idle
+      return true
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      lastActionError = ServerConnectionErrorClassifier.redact(
+        rawDetail,
+        secrets: [current.profile.password]
+      )
+      return false
+    }
+  }
+
+  /// Clears any transient action error alert message.
+  func clearLastActionError() {
+    lastActionError = nil
   }
 
   /// Executes a connectivity probe against the injected backend factory.

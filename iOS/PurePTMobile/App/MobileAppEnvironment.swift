@@ -31,8 +31,45 @@ struct MobileAppEnvironment: Sendable {
 
   let store: PurePTStore
   let backendFactory: @Sendable (ServerProfile) -> any TorrentBackend
+  let transportFactory: @Sendable (ServerProfile) -> any RPCTransport
+  let localNetworkProber: any LocalNetworkPermissionProbing
   let resourceChecker: @Sendable () -> MobileCoreResourceStatus
   let usesStubBackendByDefault: Bool
+
+  init(
+    store: PurePTStore,
+    backendFactory: @escaping @Sendable (ServerProfile) -> any TorrentBackend,
+    transportFactory: @escaping @Sendable (ServerProfile) -> any RPCTransport =
+      SingleServerProfileController.defaultTransport(for:),
+    localNetworkProber: any LocalNetworkPermissionProbing = SystemLocalNetworkPermissionProber(),
+    resourceChecker: @escaping @Sendable () -> MobileCoreResourceStatus,
+    usesStubBackendByDefault: Bool
+  ) {
+    self.store = store
+    self.backendFactory = backendFactory
+    self.transportFactory = transportFactory
+    self.localNetworkProber = localNetworkProber
+    self.resourceChecker = resourceChecker
+    self.usesStubBackendByDefault = usesStubBackendByDefault
+  }
+
+  /// Builds a `SingleServerProfileController` wired to this environment's store and transports.
+  func makeServerController(requestTimeout: TimeInterval = 10) -> SingleServerProfileController {
+    let stubMode = usesStubBackendByDefault
+    let customBackendFactory = backendFactory
+    return SingleServerProfileController(
+      store: store,
+      transportFactory: transportFactory,
+      backendFactory: { profile, transport in
+        if stubMode {
+          return customBackendFactory(profile)
+        }
+        return TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+      },
+      localNetworkProber: localNetworkProber,
+      requestTimeout: requestTimeout
+    )
+  }
 
   /// Builds the live environment, or switches to stub mode when launch flags request it.
   static func live(
@@ -47,6 +84,8 @@ struct MobileAppEnvironment: Sendable {
     return MobileAppEnvironment(
       store: PurePTStore(userDefaults: .standard, credentialStore: KeychainCredentialStore()),
       backendFactory: { profile in TorrentBackendFactory.makeBackend(profile: profile) },
+      transportFactory: SingleServerProfileController.defaultTransport(for:),
+      localNetworkProber: SystemLocalNetworkPermissionProber(),
       resourceChecker: MobileCoreResourceStatus.checkLive,
       usesStubBackendByDefault: false
     )
@@ -59,12 +98,15 @@ struct MobileAppEnvironment: Sendable {
       userDefaults: UserDefaults(suiteName: "com.purept.ios.stub") ?? .standard,
       credentialStore: InMemoryCredentialStore()
     ),
+    localNetworkProber: any LocalNetworkPermissionProbing = SystemLocalNetworkPermissionProber(),
     resourceChecker: @escaping @Sendable () -> MobileCoreResourceStatus =
       MobileCoreResourceStatus.checkLive
   ) -> MobileAppEnvironment {
     MobileAppEnvironment(
       store: store,
       backendFactory: { _ in backend },
+      transportFactory: SingleServerProfileController.defaultTransport(for:),
+      localNetworkProber: localNetworkProber,
       resourceChecker: resourceChecker,
       usesStubBackendByDefault: true
     )
