@@ -226,14 +226,16 @@ enum ServerProfileDraftPolicy {
 
   static func credentialConfirmationReason(
     draft: ServerProfile,
-    saved: ServerProfile?
+    saved: ServerProfile?,
+    keepingUnreadablePassword: Bool = false
   ) -> CredentialConfirmationReason? {
     guard let saved else { return nil }
+    let hasPassword = !draft.password.isEmpty || keepingUnreadablePassword
     let trimmedDraftUser = draft.username.trimmingCharacters(in: .whitespacesAndNewlines)
     let trimmedSavedUser = saved.username.trimmingCharacters(in: .whitespacesAndNewlines)
     let usernameBecameEmpty = !trimmedSavedUser.isEmpty && trimmedDraftUser.isEmpty
     let passwordAddedWithoutUser = trimmedDraftUser.isEmpty && draft.password != saved.password
-    if (usernameBecameEmpty || passwordAddedWithoutUser) && !draft.password.isEmpty {
+    if (usernameBecameEmpty || passwordAddedWithoutUser) && hasPassword {
       return .usernameClearedWithPassword
     }
 
@@ -242,13 +244,13 @@ enum ServerProfileDraftPolicy {
     let normalizedSavedHost = saved.host.trimmingCharacters(in: .whitespacesAndNewlines)
       .lowercased()
     if normalizedDraftHost != normalizedSavedHost
-      && !draft.password.isEmpty
+      && hasPassword
       && draft.password == saved.password
     {
       return .hostChanged(oldHost: saved.host, newHost: draft.host)
     }
 
-    if saved.useHTTPS && !draft.useHTTPS && !draft.password.isEmpty && !draft.isLocal {
+    if saved.useHTTPS && !draft.useHTTPS && hasPassword && !draft.isLocal {
       return .downgradedToPlaintextHTTP(host: draft.host)
     }
 
@@ -932,7 +934,9 @@ struct ServersSettingsTab: View {
 
     if let reason = ServerProfileDraftPolicy.credentialConfirmationReason(
       draft: normalized,
-      saved: savedProfile
+      saved: savedProfile,
+      keepingUnreadablePassword: normalized.password.isEmpty && !clearStoredPasswordIfEmpty
+        && appState.hasFailedCredentialLoad(for: normalized.id)
     ) {
       pendingCredentialConfirmation = PendingCredentialSaveConfirmation(
         reason: reason,
@@ -962,6 +966,11 @@ struct ServersSettingsTab: View {
     clearStoredPasswordIfEmpty: Bool,
     postSaveAction: (() -> Void)?
   ) -> Bool {
+    var profile = profile
+    // Recovery may complete in the main window while the confirmation is open.
+    if !clearStoredPasswordIfEmpty && !passwordEditedInDraft, let savedProfile {
+      profile.password = savedProfile.password
+    }
     let isReplacement =
       appState.hasFailedCredentialLoad(for: profile.id)
       && passwordEditedInDraft && !profile.password.isEmpty
@@ -970,15 +979,17 @@ struct ServersSettingsTab: View {
       clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty,
       explicitlyReplacePassword: isReplacement
     )
-    if didConsumePreset {
-      newPresetPath = ""
+    // A failed recovery leaves the saved profile untouched. Keep the path inputs
+    // until the next attempt has actually installed their metadata.
+    if !status.isFailure || savedProfile == profile {
+      if didConsumePreset { newPresetPath = "" }
+      if didConsumeMapping {
+        newRemotePrefix = ""
+        newLocalMountPrefix = ""
+      }
+      draftProfile = profile
+      draftPortText = "\(profile.port)"
     }
-    if didConsumeMapping {
-      newRemotePrefix = ""
-      newLocalMountPrefix = ""
-    }
-    draftProfile = profile
-    draftPortText = "\(profile.port)"
 
     if status.isFailure {
       notifyDirtyState()

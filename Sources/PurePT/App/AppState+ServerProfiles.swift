@@ -226,12 +226,22 @@ extension AppState {
     explicitlyReplacePassword: Bool = false
   ) -> CredentialSaveStatus {
     let previousProfile = profiles.first(where: { $0.id == updated.id })
+    let endpointOrCredentialsChanged = Self.connectionOrCredentialsChanged(
+      from: previousProfile,
+      to: updated
+    )
+    let discardOnFailure =
+      explicitlyReplacePassword
+      || (endpointOrCredentialsChanged && hasFailedCredentialLoad(for: updated.id))
     let status = syncCredentialStore(
       for: updated,
       clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty,
-      allowACLReset: explicitlyReplacePassword
+      allowACLReset: explicitlyReplacePassword,
+      retryOnFailure: !discardOnFailure
     )
-    if explicitlyReplacePassword && status.isFailure { return status }
+    if status.isFailure && discardOnFailure {
+      return status
+    }
     do {
       suppressPendingCredentialRetryInPersist = true
       defer { suppressPendingCredentialRetryInPersist = false }
@@ -242,10 +252,6 @@ extension AppState {
       }
     }
 
-    let endpointOrCredentialsChanged = Self.connectionOrCredentialsChanged(
-      from: previousProfile,
-      to: updated
-    )
     if updated.id == selectedProfileID {
       if endpointOrCredentialsChanged {
         let epoch = resetActiveServerState(clearTorrentsAndUI: true)

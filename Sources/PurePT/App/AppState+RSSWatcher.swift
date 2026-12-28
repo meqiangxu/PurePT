@@ -239,7 +239,7 @@ extension AppState {
     let previousURLRevision = rssFeedURLRevisions[updated.id]
     let previousPreviewItems = rssPreviewItemsByFeedID[updated.id]
     let previousURLChange = pendingRSSURLChanges[updated.id]
-    let wasExplicitReplacement = !trimmedURL.isEmpty && rssCredentialFailures[updated.id] != nil
+    var wasExplicitReplacement = !trimmedURL.isEmpty && rssCredentialFailures[updated.id] != nil
     if wasExplicitReplacement && previousURLChange?.isExplicitReplacement == true {
       return false
     }
@@ -257,7 +257,8 @@ extension AppState {
             currentURL = try rssFeedStore.loadFeedURL(for: updated.id)
             rssCredentialFailures.removeValue(forKey: updated.id)
           } catch {
-            if let failure = KeychainAccessFailure.classify(error) {
+            let failure = KeychainAccessFailure.classify(error)
+            if let failure {
               rssCredentialFailures[updated.id] = failure
             }
             showNotice(
@@ -267,6 +268,10 @@ extension AppState {
               ),
               style: .warning
             )
+            // Keep the draft in the editor. A queued ordinary change would read the
+            // denied item again on every sibling save, even after a cancelled prompt.
+            guard failure?.kind == .invalidData else { return false }
+            wasExplicitReplacement = true
             currentURL = nil
           }
         } else {

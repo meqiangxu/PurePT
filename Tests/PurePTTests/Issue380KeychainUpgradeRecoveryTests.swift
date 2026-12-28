@@ -418,6 +418,157 @@ struct Issue380KeychainUpgradeRecoveryTests {
     #expect(transport.urls().count == 2)
   }
 
+  @Test("A first denial in RSS settings leaves no automatic URL write to replay")
+  @MainActor
+  func firstRSSDenial() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-first-rss")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let feed = RSSFeed(name: "Old", redactedURLPreview: "https://old.example/rss")
+    let other = RSSFeed(name: "Other", redactedURLPreview: "https://other.example/rss")
+    let credentials = InMemoryCredentialStore(
+      initialPasswords: [feed.id: feed.redactedURLPreview],
+      forcedLoadErrorsByProfileID: [
+        feed.id: KeychainCredentialStoreError.unexpectedStatus(errSecUserCanceled)
+      ])
+    let state = AppState(
+      userDefaults: defaults, autoStartPolling: false, rssCredentialStore: credentials,
+      rssFileURL: file)
+    await state.waitForInitialRSSLoad()
+    state.rssFeeds = [feed, other]
+    var draft = RSSSettingsURLDraft()
+    draft.text = "https://new.example/rss"
+    let accepted = draft.save(feed, in: state)
+    #expect(!accepted)
+    #expect(draft.text == "https://new.example/rss")
+    #expect(state.rssCredentialFailures[feed.id]?.kind == .cancelled)
+    #expect(!state.hasPendingRSSURLReplacement(for: feed.id))
+    #expect(state.saveRSSFeed(other, rawURL: nil))
+    try state.flushRSSFeeds()
+    credentials.setForcedLoadError(nil, for: feed.id)
+    #expect(state.retryRSSFeedCredentialAccess(for: feed.id))
+    try state.flushRSSFeeds()
+    #expect(credentials.snapshot()[feed.id] == feed.redactedURLPreview)
+  }
+
+  @Test("An inaccessible saved password still requires endpoint confirmation")
+  func confirmUnreadablePassword() {
+    var old = makeProfile(name: "Original", host: "old.example")
+    old.useHTTPS = true
+    var draft = old
+    draft.host = "new.example"
+    #expect(
+      ServerProfileDraftPolicy.credentialConfirmationReason(
+        draft: draft, saved: old, keepingUnreadablePassword: true)
+        == .hostChanged(oldHost: old.host, newHost: draft.host))
+    #expect(ServerProfileDraftPolicy.credentialConfirmationReason(draft: draft, saved: old) == nil)
+    draft = old
+    draft.useHTTPS = false
+    #expect(
+      ServerProfileDraftPolicy.credentialConfirmationReason(
+        draft: draft, saved: old, keepingUnreadablePassword: true)
+        == .downgradedToPlaintextHTTP(host: old.host))
+    draft = old
+    draft.name = "Renamed"
+    #expect(
+      ServerProfileDraftPolicy.credentialConfirmationReason(
+        draft: draft, saved: old, keepingUnreadablePassword: true) == nil)
+  }
+
+  @Test(
+    "Discarded server drafts cannot retry an unreadable password placeholder",
+    arguments: [true, false])
+  @MainActor
+  func discardedServerDraft(onboarding: Bool) throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-discarded-server")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let old = makeProfile(name: "Original", host: "old.example")
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    let credentials = InMemoryCredentialStore(
+      initialPasswords: [old.id: "original"], forcedSaveError: denied,
+      forcedLoadErrorsByProfileID: [old.id: denied])
+    try PurePTStore(userDefaults: defaults, credentialStore: credentials).saveProfiles([old])
+    let state = AppState(
+      transport: Issue380RecordingRPCTransport(), userDefaults: defaults, autoStartPolling: false,
+      credentialStore: credentials)
+    var draft = old
+    if onboarding {
+      draft.password = "new"
+      #expect(state.applyOnboardingServerProfile(draft, isRemote: true).isFailure)
+    } else {
+      draft.host = "new.example"
+      #expect(state.updateProfile(draft, clearStoredPasswordIfEmpty: true).isFailure)
+    }
+    #expect(state.profiles.first == old)
+    #expect(!state.hasPendingCredentialSave(for: old.id))
+    credentials.setForcedSaveError(nil)
+    credentials.setForcedLoadError(nil, for: old.id)
+    if onboarding {
+      state.persistProfiles()
+    } else {
+      #expect(state.updateProfile(draft) == .skippedUnchangedDueToLoadFailure)
+    }
+    #expect(credentials.snapshot()[old.id] == "original")
+    #expect(state.retryServerCredentialAccess(for: old.id))
+    #expect(state.profiles.first?.password == "original")
+  }
+
+  @Test("Keeping a password on a new endpoint supersedes a pending same-server clear")
+  @MainActor
+  func keepPasswordAfterPendingClear() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-pending-clear")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let old = makeProfile(name: "Original", host: "old.example")
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    let credentials = InMemoryCredentialStore(
+      initialPasswords: [old.id: "original"], forcedSaveError: denied,
+      forcedLoadErrorsByProfileID: [old.id: denied])
+    try PurePTStore(userDefaults: defaults, credentialStore: credentials).saveProfiles([old])
+    let state = AppState(
+      transport: Issue380RecordingRPCTransport(), userDefaults: defaults, autoStartPolling: false,
+      credentialStore: credentials)
+    #expect(state.updateProfile(old, clearStoredPasswordIfEmpty: true).isFailure)
+    #expect(state.hasPendingCredentialSave(for: old.id))
+    credentials.setForcedSaveError(nil)
+    var draft = old
+    draft.host = "new.example"
+    #expect(state.updateProfile(draft) == .skippedUnchangedDueToLoadFailure)
+    #expect(!state.hasPendingCredentialSave(for: old.id))
+    state.persistProfiles()
+    #expect(credentials.snapshot()[old.id] == "original")
+  }
+
+  @Test("Recovery does not migrate another profile or retarget a failed clear")
+  @MainActor
+  func isolatedServerRecovery() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-migration")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let old = makeProfile(name: "Original", host: "old.example")
+    var legacy = makeProfile(name: "Legacy", host: "legacy.example")
+    legacy.password = "legacy"
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    let credentials = InMemoryCredentialStore(
+      initialPasswords: [old.id: "original"], forcedSaveError: denied,
+      forcedLoadErrorsByProfileID: [old.id: denied])
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+    try store.saveProfiles([old, legacy], pendingMigrationIDs: [legacy.id])
+    let state = AppState(
+      transport: Issue380RecordingRPCTransport(), userDefaults: defaults, autoStartPolling: false,
+      credentialStore: credentials)
+    #expect(state.pendingCredentialMigrationIDs == [legacy.id])
+    var changed = old
+    changed.host = "new.example"
+    #expect(state.updateProfile(changed, clearStoredPasswordIfEmpty: true).isFailure)
+    #expect(state.profiles.first?.host == old.host)
+    credentials.setForcedSaveError(nil)
+    credentials.setForcedLoadError(nil, for: old.id)
+    #expect(state.retryServerCredentialAccess(for: old.id))
+    #expect(state.profiles.first?.host == old.host)
+    #expect(state.pendingCredentialMigrationIDs == [legacy.id])
+    #expect(credentials.snapshot()[legacy.id] == nil)
+  }
+
   @Test("Denied cleanup cannot block recovery of another file-backed feed")
   func independentRSSRecovery() throws {
     let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-cleanup")

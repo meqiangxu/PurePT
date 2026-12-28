@@ -44,13 +44,16 @@ extension AppState {
   func syncCredentialStore(
     for profile: ServerProfile,
     clearStoredPasswordIfEmpty: Bool,
-    allowACLReset: Bool = false
+    allowACLReset: Bool = false,
+    retryOnFailure: Bool = true
   ) -> CredentialSaveStatus {
     if profile.password.isEmpty
       && serverCredentialFailures[profile.id] != nil
       && !clearStoredPasswordIfEmpty
-      && !pendingCredentialSaveIDs.contains(profile.id)
+      && (!retryOnFailure || !pendingCredentialSaveIDs.contains(profile.id))
     {
+      // Keeping the password on a new endpoint supersedes a prior pending clear.
+      pendingCredentialSaveIDs.remove(profile.id)
       return .skippedUnchangedDueToLoadFailure
     }
     do {
@@ -64,9 +67,9 @@ extension AppState {
       serverCredentialFailures.removeValue(forKey: profile.id)
       return .saved
     } catch {
-      // A failed replacement never installs the draft. Retrying the current profile
-      // would instead save its unreadable password placeholder, deleting the item.
-      if !allowACLReset {
+      // Retries read the installed profile. A discarded draft would retry its
+      // unreadable password placeholder instead, deleting the original item.
+      if retryOnFailure {
         pendingCredentialSaveIDs.insert(profile.id)
       }
       let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
@@ -117,7 +120,7 @@ extension AppState {
       retryPendingCredentialSavesInternal()
     }
 
-    if !pendingCredentialMigrationIDs.isEmpty {
+    if !suppressPendingCredentialRetryInPersist && !pendingCredentialMigrationIDs.isEmpty {
       for profile in profiles where pendingCredentialMigrationIDs.contains(profile.id) {
         guard !profile.password.isEmpty else {
           pendingCredentialMigrationIDs.remove(profile.id)
