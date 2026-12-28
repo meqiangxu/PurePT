@@ -16,6 +16,7 @@
   <a href="https://github.com/meqiangxu/PurePT/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/meqiangxu/PurePT/ci.yml?label=CI&style=flat&labelColor=18181B&color=10B981" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-27272A?style=flat&labelColor=18181B" alt="MIT License" /></a>
   <a href="https://github.com/sponsors/meqiangxu"><img src="https://img.shields.io/badge/Sponsor-GitHub-DB2777?style=flat&labelColor=18181B&logo=githubsponsors&logoColor=white" alt="Sponsor" /></a>
+  <a href="https://www.tensorblock.co/mcp/servers/github-meqiangxu-purept-994e03d8"><img src="https://mcp-index.tensorblock.co/v1/servers/github-meqiangxu-purept-994e03d8/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
 </p>
 
 <p>
