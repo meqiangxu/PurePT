@@ -184,6 +184,18 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
         null,
         JSON.stringify({
           serverName: "https://tracker.example/announce?passkey=supersecret123",
+          engine: "transmission",
+          isPTSafe: true,
+          unsafeProtocols: [],
+          isTurtleModeEnabled: false,
+          uploadSpeedBytesPerSecond: 100,
+          downloadSpeedBytesPerSecond: 200,
+          activeTorrentCount: 1,
+          seedingTorrentCount: 1,
+          pausedTorrentCount: 0,
+          errorTorrentCount: 0,
+          protectedHitAndRunCount: 0,
+          topHitAndRunTimers: [],
           "https://tracker.example/announce?downhash=keysecret999": "ok",
         }),
         "",
@@ -195,7 +207,7 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
   assert.ok(JSON.stringify(parsed).includes("REDACTED"));
 
   // Regression: escaped quotes adjacent to sensitive key=value must remain valid JSON
-  const quotedEscapeParsed = await runPurePTCLI("status", [], {
+  const quotedEscapeParsed = await runPurePTCLI("servers", [], {
     cliPath: "/fake/purept",
     execFileImpl: (_bin, _argv, _opts, cb) => {
       cb(
@@ -223,6 +235,91 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
     }),
     /PurePT CLI not found.*brew install --cask meqiangxu\/tap\/purept.*purept CLI Path/,
   );
+
+  // Empty stderr must not echo Node's full command line (containing torrent source URL/passkey)
+  const dlPasskey = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+  const dlURL = `https://tracker.example/download/123/${dlPasskey}`;
+  await assert.rejects(
+    () =>
+      runPurePTCLI("add", buildAddTorrentArgs({ source: dlURL }), {
+        cliPath: "/fake/purept",
+        execFileImpl: (_bin, _argv, _opts, cb) => {
+          const err = Object.assign(
+            new Error(`Command failed: /fake/purept add --json -- ${dlURL}`),
+            { code: 1 },
+          );
+          cb(err, "", "");
+        },
+      }),
+    (err) => {
+      assert.match(err.message, /exit code 1/);
+      assert.ok(!err.message.includes(dlPasskey));
+      assert.ok(!err.message.includes(dlURL));
+      return true;
+    },
+  );
+
+  // Killed/timeout without stderr reports signal without leaking command args
+  await assert.rejects(
+    () =>
+      runPurePTCLI("add", buildAddTorrentArgs({ source: dlURL }), {
+        cliPath: "/fake/purept",
+        execFileImpl: (_bin, _argv, _opts, cb) => {
+          const err = Object.assign(
+            new Error(`Command failed: /fake/purept add --json -- ${dlURL}`),
+            { killed: true, signal: "SIGTERM" },
+          );
+          cb(err, "", "");
+        },
+      }),
+    (err) => {
+      assert.match(err.message, /SIGTERM/);
+      assert.ok(!err.message.includes(dlPasskey));
+      return true;
+    },
+  );
+
+  // Non-JSON stderr echoing the download URL still redacts the passkey
+  await assert.rejects(
+    () =>
+      runPurePTCLI("add", buildAddTorrentArgs({ source: dlURL }), {
+        cliPath: "/fake/purept",
+        execFileImpl: (_bin, _argv, _opts, cb) => {
+          const err = Object.assign(new Error("Command failed"), { code: 1 });
+          cb(err, "", `Failed to fetch ${dlURL}`);
+        },
+      }),
+    (err) => {
+      assert.ok(!err.message.includes(dlPasskey));
+      assert.ok(err.message.includes("REDACTED"));
+      return true;
+    },
+  );
+
+  // Empty stdout and malformed shapes reject instead of resolving {}
+  for (const [subcmd, stdout] of [
+    ["status", ""],
+    ["status", "{}"],
+    ["status", JSON.stringify({ serverName: "Seedbox" })],
+    ["errors", ""],
+    ["errors", "{}"],
+    ["errors", JSON.stringify({ serverName: "Seedbox", diagnoses: "bad" })],
+    ["turtle", "{}"],
+    ["reannounce", "{}"],
+    ["add", "{}"],
+  ]) {
+    await assert.rejects(
+      runPurePTCLI(subcmd, [], {
+        cliPath: "/fake/purept",
+        execFileImpl: (_bin, _argv, _opts, cb) => {
+          cb(null, stdout, "");
+        },
+      }),
+      stdout
+        ? new RegExp(`Unexpected output from purept CLI '${subcmd}'`)
+        : new RegExp(`Empty output from purept CLI '${subcmd}'`),
+    );
+  }
 
   await assert.rejects(
     () =>
@@ -672,12 +769,58 @@ test("redactor handles malformed URLs without stack overflow and matches Sensiti
       '{"Cookie":"SID=mysecret12345; path=/"}',
       '{"Cookie":"SID=REDACTED; path=/"}',
     ],
+    ["PHPSESSID=secretphp123", "PHPSESSID=REDACTED"],
+    [
+      "Cookie: PHPSESSID=secretphp123; theme=dark",
+      "Cookie: PHPSESSID=REDACTED; theme=dark",
+    ],
+    ["session=secretsess456", "session=REDACTED"],
+    [
+      "Set-Cookie: session=secretsess456; HttpOnly",
+      "Set-Cookie: session=REDACTED; HttpOnly",
+    ],
+    ["rack.session=secrack789", "rack.session=REDACTED"],
+    ["connect.sid=s%3Asecretconnect.sig", "connect.sid=REDACTED"],
+    [
+      "Cookie: theme=dark; connect.sid=s%3Asecretconnect.sig; PHPSESSID=p1",
+      "Cookie: theme=dark; connect.sid=REDACTED; PHPSESSID=REDACTED",
+    ],
+    ["ASP.NET_SessionId=aspsec123", "ASP.NET_SessionId=REDACTED"],
+    [
+      '{"PHPSESSID":"s1","connect.sid":"s2","session":"s3"}',
+      '{"PHPSESSID":"REDACTED","connect.sid":"REDACTED","session":"REDACTED"}',
+    ],
   ];
   for (const [raw, expected] of cookieVectors) {
     const out = redactSensitiveText(raw);
     assert.equal(out, expected);
     assert.equal(redactSensitiveText(out), out);
   }
+  // Download-path passkeys are redacted while numeric IDs, .torrent filenames, and release URLs stay intact
+  assert.equal(
+    redactTrackerURL(
+      "https://tracker.example/download/123/a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    ),
+    "https://tracker.example/download/123/REDACTED",
+  );
+  assert.equal(
+    redactSensitiveText(
+      "Failed https://tracker.example/download/123/a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    ),
+    "Failed https://tracker.example/download/123/REDACTED",
+  );
+  assert.equal(
+    redactTrackerURL(
+      "https://tracker.example/download/a1b2c3d4e5f60718293a4b5c6d7e8f90/123.torrent",
+    ),
+    "https://tracker.example/download/REDACTED/123.torrent",
+  );
+  assert.equal(
+    redactTrackerURL(
+      "https://github.com/meqiangxu/PurePT/releases/download/v2.4.0/PurePT-2.4.0.dmg",
+    ),
+    "https://github.com/meqiangxu/PurePT/releases/download/v2.4.0/PurePT-2.4.0.dmg",
+  );
   assert.equal(
     redactTrackerURL("tracker.org/0123456789abcdef0123456789abcdef "),
     "tracker.org/REDACTED",

@@ -686,5 +686,110 @@ test(
       paused: false,
     });
     await pendingHarness.flushEffectsAndMicrotasks();
+
+    // open() failure on valid deep link shows "Could not open PurePT" toast
+    const openFailToasts = [];
+    const openFailHarness = createReactHarness();
+    const openFailRaycast = createRaycastMock({
+      onToast: (t) => openFailToasts.push(t),
+      onOpen: async () => {
+        throw new Error("No application found passkey=openleak1");
+      },
+    });
+    const AddTorrentOpenFail = loadTSXCommand("src/add-torrent.tsx", {
+      react: openFailHarness.React,
+      raycast: openFailRaycast,
+    });
+    let openFailTree = openFailHarness.render(AddTorrentOpenFail);
+    findNodes(openFailTree, (n) => n.type === openFailRaycast.Form.TextField)
+      .find((f) => f.props.id === "source")
+      .props.onChange(magnet);
+    openFailTree = openFailHarness.render(AddTorrentOpenFail);
+    const openFailAction = findNodes(
+      openFailTree,
+      (n) =>
+        n.type === openFailRaycast.Action &&
+        n.props.title === "Open in PurePT App",
+    )[0];
+    await openFailAction.props.onAction();
+    await openFailHarness.flushEffectsAndMicrotasks();
+    assert.equal(openFailToasts.at(-1).title, "Could not open PurePT");
+    assert.ok(!openFailToasts.at(-1).message.includes("openleak1"));
+  },
+);
+
+test(
+  "StatusCommand and ErrorsCommand handle open() failures with redacted failure toasts",
+  tsSkipOption,
+  async () => {
+    const statusToasts = [];
+    const statusRaycast = createRaycastMock({
+      onToast: (t) => statusToasts.push(t),
+      onOpen: async () => {
+        throw new Error("Scheme not registered PHPSESSID=statopen1");
+      },
+    });
+    const statusHarness = createReactHarness();
+    const Status = loadTSXCommand("src/status.tsx", {
+      react: statusHarness.React,
+      raycast: statusRaycast,
+      cliOverride: {
+        runPurePTCLI: async () => {
+          throw new Error("Empty output from purept CLI 'status'");
+        },
+      },
+    });
+    statusHarness.render(Status);
+    await statusHarness.flushEffectsAndMicrotasks();
+    const statusTree = statusHarness.render(Status);
+    const statusEmpty = findNodes(
+      statusTree,
+      (n) => n.type === statusRaycast.List.EmptyView,
+    );
+    assert.equal(statusEmpty.length, 1);
+    assert.equal(statusEmpty[0].props.title, "Could Not Load PurePT Status");
+    const statusOpenAction = findNodes(
+      statusTree,
+      (n) => n.type === statusRaycast.Action && n.props.title === "Open PurePT",
+    )[0];
+    await statusOpenAction.props.onAction();
+    assert.equal(statusToasts.at(-1).style, "failure");
+    assert.equal(statusToasts.at(-1).title, "Could not open PurePT");
+    assert.ok(!statusToasts.at(-1).message.includes("statopen1"));
+
+    const errorsToasts = [];
+    const errorsRaycast = createRaycastMock({
+      onToast: (t) => errorsToasts.push(t),
+      onOpen: async () => {
+        throw new Error("App missing connect.sid=erropen2");
+      },
+    });
+    const errorsHarness = createReactHarness();
+    const Errors = loadTSXCommand("src/errors.tsx", {
+      react: errorsHarness.React,
+      raycast: errorsRaycast,
+      cliOverride: {
+        runPurePTCLI: async () => {
+          throw new Error("Unexpected output from purept CLI 'errors'");
+        },
+      },
+    });
+    errorsHarness.render(Errors);
+    await errorsHarness.flushEffectsAndMicrotasks();
+    const errorsTree = errorsHarness.render(Errors);
+    const errorsEmpty = findNodes(
+      errorsTree,
+      (n) => n.type === errorsRaycast.List.EmptyView,
+    );
+    assert.equal(errorsEmpty.length, 1);
+    assert.equal(errorsEmpty[0].props.title, "Could Not Load Errors");
+    const errorsOpenAction = findNodes(
+      errorsTree,
+      (n) => n.type === errorsRaycast.Action && n.props.title === "Open PurePT",
+    )[0];
+    await errorsOpenAction.props.onAction();
+    assert.equal(errorsToasts.at(-1).style, "failure");
+    assert.equal(errorsToasts.at(-1).title, "Could not open PurePT");
+    assert.ok(!errorsToasts.at(-1).message.includes("erropen2"));
   },
 );
