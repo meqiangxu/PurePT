@@ -590,7 +590,8 @@ public enum SensitiveTextRedactor: Sendable {
       }
       let name = String(rawSegment[..<eqIndex])
       let value = String(rawSegment[rawSegment.index(after: eqIndex)...])
-      if isSensitiveParamName(name) {
+      let decodedName = name.removingPercentEncoding ?? name
+      if isSensitiveParamName(decodedName) {
         return "\(name)=REDACTED"
       }
       let lowerName = name.lowercased()

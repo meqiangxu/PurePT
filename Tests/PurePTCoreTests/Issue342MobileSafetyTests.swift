@@ -151,7 +151,7 @@ struct Issue342MobileSafetyTests {
             "id": t.transmissionID ?? (idx + 1),
             "hashString": t.id.rawValue,
             "name": t.name,
-            "status": t.status.rawValue,
+            "status": t.telemetry.status ? t.status.rawValue : 99,
             "percentDone": t.percentDone,
             "totalSize": t.totalSize,
             "sizeWhenDone": t.sizeWhenDone,
@@ -267,7 +267,8 @@ struct Issue342MobileSafetyTests {
         )
         return (Data(), httpResponse(url: url))
       }
-      if path.hasSuffix("/api/v2/torrents/info") {
+      let isSync = path.hasSuffix("/api/v2/sync/maindata")
+      if isSync || path.hasSuffix("/api/v2/torrents/info") {
         let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let hashFilter = queryItems.first(where: { $0.name == "hashes" })?.value
         let filtered: [Torrent]
@@ -288,7 +289,7 @@ struct Issue342MobileSafetyTests {
           return [
             "hash": t.id.rawValue,
             "name": t.name,
-            "state": qState,
+            "state": t.telemetry.status ? qState : "unknown",
             "progress": t.percentDone,
             "total_size": t.totalSize,
             "size": t.sizeWhenDone,
@@ -305,6 +306,15 @@ struct Issue342MobileSafetyTests {
             "is_private": t.isPrivate,
             "added_on": Int64(t.addedDate),
           ]
+        }
+        if isSync {
+          if queryItems.contains(where: { $0.name == "rid" && $0.value == "1" }) {
+            return (jsonData(["rid": 2, "full_update": false]), httpResponse(url: url))
+          }
+          let entries = Dictionary(uniqueKeysWithValues: zip(filtered.map { $0.id.rawValue }, rows))
+          return (
+            jsonData(["rid": 1, "full_update": true, "torrents": entries]), httpResponse(url: url)
+          )
         }
         return (jsonData(rows), httpResponse(url: url))
       }
@@ -474,6 +484,7 @@ struct Issue342MobileSafetyTests {
     downloadedEver: Int64 = 1_000_000,
     downloadDir: String = "/downloads",
     trackerURL: String = "https://tracker.example.org/announce?passkey=synth_passkey_abc123",
+    additionalTrackers: [TrackerStat] = [],
     isPrivate: Bool = true,
     isPrivateUnknown: Bool = false,
     files: [TorrentFile] = [
@@ -509,7 +520,7 @@ struct Issue342MobileSafetyTests {
           lastAnnounceTime: 0,
           lastAnnouncePeerCount: 5
         )
-      ],
+      ] + additionalTrackers,
       files: files,
       isPrivate: isPrivate,
       isPrivateUnknown: isPrivateUnknown,
@@ -590,6 +601,16 @@ struct Issue342MobileSafetyTests {
       targetIDs: [target.id], action: action, entryPoint: .singleTaskAction, using: backend)
     try #require(preview.hardlinks.hasHardlinks)
     #expect(preview.eligibleIDs == [target.id])
+    state.update {
+      $0.fileLists[target.id] = (0...2000).map {
+        TorrentFile(name: "part-\($0)", length: 1, bytesCompleted: 1)
+      }
+    }
+    let incomplete = await guardObj.prepareTransferAction(
+      targetIDs: [target.id], action: action, entryPoint: .singleTaskAction, using: backend)
+    #expect(incomplete.hardlinks.truncated)
+    #expect(incomplete.isConfirmDisabled(deleteLocalData: true, isProbingSafety: false))
+    state.update { $0.fileLists = [:] }
     try fm.removeItem(at: alias)
     let outcome = try await guardObj.executeConfirmedTransferAction(
       targetIDs: [target.id], action: action, entryPoint: .singleTaskAction,
@@ -602,7 +623,52 @@ struct Issue342MobileSafetyTests {
     #expect(state.mutations().isEmpty)
   }
 
+  @Test("Tracker overrides reach secondary hosts across bounded qBittorrent polls")
+  @MainActor
+  func testBrowserTrackerBatches() async {
+    let state = DualBackendMockState()
+    let limit = QBittorrentBackend.maxTrackerProbesPerSync
+    state.torrents = (0...limit).map { index in
+      makeTorrent(
+        hash: String(format: "%040x", index + 1), name: "row-\(index)",
+        secondsSeeding: 80 * 3600, trackerURL: "https://first.example/announce",
+        additionalTrackers: makeTorrent(hash: String(repeating: "f", count: 40), name: "secondary")
+          .trackerStats)
+    }
+    let policy = HitAndRunPolicy(trackerOverrides: [
+      TrackerHitAndRunOverride(
+        trackerHost: "tracker.example.org",
+        rule: HitAndRunRule(
+          isEnabled: true, minimumSeedHours: 120, targetRatio: nil, conditionMode: .either))
+    ])
+    let qb = makeBackend(engine: .qbittorrent, state: state)
+    let browser = RemoteTransferBrowser(
+      backendFactory: { _ in qb }, initialSceneActivity: .inactive, hitAndRunPolicy: policy)
+    browser.configureServer(await qb.currentProfile)
+    await browser.refreshNow(forceFullSync: true)
+    #expect(browser.filterCounts[.hitAndRun] == limit)
+    await browser.refreshNow()
+    let count = browser.filterCounts[.hitAndRun]
+    #expect(count == limit + 1)
+
+    // A partial probe must not displace a known primary tracker.
+    let secondary = makeTorrent(
+      hash: String(repeating: "c", count: 40), name: "secondary",
+      trackerURL: "https://other.example/announce")
+    state.update {
+      $0.torrents = [
+        makeTorrent(
+          hash: String(repeating: "d", count: 40), name: "primary", secondsSeeding: 80 * 3600,
+          additionalTrackers: secondary.trackerStats)
+      ]
+      $0.trackerResponse = secondary.trackerStats.map(\.announce)
+    }
+    await browser.refreshNow(forceFullSync: true)
+    #expect(browser.filterCounts[.hitAndRun] == 1)
+  }
+
   @Test("Guard resolves stopped qBittorrent trackers and missing Transmission privacy")
+  @MainActor
   func testGuardWireMetadata() async {
     let state = DualBackendMockState()
     let hash = String(repeating: "a", count: 40)
@@ -616,6 +682,13 @@ struct Issue342MobileSafetyTests {
           isEnabled: true, minimumSeedHours: 120, targetRatio: nil, conditionMode: .either))
     ])
     let qb = makeBackend(engine: .qbittorrent, state: state)
+    let browser = RemoteTransferBrowser(
+      backendFactory: { _ in qb }, initialSceneActivity: .inactive, hitAndRunPolicy: policy)
+    browser.configureServer(await qb.currentProfile)
+    await browser.refreshNow(forceFullSync: true)
+    #expect(browser.filterCounts[.hitAndRun] == 1)
+    let remaining = browser.visibleRows.first?.hitAndRunEvaluation.remainingSeedSeconds
+    #expect(remaining == 144_000)
     let guarded = await MobileSafetyGuard(hitAndRunPolicy: policy).prepareTransferAction(
       targetIDs: [target.id], action: .remove(deleteLocalData: false),
       entryPoint: .singleTaskAction, using: qb)
@@ -672,6 +745,46 @@ struct Issue342MobileSafetyTests {
       action: .remove(deleteLocalData: false), entryPoint: .batchAction, using: backend)
     #expect(!mixed.eligibleItems.isEmpty || !mixed.restrictedItems.isEmpty)
     #expect(mixed.isConfirmDisabled(deleteLocalData: false, isProbingSafety: false))
+    var unknown = target
+    unknown.telemetry.status = false
+    state.update { $0.torrents = [unknown] }
+    for engine in EngineKind.allCases {
+      let pause = await guardObj.prepareTransferAction(
+        targetIDs: [target.id], action: .pause, entryPoint: .singleTaskAction,
+        using: makeBackend(engine: engine, state: state))
+      #expect(pause.blockedIDs == [target.id])
+      #expect(!pause.summaryExplanation.isEmpty)
+    }
+  }
+
+  @Test("Shared previews use secondary tracker rules and show cleared OR targets consistently")
+  func testPreviewRules() async throws {
+    let first = "https://a.example/announce"
+    let second = "https://b.example/announce?passkey=secondary342"
+    let data =
+      "d8:announce\(first.utf8.count):\(first)13:announce-listll"
+      + "\(second.utf8.count):\(second)ee4:infod6:lengthi1e4:name1:x7:privatei1eee"
+    let file = try TorrentFileParser.parse(data: Data(data.utf8))
+    let policy = HitAndRunPolicy(trackerOverrides: [
+      TrackerHitAndRunOverride(
+        trackerHost: "b.example",
+        rule: HitAndRunRule(
+          isEnabled: true, minimumSeedHours: 120, targetRatio: nil, conditionMode: .either))
+    ])
+    let report = await MobileSafetyGuard(hitAndRunPolicy: policy).prepareImport(
+      source: .torrentFile(file), entryPoint: .manualImport, startPaused: true,
+      destinationDir: nil, using: makeBackend(engine: .transmission, state: DualBackendMockState()))
+    #expect(report.matchedTrackerHost == "b.example")
+    #expect(report.predictedHitAndRunRule?.minimumSeedHours == 120)
+    let json = try JSONEncoder().encode(report.preview)
+    #expect(!String(decoding: json, as: UTF8.self).contains("secondary342"))
+    let torrent = makeTorrent(
+      hash: String(repeating: "a", count: 40), name: "done", ratio: 1.1, secondsSeeding: 3600)
+    let preview = RedactedTransferSafetyPreview.from(torrent: torrent, policy: HitAndRunPolicy())
+    #expect(preview.hitAndRunStatus == "satisfied")
+    #expect(preview.compactHitAndRunBadge == L10n.string("H&R Cleared"))
+    #expect(preview.remainingSeedSeconds == 0)
+    #expect(preview.remainingRatio == 0)
   }
 
   @Test("Explicit secrets cannot rewrite a sensitive query name before redaction")
@@ -1318,7 +1431,8 @@ struct Issue342MobileSafetyTests {
       source: .magnetURI(
         "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
           + "&dn=Demo%20https%3A%2F%2Ftracker.example.org%2Fannounce%3Fpasskey%3D\(passkey)"
-          + "&note=pw%3D\(password)"
+          + "&%78t=passkey%3DencodedTopic342"
+          + "&%70asskey=encodedSecret342&note=pw%3D\(password)"
           + "&tr=https%3A%2F%2Ftracker.example.org%2F\(passkey)%2Fannounce"
       ),
       profile: profile,
@@ -1328,6 +1442,8 @@ struct Issue342MobileSafetyTests {
       hitAndRunPolicy: HitAndRunPolicy()
     )
     let importJSON = String(data: try encoder.encode(importPayload), encoding: .utf8) ?? ""
+    #expect(!importJSON.contains("encodedSecret342"))
+    #expect(!importJSON.contains("encodedTopic342"))
     for secret in [passkey, password, "alice"] {
       #expect(!importJSON.contains(secret))
     }

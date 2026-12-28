@@ -129,7 +129,8 @@ public enum DaemonSafetyOperations: Sendable {
     policyEnabled: Bool = true,
     enforceIfUnsafe: Bool = true,
     timeout: TimeInterval = 10,
-    now: Date = Date()
+    now: Date = Date(),
+    authorizeEnforcement: @Sendable () async -> Bool = { true }
   ) async -> PTSafeModeVerificationResult {
     let snapshot = await backend.profileSnapshot
     let profile = snapshot.profile
@@ -193,7 +194,7 @@ public enum DaemonSafetyOperations: Sendable {
           shouldEnforce = false
         }
 
-        guard shouldEnforce else {
+        guard shouldEnforce, !Task.isCancelled, await authorizeEnforcement() else {
           return PTSafeModeVerificationResult(
             assessment: initialAssessment,
             session: initialSession,

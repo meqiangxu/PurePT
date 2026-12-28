@@ -285,7 +285,7 @@ public struct RedactedSharedImportPayload: Codable, Equatable, Hashable, Sendabl
     case .torrentFile(let metadata):
       let rawAnnounces = metadata.announceURL.map { [$0] } ?? []
       let trackerHosts = extractTrackerHosts(
-        from: (metadata.trackerHost.map { [$0] } ?? []) + rawAnnounces
+        from: (metadata.trackerHost.map { [$0] } ?? []) + rawAnnounces + metadata.trackerHosts
       )
       let redactedAnnounces = rawAnnounces.map {
         SafetyRedactor.redactTrackerURL($0, secrets: secrets)
@@ -446,16 +446,18 @@ public struct RedactedTransferSafetyPreview: Codable, Equatable, Hashable, Senda
     let safeError = torrent.displayErrorMessage.map {
       SensitiveTextRedactor.redactSensitiveText($0)
     }
+    let cleared = evaluation.status == .satisfied
     return RedactedTransferSafetyPreview(
       id: torrent.id,
       redactedName: safeName,
       primaryTrackerHost: torrent.primaryTrackerHost,
       redactedErrorMessage: safeError,
       hitAndRunStatus: statusName,
-      compactHitAndRunBadge: evaluation.compactBadgeLabel,
-      detailedHitAndRunSummary: evaluation.detailedRemainingDescription,
-      remainingSeedSeconds: evaluation.remainingSeedSeconds,
-      remainingRatio: evaluation.remainingRatio,
+      compactHitAndRunBadge: cleared ? L10n.string("H&R Cleared") : evaluation.compactBadgeLabel,
+      detailedHitAndRunSummary: cleared
+        ? evaluation.tooltipText : evaluation.detailedRemainingDescription,
+      remainingSeedSeconds: cleared ? 0 : evaluation.remainingSeedSeconds,
+      remainingRatio: cleared ? 0 : evaluation.remainingRatio,
       requiresRemovalWarning: evaluation.requiresRemovalWarning
     )
   }

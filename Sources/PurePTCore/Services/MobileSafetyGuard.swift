@@ -519,7 +519,7 @@ public struct MobileSafetyGuard: Sendable {
               )
             }
             collisionReport = collisionResult.report
-            collisionProbeDidFail = collisionResult.didFailClosed
+            collisionProbeDidFail = collisionResult.didFailClosed || hardlinks.truncated
             collisionErrorMessage = collisionResult.errorMessage
           }
         }
@@ -901,7 +901,11 @@ public struct MobileSafetyGuard: Sendable {
 
       switch action {
       case .pause:
-        if torrent.status.isPaused {
+        if !torrent.telemetry.status {
+          disposition = .blocked
+          restrictions.append(.inventoryUnavailable)
+          explanations.append(L10n.string("Status unavailable"))
+        } else if torrent.status.isPaused {
           disposition = .alreadySatisfied
           explanations.append(L10n.string("Already paused."))
         } else if evaluation.isProtected && hitAndRunPolicy.confirmBeforePausingProtected {

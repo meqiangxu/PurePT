@@ -99,11 +99,18 @@ final class MobileShellModel {
     self.operatingSystemName = CorePlatformAdapter.operatingSystemName
     self.usesStubBackend = environment.usesStubBackendByDefault
     self.resourceStatus = environment.resourceChecker()
+    transferBrowser.onRefreshFailure = { [weak self] in
+      self?.syncPTSafeAssessmentForCurrentServer(
+        resetToUnchecked: true, preserveSessionRequest: true)
+    }
     reloadSavedServer()
   }
 
   /// Forwards app foreground/background transitions to the remote transfer browser.
   func handleSceneActivity(_ activity: TransferSceneActivity) {
+    if activity == .background {
+      syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
+    }
     transferBrowser.setSceneActivity(activity)
   }
 
@@ -167,6 +174,7 @@ final class MobileShellModel {
   /// Persists the PT Safe Mode preference and updates the current assessment policy flag.
   func setPTSafeModeEnabled(_ enabled: Bool) {
     guard ptSafeModeEnabled != enabled else { return }
+    _ = advancePTSafeGeneration()
     ptSafeModeEnabled = enabled
     environment.store.setPTSafeModeEnabled(enabled)
     ptSafeAssessment = PTSafeModeAssessment(
@@ -280,7 +288,10 @@ final class MobileShellModel {
     let result = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
       using: backend,
       policyEnabled: ptSafeModeEnabled,
-      enforceIfUnsafe: enforceIfPolicyEnabled
+      enforceIfUnsafe: enforceIfPolicyEnabled,
+      authorizeEnforcement: { @MainActor [weak self] in
+        self?.ptSafeGeneration == generation && self?.ptSafeModeEnabled == true
+      }
     )
     guard generation == ptSafeGeneration, savedServer?.profile.id == targetProfile.id else {
       return
@@ -310,7 +321,10 @@ final class MobileShellModel {
     let result = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
       using: backend,
       policyEnabled: true,
-      enforceIfUnsafe: true
+      enforceIfUnsafe: true,
+      authorizeEnforcement: { @MainActor [weak self] in
+        self?.ptSafeGeneration == generation
+      }
     )
     guard generation == ptSafeGeneration, savedServer?.profile.id == targetProfile.id else {
       return
@@ -325,7 +339,9 @@ final class MobileShellModel {
     }
   }
 
-  private func syncPTSafeAssessmentForCurrentServer(resetToUnchecked: Bool) {
+  private func syncPTSafeAssessmentForCurrentServer(
+    resetToUnchecked: Bool, preserveSessionRequest: Bool = false
+  ) {
     if let storeLoadError {
       _ = advancePTSafeGeneration()
       lastSessionConfig = nil
@@ -348,7 +364,11 @@ final class MobileShellModel {
           unavailableReason: .disconnected(message: SafetyRedactor.redactForLog(warning))
         )
       } else if resetToUnchecked {
-        _ = advancePTSafeGeneration()
+        // A list failure invalidates the cached assessment but says nothing about an
+        // independent session request that is still reading or enforcing the flags.
+        if !preserveSessionRequest || !(isCheckingPTSafeMode || isEnforcingPTSafeMode) {
+          _ = advancePTSafeGeneration()
+        }
         lastSessionConfig = nil
         ptSafeAssessment = PTSafeModeEvaluator.evaluate(
           session: nil,

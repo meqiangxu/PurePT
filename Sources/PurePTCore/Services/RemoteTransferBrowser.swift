@@ -365,6 +365,8 @@ public final class RemoteTransferBrowser {
   public private(set) var viewState: TransferListViewState = .noServer
   /// Freshness state indicating whether displayed telemetry is current or stale.
   public private(set) var freshnessState: TransferFreshnessState = .initial
+  /// Called when the latest server refresh fails, so consumers can invalidate safety state.
+  @ObservationIgnored public var onRefreshFailure: (() -> Void)?
   /// True while at least one fetch is currently in flight.
   public private(set) var isRefreshing: Bool = false
   /// Aggregate download speed in bytes/sec across the server, or nil when unavailable.
@@ -709,7 +711,10 @@ public final class RemoteTransferBrowser {
 
       do {
         try Task.checkCancellation()
-        let response = try await Self.fetchDelta(from: backend, shouldFullSync: shouldFullSync)
+        let response = try await Self.fetchDelta(
+          from: backend, shouldFullSync: shouldFullSync,
+          resolveTrackers: hitAndRunPolicy.isEnabled && !hitAndRunPolicy.trackerOverrides.isEmpty
+        )
         let session = await backend.sessionSyncState
 
         guard expectedGeneration == serverGeneration else {
@@ -856,6 +861,7 @@ public final class RemoteTransferBrowser {
       rawMessage,
       secrets: [profile.password]
     )
+    onRefreshFailure?()
     backoffPolicy.recordFailure()
     let nextDelay = backoffPolicy.nextDelay(baseInterval: basePollingInterval)
     freshnessState = .stale(
@@ -874,7 +880,7 @@ public final class RemoteTransferBrowser {
 
   private nonisolated static func fetchDelta(
     from backend: any TorrentBackend,
-    shouldFullSync: Bool
+    shouldFullSync: Bool, resolveTrackers: Bool
   ) async throws -> TorrentDeltaResponse {
     let snapshot = await backend.profileSnapshot
     let binding = BackendProfileBinding(
@@ -883,6 +889,9 @@ public final class RemoteTransferBrowser {
       expectedEpoch: snapshot.epoch
     )
     return try await BackendProfileBinding.withBinding(binding) {
+      if resolveTrackers, let qb = backend as? QBittorrentBackend {
+        return try await qb.performSyncMainData(resetToFull: shouldFullSync, resolveTrackers: true)
+      }
       if shouldFullSync {
         return try await backend.getTorrentDelta(
           target: .all,

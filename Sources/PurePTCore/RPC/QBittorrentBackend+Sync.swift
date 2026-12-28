@@ -591,20 +591,22 @@ extension QBittorrentBackend {
   }
 
   private struct PendingMainDataSync: Sendable {
-    let snapshotsToEmit: [QBittorrentTorrentSnapshot]
+    var snapshotsToEmit: [QBittorrentTorrentSnapshot]
     let sessionStats: SessionStats
     let rateAvailability: TorrentDeltaResponse.RateAvailability
     let removedIDs: [TorrentID]
     let now: Date
   }
 
-  private func performSyncMainData(resetToFull: Bool) async throws -> TorrentDeltaResponse {
+  func performSyncMainData(
+    resetToFull: Bool, resolveTrackers: Bool = false
+  ) async throws -> TorrentDeltaResponse {
     try await acquireSyncMainDataSlot()
     let expectedEpoch = profileEpoch
     let expectedSyncGen = cache.syncGeneration
     let expectedResetGen = cache.cacheResetGeneration
     let requestRid = resetToFull ? 0 : cache.lastRid
-    let pending: PendingMainDataSync
+    var pending: PendingMainDataSync
     do {
       let data = try await requestData(
         endpoint: "sync/maindata",
@@ -640,12 +642,22 @@ extension QBittorrentBackend {
     for id in pending.removedIDs {
       cache.undeliveredRemovals[id.rawValue] = appliedGeneration
     }
-    await probeTrackersForSnapshots(
-      pending.snapshotsToEmit,
+    // Stopped rows may never appear in subsequent deltas. Use the existing bounded
+    // probe budget across the inventory and emit newly inspected rows as well.
+    let candidates = resolveTrackers ? Array(cache.torrentsByHash.values) : pending.snapshotsToEmit
+    let probed = await probeTrackersForSnapshots(
+      candidates,
       now: pending.now,
       expectedEpoch: expectedEpoch,
-      expectedResetGen: expectedResetGen
+      expectedResetGen: expectedResetGen,
+      resolveTrackers: resolveTrackers
     )
+    if resolveTrackers && !probed.isEmpty {
+      let emitted = Set(pending.snapshotsToEmit.map(\.hash))
+      pending.snapshotsToEmit += candidates.filter {
+        probed.contains($0.hash) && !emitted.contains($0.hash)
+      }
+    }
     if Task.isCancelled {
       if profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen {
         chain.firstCancelledGeneration = min(
@@ -666,7 +678,7 @@ extension QBittorrentBackend {
     for id in pending.removedIDs where cache.undeliveredRemovals[id.rawValue] == appliedGeneration {
       cache.undeliveredRemovals.removeValue(forKey: id.rawValue)
     }
-    return buildMainDataResponse(from: pending)
+    return buildMainDataResponse(from: pending, preservePrimaryTracker: resolveTrackers)
   }
 
   private func acquireSyncMainDataSlot() async throws {
@@ -762,6 +774,7 @@ extension QBittorrentBackend {
         observeShareLimits(snapshot)
         if let prev = previousTorrents[normalized],
           prev.tracker != snapshot.tracker || prev.state != snapshot.state
+            || prev.trackersCount != snapshot.trackersCount
         {
           cache.trackersByHash.removeValue(forKey: normalized)
         } else if let entry = cache.trackersByHash[normalized],
@@ -823,7 +836,9 @@ extension QBittorrentBackend {
         if var existing = cache.torrentsByHash[normalized] {
           let trackerChanged = patch.tracker != nil && patch.tracker != existing.tracker
           let stateChanged = patch.state != nil && patch.state != existing.state
-          if trackerChanged || stateChanged {
+          let countChanged =
+            patch.trackersCount != nil && patch.trackersCount != existing.trackersCount
+          if trackerChanged || stateChanged || countChanged {
             cache.trackersByHash.removeValue(forKey: normalized)
           } else if let entry = cache.trackersByHash[normalized],
             now.timeIntervalSince(entry.fetchedAt) >= Self.trackerCacheTTL
@@ -886,10 +901,13 @@ extension QBittorrentBackend {
     )
   }
 
-  private func buildMainDataResponse(from pending: PendingMainDataSync) -> TorrentDeltaResponse {
+  private func buildMainDataResponse(
+    from pending: PendingMainDataSync, preservePrimaryTracker: Bool
+  ) -> TorrentDeltaResponse {
     let torrents = pending.snapshotsToEmit.map { snapshot in
       snapshot.toTorrent(
         cachedTrackers: cache.trackersByHash[snapshot.hash]?.trackers,
+        preservePrimaryTracker: preservePrimaryTracker,
         properties: cache.propertiesByHash[snapshot.hash],
         inferredPrivate: cache.inferredPrivateByHash[snapshot.hash]
       )

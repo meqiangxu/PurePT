@@ -701,6 +701,16 @@ struct PurePTMobileTests {
         existingID: otherID))
     #expect(store.loadHitAndRunPolicy().trackerOverrides.last?.trackerHost == "other.example")
 
+    await unsafeBackend.setForcedError(URLError(.notConnectedToInternet))
+    await model.transferBrowser.refreshNow()
+    #expect(model.ptSafeAssessment.isUnavailable)
+    #expect(model.makeCrossProcessServerSummary()?.isPTSafeVerified == false)
+    await unsafeBackend.setForcedError(nil)
+    await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
+    #expect(model.ptSafeAssessment.isVerified)
+    model.handleSceneActivity(.background)
+    #expect(model.ptSafeAssessment.isUnavailable)
+
     // Free, Pro, and revokedPro guards match exactly
     let freeGuard = model.makeSafetyGuard(purchaseState: .free)
     let proGuard = model.makeSafetyGuard(purchaseState: .pro)
@@ -900,12 +910,35 @@ struct PurePTMobileTests {
     #expect(!model.isCheckingPTSafeMode)
     #expect(model.isEnforcingPTSafeMode)
 
+    // A failed list request must let the pending session request finish.
+    model.transferBrowser.onRefreshFailure?()
+    #expect(model.ptSafeAssessment.isUnavailable)
+    #expect(model.isEnforcingPTSafeMode)
+
     await gate.releaseAll()
     await refreshTask.value
     await enforceTask.value
     #expect(!model.isCheckingPTSafeMode)
     #expect(!model.isEnforcingPTSafeMode)
     #expect(model.ptSafeAssessment.isVerified)
+
+    // Disabling the policy while the daemon is still being queried cancels the pending write.
+    let delayed = Gate()
+    let otherBackend = GatedSessionBackend(
+      profile: profile, gate: delayed,
+      config: SessionConfig(version: "4.0.6", rpcVersion: 17, dhtEnabled: true))
+    let other = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in otherBackend }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true))
+    let pending = Task { await other.refreshPTSafeMode() }
+    try await delayed.waitForEntries(1)
+    other.setPTSafeModeEnabled(false)
+    await delayed.releaseAll()
+    await pending.value
+    let stillUnsafe = try await otherBackend.getSession()
+    #expect(stillUnsafe.dhtEnabled)
+    #expect(!other.ptSafeAssessment.policyEnabled)
 
     // The connection test has read safe flags, but its stats request is still outstanding.
     let oldTest = Task { await model.testSavedServerConnection() }

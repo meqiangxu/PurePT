@@ -50,6 +50,8 @@ public struct TorrentFileMetadata: Hashable, Sendable {
   public let announceURL: String?
   /// Tracker host derived from announce URLs, if available.
   public let trackerHost: String?
+  /// Normalized hosts from every announce tier, without paths, userinfo or query values.
+  public let trackerHosts: [String]
   /// Whether the `private` info flag is set to `1`.
   public let isPrivate: Bool
   /// Raw `.torrent` file byte count.
@@ -96,7 +98,8 @@ public struct TorrentFileMetadata: Hashable, Sendable {
     createdBy: String? = nil,
     infoHash: String? = nil,
     hasKnownFileLayout: Bool = true,
-    filePathsIncludeRoot: Bool = false
+    filePathsIncludeRoot: Bool = false,
+    trackerHosts: [String] = []
   ) {
     self.sourceURL = sourceURL
     self.name = name
@@ -105,6 +108,7 @@ public struct TorrentFileMetadata: Hashable, Sendable {
     self.files = files
     self.announceURL = announceURL
     self.trackerHost = trackerHost
+    self.trackerHosts = trackerHosts
     self.isPrivate = isPrivate
     self.torrentFileBytes = torrentFileBytes
     self.metainfoBase64 = metainfoBase64
@@ -318,7 +322,10 @@ public enum TorrentFileParser {
       createdBy: createdBy,
       infoHash: infoHash,
       hasKnownFileLayout: hasKnownFileLayout,
-      filePathsIncludeRoot: filePathsIncludeRoot
+      filePathsIncludeRoot: filePathsIncludeRoot,
+      trackerHosts: announceCandidates.map(TrackerHitAndRunOverride.normalizeHost).filter {
+        !$0.isEmpty
+      }
     )
   }
 
