@@ -408,19 +408,16 @@ enum CredentialSaveStatus: Equatable, Sendable {
   case saved
   case skippedUnchangedDueToLoadFailure
   case failed(String)
+  /// The profile itself was not installed. Onboarding must stay on the server step.
+  case notApplied(String)
 
-  var isFailure: Bool {
-    if case .failed = self {
-      return true
-    }
-    return false
-  }
+  var isFailure: Bool { errorMessage != nil }
 
   var errorMessage: String? {
-    if case .failed(let message) = self {
-      return message
+    switch self {
+    case .failed(let message), .notApplied(let message): return message
+    case .saved, .skippedUnchangedDueToLoadFailure: return nil
     }
-    return nil
   }
 }
 

@@ -494,8 +494,14 @@ struct Issue380KeychainUpgradeRecoveryTests {
       credentialStore: credentials)
     var draft = old
     if onboarding {
+      draft.host = "new.example"
       draft.password = "new"
-      #expect(state.applyOnboardingServerProfile(draft, isRemote: true).isFailure)
+      let status = state.applyOnboardingServerProfile(draft, isRemote: true)
+      #expect(status.isFailure)
+      guard case .notApplied = status else {
+        Issue.record("Onboarding would advance with the previous server")
+        return
+      }
     } else {
       draft.host = "new.example"
       #expect(state.updateProfile(draft, clearStoredPasswordIfEmpty: true).isFailure)
@@ -537,6 +543,81 @@ struct Issue380KeychainUpgradeRecoveryTests {
     #expect(!state.hasPendingCredentialSave(for: old.id))
     state.persistProfiles()
     #expect(credentials.snapshot()[old.id] == "original")
+  }
+
+  @Test("Onboarding cannot redirect a recovered password to another host or to HTTP")
+  @MainActor
+  func unreadableOnboardingEndpoint() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-onboarding-host")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    var old = makeProfile(name: "Original", host: "old.example")
+    old.useHTTPS = true
+    let credentials = InMemoryCredentialStore(
+      initialPasswords: [old.id: "original"],
+      forcedLoadErrorsByProfileID: [
+        old.id: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+      ])
+    try PurePTStore(userDefaults: defaults, credentialStore: credentials).saveProfiles([old])
+    let state = AppState(
+      transport: Issue380RecordingRPCTransport(), userDefaults: defaults, autoStartPolling: false,
+      credentialStore: credentials)
+    var draft = old
+    draft.id = UUID()
+    draft.host = "new.example"
+    #expect(state.applyOnboardingServerProfile(draft, isRemote: true).isFailure)
+    #expect(state.selectedProfile == old)
+    draft.host = old.host
+    draft.useHTTPS = false
+    #expect(state.applyOnboardingServerProfile(draft, isRemote: true).isFailure)
+    #expect(state.selectedProfile == old)
+    credentials.setForcedLoadError(nil, for: old.id)
+    #expect(state.retryServerCredentialAccess(for: old.id))
+    #expect(state.selectedProfile.matchesEndpoint(of: old))
+    #expect(state.selectedProfile.password == "original")
+  }
+
+  @Test("Rejected onboarding saves leave the current selection intact")
+  @MainActor
+  func discardedOnboardingSelection() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(
+      scope: "issue380-onboarding-selection")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let old = makeProfile(name: "Original", host: "old.example")
+    let local = ServerProfile.defaultLocal
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    let credentials = InMemoryCredentialStore(
+      initialPasswords: [old.id: "original"], forcedSaveError: denied,
+      forcedLoadErrorsByProfileID: [old.id: denied])
+    try PurePTStore(userDefaults: defaults, credentialStore: credentials).saveProfiles([local, old])
+    let state = AppState(
+      transport: Issue380RecordingRPCTransport(), userDefaults: defaults, autoStartPolling: false,
+      credentialStore: credentials)
+    #expect(state.selectedProfileID == local.id)
+    var draft = old
+    draft.id = UUID()
+    draft.password = "new"
+    let status = state.applyOnboardingServerProfile(draft, isRemote: true)
+    guard case .notApplied = status else {
+      Issue.record("Onboarding would advance without installing the draft")
+      return
+    }
+    #expect(state.selectedProfileID == local.id)
+    #expect(state.profiles.last == old)
+    credentials.setForcedSaveError(nil)
+    #expect(state.applyOnboardingServerProfile(draft, isRemote: true) == .saved)
+    #expect(state.selectedProfileID == old.id)
+    #expect(state.selectedProfile.password == "new")
+
+    // An ordinary failed write with the draft installed still allows offline setup.
+    credentials.setForcedSaveError(denied)
+    draft.password = "later"
+    let pending = state.applyOnboardingServerProfile(draft, isRemote: true)
+    guard case .failed = pending else {
+      Issue.record("Expected a retryable save failure")
+      return
+    }
+    #expect(state.selectedProfile.password == "later")
+    #expect(state.hasPendingCredentialSave(for: old.id))
   }
 
   @Test("Recovery does not migrate another profile or retarget a failed clear")

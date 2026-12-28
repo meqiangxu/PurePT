@@ -98,6 +98,7 @@ struct OnboardingWizardView: View {
   @State private var isTestingConnection: Bool = false
   @State private var testedSessionConfig: SessionConfig?
   @State private var connectionErrorMessage: String?
+  @State private var profileSaveError: String?
 
   @State private var ptSafeMode: Bool = true
   @State private var downloadDir: String = ""
@@ -151,6 +152,7 @@ struct OnboardingWizardView: View {
       initializeFromAppState()
     }
     .onChange(of: step1ConnectionDraftKey) { _, _ in
+      profileSaveError = nil
       testedSessionConfig = nil
       connectionErrorMessage = nil
       freeSpaceState = .idle
@@ -241,6 +243,11 @@ struct OnboardingWizardView: View {
       }
 
       connectionStatusBanner
+      if let profileSaveError {
+        Label(profileSaveError, systemImage: "exclamationmark.triangle.fill")
+          .font(.caption)
+          .foregroundStyle(.red)
+      }
     }
   }
 
@@ -985,6 +992,11 @@ struct OnboardingWizardView: View {
       await runConnectionTest()
     }
     let saveStatus = appState.applyOnboardingServerProfile(draft, isRemote: setupMode == .remote)
+    if case .notApplied(let message) = saveStatus {
+      profileSaveError = SensitiveTextRedactor.redactSensitiveText(message)
+      return
+    }
+    profileSaveError = nil
     step2ErrorMessage = saveStatus.errorMessage.map {
       L10n.format(
         "Could not save password to Keychain: %@",

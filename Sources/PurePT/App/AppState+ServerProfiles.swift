@@ -471,7 +471,20 @@ extension AppState {
       if !isRemote {
         updated.name = existing.name
       }
+      // Onboarding has no Keep Password confirmation. A later retry uses this
+      // UUID, so never move an unreadable password to an unconfirmed connection.
+      if updated.password.isEmpty, hasFailedCredentialLoad(for: existing.id),
+        !existing.matchesConnection(of: updated)
+      {
+        return .notApplied(
+          L10n.string(
+            "Could not read RPC password from Keychain. Re-enter password or check Keychain access."
+          ))
+      }
       let status = updateProfile(updated)
+      if let message = status.errorMessage, profiles[targetIndex] != updated {
+        return .notApplied(message)
+      }
       if updated.id != selectedProfileID {
         selectProfile(updated.id)
       }
