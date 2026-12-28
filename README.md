@@ -305,6 +305,10 @@ open ./PurePT.app
     ```bash
     codex mcp add purept -- /Applications/PurePT.app/Contents/Helpers/purept-mcp
     ```
+  - **Glama MCP Directory:**
+    Listed on [Glama (`meqiangxu/PurePT`)](https://glama.ai/mcp/servers/meqiangxu/PurePT) to inspect server metadata, license, and maintenance scores.
+
+    [![PurePT MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/meqiangxu/PurePT/badges/score.svg)](https://glama.ai/mcp/servers/meqiangxu/PurePT)
 
 - **`purept` CLI (`/Applications/PurePT.app/Contents/Helpers/purept`, Homebrew `/opt/homebrew/bin/purept`):**
   Per-command syntax and flags:
