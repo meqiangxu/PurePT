@@ -1453,15 +1453,33 @@ test_workflow_yaml_and_hygiene() {
     if rel.dig("concurrency", "cancel-in-progress") != false
       raise "release.yml must set cancel-in-progress: false"
     end
+    changes_job = ci.dig("jobs", "changes")
+    raise "ci.yml missing changes job" unless changes_job.is_a?(Hash)
+    if changes_job["runs-on"] != "ubuntu-latest"
+      raise "ci.yml changes job must run on ubuntu-latest"
+    end
+    chg_if = changes_job["if"].to_s
+    unless chg_if.include?("github.event.pull_request.draft == false") &&
+        chg_if.include?("github.event_name != '\''pull_request'\''")
+      raise "ci.yml changes job must skip draft PRs"
+    end
+    unless changes_job.dig("outputs", "docs_only")
+      raise "ci.yml changes job must expose docs_only output"
+    end
     mac_job = ci.dig("jobs", "build-and-test")
     raise "ci.yml missing build-and-test job" unless mac_job.is_a?(Hash)
     if mac_job["name"] != "Build & Test (macOS)"
       raise "ci.yml must preserve Build & Test (macOS) job name"
     end
+    mac_needs = Array(mac_job["needs"])
+    unless mac_needs.include?("changes")
+      raise "ci.yml build-and-test must depend on changes job"
+    end
     mac_if = mac_job["if"].to_s
     unless mac_if.include?("github.event.pull_request.draft == false") &&
-        mac_if.include?("github.event_name != '\''pull_request'\''")
-      raise "ci.yml build-and-test must skip draft PRs"
+        mac_if.include?("github.event_name != '\''pull_request'\''") &&
+        mac_if.include?("needs.changes.outputs.docs_only != '\''true'\''")
+      raise "ci.yml build-and-test must skip draft and docs-only PRs"
     end
     mac_steps = mac_job["steps"].map { |s| s["run"].to_s }.join("\n")
     unless mac_steps.include?("Extensions/Browser/scripts/test_extension.sh")
@@ -1472,10 +1490,20 @@ test_workflow_yaml_and_hygiene() {
     if ray_job["runs-on"] != "ubuntu-latest"
       raise "ci.yml raycast-extension must run on ubuntu-latest"
     end
+    ray_needs = Array(ray_job["needs"])
+    unless ray_needs.include?("changes")
+      raise "ci.yml raycast-extension must depend on changes job"
+    end
     ray_if = ray_job["if"].to_s
     unless ray_if.include?("github.event.pull_request.draft == false") &&
-        ray_if.include?("github.event_name != '\''pull_request'\''")
-      raise "ci.yml raycast-extension must skip draft PRs"
+        ray_if.include?("github.event_name != '\''pull_request'\''") &&
+        ray_if.include?("needs.changes.outputs.docs_only != '\''true'\''")
+      raise "ci.yml raycast-extension must skip draft and docs-only PRs"
+    end
+    chg_steps = changes_job["steps"].map { |s| s["run"].to_s }.join("\n")
+    unless chg_steps.include?("Assets/readme/.*") &&
+        !chg_steps.include?("|Assets/.*")
+      raise "ci.yml docs allowlist must scope Assets/ to readme/screenshots"
     end
     ray_steps = ray_job["steps"].map { |s| s["run"].to_s }.join("\n")
     unless ray_steps.include?("test_raycast_extension.sh")
