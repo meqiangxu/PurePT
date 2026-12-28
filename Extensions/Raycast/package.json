@@ -4,7 +4,7 @@
   "title": "PurePT",
   "description": "Privacy-safe PurePT status, error diagnosis, Turtle Mode toggle, and torrent controls via the purept CLI.",
   "icon": "command-icon.png",
-  "author": "purept",
+  "author": "qiangxu2",
   "license": "MIT",
   "type": "module",
   "categories": ["Productivity", "Developer Tools"],
@@ -29,7 +29,7 @@
     },
     {
       "name": "reannounce-errors",
-      "title": "Re-announce Errored Torrents",
+      "title": "Re-Announce Errored Torrents",
       "description": "Rate-limited tracker re-announce for errored torrents on the active server.",
       "mode": "no-view"
     },
