@@ -42285,6 +42285,28 @@
         }
       }
     },
+    "These aliases may lose their current H&R protection: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "These aliases may lose their current H&R protection: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estos alias podrían perder su protección H&R actual: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以下别名可能失去当前的 H&R 保护：%@"
+          }
+        }
+      }
+    },
     "Default PT Rule (%@)" : {
       "localizations" : {
         "en" : {

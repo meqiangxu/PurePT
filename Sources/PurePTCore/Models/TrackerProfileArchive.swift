@@ -97,6 +97,7 @@ public enum TrackerProfileRestoreAdapter: Sendable {
     var unresolvedIDs = Set<UUID>()
     var duplicateConflicts: [TrackerProfileValidationError] = []
 
+    var owners: [TrackerHostRule: TrackerProfile] = [:]
     var seenProfileIDs = Set<UUID>()
     for original in archivedProfiles {
       if !seenProfileIDs.insert(original.id).inserted {
@@ -136,16 +137,19 @@ public enum TrackerProfileRestoreAdapter: Sendable {
       profile.unattendedRoutingEnabled = false
       heldIDs.insert(profile.id)
 
-      if case .failure(let error) = TrackerProfileValidator.validate(
-        profile,
-        existingProfiles: prepared,
-        servers: availableServers
-      ) {
-        switch error {
-        case .duplicateHostOwnership, .duplicateHostInProfile:
-          duplicateConflicts.append(error)
-        default:
-          break
+      // Ownership must be checked even when other validation (such as name) would fail first.
+      var seenRules = Set<TrackerHostRule>()
+      for rule in profile.hostRules {
+        if !seenRules.insert(rule).inserted {
+          duplicateConflicts.append(.duplicateHostInProfile(rule))
+        } else if let owner = owners[rule] {
+          duplicateConflicts.append(
+            .duplicateHostOwnership(
+              rule: rule, existingProfileID: owner.id, existingProfileName: owner.displayName
+            )
+          )
+        } else {
+          owners[rule] = profile
         }
       }
 

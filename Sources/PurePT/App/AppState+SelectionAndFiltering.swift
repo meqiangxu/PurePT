@@ -151,6 +151,7 @@ extension AppState {
     _ = sortOption
     _ = sortAscending
     _ = hitAndRunPolicy
+    _ = trackerProfiles
     let isFrozen = isLiveSortOrderFrozen
     if let cached = cachedFilteredTorrents {
       return cached
@@ -289,6 +290,7 @@ extension AppState {
     _ = sortOption
     _ = sortAscending
     _ = hitAndRunPolicy
+    _ = trackerProfiles
     _ = isLiveSortOrderFrozen
     return filteredTorrentIDSet()
   }
@@ -302,6 +304,7 @@ extension AppState {
     _ = sortOption
     _ = sortAscending
     _ = hitAndRunPolicy
+    _ = trackerProfiles
     _ = isLiveSortOrderFrozen
     if let cached = cachedSelectedTorrents {
       return cached
@@ -1098,7 +1101,8 @@ extension AppState {
 
   @discardableResult
   func upsertTrackerProfile(
-    _ profile: TrackerProfile
+    _ profile: TrackerProfile,
+    confirmProtectionChange: (String) -> Bool = { _ in false }
   ) -> Result<TrackerProfile, TrackerProfileValidationError> {
     let validation = TrackerProfileValidator.validate(
       profile,
@@ -1108,6 +1112,15 @@ extension AppState {
     )
     guard case .success(let sanitized) = validation else {
       return validation
+    }
+    let displaced = TrackerProfileValidator.displacedProtections(
+      by: sanitized, existingProfiles: trackerProfiles, policy: hitAndRunPolicy
+    )
+    if !displaced.isEmpty {
+      let warning = TrackerProfileValidationError.weakerAliasProtection(displaced)
+      guard confirmProtectionChange(warning.localizedDescription) else {
+        return .failure(warning)
+      }
     }
     var updated = trackerProfiles
     if let index = updated.firstIndex(where: { $0.id == sanitized.id }) {

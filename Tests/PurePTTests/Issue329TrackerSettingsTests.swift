@@ -129,6 +129,33 @@ struct Issue329TrackerSettingsTests {
     #expect(
       state.hitAndRunPolicy.trackerOverrides.contains { $0.id == linked.id && $0.rule == strict })
 
+    let broad = TrackerProfile(
+      displayName: "Protected",
+      hostRules: [TrackerHostRule(host: "site.test", matchKind: .domainSuffix)],
+      linkedHitAndRunOverrideID: linked.id
+    )
+    _ = try state.upsertTrackerProfile(broad).get()
+    for kind in TrackerHostMatchKind.allCases {
+      var candidate = TrackerProfile(
+        displayName: "Different site",
+        hostRules: [
+          TrackerHostRule(host: "new.test"), TrackerHostRule(host: "x.site.test", matchKind: kind),
+        ]
+      )
+      #expect(throws: TrackerProfileValidationError.self) {
+        try state.upsertTrackerProfile(candidate).get()
+      }
+      #expect(!state.trackerProfiles.contains { $0.id == candidate.id })
+      _ = try state.upsertTrackerProfile(candidate) { warning in
+        warning.contains("x.site.test")
+      }.get()
+      #expect(state.trackerProfiles.contains { $0.id == candidate.id })
+      state.removeTrackerProfile(id: candidate.id)
+      candidate.linkedHitAndRunOverrideID = linked.id
+      _ = try state.upsertTrackerProfile(candidate).get()
+      state.removeTrackerProfile(id: candidate.id)
+    }
+
     let corrupt = Data("not-json".utf8)
     defaults.set(corrupt, forKey: AppPersistenceKeys.trackerProfiles)
     #expect(throws: TrackerProfileValidationError.self) {

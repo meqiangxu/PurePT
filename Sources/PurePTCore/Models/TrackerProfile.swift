@@ -186,10 +186,7 @@ public struct TrackerHostRule: Codable, Hashable, Sendable {
   }
 
   private static func hasExplicitWildcardPrefix(_ raw: String) -> Bool {
-    var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    if let schemeRange = candidate.range(of: "://") {
-      candidate = String(candidate[schemeRange.upperBound...])
-    }
+    var candidate = TrackerHitAndRunOverride.hostInputWithoutScheme(raw)
     if let boundary = candidate.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
       candidate = String(candidate[..<boundary])
     }

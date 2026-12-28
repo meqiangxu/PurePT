@@ -224,15 +224,19 @@ public struct TrackerHitAndRunOverride: Codable, Identifiable, Equatable, Hashab
     rule = try c.decodeIfPresent(HitAndRunRule.self, forKey: .rule) ?? .defaultPTRule
   }
 
+  static func hostInputWithoutScheme(_ raw: String) -> String {
+    let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard let colon = value.firstIndex(where: { ":/?#@".contains($0) }),
+      value[colon...].hasPrefix("://")
+    else { return value }
+    return String(value[value.index(colon, offsetBy: 3)...])
+  }
+
   /// Normalizes a tracker domain, IP literal, or full announce URL into a clean host without
   /// scheme, credentials, port, path, or query parameters (preventing passkey leaks).
   public static func normalizeHost(_ raw: String) -> String {
-    var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    var candidate = hostInputWithoutScheme(raw)
     guard !candidate.isEmpty else { return "" }
-
-    if let schemeRange = candidate.range(of: "://") {
-      candidate = String(candidate[schemeRange.upperBound...])
-    }
     if let boundary = candidate.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
       candidate = String(candidate[..<boundary])
     }

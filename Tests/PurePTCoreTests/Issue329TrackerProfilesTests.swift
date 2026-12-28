@@ -92,6 +92,7 @@ struct Issue329TrackerProfilesTests {
     for second in [
       TrackerProfile(displayName: "B", hostRules: [other]),
       TrackerProfile(displayName: "B", hostRules: [other, rule]),
+      TrackerProfile(displayName: "  ", hostRules: [other]),
       TrackerProfile(id: first.id, displayName: "B", hostRules: [other]),
     ] {
       let restored = TrackerProfileRestoreAdapter.prepareRestore(
@@ -172,7 +173,12 @@ struct Issue329TrackerProfilesTests {
   }
 
   @Test("URL components cannot contribute extra hosts or appear in errors")
-  func hostOnlyPreview() {
+  func hostOnlyPreview() throws {
+    let nested = "tracker.test/announce?next=https://*.hidden.test/path"
+    let hostRule = try TrackerHostRule.parse(nested).get()
+    #expect(hostRule == TrackerHostRule(host: "tracker.test"))
+    #expect(TrackerHostRule.redactedDisplayInput(nested) == "tracker.test")
+    #expect(TrackerProfileResolver.normalizeInputHosts([nested]) == ["tracker.test"])
     let inputs = [
       "https://tracker.test/announce?x=one,private123;other.test",
       "https://user,pass@second.test/path;secret",

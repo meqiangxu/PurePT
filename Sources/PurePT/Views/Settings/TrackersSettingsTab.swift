@@ -1,3 +1,4 @@
+import AppKit
 import PurePTCore
 import SwiftUI
 
@@ -720,7 +721,15 @@ struct TrackersSettingsTab: View {
     }
 
     let candidate = TrackerProfileEditorPolicy.makeDraft(from: draft, labelsText: labelsText)
-    switch appState.upsertTrackerProfile(candidate) {
+    let result = appState.upsertTrackerProfile(candidate) { warning in
+      let alert = NSAlert()
+      alert.alertStyle = .warning
+      alert.messageText = warning
+      alert.addButton(withTitle: L10n.string("Cancel"))
+      alert.addButton(withTitle: L10n.string("Save Profile"))
+      return alert.runModal() == .alertSecondButtonReturn
+    }
+    switch result {
     case .success(let saved):
       loadProfile(saved)
       return true

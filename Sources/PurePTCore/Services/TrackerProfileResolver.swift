@@ -4,6 +4,8 @@ import Foundation
 public enum TrackerProfileValidationError: LocalizedError, Equatable, Sendable {
   /// The edited profiles could not be saved.
   case persistenceFailed(String)
+  /// Saving these aliases may displace stronger linked protections.
+  case weakerAliasProtection([String])
   /// Two archived profiles have the same identity.
   case duplicateProfileID
   /// Display name is empty after trimming whitespace.
@@ -28,6 +30,11 @@ public enum TrackerProfileValidationError: LocalizedError, Equatable, Sendable {
     switch self {
     case .persistenceFailed(let detail):
       return L10n.format("Could not save tracker profiles: %@", detail)
+    case .weakerAliasProtection(let hosts):
+      return L10n.format(
+        "These aliases may lose their current H&R protection: %@",
+        hosts.joined(separator: ", ")
+      )
     case .duplicateProfileID:
       return L10n.string("Two tracker profiles have the same ID.")
     case .emptyDisplayName:
@@ -278,6 +285,55 @@ public enum TrackerResolutionResult: Equatable, Sendable {
 
 /// Validates tracker profile invariants before saving.
 public enum TrackerProfileValidator: Sendable {
+  /// Identifies new claims that can supersede an existing linked rule.
+  public static func displacedProtections(
+    by candidate: TrackerProfile,
+    existingProfiles: [TrackerProfile],
+    policy: HitAndRunPolicy
+  ) -> [String] {
+    guard policy.isEnabled else { return [] }
+    let saved = existingProfiles.first { $0.id == candidate.id }
+    let newLink = policy.trackerOverrides.first { $0.id == candidate.linkedHitAndRunOverrideID }
+    return candidate.hostRules.compactMap { rule in
+      guard saved?.hostRules.contains(rule) != true else { return nil }
+      // A narrower suffix claims all children, whereas an exact rule claims only its host.
+      // A direct H&R override on the host or a parent already takes precedence.
+      guard policy.matchedOverride(for: [rule.host]) == nil else { return nil }
+      let owners = existingProfiles.filter { $0.id != candidate.id }
+      let previous = owners.flatMap { profile in
+        profile.hostRules.compactMap { old -> (length: Int, profile: TrackerProfile)? in
+          guard old.matchKind == .domainSuffix, old.matches(normalizedHost: rule.host) else {
+            return nil
+          }
+          return (old.host.count, profile)
+        }
+      }.max { $0.length < $1.length }
+      guard let id = previous?.profile.linkedHitAndRunOverrideID,
+        let old = policy.trackerOverrides.first(where: { $0.id == id }),
+        old.rule.hasActiveTargets
+      else { return nil }
+
+      // A public torrent can use a link even when the private-only default is stronger.
+      if policy.privateTorrentsOnly,
+        newLink?.rule.couldRelaxProtection(comparedTo: old.rule) ?? true
+      {
+        return rule.displayPattern
+      }
+      let baseline = effectiveRule(link: old, defaultRule: policy.defaultRule)
+      let proposed = effectiveRule(link: newLink, defaultRule: policy.defaultRule)
+      return proposed.couldRelaxProtection(comparedTo: baseline) ? rule.displayPattern : nil
+    }
+  }
+
+  private static func effectiveRule(
+    link: TrackerHitAndRunOverride?, defaultRule: HitAndRunRule
+  ) -> HitAndRunRule {
+    guard let link, !link.rule.couldRelaxProtection(comparedTo: defaultRule) else {
+      return defaultRule
+    }
+    return link.rule
+  }
+
   /// Validates a candidate tracker profile against existing profiles and available servers.
   public static func validate(
     _ candidate: TrackerProfile,
