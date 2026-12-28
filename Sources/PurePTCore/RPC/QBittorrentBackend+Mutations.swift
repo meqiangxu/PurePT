@@ -63,12 +63,35 @@ extension QBittorrentBackend {
       fields.append(("tags", normalizedLabels.joined(separator: ",")))
     }
 
-    let responseData = try await postMultipartTorrent(
-      torrentData: torrentData,
-      fields: fields,
-      canSubmit: canSubmit,
-      expectedEpoch: expectedEpoch
-    )
+    let hash = metadata?.infoHash?.lowercased() ?? ""
+    let canonicalID =
+      TorrentID(validating: hash)
+      ?? .fallback(
+        transmissionID: QBittorrentTorrentSnapshot.nonTrappingFallbackID(for: metainfoBase64)
+      )
+    let displayName = SensitiveTextRedactor.redactSensitiveText(metadata?.name ?? "Torrent")
+
+    let responseData: Data
+    do {
+      responseData = try await postMultipartTorrent(
+        torrentData: torrentData,
+        fields: fields,
+        canSubmit: canSubmit,
+        expectedEpoch: expectedEpoch
+      )
+    } catch let conflictError as TransmissionRPCError {
+      if case .httpError(statusCode: 409, message: _) = conflictError,
+        let duplicate = try await confirmDuplicateTorrentIfPresent(
+          expectedHash: hash,
+          fallbackID: canonicalID,
+          fallbackName: displayName,
+          expectedEpoch: expectedEpoch
+        )
+      {
+        return duplicate
+      }
+      throw conflictError
+    }
     guard profileEpoch == expectedEpoch else {
       throw TransmissionRPCError.profileChanged
     }
@@ -79,14 +102,6 @@ extension QBittorrentBackend {
       throw TransmissionRPCError.rpcError(result: "Fails.")
     }
 
-    let hash = metadata?.infoHash?.lowercased() ?? ""
-    let canonicalID =
-      TorrentID(validating: hash)
-      ?? .fallback(
-        transmissionID: QBittorrentTorrentSnapshot.nonTrappingFallbackID(for: metainfoBase64)
-      )
-
-    let displayName = SensitiveTextRedactor.redactSensitiveText(metadata?.name ?? "Torrent")
     var effectiveTargetID = canonicalID
     if needsFileSelection {
       guard let metadata, !hash.isEmpty else {
@@ -157,12 +172,40 @@ extension QBittorrentBackend {
       fields.append(("tags", normalizedLabels.joined(separator: ",")))
     }
 
-    let responseData = try await postForm(
-      endpoint: "torrents/add",
-      fields: fields,
-      canSubmit: canSubmit,
-      expectedEpoch: expectedEpoch
+    let isSingleSource = !trimmed.contains(where: \.isNewline)
+    let parsedMagnet = isSingleSource ? MagnetLinkParser.parse(trimmed) : nil
+    let hash = parsedMagnet?.infoHash ?? ""
+    let canonicalID =
+      TorrentID(validating: hash)
+      ?? .fallback(
+        transmissionID: QBittorrentTorrentSnapshot.nonTrappingFallbackID(for: trimmed)
+      )
+    let displayName = SensitiveTextRedactor.redactTorrentSourceName(
+      parsedMagnet?.name ?? trimmed,
+      matchesSource: trimmed
     )
+
+    let responseData: Data
+    do {
+      responseData = try await postForm(
+        endpoint: "torrents/add",
+        fields: fields,
+        canSubmit: canSubmit,
+        expectedEpoch: expectedEpoch
+      )
+    } catch let conflictError as TransmissionRPCError {
+      if case .httpError(statusCode: 409, message: _) = conflictError,
+        let duplicate = try await confirmDuplicateTorrentIfPresent(
+          expectedHash: hash,
+          fallbackID: canonicalID,
+          fallbackName: displayName,
+          expectedEpoch: expectedEpoch
+        )
+      {
+        return duplicate
+      }
+      throw conflictError
+    }
     guard profileEpoch == expectedEpoch else {
       throw TransmissionRPCError.profileChanged
     }
@@ -173,21 +216,10 @@ extension QBittorrentBackend {
       throw TransmissionRPCError.rpcError(result: "Fails.")
     }
 
-    let parsedMagnet = MagnetLinkParser.parse(trimmed)
-    let hash = parsedMagnet?.infoHash ?? ""
-    let canonicalID =
-      TorrentID(validating: hash)
-      ?? .fallback(
-        transmissionID: QBittorrentTorrentSnapshot.nonTrappingFallbackID(for: trimmed)
-      )
-
     return AddTorrentResult(
       id: canonicalID,
       transmissionID: 0,
-      name: SensitiveTextRedactor.redactTorrentSourceName(
-        parsedMagnet?.name ?? trimmed,
-        matchesSource: trimmed
-      ),
+      name: displayName,
       hashString: hash,
       isDuplicate: false
     )
@@ -895,6 +927,83 @@ extension QBittorrentBackend {
       ("origUrl", origURL),
       ("newUrl", newURL),
     ]
+  }
+
+  private func confirmDuplicateTorrentIfPresent(
+    expectedHash: String,
+    fallbackID: TorrentID,
+    fallbackName: String,
+    expectedEpoch: UInt64
+  ) async throws -> AddTorrentResult? {
+    let normalizedHash = expectedHash.lowercased()
+    guard TorrentID(validating: normalizedHash) != nil else { return nil }
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let queryHashes =
+      normalizedHash.count == 64
+      ? [normalizedHash, String(normalizedHash.prefix(40))]
+      : [normalizedHash]
+    let patches: [QBittorrentTorrentPatch]
+    do {
+      patches = try await fetchTorrentInfoPatches(
+        hashes: queryHashes,
+        expectedEpoch: expectedEpoch,
+        observeShareLimits: false
+      )
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch TransmissionRPCError.profileChanged {
+      throw TransmissionRPCError.profileChanged
+    } catch {
+      return nil
+    }
+    guard profileEpoch == expectedEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    guard
+      let match = patches.first(where: {
+        Self.torrentPatch($0, matchesExpectedInfoHash: normalizedHash)
+      })
+    else {
+      return nil
+    }
+    let daemonHash =
+      match.hash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    let resolvedID = TorrentID(validating: daemonHash) ?? fallbackID
+    let resolvedHash = TorrentID(validating: daemonHash)?.rawValue ?? normalizedHash
+    let patchName = match.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let resolvedName =
+      patchName.isEmpty ? fallbackName : SensitiveTextRedactor.redactSensitiveText(patchName)
+    return AddTorrentResult(
+      id: resolvedID,
+      transmissionID: 0,
+      name: resolvedName,
+      hashString: resolvedHash,
+      isDuplicate: true
+    )
+  }
+
+  private static func torrentPatch(
+    _ patch: QBittorrentTorrentPatch,
+    matchesExpectedInfoHash expectedHash: String
+  ) -> Bool {
+    let patchHash = patch.hash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let v1Hash = patch.infohashV1?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let v2Hash = patch.infohashV2?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if expectedHash.count == 64 {
+      if let v2Hash, !v2Hash.isEmpty {
+        return v2Hash == expectedHash
+      }
+      return patchHash == expectedHash
+    }
+    if let v1Hash, !v1Hash.isEmpty {
+      return v1Hash == expectedHash
+    }
+    if let v2Hash, !v2Hash.isEmpty {
+      return false
+    }
+    return patchHash == expectedHash
   }
 
   private func applyUnwantedFilesForAddedTorrent(
