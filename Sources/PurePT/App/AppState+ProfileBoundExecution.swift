@@ -28,6 +28,7 @@ extension AppState {
   func syncClientProfileIfNeeded(for epoch: Int) async -> Bool {
     guard !Task.isCancelled, epoch == connectionEpoch else { return false }
     let targetProfile = selectedProfile
+    guard !restoreSafetyHold.isProfileHeld(targetProfile.id) else { return false }
     if rpcExecutor.isBindingValid(for: epoch, client: client, selectedProfileID: targetProfile.id),
       let binding = rpcExecutor.syncedClientProfileBinding
     {
@@ -79,7 +80,8 @@ extension AppState {
     isCurrent: () -> Bool = { true },
     operation: @Sendable (any TorrentBackend) async throws -> T
   ) async throws -> T {
-    try await rpcExecutor.execute(
+    guard !restoreSafetyHold.isProfileHeld(selectedProfileID) else { throw CancellationError() }
+    return try await rpcExecutor.execute(
       for: epoch,
       client: client,
       selectedProfileID: selectedProfile.id,

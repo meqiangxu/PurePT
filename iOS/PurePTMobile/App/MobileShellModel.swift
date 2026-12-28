@@ -36,6 +36,7 @@ final class MobileShellModel {
   let operatingSystemName: String
   let ptSafeModeEnabled: Bool
   let usesStubBackend: Bool
+  let transferBrowser: RemoteTransferBrowser
 
   private(set) var resourceStatus: MobileCoreResourceStatus
   private(set) var probeState: BackendProbeState = .idle
@@ -76,12 +77,35 @@ final class MobileShellModel {
   init(environment: MobileAppEnvironment = .live()) {
     self.environment = environment
     self.serverController = environment.makeServerController()
+    self.transferBrowser = RemoteTransferBrowser(
+      backendFactory: environment.backendFactory,
+      initialSceneActivity: .inactive
+    )
     self.appVersion = Self.resolveAppVersion()
     self.operatingSystemName = CorePlatformAdapter.operatingSystemName
     self.ptSafeModeEnabled = environment.store.isPTSafeModeEnabled()
     self.usesStubBackend = environment.usesStubBackendByDefault
     self.resourceStatus = environment.resourceChecker()
     reloadSavedServer()
+  }
+
+  /// Forwards app foreground/background transitions to the remote transfer browser.
+  func handleSceneActivity(_ activity: TransferSceneActivity) {
+    transferBrowser.setSceneActivity(activity)
+  }
+
+  private func syncTransferBrowserServer() {
+    if let storeLoadError {
+      transferBrowser.configureUnavailable(message: storeLoadError)
+    } else if let saved = savedServer {
+      if let warning = saved.credentialLoadWarning {
+        transferBrowser.configureUnavailable(message: warning)
+      } else {
+        transferBrowser.configureServer(saved.profile)
+      }
+    } else {
+      transferBrowser.configureServer(nil)
+    }
   }
 
   /// Reloads the single persisted server profile and its local Keychain credential status.
@@ -99,6 +123,7 @@ final class MobileShellModel {
       savedServer = nil
       storeLoadError = detail
     }
+    syncTransferBrowserServer()
   }
 
   /// Re-evaluates `PurePTCore` localization and tracker error dictionary lookup.
@@ -213,6 +238,7 @@ final class MobileShellModel {
       } else {
         serverTestState = .idle
       }
+      syncTransferBrowserServer()
     }
     return result
   }
@@ -231,6 +257,7 @@ final class MobileShellModel {
       storeLoadError = nil
       lastActionError = nil
       serverTestState = .idle
+      syncTransferBrowserServer()
       return true
     } catch {
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription

@@ -2307,7 +2307,13 @@ public struct PurePTAutomationService: Sendable {
 
   private func resolveProfile(matching query: String?) throws -> ServerProfile {
     do {
-      return try store.resolveProfile(matching: query)
+      let profile = try store.resolveProfile(matching: query)
+      let hold = RestoreSafetyHoldState.load(from: store.userDefaultsBox.defaults)
+      guard !hold.isProfileHeld(profile.id) else {
+        throw PurePTAutomationError.invalidArguments(
+          L10n.string("Paused after restore. Review connection settings before reconnecting."))
+      }
+      return profile
     } catch let error as PurePTStoreError {
       throw PurePTAutomationError.storeError(error)
     }

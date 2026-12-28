@@ -157,6 +157,18 @@ public enum RSSFeedStoreError: LocalizedError, Equatable, Sendable {
   }
 }
 
+/// Result of read-only inspection of persisted RSS feed storage without mutating files.
+public enum RSSFeedInspection: Equatable, Sendable {
+  /// No persisted RSS feed file or defaults entry exists.
+  case empty
+  /// All persisted RSS feeds decoded cleanly.
+  case loaded([RSSFeed])
+  /// Some persisted RSS feed entries failed to decode.
+  case partial(valid: [RSSFeed], failedCount: Int)
+  /// The persisted RSS feed store could not be read or decoded as a JSON array.
+  case corrupt(String)
+}
+
 /// Result of loading persisted RSS feeds along with an optional recovery warning.
 public struct RSSFeedLoadResult: Equatable, Sendable {
   /// Successfully decoded feed subscriptions.
@@ -484,6 +496,87 @@ public struct RSSFeedStore: @unchecked Sendable {
       userDefaults: userDefaults,
       userDefaultsKey: userDefaultsKey
     )
+  }
+
+  /// Inspects persisted RSS feeds read-only without migrating defaults or rewriting files.
+  public func inspectPersistedFeedsReadOnly() -> RSSFeedInspection {
+    let data: Data?
+    if let fileURL {
+      if FileManager.default.fileExists(atPath: fileURL.path) {
+        do {
+          data = try Data(contentsOf: fileURL)
+        } catch {
+          return .corrupt(SensitiveTextRedactor.redactSensitiveText(error.localizedDescription))
+        }
+      } else {
+        data = userDefaults.data(forKey: userDefaultsKey)
+      }
+    } else {
+      data = userDefaults.data(forKey: userDefaultsKey)
+    }
+
+    guard let data else {
+      if userDefaults.object(forKey: userDefaultsKey) != nil {
+        return .corrupt("Invalid RSS metadata.")
+      }
+      return .empty
+    }
+    // Interactive loading can synthesize missing identifiers. A backup must never do so.
+    struct Identity: Decodable {
+      let id: UUID
+      let name: String
+    }
+    struct StoredFeed: Decodable {
+      let id: UUID
+      let name: String
+      let rules: [Identity]?
+    }
+    do {
+      let decoded = try JSONDecoder().decode([LossyRSSFeed].self, from: data)
+      let validFeeds = decoded.compactMap(\.feed)
+      if validFeeds.count < decoded.count {
+        return .partial(valid: validFeeds, failedCount: decoded.count - validFeeds.count)
+      }
+      let identities = try JSONDecoder().decode([StoredFeed].self, from: data)
+      guard Set(identities.map(\.id)).count == identities.count else {
+        return .corrupt("Duplicate RSS identifiers.")
+      }
+      return .loaded(validFeeds)
+    } catch {
+      return .corrupt(SensitiveTextRedactor.redactSensitiveText(error.localizedDescription))
+    }
+  }
+
+  /// Reads raw persisted RSS feed bytes synchronously on the write queue for rollback snapshots.
+  public func rawPersistedDataForRollback() throws -> Data? {
+    if let fileURL {
+      return try writeQueue.sync {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+          return userDefaults.data(forKey: userDefaultsKey)
+        }
+        return try Data(contentsOf: fileURL)
+      }
+    }
+    return userDefaults.data(forKey: userDefaultsKey)
+  }
+
+  /// Restores raw persisted RSS feed bytes synchronously on the write queue during commit/rollback.
+  public func restoreRawPersistedData(_ data: Data?) throws {
+    if let fileURL {
+      try writeQueue.sync {
+        if let data {
+          try Self.writeDataAtomically(data, to: fileURL)
+        } else if FileManager.default.fileExists(atPath: fileURL.path) {
+          try FileManager.default.removeItem(at: fileURL)
+        }
+      }
+    } else {
+      if let data {
+        userDefaults.set(data, forKey: userDefaultsKey)
+      } else {
+        userDefaults.removeObject(forKey: userDefaultsKey)
+      }
+    }
   }
 
   /// A single background read shared by asynchronous startup and synchronous shutdown.

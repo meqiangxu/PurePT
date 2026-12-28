@@ -1,13 +1,31 @@
+import PurePTCore
 import SwiftUI
 
 /// Entry point for the PurePT iPhone and iPad application.
 @main
 struct PurePTMobileApp: App {
+  @Environment(\.scenePhase) private var scenePhase
   @State private var model = MobileShellModel(environment: .live())
 
   var body: some Scene {
     WindowGroup {
       MobileShellView(model: model)
+        .onChange(of: scenePhase, initial: true) { _, newPhase in
+          model.handleSceneActivity(Self.mapScenePhase(newPhase))
+        }
+    }
+  }
+
+  private static func mapScenePhase(_ phase: ScenePhase) -> TransferSceneActivity {
+    switch phase {
+    case .active:
+      return .active
+    case .inactive:
+      return .inactive
+    case .background:
+      return .background
+    @unknown default:
+      return .inactive
     }
   }
 }

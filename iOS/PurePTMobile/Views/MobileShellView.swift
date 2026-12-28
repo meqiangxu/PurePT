@@ -4,13 +4,15 @@ import SwiftUI
 /// Adaptive iPhone and iPad shell supporting single-server setup and `PurePTCore` diagnostics.
 struct MobileShellView: View {
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-  @State private var selectedSection: ShellSection? = .server
+  @State private var selectedSection: ShellSection? = .transfers
+  @State private var selectedTab: ShellSection = .transfers
   @State private var editorPresentation: ServerEditorPresentation?
   @State private var removalTarget: UUID?
 
   let model: MobileShellModel
 
   enum ShellSection: String, CaseIterable, Identifiable {
+    case transfers
     case server
     case verification
 
@@ -18,6 +20,7 @@ struct MobileShellView: View {
 
     var title: String {
       switch self {
+      case .transfers: return L10n.string("Transfers")
       case .server: return "Server"
       case .verification: return "Diagnostics"
       }
@@ -25,6 +28,7 @@ struct MobileShellView: View {
 
     var systemImage: String {
       switch self {
+      case .transfers: return "arrow.up.arrow.down.circle"
       case .server: return "server.rack"
       case .verification: return "checkmark.seal"
       }
@@ -42,11 +46,21 @@ struct MobileShellView: View {
           }
           .navigationTitle("PurePT")
         } detail: {
-          detailContent(for: selectedSection ?? .server)
+          NavigationStack {
+            detailContent(for: selectedSection ?? .transfers)
+          }
         }
       } else {
-        NavigationStack {
-          detailContent(for: .server)
+        TabView(selection: $selectedTab) {
+          ForEach(ShellSection.allCases) { section in
+            NavigationStack {
+              detailContent(for: section)
+            }
+            .tabItem {
+              Label(section.title, systemImage: section.systemImage)
+            }
+            .tag(section)
+          }
         }
       }
     }
@@ -95,17 +109,31 @@ struct MobileShellView: View {
 
   @ViewBuilder
   private func detailContent(for section: ShellSection) -> some View {
-    List {
-      if section == .server || horizontalSizeClass != .regular {
+    switch section {
+    case .transfers:
+      TransferBrowserView(
+        browser: model.transferBrowser,
+        onAddServer: {
+          editorPresentation = .add
+        },
+        onOpenServerSettings: {
+          selectedSection = .server
+          selectedTab = .server
+        }
+      )
+    case .server:
+      List {
         serverSection
       }
-      if section == .verification || horizontalSizeClass != .regular {
+      .navigationTitle(section.title)
+    case .verification:
+      List {
         foundationSection
         resourcesSection
         stubProbeSection
       }
+      .navigationTitle(section.title)
     }
-    .navigationTitle(horizontalSizeClass == .regular ? section.title : "PurePT")
   }
 
   @ViewBuilder

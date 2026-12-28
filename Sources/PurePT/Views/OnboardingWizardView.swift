@@ -109,6 +109,7 @@ struct OnboardingWizardView: View {
   @State private var isEnforcingPTSafeMode: Bool = false
   @State private var isFinishing: Bool = false
   @State private var didCopyInstallCommand: Bool = false
+  @State private var isRestoreSheetPresented: Bool = false
 
   private var step1ConnectionDraftKey: Step1ConnectionDraftKey {
     Step1ConnectionDraftKey(
@@ -156,6 +157,9 @@ struct OnboardingWizardView: View {
       testedSessionConfig = nil
       connectionErrorMessage = nil
       freeSpaceState = .idle
+    }
+    .sheet(isPresented: $isRestoreSheetPresented) {
+      SettingsRestoreSheet(isFromOnboarding: true)
     }
   }
 
@@ -247,6 +251,17 @@ struct OnboardingWizardView: View {
         Label(profileSaveError, systemImage: "exclamationmark.triangle.fill")
           .font(.caption)
           .foregroundStyle(.red)
+      }
+
+      HStack {
+        Button {
+          isRestoreSheetPresented = true
+        } label: {
+          Label("Restore Settings from Backup…", systemImage: "arrow.counterclockwise.circle")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        Spacer()
       }
     }
   }

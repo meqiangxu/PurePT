@@ -22,6 +22,29 @@ struct PurePTMobileTests {
     #expect(chinese == "PT 合规保护")
   }
 
+  @Test("Transfer setup, search, and recovery use the shared mobile catalog")
+  func testTransferBrowserLocalization() {
+    let keys = [
+      "Transfers", "Add Server", "Review Server", "Server Attention Required",
+      "Search name, tracker, label, or error", "No Transfers", "No Matching Transfers",
+      "Clear Filters", "Unable to Load Transfers", "Stale", "Retry", "Last updated %@",
+      "Retrying in %lld s",
+      "No transfers match the active filter or search (%lld total on server).",
+    ]
+    for mode in [AppLanguageMode.spanish, .simplifiedChinese] {
+      L10n.withLanguageMode(mode) {
+        for key in keys {
+          #expect(L10n.string(key) != key)
+        }
+        let count = L10n.format(
+          "No transfers match the active filter or search (%lld total on server).", 42)
+        #expect(count.contains("42"))
+        #expect(L10n.format("Retrying in %lld s", 15).contains("15"))
+        #expect(L10n.format("Last updated %@", "12:30").contains("12:30"))
+      }
+    }
+  }
+
   @Test("Stubbed backend probe succeeds without real credentials")
   @MainActor
   func testStubBackendProbeSucceeds() async {
@@ -473,5 +496,87 @@ struct PurePTMobileTests {
 
     #expect(model.savedServer == nil)
     #expect(model.serverTestState == .idle)
+  }
+
+  @Test(
+    "MobileShellModel wires RemoteTransferBrowser across server save, scene activity, and removal")
+  @MainActor
+  func testShellModelWiresTransferBrowserLifecycle() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let credentials = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+    let stubBackend = StubTorrentBackend()
+    let env = MobileAppEnvironment.stub(
+      backend: stubBackend, store: store, localNetworkProber: OfflineProber())
+    let model = MobileShellModel(environment: env)
+    defer { model.transferBrowser.stopPolling() }
+
+    model.handleSceneActivity(.inactive)
+    #expect(model.transferBrowser.viewState == .noServer)
+
+    let draft = ServerEndpointDraft(
+      name: "Stub Server",
+      engine: .transmission,
+      host: "192.168.1.25",
+      portText: "9091",
+      basePath: "/transmission/rpc",
+      username: "",
+      password: ""
+    )
+    let saved = try await model.saveServer(draft: draft, mode: .add).get()
+    #expect(model.transferBrowser.serverProfile?.id == saved.state.profile.id)
+
+    await model.transferBrowser.refreshNow(forceFullSync: true)
+    #expect(model.transferBrowser.viewState == .populated)
+    #expect(model.transferBrowser.visibleRows.count == 1)
+
+    #expect(model.removeSavedServer(confirmedID: saved.state.profile.id))
+    #expect(model.transferBrowser.serverProfile == nil)
+    #expect(model.transferBrowser.viewState == .noServer)
+  }
+
+  @Test(
+    "MobileShellModel defers polling until active and surfaces credential warnings"
+  )
+  @MainActor
+  func testShellModelDefersPollingAndSurfacesUnavailableConfig() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let profile = ServerProfile(name: "Saved NAS", host: "192.168.1.50", password: "secret")
+    let credentials = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+    try store.upsertProfile(profile, credentialUpdate: .set)
+    let backend = StubTorrentBackend(profile: profile)
+    let env = MobileAppEnvironment.stub(
+      backend: backend, store: store, localNetworkProber: OfflineProber())
+
+    // Init with persisted server must NOT fire network requests before scene becomes active.
+    let model = MobileShellModel(environment: env)
+    defer { model.transferBrowser.stopPolling() }
+    await Task.yield()
+    #expect(model.transferBrowser.sceneActivity == .inactive)
+    #expect(model.transferBrowser.activePollingLoopCount == 0)
+    #expect(await backend.getTorrentsCallCount == 0)
+
+    // Activating the scene starts polling cleanly.
+    model.handleSceneActivity(.active)
+    #expect(model.transferBrowser.activePollingLoopCount == 1)
+
+    // Keychain load error must surface `.configurationUnavailable` instead of `.noServer`.
+    struct FailingCredentialStore: CredentialStoring {
+      func loadPassword(for profileID: UUID) throws -> String? { throw URLError(.cannotOpenFile) }
+      func savePassword(_ password: String, for profileID: UUID) throws {}
+      func deletePassword(for profileID: UUID) throws {}
+    }
+    let brokenStore = PurePTStore(
+      userDefaults: defaults, credentialStore: FailingCredentialStore())
+    let brokenModel = MobileShellModel(
+      environment: .stub(backend: backend, store: brokenStore, localNetworkProber: OfflineProber())
+    )
+    defer { brokenModel.transferBrowser.stopPolling() }
+    guard case .configurationUnavailable = brokenModel.transferBrowser.viewState else {
+      Issue.record(
+        "Expected .configurationUnavailable, got \(brokenModel.transferBrowser.viewState)")
+      return
+    }
   }
 }

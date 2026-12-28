@@ -12,11 +12,17 @@ extension AppState {
   }
 
   var canPollAllEnabledRSSFeeds: Bool {
-    hasCompletedInitialRSSLoad && !isPollingAllRSSFeeds && rssFeeds.contains(where: \.isEnabled)
+    hasCompletedInitialRSSLoad
+      && !restoreSafetyHold.isProfileHeld(selectedProfileID)
+      && !isPollingAllRSSFeeds
+      && rssFeeds.contains { $0.isEnabled && !restoreSafetyHold.isRSSFeedHeld($0.id) }
   }
 
   func canPollRSSFeed(id: UUID) -> Bool {
-    hasCompletedInitialRSSLoad && !inFlightRSSFeedIDs.contains(id)
+    hasCompletedInitialRSSLoad
+      && !restoreSafetyHold.isProfileHeld(selectedProfileID)
+      && !inFlightRSSFeedIDs.contains(id)
+      && !restoreSafetyHold.isRSSFeedHeld(id)
   }
 
   func waitForInitialRSSLoad() async {
@@ -706,7 +712,9 @@ extension AppState {
   }
 
   private func currentRSSFeed(for source: RSSImport) -> RSSFeed? {
-    guard isCurrentRSSConnection(profile: source.profile, epoch: source.epoch),
+    guard !restoreSafetyHold.isRSSFeedHeld(source.feed.id),
+      !restoreSafetyHold.isProfileHeld(source.profile.id),
+      isCurrentRSSConnection(profile: source.profile, epoch: source.epoch),
       let feed = rssFeeds.first(where: { $0.id == source.feed.id }),
       rssFeedURLRevisions[feed.id] == source.urlRevision,
       // Only polls that started with scheduling enabled depend on it staying enabled.
@@ -906,7 +914,7 @@ extension AppState {
 
     let now = nowProvider()
     let targetFeedIDs = rssFeeds.compactMap { feed -> UUID? in
-      guard feed.isEnabled else { return nil }
+      guard feed.isEnabled, !restoreSafetyHold.isRSSFeedHeld(feed.id) else { return nil }
       if dueOnly, rssCredentialFailures[feed.id] != nil {
         return nil
       }

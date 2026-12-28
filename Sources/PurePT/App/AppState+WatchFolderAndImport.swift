@@ -73,6 +73,15 @@ extension AppState {
 
   func reconcileWatchFolderMonitor(forceRestart: Bool = false) {
     guard isInteractiveSessionActive else { return }
+    if restoreSafetyHold.holdWatchFolder {
+      watchFolderGeneration += 1
+      watchFolderMonitor.stop()
+      lastConfiguredWatchFolderPath = nil
+      watchFolderStatus = .inactive
+      queuedAddTorrentRequests.removeAll { $0.isFromWatchFolder }
+      pendingWatchImports.removeAll()
+      return
+    }
     guard watchFolderSettings.isEnabled else {
       watchFolderGeneration += 1
       watchFolderMonitor.stop()
@@ -139,6 +148,7 @@ extension AppState {
   }
 
   func handleWatchFolderDiscovered(files: [WatchFolderMonitor.ScannedTorrentFile]) async {
+    guard !restoreSafetyHold.holdWatchFolder else { return }
     guard watchFolderSettings.isEnabled, !files.isEmpty else { return }
 
     switch watchFolderSettings.importMode {

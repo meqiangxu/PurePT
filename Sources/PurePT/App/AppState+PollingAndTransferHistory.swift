@@ -228,6 +228,16 @@ extension AppState {
   }
 
   func startPolling(initialManualRefresh: Bool = false) {
+    if restoreSafetyHold.isProfileHeld(selectedProfileID) {
+      isPollingDesired = false
+      pollingTask?.cancel()
+      pollingTask = nil
+      connectionState = .disconnected(
+        L10n.string("Paused after restore. Review connection settings before reconnecting.")
+      )
+      reconcileFleetMonitor()
+      return
+    }
     isPollingDesired = true
     reconcileFleetMonitor()
     profileSwitchTask?.cancel()
@@ -417,6 +427,12 @@ extension AppState {
     forceSessionFetch: Bool, forceFullSync: Bool, isManual: Bool
   ) async -> Bool {
     guard !Task.isCancelled else { return false }
+    if restoreSafetyHold.isProfileHeld(selectedProfileID) {
+      connectionState = .disconnected(
+        L10n.string("Paused after restore. Review connection settings before reconnecting.")
+      )
+      return false
+    }
     if let failure = serverCredentialFailures[selectedProfileID] {
       connectionState = .disconnected(failure.redactedMessage)
       return false
