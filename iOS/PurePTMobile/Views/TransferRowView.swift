@@ -23,7 +23,7 @@ struct TransferRowView: View {
         if isSelected {
           Image(systemName: "checkmark.circle.fill")
             .foregroundStyle(.tint)
-            .accessibilityLabel("Selected")
+            .accessibilityLabel(L10n.string("Selected"))
         }
       }
 
@@ -100,11 +100,11 @@ struct TransferRowView: View {
 
   @ViewBuilder
   private var ratioAndETA: some View {
-    Text("R \(row.ratioText)")
+    Text(L10n.format("R %@", row.ratioText))
       .font(.caption.monospacedDigit())
       .foregroundStyle(row.ratio == nil ? .tertiary : .secondary)
 
-    Text("ETA \(row.etaText)")
+    Text(L10n.format("ETA %@", row.etaText))
       .font(.caption.monospacedDigit())
       .foregroundStyle(row.etaSeconds == nil ? .tertiary : .secondary)
   }

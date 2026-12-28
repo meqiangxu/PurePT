@@ -199,6 +199,28 @@
         }
       }
     },
+    "%@ (retrying in %llds)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (retrying in %llds)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (se reintentará en %lld s)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@（%lld 秒后重试）"
+          }
+        }
+      }
+    },
     "%@ / %@" : {
       "localizations" : {
         "en" : {
@@ -3649,6 +3671,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加 Tracker"
+          }
+        }
+      }
+    },
+    "Add a Transmission or qBittorrent server to browse and filter remote transfers." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add a Transmission or qBittorrent server to browse and filter remote transfers."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añade un servidor de Transmission o qBittorrent para ver y filtrar las transferencias remotas."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加 Transmission 或 qBittorrent 服务器以浏览和筛选远程传输。"
           }
         }
       }
@@ -7317,6 +7361,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quitar filtro"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除筛选"
+          }
+        }
+      }
+    },
+    "Clear Filters" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear Filters"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Borrar filtros"
           }
         },
         "zh-Hans" : {
@@ -12449,6 +12515,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "预计剩余"
+          }
+        }
+      }
+    },
+    "ETA %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ETA %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tiempo est. %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预计剩余 %@"
           }
         }
       }
@@ -17931,6 +18019,28 @@
         }
       }
     },
+    "Last updated %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last updated %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Última actualización %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上次更新 %@"
+          }
+        }
+      }
+    },
     "Last: %@" : {
       "localizations" : {
         "en" : {
@@ -18477,6 +18587,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在加载分块分布图..."
+          }
+        }
+      }
+    },
+    "Loading transfers..." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading transfers..."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cargando transferencias…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在加载传输…"
           }
         }
       }
@@ -20527,6 +20659,28 @@
         }
       }
     },
+    "No Matching Transfers" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Matching Transfers"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay transferencias que coincidan"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配的传输"
+          }
+        }
+      }
+    },
     "No RSS Feeds" : {
       "localizations" : {
         "en" : {
@@ -20567,6 +20721,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "钥匙串中未保存此订阅的 RSS 地址。"
+          }
+        }
+      }
+    },
+    "No Server Configured" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Server Configured"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay ningún servidor configurado"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未配置服务器"
           }
         }
       }
@@ -21139,6 +21315,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没有与“%@”匹配的 Tracker。"
+          }
+        }
+      }
+    },
+    "No transfers match the active filter or search (%lld total on server)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No transfers match the active filter or search (%lld total on server)."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ninguna transferencia coincide con el filtro o la búsqueda actual. Hay %lld en el servidor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有符合当前筛选或搜索条件的传输（服务器上共 %lld 个）。"
           }
         }
       }
@@ -28315,6 +28513,28 @@
         }
       }
     },
+    "Review Server" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Review Server"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisar servidor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查服务器"
+          }
+        }
+      }
+    },
     "Review the sanitized environment summary before opening GitHub." : {
       "localizations" : {
         "en" : {
@@ -32121,6 +32341,28 @@
         }
       }
     },
+    "This server currently has no transfers." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This server currently has no transfers."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este servidor no tiene transferencias en este momento."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此服务器当前没有传输任务。"
+          }
+        }
+      }
+    },
     "This torrent has an unsupported or incomplete file layout. Total size, file selection, and disk-space warnings may be incomplete." : {
       "localizations" : {
         "en" : {
@@ -33683,6 +33925,50 @@
         }
       }
     },
+    "Transfer status may be outdated." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer status may be outdated."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El estado de las transferencias puede estar desactualizado."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "传输状态可能已过期。"
+          }
+        }
+      }
+    },
+    "Transfers" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfers"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transferencias"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "传输"
+          }
+        }
+      }
+    },
     "Transmission %@ · DHT/PEX/LPD locked in PT Safety" : {
       "localizations" : {
         "en" : {
@@ -34207,6 +34493,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "UNIT3D 严格 (14 天 / 336 小时或分享率 1.00)"
+          }
+        }
+      }
+    },
+    "Unable to Load Transfers" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unable to Load Transfers"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudieron cargar las transferencias"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载传输"
           }
         }
       }
@@ -35065,6 +35373,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已更新 %2$@ 的 Tracker（%1$@）"
+          }
+        }
+      }
+    },
+    "Updates paused while inactive. Refreshing..." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Updates paused while inactive. Refreshing..."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las actualizaciones se pausaron por inactividad. Actualizando…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用未处于活跃状态时已暂停更新。正在刷新…"
           }
         }
       }
@@ -39139,6 +39469,28 @@
         }
       }
     },
+    "Search name, tracker, label, or error" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search name, tracker, label, or error"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buscar por nombre, tracker, etiqueta o error"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索名称、Tracker、标签或错误"
+          }
+        }
+      }
+    },
     "Search torrents across servers" : {
       "localizations" : {
         "en" : {
@@ -39553,6 +39905,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "选择连接到守护进程的方式："
+          }
+        }
+      }
+    },
+    "No Transfers" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Transfers"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay transferencias"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无传输"
           }
         }
       }
@@ -40587,6 +40961,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "服务器未返回有效的 %@ API 响应。请检查引擎类型和基础路径。"
+          }
+        }
+      }
+    },
+    "Server Attention Required" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server Attention Required"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisa la configuración del servidor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要检查服务器设置"
           }
         }
       }

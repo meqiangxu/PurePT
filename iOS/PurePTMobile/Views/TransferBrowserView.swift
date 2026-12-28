@@ -49,7 +49,7 @@ private struct TransferFreshnessHeaderView: View {
   private func freshnessBadge(now: Date) -> some View {
     switch browser.freshnessState {
     case .initial:
-      Text("Connecting...")
+      Text(L10n.string("Connecting..."))
         .font(.caption2)
         .foregroundStyle(.secondary)
     case .fresh(let updatedAt):
@@ -62,7 +62,7 @@ private struct TransferFreshnessHeaderView: View {
           .foregroundStyle(.secondary)
       }
     case .stale:
-      Label("Stale", systemImage: "exclamationmark.triangle.fill")
+      Label(L10n.string("Stale"), systemImage: "exclamationmark.triangle.fill")
         .font(.caption2.weight(.semibold))
         .foregroundStyle(.orange)
     }
@@ -83,7 +83,7 @@ private struct TransferFreshnessHeaderView: View {
             lastUpdated.timeIntervalSince1970,
             now: now
           )
-          Text("Last updated \(relative)")
+          Text(L10n.format("Last updated %@", relative))
             .font(.caption2)
             .foregroundStyle(.secondary)
         }
@@ -91,7 +91,7 @@ private struct TransferFreshnessHeaderView: View {
 
       Spacer(minLength: 8)
 
-      Button("Retry") {
+      Button(L10n.string("Retry")) {
         Task {
           await browser.retry()
         }
@@ -108,13 +108,13 @@ private struct TransferFreshnessHeaderView: View {
     switch reason {
     case .refreshFailed(let message, _, let nextRetryDelay):
       if let delay = nextRetryDelay {
-        return "\(message) (retrying in \(Int(delay.rounded()))s)"
+        return L10n.format("%@ (retrying in %llds)", message, Int(delay.rounded()))
       }
       return message
     case .pausedInBackground:
-      return "Updates paused while inactive. Refreshing..."
+      return L10n.string("Updates paused while inactive. Refreshing...")
     case .agedOut:
-      return "Transfer status may be outdated."
+      return L10n.string("Transfer status may be outdated.")
     }
   }
 }
@@ -143,10 +143,10 @@ struct TransferBrowserView: View {
       contentView
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    .navigationTitle("Transfers")
+    .navigationTitle(L10n.string("Transfers"))
     .searchable(
       text: searchBinding,
-      prompt: "Search name, tracker, label, or error"
+      prompt: L10n.string("Search name, tracker, label, or error")
     )
     .toolbar {
       if browser.serverProfile != nil {
@@ -156,7 +156,7 @@ struct TransferBrowserView: View {
               await browser.refreshNow(forceFullSync: true)
             }
           } label: {
-            Label("Refresh", systemImage: "arrow.clockwise")
+            Label(L10n.string("Refresh"), systemImage: "arrow.clockwise")
           }
           .disabled(browser.isRefreshing)
         }
@@ -208,39 +208,42 @@ struct TransferBrowserView: View {
     switch browser.viewState {
     case .noServer:
       ContentUnavailableView {
-        Label("No Server Configured", systemImage: "server.rack")
+        Label(L10n.string("No Server Configured"), systemImage: "server.rack")
       } description: {
-        Text("Add a Transmission or qBittorrent server to browse and filter remote transfers.")
+        Text(
+          L10n.string(
+            "Add a Transmission or qBittorrent server to browse and filter remote transfers."))
       } actions: {
-        Button("Add Server", action: onAddServer)
+        Button(L10n.string("Add Server"), action: onAddServer)
           .buttonStyle(.borderedProminent)
       }
 
     case .configurationUnavailable(let message):
       ContentUnavailableView {
-        Label("Server Attention Required", systemImage: "exclamationmark.triangle.fill")
+        Label(
+          L10n.string("Server Attention Required"), systemImage: "exclamationmark.triangle.fill")
       } description: {
         Text(message)
       } actions: {
-        Button("Review Server", action: onOpenServerSettings)
+        Button(L10n.string("Review Server"), action: onOpenServerSettings)
           .buttonStyle(.borderedProminent)
       }
 
     case .loading:
       VStack(spacing: 12) {
         ProgressView()
-        Text("Loading transfers...")
+        Text(L10n.string("Loading transfers..."))
           .font(.footnote)
           .foregroundStyle(.secondary)
       }
 
     case .empty:
       ContentUnavailableView {
-        Label("No Transfers", systemImage: "tray")
+        Label(L10n.string("No Transfers"), systemImage: "tray")
       } description: {
-        Text("This server currently has no transfers.")
+        Text(L10n.string("This server currently has no transfers."))
       } actions: {
-        Button("Refresh") {
+        Button(L10n.string("Refresh")) {
           Task {
             await browser.refreshNow(forceFullSync: true)
           }
@@ -250,11 +253,14 @@ struct TransferBrowserView: View {
 
     case .noResults(let totalCount):
       ContentUnavailableView {
-        Label("No Matching Transfers", systemImage: "line.3.horizontal.decrease.circle")
+        Label(
+          L10n.string("No Matching Transfers"), systemImage: "line.3.horizontal.decrease.circle")
       } description: {
-        Text("No transfers match the active filter or search (\(totalCount) total on server).")
+        Text(
+          L10n.format(
+            "No transfers match the active filter or search (%lld total on server).", totalCount))
       } actions: {
-        Button("Clear Filters") {
+        Button(L10n.string("Clear Filters")) {
           browser.clearFiltersAndSearch()
         }
         .buttonStyle(.borderedProminent)
@@ -262,11 +268,11 @@ struct TransferBrowserView: View {
 
     case .failed(let message):
       ContentUnavailableView {
-        Label("Unable to Load Transfers", systemImage: "wifi.exclamationmark")
+        Label(L10n.string("Unable to Load Transfers"), systemImage: "wifi.exclamationmark")
       } description: {
         Text(message)
       } actions: {
-        Button("Retry") {
+        Button(L10n.string("Retry")) {
           Task {
             await browser.retry()
           }

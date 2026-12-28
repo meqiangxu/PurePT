@@ -20,7 +20,7 @@ struct MobileShellView: View {
 
     var title: String {
       switch self {
-      case .transfers: return "Transfers"
+      case .transfers: return L10n.string("Transfers")
       case .server: return "Server"
       case .verification: return "Diagnostics"
       }

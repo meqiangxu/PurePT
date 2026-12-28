@@ -22,6 +22,27 @@ struct PurePTMobileTests {
     #expect(chinese == "PT 合规保护")
   }
 
+  @Test("Transfer setup, search, and recovery use the shared mobile catalog")
+  func testTransferBrowserLocalization() {
+    let keys = [
+      "Transfers", "Add Server", "Review Server", "Server Attention Required",
+      "Search name, tracker, label, or error", "No Transfers", "No Matching Transfers",
+      "Clear Filters", "Unable to Load Transfers", "Stale", "Retry", "Last updated %@",
+      "No transfers match the active filter or search (%lld total on server).",
+    ]
+    for mode in [AppLanguageMode.spanish, .simplifiedChinese] {
+      L10n.withLanguageMode(mode) {
+        for key in keys {
+          #expect(L10n.string(key) != key)
+        }
+        let count = L10n.format(
+          "No transfers match the active filter or search (%lld total on server).", 42)
+        #expect(count.contains("42"))
+        #expect(L10n.format("Last updated %@", "12:30").contains("12:30"))
+      }
+    }
+  }
+
   @Test("Stubbed backend probe succeeds without real credentials")
   @MainActor
   func testStubBackendProbeSucceeds() async {
