@@ -51,22 +51,39 @@ extension AppState {
   func enqueuePushEvents(_ events: [PushNotificationEvent]) {
     guard !restoreSafetyHold.holdOutgoingNotifications else { return }
     guard !events.isEmpty, pushNotificationSettings.hasActiveDeliveryTarget else { return }
-    let settingsSnapshot = pushNotificationSettings
+    var settingsSnapshot = pushNotificationSettings
+    if !pushCredentialFailures.isEmpty {
+      settingsSnapshot.channels = settingsSnapshot.channels.filter {
+        pushCredentialFailures[$0.id] == nil
+      }
+    }
+    guard settingsSnapshot.hasActiveDeliveryTarget else { return }
+    for channel in settingsSnapshot.channels
+    where notificationsPush.credentialRevisions[channel.id] == nil {
+      notificationsPush.credentialRevisions[channel.id] = UUID()
+    }
+    let revisions = notificationsPush.credentialRevisions
     let taskID = UUID()
     let task = Task { [weak self] in
       guard let self else { return }
-      let results = await self.pushDispatcher.dispatch(events, settings: settingsSnapshot)
-      await MainActor.run {
-        self.activePushDispatchTasks.removeValue(forKey: taskID)
-        guard !Task.isCancelled else { return }
-        if let firstFailure = results.first(where: { !$0.succeeded }) {
-          self.lastPushDeliveryError = firstFailure.message
-        } else if results.contains(where: \.succeeded) {
-          self.lastPushDeliveryError = nil
-        }
-        for result in results {
-          self.pushTestResultsByChannelID[result.channelID] = result
-        }
+      defer { self.activePushDispatchTasks.removeValue(forKey: taskID) }
+      guard !Task.isCancelled else { return }
+      let results = await self.pushDispatcher.dispatch(
+        events, settings: settingsSnapshot, credentialRevisions: revisions
+      ) { [weak self] id, failure in
+        await self?.recordPushCredentialFailure(failure, for: id, revision: revisions[id])
+      }
+      guard !Task.isCancelled else { return }
+      let current = results.filter {
+        self.notificationsPush.credentialRevisions[$0.channelID] == revisions[$0.channelID]
+      }
+      if let firstFailure = current.first(where: { !$0.succeeded }) {
+        self.lastPushDeliveryError = firstFailure.message
+      } else if current.contains(where: \.succeeded) {
+        self.lastPushDeliveryError = nil
+      }
+      for result in current {
+        self.pushTestResultsByChannelID[result.channelID] = result
       }
     }
     activePushDispatchTasks[taskID] = task
@@ -82,13 +99,40 @@ extension AppState {
     }
   }
 
-  func loadPushChannelSecrets(for channelID: UUID) throws -> PushChannelSecrets {
-    guard let rawJSON = try pushSecretStore.loadSecret(forKey: channelID.uuidString),
-      let data = rawJSON.data(using: .utf8)
-    else {
-      return PushChannelSecrets()
+  private func recordPushCredentialFailure(
+    _ failure: KeychainAccessFailure, for id: UUID, revision: UUID?
+  ) {
+    guard notificationsPush.credentialRevisions[id] == revision,
+      pushNotificationSettings.channels.contains(where: { $0.id == id })
+    else { return }
+    pushCredentialFailures[id] = failure
+  }
+
+  private func resetPushCredentialState(for id: UUID) {
+    notificationsPush.credentialRevisions.removeValue(forKey: id)
+    pushCredentialFailures.removeValue(forKey: id)
+    if pushTestResultsByChannelID[id]?.credentialFailure != nil {
+      pushTestResultsByChannelID.removeValue(forKey: id)
     }
-    return try JSONDecoder().decode(PushChannelSecrets.self, from: data)
+  }
+
+  func loadPushChannelSecrets(for channelID: UUID) throws -> PushChannelSecrets {
+    do {
+      guard let rawJSON = try pushSecretStore.loadSecret(forKey: channelID.uuidString) else {
+        throw PushDeliveryError.missingSecrets
+      }
+      let secrets = try JSONDecoder().decode(PushChannelSecrets.self, from: Data(rawJSON.utf8))
+      resetPushCredentialState(for: channelID)
+      return secrets
+    } catch {
+      if pushNotificationSettings.channels.contains(where: { $0.id == channelID }) {
+        notificationsPush.credentialRevisions.removeValue(forKey: channelID)
+        pushCredentialFailures[channelID] =
+          KeychainAccessFailure.classify(error)
+          ?? KeychainAccessFailure(kind: .other, redactedMessage: error.localizedDescription)
+      }
+      throw error
+    }
   }
 
   func savePushChannel(_ config: PushChannelConfig, secrets: PushChannelSecrets) throws {
@@ -97,6 +141,7 @@ extension AppState {
       throw KeychainCredentialStoreError.invalidData
     }
     try pushSecretStore.saveSecret(encodedString, forKey: config.id.uuidString)
+    resetPushCredentialState(for: config.id)
 
     var nextSettings = pushNotificationSettings
     if let existingIndex = nextSettings.channels.firstIndex(where: { $0.id == config.id }) {
@@ -107,8 +152,69 @@ extension AppState {
     pushNotificationSettings = nextSettings
   }
 
+  /// Updates push channel metadata without reading or overwriting its Keychain secret.
+  func savePushChannelMetadata(_ config: PushChannelConfig) {
+    var nextSettings = pushNotificationSettings
+    if let existingIndex = nextSettings.channels.firstIndex(where: { $0.id == config.id }) {
+      nextSettings.channels[existingIndex] = config
+    } else {
+      nextSettings.channels.append(config)
+    }
+    pushNotificationSettings = nextSettings
+  }
+
+  /// Explicitly replaces push channel secrets (allowing ACL reset on denial) and saves metadata.
+  func replacePushChannel(_ config: PushChannelConfig, secrets: PushChannelSecrets) throws {
+    let encodedData = try JSONEncoder().encode(secrets)
+    guard let encodedString = String(data: encodedData, encoding: .utf8) else {
+      throw KeychainCredentialStoreError.invalidData
+    }
+    try pushSecretStore.replaceSecret(encodedString, forKey: config.id.uuidString)
+    resetPushCredentialState(for: config.id)
+
+    var nextSettings = pushNotificationSettings
+    if let existingIndex = nextSettings.channels.firstIndex(where: { $0.id == config.id }) {
+      nextSettings.channels[existingIndex] = config
+    } else {
+      nextSettings.channels.append(config)
+    }
+    pushNotificationSettings = nextSettings
+  }
+
+  /// Performs one user-initiated Keychain read for a push channel's stored secrets.
+  @discardableResult
+  func retryPushChannelCredentialAccess(for channelID: UUID) -> Bool {
+    guard let config = pushNotificationSettings.channels.first(where: { $0.id == channelID })
+    else { return false }
+    do {
+      _ = try loadPushChannelSecrets(for: channelID)
+      return true
+    } catch {
+      let failure =
+        KeychainAccessFailure.classify(error)
+        ?? KeychainAccessFailure(
+          kind: .other,
+          status: nil,
+          redactedMessage: SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+        )
+      pushCredentialFailures[channelID] = failure
+      pushTestResultsByChannelID[channelID] = PushDeliveryResult(
+        channelID: config.id,
+        channelName: config.name,
+        provider: config.kind,
+        succeeded: false,
+        message: failure.redactedMessage,
+        timestamp: nowProvider(),
+        credentialFailure: failure
+      )
+      showNotice(failure.redactedMessage, style: .error)
+      return false
+    }
+  }
+
   func deletePushChannel(id: UUID) throws {
     try pushSecretStore.deleteSecret(forKey: id.uuidString)
+    resetPushCredentialState(for: id)
     var nextSettings = pushNotificationSettings
     nextSettings.channels.removeAll { $0.id == id }
     pushNotificationSettings = nextSettings
@@ -140,13 +246,18 @@ extension AppState {
       let secrets = try loadPushChannelSecrets(for: channelID)
       return await sendTestPushNotification(config: config, secrets: secrets)
     } catch {
+      let failure = KeychainAccessFailure.classify(error)
+      if let failure {
+        pushCredentialFailures[config.id] = failure
+      }
       let result = PushDeliveryResult(
         channelID: config.id,
         channelName: config.name,
         provider: config.kind,
         succeeded: false,
         message: SensitiveTextRedactor.redactSensitiveText(error.localizedDescription),
-        timestamp: nowProvider()
+        timestamp: nowProvider(),
+        credentialFailure: failure
       )
       pushTestResultsByChannelID[config.id] = result
       return result

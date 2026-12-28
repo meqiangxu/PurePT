@@ -433,6 +433,10 @@ extension AppState {
       )
       return false
     }
+    if let failure = serverCredentialFailures[selectedProfileID] {
+      connectionState = .disconnected(failure.redactedMessage)
+      return false
+    }
     let epoch = connectionEpoch
     lastRefreshStartedEpoch = epoch
     guard await syncClientProfileIfNeeded(for: epoch) else { return false }

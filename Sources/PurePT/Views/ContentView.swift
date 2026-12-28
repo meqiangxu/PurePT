@@ -53,20 +53,23 @@ struct ContentView: View {
     NavigationSplitView {
       SidebarView()
     } detail: {
-      ZStack(alignment: .bottom) {
-        if appState.isFleetOverviewActive {
-          FleetOverviewView()
-        } else {
-          TorrentListView()
-        }
+      VStack(spacing: 0) {
+        KeychainRecoveryBanner()
+        ZStack(alignment: .bottom) {
+          if appState.isFleetOverviewActive {
+            FleetOverviewView()
+          } else {
+            TorrentListView()
+          }
 
-        if let notice = appState.actionNotice {
-          noticeToast(notice)
-            .padding(.bottom, 16)
-            .transition(
-              MotionPolicy.usesSlideToastTransition(reduceMotion: reduceMotion)
-                ? .move(edge: .bottom).combined(with: .opacity) : .opacity
-            )
+          if let notice = appState.actionNotice {
+            noticeToast(notice)
+              .padding(.bottom, 16)
+              .transition(
+                MotionPolicy.usesSlideToastTransition(reduceMotion: reduceMotion)
+                  ? .move(edge: .bottom).combined(with: .opacity) : .opacity
+              )
+          }
         }
       }
       .animation(
@@ -164,6 +167,19 @@ struct ContentView: View {
       }
     ) {
       CreateTorrentSheet()
+        .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
+    .sheet(
+      isPresented: $state.isKeychainRecoverySheetPresented,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) {
+      KeychainRecoverySheet()
         .environment(appState)
         .environment(\.locale, appState.languageMode.effectiveLocale)
         .preferredColorScheme(appState.appearanceMode.colorScheme)

@@ -383,6 +383,7 @@ extension AppState {
       || isMoveDataSheetPresented
       || isDiskReclaimerPresented
       || isCreateTorrentSheetPresented
+      || isKeychainRecoverySheetPresented
       || isRSSManagerPresented
       || trackerEditorRequest != nil
       || isBatchTrackerReplaceSheetPresented
@@ -742,6 +743,7 @@ extension AppState {
     moveDataTargetIDs = []
     isDiskReclaimerPresented = false
     isCreateTorrentSheetPresented = false
+    isKeychainRecoverySheetPresented = false
     isRSSManagerPresented = false
     trackerEditorRequest = nil
     isBatchTrackerReplaceSheetPresented = false

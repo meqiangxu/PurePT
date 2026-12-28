@@ -673,7 +673,10 @@ struct PushNotificationEngineTests {
     #expect(try store.loadSecret(forKey: "chan-1") == "secret-v2")
 
     box.setSimulateACL(true)
-    try store.saveSecret("secret-v3", forKey: "chan-1")
+    #expect(throws: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)) {
+      try store.saveSecret("secret-v3", forKey: "chan-1")
+    }
+    try store.replaceSecret("secret-v3", forKey: "chan-1")
     #expect(try store.loadSecret(forKey: "chan-1") == "secret-v3")
 
     try store.deleteSecret(forKey: "chan-1")
