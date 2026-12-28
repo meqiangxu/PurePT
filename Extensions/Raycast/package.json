@@ -49,7 +49,7 @@
   "preferences": [
     {
       "name": "cliPath",
-      "type": "textfield",
+      "type": "file",
       "required": false,
       "title": "purept CLI Path",
       "placeholder": "/Applications/PurePT.app/Contents/Helpers/purept",

@@ -89,6 +89,9 @@ test("package.json declares expected Raycast manifest commands, scripts, devDepe
   }
   const prefNames = pkg.preferences.map((p) => p.name);
   assert.deepEqual(prefNames, ["cliPath", "defaultServer"]);
+  const cliPathPref = pkg.preferences.find((p) => p.name === "cliPath");
+  assert.equal(cliPathPref?.type, "file");
+  assert.equal(cliPathPref?.required, false);
 });
 
 test("purept-cli builds argument arrays safely without shell interpolation", async () => {
