@@ -1339,6 +1339,9 @@ public struct PushNotificationEventTracker: Equatable, Sendable {
     settings: PushNotificationSettings,
     now: Date = Date()
   ) -> PushNotificationEvent? {
+    guard freeSpace.hasKnownFreeSpace else {
+      return nil
+    }
     let thresholdGB = settings.triggers.lowDiskSpaceThresholdGB
     let effectiveThresholdGB =
       thresholdGB.isFinite && thresholdGB > 0 ? min(max(thresholdGB, 1), 10_000) : 20

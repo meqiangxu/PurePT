@@ -1076,6 +1076,7 @@ final class AppState {
   var connectionEpoch: Int { rpcExecutor.connectionEpoch }
   @ObservationIgnored var sessionConfigGeneration: Int = 0
   @ObservationIgnored var inspectorDetailsGeneration: Int = 0
+  @ObservationIgnored var selectedTorrentFilesLastRefreshedAt: Date?
   @ObservationIgnored var pollTickCount: Int = 0
   @ObservationIgnored var hasCompletedFullTorrentSync: Bool = false
   @ObservationIgnored var deltaTicksSinceFullSync: Int = 0
@@ -1107,6 +1108,7 @@ final class AppState {
   @ObservationIgnored var cachedDerivedSummary: DerivedTorrentSummary?
   @ObservationIgnored var cachedDirectorySuggestions:
     (inputs: DirectorySuggestionInputs, values: [DownloadDirectorySuggestion])?
+  @ObservationIgnored var cachedSeedingAggregation: CachedSeedingAggregation?
   @ObservationIgnored var cachedSeedingAnalytics: CachedSeedingAnalytics?
   @ObservationIgnored var cachedFilteredTorrents: [Torrent]?
   @ObservationIgnored var cachedFilteredTorrentIDSet: Set<TorrentID>?
@@ -1124,6 +1126,8 @@ final class AppState {
   @ObservationIgnored var directorySuggestionsRecomputeCountForTesting = 0
   @ObservationIgnored internal var filteredTorrentsRecomputeCountForTesting: Int = 0
   @ObservationIgnored internal var seedingAnalyticsRecomputeCountForTesting: Int = 0
+  @ObservationIgnored internal var seedingAnalyticsSnapshotCountForTesting: Int = 0
+  @ObservationIgnored internal var seedingAnalyticsIncrementalUpdateCountForTesting: Int = 0
   internal var deltaTicksSinceFullSyncForTesting: Int { deltaTicksSinceFullSync }
   internal var pollTickCountForTesting: Int { pollTickCount }
   internal var pendingForceFullSyncForTesting: Bool { pendingForceFullSync }

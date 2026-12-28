@@ -22,12 +22,33 @@ extension AppState {
     _ = torrents
     _ = languageMode
     let currentLocale = L10n.currentLocale
-    if let cached = cachedSeedingAnalytics, cached.locale == currentLocale {
+    if let cached = cachedSeedingAnalytics,
+      cached.locale == currentLocale,
+      cached.sessionStats == sessionStats
+    {
       return cached.snapshot
     }
-    let snapshot = SeedingAnalyticsBuilder.build(sessionStats: sessionStats, torrents: torrents)
-    cachedSeedingAnalytics = CachedSeedingAnalytics(locale: currentLocale, snapshot: snapshot)
-    seedingAnalyticsRecomputeCountForTesting += 1
+    let aggregation: TrackerSeedingAggregation
+    if let cachedAgg = cachedSeedingAggregation, cachedAgg.locale == currentLocale {
+      aggregation = cachedAgg.aggregation
+    } else {
+      aggregation = SeedingAnalyticsBuilder.buildAggregation(torrents: torrents)
+      cachedSeedingAggregation = CachedSeedingAggregation(
+        locale: currentLocale,
+        aggregation: aggregation
+      )
+      seedingAnalyticsRecomputeCountForTesting += 1
+    }
+    let snapshot = SeedingAnalyticsBuilder.snapshot(
+      sessionStats: sessionStats,
+      aggregation: aggregation
+    )
+    cachedSeedingAnalytics = CachedSeedingAnalytics(
+      locale: currentLocale,
+      sessionStats: sessionStats,
+      snapshot: snapshot
+    )
+    seedingAnalyticsSnapshotCountForTesting += 1
     return snapshot
   }
 
@@ -1122,6 +1143,16 @@ extension AppState {
     isLoadingSelectedTorrentPieceMap = false
   }
 
+  static let inspectorFilePathRefreshInterval: TimeInterval = 30
+
+  private func needsPeriodicInspectorFilePathsRefresh(now: Date) -> Bool {
+    guard let lastRefreshed = selectedTorrentFilesLastRefreshedAt else {
+      return true
+    }
+    let elapsed = now.timeIntervalSince(lastRefreshed)
+    return elapsed < 0 || elapsed >= Self.inspectorFilePathRefreshInterval
+  }
+
   private func canSkipIdleInspectorDetailsRefresh() -> Bool {
     guard let torrentID = selectedTorrentID,
       let currentTorrent = torrentsByID[torrentID]
@@ -1133,6 +1164,7 @@ extension AppState {
       selectedTorrentFilesID == torrentID
       && selectedTorrentFilesIdentityKey == identityKey
       && !selectedTorrentFiles.isEmpty
+    let needsPathRefresh = needsPeriodicInspectorFilePathsRefresh(now: nowProvider())
     let hasSyncedFileStats =
       hasCachedStaticFiles && selectedTorrentFileStats.count == selectedTorrentFiles.count
     let isPausedWithNoPeers =
@@ -1143,7 +1175,8 @@ extension AppState {
     let hasCachedPieceMap =
       selectedTorrentPieceMap?.torrentID == torrentID
       && selectedTorrentPieceMapIdentityKey == identityKey
-    return hasCachedStaticFiles && hasSyncedFileStats && isPausedWithNoPeers && hasCachedPieceMap
+    return hasCachedStaticFiles && !needsPathRefresh && hasSyncedFileStats && isPausedWithNoPeers
+      && hasCachedPieceMap
   }
 
   private func performSelectedTorrentInspectorDetailsRefresh(
@@ -1165,7 +1198,8 @@ extension AppState {
       selectedTorrentFilesID == torrentID
       && selectedTorrentFilesIdentityKey == expectedIdentityKey
       && !selectedTorrentFiles.isEmpty
-    let shouldFetchStaticFiles = !hasCachedStaticFiles
+    let needsPeriodicPathRefresh = needsPeriodicInspectorFilePathsRefresh(now: nowProvider())
+    let shouldFetchStaticFiles = !hasCachedStaticFiles || needsPeriodicPathRefresh
     let hasSyncedFileStats =
       hasCachedStaticFiles && selectedTorrentFileStats.count == selectedTorrentFiles.count
     let isTorrentStableForFileStats =
@@ -1252,8 +1286,12 @@ extension AppState {
         clearInspectorDetailCaches()
         return
       }
-      if shouldFetchStaticFiles && selectedTorrentFiles != fetched.files {
+      let hasReturnedStaticFiles = shouldFetchStaticFiles || !fetched.files.isEmpty
+      if hasReturnedStaticFiles && selectedTorrentFiles != fetched.files {
         selectedTorrentFiles = fetched.files
+      }
+      if hasReturnedStaticFiles {
+        selectedTorrentFilesLastRefreshedAt = nowProvider()
       }
       if shouldFetchFileStats {
         let adjustedFileStats = applyingOptimisticFileOverrides(

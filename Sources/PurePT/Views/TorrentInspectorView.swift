@@ -56,6 +56,7 @@ struct TorrentInspectorView: View {
     let remotePathMappings: [RemotePathMapping]
     let isInspectorPresented: Bool
     let effectiveFileCount: Int
+    let effectiveFilePathsSignature: Int
     let isCompleted: Bool
   }
 
@@ -1514,26 +1515,50 @@ struct TorrentInspectorView: View {
     .padding(.top, 2)
   }
 
-  func hardlinkInspectionKey(for torrent: Torrent) -> InspectorHardlinkKey {
-    let effectiveFileCount: Int
+  static func makeHardlinkInspectionKey(
+    for torrent: Torrent,
+    selectedTorrentFilesID: TorrentID?,
+    selectedTorrentFilesIdentityKey: String?,
+    selectedTorrentFiles: [TorrentFile],
+    profile: ServerProfile,
+    isInspectorPresented: Bool
+  ) -> InspectorHardlinkKey {
+    let effectiveFiles: [TorrentFile]
     if !torrent.files.isEmpty {
-      effectiveFileCount = torrent.files.count
-    } else if appState.selectedTorrentFilesID == torrent.id,
-      appState.selectedTorrentFilesIdentityKey == torrent.stableIdentityKey
+      effectiveFiles = torrent.files
+    } else if selectedTorrentFilesID == torrent.id,
+      selectedTorrentFilesIdentityKey == torrent.stableIdentityKey
     {
-      effectiveFileCount = appState.selectedTorrentFiles.count
+      effectiveFiles = selectedTorrentFiles
     } else {
-      effectiveFileCount = 0
+      effectiveFiles = []
+    }
+    var pathsHasher = Hasher()
+    pathsHasher.combine(effectiveFiles.count)
+    for file in effectiveFiles {
+      pathsHasher.combine(file.name)
     }
     return InspectorHardlinkKey(
       torrentID: torrent.id,
       downloadDir: torrent.downloadDir,
-      profileID: appState.selectedProfileID,
-      isLocalProfile: appState.selectedProfile.isLocal,
-      remotePathMappings: appState.selectedProfile.remotePathMappings,
-      isInspectorPresented: appState.isInspectorPresented,
-      effectiveFileCount: effectiveFileCount,
+      profileID: profile.id,
+      isLocalProfile: profile.isLocal,
+      remotePathMappings: profile.remotePathMappings,
+      isInspectorPresented: isInspectorPresented,
+      effectiveFileCount: effectiveFiles.count,
+      effectiveFilePathsSignature: pathsHasher.finalize(),
       isCompleted: torrent.leftUntilDone == 0
+    )
+  }
+
+  func hardlinkInspectionKey(for torrent: Torrent) -> InspectorHardlinkKey {
+    Self.makeHardlinkInspectionKey(
+      for: torrent,
+      selectedTorrentFilesID: appState.selectedTorrentFilesID,
+      selectedTorrentFilesIdentityKey: appState.selectedTorrentFilesIdentityKey,
+      selectedTorrentFiles: appState.selectedTorrentFiles,
+      profile: appState.selectedProfile,
+      isInspectorPresented: appState.isInspectorPresented
     )
   }
 
