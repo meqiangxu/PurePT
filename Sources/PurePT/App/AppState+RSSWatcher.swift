@@ -193,7 +193,15 @@ extension AppState {
 
   @discardableResult
   func retryRSSFeedSave() -> Bool {
-    persistRSSFeeds()
+    // Give a denied ordinary write one new attempt without resetting an older
+    // snapshot or replaying a cancelled explicit replacement.
+    for (id, edit) in pendingRSSURLChanges
+    where !edit.isExplicitReplacement && edit.replacementError != nil {
+      if let url = edit.pendingURL {
+        pendingRSSURLChanges[id] = RSSFeedStore.URLChange(replacement: url)
+      }
+    }
+    return persistRSSFeeds()
   }
 
   private static let rssCredentialQueryKeys: Set<String> = [

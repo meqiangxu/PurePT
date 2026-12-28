@@ -225,6 +225,16 @@ public struct RSSFeedStore: @unchecked Sendable {
       }
     }
 
+    // Snapshots share this edit until the user explicitly retries or changes the URL.
+    fileprivate func suspendIfAccessFailed(_ error: any Error) {
+      switch KeychainAccessFailure.classify(error)?.kind {
+      case .denied, .locked, .cancelled:
+        lock.withLock { replacementResult = .failure(error) }
+      default:
+        break
+      }
+    }
+
     /// Restores the original source while preserving intervening edits to unrelated settings.
     public func restoreSource(in feed: inout RSSFeed) {
       guard let previousFeed else { return }
@@ -662,7 +672,59 @@ public struct RSSFeedStore: @unchecked Sendable {
     }
   }
 
-  private static func publish(
+  private func publish(
+    _ data: Data, to fileURL: URL, urlChanges: [UUID: URLChange],
+    in credentials: any CredentialStoring
+  ) throws {
+    // Do not replay a denied edit on later snapshots. When a denial first occurs
+    // during staging, the ordinary transaction rolls back before any replacement.
+    var remaining = urlChanges
+    var snapshot = data
+    var firstError: (any Error)?
+    while true {
+      let denied = remaining.filter {
+        !$0.value.isExplicitReplacement && $0.value.replacementError != nil
+      }
+      if let error = denied.values.first?.replacementError {
+        if firstError == nil { firstError = error }
+        // Every pass removes at least one failed edit. Retain its durable row,
+        // including the source baseline, or omit it if it has never been saved.
+        remaining = remaining.filter { denied[$0.key] == nil }
+        // Match startup precedence when migration from defaults could not write a file.
+        let archive: Data?
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+          archive = try Data(contentsOf: fileURL)
+        } else {
+          archive = userDefaults.data(forKey: userDefaultsKey)
+        }
+        let previous =
+          try archive.map {
+            try JSONDecoder().decode([LossyRSSFeed].self, from: $0).compactMap(\.feed)
+          } ?? []
+        // Rows may share a credential but have different rules and baselines.
+        var rows = Dictionary(grouping: previous.reversed(), by: \.id)
+        let feeds = try JSONDecoder().decode([RSSFeed].self, from: snapshot)
+        snapshot = try JSONEncoder().encode(
+          feeds.compactMap { feed -> RSSFeed? in
+            guard denied[feed.id] != nil else { return feed }
+            return rows[feed.id]?.popLast()
+          })
+      }
+      do {
+        try Self.publishSnapshot(snapshot, to: fileURL, urlChanges: remaining, in: credentials)
+        break
+      } catch {
+        guard
+          remaining.values.contains(where: {
+            !$0.isExplicitReplacement && $0.replacementError != nil
+          })
+        else { throw error }
+      }
+    }
+    if let firstError { throw firstError }
+  }
+
+  private static func publishSnapshot(
     _ data: Data, to fileURL: URL, urlChanges: [UUID: URLChange],
     in credentials: any CredentialStoring
   ) throws {
@@ -679,7 +741,7 @@ public struct RSSFeedStore: @unchecked Sendable {
       }
       let ordinary = urlChanges.filter { !$0.value.isExplicitReplacement }
       // A pending deletion is cleanup, not a prerequisite for publishing another feed.
-      try publish(
+      try publishSnapshot(
         JSONEncoder().encode(staging), to: fileURL,
         urlChanges: ordinary.filter { $0.value.pendingURL != nil }, in: credentials)
       var firstError: (any Error)?
@@ -750,14 +812,17 @@ public struct RSSFeedStore: @unchecked Sendable {
     publish: () throws -> Void
   ) throws {
     var originals: [(UUID, String?)] = []
+    var currentEdit: URLChange?
     do {
       for (id, change) in urlChanges {
         guard let url = change.pendingURL else { continue }
         if change.isExplicitReplacement {
+          currentEdit = nil
           // Skip reading the already-unreadable item to avoid an extra ACL prompt.
           try credentials.replacePassword(url, for: id)
           continue
         }
+        currentEdit = change
         let previous: String?
         do {
           previous = try credentials.loadPassword(for: id)
@@ -769,9 +834,10 @@ public struct RSSFeedStore: @unchecked Sendable {
           continue
         }
         if let previous, previous.utf8.elementsEqual(url.utf8) { continue }
-        originals.append((id, previous))
         try credentials.savePassword(url, for: id)
+        originals.append((id, previous))
       }
+      currentEdit = nil
       try publish()
     } catch {
       // A later credential or the atomic rename failed. Attempt every restoration even if
@@ -788,7 +854,9 @@ public struct RSSFeedStore: @unchecked Sendable {
           rollbackError = error
         }
       }
-      throw rollbackError ?? error
+      if let rollbackError { throw rollbackError }
+      currentEdit?.suspendIfAccessFailed(error)
+      throw error
     }
   }
 
@@ -816,7 +884,7 @@ public struct RSSFeedStore: @unchecked Sendable {
         if let beforeWrite = state.currentBeforeWriteHook() {
           beforeWrite()
         }
-        try Self.publish(data, to: fileURL, urlChanges: changes, in: credentials)
+        try self.publish(data, to: fileURL, urlChanges: changes, in: credentials)
         return .success(())
       } catch {
         return .failure(error)

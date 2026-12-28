@@ -734,6 +734,131 @@ struct Issue380KeychainUpgradeRecoveryTests {
     #expect(credentials.snapshot()[legacy.id] == nil)
   }
 
+  @Test("A denied writer cannot block another feed's replacement", arguments: [true, false])
+  @MainActor
+  func deniedSiblingRSSWrite(denyRead: Bool) async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-writer")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let old = RSSFeed(
+      name: "Original", redactedURLPreview: "https://old.example/rss",
+      seenItemKeys: ["seen"], hasCompletedInitialBaseline: true)
+    let sibling = RSSFeed(name: "Sibling", redactedURLPreview: "https://other.example/rss")
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    let credentials = InMemoryCredentialStore(
+      initialPasswords: [old.id: old.redactedURLPreview, sibling.id: sibling.redactedURLPreview],
+      forcedLoadErrorsByProfileID: [sibling.id: denied])
+    try JSONEncoder().encode([old, sibling]).write(to: file)
+    let state = AppState(
+      userDefaults: defaults, autoStartPolling: false,
+      rssCredentialStore: credentials, rssFileURL: file)
+    await state.waitForInitialRSSLoad()
+    #expect(!state.retryRSSFeedCredentialAccess(for: sibling.id))
+    try state.flushRSSFeeds()
+    state.rssFeedStore.setBeforeWriteHookForTesting {
+      if denyRead {
+        credentials.setForcedLoadError(denied, for: old.id)
+      } else {
+        credentials.setForcedSaveError(denied)
+      }
+    }
+    let edit = "https://edited.example/rss"
+    #expect(state.saveRSSFeed(old, rawURL: edit))
+    #expect(throws: denied) { try state.flushRSSFeeds() }
+    state.rssFeedStore.setBeforeWriteHookForTesting(nil)
+    credentials.setForcedSaveError(nil)
+    let recovery = "https://recovered.example/rss"
+    #expect(state.saveRSSFeed(sibling, rawURL: recovery))
+    #expect(throws: denied) { try state.flushRSSFeeds() }
+    #expect(state.hasPendingRSSURLReplacement(for: old.id))
+    #expect(!state.hasPendingRSSURLReplacement(for: sibling.id))
+    #expect(state.rssCredentialFailures[sibling.id] == nil)
+    #expect(credentials.snapshot()[old.id] == old.redactedURLPreview)
+    #expect(credentials.snapshot()[sibling.id] == recovery)
+    let saved = state.rssFeedStore.loadFeeds()
+    #expect(saved.first == old)
+    #expect(saved.last?.redactedURLPreview == recovery)
+    #expect(saved.last?.hasCompletedInitialBaseline == false)
+    var renamed = try #require(saved.last)
+    renamed.name = "Renamed"
+    #expect(state.saveRSSFeed(renamed, rawURL: nil))
+    #expect(throws: denied) { try state.flushRSSFeeds() }
+    #expect(state.rssFeedStore.loadFeeds().last?.name == "Renamed")
+    credentials.setForcedLoadError(nil, for: old.id)
+    #expect(state.retryRSSFeedSave())
+    try state.flushRSSFeeds()
+    #expect(credentials.snapshot()[old.id] == edit)
+    #expect(state.rssFeedStore.loadFeeds().first?.redactedURLPreview == edit)
+    #expect(!state.hasPendingRSSSave)
+  }
+
+  @Test(
+    "Denied URL writes preserve distinct durable rows and legacy feeds", arguments: [true, false])
+  func deniedRSSArchiveRows(legacy: Bool) throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-archive-rows")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("feeds.json")
+    let first = RSSFeed(name: "Original", redactedURLPreview: "https://old.example/rss")
+    var second = first
+    second.name = "Second"
+    second.seenItemKeys = ["previous"]
+    second.hasCompletedInitialBaseline = true
+    let rows = [first, second]
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    let credentials = InMemoryCredentialStore(
+      initialPasswords: [first.id: first.redactedURLPreview], forcedSaveError: denied)
+    let key = "PurePT.rssFeeds"
+    let store = RSSFeedStore(
+      userDefaults: defaults, userDefaultsKey: key, credentialStore: credentials, fileURL: file)
+    if legacy {
+      // A non-directory at the parent path prevents the initial migration.
+      try Data().write(to: directory)
+      defaults.set(try JSONEncoder().encode(rows), forKey: key)
+      #expect(store.loadFeeds() == rows)
+      #expect(defaults.data(forKey: key) != nil)
+      try FileManager.default.removeItem(at: directory)
+    } else {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      try JSONEncoder().encode(rows).write(to: file)
+    }
+    var draft = first
+    draft.redactedURLPreview = "https://new.example/rss"
+    let change = RSSFeedStore.URLChange(replacement: draft.redactedURLPreview)
+    try store.enqueueSaveFeeds([draft, second], urlChanges: [first.id: change])
+    #expect(throws: denied) { try store.flush() }
+    #expect(!change.isCommitted)
+    #expect(store.loadFeeds() == rows)
+    #expect(credentials.snapshot()[first.id] == first.redactedURLPreview)
+  }
+
+  @Test("A coalesced new URL cannot publish its row before its credential")
+  func coalescedRSSRecovery() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-coalesced")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let added = RSSFeed(name: "New", redactedURLPreview: "https://new.example/rss")
+    let sibling = RSSFeed(name: "Recovered", redactedURLPreview: "https://other.example/rss")
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecUserCanceled)
+    let credentials = InMemoryCredentialStore(forcedLoadErrorsByProfileID: [added.id: denied])
+    let store = RSSFeedStore(
+      userDefaults: defaults, userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: credentials, fileURL: file)
+    let pending = RSSFeedStore.URLChange(replacement: added.redactedURLPreview)
+    let recovery = RSSFeedStore.URLChange(
+      replacement: sibling.redactedURLPreview, isExplicitReplacement: true)
+    try store.enqueueSaveFeeds(
+      [added, sibling], urlChanges: [added.id: pending, sibling.id: recovery])
+    #expect(throws: denied) { try store.flush() }
+    #expect(!pending.isCommitted)
+    #expect(recovery.isCommitted)
+    #expect(store.loadFeeds() == [sibling])
+    #expect(credentials.snapshot()[sibling.id] == sibling.redactedURLPreview)
+  }
+
   @Test("Denied cleanup cannot block recovery of another file-backed feed")
   func independentRSSRecovery() throws {
     let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-cleanup")
