@@ -1602,4 +1602,85 @@ struct Issue336RemoteTransferBrowserTests {
     #expect(browser.activePollingLoopCount == 1)
     #expect(browser.backoffPolicy.consecutiveFailures == 0)
   }
+
+  @Test("Unknown status stays out of Paused and partial rates are not totals")
+  @MainActor
+  func testUnavailableStatusAndRates() async throws {
+    let payload = """
+      [
+        {"id":1,"name":"Unknown","rateDownload":42,"rateUpload":0},
+        {"id":2,"name":"Paused","status":0,"rateUpload":0}
+      ]
+      """
+    let rows = try JSONDecoder().decode([Torrent].self, from: Data(payload.utf8))
+    let profile = Self.makeProfile()
+    let backend = ProgrammableTransferBackend(profile: profile) { _, invocation in
+      if invocation == 1 { throw URLError(.timedOut) }
+      return TorrentDeltaResponse(torrents: rows, removedIDs: [])
+    }
+    let browser = RemoteTransferBrowser(
+      backendFactory: { _ in backend }, initialSceneActivity: .inactive)
+    browser.configureServer(profile)
+    #expect(browser.aggregateDownloadSpeed == nil)
+    #expect(!(await browser.performFetch()))
+    #expect(browser.aggregateUploadSpeed == nil)
+    #expect(await browser.performFetch())
+    #expect(browser.aggregateDownloadSpeed == nil)
+    #expect(browser.aggregateUploadSpeed == 0)
+    #expect(browser.visibleRows.first { $0.name == "Unknown" }?.stateLabel == "—")
+    #expect(browser.filterCounts[.paused] == 1)
+    browser.setFilter(.paused)
+    #expect(browser.visibleRows.map(\.name) == ["Paused"])
+    let encoded = try JSONEncoder().encode(rows[0].withPeers([]))
+    let restored = try JSONDecoder().decode(Torrent.self, from: encoded)
+    #expect(TransferRowPresentation(torrent: restored).stateLabel == "—")
+  }
+
+  @Test("qBittorrent retains explicit rates and state across deltas and resets on full sync")
+  @MainActor
+  func testSparseServerState() async throws {
+    let profile = Self.makeProfile(engine: .qbittorrent)
+    let hash = String(repeating: "a", count: 40)
+    let transport = ScriptedRPCTransport { request, index in
+      let url = try #require(request.url)
+      let http = try Self.makeHTTPResponse(
+        url: url, statusCode: 200, headerFields: ["Set-Cookie": "SID=test; Path=/"])
+      if url.path.hasSuffix("/auth/login") { return (Data("Ok.".utf8), http) }
+      let body: String
+      switch index {
+      case 2:
+        body = #"{"rid":1,"full_update":true,"torrents":{"\#(hash)":{"dlspeed":42}}}"#
+      case 3:
+        body = """
+          {"rid":2,"server_state":{"dl_info_speed":0},
+           "torrents":{"\(hash)":{"state":"stoppedDL","upspeed":23}}}
+          """
+      case 4:
+        body = #"{"rid":3,"torrents":{"\#(hash)":{"name":"Updated"}}}"#
+      default:
+        body = #"{"rid":4,"full_update":true,"torrents":{"\#(hash)":{"dlspeed":55}}}"#
+      }
+      return (Data(body.utf8), http)
+    }
+    let browser = RemoteTransferBrowser(
+      backendFactory: { QBittorrentBackend(profile: $0, transport: transport) },
+      initialSceneActivity: .inactive
+    )
+    browser.configureServer(profile)
+    #expect(await browser.performFetch())
+    #expect(browser.aggregateDownloadSpeed == 42)
+    #expect(browser.aggregateUploadSpeed == nil)
+    #expect(browser.visibleRows.first?.stateLabel == "—")
+    #expect(browser.filterCounts[.paused] == 0)
+    for _ in 0..<2 {
+      #expect(await browser.performFetch())
+      #expect(browser.aggregateDownloadSpeed == 0)
+      #expect(browser.aggregateUploadSpeed == 23)
+      #expect(browser.filterCounts[.paused] == 1)
+    }
+    #expect(await browser.performFetch(forceFullSync: true))
+    #expect(browser.aggregateDownloadSpeed == 55)
+    #expect(browser.aggregateUploadSpeed == nil)
+    #expect(browser.filterCounts[.paused] == 0)
+  }
 }

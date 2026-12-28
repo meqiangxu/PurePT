@@ -618,6 +618,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
   public let status: TorrentStatus
   // Keep the numeric defaults used by existing clients while preserving wire availability.
   struct TelemetryAvailability: Hashable, Sendable {
+    var status = true
     var progress = true
     var recheck = true
     var download = true
@@ -873,7 +874,10 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     }
 
     name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Untitled Torrent"
-    status = try c.decodeIfPresent(TorrentStatus.self, forKey: .status) ?? .stopped
+    let wireStatus = try c.decodeIfPresent(Int.self, forKey: .status).flatMap(
+      TorrentStatus.init(rawValue:))
+    telemetry.status = wireStatus != nil
+    status = wireStatus ?? .stopped
     let wirePercentDone = try c.decodeIfPresent(Double.self, forKey: .percentDone)
     telemetry.progress = wirePercentDone != nil
     let rawPercentDone = wirePercentDone ?? 0
@@ -947,7 +951,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     try c.encode(id, forKey: .id)
     try c.encodeIfPresent(transmissionID, forKey: .transmissionID)
     try c.encode(name, forKey: .name)
-    try c.encode(status, forKey: .status)
+    if telemetry.status { try c.encode(status, forKey: .status) }
     if telemetry.progress { try c.encode(percentDone, forKey: .percentDone) }
     try c.encode(totalSize, forKey: .totalSize)
     try c.encode(leftUntilDone, forKey: .leftUntilDone)
@@ -1330,6 +1334,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
       queuePosition: queuePosition ?? self.queuePosition
     )
     copy.telemetry = telemetry
+    if status != nil { copy.telemetry.status = true }
     if rateDownload != nil { copy.telemetry.download = true }
     if rateUpload != nil { copy.telemetry.upload = true }
     return copy

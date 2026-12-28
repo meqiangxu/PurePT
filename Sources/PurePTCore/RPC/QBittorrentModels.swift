@@ -278,7 +278,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.hash = normalizedHash
     self.infohashV1 = patch.infohashV1
     self.name = patch.name ?? "Untitled Torrent"
-    self.state = patch.state ?? "stoppedDL"
+    self.state = patch.state ?? ""
     self.progress = patch.progress
     self.size = patch.size
     self.totalSize = patch.totalSize ?? patch.size ?? 0
@@ -392,7 +392,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
       ?? TorrentID(validating: infohashV1 ?? "")
       ?? .fallback(transmissionID: Self.nonTrappingFallbackID(for: hash))
 
-    let mappedStatus = Self.mapStatus(state)
+    let wireStatus = Self.recognizedStatus(state)
+    let mappedStatus = wireStatus ?? .stopped
     var resolvedError = (state == "error" || state == "missingFiles") ? 3 : 0
     var resolvedErrorString =
       state == "missingFiles"
@@ -518,7 +519,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
       queuePosition: max(0, priority)
     )
     torrent.telemetry = .init(
-      progress: progress != nil, recheck: progress != nil, download: dlspeed != nil,
+      status: wireStatus != nil, progress: progress != nil, recheck: progress != nil,
+      download: dlspeed != nil,
       upload: upspeed != nil, ratio: validRatio != nil
     )
     return torrent
@@ -531,6 +533,10 @@ struct QBittorrentTorrentSnapshot: Sendable {
 
   /// Maps qBittorrent 4.x and 5.x `state` strings to `TorrentStatus`.
   static func mapStatus(_ state: String) -> TorrentStatus {
+    recognizedStatus(state) ?? .stopped
+  }
+
+  private static func recognizedStatus(_ state: String) -> TorrentStatus? {
     switch state {
     case "pausedDL", "pausedUP", "stoppedDL", "stoppedUP", "error", "missingFiles":
       return .stopped
@@ -545,7 +551,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     case "uploading", "forcedUP", "stalledUP":
       return .seed
     default:
-      return .stopped
+      return nil
     }
   }
 
@@ -628,6 +634,7 @@ struct QBittorrentServerStatePatch: Decodable, Sendable {
 
 /// Cached global server state merged across `sync/maindata` deltas.
 struct QBittorrentServerState: Sendable {
+  var rateAvailability = TorrentDeltaResponse.RateAvailability()
   var dlInfoSpeed: Int64 = 0
   var upInfoSpeed: Int64 = 0
   var dlInfoData: Int64 = 0
@@ -643,8 +650,14 @@ struct QBittorrentServerState: Sendable {
 
   /// Applies a partial `server_state` patch in place.
   mutating func apply(_ patch: QBittorrentServerStatePatch) {
-    if let dlInfoSpeed = patch.dlInfoSpeed { self.dlInfoSpeed = max(0, dlInfoSpeed) }
-    if let upInfoSpeed = patch.upInfoSpeed { self.upInfoSpeed = max(0, upInfoSpeed) }
+    if let dlInfoSpeed = patch.dlInfoSpeed {
+      rateAvailability.download = true
+      self.dlInfoSpeed = max(0, dlInfoSpeed)
+    }
+    if let upInfoSpeed = patch.upInfoSpeed {
+      rateAvailability.upload = true
+      self.upInfoSpeed = max(0, upInfoSpeed)
+    }
     if let dlInfoData = patch.dlInfoData { self.dlInfoData = max(0, dlInfoData) }
     if let upInfoData = patch.upInfoData { self.upInfoData = max(0, upInfoData) }
     if let alltimeDl = patch.alltimeDl { self.alltimeDl = max(0, alltimeDl) }

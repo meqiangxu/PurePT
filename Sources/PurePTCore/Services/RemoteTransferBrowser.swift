@@ -58,9 +58,11 @@ public struct TransferRowPresentation: Equatable, Identifiable, Sendable {
     self.status = torrent.status
     self.hasError = torrent.hasError
     self.redactedErrorMessage = torrent.displayErrorMessage
-    self.stateLabel = torrent.status.label
+    self.stateLabel = torrent.telemetry.status ? torrent.status.label : "—"
     self.stateSymbolName =
-      torrent.hasError ? "exclamationmark.triangle.fill" : torrent.status.symbolName
+      torrent.hasError
+      ? "exclamationmark.triangle.fill"
+      : (torrent.telemetry.status ? torrent.status.symbolName : "questionmark.circle")
 
     let metadataSizeMissing =
       torrent.totalSize == 0
@@ -355,10 +357,10 @@ public final class RemoteTransferBrowser {
   public private(set) var freshnessState: TransferFreshnessState = .initial
   /// True while at least one fetch is currently in flight.
   public private(set) var isRefreshing: Bool = false
-  /// Aggregate download speed in bytes/sec across the server.
-  public private(set) var aggregateDownloadSpeed: Int64 = 0
-  /// Aggregate upload speed in bytes/sec across the server.
-  public private(set) var aggregateUploadSpeed: Int64 = 0
+  /// Aggregate download speed in bytes/sec across the server, or nil when unavailable.
+  public private(set) var aggregateDownloadSpeed: Int64?
+  /// Aggregate upload speed in bytes/sec across the server, or nil when unavailable.
+  public private(set) var aggregateUploadSpeed: Int64?
   /// Current app scene activity controlling foreground polling.
   public private(set) var sceneActivity: TransferSceneActivity = .active
   /// Adaptive backoff policy tracking consecutive poll failures.
@@ -377,6 +379,8 @@ public final class RemoteTransferBrowser {
 
   private var activeBackend: (any TorrentBackend)?
   private var identityIndex: TorrentDeltaIdentityIndex?
+  private var summedDownloadSpeed: Int64?
+  private var summedUploadSpeed: Int64?
   private var presentationsByID: [TorrentID: TransferRowPresentation] = [:]
   private var searchIndex = TransferSearchIndex()
   private var hasCompletedInitialFullSync: Bool = false
@@ -502,8 +506,8 @@ public final class RemoteTransferBrowser {
     needsFullSync = false
     lastUpdated = nil
     lastInitialFailureMessage = nil
-    aggregateDownloadSpeed = 0
-    aggregateUploadSpeed = 0
+    aggregateDownloadSpeed = nil
+    aggregateUploadSpeed = nil
     backoffPolicy.reset()
     freshnessState = .initial
   }
@@ -725,7 +729,7 @@ public final class RemoteTransferBrowser {
           }
           lastAppliedSequence = sequence
           deltasSinceFullSync += 1
-          commitDeltaMerge(preview, sessionStats: response.sessionStats)
+          commitDeltaMerge(preview, response: response)
           return true
         }
 
@@ -864,12 +868,12 @@ public final class RemoteTransferBrowser {
     hasCompletedInitialFullSync = true
     needsFullSync = false
     lastInitialFailureMessage = nil
-    finalizeCommittedSync(didDataChange: true, sessionStats: response.sessionStats)
+    finalizeCommittedSync(didDataChange: true, response: response)
   }
 
   private func commitDeltaMerge(
     _ mergeResult: TorrentDeltaMergeResult,
-    sessionStats: SessionStats?
+    response: TorrentDeltaResponse
   ) {
     if mergeResult.didChange {
       torrents = mergeResult.torrents
@@ -890,45 +894,41 @@ public final class RemoteTransferBrowser {
         )
       }
     }
-    finalizeCommittedSync(didDataChange: mergeResult.didChange, sessionStats: sessionStats)
+    finalizeCommittedSync(didDataChange: mergeResult.didChange, response: response)
   }
 
-  private func finalizeCommittedSync(didDataChange: Bool, sessionStats: SessionStats?) {
+  private func finalizeCommittedSync(didDataChange: Bool, response: TorrentDeltaResponse) {
     if let selectedID = selectedTorrentID, presentationsByID[selectedID] == nil {
       selectedTorrentID = nil
     }
 
-    if let stats = sessionStats {
-      aggregateDownloadSpeed = stats.downloadSpeed
-      aggregateUploadSpeed = stats.uploadSpeed
-    } else if didDataChange {
-      var totalDown: Int64 = 0
-      var totalUp: Int64 = 0
-      for torrent in torrents {
-        totalDown &+= torrent.rateDownload
-        totalUp &+= torrent.rateUpload
-      }
-      aggregateDownloadSpeed = totalDown
-      aggregateUploadSpeed = totalUp
+    if didDataChange {
+      recomputeFilterCountsAndRates()
     }
+    let rates = response.rateAvailability
+    aggregateDownloadSpeed =
+      (rates.download ? response.sessionStats?.downloadSpeed : nil) ?? summedDownloadSpeed
+    aggregateUploadSpeed =
+      (rates.upload ? response.sessionStats?.uploadSpeed : nil) ?? summedUploadSpeed
 
     backoffPolicy.recordSuccess()
     let updatedAt = now()
     lastUpdated = updatedAt
     freshnessState = .fresh(lastUpdated: updatedAt)
 
-    if didDataChange {
-      recomputeFilterCounts()
-      recomputeVisibleRows()
-    } else if viewState == .loading {
+    if didDataChange || viewState == .loading {
       recomputeVisibleRows()
     }
   }
 
-  private func recomputeFilterCounts() {
+  private func recomputeFilterCountsAndRates() {
+    var download: Int64? = 0
+    var upload: Int64? = 0
     var counts = Self.emptyFilterCounts()
     counts[.all] = torrents.count
     for torrent in torrents {
+      download = torrent.telemetry.download ? download.map { $0 &+ torrent.rateDownload } : nil
+      upload = torrent.telemetry.upload ? upload.map { $0 &+ torrent.rateUpload } : nil
       if torrent.isActive {
         counts[.active, default: 0] += 1
       }
@@ -938,13 +938,15 @@ public final class RemoteTransferBrowser {
       if torrent.status.isSeedingGroup {
         counts[.seeding, default: 0] += 1
       }
-      if torrent.status.isPaused {
+      if torrent.telemetry.status && torrent.status.isPaused {
         counts[.paused, default: 0] += 1
       }
       if torrent.hasError {
         counts[.errors, default: 0] += 1
       }
     }
+    summedDownloadSpeed = download
+    summedUploadSpeed = upload
     filterCounts = counts
   }
 
@@ -963,6 +965,7 @@ public final class RemoteTransferBrowser {
     var matched: [TransferRowPresentation] = []
     matched.reserveCapacity(torrents.count)
     for torrent in torrents {
+      if activeFilter == .paused && !torrent.telemetry.status { continue }
       guard activeFilter.matches(torrent, policy: hitAndRunPolicy) else { continue }
       if !preparedQuery.isEmpty,
         !searchIndex.matches(torrent: torrent, preparedQuery: preparedQuery)

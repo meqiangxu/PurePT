@@ -10,18 +10,18 @@ private struct TransferFreshnessHeaderView: View {
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 12) {
           Label(
-            Formatters.compactSpeed(browser.aggregateDownloadSpeed),
+            browser.aggregateDownloadSpeed.map(Formatters.compactSpeed) ?? "—",
             systemImage: "arrow.down"
           )
           .font(.caption.monospacedDigit().weight(.medium))
-          .foregroundStyle(browser.aggregateDownloadSpeed > 0 ? .blue : .secondary)
+          .foregroundStyle((browser.aggregateDownloadSpeed ?? 0) > 0 ? .blue : .secondary)
 
           Label(
-            Formatters.compactSpeed(browser.aggregateUploadSpeed),
+            browser.aggregateUploadSpeed.map(Formatters.compactSpeed) ?? "—",
             systemImage: "arrow.up"
           )
           .font(.caption.monospacedDigit().weight(.medium))
-          .foregroundStyle(browser.aggregateUploadSpeed > 0 ? .green : .secondary)
+          .foregroundStyle((browser.aggregateUploadSpeed ?? 0) > 0 ? .green : .secondary)
 
           Spacer()
 
