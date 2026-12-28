@@ -72,6 +72,27 @@ public enum DaemonSafetyOperations: Sendable {
     return try await backend.getSession()
   }
 
+  /// Combined result of evaluating and optionally enforcing PT Safe Mode against a backend.
+  public struct PTSafeModeVerificationResult: Equatable, Sendable {
+    /// Fail-closed PT Safe Mode assessment derived from daemon state and capabilities.
+    public let assessment: PTSafeModeAssessment
+    /// Latest session configuration fetched from the daemon, if reachable.
+    public let session: SessionConfig?
+    /// True when `enforcePTSafeMode(timeout:)` was invoked during this check.
+    public let didEnforce: Bool
+
+    /// Creates a PT Safe Mode verification result.
+    public init(
+      assessment: PTSafeModeAssessment,
+      session: SessionConfig?,
+      didEnforce: Bool
+    ) {
+      self.assessment = assessment
+      self.session = session
+      self.didEnforce = didEnforce
+    }
+  }
+
   /// Verifies that the daemon is PT-safe, enforcing PT Safe Mode if needed and re-fetching config.
   public static func verifyOrEnforcePTSafeMode(
     using backend: any TorrentBackend
@@ -82,6 +103,193 @@ public enum DaemonSafetyOperations: Sendable {
       config = try await backend.getSession()
     }
     return config
+  }
+
+  /// Executes `operation` bound to the backend's current profile generation if not already bound.
+  static func withProfileBinding<T: Sendable>(
+    for backend: any TorrentBackend,
+    operation: @Sendable () async throws -> T
+  ) async throws -> T {
+    let backendID = UInt(bitPattern: ObjectIdentifier(backend))
+    if let existing = BackendProfileBinding.current, existing.backendID == backendID {
+      return try await operation()
+    }
+    let snapshot = await backend.profileSnapshot
+    let binding = BackendProfileBinding(
+      backendID: backendID,
+      expectedProfileID: snapshot.profile.id,
+      expectedEpoch: snapshot.epoch
+    )
+    return try await BackendProfileBinding.withBinding(binding, operation: operation)
+  }
+
+  // qBittorrent combines preferences and version requests. If a later request
+  // reauthenticates, the flags may belong to the old session. Retry the read once.
+  static func readSafetySession(
+    using backend: any TorrentBackend, timeout: TimeInterval
+  ) async throws -> SessionConfig {
+    guard backend.engineKind == .qbittorrent else {
+      return try await backend.getSession(timeout: timeout)
+    }
+    let before = await backend.sessionSyncState.rotationCount
+    let session = try await backend.getSession(timeout: timeout)
+    let after = await backend.sessionSyncState.rotationCount
+    guard before != after else { return session }
+    try Task.checkCancellation()
+    let refreshed = try await backend.getSession(timeout: timeout)
+    guard await backend.sessionSyncState.rotationCount == after else {
+      throw TransmissionRPCError.profileChanged
+    }
+    return refreshed
+  }
+
+  /// Evaluates PT Safe Mode against backend capabilities and optionally enforces safe flags.
+  public static func assessOrEnforcePTSafeMode(
+    using backend: any TorrentBackend,
+    policyEnabled: Bool = true,
+    enforceIfUnsafe: Bool = true,
+    timeout: TimeInterval = 10,
+    now: Date = Date(),
+    authorizeEnforcement: @Sendable () async -> Bool = { true }
+  ) async -> PTSafeModeVerificationResult {
+    let snapshot = await backend.profileSnapshot
+    let profile = snapshot.profile
+    let engine = backend.engineKind
+    let capabilities = backend.capabilities
+    let secrets = [profile.password]
+    let backendID = UInt(bitPattern: ObjectIdentifier(backend))
+    let binding: BackendProfileBinding
+    if let existing = BackendProfileBinding.current, existing.backendID == backendID {
+      binding = existing
+    } else {
+      binding = BackendProfileBinding(
+        backendID: backendID,
+        expectedProfileID: snapshot.profile.id,
+        expectedEpoch: snapshot.epoch
+      )
+    }
+
+    do {
+      return try await BackendProfileBinding.withBinding(binding) {
+        let initialSession: SessionConfig
+        do {
+          initialSession = try await readSafetySession(using: backend, timeout: timeout)
+        } catch {
+          let redacted = SafetyRedactor.redactError(error, secrets: secrets)
+          let assessment = PTSafeModeEvaluator.evaluate(
+            session: nil,
+            capabilities: capabilities,
+            engine: engine,
+            policyEnabled: policyEnabled,
+            unavailableReason: .disconnected(message: redacted),
+            checkedAt: now,
+            lastErrorMessage: redacted
+          )
+          return PTSafeModeVerificationResult(
+            assessment: assessment,
+            session: nil,
+            didEnforce: false
+          )
+        }
+
+        let initialAssessment = PTSafeModeEvaluator.evaluate(
+          session: initialSession,
+          capabilities: capabilities,
+          engine: engine,
+          policyEnabled: policyEnabled,
+          checkedAt: now
+        )
+
+        let shouldEnforce: Bool
+        if policyEnabled && enforceIfUnsafe && capabilities.supportsFullPTSafeModeVerification {
+          switch initialAssessment.state {
+          case .unsafe:
+            shouldEnforce = true
+          case .unavailable(.missingDaemonFlags):
+            shouldEnforce = true
+          default:
+            shouldEnforce = false
+          }
+        } else {
+          shouldEnforce = false
+        }
+
+        guard shouldEnforce, !Task.isCancelled, await authorizeEnforcement() else {
+          return PTSafeModeVerificationResult(
+            assessment: initialAssessment,
+            session: initialSession,
+            didEnforce: false
+          )
+        }
+
+        do {
+          try await backend.enforcePTSafeMode(timeout: timeout)
+        } catch {
+          let redacted = SafetyRedactor.redactError(error, secrets: secrets)
+          let fallback = PTSafeModeEvaluator.evaluate(
+            session: initialSession,
+            capabilities: capabilities,
+            engine: engine,
+            policyEnabled: policyEnabled,
+            checkedAt: now,
+            lastErrorMessage: redacted
+          )
+          return PTSafeModeVerificationResult(
+            assessment: fallback,
+            session: initialSession,
+            didEnforce: true
+          )
+        }
+
+        do {
+          let verifiedSession = try await readSafetySession(using: backend, timeout: timeout)
+          let verifiedAssessment = PTSafeModeEvaluator.evaluate(
+            session: verifiedSession,
+            capabilities: capabilities,
+            engine: engine,
+            policyEnabled: policyEnabled,
+            checkedAt: now
+          )
+          return PTSafeModeVerificationResult(
+            assessment: verifiedAssessment,
+            session: verifiedSession,
+            didEnforce: true
+          )
+        } catch {
+          let redacted = SafetyRedactor.redactError(error, secrets: secrets)
+          let unavailable = PTSafeModeEvaluator.evaluate(
+            session: nil,
+            capabilities: capabilities,
+            engine: engine,
+            policyEnabled: policyEnabled,
+            unavailableReason: .disconnected(message: redacted),
+            checkedAt: now,
+            lastErrorMessage: redacted
+          )
+          return PTSafeModeVerificationResult(
+            assessment: unavailable,
+            session: nil,
+            didEnforce: true
+          )
+        }
+      }
+    } catch {
+      let redacted = SafetyRedactor.redactError(error, secrets: secrets)
+      let unavailable = PTSafeModeEvaluator.evaluate(
+        session: nil,
+        capabilities: capabilities,
+        engine: engine,
+        policyEnabled: policyEnabled,
+        unavailableReason: .disconnected(message: redacted),
+        checkedAt: now,
+        lastErrorMessage: redacted
+      )
+      return PTSafeModeVerificationResult(
+        assessment: unavailable,
+        session: nil,
+        didEnforce: false
+      )
+    }
   }
 
   /// Partitions `targets` into pausable, already-paused, and H&R-blocked torrents.

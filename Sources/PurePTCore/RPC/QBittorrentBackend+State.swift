@@ -248,6 +248,17 @@ extension QBittorrentBackend {
   struct CachedTrackersEntry: Sendable {
     let trackers: [TrackerStat]
     let fetchedAt: Date
+    var healthInvalidated = false
+
+    // A transfer state change invalidates announce results, but the same tracker
+    // identities can still drive H&R rules until the next bounded probe.
+    func snapshotTrackers(forRules: Bool) -> [TrackerStat]? {
+      guard healthInvalidated else { return trackers }
+      guard forRules else { return nil }
+      return trackers.map {
+        TrackerStat(id: $0.id, announce: $0.announce, host: $0.host, tier: $0.tier)
+      }
+    }
   }
 
   /// Tracks cancellation across a single `sync/maindata` full-snapshot chain.

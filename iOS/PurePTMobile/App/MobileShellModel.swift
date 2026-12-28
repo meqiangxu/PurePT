@@ -34,9 +34,15 @@ enum MobileServerTestState: Equatable, Sendable {
 final class MobileShellModel {
   let appVersion: String
   let operatingSystemName: String
-  let ptSafeModeEnabled: Bool
   let usesStubBackend: Bool
   let transferBrowser: RemoteTransferBrowser
+
+  private(set) var ptSafeModeEnabled: Bool
+  private(set) var hitAndRunPolicy: HitAndRunPolicy
+  private(set) var ptSafeAssessment: PTSafeModeAssessment
+  private(set) var isCheckingPTSafeMode: Bool = false
+  private(set) var isEnforcingPTSafeMode: Bool = false
+  private(set) var lastSessionConfig: SessionConfig?
 
   private(set) var resourceStatus: MobileCoreResourceStatus
   private(set) var probeState: BackendProbeState = .idle
@@ -49,6 +55,8 @@ final class MobileShellModel {
   private let environment: MobileAppEnvironment
   private let serverController: SingleServerProfileController
   private var serverTestGeneration: UInt64 = 0
+  private var ptSafeGeneration: UInt64 = 0
+  private var lastErrorCategory: DiagnosticErrorCategory = .none
 
   /// Resolves the iOS app version from `CFBundleShortVersionString`, including custom
   /// Personal Team bundle identifiers, falling back to `PurePTBuildInfo.resolveVersion()`.
@@ -77,24 +85,310 @@ final class MobileShellModel {
   init(environment: MobileAppEnvironment = .live()) {
     self.environment = environment
     self.serverController = environment.makeServerController()
+    let loadedPTSafe = environment.store.isPTSafeModeEnabled()
+    let loadedHRPolicy = environment.store.loadHitAndRunPolicy()
+    self.ptSafeModeEnabled = loadedPTSafe
+    self.hitAndRunPolicy = loadedHRPolicy
+    self.ptSafeAssessment = PTSafeModeEvaluator.noServer(policyEnabled: loadedPTSafe)
     self.transferBrowser = RemoteTransferBrowser(
       backendFactory: environment.backendFactory,
-      initialSceneActivity: .inactive
+      initialSceneActivity: .inactive,
+      hitAndRunPolicy: loadedHRPolicy
     )
     self.appVersion = Self.resolveAppVersion()
     self.operatingSystemName = CorePlatformAdapter.operatingSystemName
-    self.ptSafeModeEnabled = environment.store.isPTSafeModeEnabled()
     self.usesStubBackend = environment.usesStubBackendByDefault
     self.resourceStatus = environment.resourceChecker()
+    transferBrowser.onSessionChange = { [weak self] in
+      self?.syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
+    }
+    transferBrowser.onRefreshFailure = { [weak self] in
+      self?.syncPTSafeAssessmentForCurrentServer(
+        resetToUnchecked: true, preserveSessionRequest: true)
+    }
     reloadSavedServer()
   }
 
   /// Forwards app foreground/background transitions to the remote transfer browser.
   func handleSceneActivity(_ activity: TransferSceneActivity) {
+    if activity == .background {
+      syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
+    }
     transferBrowser.setSceneActivity(activity)
   }
 
-  private func syncTransferBrowserServer() {
+  /// Builds a purchase-state-independent `MobileSafetyGuard` from the current local policies.
+  func makeSafetyGuard(purchaseState: MobilePurchaseState = .free) -> MobileSafetyGuard {
+    MobileSafetyGuard(
+      ptSafeModeEnabled: ptSafeModeEnabled,
+      hitAndRunPolicy: hitAndRunPolicy,
+      purchaseState: purchaseState
+    )
+  }
+
+  /// Builds a credential-free cross-process server summary for shared surfaces.
+  func makeCrossProcessServerSummary() -> RedactedCrossProcessServerSummary? {
+    guard let saved = savedServer else { return nil }
+    return RedactedCrossProcessServerSummary.from(
+      profile: saved.profile,
+      ptSafeAssessment: ptSafeAssessment
+    )
+  }
+
+  /// Returns allowlisted, redacted diagnostics suitable for display and bug reports.
+  var sanitizedDiagnostics: SanitizedDiagnostics {
+    let buildNumber =
+      (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1"
+    let profile = savedServer?.profile
+    let profileKind: DaemonProfileKind = profile?.isLocal == true ? .local : .remote
+    let connectionKind: DiagnosticConnectionKind
+    if isCheckingPTSafeMode || serverTestState == .testing {
+      connectionKind = .connecting
+    } else if ptSafeAssessment.isVerified || ptSafeAssessment.isUnsafe {
+      connectionKind = .connected
+    } else {
+      connectionKind = .disconnected
+    }
+    let isDaemonPTSafe: Bool?
+    switch ptSafeAssessment.state {
+    case .verified: isDaemonPTSafe = true
+    case .unsafe: isDaemonPTSafe = false
+    case .unavailable: isDaemonPTSafe = nil
+    }
+    let input = DiagnosticsInput(
+      appVersion: appVersion,
+      appBuildNumber: buildNumber.isEmpty ? "1" : buildNumber,
+      environment: DiagnosticsEnvironment.current(),
+      profileKind: profileKind,
+      engineKind: profile?.engine ?? .transmission,
+      connectionKind: connectionKind,
+      daemonVersion: ptSafeAssessment.daemonVersion ?? lastSessionConfig?.version,
+      rpcVersion: lastSessionConfig?.rpcVersion,
+      ptSafeModeEnabled: ptSafeModeEnabled,
+      isDaemonPTSafe: isDaemonPTSafe,
+      appearanceLabel: "System",
+      viewModeLabel: "Mobile List",
+      lastErrorCategory: lastErrorCategory
+    )
+    return DiagnosticsBuilder.build(from: input)
+  }
+
+  /// Persists the PT Safe Mode preference and updates the current assessment policy flag.
+  func setPTSafeModeEnabled(_ enabled: Bool) {
+    guard ptSafeModeEnabled != enabled else { return }
+    _ = advancePTSafeGeneration()
+    ptSafeModeEnabled = enabled
+    environment.store.setPTSafeModeEnabled(enabled)
+    ptSafeAssessment = PTSafeModeAssessment(
+      state: ptSafeAssessment.state,
+      engine: ptSafeAssessment.engine,
+      policyEnabled: enabled,
+      protocols: ptSafeAssessment.protocols,
+      checkedAt: ptSafeAssessment.checkedAt,
+      daemonVersion: ptSafeAssessment.daemonVersion,
+      canEnforce: ptSafeAssessment.canEnforce,
+      lastErrorMessage: ptSafeAssessment.lastErrorMessage
+    )
+  }
+
+  /// Persists an updated local H&R policy and syncs row evaluations and filters immediately.
+  @discardableResult
+  func updateHitAndRunPolicy(_ policy: HitAndRunPolicy) -> Bool {
+    do {
+      try environment.store.saveHitAndRunPolicy(policy)
+      hitAndRunPolicy = policy
+      transferBrowser.updateHitAndRunPolicy(policy)
+      return true
+    } catch {
+      lastActionError = SafetyRedactor.redactError(error)
+      return false
+    }
+  }
+
+  /// Applies a built-in H&R preset to the default local rule.
+  @discardableResult
+  func applyHitAndRunPreset(_ preset: HitAndRunPreset) -> Bool {
+    var next = hitAndRunPolicy
+    next.defaultRule = preset.rule
+    return updateHitAndRunPolicy(next)
+  }
+
+  /// Adds or updates a local per-tracker H&R rule override, normalizing away URLs and passkeys.
+  @discardableResult
+  func upsertHitAndRunOverride(
+    trackerHost rawHost: String,
+    rule: HitAndRunRule,
+    existingID: UUID? = nil
+  ) -> Bool {
+    let normalizedHost = TrackerHitAndRunOverride.normalizeHost(rawHost)
+    guard !normalizedHost.isEmpty else {
+      lastActionError = L10n.string("Enter a valid tracker hostname or IP address.")
+      return false
+    }
+    var next = hitAndRunPolicy
+    if let existingID,
+      let index = next.trackerOverrides.firstIndex(where: { $0.id == existingID })
+    {
+      guard
+        !next.trackerOverrides.contains(where: {
+          $0.id != existingID && $0.trackerHost == normalizedHost
+        })
+      else {
+        lastActionError = L10n.string("A rule for this tracker already exists.")
+        return false
+      }
+      next.trackerOverrides[index] = TrackerHitAndRunOverride(
+        id: existingID,
+        trackerHost: normalizedHost,
+        rule: rule
+      )
+    } else if let index = next.trackerOverrides.firstIndex(where: {
+      $0.trackerHost == normalizedHost
+    }) {
+      next.trackerOverrides[index].rule = rule
+    } else {
+      next.trackerOverrides.append(
+        TrackerHitAndRunOverride(trackerHost: normalizedHost, rule: rule)
+      )
+    }
+    return updateHitAndRunPolicy(next)
+  }
+
+  /// Removes a local per-tracker H&R rule override by identifier.
+  @discardableResult
+  func removeHitAndRunOverride(id: UUID) -> Bool {
+    var next = hitAndRunPolicy
+    let originalCount = next.trackerOverrides.count
+    next.trackerOverrides.removeAll { $0.id == id }
+    guard next.trackerOverrides.count != originalCount else { return false }
+    return updateHitAndRunPolicy(next)
+  }
+
+  private func advancePTSafeGeneration() -> UInt64 {
+    ptSafeGeneration &+= 1
+    isCheckingPTSafeMode = false
+    isEnforcingPTSafeMode = false
+    return ptSafeGeneration
+  }
+
+  /// Checks and optionally enforces PT Safe Mode against the currently saved server backend.
+  func refreshPTSafeMode(enforceIfPolicyEnabled: Bool = true) async {
+    guard let saved = savedServer, saved.credentialLoadWarning == nil else {
+      syncPTSafeAssessmentForCurrentServer(resetToUnchecked: false)
+      return
+    }
+    let generation = advancePTSafeGeneration()
+    let targetProfile = saved.profile
+    isCheckingPTSafeMode = true
+    defer {
+      if generation == ptSafeGeneration {
+        isCheckingPTSafeMode = false
+      }
+    }
+
+    let backend = environment.backendFactory(targetProfile)
+    let result = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+      using: backend,
+      policyEnabled: ptSafeModeEnabled,
+      enforceIfUnsafe: enforceIfPolicyEnabled,
+      authorizeEnforcement: { @MainActor [weak self] in
+        self?.ptSafeGeneration == generation && self?.ptSafeModeEnabled == true
+      }
+    )
+    guard generation == ptSafeGeneration, savedServer?.profile.id == targetProfile.id else {
+      return
+    }
+    ptSafeAssessment = result.assessment
+    lastSessionConfig = result.session
+    if case .unavailable(.disconnected) = result.assessment.state {
+      lastErrorCategory = .networkError
+    } else if result.assessment.isVerified {
+      lastErrorCategory = .none
+    }
+  }
+
+  /// Explicitly enforces PT Safe Mode (DHT/PEX/LPD disabled) and re-verifies daemon flags.
+  func enforcePTSafeModeNow() async {
+    guard let saved = savedServer, saved.credentialLoadWarning == nil else { return }
+    let generation = advancePTSafeGeneration()
+    let targetProfile = saved.profile
+    isEnforcingPTSafeMode = true
+    defer {
+      if generation == ptSafeGeneration {
+        isEnforcingPTSafeMode = false
+      }
+    }
+
+    let backend = environment.backendFactory(targetProfile)
+    let result = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+      using: backend,
+      policyEnabled: true,
+      enforceIfUnsafe: true,
+      authorizeEnforcement: { @MainActor [weak self] in
+        self?.ptSafeGeneration == generation
+      }
+    )
+    guard generation == ptSafeGeneration, savedServer?.profile.id == targetProfile.id else {
+      return
+    }
+    ptSafeAssessment = result.assessment
+    lastSessionConfig = result.session
+    if let errorMessage = result.assessment.lastErrorMessage, !result.assessment.isVerified {
+      lastActionError = errorMessage
+      lastErrorCategory = .rpcError
+    } else if result.assessment.isVerified {
+      lastErrorCategory = .none
+    }
+  }
+
+  private func syncPTSafeAssessmentForCurrentServer(
+    resetToUnchecked: Bool, preserveSessionRequest: Bool = false
+  ) {
+    if let storeLoadError {
+      _ = advancePTSafeGeneration()
+      lastSessionConfig = nil
+      ptSafeAssessment = PTSafeModeEvaluator.evaluate(
+        session: nil,
+        capabilities: .transmission,
+        engine: .transmission,
+        policyEnabled: ptSafeModeEnabled,
+        unavailableReason: .disconnected(message: SafetyRedactor.redactForLog(storeLoadError))
+      )
+    } else if let saved = savedServer {
+      if let warning = saved.credentialLoadWarning {
+        _ = advancePTSafeGeneration()
+        lastSessionConfig = nil
+        ptSafeAssessment = PTSafeModeEvaluator.evaluate(
+          session: nil,
+          capabilities: saved.profile.capabilities,
+          engine: saved.profile.engine,
+          policyEnabled: ptSafeModeEnabled,
+          unavailableReason: .disconnected(message: SafetyRedactor.redactForLog(warning))
+        )
+      } else if resetToUnchecked {
+        // A list failure invalidates the cached assessment but says nothing about an
+        // independent session request that is still reading or enforcing the flags.
+        if !preserveSessionRequest || !(isCheckingPTSafeMode || isEnforcingPTSafeMode) {
+          _ = advancePTSafeGeneration()
+        }
+        lastSessionConfig = nil
+        ptSafeAssessment = PTSafeModeEvaluator.evaluate(
+          session: nil,
+          capabilities: saved.profile.capabilities,
+          engine: saved.profile.engine,
+          policyEnabled: ptSafeModeEnabled,
+          unavailableReason: .notChecked
+        )
+      }
+    } else {
+      _ = advancePTSafeGeneration()
+      lastSessionConfig = nil
+      ptSafeAssessment = PTSafeModeEvaluator.noServer(policyEnabled: ptSafeModeEnabled)
+    }
+  }
+
+  private func syncTransferBrowserServer(resetPTSafeToUnchecked: Bool = true) {
     if let storeLoadError {
       transferBrowser.configureUnavailable(message: storeLoadError)
     } else if let saved = savedServer {
@@ -106,6 +400,7 @@ final class MobileShellModel {
     } else {
       transferBrowser.configureServer(nil)
     }
+    syncPTSafeAssessmentForCurrentServer(resetToUnchecked: resetPTSafeToUnchecked)
   }
 
   /// Reloads the single persisted server profile and its local Keychain credential status.
@@ -144,6 +439,7 @@ final class MobileShellModel {
     guard let current = savedServer else { return }
     serverTestGeneration &+= 1
     let generation = serverTestGeneration
+    let safetyGeneration = advancePTSafeGeneration()
     let targetID = current.profile.id
     serverTestState = .testing
     let result = await serverController.testConnection(
@@ -156,8 +452,22 @@ final class MobileShellModel {
     switch result {
     case .success(let summary):
       serverTestState = .succeeded(summary)
+      guard safetyGeneration == ptSafeGeneration else { return }
+      lastSessionConfig = nil
+      ptSafeAssessment = summary.ptSafeAssessment
+      lastErrorCategory = .none
     case .failure(let diagnosis):
       serverTestState = .failed(diagnosis)
+      guard safetyGeneration == ptSafeGeneration else { return }
+      lastSessionConfig = nil
+      lastErrorCategory = DiagnosticErrorCategory.classify(errorMessage: diagnosis.detail)
+      ptSafeAssessment = PTSafeModeEvaluator.evaluate(
+        session: nil,
+        capabilities: current.profile.capabilities,
+        engine: current.profile.engine,
+        policyEnabled: ptSafeModeEnabled,
+        unavailableReason: .disconnected(message: diagnosis.message)
+      )
     }
   }
 
@@ -217,6 +527,7 @@ final class MobileShellModel {
     } catch {
       return .failure(error)
     }
+    let safetyGeneration = ptSafeGeneration
     let result = await serverController.saveServer(
       draft: draft,
       mode: mode,
@@ -233,12 +544,18 @@ final class MobileShellModel {
       savedServer = savedResult.state
       storeLoadError = nil
       lastActionError = nil
-      if let summary = savedResult.summary {
+      // Persist a successful save even if backgrounding invalidated its safety check.
+      if let summary = savedResult.summary, safetyGeneration == ptSafeGeneration {
+        _ = advancePTSafeGeneration()
+        lastSessionConfig = nil
         serverTestState = .succeeded(summary)
+        ptSafeAssessment = summary.ptSafeAssessment
+        lastErrorCategory = .none
+        syncTransferBrowserServer(resetPTSafeToUnchecked: false)
       } else {
         serverTestState = .idle
+        syncTransferBrowserServer(resetPTSafeToUnchecked: true)
       }
-      syncTransferBrowserServer()
     }
     return result
   }
@@ -304,7 +621,7 @@ final class MobileShellModel {
       async let sessionTask = backend.getSession()
       async let statsTask = backend.getSessionStats()
       let (session, stats) = try await (sessionTask, statsTask)
-      let isPTSafe = !session.dhtEnabled && !session.pexEnabled && !session.lpdEnabled
+      let isPTSafe = session.isPTSafe
       let summary = BackendProbeSummary(
         serverName: profile.name,
         engineName: profile.engine.displayName,

@@ -1,5 +1,6 @@
 import PurePTCore
 import SwiftUI
+import UIKit
 
 /// Adaptive iPhone and iPad shell supporting single-server setup and `PurePTCore` diagnostics.
 struct MobileShellView: View {
@@ -13,6 +14,7 @@ struct MobileShellView: View {
 
   enum ShellSection: String, CaseIterable, Identifiable {
     case transfers
+    case safety
     case server
     case verification
 
@@ -21,6 +23,7 @@ struct MobileShellView: View {
     var title: String {
       switch self {
       case .transfers: return L10n.string("Transfers")
+      case .safety: return L10n.string("Safety")
       case .server: return "Server"
       case .verification: return "Diagnostics"
       }
@@ -29,6 +32,7 @@ struct MobileShellView: View {
     var systemImage: String {
       switch self {
       case .transfers: return "arrow.up.arrow.down.circle"
+      case .safety: return "lock.shield"
       case .server: return "server.rack"
       case .verification: return "checkmark.seal"
       }
@@ -113,14 +117,26 @@ struct MobileShellView: View {
     case .transfers:
       TransferBrowserView(
         browser: model.transferBrowser,
+        ptSafeAssessment: model.ptSafeAssessment,
         onAddServer: {
           editorPresentation = .add
         },
         onOpenServerSettings: {
           selectedSection = .server
           selectedTab = .server
+        },
+        onOpenSafety: {
+          selectedSection = .safety
+          selectedTab = .safety
+        },
+        onEnforcePTSafeMode: {
+          Task {
+            await model.enforcePTSafeModeNow()
+          }
         }
       )
+    case .safety:
+      SafetySettingsView(model: model)
     case .server:
       List {
         serverSection
@@ -129,6 +145,7 @@ struct MobileShellView: View {
     case .verification:
       List {
         foundationSection
+        sanitizedDiagnosticsSection
         resourcesSection
         stubProbeSection
       }
@@ -208,7 +225,16 @@ struct MobileShellView: View {
               .foregroundStyle(.green)
           }
           LabeledContent("Version", value: summary.daemonVersion)
-          LabeledContent("PT Safe", value: summary.isPTSafe ? "Yes" : "No")
+          LabeledContent("PT Safe") {
+            Label(
+              model.ptSafeAssessment.badgeTitle,
+              systemImage: model.ptSafeAssessment.symbolName
+            )
+            .foregroundStyle(
+              model.ptSafeAssessment.isVerified
+                ? .green : (model.ptSafeAssessment.isUnsafe ? .orange : .secondary)
+            )
+          }
           LabeledContent("Active Torrents", value: "\(summary.activeTorrentCount)")
         case .failed(let diagnosis):
           ConnectionDiagnosisCard(
@@ -284,6 +310,20 @@ struct MobileShellView: View {
         "Backend Mode",
         value: model.usesStubBackend ? "Stub (No Credentials)" : "Live (Ready)"
       )
+    }
+  }
+
+  private var sanitizedDiagnosticsSection: some View {
+    let summary = model.sanitizedDiagnostics.formattedSummary
+    return Section(L10n.string("Sanitized Diagnostics")) {
+      Text(summary)
+        .font(.caption2.monospaced())
+        .textSelection(.enabled)
+      Button {
+        UIPasteboard.general.string = summary
+      } label: {
+        Label(L10n.string("Copy Sanitized Diagnostics"), systemImage: "doc.on.doc")
+      }
     }
   }
 

@@ -278,8 +278,10 @@ public struct ServerConnectionTestSummary: Equatable, Sendable {
   public let redactedEndpoint: String
   /// Version string reported by the daemon.
   public let daemonVersion: String
-  /// Whether DHT, PeX, and LPD are all disabled on the daemon.
+  /// Whether DHT, PeX, and LPD are all verified disabled on the daemon.
   public let isPTSafe: Bool
+  /// Full fail-closed PT Safe Mode assessment derived from daemon flags and capabilities.
+  public let ptSafeAssessment: PTSafeModeAssessment
   /// Number of active torrents reported by session stats.
   public let activeTorrentCount: Int
   /// Total number of torrents reported by session stats.
@@ -296,13 +298,36 @@ public struct ServerConnectionTestSummary: Equatable, Sendable {
     isPTSafe: Bool,
     activeTorrentCount: Int,
     totalTorrentCount: Int,
-    usedStubBackend: Bool
+    usedStubBackend: Bool,
+    ptSafeAssessment: PTSafeModeAssessment? = nil
   ) {
     self.serverName = serverName
     self.engine = engine
     self.redactedEndpoint = redactedEndpoint
     self.daemonVersion = daemonVersion
-    self.isPTSafe = isPTSafe
+    if let ptSafeAssessment {
+      self.ptSafeAssessment = ptSafeAssessment
+      self.isPTSafe = ptSafeAssessment.isVerified
+    } else {
+      let state: PTSafeModeState =
+        isPTSafe ? .verified : .unavailable(.missingDaemonFlags(PeerDiscoveryProtocol.allCases))
+      let protocols = PeerDiscoveryProtocol.allCases.map { proto in
+        PeerDiscoveryProtocolStatus(
+          protocolKind: proto,
+          state: isPTSafe ? .disabled : .unknown,
+          engineKeyLabel: proto.keyLabel(for: engine)
+        )
+      }
+      self.ptSafeAssessment = PTSafeModeAssessment(
+        state: state,
+        engine: engine,
+        policyEnabled: true,
+        protocols: protocols,
+        daemonVersion: daemonVersion,
+        canEnforce: false
+      )
+      self.isPTSafe = isPTSafe
+    }
     self.activeTorrentCount = activeTorrentCount
     self.totalTorrentCount = totalTorrentCount
     self.usedStubBackend = usedStubBackend

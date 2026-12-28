@@ -579,4 +579,447 @@ struct PurePTMobileTests {
       return
     }
   }
+
+  @Test("MobileShellModel enforces PT Safe Mode, persists H&R overrides, and redacts summaries")
+  @MainActor
+  func testShellModelSafetyLifecycleAndRedaction() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let secretPassword = "synth_mobile_password_342"
+    let passkey = "synth_mobile_passkey_342"
+    let profile = ServerProfile(
+      name: "Mobile NAS",
+      host: "192.168.1.42",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      username: "mobileuser",
+      password: secretPassword,
+      engine: .transmission
+    )
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    try store.upsertProfile(profile, credentialUpdate: .set)
+
+    let protectedTorrent = Torrent(
+      id: TorrentID(String(repeating: "c", count: 40)),
+      name: "protected-movie.mkv",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 1_000_000,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 0.2,
+      uploadedEver: 200_000,
+      downloadedEver: 1_000_000,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/downloads",
+      addedDate: 1_735_000_000,
+      trackerStats: [
+        TrackerStat(
+          id: 0,
+          announce: "https://tracker.vip.example.org/announce?passkey=\(passkey)",
+          scrape: "",
+          host: "tracker.vip.example.org",
+          tier: 0,
+          lastAnnounceSucceeded: true,
+          lastAnnounceResult: "OK",
+          lastAnnounceTime: 0,
+          lastAnnouncePeerCount: 3
+        )
+      ],
+      isPrivate: true,
+      sizeWhenDone: 1_000_000,
+      secondsSeeding: 3_600
+    )
+    let unsafeBackend = StubTorrentBackend(
+      profile: profile,
+      sessionConfig: SessionConfig(
+        version: "4.0.6",
+        rpcVersion: 17,
+        downloadDir: "/downloads",
+        dhtEnabled: true,
+        pexEnabled: false,
+        lpdEnabled: true
+      ),
+      torrents: [protectedTorrent]
+    )
+    let model = MobileShellModel(
+      environment: .stub(backend: unsafeBackend, store: store, localNetworkProber: OfflineProber())
+    )
+    defer { model.transferBrowser.stopPolling() }
+
+    // Never starts as verified before a live check
+    #expect(!model.ptSafeAssessment.isVerified)
+    #expect(model.ptSafeAssessment.isUnavailable)
+
+    // Refresh without enforcing reports unsafe
+    await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
+    #expect(model.ptSafeAssessment.isUnsafe)
+    #expect(!model.ptSafeAssessment.isVerified)
+
+    // Enforce transitions to verified
+    await model.enforcePTSafeModeNow()
+    #expect(model.ptSafeAssessment.isVerified)
+
+    // Per-tracker H&R override strips passkey URL and syncs to transfer browser
+    #expect(
+      model.upsertHitAndRunOverride(
+        trackerHost: "https://tracker.vip.example.org/announce?passkey=\(passkey)",
+        rule: HitAndRunRule(
+          isEnabled: true,
+          minimumSeedHours: 120,
+          targetRatio: 1.5,
+          conditionMode: .both
+        )
+      )
+    )
+    #expect(model.hitAndRunPolicy.trackerOverrides.count == 1)
+    #expect(model.hitAndRunPolicy.trackerOverrides[0].trackerHost == "tracker.vip.example.org")
+
+    await model.transferBrowser.refreshNow(forceFullSync: true)
+    #expect(model.transferBrowser.filterCounts[.hitAndRun] == 1)
+    #expect(model.transferBrowser.visibleRows.first?.hitAndRunEvaluation.isProtected == true)
+
+    // Cross-process summary and diagnostics exclude credentials and passkeys
+    let summary = try #require(model.makeCrossProcessServerSummary())
+    let summaryJSON = String(data: try JSONEncoder().encode(summary), encoding: .utf8) ?? ""
+    #expect(!summaryJSON.contains(secretPassword))
+    #expect(!summaryJSON.contains(passkey))
+    #expect(!summaryJSON.contains("mobileuser"))
+
+    let diagnosticsText = model.sanitizedDiagnostics.formattedSummary
+    #expect(!diagnosticsText.contains(secretPassword))
+    #expect(!diagnosticsText.contains(passkey))
+    #expect(!diagnosticsText.contains("192.168.1.42"))
+
+    #expect(model.upsertHitAndRunOverride(trackerHost: "other.example", rule: .defaultPTRule))
+    let otherID = try #require(model.hitAndRunPolicy.trackerOverrides.last?.id)
+    #expect(
+      !model.upsertHitAndRunOverride(
+        trackerHost: "https://TRACKER.vip.example.org/announce", rule: .defaultPTRule,
+        existingID: otherID))
+    #expect(store.loadHitAndRunPolicy().trackerOverrides.last?.trackerHost == "other.example")
+
+    await model.transferBrowser.refreshNow(forceFullSync: true)
+    await unsafeBackend.clearSession()
+    try await unsafeBackend.setSession(SessionUpdate(dhtEnabled: true))
+    await model.transferBrowser.refreshNow()
+    #expect(model.ptSafeAssessment.isUnavailable)
+    #expect(model.makeCrossProcessServerSummary()?.isPTSafeVerified == false)
+    await model.enforcePTSafeModeNow()
+    #expect(model.ptSafeAssessment.isVerified)
+
+    await unsafeBackend.setForcedError(URLError(.notConnectedToInternet))
+    await model.transferBrowser.refreshNow()
+    #expect(model.ptSafeAssessment.isUnavailable)
+    #expect(model.makeCrossProcessServerSummary()?.isPTSafeVerified == false)
+    await unsafeBackend.setForcedError(nil)
+    await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
+    #expect(model.ptSafeAssessment.isVerified)
+    model.handleSceneActivity(.background)
+    #expect(model.ptSafeAssessment.isUnavailable)
+
+    // Free, Pro, and revokedPro guards match exactly
+    let freeGuard = model.makeSafetyGuard(purchaseState: .free)
+    let proGuard = model.makeSafetyGuard(purchaseState: .pro)
+    let revokedGuard = model.makeSafetyGuard(purchaseState: .revokedPro)
+    #expect(freeGuard.ptSafeModeEnabled == proGuard.ptSafeModeEnabled)
+    #expect(proGuard.ptSafeModeEnabled == revokedGuard.ptSafeModeEnabled)
+    #expect(freeGuard.hitAndRunPolicy == proGuard.hitAndRunPolicy)
+    #expect(proGuard.hitAndRunPolicy == revokedGuard.hitAndRunPolicy)
+  }
+
+  @Test("Issue #342 safety strings resolve in Spanish and Simplified Chinese")
+  func testSafetyLocalizationCoverage() {
+    let keys = [
+      "PT Safe Verified",
+      "PT Safe Warning",
+      "PT Safe Unavailable",
+      "Enforce PT Safe Mode",
+      "Re-check Safety",
+      "Safety",
+      "Per-Tracker H&R Rules",
+      "Sanitized Diagnostics",
+      "Copy Sanitized Diagnostics",
+    ]
+    for mode in [AppLanguageMode.spanish, .simplifiedChinese] {
+      L10n.withLanguageMode(mode) {
+        for key in keys {
+          #expect(L10n.string(key) != key)
+        }
+      }
+    }
+  }
+
+  @Test("Superseded PT Safe checks clear spinner flags and ignore stale completions")
+  @MainActor
+  func testPTSafeGenerationSupersedingAndStaleTestRejection() async throws {
+    actor Gate {
+      private var waiters: [CheckedContinuation<Void, Never>] = []
+      private var entries = 0
+      private var released = false
+
+      func enterAndWait() async {
+        guard !released else { return }
+        entries += 1
+        await withCheckedContinuation { waiters.append($0) }
+      }
+
+      func waitForEntries(_ count: Int) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while entries < count {
+          guard ContinuousClock.now < deadline, !Task.isCancelled else {
+            releaseAll()
+            throw URLError(.timedOut)
+          }
+          await Task.yield()
+        }
+      }
+
+      func releaseAll() {
+        released = true
+        for w in waiters { w.resume() }
+        waiters.removeAll()
+      }
+    }
+
+    actor GatedSessionBackend: TorrentBackend {
+      nonisolated let engineKind: EngineKind = .transmission
+      let gate: Gate
+      let statsGate = Gate()
+      private(set) var currentProfile: ServerProfile
+      private(set) var currentProfileEpoch: UInt64 = 1
+      private(set) var sessionSyncState = BackendSessionSyncState(sessionID: "s", rotationCount: 0)
+      private var config: SessionConfig
+
+      init(profile: ServerProfile, gate: Gate, config: SessionConfig) {
+        self.currentProfile = profile
+        self.gate = gate
+        self.config = config
+      }
+
+      func setConfig(_ next: SessionConfig) { config = next }
+      func updateProfile(_ newProfile: ServerProfile) {
+        currentProfile = newProfile
+        currentProfileEpoch &+= 1
+      }
+      func clearSession() {}
+      func getSession() async throws -> SessionConfig {
+        await gate.enterAndWait()
+        return config
+      }
+      func getSession(timeout: TimeInterval) async throws -> SessionConfig {
+        try await getSession()
+      }
+      func setSession(_ updates: SessionUpdate) async throws {
+        config = SessionConfig(
+          version: config.version,
+          rpcVersion: config.rpcVersion,
+          dhtEnabled: updates.dhtEnabled ?? config.dhtEnabled,
+          pexEnabled: updates.pexEnabled ?? config.pexEnabled,
+          lpdEnabled: updates.lpdEnabled ?? config.lpdEnabled
+        )
+      }
+      func enforcePTSafeMode() async throws {
+        try await setSession(.ptSafeMode)
+      }
+      func getSessionStats() async throws -> SessionStats { SessionStats() }
+      func getSessionStats(timeout: TimeInterval) async throws -> SessionStats {
+        await statsGate.enterAndWait()
+        return SessionStats()
+      }
+      func getFleetTorrentSummaries(timeout: TimeInterval) async throws -> [FleetTorrentSummary] {
+        []
+      }
+      func portTest() async throws -> Bool { true }
+      func getFreeSpace(path: String) async throws -> FreeSpaceResult {
+        FreeSpaceResult(path: path, sizeBytes: 0)
+      }
+      func getTorrents(
+        ids: [TorrentID]?, includeFiles: Bool, includeFileStats: Bool?, includePeers: Bool,
+        includePieces: Bool
+      ) async throws -> [Torrent] { [] }
+      func getRecentlyActiveTorrents() async throws -> TorrentDeltaResponse {
+        TorrentDeltaResponse(torrents: [], removedIDs: [])
+      }
+      func getTorrentDelta(
+        target: TorrentQueryTarget, includeFiles: Bool, includeFileStats: Bool?, includePeers: Bool,
+        includePieces: Bool
+      ) async throws -> TorrentDeltaResponse { TorrentDeltaResponse(torrents: [], removedIDs: []) }
+      func getTorrentFileLists(ids: [TorrentID]) async throws -> [TorrentID: [TorrentFile]] { [:] }
+      func addTorrent(
+        metainfoBase64: String, downloadDir: String?, paused: Bool, labels: [String],
+        filesUnwanted: [Int], canSubmit: TorrentAddCheck?
+      ) async throws -> AddTorrentResult {
+        AddTorrentResult(
+          id: TorrentID("a"), transmissionID: 1, name: "a", hashString: "a", isDuplicate: false
+        )
+      }
+      func addTorrent(
+        filenameOrMagnet: String, downloadDir: String?, paused: Bool, labels: [String],
+        canSubmit: TorrentAddCheck?
+      ) async throws -> AddTorrentResult {
+        AddTorrentResult(
+          id: TorrentID("a"), transmissionID: 1, name: "a", hashString: "a", isDuplicate: false
+        )
+      }
+      func startTorrents(ids: [TorrentID]?) async throws {}
+      func stopTorrents(ids: [TorrentID]?) async throws {}
+      func verifyTorrents(ids: [TorrentID]) async throws {}
+      func reannounceTorrents(ids: [TorrentID]) async throws {}
+      func removeTorrents(ids: [TorrentID], deleteLocalData: Bool) async throws {}
+      func setFilesWanted(torrentID: TorrentID, fileIndices: [Int], wanted: Bool) async throws {}
+      func setFilesPriority(
+        torrentID: TorrentID, fileIndices: [Int], priority: TorrentFilePriority
+      ) async throws {}
+      func setTorrentSeedingLimits(ids: [TorrentID], update: TorrentSeedingLimitsUpdate)
+        async throws
+      {}
+      func setTorrentLabels(ids: [TorrentID], labels: [String]) async throws {}
+      func setLocation(ids: [TorrentID], location: String, move: Bool) async throws {}
+      func setTorrentBandwidth(ids: [TorrentID], update: TorrentBandwidthUpdate) async throws {}
+      func moveTorrentQueue(ids: [TorrentID], action: TorrentQueueAction) async throws {}
+      func setTorrentTrackers(ids: [TorrentID], update: TorrentTrackerUpdate) async throws {}
+      func updateTorrentTrackers(
+        ids: [TorrentID], trackerList: String?, fallbackUpdate: TorrentTrackerUpdate,
+        preferTrackerList: Bool
+      ) async throws {}
+    }
+
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let profile = ServerProfile(name: "RaceNAS", host: "192.168.1.77", engine: .transmission)
+    try store.upsertProfile(profile, credentialUpdate: .set)
+    let gate = Gate()
+    let backend = GatedSessionBackend(
+      profile: profile,
+      gate: gate,
+      config: SessionConfig(
+        version: "4.0.6", rpcVersion: 17, dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+    )
+    let model = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store,
+        backendFactory: { _ in backend },
+        localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive,
+        usesStubBackendByDefault: true
+      )
+    )
+    defer { model.transferBrowser.stopPolling() }
+
+    let refreshTask = Task { await model.refreshPTSafeMode(enforceIfPolicyEnabled: false) }
+    try await gate.waitForEntries(1)
+    #expect(model.isCheckingPTSafeMode)
+
+    // Superseding via enforce clears isCheckingPTSafeMode so neither spinner can stick true
+    let enforceTask = Task { await model.enforcePTSafeModeNow() }
+    try await gate.waitForEntries(2)
+    #expect(!model.isCheckingPTSafeMode)
+    #expect(model.isEnforcingPTSafeMode)
+
+    // A failed list request must let the pending session request finish.
+    model.transferBrowser.onRefreshFailure?()
+    #expect(model.ptSafeAssessment.isUnavailable)
+    #expect(model.isEnforcingPTSafeMode)
+
+    await gate.releaseAll()
+    await refreshTask.value
+    await enforceTask.value
+    #expect(!model.isCheckingPTSafeMode)
+    #expect(!model.isEnforcingPTSafeMode)
+    #expect(model.ptSafeAssessment.isVerified)
+
+    // Disabling the policy while the daemon is still being queried cancels the pending write.
+    let delayed = Gate()
+    let otherBackend = GatedSessionBackend(
+      profile: profile, gate: delayed,
+      config: SessionConfig(version: "4.0.6", rpcVersion: 17, dhtEnabled: true))
+    let other = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in otherBackend }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true))
+    let pending = Task { await other.refreshPTSafeMode() }
+    try await delayed.waitForEntries(1)
+    other.setPTSafeModeEnabled(false)
+    await delayed.releaseAll()
+    await pending.value
+    let stillUnsafe = try await otherBackend.getSession()
+    #expect(stillUnsafe.dhtEnabled)
+    #expect(!other.ptSafeAssessment.policyEnabled)
+
+    // A save may complete after backgrounding, but its old safety result must not return.
+    let saving = GatedSessionBackend(
+      profile: profile, gate: gate,
+      config: SessionConfig(
+        version: "4.0.6", rpcVersion: 17, dhtEnabled: false, pexEnabled: false, lpdEnabled: false))
+    let editor = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in saving }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true))
+    let draft = ServerEndpointDraft(editing: profile, hasStoredPassword: false)
+    let save = Task {
+      await editor.saveServer(draft: draft, mode: .edit(existingID: profile.id))
+    }
+    try await saving.statsGate.waitForEntries(1)
+    editor.handleSceneActivity(.background)
+    await saving.statsGate.releaseAll()
+    let saved = try await save.value.get()
+    #expect(saved.state.profile.id == profile.id)
+    #expect(editor.ptSafeAssessment.isUnavailable)
+    #expect(editor.makeCrossProcessServerSummary()?.isPTSafeVerified == false)
+
+    // The connection test has read safe flags, but its stats request is still outstanding.
+    let oldTest = Task { await model.testSavedServerConnection() }
+    try await backend.statsGate.waitForEntries(1)
+    await backend.setConfig(
+      SessionConfig(version: "4.0.6", rpcVersion: 17, dhtEnabled: true))
+    await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
+    #expect(model.ptSafeAssessment.isUnsafe)
+    await backend.statsGate.releaseAll()
+    await oldTest.value
+    #expect(model.ptSafeAssessment.isUnsafe)
+  }
+
+  @Test(
+    "TrackerOverrideInputParser supports locale decimals, rejects invalid input, keeps fractions")
+  func testTrackerOverrideInputParser() {
+    let esLocale = Locale(identifier: "es_ES")
+    #expect(TrackerOverrideInputParser.formatHours(1.5, locale: esLocale) == "1,5")
+    #expect(
+      TrackerOverrideInputParser.formatHours(1.5, locale: Locale(identifier: "en_US")) == "1.5")
+
+    let parsedES = TrackerOverrideInputParser.resolveRule(
+      isEnabled: true,
+      hoursText: "1,5",
+      ratioText: "1,25",
+      conditionMode: .both,
+      locale: esLocale
+    )
+    #expect(parsedES.errorMessage == nil)
+    #expect(parsedES.rule?.minimumSeedHours == 1.5)
+    #expect(parsedES.rule?.targetRatio == 1.25)
+
+    // Invalid non-empty field must NOT be silently dropped when the other field is valid
+    let invalidHours = TrackerOverrideInputParser.resolveRule(
+      isEnabled: true,
+      hoursText: "abc",
+      ratioText: "1.0",
+      conditionMode: .either,
+      locale: Locale(identifier: "en_US")
+    )
+    #expect(invalidHours.rule == nil)
+    #expect(invalidHours.errorMessage != nil)
+
+    let zeroHours = TrackerOverrideInputParser.resolveRule(
+      isEnabled: true,
+      hoursText: "0",
+      ratioText: "1.0",
+      conditionMode: .either,
+      locale: Locale(identifier: "en_US")
+    )
+    #expect(zeroHours.rule == nil)
+    #expect(zeroHours.errorMessage != nil)
+  }
 }

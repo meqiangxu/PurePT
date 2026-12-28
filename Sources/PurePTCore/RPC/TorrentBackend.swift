@@ -40,6 +40,18 @@ public struct BackendProfileBinding: Equatable, Sendable {
   /// Active task-local binding checked atomically inside backend actors before dispatching RPCs.
   @TaskLocal public static var current: BackendProfileBinding?
 
+  /// Restrict only the confirmed mutation and its retries to the evaluated daemon session.
+  @TaskLocal static var confirmedSession: BackendSessionSyncState?
+
+  static func validateConfirmedSession(for backend: some Actor, state: BackendSessionSyncState)
+    throws
+  {
+    guard current?.backendID == UInt(bitPattern: ObjectIdentifier(backend)),
+      let confirmedSession
+    else { return }
+    guard state == confirmedSession else { throw TransmissionRPCError.profileChanged }
+  }
+
   /// Creates a `BackendProfileBinding`.
   public init(backendID: UInt, expectedProfileID: UUID, expectedEpoch: UInt64) {
     self.backendID = backendID

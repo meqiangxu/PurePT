@@ -441,6 +441,60 @@ extension QBittorrentBackend {
 
   // MARK: - Torrent Queries
 
+  /// Retains the original wire fields while file inspection identifies affected siblings.
+  struct SafetyInventory: Sendable {
+    let snapshots: [QBittorrentTorrentSnapshot]
+    let epoch: UInt64
+    let reset: UInt64
+  }
+
+  func safetyInventory() async throws -> SafetyInventory {
+    let epoch = profileEpoch
+    let reset = cache.cacheResetGeneration
+    let data = try await requestData(endpoint: "torrents/info", method: "GET")
+    let snapshots = try decodeTorrentInfo(from: data).map { patch in
+      let hash = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? "")
+      return QBittorrentTorrentSnapshot(hash: hash, patch: patch)
+    }
+    guard profileEpoch == epoch && cache.cacheResetGeneration == reset else {
+      throw TransmissionRPCError.profileChanged
+    }
+    return SafetyInventory(snapshots: snapshots, epoch: epoch, reset: reset)
+  }
+
+  /// Resolve all trackers for the actual affected set, including stopped siblings.
+  func safetyTorrents(in source: SafetyInventory, affectedIDs: Set<TorrentID>) async throws
+    -> [TorrentID: Torrent]
+  {
+    let epoch = source.epoch
+    let reset = source.reset
+    var inventory: [TorrentID: Torrent] = [:]
+    for snapshot in source.snapshots {
+      let hash = snapshot.hash
+      guard let id = TorrentID(validating: hash), affectedIDs.contains(id) else { continue }
+      let live = try await resolveTrackers(
+        for: hash, forceRefresh: true, expectedEpoch: epoch, expectedResetGen: reset
+      )
+      let announces = Set(live.trackers.map { TrackerURLValidator.identityBytes($0.announce) })
+      guard announces.count >= snapshot.trackersCount,
+        snapshot.tracker.isEmpty
+          || announces.contains(TrackerURLValidator.identityBytes(snapshot.tracker))
+      else {
+        throw TransmissionRPCError.decodingError(L10n.string("Tracker list is incomplete."))
+      }
+      inventory[id] = snapshot.toTorrent(
+        cachedTrackers: live.trackers, inferredPrivate: live.inferredPrivate)
+    }
+    try Task.checkCancellation()
+    guard profileEpoch == epoch && cache.cacheResetGeneration == reset else {
+      throw TransmissionRPCError.profileChanged
+    }
+    guard inventory.count == affectedIDs.count else {
+      throw TransmissionRPCError.decodingError(L10n.string("Tracker list is incomplete."))
+    }
+    return inventory
+  }
+
   /// Fetches all torrents or a specific subset identified by canonical `TorrentID` values.
   public func getTorrents(
     ids: [TorrentID]?,
@@ -496,7 +550,7 @@ extension QBittorrentBackend {
       }
       return snapshots.map { snapshot in
         snapshot.toTorrent(
-          cachedTrackers: cache.trackersByHash[snapshot.hash]?.trackers,
+          cachedTrackers: cache.trackersByHash[snapshot.hash]?.snapshotTrackers(forRules: false),
           properties: cache.propertiesByHash[snapshot.hash],
           inferredPrivate: cache.inferredPrivateByHash[snapshot.hash]
         )
@@ -556,20 +610,22 @@ extension QBittorrentBackend {
   }
 
   private struct PendingMainDataSync: Sendable {
-    let snapshotsToEmit: [QBittorrentTorrentSnapshot]
+    var snapshotsToEmit: [QBittorrentTorrentSnapshot]
     let sessionStats: SessionStats
     let rateAvailability: TorrentDeltaResponse.RateAvailability
     let removedIDs: [TorrentID]
     let now: Date
   }
 
-  private func performSyncMainData(resetToFull: Bool) async throws -> TorrentDeltaResponse {
+  func performSyncMainData(
+    resetToFull: Bool, resolveTrackers: Bool = false
+  ) async throws -> TorrentDeltaResponse {
     try await acquireSyncMainDataSlot()
     let expectedEpoch = profileEpoch
     let expectedSyncGen = cache.syncGeneration
     let expectedResetGen = cache.cacheResetGeneration
     let requestRid = resetToFull ? 0 : cache.lastRid
-    let pending: PendingMainDataSync
+    var pending: PendingMainDataSync
     do {
       let data = try await requestData(
         endpoint: "sync/maindata",
@@ -605,12 +661,22 @@ extension QBittorrentBackend {
     for id in pending.removedIDs {
       cache.undeliveredRemovals[id.rawValue] = appliedGeneration
     }
-    await probeTrackersForSnapshots(
-      pending.snapshotsToEmit,
+    // Stopped rows may never appear in subsequent deltas. Use the existing bounded
+    // probe budget across the inventory and emit newly inspected rows as well.
+    let candidates = resolveTrackers ? Array(cache.torrentsByHash.values) : pending.snapshotsToEmit
+    let probed = await probeTrackersForSnapshots(
+      candidates,
       now: pending.now,
       expectedEpoch: expectedEpoch,
-      expectedResetGen: expectedResetGen
+      expectedResetGen: expectedResetGen,
+      resolveTrackers: resolveTrackers
     )
+    if resolveTrackers && !probed.isEmpty {
+      let emitted = Set(pending.snapshotsToEmit.map(\.hash))
+      pending.snapshotsToEmit += candidates.filter {
+        probed.contains($0.hash) && !emitted.contains($0.hash)
+      }
+    }
     if Task.isCancelled {
       if profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen {
         chain.firstCancelledGeneration = min(
@@ -631,7 +697,7 @@ extension QBittorrentBackend {
     for id in pending.removedIDs where cache.undeliveredRemovals[id.rawValue] == appliedGeneration {
       cache.undeliveredRemovals.removeValue(forKey: id.rawValue)
     }
-    return buildMainDataResponse(from: pending)
+    return buildMainDataResponse(from: pending, preservePrimaryTracker: resolveTrackers)
   }
 
   private func acquireSyncMainDataSlot() async throws {
@@ -703,6 +769,43 @@ extension QBittorrentBackend {
 
   // MARK: - Sync & Inspector Helpers
 
+  private func refreshTrackerCache(
+    previous: QBittorrentTorrentSnapshot?, current: QBittorrentTorrentSnapshot, now: Date
+  ) {
+    let hash = current.hash
+    guard let entry = cache.trackersByHash[hash] else { return }
+    guard now.timeIntervalSince(entry.fetchedAt) < Self.trackerCacheTTL else {
+      cache.trackersByHash.removeValue(forKey: hash)
+      return
+    }
+    guard let previous else { return }
+    let changed = previous.tracker != current.tracker
+    // qBittorrent clears its working tracker on stop. Keep only known identities
+    // across that transition, without treating old announce results as current.
+    let stopped =
+      changed && current.tracker.isEmpty
+      && entry.trackers.contains {
+        $0.announce == previous.tracker
+      }
+    // On resume, an earlier tier may have been removed while the count stayed
+    // constant. Only reuse the list when its first rule still matches the wire.
+    let resumed =
+      changed && previous.tracker.isEmpty
+      && entry.trackers.min(by: { $0.tier < $1.tier })?.announce == current.tracker
+    if previous.trackersCount != current.trackersCount || (changed && !stopped && !resumed) {
+      // A backup becoming active and a removed primary look identical here.
+      // Let the bounded probe queue resolve membership without the old cooldown.
+      if changed, previous.tracker.isEmpty,
+        entry.trackers.contains(where: { $0.announce == current.tracker })
+      {
+        cache.trackerErrorProbeLastAttempt.removeValue(forKey: hash)
+      }
+      cache.trackersByHash.removeValue(forKey: hash)
+    } else if changed || previous.state != current.state {
+      cache.trackersByHash[hash]?.healthInvalidated = true
+    }
+  }
+
   private func applyFullMainDataSyncState(
     _ response: QBittorrentSyncMainDataResponse
   ) -> PendingMainDataSync {
@@ -725,15 +828,7 @@ extension QBittorrentBackend {
           nextPausedCount += 1
         }
         observeShareLimits(snapshot)
-        if let prev = previousTorrents[normalized],
-          prev.tracker != snapshot.tracker || prev.state != snapshot.state
-        {
-          cache.trackersByHash.removeValue(forKey: normalized)
-        } else if let entry = cache.trackersByHash[normalized],
-          now.timeIntervalSince(entry.fetchedAt) >= Self.trackerCacheTTL
-        {
-          cache.trackersByHash.removeValue(forKey: normalized)
-        }
+        refreshTrackerCache(previous: previousTorrents[normalized], current: snapshot, now: now)
       }
     }
 
@@ -786,16 +881,9 @@ extension QBittorrentBackend {
       for (key, patch) in patches {
         let normalized = TorrentID.normalize(patch.hash ?? key)
         if var existing = cache.torrentsByHash[normalized] {
-          let trackerChanged = patch.tracker != nil && patch.tracker != existing.tracker
-          let stateChanged = patch.state != nil && patch.state != existing.state
-          if trackerChanged || stateChanged {
-            cache.trackersByHash.removeValue(forKey: normalized)
-          } else if let entry = cache.trackersByHash[normalized],
-            now.timeIntervalSince(entry.fetchedAt) >= Self.trackerCacheTTL
-          {
-            cache.trackersByHash.removeValue(forKey: normalized)
-          }
+          let previous = existing
           existing.apply(patch)
+          refreshTrackerCache(previous: previous, current: existing, now: now)
           cache.upsertTorrent(existing)
         } else {
           cache.upsertTorrent(
@@ -851,10 +939,14 @@ extension QBittorrentBackend {
     )
   }
 
-  private func buildMainDataResponse(from pending: PendingMainDataSync) -> TorrentDeltaResponse {
+  private func buildMainDataResponse(
+    from pending: PendingMainDataSync, preservePrimaryTracker: Bool
+  ) -> TorrentDeltaResponse {
     let torrents = pending.snapshotsToEmit.map { snapshot in
       snapshot.toTorrent(
-        cachedTrackers: cache.trackersByHash[snapshot.hash]?.trackers,
+        cachedTrackers: cache.trackersByHash[snapshot.hash]?.snapshotTrackers(
+          forRules: preservePrimaryTracker),
+        preservePrimaryTracker: preservePrimaryTracker,
         properties: cache.propertiesByHash[snapshot.hash],
         inferredPrivate: cache.inferredPrivateByHash[snapshot.hash]
       )

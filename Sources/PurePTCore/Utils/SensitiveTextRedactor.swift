@@ -590,8 +590,14 @@ public enum SensitiveTextRedactor: Sendable {
       }
       let name = String(rawSegment[..<eqIndex])
       let value = String(rawSegment[rawSegment.index(after: eqIndex)...])
-      if isSensitiveParamName(name) {
+      let decodedName = name.removingPercentEncoding ?? name
+      if isSensitiveParamName(decodedName) {
         return "\(name)=REDACTED"
+      }
+      if decodedName.lowercased() == "xt" {
+        // Validate each topic separately. One valid hash does not validate other xt fields.
+        return MagnetLinkParser.parse("magnet:?xt=\(value)") == nil
+          ? "\(name)=REDACTED" : rawSegment
       }
       let lowerName = name.lowercased()
       if isMagnetURLParamName(lowerName) {
@@ -607,7 +613,36 @@ public enum SensitiveTextRedactor: Sendable {
         }
         return "\(name)=\(redactedTarget)"
       }
-      return rawSegment
+      if lowerName == "dn" {
+        let decoded = value.removingPercentEncoding ?? value
+        let redactedTarget = redactTorrentSourceName(
+          decoded,
+          matchesSource: rawURI,
+          isTransferTitle: true
+        )
+        guard redactedTarget != decoded else { return rawSegment }
+        let wasPercentEncoded = value.contains("%") && decoded != value
+        if wasPercentEncoded,
+          let reencoded = redactedTarget.addingPercentEncoding(
+            withAllowedCharacters: magnetQueryValueAllowed
+          )
+        {
+          return "\(name)=\(reencoded)"
+        }
+        return "\(name)=\(redactedTarget)"
+      }
+      let decoded = value.removingPercentEncoding ?? value
+      let redactedTarget = redactSensitiveText(decoded)
+      guard redactedTarget != decoded else { return rawSegment }
+      let wasPercentEncoded = value.contains("%") && decoded != value
+      if wasPercentEncoded,
+        let reencoded = redactedTarget.addingPercentEncoding(
+          withAllowedCharacters: magnetQueryValueAllowed
+        )
+      {
+        return "\(name)=\(reencoded)"
+      }
+      return "\(name)=\(redactedTarget)"
     }
 
     var output = prefix + pairs.joined(separator: "&")
