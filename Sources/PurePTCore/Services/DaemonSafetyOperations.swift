@@ -123,6 +123,26 @@ public enum DaemonSafetyOperations: Sendable {
     return try await BackendProfileBinding.withBinding(binding, operation: operation)
   }
 
+  // qBittorrent combines preferences and version requests. If a later request
+  // reauthenticates, the flags may belong to the old session. Retry the read once.
+  static func readSafetySession(
+    using backend: any TorrentBackend, timeout: TimeInterval
+  ) async throws -> SessionConfig {
+    guard backend.engineKind == .qbittorrent else {
+      return try await backend.getSession(timeout: timeout)
+    }
+    let before = await backend.sessionSyncState.rotationCount
+    let session = try await backend.getSession(timeout: timeout)
+    let after = await backend.sessionSyncState.rotationCount
+    guard before != after else { return session }
+    try Task.checkCancellation()
+    let refreshed = try await backend.getSession(timeout: timeout)
+    guard await backend.sessionSyncState.rotationCount == after else {
+      throw TransmissionRPCError.profileChanged
+    }
+    return refreshed
+  }
+
   /// Evaluates PT Safe Mode against backend capabilities and optionally enforces safe flags.
   public static func assessOrEnforcePTSafeMode(
     using backend: any TorrentBackend,
@@ -153,7 +173,7 @@ public enum DaemonSafetyOperations: Sendable {
       return try await BackendProfileBinding.withBinding(binding) {
         let initialSession: SessionConfig
         do {
-          initialSession = try await backend.getSession(timeout: timeout)
+          initialSession = try await readSafetySession(using: backend, timeout: timeout)
         } catch {
           let redacted = SafetyRedactor.redactError(error, secrets: secrets)
           let assessment = PTSafeModeEvaluator.evaluate(
@@ -222,7 +242,7 @@ public enum DaemonSafetyOperations: Sendable {
         }
 
         do {
-          let verifiedSession = try await backend.getSession(timeout: timeout)
+          let verifiedSession = try await readSafetySession(using: backend, timeout: timeout)
           let verifiedAssessment = PTSafeModeEvaluator.evaluate(
             session: verifiedSession,
             capabilities: capabilities,

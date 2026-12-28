@@ -527,6 +527,7 @@ final class MobileShellModel {
     } catch {
       return .failure(error)
     }
+    let safetyGeneration = ptSafeGeneration
     let result = await serverController.saveServer(
       draft: draft,
       mode: mode,
@@ -543,7 +544,8 @@ final class MobileShellModel {
       savedServer = savedResult.state
       storeLoadError = nil
       lastActionError = nil
-      if let summary = savedResult.summary {
+      // Persist a successful save even if backgrounding invalidated its safety check.
+      if let summary = savedResult.summary, safetyGeneration == ptSafeGeneration {
         _ = advancePTSafeGeneration()
         lastSessionConfig = nil
         serverTestState = .succeeded(summary)

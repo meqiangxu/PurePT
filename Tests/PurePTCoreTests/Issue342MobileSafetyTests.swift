@@ -144,6 +144,13 @@ struct Issue342MobileSafetyTests {
         let payload = jsonData(["result": "success", "arguments": sessionArgs])
         return (payload, httpResponse(url: url))
 
+      case "session-stats":
+        let stats = [
+          "activeTorrentCount": 0, "downloadSpeed": 0, "pausedTorrentCount": 0,
+          "torrentCount": 0, "uploadSpeed": 0,
+        ]
+        return (jsonData(["result": "success", "arguments": stats]), httpResponse(url: url))
+
       case "session-set":
         let rawPayload = String(data: jsonData(args), encoding: .utf8)
         state.recordMutation("session-set", payload: rawPayload)
@@ -264,6 +271,9 @@ struct Issue342MobileSafetyTests {
       }
       if path.hasSuffix("/api/v2/app/webapiVersion") {
         return (Data("2.9.3".utf8), httpResponse(url: url))
+      }
+      if path.hasSuffix("/api/v2/transfer/info") {
+        return (jsonData(["dl_info_speed": 0, "up_info_speed": 0]), httpResponse(url: url))
       }
       if path.hasSuffix("/api/v2/transfer/speedLimitsMode") {
         return (Data("0".utf8), httpResponse(url: url))
@@ -607,6 +617,46 @@ struct Issue342MobileSafetyTests {
     }
   }
 
+  @Test("Connection statistics cannot certify flags from a previous daemon session")
+  func testConnectionSessionRotation() async throws {
+    let (defaults, suite) = try CoreTestUserDefaults.makeIsolated(scope: "issue342-rotation")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    for engine in EngineKind.allCases {
+      let state = DualBackendMockState()
+      state.dht = false
+      state.pex = false
+      state.lpd = false
+      state.rotateOnceOn = engine == .transmission ? "session-stats" : "/api/v2/transfer/info"
+      let profile = await makeBackend(engine: engine, state: state).currentProfile
+      let controller = SingleServerProfileController(
+        store: PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore()),
+        transportFactory: { _ in DualBackendTransport(engine: engine, state: state) })
+      let summary = try await controller.testConnection(profile: profile).get()
+      #expect(state.snapshot().dht == true)
+      #expect(!summary.isPTSafe)
+      #expect(summary.ptSafeAssessment.isUnsafe)
+    }
+  }
+
+  @Test("Active imports cannot use preferences from before qBittorrent reauthentication")
+  func testImportSessionRotation() async {
+    for entry in [SafetyEntryPoint.manualImport, .shareImport] {
+      let state = DualBackendMockState()
+      state.dht = false
+      state.pex = false
+      state.lpd = false
+      state.enforceShouldSucceed = false
+      state.rotateOnceOn = "/api/v2/app/webapiVersion"
+      let report = await MobileSafetyGuard().prepareImport(
+        source: .remoteURL("https://downloads.example/file.torrent"), entryPoint: entry,
+        startPaused: false, destinationDir: nil,
+        using: makeBackend(engine: .qbittorrent, state: state))
+      #expect(state.snapshot().dht == true)
+      #expect(!report.ptSafeAssessment.isVerified)
+      #expect(!report.canProceed)
+    }
+  }
+
   @Test("Session rotation during confirmation or start must not replay authorized RPCs")
   func testSessionRotation() async throws {
     for engine in EngineKind.allCases {
@@ -854,7 +904,12 @@ struct Issue342MobileSafetyTests {
     #expect(count == limit + 1)
 
     // Transfer state changes within the probe cooldown must preserve secondary rules.
-    for status in [TorrentStatus.download, .seed] {
+    for (status, full) in [
+      (TorrentStatus.stopped, false), (.seed, true), (.download, false), (.seed, true),
+      (.stopped, true), (.seed, false),
+    ] {
+      // The mock emits an empty first delta after a full sync.
+      if !full && status != .stopped { await browser.refreshNow() }
       state.update {
         $0.torrents = $0.torrents.map { torrent in
           makeTorrent(
@@ -863,8 +918,10 @@ struct Issue342MobileSafetyTests {
             additionalTrackers: Array(torrent.trackerStats.dropFirst()))
         }
       }
-      await browser.refreshNow(forceFullSync: status == .seed)
+      await browser.refreshNow(forceFullSync: full)
+      #expect(browser.visibleRows.first?.status == status)
       #expect(browser.filterCounts[.hitAndRun] == limit + 1)
+      #expect(browser.visibleRows.first?.hitAndRunEvaluation.remainingSeedSeconds == 144_000)
     }
 
     // A partial probe must not displace a known primary tracker.
@@ -881,6 +938,88 @@ struct Issue342MobileSafetyTests {
     }
     await browser.refreshNow(forceFullSync: true)
     #expect(browser.filterCounts[.hitAndRun] == 1)
+  }
+
+  @Test("A resumed primary tracker cannot be masked by a removed short rule")
+  @MainActor
+  func testResumedTrackerPriority() async {
+    let state = DualBackendMockState()
+    let hash = String(repeating: "a", count: 40)
+    let strict = makeTorrent(hash: hash, name: "strict", secondsSeeding: 80 * 3600)
+    state.torrents = [
+      makeTorrent(
+        hash: hash, name: "paused", status: .stopped, secondsSeeding: 80 * 3600,
+        trackerURL: "https://short.example/announce", additionalTrackers: strict.trackerStats)
+    ]
+    let policy = HitAndRunPolicy(trackerOverrides: [
+      TrackerHitAndRunOverride(
+        trackerHost: "short.example",
+        rule: HitAndRunRule(
+          isEnabled: true, minimumSeedHours: 24, targetRatio: nil, conditionMode: .either)),
+      TrackerHitAndRunOverride(
+        trackerHost: "tracker.example.org",
+        rule: HitAndRunRule(
+          isEnabled: true, minimumSeedHours: 120, targetRatio: nil, conditionMode: .either)),
+    ])
+    let qb = makeBackend(engine: .qbittorrent, state: state)
+    let browser = RemoteTransferBrowser(
+      backendFactory: { _ in qb }, initialSceneActivity: .inactive, hitAndRunPolicy: policy)
+    browser.configureServer(await qb.currentProfile)
+    await browser.refreshNow(forceFullSync: true)
+    #expect(browser.visibleRows.first?.hitAndRunEvaluation.isProtected == false)
+
+    // Another client replaces the first tracker without changing the count.
+    state.update {
+      $0.torrents = [
+        makeTorrent(
+          hash: hash, name: "resumed", secondsSeeding: 80 * 3600,
+          additionalTrackers: makeTorrent(
+            hash: hash, name: "new", trackerURL: "https://new.example/announce"
+          ).trackerStats)
+      ]
+    }
+    await browser.refreshNow(forceFullSync: true)
+    #expect(browser.filterCounts[.hitAndRun] == 1)
+    #expect(browser.visibleRows.first?.hitAndRunEvaluation.remainingSeedSeconds == 144_000)
+  }
+
+  @Test("Resuming on a backup tracker rechecks the configured primary rule")
+  @MainActor
+  func testBackupTrackerOnResume() async {
+    let state = DualBackendMockState()
+    let hash = String(repeating: "b", count: 40)
+    let strict = makeTorrent(hash: hash, name: "strict")
+    let backup = makeTorrent(
+      hash: hash, name: "backup", trackerURL: "https://backup.example/announce")
+    let configured = strict.trackerStats + backup.trackerStats
+    state.torrents = [
+      makeTorrent(
+        hash: hash, name: "paused", status: .stopped, secondsSeeding: 80 * 3600,
+        additionalTrackers: backup.trackerStats)
+    ]
+    state.trackerResponse = configured.map(\.announce)
+    let policy = HitAndRunPolicy(trackerOverrides: [
+      TrackerHitAndRunOverride(
+        trackerHost: "tracker.example.org",
+        rule: HitAndRunRule(
+          isEnabled: true, minimumSeedHours: 120, targetRatio: nil, conditionMode: .either))
+    ])
+    let qb = makeBackend(engine: .qbittorrent, state: state)
+    let browser = RemoteTransferBrowser(
+      backendFactory: { _ in qb }, initialSceneActivity: .inactive, hitAndRunPolicy: policy)
+    browser.configureServer(await qb.currentProfile)
+    await browser.refreshNow(forceFullSync: true)
+    #expect(browser.filterCounts[.hitAndRun] == 1)
+    state.update {
+      $0.torrents = [
+        makeTorrent(
+          hash: hash, name: "resumed", secondsSeeding: 80 * 3600,
+          trackerURL: "https://backup.example/announce", additionalTrackers: strict.trackerStats)
+      ]
+    }
+    await browser.refreshNow(forceFullSync: true)
+    #expect(browser.filterCounts[.hitAndRun] == 1)
+    #expect(browser.visibleRows.first?.hitAndRunEvaluation.remainingSeedSeconds == 144_000)
   }
 
   @Test("Guard resolves stopped qBittorrent trackers and missing Transmission privacy")
@@ -1652,6 +1791,19 @@ struct Issue342MobileSafetyTests {
     let remoteJSON = String(decoding: try encoder.encode(remote), as: UTF8.self)
     #expect(!remoteJSON.contains("nestedSecret342"))
     #expect(remote.redactedTitle.contains("downloads.example"))
+
+    let name =
+      "https://downloads.example/get?url=https%3A%2F%2Ftracker.example"
+      + "%2Fannounce%3Fpasskey%3DdisplaySecret342"
+    let encodedName = try #require(
+      name.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+    let named = RedactedSharedImportPayload.from(
+      source: .magnetURI(
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=" + encodedName),
+      profile: profile, destinationDir: nil, entryPoint: .shareImport,
+      ptSafeAssessment: assessment, hitAndRunPolicy: HitAndRunPolicy())
+    #expect(
+      !String(decoding: try encoder.encode(named), as: UTF8.self).contains("displaySecret342"))
 
     let importPayload = RedactedSharedImportPayload.from(
       source: .magnetURI(

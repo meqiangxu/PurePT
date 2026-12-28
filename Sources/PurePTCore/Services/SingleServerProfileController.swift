@@ -180,9 +180,17 @@ public struct SingleServerProfileController: Sendable {
     let redactedEndpoint = profile.redactedRPCEndpoint
 
     do {
-      let session = try await backend.getSession(timeout: requestTimeout)
+      var session = try await DaemonSafetyOperations.readSafetySession(
+        using: backend, timeout: requestTimeout)
+      let observed = await backend.sessionSyncState
       _ = capturingTransport.consumeLastTransportError()
       let stats = try await backend.getSessionStats(timeout: requestTimeout)
+      // A successful stats retry may have switched daemon sessions.
+      if await backend.sessionSyncState != observed {
+        _ = capturingTransport.consumeLastTransportError()
+        session = try await DaemonSafetyOperations.readSafetySession(
+          using: backend, timeout: requestTimeout)
+      }
       let ptSafeAssessment = PTSafeModeEvaluator.evaluate(
         session: session,
         capabilities: backend.capabilities,

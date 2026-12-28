@@ -29,6 +29,18 @@ public enum SafetyRedactor: Sendable {
     scrubExplicitSecrets(SensitiveTextRedactor.redactSensitiveText(text), secrets: secrets)
   }
 
+  // Display names are untrusted metadata. Keep URLs out of shared title fields,
+  // even when a magnet's display name is itself a download link.
+  static func sharedTitle(_ name: String, secrets: [String] = []) -> String {
+    let decoded = name.removingPercentEncoding ?? name
+    guard !decoded.contains("://"), !decoded.lowercased().contains("magnet:?") else {
+      return ""
+    }
+    return redactText(
+      SensitiveTextRedactor.redactTorrentSourceName(name, isTransferTitle: true),
+      secrets: secrets)
+  }
+
   private static func scrubExplicitSecrets(_ text: String, secrets: [String]) -> String {
     var sanitized = text
     for secret in secrets where !secret.isEmpty {
@@ -300,10 +312,7 @@ public struct RedactedSharedImportPayload: Codable, Equatable, Hashable, Sendabl
         from: (metadata.trackerHost.map { [$0] } ?? []) + rawAnnounces + metadata.trackerHosts
       )
       let redactedAnnounces = rawAnnounces.compactMap { previewOrigin($0, secrets: secrets) }
-      let safeTitle = SafetyRedactor.redactText(
-        SensitiveTextRedactor.redactTorrentSourceName(metadata.name, isTransferTitle: true),
-        secrets: secrets
-      )
+      let safeTitle = SafetyRedactor.sharedTitle(metadata.name, secrets: secrets)
       return ExtractedSourceDetails(
         redactedTitle: safeTitle.isEmpty ? L10n.string("Untitled Torrent") : safeTitle,
         trackerHosts: trackerHosts,
@@ -320,12 +329,7 @@ public struct RedactedSharedImportPayload: Codable, Equatable, Hashable, Sendabl
       let trackerHosts = extractTrackerHosts(from: rawTrackers)
       let redactedAnnounces = rawTrackers.compactMap { previewOrigin($0, secrets: secrets) }
       let rawName = extractMagnetDisplayName(from: trimmed) ?? L10n.string("Magnet Transfer")
-      let safeTitle = SafetyRedactor.redactText(
-        SensitiveTextRedactor.redactTorrentSourceName(
-          rawName, matchesSource: trimmed, isTransferTitle: true
-        ),
-        secrets: secrets
-      )
+      let safeTitle = SafetyRedactor.sharedTitle(rawName, secrets: secrets)
       // Titles and hosts have dedicated fields. Only share the validated topic from a magnet.
       let safeURI = MagnetLinkParser.parse(trimmed).map { parsed in
         let prefix = parsed.infoHash.count == 64 ? "urn:btmh:1220" : "urn:btih:"
@@ -452,17 +456,14 @@ public struct RedactedTransferSafetyPreview: Codable, Equatable, Hashable, Senda
     case .protected: statusName = "protected"
     case .satisfied: statusName = "satisfied"
     }
-    let safeName = SensitiveTextRedactor.redactTorrentSourceName(
-      torrent.name,
-      isTransferTitle: true
-    )
+    let safeName = SafetyRedactor.sharedTitle(torrent.name)
     let safeError = torrent.displayErrorMessage.map {
       SensitiveTextRedactor.redactSensitiveText($0)
     }
     let cleared = evaluation.status == .satisfied
     return RedactedTransferSafetyPreview(
       id: torrent.id,
-      redactedName: safeName,
+      redactedName: safeName.isEmpty ? L10n.string("Untitled Torrent") : safeName,
       primaryTrackerHost: torrent.primaryTrackerHost,
       redactedErrorMessage: safeError,
       hitAndRunStatus: statusName,

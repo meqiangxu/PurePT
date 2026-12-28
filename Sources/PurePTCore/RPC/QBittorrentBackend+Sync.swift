@@ -769,6 +769,43 @@ extension QBittorrentBackend {
 
   // MARK: - Sync & Inspector Helpers
 
+  private func refreshTrackerCache(
+    previous: QBittorrentTorrentSnapshot?, current: QBittorrentTorrentSnapshot, now: Date
+  ) {
+    let hash = current.hash
+    guard let entry = cache.trackersByHash[hash] else { return }
+    guard now.timeIntervalSince(entry.fetchedAt) < Self.trackerCacheTTL else {
+      cache.trackersByHash.removeValue(forKey: hash)
+      return
+    }
+    guard let previous else { return }
+    let changed = previous.tracker != current.tracker
+    // qBittorrent clears its working tracker on stop. Keep only known identities
+    // across that transition, without treating old announce results as current.
+    let stopped =
+      changed && current.tracker.isEmpty
+      && entry.trackers.contains {
+        $0.announce == previous.tracker
+      }
+    // On resume, an earlier tier may have been removed while the count stayed
+    // constant. Only reuse the list when its first rule still matches the wire.
+    let resumed =
+      changed && previous.tracker.isEmpty
+      && entry.trackers.min(by: { $0.tier < $1.tier })?.announce == current.tracker
+    if previous.trackersCount != current.trackersCount || (changed && !stopped && !resumed) {
+      // A backup becoming active and a removed primary look identical here.
+      // Let the bounded probe queue resolve membership without the old cooldown.
+      if changed, previous.tracker.isEmpty,
+        entry.trackers.contains(where: { $0.announce == current.tracker })
+      {
+        cache.trackerErrorProbeLastAttempt.removeValue(forKey: hash)
+      }
+      cache.trackersByHash.removeValue(forKey: hash)
+    } else if changed || previous.state != current.state {
+      cache.trackersByHash[hash]?.healthInvalidated = true
+    }
+  }
+
   private func applyFullMainDataSyncState(
     _ response: QBittorrentSyncMainDataResponse
   ) -> PendingMainDataSync {
@@ -791,17 +828,7 @@ extension QBittorrentBackend {
           nextPausedCount += 1
         }
         observeShareLimits(snapshot)
-        if let prev = previousTorrents[normalized],
-          prev.tracker != snapshot.tracker || prev.trackersCount != snapshot.trackersCount
-        {
-          cache.trackersByHash.removeValue(forKey: normalized)
-        } else if let entry = cache.trackersByHash[normalized],
-          now.timeIntervalSince(entry.fetchedAt) >= Self.trackerCacheTTL
-        {
-          cache.trackersByHash.removeValue(forKey: normalized)
-        } else if let prev = previousTorrents[normalized], prev.state != snapshot.state {
-          cache.trackersByHash[normalized]?.healthInvalidated = true
-        }
+        refreshTrackerCache(previous: previousTorrents[normalized], current: snapshot, now: now)
       }
     }
 
@@ -854,20 +881,9 @@ extension QBittorrentBackend {
       for (key, patch) in patches {
         let normalized = TorrentID.normalize(patch.hash ?? key)
         if var existing = cache.torrentsByHash[normalized] {
-          let trackerChanged = patch.tracker != nil && patch.tracker != existing.tracker
-          let stateChanged = patch.state != nil && patch.state != existing.state
-          let countChanged =
-            patch.trackersCount != nil && patch.trackersCount != existing.trackersCount
-          if trackerChanged || countChanged {
-            cache.trackersByHash.removeValue(forKey: normalized)
-          } else if let entry = cache.trackersByHash[normalized],
-            now.timeIntervalSince(entry.fetchedAt) >= Self.trackerCacheTTL
-          {
-            cache.trackersByHash.removeValue(forKey: normalized)
-          } else if stateChanged {
-            cache.trackersByHash[normalized]?.healthInvalidated = true
-          }
+          let previous = existing
           existing.apply(patch)
+          refreshTrackerCache(previous: previous, current: existing, now: now)
           cache.upsertTorrent(existing)
         } else {
           cache.upsertTorrent(

@@ -949,6 +949,27 @@ struct PurePTMobileTests {
     #expect(stillUnsafe.dhtEnabled)
     #expect(!other.ptSafeAssessment.policyEnabled)
 
+    // A save may complete after backgrounding, but its old safety result must not return.
+    let saving = GatedSessionBackend(
+      profile: profile, gate: gate,
+      config: SessionConfig(
+        version: "4.0.6", rpcVersion: 17, dhtEnabled: false, pexEnabled: false, lpdEnabled: false))
+    let editor = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in saving }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true))
+    let draft = ServerEndpointDraft(editing: profile, hasStoredPassword: false)
+    let save = Task {
+      await editor.saveServer(draft: draft, mode: .edit(existingID: profile.id))
+    }
+    try await saving.statsGate.waitForEntries(1)
+    editor.handleSceneActivity(.background)
+    await saving.statsGate.releaseAll()
+    let saved = try await save.value.get()
+    #expect(saved.state.profile.id == profile.id)
+    #expect(editor.ptSafeAssessment.isUnavailable)
+    #expect(editor.makeCrossProcessServerSummary()?.isPTSafeVerified == false)
+
     // The connection test has read safe flags, but its stats request is still outstanding.
     let oldTest = Task { await model.testSavedServerConnection() }
     try await backend.statsGate.waitForEntries(1)
