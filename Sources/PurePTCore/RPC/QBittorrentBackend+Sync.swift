@@ -64,7 +64,11 @@ extension QBittorrentBackend {
     if let renamePartial = updates.renamePartialFiles {
       prefs["incomplete_files_ext"] = renamePartial
     }
-    if let cacheSize = updates.cacheSizeMB { prefs["disk_cache"] = cacheSize }
+    if updates.diskCacheAutomatic == true {
+      prefs["disk_cache"] = -1
+    } else if let cacheSize = updates.cacheSizeMB {
+      prefs["disk_cache"] = cacheSize
+    }
     if let globalPeers = updates.peerLimitGlobal { prefs["max_connec"] = globalPeers }
     if let torrentPeers = updates.peerLimitPerTorrent {
       prefs["max_connec_per_torrent"] = torrentPeers
@@ -133,17 +137,23 @@ extension QBittorrentBackend {
       case .tolerated: prefs["encryption"] = 2
       }
     }
-    if let utp = updates.utpEnabled {
+    if let protocolMode = updates.bittorrentProtocol {
+      prefs["bittorrent_protocol"] = protocolMode.rawValue
+    } else if let utp = updates.utpEnabled {
       prefs["bittorrent_protocol"] = utp ? 0 : 1
     }
 
     let expectedEpoch = profileEpoch
     let expectedResetGen = cache.cacheResetGeneration
+    let changesSavePath = updates.downloadDir != nil
 
     if !prefs.isEmpty {
       let jsonData = try JSONSerialization.data(withJSONObject: prefs, options: [.sortedKeys])
       guard let jsonString = String(data: jsonData, encoding: .utf8) else {
         throw TransmissionRPCError.encodingError("Failed to encode preferences JSON.")
+      }
+      if changesSavePath {
+        cache.invalidateFreeSpaceCache()
       }
       _ = try await postForm(
         endpoint: "app/setPreferences",
@@ -151,6 +161,12 @@ extension QBittorrentBackend {
         expectedEpoch: expectedEpoch,
         expectedCacheResetGeneration: expectedResetGen
       )
+      if changesSavePath,
+        profileEpoch == expectedEpoch,
+        cache.cacheResetGeneration == expectedResetGen
+      {
+        cache.invalidateFreeSpaceCache()
+      }
     }
 
     if let desiredAltSpeed = updates.altSpeedEnabled {
@@ -340,25 +356,87 @@ extension QBittorrentBackend {
     return transfer.connectionStatus?.lowercased() == "connected"
   }
 
-  /// Returns `free_space_on_disk` from `server_state` (or fetches `sync/maindata` read-only if
-  /// uncached without mutating `cache.lastRid` or `cache.torrentsByHash`).
+  /// Returns `free_space_on_disk` for `path` only when it matches the default `save_path`.
+  ///
+  /// Fetches `app/preferences` to verify qBittorrent's current default `save_path`. For arbitrary
+  /// or unverified destinations, returns unknown free space (`sizeBytes: -1`). Fetches
+  /// `sync/maindata?rid=0` read-only when uncached or after a default-path change without mutating
+  /// `cache.lastRid` or `cache.torrentsByHash`.
   public func getFreeSpace(path: String) async throws -> FreeSpaceResult {
-    if cache.hasServerState {
+    try validateBoundProfile()
+    guard let normalizedRequestedPath = DownloadDirectoryCatalog.normalizePath(path) else {
+      return FreeSpaceResult(path: path, sizeBytes: -1)
+    }
+
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    let expectedSavePathGen = cache.savePathGeneration
+    let expectedFreeSpaceRev = cache.freeSpaceRevision
+    let prefsData = try await requestData(
+      endpoint: "app/preferences",
+      method: "GET",
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen
+    )
+    let preferences = try decodeJSON(QBittorrentPreferences.self, from: prefsData)
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    guard cache.savePathGeneration == expectedSavePathGen else {
+      return FreeSpaceResult(path: path, sizeBytes: -1)
+    }
+    guard
+      let rawSavePath = preferences.savePath,
+      let normalizedSavePath = DownloadDirectoryCatalog.normalizePath(rawSavePath),
+      normalizedSavePath == normalizedRequestedPath
+    else {
+      return FreeSpaceResult(path: path, sizeBytes: -1)
+    }
+
+    if cache.hasServerState,
+      cache.freeSpaceSavePath == normalizedSavePath,
+      cache.freeSpaceRevision == expectedFreeSpaceRev
+    {
       return FreeSpaceResult(path: path, sizeBytes: cache.serverState.freeSpaceOnDisk)
     }
+
     let data = try await requestData(
       endpoint: "sync/maindata",
       method: "GET",
-      queryItems: [URLQueryItem(name: "rid", value: "0")]
+      queryItems: [URLQueryItem(name: "rid", value: "0")],
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen
     )
     let response = try decodeJSON(QBittorrentSyncMainDataResponse.self, from: data)
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    guard cache.savePathGeneration == expectedSavePathGen else {
+      return FreeSpaceResult(path: path, sizeBytes: -1)
+    }
     if let torrents = response.torrents {
       for (hash, patch) in torrents { observeShareLimits(patch, fallbackHash: hash) }
     }
-    return FreeSpaceResult(
-      path: path,
-      sizeBytes: response.serverState?.freeSpaceOnDisk ?? -1
-    )
+    let canCommit = cache.freeSpaceRevision == expectedFreeSpaceRev
+    guard let freshFreeSpace = response.serverState?.freeSpaceOnDisk else {
+      if canCommit {
+        cache.freeSpaceSavePath = nil
+        cache.freeSpaceRevision &+= 1
+      }
+      return FreeSpaceResult(path: path, sizeBytes: -1)
+    }
+    if canCommit {
+      cache.freeSpaceSavePath = normalizedSavePath
+      if cache.hasServerState {
+        cache.serverState.freeSpaceOnDisk = freshFreeSpace
+      }
+      cache.freeSpaceRevision &+= 1
+    } else if let currentCachedPath = cache.freeSpaceSavePath,
+      currentCachedPath != normalizedSavePath
+    {
+      return FreeSpaceResult(path: path, sizeBytes: -1)
+    }
+    return FreeSpaceResult(path: path, sizeBytes: freshFreeSpace)
   }
 
   // MARK: - Torrent Queries
@@ -670,6 +748,9 @@ extension QBittorrentBackend {
     if let serverStatePatch = response.serverState {
       cache.serverState.apply(serverStatePatch)
       cache.hasServerState = true
+      if serverStatePatch.freeSpaceOnDisk != nil {
+        cache.freeSpaceRevision &+= 1
+      }
     }
     cache.lastRid = response.rid
     cache.hasCompletedFullSync = true
@@ -745,6 +826,9 @@ extension QBittorrentBackend {
     if let serverStatePatch = response.serverState {
       cache.serverState.apply(serverStatePatch)
       cache.hasServerState = true
+      if serverStatePatch.freeSpaceOnDisk != nil {
+        cache.freeSpaceRevision &+= 1
+      }
     }
     cache.lastRid = response.rid
     cache.syncGeneration &+= 1

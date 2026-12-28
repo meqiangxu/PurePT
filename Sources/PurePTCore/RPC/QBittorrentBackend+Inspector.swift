@@ -396,13 +396,14 @@ extension QBittorrentBackend {
       try checkSession()
       let dtos = try decodeJSON([QBittorrentFileDTO].self, from: filesData)
       let sortedDTOs = Self.sortFileDTOs(dtos)
+      let shouldPopulateFiles = includeFiles || includeFileStats
       var files: [TorrentFile] = []
       var fileStats: [TorrentFileStat] = []
-      if includeFiles { files.reserveCapacity(sortedDTOs.count) }
+      if shouldPopulateFiles { files.reserveCapacity(sortedDTOs.count) }
       if includeFileStats { fileStats.reserveCapacity(sortedDTOs.count) }
       for dto in sortedDTOs {
         let (file, stat) = dto.toFileAndStat()
-        if includeFiles { files.append(file) }
+        if shouldPopulateFiles { files.append(file) }
         if includeFileStats { fileStats.append(stat) }
       }
       return .files(
@@ -842,7 +843,8 @@ extension QBittorrentBackend {
     let rootPrefix = metadata.name.trimmingCharacters(in: .whitespacesAndNewlines)
     let normalizedRoot = normalizeTorrentFilePath(rootPrefix)
     let includeRoot =
-      !normalizedRoot.isEmpty
+      !metadata.filePathsIncludeRoot
+      && !normalizedRoot.isEmpty
       && normalizedDaemonPaths.allSatisfy { $0.hasPrefix(normalizedRoot + "/") }
 
     func expectedPath(for file: TorrentParsedFile) -> String {

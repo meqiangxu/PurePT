@@ -788,7 +788,14 @@ struct QBittorrentPreferences: Decodable, Sendable {
     }
 
     // bittorrent_protocol: 0 = TCP + uTP, 1 = TCP only, 2 = uTP only
-    let utpEnabled = (bittorrentProtocol ?? 0) != 1
+    let rawProtocol = bittorrentProtocol ?? 0
+    let mappedProtocol = BittorrentTransportProtocol(rawValue: rawProtocol)
+    let utpEnabled = rawProtocol != 1
+
+    // disk_cache: -1 = automatic, 0 = disabled, >0 = explicit MB
+    let rawDiskCache = diskCache ?? 64
+    let diskCacheAutomatic = rawDiskCache < 0
+    let cacheSizeMB = max(0, rawDiskCache)
 
     return SessionConfig(
       version: version,
@@ -816,6 +823,7 @@ struct QBittorrentPreferences: Decodable, Sendable {
       peerPortRandomOnStart: randomPort ?? false,
       portForwardingEnabled: upnp ?? false,
       utpEnabled: utpEnabled,
+      bittorrentProtocol: mappedProtocol,
       encryption: mappedEncryption,
       peerLimitGlobal: max(0, maxConnec ?? 200),
       peerLimitPerTorrent: max(0, maxConnecPerTorrent ?? 50),
@@ -826,7 +834,8 @@ struct QBittorrentPreferences: Decodable, Sendable {
       incompleteDirEnabled: tempPathEnabled ?? false,
       incompleteDir: tempPath ?? "",
       renamePartialFiles: incompleteFilesExt ?? false,
-      cacheSizeMB: max(0, diskCache ?? 64)
+      cacheSizeMB: cacheSizeMB,
+      diskCacheAutomatic: diskCacheAutomatic
     )
   }
 

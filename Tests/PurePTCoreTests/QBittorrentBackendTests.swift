@@ -1757,6 +1757,9 @@ struct QBittorrentBackendTests {
     let maindataCount = LockedIntBox()
     let transport = MockQBitTransport { request, _ in
       let url = try #require(request.url)
+      if url.path.hasSuffix("/app/preferences") {
+        return makeQBitJSONResponse(url: url, json: #"{"save_path":"/downloads"}"#)
+      }
       if url.path.hasSuffix("/torrents/trackers") {
         return makeQBitJSONResponse(url: url, json: "[]")
       }
@@ -5386,6 +5389,149 @@ struct QBittorrentBackendTests {
       _ = try await backend.getSession(timeout: 5)
     }
     #expect(serverBRequests.values.isEmpty)
+  }
+
+  @Test("getSession and setSession preserve disk_cache and bittorrent_protocol modes losslessly")
+  func sessionPreservesAutomaticDiskCacheAndProtocolModes() async throws {
+    final class StateBox: @unchecked Sendable {
+      private let lock = NSLock()
+      var prefs: [String: Any] = [
+        "save_path": "/downloads",
+        "dht": false,
+        "pex": false,
+        "lsd": false,
+        "disk_cache": -1,
+        "bittorrent_protocol": 2,
+        "incomplete_files_ext": false,
+      ]
+      var sentPayloads: [[String: Any]] = []
+
+      func readPrefsJSON() -> String {
+        lock.withLock {
+          let data = (try? JSONSerialization.data(withJSONObject: prefs)) ?? Data("{}".utf8)
+          return String(data: data, encoding: .utf8) ?? "{}"
+        }
+      }
+
+      func setPrefs(_ updates: [String: Any]) {
+        lock.withLock {
+          sentPayloads.append(updates)
+          for (key, value) in updates {
+            prefs[key] = value
+          }
+        }
+      }
+
+      func payloads() -> [[String: Any]] {
+        lock.withLock { sentPayloads }
+      }
+    }
+
+    let box = StateBox()
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/app/preferences") {
+        return makeQBitJSONResponse(url: url, json: box.readPrefsJSON())
+      }
+      if url.path.hasSuffix("/transfer/speedLimitsMode") {
+        return (Data("0".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/version") {
+        return (Data("v5.2.2".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.11.4".utf8), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      if url.path.hasSuffix("/app/setPreferences") {
+        let bodyString = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
+        let form = parseFormBody(bodyString)
+        let rawJSON = try #require(form["json"])
+        let parsed =
+          try JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any]
+        box.setPrefs(try #require(parsed))
+        return (Data(), makeQBitHTTPResponse(url: url, statusCode: 200))
+      }
+      return makeQBitJSONResponse(url: url, json: "{}")
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(port: 8080, username: "", password: ""),
+      transport: transport
+    )
+
+    // 1. Decode automatic disk cache (-1) and uTP-only protocol (2).
+    let initial = try await backend.getSession()
+    #expect(initial.diskCacheAutomatic == true)
+    #expect(initial.cacheSizeMB == 0)
+    #expect(initial.bittorrentProtocol == BittorrentTransportProtocol.utpOnly)
+    #expect(initial.utpEnabled == true)
+    #expect(initial.renamePartialFiles == false)
+
+    // 2. Unrelated save omits disk_cache and bittorrent_protocol.
+    try await backend.setSession(SessionUpdate(renamePartialFiles: true))
+    let unrelatedPayload = try #require(box.payloads().last)
+    #expect(unrelatedPayload["incomplete_files_ext"] as? Bool == true)
+    #expect(unrelatedPayload["disk_cache"] == nil)
+    #expect(unrelatedPayload["bittorrent_protocol"] == nil)
+
+    // 3. Explicit disk cache edits: -1 -> 0 -> 32 -> -1.
+    try await backend.setSession(SessionUpdate(cacheSizeMB: 0, diskCacheAutomatic: false))
+    let zeroCachePayload = try #require(box.payloads().last)
+    #expect(zeroCachePayload["disk_cache"] as? Int == 0)
+    let zeroCacheSession = try await backend.getSession()
+    #expect(zeroCacheSession.diskCacheAutomatic == false)
+    #expect(zeroCacheSession.cacheSizeMB == 0)
+
+    try await backend.setSession(SessionUpdate(cacheSizeMB: 32, diskCacheAutomatic: false))
+    let explicitCachePayload = try #require(box.payloads().last)
+    #expect(explicitCachePayload["disk_cache"] as? Int == 32)
+    let explicitCacheSession = try await backend.getSession()
+    #expect(explicitCacheSession.diskCacheAutomatic == false)
+    #expect(explicitCacheSession.cacheSizeMB == 32)
+
+    try await backend.setSession(SessionUpdate(diskCacheAutomatic: true))
+    let autoCachePayload = try #require(box.payloads().last)
+    #expect(autoCachePayload["disk_cache"] as? Int == -1)
+    let autoCacheSession = try await backend.getSession()
+    #expect(autoCacheSession.diskCacheAutomatic == true)
+    #expect(autoCacheSession.cacheSizeMB == 0)
+
+    // 4. Explicit protocol edits: 2 -> 1 -> 0 -> 2.
+    try await backend.setSession(SessionUpdate(bittorrentProtocol: .tcpOnly))
+    let tcpOnlyPayload = try #require(box.payloads().last)
+    #expect(tcpOnlyPayload["bittorrent_protocol"] as? Int == 1)
+    let tcpOnlySession = try await backend.getSession()
+    #expect(tcpOnlySession.bittorrentProtocol == BittorrentTransportProtocol.tcpOnly)
+    #expect(tcpOnlySession.utpEnabled == false)
+
+    try await backend.setSession(SessionUpdate(bittorrentProtocol: .tcpAndUTP))
+    let bothPayload = try #require(box.payloads().last)
+    #expect(bothPayload["bittorrent_protocol"] as? Int == 0)
+    let bothSession = try await backend.getSession()
+    #expect(bothSession.bittorrentProtocol == BittorrentTransportProtocol.tcpAndUTP)
+    #expect(bothSession.utpEnabled == true)
+
+    try await backend.setSession(SessionUpdate(bittorrentProtocol: .utpOnly))
+    let utpOnlyPayload = try #require(box.payloads().last)
+    #expect(utpOnlyPayload["bittorrent_protocol"] as? Int == 2)
+    let utpOnlySession = try await backend.getSession()
+    #expect(utpOnlySession.bittorrentProtocol == BittorrentTransportProtocol.utpOnly)
+    #expect(utpOnlySession.utpEnabled == true)
+
+    // 5. Legacy utpEnabled-only calls continue mapping true->0 and false->1.
+    try await backend.setSession(SessionUpdate(utpEnabled: false))
+    #expect(box.payloads().last?["bittorrent_protocol"] as? Int == 1)
+    try await backend.setSession(SessionUpdate(utpEnabled: true))
+    #expect(box.payloads().last?["bittorrent_protocol"] as? Int == 0)
+
+    // 6. Conflicting or incomplete diskCacheAutomatic updates fail loudly.
+    let payloadCountBeforeInvalid = box.payloads().count
+    await #expect(throws: TransmissionRPCError.self) {
+      try await backend.setSession(SessionUpdate(diskCacheAutomatic: false))
+    }
+    await #expect(throws: TransmissionRPCError.self) {
+      try await backend.setSession(SessionUpdate(cacheSizeMB: 32, diskCacheAutomatic: true))
+    }
+    #expect(box.payloads().count == payloadCountBeforeInvalid)
   }
 
   @Test("getFleetTelemetry rejects split-epoch profile switch across async let sub-requests")

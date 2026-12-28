@@ -11529,6 +11529,50 @@
         }
       }
     },
+    "Cannot specify a disk cache size when automatic disk cache is enabled." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cannot specify a disk cache size when automatic disk cache is enabled."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede especificar un tamaño de caché cuando la caché automática está activada."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启用自动磁盘缓存时无法指定磁盘缓存大小。"
+          }
+        }
+      }
+    },
+    "Automatic disk cache size" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic disk cache size"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tamaño automático de caché de disco"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动磁盘缓存大小"
+          }
+        }
+      }
+    },
     "Disk cache size" : {
       "localizations" : {
         "en" : {
@@ -11547,6 +11591,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "磁盘缓存大小"
+          }
+        }
+      }
+    },
+    "Disk cache size is required when disabling automatic disk cache." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disk cache size is required when disabling automatic disk cache."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se requiere el tamaño de caché de disco al desactivar la caché automática."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "禁用自动磁盘缓存时必须指定磁盘缓存大小。"
           }
         }
       }
@@ -14583,6 +14649,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "文件索引不能为负数。"
+          }
+        }
+      }
+    },
+    "File layout unavailable" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "File layout unavailable"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estructura de archivos no disponible"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件结构不可用"
           }
         }
       }
@@ -23431,6 +23519,28 @@
         }
       }
     },
+    "Peer Transport Protocol" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Peer Transport Protocol"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Protocolo de transporte de pares"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "节点传输协议"
+          }
+        }
+      }
+    },
     "Peer Encryption" : {
       "localizations" : {
         "en" : {
@@ -31989,6 +32099,28 @@
         }
       }
     },
+    "This torrent has an unsupported or incomplete file layout. Total size, file selection, and disk-space warnings may be incomplete." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This torrent has an unsupported or incomplete file layout. Total size, file selection, and disk-space warnings may be incomplete."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este torrent tiene una estructura de archivos no compatible o incompleta. El tamaño total, la selección de archivos y las advertencias de espacio en disco pueden estar incompletos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此种子包含不受支持或不完整的文件结构。总大小、文件选择和磁盘空间警告可能不完整。"
+          }
+        }
+      }
+    },
     "This torrent requires %@, but only %@ is available (%@ short). You can still add it paused or for cross-seeding." : {
       "localizations" : {
         "en" : {
@@ -32359,6 +32491,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "令牌或密码"
+          }
+        }
+      }
+    },
+    "TCP and µTP" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP and µTP"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP y µTP"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP 和 µTP"
+          }
+        }
+      }
+    },
+    "TCP only" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP only"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo TCP"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅 TCP"
+          }
+        }
+      }
+    },
+    "µTP only" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "µTP only"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo µTP"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅 µTP"
           }
         }
       }
@@ -39773,6 +39971,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未知错误"
+          }
+        }
+      }
+    },
+    "Unknown size" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown size"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tamaño desconocido"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大小未知"
           }
         }
       }

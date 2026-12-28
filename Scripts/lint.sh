@@ -63,6 +63,17 @@ collect_swift_files() {
       find "${PROJECT_DIR}/Extensions/Widget" -name '*.swift' -type f | sort
     )
   fi
+  if [[ -d "${PROJECT_DIR}/iOS" ]]; then
+    while IFS= read -r file; do
+      files+=("${file}")
+    done < <(
+      find "${PROJECT_DIR}/iOS" \
+        \( -path "${PROJECT_DIR}/iOS/build" \
+        -o -path "${PROJECT_DIR}/iOS/.build" \
+        -o -path '*/DerivedData' \) -prune \
+        -o -name '*.swift' -type f -print | sort
+    )
+  fi
   printf '%s\n' "${files[@]}"
 }
 
@@ -225,6 +236,13 @@ check_test_force_unwraps() {
   while IFS= read -r file; do
     test_files+=("${file}")
   done < <(find "${PROJECT_DIR}/Tests" -name '*.swift' -type f | sort)
+  if [[ -d "${PROJECT_DIR}/iOS/PurePTMobileTests" ]]; then
+    while IFS= read -r file; do
+      test_files+=("${file}")
+    done < <(
+      find "${PROJECT_DIR}/iOS/PurePTMobileTests" -name '*.swift' -type f | sort
+    )
+  fi
 
   if [[ "${#test_files[@]}" -eq 0 ]]; then
     return 0

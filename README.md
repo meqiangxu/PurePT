@@ -16,6 +16,7 @@
   <a href="https://github.com/meqiangxu/PurePT/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/meqiangxu/PurePT/ci.yml?label=CI&style=flat&labelColor=18181B&color=10B981" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-27272A?style=flat&labelColor=18181B" alt="MIT License" /></a>
   <a href="https://github.com/sponsors/meqiangxu"><img src="https://img.shields.io/badge/Sponsor-GitHub-DB2777?style=flat&labelColor=18181B&logo=githubsponsors&logoColor=white" alt="Sponsor" /></a>
+  <a href="https://www.tensorblock.co/mcp/servers/github-meqiangxu-purept-994e03d8"><img src="https://mcp-index.tensorblock.co/v1/servers/github-meqiangxu-purept-994e03d8/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
 </p>
 
 <p>
@@ -26,9 +27,9 @@
 
 <br />
 
-<img src="Assets/readme/showcase-main.png" alt="PurePT Main Workspace" width="100%" />
+<img src="Assets/readme/showcase-demo.gif" alt="PurePT Interactive Walkthrough" width="100%" />
 
-<sub><b>Main Workspace</b> — Torrent cards, inline tracker error banner with 1-click Retry, H&amp;R guardrail badge, live throughput sparklines, piece map, and PT Safe + Port Open status bar.</sub>
+<sub><b>Interactive Walkthrough</b> — Live throughput sparklines, 1-click tracker error retry, <kbd>⌘</kbd> <kbd>K</kbd> Quick Switcher across Transmission &amp; qBittorrent, Compact Table View (<kbd>⌘</kbd> <kbd>2</kbd>), and multi-server Fleet Overview.</sub>
 
 </div>
 

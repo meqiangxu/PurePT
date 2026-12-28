@@ -455,6 +455,8 @@ struct DaemonSettingsTests {
       SessionUpdate(seedQueueEnabled: true, seedQueueSize: 0),
       SessionUpdate(cacheSizeMB: -1),
       SessionUpdate(cacheSizeMB: 4_097),
+      SessionUpdate(diskCacheAutomatic: false),
+      SessionUpdate(cacheSizeMB: 64, diskCacheAutomatic: true),
     ]
 
     let countBeforeInvalid = transport.calls.count
@@ -562,6 +564,200 @@ struct DaemonSettingsTests {
         cacheSizeMBText: "4"
       )
     )
+  }
+
+  @Test("buildSessionUpdate with baseline omits untouched qBittorrent modes")
+  func testBuildSessionUpdateDiffsAgainstBaseline() async throws {
+    let qbitBaseline = SessionConfig(
+      version: "v5.2.2",
+      downloadDir: "/Volumes/PT/Done",
+      peerPort: 51413,
+      peerPortRandomOnStart: false,
+      portForwardingEnabled: false,
+      utpEnabled: true,
+      bittorrentProtocol: .utpOnly,
+      encryption: .preferred,
+      peerLimitGlobal: 200,
+      peerLimitPerTorrent: 50,
+      downloadQueueEnabled: true,
+      downloadQueueSize: 5,
+      seedQueueEnabled: true,
+      seedQueueSize: 5,
+      incompleteDirEnabled: false,
+      incompleteDir: "",
+      renamePartialFiles: false,
+      cacheSizeMB: 0,
+      diskCacheAutomatic: true
+    )
+
+    // Unrelated edit with full baseline params only emits renamePartialFiles.
+    let unrelatedUpdate = try #require(
+      DaemonSettingsValidationPolicy.buildSessionUpdate(
+        downloadDir: "/Volumes/PT/Done",
+        incompleteDirEnabled: false,
+        incompleteDir: "",
+        renamePartialFiles: true,
+        peerPortRandomOnStart: false,
+        peerPortText: "51413",
+        portForwardingEnabled: false,
+        utpEnabled: true,
+        encryption: .preferred,
+        peerLimitGlobalText: "200",
+        peerLimitPerTorrentText: "50",
+        downloadQueueEnabled: true,
+        downloadQueueSizeText: "5",
+        seedQueueEnabled: true,
+        seedQueueSizeText: "5",
+        cacheSizeMBText: "0",
+        bittorrentProtocol: .utpOnly,
+        diskCacheAutomatic: true,
+        baseline: qbitBaseline
+      )
+    )
+    #expect(unrelatedUpdate.renamePartialFiles == true)
+    #expect(unrelatedUpdate.utpEnabled == nil)
+    #expect(unrelatedUpdate.bittorrentProtocol == nil)
+    #expect(unrelatedUpdate.cacheSizeMB == nil)
+    #expect(unrelatedUpdate.diskCacheAutomatic == nil)
+
+    // Even when a caller omits the qBittorrent-specific args, baseline diffing protects them.
+    let legacyCallerUnrelated = try #require(
+      DaemonSettingsValidationPolicy.buildSessionUpdate(
+        downloadDir: "/Volumes/PT/Done",
+        incompleteDirEnabled: false,
+        incompleteDir: "",
+        renamePartialFiles: true,
+        peerPortRandomOnStart: false,
+        peerPortText: "51413",
+        portForwardingEnabled: false,
+        utpEnabled: true,
+        encryption: .preferred,
+        peerLimitGlobalText: "200",
+        peerLimitPerTorrentText: "50",
+        downloadQueueEnabled: true,
+        downloadQueueSizeText: "5",
+        seedQueueEnabled: true,
+        seedQueueSizeText: "5",
+        cacheSizeMBText: "0",
+        baseline: qbitBaseline
+      )
+    )
+    #expect(legacyCallerUnrelated.renamePartialFiles == true)
+    #expect(legacyCallerUnrelated.utpEnabled == nil)
+    #expect(legacyCallerUnrelated.bittorrentProtocol == nil)
+    #expect(legacyCallerUnrelated.cacheSizeMB == nil)
+    #expect(legacyCallerUnrelated.diskCacheAutomatic == nil)
+
+    // Switching automatic cache (-1) -> explicit 0 emits diskCacheAutomatic=false, cacheSizeMB=0.
+    let disableCacheUpdate = try #require(
+      DaemonSettingsValidationPolicy.buildSessionUpdate(
+        downloadDir: "/Volumes/PT/Done",
+        incompleteDirEnabled: false,
+        incompleteDir: "",
+        renamePartialFiles: false,
+        peerPortRandomOnStart: false,
+        peerPortText: "51413",
+        portForwardingEnabled: false,
+        utpEnabled: true,
+        encryption: .preferred,
+        peerLimitGlobalText: "200",
+        peerLimitPerTorrentText: "50",
+        downloadQueueEnabled: true,
+        downloadQueueSizeText: "5",
+        seedQueueEnabled: true,
+        seedQueueSizeText: "5",
+        cacheSizeMBText: "0",
+        bittorrentProtocol: .utpOnly,
+        diskCacheAutomatic: false,
+        baseline: qbitBaseline
+      )
+    )
+    #expect(disableCacheUpdate.diskCacheAutomatic == false)
+    #expect(disableCacheUpdate.cacheSizeMB == 0)
+    #expect(disableCacheUpdate.bittorrentProtocol == nil)
+
+    // Switching µTP-only (2) -> TCP+µTP (0) emits bittorrentProtocol=.tcpAndUTP.
+    let protocolUpdate = try #require(
+      DaemonSettingsValidationPolicy.buildSessionUpdate(
+        downloadDir: "/Volumes/PT/Done",
+        incompleteDirEnabled: false,
+        incompleteDir: "",
+        renamePartialFiles: false,
+        peerPortRandomOnStart: false,
+        peerPortText: "51413",
+        portForwardingEnabled: false,
+        utpEnabled: true,
+        encryption: .preferred,
+        peerLimitGlobalText: "200",
+        peerLimitPerTorrentText: "50",
+        downloadQueueEnabled: true,
+        downloadQueueSizeText: "5",
+        seedQueueEnabled: true,
+        seedQueueSizeText: "5",
+        cacheSizeMBText: "",
+        bittorrentProtocol: .tcpAndUTP,
+        diskCacheAutomatic: true,
+        baseline: qbitBaseline
+      )
+    )
+    #expect(protocolUpdate.bittorrentProtocol == .tcpAndUTP)
+    #expect(protocolUpdate.utpEnabled == nil)
+    #expect(protocolUpdate.diskCacheAutomatic == nil)
+    #expect(protocolUpdate.cacheSizeMB == nil)
+
+    // Draft dirty detection distinguishes auto vs 0 and µTP-only vs TCP+µTP.
+    var changedProtocolDraft = DaemonSettingsDraft(from: qbitBaseline)
+    changedProtocolDraft.bittorrentProtocol = .tcpAndUTP
+    #expect(
+      DaemonSettingsDraftPolicy.hasUnsavedChanges(
+        draft: changedProtocolDraft,
+        config: qbitBaseline
+      )
+    )
+    var changedCacheDraft = DaemonSettingsDraft(from: qbitBaseline)
+    changedCacheDraft.diskCacheAutomatic = false
+    #expect(
+      DaemonSettingsDraftPolicy.hasUnsavedChanges(
+        draft: changedCacheDraft,
+        config: qbitBaseline
+      )
+    )
+
+    // Automatic cache bypasses numeric 0...4096 validation.
+    #expect(
+      DaemonSettingsValidationPolicy.isValid(
+        downloadDir: "/Volumes/PT/Done",
+        incompleteDirEnabled: false,
+        incompleteDir: "",
+        peerPortRandomOnStart: false,
+        peerPortText: "51413",
+        peerLimitGlobalText: "200",
+        peerLimitPerTorrentText: "50",
+        downloadQueueEnabled: false,
+        downloadQueueSizeText: "",
+        seedQueueEnabled: false,
+        seedQueueSizeText: "",
+        cacheSizeMBText: "",
+        diskCacheAutomatic: true
+      )
+    )
+
+    // Transmission session-set never encodes qBittorrent-only keys.
+    let transport = DaemonSettingsMockTransport()
+    let client = TransmissionRPCClient(profile: .defaultLocal, transport: transport)
+    try await client.setSession(
+      SessionUpdate(
+        bittorrentProtocol: .utpOnly,
+        renamePartialFiles: true,
+        diskCacheAutomatic: true
+      )
+    )
+    let call = try #require(transport.calls.first(where: { $0.method == "session-set" }))
+    #expect(call.arguments["rename-partial-files"] as? Bool == true)
+    #expect(call.arguments["bittorrent_protocol"] == nil)
+    #expect(call.arguments["bittorrentProtocol"] == nil)
+    #expect(call.arguments["disk_cache"] == nil)
+    #expect(call.arguments["diskCacheAutomatic"] == nil)
   }
 
   // MARK: - AppState.updateDaemonSettings
