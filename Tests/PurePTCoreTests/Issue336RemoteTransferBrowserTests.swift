@@ -1498,4 +1498,108 @@ struct Issue336RemoteTransferBrowserTests {
     #expect(browser.viewState == .empty)
     #expect(browser.selectedTorrentID == nil)
   }
+
+  @Test("URL-valued names and search fields never expose passkeys")
+  func testRedactedTransferFields() {
+    let torrent = Self.makeTorrent(
+      hash: String(repeating: "d", count: 40),
+      name: "https://pt.example/file?passkey=namesecret",
+      downloadDir: "https://pt.example/dir?passkey=dirsecret",
+      labels: ["passkey=labelsecret", "Featured"]
+    )
+    let row = TransferRowPresentation(torrent: torrent)
+    #expect(!row.name.contains("namesecret"))
+    #expect(row.name.contains("pt.example"))
+    let locale = Locale(identifier: "en")
+    let indexed = TransferSearchIndex.makeIndexedText(for: torrent, locale: locale)
+    for secret in ["namesecret", "dirsecret", "labelsecret"] {
+      #expect(!indexed.contains(secret))
+    }
+    #expect(indexed.contains("featured"))
+  }
+
+  @Test("Initial and stale HTTP 403 errors identify the correct daemon")
+  @MainActor
+  func testForbiddenDiagnosis() async {
+    for engine in [EngineKind.qbittorrent, .transmission] {
+      let profile = Self.makeProfile(engine: engine)
+      let backend = ProgrammableTransferBackend(profile: profile) { _, invocation in
+        if invocation == 2 { return TorrentDeltaResponse(torrents: [], removedIDs: []) }
+        throw TransmissionRPCError.forbidden
+      }
+      let browser = RemoteTransferBrowser(
+        backendFactory: { _ in backend }, initialSceneActivity: .inactive)
+      browser.configureServer(profile)
+      #expect(!(await browser.performFetch()))
+      guard case .failed(let message) = browser.viewState else {
+        Issue.record("Expected an initial failure")
+        return
+      }
+      #expect(message.contains(engine.displayName))
+      #expect(message.contains("403"))
+      #expect(message.contains("rpc-whitelist") == (engine == .transmission))
+      #expect(await browser.performFetch())
+      #expect(!(await browser.performFetch()))
+      guard case .stale(_, .refreshFailed(let stale, _, _)) = browser.freshnessState else {
+        Issue.record("Expected a stale failure")
+        return
+      }
+      #expect(stale == message)
+    }
+  }
+
+  private actor SuspendedSyncTransport: RPCTransport {
+    private let gate = AsyncStream<Void>.makeStream()
+    private(set) var queries: [String] = []
+    private(set) var cancelled = false
+
+    func release() { gate.continuation.finish() }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+      let url = try #require(request.url)
+      let response = try Issue336RemoteTransferBrowserTests.makeHTTPResponse(
+        url: url, statusCode: 200, headerFields: ["Set-Cookie": "SID=test; Path=/"])
+      if url.path.hasSuffix("/auth/login") { return (Data("Ok.".utf8), response) }
+      guard url.path.hasSuffix("/sync/maindata") else { throw URLError(.unsupportedURL) }
+      queries.append(url.query ?? "")
+      let index = queries.count
+      if index == 2 {
+        for await _ in gate.stream {}
+        cancelled = Task.isCancelled
+        try Task.checkCancellation()
+      }
+      let payload = #"{"rid":\#(index),"full_update":true,"torrents":{}}"#
+      return (Data(payload.utf8), response)
+    }
+  }
+
+  @Test("Suspending cancels the manual qBittorrent request holding the sync slot")
+  @MainActor
+  func testResumeReleasesSyncSlot() async throws {
+    let transport = SuspendedSyncTransport()
+    let browser = RemoteTransferBrowser(
+      backendFactory: { QBittorrentBackend(profile: $0, transport: transport) },
+      basePollingInterval: 60
+    )
+    defer { browser.stopPolling() }
+    browser.configureServer(Self.makeProfile(engine: .qbittorrent))
+    let warmup = ContinuousClock.now.advanced(by: .seconds(5))
+    while browser.viewState != .empty && ContinuousClock.now < warmup { await Task.yield() }
+    try #require(browser.viewState == .empty)
+
+    let manual = Task { await browser.refreshNow() }
+    let entry = ContinuousClock.now.advanced(by: .seconds(5))
+    while await transport.queries.count < 2 && ContinuousClock.now < entry { await Task.yield() }
+    browser.setSceneActivity(.background)
+    browser.setSceneActivity(.active)
+    browser.setSceneActivity(.active)
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while await transport.queries.count < 3 && ContinuousClock.now < deadline { await Task.yield() }
+    #expect(await transport.cancelled)
+    #expect(await transport.queries == ["rid=0", "rid=1", "rid=0"])
+    await transport.release()
+    await manual.value
+    #expect(browser.activePollingLoopCount == 1)
+    #expect(browser.backoffPolicy.consecutiveFailures == 0)
+  }
 }

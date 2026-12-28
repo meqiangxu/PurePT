@@ -51,7 +51,8 @@ public struct TransferRowPresentation: Equatable, Identifiable, Sendable {
 
   /// Builds a row presentation from a `Torrent` model value.
   public init(torrent: Torrent) {
-    let trimmedName = torrent.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedName = SensitiveTextRedactor.redactTorrentSourceName(torrent.name)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     self.id = torrent.id
     self.name = trimmedName.isEmpty ? L10n.string("Untitled Torrent") : trimmedName
     self.status = torrent.status
@@ -249,8 +250,8 @@ public struct TransferSearchIndex: Sendable {
       }
     }
 
-    appendNormalized(torrent.name)
-    appendNormalized(torrent.downloadDir)
+    appendNormalized(SensitiveTextRedactor.redactTorrentSourceName(torrent.name))
+    appendNormalized(SensitiveTextRedactor.redactSensitiveText(torrent.downloadDir))
     if let displayError = torrent.displayErrorMessage {
       appendNormalized(displayError)
     }
@@ -263,7 +264,7 @@ public struct TransferSearchIndex: Sendable {
       appendNormalized(primaryHost)
     }
     for label in torrent.labels {
-      appendNormalized(label)
+      appendNormalized(SensitiveTextRedactor.redactSensitiveText(label))
     }
 
     return segments.joined(separator: fieldSeparator)
@@ -390,7 +391,7 @@ public final class RemoteTransferBrowser {
   private var lastAppliedSequence: UInt64 = 0
   private var lastAppliedFullSyncSequence: UInt64 = 0
   private var activeFetchCount: Int = 0
-  private var activeManualRefreshCount: Int = 0
+  private var manualRefreshes: [UUID: Task<Void, Never>] = [:]
 
   private var pollingLoopTask: Task<Void, Never>?
   private var pollingLoopToken: UInt64 = 0
@@ -434,7 +435,7 @@ public final class RemoteTransferBrowser {
       !(profile == nil && isConfigurationUnavailableState)
     {
       if profile != nil, sceneActivity == .active, pollingLoopTask == nil,
-        activeManualRefreshCount == 0
+        manualRefreshes.isEmpty
       {
         startPollingLoop(immediateRefresh: !hasCompletedInitialFullSync, forceFullSync: false)
       }
@@ -481,7 +482,8 @@ public final class RemoteTransferBrowser {
     lastAppliedSequence = requestSequence
     lastAppliedFullSyncSequence = requestSequence
     activeFetchCount = 0
-    activeManualRefreshCount = 0
+    for task in manualRefreshes.values { task.cancel() }
+    manualRefreshes.removeAll()
     isRefreshing = false
   }
 
@@ -523,7 +525,7 @@ public final class RemoteTransferBrowser {
 
     case .active:
       guard serverProfile != nil, activeBackend != nil else { return }
-      guard activeManualRefreshCount == 0 else { return }
+      guard manualRefreshes.isEmpty else { return }
       if previous != .active {
         // Returning from inactive/background: start a fresh full sync so stateful backends
         // (such as qBittorrent `sync/maindata`) cannot trip on a cancelled prior chain.
@@ -590,22 +592,27 @@ public final class RemoteTransferBrowser {
   public func refreshNow(forceFullSync: Bool = false) async {
     guard serverProfile != nil, activeBackend != nil else { return }
     let expectedGeneration = serverGeneration
-    activeManualRefreshCount += 1
     if sceneActivity == .active {
       // Cancel any sleeping loop so we do not overlap or wait out an old backoff delay.
       cancelPollingLoop()
     }
-    defer {
-      if expectedGeneration == serverGeneration {
-        activeManualRefreshCount = max(0, activeManualRefreshCount - 1)
-      }
+    // qBittorrent serializes sync requests. Cancel the actual request on suspension so
+    // the next foreground refresh can acquire the slot immediately.
+    let id = UUID()
+    let task = Task { @MainActor [weak self] in
+      guard let self, self.serverGeneration == expectedGeneration, !Task.isCancelled else { return }
+      await self.performFetch(forceFullSync: forceFullSync)
     }
-    await performFetch(forceFullSync: forceFullSync)
-    if expectedGeneration == serverGeneration,
-      serverProfile != nil,
-      sceneActivity == .active,
-      pollingLoopTask == nil,
-      activeManualRefreshCount == 1
+    manualRefreshes[id] = task
+    await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      task.cancel()
+    }
+    guard expectedGeneration == serverGeneration else { return }
+    manualRefreshes.removeValue(forKey: id)
+    if serverProfile != nil, sceneActivity == .active, pollingLoopTask == nil,
+      manualRefreshes.isEmpty
     {
       startPollingLoop(immediateRefresh: false, forceFullSync: false)
     }
@@ -767,7 +774,15 @@ public final class RemoteTransferBrowser {
           return false
         }
 
-        let rawMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let rawMessage: String
+        if case TransmissionRPCError.forbidden = error {
+          let diagnosis = ServerConnectionErrorClassifier.classify(
+            error: error, rawTransportError: nil, profile: profile)
+          rawMessage = ([diagnosis.message] + diagnosis.recoverySteps.prefix(1))
+            .joined(separator: " ")
+        } else {
+          rawMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
         recordFetchFailure(sequence: sequence, rawMessage: rawMessage, profile: profile)
         return false
       }

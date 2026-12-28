@@ -43,30 +43,21 @@ struct TransferRowView: View {
           .frame(minWidth: 44, alignment: .trailing)
       }
 
-      HStack(spacing: 10) {
-        Text(row.stateLabel)
-          .font(.caption.weight(.medium))
-          .foregroundStyle(statusColor)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 10) {
+          state
+          rates
+          Spacer(minLength: 4)
+          ratioAndETA
+        }
+        .fixedSize(horizontal: true, vertical: false)
 
-        Text("↓ \(row.downloadRateText)")
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(row.rateDownload > 0 ? .primary : .secondary)
-
-        Text("↑ \(row.uploadRateText)")
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(row.rateUpload > 0 ? .primary : .secondary)
-
-        Spacer(minLength: 4)
-
-        Text("R \(row.ratioText)")
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(row.ratio == nil ? .tertiary : .secondary)
-
-        Text("ETA \(row.etaText)")
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(row.etaSeconds == nil ? .tertiary : .secondary)
+        VStack(alignment: .leading, spacing: 4) {
+          state
+          adaptivePair { rates }
+          adaptivePair { ratioAndETA }
+        }
       }
-      .lineLimit(1)
 
       if row.hasError, let errorMessage = row.redactedErrorMessage {
         Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
@@ -80,6 +71,42 @@ struct TransferRowView: View {
     .listRowBackground(
       isSelected ? Color.accentColor.opacity(0.12) : Color.clear
     )
+  }
+
+  private func adaptivePair<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 10, content: content)
+        .fixedSize(horizontal: true, vertical: false)
+      VStack(alignment: .leading, spacing: 4, content: content)
+    }
+  }
+
+  private var state: some View {
+    Text(row.stateLabel)
+      .font(.caption.weight(.medium))
+      .foregroundStyle(statusColor)
+  }
+
+  @ViewBuilder
+  private var rates: some View {
+    Text("↓ \(row.downloadRateText)")
+      .font(.caption.monospacedDigit())
+      .foregroundStyle(row.rateDownload > 0 ? .primary : .secondary)
+
+    Text("↑ \(row.uploadRateText)")
+      .font(.caption.monospacedDigit())
+      .foregroundStyle(row.rateUpload > 0 ? .primary : .secondary)
+  }
+
+  @ViewBuilder
+  private var ratioAndETA: some View {
+    Text("R \(row.ratioText)")
+      .font(.caption.monospacedDigit())
+      .foregroundStyle(row.ratio == nil ? .tertiary : .secondary)
+
+    Text("ETA \(row.etaText)")
+      .font(.caption.monospacedDigit())
+      .foregroundStyle(row.etaSeconds == nil ? .tertiary : .secondary)
   }
 
   private var statusColor: Color {
