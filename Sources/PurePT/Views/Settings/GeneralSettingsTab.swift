@@ -137,6 +137,8 @@ struct GeneralSettingsTab: View {
         Toggle("Confirm before removing torrents", isOn: $state.confirmBeforeDelete)
       }
 
+      BackupSettingsSection()
+
       Section("Startup & Setup") {
         Toggle(
           "Launch PurePT at Login",
