@@ -190,6 +190,7 @@ enum ConnectionState: Equatable, Sendable {
 
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   case servers
+  case trackers
   case daemon
   case bandwidth
   case ptSafety
@@ -200,6 +201,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   var titleKey: String {
     switch self {
     case .servers: return "Servers"
+    case .trackers: return "Trackers"
     case .daemon: return "Daemon"
     case .bandwidth: return "Bandwidth"
     case .ptSafety: return "PT Safety"
@@ -210,6 +212,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   var symbolName: String {
     switch self {
     case .servers: return "server.rack"
+    case .trackers: return "globe"
     case .daemon: return "network"
     case .bandwidth: return "speedometer"
     case .ptSafety: return "checkmark.shield"

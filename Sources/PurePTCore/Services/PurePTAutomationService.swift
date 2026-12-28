@@ -1709,12 +1709,14 @@ public struct PurePTAutomationService: Sendable {
     )
 
     let policy = store.loadHitAndRunPolicy()
+    let trackerProfiles = store.loadTrackerProfiles()
     let snapshot = WidgetStatusSnapshot.build(
       profile: profile,
       sessionStats: consistentStats,
       sessionConfig: config,
       torrents: torrents,
       hitAndRunPolicy: policy,
+      trackerProfiles: trackerProfiles,
       isConnected: true,
       now: nowProvider()
     )
@@ -1775,6 +1777,7 @@ public struct PurePTAutomationService: Sendable {
       try await backend.getTorrents()
     }
     let policy = store.loadHitAndRunPolicy()
+    let trackerProfiles = store.loadTrackerProfiles()
 
     let hasStatusFilter = normalizedStatus != nil && normalizedStatus != .all
     let hasSearchFilter = !(searchFilter?.isEmpty ?? true)
@@ -1796,7 +1799,7 @@ public struct PurePTAutomationService: Sendable {
       if filter.limit > 0 {
         for torrent in torrents.prefix(filter.limit) {
           onEvaluateHitAndRun?()
-          let evaluation = policy.evaluate(for: torrent)
+          let evaluation = policy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
           onBuildSummary?()
           returned.append(Self.makeTorrentSummary(torrent, evaluation: evaluation))
         }
@@ -1841,7 +1844,7 @@ public struct PurePTAutomationService: Sendable {
         var evaluation: HitAndRunEvaluation?
         if let normalizedHNR {
           onEvaluateHitAndRun?()
-          let evaluated = policy.evaluate(for: torrent)
+          let evaluated = policy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
           guard evaluated.status == normalizedHNR else { continue }
           evaluation = evaluated
         }
@@ -1853,7 +1856,7 @@ public struct PurePTAutomationService: Sendable {
             resolvedEvaluation = evaluation
           } else {
             onEvaluateHitAndRun?()
-            resolvedEvaluation = policy.evaluate(for: torrent)
+            resolvedEvaluation = policy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
           }
           onBuildSummary?()
           returned.append(Self.makeTorrentSummary(torrent, evaluation: resolvedEvaluation))
@@ -1932,11 +1935,13 @@ public struct PurePTAutomationService: Sendable {
       try await backend.getTorrents()
     }
     let policy = store.loadHitAndRunPolicy()
+    let trackerProfiles = store.loadTrackerProfiles()
     let report = SeedingReclaimer.evaluate(
       torrents: torrents,
       hitAndRunPolicy: policy,
       criteria: criteria,
-      now: nowProvider()
+      now: nowProvider(),
+      trackerProfiles: trackerProfiles
     )
 
     let clampedLimit = min(max(1, limit), 500)
@@ -2091,6 +2096,7 @@ public struct PurePTAutomationService: Sendable {
       try await backend.getTorrents()
     }
     let policy = store.loadHitAndRunPolicy()
+    let trackerProfiles = store.loadTrackerProfiles()
 
     let targets: [Torrent]
     let missingIDs: [String]
@@ -2106,7 +2112,8 @@ public struct PurePTAutomationService: Sendable {
     let partition = DaemonSafetyOperations.partitionForPause(
       targets: targets,
       policy: policy,
-      includeProtected: includeProtected
+      includeProtected: includeProtected,
+      trackerProfiles: trackerProfiles
     )
     let toPauseIDs = partition.pausable.map(\.id)
     let alreadyPausedIDs = partition.alreadyPaused.map(\.id.rawValue)

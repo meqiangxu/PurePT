@@ -11,6 +11,8 @@ public enum AppPersistenceKeys: Sendable {
   public static let ptSafeModeEnabled = "PurePT.ptSafeModeEnabled"
   /// Encoded `HitAndRunPolicy` configuration.
   public static let hitAndRunPolicy = "PurePT.hitAndRunPolicy"
+  /// Encoded array of configured `TrackerProfile` values.
+  public static let trackerProfiles = "PurePT.trackerProfiles"
   /// Persisted `AppLanguageMode` raw string.
   public static let languageMode = AppLanguageMode.userDefaultsKey
   /// Persisted per-torrent re-announce cooldown timestamps for CLI/MCP rate limiting.
@@ -1053,6 +1055,51 @@ public struct PurePTStore: Sendable {
       )
     }
     defaultsBox.defaults.set(data, forKey: AppPersistenceKeys.hitAndRunPolicy)
+  }
+
+  /// Loads persisted tracker profiles, returning an empty array when absent or corrupt.
+  public func loadTrackerProfiles() -> [TrackerProfile] {
+    do {
+      return try loadTrackerProfilesStrict() ?? []
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let redacted = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      Self.logger.error("Failed to decode stored tracker profiles: \(redacted, privacy: .public)")
+      return []
+    }
+  }
+
+  /// Strictly loads persisted tracker profiles, returning `nil` when absent.
+  ///
+  /// Throws `PurePTStoreError.decodingFailed` when stored JSON is corrupt.
+  public func loadTrackerProfilesStrict() throws -> [TrackerProfile]? {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.trackerProfiles) else {
+      return nil
+    }
+    do {
+      return try JSONDecoder().decode([TrackerProfile].self, from: data)
+    } catch {
+      throw PurePTStoreError.decodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+  }
+
+  /// Persists tracker profiles to `UserDefaults`.
+  public func saveTrackerProfiles(_ profiles: [TrackerProfile]) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    let data: Data
+    do {
+      data = try JSONEncoder().encode(profiles)
+    } catch {
+      throw PurePTStoreError.encodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+    defaultsBox.defaults.set(data, forKey: AppPersistenceKeys.trackerProfiles)
   }
 
   /// Loads the persisted UI language mode.

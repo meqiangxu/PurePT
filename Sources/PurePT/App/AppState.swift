@@ -123,7 +123,31 @@ final class AppState {
         invalidateFilteredTorrentsCache()
         syncStructuralSummaryCaches()
         reconcileInspectedSelection()
-        pushEventTracker.rebaselineHitAndRunStatuses(torrents, policy: hitAndRunPolicy)
+        pushEventTracker.rebaselineHitAndRunStatuses(
+          torrents,
+          policy: hitAndRunPolicy,
+          trackerProfiles: trackerProfiles
+        )
+        publishWidgetSnapshotIfNeeded(forceImmediate: true)
+      }
+    }
+  }
+
+  var trackerProfiles: [TrackerProfile] {
+    didSet {
+      if trackerProfiles != oldValue {
+        persistTrackerProfiles()
+        cachedReclaimReport = nil
+        cancelActiveReclaimReportBuild()
+        rebuildHitAndRunEvaluations()
+        invalidateFilteredTorrentsCache()
+        syncStructuralSummaryCaches()
+        reconcileInspectedSelection()
+        pushEventTracker.rebaselineHitAndRunStatuses(
+          torrents,
+          policy: hitAndRunPolicy,
+          trackerProfiles: trackerProfiles
+        )
         publishWidgetSnapshotIfNeeded(forceImmediate: true)
       }
     }
@@ -1204,6 +1228,7 @@ final class AppState {
     static let ptSafeModeEnabled = AppPersistenceKeys.ptSafeModeEnabled
     static let confirmBeforeDelete = "PurePT.confirmBeforeDelete"
     static let hitAndRunPolicy = AppPersistenceKeys.hitAndRunPolicy
+    static let trackerProfiles = AppPersistenceKeys.trackerProfiles
     static let reclaimCriteria = "PurePT.reclaimCriteria"
     static let watchFolderSettings = "PurePT.watchFolderSettings"
     static let rssFeeds = "PurePT.rssFeeds"
@@ -1451,6 +1476,7 @@ final class AppState {
     self.confirmBeforeDelete =
       userDefaults.object(forKey: Keys.confirmBeforeDelete) as? Bool ?? true
     self.hitAndRunPolicy = Self.loadHitAndRunPolicy(from: userDefaults)
+    self.trackerProfiles = Self.loadTrackerProfiles(from: userDefaults)
     self.reclaimCriteria = Self.loadReclaimCriteria(from: userDefaults)
     self.notificationSettings = Self.loadNotificationSettings(from: userDefaults)
     self.pushNotificationSettings = Self.loadPushNotificationSettings(from: userDefaults)

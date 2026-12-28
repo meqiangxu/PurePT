@@ -190,6 +190,10 @@ struct PurePTIntentProfileStore: Sendable {
     store.loadHitAndRunPolicy()
   }
 
+  func loadTrackerProfiles() -> [TrackerProfile] {
+    store.loadTrackerProfiles()
+  }
+
   func allServerProfileEntities() -> [ServerProfileEntity] {
     let profiles = loadStoredProfiles()
     let activeID = activeProfileID(in: profiles)
@@ -471,6 +475,7 @@ struct PurePTIntentService: Sendable {
     let activeLocale = resolvedLocale
     let redactedServerName = SensitiveTextRedactor.redactSensitiveText(profile.name)
     let policy = profileStore.loadHitAndRunPolicy()
+    let trackerProfiles = profileStore.loadTrackerProfiles()
     let shouldSpareProtected =
       policy.isEnabled && (skipHitAndRunProtected || !policy.allowExternalPauseOfProtected)
 
@@ -497,7 +502,8 @@ struct PurePTIntentService: Sendable {
       let partition = DaemonSafetyOperations.partitionForPause(
         targets: torrents,
         policy: policy,
-        includeProtected: false
+        includeProtected: false,
+        trackerProfiles: trackerProfiles
       )
       let nonProtectedIDs = partition.pausable.map(\.id)
 

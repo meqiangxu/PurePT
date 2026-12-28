@@ -156,6 +156,24 @@ extension AppState {
     }
   }
 
+  static func loadTrackerProfiles(from userDefaults: UserDefaults) -> [TrackerProfile] {
+    PurePTStore(userDefaults: userDefaults).loadTrackerProfiles()
+  }
+
+  func persistTrackerProfiles() {
+    do {
+      try profileStore.saveTrackerProfiles(trackerProfiles)
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let errorDesc = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      Self.logger.error("Failed to save tracker profiles: \(errorDesc, privacy: .public)")
+      showNotice(
+        L10n.format("Could not save tracker profiles: %@", errorDesc),
+        style: .error
+      )
+    }
+  }
+
   static func loadReclaimCriteria(from userDefaults: UserDefaults) -> ReclaimCriteria {
     guard let data = userDefaults.data(forKey: Keys.reclaimCriteria),
       let decoded = try? JSONDecoder().decode(ReclaimCriteria.self, from: data)
@@ -500,8 +518,8 @@ extension AppState {
       // Checked via applyIncrementalHitAndRunUpdate to avoid duplicate policy evaluation.
       return true
     case .status(let filter):
-      return filter.matches(previous, policy: hitAndRunPolicy)
-        == filter.matches(next, policy: hitAndRunPolicy)
+      return filter.matches(previous, policy: hitAndRunPolicy, trackerProfiles: trackerProfiles)
+        == filter.matches(next, policy: hitAndRunPolicy, trackerProfiles: trackerProfiles)
     case .tracker(let host):
       let prevMatches = previous.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
       let nextMatches = next.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
@@ -1457,7 +1475,7 @@ extension AppState {
     var protectedCount = 0
     var warningChanged = torrents.count != hitAndRunEvaluationsByID.count
     for torrent in torrents {
-      let evaluation = hitAndRunPolicy.evaluate(for: torrent)
+      let evaluation = hitAndRunPolicy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
       if !warningChanged {
         let previous = hitAndRunEvaluationsByID[torrent.id]
         if previous == nil
@@ -1502,7 +1520,7 @@ extension AppState {
       let previousEval = hitAndRunEvaluationsByID[torrent.id]
       let oldWasProtected = previousEval?.isProtected ?? false
       let oldRequiredWarning = previousEval?.requiresRemovalWarning ?? false
-      let newEval = hitAndRunPolicy.evaluate(for: torrent)
+      let newEval = hitAndRunPolicy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
       hitAndRunEvaluationsByID[torrent.id] = newEval
       if previousEval == nil || oldWasProtected != newEval.isProtected {
         protectedStatusChanged = true

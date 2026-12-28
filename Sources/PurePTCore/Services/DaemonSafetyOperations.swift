@@ -88,7 +88,8 @@ public enum DaemonSafetyOperations: Sendable {
   public static func partitionForPause(
     targets: [Torrent],
     policy: HitAndRunPolicy,
-    includeProtected: Bool = false
+    includeProtected: Bool = false,
+    trackerProfiles: [TrackerProfile] = []
   ) -> HitAndRunPausePartition {
     var pausable: [Torrent] = []
     var alreadyPaused: [Torrent] = []
@@ -100,7 +101,7 @@ public enum DaemonSafetyOperations: Sendable {
         alreadyPaused.append(torrent)
         continue
       }
-      let evaluation = policy.evaluate(for: torrent)
+      let evaluation = policy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
       if evaluation.isProtected && !allowProtected {
         blockedProtected.append((torrent, evaluation))
         continue

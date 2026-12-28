@@ -105,6 +105,7 @@ extension AppState {
       let newToken = nextReclaimBuildToken
       let torrentsSnapshot = torrents
       let policySnapshot = hitAndRunPolicy
+      let trackerProfilesSnapshot = trackerProfiles
       let hrEvaluationsSnapshot = hitAndRunEvaluationsByID
       let existingGroups = reusablePayloadGroups(for: requestKey)
       let testHook = reclaimReportBuildHookForTesting
@@ -144,6 +145,7 @@ extension AppState {
             now: requestKey.referenceNow,
             hitAndRunEvaluationsByID: hrEvaluationsSnapshot,
             precomputedPayloadGroups: groups,
+            trackerProfiles: trackerProfilesSnapshot,
             checkCancellation: { try Task.checkCancellation() }
           )
           return ReclaimBuildOutput(
@@ -271,7 +273,8 @@ extension AppState {
       criteria: requestKey.criteria,
       now: requestKey.referenceNow,
       hitAndRunEvaluationsByID: hitAndRunEvaluationsByID,
-      precomputedPayloadGroups: groups
+      precomputedPayloadGroups: groups,
+      trackerProfiles: trackerProfiles
     )
     cachedReclaimReport = CachedReclaimReport(
       key: requestKey,

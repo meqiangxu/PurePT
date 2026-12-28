@@ -231,7 +231,7 @@ extension AppState {
     case .status(.hitAndRun):
       return hitAndRunEvaluation(for: torrent).isProtected
     case .status(let filter):
-      return filter.matches(torrent, policy: hitAndRunPolicy)
+      return filter.matches(torrent, policy: hitAndRunPolicy, trackerProfiles: trackerProfiles)
     case .tracker(let host):
       return torrent.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
     case .label(let label):
@@ -1024,18 +1024,24 @@ extension AppState {
     for override in hitAndRunPolicy.trackerOverrides where !override.trackerHost.isEmpty {
       seen.insert(override.trackerHost)
     }
+    for profile in trackerProfiles {
+      for rule in profile.hostRules where !rule.host.isEmpty {
+        seen.insert(rule.host)
+      }
+    }
     return seen.sorted()
   }
 
   func hitAndRunEvaluation(for torrent: Torrent) -> HitAndRunEvaluation {
     _ = hitAndRunPolicy
+    _ = trackerProfiles
     if let cached = hitAndRunEvaluationsByID[torrent.id],
       cached.secondsSeeding == max(0, torrent.secondsSeeding),
       cached.currentRatio.bitPattern == torrent.uploadRatio.bitPattern
     {
       return cached
     }
-    return hitAndRunPolicy.evaluate(for: torrent)
+    return hitAndRunPolicy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
   }
 
   func upsertTrackerOverride(_ override: TrackerHitAndRunOverride) {
@@ -1061,6 +1067,53 @@ extension AppState {
 
   func removeTrackerOverride(id: UUID) {
     hitAndRunPolicy.trackerOverrides.removeAll { $0.id == id }
+  }
+
+  /// Known session download directories keyed by server profile ID for destination checks.
+  var sessionDownloadDirsByServerID: [UUID: String] {
+    guard let downloadDir = sessionConfig?.downloadDir,
+      let normalized = DownloadDirectoryCatalog.normalizePath(downloadDir)
+    else {
+      return [:]
+    }
+    return [selectedProfileID: normalized]
+  }
+
+  @discardableResult
+  func upsertTrackerProfile(
+    _ profile: TrackerProfile
+  ) -> Result<TrackerProfile, TrackerProfileValidationError> {
+    let validation = TrackerProfileValidator.validate(
+      profile,
+      existingProfiles: trackerProfiles,
+      servers: profiles,
+      sessionDownloadDirsByServerID: sessionDownloadDirsByServerID
+    )
+    guard case .success(let sanitized) = validation else {
+      return validation
+    }
+    var updated = trackerProfiles
+    if let index = updated.firstIndex(where: { $0.id == sanitized.id }) {
+      updated[index] = sanitized
+    } else {
+      updated.append(sanitized)
+    }
+    trackerProfiles = updated
+    return .success(sanitized)
+  }
+
+  func removeTrackerProfile(id: UUID) {
+    trackerProfiles.removeAll { $0.id == id }
+  }
+
+  func resolveTrackerPreview(rawTrackers: [String]) -> TrackerResolutionResult {
+    TrackerProfileResolver.resolve(
+      rawTrackers: rawTrackers,
+      profiles: trackerProfiles,
+      servers: profiles,
+      hitAndRunPolicy: hitAndRunPolicy,
+      sessionDownloadDirsByServerID: sessionDownloadDirsByServerID
+    )
   }
 
   var isPTSafe: Bool? {

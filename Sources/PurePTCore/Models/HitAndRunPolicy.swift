@@ -142,6 +142,36 @@ public struct HitAndRunRule: Codable, Equatable, Hashable, Sendable {
     effectiveMinimumSeedSeconds != nil && effectiveTargetRatio != nil
   }
 
+  /// Returns `true` when this rule could weaken protection compared to `baseline`.
+  public func couldRelaxProtection(comparedTo baseline: HitAndRunRule) -> Bool {
+    guard baseline.hasActiveTargets else { return false }
+    guard hasActiveTargets else { return true }
+
+    if let baselineSeconds = baseline.effectiveMinimumSeedSeconds {
+      guard let candidateSeconds = effectiveMinimumSeedSeconds,
+        candidateSeconds >= baselineSeconds
+      else {
+        return true
+      }
+    }
+
+    if let baselineRatio = baseline.effectiveTargetRatio {
+      guard let candidateRatio = effectiveTargetRatio,
+        candidateRatio + 0.0001 >= baselineRatio
+      else {
+        return true
+      }
+    }
+
+    if baseline.hasBothTargets && baseline.conditionMode == .both {
+      if !(hasBothTargets && conditionMode == .both) {
+        return true
+      }
+    }
+
+    return false
+  }
+
   /// Localized one-line summary of the active rule targets.
   public var summaryLabel: String {
     guard isEnabled else { return L10n.string("Exempt (Off)") }
@@ -740,6 +770,60 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
     return nil
   }
 
+  /// Evaluates H&R protection for `torrent`, checking direct overrides before linked profiles.
+  public func evaluate(
+    for torrent: Torrent,
+    trackerProfiles: [TrackerProfile]
+  ) -> HitAndRunEvaluation {
+    guard isEnabled else {
+      return .notApplicable(for: torrent)
+    }
+
+    if matchedOverride(for: torrent.allTrackerHosts) != nil || trackerProfiles.isEmpty {
+      return evaluate(for: torrent)
+    }
+
+    let resolution = TrackerProfileResolver.resolve(
+      rawTrackers: torrent.allTrackerHosts,
+      profiles: trackerProfiles,
+      servers: [],
+      hitAndRunPolicy: self
+    )
+    guard case .matched(let match) = resolution else {
+      return evaluate(for: torrent)
+    }
+
+    let hnr = match.hitAndRun
+    // Never silently relax protection when a linked rule conflicts with another alias override
+    // or with the default rule that would otherwise govern this alias host.
+    let hasRelaxingConflict = hnr.aliasProtectionConflicts.contains(where: \.wouldRelaxProtection)
+    if hasRelaxingConflict {
+      return evaluate(for: torrent)
+    }
+
+    guard let linkedID = match.profile.linkedHitAndRunOverrideID,
+      let linkedOverride = trackerOverrides.first(where: { $0.id == linkedID })
+    else {
+      return evaluate(for: torrent)
+    }
+
+    let defaultApplies =
+      (!privateTorrentsOnly || torrent.isPrivate || torrent.isPrivateUnknown)
+      && defaultRule.hasActiveTargets
+    if defaultApplies && linkedOverride.rule.couldRelaxProtection(comparedTo: defaultRule) {
+      return evaluate(for: torrent)
+    }
+
+    guard linkedOverride.rule.hasActiveTargets else {
+      return .notApplicable(for: torrent)
+    }
+    return evaluate(
+      for: torrent,
+      resolvedRule: linkedOverride.rule,
+      matchedHost: linkedOverride.trackerHost
+    )
+  }
+
   /// Evaluates the H&R protection status for the given torrent.
   public func evaluate(for torrent: Torrent) -> HitAndRunEvaluation {
     guard isEnabled else {
@@ -765,6 +849,15 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
       resolvedRule = defaultRule
       matchedHost = nil
     }
+
+    return evaluate(for: torrent, resolvedRule: resolvedRule, matchedHost: matchedHost)
+  }
+
+  private func evaluate(
+    for torrent: Torrent,
+    resolvedRule: HitAndRunRule,
+    matchedHost: String?
+  ) -> HitAndRunEvaluation {
 
     let seededSeconds = max(0, torrent.secondsSeeding)
     let requiredSeconds = resolvedRule.effectiveMinimumSeedSeconds
