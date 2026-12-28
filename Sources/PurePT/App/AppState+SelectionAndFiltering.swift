@@ -1098,12 +1098,33 @@ extension AppState {
     } else {
       updated.append(sanitized)
     }
-    trackerProfiles = updated
+    if let failure = persistTrackerProfiles(updated) {
+      return .failure(failure)
+    }
     return .success(sanitized)
   }
 
-  func removeTrackerProfile(id: UUID) {
-    trackerProfiles.removeAll { $0.id == id }
+  @discardableResult
+  func removeTrackerProfile(id: UUID) -> Bool {
+    persistTrackerProfiles(trackerProfiles.filter { $0.id != id }) == nil
+  }
+
+  func holdChangedTrackerDestinations(previousServers: [ServerProfile]) {
+    guard !trackerProfiles.isEmpty else { return }
+    var updated = trackerProfiles
+    for index in updated.indices {
+      guard let id = updated[index].serverID,
+        let old = previousServers.first(where: { $0.id == id }),
+        !profiles.contains(where: { $0.id == id && $0.matchesEndpoint(of: old) })
+      else { continue }
+      updated[index].unattendedRoutingEnabled = false
+      if !updated[index].routingHoldReasons.contains(.unresolvedDestination) {
+        updated[index].routingHoldReasons.append(.unresolvedDestination)
+      }
+    }
+    if updated != trackerProfiles {
+      persistTrackerProfiles(updated)
+    }
   }
 
   func resolveTrackerPreview(rawTrackers: [String]) -> TrackerResolutionResult {

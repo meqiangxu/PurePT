@@ -24,6 +24,7 @@ final class AppState {
 
   var profiles: [ServerProfile] {
     didSet {
+      holdChangedTrackerDestinations(previousServers: oldValue)
       persistProfiles()
       rebuildProfilesByID()
       discardInvalidWatchImports()
@@ -136,7 +137,7 @@ final class AppState {
   var trackerProfiles: [TrackerProfile] {
     didSet {
       if trackerProfiles != oldValue {
-        persistTrackerProfiles()
+        reclaimInputsRevision &+= 1
         cachedReclaimReport = nil
         cancelActiveReclaimReportBuild()
         rebuildHitAndRunEvaluations()

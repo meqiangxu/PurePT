@@ -64,17 +64,31 @@ public enum TrackerProfileRestoreAdapter: Sendable {
     serverIDMap: [UUID: UUID] = [:],
     hitAndRunOverrideIDMap: [UUID: UUID] = [:]
   ) -> TrackerProfileRestoreResult {
-    let resolvedPolicy = archiveSection.hitAndRunPolicy ?? existingHitAndRunPolicy
-
     // Older archives without `trackerProfiles` must leave existing profiles untouched.
     guard let archivedProfiles = archiveSection.trackerProfiles else {
       return TrackerProfileRestoreResult(
         profiles: existingProfiles,
-        hitAndRunPolicy: resolvedPolicy,
+        hitAndRunPolicy: existingHitAndRunPolicy,
         heldProfileIDs: [],
         unresolvedProfileIDs: [],
         duplicateHostConflicts: []
       )
+    }
+
+    var resolvedPolicy = archiveSection.hitAndRunPolicy ?? existingHitAndRunPolicy
+    var overrideMap = hitAndRunOverrideIDMap
+    if let archivedPolicy = archiveSection.hitAndRunPolicy {
+      let mapped = archivedPolicy.trackerOverrides.map { item in
+        guard let mappedID = hitAndRunOverrideIDMap[item.id] else { return item }
+        return TrackerHitAndRunOverride(
+          id: mappedID, trackerHost: item.trackerHost, rule: item.rule)
+      }
+      if Set(mapped.map(\.id)).count == mapped.count {
+        resolvedPolicy.trackerOverrides = mapped
+      } else {
+        // Keep the original policy and its links together if the map would merge rules.
+        overrideMap = [:]
+      }
     }
 
     var prepared: [TrackerProfile] = []
@@ -98,7 +112,7 @@ public enum TrackerProfileRestoreAdapter: Sendable {
       }
 
       if let originalOverrideID = profile.linkedHitAndRunOverrideID,
-        let mappedOverrideID = hitAndRunOverrideIDMap[originalOverrideID]
+        let mappedOverrideID = overrideMap[originalOverrideID]
       {
         profile.linkedHitAndRunOverrideID = mappedOverrideID
       }

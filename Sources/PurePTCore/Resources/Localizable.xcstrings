@@ -42263,6 +42263,28 @@
         }
       }
     },
+    "Private: %@ · Public: %@ (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Private: %@ · Public: %@ (%@)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privado: %@ · Público: %@ (%@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "私有：%@ · 公开：%@（%@）"
+          }
+        }
+      }
+    },
     "Default Rule (%@)" : {
       "localizations" : {
         "en" : {
@@ -42879,24 +42901,24 @@
         }
       }
     },
-    "No profile matched: %@. Active server and default H&R policy apply." : {
+    "No profile matched: %@. The active server applies." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No profile matched: %@. Active server and default H&R policy apply."
+            "value" : "No profile matched: %@. The active server applies."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ningún perfil coincidió: %@. Se aplican el servidor activo y la política H&R predeterminada."
+            "value" : "Ningún perfil coincidió: %@. Se usará el servidor activo."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未匹配到配置方案：%@。将使用当前活动服务器与默认 H&R 策略。"
+            "value" : "未匹配到配置方案：%@。将使用当前活动服务器。"
           }
         }
       }
@@ -43473,24 +43495,24 @@
         }
       }
     },
-    "Linked rule is weaker than the default H&R rule (%@). Alias hosts will keep the stricter default rule." : {
+    "Linked rule is weaker than the default H&R rule (%@). The default is kept where it applies." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Linked rule is weaker than the default H&R rule (%@). Alias hosts will keep the stricter default rule."
+            "value" : "Linked rule is weaker than the default H&R rule (%@). The default is kept where it applies."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La regla vinculada es más débil que la regla H&R predeterminada (%@). Los alias mantendrán la regla predeterminada más estricta."
+            "value" : "La regla vinculada es más débil que la regla H&R predeterminada (%@). Se mantiene la regla predeterminada cuando corresponda."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关联规则弱于默认 H&R 规则（%@），别名主机将继续使用更严格的默认规则。"
+            "value" : "关联规则弱于默认 H&R 规则（%@），适用默认规则时将保留该规则。"
           }
         }
       }

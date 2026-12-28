@@ -160,17 +160,19 @@ extension AppState {
     PurePTStore(userDefaults: userDefaults).loadTrackerProfiles()
   }
 
-  func persistTrackerProfiles() {
+  @discardableResult
+  func persistTrackerProfiles(_ updated: [TrackerProfile]) -> TrackerProfileValidationError? {
     do {
-      try profileStore.saveTrackerProfiles(trackerProfiles)
+      try profileStore.saveTrackerProfiles(updated)
+      trackerProfiles = updated
+      return nil
     } catch {
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       let errorDesc = SensitiveTextRedactor.redactSensitiveText(rawDetail)
       Self.logger.error("Failed to save tracker profiles: \(errorDesc, privacy: .public)")
-      showNotice(
-        L10n.format("Could not save tracker profiles: %@", errorDesc),
-        style: .error
-      )
+      let failure = TrackerProfileValidationError.persistenceFailed(errorDesc)
+      showNotice(failure.localizedDescription, style: .error)
+      return failure
     }
   }
 

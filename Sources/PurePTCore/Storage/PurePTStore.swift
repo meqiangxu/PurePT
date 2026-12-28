@@ -1075,8 +1075,11 @@ public struct PurePTStore: Sendable {
   public func loadTrackerProfilesStrict() throws -> [TrackerProfile]? {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
-    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.trackerProfiles) else {
+    guard let value = defaultsBox.defaults.object(forKey: AppPersistenceKeys.trackerProfiles) else {
       return nil
+    }
+    guard let data = value as? Data else {
+      throw PurePTStoreError.decodingFailed(CocoaError(.fileReadCorruptFile).localizedDescription)
     }
     do {
       return try JSONDecoder().decode([TrackerProfile].self, from: data)
@@ -1091,6 +1094,8 @@ public struct PurePTStore: Sendable {
   public func saveTrackerProfiles(_ profiles: [TrackerProfile]) throws {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
+    // A lenient read may have returned an empty list for unreadable data.
+    _ = try loadTrackerProfilesStrict()
     let data: Data
     do {
       data = try JSONEncoder().encode(profiles)

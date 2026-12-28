@@ -54,7 +54,9 @@ enum TrackerProfileEditorPolicy: Sendable {
     matchKind: TrackerHostMatchKind,
     to rules: [TrackerHostRule]
   ) -> Result<[TrackerHostRule], TrackerProfileValidationError> {
-    let parsed = TrackerHostRule.parse(rawInput, explicitMatchKind: matchKind)
+    let parsed = TrackerHostRule.parse(
+      rawInput, explicitMatchKind: matchKind == .domainSuffix ? .domainSuffix : nil
+    )
     switch parsed {
     case .failure(let error):
       return .failure(.invalidHostRule(error))
@@ -73,6 +75,12 @@ struct TrackersSettingsTab: View {
   @Environment(AppState.self) private var appState
   let onDirtyStateChanged: @MainActor (SettingsTabDirtyRegistration?) -> Void
 
+  private enum ProfileSwitch {
+    case select(UUID)
+    case create
+  }
+
+  @State private var pendingSwitch: ProfileSwitch?
   @State private var selectedProfileID: UUID?
   @State private var draft = TrackerProfile(displayName: "", hostRules: [])
   @State private var labelsText = ""
@@ -118,11 +126,6 @@ struct TrackersSettingsTab: View {
     guard let server = selectedDraftServer else { return [] }
     var result: [String] = []
     var seen = Set<String>()
-    if let defaultDir = appState.sessionDownloadDirsByServerID[server.id],
-      seen.insert(defaultDir).inserted
-    {
-      result.append(defaultDir)
-    }
     for preset in server.downloadDirPresets {
       if let normalized = DownloadDirectoryCatalog.normalizePath(preset),
         seen.insert(normalized).inserted
@@ -131,6 +134,36 @@ struct TrackersSettingsTab: View {
       }
     }
     return result
+  }
+
+  // Strip pasted URLs before the field can display any credentials or passkeys.
+  private var hostInput: Binding<String> {
+    Binding(
+      get: { pendingHostText },
+      set: { value in
+        if value.contains(where: { "/?#@".contains($0) }) {
+          pendingHostText = TrackerHostRule.redactedDisplayInput(value)
+          if pendingHostText.isEmpty {
+            validationErrorMessage = TrackerHostRuleError.invalidHost("").errorDescription
+          }
+        } else {
+          pendingHostText = value
+        }
+      }
+    )
+  }
+
+  private var previewBinding: Binding<String> {
+    Binding(
+      get: { previewInput },
+      set: { value in
+        if value.contains(where: { "/?#@".contains($0) }) {
+          previewInput = TrackerProfileResolver.normalizeInputHosts([value]).joined(separator: ", ")
+        } else {
+          previewInput = value
+        }
+      }
+    )
   }
 
   private var previewResult: TrackerResolutionResult {
@@ -165,6 +198,28 @@ struct TrackersSettingsTab: View {
     }
     .onDisappear {
       onDirtyStateChanged(nil)
+    }
+    .alert(
+      L10n.string("Unsaved Tracker Profile Changes"),
+      isPresented: Binding(
+        get: { pendingSwitch != nil },
+        set: { if !$0 { pendingSwitch = nil } }
+      ),
+      presenting: pendingSwitch
+    ) { action in
+      Button(L10n.string("Save & Switch")) {
+        if commitSave() { switchProfile(action) }
+      }
+      Button(L10n.string("Discard Changes"), role: .destructive) {
+        switchProfile(action)
+      }
+      Button(L10n.string("Cancel"), role: .cancel) {}
+    }
+    .onChange(of: savedProfile?.routingHoldReasons) { _, holds in
+      if let holds, !holds.isEmpty {
+        draft.routingHoldReasons = holds
+        draft.unattendedRoutingEnabled = false
+      }
     }
   }
 
@@ -205,7 +260,7 @@ struct TrackersSettingsTab: View {
 
       HStack(spacing: 6) {
         Button {
-          startNewProfile()
+          requestSwitch(.create)
         } label: {
           Image(systemName: "plus")
         }
@@ -229,13 +284,29 @@ struct TrackersSettingsTab: View {
     Binding(
       get: { selectedProfileID },
       set: { newID in
-        if let newID, let matched = appState.trackerProfiles.first(where: { $0.id == newID }) {
-          loadProfile(matched)
-        } else {
-          selectedProfileID = nil
-        }
+        guard let newID, newID != selectedProfileID else { return }
+        requestSwitch(.select(newID))
       }
     )
+  }
+
+  private func requestSwitch(_ action: ProfileSwitch) {
+    if isDirty {
+      pendingSwitch = action
+    } else {
+      switchProfile(action)
+    }
+  }
+
+  private func switchProfile(_ action: ProfileSwitch) {
+    switch action {
+    case .create:
+      startNewProfile()
+    case .select(let id):
+      if let profile = appState.trackerProfiles.first(where: { $0.id == id }) {
+        loadProfile(profile)
+      }
+    }
   }
 
   private var editorSection: some View {
@@ -285,7 +356,7 @@ struct TrackersSettingsTab: View {
               .font(.caption)
               .foregroundStyle(.orange)
           }
-          if !draftDestination.serverStatus.isMissing
+          if draftDestination.serverStatus.isResolved
             && !draftDestination.directoryStatus.isMissingPreset
           {
             Button(L10n.string("Confirm Destination & Clear Hold")) {
@@ -329,7 +400,7 @@ struct TrackersSettingsTab: View {
         .font(.subheadline.weight(.medium))
 
       HStack(spacing: 6) {
-        TextField(L10n.string("tracker.example.org or *.example.org"), text: $pendingHostText)
+        TextField(L10n.string("tracker.example.org or *.example.org"), text: hostInput)
           .textFieldStyle(.roundedBorder)
 
         Picker("", selection: $pendingHostMatchKind) {
@@ -389,6 +460,9 @@ struct TrackersSettingsTab: View {
         ForEach(appState.profiles) { server in
           Text(server.name).tag(UUID?.some(server.id))
         }
+      }
+      .onChange(of: draft.serverID) { _, serverID in
+        if serverID == nil { draft.downloadDirectoryPreset = nil }
       }
 
       if case .missingServer = draftDestination.serverStatus {
@@ -460,7 +534,7 @@ struct TrackersSettingsTab: View {
         Label(
           L10n.format(
             "Linked rule is weaker than the default H&R rule (%@). "
-              + "Alias hosts will keep the stricter default rule.",
+              + "The default is kept where it applies.",
             defaultConflict.summaryLabel
           ),
           systemImage: "exclamationmark.triangle.fill"
@@ -492,7 +566,7 @@ struct TrackersSettingsTab: View {
 
       TextField(
         L10n.string("Paste announce URLs or tracker hosts (comma or newline separated)"),
-        text: $previewInput
+        text: previewBinding
       )
       .textFieldStyle(.roundedBorder)
 
@@ -505,7 +579,7 @@ struct TrackersSettingsTab: View {
         } else {
           Text(
             L10n.format(
-              "No profile matched: %@. Active server and default H&R policy apply.",
+              "No profile matched: %@. The active server applies.",
               hosts.joined(separator: ", ")
             )
           )
@@ -666,7 +740,7 @@ struct TrackersSettingsTab: View {
 
   private func deleteSelectedProfile() {
     guard let id = savedProfile?.id else { return }
-    appState.removeTrackerProfile(id: id)
+    guard appState.removeTrackerProfile(id: id) else { return }
     if let next = appState.trackerProfiles.first {
       loadProfile(next)
     } else {

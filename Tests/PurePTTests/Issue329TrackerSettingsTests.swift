@@ -46,7 +46,10 @@ struct Issue329TrackerSettingsTests {
       pausedPreference: .addPaused
     )
 
+    let now = Date()
+    let before = state.currentReclaimReportRequestKey(now: now)
     #expect((try? state.upsertTrackerProfile(profile).get()) != nil)
+    #expect(state.currentReclaimReportRequestKey(now: now) != before)
     #expect(state.trackerProfiles.count == 1)
     #expect(state.knownTrackerHosts.contains("tracker.alpha.example"))
 
@@ -91,6 +94,15 @@ struct Issue329TrackerSettingsTests {
     )
     #expect(reloaded.trackerProfiles == state.trackerProfiles)
 
+    var replacement = server
+    replacement.host = "replacement.local"
+    reloaded.profiles = [replacement]
+    let changed = try #require(reloaded.trackerProfiles.first)
+    #expect(changed.routingHoldReasons.contains(.unresolvedDestination))
+    #expect(!changed.unattendedRoutingEnabled)
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    #expect(try store.loadTrackerProfilesStrict() == [changed])
+
     // Removing the server marks the destination unresolved without deleting the tracker profile
     reloaded.profiles = [ServerProfile(name: "Replacement", host: "nas2.local", port: 9091)]
     let afterRemoval = reloaded.resolveTrackerPreview(rawTrackers: ["tracker.alpha.example"])
@@ -100,6 +112,14 @@ struct Issue329TrackerSettingsTests {
     } else {
       Issue.record("Expected unresolved match after server removal")
     }
+
+    let corrupt = Data("not-json".utf8)
+    defaults.set(corrupt, forKey: AppPersistenceKeys.trackerProfiles)
+    #expect(throws: TrackerProfileValidationError.self) {
+      try reloaded.upsertTrackerProfile(profile).get()
+    }
+    #expect(reloaded.trackerProfiles == [changed])
+    #expect(defaults.data(forKey: AppPersistenceKeys.trackerProfiles) == corrupt)
   }
 
   @Test("TrackerProfileEditorPolicy handles labels, dirty state, and host rule additions")
@@ -137,6 +157,11 @@ struct Issue329TrackerSettingsTests {
     ).get()
     #expect(appended.count == 2)
     #expect(appended[1].host == "tracker2.example.org")
+
+    let wildcard = try TrackerProfileEditorPolicy.parseAndAppendHostRule(
+      rawInput: "*.example.org", matchKind: .exact, to: []
+    ).get()
+    #expect(wildcard.first?.matchKind == .domainSuffix)
 
     let dupResult = TrackerProfileEditorPolicy.parseAndAppendHostRule(
       rawInput: "tracker.example.org",

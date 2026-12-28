@@ -2,6 +2,8 @@ import Foundation
 
 /// Validation errors returned when saving or verifying a `TrackerProfile`.
 public enum TrackerProfileValidationError: LocalizedError, Equatable, Sendable {
+  /// The edited profiles could not be saved.
+  case persistenceFailed(String)
   /// Display name is empty after trimming whitespace.
   case emptyDisplayName
   /// Profile does not contain at least one host rule.
@@ -22,6 +24,8 @@ public enum TrackerProfileValidationError: LocalizedError, Equatable, Sendable {
   /// Localized human-readable error message with sensitive text redacted.
   public var errorDescription: String? {
     switch self {
+    case .persistenceFailed(let detail):
+      return L10n.format("Could not save tracker profiles: %@", detail)
     case .emptyDisplayName:
       return L10n.string("Enter a display name for this tracker profile.")
     case .noHostRules:
@@ -159,6 +163,8 @@ public struct TrackerProfileHitAndRunResolution: Equatable, Sendable {
     case matchedHostOverride(TrackerHitAndRunOverride)
     /// Rule falls back to the global default H&R rule.
     case defaultRule(HitAndRunRule, privateTorrentsOnly: Bool)
+    /// Private torrents retain the default while public torrents use the linked override.
+    case privateDefaultWithPublicLink(HitAndRunRule, TrackerHitAndRunOverride)
     /// No active H&R rule is configured for this profile.
     case unconfigured
   }
@@ -212,6 +218,10 @@ public struct TrackerProfileHitAndRunResolution: Equatable, Sendable {
       return L10n.format("Linked: %@ (%@)", override.trackerHost, override.rule.summaryLabel)
     case .matchedHostOverride(let override):
       return L10n.format("Override: %@ (%@)", override.trackerHost, override.rule.summaryLabel)
+    case .privateDefaultWithPublicLink(let rule, let link):
+      return L10n.format(
+        "Private: %@ · Public: %@ (%@)", rule.summaryLabel, link.trackerHost, link.rule.summaryLabel
+      )
     case .defaultRule(let rule, let privateOnly):
       if privateOnly {
         return L10n.format("Default PT Rule (%@)", rule.summaryLabel)
@@ -340,7 +350,23 @@ public enum TrackerProfileResolver: Sendable {
     var result: [String] = []
     var seen = Set<String>()
     for raw in rawInputs {
-      let parts = raw.components(separatedBy: CharacterSet(charactersIn: "\n\r,;"))
+      // Commas and semicolons inside a URL can belong to credentials, a path or a query.
+      // Only split a compact list when the entire token consists of bare hosts.
+      let separated: String
+      if raw.contains(",") || raw.contains(";") {
+        separated = raw.replacingOccurrences(
+          of: #"[,;](?=\s|[a-zA-Z][a-zA-Z0-9+.-]*://)"#, with: "\n",
+          options: .regularExpression
+        )
+      } else {
+        separated = raw
+      }
+      let parts = separated.split(whereSeparator: \.isNewline).flatMap { token -> [Substring] in
+        if token.contains(where: { "/?#@".contains($0) }) {
+          return [token]
+        }
+        return token.split(whereSeparator: { $0 == "," || $0 == ";" })
+      }
       for part in parts {
         let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { continue }
@@ -382,6 +408,7 @@ public enum TrackerProfileResolver: Sendable {
           let match = makeMatch(
             profile: winner.profile,
             matchedHost: host,
+            trackerHosts: normalizedHosts,
             matchedRule: winner.rule,
             servers: servers,
             hitAndRunPolicy: hitAndRunPolicy,
@@ -393,6 +420,7 @@ public enum TrackerProfileResolver: Sendable {
         let match = makeMatch(
           profile: winner.profile,
           matchedHost: host,
+          trackerHosts: normalizedHosts,
           matchedRule: winner.rule,
           servers: servers,
           hitAndRunPolicy: hitAndRunPolicy,
@@ -428,7 +456,9 @@ public enum TrackerProfileResolver: Sendable {
     guard let serverID = profile.serverID else {
       return TrackerDestinationResolution(
         serverStatus: .unassigned,
-        directoryStatus: .unavailableNoServer,
+        directoryStatus: profile.downloadDirectoryPreset.map {
+          .missingPreset($0)
+        } ?? .unavailableNoServer,
         holdReasons: profile.routingHoldReasons
       )
     }
@@ -459,10 +489,9 @@ public enum TrackerProfileResolver: Sendable {
       server.downloadDirPresets.compactMap(DownloadDirectoryCatalog.normalizePath)
     )
     let matchesSaved = savedPresets.contains(normalizedPreset)
-    let matchesKnownDefault = knownDefault == normalizedPreset
 
     let directoryStatus: TrackerDestinationResolution.DirectoryStatus =
-      (matchesSaved || matchesKnownDefault)
+      matchesSaved
       ? .resolvedPreset(normalizedPreset)
       : .missingPreset(normalizedPreset)
 
@@ -476,7 +505,8 @@ public enum TrackerProfileResolver: Sendable {
   /// Resolves the effective H&R rule and any alias protection conflicts for a tracker profile.
   public static func resolveHitAndRun(
     for profile: TrackerProfile,
-    policy: HitAndRunPolicy
+    policy: HitAndRunPolicy,
+    trackerHosts: [String]? = nil
   ) -> TrackerProfileHitAndRunResolution {
     let hosts = profile.hostRules.map(\.host).filter { !$0.isEmpty }
     let matchedOverrides = matchingOverrides(for: hosts, in: policy.trackerOverrides)
@@ -549,34 +579,44 @@ public enum TrackerProfileResolver: Sendable {
       )
     }
 
-    if let linkedOverride {
+    // Show the primary rule in the editor and the actual torrent hosts in preview.
+    // Alias warnings describe the whole profile, but do not decide a host's rule.
+    let previewHosts = trackerHosts ?? Array(hosts.prefix(1))
+    if let direct = policy.matchedOverride(for: previewHosts) {
       return TrackerProfileHitAndRunResolution(
-        effectiveRule: linkedOverride.rule.hasActiveTargets ? linkedOverride.rule : nil,
-        source: .linkedOverride(linkedOverride),
-        missingLinkedOverrideID: nil,
+        effectiveRule: direct.rule.hasActiveTargets ? direct.rule : nil,
+        source: .matchedHostOverride(direct),
+        missingLinkedOverrideID: missingLinkedID,
         matchedAliasOverrides: matchedOverrides,
         aliasProtectionConflicts: conflicts,
         defaultRuleConflict: defaultRuleConflict
       )
     }
 
-    if let matchedOverride = matchedOverrides.first {
+    if let linkedOverride, defaultRuleConflict == nil {
       return TrackerProfileHitAndRunResolution(
-        effectiveRule: matchedOverride.rule.hasActiveTargets ? matchedOverride.rule : nil,
-        source: .matchedHostOverride(matchedOverride),
-        missingLinkedOverrideID: missingLinkedID,
+        effectiveRule: linkedOverride.rule.hasActiveTargets ? linkedOverride.rule : nil,
+        source: .linkedOverride(linkedOverride),
+        missingLinkedOverrideID: nil,
         matchedAliasOverrides: matchedOverrides,
         aliasProtectionConflicts: conflicts
       )
     }
 
     if policy.defaultRule.hasActiveTargets {
+      let source: TrackerProfileHitAndRunResolution.Source
+      if policy.privateTorrentsOnly, let linkedOverride {
+        source = .privateDefaultWithPublicLink(policy.defaultRule, linkedOverride)
+      } else {
+        source = .defaultRule(policy.defaultRule, privateTorrentsOnly: policy.privateTorrentsOnly)
+      }
       return TrackerProfileHitAndRunResolution(
         effectiveRule: policy.defaultRule,
-        source: .defaultRule(policy.defaultRule, privateTorrentsOnly: policy.privateTorrentsOnly),
+        source: source,
         missingLinkedOverrideID: missingLinkedID,
-        matchedAliasOverrides: [],
-        aliasProtectionConflicts: conflicts
+        matchedAliasOverrides: matchedOverrides,
+        aliasProtectionConflicts: conflicts,
+        defaultRuleConflict: defaultRuleConflict
       )
     }
 
@@ -629,6 +669,7 @@ public enum TrackerProfileResolver: Sendable {
   private static func makeMatch(
     profile: TrackerProfile,
     matchedHost: String,
+    trackerHosts: [String],
     matchedRule: TrackerHostRule,
     servers: [ServerProfile],
     hitAndRunPolicy: HitAndRunPolicy,
@@ -643,7 +684,7 @@ public enum TrackerProfileResolver: Sendable {
         servers: servers,
         sessionDownloadDirsByServerID: sessionDownloadDirsByServerID
       ),
-      hitAndRun: resolveHitAndRun(for: profile, policy: hitAndRunPolicy)
+      hitAndRun: resolveHitAndRun(for: profile, policy: hitAndRunPolicy, trackerHosts: trackerHosts)
     )
   }
 

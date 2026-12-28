@@ -147,29 +147,24 @@ public struct HitAndRunRule: Codable, Equatable, Hashable, Sendable {
     guard baseline.hasActiveTargets else { return false }
     guard hasActiveTargets else { return true }
 
-    if let baselineSeconds = baseline.effectiveMinimumSeedSeconds {
-      guard let candidateSeconds = effectiveMinimumSeedSeconds,
-        candidateSeconds >= baselineSeconds
-      else {
-        return true
-      }
+    // Each way to clear the candidate must also clear the baseline. Compare the
+    // actual thresholds here, since evaluation applies the same tolerance to both ratios.
+    let hoursSuffice =
+      baseline.effectiveMinimumSeedSeconds.map {
+        (effectiveMinimumSeedSeconds ?? 0) >= $0
+      } ?? false
+    let ratioSuffices =
+      baseline.effectiveTargetRatio.map {
+        (effectiveTargetRatio ?? 0) >= $0
+      } ?? false
+    if hasBothTargets && conditionMode == .either {
+      return !baseline.hasBothTargets || baseline.conditionMode != .either
+        || !hoursSuffice || !ratioSuffices
     }
-
-    if let baselineRatio = baseline.effectiveTargetRatio {
-      guard let candidateRatio = effectiveTargetRatio,
-        candidateRatio + 0.0001 >= baselineRatio
-      else {
-        return true
-      }
-    }
-
     if baseline.hasBothTargets && baseline.conditionMode == .both {
-      if !(hasBothTargets && conditionMode == .both) {
-        return true
-      }
+      return !hoursSuffice || !ratioSuffices
     }
-
-    return false
+    return !hoursSuffice && !ratioSuffices
   }
 
   /// Localized one-line summary of the active rule targets.
@@ -793,14 +788,8 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
       return evaluate(for: torrent)
     }
 
-    let hnr = match.hitAndRun
-    // Never silently relax protection when a linked rule conflicts with another alias override
-    // or with the default rule that would otherwise govern this alias host.
-    let hasRelaxingConflict = hnr.aliasProtectionConflicts.contains(where: \.wouldRelaxProtection)
-    if hasRelaxingConflict {
-      return evaluate(for: torrent)
-    }
-
+    // Direct matches already won above. A stricter override for a different alias
+    // must not turn off the linked protection for this torrent.
     guard let linkedID = match.profile.linkedHitAndRunOverrideID,
       let linkedOverride = trackerOverrides.first(where: { $0.id == linkedID })
     else {

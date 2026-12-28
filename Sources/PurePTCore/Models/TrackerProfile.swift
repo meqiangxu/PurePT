@@ -135,7 +135,7 @@ public struct TrackerHostRule: Codable, Hashable, Sendable {
     let normalized = TrackerHitAndRunOverride.normalizeHost(trimmed)
 
     guard !normalized.isEmpty else {
-      return .failure(.invalidHost(raw))
+      return .failure(.invalidHost(""))
     }
 
     if resolvedKind == .domainSuffix {
@@ -182,7 +182,7 @@ public struct TrackerHostRule: Codable, Hashable, Sendable {
     if !normalized.isEmpty {
       return hasExplicitWildcardPrefix(trimmed) ? "*.\(normalized)" : normalized
     }
-    return SensitiveTextRedactor.redactSensitiveText(trimmed)
+    return ""
   }
 
   private static func hasExplicitWildcardPrefix(_ raw: String) -> Bool {

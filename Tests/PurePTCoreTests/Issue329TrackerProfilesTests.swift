@@ -52,6 +52,90 @@ private func makeSampleTorrent(
 }
 
 struct Issue329TrackerProfilesTests {
+  @Test("Linked clearance conditions must imply the default rule")
+  func singleTargetProtection() {
+    let hours = HitAndRunRule(minimumSeedHours: 72, targetRatio: nil)
+    let ratio = HitAndRunRule(minimumSeedHours: nil, targetRatio: 1)
+    let either = HitAndRunRule.defaultPTRule
+    let both = HitAndRunRule(conditionMode: .both)
+    for baseline in [hours, ratio] {
+      #expect(either.couldRelaxProtection(comparedTo: baseline))
+      #expect(!baseline.couldRelaxProtection(comparedTo: either))
+      #expect(!both.couldRelaxProtection(comparedTo: baseline))
+      #expect(baseline.couldRelaxProtection(comparedTo: both))
+    }
+    let lower = HitAndRunRule(minimumSeedHours: nil, targetRatio: 0.99995)
+    #expect(lower.couldRelaxProtection(comparedTo: ratio))
+    let linked = TrackerHitAndRunOverride(trackerHost: "other.test", rule: either)
+    let policy = HitAndRunPolicy(defaultRule: hours, trackerOverrides: [linked])
+    let profile = TrackerProfile(
+      displayName: "Site", hostRules: [TrackerHostRule(host: "alias.test")],
+      linkedHitAndRunOverrideID: linked.id
+    )
+    let torrent = makeSampleTorrent(trackers: ["https://alias.test/announce"], uploadRatio: 1)
+    #expect(policy.evaluate(for: torrent, trackerProfiles: [profile]).isProtected)
+    let resolution = TrackerProfileResolver.resolveHitAndRun(for: profile, policy: policy)
+    #expect(resolution.effectiveRule == hours)
+    #expect(resolution.relaxesDefaultRule)
+    #expect(resolution.summaryLabel.contains(linked.trackerHost))
+    let publicTorrent = makeSampleTorrent(
+      trackers: ["https://alias.test/announce"], isPrivate: false, uploadRatio: 1
+    )
+    #expect(policy.evaluate(for: publicTorrent, trackerProfiles: [profile]).appliedRule == either)
+  }
+
+  @Test("A stricter direct alias keeps its own rule without disabling the other alias")
+  func independentAliasRules() throws {
+    let direct = TrackerHitAndRunOverride(
+      trackerHost: "a.test", rule: HitAndRunRule(minimumSeedHours: 168, targetRatio: nil)
+    )
+    let linked = TrackerHitAndRunOverride(trackerHost: "linked.test", rule: .defaultPTRule)
+    let policy = HitAndRunPolicy(
+      defaultRule: HitAndRunRule(isEnabled: false), trackerOverrides: [direct, linked]
+    )
+    var profile = TrackerProfile(
+      displayName: "Site", hostRules: [TrackerHostRule(host: "b.test")],
+      linkedHitAndRunOverrideID: linked.id
+    )
+    let torrent = makeSampleTorrent(trackers: ["https://b.test/announce"])
+    #expect(policy.evaluate(for: torrent, trackerProfiles: [profile]).isProtected)
+    profile.hostRules.append(TrackerHostRule(host: "a.test"))
+    #expect(policy.evaluate(for: torrent, trackerProfiles: [profile]).isProtected)
+    func preview(_ host: String) throws -> HitAndRunRule? {
+      let result = TrackerProfileResolver.resolve(
+        rawTrackers: [host], profiles: [profile], servers: [], hitAndRunPolicy: policy
+      )
+      guard case .matched(let match) = result else {
+        Issue.record("Expected a matched profile")
+        return nil
+      }
+      return match.hitAndRun.effectiveRule
+    }
+    #expect(try preview("a.test") == direct.rule)
+    #expect(try preview("b.test") == linked.rule)
+    profile.linkedHitAndRunOverrideID = nil
+    #expect(try preview("b.test") == nil)
+  }
+
+  @Test("URL components cannot contribute extra hosts or appear in errors")
+  func hostOnlyPreview() {
+    let inputs = [
+      "https://tracker.test/announce?x=one,private123;other.test",
+      "https://user,pass@second.test/path;secret",
+      "third.test,fourth.test",
+      "https://fifth.test/announce,https://sixth.test/announce",
+      "https://seventh.test, https://eighth.test",
+    ]
+    let hosts = TrackerProfileResolver.normalizeInputHosts(inputs)
+    #expect(
+      hosts == [
+        "tracker.test", "second.test", "third.test", "fourth.test",
+        "fifth.test", "sixth.test", "seventh.test", "eighth.test",
+      ]
+    )
+    #expect(TrackerHostRule.redactedDisplayInput("https://bad host/private123").isEmpty)
+  }
+
   @Test("Host rule parsing normalizes URLs, strips passkeys/credentials, and handles IPs")
   func hostRuleParsingAndNormalization() throws {
     let urlResult = TrackerHostRule.parse(
@@ -370,6 +454,12 @@ struct Issue329TrackerProfilesTests {
     #expect(missingPresetDest.directoryStatus == .missingPreset("/data/old-preset"))
     #expect(!missingPresetDest.canEnableUnattendedRouting)
 
+    let sessionOnly = TrackerProfileResolver.resolveDestination(
+      for: missingPreset, servers: [server],
+      sessionDownloadDirsByServerID: [server.id: "/data/old-preset"]
+    )
+    #expect(sessionOnly.isUnresolved)
+
     let missingServerID = UUID()
     let missingServer = TrackerProfile(
       displayName: "Missing Server",
@@ -421,6 +511,14 @@ struct Issue329TrackerProfilesTests {
     #expect(legacyResult.hitAndRunPolicy == existingPolicy)
     #expect(legacyResult.heldProfileIDs.isEmpty)
 
+    let legacyWithPolicy = TrackerProfileRestoreAdapter.prepareRestore(
+      archiveSection: TrackerProfilesArchiveSection(
+        hitAndRunPolicy: HitAndRunPolicy(isEnabled: false)),
+      existingProfiles: [existingProfile], existingHitAndRunPolicy: existingPolicy,
+      availableServers: [newServer]
+    )
+    #expect(legacyWithPolicy.hitAndRunPolicy == existingPolicy)
+
     // Archive with remapped server and missing preset forces unattended off & persists holds
     let archivedProfile = TrackerProfile(
       displayName: "Restored Site",
@@ -466,6 +564,37 @@ struct Issue329TrackerProfilesTests {
     #expect(restored.heldProfileIDs.contains(profile.id))
     #expect(restored.unresolvedProfileIDs.contains(profile.id))
 
+    var original = decoded
+    original.hitAndRunPolicy?.trackerOverrides = [
+      TrackerHitAndRunOverride(
+        id: oldOverrideID, trackerHost: archivedOverride.trackerHost, rule: archivedOverride.rule
+      )
+    ]
+    let mapped = TrackerProfileRestoreAdapter.prepareRestore(
+      archiveSection: original, existingProfiles: [], existingHitAndRunPolicy: existingPolicy,
+      availableServers: [newServer], hitAndRunOverrideIDMap: [oldOverrideID: newOverrideID]
+    )
+    #expect(mapped.hitAndRunPolicy.trackerOverrides == [archivedOverride])
+    #expect(mapped.profiles.first?.linkedHitAndRunOverrideID == newOverrideID)
+
+    var collision = original
+    let other = TrackerHitAndRunOverride(
+      id: newOverrideID, trackerHost: "second.test", rule: .defaultPTRule
+    )
+    collision.hitAndRunPolicy?.trackerOverrides.append(other)
+    collision.trackerProfiles?.append(
+      TrackerProfile(
+        displayName: "Second", hostRules: [TrackerHostRule(host: "second.test")],
+        linkedHitAndRunOverrideID: newOverrideID
+      )
+    )
+    let preserved = TrackerProfileRestoreAdapter.prepareRestore(
+      archiveSection: collision, existingProfiles: [], existingHitAndRunPolicy: existingPolicy,
+      availableServers: [newServer], hitAndRunOverrideIDMap: [oldOverrideID: newOverrideID]
+    )
+    #expect(preserved.hitAndRunPolicy == collision.hitAndRunPolicy)
+    #expect(preserved.profiles.map(\.linkedHitAndRunOverrideID) == [oldOverrideID, newOverrideID])
+
     // Re-enabling unattended routing is blocked until holds/destination are cleared
     var attemptEnable = profile
     attemptEnable.unattendedRoutingEnabled = true
@@ -507,6 +636,10 @@ struct Issue329TrackerProfilesTests {
     #expect(throws: PurePTStoreError.self) {
       _ = try store.loadTrackerProfilesStrict()
     }
+    #expect(throws: PurePTStoreError.self) {
+      try store.saveTrackerProfiles(sample)
+    }
+    #expect(defaults.data(forKey: AppPersistenceKeys.trackerProfiles) == Data("not-json".utf8))
   }
 
   @Test("Guardrails and reclaimer enforce linked H&R rule on alias-host torrents")
