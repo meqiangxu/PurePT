@@ -58,7 +58,7 @@ check_lint() {
   local prettier_bin="${RAYCAST_DIR}/node_modules/.bin/prettier"
   if [[ -x "${eslint_bin}" && -x "${prettier_bin}" ]]; then
     echo "==> Running ESLint and Prettier checks"
-    "${eslint_bin}" -c "${RAYCAST_DIR}/.eslintrc.json" \
+    "${eslint_bin}" --config "${RAYCAST_DIR}/eslint.config.js" \
       --max-warnings 0 "${RAYCAST_DIR}/src"
     "${prettier_bin}" --check \
       "${RAYCAST_DIR}/src/**/*.{js,ts,tsx}" \

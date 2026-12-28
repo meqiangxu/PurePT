@@ -34,6 +34,16 @@ test("package.json declares expected Raycast manifest commands, scripts, devDepe
   assert.equal(pkg.name, "purept");
   assert.equal(pkg.title, "PurePT");
   assert.equal(pkg.icon, "command-icon.png");
+  assert.deepEqual(pkg.platforms, ["macOS"]);
+  for (const cmd of pkg.commands) {
+    assert.equal(cmd.subtitle, "PurePT");
+  }
+  for (const pref of pkg.preferences) {
+    assert.ok(
+      typeof pref.placeholder === "string" && pref.placeholder.length > 0,
+      `Missing placeholder for preference: ${pref.name}`,
+    );
+  }
 
   const iconPath = join(RAYCAST_ROOT, "assets", pkg.icon);
   assert.ok(existsSync(iconPath), `Missing Raycast icon asset: ${iconPath}`);

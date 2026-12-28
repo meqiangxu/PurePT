@@ -32,8 +32,10 @@ const RAYCAST_ROOT = join(__dirname, "..");
 
 function createReactHarness() {
   const states = [];
+  const refs = [];
   const effects = [];
   let stateCursor = 0;
+  let refCursor = 0;
   let effectCursor = 0;
 
   const React = {
@@ -58,6 +60,14 @@ function createReactHarness() {
       };
       return [states[idx], setState];
     },
+    useRef(initial) {
+      const idx = refCursor;
+      refCursor += 1;
+      if (!(idx in refs)) {
+        refs[idx] = { current: initial };
+      }
+      return refs[idx];
+    },
     useEffect(fn) {
       const idx = effectCursor;
       effectCursor += 1;
@@ -69,6 +79,7 @@ function createReactHarness() {
 
   function render(Component) {
     stateCursor = 0;
+    refCursor = 0;
     effectCursor = 0;
     return Component();
   }
@@ -124,11 +135,13 @@ function createRaycastMock({ prefs = {}, onOpen, onToast, onHUD } = {}) {
     },
     Form,
     Icon: {
+      AppWindow: "app-window",
       ArrowClockwise: "arrow-clockwise",
       ArrowUpCircle: "arrow-up-circle",
       CheckCircle: "check-circle",
       Clock: "clock",
       ExclamationMark: "exclamation",
+      Plus: "plus",
       Tray: "tray",
       Warning: "warning",
     },
@@ -159,6 +172,35 @@ function loadTSXCommand(relPath, { react, raycast, cliOverride = {} }) {
     }
     if (specifier === "@raycast/api") {
       return raycast;
+    }
+    if (specifier === "@raycast/utils") {
+      return {
+        usePromise(fn, args = []) {
+          const [data, setData] = react.useState(undefined);
+          const [error, setError] = react.useState(undefined);
+          const [isLoading, setIsLoading] = react.useState(true);
+          const run = () => {
+            setIsLoading(true);
+            setError(undefined);
+            Promise.resolve()
+              .then(() => fn(...args))
+              .then(
+                (result) => {
+                  setData(result);
+                  setIsLoading(false);
+                },
+                (err) => {
+                  setError(err instanceof Error ? err : new Error(String(err)));
+                  setIsLoading(false);
+                },
+              );
+          };
+          react.useEffect(() => {
+            run();
+          }, args);
+          return { data, error, isLoading, revalidate: run };
+        },
+      };
     }
     if (specifier === "./purept-cli.js") {
       return { ...pureptCli, ...cliOverride };
@@ -323,9 +365,18 @@ test(
     harness.render(Status);
     await harness.flushEffectsAndMicrotasks();
     const tree = harness.render(Status);
+    assert.equal(tree.props.navigationTitle, undefined);
+    assert.ok(typeof tree.props.searchBarPlaceholder === "string");
     const items = findNodes(tree, (n) => n.type === raycast.List.Item);
     assert.ok(items.some((i) => i.props.title === "PT Safe Mode Warning"));
     assert.ok(items.some((i) => i.props.title === "Linux.ISO"));
+    const allActions = findNodes(tree, (n) => n.type === raycast.Action);
+    for (const action of allActions) {
+      assert.ok(
+        action.props.icon,
+        `Missing icon on action ${action.props.title}`,
+      );
+    }
     const errorsAction = findNodes(
       tree,
       (n) =>
@@ -403,7 +454,16 @@ test(
     listHarness.render(ErrorsList);
     await listHarness.flushEffectsAndMicrotasks();
     const listTree = listHarness.render(ErrorsList);
+    assert.equal(listTree.props.navigationTitle, undefined);
+    assert.ok(typeof listTree.props.searchBarPlaceholder === "string");
     assert.equal(listTree.props.isShowingDetail, true);
+    const errorActions = findNodes(listTree, (n) => n.type === raycast.Action);
+    for (const action of errorActions) {
+      assert.ok(
+        action.props.icon,
+        `Missing icon on action ${action.props.title}`,
+      );
+    }
     const detail = findNodes(
       listTree,
       (n) => n.type === raycast.List.Item.Detail,
@@ -469,6 +529,7 @@ test(
 
     // Empty submit shows failure toast without calling CLI
     let tree = harness.render(AddTorrent);
+    assert.equal(tree.props.navigationTitle, undefined);
     const getSubmit = (t) =>
       findNodes(t, (n) => n.type === raycast.Action.SubmitForm)[0];
     await getSubmit(tree).props.onSubmit();
@@ -556,5 +617,50 @@ test(
     assert.equal(toasts.at(-1).style, "failure");
     assert.equal(toasts.at(-1).title, "Could not add torrent");
     assert.ok(!toasts.at(-1).message.includes("addleak6"));
+
+    // Concurrent double-submit while first add is pending only invokes CLI once
+    let resolvePending;
+    let pendingCalls = 0;
+    const pendingHarness = createReactHarness();
+    const AddTorrentPending = loadTSXCommand("src/add-torrent.tsx", {
+      react: pendingHarness.React,
+      raycast,
+      cliOverride: {
+        runPurePTCLI: async () => {
+          pendingCalls += 1;
+          return new Promise((resolve) => {
+            resolvePending = resolve;
+          });
+        },
+      },
+    });
+    let pendingTree = pendingHarness.render(AddTorrentPending);
+    findNodes(pendingTree, (n) => n.type === raycast.Form.TextField)
+      .find((f) => f.props.id === "source")
+      .props.onChange(magnet);
+    pendingTree = pendingHarness.render(AddTorrentPending);
+    const submitAction = getSubmit(pendingTree);
+    submitAction.props.onSubmit();
+    submitAction.props.onSubmit();
+    await pendingHarness.flushEffectsAndMicrotasks();
+    assert.equal(pendingCalls, 1);
+    resolvePending({
+      serverName: "Seedbox",
+      torrentName: "Ubuntu.ISO",
+      isDuplicate: false,
+      paused: false,
+    });
+    await pendingHarness.flushEffectsAndMicrotasks();
+    // Subsequent submission after completion is allowed again
+    submitAction.props.onSubmit();
+    await pendingHarness.flushEffectsAndMicrotasks();
+    assert.equal(pendingCalls, 2);
+    resolvePending({
+      serverName: "Seedbox",
+      torrentName: "Ubuntu.ISO",
+      isDuplicate: true,
+      paused: false,
+    });
+    await pendingHarness.flushEffectsAndMicrotasks();
   },
 );
