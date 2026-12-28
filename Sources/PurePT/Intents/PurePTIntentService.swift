@@ -190,8 +190,8 @@ struct PurePTIntentProfileStore: Sendable {
     store.loadHitAndRunPolicy()
   }
 
-  func loadTrackerProfiles() -> [TrackerProfile] {
-    store.loadTrackerProfiles()
+  func loadTrackerProfilesStrict() throws -> [TrackerProfile]? {
+    try store.loadTrackerProfilesStrict()
   }
 
   func allServerProfileEntities() -> [ServerProfileEntity] {
@@ -475,7 +475,6 @@ struct PurePTIntentService: Sendable {
     let activeLocale = resolvedLocale
     let redactedServerName = SensitiveTextRedactor.redactSensitiveText(profile.name)
     let policy = profileStore.loadHitAndRunPolicy()
-    let trackerProfiles = profileStore.loadTrackerProfiles()
     let shouldSpareProtected =
       policy.isEnabled && (skipHitAndRunProtected || !policy.allowExternalPauseOfProtected)
 
@@ -497,6 +496,7 @@ struct PurePTIntentService: Sendable {
       )
     }
 
+    let trackerProfiles = try profileStore.loadTrackerProfilesStrict() ?? []
     let outcome = try await performRPC(for: profile, using: resolved) {
       let torrents = try await client.getTorrents()
       let partition = DaemonSafetyOperations.partitionForPause(

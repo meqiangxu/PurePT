@@ -793,8 +793,9 @@ struct PTSafetySettingsTab: View {
       trackerHost: normalized,
       rule: rule
     )
-    appState.upsertTrackerOverride(override)
-    resetOverrideEditor()
+    if appState.upsertTrackerOverride(override) {
+      resetOverrideEditor()
+    }
   }
 
   private func resetOverrideEditor() {

@@ -52,6 +52,60 @@ private func makeSampleTorrent(
 }
 
 struct Issue329TrackerProfilesTests {
+  @Test("Routing conflicts preserve protection from every linked tracker")
+  func conflictingProfilesKeepProtection() {
+    let strict = TrackerHitAndRunOverride(
+      trackerHost: "primary.test", rule: HitAndRunRule(minimumSeedHours: 168, targetRatio: 2)
+    )
+    let ordinary = TrackerHitAndRunOverride(trackerHost: "normal.test", rule: .defaultPTRule)
+    let policy = HitAndRunPolicy(trackerOverrides: [ordinary, strict])
+    let a = TrackerProfile(
+      displayName: "A", hostRules: [TrackerHostRule(host: "a.test")],
+      linkedHitAndRunOverrideID: ordinary.id
+    )
+    let b = TrackerProfile(
+      displayName: "B", hostRules: [TrackerHostRule(host: "b.test")],
+      linkedHitAndRunOverrideID: strict.id
+    )
+    for hosts in [["a.test", "b.test"], ["b.test", "a.test"]] {
+      let torrent = makeSampleTorrent(
+        trackers: hosts.map { "https://\($0)/announce" }, secondsSeeding: 80 * 3600,
+        uploadRatio: 0.2
+      )
+      #expect(policy.evaluate(for: torrent, trackerProfiles: [b]).isProtected)
+      let result = policy.evaluate(for: torrent, trackerProfiles: [a, b])
+      #expect(result.isProtected)
+      #expect(result.appliedRule == strict.rule)
+      let partition = DaemonSafetyOperations.partitionForPause(
+        targets: [torrent], policy: policy, trackerProfiles: [a, b]
+      )
+      #expect(partition.pausable.isEmpty)
+    }
+  }
+
+  @Test("Restore rejects ambiguous ownership without replacing existing profiles")
+  func ambiguousRestore() {
+    let rule = TrackerHostRule(host: "x.test")
+    let first = TrackerProfile(displayName: "A", hostRules: [rule])
+    let local = TrackerProfile(displayName: "Local", hostRules: [TrackerHostRule(host: "z.test")])
+    let other = TrackerHostRule(host: "https://X.test/announce")
+    for second in [
+      TrackerProfile(displayName: "B", hostRules: [other]),
+      TrackerProfile(displayName: "B", hostRules: [other, rule]),
+      TrackerProfile(id: first.id, displayName: "B", hostRules: [other]),
+    ] {
+      let restored = TrackerProfileRestoreAdapter.prepareRestore(
+        archiveSection: TrackerProfilesArchiveSection(
+          trackerProfiles: [first, second], hitAndRunPolicy: HitAndRunPolicy(isEnabled: false)
+        ),
+        existingProfiles: [local], existingHitAndRunPolicy: HitAndRunPolicy(), availableServers: []
+      )
+      #expect(!restored.duplicateHostConflicts.isEmpty)
+      #expect(restored.profiles == [local])
+      #expect(restored.hitAndRunPolicy.isEnabled)
+    }
+  }
+
   @Test("Linked clearance conditions must imply the default rule")
   func singleTargetProtection() {
     let hours = HitAndRunRule(minimumSeedHours: 72, targetRatio: nil)

@@ -2096,7 +2096,9 @@ public struct PurePTAutomationService: Sendable {
       try await backend.getTorrents()
     }
     let policy = store.loadHitAndRunPolicy()
-    let trackerProfiles = store.loadTrackerProfiles()
+    let shouldSpareProtected =
+      policy.isEnabled && !(includeProtected && policy.allowExternalPauseOfProtected)
+    let trackerProfiles = shouldSpareProtected ? try store.loadTrackerProfilesStrict() ?? [] : []
 
     let targets: [Torrent]
     let missingIDs: [String]

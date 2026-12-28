@@ -113,6 +113,22 @@ struct Issue329TrackerSettingsTests {
       Issue.record("Expected unresolved match after server removal")
     }
 
+    let linked = TrackerHitAndRunOverride(trackerHost: "main.test", rule: .defaultPTRule)
+    let other = TrackerHitAndRunOverride(trackerHost: "other.test", rule: .defaultPTRule)
+    state.hitAndRunPolicy.trackerOverrides = [linked, other]
+    var alias = profile
+    alias.linkedHitAndRunOverrideID = linked.id
+    _ = try state.upsertTrackerProfile(alias).get()
+    let strict = HitAndRunRule(minimumSeedHours: 168, targetRatio: 2)
+    state.upsertTrackerOverride(TrackerHitAndRunOverride(trackerHost: "MAIN.test", rule: strict))
+    let replacementRule = state.hitAndRunPolicy.trackerOverrides.first { $0.id == linked.id }
+    #expect(replacementRule?.rule == strict)
+    state.upsertTrackerOverride(
+      TrackerHitAndRunOverride(id: other.id, trackerHost: "main.test", rule: .defaultPTRule)
+    )
+    #expect(
+      state.hitAndRunPolicy.trackerOverrides.contains { $0.id == linked.id && $0.rule == strict })
+
     let corrupt = Data("not-json".utf8)
     defaults.set(corrupt, forKey: AppPersistenceKeys.trackerProfiles)
     #expect(throws: TrackerProfileValidationError.self) {

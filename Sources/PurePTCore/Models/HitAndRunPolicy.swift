@@ -784,33 +784,34 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
       servers: [],
       hitAndRunPolicy: self
     )
-    guard case .matched(let match) = resolution else {
+    let matches: [TrackerProfileMatch]
+    switch resolution {
+    case .unmatched:
       return evaluate(for: torrent)
-    }
-
-    // Direct matches already won above. A stricter override for a different alias
-    // must not turn off the linked protection for this torrent.
-    guard let linkedID = match.profile.linkedHitAndRunOverrideID,
-      let linkedOverride = trackerOverrides.first(where: { $0.id == linkedID })
-    else {
-      return evaluate(for: torrent)
+    case .matched(let match):
+      matches = [match]
+    case .conflict(_, let conflicting):
+      // Routing needs review, but all applicable obligations still count.
+      matches = conflicting
     }
 
     let defaultApplies =
       (!privateTorrentsOnly || torrent.isPrivate || torrent.isPrivateUnknown)
       && defaultRule.hasActiveTargets
-    if defaultApplies && linkedOverride.rule.couldRelaxProtection(comparedTo: defaultRule) {
-      return evaluate(for: torrent)
+    var firstResult: HitAndRunEvaluation?
+    for match in matches {
+      guard let linkedID = match.profile.linkedHitAndRunOverrideID,
+        let link = trackerOverrides.first(where: { $0.id == linkedID }),
+        link.rule.hasActiveTargets
+      else { continue }
+      if defaultApplies && link.rule.couldRelaxProtection(comparedTo: defaultRule) {
+        continue
+      }
+      let result = evaluate(for: torrent, resolvedRule: link.rule, matchedHost: link.trackerHost)
+      if result.requiresRemovalWarning || result.isProtected { return result }
+      if firstResult == nil { firstResult = result }
     }
-
-    guard linkedOverride.rule.hasActiveTargets else {
-      return .notApplicable(for: torrent)
-    }
-    return evaluate(
-      for: torrent,
-      resolvedRule: linkedOverride.rule,
-      matchedHost: linkedOverride.trackerHost
-    )
+    return firstResult ?? evaluate(for: torrent)
   }
 
   /// Evaluates the H&R protection status for the given torrent.

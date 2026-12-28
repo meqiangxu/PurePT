@@ -4,6 +4,8 @@ import Foundation
 public enum TrackerProfileValidationError: LocalizedError, Equatable, Sendable {
   /// The edited profiles could not be saved.
   case persistenceFailed(String)
+  /// Two archived profiles have the same identity.
+  case duplicateProfileID
   /// Display name is empty after trimming whitespace.
   case emptyDisplayName
   /// Profile does not contain at least one host rule.
@@ -26,6 +28,8 @@ public enum TrackerProfileValidationError: LocalizedError, Equatable, Sendable {
     switch self {
     case .persistenceFailed(let detail):
       return L10n.format("Could not save tracker profiles: %@", detail)
+    case .duplicateProfileID:
+      return L10n.string("Two tracker profiles have the same ID.")
     case .emptyDisplayName:
       return L10n.string("Enter a display name for this tracker profile.")
     case .noHostRules:

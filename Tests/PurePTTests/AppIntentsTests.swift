@@ -565,6 +565,13 @@ struct AppIntentsTests {
 
     #expect(calls.contains { $0.method == "torrent-start" })
 
+    defaults.set(Data("not-json".utf8), forKey: AppPersistenceKeys.trackerProfiles)
+    await #expect(throws: PurePTStoreError.self) {
+      try await service.pauseAllTorrents(skipHitAndRunProtected: true)
+    }
+    #expect(transport.calls.filter { $0.method == "torrent-stop" }.count == stopIndices.count)
+    defaults.removeObject(forKey: AppPersistenceKeys.trackerProfiles)
+
     // When H&R guardrails are disabled, skipHitAndRunProtected=false pauses all torrents.
     var disabledPolicy = policy
     disabledPolicy.isEnabled = false

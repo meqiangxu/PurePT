@@ -97,7 +97,11 @@ public enum TrackerProfileRestoreAdapter: Sendable {
     var unresolvedIDs = Set<UUID>()
     var duplicateConflicts: [TrackerProfileValidationError] = []
 
+    var seenProfileIDs = Set<UUID>()
     for original in archivedProfiles {
+      if !seenProfileIDs.insert(original.id).inserted {
+        duplicateConflicts.append(.duplicateProfileID)
+      }
       var profile = original
       var holds = profile.routingHoldReasons
       holds.append(.restoredPendingReview)
@@ -137,14 +141,24 @@ public enum TrackerProfileRestoreAdapter: Sendable {
         existingProfiles: prepared,
         servers: availableServers
       ) {
-        if case .duplicateHostOwnership = error {
+        switch error {
+        case .duplicateHostOwnership, .duplicateHostInProfile:
           duplicateConflicts.append(error)
+        default:
+          break
         }
       }
 
       prepared.append(profile)
     }
 
+    // Never install a partial set of owners or detach local profiles from their policy.
+    if !duplicateConflicts.isEmpty {
+      return TrackerProfileRestoreResult(
+        profiles: existingProfiles, hitAndRunPolicy: existingHitAndRunPolicy,
+        heldProfileIDs: [], unresolvedProfileIDs: [], duplicateHostConflicts: duplicateConflicts
+      )
+    }
     return TrackerProfileRestoreResult(
       profiles: prepared,
       hitAndRunPolicy: resolvedPolicy,

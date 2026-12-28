@@ -42241,6 +42241,50 @@
         }
       }
     },
+    "Two tracker profiles have the same ID." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Two tracker profiles have the same ID."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dos perfiles de tracker tienen el mismo ID."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "两个 Tracker 配置方案的 ID 相同。"
+          }
+        }
+      }
+    },
+    "This host has a linked H&R rule. Edit that rule directly." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This host has a linked H&R rule. Edit that rule directly."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este host tiene una regla H&R vinculada. Edita esa regla directamente."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该主机已关联 H&R 规则，请直接编辑该规则。"
+          }
+        }
+      }
+    },
     "Default PT Rule (%@)" : {
       "localizations" : {
         "en" : {

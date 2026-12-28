@@ -1044,13 +1044,29 @@ extension AppState {
     return hitAndRunPolicy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
   }
 
-  func upsertTrackerOverride(_ override: TrackerHitAndRunOverride) {
+  @discardableResult
+  func upsertTrackerOverride(_ override: TrackerHitAndRunOverride) -> Bool {
     let normalized = TrackerHitAndRunOverride.normalizeHost(override.trackerHost)
-    guard !normalized.isEmpty else { return }
+    guard !normalized.isEmpty else { return false }
     var updatedOverride = override
     updatedOverride.trackerHost = normalized
 
     var list = hitAndRunPolicy.trackerOverrides
+    if let existing = list.first(where: { $0.trackerHost == normalized }),
+      existing.id != override.id
+    {
+      if !list.contains(where: { $0.id == override.id }) {
+        // Adding the same host updates the rule without invalidating its links.
+        updatedOverride = TrackerHitAndRunOverride(
+          id: existing.id, trackerHost: normalized, rule: override.rule
+        )
+      } else if trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID == existing.id }) {
+        showNotice(
+          L10n.string("This host has a linked H&R rule. Edit that rule directly."), style: .error
+        )
+        return false
+      }
+    }
     let rawInsertIndex =
       list.firstIndex(where: { $0.id == updatedOverride.id })
       ?? list.firstIndex(where: { $0.trackerHost == normalized })
@@ -1063,6 +1079,7 @@ extension AppState {
     let targetIndex = min(max(0, rawInsertIndex - removedBeforeInsert), list.endIndex)
     list.insert(updatedOverride, at: targetIndex)
     hitAndRunPolicy.trackerOverrides = list
+    return true
   }
 
   func removeTrackerOverride(id: UUID) {
