@@ -843,7 +843,8 @@ extension QBittorrentBackend {
     let rootPrefix = metadata.name.trimmingCharacters(in: .whitespacesAndNewlines)
     let normalizedRoot = normalizeTorrentFilePath(rootPrefix)
     let includeRoot =
-      !normalizedRoot.isEmpty
+      !metadata.filePathsIncludeRoot
+      && !normalizedRoot.isEmpty
       && normalizedDaemonPaths.allSatisfy { $0.hasPrefix(normalizedRoot + "/") }
 
     func expectedPath(for file: TorrentParsedFile) -> String {

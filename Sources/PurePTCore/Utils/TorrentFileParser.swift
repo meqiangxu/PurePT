@@ -69,6 +69,13 @@ public struct TorrentFileMetadata: Hashable, Sendable {
   /// Lowercase hexadecimal info-hash computed over raw `info` bencode bytes (40-char SHA-1 for
   /// v1/hybrid torrents, 64-char SHA-256 for pure BitTorrent v2 torrents).
   public let infoHash: String?
+  /// Whether the parser decoded a complete, supported file layout (`length`, `files`, or
+  /// BEP 52 `file tree`). `false` distinguishes unsupported or incomplete layouts from known
+  /// zero-byte downloads.
+  public let hasKnownFileLayout: Bool
+  /// Whether `files[*].pathComponents` already include the root directory component (true for
+  /// BEP 52 `file tree` layouts, false for v1/hybrid `info.files` and single-file entries).
+  public let filePathsIncludeRoot: Bool
 
   /// Creates parsed torrent file metadata.
   public init(
@@ -87,7 +94,9 @@ public struct TorrentFileMetadata: Hashable, Sendable {
     source: String? = nil,
     comment: String? = nil,
     createdBy: String? = nil,
-    infoHash: String? = nil
+    infoHash: String? = nil,
+    hasKnownFileLayout: Bool = true,
+    filePathsIncludeRoot: Bool = false
   ) {
     self.sourceURL = sourceURL
     self.name = name
@@ -105,6 +114,8 @@ public struct TorrentFileMetadata: Hashable, Sendable {
     self.comment = comment
     self.createdBy = createdBy
     self.infoHash = infoHash
+    self.hasKnownFileLayout = hasKnownFileLayout
+    self.filePathsIncludeRoot = filePathsIncludeRoot
   }
 }
 
@@ -240,12 +251,16 @@ public enum TorrentFileParser {
 
     let totalSize: Int64
     let parsedFiles: [TorrentParsedFile]
+    let hasKnownFileLayout: Bool
+    let filePathsIncludeRoot: Bool
     if let singleLength = info["length"]?.intValue {
       let safeLength = max(0, singleLength)
       totalSize = safeLength
       parsedFiles = [
         TorrentParsedFile(index: 0, pathComponents: [name], length: safeLength)
       ]
+      hasKnownFileLayout = true
+      filePathsIncludeRoot = false
     } else if case .list(let files) = info["files"] {
       var sum: Int64 = 0
       var extracted: [TorrentParsedFile] = []
@@ -270,9 +285,19 @@ public enum TorrentFileParser {
       }
       totalSize = sum
       parsedFiles = extracted
+      hasKnownFileLayout = !extracted.isEmpty
+      filePathsIncludeRoot = false
+    } else if info["meta version"]?.intValue == 2, let fileTreeValue = info["file tree"] {
+      let v2Result = extractV2FileTree(from: fileTreeValue)
+      totalSize = v2Result.totalSize
+      parsedFiles = v2Result.files
+      hasKnownFileLayout = v2Result.isComplete
+      filePathsIncludeRoot = v2Result.isComplete
     } else {
       totalSize = 0
       parsedFiles = []
+      hasKnownFileLayout = false
+      filePathsIncludeRoot = false
     }
 
     return TorrentFileMetadata(
@@ -291,7 +316,9 @@ public enum TorrentFileParser {
       source: source,
       comment: comment,
       createdBy: createdBy,
-      infoHash: infoHash
+      infoHash: infoHash,
+      hasKnownFileLayout: hasKnownFileLayout,
+      filePathsIncludeRoot: filePathsIncludeRoot
     )
   }
 
@@ -336,6 +363,108 @@ public enum TorrentFileParser {
     cleanedPathComponents(from: fileDict["path.utf-8"])
       ?? cleanedPathComponents(from: fileDict["path"])
       ?? ["File \(fallbackIndex + 1)"]
+  }
+
+  private struct V2TreeFrame {
+    var entries: [(key: String, value: BencodeValue)]
+    let prefix: [String]
+  }
+
+  private static func sortedEntries(
+    in dictionary: [String: BencodeValue]
+  ) -> [(key: String, value: BencodeValue)] {
+    dictionary
+      .map { (key: $0.key, value: $0.value) }
+      .sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
+  }
+
+  private static func isValidV2PathComponent(_ component: String) -> Bool {
+    guard !component.isEmpty,
+      component != ".",
+      component != "..",
+      !component.contains("/"),
+      !component.contains("\0")
+    else {
+      return false
+    }
+    return true
+  }
+
+  private static func extractV2FileTree(
+    from value: BencodeValue
+  ) -> (files: [TorrentParsedFile], totalSize: Int64, isComplete: Bool) {
+    guard case .dictionary(let rootTree) = value else {
+      return ([], 0, false)
+    }
+
+    var stack: [V2TreeFrame] = [
+      V2TreeFrame(
+        entries: Array(sortedEntries(in: rootTree).reversed()),
+        prefix: []
+      )
+    ]
+    var extracted: [TorrentParsedFile] = []
+    var sum: Int64 = 0
+
+    // `BencodeDecoder` already strictly bounds container nesting at `maxDepth`.
+    while var frame = stack.popLast() {
+      guard let (key, childValue) = frame.entries.popLast() else {
+        continue
+      }
+      if !frame.entries.isEmpty {
+        stack.append(frame)
+      }
+
+      guard isValidV2PathComponent(key) else {
+        return ([], 0, false)
+      }
+      guard case .dictionary(let childDict) = childValue else {
+        return ([], 0, false)
+      }
+
+      let pathComponents = frame.prefix + [key]
+      if let fileMetaValue = childDict[""] {
+        guard childDict.count == 1, case .dictionary(let fileMeta) = fileMetaValue else {
+          return ([], 0, false)
+        }
+        guard let rawLength = fileMeta["length"]?.intValue, rawLength >= 0 else {
+          return ([], 0, false)
+        }
+        let attr = fileMeta["attr"]?.stringValue ?? ""
+        let isPadding = attr.contains("p")
+        if rawLength > 0 && !isPadding {
+          guard case .bytes(let piecesRoot) = fileMeta["pieces root"],
+            piecesRoot.count == 32
+          else {
+            return ([], 0, false)
+          }
+        }
+        sum = sum.saturatingAdding(rawLength)
+        extracted.append(
+          TorrentParsedFile(
+            index: extracted.count,
+            pathComponents: pathComponents,
+            length: rawLength,
+            isPadding: isPadding
+          )
+        )
+      } else {
+        let childEntries = sortedEntries(in: childDict)
+        if !childEntries.isEmpty {
+          stack.append(
+            V2TreeFrame(
+              entries: Array(childEntries.reversed()),
+              prefix: pathComponents
+            )
+          )
+        }
+      }
+    }
+
+    guard !extracted.isEmpty else {
+      return ([], 0, false)
+    }
+    return (extracted, sum, true)
   }
 }
 

@@ -14653,6 +14653,28 @@
         }
       }
     },
+    "File layout unavailable" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "File layout unavailable"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estructura de archivos no disponible"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件结构不可用"
+          }
+        }
+      }
+    },
     "File list not yet available (waiting for torrent metadata)." : {
       "localizations" : {
         "en" : {
@@ -32077,6 +32099,28 @@
         }
       }
     },
+    "This torrent has an unsupported or incomplete file layout. Total size, file selection, and disk-space warnings may be incomplete." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This torrent has an unsupported or incomplete file layout. Total size, file selection, and disk-space warnings may be incomplete."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este torrent tiene una estructura de archivos no compatible o incompleta. El tamaño total, la selección de archivos y las advertencias de espacio en disco pueden estar incompletos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此种子包含不受支持或不完整的文件结构。总大小、文件选择和磁盘空间警告可能不完整。"
+          }
+        }
+      }
+    },
     "This torrent requires %@, but only %@ is available (%@ short). You can still add it paused or for cross-seeding." : {
       "localizations" : {
         "en" : {
@@ -39927,6 +39971,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未知错误"
+          }
+        }
+      }
+    },
+    "Unknown size" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown size"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tamaño desconocido"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大小未知"
           }
         }
       }
