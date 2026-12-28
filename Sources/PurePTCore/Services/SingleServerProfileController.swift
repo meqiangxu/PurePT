@@ -154,9 +154,13 @@ public struct SingleServerProfileController: Sendable {
 
     let warning: String?
     if failedCredentialLoad {
-      warning = L10n.string(
-        "Saved password could not be read from local Keychain. Re-enter credentials or retry."
-      )
+      if let failure = result.failedLoadsByID[profile.id] {
+        warning = failure.redactedMessage
+      } else {
+        warning = L10n.string(
+          "Saved password could not be read from local Keychain. Re-enter credentials or retry."
+        )
+      }
     } else {
       warning = nil
     }

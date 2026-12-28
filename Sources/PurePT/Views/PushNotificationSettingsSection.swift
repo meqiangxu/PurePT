@@ -159,7 +159,27 @@ struct PushNotificationSettingsSection: View {
         .controlSize(.small)
       }
 
-      if let result = appState.pushTestResultsByChannelID[channel.id] {
+      if let failure = appState.pushCredentialFailures[channel.id] {
+        HStack(spacing: 6) {
+          Image(systemName: "key.slash.fill")
+            .foregroundStyle(.orange)
+          Text(failure.redactedMessage)
+            .font(.caption)
+            .foregroundStyle(.orange)
+            .lineLimit(2)
+          Spacer()
+          Button(L10n.string("Retry Access")) {
+            _ = appState.retryPushChannelCredentialAccess(for: channel.id)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+        .padding(.leading, 24)
+      }
+
+      if let result = appState.pushTestResultsByChannelID[channel.id],
+        appState.pushCredentialFailures[channel.id] == nil
+      {
         HStack(spacing: 4) {
           Image(
             systemName: result.succeeded
@@ -357,12 +377,18 @@ struct PushChannelEditorSheet: View {
         }
         .keyboardShortcut(.cancelAction)
 
+        if didFailLoadingSecrets {
+          Button(L10n.string("Retry Access")) {
+            loadExistingSecretsIfNeeded()
+          }
+          .buttonStyle(.bordered)
+        }
+
         Button("Save") {
           saveChannel()
         }
         .keyboardShortcut(.defaultAction)
         .buttonStyle(.borderedProminent)
-        .disabled(didFailLoadingSecrets)
       }
       .padding(16)
     }
@@ -552,6 +578,25 @@ struct PushChannelEditorSheet: View {
 
   private func saveChannel() {
     saveErrorMessage = nil
+    if didFailLoadingSecrets {
+      if secrets.validate(for: config.kind, ntfyAuthMode: config.ntfyAuthMode) != nil {
+        if config.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          validationMessage = PushValidationError.missingChannelName.localizedDescription
+          return
+        }
+        appState.savePushChannelMetadata(config)
+        dismiss()
+        return
+      }
+      guard validateDraft() else { return }
+      do {
+        try appState.replacePushChannel(config, secrets: secrets)
+        dismiss()
+      } catch {
+        saveErrorMessage = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      }
+      return
+    }
     guard validateDraft() else { return }
     do {
       try appState.savePushChannel(config, secrets: secrets)

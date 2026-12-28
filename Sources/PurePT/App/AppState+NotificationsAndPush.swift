@@ -49,7 +49,13 @@ extension AppState {
 
   func enqueuePushEvents(_ events: [PushNotificationEvent]) {
     guard !events.isEmpty, pushNotificationSettings.hasActiveDeliveryTarget else { return }
-    let settingsSnapshot = pushNotificationSettings
+    var settingsSnapshot = pushNotificationSettings
+    if !pushCredentialFailures.isEmpty {
+      settingsSnapshot.channels = settingsSnapshot.channels.filter {
+        pushCredentialFailures[$0.id] == nil
+      }
+    }
+    guard settingsSnapshot.hasActiveDeliveryTarget else { return }
     let taskID = UUID()
     let task = Task { [weak self] in
       guard let self else { return }
@@ -63,6 +69,11 @@ extension AppState {
           self.lastPushDeliveryError = nil
         }
         for result in results {
+          if let failure = result.credentialFailure {
+            self.pushCredentialFailures[result.channelID] = failure
+          } else if result.succeeded {
+            self.pushCredentialFailures.removeValue(forKey: result.channelID)
+          }
           self.pushTestResultsByChannelID[result.channelID] = result
         }
       }
@@ -95,6 +106,7 @@ extension AppState {
       throw KeychainCredentialStoreError.invalidData
     }
     try pushSecretStore.saveSecret(encodedString, forKey: config.id.uuidString)
+    pushCredentialFailures.removeValue(forKey: config.id)
 
     var nextSettings = pushNotificationSettings
     if let existingIndex = nextSettings.channels.firstIndex(where: { $0.id == config.id }) {
@@ -105,8 +117,70 @@ extension AppState {
     pushNotificationSettings = nextSettings
   }
 
+  /// Updates push channel metadata without reading or overwriting its Keychain secret.
+  func savePushChannelMetadata(_ config: PushChannelConfig) {
+    var nextSettings = pushNotificationSettings
+    if let existingIndex = nextSettings.channels.firstIndex(where: { $0.id == config.id }) {
+      nextSettings.channels[existingIndex] = config
+    } else {
+      nextSettings.channels.append(config)
+    }
+    pushNotificationSettings = nextSettings
+  }
+
+  /// Explicitly replaces push channel secrets (allowing ACL reset on denial) and saves metadata.
+  func replacePushChannel(_ config: PushChannelConfig, secrets: PushChannelSecrets) throws {
+    let encodedData = try JSONEncoder().encode(secrets)
+    guard let encodedString = String(data: encodedData, encoding: .utf8) else {
+      throw KeychainCredentialStoreError.invalidData
+    }
+    try pushSecretStore.replaceSecret(encodedString, forKey: config.id.uuidString)
+    pushCredentialFailures.removeValue(forKey: config.id)
+
+    var nextSettings = pushNotificationSettings
+    if let existingIndex = nextSettings.channels.firstIndex(where: { $0.id == config.id }) {
+      nextSettings.channels[existingIndex] = config
+    } else {
+      nextSettings.channels.append(config)
+    }
+    pushNotificationSettings = nextSettings
+  }
+
+  /// Performs one user-initiated Keychain read for a push channel's stored secrets.
+  @discardableResult
+  func retryPushChannelCredentialAccess(for channelID: UUID) -> Bool {
+    guard let config = pushNotificationSettings.channels.first(where: { $0.id == channelID })
+    else { return false }
+    do {
+      _ = try loadPushChannelSecrets(for: channelID)
+      pushCredentialFailures.removeValue(forKey: channelID)
+      return true
+    } catch {
+      let failure =
+        KeychainAccessFailure.classify(error)
+        ?? KeychainAccessFailure(
+          kind: .other,
+          status: nil,
+          redactedMessage: SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+        )
+      pushCredentialFailures[channelID] = failure
+      pushTestResultsByChannelID[channelID] = PushDeliveryResult(
+        channelID: config.id,
+        channelName: config.name,
+        provider: config.kind,
+        succeeded: false,
+        message: failure.redactedMessage,
+        timestamp: nowProvider(),
+        credentialFailure: failure
+      )
+      showNotice(failure.redactedMessage, style: .error)
+      return false
+    }
+  }
+
   func deletePushChannel(id: UUID) throws {
     try pushSecretStore.deleteSecret(forKey: id.uuidString)
+    pushCredentialFailures.removeValue(forKey: id)
     var nextSettings = pushNotificationSettings
     nextSettings.channels.removeAll { $0.id == id }
     pushNotificationSettings = nextSettings
@@ -136,15 +210,21 @@ extension AppState {
     }
     do {
       let secrets = try loadPushChannelSecrets(for: channelID)
+      pushCredentialFailures.removeValue(forKey: channelID)
       return await sendTestPushNotification(config: config, secrets: secrets)
     } catch {
+      let failure = KeychainAccessFailure.classify(error)
+      if let failure {
+        pushCredentialFailures[config.id] = failure
+      }
       let result = PushDeliveryResult(
         channelID: config.id,
         channelName: config.name,
         provider: config.kind,
         succeeded: false,
         message: SensitiveTextRedactor.redactSensitiveText(error.localizedDescription),
-        timestamp: nowProvider()
+        timestamp: nowProvider(),
+        credentialFailure: failure
       )
       pushTestResultsByChannelID[config.id] = result
       return result

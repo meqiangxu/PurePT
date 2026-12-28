@@ -131,6 +131,8 @@ public struct PushDeliveryResult: Equatable, Sendable {
   public let message: String
   /// Timestamp of the event that triggered delivery.
   public let timestamp: Date
+  /// Classified Keychain access failure when credential loading failed.
+  public let credentialFailure: KeychainAccessFailure?
 
   /// Creates a push delivery result.
   public init(
@@ -139,7 +141,8 @@ public struct PushDeliveryResult: Equatable, Sendable {
     provider: PushProviderKind,
     succeeded: Bool,
     message: String,
-    timestamp: Date
+    timestamp: Date,
+    credentialFailure: KeychainAccessFailure? = nil
   ) {
     self.channelID = channelID
     self.channelName = channelName
@@ -147,6 +150,7 @@ public struct PushDeliveryResult: Equatable, Sendable {
     self.succeeded = succeeded
     self.message = message
     self.timestamp = timestamp
+    self.credentialFailure = credentialFailure
   }
 }
 
@@ -627,14 +631,15 @@ public actor PushNotificationDispatcher {
             switch preloaded {
             case .loaded(let secrets):
               return await self.deliver(event: event, config: channel, preloadedSecrets: secrets)
-            case .failed(let message):
+            case .failed(let message, let failure):
               return PushDeliveryResult(
                 channelID: channel.id,
                 channelName: channel.name,
                 provider: channel.kind,
                 succeeded: false,
                 message: message,
-                timestamp: event.timestamp
+                timestamp: event.timestamp,
+                credentialFailure: failure
               )
             case nil:
               return await self.deliver(event: event, config: channel)
@@ -655,7 +660,7 @@ public actor PushNotificationDispatcher {
 
   private enum PreloadedChannelSecrets: Sendable {
     case loaded(PushChannelSecrets)
-    case failed(String)
+    case failed(String, KeychainAccessFailure?)
   }
 
   private func preloadSecrets(
@@ -670,14 +675,16 @@ public actor PushNotificationDispatcher {
           let rawJSON = try secretStore.loadSecret(forKey: channel.id.uuidString),
           let data = rawJSON.data(using: .utf8)
         else {
-          result[channel.id] = .failed(PushDeliveryError.missingSecrets.localizedDescription)
+          result[channel.id] = .failed(PushDeliveryError.missingSecrets.localizedDescription, nil)
           continue
         }
         let secrets = try decoder.decode(PushChannelSecrets.self, from: data)
         result[channel.id] = .loaded(secrets)
       } catch {
+        let failure = KeychainAccessFailure.classify(error)
         result[channel.id] = .failed(
-          SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+          SensitiveTextRedactor.redactSensitiveText(error.localizedDescription),
+          failure
         )
       }
     }
@@ -731,13 +738,15 @@ public actor PushNotificationDispatcher {
         }
         secrets = try JSONDecoder().decode(PushChannelSecrets.self, from: data)
       } catch {
+        let failure = KeychainAccessFailure.classify(error)
         return PushDeliveryResult(
           channelID: config.id,
           channelName: config.name,
           provider: config.kind,
           succeeded: false,
           message: SensitiveTextRedactor.redactSensitiveText(error.localizedDescription),
-          timestamp: event.timestamp
+          timestamp: event.timestamp,
+          credentialFailure: failure
         )
       }
     }

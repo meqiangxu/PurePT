@@ -371,6 +371,13 @@ open ./PurePT.app
   3. **Alternative GUI method:** Open **Keychain Access**, select the **`PurePT Server RPC Password`** item matching your server profile UUID under **Account**, open **Access Control**, explicitly add `/Applications/PurePT.app/Contents/Helpers/purept` and/or `/Applications/PurePT.app/Contents/Helpers/purept-mcp`, and save.
   4. **After upgrades/rebuilds:** Re-authorize **each** binary once after upgrading or rebuilding an ad-hoc build (its CDHash changes on rebuild).
 
+**First Developer ID Upgrade (Ad-hoc → Signed):**
+- **Direct upgrade, settings preserved:** Replacing an ad-hoc `PurePT.app` with the first Developer ID-signed release via DMG, Homebrew, or Sparkle keeps the same bundle ID (`com.purept.app`), `UserDefaults` domain, transfer history, and Keychain service/account UUIDs—no archive migration is required.
+- **No silent Keychain overwrites or prompt loops:** If macOS denies a legacy login Keychain item after the signing identity changes, PurePT pauses only that affected server, RSS feed, or push channel and surfaces the **Keychain Access Recovery** banner with one-shot **Retry Access** and explicit **Replace** actions. Healthy servers, feeds, and channels keep running normally, and editing unrelated metadata never clears stored secrets.
+- **Optional pre-upgrade note:** Exported configuration backups intentionally omit Keychain secrets; if you prefer to record credentials beforehand, store them in your password manager rather than relying on an archive.
+- **Manual fallback:** If an in-place upgrade hits an unexpected error, download the signed DMG from GitHub Releases and replace `/Applications/PurePT.app` without disabling Gatekeeper or deleting `~/Library/Preferences/com.purept.app.plist`.
+- **Release checklist (maintainers):** Before shipping the first Developer ID release, verify an isolated-account ad-hoc → Developer ID upgrade (server password, RSS URL, push secret, `purept`, and `purept-mcp`) and confirm Sparkle `SUPublicEDKey` remains unchanged.
+
 </details>
 
 <details>

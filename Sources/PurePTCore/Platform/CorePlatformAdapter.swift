@@ -74,6 +74,15 @@ public enum CorePlatformAdapter: Sendable {
   public static func keychainErrorDescription(for status: OSStatus) -> String {
     #if os(macOS)
       let message = SecCopyErrorMessageString(status, nil) as String? ?? "OSStatus \(status)"
+      if status == errSecUserCanceled {
+        return "Keychain error (\(status)): \(message). The Keychain prompt was cancelled. "
+          + "Retry access when you are ready to approve it."
+      }
+      if status == errSecAuthFailed || status == errSecInteractionRequired {
+        return "Keychain error (\(status)): \(message). Keychain access was denied, which can "
+          + "happen after an app signing identity change. Retry access and click Allow or "
+          + "Always Allow, or explicitly replace the stored secret."
+      }
       if status == errSecInteractionNotAllowed {
         return "Keychain error (\(status)): \(message). Unlock the macOS login Keychain or "
           + "grant access to the affected helper. purept and purept-mcp have separate ACLs. "
@@ -86,6 +95,14 @@ public enum CorePlatformAdapter: Sendable {
       return "Keychain error (\(status)): \(message)"
     #else
       let message = "OSStatus \(status)"
+      if status == errSecUserCanceled {
+        return "Keychain error (\(status)): \(message). The Keychain prompt was cancelled. "
+          + "Retry when you are ready."
+      }
+      if status == errSecAuthFailed || status == errSecInteractionRequired {
+        return "Keychain error (\(status)): \(message). Keychain access was denied. "
+          + "Retry access or explicitly replace the stored secret."
+      }
       if status == errSecInteractionNotAllowed {
         return "Keychain error (\(status)): \(message). Unlock the device and retry."
       }

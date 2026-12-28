@@ -130,6 +130,43 @@ validate_bundle_structure() {
   codesign --verify --deep --strict --verbose=2 "${app_path}"
 }
 
+validate_binary_entitlements() {
+  local label="$1"
+  local bin_path="$2"
+  local forbid_app_groups="$3"
+  local raw_entitlements=""
+  if ! raw_entitlements="$(
+    codesign -d --entitlements - --xml "${bin_path}" 2>/dev/null || true
+  )"; then
+    raw_entitlements=""
+  fi
+  if [[ -z "${raw_entitlements}" ]]; then
+    return 0
+  fi
+  if grep -Fq "<key>keychain-access-groups</key>" <<<"${raw_entitlements}"; then
+    err "${label} carries unexpected keychain-access-groups entitlement."
+    return 1
+  fi
+  if [[ "${forbid_app_groups}" -eq 1 ]] \
+    && grep -Fq "<key>com.apple.security.application-groups</key>" \
+      <<<"${raw_entitlements}"; then
+    err "${label} carries unexpected com.apple.security.application-groups" \
+      "entitlement."
+    return 1
+  fi
+}
+
+validate_helper_entitlements() {
+  local app_path="$1"
+  local helpers_dir="${app_path}/Contents/Helpers"
+  local helper_name
+  for helper_name in purept purept-mcp; do
+    validate_binary_entitlements \
+      "Helper ${helper_name}" "${helpers_dir}/${helper_name}" 1
+  done
+  validate_binary_entitlements "PurePT.app" "${app_path}" 0
+}
+
 validate_helper_binaries() {
   local app_path="$1"
   local info_plist="${app_path}/Contents/Info.plist"
@@ -1078,6 +1115,7 @@ main() {
   validate_bundle_structure "${app_path}"
   validate_info_plist "${app_path}/Contents/Info.plist"
   validate_helper_binaries "${app_path}"
+  validate_helper_entitlements "${app_path}"
   validate_sparkle_framework "${app_path}" "${require_sparkle}"
   validate_resources "${app_path}/Contents/Resources" "${require_appintents}"
   validate_widget_extension \

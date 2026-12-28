@@ -417,6 +417,10 @@ extension AppState {
     forceSessionFetch: Bool, forceFullSync: Bool, isManual: Bool
   ) async -> Bool {
     guard !Task.isCancelled else { return false }
+    if let failure = serverCredentialFailures[selectedProfileID] {
+      connectionState = .disconnected(failure.redactedMessage)
+      return false
+    }
     let epoch = connectionEpoch
     lastRefreshStartedEpoch = epoch
     guard await syncClientProfileIfNeeded(for: epoch) else { return false }

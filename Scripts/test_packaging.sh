@@ -3252,6 +3252,38 @@ EOF
   done
 }
 
+test_helper_and_host_entitlement_guardrails() {
+  echo "==> Testing smoke_test_app.sh entitlement guardrails..."
+  local fixture_bin="${TEST_TMP_DIR}/entitled-helper"
+  cp /bin/echo "${fixture_bin}"
+  local bad_kc_plist="${TEST_TMP_DIR}/bad-kc.entitlements"
+  cat <<'EOF' >"${bad_kc_plist}"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>keychain-access-groups</key>
+  <array>
+    <string>TEAMID1234.com.purept.shared</string>
+  </array>
+</dict>
+</plist>
+EOF
+  codesign --force --sign - --entitlements "${bad_kc_plist}" \
+    "${fixture_bin}" >/dev/null 2>&1
+
+  assert_fails "reject unexpected keychain-access-groups" \
+    bash -c 'source "$1"; validate_binary_entitlements "fixture" "$2" 1' \
+    _ "${SMOKE_SCRIPT}" "${fixture_bin}"
+
+  local clean_bin="${TEST_TMP_DIR}/clean-helper"
+  cp /bin/echo "${clean_bin}"
+  codesign --force --sign - "${clean_bin}" >/dev/null 2>&1
+  bash -c 'source "$1"; validate_binary_entitlements "clean" "$2" 1' \
+    _ "${SMOKE_SCRIPT}" "${clean_bin}"
+}
+
 main() {
   trap cleanup EXIT
   TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/purept-pkg-test.XXXXXX")"
@@ -3281,6 +3313,7 @@ main() {
   test_sparkle_signing_and_plist_validation
   test_generate_appcast
   test_entitlements_and_widget_bundling
+  test_helper_and_host_entitlement_guardrails
 
   echo "✅ All packaging, signing, and notarization tests passed."
 }

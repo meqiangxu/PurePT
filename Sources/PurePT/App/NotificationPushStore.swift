@@ -11,6 +11,7 @@ final class NotificationPushStore {
   var pushTestingChannelIDs: Set<UUID> = []
   var lastPushDeliveryError: String?
   var activeQuotaAlerts: [TrackerQuotaAlert] = []
+  var pushCredentialFailures: [UUID: KeychainAccessFailure] = [:]
 
   @ObservationIgnored var notificationTracker = NotificationEventTracker()
   @ObservationIgnored var pushEventTracker = PushNotificationEventTracker()

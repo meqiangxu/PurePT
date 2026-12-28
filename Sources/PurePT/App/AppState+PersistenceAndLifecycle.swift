@@ -43,20 +43,25 @@ extension AppState {
 
   func syncCredentialStore(
     for profile: ServerProfile,
-    clearStoredPasswordIfEmpty: Bool
+    clearStoredPasswordIfEmpty: Bool,
+    allowACLReset: Bool = false
   ) -> CredentialSaveStatus {
     if profile.password.isEmpty
-      && failedCredentialLoadIDs.contains(profile.id)
+      && serverCredentialFailures[profile.id] != nil
       && !clearStoredPasswordIfEmpty
       && !pendingCredentialSaveIDs.contains(profile.id)
     {
       return .skippedUnchangedDueToLoadFailure
     }
     do {
-      try credentialStore.savePassword(profile.password, for: profile.id)
+      if allowACLReset && !profile.password.isEmpty {
+        try credentialStore.replacePassword(profile.password, for: profile.id)
+      } else {
+        try credentialStore.savePassword(profile.password, for: profile.id)
+      }
       pendingCredentialMigrationIDs.remove(profile.id)
       pendingCredentialSaveIDs.remove(profile.id)
-      failedCredentialLoadIDs.remove(profile.id)
+      serverCredentialFailures.removeValue(forKey: profile.id)
       return .saved
     } catch {
       pendingCredentialSaveIDs.insert(profile.id)
@@ -75,7 +80,7 @@ extension AppState {
   func deleteCredentialFromStore(for profileID: UUID) {
     pendingCredentialMigrationIDs.remove(profileID)
     pendingCredentialSaveIDs.remove(profileID)
-    failedCredentialLoadIDs.remove(profileID)
+    serverCredentialFailures.removeValue(forKey: profileID)
     do {
       try credentialStore.deletePassword(for: profileID)
     } catch {
@@ -93,7 +98,7 @@ extension AppState {
         try credentialStore.savePassword(profile.password, for: profile.id)
         pendingCredentialSaveIDs.remove(profile.id)
         pendingCredentialMigrationIDs.remove(profile.id)
-        failedCredentialLoadIDs.remove(profile.id)
+        serverCredentialFailures.removeValue(forKey: profile.id)
       } catch {
         let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
         Self.logger.debug(

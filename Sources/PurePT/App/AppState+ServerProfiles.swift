@@ -140,7 +140,97 @@ extension AppState {
   }
 
   func hasFailedCredentialLoad(for profileID: UUID) -> Bool {
-    failedCredentialLoadIDs.contains(profileID)
+    serverCredentialFailures[profileID] != nil
+  }
+
+  /// Performs one user-initiated Keychain read for `profileID` and resumes polling on success.
+  @discardableResult
+  func retryServerCredentialAccess(for profileID: UUID) -> Bool {
+    guard let index = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
+    do {
+      let storedPassword = try credentialStore.loadPassword(for: profileID) ?? ""
+      suppressPendingCredentialRetryInPersist = true
+      defer { suppressPendingCredentialRetryInPersist = false }
+      serverCredentialFailures.removeValue(forKey: profileID)
+      pendingCredentialSaveIDs.remove(profileID)
+      pendingCredentialMigrationIDs.remove(profileID)
+      profiles[index].password = storedPassword
+      let updated = profiles[index]
+      if profileID == selectedProfileID {
+        let epoch = resetActiveServerState(clearTorrentsAndUI: true)
+        scheduleProfileSynchronization(
+          profile: updated,
+          epoch: epoch,
+          checkLocalDaemon: updated.isLocalTransmission
+        )
+      }
+      reconcileFleetMonitor()
+      return true
+    } catch {
+      let failure =
+        KeychainAccessFailure.classify(error)
+        ?? KeychainAccessFailure(
+          kind: .other,
+          status: nil,
+          redactedMessage: SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+        )
+      serverCredentialFailures[profileID] = failure
+      if profileID == selectedProfileID {
+        connectionState = .disconnected(failure.redactedMessage)
+      }
+      showNotice(failure.redactedMessage, style: .error)
+      return false
+    }
+  }
+
+  /// Explicitly replaces a server's stored Keychain password (allowing ACL reset on denial).
+  @discardableResult
+  func replaceServerPassword(
+    _ newPassword: String,
+    for profileID: UUID
+  ) -> CredentialSaveStatus {
+    guard !newPassword.isEmpty else {
+      return .failed(L10n.string("Enter a replacement password."))
+    }
+    guard let index = profiles.firstIndex(where: { $0.id == profileID }) else {
+      return .failed(L10n.string("Server profile not found."))
+    }
+    var updated = profiles[index]
+    updated.password = newPassword
+    let status = syncCredentialStore(
+      for: updated,
+      clearStoredPasswordIfEmpty: false,
+      allowACLReset: true
+    )
+    guard case .saved = status else { return status }
+    suppressPendingCredentialRetryInPersist = true
+    defer { suppressPendingCredentialRetryInPersist = false }
+    profiles[index] = updated
+    if profileID == selectedProfileID {
+      let epoch = resetActiveServerState(clearTorrentsAndUI: true)
+      scheduleProfileSynchronization(
+        profile: updated,
+        epoch: epoch,
+        checkLocalDaemon: updated.isLocalTransmission
+      )
+    } else {
+      backgroundFleetSnapshots.removeValue(forKey: profileID)
+    }
+    reconcileFleetMonitor()
+    return .saved
+  }
+
+  /// Performs one user-initiated retry pass across all currently recorded Keychain failures.
+  func retryAllKeychainCredentialAccess() {
+    for profileID in Array(serverCredentialFailures.keys) {
+      _ = retryServerCredentialAccess(for: profileID)
+    }
+    for feedID in Array(rssCredentialFailures.keys) {
+      _ = retryRSSFeedCredentialAccess(for: feedID)
+    }
+    for channelID in Array(pushCredentialFailures.keys) {
+      _ = retryPushChannelCredentialAccess(for: channelID)
+    }
   }
 
   @discardableResult
@@ -215,7 +305,7 @@ extension AppState {
       try credentialStore.deletePassword(for: profileID)
       pendingCredentialMigrationIDs.remove(profileID)
       pendingCredentialSaveIDs.remove(profileID)
-      failedCredentialLoadIDs.remove(profileID)
+      serverCredentialFailures.removeValue(forKey: profileID)
       status = .saved
     } catch {
       pendingCredentialSaveIDs.insert(profileID)

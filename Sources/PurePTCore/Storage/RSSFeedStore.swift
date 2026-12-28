@@ -202,10 +202,13 @@ public struct RSSFeedStore: @unchecked Sendable {
     private let lock = NSLock()
     private var replacement: String?
     private var committed = false
+    /// Whether this change is an explicit user-initiated replacement allowing ACL reset.
+    public let isExplicitReplacement: Bool
 
     /// Creates a replacement for a validated URL, or a deletion when the URL is nil.
-    public init(replacement: String?) {
+    public init(replacement: String?, isExplicitReplacement: Bool = false) {
       self.replacement = replacement
+      self.isExplicitReplacement = isExplicitReplacement
     }
 
     /// The URL to use until the writer has published its matching metadata.
@@ -617,7 +620,7 @@ public struct RSSFeedStore: @unchecked Sendable {
         payload: .encodedData(data), urlChanges: urlChanges, fileURL: fileURL,
         completion: completion)
     } else {
-      try Self.commitURLs(urlChanges.compactMapValues(\.pendingURL), in: credentials) {
+      try Self.commitURLs(urlChanges, in: credentials) {
         userDefaults.set(data, forKey: userDefaultsKey)
       }
       let result = Result {
@@ -632,8 +635,8 @@ public struct RSSFeedStore: @unchecked Sendable {
     _ data: Data, to fileURL: URL, urlChanges: [UUID: URLChange],
     in credentials: any CredentialStoring
   ) throws {
-    let urlWrites = urlChanges.compactMapValues(\.pendingURL)
-    if urlWrites.isEmpty {
+    let hasURLWrites = urlChanges.values.contains { $0.pendingURL != nil }
+    if !hasURLWrites {
       try Self.writeDataAtomically(data, to: fileURL)
     } else {
       // Stage the bytes first. A blocked directory must leave the Keychain untouched.
@@ -643,7 +646,7 @@ public struct RSSFeedStore: @unchecked Sendable {
       let staged = directory.appendingPathComponent(".rss-" + UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: staged) }
       try data.write(to: staged, options: .withoutOverwriting)
-      try Self.commitURLs(urlWrites, in: credentials) {
+      try Self.commitURLs(urlChanges, in: credentials) {
         guard Darwin.rename(staged.path, fileURL.path) == 0 else {
           throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
@@ -674,11 +677,18 @@ public struct RSSFeedStore: @unchecked Sendable {
   }
 
   private static func commitURLs(
-    _ urls: [UUID: String], in credentials: any CredentialStoring, publish: () throws -> Void
+    _ urlChanges: [UUID: URLChange], in credentials: any CredentialStoring,
+    publish: () throws -> Void
   ) throws {
     var originals: [(UUID, String?)] = []
     do {
-      for (id, url) in urls {
+      for (id, change) in urlChanges {
+        guard let url = change.pendingURL else { continue }
+        if change.isExplicitReplacement {
+          // Skip reading the already-unreadable item to avoid an extra ACL prompt.
+          try credentials.replacePassword(url, for: id)
+          continue
+        }
         let previous: String?
         do {
           previous = try credentials.loadPassword(for: id)
@@ -772,6 +782,18 @@ public struct RSSFeedStore: @unchecked Sendable {
     switch Self.validateFeedURL(trimmed) {
     case .success:
       try credentialStore.savePassword(trimmed, for: feedID)
+      return SensitiveTextRedactor.redactTrackerURL(trimmed)
+    case .failure(let error):
+      throw RSSFeedStoreError.invalidURL(error)
+    }
+  }
+
+  /// Explicitly replaces the raw feed URL in credential storage, allowing ACL reset on denial.
+  public func replaceFeedURL(_ rawURL: String, for feedID: UUID) throws -> String {
+    let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch Self.validateFeedURL(trimmed) {
+    case .success:
+      try credentialStore.replacePassword(trimmed, for: feedID)
       return SensitiveTextRedactor.redactTrackerURL(trimmed)
     case .failure(let error):
       throw RSSFeedStoreError.invalidURL(error)

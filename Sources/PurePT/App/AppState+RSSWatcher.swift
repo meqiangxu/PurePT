@@ -226,17 +226,24 @@ extension AppState {
     let previousURLRevision = rssFeedURLRevisions[updated.id]
     let previousPreviewItems = rssPreviewItemsByFeedID[updated.id]
     let previousURLChange = pendingRSSURLChanges[updated.id]
+    let wasExplicitReplacement = !trimmedURL.isEmpty && rssCredentialFailures[updated.id] != nil
 
     if !trimmedURL.isEmpty {
       switch RSSFeedStore.validateFeedURL(trimmedURL) {
       case .success:
         let currentURL: String?
-        if let pending = previousURLChange?.pendingURL {
+        if wasExplicitReplacement {
+          currentURL = nil
+        } else if let pending = previousURLChange?.pendingURL {
           currentURL = pending
         } else if existingIndex != nil {
           do {
             currentURL = try rssFeedStore.loadFeedURL(for: updated.id)
+            rssCredentialFailures.removeValue(forKey: updated.id)
           } catch {
+            if let failure = KeychainAccessFailure.classify(error) {
+              rssCredentialFailures[updated.id] = failure
+            }
             showNotice(
               L10n.format(
                 "Could not read RSS feed URL from Keychain: %@",
@@ -254,9 +261,13 @@ extension AppState {
           existingIndex == nil || currentURL?.utf8.elementsEqual(trimmedURL.utf8) != true
         let sourceChanged =
           existingIndex != nil && urlChanged
+          && !wasExplicitReplacement
           && !Self.isSameRSSFeedSource(previousURL: currentURL, newURL: trimmedURL)
         updated.redactedURLPreview = SensitiveTextRedactor.redactTrackerURL(trimmedURL)
-        pendingRSSURLChanges[updated.id] = RSSFeedStore.URLChange(replacement: trimmedURL)
+        pendingRSSURLChanges[updated.id] = RSSFeedStore.URLChange(
+          replacement: trimmedURL,
+          isExplicitReplacement: wasExplicitReplacement
+        )
         if urlChanged {
           rssFeedURLRevisions[updated.id] = UUID()
           rssPreviewItemsByFeedID.removeValue(forKey: updated.id)
@@ -314,11 +325,45 @@ extension AppState {
       pendingRSSURLChanges[updated.id] = previousURLChange
       return false
     }
+    if wasExplicitReplacement {
+      rssCredentialFailures.removeValue(forKey: updated.id)
+    }
     return true
+  }
+
+  /// Performs one user-initiated Keychain read for an RSS feed URL.
+  @discardableResult
+  func retryRSSFeedCredentialAccess(for feedID: UUID) -> Bool {
+    guard rssFeeds.contains(where: { $0.id == feedID }) else { return false }
+    do {
+      _ = try rssFeedStore.loadFeedURL(for: feedID)
+      rssCredentialFailures.removeValue(forKey: feedID)
+      if let index = rssFeeds.firstIndex(where: { $0.id == feedID }) {
+        rssFeeds[index].lastErrorMessage = nil
+        persistRSSFeeds()
+      }
+      return true
+    } catch {
+      let failure =
+        KeychainAccessFailure.classify(error)
+        ?? KeychainAccessFailure(
+          kind: .other,
+          status: nil,
+          redactedMessage: redactedRSSErrorMessage(error)
+        )
+      rssCredentialFailures[feedID] = failure
+      if let index = rssFeeds.firstIndex(where: { $0.id == feedID }) {
+        rssFeeds[index].lastErrorMessage = failure.redactedMessage
+        persistRSSFeeds()
+      }
+      showNotice(failure.redactedMessage, style: .error)
+      return false
+    }
   }
 
   func deleteRSSFeed(id: UUID) {
     guard !hasCompletedInitialRSSLoad || rssFeeds.contains(where: { $0.id == id }) else { return }
+    rssCredentialFailures.removeValue(forKey: id)
     // A decoded list can contain multiple rows sharing this credential.
     let previousFeeds = rssFeeds
     rssFeeds.removeAll { $0.id == id }
@@ -460,6 +505,7 @@ extension AppState {
     do {
       let parsed = try await fetchParsedRSSFeed(id: feedID)
       guard urlRevision == rssFeedURLRevisions[feedID] else { return [] }
+      rssCredentialFailures.removeValue(forKey: feedID)
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
         rssPreviewItemsByFeedID[feedID] = parsed.items
         rssFeeds[feedIndex].lastFetchedAt = nowProvider()
@@ -469,6 +515,9 @@ extension AppState {
       return parsed.items
     } catch {
       guard urlRevision == rssFeedURLRevisions[feedID] else { return [] }
+      if let failure = KeychainAccessFailure.classify(error) {
+        rssCredentialFailures[feedID] = failure
+      }
       let detail = redactedRSSErrorMessage(error)
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
         rssFeeds[feedIndex].lastErrorMessage = detail
@@ -651,11 +700,15 @@ extension AppState {
     do {
       parsed = try await fetchParsedRSSFeed(id: feedID)
       guard currentRSSFeed(for: source) != nil else { return nil }
+      rssCredentialFailures.removeValue(forKey: feedID)
       if isRSSManagerPresented {
         rssPreviewItemsByFeedID[feedID] = parsed.items
       }
     } catch {
       guard currentRSSFeed(for: source) != nil else { return nil }
+      if let failure = KeychainAccessFailure.classify(error) {
+        rssCredentialFailures[feedID] = failure
+      }
       let detail = redactedRSSErrorMessage(error)
       if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
         rssFeeds[feedIndex].lastErrorMessage = detail
@@ -819,6 +872,9 @@ extension AppState {
     let now = nowProvider()
     let targetFeedIDs = rssFeeds.compactMap { feed -> UUID? in
       guard feed.isEnabled else { return nil }
+      if dueOnly, rssCredentialFailures[feed.id] != nil {
+        return nil
+      }
       if dueOnly, let lastFetchedAt = feed.lastFetchedAt {
         let interval = TimeInterval(RSSFeed.clampPollInterval(feed.pollIntervalMinutes) * 60)
         if now.timeIntervalSince(lastFetchedAt) < interval {

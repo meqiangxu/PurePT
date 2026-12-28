@@ -481,29 +481,45 @@ struct ServersSettingsTab: View {
             .font(.caption)
             .foregroundStyle(.secondary)
 
-            if appState.hasFailedCredentialLoad(for: draftProfile.id)
-              && draftProfile.password.isEmpty
+            if let failure = appState.serverCredentialFailures[draftProfile.id],
+              draftProfile.password.isEmpty
             {
               if didRequestClearStoredPassword {
                 Text("Stored Keychain password will be cleared when you save.")
                   .font(.caption)
                   .foregroundStyle(.orange)
               } else {
-                HStack(spacing: 8) {
-                  Text(
-                    L10n.string(
-                      "Existing Keychain password could not be loaded. Save preserves it unless "
-                        + "cleared."
+                VStack(alignment: .leading, spacing: 6) {
+                  Text(failure.redactedMessage)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                  HStack(spacing: 8) {
+                    Text(
+                      L10n.string(
+                        "Existing Keychain password could not be loaded. Save preserves it unless "
+                          + "cleared or replaced."
+                      )
                     )
-                  )
-                  .font(.caption)
-                  .foregroundStyle(.orange)
-                  Spacer()
-                  Button("Clear Stored Password", role: .destructive) {
-                    didRequestClearStoredPassword = true
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L10n.string("Retry Keychain Access")) {
+                      if appState.retryServerCredentialAccess(for: draftProfile.id) {
+                        if let refreshed = appState.profiles.first(where: {
+                          $0.id == draftProfile.id
+                        }) {
+                          draftProfile.password = refreshed.password
+                        }
+                      }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Button("Clear Stored Password", role: .destructive) {
+                      didRequestClearStoredPassword = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                   }
-                  .buttonStyle(.bordered)
-                  .controlSize(.small)
                 }
               }
             }
@@ -939,10 +955,23 @@ struct ServersSettingsTab: View {
     clearStoredPasswordIfEmpty: Bool,
     postSaveAction: (() -> Void)?
   ) -> Bool {
-    let status = appState.updateProfile(
-      profile,
-      clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty
-    )
+    let status: CredentialSaveStatus
+    if appState.serverCredentialFailures[profile.id] != nil
+      && !profile.password.isEmpty
+      && !clearStoredPasswordIfEmpty
+    {
+      let replaceStatus = appState.replaceServerPassword(profile.password, for: profile.id)
+      if case .saved = replaceStatus {
+        status = appState.updateProfile(profile, clearStoredPasswordIfEmpty: false)
+      } else {
+        status = replaceStatus
+      }
+    } else {
+      status = appState.updateProfile(
+        profile,
+        clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty
+      )
+    }
     if didConsumePreset {
       newPresetPath = ""
     }
