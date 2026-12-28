@@ -136,15 +136,44 @@ final class MobileShellModel {
     }
   }
 
+  private func editorProfile(
+    matching expected: ServerProfile?, recoverPassword: Bool
+  ) throws(SingleServerSaveError) -> ServerProfile? {
+    let changed = SingleServerSaveError.persistenceFailed(
+      L10n.string("The server configuration changed while testing. Please try again."))
+    guard expected == savedServer?.profile else { throw changed }
+    guard recoverPassword, let warning = savedServer?.credentialLoadWarning, var expected else {
+      return expected
+    }
+    // A previously unreadable password may now belong to a different endpoint under the same ID.
+    let current: ServerProfile
+    do {
+      current = try environment.store.resolveProfile(id: expected.id)
+    } catch {
+      throw .persistenceFailed(warning)
+    }
+    expected.password = current.password
+    guard expected == current else { throw changed }
+    return current
+  }
+
   /// Validates and tests a server draft without mutating persisted metadata or Keychain.
   func testDraftConnection(
     _ draft: ServerEndpointDraft,
-    mode: SingleServerSaveMode
+    mode: SingleServerSaveMode,
+    expectedProfile: ServerProfile?
   ) async -> Result<ServerConnectionTestSummary, SingleServerSaveError> {
-    await serverController.testConnection(
+    let snapshot: ServerProfile?
+    do {
+      snapshot = try editorProfile(
+        matching: expectedProfile, recoverPassword: draft.credentialMode == .keepExisting)
+    } catch {
+      return .failure(error)
+    }
+    return await serverController.testConnection(
       draft: draft,
       mode: mode,
-      existingProfile: savedServer?.profile,
+      existingProfile: snapshot,
       usedStubBackend: usesStubBackend
     )
   }
@@ -157,19 +186,11 @@ final class MobileShellModel {
     verifyConnection: Bool = true
   ) async -> Result<SavedServerResult, SingleServerSaveError> {
     let snapshot = savedServer?.profile
-    if let expectedProfile, expectedProfile != snapshot {
-      return .failure(
-        .persistenceFailed(
-          L10n.string("The server configuration changed while testing. Please try again.")))
-    }
-    var expected = snapshot
-    if let warning = savedServer?.credentialLoadWarning, let id = snapshot?.id {
-      // An unreadable password is unknown, not a passwordless editor snapshot.
-      do {
-        expected?.password = try environment.store.resolveProfile(id: id).password
-      } catch {
-        return .failure(.persistenceFailed(warning))
-      }
+    let expected: ServerProfile?
+    do {
+      expected = try editorProfile(matching: expectedProfile ?? snapshot, recoverPassword: true)
+    } catch {
+      return .failure(error)
     }
     let result = await serverController.saveServer(
       draft: draft,

@@ -318,7 +318,7 @@ public struct ServerEndpointDraft: Equatable, Sendable {
     {
       throw ServerEndpointValidationError.invalidBasePath
     }
-    if trimmed.isEmpty || trimmed == "/" {
+    if trimmed.isEmpty {
       return engine.defaultRPCPath
     }
 
@@ -340,8 +340,11 @@ public struct ServerEndpointDraft: Equatable, Sendable {
     }
 
     var normalizedPath = pathPart.hasPrefix("/") ? pathPart : "/\(pathPart)"
-    while normalizedPath.count > 1 && normalizedPath.hasSuffix("/") {
-      normalizedPath.removeLast()
+    // Transmission posts to the exact route. Only qBittorrent needs an API suffix.
+    if engine == .qbittorrent {
+      while normalizedPath.count > 1 && normalizedPath.hasSuffix("/") {
+        normalizedPath.removeLast()
+      }
     }
 
     let decodedPath = normalizedPath.removingPercentEncoding ?? normalizedPath
@@ -351,7 +354,7 @@ public struct ServerEndpointDraft: Equatable, Sendable {
       throw ServerEndpointValidationError.embeddedCredentialsNotAllowed
     }
 
-    if normalizedPath == "/" {
+    if pathPart.isEmpty || (engine == .qbittorrent && normalizedPath == "/") {
       normalizedPath = engine.defaultRPCPath
     } else if engine == .qbittorrent {
       let lowered = normalizedPath.lowercased()

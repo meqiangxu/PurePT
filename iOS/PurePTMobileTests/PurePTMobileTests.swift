@@ -256,6 +256,36 @@ struct PurePTMobileTests {
     #expect(credentials.snapshot()[next.state.profile.id] == "initial-password")
   }
 
+  @Test("Test and Retry cannot send a newer password to a stale editor's host")
+  @MainActor
+  func testStaleDraftDoesNotProbeAnotherCredential() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let credentials = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+    let original = ServerProfile(name: "NAS", host: "old.local", username: "alice", password: "old")
+    try store.upsertProfile(original, credentialUpdate: .set)
+    let backend = StubTorrentBackend()
+    let model = MobileShellModel(environment: .stub(backend: backend, store: store))
+    let mode = SingleServerSaveMode.edit(existingID: original.id)
+    let stale = ServerEndpointDraft(editing: original, hasStoredPassword: true)
+    var updated = stale
+    updated.host = "new.local"
+    updated.credentialMode = .replace
+    updated.password = "new"
+    let current = try await model.saveServer(
+      draft: updated, mode: mode, expectedProfile: original, verifyConnection: false
+    ).get().state.profile
+    let result = await model.testDraftConnection(stale, mode: mode, expectedProfile: original)
+    guard case .failure(.persistenceFailed) = result else {
+      Issue.record("Old editor used the current server credential")
+      return
+    }
+    #expect(await backend.getSessionCallCount == 0)
+    let valid = ServerEndpointDraft(editing: current, hasStoredPassword: true)
+    _ = try await model.testDraftConnection(valid, mode: mode, expectedProfile: current).get()
+    #expect(await backend.getSessionCallCount == 1)
+  }
+
   @Test("The recovery action matches the translated retry instruction")
   func testRetryActionTranslations() {
     for locale in ["es", "zh-Hans"] {
@@ -306,6 +336,7 @@ struct PurePTMobileTests {
       return
     }
     #expect(await backend.getSessionCallCount == 0)
+    let otherEditor = MobileShellModel(environment: .stub(backend: backend, store: store))
     unavailable.unlock()
     await model.testSavedServerConnection()
     #expect(model.savedServer?.profile == profile)
@@ -317,6 +348,20 @@ struct PurePTMobileTests {
     ).get()
     #expect(updated.state.profile.name == "Renamed")
     #expect(updated.state.profile.password == profile.password)
+
+    var changed = updated.state.profile
+    changed.host = "different.local"
+    changed.password = "different-password"
+    try store.upsertProfile(changed, credentialUpdate: .set)
+    let mode = SingleServerSaveMode.edit(existingID: profile.id)
+    let calls = await backend.getSessionCallCount
+    let probe = await otherEditor.testDraftConnection(draft, mode: mode, expectedProfile: snapshot)
+    let save = await otherEditor.saveServer(draft: draft, mode: mode, expectedProfile: snapshot)
+    guard case .failure(.persistenceFailed) = probe, case .failure(.persistenceFailed) = save else {
+      Issue.record("Recovered credentials must still belong to the editor's server")
+      return
+    }
+    #expect(await backend.getSessionCallCount == calls)
   }
 
   @Test("Stale testSavedServerConnection completion does not overwrite state after removal")

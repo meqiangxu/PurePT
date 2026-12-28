@@ -131,6 +131,7 @@ public struct SingleServerProfileController: Sendable {
     store.retryReplacementCleanup()
     let result: ProfileLoadResult
     do {
+      try store.recoverPendingEdit(requireCleanup: false)
       result = try store.loadPersistedProfilesWithCredentials()
     } catch {
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -361,7 +362,8 @@ public struct SingleServerProfileController: Sendable {
     case .edit(let existingID):
       let preservedPassword: String?
       if draft.credentialMode == .keepExisting {
-        if let existing = existingProfile, existing.id == existingID, !existing.password.isEmpty {
+        // Empty is a valid snapshot. Never borrow a later password for an older draft.
+        if let existing = existingProfile, existing.id == existingID {
           preservedPassword = existing.password
         } else {
           preservedPassword = try store.resolveProfile(id: existingID).password

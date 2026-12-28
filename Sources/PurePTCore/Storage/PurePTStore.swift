@@ -544,6 +544,96 @@ public struct PurePTStore: Sendable {
     }
   }
 
+  private struct PendingEdit: Codable {
+    // ServerProfile encoding omits the password. Only Keychain holds the comparison value.
+    let profile: ServerProfile
+    let stagedPasswordID: UUID?
+  }
+
+  private static let pendingEditKey = "PurePT.pendingServerEdit"
+
+  /// Finish the metadata update only if the credential write reached the original UUID.
+  func recoverPendingEdit(requireCleanup: Bool = true) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    let defaults = defaultsBox.defaults
+    guard let data = defaults.data(forKey: Self.pendingEditKey) else { return }
+    let edit = try JSONDecoder().decode(PendingEdit.self, from: data)
+    let profiles = try loadPersistedProfilesStrict()
+    guard profiles.count == 1, profiles.first?.id == edit.profile.id,
+      edit.stagedPasswordID != edit.profile.id
+    else { throw Self.cleanupError }
+
+    let current = try credentialStore.loadPassword(for: edit.profile.id) ?? ""
+    let applied: Bool
+    if let id = edit.stagedPasswordID {
+      let staged = try credentialStore.loadPassword(for: id)
+      applied = staged.map { $0.utf8.elementsEqual(current.utf8) } ?? false
+    } else {
+      applied = current.isEmpty
+    }
+    if applied {
+      try saveProfiles([edit.profile])
+    }
+    // A committed profile remains usable while cleanup is retried. Never overwrite a live journal.
+    do {
+      try clearPendingEdit(edit)
+    } catch {
+      if requireCleanup { throw error }
+    }
+  }
+
+  private func clearPendingEdit(_ edit: PendingEdit) throws {
+    let defaults = defaultsBox.defaults
+    guard defaults.synchronize() else { throw Self.cleanupError }
+    if let id = edit.stagedPasswordID {
+      try credentialStore.deletePassword(for: id)
+    }
+    defaults.removeObject(forKey: Self.pendingEditKey)
+    guard defaults.synchronize() else { throw Self.cleanupError }
+  }
+
+  private func editSingleServer(
+    _ original: ServerProfile, with candidate: ServerProfile, migratingLegacyPassword: Bool
+  ) throws {
+    if original.password.utf8.elementsEqual(candidate.password.utf8) {
+      // A legacy plaintext password still has to migrate before metadata can be scrubbed.
+      if migratingLegacyPassword {
+        try credentialStore.savePassword(candidate.password, for: candidate.id)
+      }
+      try saveProfiles([candidate])
+      return
+    }
+    let defaults = defaultsBox.defaults
+    let edit = PendingEdit(
+      profile: candidate, stagedPasswordID: candidate.password.isEmpty ? nil : UUID())
+    let data = try JSONEncoder().encode([candidate])
+    defaults.set(try JSONEncoder().encode(edit), forKey: Self.pendingEditKey)
+    guard defaults.synchronize() else {
+      defaults.removeObject(forKey: Self.pendingEditKey)
+      throw Self.cleanupError
+    }
+    do {
+      if let id = edit.stagedPasswordID {
+        try credentialStore.savePassword(candidate.password, for: id)
+        if let keychain = credentialStore as? KeychainCredentialStore {
+          try keychain.updatePasswordWithoutReset(candidate.password, for: candidate.id)
+        } else {
+          try credentialStore.savePassword(candidate.password, for: candidate.id)
+        }
+      } else {
+        try credentialStore.deletePassword(for: candidate.id)
+      }
+    } catch {
+      try clearPendingEdit(edit)
+      throw PurePTStoreError.credentialSaveFailed(
+        profileName: original.name, detail: error.localizedDescription)
+    }
+    defaults.set(data, forKey: AppPersistenceKeys.profiles)
+    // The edit is committed. Retain the journal if temporary credential cleanup needs a retry.
+    try? clearPendingEdit(edit)
+  }
+
   /// Verify the editor snapshot and commit under the same lock after asynchronous testing.
   func saveSingleServer(
     _ candidate: ServerProfile,
@@ -553,6 +643,7 @@ public struct PurePTStore: Sendable {
   ) throws {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
+    try recoverPendingEdit()
     let profiles = try loadPersistedProfilesStrict()
     let changed = SingleServerSaveError.persistenceFailed(
       L10n.string("The server configuration changed while testing. Please try again."))
@@ -568,6 +659,12 @@ public struct PurePTStore: Sendable {
       guard stored == expected, stored.password.utf8.elementsEqual(expected.password.utf8),
         credentialUpdate != .keep || stored.password.utf8.elementsEqual(candidate.password.utf8)
       else { throw changed }
+      if case .edit = mode {
+        try editSingleServer(
+          stored, with: candidate, migratingLegacyPassword: !current.password.isEmpty)
+        setSelectedProfileID(candidate.id)
+        return
+      }
     }
 
     if case .replace = mode {
@@ -639,6 +736,7 @@ public struct PurePTStore: Sendable {
   public func deleteProfileRemovingCredentialStrict(id: UUID) throws {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
+    try recoverPendingEdit()
     var profiles = try loadPersistedProfilesStrict()
     guard let removeIndex = profiles.firstIndex(where: { $0.id == id }) else {
       throw PurePTStoreError.profileNotFound(id.uuidString)

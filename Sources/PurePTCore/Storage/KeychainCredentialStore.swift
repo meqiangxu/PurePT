@@ -171,6 +171,15 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
 
   /// Saves a UTF-8 secret under `key`, deleting the entry if `secret` is empty.
   public func saveSecret(_ secret: String, forKey key: String) throws {
+    try saveSecret(secret, forKey: key, allowACLReset: true)
+  }
+
+  /// A failed in-place profile edit must never delete the working password to retry an update.
+  func updatePasswordWithoutReset(_ password: String, for id: UUID) throws {
+    try saveSecret(password, forKey: id.uuidString, allowACLReset: false)
+  }
+
+  private func saveSecret(_ secret: String, forKey key: String, allowACLReset: Bool) throws {
     if secret.isEmpty {
       try deleteSecret(forKey: key)
       return
@@ -180,13 +189,14 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
     }
     if let accessGroup {
       do {
-        try saveSecret(data: data, forKey: key, usingAccessGroup: accessGroup)
+        try saveSecret(
+          data: data, forKey: key, usingAccessGroup: accessGroup, allowACLReset: allowACLReset)
         return
       } catch KeychainCredentialStoreError.unexpectedStatus(errSecMissingEntitlement) {
         // Fall back to the legacy login Keychain when the access-group entitlement is absent.
       }
     }
-    try saveSecret(data: data, forKey: key, usingAccessGroup: nil)
+    try saveSecret(data: data, forKey: key, usingAccessGroup: nil, allowACLReset: allowACLReset)
   }
 
   /// Deletes any secret stored under `key`.
@@ -238,7 +248,8 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
   private func saveSecret(
     data: Data,
     forKey key: String,
-    usingAccessGroup group: String?
+    usingAccessGroup group: String?,
+    allowACLReset: Bool
   ) throws {
     let query = baseQuery(forKey: key, accessGroup: group)
     let updateAttributes: [CFString: Any] = [
@@ -249,7 +260,7 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
     if updateStatus == errSecSuccess {
       return
     }
-    if updateStatus == errSecAuthFailed {
+    if updateStatus == errSecAuthFailed && allowACLReset {
       let deleteStatus = operations.delete(query as CFDictionary)
       guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
         throw KeychainCredentialStoreError.unexpectedStatus(updateStatus)

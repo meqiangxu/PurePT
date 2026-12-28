@@ -360,7 +360,8 @@ struct ServerEditorSheet: View {
     isTesting = true
     defer { isTesting = false }
 
-    let result = await model.testDraftConnection(draft, mode: presentation.saveMode)
+    let result = await model.testDraftConnection(
+      draft, mode: presentation.saveMode, expectedProfile: presentation.expectedProfile)
     guard generation == feedbackGeneration else { return }
     switch result {
     case .success(let summary):
