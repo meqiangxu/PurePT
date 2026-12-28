@@ -1441,12 +1441,10 @@ public final class InspectorFileTreeCacheStore {
     }
   }
 
-  private struct TopologyKey: Equatable {
+  private struct TopologyKey {
     let identityKey: String
-    let fileCount: Int
-    let firstFileName: String?
-    let lastFileName: String?
-    let totalLengthSignature: Int64
+    let fileNames: [String]
+    let fileLengths: [Int64]
   }
 
   private struct ViewKey: Equatable {
@@ -1485,6 +1483,23 @@ public final class InspectorFileTreeCacheStore {
   /// Number of times stats were recomputed (exposed for tests).
   private(set) var statsBuildCountForTesting: Int = 0
 
+  private func matchesTopology(identityKey: String, files: [TorrentFile]) -> Bool {
+    guard let currentKey = topologyKey,
+      currentKey.identityKey == identityKey,
+      files.count == currentKey.fileNames.count
+    else {
+      return false
+    }
+    for index in files.indices {
+      if files[index].name != currentKey.fileNames[index]
+        || files[index].length != currentKey.fileLengths[index]
+      {
+        return false
+      }
+    }
+    return true
+  }
+
   /// Resolves cached topology, visible rows, and stats for the current torrent and filter state.
   public func resolve(
     identityKey: String,
@@ -1493,17 +1508,12 @@ public final class InspectorFileTreeCacheStore {
     searchQuery: String,
     expandedDirIDs: Set<String>
   ) -> Snapshot {
-    let lengthSig = files.reduce(into: Int64(0)) { $0 &+= $1.length }
-    let nextTopologyKey = TopologyKey(
-      identityKey: identityKey,
-      fileCount: files.count,
-      firstFileName: files.first?.name,
-      lastFileName: files.last?.name,
-      totalLengthSignature: lengthSig
-    )
-
-    if topologyKey != nextTopologyKey {
-      topologyKey = nextTopologyKey
+    if !matchesTopology(identityKey: identityKey, files: files) {
+      topologyKey = TopologyKey(
+        identityKey: identityKey,
+        fileNames: files.map(\.name),
+        fileLengths: files.map(\.length)
+      )
       topology = InspectorFileTreeBuilder.buildTopology(from: files)
       topologyGeneration += 1
       topologyBuildCountForTesting += 1

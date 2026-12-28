@@ -1076,6 +1076,7 @@ final class AppState {
   var connectionEpoch: Int { rpcExecutor.connectionEpoch }
   @ObservationIgnored var sessionConfigGeneration: Int = 0
   @ObservationIgnored var inspectorDetailsGeneration: Int = 0
+  @ObservationIgnored var selectedTorrentFilesLastRefreshedAt: Date?
   @ObservationIgnored var pollTickCount: Int = 0
   @ObservationIgnored var hasCompletedFullTorrentSync: Bool = false
   @ObservationIgnored var deltaTicksSinceFullSync: Int = 0
