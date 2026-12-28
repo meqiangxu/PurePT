@@ -307,12 +307,8 @@ public struct ServerEndpointDraft: Equatable, Sendable {
 
   /// Returns a validated, strictly redacted endpoint preview string, or `nil` when incomplete.
   public var redactedEndpointPreview: String? {
-    guard let normalizedDraft = try? normalized(),
-      let url = normalizedDraft.makeCandidateProfile(id: UUID(), password: "").rpcURL
-    else {
-      return nil
-    }
-    return Self.redactPreviewURL(url.absoluteString)
+    guard let draft = try? normalized() else { return nil }
+    return draft.makeCandidateProfile(id: UUID(), password: "").redactedRPCEndpoint
   }
 
   /// Normalizes a custom reverse-proxy base path or RPC/API path for the target engine.
@@ -355,20 +351,20 @@ public struct ServerEndpointDraft: Equatable, Sendable {
       }
     }
 
+    // On edit the stored path already includes the API suffix. Validate only the proxy prefix.
+    let suffix = engine.apiSuffix(in: normalizedPath)
     let decodedPath = normalizedPath.removingPercentEncoding ?? normalizedPath
+    let proxyPath = String(decodedPath.dropLast(suffix.count))
     guard !decodedPath.contains("://"),
-      SensitiveTextRedactor.redactPath(decodedPath, isKnownTrackerURL: false) == decodedPath
+      SensitiveTextRedactor.redactPath(proxyPath, isKnownTrackerURL: false) == proxyPath
     else {
       throw ServerEndpointValidationError.embeddedCredentialsNotAllowed
     }
 
     if pathPart.isEmpty || (engine == .qbittorrent && normalizedPath == "/") {
       normalizedPath = engine.defaultRPCPath
-    } else if engine == .qbittorrent {
-      let lowered = normalizedPath.lowercased()
-      if !lowered.hasSuffix("/api/v2") {
-        normalizedPath += "/api/v2"
-      }
+    } else if engine == .qbittorrent && suffix.isEmpty {
+      normalizedPath += engine.defaultRPCPath
     }
 
     if let queryPart {
@@ -524,15 +520,35 @@ public struct ServerEndpointDraft: Equatable, Sendable {
     profile.rpcPathIsPercentEncoded = basePath.prefix { $0 != "?" }.contains("%")
     return profile
   }
+}
 
-  private static func redactPreviewURL(_ rawURL: String) -> String {
-    if var components = URLComponents(string: rawURL),
-      components.user != nil || components.password != nil
-    {
-      components.user = nil
-      components.password = nil
-      return SensitiveTextRedactor.redactSensitiveText(components.string ?? rawURL)
+extension EngineKind {
+  /// A terminal qBittorrent API route is fixed, even after a proxy prefix named "signature".
+  fileprivate func apiSuffix(in path: String) -> Substring {
+    guard self == .qbittorrent, path.lowercased().hasSuffix(defaultRPCPath) else { return "" }
+    return path.suffix(defaultRPCPath.count)
+  }
+}
+
+extension ServerProfile {
+  /// Redact the proxy and query together, then restore only the fixed API route.
+  var redactedRPCEndpoint: String {
+    let raw = rpcURL?.absoluteString ?? displayAddress
+    guard engine == .qbittorrent, var url = URLComponents(string: raw), url.host != nil,
+      password.isEmpty || !raw.contains(password)
+    else {
+      return ServerConnectionErrorClassifier.redact(raw, secrets: [password])
     }
-    return SensitiveTextRedactor.redactSensitiveText(rawURL)
+    url.user = nil
+    url.password = nil
+    let suffix = engine.apiSuffix(in: url.percentEncodedPath)
+    url.percentEncodedPath.removeLast(suffix.count)
+    guard let proxy = url.string else {
+      return ServerConnectionErrorClassifier.redact(raw, secrets: [password])
+    }
+    var display = SensitiveTextRedactor.redactSensitiveText(proxy)
+    let end = display.firstIndex(of: "?") ?? display.endIndex
+    display.insert(contentsOf: suffix, at: end)
+    return display
   }
 }

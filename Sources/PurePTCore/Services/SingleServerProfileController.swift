@@ -53,10 +53,7 @@ public struct SavedServerState: Equatable, Sendable {
     self.profile = profile
     self.hasStoredPassword = hasStoredPassword
     self.credentialLoadWarning = credentialLoadWarning
-    let rawEndpoint = profile.rpcURL?.absoluteString ?? profile.displayAddress
-    self.redactedEndpoint =
-      redactedEndpoint
-      ?? ServerConnectionErrorClassifier.redact(rawEndpoint, secrets: [profile.password])
+    self.redactedEndpoint = redactedEndpoint ?? profile.redactedRPCEndpoint
   }
 }
 
@@ -180,10 +177,7 @@ public struct SingleServerProfileController: Sendable {
   ) async -> Result<ServerConnectionTestSummary, ServerConnectionDiagnosis> {
     let capturingTransport = CapturingRPCTransport(wrapping: transportFactory(profile))
     let backend = backendFactory(profile, capturingTransport)
-    let redactedEndpoint = ServerConnectionErrorClassifier.redact(
-      profile.rpcURL?.absoluteString ?? profile.displayAddress,
-      secrets: [profile.password]
-    )
+    let redactedEndpoint = profile.redactedRPCEndpoint
 
     do {
       let session = try await backend.getSession(timeout: requestTimeout)

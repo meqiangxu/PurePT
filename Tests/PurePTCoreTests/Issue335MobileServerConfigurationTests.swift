@@ -860,6 +860,8 @@ struct Issue335MobileServerConfigurationTests {
       for route in [
         "/rpc?token=hidden", "/rpc?%70asskey=hidden", "/token/hidden/rpc",
         "/rpc?signature=hidden", "/rpc?X-Amz-Signature=hidden",
+        "/signature/hidden/rpc", "/Signature/hidden/rpc", "/%73ignature/hidden/rpc",
+        "/signature/hidden/api/v2", "/signature/api/v2?signature=hidden",
       ] {
         let manuallyEntered = ServerEndpointDraft(
           engine: engine, host: "nas.local", basePath: route)
@@ -872,6 +874,71 @@ struct Issue335MobileServerConfigurationTests {
         }
       }
     }
+  }
+
+  @Test("Signature values are redacted in URLs and rejected before either client can save them")
+  func testSignaturePathRedaction() throws {
+    for path in ["/signature/hidden/api/v2", "/Signature/hidden/rpc", "/%73ignature/hidden/rpc"] {
+      let url = "https://nas.example" + path
+      #expect(!SensitiveTextRedactor.redactSensitiveText(url).contains("hidden"))
+      for engine in EngineKind.allCases {
+        let profile = ServerProfile(
+          name: "Legacy", host: "nas.example", rpcPath: path, engine: engine)
+        let saved = SavedServerState(profile: profile, hasStoredPassword: false)
+        #expect(!saved.redactedEndpoint.contains("hidden"))
+      }
+    }
+    for route in ["/signature", "/signature/api/v2", "/signature/api/v2/"] {
+      let proxy = ServerEndpointDraft(engine: .qbittorrent, host: "nas.example", basePath: route)
+      #expect(try proxy.buildProfile().rpcPath == "/signature/api/v2")
+      #expect(proxy.redactedEndpointPreview == "http://nas.example:8080/signature/api/v2")
+    }
+
+    // Only a terminal qBittorrent API suffix is structural.
+    for engine in EngineKind.allCases {
+      let path = engine == .transmission ? "/signature/api/v2" : "/signature/api/v2/rpc"
+      #expect(throws: ServerEndpointValidationError.embeddedCredentialsNotAllowed) {
+        try ServerEndpointDraft.normalizedRPCPath(path, engine: engine)
+      }
+    }
+  }
+
+  @Test("A qBittorrent proxy named signature survives save, reload, and a name-only edit")
+  func testSignatureProxyEdit() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue335-signature")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let credentials = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+    let transport = Self.makeQBittorrentSuccessTransport()
+    let controller = SingleServerProfileController(
+      store: store, transportFactory: { _ in transport })
+    let draft = ServerEndpointDraft(
+      engine: .qbittorrent, host: "https://nas.example:8443/signature/?route=east",
+      username: "admin", password: "stored-password")
+    let path = "/signature/api/v2?route=east"
+    let endpoint = "https://nas.example:8443" + path
+    #expect(draft.redactedEndpointPreview == endpoint)
+    let added = try await controller.saveServer(draft: draft, mode: .add).get()
+    #expect(added.state.profile.rpcPath == path)
+    #expect(added.summary?.redactedEndpoint == endpoint)
+    guard case .loaded(let saved) = controller.loadSavedServer() else {
+      Issue.record("Expected to reload the saved proxy")
+      return
+    }
+    #expect(saved.redactedEndpoint == endpoint)
+    var edit = ServerEndpointDraft(
+      editing: saved.profile, hasStoredPassword: saved.hasStoredPassword)
+    edit.name = "Renamed"
+    #expect(edit.redactedEndpointPreview == endpoint)
+    let edited = try await controller.saveServer(
+      draft: edit, mode: .edit(existingID: saved.profile.id), existingProfile: saved.profile
+    ).get()
+    #expect(edited.state.profile.id == added.state.profile.id)
+    #expect(edited.state.profile.name == "Renamed")
+    #expect(edited.state.profile.rpcPath == path)
+    #expect(edited.state.profile.password == "stored-password")
+    #expect(transport.requestURLs.contains { $0.path == "/signature/api/v2/auth/login" })
+    #expect(controller.loadSavedServer() == .loaded(edited.state))
   }
 
   @Test("A password added during verification wins over stale edits and replacements")
