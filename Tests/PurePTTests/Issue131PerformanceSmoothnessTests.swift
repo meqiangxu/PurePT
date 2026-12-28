@@ -468,57 +468,43 @@ struct Issue131PerformanceSmoothnessTests {
 
   // MARK: - 3. SearchInputDebouncer
 
-  private actor ControlledSleepGate {
-    private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
-    private var cancelledIDs: Set<UUID> = []
-    private var sleepCalls: Int = 0
-    private var cancellationCount: Int = 0
+  // Each live sleep hands the test its own release signal. Buffered events cannot
+  // be lost while other parallel tests occupy the main actor.
+  private struct ControlledSleepGate: Sendable {
+    struct Sleep: Sendable {
+      let release: AsyncStream<Void>.Continuation
+      let cancelled: AsyncStream<Bool>
+
+      func expectCancellation() async throws {
+        release.finish()
+        var iterator = cancelled.makeAsyncIterator()
+        try #require(await iterator.next() == true)
+      }
+    }
+
+    private let arrivals = AsyncStream<Sleep>.makeStream()
 
     func wait() async throws {
-      sleepCalls += 1
-      let id = UUID()
-      try await withTaskCancellationHandler {
-        try await withCheckedThrowingContinuation {
-          (continuation: CheckedContinuation<Void, Error>) in
-          if Task.isCancelled || cancelledIDs.remove(id) != nil {
-            continuation.resume(throwing: CancellationError())
-          } else {
-            waiters[id] = continuation
-          }
-        }
-      } onCancel: {
-        Task { await self.handleCancel(id: id) }
-      }
+      try Task.checkCancellation()
+      let release = AsyncStream<Void>.makeStream()
+      let completion = AsyncStream<Bool>.makeStream()
+      arrivals.continuation.yield(
+        Sleep(release: release.continuation, cancelled: completion.stream))
+      for await _ in release.stream {}
+      completion.continuation.yield(Task.isCancelled)
+      completion.continuation.finish()
+      try Task.checkCancellation()
     }
 
-    private func handleCancel(id: UUID) {
-      cancellationCount += 1
-      if let waiter = waiters.removeValue(forKey: id) {
-        waiter.resume(throwing: CancellationError())
-      } else {
-        cancelledIDs.insert(id)
-      }
-    }
-
-    func releaseAll() {
-      let pending = Array(waiters.values)
-      waiters.removeAll()
-      for waiter in pending {
-        waiter.resume()
-      }
-    }
-
-    func waiterCount() -> Int {
-      waiters.count
-    }
-
-    func stats() -> (calls: Int, cancellations: Int) {
-      (sleepCalls, cancellationCount)
+    func nextSleep() async throws -> Sleep {
+      var iterator = arrivals.stream.makeAsyncIterator()
+      return try #require(await iterator.next())
     }
   }
 
   @Test(
-    "SearchInputDebouncer coalesces bursts, commits clears immediately, and supports flush/cancel")
+    "SearchInputDebouncer coalesces bursts, commits clears immediately, and supports flush/cancel",
+    .timeLimit(.minutes(1)))
   @MainActor
   func searchInputDebouncerBehavior() async throws {
     let gate = ControlledSleepGate()
@@ -526,62 +512,65 @@ struct Issue131PerformanceSmoothnessTests {
       debounceNanoseconds: 100_000_000,
       sleepOperation: { _ in try await gate.wait() }
     )
-    defer { debouncer.cancel() }
-
+    let commits = AsyncStream<String>.makeStream()
+    var nextCommit = commits.stream.makeAsyncIterator()
+    defer {
+      debouncer.cancel()
+      commits.continuation.finish()
+    }
     var committedValues: [String] = []
+    let record: @MainActor (String) -> Void = { value in
+      committedValues.append(value)
+      commits.continuation.yield(value)
+    }
 
     // Rapid burst coalesces to only the final draft.
-    debouncer.schedule("u") { committedValues.append($0) }
-    debouncer.schedule("ub") { committedValues.append($0) }
-    debouncer.schedule("ubuntu") { committedValues.append($0) }
+    debouncer.schedule("u", onCommit: record)
+    debouncer.schedule("ub", onCommit: record)
+    debouncer.schedule("ubuntu", onCommit: record)
     #expect(debouncer.hasPendingCommit)
     #expect(committedValues.isEmpty)
 
-    try await TestAsyncWait.waitUntil(description: "ubuntu debouncer waiter") {
-      await gate.waiterCount() == 1
-    }
-    await gate.releaseAll()
-    try await TestAsyncWait.waitUntil(description: "ubuntu commit") {
-      !debouncer.hasPendingCommit
-    }
+    let ubuntu = try await gate.nextSleep()
+    ubuntu.release.finish()
+    try #require(await nextCommit.next() == "ubuntu")
+    #expect(!debouncer.hasPendingCommit)
     #expect(committedValues == ["ubuntu"])
 
     // Empty/whitespace clear commits synchronously with zero pending timer.
-    debouncer.schedule("   ") { committedValues.append($0) }
+    debouncer.schedule("   ", onCommit: record)
     #expect(!debouncer.hasPendingCommit)
     #expect(committedValues == ["ubuntu", "   "])
 
     // Flush commits synchronously and cancels the pending timer.
-    debouncer.schedule("debian") { committedValues.append($0) }
+    debouncer.schedule("debian", onCommit: record)
     #expect(debouncer.hasPendingCommit)
-    debouncer.flush { committedValues.append($0) }
+    let pending = try await gate.nextSleep()
+    debouncer.flush(onCommit: record)
     #expect(!debouncer.hasPendingCommit)
     #expect(committedValues == ["ubuntu", "   ", "debian"])
+    try await pending.expectCancellation()
 
     // syncExternal and cancel suppress stale pending commits.
-    debouncer.schedule("stale") { committedValues.append($0) }
+    debouncer.schedule("stale", onCommit: record)
     #expect(debouncer.hasPendingCommit)
-    try await TestAsyncWait.waitUntil(description: "stale waiter") {
-      await gate.waiterCount() == 1
-    }
+    let stale = try await gate.nextSleep()
     debouncer.syncExternal("external")
     #expect(!debouncer.hasPendingCommit)
-    await gate.releaseAll()
+    try await stale.expectCancellation()
 
-    debouncer.schedule("cancelled") { committedValues.append($0) }
+    debouncer.schedule("cancelled", onCommit: record)
     #expect(debouncer.hasPendingCommit)
-    try await TestAsyncWait.waitUntil(description: "cancelled waiter") {
-      await gate.waiterCount() == 1
-    }
+    let cancelled = try await gate.nextSleep()
     debouncer.cancel()
     #expect(!debouncer.hasPendingCommit)
-    await gate.releaseAll()
-
-    await Task.yield()
+    try await cancelled.expectCancellation()
     #expect(committedValues == ["ubuntu", "   ", "debian"])
   }
 
-  @Test("SearchInputDebouncer ignores committed echoes so newer keystrokes are never dropped")
+  @Test(
+    "SearchInputDebouncer ignores committed echoes so newer keystrokes are never dropped",
+    .timeLimit(.minutes(1)))
   @MainActor
   func searchInputDebouncerEchoRace() async throws {
     let gate = ControlledSleepGate()
@@ -589,22 +578,27 @@ struct Issue131PerformanceSmoothnessTests {
       debounceNanoseconds: 100_000_000,
       sleepOperation: { _ in try await gate.wait() }
     )
-    defer { debouncer.cancel() }
-
+    let commits = AsyncStream<String>.makeStream()
+    var nextCommit = commits.stream.makeAsyncIterator()
+    defer {
+      debouncer.cancel()
+      commits.continuation.finish()
+    }
     var committedValues: [String] = []
-    debouncer.schedule("a") { committedValues.append($0) }
-    try await TestAsyncWait.waitUntil(description: "waiter for 'a'") {
-      await gate.waiterCount() == 1
+    let record: @MainActor (String) -> Void = { value in
+      committedValues.append(value)
+      commits.continuation.yield(value)
     }
-    await gate.releaseAll()
-    try await TestAsyncWait.waitUntil(description: "commit for 'a'") {
-      !debouncer.hasPendingCommit
-    }
+    debouncer.schedule("a", onCommit: record)
+    let first = try await gate.nextSleep()
+    first.release.finish()
+    try #require(await nextCommit.next() == "a")
+    #expect(!debouncer.hasPendingCommit)
     #expect(committedValues == ["a"])
     #expect(debouncer.lastCommittedValue == "a")
 
     // User types "b" before SwiftUI delivers onChange("a").
-    debouncer.schedule("ab") { committedValues.append($0) }
+    debouncer.schedule("ab", onCommit: record)
     #expect(debouncer.hasPendingCommit)
 
     // Echo of our own "a" commit must be ignored and must not cancel "ab".
@@ -612,27 +606,20 @@ struct Issue131PerformanceSmoothnessTests {
     #expect(debouncer.hasPendingCommit)
     #expect(debouncer.lastCommittedValue == nil)
 
-    try await TestAsyncWait.waitUntil(description: "waiter for 'ab'") {
-      await gate.waiterCount() == 1
-    }
-    await gate.releaseAll()
-    try await TestAsyncWait.waitUntil(description: "commit for 'ab'") {
-      !debouncer.hasPendingCommit
-    }
+    let second = try await gate.nextSleep()
+    second.release.finish()
+    try #require(await nextCommit.next() == "ab")
+    #expect(!debouncer.hasPendingCommit)
     #expect(committedValues == ["a", "ab"])
 
     // A genuinely external change (not matching lastCommittedValue) cancels pending drafts.
-    debouncer.schedule("abc") { committedValues.append($0) }
+    debouncer.schedule("abc", onCommit: record)
     #expect(debouncer.hasPendingCommit)
-    try await TestAsyncWait.waitUntil(description: "waiter for 'abc'") {
-      await gate.waiterCount() == 1
-    }
+    let last = try await gate.nextSleep()
     #expect(!debouncer.consumeCommittedEcho("external"))
     debouncer.syncExternal("external")
     #expect(!debouncer.hasPendingCommit)
-    await gate.releaseAll()
-
-    await Task.yield()
+    try await last.expectCancellation()
     #expect(committedValues == ["a", "ab"])
   }
 

@@ -701,6 +701,15 @@ struct PurePTMobileTests {
         existingID: otherID))
     #expect(store.loadHitAndRunPolicy().trackerOverrides.last?.trackerHost == "other.example")
 
+    await model.transferBrowser.refreshNow(forceFullSync: true)
+    await unsafeBackend.clearSession()
+    try await unsafeBackend.setSession(SessionUpdate(dhtEnabled: true))
+    await model.transferBrowser.refreshNow()
+    #expect(model.ptSafeAssessment.isUnavailable)
+    #expect(model.makeCrossProcessServerSummary()?.isPTSafeVerified == false)
+    await model.enforcePTSafeModeNow()
+    #expect(model.ptSafeAssessment.isVerified)
+
     await unsafeBackend.setForcedError(URLError(.notConnectedToInternet))
     await model.transferBrowser.refreshNow()
     #expect(model.ptSafeAssessment.isUnavailable)

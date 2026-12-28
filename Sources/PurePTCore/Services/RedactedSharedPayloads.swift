@@ -277,6 +277,18 @@ public struct RedactedSharedImportPayload: Codable, Equatable, Hashable, Sendabl
     let totalSizeBytes: Int64?
   }
 
+  /// Keeps only the origin because paths, queries and fragments may embed other URLs.
+  private static func previewOrigin(_ raw: String, secrets: [String]) -> String? {
+    guard let url = URLComponents(string: raw), let scheme = url.scheme?.lowercased(),
+      TrackerURLValidator.supportedSchemes.contains(scheme), let host = url.host, !host.isEmpty
+    else { return nil }
+    var origin = URLComponents()
+    origin.scheme = scheme
+    origin.host = host
+    origin.port = url.port
+    return origin.string.map { SafetyRedactor.redactText($0, secrets: secrets) }
+  }
+
   private static func extractSourceDetails(
     _ source: SafetyImportSource,
     secrets: [String]
@@ -287,9 +299,7 @@ public struct RedactedSharedImportPayload: Codable, Equatable, Hashable, Sendabl
       let trackerHosts = extractTrackerHosts(
         from: (metadata.trackerHost.map { [$0] } ?? []) + rawAnnounces + metadata.trackerHosts
       )
-      let redactedAnnounces = rawAnnounces.map {
-        SafetyRedactor.redactTrackerURL($0, secrets: secrets)
-      }
+      let redactedAnnounces = rawAnnounces.compactMap { previewOrigin($0, secrets: secrets) }
       let safeTitle = SafetyRedactor.redactText(
         SensitiveTextRedactor.redactTorrentSourceName(metadata.name, isTransferTitle: true),
         secrets: secrets
@@ -308,9 +318,7 @@ public struct RedactedSharedImportPayload: Codable, Equatable, Hashable, Sendabl
       let trimmed = rawURI.trimmingCharacters(in: .whitespacesAndNewlines)
       let rawTrackers = extractMagnetTrackers(from: trimmed)
       let trackerHosts = extractTrackerHosts(from: rawTrackers)
-      let redactedAnnounces = rawTrackers.map {
-        SafetyRedactor.redactTrackerURL($0, secrets: secrets)
-      }
+      let redactedAnnounces = rawTrackers.compactMap { previewOrigin($0, secrets: secrets) }
       let rawName = extractMagnetDisplayName(from: trimmed) ?? L10n.string("Magnet Transfer")
       let safeTitle = SafetyRedactor.redactText(
         SensitiveTextRedactor.redactTorrentSourceName(
@@ -318,7 +326,12 @@ public struct RedactedSharedImportPayload: Codable, Equatable, Hashable, Sendabl
         ),
         secrets: secrets
       )
-      let safeURI = SafetyRedactor.redactTrackerURL(trimmed, secrets: secrets)
+      // Titles and hosts have dedicated fields. Only share the validated topic from a magnet.
+      let safeURI = MagnetLinkParser.parse(trimmed).map { parsed in
+        let prefix = parsed.infoHash.count == 64 ? "urn:btmh:1220" : "urn:btih:"
+        return SafetyRedactor.redactTrackerURL(
+          "magnet:?xt=\(prefix)\(parsed.infoHash)", secrets: secrets)
+      }
       return ExtractedSourceDetails(
         redactedTitle: safeTitle.isEmpty ? L10n.string("Magnet Transfer") : safeTitle,
         trackerHosts: trackerHosts,
@@ -331,13 +344,13 @@ public struct RedactedSharedImportPayload: Codable, Equatable, Hashable, Sendabl
 
     case .remoteURL(let rawURL):
       let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-      let safeURI = SafetyRedactor.redactTrackerURL(trimmed, secrets: secrets)
       let trackerHosts = extractTrackerHosts(from: [trimmed])
+      let safeURI = previewOrigin(trimmed, secrets: secrets) ?? ""
       return ExtractedSourceDetails(
         redactedTitle: safeURI.isEmpty ? L10n.string("Remote Torrent") : safeURI,
         trackerHosts: trackerHosts,
         redactedAnnounceURLs: safeURI.isEmpty ? [] : [safeURI],
-        redactedSourceURI: safeURI,
+        redactedSourceURI: safeURI.isEmpty ? nil : safeURI,
         isPrivate: nil,
         fileCount: nil,
         totalSizeBytes: nil

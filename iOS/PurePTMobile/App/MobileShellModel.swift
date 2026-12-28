@@ -99,6 +99,9 @@ final class MobileShellModel {
     self.operatingSystemName = CorePlatformAdapter.operatingSystemName
     self.usesStubBackend = environment.usesStubBackendByDefault
     self.resourceStatus = environment.resourceChecker()
+    transferBrowser.onSessionChange = { [weak self] in
+      self?.syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
+    }
     transferBrowser.onRefreshFailure = { [weak self] in
       self?.syncPTSafeAssessmentForCurrentServer(
         resetToUnchecked: true, preserveSessionRequest: true)

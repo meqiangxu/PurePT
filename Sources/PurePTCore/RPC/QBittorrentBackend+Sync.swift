@@ -550,7 +550,7 @@ extension QBittorrentBackend {
       }
       return snapshots.map { snapshot in
         snapshot.toTorrent(
-          cachedTrackers: cache.trackersByHash[snapshot.hash]?.trackers,
+          cachedTrackers: cache.trackersByHash[snapshot.hash]?.snapshotTrackers(forRules: false),
           properties: cache.propertiesByHash[snapshot.hash],
           inferredPrivate: cache.inferredPrivateByHash[snapshot.hash]
         )
@@ -792,14 +792,15 @@ extension QBittorrentBackend {
         }
         observeShareLimits(snapshot)
         if let prev = previousTorrents[normalized],
-          prev.tracker != snapshot.tracker || prev.state != snapshot.state
-            || prev.trackersCount != snapshot.trackersCount
+          prev.tracker != snapshot.tracker || prev.trackersCount != snapshot.trackersCount
         {
           cache.trackersByHash.removeValue(forKey: normalized)
         } else if let entry = cache.trackersByHash[normalized],
           now.timeIntervalSince(entry.fetchedAt) >= Self.trackerCacheTTL
         {
           cache.trackersByHash.removeValue(forKey: normalized)
+        } else if let prev = previousTorrents[normalized], prev.state != snapshot.state {
+          cache.trackersByHash[normalized]?.healthInvalidated = true
         }
       }
     }
@@ -857,12 +858,14 @@ extension QBittorrentBackend {
           let stateChanged = patch.state != nil && patch.state != existing.state
           let countChanged =
             patch.trackersCount != nil && patch.trackersCount != existing.trackersCount
-          if trackerChanged || stateChanged || countChanged {
+          if trackerChanged || countChanged {
             cache.trackersByHash.removeValue(forKey: normalized)
           } else if let entry = cache.trackersByHash[normalized],
             now.timeIntervalSince(entry.fetchedAt) >= Self.trackerCacheTTL
           {
             cache.trackersByHash.removeValue(forKey: normalized)
+          } else if stateChanged {
+            cache.trackersByHash[normalized]?.healthInvalidated = true
           }
           existing.apply(patch)
           cache.upsertTorrent(existing)
@@ -925,7 +928,8 @@ extension QBittorrentBackend {
   ) -> TorrentDeltaResponse {
     let torrents = pending.snapshotsToEmit.map { snapshot in
       snapshot.toTorrent(
-        cachedTrackers: cache.trackersByHash[snapshot.hash]?.trackers,
+        cachedTrackers: cache.trackersByHash[snapshot.hash]?.snapshotTrackers(
+          forRules: preservePrimaryTracker),
         preservePrimaryTracker: preservePrimaryTracker,
         properties: cache.propertiesByHash[snapshot.hash],
         inferredPrivate: cache.inferredPrivateByHash[snapshot.hash]

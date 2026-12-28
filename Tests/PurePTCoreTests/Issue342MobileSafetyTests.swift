@@ -17,6 +17,17 @@ struct Issue342MobileSafetyTests {
     var torrents: [Torrent] = []
     var fileLists: [TorrentID: [TorrentFile]] = [:]
     var failFileLists = false
+    var rotateOnceOn: String?
+
+    func rotateIfRequested(_ method: String) -> Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      guard rotateOnceOn == method else { return false }
+      rotateOnceOn = nil
+      dht = true
+      return true
+    }
+
     var omitTrackerStats = false
     var trackerResponse: [String]?
     var recordedMutations: [String] = []
@@ -112,6 +123,13 @@ struct Issue342MobileSafetyTests {
       let args = raw["arguments"] as? [String: Any] ?? [:]
       let snap = state.snapshot()
 
+      if state.rotateIfRequested(method) {
+        return (
+          Data(),
+          httpResponse(
+            url: url, status: 409, headers: ["X-Transmission-Session-Id": "rotated-test"])
+        )
+      }
       switch method {
       case "session-get":
         if let err = snap.sessionError { throw err }
@@ -232,6 +250,9 @@ struct Issue342MobileSafetyTests {
       let path = url.path
       let snap = state.snapshot()
 
+      if state.rotateIfRequested(path) {
+        return (Data(), httpResponse(url: url, status: 403))
+      }
       if path.hasSuffix("/api/v2/auth/login") {
         return (
           Data("Ok.".utf8),
@@ -314,6 +335,12 @@ struct Issue342MobileSafetyTests {
             return (jsonData(["rid": 2, "full_update": false]), httpResponse(url: url))
           }
           let entries = Dictionary(uniqueKeysWithValues: zip(filtered.map { $0.id.rawValue }, rows))
+          if queryItems.contains(where: { $0.name == "rid" && $0.value == "2" }) {
+            return (
+              jsonData(["rid": 3, "full_update": false, "torrents": entries]),
+              httpResponse(url: url)
+            )
+          }
           return (
             jsonData(["rid": 1, "full_update": true, "torrents": entries]), httpResponse(url: url)
           )
@@ -344,7 +371,7 @@ struct Issue342MobileSafetyTests {
         state.recordMutation("torrents/pause")
         return (Data(), httpResponse(url: url))
       }
-      if path.hasSuffix("/api/v2/torrents/resume") {
+      if path.hasSuffix("/api/v2/torrents/resume") || path.hasSuffix("/api/v2/torrents/start") {
         state.recordMutation("torrents/resume")
         return (Data(), httpResponse(url: url))
       }
@@ -580,6 +607,73 @@ struct Issue342MobileSafetyTests {
     }
   }
 
+  @Test("Session rotation during confirmation or start must not replay authorized RPCs")
+  func testSessionRotation() async throws {
+    for engine in EngineKind.allCases {
+      let reads = engine == .transmission ? "torrent-get" : "/api/v2/torrents/info"
+      let starts = engine == .transmission ? "torrent-start" : "/api/v2/torrents/resume"
+      for trigger in [reads, starts] {
+        let state = DualBackendMockState()
+        let target = makeTorrent(
+          hash: String(repeating: "a", count: 40), name: "target",
+          status: .stopped)
+        state.torrents = [target]
+        state.dht = false
+        state.pex = false
+        state.lpd = false
+        let backend = makeBackend(engine: engine, state: state)
+        let guardObj = MobileSafetyGuard()
+        let preview = await guardObj.prepareTransferAction(
+          targetIDs: [target.id], action: .resume, entryPoint: .singleTaskAction, using: backend)
+        #expect(preview.ptSafeAssessment?.isVerified == true)
+        state.update { $0.rotateOnceOn = trigger }
+        do {
+          let outcome = try await guardObj.executeConfirmedTransferAction(
+            targetIDs: [target.id], action: .resume, entryPoint: .singleTaskAction,
+            using: backend, confirmedReport: preview)
+          if case .executed = outcome { Issue.record("Dispatched after session rotation") }
+        } catch TransmissionRPCError.profileChanged {
+          // A detected rotation may invalidate an in-flight confirmation.
+        }
+        #expect(state.snapshot().dht == true)
+        #expect(state.mutations().isEmpty)
+        state.update { $0.dht = false }
+        let current = await guardObj.prepareTransferAction(
+          targetIDs: [target.id], action: .resume, entryPoint: .singleTaskAction, using: backend)
+        let retried = try await guardObj.executeConfirmedTransferAction(
+          targetIDs: [target.id], action: .resume, entryPoint: .singleTaskAction,
+          using: backend, confirmedReport: current)
+        if case .executed(let ids, _) = retried {
+          #expect(ids == [target.id])
+        } else {
+          Issue.record("A fresh confirmation must still work after rotation")
+        }
+      }
+    }
+  }
+
+  @Test("An unresolved tracker row cannot clear a stricter H&R override")
+  func testIncompleteTrackerRows() async {
+    let policy = HitAndRunPolicy(trackerOverrides: [
+      TrackerHitAndRunOverride(
+        trackerHost: "strict.example",
+        rule: HitAndRunRule(
+          isEnabled: true, minimumSeedHours: 120, targetRatio: nil, conditionMode: .either))
+    ])
+    for engine in EngineKind.allCases {
+      let state = DualBackendMockState()
+      let target = makeTorrent(
+        hash: String(repeating: "b", count: 40), name: "stopped", status: .stopped,
+        secondsSeeding: 80 * 3600, trackerURL: "")
+      state.torrents = [target]
+      let preview = await MobileSafetyGuard(hitAndRunPolicy: policy).prepareTransferAction(
+        targetIDs: [target.id], action: .remove(deleteLocalData: false),
+        entryPoint: .singleTaskAction, using: makeBackend(engine: engine, state: state))
+      #expect(preview.blockedIDs == [target.id])
+      #expect(preview.items.first?.restrictions == [.inventoryUnavailable])
+    }
+  }
+
   @Test("Ambiguous identities and missing Transmission tracker metadata block dispatch")
   func testUnreliableInventory() async throws {
     let state = DualBackendMockState()
@@ -758,6 +852,20 @@ struct Issue342MobileSafetyTests {
     await browser.refreshNow()
     let count = browser.filterCounts[.hitAndRun]
     #expect(count == limit + 1)
+
+    // Transfer state changes within the probe cooldown must preserve secondary rules.
+    for status in [TorrentStatus.download, .seed] {
+      state.update {
+        $0.torrents = $0.torrents.map { torrent in
+          makeTorrent(
+            hash: torrent.id.rawValue, name: torrent.name, status: status,
+            secondsSeeding: 80 * 3600, trackerURL: "https://first.example/announce",
+            additionalTrackers: Array(torrent.trackerStats.dropFirst()))
+        }
+      }
+      await browser.refreshNow(forceFullSync: status == .seed)
+      #expect(browser.filterCounts[.hitAndRun] == limit + 1)
+    }
 
     // A partial probe must not displace a known primary tracker.
     let secondary = makeTorrent(
@@ -1535,11 +1643,24 @@ struct Issue342MobileSafetyTests {
       #expect(!serverJSON.contains(secret))
     }
 
+    let remote = RedactedSharedImportPayload.from(
+      source: .remoteURL(
+        "https://downloads.example/get?url=https%3A%2F%2Ftracker.example%2Fannounce"
+          + "%3Fpasskey%3DnestedSecret342"),
+      profile: profile, destinationDir: nil, entryPoint: .shareImport,
+      ptSafeAssessment: assessment, hitAndRunPolicy: HitAndRunPolicy())
+    let remoteJSON = String(decoding: try encoder.encode(remote), as: UTF8.self)
+    #expect(!remoteJSON.contains("nestedSecret342"))
+    #expect(remote.redactedTitle.contains("downloads.example"))
+
     let importPayload = RedactedSharedImportPayload.from(
       source: .magnetURI(
         "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
           + "&dn=Demo%20https%3A%2F%2Ftracker.example.org%2Fannounce%3Fpasskey%3D\(passkey)"
+          + "&tr=https%3A%2F%2Ft.example%2F%3Furl%3Dhttps%253A%252F%252Finner.example"
+          + "%252F%253Fpasskey%253DnestedMagnet342"
           + "&xt=passkey%3DliteralTopic342&%78t=passkey%3DencodedTopic342"
+          + "&custom=%73ynth_password_supersecret"
           + "&%70asskey=encodedSecret342&note=pw%3D\(password)"
           + "&tr=https%3A%2F%2Ftracker.example.org%2F\(passkey)%2Fannounce"
       ),
@@ -1553,6 +1674,9 @@ struct Issue342MobileSafetyTests {
     #expect(!importJSON.contains("encodedSecret342"))
     #expect(!importJSON.contains("encodedTopic342"))
     #expect(!importJSON.contains("literalTopic342"))
+    #expect(!importJSON.contains("nestedMagnet342"))
+    #expect(importPayload.redactedSourceURI?.removingPercentEncoding?.contains(password) == false)
+    #expect(importPayload.redactedSourceURI?.contains("urn:btih:") == true)
     for secret in [passkey, password, "alice"] {
       #expect(!importJSON.contains(secret))
     }

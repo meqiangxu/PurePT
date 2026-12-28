@@ -185,7 +185,7 @@ extension QBittorrentBackend {
         seen.insert(snapshot.hash).inserted
       else { continue }
 
-      if let entry = cache.trackersByHash[snapshot.hash],
+      if let entry = cache.trackersByHash[snapshot.hash], !entry.healthInvalidated,
         now.timeIntervalSince(entry.fetchedAt) < Self.trackerCacheTTL
       {
         continue
@@ -682,7 +682,7 @@ extension QBittorrentBackend {
   ) async throws -> (trackers: [TrackerStat], inferredPrivate: Bool?) {
     let now = Date()
     if !forceRefresh,
-      let cached = cache.trackersByHash[hash],
+      let cached = cache.trackersByHash[hash], !cached.healthInvalidated,
       now.timeIntervalSince(cached.fetchedAt) < Self.trackerCacheTTL
     {
       return (cached.trackers, cache.inferredPrivateByHash[hash])

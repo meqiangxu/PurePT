@@ -1494,6 +1494,7 @@ public actor TransmissionRPCClient: TorrentBackend {
       guard profileEpoch == snapshot.epoch else {
         throw TransmissionRPCError.profileChanged
       }
+      try BackendProfileBinding.validateConfirmedSession(for: self, state: sessionSyncState)
       if encodedRotationCount != sessionRotationCount {
         bodyData = try encodeEnvelope(method: method, arguments: try makeArguments())
         encodedRotationCount = sessionRotationCount

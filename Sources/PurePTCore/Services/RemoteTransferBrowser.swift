@@ -365,6 +365,8 @@ public final class RemoteTransferBrowser {
   public private(set) var viewState: TransferListViewState = .noServer
   /// Freshness state indicating whether displayed telemetry is current or stale.
   public private(set) var freshnessState: TransferFreshnessState = .initial
+  /// A new session invalidates any assessment obtained from the previous daemon.
+  @ObservationIgnored public var onSessionChange: (() -> Void)?
   /// Called when the latest server refresh fails, so consumers can invalidate safety state.
   @ObservationIgnored public var onRefreshFailure: (() -> Void)?
   /// True while at least one fetch is currently in flight.
@@ -783,6 +785,7 @@ public final class RemoteTransferBrowser {
 
         lastAppliedSequence = sequence
         lastAppliedFullSyncSequence = sequence
+        if let lastSyncedSession, lastSyncedSession != session { onSessionChange?() }
         lastSyncedSession = session
         deltasSinceFullSync = 0
         commitFullSync(response)
