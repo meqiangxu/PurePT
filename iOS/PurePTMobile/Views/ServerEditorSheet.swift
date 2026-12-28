@@ -26,6 +26,12 @@ enum ServerEditorPresentation: Identifiable, Equatable {
     }
   }
 
+  static var credentialStorageFooter: String {
+    L10n.string(
+      "Passwords stay in this device’s Keychain. Usernames are saved with the server profile."
+    )
+  }
+
   var saveButtonTitle: String {
     switch self {
     case .add: return L10n.string("Add Server")
@@ -272,8 +278,7 @@ struct ServerEditorSheet: View {
       Text("Credentials (Optional)")
     } footer: {
       Label(
-        "Credentials are stored only in this device's local Keychain, never in UserDefaults "
-          + "or iCloud.",
+        ServerEditorPresentation.credentialStorageFooter,
         systemImage: "key.fill"
       )
     }

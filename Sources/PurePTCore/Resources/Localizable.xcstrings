@@ -22617,6 +22617,28 @@
         }
       }
     },
+    "Passwords stay in this device’s Keychain. Usernames are saved with the server profile." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Passwords stay in this device’s Keychain. Usernames are saved with the server profile."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las contraseñas solo se guardan en el Llavero de este dispositivo. Los nombres de usuario se guardan con el perfil del servidor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "密码仅保存在此设备的钥匙串中。用户名与服务器配置一起保存。"
+          }
+        }
+      }
+    },
     "Paste from Clipboard" : {
       "localizations" : {
         "en" : {

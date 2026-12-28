@@ -371,6 +371,8 @@ struct Issue335MobileServerConfigurationTests {
       // Verify metadata in UserDefaults never stores the password.
       let rawData = try #require(defaults.data(forKey: AppPersistenceKeys.profiles))
       let rawJSON = try #require(String(data: rawData, encoding: .utf8))
+      let metadata = try JSONDecoder().decode([ServerProfile].self, from: rawData)
+      #expect(metadata.first?.username == draft.username)
       #expect(!rawJSON.contains(secretPassword))
       #expect(credentials.snapshot()[saved.state.profile.id] == secretPassword)
 
@@ -400,6 +402,32 @@ struct Issue335MobileServerConfigurationTests {
       }
       #expect(retestSummary.engine == engine)
       #expect(retestSummary.isPTSafe)
+    }
+  }
+
+  @Test("HTTP 403 recovery guidance is specific to the selected backend")
+  func testForbiddenDiagnosis() {
+    for engine in EngineKind.allCases {
+      let profile = ServerProfile(name: "NAS", host: "nas.local", engine: engine)
+      for mode in [AppLanguageMode.english, .spanish, .simplifiedChinese] {
+        let diagnosis = L10n.withLanguageMode(mode) {
+          ServerConnectionErrorClassifier.classify(
+            error: TransmissionRPCError.forbidden, rawTransportError: nil, profile: profile)
+        }
+        #expect(diagnosis.kind == .accessForbidden)
+        #expect(diagnosis.message.contains(engine.displayName))
+        #expect(diagnosis.message.contains("403"))
+        #expect(diagnosis.actions.contains(.retry))
+        let guidance = ([diagnosis.detail] + diagnosis.recoverySteps).joined(separator: " ")
+        switch engine {
+        case .qbittorrent:
+          #expect(guidance.contains("WebUI"))
+          #expect(!guidance.contains("Transmission"))
+          #expect(!guidance.contains("rpc-whitelist"))
+        case .transmission:
+          #expect(guidance.contains("rpc-whitelist"))
+        }
+      }
     }
   }
 

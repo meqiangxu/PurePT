@@ -286,6 +286,26 @@ struct PurePTMobileTests {
     #expect(await backend.getSessionCallCount == 1)
   }
 
+  @Test("The server editor distinguishes Keychain passwords from profile usernames")
+  func testCredentialStorageFooter() {
+    let cases: [(AppLanguageMode, String, String)] = [
+      (
+        .english, "Passwords stay in this device’s Keychain",
+        "Usernames are saved with the server profile"
+      ),
+      (
+        .spanish, "Las contraseñas solo se guardan en el Llavero",
+        "Los nombres de usuario se guardan con el perfil"
+      ),
+      (.simplifiedChinese, "密码仅保存在此设备的钥匙串中", "用户名与服务器配置一起保存"),
+    ]
+    for (mode, passwords, usernames) in cases {
+      let footer = L10n.withLanguageMode(mode) { ServerEditorPresentation.credentialStorageFooter }
+      #expect(footer.contains(passwords))
+      #expect(footer.contains(usernames))
+    }
+  }
+
   @Test("The recovery action matches the translated retry instruction")
   func testRetryActionTranslations() {
     for locale in ["es", "zh-Hans"] {
