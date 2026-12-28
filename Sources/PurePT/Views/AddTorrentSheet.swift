@@ -86,6 +86,36 @@ enum AddTorrentSheetPolicy {
     let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty || trimmed == lastAutoFilledDir
   }
+
+  static func metadataSizeSummary(for metadata: TorrentFileMetadata) -> String {
+    guard metadata.hasKnownFileLayout else {
+      return L10n.string("Unknown size")
+    }
+    return Formatters.bytes(metadata.totalSize)
+  }
+
+  static func metadataFileCountSummary(for metadata: TorrentFileMetadata) -> String {
+    guard metadata.hasKnownFileLayout else {
+      return L10n.string("File layout unavailable")
+    }
+    return metadata.fileCount == 1
+      ? L10n.format("%lld file", metadata.fileCount)
+      : L10n.format("%lld files", metadata.fileCount)
+  }
+
+  static func insufficientSpaceWarning(
+    requiredBytes: Int64,
+    freeSpace: FreeSpaceResult
+  ) -> (required: Int64, available: Int64, shortfall: Int64)? {
+    guard requiredBytes > 0, !freeSpace.hasSufficientSpace(for: requiredBytes) else {
+      return nil
+    }
+    return (
+      required: requiredBytes,
+      available: freeSpace.sizeBytes,
+      shortfall: freeSpace.shortfallBytes(for: requiredBytes)
+    )
+  }
 }
 
 struct AddTorrentSheet: View {
@@ -455,14 +485,10 @@ struct AddTorrentSheet: View {
                 .lineLimit(2)
 
               HStack(spacing: 10) {
-                Text(Formatters.bytes(meta.totalSize))
+                Text(AddTorrentSheetPolicy.metadataSizeSummary(for: meta))
                   .monospacedDigit()
                 Text("·")
-                let fileCountText =
-                  meta.fileCount == 1
-                  ? L10n.format("%lld file", meta.fileCount)
-                  : L10n.format("%lld files", meta.fileCount)
-                Text(fileCountText)
+                Text(AddTorrentSheetPolicy.metadataFileCountSummary(for: meta))
                   .monospacedDigit()
 
                 if let host = meta.trackerHost {
@@ -504,6 +530,28 @@ struct AddTorrentSheet: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+          }
+
+          if !meta.hasKnownFileLayout {
+            HStack(alignment: .top, spacing: 6) {
+              Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.orange)
+              Text(
+                L10n.string(
+                  "This torrent has an unsupported or incomplete file layout. "
+                    + "Total size, file selection, and disk-space warnings may be incomplete."
+                )
+              )
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+              RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.orange.opacity(0.1))
+            )
           }
 
           if !meta.files.isEmpty {
@@ -962,19 +1010,15 @@ struct AddTorrentSheet: View {
   }
 
   private var insufficientSpaceWarning: (required: Int64, available: Int64, shortfall: Int64)? {
-    let requiredBytes = selectedTotalSize
     guard mode == .torrentFile,
       parsedMetadata != nil,
-      requiredBytes > 0,
-      case .loaded(let space) = freeSpaceState,
-      !space.hasSufficientSpace(for: requiredBytes)
+      case .loaded(let space) = freeSpaceState
     else {
       return nil
     }
-    return (
-      required: requiredBytes,
-      available: space.sizeBytes,
-      shortfall: space.shortfallBytes(for: requiredBytes)
+    return AddTorrentSheetPolicy.insufficientSpaceWarning(
+      requiredBytes: selectedTotalSize,
+      freeSpace: space
     )
   }
 

@@ -987,6 +987,7 @@ extension AppState {
     selectedTorrentFileStats = []
     selectedTorrentFilesID = nil
     selectedTorrentFilesIdentityKey = nil
+    selectedTorrentFilesLastRefreshedAt = nil
     selectedTorrentPeers = []
     selectedTorrentPeersIdentityKey = nil
     selectedTorrentPieceMap = nil

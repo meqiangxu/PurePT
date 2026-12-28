@@ -293,27 +293,46 @@ extension TorrentInspectorView {
     expandedFileDirIDs = topLevelDirIDs
   }
 
-  func localFilesKey(
+  static func makeLocalFilesKey(
     for torrent: Torrent,
     visibleRows: [FlattenedInspectorTopologyRow],
-    metricsByNodeID: [String: InspectorFileNodeMetrics]
+    metricsByNodeID: [String: InspectorFileNodeMetrics],
+    profile: ServerProfile,
+    selectedTab: InspectorTab,
+    isInspectorPresented: Bool
   ) -> InspectorLocalFilesKey {
     var hasher = Hasher()
     let cappedRows = visibleRows.prefix(InspectorLocalFileScanner.defaultMaxProbedNodes)
     hasher.combine(cappedRows.count)
     for row in cappedRows {
       hasher.combine(row.id)
+      hasher.combine(row.node.relativePath)
       hasher.combine(metricsByNodeID[row.id]?.isCompleted ?? false)
     }
     return InspectorLocalFilesKey(
       torrentID: torrent.id,
       downloadDir: torrent.downloadDir,
-      profileID: appState.selectedProfile.id,
-      isLocalProfile: appState.selectedProfile.isLocal,
-      remotePathMappings: appState.selectedProfile.remotePathMappings,
-      selectedTab: appState.selectedInspectorTab,
-      isInspectorPresented: appState.isInspectorPresented,
+      profileID: profile.id,
+      isLocalProfile: profile.isLocal,
+      remotePathMappings: profile.remotePathMappings,
+      selectedTab: selectedTab,
+      isInspectorPresented: isInspectorPresented,
       fileCompletionSignature: hasher.finalize()
+    )
+  }
+
+  func localFilesKey(
+    for torrent: Torrent,
+    visibleRows: [FlattenedInspectorTopologyRow],
+    metricsByNodeID: [String: InspectorFileNodeMetrics]
+  ) -> InspectorLocalFilesKey {
+    Self.makeLocalFilesKey(
+      for: torrent,
+      visibleRows: visibleRows,
+      metricsByNodeID: metricsByNodeID,
+      profile: appState.selectedProfile,
+      selectedTab: appState.selectedInspectorTab,
+      isInspectorPresented: appState.isInspectorPresented
     )
   }
 
