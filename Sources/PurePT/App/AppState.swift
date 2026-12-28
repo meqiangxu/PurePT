@@ -134,6 +134,7 @@ final class AppState {
     }
   }
 
+  var trackerProfilesUnreadable = false
   var trackerProfiles: [TrackerProfile] {
     didSet {
       if trackerProfiles != oldValue {
@@ -1477,7 +1478,13 @@ final class AppState {
     self.confirmBeforeDelete =
       userDefaults.object(forKey: Keys.confirmBeforeDelete) as? Bool ?? true
     self.hitAndRunPolicy = Self.loadHitAndRunPolicy(from: userDefaults)
-    self.trackerProfiles = Self.loadTrackerProfiles(from: userDefaults)
+    do {
+      self.trackerProfiles = try profileStore.loadTrackerProfilesStrict() ?? []
+    } catch {
+      self.trackerProfiles = []
+      self.trackerProfilesUnreadable = true
+      Self.logger.error("Could not load stored tracker profiles")
+    }
     self.reclaimCriteria = Self.loadReclaimCriteria(from: userDefaults)
     self.notificationSettings = Self.loadNotificationSettings(from: userDefaults)
     self.pushNotificationSettings = Self.loadPushNotificationSettings(from: userDefaults)

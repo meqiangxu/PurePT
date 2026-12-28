@@ -493,6 +493,7 @@ extension AppState {
   func requestRemoveTorrents(_ targets: [Torrent]) {
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
+    guard canVerifyTrackerProtection(for: uniqueTargets) else { return }
     let requiresWarning = uniqueTargets.contains {
       hitAndRunEvaluation(for: $0).requiresRemovalWarning
     }
@@ -533,6 +534,7 @@ extension AppState {
   ) async {
     let epoch = connectionEpoch
     guard await syncClientProfileIfNeeded(for: epoch) else { return }
+    guard canVerifyTrackerProtection(for: targets) else { return }
     // File-list probes only cover known IDs. Another client may have added a
     // cross-seed since the last poll, so require a full inventory before deletion.
     if let verifiedKey, deleteLocalData {

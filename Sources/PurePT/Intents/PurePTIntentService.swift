@@ -496,12 +496,15 @@ struct PurePTIntentService: Sendable {
       )
     }
 
-    let trackerProfiles = try profileStore.loadTrackerProfilesStrict() ?? []
+    // Reject unreadable settings before contacting the daemon. Recheck after the
+    // fetch because the user can edit both rules and links while it is in flight.
+    _ = try profileStore.loadTrackerProfilesStrict()
     let outcome = try await performRPC(for: profile, using: resolved) {
       let torrents = try await client.getTorrents()
+      let trackerProfiles = try profileStore.loadTrackerProfilesStrict() ?? []
       let partition = DaemonSafetyOperations.partitionForPause(
         targets: torrents,
-        policy: policy,
+        policy: profileStore.loadHitAndRunPolicy(),
         includeProtected: false,
         trackerProfiles: trackerProfiles
       )

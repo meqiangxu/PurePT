@@ -297,8 +297,10 @@ public enum TrackerProfileValidator: Sendable {
     return candidate.hostRules.compactMap { rule in
       guard saved?.hostRules.contains(rule) != true else { return nil }
       // A narrower suffix claims all children, whereas an exact rule claims only its host.
-      // A direct H&R override on the host or a parent already takes precedence.
-      guard policy.matchedOverride(for: [rule.host]) == nil else { return nil }
+      // Exemptions on secondary trackers fall through to linked rules.
+      guard policy.matchedOverride(for: [rule.host])?.rule.hasActiveTargets != true else {
+        return nil
+      }
       let owners = existingProfiles.filter { $0.id != candidate.id }
       let previous = owners.flatMap { profile in
         profile.hostRules.compactMap { old -> (length: Int, profile: TrackerProfile)? in
@@ -410,22 +412,26 @@ public enum TrackerProfileResolver: Sendable {
     var result: [String] = []
     var seen = Set<String>()
     for raw in rawInputs {
-      // Commas and semicolons inside a URL can belong to credentials, a path or a query.
-      // Only split a compact list when the entire token consists of bare hosts.
+      // Whitespace separates explicit list entries. A compact URL list may also use
+      // commas, but a query or fragment can contain nested URLs that must stay opaque.
       let separated: String
       if raw.contains(",") || raw.contains(";") {
         separated = raw.replacingOccurrences(
-          of: #"[,;](?=\s|[a-zA-Z][a-zA-Z0-9+.-]*://)"#, with: "\n",
-          options: .regularExpression
+          of: #"[,;](?=\s)"#, with: "\n", options: .regularExpression
         )
       } else {
         separated = raw
       }
       let parts = separated.split(whereSeparator: \.isNewline).flatMap { token -> [Substring] in
-        if token.contains(where: { "/?#@".contains($0) }) {
-          return [token]
+        guard token.contains(where: { "/?#@".contains($0) }) else {
+          return token.split(whereSeparator: { $0 == "," || $0 == ";" })
         }
-        return token.split(whereSeparator: { $0 == "," || $0 == ";" })
+        guard token.contains(",") else { return [token] }
+        let end = token.firstIndex { $0 == "?" || $0 == "#" } ?? token.endIndex
+        let prefix = token[..<end].replacingOccurrences(
+          of: #",(?=[a-zA-Z][a-zA-Z0-9+.-]*://)"#, with: "\n", options: .regularExpression
+        )
+        return (prefix + token[end...]).split(whereSeparator: \.isNewline)
       }
       for part in parts {
         let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -167,6 +167,7 @@ extension AppState {
     let runningTargets = deduplicatedTorrents(targets).filter { !$0.status.isPaused }
     guard !runningTargets.isEmpty else { return }
 
+    guard canVerifyTrackerProtection(for: runningTargets) else { return }
     let protectedRunning = runningTargets.filter { hitAndRunEvaluation(for: $0).isProtected }
     if !protectedRunning.isEmpty,
       hitAndRunPolicy.confirmBeforePausingProtected,
@@ -253,6 +254,7 @@ extension AppState {
 
   func pauseAllTorrents(bypassHitAndRunConfirmation: Bool = false) async {
     let epoch = connectionEpoch
+    guard canVerifyTrackerProtection(for: torrents.filter { !$0.status.isPaused }) else { return }
     let protectedRunningCount = torrents.reduce(0) { partial, torrent in
       guard !torrent.status.isPaused else { return partial }
       return partial + (hitAndRunEvaluation(for: torrent).isProtected ? 1 : 0)
@@ -309,6 +311,7 @@ extension AppState {
     } else {
       pool = torrents
     }
+    guard canVerifyTrackerProtection(for: pool.filter { !$0.status.isPaused }) else { return }
     let nonProtectedTargets = pool.filter {
       !$0.status.isPaused && !hitAndRunEvaluation(for: $0).isProtected
     }

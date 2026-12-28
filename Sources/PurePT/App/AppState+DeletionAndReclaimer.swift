@@ -292,6 +292,7 @@ extension AppState {
     guard !orderedIDs.isEmpty else { return nil }
     let liveTargets = orderedIDs.compactMap { torrentsByID[$0] }
     guard liveTargets.count == orderedIDs.count else { return nil }
+    guard canVerifyTrackerProtection(for: liveTargets) else { return nil }
     let requiresWarning = liveTargets.contains {
       hitAndRunEvaluation(for: $0).requiresRemovalWarning
     }
@@ -322,6 +323,7 @@ extension AppState {
     guard !orderedIDs.isEmpty else { return nil }
     let liveTargets = orderedIDs.compactMap { torrentsByID[$0] }
     guard liveTargets.count == orderedIDs.count else { return nil }
+    guard canVerifyTrackerProtection(for: liveTargets) else { return nil }
     let epoch = connectionEpoch
     let payloadRevision = payloadGroupingRevision
     let requiresWarning = liveTargets.contains {
@@ -375,7 +377,8 @@ extension AppState {
   }
 
   func canConfirmReclaimRemoval(_ request: PendingRemovalRequest) async -> Bool {
-    guard request.reclaimConnectionEpoch == connectionEpoch,
+    guard canVerifyTrackerProtection(for: liveTorrents(for: request)),
+      request.reclaimConnectionEpoch == connectionEpoch,
       hasAllRemovalTargets(for: request),
       await loadReclaimReport() != nil,
       request.reclaimConnectionEpoch == connectionEpoch,

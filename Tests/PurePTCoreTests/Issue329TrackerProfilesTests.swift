@@ -181,6 +181,9 @@ struct Issue329TrackerProfilesTests {
     #expect(TrackerProfileResolver.normalizeInputHosts([nested]) == ["tracker.test"])
     let inputs = [
       "https://tracker.test/announce?x=one,private123;other.test",
+      "https://tracker.test/announce?x=one;https://hidden.test/path",
+      "https://tracker.test/announce?x=one,https://hidden.test/path",
+      "https://tracker.test/announce#one,https://hidden.test/path",
       "https://user,pass@second.test/path;secret",
       "third.test,fourth.test",
       "https://fifth.test/announce,https://sixth.test/announce",

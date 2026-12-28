@@ -156,6 +156,18 @@ struct Issue329TrackerSettingsTests {
       state.removeTrackerProfile(id: candidate.id)
     }
 
+    // An exempt secondary tracker can still be protected by a linked suffix.
+    let exact = TrackerProfile(
+      displayName: "Exact", hostRules: [TrackerHostRule(host: "x.site.test")]
+    )
+    state.hitAndRunPolicy.trackerOverrides.append(
+      TrackerHitAndRunOverride(trackerHost: "x.site.test", rule: HitAndRunRule(isEnabled: false))
+    )
+    #expect(state.hitAndRunPolicy.matchedOverride(for: ["primary.test", "x.site.test"]) == nil)
+    #expect(throws: TrackerProfileValidationError.self) {
+      try state.upsertTrackerProfile(exact).get()
+    }
+
     let corrupt = Data("not-json".utf8)
     defaults.set(corrupt, forKey: AppPersistenceKeys.trackerProfiles)
     #expect(throws: TrackerProfileValidationError.self) {

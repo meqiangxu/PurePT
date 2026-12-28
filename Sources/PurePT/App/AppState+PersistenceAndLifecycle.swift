@@ -156,14 +156,28 @@ extension AppState {
     }
   }
 
-  static func loadTrackerProfiles(from userDefaults: UserDefaults) -> [TrackerProfile] {
-    PurePTStore(userDefaults: userDefaults).loadTrackerProfiles()
+  /// An unreadable profile list can hide a linked rule even on a public torrent.
+  func canVerifyTrackerProtection(for targets: @autoclosure () -> [Torrent]) -> Bool {
+    guard trackerProfilesUnreadable, hitAndRunPolicy.isEnabled,
+      hitAndRunPolicy.trackerOverrides.contains(where: { $0.rule.hasActiveTargets }),
+      targets().contains(where: {
+        !$0.allTrackerHosts.isEmpty
+          && hitAndRunPolicy.matchedOverride(for: $0.allTrackerHosts) == nil
+      })
+    else { return true }
+    showNotice(
+      L10n.string(
+        "Cannot verify H&R protection. Restore tracker profiles before pausing or removing."
+      ), style: .error
+    )
+    return false
   }
 
   @discardableResult
   func persistTrackerProfiles(_ updated: [TrackerProfile]) -> TrackerProfileValidationError? {
     do {
       try profileStore.saveTrackerProfiles(updated)
+      trackerProfilesUnreadable = false
       trackerProfiles = updated
       return nil
     } catch {

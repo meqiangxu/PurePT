@@ -47,6 +47,7 @@ private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
   private var pausedTorrentCount: Int
   private var totalTorrentCount: Int
   private var torrentsJSON: String
+  private let onTorrentGet: (@Sendable () throws -> Void)?
   private var refusePTSafeModeEnforcement: Bool
   private var omitSafetyFlagsInSessionGet: Bool
   private var forcedErrorByMethod: [String: Error] = [:]
@@ -66,9 +67,11 @@ private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
     pausedTorrentCount: Int = 1,
     totalTorrentCount: Int = 4,
     torrentsJSON: String = "[]",
+    onTorrentGet: (@Sendable () throws -> Void)? = nil,
     refusePTSafeModeEnforcement: Bool = false,
     omitSafetyFlagsInSessionGet: Bool = false
   ) {
+    self.onTorrentGet = onTorrentGet
     self.sessionToken = sessionToken
     self.requireHandshake = requireHandshake
     self.altSpeedEnabled = altSpeedEnabled
@@ -126,6 +129,7 @@ private final class MockIntentsRPCTransport: RPCTransport, @unchecked Sendable {
       case respond(Data)
     }
 
+    if method == "torrent-get" { try onTorrentGet?() }
     let action: Action = lock.withLock {
       recordedCalls.append(
         RecordedCall(
@@ -570,6 +574,34 @@ struct AppIntentsTests {
       try await service.pauseAllTorrents(skipHitAndRunProtected: true)
     }
     #expect(transport.calls.filter { $0.method == "torrent-stop" }.count == stopIndices.count)
+    defaults.removeObject(forKey: AppPersistenceKeys.trackerProfiles)
+
+    // A link saved while fetching torrents must apply to this guarded pause.
+    let linked = TrackerHitAndRunOverride(trackerHost: "main.test", rule: .defaultPTRule)
+    let store = PurePTStore(userDefaults: defaults)
+    var linkedPolicy = policy
+    linkedPolicy.defaultRule.isEnabled = false
+    linkedPolicy.trackerOverrides = [linked]
+    defaults.set(try JSONEncoder().encode(linkedPolicy), forKey: AppPersistenceKeys.hitAndRunPolicy)
+    let changingTransport = MockIntentsRPCTransport(
+      torrentsJSON: torrentsJSON,
+      onTorrentGet: {
+        try store.saveTrackerProfiles([
+          TrackerProfile(
+            displayName: "Alias", hostRules: [TrackerHostRule(host: "tracker.example")],
+            linkedHitAndRunOverrideID: linked.id
+          )
+        ])
+      }
+    )
+    let changingService = PurePTIntentService(
+      profileStore: PurePTIntentProfileStore(
+        userDefaults: defaults, credentialStore: InMemoryCredentialStore()
+      ),
+      transportFactory: { changingTransport }
+    )
+    let outcome = try await changingService.pauseAllTorrents()
+    #expect(outcome.pausedCount == 1)
     defaults.removeObject(forKey: AppPersistenceKeys.trackerProfiles)
 
     // When H&R guardrails are disabled, skipHitAndRunProtected=false pauses all torrents.

@@ -42307,6 +42307,28 @@
         }
       }
     },
+    "Cannot verify H&R protection. Restore tracker profiles before pausing or removing." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cannot verify H&R protection. Restore tracker profiles before pausing or removing."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo verificar la protección H&R. Restaura los perfiles de trackers antes de pausar o eliminar estos torrents."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法验证 H&R 保护。请先恢复 Tracker 配置，再暂停或移除这些种子。"
+          }
+        }
+      }
+    },
     "Default PT Rule (%@)" : {
       "localizations" : {
         "en" : {
