@@ -126,6 +126,19 @@ final class MobileShellModel {
     )
   }
 
+  /// Builds a reusable import coordinator backed by the active environment and local policies.
+  func makeImportCoordinator(
+    entryPoint: SafetyEntryPoint = .manualImport
+  ) -> MobileTorrentImportCoordinator {
+    MobileTorrentImportCoordinator(
+      backendFactory: environment.backendFactory,
+      safetyGuardProvider: { [weak self] in
+        self?.makeSafetyGuard() ?? MobileSafetyGuard()
+      },
+      entryPoint: entryPoint
+    )
+  }
+
   /// Builds a credential-free cross-process server summary for shared surfaces.
   func makeCrossProcessServerSummary() -> RedactedCrossProcessServerSummary? {
     guard let saved = savedServer else { return nil }

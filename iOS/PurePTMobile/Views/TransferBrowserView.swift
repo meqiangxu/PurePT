@@ -126,6 +126,7 @@ struct TransferBrowserView: View {
   let browser: RemoteTransferBrowser
   let ptSafeAssessment: PTSafeModeAssessment
   let onAddServer: () -> Void
+  let onAddTransfer: () -> Void
   let onOpenServerSettings: () -> Void
   let onOpenSafety: () -> Void
   let onEnforcePTSafeMode: () -> Void
@@ -159,6 +160,11 @@ struct TransferBrowserView: View {
     .toolbar {
       if browser.serverProfile != nil {
         ToolbarItem(placement: .primaryAction) {
+          Button(action: onAddTransfer) {
+            Label(L10n.string("Add Transfer"), systemImage: "plus")
+          }
+        }
+        ToolbarItem(placement: .topBarLeading) {
           Button {
             Task {
               await browser.refreshNow(forceFullSync: true)
@@ -289,6 +295,8 @@ struct TransferBrowserView: View {
       } description: {
         Text(L10n.string("This server currently has no transfers."))
       } actions: {
+        Button(L10n.string("Add Transfer"), action: onAddTransfer)
+          .buttonStyle(.borderedProminent)
         Button(L10n.string("Refresh")) {
           Task {
             await browser.refreshNow(forceFullSync: true)

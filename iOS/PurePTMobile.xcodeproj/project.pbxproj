@@ -22,6 +22,7 @@
 		A10000040000000000000013 /* TransferRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000017 /* TransferRowView.swift */; };
 		A10000040000000000000014 /* PTSafeModeStatusCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000018 /* PTSafeModeStatusCard.swift */; };
 		A10000040000000000000015 /* SafetySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000019 /* SafetySettingsView.swift */; };
+		A10000040000000000000016 /* AddTorrentSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000020 /* AddTorrentSheet.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -54,6 +55,7 @@
 		A10000030000000000000017 /* TransferRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferRowView.swift; sourceTree = "<group>"; };
 		A10000030000000000000018 /* PTSafeModeStatusCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PTSafeModeStatusCard.swift; sourceTree = "<group>"; };
 		A10000030000000000000019 /* SafetySettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafetySettingsView.swift; sourceTree = "<group>"; };
+		A10000030000000000000020 /* AddTorrentSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddTorrentSheet.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -121,6 +123,7 @@
 		A10000020000000000000005 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				A10000030000000000000020 /* AddTorrentSheet.swift */,
 				A10000030000000000000014 /* ConnectionDiagnosisCard.swift */,
 				A10000030000000000000009 /* MobileShellView.swift */,
 				A10000030000000000000018 /* PTSafeModeStatusCard.swift */,
@@ -270,6 +273,7 @@
 				A10000040000000000000013 /* TransferRowView.swift in Sources */,
 				A10000040000000000000014 /* PTSafeModeStatusCard.swift in Sources */,
 				A10000040000000000000015 /* SafetySettingsView.swift in Sources */,
+				A10000040000000000000016 /* AddTorrentSheet.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

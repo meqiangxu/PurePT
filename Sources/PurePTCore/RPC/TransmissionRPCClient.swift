@@ -1653,6 +1653,7 @@ public actor TransmissionRPCClient: TorrentBackend {
     }
     let nsError = error as NSError
     if nsError.domain == NSURLErrorDomain {
+      NetworkErrorObservation.current?.record(urlErrorCode: nsError.code)
       switch nsError.code {
       case NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost:
         return .networkError(
@@ -1674,6 +1675,38 @@ public actor TransmissionRPCClient: TorrentBackend {
     }
     return .networkError(SensitiveTextRedactor.redactSensitiveText(error.localizedDescription))
   }
+}
+
+// MARK: - Task-local Network Error Observation
+
+/// Captures the underlying `NSURLError` code across RPC client mapping without altering
+/// `TransmissionRPCError.networkError(String)` localization or enum shape.
+public enum NetworkErrorObservation: Sendable {
+  /// Thread-safe holder recording the most recent `NSURLError` code observed in a task.
+  public final class Box: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedCode: Int?
+
+    /// Creates an empty observation box.
+    public init() {}
+
+    /// Records an `NSURLError` code.
+    public func record(urlErrorCode: Int) {
+      lock.lock()
+      recordedCode = urlErrorCode
+      lock.unlock()
+    }
+
+    /// The last recorded `NSURLError` code, if any.
+    public var lastURLErrorCode: Int? {
+      lock.lock()
+      defer { lock.unlock() }
+      return recordedCode
+    }
+  }
+
+  /// Task-local box populated by `TransmissionRPCClient` and `QBittorrentBackend`.
+  @TaskLocal public static var current: Box?
 }
 
 // MARK: - Private RPC Envelopes

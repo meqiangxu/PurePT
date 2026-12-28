@@ -8,6 +8,7 @@ struct MobileShellView: View {
   @State private var selectedSection: ShellSection? = .transfers
   @State private var selectedTab: ShellSection = .transfers
   @State private var editorPresentation: ServerEditorPresentation?
+  @State private var isAddTorrentPresented = false
   @State private var removalTarget: UUID?
 
   let model: MobileShellModel
@@ -71,6 +72,26 @@ struct MobileShellView: View {
     .sheet(item: $editorPresentation) { presentation in
       ServerEditorSheet(presentation: presentation, model: model)
     }
+    .sheet(isPresented: $isAddTorrentPresented) {
+      if let saved = model.savedServer {
+        AddTorrentSheet(
+          profile: saved.profile,
+          redactedEndpoint: saved.redactedEndpoint,
+          coordinator: model.makeImportCoordinator(),
+          onCompleted: { outcome in
+            if case .added = outcome {
+              Task {
+                await model.transferBrowser.refreshNow(forceFullSync: true)
+              }
+            } else if case .uncertainAfterConnectionLoss = outcome {
+              Task {
+                await model.transferBrowser.refreshNow(forceFullSync: true)
+              }
+            }
+          }
+        )
+      }
+    }
     .confirmationDialog(
       L10n.string("Remove Saved Server?"),
       isPresented: Binding(
@@ -120,6 +141,9 @@ struct MobileShellView: View {
         ptSafeAssessment: model.ptSafeAssessment,
         onAddServer: {
           editorPresentation = .add
+        },
+        onAddTransfer: {
+          isAddTorrentPresented = true
         },
         onOpenServerSettings: {
           selectedSection = .server

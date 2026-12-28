@@ -348,6 +348,82 @@ extension QBittorrentBackend {
     )
   }
 
+  /// Applies download priorities for parsed metainfo file indices using path+size matching and
+  /// bounded HTTP 404 retry when qBittorrent has not yet indexed `torrents/files`.
+  func setParsedFilesPriority(
+    torrentID: TorrentID,
+    metadata: TorrentFileMetadata,
+    fileIndices: [Int],
+    priority: TorrentFilePriority
+  ) async throws {
+    guard priority != .low else {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("qBittorrent does not support Low file priority.")
+      )
+    }
+    let normalized = try Self.validateNonNegativeFileIndices(fileIndices)
+    guard !normalized.isEmpty else { return }
+    try Task.checkCancellation()
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    let qbPriority = priority == .high ? "6" : "1"
+
+    var attempt = 0
+    while true {
+      guard profileEpoch == expectedEpoch, cache.cacheResetGeneration == expectedResetGen else {
+        throw TransmissionRPCError.profileChanged
+      }
+      do {
+        let hash = torrentID.rawValue
+        let filesData = try await requestData(
+          endpoint: "torrents/files",
+          method: "GET",
+          queryItems: [URLQueryItem(name: "hash", value: hash)],
+          expectedEpoch: expectedEpoch,
+          expectedCacheResetGeneration: expectedResetGen
+        )
+        try Task.checkCancellation()
+        guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen
+        else {
+          throw TransmissionRPCError.profileChanged
+        }
+        let dtos = try decodeJSON([QBittorrentFileDTO].self, from: filesData)
+        let mappedIDs = try Self.mapParsedUnwantedFileIDs(
+          metadata: metadata,
+          unwantedIndices: normalized,
+          daemonFiles: dtos
+        )
+        guard !mappedIDs.isEmpty else {
+          throw TransmissionRPCError.invalidArgument(
+            L10n.string("No matching files found on qBittorrent for priority update.")
+          )
+        }
+        let idList = mappedIDs.map(String.init).joined(separator: "|")
+        _ = try await postForm(
+          endpoint: "torrents/filePrio",
+          fields: [
+            ("hash", hash),
+            ("id", idList),
+            ("priority", qbPriority),
+          ],
+          expectedEpoch: expectedEpoch,
+          expectedCacheResetGeneration: expectedResetGen
+        )
+        return
+      } catch TransmissionRPCError.httpError(statusCode: 404, message: _) where attempt < 2 {
+        attempt += 1
+        guard profileEpoch == expectedEpoch else {
+          throw TransmissionRPCError.profileChanged
+        }
+        try await retrySleep(100_000_000)
+        guard profileEpoch == expectedEpoch else {
+          throw TransmissionRPCError.profileChanged
+        }
+      }
+    }
+  }
+
   /// Updates download priority for file indices inside `torrentID`.
   public func setFilesPriority(
     torrentID: TorrentID,
