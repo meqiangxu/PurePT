@@ -15,6 +15,48 @@ public enum AppPersistenceKeys: Sendable {
   public static let languageMode = AppLanguageMode.userDefaultsKey
   /// Persisted per-torrent re-announce cooldown timestamps for CLI/MCP rate limiting.
   public static let reannounceCooldowns = "PurePT.reannounceCooldowns"
+  /// Persisted post-restore safety hold state surviving app relaunches.
+  public static let restoreSafetyHold = "PurePT.restoreSafetyHold"
+  /// Persisted polling interval in seconds.
+  public static let pollingInterval = "PurePT.pollingInterval"
+  /// Persisted fleet polling interval in seconds.
+  public static let fleetPollingInterval = "PurePT.fleetPollingInterval"
+  /// Persisted flag pausing polling while the app is in the background.
+  public static let pausePollingInBackground = "PurePT.pausePollingInBackground"
+  /// Persisted confirmation toggle before removing torrents.
+  public static let confirmBeforeDelete = "PurePT.confirmBeforeDelete"
+  /// Persisted JSON-encoded `ReclaimCriteria`.
+  public static let reclaimCriteria = "PurePT.reclaimCriteria"
+  /// Persisted JSON-encoded `WatchFolderSettings`.
+  public static let watchFolderSettings = "PurePT.watchFolderSettings"
+  /// Persisted JSON-encoded `NotificationSettings`.
+  public static let notificationSettings = "PurePT.notificationSettings"
+  /// Persisted JSON-encoded `PushNotificationSettings`.
+  public static let pushNotificationSettings = "PurePT.pushNotificationSettings"
+  /// Persisted JSON-encoded `TrackerQuotaAlertPolicy`.
+  public static let trackerQuotaAlertPolicy = "PurePT.trackerQuotaAlertPolicy"
+  /// Persisted menu bar display mode raw string.
+  public static let menuBarDisplayMode = "PurePT.menuBarDisplayMode"
+  /// Persisted appearance mode raw string.
+  public static let appearanceMode = "PurePT.appearanceMode"
+  /// Persisted sidebar sparkline expanded toggle.
+  public static let isSidebarSparklineExpanded = "PurePT.isSidebarSparklineExpanded"
+  /// Persisted sidebar trackers expanded toggle.
+  public static let isSidebarTrackersExpanded = "PurePT.isSidebarTrackersExpanded"
+  /// Persisted sidebar labels expanded toggle.
+  public static let isSidebarLabelsExpanded = "PurePT.isSidebarLabelsExpanded"
+  /// Persisted torrent view mode raw string.
+  public static let torrentViewMode = "PurePT.torrentViewMode"
+  /// Persisted card density raw string.
+  public static let cardDensity = "PurePT.cardDensity"
+  /// Persisted dock badge mode raw string.
+  public static let dockBadgeMode = "PurePT.dockBadgeMode"
+  /// Persisted automatic update check toggle.
+  public static let autoCheckForUpdates = "PurePT.autoCheckForUpdates"
+  /// Persisted update check frequency raw string.
+  public static let updateCheckFrequency = "PurePT.updateCheckFrequency"
+  /// Persisted onboarding completion toggle.
+  public static let hasCompletedOnboarding = "PurePT.hasCompletedOnboarding"
 }
 
 /// Thread-safe `Sendable` wrapper for `UserDefaults` (documented thread-safe by Apple).
@@ -1030,6 +1072,58 @@ public struct PurePTStore: Sendable {
   /// Persists the PT Safe Mode preference.
   public func setPTSafeModeEnabled(_ enabled: Bool) {
     defaultsBox.defaults.set(enabled, forKey: AppPersistenceKeys.ptSafeModeEnabled)
+  }
+
+  /// Result of strictly inspecting persisted profiles without migrating or substituting defaults.
+  public enum PersistedProfilesInspection: Equatable, Sendable {
+    /// No server profiles are stored in `UserDefaults`.
+    case empty
+    /// Persisted profiles decoded cleanly; reports whether legacy plaintext passwords existed.
+    case loaded([ServerProfile], hasLegacyPlaintextPasswords: Bool)
+  }
+
+  /// Inspects persisted server profiles read-only without mutating defaults or Keychain.
+  ///
+  /// Throws `PurePTStoreError.decodingFailed` when stored JSON is corrupt or incomplete.
+  public func inspectPersistedProfilesReadOnly() throws -> PersistedProfilesInspection {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.profiles) else {
+      return .empty
+    }
+    let decoded: [ServerProfile]
+    do {
+      decoded = try JSONDecoder().decode([ServerProfile].self, from: data)
+    } catch {
+      throw PurePTStoreError.decodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+    let hasLegacyPasswords =
+      Self.containsLegacyPasswordKey(in: data) || decoded.contains { !$0.password.isEmpty }
+    let scrubbed = decoded.map { profile -> ServerProfile in
+      var copy = profile
+      copy.password = ""
+      return copy
+    }
+    if scrubbed.isEmpty {
+      return .empty
+    }
+    return .loaded(scrubbed, hasLegacyPlaintextPasswords: hasLegacyPasswords)
+  }
+
+  /// Inspects persisted Hit & Run policy read-only, throwing on corrupt JSON.
+  public func inspectHitAndRunPolicyReadOnly() throws -> HitAndRunPolicy? {
+    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.hitAndRunPolicy) else {
+      return nil
+    }
+    do {
+      return try JSONDecoder().decode(HitAndRunPolicy.self, from: data)
+    } catch {
+      throw PurePTStoreError.decodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
   }
 
   /// Loads the persisted Hit & Run policy or returns defaults when absent or corrupt.

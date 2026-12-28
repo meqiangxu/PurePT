@@ -12,11 +12,15 @@ extension AppState {
   }
 
   var canPollAllEnabledRSSFeeds: Bool {
-    hasCompletedInitialRSSLoad && !isPollingAllRSSFeeds && rssFeeds.contains(where: \.isEnabled)
+    hasCompletedInitialRSSLoad
+      && !isPollingAllRSSFeeds
+      && rssFeeds.contains { $0.isEnabled && !restoreSafetyHold.isRSSFeedHeld($0.id) }
   }
 
   func canPollRSSFeed(id: UUID) -> Bool {
-    hasCompletedInitialRSSLoad && !inFlightRSSFeedIDs.contains(id)
+    hasCompletedInitialRSSLoad
+      && !inFlightRSSFeedIDs.contains(id)
+      && !restoreSafetyHold.isRSSFeedHeld(id)
   }
 
   func waitForInitialRSSLoad() async {
@@ -818,7 +822,7 @@ extension AppState {
 
     let now = nowProvider()
     let targetFeedIDs = rssFeeds.compactMap { feed -> UUID? in
-      guard feed.isEnabled else { return nil }
+      guard feed.isEnabled, !restoreSafetyHold.isRSSFeedHeld(feed.id) else { return nil }
       if dueOnly, let lastFetchedAt = feed.lastFetchedAt {
         let interval = TimeInterval(RSSFeed.clampPollInterval(feed.pollIntervalMinutes) * 60)
         if now.timeIntervalSince(lastFetchedAt) < interval {

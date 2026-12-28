@@ -1,0 +1,439 @@
+import CryptoKit
+import Foundation
+
+/// Read-only snapshot of live macOS settings used for capture, diffing, and stale-preview checks.
+public struct LiveSettingsSnapshot: Equatable, Sendable {
+  /// Persisted server profiles (passwords scrubbed).
+  public var serverProfiles: [ServerProfile]
+  /// Persisted selected server profile UUID, if set.
+  public var selectedProfileID: UUID?
+  /// PT Safe Mode enabled flag (fail-closed default `true`).
+  public var ptSafeModeEnabled: Bool
+  /// Hit & Run policy.
+  public var hitAndRunPolicy: HitAndRunPolicy
+  /// Tracker quota alert policy.
+  public var trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy
+  /// Disk reclaim criteria.
+  public var reclaimCriteria: ReclaimCriteria
+  /// Confirm before deleting torrents toggle.
+  public var confirmBeforeDelete: Bool
+  /// Persisted RSS feeds (includes `seenItemKeys` for preservation during restore).
+  public var rssFeeds: [RSSFeed]
+  /// Persisted watch folder settings.
+  public var watchFolder: BackupWatchFolderSettings
+  /// Local macOS notification settings.
+  public var notifications: NotificationSettings
+  /// External push notification settings (metadata only).
+  public var pushNotifications: PushNotificationSettings
+  /// Explicit allowlisted general preferences.
+  public var generalPreferences: BackupGeneralPreferences
+  /// Optional forward-compatible site defaults entries.
+  public var siteDefaults: [BackupSiteDefaultEntry]?
+  /// Profile IDs with stored credentials (or `nil` if Keychain check was denied).
+  public var profileIDsWithCredentials: Set<UUID>
+  /// RSS feed IDs with stored URLs (or `nil` if Keychain check was denied).
+  public var rssFeedIDsWithURLs: Set<UUID>
+  /// Push channel IDs with stored secrets.
+  public var pushChannelIDsWithSecrets: Set<UUID>
+  /// Whether any Keychain read was denied during capture.
+  public var hadDeniedKeychainAccess: Bool
+  /// Deterministic SHA-256 fingerprint of this live settings state.
+  public var stateFingerprint: String
+
+  /// Creates a live settings snapshot and computes its fingerprint when omitted.
+  public init(
+    serverProfiles: [ServerProfile],
+    selectedProfileID: UUID?,
+    ptSafeModeEnabled: Bool,
+    hitAndRunPolicy: HitAndRunPolicy,
+    trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy,
+    reclaimCriteria: ReclaimCriteria,
+    confirmBeforeDelete: Bool,
+    rssFeeds: [RSSFeed],
+    watchFolder: BackupWatchFolderSettings,
+    notifications: NotificationSettings,
+    pushNotifications: PushNotificationSettings,
+    generalPreferences: BackupGeneralPreferences,
+    siteDefaults: [BackupSiteDefaultEntry]? = nil,
+    profileIDsWithCredentials: Set<UUID> = [],
+    rssFeedIDsWithURLs: Set<UUID> = [],
+    pushChannelIDsWithSecrets: Set<UUID> = [],
+    hadDeniedKeychainAccess: Bool = false,
+    stateFingerprint: String? = nil
+  ) {
+    self.serverProfiles = serverProfiles
+    self.selectedProfileID = selectedProfileID
+    self.ptSafeModeEnabled = ptSafeModeEnabled
+    self.hitAndRunPolicy = hitAndRunPolicy
+    self.trackerQuotaAlertPolicy = trackerQuotaAlertPolicy
+    self.reclaimCriteria = reclaimCriteria
+    self.confirmBeforeDelete = confirmBeforeDelete
+    self.rssFeeds = rssFeeds
+    self.watchFolder = watchFolder
+    self.notifications = notifications
+    self.pushNotifications = pushNotifications
+    self.generalPreferences = generalPreferences
+    self.siteDefaults = siteDefaults
+    self.profileIDsWithCredentials = profileIDsWithCredentials
+    self.rssFeedIDsWithURLs = rssFeedIDsWithURLs
+    self.pushChannelIDsWithSecrets = pushChannelIDsWithSecrets
+    self.hadDeniedKeychainAccess = hadDeniedKeychainAccess
+    self.stateFingerprint =
+      stateFingerprint
+      ?? SettingsBackupCaptureService.computeStateFingerprint(
+        serverProfiles: serverProfiles,
+        selectedProfileID: selectedProfileID,
+        ptSafeModeEnabled: ptSafeModeEnabled,
+        hitAndRunPolicy: hitAndRunPolicy,
+        trackerQuotaAlertPolicy: trackerQuotaAlertPolicy,
+        reclaimCriteria: reclaimCriteria,
+        confirmBeforeDelete: confirmBeforeDelete,
+        rssFeeds: rssFeeds,
+        watchFolder: watchFolder,
+        notifications: notifications,
+        pushNotifications: pushNotifications,
+        generalPreferences: generalPreferences,
+        siteDefaults: siteDefaults
+      )
+  }
+}
+
+/// Non-mutating, strict reader capturing live settings into a backup payload or diff snapshot.
+public enum SettingsBackupCaptureService: Sendable {
+  /// Captures a read-only snapshot and allowlisted backup payload without mutating stores.
+  public static func captureLiveSnapshot(
+    profileStore: PurePTStore,
+    rssFeedStore: RSSFeedStore,
+    userDefaults: UserDefaults,
+    pushSecretStore: (any PushSecretStoring)?,
+    appVersion: String,
+    capturedAt: Date = Date()
+  ) throws -> (snapshot: LiveSettingsSnapshot, payload: SettingsBackupPayload) {
+    let profilesInspection = try profileStore.inspectPersistedProfilesReadOnly()
+    let profiles: [ServerProfile]
+    switch profilesInspection {
+    case .empty:
+      profiles = []
+    case .loaded(let loaded, _):
+      profiles = loaded
+    }
+
+    let selectedProfileID = profileStore.selectedProfileID()
+    let ptSafeModeEnabled = profileStore.isPTSafeModeEnabled()
+    let hitAndRunPolicy = try profileStore.inspectHitAndRunPolicyReadOnly() ?? HitAndRunPolicy()
+    let trackerQuotaAlertPolicy =
+      try decodeOptionalJSON(
+        TrackerQuotaAlertPolicy.self,
+        key: AppPersistenceKeys.trackerQuotaAlertPolicy,
+        userDefaults: userDefaults,
+        label: "tracker quota alert policy"
+      ) ?? TrackerQuotaAlertPolicy()
+    let reclaimCriteria =
+      try decodeOptionalJSON(
+        ReclaimCriteria.self,
+        key: AppPersistenceKeys.reclaimCriteria,
+        userDefaults: userDefaults,
+        label: "reclaim criteria"
+      ) ?? ReclaimCriteria()
+    let confirmBeforeDelete =
+      userDefaults.object(forKey: AppPersistenceKeys.confirmBeforeDelete) as? Bool ?? true
+
+    let rssInspection = rssFeedStore.inspectPersistedFeedsReadOnly()
+    let rssFeeds: [RSSFeed]
+    switch rssInspection {
+    case .empty:
+      rssFeeds = []
+    case .loaded(let loaded):
+      rssFeeds = loaded
+    case .partial(_, let failedCount):
+      throw SettingsBackupError.incompleteOrCorruptSource(
+        L10n.format("%lld RSS feed entry(ies) could not be read.", Int64(failedCount))
+      )
+    case .corrupt(let detail):
+      throw SettingsBackupError.incompleteOrCorruptSource(
+        L10n.format("RSS feed store is unreadable: %@", detail)
+      )
+    }
+
+    let watchFolder =
+      try decodeOptionalJSON(
+        BackupWatchFolderSettings.self,
+        key: AppPersistenceKeys.watchFolderSettings,
+        userDefaults: userDefaults,
+        label: "watch folder settings"
+      ) ?? BackupWatchFolderSettings()
+    let notifications =
+      try decodeOptionalJSON(
+        NotificationSettings.self,
+        key: AppPersistenceKeys.notificationSettings,
+        userDefaults: userDefaults,
+        label: "notification settings"
+      ) ?? NotificationSettings()
+    let pushNotifications =
+      try decodeOptionalJSON(
+        PushNotificationSettings.self,
+        key: AppPersistenceKeys.pushNotificationSettings,
+        userDefaults: userDefaults,
+        label: "push notification settings"
+      ) ?? PushNotificationSettings()
+
+    let generalPreferences = BackupGeneralPreferences(
+      languageMode: userDefaults.string(forKey: AppPersistenceKeys.languageMode)
+        ?? AppLanguageMode.system.rawValue,
+      appearanceMode: userDefaults.string(forKey: AppPersistenceKeys.appearanceMode) ?? "system",
+      pollingInterval: userDefaults.object(forKey: AppPersistenceKeys.pollingInterval) as? Double
+        ?? PollingBackoffPolicy.defaultPollingInterval,
+      fleetPollingInterval: userDefaults.object(forKey: AppPersistenceKeys.fleetPollingInterval)
+        as? Double ?? FleetMonitor.defaultPollingInterval,
+      pausePollingInBackground: userDefaults.object(
+        forKey: AppPersistenceKeys.pausePollingInBackground
+      ) as? Bool ?? false,
+      menuBarDisplayMode: userDefaults.string(forKey: AppPersistenceKeys.menuBarDisplayMode)
+        ?? "compactStacked",
+      isSidebarSparklineExpanded: userDefaults.object(
+        forKey: AppPersistenceKeys.isSidebarSparklineExpanded
+      ) as? Bool ?? true,
+      isSidebarTrackersExpanded: userDefaults.object(
+        forKey: AppPersistenceKeys.isSidebarTrackersExpanded
+      ) as? Bool ?? true,
+      isSidebarLabelsExpanded: userDefaults.object(
+        forKey: AppPersistenceKeys.isSidebarLabelsExpanded
+      ) as? Bool ?? true,
+      torrentViewMode: userDefaults.string(forKey: AppPersistenceKeys.torrentViewMode) ?? "cards",
+      cardDensity: userDefaults.string(forKey: AppPersistenceKeys.cardDensity) ?? "comfortable",
+      dockBadgeMode: userDefaults.string(forKey: AppPersistenceKeys.dockBadgeMode)
+        ?? "countAndProgress",
+      autoCheckForUpdates: userDefaults.object(forKey: AppPersistenceKeys.autoCheckForUpdates)
+        as? Bool ?? true,
+      updateCheckFrequency: userDefaults.string(forKey: AppPersistenceKeys.updateCheckFrequency)
+        ?? UpdateCheckFrequency.daily.rawValue
+    )
+
+    var hadDeniedKeychain = false
+    var profileIDsWithCredentials = Set<UUID>()
+    var credentialReentryItems: [CredentialReentryItem] = []
+
+    for profile in profiles {
+      do {
+        if try profileStore.hasStoredCredential(for: profile.id) {
+          profileIDsWithCredentials.insert(profile.id)
+          credentialReentryItems.append(
+            CredentialReentryItem(
+              kind: .serverPassword,
+              targetID: profile.id,
+              displayName: profile.name
+            )
+          )
+        }
+      } catch {
+        hadDeniedKeychain = true
+        credentialReentryItems.append(
+          CredentialReentryItem(
+            kind: .serverPassword,
+            targetID: profile.id,
+            displayName: profile.name
+          )
+        )
+      }
+    }
+
+    var rssFeedIDsWithURLs = Set<UUID>()
+    for feed in rssFeeds {
+      do {
+        if let rawURL = try rssFeedStore.loadFeedURL(for: feed.id), !rawURL.isEmpty {
+          rssFeedIDsWithURLs.insert(feed.id)
+        }
+      } catch {
+        hadDeniedKeychain = true
+      }
+      credentialReentryItems.append(
+        CredentialReentryItem(
+          kind: .rssFeedURL,
+          targetID: feed.id,
+          displayName: feed.name
+        )
+      )
+    }
+
+    var pushChannelIDsWithSecrets = Set<UUID>()
+    if let pushSecretStore {
+      for channel in pushNotifications.channels {
+        do {
+          if let secret = try pushSecretStore.loadSecret(forKey: channel.id.uuidString),
+            !secret.isEmpty
+          {
+            pushChannelIDsWithSecrets.insert(channel.id)
+            credentialReentryItems.append(
+              CredentialReentryItem(
+                kind: .pushChannelSecret,
+                targetID: channel.id,
+                displayName: channel.name
+              )
+            )
+          }
+        } catch {
+          hadDeniedKeychain = true
+          credentialReentryItems.append(
+            CredentialReentryItem(
+              kind: .pushChannelSecret,
+              targetID: channel.id,
+              displayName: channel.name
+            )
+          )
+        }
+      }
+    }
+
+    let backupProfiles = profiles.map { profile in
+      BackupServerProfile(
+        from: profile,
+        hadStoredCredential: profileIDsWithCredentials.contains(profile.id)
+      )
+    }
+    let backupFeeds = rssFeeds.map { feed in
+      BackupRSSFeed(
+        from: feed,
+        hadStoredFeedURL: rssFeedIDsWithURLs.contains(feed.id)
+      )
+    }
+    let backupPush = BackupPushNotificationSettings(
+      isEnabled: pushNotifications.isEnabled,
+      channels: pushNotifications.channels,
+      triggers: pushNotifications.triggers,
+      cooldownMinutes: pushNotifications.cooldownMinutes,
+      channelIDsRequiringSecrets: Array(pushChannelIDsWithSecrets).sorted {
+        $0.uuidString < $1.uuidString
+      }
+    )
+
+    let snapshot = LiveSettingsSnapshot(
+      serverProfiles: profiles,
+      selectedProfileID: selectedProfileID,
+      ptSafeModeEnabled: ptSafeModeEnabled,
+      hitAndRunPolicy: hitAndRunPolicy,
+      trackerQuotaAlertPolicy: trackerQuotaAlertPolicy,
+      reclaimCriteria: reclaimCriteria,
+      confirmBeforeDelete: confirmBeforeDelete,
+      rssFeeds: rssFeeds,
+      watchFolder: watchFolder,
+      notifications: notifications,
+      pushNotifications: pushNotifications,
+      generalPreferences: generalPreferences,
+      siteDefaults: nil,
+      profileIDsWithCredentials: profileIDsWithCredentials,
+      rssFeedIDsWithURLs: rssFeedIDsWithURLs,
+      pushChannelIDsWithSecrets: pushChannelIDsWithSecrets,
+      hadDeniedKeychainAccess: hadDeniedKeychain
+    )
+
+    let payload = SettingsBackupPayload(
+      capturedAt: capturedAt,
+      appVersion: appVersion,
+      serverProfiles: backupProfiles,
+      selectedProfileID: selectedProfileID,
+      ptSafeModeEnabled: ptSafeModeEnabled,
+      hitAndRunPolicy: hitAndRunPolicy,
+      trackerQuotaAlertPolicy: trackerQuotaAlertPolicy,
+      reclaimCriteria: reclaimCriteria,
+      confirmBeforeDelete: confirmBeforeDelete,
+      rssFeeds: backupFeeds,
+      watchFolder: watchFolder,
+      notifications: notifications,
+      pushNotifications: backupPush,
+      generalPreferences: generalPreferences,
+      siteDefaults: nil,
+      exclusions: .standard,
+      credentialsRequiringReentry: credentialReentryItems
+    )
+
+    return (snapshot, payload)
+  }
+
+  /// Computes a canonical SHA-256 fingerprint for stale-preview detection.
+  public static func computeLocalStateFingerprint(from snapshot: LiveSettingsSnapshot) -> String {
+    computeStateFingerprint(
+      serverProfiles: snapshot.serverProfiles,
+      selectedProfileID: snapshot.selectedProfileID,
+      ptSafeModeEnabled: snapshot.ptSafeModeEnabled,
+      hitAndRunPolicy: snapshot.hitAndRunPolicy,
+      trackerQuotaAlertPolicy: snapshot.trackerQuotaAlertPolicy,
+      reclaimCriteria: snapshot.reclaimCriteria,
+      confirmBeforeDelete: snapshot.confirmBeforeDelete,
+      rssFeeds: snapshot.rssFeeds,
+      watchFolder: snapshot.watchFolder,
+      notifications: snapshot.notifications,
+      pushNotifications: snapshot.pushNotifications,
+      generalPreferences: snapshot.generalPreferences,
+      siteDefaults: snapshot.siteDefaults
+    )
+  }
+
+  static func computeStateFingerprint(
+    serverProfiles: [ServerProfile],
+    selectedProfileID: UUID?,
+    ptSafeModeEnabled: Bool,
+    hitAndRunPolicy: HitAndRunPolicy,
+    trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy,
+    reclaimCriteria: ReclaimCriteria,
+    confirmBeforeDelete: Bool,
+    rssFeeds: [RSSFeed],
+    watchFolder: BackupWatchFolderSettings,
+    notifications: NotificationSettings,
+    pushNotifications: PushNotificationSettings,
+    generalPreferences: BackupGeneralPreferences,
+    siteDefaults: [BackupSiteDefaultEntry]?
+  ) -> String {
+    struct FingerprintBody: Codable {
+      let serverProfiles: [ServerProfile]
+      let selectedProfileID: UUID?
+      let ptSafeModeEnabled: Bool
+      let hitAndRunPolicy: HitAndRunPolicy
+      let trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy
+      let reclaimCriteria: ReclaimCriteria
+      let confirmBeforeDelete: Bool
+      let rssFeeds: [RSSFeed]
+      let watchFolder: BackupWatchFolderSettings
+      let notifications: NotificationSettings
+      let pushNotifications: PushNotificationSettings
+      let generalPreferences: BackupGeneralPreferences
+      let siteDefaults: [BackupSiteDefaultEntry]?
+    }
+    let body = FingerprintBody(
+      serverProfiles: serverProfiles,
+      selectedProfileID: selectedProfileID,
+      ptSafeModeEnabled: ptSafeModeEnabled,
+      hitAndRunPolicy: hitAndRunPolicy,
+      trackerQuotaAlertPolicy: trackerQuotaAlertPolicy,
+      reclaimCriteria: reclaimCriteria,
+      confirmBeforeDelete: confirmBeforeDelete,
+      rssFeeds: rssFeeds,
+      watchFolder: watchFolder,
+      notifications: notifications,
+      pushNotifications: pushNotifications,
+      generalPreferences: generalPreferences,
+      siteDefaults: siteDefaults
+    )
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    let data = (try? encoder.encode(body)) ?? Data()
+    return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  }
+
+  private static func decodeOptionalJSON<T: Decodable>(
+    _ type: T.Type,
+    key: String,
+    userDefaults: UserDefaults,
+    label: String
+  ) throws -> T? {
+    guard let data = userDefaults.data(forKey: key) else {
+      return nil
+    }
+    do {
+      return try JSONDecoder().decode(T.self, from: data)
+    } catch {
+      throw SettingsBackupError.incompleteOrCorruptSource(
+        L10n.format("Could not read saved %@.", label)
+      )
+    }
+  }
+}

@@ -1073,6 +1073,9 @@ final class AppState {
   let diagnosticsEnvironmentProvider: @Sendable () -> DiagnosticsEnvironment
   let trashFileHandler: @Sendable (URL) throws -> Void
   let nowProvider: @Sendable () -> Date
+  let backupStorage: SettingsBackupStorage
+  var lastBackupMetadata: BackupMetadataRecord?
+  var restoreSafetyHold: RestoreSafetyHoldState = .inactive
   let backgroundAutomationEnabled: Bool
   var isInteractiveSessionActive: Bool
   @ObservationIgnored var hasStartedInteractiveServices: Bool = false
@@ -1222,9 +1225,10 @@ final class AppState {
     static let cardDensity = "PurePT.cardDensity"
     static let dockBadgeMode = "PurePT.dockBadgeMode"
     static let tableColumnCustomization = "PurePT.tableColumnCustomization"
-    static let hasCompletedOnboarding = "PurePT.hasCompletedOnboarding"
-    static let autoCheckForUpdates = "PurePT.autoCheckForUpdates"
-    static let updateCheckFrequency = "PurePT.updateCheckFrequency"
+    static let hasCompletedOnboarding = AppPersistenceKeys.hasCompletedOnboarding
+    static let restoreSafetyHold = AppPersistenceKeys.restoreSafetyHold
+    static let autoCheckForUpdates = AppPersistenceKeys.autoCheckForUpdates
+    static let updateCheckFrequency = AppPersistenceKeys.updateCheckFrequency
     static let lastUpdateCheckAt = "PurePT.lastUpdateCheckAt"
     static let skippedUpdateVersion = "PurePT.skippedUpdateVersion"
     static let remindLaterUntil = "PurePT.remindLaterUntil"
@@ -1266,7 +1270,8 @@ final class AppState {
     mainWindowOpener: (@MainActor () -> Void)? = nil,
     transferHistoryStore: (any TransferHistoryStoring)? = nil,
     widgetSnapshotStore: WidgetSnapshotStore? = nil,
-    widgetCenterReloader: (any WidgetCenterReloading)? = nil
+    widgetCenterReloader: (any WidgetCenterReloading)? = nil,
+    backupStorage: SettingsBackupStorage? = nil
   ) {
     self.mainWindowOpener = mainWindowOpener
     self.widgetSnapshotStore =
@@ -1308,6 +1313,31 @@ final class AppState {
       credentialStore: resolvedRSSCredentialStore,
       fileURL: rssFileURL ?? (autoStartPolling ? RSSFeedStore.defaultFileURL() : nil)
     )
+    let resolvedBackupStorage =
+      backupStorage
+      ?? (autoStartPolling
+        ? SettingsBackupStorage()
+        : SettingsBackupStorage(
+          directoryURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("purept-backups-isolated-\(UUID().uuidString)")
+        ))
+    self.backupStorage = resolvedBackupStorage
+    var didRecoverInterruptedRestore = false
+    var restoreRecoveryFailureDetail: String?
+    do {
+      didRecoverInterruptedRestore = try SettingsRestoreCommitter()
+        .recoverInterruptedRestoreIfNeeded(
+          rssFeedStore: resolvedRSSStore,
+          userDefaults: userDefaults,
+          rollbackDirectoryURL: resolvedBackupStorage.rollbackDirectoryURL
+        )
+    } catch {
+      restoreRecoveryFailureDetail = SensitiveTextRedactor.redactSensitiveText(
+        error.localizedDescription
+      )
+    }
+    self.lastBackupMetadata = resolvedBackupStorage.loadMetadataIndex()
+    self.restoreSafetyHold = RestoreSafetyHoldState.load(from: userDefaults)
     let resolvedRSSWatcher = RSSWatcherCoordinator(
       rssFeedStore: resolvedRSSStore,
       rssFeedFetcher: RSSFeedFetcher(
@@ -1524,6 +1554,35 @@ final class AppState {
       )
     )
     self.client = TorrentBackendFactory.makeBackend(profile: activeProfile, transport: transport)
+
+    if let restoreRecoveryFailureDetail {
+      showNotice(
+        L10n.format(
+          "Previous restore recovery failed: %@",
+          restoreRecoveryFailureDetail
+        ),
+        style: .error
+      )
+    } else if didRecoverInterruptedRestore {
+      showNotice(
+        L10n.string("Recovered settings after an interrupted restore."),
+        style: .warning
+      )
+    } else if restoreSafetyHold.holdAllAfterCorruptState {
+      showNotice(
+        L10n.string(
+          "Post-restore safety hold data was unreadable; "
+            + "holding connections and automation until reviewed."
+        ),
+        style: .warning
+      )
+    }
+
+    if restoreSafetyHold.isProfileHeld(resolvedProfileID) {
+      self.connectionState = .disconnected(
+        L10n.string("Paused after restore. Review connection settings before reconnecting.")
+      )
+    }
 
     if !pendingMigrations.isEmpty {
       showNotice(
