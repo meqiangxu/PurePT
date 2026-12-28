@@ -164,18 +164,40 @@ struct PurePTMobileTests {
     #expect(invalidVersionFallback == PurePTBuildInfo.defaultVersion)
   }
 
+  private final class MobileTestDefaults: UserDefaults, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Any] = [:]
+
+    override func object(forKey key: String) -> Any? {
+      lock.withLock { values[key] }
+    }
+
+    override func set(_ value: Any?, forKey key: String) {
+      lock.withLock { values[key] = value }
+    }
+
+    override func removeObject(forKey key: String) {
+      lock.withLock { values[key] = nil }
+    }
+  }
+
+  private struct OfflineProber: LocalNetworkPermissionProbing {
+    func checkLocalNetworkAccess(host: String, port: Int) async -> LocalNetworkAccessStatus {
+      .allowed
+    }
+  }
+
   @Test("MobileShellModel adds, persists, preserves on failed edit, replaces, and removes server")
   @MainActor
-  func testSingleServerLifecycleOnMobileShellModel() async {
-    let suiteName = "com.purept.ios.server-tests.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suiteName) ?? .standard
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+  func testSingleServerLifecycleOnMobileShellModel() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
 
     let unrelatedID = UUID()
     let credentials = InMemoryCredentialStore(initialPasswords: [unrelatedID: "unrelated-secret"])
     let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
     let stubBackend = StubTorrentBackend()
-    let env = MobileAppEnvironment.stub(backend: stubBackend, store: store)
+    let env = MobileAppEnvironment.stub(
+      backend: stubBackend, store: store, localNetworkProber: OfflineProber())
     let model = MobileShellModel(environment: env)
 
     #expect(model.savedServer == nil)
@@ -223,15 +245,83 @@ struct PurePTMobileTests {
     #expect(relaunched.savedServer?.profile.password == "initial-password")
 
     // Confirmed removal cleans up only the server's credential.
-    #expect(relaunched.removeSavedServer())
+    #expect(relaunched.removeSavedServer(confirmedID: originalID))
     #expect(relaunched.savedServer == nil)
     #expect(credentials.snapshot()[originalID] == nil)
     #expect(credentials.snapshot()[unrelatedID] == "unrelated-secret")
+
+    let next = try await relaunched.saveServer(draft: addDraft, mode: .add).get()
+    #expect(!relaunched.removeSavedServer(confirmedID: originalID))
+    #expect(relaunched.savedServer == next.state)
+    #expect(credentials.snapshot()[next.state.profile.id] == "initial-password")
+  }
+
+  @Test("The recovery action matches the translated retry instruction")
+  func testRetryActionTranslations() {
+    for locale in ["es", "zh-Hans"] {
+      let title = L10n.string("Retry Test", locale: locale)
+      let instruction = L10n.string("Return to PurePT and tap Retry Test.", locale: locale)
+      #expect(title != "Retry Test")
+      #expect(instruction.localizedCaseInsensitiveContains(title))
+    }
+  }
+
+  @Test("Saved connection retries wait for Keychain recovery")
+  @MainActor
+  func testRetryAfterCredentialLoadFailure() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let profile = ServerProfile(name: "Home", host: "nas.local", password: "stored")
+    final class RecoveringStore: CredentialStoring, @unchecked Sendable {
+      private let lock = NSLock()
+      private var locked = true
+      private let credentials = InMemoryCredentialStore()
+      func unlock() { lock.withLock { locked = false } }
+      func loadPassword(for profileID: UUID) throws -> String? {
+        if lock.withLock({ locked }) { throw URLError(.cannotOpenFile) }
+        return try credentials.loadPassword(for: profileID)
+      }
+      func savePassword(_ password: String, for profileID: UUID) throws {
+        try credentials.savePassword(password, for: profileID)
+      }
+      func deletePassword(for profileID: UUID) throws {
+        try credentials.deletePassword(for: profileID)
+      }
+    }
+    let unavailable = RecoveringStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: unavailable)
+    try store.upsertProfile(profile, credentialUpdate: .set)
+    let backend = StubTorrentBackend()
+    let model = MobileShellModel(environment: .stub(backend: backend, store: store))
+    #expect(model.savedServer?.credentialLoadWarning != nil)
+    await model.testSavedServerConnection()
+    #expect(await backend.getSessionCallCount == 0)
+    let editor = MobileShellModel(environment: .stub(backend: backend, store: store))
+    let snapshot = try #require(editor.savedServer?.profile)
+    var draft = ServerEndpointDraft(editing: snapshot, hasStoredPassword: true)
+    draft.name = "Renamed"
+    let locked = await editor.saveServer(
+      draft: draft, mode: .edit(existingID: profile.id), expectedProfile: snapshot)
+    guard case .failure(.persistenceFailed) = locked else {
+      Issue.record("Cannot verify an edit while the password is unavailable")
+      return
+    }
+    #expect(await backend.getSessionCallCount == 0)
+    unavailable.unlock()
+    await model.testSavedServerConnection()
+    #expect(model.savedServer?.profile == profile)
+    #expect(model.savedServer?.credentialLoadWarning == nil)
+    #expect(await backend.getSessionCallCount == 1)
+
+    let updated = try await editor.saveServer(
+      draft: draft, mode: .edit(existingID: profile.id), expectedProfile: snapshot
+    ).get()
+    #expect(updated.state.profile.name == "Renamed")
+    #expect(updated.state.profile.password == profile.password)
   }
 
   @Test("Stale testSavedServerConnection completion does not overwrite state after removal")
   @MainActor
-  func testStaleServerTestIgnoredAfterRemoval() async {
+  func testStaleServerTestIgnoredAfterRemoval() async throws {
     final class GatedTransport: RPCTransport, @unchecked Sendable {
       private let lock = NSLock()
       private var pending: CheckedContinuation<(Data, URLResponse), Error>?
@@ -280,9 +370,7 @@ struct PurePTMobileTests {
       }
     }
 
-    let suiteName = "com.purept.ios.stale-test.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suiteName) ?? .standard
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
 
     let credentials = InMemoryCredentialStore()
     let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
@@ -301,6 +389,7 @@ struct PurePTMobileTests {
       store: store,
       backendFactory: { TorrentBackendFactory.makeBackend(profile: $0, transport: transport) },
       transportFactory: { _ in transport },
+      localNetworkProber: OfflineProber(),
       resourceChecker: MobileCoreResourceStatus.checkLive,
       usesStubBackendByDefault: false
     )
@@ -311,7 +400,7 @@ struct PurePTMobileTests {
     let testTask = Task { await model.testSavedServerConnection() }
     await entryTask.value
 
-    #expect(model.removeSavedServer())
+    #expect(model.removeSavedServer(confirmedID: profile.id))
     #expect(model.serverTestState == .idle)
 
     transport.resumeWithTimeout()

@@ -327,6 +327,12 @@ public struct ServerEndpointDraft: Equatable, Sendable {
     if let queryIndex = trimmed.firstIndex(of: "?") {
       pathPart = String(trimmed[..<queryIndex])
       let rawQuery = String(trimmed[trimmed.index(after: queryIndex)...])
+      let query = URLComponents(string: "https://example.invalid/?" + rawQuery)
+      if query?.queryItems?.contains(where: { SensitiveTextRedactor.isSensitiveParamName($0.name) })
+        == true
+      {
+        throw ServerEndpointValidationError.embeddedCredentialsNotAllowed
+      }
       queryPart = rawQuery.isEmpty ? nil : rawQuery
     } else {
       pathPart = trimmed
@@ -336,6 +342,13 @@ public struct ServerEndpointDraft: Equatable, Sendable {
     var normalizedPath = pathPart.hasPrefix("/") ? pathPart : "/\(pathPart)"
     while normalizedPath.count > 1 && normalizedPath.hasSuffix("/") {
       normalizedPath.removeLast()
+    }
+
+    let decodedPath = normalizedPath.removingPercentEncoding ?? normalizedPath
+    guard !decodedPath.contains("://"),
+      SensitiveTextRedactor.redactPath(decodedPath, isKnownTrackerURL: false) == decodedPath
+    else {
+      throw ServerEndpointValidationError.embeddedCredentialsNotAllowed
     }
 
     if normalizedPath == "/" {
@@ -473,13 +486,13 @@ public struct ServerEndpointDraft: Equatable, Sendable {
       portText = useHTTPS ? "443" : "80"
     }
 
-    let trimmedCurrentPath = basePath.trimmingCharacters(in: .whitespacesAndNewlines)
-    let currentIsDefault =
-      trimmedCurrentPath.isEmpty || trimmedCurrentPath == "/"
-      || trimmedCurrentPath == engine.defaultRPCPath
-    let urlPath = components.path.trimmingCharacters(in: .whitespacesAndNewlines)
-    if currentIsDefault && !urlPath.isEmpty && urlPath != "/" {
+    let urlPath = components.path
+    if !urlPath.isEmpty || components.query != nil {
       basePath = urlPath
+      if let query = components.percentEncodedQuery, !query.isEmpty {
+        basePath += "?" + query
+      }
+      _ = try Self.normalizedRPCPath(basePath, engine: engine)
     }
   }
 

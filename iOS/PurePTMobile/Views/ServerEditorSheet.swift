@@ -20,17 +20,17 @@ enum ServerEditorPresentation: Identifiable, Equatable {
 
   var title: String {
     switch self {
-    case .add: return "Add Server"
-    case .edit: return "Edit Server"
-    case .replace: return "Replace Server"
+    case .add: return L10n.string("Add Server")
+    case .edit: return L10n.string("Edit Server")
+    case .replace: return L10n.string("Replace Server")
     }
   }
 
   var saveButtonTitle: String {
     switch self {
-    case .add: return "Add Server"
-    case .edit: return "Save"
-    case .replace: return "Replace"
+    case .add: return L10n.string("Add Server")
+    case .edit: return L10n.string("Save")
+    case .replace: return L10n.string("Replace")
     }
   }
 
@@ -42,6 +42,13 @@ enum ServerEditorPresentation: Identifiable, Equatable {
       return .edit(existingID: state.profile.id)
     case .replace(let state):
       return .replace(existingID: state.profile.id)
+    }
+  }
+
+  var expectedProfile: ServerProfile? {
+    switch self {
+    case .add: return nil
+    case .edit(let state), .replace(let state): return state.profile
     }
   }
 
@@ -100,7 +107,7 @@ struct ServerEditorSheet: View {
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button("Cancel") {
+          Button(L10n.string("Cancel")) {
             dismiss()
           }
           .disabled(isSaving)
@@ -166,9 +173,9 @@ struct ServerEditorSheet: View {
         }
 
       HStack {
-        Text("Port")
+        Text(L10n.string("Port"))
         Spacer()
-        TextField("Port", text: $draft.portText)
+        TextField(L10n.string("Port"), text: $draft.portText)
           .keyboardType(.numberPad)
           .multilineTextAlignment(.trailing)
           .frame(maxWidth: 100)
@@ -188,7 +195,7 @@ struct ServerEditorSheet: View {
       }
 
       Toggle(
-        "Use HTTPS",
+        L10n.string("Use HTTPS"),
         isOn: Binding(
           get: { draft.useHTTPS },
           set: { enabled in
@@ -229,7 +236,7 @@ struct ServerEditorSheet: View {
 
   private var authenticationSection: some View {
     Section {
-      TextField("Username", text: $draft.username)
+      TextField(L10n.string("Username"), text: $draft.username)
         .focused($focusedField, equals: .username)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
@@ -238,10 +245,10 @@ struct ServerEditorSheet: View {
         }
 
       if isEditingExistingWithPassword {
-        Picker("Saved Password", selection: $draft.credentialMode) {
-          Text("Keep").tag(DraftCredentialMode.keepExisting)
-          Text("Replace").tag(DraftCredentialMode.replace)
-          Text("Remove").tag(DraftCredentialMode.clear)
+        Picker(L10n.string("Saved Password"), selection: $draft.credentialMode) {
+          Text(L10n.string("Keep")).tag(DraftCredentialMode.keepExisting)
+          Text(L10n.string("Replace")).tag(DraftCredentialMode.replace)
+          Text(L10n.string("Remove")).tag(DraftCredentialMode.clear)
         }
         .pickerStyle(.segmented)
         .onChange(of: draft.credentialMode) { _, _ in
@@ -251,7 +258,7 @@ struct ServerEditorSheet: View {
 
       if !isEditingExistingWithPassword || draft.credentialMode == .replace {
         SecureField(
-          isEditingExistingWithPassword ? "New Password" : "Password",
+          isEditingExistingWithPassword ? L10n.string("New Password") : L10n.string("Password"),
           text: $draft.password
         )
         .focused($focusedField, equals: .password)
@@ -286,7 +293,7 @@ struct ServerEditorSheet: View {
           } else {
             Image(systemName: "network")
           }
-          Text(isSaving ? "Verifying & Saving..." : "Test Connection")
+          Text(isSaving ? L10n.string("Verifying & Saving...") : L10n.string("Test Connection"))
         }
       }
       .disabled(isBusy)
@@ -371,6 +378,7 @@ struct ServerEditorSheet: View {
     let result = await model.saveServer(
       draft: draft,
       mode: presentation.saveMode,
+      expectedProfile: presentation.expectedProfile,
       verifyConnection: true
     )
     switch result {

@@ -128,6 +128,7 @@ public struct SingleServerProfileController: Sendable {
 
   /// Loads the persisted server profile and hydrates its Keychain credential without defaults.
   public func loadSavedServer() -> SingleServerLoadOutcome {
+    store.retryReplacementCleanup()
     let result: ProfileLoadResult
     do {
       result = try store.loadPersistedProfilesWithCredentials()
@@ -266,12 +267,16 @@ public struct SingleServerProfileController: Sendable {
   ) async -> Result<SavedServerResult, SingleServerSaveError> {
     let candidate: ServerProfile
     let credentialUpdate: ProfileCredentialUpdate
+    let snapshot: ServerProfile?
     do {
+      switch mode {
+      case .add:
+        snapshot = nil
+      case .edit(let id), .replace(let id):
+        snapshot = try existingProfile ?? store.resolveProfile(id: id)
+      }
       candidate = try buildCandidateProfile(
-        from: draft,
-        mode: mode,
-        existingProfile: existingProfile
-      )
+        from: draft, mode: mode, existingProfile: snapshot)
       switch mode {
       case .add, .replace:
         credentialUpdate = .set
@@ -298,46 +303,16 @@ public struct SingleServerProfileController: Sendable {
     }
 
     do {
-      try store.upsertProfile(candidate, credentialUpdate: credentialUpdate)
-      store.setSelectedProfileID(candidate.id)
+      try store.saveSingleServer(
+        candidate, mode: mode, existingProfile: snapshot, credentialUpdate: credentialUpdate)
     } catch {
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       return .failure(
         .persistenceFailed(
-          ServerConnectionErrorClassifier.redact(rawDetail, secrets: [candidate.password])
+          ServerConnectionErrorClassifier.redact(
+            rawDetail, secrets: [candidate.password, snapshot?.password ?? ""])
         )
       )
-    }
-
-    if case .replace(let previousID) = mode, previousID != candidate.id {
-      do {
-        try store.deleteProfileRemovingCredentialStrict(id: previousID)
-      } catch PurePTStoreError.profileNotFound {
-        // Previous profile was already removed outside this controller.
-      } catch {
-        // Attempt rollback of the newly inserted profile so we do not leave two servers saved,
-        // and always restore selection to the original working profile even if rollback fails.
-        store.setSelectedProfileID(previousID)
-        let primaryDetail =
-          (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        var combinedDetail = primaryDetail
-        do {
-          try store.deleteProfileRemovingCredentialStrict(id: candidate.id)
-        } catch {
-          let rollbackDetail =
-            (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-          combinedDetail = L10n.format(
-            "%@ (Rollback also failed: %@)",
-            primaryDetail,
-            rollbackDetail
-          )
-        }
-        return .failure(
-          .persistenceFailed(
-            ServerConnectionErrorClassifier.redact(combinedDetail, secrets: [candidate.password])
-          )
-        )
-      }
     }
 
     let hasStoredPassword: Bool

@@ -749,6 +749,187 @@ struct Issue335MobileServerConfigurationTests {
     #expect(editedProfile.rpcPath == "/qbit/api/v2")
   }
 
+  @Test("A stale server editor cannot create duplicates or undo a removal")
+  func testStaleServerSaves() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue335-stale")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let credentials = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+    let controller = SingleServerProfileController(
+      store: store, transportFactory: { _ in Self.makeTransmissionSuccessTransport() })
+    let draft = ServerEndpointDraft(host: "nas.local", password: "original")
+    let original = try await controller.saveServer(draft: draft, mode: .add).get().state.profile
+    let second = ServerEndpointDraft(host: "other.local", password: "other")
+    if case .success = await controller.saveServer(draft: second, mode: .add) {
+      Issue.record("A second Add sheet must not append another profile")
+    }
+    #expect(try store.loadPersistedProfilesWithCredentials().profiles == [original])
+    #expect(credentials.snapshot() == [original.id: "original"])
+
+    let edit = ServerEndpointDraft(editing: original, hasStoredPassword: true)
+    let transport = ScriptedRPCTransport { request in
+      // Remove the server after the edit has resolved its password but before it commits.
+      if store.hasStoredProfile(id: original.id) {
+        try controller.removeServer(id: original.id)
+      }
+      return Self.transmissionSuccessResponse(for: request)
+    }
+    let otherWindow = SingleServerProfileController(
+      store: store, transportFactory: { _ in transport })
+    let result = await otherWindow.saveServer(
+      draft: edit, mode: .edit(existingID: original.id), existingProfile: original)
+    guard case .failure(.persistenceFailed) = result else {
+      Issue.record("An in-flight edit did not reject the removed profile")
+      return
+    }
+    #expect(!transport.requestURLs.isEmpty)
+    #expect(controller.loadSavedServer() == .empty)
+    let replacement = await controller.saveServer(
+      draft: second, mode: .replace(existingID: original.id), existingProfile: original)
+    guard case .failure(.persistenceFailed) = replacement else {
+      Issue.record("A stale replacement did not reject the removed profile")
+      return
+    }
+    #expect(controller.loadSavedServer() == .empty)
+    #expect(credentials.snapshot().isEmpty)
+  }
+
+  @Test("Pasted proxy routes supersede previous paths and reject embedded secrets")
+  func testProxyRouteChangesAndCredentials() throws {
+    for engine in EngineKind.allCases {
+      var draft = ServerEndpointDraft(
+        engine: engine, host: "https://new.example:8443/new?route=east", basePath: "/old")
+      let ingested = draft.ingestPastedURLIfNeeded()
+      #expect(ingested)
+      let profile = try draft.buildProfile()
+      let path = engine == .qbittorrent ? "/new/api/v2" : "/new"
+      #expect(profile.rpcPath == path + "?route=east")
+      for route in ["/rpc?token=hidden", "/rpc?%70asskey=hidden", "/token/hidden/rpc"] {
+        let manuallyEntered = ServerEndpointDraft(
+          engine: engine, host: "nas.local", basePath: route)
+        let pasted = ServerEndpointDraft(engine: engine, host: "https://nas.local" + route)
+        for value in [manuallyEntered, pasted] {
+          #expect(throws: ServerEndpointValidationError.embeddedCredentialsNotAllowed) {
+            try value.buildProfile()
+          }
+          #expect(value.redactedEndpointPreview == nil)
+        }
+      }
+    }
+  }
+
+  @Test("A password added during verification wins over stale edits and replacements")
+  func testPasswordlessSnapshotChangedDuringSave() async throws {
+    for passSnapshot in [true, false] {
+      for replacing in [true, false] {
+        let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue335-race")
+        defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+        let credentials = InMemoryCredentialStore()
+        let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+        let original = ServerProfile(name: "Original", host: "nas.local")
+        try store.upsertProfile(original, credentialUpdate: .set)
+        store.setSelectedProfileID(original.id)
+        let transport = ScriptedRPCTransport { request in
+          if try !store.hasStoredCredential(for: original.id) {
+            var updated = original
+            updated.password = "added-while-testing"
+            try store.upsertProfile(updated, credentialUpdate: .set)
+          }
+          return Self.transmissionSuccessResponse(for: request)
+        }
+        let controller = SingleServerProfileController(
+          store: store, transportFactory: { _ in transport })
+        var draft = ServerEndpointDraft(editing: original, hasStoredPassword: false)
+        draft.name = "Stale"
+        let result = await controller.saveServer(
+          draft: draft,
+          mode: replacing ? .replace(existingID: original.id) : .edit(existingID: original.id),
+          existingProfile: passSnapshot ? original : nil)
+        #expect(!transport.requestURLs.isEmpty)
+        if case .success = result { Issue.record("Stale save overwrote a newer password") }
+        #expect(store.selectedProfileID() == original.id)
+        #expect(try store.resolveActiveProfile().name == original.name)
+        #expect(credentials.snapshot() == [original.id: "added-while-testing"])
+      }
+    }
+  }
+
+  @Test("Relaunch at each Keychain boundary preserves exactly one usable server")
+  func testInterruptedReplacement() async throws {
+    final class RecordingCredentials: CredentialStoring, @unchecked Sendable {
+      struct Snapshot {
+        let metadata: [String: Any]
+        let passwords: [UUID: String]
+      }
+
+      private let lock = NSLock()
+      private let defaults: UserDefaults
+      private let storage: InMemoryCredentialStore
+      private var history: [Snapshot] = []
+      var snapshots: [Snapshot] { lock.withLock { history } }
+
+      init(_ defaults: UserDefaults, original: ServerProfile) {
+        self.defaults = defaults
+        storage = InMemoryCredentialStore(initialPasswords: [original.id: original.password])
+      }
+
+      private func capture() {
+        let snapshot = Snapshot(
+          metadata: defaults.dictionaryRepresentation(), passwords: storage.snapshot())
+        lock.withLock { history.append(snapshot) }
+      }
+
+      func loadPassword(for profileID: UUID) throws -> String? {
+        try storage.loadPassword(for: profileID)
+      }
+
+      func savePassword(_ password: String, for profileID: UUID) throws {
+        try storage.savePassword(password, for: profileID)
+        capture()
+      }
+
+      func deletePassword(for profileID: UUID) throws {
+        capture()
+        try storage.deletePassword(for: profileID)
+        capture()
+      }
+    }
+
+    for newPassword in ["replacement-password", ""] {
+      let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue335-swap")
+      defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+      let original = ServerProfile(name: "A", host: "a.local", password: "original-password")
+      let credentials = RecordingCredentials(defaults, original: original)
+      let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+      try store.saveProfiles([original])
+      store.setSelectedProfileID(original.id)
+      let controller = SingleServerProfileController(store: store)
+      let saved = try await controller.saveServer(
+        draft: ServerEndpointDraft(name: "B", host: "b.local", password: newPassword),
+        mode: .replace(existingID: original.id), existingProfile: original, verifyConnection: false
+      ).get()
+      let replacement = saved.state.profile
+      #expect(credentials.snapshots.count == (newPassword.isEmpty ? 2 : 3))
+      for snapshot in credentials.snapshots {
+        defaults.setPersistentDomain(snapshot.metadata, forName: suiteName)
+        let keychain = InMemoryCredentialStore(initialPasswords: snapshot.passwords)
+        let restoredStore = PurePTStore(userDefaults: defaults, credentialStore: keychain)
+        let restored = SingleServerProfileController(store: restoredStore)
+        guard case .loaded(let state) = restored.loadSavedServer() else {
+          Issue.record("Interrupted replacement must leave one usable server")
+          continue
+        }
+        let expected = state.profile.id == original.id ? original : replacement
+        #expect(state.profile == expected)
+        #expect(restoredStore.selectedProfileID() == expected.id)
+        let expectedPasswords = expected.password.isEmpty ? [:] : [expected.id: expected.password]
+        #expect(keychain.snapshot() == expectedPasswords)
+        #expect(restored.loadSavedServer() == .loaded(state))
+        #expect(try restoredStore.loadPersistedProfilesWithCredentials().profiles == [expected])
+      }
+    }
+  }
+
   @Test("Replace server handles Keychain delete failure with rollback success and rollback failure")
   func testReplaceRollbackHandling() async throws {
     let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue335-rollback")
@@ -863,5 +1044,12 @@ struct Issue335MobileServerConfigurationTests {
       return
     }
     #expect(afterFailedRollback.profile.id == originalID)
+    #expect(try store.loadPersistedProfilesWithCredentials().profiles.count == 1)
+
+    credentials.failAllDeletes = false
+    credentials.failDeleteIDs = []
+    try controller.removeServer(id: originalID)
+    #expect(controller.loadSavedServer() == .empty)
+    #expect(credentials.snapshot().isEmpty)
   }
 }

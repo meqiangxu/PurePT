@@ -79,14 +79,14 @@ struct ConnectionDiagnosisCard: View {
 
   @ViewBuilder
   private var recoveryButtons: some View {
-    Button("Retry Test", action: onRetry)
+    Button(L10n.string("Retry Test"), action: onRetry)
       .buttonStyle(.borderedProminent)
       .controlSize(.small)
 
     if diagnosis.actions.contains(.openSystemSettings),
       let settingsURL = URL(string: UIApplication.openSettingsURLString)
     {
-      Button("Open Settings") {
+      Button(L10n.string("Open Settings")) {
         openURL(settingsURL)
       }
       .buttonStyle(.bordered)
@@ -94,13 +94,13 @@ struct ConnectionDiagnosisCard: View {
     }
 
     if diagnosis.actions.contains(.editCredentials), let onEditCredentials {
-      Button("Edit Credentials", action: onEditCredentials)
+      Button(L10n.string("Edit Credentials"), action: onEditCredentials)
         .buttonStyle(.bordered)
         .controlSize(.small)
     }
 
     if diagnosis.actions.contains(.editServer), let onEditServer {
-      Button("Edit Server", action: onEditServer)
+      Button(L10n.string("Edit Server"), action: onEditServer)
         .buttonStyle(.bordered)
         .controlSize(.small)
     }

@@ -6,7 +6,7 @@ struct MobileShellView: View {
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   @State private var selectedSection: ShellSection? = .server
   @State private var editorPresentation: ServerEditorPresentation?
-  @State private var showingRemoveConfirmation = false
+  @State private var removalTarget: UUID?
 
   let model: MobileShellModel
 
@@ -54,22 +54,28 @@ struct MobileShellView: View {
       ServerEditorSheet(presentation: presentation, model: model)
     }
     .confirmationDialog(
-      "Remove Saved Server?",
-      isPresented: $showingRemoveConfirmation,
-      titleVisibility: .visible
-    ) {
-      Button("Remove Server & Credentials", role: .destructive) {
-        model.removeSavedServer()
+      L10n.string("Remove Saved Server?"),
+      isPresented: Binding(
+        get: { removalTarget != nil },
+        set: { if !$0 { removalTarget = nil } }
+      ),
+      titleVisibility: .visible,
+      presenting: removalTarget
+    ) { confirmedID in
+      Button(L10n.string("Remove Server & Credentials"), role: .destructive) {
+        model.removeSavedServer(confirmedID: confirmedID)
       }
-      Button("Cancel", role: .cancel) {}
-    } message: {
+      Button(L10n.string("Cancel"), role: .cancel) {}
+    } message: { _ in
       Text(
-        "This removes the saved server configuration and deletes only its stored password from "
-          + "this device's Keychain."
+        L10n.string(
+          "This removes the saved server configuration and deletes only its stored password from "
+            + "this device's Keychain."
+        )
       )
     }
     .alert(
-      "Action Failed",
+      L10n.string("Action Failed"),
       isPresented: Binding(
         get: { model.lastActionError != nil },
         set: { presented in
@@ -109,7 +115,7 @@ struct MobileShellView: View {
         Label(storeLoadError, systemImage: "exclamationmark.triangle.fill")
           .font(.footnote)
           .foregroundStyle(.red)
-        Button("Retry Loading Server") {
+        Button(L10n.string("Retry Loading Server")) {
           model.reloadSavedServer()
         }
       }
@@ -130,7 +136,7 @@ struct MobileShellView: View {
           value: ServerEndpointScope.classify(host: saved.profile.host).displayLabel
         )
         LabeledContent(
-          "Username",
+          L10n.string("Username"),
           value: saved.profile.username.isEmpty ? "None" : saved.profile.username
         )
         LabeledContent("Keychain") {
@@ -153,7 +159,7 @@ struct MobileShellView: View {
             await model.testSavedServerConnection()
           }
         } label: {
-          Label("Test Connection", systemImage: "network")
+          Label(L10n.string("Test Connection"), systemImage: "network")
         }
         .disabled(model.serverTestState == .testing)
 
@@ -198,17 +204,17 @@ struct MobileShellView: View {
         Button {
           editorPresentation = .edit(saved)
         } label: {
-          Label("Edit Server", systemImage: "pencil")
+          Label(L10n.string("Edit Server"), systemImage: "pencil")
         }
         Button {
           editorPresentation = .replace(saved)
         } label: {
-          Label("Replace Server", systemImage: "arrow.triangle.2.circlepath")
+          Label(L10n.string("Replace Server"), systemImage: "arrow.triangle.2.circlepath")
         }
         Button(role: .destructive) {
-          showingRemoveConfirmation = true
+          removalTarget = saved.profile.id
         } label: {
-          Label("Remove Server", systemImage: "trash")
+          Label(L10n.string("Remove Server"), systemImage: "trash")
         }
       }
     } else if model.storeLoadError == nil {
@@ -225,7 +231,7 @@ struct MobileShellView: View {
           Button {
             editorPresentation = .add
           } label: {
-            Label("Add Server", systemImage: "plus.circle.fill")
+            Label(L10n.string("Add Server"), systemImage: "plus.circle.fill")
           }
           .buttonStyle(.borderedProminent)
           .padding(.top, 4)

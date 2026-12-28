@@ -87,18 +87,17 @@ final class MobileShellModel {
   /// Reloads the single persisted server profile and its local Keychain credential status.
   func reloadSavedServer() {
     serverTestGeneration &+= 1
+    serverTestState = .idle
     switch serverController.loadSavedServer() {
     case .empty:
       savedServer = nil
       storeLoadError = nil
-      serverTestState = .idle
     case .loaded(let state):
       savedServer = state
       storeLoadError = nil
     case .corruptStore(let detail):
       savedServer = nil
       storeLoadError = detail
-      serverTestState = .idle
     }
   }
 
@@ -109,6 +108,14 @@ final class MobileShellModel {
 
   /// Tests connectivity against the currently saved server profile.
   func testSavedServerConnection() async {
+    if savedServer?.credentialLoadWarning != nil {
+      reloadSavedServer()
+      if let warning = savedServer?.credentialLoadWarning {
+        lastActionError = warning
+        return
+      }
+      lastActionError = nil
+    }
     guard let current = savedServer else { return }
     serverTestGeneration &+= 1
     let generation = serverTestGeneration
@@ -146,16 +153,36 @@ final class MobileShellModel {
   func saveServer(
     draft: ServerEndpointDraft,
     mode: SingleServerSaveMode,
+    expectedProfile: ServerProfile? = nil,
     verifyConnection: Bool = true
   ) async -> Result<SavedServerResult, SingleServerSaveError> {
+    let snapshot = savedServer?.profile
+    if let expectedProfile, expectedProfile != snapshot {
+      return .failure(
+        .persistenceFailed(
+          L10n.string("The server configuration changed while testing. Please try again.")))
+    }
+    var expected = snapshot
+    if let warning = savedServer?.credentialLoadWarning, let id = snapshot?.id {
+      // An unreadable password is unknown, not a passwordless editor snapshot.
+      do {
+        expected?.password = try environment.store.resolveProfile(id: id).password
+      } catch {
+        return .failure(.persistenceFailed(warning))
+      }
+    }
     let result = await serverController.saveServer(
       draft: draft,
       mode: mode,
-      existingProfile: savedServer?.profile,
+      existingProfile: expected,
       verifyConnection: verifyConnection,
       usedStubBackend: usesStubBackend
     )
     if case .success(let savedResult) = result {
+      guard savedServer?.profile == snapshot else {
+        reloadSavedServer()
+        return result
+      }
       serverTestGeneration &+= 1
       savedServer = savedResult.state
       storeLoadError = nil
@@ -171,8 +198,11 @@ final class MobileShellModel {
 
   /// Removes the saved server profile and only its associated Keychain credentials.
   @discardableResult
-  func removeSavedServer() -> Bool {
-    guard let current = savedServer else { return false }
+  func removeSavedServer(confirmedID: UUID) -> Bool {
+    guard let current = savedServer, current.profile.id == confirmedID else {
+      lastActionError = L10n.string("Server Changed")
+      return false
+    }
     do {
       try serverController.removeServer(id: current.profile.id)
       serverTestGeneration &+= 1
