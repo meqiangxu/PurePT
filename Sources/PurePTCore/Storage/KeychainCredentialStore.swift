@@ -32,22 +32,7 @@ public enum KeychainCredentialStoreError: LocalizedError, Equatable, Sendable {
   public var errorDescription: String? {
     switch self {
     case .unexpectedStatus(let status):
-      let message: String
-      #if os(macOS)
-        message = SecCopyErrorMessageString(status, nil) as String? ?? "OSStatus \(status)"
-        if status == errSecInteractionNotAllowed {
-          return "Keychain error (\(status)): \(message). Unlock the macOS login Keychain or "
-            + "grant access to the affected helper. purept and purept-mcp have separate ACLs. "
-            + "In Terminal, use the same executable and server profile that failed. Run "
-            + "purept status for the CLI or send the request shown by purept-mcp --help for MCP. "
-            + "Click \"Always Allow\" when prompted. You can also add the helper in Keychain "
-            + "Access -> Access Control or use a custom-signed, provisioned build whose app and "
-            + "helpers share a Keychain Access Group entitlement."
-        }
-      #else
-        message = "OSStatus \(status)"
-      #endif
-      return "Keychain error (\(status)): \(message)"
+      return CorePlatformAdapter.keychainErrorDescription(for: status)
     case .invalidData:
       return "Keychain credential data could not be encoded or decoded as UTF-8."
     }
@@ -138,34 +123,7 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
   }
 
   private static func currentProcessEntitledKeychainAccessGroups() -> [String] {
-    #if os(macOS)
-      var code: SecCode?
-      guard SecCodeCopySelf(SecCSFlags(), &code) == errSecSuccess, let code else {
-        return []
-      }
-      var staticCode: SecStaticCode?
-      guard SecCodeCopyStaticCode(code, SecCSFlags(), &staticCode) == errSecSuccess,
-        let staticCode
-      else {
-        return []
-      }
-      var signingInfo: CFDictionary?
-      guard
-        SecCodeCopySigningInformation(
-          staticCode,
-          SecCSFlags(rawValue: kSecCSSigningInformation),
-          &signingInfo
-        ) == errSecSuccess,
-        let info = signingInfo as? [String: Any],
-        let entitlements = info[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
-        let groups = entitlements["keychain-access-groups"] as? [String]
-      else {
-        return []
-      }
-      return groups
-    #else
-      return []
-    #endif
+    CorePlatformAdapter.entitlementStringArray(forKey: "keychain-access-groups")
   }
 
   /// Creates a Keychain store targeting `service` with `itemLabel` and optional `accessGroup`.
@@ -251,9 +209,9 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
     ]
     if let group {
       query[kSecAttrAccessGroup] = group
-      #if os(macOS)
+      if CorePlatformAdapter.usesDataProtectionKeychainFlagForAccessGroup {
         query[kSecUseDataProtectionKeychain] = true
-      #endif
+      }
     }
     return query
   }

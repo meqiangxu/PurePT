@@ -189,6 +189,8 @@ public enum DiagnosticErrorCategory: Equatable, Sendable {
         return classified == .none ? .networkError : classified
       case .profileChanged:
         return .profileChanged
+      case .addedTorrentFileSelectionFailed:
+        return .rpcError
       }
     }
 
@@ -280,6 +282,8 @@ public enum DiagnosticErrorCategory: Equatable, Sendable {
 
 /// Sanitized runtime environment metadata included in diagnostic summaries.
 public struct DiagnosticsEnvironment: Equatable, Sendable {
+  /// Display name of the host operating system.
+  public let osName: String
   /// Host OS version string.
   public let macOSVersion: String
   /// Host CPU architecture identifier.
@@ -288,7 +292,13 @@ public struct DiagnosticsEnvironment: Equatable, Sendable {
   public let language: String
 
   /// Creates an explicit diagnostics environment snapshot.
-  public init(macOSVersion: String, cpuArchitecture: String, language: String) {
+  public init(
+    macOSVersion: String,
+    cpuArchitecture: String,
+    language: String,
+    osName: String = CorePlatformAdapter.operatingSystemName
+  ) {
+    self.osName = osName
     self.macOSVersion = macOSVersion
     self.cpuArchitecture = cpuArchitecture
     self.language = language
@@ -316,7 +326,8 @@ public struct DiagnosticsEnvironment: Equatable, Sendable {
     return DiagnosticsEnvironment(
       macOSVersion: macOSVersion,
       cpuArchitecture: cpuArchitecture,
-      language: L10n.currentLocale
+      language: L10n.currentLocale,
+      osName: CorePlatformAdapter.operatingSystemName
     )
   }
 }
@@ -636,6 +647,10 @@ public enum DiagnosticsBuilder: Sendable {
     )
     let appVersionSummary = "\(cleanVersion) (build \(cleanBuild))"
 
+    let cleanOSName = nonEmptyOrFallback(
+      DiagnosticsSanitizer.sanitizeSingleLine(input.environment.osName),
+      fallback: "macOS"
+    )
     let cleanOS = nonEmptyOrFallback(
       DiagnosticsSanitizer.sanitizeSingleLine(input.environment.macOSVersion),
       fallback: "unknown"
@@ -644,7 +659,8 @@ public enum DiagnosticsBuilder: Sendable {
       DiagnosticsSanitizer.sanitizeSingleLine(input.environment.cpuArchitecture),
       fallback: "unknown"
     )
-    let macOSFieldValue = "macOS \(cleanOS) (\(cleanArch))"
+    let macOSFieldValue = "\(cleanOSName) \(cleanOS) (\(cleanArch))"
+    let platformSummaryLabel = cleanOSName == "macOS" ? "macOS" : "Platform"
 
     let transmissionFieldValue = buildTransmissionFieldValue(from: input)
     let ptSafeModeOption = resolvePTSafeModeOption(from: input)
@@ -664,7 +680,7 @@ public enum DiagnosticsBuilder: Sendable {
 
     var summaryLines: [String] = [
       "PurePT: \(appVersionSummary)",
-      "macOS: \(macOSFieldValue)",
+      "\(platformSummaryLabel): \(macOSFieldValue)",
       "Daemon: \(transmissionFieldValue)",
       "PT Safe Mode: \(ptSafeModeOption.rawValue)",
     ]

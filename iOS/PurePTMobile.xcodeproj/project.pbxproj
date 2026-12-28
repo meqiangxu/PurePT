@@ -1,0 +1,434 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000040000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000004 /* Assets.xcassets */; };
+		A10000040000000000000002 /* PurePTMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000005 /* PurePTMobileApp.swift */; };
+		A10000040000000000000003 /* StubTorrentBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000006 /* StubTorrentBackend.swift */; };
+		A10000040000000000000004 /* MobileAppEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000007 /* MobileAppEnvironment.swift */; };
+		A10000040000000000000005 /* MobileShellModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000008 /* MobileShellModel.swift */; };
+		A10000040000000000000006 /* MobileShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000009 /* MobileShellView.swift */; };
+		A10000040000000000000007 /* PurePTCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000080000000000000004 /* PurePTCore */; };
+		A10000040000000000000008 /* PurePTMobileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000010 /* PurePTMobileTests.swift */; };
+		A10000040000000000000009 /* PurePTCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000080000000000000005 /* PurePTCore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A10000080000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A10000050000000000000001;
+			remoteInfo = PurePTMobile;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		A10000030000000000000001 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		A10000030000000000000002 /* Local.xcconfig.example */ = {isa = PBXFileReference; lastKnownFileType = text; path = Local.xcconfig.example; sourceTree = "<group>"; };
+		A10000030000000000000013 /* Tests.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Tests.xcconfig; sourceTree = "<group>"; };
+		A10000030000000000000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A10000030000000000000004 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A10000030000000000000005 /* PurePTMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PurePTMobileApp.swift; sourceTree = "<group>"; };
+		A10000030000000000000006 /* StubTorrentBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StubTorrentBackend.swift; sourceTree = "<group>"; };
+		A10000030000000000000007 /* MobileAppEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAppEnvironment.swift; sourceTree = "<group>"; };
+		A10000030000000000000008 /* MobileShellModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileShellModel.swift; sourceTree = "<group>"; };
+		A10000030000000000000009 /* MobileShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileShellView.swift; sourceTree = "<group>"; };
+		A10000030000000000000010 /* PurePTMobileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PurePTMobileTests.swift; sourceTree = "<group>"; };
+		A10000030000000000000011 /* PurePTMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PurePTMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000030000000000000012 /* PurePTMobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PurePTMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A10000060000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000040000000000000007 /* PurePTCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000060000000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000040000000000000009 /* PurePTCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A10000020000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A10000020000000000000002 /* Config */,
+				A10000020000000000000003 /* PurePTMobile */,
+				A10000020000000000000006 /* PurePTMobileTests */,
+				A10000020000000000000007 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A10000020000000000000002 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				A10000030000000000000001 /* Base.xcconfig */,
+				A10000030000000000000013 /* Tests.xcconfig */,
+				A10000030000000000000002 /* Local.xcconfig.example */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		A10000020000000000000003 /* PurePTMobile */ = {
+			isa = PBXGroup;
+			children = (
+				A10000020000000000000004 /* App */,
+				A10000020000000000000005 /* Views */,
+				A10000030000000000000004 /* Assets.xcassets */,
+				A10000030000000000000003 /* Info.plist */,
+			);
+			path = PurePTMobile;
+			sourceTree = "<group>";
+		};
+		A10000020000000000000004 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				A10000030000000000000005 /* PurePTMobileApp.swift */,
+				A10000030000000000000006 /* StubTorrentBackend.swift */,
+				A10000030000000000000007 /* MobileAppEnvironment.swift */,
+				A10000030000000000000008 /* MobileShellModel.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		A10000020000000000000005 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				A10000030000000000000009 /* MobileShellView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		A10000020000000000000006 /* PurePTMobileTests */ = {
+			isa = PBXGroup;
+			children = (
+				A10000030000000000000010 /* PurePTMobileTests.swift */,
+			);
+			path = PurePTMobileTests;
+			sourceTree = "<group>";
+		};
+		A10000020000000000000007 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A10000030000000000000011 /* PurePTMobile.app */,
+				A10000030000000000000012 /* PurePTMobileTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A10000050000000000000001 /* PurePTMobile */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000070000000000000012 /* Build configuration list for PBXNativeTarget "PurePTMobile" */;
+			buildPhases = (
+				A10000060000000000000001 /* Sources */,
+				A10000060000000000000002 /* Frameworks */,
+				A10000060000000000000003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PurePTMobile;
+			packageProductDependencies = (
+				A10000080000000000000004 /* PurePTCore */,
+			);
+			productName = PurePTMobile;
+			productReference = A10000030000000000000011 /* PurePTMobile.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A10000050000000000000002 /* PurePTMobileTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000070000000000000013 /* Build configuration list for PBXNativeTarget "PurePTMobileTests" */;
+			buildPhases = (
+				A10000060000000000000004 /* Sources */,
+				A10000060000000000000005 /* Frameworks */,
+				A10000060000000000000006 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A10000080000000000000002 /* PBXTargetDependency */,
+			);
+			name = PurePTMobileTests;
+			packageProductDependencies = (
+				A10000080000000000000005 /* PurePTCore */,
+			);
+			productName = PurePTMobileTests;
+			productReference = A10000030000000000000012 /* PurePTMobileTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A10000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					A10000050000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					A10000050000000000000002 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = A10000050000000000000001;
+					};
+				};
+			};
+			buildConfigurationList = A10000070000000000000011 /* Build configuration list for PBXProject "PurePTMobile" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				es,
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = A10000020000000000000001;
+			packageReferences = (
+				A10000080000000000000003 /* XCLocalSwiftPackageReference ".." */,
+			);
+			productRefGroup = A10000020000000000000007 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A10000050000000000000001 /* PurePTMobile */,
+				A10000050000000000000002 /* PurePTMobileTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A10000060000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000040000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000060000000000000006 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A10000060000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000040000000000000002 /* PurePTMobileApp.swift in Sources */,
+				A10000040000000000000003 /* StubTorrentBackend.swift in Sources */,
+				A10000040000000000000004 /* MobileAppEnvironment.swift in Sources */,
+				A10000040000000000000005 /* MobileShellModel.swift in Sources */,
+				A10000040000000000000006 /* MobileShellView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000060000000000000004 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000040000000000000008 /* PurePTMobileTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A10000080000000000000002 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A10000050000000000000001 /* PurePTMobile */;
+			targetProxy = A10000080000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		A10000070000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		A10000070000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A10000070000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000030000000000000001 /* Base.xcconfig */;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = PurePTMobile/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Debug;
+		};
+		A10000070000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000030000000000000001 /* Base.xcconfig */;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = PurePTMobile/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Release;
+		};
+		A10000070000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000030000000000000013 /* Tests.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PurePTMobile.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PurePTMobile";
+			};
+			name = Debug;
+		};
+		A10000070000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000030000000000000013 /* Tests.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PurePTMobile.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PurePTMobile";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A10000070000000000000011 /* Build configuration list for PBXProject "PurePTMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000070000000000000001 /* Debug */,
+				A10000070000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A10000070000000000000012 /* Build configuration list for PBXNativeTarget "PurePTMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000070000000000000003 /* Debug */,
+				A10000070000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A10000070000000000000013 /* Build configuration list for PBXNativeTarget "PurePTMobileTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000070000000000000005 /* Debug */,
+				A10000070000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A10000080000000000000003 /* XCLocalSwiftPackageReference ".." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A10000080000000000000004 /* PurePTCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000080000000000000003 /* XCLocalSwiftPackageReference ".." */;
+			productName = PurePTCore;
+		};
+		A10000080000000000000005 /* PurePTCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000080000000000000003 /* XCLocalSwiftPackageReference ".." */;
+			productName = PurePTCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = A10000010000000000000001 /* Project object */;
+}

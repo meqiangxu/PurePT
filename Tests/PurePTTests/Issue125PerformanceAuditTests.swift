@@ -361,30 +361,39 @@ struct Issue125PerformanceAuditTests {
 
     await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: false)
     let countAfterInitial = appState.seedingAnalyticsRecomputeCountForTesting
+    let snapshotCountAfterInitial = appState.seedingAnalyticsSnapshotCountForTesting
     #expect(countAfterInitial == 1)
+    #expect(snapshotCountAfterInitial == 1)
 
-    // 2s later with small delta (< 10 MiB): should NOT recompute seedingAnalytics
+    // 2s later with small delta (< 10 MiB): should NOT recompute or assemble seedingAnalytics
     clock.advance(by: 2)
     transport.setTotals(uploaded: 2_000, downloaded: 500)
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
     #expect(appState.seedingAnalyticsRecomputeCountForTesting == countAfterInitial)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == snapshotCountAfterInitial)
 
-    // 61s later with changed stats: elapsed >= 60s triggers transfer history recording
+    // 61s later exceeds deltaSyncMaxAge, so a full sync runs and updates uploadedEver.
+    // The aggregation rebuilds once on that full sync and is reused across later deltas.
     clock.advance(by: 61)
     transport.setTotals(uploaded: 3_000, downloaded: 500)
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
-    #expect(appState.seedingAnalyticsRecomputeCountForTesting == countAfterInitial + 1)
+    let countAfterFullSync = appState.seedingAnalyticsRecomputeCountForTesting
+    #expect(countAfterFullSync == countAfterInitial + 1)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == snapshotCountAfterInitial + 1)
 
     // 2s later with >= 10 MiB byte delta is throttled until minimum cooldown elapses
     clock.advance(by: 2)
     transport.setTotals(uploaded: 3_000 + 12 * 1_048_576, downloaded: 500)
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
-    #expect(appState.seedingAnalyticsRecomputeCountForTesting == countAfterInitial + 1)
+    #expect(appState.seedingAnalyticsRecomputeCountForTesting == countAfterFullSync)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == snapshotCountAfterInitial + 1)
 
     // Once minimum byte-delta cooldown (30s) elapses, recording triggers immediately
+    // without rebuilding the tracker aggregation again.
     clock.advance(by: AppState.transferHistoryMinByteDeltaInterval - 2)
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
-    #expect(appState.seedingAnalyticsRecomputeCountForTesting == countAfterInitial + 2)
+    #expect(appState.seedingAnalyticsRecomputeCountForTesting == countAfterFullSync)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == snapshotCountAfterInitial + 2)
   }
 
   @Test("ServerTransferHistory upsert handles O(1) tail no-op, append, and out-of-order")

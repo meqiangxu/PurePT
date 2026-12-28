@@ -22,12 +22,33 @@ extension AppState {
     _ = torrents
     _ = languageMode
     let currentLocale = L10n.currentLocale
-    if let cached = cachedSeedingAnalytics, cached.locale == currentLocale {
+    if let cached = cachedSeedingAnalytics,
+      cached.locale == currentLocale,
+      cached.sessionStats == sessionStats
+    {
       return cached.snapshot
     }
-    let snapshot = SeedingAnalyticsBuilder.build(sessionStats: sessionStats, torrents: torrents)
-    cachedSeedingAnalytics = CachedSeedingAnalytics(locale: currentLocale, snapshot: snapshot)
-    seedingAnalyticsRecomputeCountForTesting += 1
+    let aggregation: TrackerSeedingAggregation
+    if let cachedAgg = cachedSeedingAggregation, cachedAgg.locale == currentLocale {
+      aggregation = cachedAgg.aggregation
+    } else {
+      aggregation = SeedingAnalyticsBuilder.buildAggregation(torrents: torrents)
+      cachedSeedingAggregation = CachedSeedingAggregation(
+        locale: currentLocale,
+        aggregation: aggregation
+      )
+      seedingAnalyticsRecomputeCountForTesting += 1
+    }
+    let snapshot = SeedingAnalyticsBuilder.snapshot(
+      sessionStats: sessionStats,
+      aggregation: aggregation
+    )
+    cachedSeedingAnalytics = CachedSeedingAnalytics(
+      locale: currentLocale,
+      sessionStats: sessionStats,
+      snapshot: snapshot
+    )
+    seedingAnalyticsSnapshotCountForTesting += 1
     return snapshot
   }
 

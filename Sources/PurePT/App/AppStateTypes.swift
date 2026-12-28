@@ -501,8 +501,14 @@ struct ActiveReclaimReportBuild {
   let task: Task<ReclaimBuildOutput, Never>
 }
 
+struct CachedSeedingAggregation {
+  let locale: String
+  let aggregation: TrackerSeedingAggregation
+}
+
 struct CachedSeedingAnalytics {
   let locale: String
+  let sessionStats: SessionStats?
   let snapshot: SeedingAnalyticsSnapshot
 }
 
