@@ -205,10 +205,41 @@ public struct RSSFeedStore: @unchecked Sendable {
     /// Whether this change is an explicit user-initiated replacement allowing ACL reset.
     public let isExplicitReplacement: Bool
 
-    /// Creates a replacement for a validated URL, or a deletion when the URL is nil.
-    public init(replacement: String?, isExplicitReplacement: Bool = false) {
+    private let previousFeed: RSSFeed?
+    private var replacementResult: Result<Void, any Error>?
+
+    /// Creates a URL edit, retaining the previous source metadata for recovery on failure.
+    public init(
+      replacement: String?, isExplicitReplacement: Bool = false, previousFeed: RSSFeed? = nil
+    ) {
       self.replacement = replacement
       self.isExplicitReplacement = isExplicitReplacement
+      self.previousFeed = previousFeed
+    }
+
+    /// Reports a failed replacement even before the main actor receives the write completion.
+    public var replacementError: (any Error)? {
+      lock.withLock {
+        if case .failure(let error) = replacementResult { return error }
+        return nil
+      }
+    }
+
+    /// Restores the original source while preserving intervening edits to unrelated settings.
+    public func restoreSource(in feed: inout RSSFeed) {
+      guard let previousFeed else { return }
+      feed.redactedURLPreview = previousFeed.redactedURLPreview
+      feed.hasCompletedInitialBaseline = previousFeed.hasCompletedInitialBaseline
+      feed.seenItemKeys = previousFeed.seenItemKeys
+      feed.lastFetchedAt = previousFeed.lastFetchedAt
+      feed.lastErrorMessage = previousFeed.lastErrorMessage
+    }
+
+    // Only the serial file writer calls this. Overlapping snapshots share one attempt.
+    fileprivate func applyOnce(for id: UUID, in credentials: any CredentialStoring) {
+      guard lock.withLock({ replacementResult == nil }), let url = pendingURL else { return }
+      let result = Result { try credentials.replacePassword(url, for: id) }
+      lock.withLock { replacementResult = result }
     }
 
     /// The URL to use until the writer has published its matching metadata.
@@ -635,6 +666,44 @@ public struct RSSFeedStore: @unchecked Sendable {
     _ data: Data, to fileURL: URL, urlChanges: [UUID: URLChange],
     in credentials: any CredentialStoring
   ) throws {
+    let replacements = urlChanges.filter { $0.value.isExplicitReplacement && !$0.value.isCommitted }
+    if !replacements.isEmpty {
+      // An unreadable URL cannot be rolled back. Publish a neutral, unbaselined source
+      // before replacing it, so even an interrupted final rename cannot import a backlog.
+      var feeds = try JSONDecoder().decode([RSSFeed].self, from: data)
+      var staging = feeds
+      for index in staging.indices where replacements[staging[index].id] != nil {
+        staging[index].redactedURLPreview = ""
+        staging[index].hasCompletedInitialBaseline = false
+        staging[index].seenItemKeys = []
+      }
+      let ordinary = urlChanges.filter { !$0.value.isExplicitReplacement }
+      // A pending deletion is cleanup, not a prerequisite for publishing another feed.
+      try publish(
+        JSONEncoder().encode(staging), to: fileURL,
+        urlChanges: ordinary.filter { $0.value.pendingURL != nil }, in: credentials)
+      var firstError: (any Error)?
+      for (id, change) in replacements {
+        change.applyOnce(for: id, in: credentials)
+        if let error = change.replacementError {
+          if firstError == nil { firstError = error }
+          for index in feeds.indices where feeds[index].id == id {
+            change.restoreSource(in: &feeds[index])
+          }
+        }
+      }
+      try writeDataAtomically(JSONEncoder().encode(feeds), to: fileURL)
+      for change in replacements.values where change.replacementError == nil {
+        change.acknowledge()
+      }
+      do {
+        try finishURLChanges(ordinary, in: credentials)
+      } catch {
+        if firstError == nil { firstError = error }
+      }
+      if let firstError { throw firstError }
+      return
+    }
     let hasURLWrites = urlChanges.values.contains { $0.pendingURL != nil }
     if !hasURLWrites {
       try Self.writeDataAtomically(data, to: fileURL)

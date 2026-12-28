@@ -598,6 +598,8 @@ public enum PushAdapterBuilder {
 public actor PushNotificationDispatcher {
   private let transport: any PushHTTPTransport
   private let secretStore: any PushSecretStoring
+  // A second batch can enter this actor while a healthy sibling is delivering.
+  private var paused: [UUID: (revision: UUID, failure: KeychainAccessFailure)] = [:]
 
   /// Creates a push notification dispatcher.
   public init(
@@ -611,7 +613,9 @@ public actor PushNotificationDispatcher {
   /// Redacts and dispatches push events across all enabled channels.
   public func dispatch(
     _ events: [PushNotificationEvent],
-    settings: PushNotificationSettings
+    settings: PushNotificationSettings,
+    credentialRevisions: [UUID: UUID] = [:],
+    onFailure: (@Sendable (UUID, KeychainAccessFailure) async -> Void)? = nil
   ) async -> [PushDeliveryResult] {
     guard settings.hasActiveDeliveryTarget, !events.isEmpty else {
       return []
@@ -619,7 +623,16 @@ public actor PushNotificationDispatcher {
 
     let enabledChannels = settings.channels.filter(\.isEnabled)
     let redactedEvents = events.map { RedactedPushEvent(sanitizing: $0) }
-    let preloadedSecretsByChannel = preloadSecrets(for: enabledChannels)
+    paused = paused.filter { credentialRevisions[$0.key] == $0.value.revision }
+    let preloadedSecretsByChannel = preloadSecrets(
+      for: enabledChannels, revisions: credentialRevisions)
+    if let onFailure {
+      for (id, result) in preloadedSecretsByChannel {
+        if case .failed(_, let failure?) = result {
+          await onFailure(id, failure)
+        }
+      }
+    }
     var results: [PushDeliveryResult] = []
 
     for event in redactedEvents {
@@ -664,12 +677,16 @@ public actor PushNotificationDispatcher {
   }
 
   private func preloadSecrets(
-    for channels: [PushChannelConfig]
+    for channels: [PushChannelConfig], revisions: [UUID: UUID]
   ) -> [UUID: PreloadedChannelSecrets] {
     var result: [UUID: PreloadedChannelSecrets] = [:]
     result.reserveCapacity(channels.count)
     let decoder = JSONDecoder()
     for channel in channels {
+      if let failure = paused[channel.id]?.failure {
+        result[channel.id] = .failed(failure.redactedMessage, failure)
+        continue
+      }
       do {
         guard
           let rawJSON = try secretStore.loadSecret(forKey: channel.id.uuidString),
@@ -682,6 +699,9 @@ public actor PushNotificationDispatcher {
         result[channel.id] = .loaded(secrets)
       } catch {
         let failure = KeychainAccessFailure.classify(error)
+        if let revision = revisions[channel.id], let failure {
+          paused[channel.id] = (revision, failure)
+        }
         result[channel.id] = .failed(
           SensitiveTextRedactor.redactSensitiveText(error.localizedDescription),
           failure

@@ -521,21 +521,31 @@ struct PushChannelEditorSheet: View {
   private func loadExistingSecretsIfNeeded() {
     guard let existingChannel else { return }
     do {
-      didFailLoadingSecrets = false
       secrets = try appState.loadPushChannelSecrets(for: existingChannel.id)
+      didFailLoadingSecrets = false
+      saveErrorMessage = nil
     } catch {
       didFailLoadingSecrets = true
       saveErrorMessage = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
     }
   }
 
-  private func validateDraft() -> Bool {
+  static func canPreserveSecrets(
+    existing: PushChannelConfig?, draft: PushChannelConfig, secrets: PushChannelSecrets
+  ) -> Bool {
+    existing?.kind == draft.kind && existing?.ntfyAuthMode == draft.ntfyAuthMode
+      && secrets == PushChannelSecrets()
+  }
+
+  private func validateDraft(preservingSecrets: Bool = false) -> Bool {
     validationMessage = nil
     if config.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       validationMessage = PushValidationError.missingChannelName.localizedDescription
       return false
     }
-    if let secretError = secrets.validate(for: config.kind, ntfyAuthMode: config.ntfyAuthMode) {
+    if !preservingSecrets,
+      let secretError = secrets.validate(for: config.kind, ntfyAuthMode: config.ntfyAuthMode)
+    {
       validationMessage = secretError.localizedDescription
       return false
     }
@@ -579,11 +589,8 @@ struct PushChannelEditorSheet: View {
   private func saveChannel() {
     saveErrorMessage = nil
     if didFailLoadingSecrets {
-      if secrets.validate(for: config.kind, ntfyAuthMode: config.ntfyAuthMode) != nil {
-        if config.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          validationMessage = PushValidationError.missingChannelName.localizedDescription
-          return
-        }
+      if Self.canPreserveSecrets(existing: existingChannel, draft: config, secrets: secrets) {
+        guard validateDraft(preservingSecrets: true) else { return }
         appState.savePushChannelMetadata(config)
         dismiss()
         return

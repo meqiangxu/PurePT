@@ -212,10 +212,13 @@ enum ServerProfileDraftPolicy {
 
   static func syncExternalPaths(
     into draft: ServerProfile,
-    from saved: ServerProfile?
+    from saved: ServerProfile?,
+    passwordEdited: Bool = false
   ) -> ServerProfile {
     guard let saved else { return draft }
     var merged = draft
+    // Recovery in the main window can replace a blank Settings placeholder.
+    if !passwordEdited { merged.password = saved.password }
     merged.downloadDirPresets = saved.downloadDirPresets
     merged.remotePathMappings = saved.remotePathMappings
     return merged
@@ -892,7 +895,9 @@ struct ServersSettingsTab: View {
     if let parsedPort = ServerProfileDraftPolicy.parsePort(draftPortText) {
       prepared.port = parsedPort
     }
-    prepared = ServerProfileDraftPolicy.syncExternalPaths(into: prepared, from: savedProfile)
+    let passwordEdited = passwordEditedInDraft || didRequestClearStoredPassword
+    prepared = ServerProfileDraftPolicy.syncExternalPaths(
+      into: prepared, from: savedProfile, passwordEdited: passwordEdited)
 
     let didConsumePreset: Bool
     let didConsumeMapping: Bool
@@ -921,7 +926,9 @@ struct ServersSettingsTab: View {
     }
 
     let normalized = ServerProfileDraftPolicy.normalizedForSave(prepared)
-    let clearStoredPasswordIfEmpty = passwordEditedInDraft || didRequestClearStoredPassword
+    let clearStoredPasswordIfEmpty =
+      didRequestClearStoredPassword
+      || (passwordEditedInDraft && !appState.hasFailedCredentialLoad(for: normalized.id))
 
     if let reason = ServerProfileDraftPolicy.credentialConfirmationReason(
       draft: normalized,
@@ -955,23 +962,14 @@ struct ServersSettingsTab: View {
     clearStoredPasswordIfEmpty: Bool,
     postSaveAction: (() -> Void)?
   ) -> Bool {
-    let status: CredentialSaveStatus
-    if appState.serverCredentialFailures[profile.id] != nil
-      && !profile.password.isEmpty
-      && !clearStoredPasswordIfEmpty
-    {
-      let replaceStatus = appState.replaceServerPassword(profile.password, for: profile.id)
-      if case .saved = replaceStatus {
-        status = appState.updateProfile(profile, clearStoredPasswordIfEmpty: false)
-      } else {
-        status = replaceStatus
-      }
-    } else {
-      status = appState.updateProfile(
-        profile,
-        clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty
-      )
-    }
+    let isReplacement =
+      appState.hasFailedCredentialLoad(for: profile.id)
+      && passwordEditedInDraft && !profile.password.isEmpty
+    let status = appState.updateProfile(
+      profile,
+      clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty,
+      explicitlyReplacePassword: isReplacement
+    )
     if didConsumePreset {
       newPresetPath = ""
     }

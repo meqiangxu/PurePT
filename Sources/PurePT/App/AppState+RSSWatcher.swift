@@ -155,6 +155,19 @@ extension AppState {
     _ result: Result<Void, any Error>,
     generation: UInt64
   ) {
+    for (id, change) in pendingRSSURLChanges where change.isExplicitReplacement {
+      if change.isCommitted {
+        rssCredentialFailures.removeValue(forKey: id)
+      } else if let error = change.replacementError {
+        rssCredentialFailures[id] =
+          KeychainAccessFailure.classify(error)
+          ?? KeychainAccessFailure(kind: .other, redactedMessage: redactedRSSErrorMessage(error))
+        if let index = rssFeeds.firstIndex(where: { $0.id == id }) {
+          change.restoreSource(in: &rssFeeds[index])
+        }
+        pendingRSSURLChanges.removeValue(forKey: id)
+      }
+    }
     pendingRSSURLChanges = pendingRSSURLChanges.filter { !$0.value.isCommitted }
     guard pendingRSSWriteGeneration == generation else { return }
     pendingRSSWriteGeneration = nil
@@ -227,6 +240,9 @@ extension AppState {
     let previousPreviewItems = rssPreviewItemsByFeedID[updated.id]
     let previousURLChange = pendingRSSURLChanges[updated.id]
     let wasExplicitReplacement = !trimmedURL.isEmpty && rssCredentialFailures[updated.id] != nil
+    if wasExplicitReplacement && previousURLChange?.isExplicitReplacement == true {
+      return false
+    }
 
     if !trimmedURL.isEmpty {
       switch RSSFeedStore.validateFeedURL(trimmedURL) {
@@ -261,12 +277,12 @@ extension AppState {
           existingIndex == nil || currentURL?.utf8.elementsEqual(trimmedURL.utf8) != true
         let sourceChanged =
           existingIndex != nil && urlChanged
-          && !wasExplicitReplacement
           && !Self.isSameRSSFeedSource(previousURL: currentURL, newURL: trimmedURL)
         updated.redactedURLPreview = SensitiveTextRedactor.redactTrackerURL(trimmedURL)
         pendingRSSURLChanges[updated.id] = RSSFeedStore.URLChange(
           replacement: trimmedURL,
-          isExplicitReplacement: wasExplicitReplacement
+          isExplicitReplacement: wasExplicitReplacement,
+          previousFeed: wasExplicitReplacement ? previousFeed : nil
         )
         if urlChanged {
           rssFeedURLRevisions[updated.id] = UUID()
@@ -325,18 +341,19 @@ extension AppState {
       pendingRSSURLChanges[updated.id] = previousURLChange
       return false
     }
-    if wasExplicitReplacement {
-      rssCredentialFailures.removeValue(forKey: updated.id)
-    }
     return true
   }
 
   /// Performs one user-initiated Keychain read for an RSS feed URL.
   @discardableResult
   func retryRSSFeedCredentialAccess(for feedID: UUID) -> Bool {
-    guard rssFeeds.contains(where: { $0.id == feedID }) else { return false }
+    guard rssFeeds.contains(where: { $0.id == feedID }),
+      pendingRSSURLChanges[feedID]?.isExplicitReplacement != true
+    else { return false }
     do {
-      _ = try rssFeedStore.loadFeedURL(for: feedID)
+      guard let url = try rssFeedStore.loadFeedURL(for: feedID),
+        !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { throw RSSFeedStoreError.missingFeedURL }
       rssCredentialFailures.removeValue(forKey: feedID)
       if let index = rssFeeds.firstIndex(where: { $0.id == feedID }) {
         rssFeeds[index].lastErrorMessage = nil
@@ -363,7 +380,7 @@ extension AppState {
 
   func deleteRSSFeed(id: UUID) {
     guard !hasCompletedInitialRSSLoad || rssFeeds.contains(where: { $0.id == id }) else { return }
-    rssCredentialFailures.removeValue(forKey: id)
+    let previousFailure = rssCredentialFailures.removeValue(forKey: id)
     // A decoded list can contain multiple rows sharing this credential.
     let previousFeeds = rssFeeds
     rssFeeds.removeAll { $0.id == id }
@@ -375,6 +392,7 @@ extension AppState {
 
     guard persistRSSFeeds(rollBackStateOnSyncFailure: true) else {
       rssFeeds = previousFeeds
+      rssCredentialFailures[id] = previousFailure
       if let previousRevision {
         rssFeedURLRevisions[id] = previousRevision
       }
@@ -495,7 +513,9 @@ extension AppState {
 
   @discardableResult
   func testFetchRSSFeed(id feedID: UUID) async -> [RSSFeedItem] {
-    guard !inFlightRSSFeedIDs.contains(feedID) else {
+    guard !inFlightRSSFeedIDs.contains(feedID),
+      pendingRSSURLChanges[feedID]?.isExplicitReplacement != true
+    else {
       return rssPreviewItemsByFeedID[feedID] ?? []
     }
     inFlightRSSFeedIDs.insert(feedID)
@@ -684,7 +704,9 @@ extension AppState {
 
   @discardableResult
   func pollRSSFeed(id feedID: UUID, enabledOnly: Bool = false) async -> RSSFeedPollResult? {
-    guard canPollRSSFeed(id: feedID) else { return nil }
+    guard canPollRSSFeed(id: feedID),
+      pendingRSSURLChanges[feedID]?.isExplicitReplacement != true
+    else { return nil }
     // A one-off Poll & Auto-Add still uses the feed's rules when scheduling is off.
     guard let initialFeed = rssFeeds.first(where: { $0.id == feedID }),
       !enabledOnly || initialFeed.isEnabled

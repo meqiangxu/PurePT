@@ -64,7 +64,11 @@ extension AppState {
       serverCredentialFailures.removeValue(forKey: profile.id)
       return .saved
     } catch {
-      pendingCredentialSaveIDs.insert(profile.id)
+      // A failed replacement never installs the draft. Retrying the current profile
+      // would instead save its unreadable password placeholder, deleting the item.
+      if !allowACLReset {
+        pendingCredentialSaveIDs.insert(profile.id)
+      }
       let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       Self.logger.error(
         "Failed to save RPC credential to Keychain: \(errorDesc, privacy: .public)"

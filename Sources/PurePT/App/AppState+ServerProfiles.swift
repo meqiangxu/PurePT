@@ -197,27 +197,7 @@ extension AppState {
     }
     var updated = profiles[index]
     updated.password = newPassword
-    let status = syncCredentialStore(
-      for: updated,
-      clearStoredPasswordIfEmpty: false,
-      allowACLReset: true
-    )
-    guard case .saved = status else { return status }
-    suppressPendingCredentialRetryInPersist = true
-    defer { suppressPendingCredentialRetryInPersist = false }
-    profiles[index] = updated
-    if profileID == selectedProfileID {
-      let epoch = resetActiveServerState(clearTorrentsAndUI: true)
-      scheduleProfileSynchronization(
-        profile: updated,
-        epoch: epoch,
-        checkLocalDaemon: updated.isLocalTransmission
-      )
-    } else {
-      backgroundFleetSnapshots.removeValue(forKey: profileID)
-    }
-    reconcileFleetMonitor()
-    return .saved
+    return updateProfile(updated, explicitlyReplacePassword: true)
   }
 
   /// Performs one user-initiated retry pass across all currently recorded Keychain failures.
@@ -242,13 +222,16 @@ extension AppState {
   @discardableResult
   func updateProfile(
     _ updated: ServerProfile,
-    clearStoredPasswordIfEmpty: Bool = false
+    clearStoredPasswordIfEmpty: Bool = false,
+    explicitlyReplacePassword: Bool = false
   ) -> CredentialSaveStatus {
     let previousProfile = profiles.first(where: { $0.id == updated.id })
     let status = syncCredentialStore(
       for: updated,
-      clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty
+      clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty,
+      allowACLReset: explicitlyReplacePassword
     )
+    if explicitlyReplacePassword && status.isFailure { return status }
     do {
       suppressPendingCredentialRetryInPersist = true
       defer { suppressPendingCredentialRetryInPersist = false }

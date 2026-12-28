@@ -136,9 +136,10 @@ validate_binary_entitlements() {
   local forbid_app_groups="$3"
   local raw_entitlements=""
   if ! raw_entitlements="$(
-    codesign -d --entitlements - --xml "${bin_path}" 2>/dev/null || true
+    codesign -d --entitlements - --xml "${bin_path}" 2>/dev/null
   )"; then
-    raw_entitlements=""
+    err "Could not inspect signed entitlements on ${label}."
+    return 1
   fi
   if [[ -z "${raw_entitlements}" ]]; then
     return 0
@@ -150,9 +151,18 @@ validate_binary_entitlements() {
   if [[ "${forbid_app_groups}" -eq 1 ]] \
     && grep -Fq "<key>com.apple.security.application-groups</key>" \
       <<<"${raw_entitlements}"; then
-    err "${label} carries unexpected com.apple.security.application-groups" \
-      "entitlement."
-    return 1
+    local expected_group="${4:-}"
+    if [[ -z "${expected_group}" || "${expected_group}" == *'$('* ]] \
+      || ! python3 -c '
+import plistlib, sys
+entitlements = plistlib.load(sys.stdin.buffer)
+groups = entitlements["com.apple.security.application-groups"]
+sys.exit(groups != [sys.argv[1]])
+' "${expected_group}" <<<"${raw_entitlements}"; then
+      err "${label} carries unexpected com.apple.security.application-groups" \
+        "entitlement."
+      return 1
+    fi
   fi
 }
 
@@ -164,7 +174,19 @@ validate_helper_entitlements() {
     validate_binary_entitlements \
       "Helper ${helper_name}" "${helpers_dir}/${helper_name}" 1
   done
-  validate_binary_entitlements "PurePT.app" "${app_path}" 0
+  local deny_groups=1
+  if [[ -d "${app_path}/Contents/PlugIns/PurePTWidgetExtension.appex" ]]; then
+    # The widget check validates the shared group against the host.
+    deny_groups=0
+  fi
+  # Developer ID hosts can carry the configured group even without a widget.
+  local group=""
+  group="$(
+    plist_print "${app_path}/Contents/Info.plist" ":PurePTAppGroupIdentifier" \
+      2>/dev/null || true
+  )"
+  validate_binary_entitlements "PurePT.app" "${app_path}" "${deny_groups}" \
+    "${group}"
 }
 
 validate_helper_binaries() {

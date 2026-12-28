@@ -66,12 +66,18 @@ private final class Issue380CountingRSSTransport: RSSHTTPTransport, @unchecked S
 private final class Issue380CountingPushTransport: PushHTTPTransport, @unchecked Sendable {
   private let lock = NSLock()
   private var deliveredURLs: [String] = []
+  let gate: BoundedRequestGate?
+
+  init(gate: BoundedRequestGate? = nil) {
+    self.gate = gate
+  }
 
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
     let urlString = request.url?.absoluteString ?? ""
     lock.withLock {
       deliveredURLs.append(urlString)
     }
+    try await gate?.enterAndWait()
 
     guard let url = request.url,
       let response = HTTPURLResponse(
@@ -168,11 +174,24 @@ struct Issue380KeychainUpgradeRecoveryTests {
     #expect(state.serverCredentialFailures[profileA.id]?.kind == .denied)
     #expect(credentials.snapshot()[profileA.id] == "secret-a")
 
+    credentials.setForcedSaveError(
+      KeychainCredentialStoreError.unexpectedStatus(errSecUserCanceled))
+    #expect(state.replaceServerPassword("cancelled", for: profileA.id).isFailure)
+    credentials.setForcedSaveError(nil)
+    state.persistProfiles()
+    #expect(credentials.snapshot()[profileA.id] == "secret-a")
+    #expect(state.hasFailedCredentialLoad(for: profileA.id))
+    #expect(!state.hasPendingCredentialSave(for: profileA.id))
+
     // Explicit replacement clears failure and updates stored password.
     let replaceStatus = state.replaceServerPassword("new-secret-a", for: profileA.id)
     #expect(replaceStatus == .saved)
     #expect(state.serverCredentialFailures[profileA.id] == nil)
     #expect(credentials.snapshot()[profileA.id] == "new-secret-a")
+    let merged = ServerProfileDraftPolicy.syncExternalPaths(
+      into: edited, from: state.profiles.first)
+    #expect(merged.password == "new-secret-a")
+    #expect(merged.name == edited.name)
     #expect(!state.hasKeychainRecoveryIssues)
   }
 
@@ -235,9 +254,14 @@ struct Issue380KeychainUpgradeRecoveryTests {
     #expect(state.rssCredentialFailures[feedA.id]?.kind == .cancelled)
     #expect(credentials.snapshot()[feedA.id] == "https://a.example/rss?passkey=secretA")
 
+    renamedFeedA.hasCompletedInitialBaseline = true
+    renamedFeedA.seenItemKeys = ["old"]
+    state.rssFeeds[0] = renamedFeedA
     // Explicit URL replacement clears failure and replaces secret cleanly.
     #expect(state.saveRSSFeed(renamedFeedA, rawURL: "https://a.example/rss?passkey=newSecret"))
     #expect(state.rssCredentialFailures[feedA.id] == nil)
+    #expect(!state.rssFeeds[0].hasCompletedInitialBaseline)
+    #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
     #expect(credentials.snapshot()[feedA.id] == "https://a.example/rss?passkey=newSecret")
   }
 
@@ -309,6 +333,184 @@ struct Issue380KeychainUpgradeRecoveryTests {
     secretStore.setForcedLoadError(nil, forKey: channelA.id.uuidString)
     #expect(state.retryPushChannelCredentialAccess(for: channelA.id))
     #expect(state.pushCredentialFailures[channelA.id] == nil)
+  }
+
+  @Test("Settings preserve only untouched credentials for a compatible channel")
+  @MainActor
+  func settingsRecoveryDrafts() throws {
+    let channel = PushChannelConfig(name: "Example", kind: .telegram)
+    var draft = channel
+    draft.name = "Renamed"
+    #expect(
+      PushChannelEditorSheet.canPreserveSecrets(
+        existing: channel, draft: draft, secrets: PushChannelSecrets()))
+    #expect(
+      !PushChannelEditorSheet.canPreserveSecrets(
+        existing: channel, draft: draft, secrets: PushChannelSecrets(telegramBotToken: "partial")))
+    draft.kind = .ntfy
+    #expect(
+      !PushChannelEditorSheet.canPreserveSecrets(
+        existing: channel, draft: draft, secrets: PushChannelSecrets()))
+
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-settings")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let profile = makeProfile(name: "Example", host: "example.invalid")
+    let operations = KeychainOperations(
+      copyMatching: { _, _ in errSecAuthFailed }, update: { _, _ in errSecAuthFailed },
+      add: { _, _ in errSecSuccess }, delete: { _ in errSecSuccess })
+    let store = KeychainCredentialStore(operations: operations)
+    try PurePTStore(userDefaults: defaults, credentialStore: store).saveProfiles([profile])
+    let state = AppState(
+      transport: Issue380RecordingRPCTransport(), userDefaults: defaults, autoStartPolling: false,
+      credentialStore: store)
+    #expect(state.hasFailedCredentialLoad(for: profile.id))
+    var edited = profile
+    edited.password = "entered"
+    edited.name = "Renamed"
+    let prepared = ServerProfileDraftPolicy.syncExternalPaths(
+      into: edited, from: state.profiles.first, passwordEdited: true)
+    #expect(state.updateProfile(prepared, explicitlyReplacePassword: true) == .saved)
+    #expect(state.profiles.first?.password == "entered")
+    #expect(state.profiles.first?.name == "Renamed")
+    #expect(!state.hasFailedCredentialLoad(for: profile.id))
+  }
+
+  @Test("A slow delivery cannot re-suspend a recovered or deleted push channel")
+  @MainActor
+  func pushRecoveryDuringDelivery() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-slow")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let gate = BoundedRequestGate(operation: "healthy push")
+    let healthy = PushChannelConfig(name: "Healthy")
+    let removed = PushChannelConfig(name: "Removed")
+    let repaired = PushChannelConfig(name: "Repaired")
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    let store = InMemoryCredentialStore(forcedLoadErrorsByKey: [
+      removed.id.uuidString: denied, repaired.id.uuidString: denied,
+    ])
+    let transport = Issue380CountingPushTransport(gate: gate)
+    let state = AppState(
+      userDefaults: defaults, autoStartPolling: false, pushSecretStore: store,
+      pushTransport: transport)
+    let secrets = PushChannelSecrets(barkDeviceKey: "sample")
+    try state.savePushChannel(healthy, secrets: secrets)
+    state.pushNotificationSettings = PushNotificationSettings(
+      isEnabled: true, channels: [healthy, removed, repaired])
+    let event = PushNotificationEvent(
+      eventType: .downloadCompleted, severity: .info, serverID: UUID(), serverName: "Local",
+      torrentName: "Test", title: "Done", subtitle: "Local", body: "Completed")
+    state.enqueuePushEvents([event])
+    state.enqueuePushEvents([event])
+    do {
+      try await gate.waitUntilEntered()
+      try await gate.waitForPendingReleaseWaiterCount(2, timeout: .seconds(15))
+      #expect(state.pushCredentialFailures.count == 2)
+      try state.deletePushChannel(id: removed.id)
+      try state.replacePushChannel(repaired, secrets: secrets)
+    } catch {
+      await gate.release()
+      throw error
+    }
+    await gate.release()
+    await state.waitForPendingPushDeliveriesForTesting()
+    #expect(state.pushCredentialFailures.isEmpty)
+    #expect(state.pushTestResultsByChannelID[removed.id] == nil)
+    #expect(transport.urls().count == 2)
+  }
+
+  @Test("Denied cleanup cannot block recovery of another file-backed feed")
+  func independentRSSRecovery() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-cleanup")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    let credentials = InMemoryCredentialStore(forcedDeleteError: denied)
+    let store = RSSFeedStore(
+      userDefaults: defaults, userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: credentials, fileURL: file)
+    let feed = RSSFeed(name: "Recovered", redactedURLPreview: "https://new.example/rss")
+    let cleanup = RSSFeedStore.URLChange(replacement: nil)
+    let change = RSSFeedStore.URLChange(
+      replacement: feed.redactedURLPreview, isExplicitReplacement: true)
+    try store.enqueueSaveFeeds([feed], urlChanges: [UUID(): cleanup, feed.id: change])
+    #expect(throws: denied) { try store.flush() }
+    #expect(!cleanup.isCommitted)
+    #expect(change.isCommitted)
+    #expect(credentials.snapshot()[feed.id] == feed.redactedURLPreview)
+    #expect(store.loadFeeds().first?.redactedURLPreview == feed.redactedURLPreview)
+  }
+
+  @Test("A cancelled file-backed URL replacement cannot retry on a sibling save")
+  @MainActor
+  func cancelledRSSReplacement() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-file")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let feed = RSSFeed(
+      name: "Old", redactedURLPreview: "https://old.example/rss",
+      seenItemKeys: ["seen"], hasCompletedInitialBaseline: true)
+    var sibling = RSSFeed(name: "Sibling", redactedURLPreview: "https://other.example/rss")
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    let store = InMemoryCredentialStore(
+      initialPasswords: [feed.id: feed.redactedURLPreview],
+      forcedLoadErrorsByProfileID: [feed.id: denied])
+    let state = AppState(
+      userDefaults: defaults, autoStartPolling: false, rssCredentialStore: store, rssFileURL: file)
+    await state.waitForInitialRSSLoad()
+    state.rssFeeds = [feed, sibling]
+    #expect(!state.retryRSSFeedCredentialAccess(for: feed.id))
+    try state.flushRSSFeeds()
+    store.setForcedSaveError(KeychainCredentialStoreError.unexpectedStatus(errSecUserCanceled))
+    #expect(state.saveRSSFeed(feed, rawURL: "https://new.example/rss"))
+    #expect(state.rssCredentialFailures[feed.id] != nil)
+    #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+    #expect(state.rssCredentialFailures[feed.id] != nil)
+    store.setForcedSaveError(nil)
+    sibling.name = "Renamed"
+    #expect(state.saveRSSFeed(sibling, rawURL: nil))
+    try state.flushRSSFeeds()
+    #expect(store.snapshot()[feed.id] == feed.redactedURLPreview)
+    let saved = state.rssFeedStore.loadFeeds()
+    #expect(saved.first?.redactedURLPreview == feed.redactedURLPreview)
+    #expect(saved.first?.seenItemKeys == ["seen"])
+    #expect(saved.last?.name == "Renamed")
+    #expect(state.saveRSSFeed(state.rssFeeds[0], rawURL: "https://new.example/rss"))
+    try state.flushRSSFeeds()
+    #expect(state.rssCredentialFailures[feed.id] == nil)
+    #expect(state.rssFeedStore.loadFeeds().first?.hasCompletedInitialBaseline == false)
+    #expect(store.snapshot()[feed.id] == "https://new.example/rss")
+  }
+
+  @Test("Missing required secrets cannot resolve recovery and editor reads update suspension")
+  @MainActor
+  func missingSecrets() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-missing")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    let store = InMemoryCredentialStore(forcedLoadError: denied)
+    let state = AppState(
+      userDefaults: defaults, autoStartPolling: false, rssCredentialStore: store,
+      pushSecretStore: store)
+    let feed = RSSFeed(name: "RSS", redactedURLPreview: "https://feed.example/rss")
+    let channel = PushChannelConfig(name: "Push")
+    state.rssFeeds = [feed]
+    state.pushNotificationSettings = PushNotificationSettings(isEnabled: true, channels: [channel])
+    #expect(!state.retryRSSFeedCredentialAccess(for: feed.id))
+    #expect(throws: (any Error).self) { try state.loadPushChannelSecrets(for: channel.id) }
+    #expect(state.pushCredentialFailures[channel.id]?.kind == .denied)
+    store.setForcedLoadError(nil)
+    #expect(!state.retryRSSFeedCredentialAccess(for: feed.id))
+    #expect(!state.retryPushChannelCredentialAccess(for: channel.id))
+    #expect(state.keychainRecoveryIssueCount == 2)
+    let secrets = PushChannelSecrets(barkDeviceKey: "example")
+    let json = try #require(String(data: JSONEncoder().encode(secrets), encoding: .utf8))
+    try store.saveSecret(json, forKey: channel.id.uuidString)
+    _ = try state.loadPushChannelSecrets(for: channel.id)
+    #expect(state.pushCredentialFailures[channel.id] == nil)
+    state.isKeychainRecoverySheetPresented = true
+    #expect(state.isAnyModalSheetPresented)
   }
 
   @Test("PurePTAutomationService lists servers without Keychain reads and classifies failures")
