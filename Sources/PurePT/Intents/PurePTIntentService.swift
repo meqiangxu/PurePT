@@ -505,7 +505,7 @@ struct PurePTIntentService: Sendable {
       if client.engineKind == .qbittorrent,
         trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID != nil })
       {
-        torrents = try await DaemonSafetyOperations.loadPauseTargetsWithTrackers(
+        torrents = try await DaemonSafetyOperations.loadTargetsWithTrackers(
           torrents, using: client
         )
         trackerProfiles = try profileStore.loadTrackerProfilesStrict() ?? []

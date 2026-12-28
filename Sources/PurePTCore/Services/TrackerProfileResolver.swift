@@ -8,6 +8,8 @@ public enum TrackerProfileValidationError: LocalizedError, Equatable, Sendable {
   case weakerAliasProtection([String])
   /// Two archived profiles have the same identity.
   case duplicateProfileID
+  /// An archived H&R link cannot distinguish two overrides with the same ID.
+  case duplicateOverrideID
   /// Display name is empty after trimming whitespace.
   case emptyDisplayName
   /// Profile does not contain at least one host rule.
@@ -35,6 +37,8 @@ public enum TrackerProfileValidationError: LocalizedError, Equatable, Sendable {
         "These aliases may lose their current H&R protection: %@",
         hosts.joined(separator: ", ")
       )
+    case .duplicateOverrideID:
+      return L10n.string("Two H&R overrides have the same ID.")
     case .duplicateProfileID:
       return L10n.string("Two tracker profiles have the same ID.")
     case .emptyDisplayName:

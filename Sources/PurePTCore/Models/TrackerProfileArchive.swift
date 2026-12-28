@@ -76,6 +76,14 @@ public enum TrackerProfileRestoreAdapter: Sendable {
     }
 
     var resolvedPolicy = archiveSection.hitAndRunPolicy ?? existingHitAndRunPolicy
+    // A remap can fall back to the original IDs only if those IDs are unambiguous.
+    let originalIDs = resolvedPolicy.trackerOverrides.map(\.id)
+    guard Set(originalIDs).count == originalIDs.count else {
+      return TrackerProfileRestoreResult(
+        profiles: existingProfiles, hitAndRunPolicy: existingHitAndRunPolicy,
+        heldProfileIDs: [], unresolvedProfileIDs: [], duplicateHostConflicts: [.duplicateOverrideID]
+      )
+    }
     var overrideMap = hitAndRunOverrideIDMap
     if let archivedPolicy = archiveSection.hitAndRunPolicy {
       let mapped = archivedPolicy.trackerOverrides.map { item in

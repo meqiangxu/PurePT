@@ -20,6 +20,9 @@ final class RemovalReclaimerStore {
   @ObservationIgnored var cachedPayloadGroups: CachedPayloadGroups?
   @ObservationIgnored var cachedReclaimReport: CachedReclaimReport?
   @ObservationIgnored var activeReclaimBuild: ActiveReclaimReportBuild?
+  @ObservationIgnored var trackerRefresh: (epoch: Int, task: Task<Bool, Never>)?
+  @ObservationIgnored var trackerSnapshot:
+    (epoch: Int, hosts: [TorrentID: [String]], expires: Date)?
   @ObservationIgnored var nextReclaimBuildToken: UInt64 = 0
   @ObservationIgnored var payloadGroupingHookForTesting: (@Sendable () async -> Void)?
   @ObservationIgnored var reclaimReportRecomputeCountForTesting: Int = 0
@@ -46,6 +49,9 @@ final class RemovalReclaimerStore {
   /// Resets server-scoped reclaim caches, background builds, and optionally pending modals.
   func resetForServerSwitch(clearTorrentsAndUI: Bool) {
     cancelActiveReclaimReportBuild()
+    trackerRefresh?.task.cancel()
+    trackerRefresh = nil
+    trackerSnapshot = nil
     cachedReclaimReport = nil
     cachedPayloadGroups = nil
     activePayloadGrouping?.cancel()

@@ -1684,6 +1684,18 @@ public struct PurePTAutomationService: Sendable {
     }
   }
 
+  private func reportTorrents(using backend: any TorrentBackend) async throws -> [Torrent] {
+    let torrents = try await backend.getTorrents()
+    guard backend.engineKind == .qbittorrent, store.loadHitAndRunPolicy().isEnabled,
+      try store.loadTrackerProfilesStrict()?.contains(where: {
+        $0.linkedHitAndRunOverrideID != nil
+      }) == true
+    else { return torrents }
+    return try await DaemonSafetyOperations.loadTargetsWithTrackers(
+      torrents, using: backend, includePaused: true
+    )
+  }
+
   /// Fetches live daemon status, PT Safe status, Turtle Mode state, and H&R timers.
   public func getStatus(server: String? = nil) async throws -> RedactedStatusReport {
     let profile = try resolveProfile(matching: server)
@@ -1693,7 +1705,7 @@ public struct PurePTAutomationService: Sendable {
     let (config, speeds, torrents) = try await performRPC(profile: profile) {
       let fetchedConfig = try await backend.getSession()
       let fetchedSpeeds = try await backend.getTransferSpeeds()
-      let fetchedTorrents = try await backend.getTorrents()
+      let fetchedTorrents = try await reportTorrents(using: backend)
       return (fetchedConfig, fetchedSpeeds, fetchedTorrents)
     }
 
@@ -1774,7 +1786,7 @@ public struct PurePTAutomationService: Sendable {
     let profile = try resolveProfile(matching: server)
     let backend = await backend(for: profile)
     let torrents = try await performRPC(profile: profile) {
-      try await backend.getTorrents()
+      try await reportTorrents(using: backend)
     }
     let policy = store.loadHitAndRunPolicy()
     let trackerProfiles = store.loadTrackerProfiles()
@@ -1932,7 +1944,7 @@ public struct PurePTAutomationService: Sendable {
     let profile = try resolveProfile(matching: server)
     let backend = await backend(for: profile)
     let torrents = try await performRPC(profile: profile) {
-      try await backend.getTorrents()
+      try await reportTorrents(using: backend)
     }
     let policy = store.loadHitAndRunPolicy()
     let trackerProfiles = store.loadTrackerProfiles()
@@ -2116,7 +2128,7 @@ public struct PurePTAutomationService: Sendable {
       trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID != nil })
     {
       verifiedTargets = try await performRPC(profile: profile) {
-        try await DaemonSafetyOperations.loadPauseTargetsWithTrackers(targets, using: backend)
+        try await DaemonSafetyOperations.loadTargetsWithTrackers(targets, using: backend)
       }
       policy = store.loadHitAndRunPolicy()
       trackerProfiles = try store.loadTrackerProfilesStrict() ?? []

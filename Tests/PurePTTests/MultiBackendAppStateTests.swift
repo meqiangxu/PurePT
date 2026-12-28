@@ -8,6 +8,11 @@ private final class MockMultiBackendTransport: RPCTransport, @unchecked Sendable
   private let lock = NSLock()
   private var recordedPaths: [String] = []
   private var ridCounter = 0
+  private var seeders = 8
+  var trackerSeeders: Int {
+    get { lock.withLock { seeders } }
+    set { lock.withLock { seeders = newValue } }
+  }
   private var mainDataHook: (@Sendable (Int) async -> Void)?
 
   var onMainData: (@Sendable (Int) async -> Void)? {
@@ -63,6 +68,14 @@ private final class MockMultiBackendTransport: RPCTransport, @unchecked Sendable
     }
     if path.hasSuffix("/transfer/info") {
       let json = #"{"dl_info_speed":512,"up_info_speed":1024,"connection_status":"connected"}"#
+      return (Data(json.utf8), http(200))
+    }
+    if path.hasSuffix("/torrents/trackers") {
+      let json = """
+        [{"url":"https://pt.example.org/announce","status":2,"tier":0},
+         {"url":"https://secondary.test/announce","status":2,"tier":1,
+          "num_seeds":\(trackerSeeders)}]
+        """
       return (Data(json.utf8), http(200))
     }
     if path.hasSuffix("/torrents/info") {
@@ -219,6 +232,108 @@ struct MultiBackendAppStateTests {
     #expect(switchedBack.profile.port == 8443)
     #expect(switchedBack.portText == "8443")
     #expect(switchedBack.profile.rpcPath == "/qb/api/v2")
+  }
+
+  @Test(
+    "Polling reuses linked tracker details but deletion rechecks the latest seed count",
+    arguments: [false, true]
+  )
+  @MainActor
+  func linkedReclaimRevalidation(overlappingScan: Bool) async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "LinkedReclaim")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let profile = ServerProfile(
+      name: "Remote qB", host: "192.168.1.99", port: 8080,
+      rpcPath: "/api/v2", engine: .qbittorrent
+    )
+    let transport = MockMultiBackendTransport()
+    let state = AppState(
+      profiles: [profile], selectedProfileID: profile.id, transport: transport,
+      userDefaults: defaults, autoStartPolling: false
+    )
+    let link = TrackerHitAndRunOverride(trackerHost: "main.test", rule: .defaultPTRule)
+    state.hitAndRunPolicy = HitAndRunPolicy(trackerOverrides: [link])
+    state.trackerProfiles = [
+      TrackerProfile(
+        displayName: "Site", hostRules: [TrackerHostRule(host: "secondary.test")],
+        linkedHitAndRunOverrideID: link.id
+      )
+    ]
+    state.reclaimCriteria = ReclaimCriteria(minInactiveDays: 0, minSizeBytes: 0, minSeeders: 5)
+    await state.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    let first = try #require(await state.loadReclaimReport())
+    let target = try #require(first.candidates.first?.torrent)
+    state.reclaimCriteria.minRatio = 0.5
+    let report = try #require(await state.loadReclaimReport())
+    #expect(transport.paths().filter { $0.hasSuffix("/torrents/trackers") }.count == 1)
+    let request = try #require(state.makeReclaimRemovalRequest(for: [target.id], in: report))
+    let key = state.removalSafetyKey(for: request)
+    transport.trackerSeeders = 1
+    if overlappingScan {
+      // Simulate an older whole-library scan finishing after the action fetched one seed.
+      state.removalReclaimer.trackerSnapshot = nil
+      let older = Task { @MainActor in
+        let deadline = ContinuousClock.now + .seconds(3)
+        while state.torrents.first?.trackerStats.last?.seederCount != 1 {
+          guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+          await Task.yield()
+        }
+        state.torrents = [target]
+        return true
+      }
+      state.removalReclaimer.trackerRefresh = (state.connectionEpoch, older)
+      await state.removeTorrents([target], deleteLocalData: false, verifiedKey: key)
+      #expect(await older.value)
+    } else {
+      await state.removeTorrents([target], deleteLocalData: false, verifiedKey: key)
+    }
+    #expect(transport.paths().filter { $0.hasSuffix("/torrents/trackers") }.count >= 2)
+    #expect(!transport.paths().contains { $0.hasSuffix("/torrents/delete") })
+  }
+
+  @Test("qBittorrent GUI actions verify secondary tracker protection", arguments: [true, false])
+  @MainActor
+  func verifyLinkedTrackerActions(removing: Bool) async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "LinkedActions")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let profile = ServerProfile(
+      name: "Remote qB", host: "192.168.1.99", port: 8080,
+      rpcPath: "/api/v2", engine: .qbittorrent
+    )
+    let transport = MockMultiBackendTransport()
+    let state = AppState(
+      profiles: [profile], selectedProfileID: profile.id, transport: transport,
+      userDefaults: defaults, autoStartPolling: false
+    )
+    let strict = TrackerHitAndRunOverride(
+      trackerHost: "main.test", rule: HitAndRunRule(minimumSeedHours: 168, targetRatio: 2)
+    )
+    state.hitAndRunPolicy = HitAndRunPolicy(
+      confirmBeforePausingProtected: true, trackerOverrides: [strict]
+    )
+    state.trackerProfiles = [
+      TrackerProfile(
+        displayName: "Site", hostRules: [TrackerHostRule(host: "secondary.test")],
+        linkedHitAndRunOverrideID: strict.id
+      )
+    ]
+    await state.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    let target = try #require(state.torrents.first)
+    if removing {
+      state.confirmBeforeDelete = false
+      await state.removeTorrents([target], deleteLocalData: false)
+      #expect(state.pendingRemoval?.torrentIDs == [target.id])
+    } else {
+      await state.pauseNonProtectedTorrents()
+      await state.pauseTorrents([target])
+      #expect(state.pendingPauseConfirmation == .single(torrentID: target.id))
+    }
+    #expect(transport.paths().contains { $0.hasSuffix("/torrents/trackers") })
+    #expect(
+      !transport.paths().contains {
+        $0.hasSuffix("/torrents/delete") || $0.hasSuffix("/torrents/pause")
+          || $0.hasSuffix("/torrents/stop")
+      })
   }
 
   @Test("AppState polls qBittorrent profile and switches engines cleanly")

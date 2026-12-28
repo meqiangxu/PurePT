@@ -159,15 +159,61 @@ extension AppState {
     )
   }
 
+  var needsLinkedTrackerDetails: Bool {
+    selectedProfile.engine == .qbittorrent && hitAndRunPolicy.isEnabled
+      && trackerProfiles.contains { $0.linkedHitAndRunOverrideID != nil }
+  }
+
+  /// Merge full qBittorrent tracker lists into live rows so confirmations and the
+  /// reclaimer use the same protection as the action that opened them.
+  func verifiedTrackerTargets(_ targets: [Torrent], epoch: Int) async -> [Torrent]? {
+    guard epoch == connectionEpoch, !Task.isCancelled else { return nil }
+    guard needsLinkedTrackerDetails, !targets.isEmpty else { return targets }
+    guard await syncClientProfileIfNeeded(for: epoch) else { return nil }
+    do {
+      let details = try await withBoundClient(for: epoch) { backend in
+        try await DaemonSafetyOperations.loadTargetsWithTrackers(
+          targets, using: backend, includePaused: true
+        )
+      }
+      guard epoch == connectionEpoch, !Task.isCancelled else { return nil }
+      var updates: [TorrentID: Torrent] = [:]
+      for detail in details {
+        guard let live = torrentsByID[detail.id] else {
+          showNotice(L10n.string("Torrent is no longer available."), style: .warning)
+          return nil
+        }
+        let confirmed = live.isPrivateUnknown && !detail.isPrivateUnknown
+        if live.trackerStats != detail.trackerStats || confirmed {
+          updates[detail.id] = live.withInspectorDetails(
+            files: live.files, fileStats: live.fileStats, peers: live.peers,
+            trackerStats: detail.trackerStats, confirmedPrivacy: confirmed ? detail.isPrivate : nil
+          )
+        }
+      }
+      if !updates.isEmpty {
+        torrents = torrents.map { updates[$0.id] ?? $0 }
+      }
+      return targets.compactMap { torrentsByID[$0.id] }
+    } catch {
+      if epoch == connectionEpoch && !Self.isCancellationOrProfileChange(error) {
+        showNotice(L10n.string("Could not verify all trackers."), style: .error)
+      }
+      return nil
+    }
+  }
+
   func pauseTorrents(
     _ targets: [Torrent],
     bypassHitAndRunConfirmation: Bool = false
   ) async {
     let epoch = connectionEpoch
-    let runningTargets = deduplicatedTorrents(targets).filter { !$0.status.isPaused }
+    let active = deduplicatedTorrents(targets).filter { !$0.status.isPaused }
+    guard canVerifyTrackerProtection(for: active),
+      let verified = await verifiedTrackerTargets(active, epoch: epoch)
+    else { return }
+    let runningTargets = verified.filter { !$0.status.isPaused }
     guard !runningTargets.isEmpty else { return }
-
-    guard canVerifyTrackerProtection(for: runningTargets) else { return }
     let protectedRunning = runningTargets.filter { hitAndRunEvaluation(for: $0).isProtected }
     if !protectedRunning.isEmpty,
       hitAndRunPolicy.confirmBeforePausingProtected,
@@ -254,7 +300,13 @@ extension AppState {
 
   func pauseAllTorrents(bypassHitAndRunConfirmation: Bool = false) async {
     let epoch = connectionEpoch
-    guard canVerifyTrackerProtection(for: torrents.filter { !$0.status.isPaused }) else { return }
+    let active = torrents.filter { !$0.status.isPaused }
+    guard canVerifyTrackerProtection(for: active) else { return }
+    if needsLinkedTrackerDetails {
+      guard let verified = await verifiedTrackerTargets(active, epoch: epoch),
+        Set(verified.map(\.id)) == Set(torrents.filter { !$0.status.isPaused }.map(\.id))
+      else { return }
+    }
     let protectedRunningCount = torrents.reduce(0) { partial, torrent in
       guard !torrent.status.isPaused else { return partial }
       return partial + (hitAndRunEvaluation(for: torrent).isProtected ? 1 : 0)
@@ -311,8 +363,11 @@ extension AppState {
     } else {
       pool = torrents
     }
-    guard canVerifyTrackerProtection(for: pool.filter { !$0.status.isPaused }) else { return }
-    let nonProtectedTargets = pool.filter {
+    let active = pool.filter { !$0.status.isPaused }
+    guard canVerifyTrackerProtection(for: active),
+      let verified = await verifiedTrackerTargets(active, epoch: epoch)
+    else { return }
+    let nonProtectedTargets = verified.filter {
       !$0.status.isPaused && !hitAndRunEvaluation(for: $0).isProtected
     }
 

@@ -494,6 +494,20 @@ extension AppState {
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
     guard canVerifyTrackerProtection(for: uniqueTargets) else { return }
+    if needsLinkedTrackerDetails {
+      let epoch = connectionEpoch
+      Task {
+        guard let verified = await verifiedTrackerTargets(uniqueTargets, epoch: epoch) else {
+          return
+        }
+        requestVerifiedRemoval(verified)
+      }
+      return
+    }
+    requestVerifiedRemoval(uniqueTargets)
+  }
+
+  private func requestVerifiedRemoval(_ uniqueTargets: [Torrent]) {
     let requiresWarning = uniqueTargets.contains {
       hitAndRunEvaluation(for: $0).requiresRemovalWarning
     }
@@ -550,20 +564,45 @@ extension AppState {
         return
       }
     }
+    let uniqueTargets = deduplicatedTorrents(targets)
+    guard !uniqueTargets.isEmpty else { return }
+    var checkedTargets: [Torrent] = []
+    if needsLinkedTrackerDetails {
+      let warned = Set(
+        uniqueTargets.filter {
+          hitAndRunPolicy.evaluate(for: $0, trackerProfiles: trackerProfiles).requiresRemovalWarning
+        }.map(\.id))
+      guard let verified = await verifiedTrackerTargets(uniqueTargets, epoch: epoch) else { return }
+      if verified.contains(where: {
+        hitAndRunEvaluation(for: $0).requiresRemovalWarning
+          && (verifiedKey == nil || !warned.contains($0.id))
+      }) {
+        requestVerifiedRemoval(verified)
+        return
+      }
+      if let verifiedKey, verifiedKey != removalSafetyKey(for: verifiedKey.request) { return }
+      checkedTargets = verified
+    }
     // Activity and cleanup criteria can change without changing the file safety key.
     // Revalidate after the daemon refresh and before sending either kind of removal.
     if let verifiedKey, let requestEpoch = verifiedKey.request.reclaimConnectionEpoch {
       guard requestEpoch == connectionEpoch,
         targets.map(\.id) == verifiedKey.request.torrentIDs,
         await canConfirmReclaimRemoval(verifiedKey.request),
+        // An older library scan can finish during revalidation. Never authorize removal
+        // from a report that replaced the action's freshly fetched tracker information.
+        checkedTargets.allSatisfy({ checked in
+          guard let live = torrentsByID[checked.id] else { return false }
+          return live.trackerStats == checked.trackerStats
+            && live.isPrivate == checked.isPrivate
+            && live.isPrivateUnknown == checked.isPrivateUnknown
+        }),
         verifiedKey == removalSafetyKey(for: verifiedKey.request)
       else {
         showNotice(L10n.string("Torrent is no longer available."), style: .warning)
         return
       }
     }
-    let uniqueTargets = deduplicatedTorrents(targets)
-    guard !uniqueTargets.isEmpty else { return }
     let ids = uniqueTargets.map(\.id)
     let idSet = Set(ids)
 

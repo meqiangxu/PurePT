@@ -605,6 +605,25 @@ struct Issue329TrackerProfilesTests {
       trackerProfiles: [archivedProfile],
       hitAndRunPolicy: HitAndRunPolicy(trackerOverrides: [archivedOverride])
     )
+    let conflictingOverrides = HitAndRunPolicy(trackerOverrides: [
+      TrackerHitAndRunOverride(
+        id: oldOverrideID, trackerHost: "exempt.test", rule: HitAndRunRule(isEnabled: false)
+      ),
+      TrackerHitAndRunOverride(
+        id: oldOverrideID, trackerHost: "strict.test", rule: .defaultPTRule
+      ),
+    ])
+    let ambiguous = TrackerProfileRestoreAdapter.prepareRestore(
+      archiveSection: TrackerProfilesArchiveSection(
+        trackerProfiles: [archivedProfile], hitAndRunPolicy: conflictingOverrides
+      ),
+      existingProfiles: [existingProfile], existingHitAndRunPolicy: existingPolicy,
+      availableServers: [newServer]
+    )
+    #expect(!ambiguous.duplicateHostConflicts.isEmpty)
+    #expect(ambiguous.profiles == [existingProfile])
+    #expect(ambiguous.hitAndRunPolicy == existingPolicy)
+
     let encoded = try JSONEncoder().encode(section)
     let decoded = try JSONDecoder().decode(TrackerProfilesArchiveSection.self, from: encoded)
 

@@ -79,10 +79,55 @@ extension AppState {
     return task
   }
 
+  /// Share tracker inspection across report rebuilds caused by ordinary progress updates.
+  private func refreshReclaimTrackers() async -> Bool {
+    let epoch = connectionEpoch
+    if let snapshot = removalReclaimer.trackerSnapshot, snapshot.epoch == epoch,
+      snapshot.expires > nowProvider(), snapshot.hosts == torrentsByID.mapValues(\.allTrackerHosts)
+    {
+      return true
+    }
+    if let active = removalReclaimer.trackerRefresh, active.epoch == epoch {
+      let success = await active.task.value
+      return success && connectionEpoch == epoch && !Task.isCancelled
+    }
+
+    // A view task can be cancelled on the next poll. Keep this shared request alive
+    // independently, but cancel it when leaving the server.
+    let task = Task { @MainActor [weak self] in
+      guard let self else { return false }
+      defer {
+        if self.removalReclaimer.trackerRefresh?.epoch == epoch {
+          self.removalReclaimer.trackerRefresh = nil
+        }
+      }
+      let ids = Set(self.torrentsByID.keys)
+      guard await self.verifiedTrackerTargets(self.torrents, epoch: epoch) != nil,
+        self.connectionEpoch == epoch, ids == Set(self.torrentsByID.keys),
+        !Task.isCancelled
+      else { return false }
+      // Match qBittorrent's one-minute tracker cache. Actual removals always fetch again.
+      self.removalReclaimer.trackerSnapshot = (
+        epoch, self.torrentsByID.mapValues(\.allTrackerHosts),
+        self.nowProvider().addingTimeInterval(60)
+      )
+      return true
+    }
+    removalReclaimer.trackerRefresh = (epoch, task)
+    let success = await task.value
+    return success && connectionEpoch == epoch && !Task.isCancelled
+  }
+
   func loadReclaimReport(
     criteria: ReclaimCriteria? = nil,
     now: Date? = nil
   ) async -> ReclaimReport? {
+    if needsLinkedTrackerDetails,
+      cachedReclaimReportIfFresh(criteria: criteria, now: now) == nil,
+      !(await refreshReclaimTrackers())
+    {
+      return nil
+    }
     let usesLiveClock = (now == nil)
     let requestKey = currentReclaimReportRequestKey(criteria: criteria, now: now)
     if usesLiveClock, relativeDateReferenceMinute != requestKey.referenceNow {

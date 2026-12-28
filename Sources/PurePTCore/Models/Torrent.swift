@@ -1154,7 +1154,8 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     files newFiles: [TorrentFile],
     fileStats newFileStats: [TorrentFileStat],
     peers newPeers: [TorrentPeer],
-    trackerStats newTrackerStats: [TrackerStat]? = nil
+    trackerStats newTrackerStats: [TrackerStat]? = nil,
+    confirmedPrivacy: Bool? = nil
   ) -> Torrent {
     Torrent(
       id: id,
@@ -1179,8 +1180,8 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
       fileStats: newFileStats,
       labels: labels,
       hashString: hashString,
-      isPrivate: isPrivate,
-      isPrivateUnknown: isPrivateUnknown,
+      isPrivate: confirmedPrivacy ?? isPrivate,
+      isPrivateUnknown: confirmedPrivacy == nil && isPrivateUnknown,
       sizeWhenDone: sizeWhenDone,
       recheckProgress: recheckProgress,
       peersConnected: peersConnected,

@@ -84,28 +84,30 @@ public enum DaemonSafetyOperations: Sendable {
     return config
   }
 
-  /// Loads the full tracker list for active qBittorrent targets before a guarded pause.
+  /// Loads full tracker lists for qBittorrent targets before checking linked protection.
   ///
   /// The summary can report only the working tracker. Preserve selection and order.
-  public static func loadPauseTargetsWithTrackers(
-    _ targets: [Torrent], using backend: any TorrentBackend
+  public static func loadTargetsWithTrackers(
+    _ targets: [Torrent], using backend: any TorrentBackend, includePaused: Bool = false
   ) async throws -> [Torrent] {
-    let ids = targets.filter { !$0.status.isPaused }.map(\.id)
+    let ids = targets.filter { includePaused || !$0.status.isPaused }.map(\.id)
     guard !ids.isEmpty else { return targets }
     let details = try await backend.getTorrents(ids: ids)
     let byID = Dictionary(grouping: details, by: \.id)
     return try targets.map { target in
-      if target.status.isPaused { return target }
+      if !includePaused && target.status.isPaused { return target }
       guard let matches = byID[target.id], matches.count == 1, let torrent = matches.first else {
         throw TransmissionRPCError.decodingError(
-          L10n.string("Could not verify all trackers. No torrents were paused.")
+          L10n.string("Could not verify all trackers.")
         )
       }
       // The inspector may reuse a cached snapshot. Keep the fresh list's progress,
-      // ratio and status, replacing only the tracker list fetched on this request.
+      // ratio and status. Fill unknown privacy only when the inspector can confirm it.
       return target.withInspectorDetails(
         files: target.files, fileStats: target.fileStats, peers: target.peers,
-        trackerStats: torrent.trackerStats
+        trackerStats: torrent.trackerStats,
+        confirmedPrivacy: target.isPrivateUnknown && !torrent.isPrivateUnknown
+          ? torrent.isPrivate : nil
       )
     }
   }

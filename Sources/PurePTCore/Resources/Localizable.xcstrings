@@ -42329,24 +42329,46 @@
         }
       }
     },
-    "Could not verify all trackers. No torrents were paused." : {
+    "Could not verify all trackers." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Could not verify all trackers. No torrents were paused."
+            "value" : "Could not verify all trackers."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No se pudieron verificar todos los trackers. No se pausó ningún torrent."
+            "value" : "No se pudieron verificar todos los trackers."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法验证所有 Tracker。未暂停任何种子。"
+            "value" : "无法验证所有 Tracker。"
+          }
+        }
+      }
+    },
+    "Two H&R overrides have the same ID." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Two H&R overrides have the same ID."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dos reglas personalizadas de H&R tienen el mismo ID."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "两条 H&R 覆盖规则的 ID 相同。"
           }
         }
       }
