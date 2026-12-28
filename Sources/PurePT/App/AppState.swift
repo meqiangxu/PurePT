@@ -269,10 +269,31 @@ final class AppState {
   }
   var torrents: [Torrent] = [] {
     didSet {
+      // Reference `untrackedTorrents` rather than `oldValue` so Swift does not retain a hidden
+      // copy-on-write snapshot before `&_torrents` inout mutations.
       if !suppressTorrentsDidSetRebuild {
-        rebuildTorrentIndexesAndDerivedCaches(previous: oldValue)
+        rebuildTorrentIndexesAndDerivedCaches(previous: untrackedTorrents)
       }
     }
+  }
+
+  /// Applies a pre-validated sparse delta plan to backing torrent storage in place without
+  /// triggering `@Observable` write notifications on no-op deltas.
+  ///
+  /// Must be called only at commit time after cancellation/epoch/generation checks succeed.
+  func applySparseInPlaceTorrentUpdate(
+    plan: SparseTorrentDeltaPlan
+  ) -> TorrentDeltaMergeResult? {
+    suppressTorrentsDidSetRebuild = true
+    untrackedTorrents = []
+    let result = TorrentDeltaMerger.applySparseInPlaceUpdate(
+      current: &_torrents,
+      plan: plan,
+      identityIndex: &torrentDeltaIdentityIndex
+    )
+    untrackedTorrents = _torrents
+    suppressTorrentsDidSetRebuild = false
+    return result
   }
   var sessionStats: SessionStats? {
     didSet {
@@ -1112,6 +1133,7 @@ final class AppState {
   @ObservationIgnored var cachedSeedingAnalytics: CachedSeedingAnalytics?
   @ObservationIgnored var cachedFilteredTorrents: [Torrent]?
   @ObservationIgnored var cachedFilteredTorrentIDSet: Set<TorrentID>?
+  @ObservationIgnored var filteredTorrentsSparseReorderCountForTesting: Int = 0
   @ObservationIgnored var cachedSelectedTorrents: [Torrent]?
   @ObservationIgnored var suppressTorrentsDidSetRebuild: Bool = false
   @ObservationIgnored var activeManualRefreshCount: Int = 0
