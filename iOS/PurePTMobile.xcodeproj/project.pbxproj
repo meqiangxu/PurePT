@@ -20,6 +20,8 @@
 		A10000040000000000000011 /* ServerEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000015 /* ServerEditorSheet.swift */; };
 		A10000040000000000000012 /* TransferBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000016 /* TransferBrowserView.swift */; };
 		A10000040000000000000013 /* TransferRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000017 /* TransferRowView.swift */; };
+		A10000040000000000000014 /* PTSafeModeStatusCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000018 /* PTSafeModeStatusCard.swift */; };
+		A10000040000000000000015 /* SafetySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000019 /* SafetySettingsView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -50,6 +52,8 @@
 		A10000030000000000000015 /* ServerEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerEditorSheet.swift; sourceTree = "<group>"; };
 		A10000030000000000000016 /* TransferBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferBrowserView.swift; sourceTree = "<group>"; };
 		A10000030000000000000017 /* TransferRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferRowView.swift; sourceTree = "<group>"; };
+		A10000030000000000000018 /* PTSafeModeStatusCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PTSafeModeStatusCard.swift; sourceTree = "<group>"; };
+		A10000030000000000000019 /* SafetySettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafetySettingsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -119,6 +123,8 @@
 			children = (
 				A10000030000000000000014 /* ConnectionDiagnosisCard.swift */,
 				A10000030000000000000009 /* MobileShellView.swift */,
+				A10000030000000000000018 /* PTSafeModeStatusCard.swift */,
+				A10000030000000000000019 /* SafetySettingsView.swift */,
 				A10000030000000000000015 /* ServerEditorSheet.swift */,
 				A10000030000000000000016 /* TransferBrowserView.swift */,
 				A10000030000000000000017 /* TransferRowView.swift */,
@@ -262,6 +268,8 @@
 				A10000040000000000000011 /* ServerEditorSheet.swift in Sources */,
 				A10000040000000000000012 /* TransferBrowserView.swift in Sources */,
 				A10000040000000000000013 /* TransferRowView.swift in Sources */,
+				A10000040000000000000014 /* PTSafeModeStatusCard.swift in Sources */,
+				A10000040000000000000015 /* SafetySettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

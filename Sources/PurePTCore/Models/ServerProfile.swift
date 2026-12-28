@@ -102,6 +102,17 @@ public struct BackendCapabilities: Equatable, Hashable, Sendable {
   public let supportsSeparateSeedQueueToggle: Bool
   /// Whether arbitrary multi-day bitmasks are supported for Turtle mode scheduling.
   public let supportsArbitraryTurtleScheduleDays: Bool
+  /// Whether the daemon supports reading and disabling DHT.
+  public let supportsDHTControl: Bool
+  /// Whether the daemon supports reading and disabling PEX.
+  public let supportsPEXControl: Bool
+  /// Whether the daemon supports reading and disabling LPD/LSD.
+  public let supportsLPDControl: Bool
+
+  /// True when the backend supports full PT Safe Mode verification across DHT, PEX, and LPD/LSD.
+  public var supportsFullPTSafeModeVerification: Bool {
+    supportsDHTControl && supportsPEXControl && supportsLPDControl
+  }
 
   /// Default capabilities for Transmission JSON-RPC daemons.
   public static let transmission = forEngine(.transmission)
@@ -116,7 +127,10 @@ public struct BackendCapabilities: Equatable, Hashable, Sendable {
     supportsHonorsSessionLimits: Bool,
     supportedFilePriorities: [TorrentFilePriority],
     supportsSeparateSeedQueueToggle: Bool,
-    supportsArbitraryTurtleScheduleDays: Bool
+    supportsArbitraryTurtleScheduleDays: Bool,
+    supportsDHTControl: Bool = true,
+    supportsPEXControl: Bool = true,
+    supportsLPDControl: Bool = true
   ) {
     self.supportsLocationChangeWithoutMove = supportsLocationChangeWithoutMove
     self.supportsTorrentBandwidthPriority = supportsTorrentBandwidthPriority
@@ -124,6 +138,9 @@ public struct BackendCapabilities: Equatable, Hashable, Sendable {
     self.supportedFilePriorities = supportedFilePriorities
     self.supportsSeparateSeedQueueToggle = supportsSeparateSeedQueueToggle
     self.supportsArbitraryTurtleScheduleDays = supportsArbitraryTurtleScheduleDays
+    self.supportsDHTControl = supportsDHTControl
+    self.supportsPEXControl = supportsPEXControl
+    self.supportsLPDControl = supportsLPDControl
   }
 
   /// Returns the capability descriptor for `engine`.

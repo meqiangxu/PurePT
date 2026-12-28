@@ -1,0 +1,947 @@
+import Foundation
+
+/// Mobile purchase entitlement tier used solely to verify safeguard invariance across tiers.
+public enum MobilePurchaseState: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+  /// Free single-server tier.
+  case free
+  /// Active one-time Mobile Pro unlock.
+  case pro
+  /// Previously unlocked Mobile Pro entitlement that was refunded or revoked.
+  case revokedPro
+}
+
+/// Entry point invoking a safety preflight check or confirmed action.
+public enum SafetyEntryPoint: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+  /// In-app manual `.torrent` or `magnet:` import.
+  case manualImport
+  /// Share Extension import preview and submission.
+  case shareImport
+  /// Single-task pause, resume, or remove action.
+  case singleTaskAction
+  /// Multi-task batch pause, resume, or remove action.
+  case batchAction
+}
+
+/// Transfer control action guarded by PT Safe Mode, H&R rules, and removal safety checks.
+public enum ProtectedTransferAction: Equatable, Hashable, Sendable {
+  /// Pause one or more transfers.
+  case pause
+  /// Resume one or more transfers.
+  case resume
+  /// Remove one or more transfers, optionally deleting remote payload data.
+  case remove(deleteLocalData: Bool)
+}
+
+/// Specific restriction attached to a transfer during preflight or confirmation re-evaluation.
+public enum TransferSafetyRestriction: Equatable, Hashable, Sendable {
+  /// Pausing would interrupt an active H&R-protected transfer.
+  case hitAndRunProtected(HitAndRunEvaluation)
+  /// Removing could incur an H&R penalty on a protected or downloaded incomplete transfer.
+  case hitAndRunRemovalWarning(HitAndRunEvaluation)
+  /// Deleting remote data overlaps with one or more sibling torrents.
+  case crossSeedCollision(siblingNames: [String], collisionCount: Int)
+  /// File-list collision verification could not finish completely (fail-closed).
+  case incompleteCollisionCheck(message: String)
+  /// PT Safe Mode is not verified disabled on the daemon for an active start/resume.
+  case ptSafeModeNotVerified(PTSafeModeAssessment)
+  /// Target task is no longer present on the remote server.
+  case taskMissing
+}
+
+/// Per-task eligibility disposition returned by `MobileSafetyGuard`.
+public enum TransferSafetyDisposition: Equatable, Hashable, Sendable {
+  /// Safe to execute without additional restriction warnings.
+  case eligible
+  /// Allowed only after explicit user confirmation of the explained restrictions.
+  case restricted
+  /// Must not execute (for example PT Safe Mode unverified on resume or missing task).
+  case blocked
+  /// Already in the requested end state (for example already paused).
+  case alreadySatisfied
+}
+
+/// Normalized fingerprint key identifying a transfer restriction kind and severity.
+public enum TransferRestrictionKind: Equatable, Hashable, Sendable {
+  /// Active H&R-protected transfer pause restriction.
+  case hitAndRunProtected(matchedTrackerHost: String?, requiresRemovalWarning: Bool)
+  /// H&R removal warning restriction.
+  case hitAndRunRemovalWarning(matchedTrackerHost: String?, requiresRemovalWarning: Bool)
+  /// Cross-seed payload collision with the specified sibling count.
+  case crossSeedCollision(collisionCount: Int)
+  /// Incomplete cross-seed collision verification (fail-closed).
+  case incompleteCollisionCheck
+  /// PT Safe Mode could not be verified disabled.
+  case ptSafeModeNotVerified
+  /// Target task is missing from the server.
+  case taskMissing
+}
+
+extension TransferSafetyRestriction {
+  /// Normalized confirmation fingerprint key capturing restriction kind and severity.
+  public var fingerprintKey: TransferRestrictionKind {
+    switch self {
+    case .hitAndRunProtected(let eval):
+      return .hitAndRunProtected(
+        matchedTrackerHost: eval.matchedTrackerHost,
+        requiresRemovalWarning: eval.requiresRemovalWarning
+      )
+    case .hitAndRunRemovalWarning(let eval):
+      return .hitAndRunRemovalWarning(
+        matchedTrackerHost: eval.matchedTrackerHost,
+        requiresRemovalWarning: eval.requiresRemovalWarning
+      )
+    case .crossSeedCollision(_, let collisionCount):
+      return .crossSeedCollision(collisionCount: collisionCount)
+    case .incompleteCollisionCheck:
+      return .incompleteCollisionCheck
+    case .ptSafeModeNotVerified:
+      return .ptSafeModeNotVerified
+    case .taskMissing:
+      return .taskMissing
+    }
+  }
+}
+
+/// Per-task safety evaluation item surfaced in confirmation UI and audit assertions.
+public struct TransferSafetyItem: Identifiable, Equatable, Sendable {
+  /// Canonical identifier of the evaluated transfer.
+  public let id: TorrentID
+  /// Passkey-redacted display name of the transfer.
+  public let redactedName: String
+  /// Normalized primary tracker host, if available.
+  public let primaryTrackerHost: String?
+  /// Eligibility disposition for this transfer.
+  public let disposition: TransferSafetyDisposition
+  /// Detailed H&R evaluation, when applicable.
+  public let hitAndRunEvaluation: HitAndRunEvaluation?
+  /// All active restrictions explaining why confirmation or blocking applies.
+  public let restrictions: [TransferSafetyRestriction]
+  /// Localized, redacted human-readable explanation for this transfer.
+  public let explanation: String
+
+  /// Fingerprint set capturing every restriction kind and severity requiring confirmation.
+  public var restrictionFingerprint: Set<TransferRestrictionKind> {
+    Set(restrictions.map(\.fingerprintKey))
+  }
+
+  /// Creates a per-task safety evaluation item.
+  public init(
+    id: TorrentID,
+    redactedName: String,
+    primaryTrackerHost: String?,
+    disposition: TransferSafetyDisposition,
+    hitAndRunEvaluation: HitAndRunEvaluation?,
+    restrictions: [TransferSafetyRestriction],
+    explanation: String
+  ) {
+    self.id = id
+    self.redactedName = redactedName
+    self.primaryTrackerHost = primaryTrackerHost
+    self.disposition = disposition
+    self.hitAndRunEvaluation = hitAndRunEvaluation
+    self.restrictions = restrictions
+    self.explanation = explanation
+  }
+}
+
+/// Aggregate safety report covering a single-task or batch transfer action.
+public struct TransferActionSafetyReport: Equatable, Sendable {
+  /// Entry point requesting this safety evaluation.
+  public let entryPoint: SafetyEntryPoint
+  /// Action being evaluated.
+  public let action: ProtectedTransferAction
+  /// Target server identifier.
+  public let serverID: UUID
+  /// Redacted target server name.
+  public let serverName: String
+  /// Target daemon engine kind.
+  public let engine: EngineKind
+  /// PT Safe Mode assessment fetched when the action requires it (such as `.resume`).
+  public let ptSafeAssessment: PTSafeModeAssessment?
+  /// Per-task evaluations ordered identically to the requested target IDs.
+  public let items: [TransferSafetyItem]
+  /// Cross-seed collision report computed for destructive removals.
+  public let collisionReport: CrossSeedCollisionReport
+  /// True when collision verification failed closed due to missing/truncated/erroring data.
+  public let collisionProbeDidFail: Bool
+  /// Timestamp when this evaluation was performed.
+  public let evaluatedAt: Date
+
+  /// Creates a transfer action safety report.
+  public init(
+    entryPoint: SafetyEntryPoint,
+    action: ProtectedTransferAction,
+    serverID: UUID,
+    serverName: String,
+    engine: EngineKind,
+    ptSafeAssessment: PTSafeModeAssessment?,
+    items: [TransferSafetyItem],
+    collisionReport: CrossSeedCollisionReport,
+    collisionProbeDidFail: Bool,
+    evaluatedAt: Date
+  ) {
+    self.entryPoint = entryPoint
+    self.action = action
+    self.serverID = serverID
+    self.serverName = serverName
+    self.engine = engine
+    self.ptSafeAssessment = ptSafeAssessment
+    self.items = items
+    self.collisionReport = collisionReport
+    self.collisionProbeDidFail = collisionProbeDidFail
+    self.evaluatedAt = evaluatedAt
+  }
+
+  /// Items eligible to proceed without restriction warnings.
+  public var eligibleItems: [TransferSafetyItem] {
+    items.filter { $0.disposition == .eligible }
+  }
+
+  /// Items requiring explicit confirmation because of H&R or collision restrictions.
+  public var restrictedItems: [TransferSafetyItem] {
+    items.filter { $0.disposition == .restricted }
+  }
+
+  /// Items that must not execute.
+  public var blockedItems: [TransferSafetyItem] {
+    items.filter { $0.disposition == .blocked }
+  }
+
+  /// Items already in the requested end state.
+  public var alreadySatisfiedItems: [TransferSafetyItem] {
+    items.filter { $0.disposition == .alreadySatisfied }
+  }
+
+  /// Canonical IDs of eligible items.
+  public var eligibleIDs: [TorrentID] { eligibleItems.map(\.id) }
+  /// Canonical IDs of restricted items requiring explicit confirmation.
+  public var restrictedIDs: [TorrentID] { restrictedItems.map(\.id) }
+  /// Canonical IDs of blocked items.
+  public var blockedIDs: [TorrentID] { blockedItems.map(\.id) }
+
+  /// Restriction fingerprints for every restricted item, to bind user confirmation cleanly.
+  public var confirmationFingerprints: [TorrentID: Set<TransferRestrictionKind>] {
+    var result: [TorrentID: Set<TransferRestrictionKind>] = [:]
+    for item in restrictedItems {
+      result[item.id] = item.restrictionFingerprint
+    }
+    return result
+  }
+
+  /// True when any item carries an H&R warning or protection restriction.
+  public var requiresRemovalWarning: Bool {
+    items.contains { item in
+      item.restrictions.contains { restriction in
+        switch restriction {
+        case .hitAndRunProtected, .hitAndRunRemovalWarning:
+          return true
+        case .crossSeedCollision, .incompleteCollisionCheck, .ptSafeModeNotVerified, .taskMissing:
+          return false
+        }
+      }
+    }
+  }
+
+  /// Delegates to the shared removal policy to auto-disable deleting remote data on risk.
+  public var shouldAutoDisableDeleteLocalData: Bool {
+    RemovalConfirmationPolicy.shouldAutoDisableDeleteLocalData(
+      requiresRemovalWarning: requiresRemovalWarning,
+      hasCollisions: collisionReport.hasCollisions,
+      collisionProbeDidFail: collisionProbeDidFail
+    )
+  }
+
+  /// Delegates to the shared removal policy and blocks empty, missing, incomplete, or unsafe ops.
+  public func isConfirmDisabled(deleteLocalData: Bool, isProbingSafety: Bool) -> Bool {
+    if RemovalConfirmationPolicy.isConfirmDisabled(
+      torrentCount: items.count,
+      deleteLocalData: deleteLocalData,
+      isProbingSafety: isProbingSafety
+    ) {
+      return true
+    }
+    if deleteLocalData && collisionProbeDidFail {
+      return true
+    }
+    if action == .resume, let ptSafeAssessment, !ptSafeAssessment.isVerified,
+      blockedItems.count == items.count
+    {
+      return true
+    }
+    return eligibleItems.isEmpty && restrictedItems.isEmpty
+  }
+
+  /// Concise localized, redacted summary of active restrictions across all items.
+  public var summaryExplanation: String {
+    var parts: [String] = []
+    if case .resume = action, let assessment = ptSafeAssessment, !assessment.isVerified {
+      parts.append(assessment.explanation)
+    }
+    let restrictedCount = restrictedItems.count
+    if restrictedCount > 0 {
+      parts.append(
+        L10n.format("%lld task(s) require H&R or collision review.", restrictedCount)
+      )
+    }
+    let missingCount = blockedItems.filter { $0.restrictions.contains(.taskMissing) }.count
+    if missingCount > 0 {
+      parts.append(L10n.format("%lld task(s) are no longer on the server.", missingCount))
+    }
+    if collisionProbeDidFail {
+      parts.append(
+        L10n.string(
+          "Cross-seed collision verification was incomplete. Deleting remote data is disabled."
+        )
+      )
+    }
+    return parts.joined(separator: " ")
+  }
+}
+
+/// Source payload being evaluated before manual or Share Extension import.
+public enum SafetyImportSource: Equatable, Sendable {
+  /// Parsed `.torrent` file metadata.
+  case torrentFile(TorrentFileMetadata)
+  /// Raw `magnet:` URI string.
+  case magnetURI(String)
+  /// Remote HTTP(S) `.torrent` URL string.
+  case remoteURL(String)
+}
+
+/// Preflight safety report returned before adding a torrent or magnet link.
+public struct ImportSafetyReport: Equatable, Sendable {
+  /// Entry point requesting the import check.
+  public let entryPoint: SafetyEntryPoint
+  /// Target server identifier.
+  public let serverID: UUID
+  /// Redacted target server name.
+  public let serverName: String
+  /// Target daemon engine kind.
+  public let engine: EngineKind
+  /// Fresh PT Safe Mode assessment fetched from the target backend.
+  public let ptSafeAssessment: PTSafeModeAssessment
+  /// True when the import will be added paused without immediately announcing.
+  public let startPaused: Bool
+  /// True when submission is permitted under PT Safe Mode rules.
+  public let canProceed: Bool
+  /// Localized, redacted explanation when `canProceed` is false.
+  public let blockReason: String?
+  /// Matching local H&R rule that will govern the added transfer, if enabled.
+  public let predictedHitAndRunRule: HitAndRunRule?
+  /// Matched per-tracker override host, or `nil` when using the default rule.
+  public let matchedTrackerHost: String?
+  /// Redacted preview payload safe for cross-process display.
+  public let preview: RedactedSharedImportPayload
+
+  /// Creates an import safety report.
+  public init(
+    entryPoint: SafetyEntryPoint,
+    serverID: UUID,
+    serverName: String,
+    engine: EngineKind,
+    ptSafeAssessment: PTSafeModeAssessment,
+    startPaused: Bool,
+    canProceed: Bool,
+    blockReason: String?,
+    predictedHitAndRunRule: HitAndRunRule?,
+    matchedTrackerHost: String?,
+    preview: RedactedSharedImportPayload
+  ) {
+    self.entryPoint = entryPoint
+    self.serverID = serverID
+    self.serverName = serverName
+    self.engine = engine
+    self.ptSafeAssessment = ptSafeAssessment
+    self.startPaused = startPaused
+    self.canProceed = canProceed
+    self.blockReason = blockReason
+    self.predictedHitAndRunRule = predictedHitAndRunRule
+    self.matchedTrackerHost = matchedTrackerHost
+    self.preview = preview
+  }
+}
+
+/// Outcome of executing a confirmed transfer action after live re-evaluation.
+public enum TransferActionExecutionOutcome: Equatable, Sendable {
+  /// All permitted target IDs were dispatched cleanly.
+  case executed(dispatchedIDs: [TorrentID], report: TransferActionSafetyReport)
+  /// Zero mutating RPCs were sent because fresh re-evaluation found unconfirmed restrictions.
+  case needsReconfirmation(report: TransferActionSafetyReport)
+  /// Zero mutating RPCs were sent because fresh re-evaluation blocked execution.
+  case blocked(report: TransferActionSafetyReport)
+  /// Nothing needed execution because all targeted tasks were already satisfied.
+  case noOp(report: TransferActionSafetyReport)
+}
+
+/// Shared, purchase-state-independent safety guard for all mobile entry points.
+///
+/// Safeguards never consult StoreKit or perform network entitlement checks, guaranteeing identical
+/// enforcement across `free`, `pro`, and `revokedPro` states.
+public struct MobileSafetyGuard: Sendable {
+  /// Whether PT Safe Mode enforcement is enabled locally (defaults to `true`).
+  public let ptSafeModeEnabled: Bool
+  /// Local Hit & Run policy including per-tracker rule overrides.
+  public let hitAndRunPolicy: HitAndRunPolicy
+  /// Recorded purchase state for audit parity only; never alters safeguard behavior.
+  public let purchaseState: MobilePurchaseState
+
+  /// Creates a mobile safety guard with the supplied local policy settings.
+  public init(
+    ptSafeModeEnabled: Bool = true,
+    hitAndRunPolicy: HitAndRunPolicy = HitAndRunPolicy(),
+    purchaseState: MobilePurchaseState = .free
+  ) {
+    self.ptSafeModeEnabled = ptSafeModeEnabled
+    self.hitAndRunPolicy = hitAndRunPolicy
+    self.purchaseState = purchaseState
+  }
+
+  /// Evaluates PT Safe Mode, H&R protection, and collision checks for a single or batch action.
+  public func prepareTransferAction(
+    targetIDs: [TorrentID],
+    action: ProtectedTransferAction,
+    entryPoint: SafetyEntryPoint,
+    using backend: any TorrentBackend,
+    allowProtectedPauseOverride: Bool = false,
+    timeout: TimeInterval = 10,
+    now: Date = Date()
+  ) async -> TransferActionSafetyReport {
+    let snapshot = await backend.profileSnapshot
+    let profile = snapshot.profile
+    let engine = backend.engineKind
+    let safeServerName = ServerConnectionErrorClassifier.redact(
+      profile.name,
+      secrets: [profile.password]
+    )
+    let orderedTargetIDs = Self.deduplicatedPreservingOrder(targetIDs)
+    let binding = Self.resolveBinding(for: backend, snapshot: snapshot)
+
+    do {
+      return try await BackendProfileBinding.withBinding(binding) {
+        var ptSafeAssessment: PTSafeModeAssessment?
+        if case .resume = action {
+          let verification = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+            using: backend,
+            policyEnabled: ptSafeModeEnabled,
+            enforceIfUnsafe: true,
+            timeout: timeout,
+            now: now
+          )
+          ptSafeAssessment = verification.assessment
+        }
+
+        let fetchedTorrents: [Torrent]
+        let fetchErrorMessage: String?
+        do {
+          if !orderedTargetIDs.isEmpty {
+            // Fetch live inventory with ids: nil so caching backends (e.g. qBittorrent) cannot
+            // serve stale H&R timers, ratios, privacy flags, or removed tasks at confirmation time.
+            fetchedTorrents = try await backend.getTorrents(
+              ids: nil,
+              includeFiles: false,
+              includeFileStats: nil,
+              includePeers: false,
+              includePieces: false
+            )
+          } else {
+            fetchedTorrents = []
+          }
+          fetchErrorMessage = nil
+        } catch {
+          fetchedTorrents = []
+          fetchErrorMessage = SafetyRedactor.redactError(error, secrets: [profile.password])
+        }
+
+        let torrentsByID = Dictionary(
+          fetchedTorrents.map { ($0.id, $0) },
+          uniquingKeysWith: { first, _ in first }
+        )
+        let presentTargets = orderedTargetIDs.compactMap { torrentsByID[$0] }
+
+        var collisionReport = CrossSeedCollisionReport.empty
+        var collisionProbeDidFail = false
+        var collisionErrorMessage: String?
+        if case .remove(deleteLocalData: true) = action {
+          if let fetchErrorMessage {
+            collisionProbeDidFail = true
+            collisionErrorMessage = fetchErrorMessage
+          } else if !presentTargets.isEmpty {
+            let collisionResult = await inspectCollisions(
+              targets: presentTargets,
+              allTorrents: fetchedTorrents,
+              using: backend,
+              secrets: [profile.password]
+            )
+            collisionReport = collisionResult.report
+            collisionProbeDidFail = collisionResult.didFailClosed
+            collisionErrorMessage = collisionResult.errorMessage
+          }
+        }
+
+        let items = buildItems(
+          orderedTargetIDs: orderedTargetIDs,
+          torrentsByID: torrentsByID,
+          action: action,
+          ptSafeAssessment: ptSafeAssessment,
+          collisionReport: collisionReport,
+          collisionProbeDidFail: collisionProbeDidFail,
+          collisionErrorMessage: collisionErrorMessage,
+          fetchErrorMessage: fetchErrorMessage,
+          allowProtectedPauseOverride: allowProtectedPauseOverride
+        )
+
+        return TransferActionSafetyReport(
+          entryPoint: entryPoint,
+          action: action,
+          serverID: profile.id,
+          serverName: safeServerName,
+          engine: engine,
+          ptSafeAssessment: ptSafeAssessment,
+          items: items,
+          collisionReport: collisionReport,
+          collisionProbeDidFail: collisionProbeDidFail,
+          evaluatedAt: now
+        )
+      }
+    } catch {
+      let redacted = SafetyRedactor.redactError(error, secrets: [profile.password])
+      let items = buildItems(
+        orderedTargetIDs: orderedTargetIDs,
+        torrentsByID: [:],
+        action: action,
+        ptSafeAssessment: nil,
+        collisionReport: .empty,
+        collisionProbeDidFail: action == .remove(deleteLocalData: true),
+        collisionErrorMessage: redacted,
+        fetchErrorMessage: redacted,
+        allowProtectedPauseOverride: allowProtectedPauseOverride
+      )
+      return TransferActionSafetyReport(
+        entryPoint: entryPoint,
+        action: action,
+        serverID: profile.id,
+        serverName: safeServerName,
+        engine: engine,
+        ptSafeAssessment: nil,
+        items: items,
+        collisionReport: .empty,
+        collisionProbeDidFail: action == .remove(deleteLocalData: true),
+        evaluatedAt: now
+      )
+    }
+  }
+
+  /// Re-evaluates every affected task against live daemon state at confirmation time.
+  public func reEvaluateAtConfirmation(
+    targetIDs: [TorrentID],
+    action: ProtectedTransferAction,
+    entryPoint: SafetyEntryPoint,
+    using backend: any TorrentBackend,
+    allowProtectedPauseOverride: Bool = false,
+    timeout: TimeInterval = 10,
+    now: Date = Date()
+  ) async -> TransferActionSafetyReport {
+    await prepareTransferAction(
+      targetIDs: targetIDs,
+      action: action,
+      entryPoint: entryPoint,
+      using: backend,
+      allowProtectedPauseOverride: allowProtectedPauseOverride,
+      timeout: timeout,
+      now: now
+    )
+  }
+
+  /// Re-evaluates live safety state and dispatches RPCs only when no block or new restriction hits.
+  public func executeConfirmedTransferAction(
+    targetIDs: [TorrentID],
+    action: ProtectedTransferAction,
+    entryPoint: SafetyEntryPoint,
+    using backend: any TorrentBackend,
+    confirmedRestrictions: [TorrentID: Set<TransferRestrictionKind>] = [:],
+    allowProtectedPauseOverride: Bool = false,
+    timeout: TimeInterval = 10,
+    now: Date = Date()
+  ) async throws -> TransferActionExecutionOutcome {
+    let snapshot = await backend.profileSnapshot
+    let binding = Self.resolveBinding(for: backend, snapshot: snapshot)
+    return try await BackendProfileBinding.withBinding(binding) {
+      let report = await reEvaluateAtConfirmation(
+        targetIDs: targetIDs,
+        action: action,
+        entryPoint: entryPoint,
+        using: backend,
+        allowProtectedPauseOverride: allowProtectedPauseOverride,
+        timeout: timeout,
+        now: now
+      )
+
+      if !report.blockedItems.isEmpty {
+        return .blocked(report: report)
+      }
+
+      if action == .remove(deleteLocalData: true) && report.collisionProbeDidFail {
+        return .blocked(report: report)
+      }
+
+      let unconfirmedRestricted = report.restrictedItems.filter { item in
+        guard let confirmed = confirmedRestrictions[item.id] else {
+          return true
+        }
+        return !item.restrictionFingerprint.isSubset(of: confirmed)
+      }
+      if !unconfirmedRestricted.isEmpty {
+        return .needsReconfirmation(report: report)
+      }
+
+      let dispatchIDs = report.items.compactMap { item -> TorrentID? in
+        switch item.disposition {
+        case .eligible, .restricted:
+          return item.id
+        case .blocked, .alreadySatisfied:
+          return nil
+        }
+      }
+
+      guard !dispatchIDs.isEmpty else {
+        return .noOp(report: report)
+      }
+
+      switch action {
+      case .pause:
+        try await backend.stopTorrents(ids: dispatchIDs)
+      case .resume:
+        try await backend.startTorrents(ids: dispatchIDs)
+      case .remove(let deleteLocalData):
+        try await backend.removeTorrents(ids: dispatchIDs, deleteLocalData: deleteLocalData)
+      }
+
+      return .executed(dispatchedIDs: dispatchIDs, report: report)
+    }
+  }
+
+  /// Evaluates PT Safe Mode, H&R rules, and redaction for manual or Share Extension imports.
+  public func prepareImport(
+    source: SafetyImportSource,
+    entryPoint: SafetyEntryPoint,
+    startPaused: Bool,
+    destinationDir: String?,
+    using backend: any TorrentBackend,
+    timeout: TimeInterval = 10,
+    now: Date = Date()
+  ) async -> ImportSafetyReport {
+    let snapshot = await backend.profileSnapshot
+    let profile = snapshot.profile
+    let safeServerName = ServerConnectionErrorClassifier.redact(
+      profile.name,
+      secrets: [profile.password]
+    )
+    let binding = Self.resolveBinding(for: backend, snapshot: snapshot)
+
+    let assessment: PTSafeModeAssessment
+    do {
+      assessment = try await BackendProfileBinding.withBinding(binding) {
+        let verification = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+          using: backend,
+          policyEnabled: ptSafeModeEnabled,
+          enforceIfUnsafe: !startPaused,
+          timeout: timeout,
+          now: now
+        )
+        return verification.assessment
+      }
+    } catch {
+      let redacted = SafetyRedactor.redactError(error, secrets: [profile.password])
+      assessment = PTSafeModeEvaluator.evaluate(
+        session: nil,
+        capabilities: backend.capabilities,
+        engine: backend.engineKind,
+        policyEnabled: ptSafeModeEnabled,
+        unavailableReason: .disconnected(message: redacted),
+        checkedAt: now,
+        lastErrorMessage: redacted
+      )
+    }
+    let preview = RedactedSharedImportPayload.from(
+      source: source,
+      profile: profile,
+      destinationDir: destinationDir,
+      entryPoint: entryPoint,
+      ptSafeAssessment: assessment,
+      hitAndRunPolicy: hitAndRunPolicy
+    )
+    let predicted = RedactedSharedImportPayload.predictHitAndRunRule(
+      trackerHosts: preview.trackerHosts,
+      isPrivate: preview.isPrivate,
+      policy: hitAndRunPolicy
+    )
+
+    let canProceed: Bool
+    let blockReason: String?
+    if ptSafeModeEnabled && !startPaused && !assessment.isVerified {
+      canProceed = false
+      blockReason = assessment.explanation
+    } else {
+      canProceed = true
+      blockReason = nil
+    }
+
+    return ImportSafetyReport(
+      entryPoint: entryPoint,
+      serverID: profile.id,
+      serverName: safeServerName,
+      engine: profile.engine,
+      ptSafeAssessment: assessment,
+      startPaused: startPaused,
+      canProceed: canProceed,
+      blockReason: blockReason,
+      predictedHitAndRunRule: predicted.rule,
+      matchedTrackerHost: predicted.matchedHost,
+      preview: preview
+    )
+  }
+
+  // MARK: - Helpers
+
+  private static func resolveBinding(
+    for backend: any TorrentBackend,
+    snapshot: BackendProfileSnapshot
+  ) -> BackendProfileBinding {
+    let backendID = UInt(bitPattern: ObjectIdentifier(backend))
+    if let existing = BackendProfileBinding.current, existing.backendID == backendID {
+      return existing
+    }
+    return BackendProfileBinding(
+      backendID: backendID,
+      expectedProfileID: snapshot.profile.id,
+      expectedEpoch: snapshot.epoch
+    )
+  }
+
+  private struct CollisionInspectionResult {
+    let report: CrossSeedCollisionReport
+    let didFailClosed: Bool
+    let errorMessage: String?
+  }
+
+  private func inspectCollisions(
+    targets: [Torrent],
+    allTorrents: [Torrent],
+    using backend: any TorrentBackend,
+    secrets: [String]
+  ) async -> CollisionInspectionResult {
+    let selection = PayloadCollisionDetector.selectCandidateIDsForFileInspection(
+      targets: targets,
+      allTorrents: allTorrents
+    )
+    var filesByID: [TorrentID: [TorrentFile]] = [:]
+    for torrent in allTorrents where !torrent.files.isEmpty {
+      filesByID[torrent.id] = torrent.files
+    }
+
+    var didFailClosed = selection.hasUninspectablePaths || selection.truncatedSiblings
+    var errorMessage: String?
+
+    if !selection.allIDs.isEmpty {
+      do {
+        let fetched = try await backend.getTorrentFileLists(ids: selection.allIDs)
+        for (id, files) in fetched {
+          filesByID[id] = files
+        }
+        let targetIDSet = Set(targets.map(\.id))
+        let missingTarget = targets.contains { target in
+          guard let files = filesByID[target.id] else { return true }
+          return !PayloadCollisionDetector.canInspectFiles(files, downloadDir: target.downloadDir)
+        }
+        let missingSibling = selection.siblingIDs.contains { siblingID in
+          guard !targetIDSet.contains(siblingID) else { return false }
+          guard let files = filesByID[siblingID], !files.isEmpty else { return true }
+          if let sibling = allTorrents.first(where: { $0.id == siblingID }) {
+            return !PayloadCollisionDetector.canInspectFiles(
+              files,
+              downloadDir: sibling.downloadDir
+            )
+          }
+          return !PayloadCollisionDetector.canInspectFiles(files)
+        }
+        if missingTarget || missingSibling {
+          didFailClosed = true
+          errorMessage = L10n.string(
+            "File lists were incomplete for cross-seed safety verification."
+          )
+        }
+      } catch {
+        didFailClosed = true
+        errorMessage = SafetyRedactor.redactError(error, secrets: secrets)
+      }
+    } else if selection.hasUninspectablePaths {
+      errorMessage = L10n.string(
+        "One or more torrent paths could not be verified safely for deletion."
+      )
+    }
+
+    let report = PayloadCollisionDetector.detectCollisions(
+      targets: targets,
+      allTorrents: allTorrents,
+      filesByTorrentID: filesByID
+    )
+    return CollisionInspectionResult(
+      report: report,
+      didFailClosed: didFailClosed,
+      errorMessage: errorMessage
+    )
+  }
+
+  private func buildItems(
+    orderedTargetIDs: [TorrentID],
+    torrentsByID: [TorrentID: Torrent],
+    action: ProtectedTransferAction,
+    ptSafeAssessment: PTSafeModeAssessment?,
+    collisionReport: CrossSeedCollisionReport,
+    collisionProbeDidFail: Bool,
+    collisionErrorMessage: String?,
+    fetchErrorMessage: String?,
+    allowProtectedPauseOverride: Bool
+  ) -> [TransferSafetyItem] {
+    let presentTorrents = orderedTargetIDs.compactMap { torrentsByID[$0] }
+    let pausePartition =
+      action == .pause
+      ? DaemonSafetyOperations.partitionForPause(
+        targets: presentTorrents,
+        policy: hitAndRunPolicy,
+        includeProtected: allowProtectedPauseOverride
+      )
+      : nil
+    let alreadyPausedIDs = Set(pausePartition?.alreadyPaused.map(\.id) ?? [])
+    let blockedPauseByID = Dictionary(
+      (pausePartition?.blockedProtected ?? []).map { ($0.torrent.id, $0.evaluation) },
+      uniquingKeysWith: { first, _ in first }
+    )
+
+    var collisionsByTargetID: [TorrentID: [CrossSeedCollision]] = [:]
+    for collision in collisionReport.collisions {
+      for targetID in collision.affectedTargetIDs {
+        collisionsByTargetID[targetID, default: []].append(collision)
+      }
+    }
+
+    return orderedTargetIDs.map { id in
+      guard let torrent = torrentsByID[id] else {
+        let missingMessage =
+          fetchErrorMessage
+          ?? L10n.string("This task is no longer available on the server.")
+        return TransferSafetyItem(
+          id: id,
+          redactedName: id.rawValue,
+          primaryTrackerHost: nil,
+          disposition: .blocked,
+          hitAndRunEvaluation: nil,
+          restrictions: [.taskMissing],
+          explanation: missingMessage
+        )
+      }
+
+      let safeName = SensitiveTextRedactor.redactTorrentSourceName(
+        torrent.name,
+        isTransferTitle: true
+      )
+      let evaluation = hitAndRunPolicy.evaluate(for: torrent)
+      var restrictions: [TransferSafetyRestriction] = []
+      var explanations: [String] = []
+      var disposition: TransferSafetyDisposition = .eligible
+
+      switch action {
+      case .pause:
+        if alreadyPausedIDs.contains(id) {
+          disposition = .alreadySatisfied
+          explanations.append(L10n.string("Already paused."))
+        } else if let protectedEval = blockedPauseByID[id] {
+          disposition = .restricted
+          restrictions.append(.hitAndRunProtected(protectedEval))
+          explanations.append(protectedEval.detailedRemainingDescription)
+        } else if evaluation.isProtected && hitAndRunPolicy.confirmBeforePausingProtected {
+          disposition = .restricted
+          restrictions.append(.hitAndRunProtected(evaluation))
+          explanations.append(evaluation.detailedRemainingDescription)
+        } else {
+          explanations.append(L10n.string("Eligible to pause."))
+        }
+
+      case .resume:
+        if ptSafeModeEnabled, let assessment = ptSafeAssessment, !assessment.isVerified {
+          disposition = .blocked
+          restrictions.append(.ptSafeModeNotVerified(assessment))
+          explanations.append(assessment.explanation)
+        } else {
+          explanations.append(L10n.string("Eligible to resume."))
+        }
+
+      case .remove(let deleteLocalData):
+        if evaluation.requiresRemovalWarning {
+          disposition = .restricted
+          restrictions.append(.hitAndRunRemovalWarning(evaluation))
+          explanations.append(evaluation.detailedRemainingDescription)
+        }
+        if deleteLocalData {
+          let targetCollisions = collisionsByTargetID[id] ?? []
+          if !targetCollisions.isEmpty {
+            disposition = .restricted
+            let siblingNames = targetCollisions.map { collision in
+              SensitiveTextRedactor.redactTorrentSourceName(
+                collision.siblingTorrent.name,
+                isTransferTitle: true
+              )
+            }
+            restrictions.append(
+              .crossSeedCollision(
+                siblingNames: siblingNames,
+                collisionCount: targetCollisions.count
+              )
+            )
+            explanations.append(
+              L10n.format(
+                "Shares payload data with %lld other task(s).",
+                targetCollisions.count
+              )
+            )
+          }
+          if collisionProbeDidFail {
+            disposition = .restricted
+            let detail =
+              collisionErrorMessage
+              ?? L10n.string("Cross-seed collision verification was incomplete.")
+            restrictions.append(.incompleteCollisionCheck(message: detail))
+            explanations.append(detail)
+          }
+        }
+        if explanations.isEmpty {
+          explanations.append(
+            deleteLocalData
+              ? L10n.string("Eligible to remove task and remote data.")
+              : L10n.string("Eligible to remove task only.")
+          )
+        }
+      }
+
+      return TransferSafetyItem(
+        id: id,
+        redactedName: safeName,
+        primaryTrackerHost: torrent.primaryTrackerHost,
+        disposition: disposition,
+        hitAndRunEvaluation: evaluation,
+        restrictions: restrictions,
+        explanation: explanations.joined(separator: " ")
+      )
+    }
+  }
+
+  private static func deduplicatedPreservingOrder(_ ids: [TorrentID]) -> [TorrentID] {
+    var seen = Set<TorrentID>()
+    var result: [TorrentID] = []
+    result.reserveCapacity(ids.count)
+    for id in ids where seen.insert(id).inserted {
+      result.append(id)
+    }
+    return result
+  }
+}

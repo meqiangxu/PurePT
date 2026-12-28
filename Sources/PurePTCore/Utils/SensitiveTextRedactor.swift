@@ -607,6 +607,38 @@ public enum SensitiveTextRedactor: Sendable {
         }
         return "\(name)=\(redactedTarget)"
       }
+      if lowerName == "dn" {
+        let decoded = value.removingPercentEncoding ?? value
+        let redactedTarget = redactTorrentSourceName(
+          decoded,
+          matchesSource: rawURI,
+          isTransferTitle: true
+        )
+        guard redactedTarget != decoded else { return rawSegment }
+        let wasPercentEncoded = value.contains("%") && decoded != value
+        if wasPercentEncoded,
+          let reencoded = redactedTarget.addingPercentEncoding(
+            withAllowedCharacters: magnetQueryValueAllowed
+          )
+        {
+          return "\(name)=\(reencoded)"
+        }
+        return "\(name)=\(redactedTarget)"
+      }
+      if lowerName != "xt" {
+        let decoded = value.removingPercentEncoding ?? value
+        let redactedTarget = redactSensitiveText(decoded)
+        guard redactedTarget != decoded else { return rawSegment }
+        let wasPercentEncoded = value.contains("%") && decoded != value
+        if wasPercentEncoded,
+          let reencoded = redactedTarget.addingPercentEncoding(
+            withAllowedCharacters: magnetQueryValueAllowed
+          )
+        {
+          return "\(name)=\(reencoded)"
+        }
+        return "\(name)=\(redactedTarget)"
+      }
       return rawSegment
     }
 

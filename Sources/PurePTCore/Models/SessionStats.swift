@@ -290,6 +290,41 @@ public enum BittorrentTransportProtocol: Int, CaseIterable, Identifiable, Codabl
   }
 }
 
+/// Tracks which peer discovery flags were explicitly reported in a daemon session payload.
+public struct PeerDiscoveryFlagAvailability: Equatable, Hashable, Sendable {
+  /// Whether the daemon explicitly reported its DHT setting.
+  public let dhtReported: Bool
+  /// Whether the daemon explicitly reported its PEX setting.
+  public let pexReported: Bool
+  /// Whether the daemon explicitly reported its LPD/LSD setting.
+  public let lpdReported: Bool
+
+  /// All three peer discovery flags were explicitly reported.
+  public static let allReported = PeerDiscoveryFlagAvailability()
+  /// None of the peer discovery flags were explicitly reported.
+  public static let noneReported = PeerDiscoveryFlagAvailability(
+    dhtReported: false,
+    pexReported: false,
+    lpdReported: false
+  )
+
+  /// True when DHT, PEX, and LPD/LSD were all explicitly reported by the daemon.
+  public var allReported: Bool {
+    dhtReported && pexReported && lpdReported
+  }
+
+  /// Creates a peer discovery flag availability descriptor.
+  public init(
+    dhtReported: Bool = true,
+    pexReported: Bool = true,
+    lpdReported: Bool = true
+  ) {
+    self.dhtReported = dhtReported
+    self.pexReported = pexReported
+    self.lpdReported = lpdReported
+  }
+}
+
 /// Transmission daemon session settings decoded from `session-get`.
 public struct SessionConfig: Codable, Hashable, Sendable {
   /// Transmission daemon version string.
@@ -304,6 +339,8 @@ public struct SessionConfig: Codable, Hashable, Sendable {
   public let pexEnabled: Bool
   /// Whether Local Peer Discovery (LPD) is enabled.
   public let lpdEnabled: Bool
+  /// Tracks which peer discovery flags were explicitly present in the daemon payload.
+  public let discoveryFlagsAvailability: PeerDiscoveryFlagAvailability
   /// Configured incoming BitTorrent peer port.
   public let peerPort: Int
   /// Whether global download speed cap is enabled.
@@ -484,7 +521,8 @@ public struct SessionConfig: Codable, Hashable, Sendable {
     incompleteDir: String = "",
     renamePartialFiles: Bool = true,
     cacheSizeMB: Int = 4,
-    diskCacheAutomatic: Bool = false
+    diskCacheAutomatic: Bool = false,
+    discoveryFlagsAvailability: PeerDiscoveryFlagAvailability = .allReported
   ) {
     self.version = version
     self.rpcVersion = rpcVersion
@@ -492,6 +530,7 @@ public struct SessionConfig: Codable, Hashable, Sendable {
     self.dhtEnabled = dhtEnabled
     self.pexEnabled = pexEnabled
     self.lpdEnabled = lpdEnabled
+    self.discoveryFlagsAvailability = discoveryFlagsAvailability
     self.peerPort = peerPort
     self.speedLimitDownEnabled = speedLimitDownEnabled
     self.speedLimitDown = max(0, speedLimitDown)
@@ -540,18 +579,23 @@ public struct SessionConfig: Codable, Hashable, Sendable {
       ?? snake.decodeIfPresent(String.self, forKey: .downloadDir)
       ?? ""
     // Fail closed if peer-discovery flags are missing so unknown daemon state is never PT-safe.
-    dhtEnabled =
+    let rawDHT =
       try c.decodeIfPresent(Bool.self, forKey: .dhtEnabled)
       ?? snake.decodeIfPresent(Bool.self, forKey: .dhtEnabled)
-      ?? true
-    pexEnabled =
+    let rawPEX =
       try c.decodeIfPresent(Bool.self, forKey: .pexEnabled)
       ?? snake.decodeIfPresent(Bool.self, forKey: .pexEnabled)
-      ?? true
-    lpdEnabled =
+    let rawLPD =
       try c.decodeIfPresent(Bool.self, forKey: .lpdEnabled)
       ?? snake.decodeIfPresent(Bool.self, forKey: .lpdEnabled)
-      ?? true
+    dhtEnabled = rawDHT ?? true
+    pexEnabled = rawPEX ?? true
+    lpdEnabled = rawLPD ?? true
+    discoveryFlagsAvailability = PeerDiscoveryFlagAvailability(
+      dhtReported: rawDHT != nil,
+      pexReported: rawPEX != nil,
+      lpdReported: rawLPD != nil
+    )
     peerPort =
       try c.decodeIfPresent(Int.self, forKey: .peerPort)
       ?? snake.decodeIfPresent(Int.self, forKey: .peerPort)
@@ -695,9 +739,9 @@ public struct SessionConfig: Codable, Hashable, Sendable {
     diskCacheAutomatic = false
   }
 
-  /// True when DHT, PEX, and LPD are all disabled.
+  /// True when DHT, PEX, and LPD are all explicitly reported and disabled.
   public var isPTSafe: Bool {
-    !dhtEnabled && !pexEnabled && !lpdEnabled
+    !dhtEnabled && !pexEnabled && !lpdEnabled && discoveryFlagsAvailability.allReported
   }
 
   /// True when the daemon supports torrent labels (`rpc-version >= 16`).

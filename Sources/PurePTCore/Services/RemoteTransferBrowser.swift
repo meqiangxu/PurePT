@@ -48,6 +48,8 @@ public struct TransferRowPresentation: Equatable, Identifiable, Sendable {
   public let primaryTrackerHost: String?
   /// Unix timestamp when the torrent was added (used for stable ordering).
   public let addedDate: TimeInterval
+  /// Local Hit & Run evaluation for this transfer under the active policy.
+  public let hitAndRunEvaluation: HitAndRunEvaluation
 
   fileprivate static func displayName(for torrent: Torrent, locale: String) -> String {
     let title = SensitiveTextRedactor.redactTorrentSourceName(torrent.name, isTransferTitle: true)
@@ -58,8 +60,8 @@ public struct TransferRowPresentation: Equatable, Identifiable, Sendable {
     return title
   }
 
-  /// Builds a row presentation from a `Torrent` model value.
-  public init(torrent: Torrent) {
+  /// Builds a row presentation from a `Torrent` model value and optional H&R policy.
+  public init(torrent: Torrent, hitAndRunPolicy: HitAndRunPolicy = HitAndRunPolicy()) {
     self.id = torrent.id
     self.name = Self.displayName(for: torrent, locale: L10n.currentLocale)
     self.status = torrent.status
@@ -117,6 +119,7 @@ public struct TransferRowPresentation: Equatable, Identifiable, Sendable {
 
     self.primaryTrackerHost = torrent.primaryTrackerHost
     self.addedDate = torrent.addedDate
+    self.hitAndRunEvaluation = hitAndRunPolicy.evaluate(for: torrent)
   }
 }
 
@@ -379,12 +382,14 @@ public final class RemoteTransferBrowser {
   /// Total number of polling loop cycles executed (for diagnostics and tests).
   public private(set) var pollingCycleCount: Int = 0
 
+  /// Active local Hit & Run policy applied to row badges and the H&R filter.
+  public private(set) var hitAndRunPolicy: HitAndRunPolicy
+
   private let backendFactory: @Sendable (ServerProfile) -> any TorrentBackend
   private let basePollingInterval: TimeInterval
   private let staleThreshold: TimeInterval
   private let now: @Sendable () -> Date
   private let sleepOperation: @Sendable (TimeInterval) async throws -> Void
-  private let hitAndRunPolicy = HitAndRunPolicy()
 
   private var activeBackend: (any TorrentBackend)?
   private var identityIndex: TorrentDeltaIdentityIndex?
@@ -422,7 +427,8 @@ public final class RemoteTransferBrowser {
     now: @escaping @Sendable () -> Date = Date.init,
     sleepOperation: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
       try await Task.sleep(for: .seconds(seconds))
-    }
+    },
+    hitAndRunPolicy: HitAndRunPolicy = HitAndRunPolicy()
   ) {
     self.backendFactory = backendFactory
     self.sceneActivity = initialSceneActivity
@@ -430,6 +436,7 @@ public final class RemoteTransferBrowser {
     self.staleThreshold = staleThreshold.isFinite && staleThreshold > 0 ? staleThreshold : 30.0
     self.now = now
     self.sleepOperation = sleepOperation
+    self.hitAndRunPolicy = hitAndRunPolicy
     self.filterCounts = Self.emptyFilterCounts()
   }
 
@@ -441,6 +448,28 @@ public final class RemoteTransferBrowser {
   public var selectedPresentation: TransferRowPresentation? {
     guard let selectedTorrentID else { return nil }
     return presentationsByID[selectedTorrentID]
+  }
+
+  /// Returns the latest cached `Torrent` snapshot for `id`, if loaded.
+  public func torrent(for id: TorrentID) -> Torrent? {
+    torrents.first { $0.id == id }
+  }
+
+  /// Updates the active local H&R policy and refreshes row badges and filter counts immediately.
+  public func updateHitAndRunPolicy(_ policy: HitAndRunPolicy) {
+    guard hitAndRunPolicy != policy else { return }
+    hitAndRunPolicy = policy
+    var nextPresentations: [TorrentID: TransferRowPresentation] = [:]
+    nextPresentations.reserveCapacity(torrents.count)
+    for torrent in torrents {
+      nextPresentations[torrent.id] = TransferRowPresentation(
+        torrent: torrent,
+        hitAndRunPolicy: policy
+      )
+    }
+    presentationsByID = nextPresentations
+    recomputeFilterCountsAndRates()
+    recomputeVisibleRows()
   }
 
   /// Configures the active server profile, resetting cached data when the server changes.
@@ -873,7 +902,10 @@ public final class RemoteTransferBrowser {
     var nextPresentations: [TorrentID: TransferRowPresentation] = [:]
     nextPresentations.reserveCapacity(torrents.count)
     for torrent in torrents {
-      nextPresentations[torrent.id] = TransferRowPresentation(torrent: torrent)
+      nextPresentations[torrent.id] = TransferRowPresentation(
+        torrent: torrent,
+        hitAndRunPolicy: hitAndRunPolicy
+      )
     }
     presentationsByID = nextPresentations
     if searchIndex.isBuilt {
@@ -897,7 +929,10 @@ public final class RemoteTransferBrowser {
         presentationsByID.removeValue(forKey: removedID)
       }
       for updated in mergeResult.changedTorrents {
-        presentationsByID[updated.id] = TransferRowPresentation(torrent: updated)
+        presentationsByID[updated.id] = TransferRowPresentation(
+          torrent: updated,
+          hitAndRunPolicy: hitAndRunPolicy
+        )
       }
       if searchIndex.isBuilt {
         searchIndex.applyDelta(
@@ -952,6 +987,9 @@ public final class RemoteTransferBrowser {
       if torrent.status.isSeedingGroup {
         counts[.seeding, default: 0] += 1
       }
+      if hitAndRunPolicy.evaluate(for: torrent).isProtected {
+        counts[.hitAndRun, default: 0] += 1
+      }
       if torrent.telemetry.status && torrent.status.isPaused {
         counts[.paused, default: 0] += 1
       }
@@ -986,7 +1024,9 @@ public final class RemoteTransferBrowser {
       {
         continue
       }
-      let presentation = presentationsByID[torrent.id] ?? TransferRowPresentation(torrent: torrent)
+      let presentation =
+        presentationsByID[torrent.id]
+        ?? TransferRowPresentation(torrent: torrent, hitAndRunPolicy: hitAndRunPolicy)
       matched.append(presentation)
     }
 

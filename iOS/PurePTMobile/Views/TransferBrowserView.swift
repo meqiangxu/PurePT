@@ -124,8 +124,11 @@ private struct TransferFreshnessHeaderView: View {
 /// Searchable, filterable remote transfer browser for iPhone and iPad.
 struct TransferBrowserView: View {
   let browser: RemoteTransferBrowser
+  let ptSafeAssessment: PTSafeModeAssessment
   let onAddServer: () -> Void
   let onOpenServerSettings: () -> Void
+  let onOpenSafety: () -> Void
+  let onEnforcePTSafeMode: () -> Void
 
   private var searchBinding: Binding<String> {
     Binding(
@@ -138,6 +141,9 @@ struct TransferBrowserView: View {
     VStack(spacing: 0) {
       if browser.serverProfile != nil {
         TransferFreshnessHeaderView(browser: browser)
+        if !ptSafeAssessment.isVerified {
+          ptSafeBanner
+        }
         filterBar
         Divider()
       }
@@ -164,6 +170,44 @@ struct TransferBrowserView: View {
         }
       }
     }
+  }
+
+  private var ptSafeBanner: some View {
+    let isUnsafe = ptSafeAssessment.isUnsafe
+    let tint: Color = isUnsafe ? .orange : .secondary
+    return HStack(spacing: 8) {
+      Image(systemName: ptSafeAssessment.symbolName)
+        .foregroundStyle(tint)
+        .accessibilityHidden(true)
+
+      VStack(alignment: .leading, spacing: 2) {
+        Text(ptSafeAssessment.badgeTitle)
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(isUnsafe ? .orange : .primary)
+        Text(ptSafeAssessment.explanation)
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+          .lineLimit(2)
+      }
+
+      Spacer(minLength: 4)
+
+      if ptSafeAssessment.canEnforce {
+        Button(L10n.string("Enforce"), action: onEnforcePTSafeMode)
+          .buttonStyle(.borderedProminent)
+          .tint(.orange)
+          .controlSize(.mini)
+      } else {
+        Button(L10n.string("Review"), action: onOpenSafety)
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+      }
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 8)
+    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+    .padding(.horizontal)
+    .padding(.bottom, 8)
   }
 
   private var filterBar: some View {

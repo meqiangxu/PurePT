@@ -59,6 +59,17 @@ struct TransferRowView: View {
         }
       }
 
+      if row.hitAndRunEvaluation.requiresRemovalWarning {
+        Label(
+          row.hitAndRunEvaluation.compactBadgeLabel,
+          systemImage: "clock.badge.exclamationmark"
+        )
+        .font(.caption2.weight(.medium))
+        .foregroundStyle(.orange)
+        .lineLimit(1)
+        .accessibilityLabel(row.hitAndRunEvaluation.detailedRemainingDescription)
+      }
+
       if row.hasError, let errorMessage = row.redactedErrorMessage {
         Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
           .font(.caption)

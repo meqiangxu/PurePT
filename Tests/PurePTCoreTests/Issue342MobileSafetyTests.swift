@@ -1,0 +1,1233 @@
+import Foundation
+import Testing
+
+@testable import PurePTCore
+
+@Suite("Issue #342 Mobile Safety, H&R, and Redaction")
+struct Issue342MobileSafetyTests {
+  // MARK: - Dual-Backend Mock Transport Fixtures
+
+  private final class DualBackendMockState: @unchecked Sendable {
+    private let lock = NSLock()
+    var dht: Bool?
+    var pex: Bool?
+    var lpd: Bool?
+    var enforceShouldSucceed = true
+    var forcedSessionError: Error?
+    var torrents: [Torrent] = []
+    var fileLists: [TorrentID: [TorrentFile]] = [:]
+    var failFileLists = false
+    var recordedMutations: [String] = []
+    var lastEnforcePayload: String?
+    var sessionVersion = "4.0.6"
+
+    func snapshot() -> (
+      dht: Bool?, pex: Bool?, lpd: Bool?, enforceOK: Bool, sessionError: Error?,
+      torrents: [Torrent], fileLists: [TorrentID: [TorrentFile]], failFileLists: Bool,
+      version: String
+    ) {
+      lock.lock()
+      defer { lock.unlock() }
+      return (
+        dht, pex, lpd, enforceShouldSucceed, forcedSessionError, torrents, fileLists,
+        failFileLists, sessionVersion
+      )
+    }
+
+    func recordMutation(_ entry: String, payload: String? = nil) {
+      lock.lock()
+      defer { lock.unlock() }
+      recordedMutations.append(entry)
+      if let payload {
+        lastEnforcePayload = payload
+      }
+    }
+
+    func applyEnforce(dht: Bool?, pex: Bool?, lpd: Bool?) {
+      lock.lock()
+      defer { lock.unlock() }
+      guard enforceShouldSucceed else { return }
+      if let dht { self.dht = dht }
+      if let pex { self.pex = pex }
+      if let lpd { self.lpd = lpd }
+    }
+
+    func mutations() -> [String] {
+      lock.lock()
+      defer { lock.unlock() }
+      return recordedMutations
+    }
+
+    func enforcePayload() -> String? {
+      lock.lock()
+      defer { lock.unlock() }
+      return lastEnforcePayload
+    }
+
+    func update(block: (DualBackendMockState) -> Void) {
+      lock.lock()
+      defer { lock.unlock() }
+      block(self)
+    }
+  }
+
+  private struct DualBackendTransport: RPCTransport {
+    let engine: EngineKind
+    let state: DualBackendMockState
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+      guard let url = request.url else {
+        throw URLError(.badURL)
+      }
+      switch engine {
+      case .transmission:
+        return try handleTransmission(request: request, url: url)
+      case .qbittorrent:
+        return try handleQBittorrent(request: request, url: url)
+      }
+    }
+
+    private func httpResponse(url: URL, status: Int = 200, headers: [String: String] = [:])
+      -> HTTPURLResponse
+    {
+      HTTPURLResponse(
+        url: url,
+        statusCode: status,
+        httpVersion: "HTTP/1.1",
+        headerFields: headers
+      )
+        ?? HTTPURLResponse(url: url, mimeType: nil, expectedContentLength: 0, textEncodingName: nil)
+    }
+
+    private func jsonData(_ object: Any) -> Data {
+      (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+    }
+
+    private func handleTransmission(request: URLRequest, url: URL) throws -> (Data, URLResponse) {
+      let body = request.httpBody ?? Data()
+      let raw = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+      let method = raw["method"] as? String ?? ""
+      let args = raw["arguments"] as? [String: Any] ?? [:]
+      let snap = state.snapshot()
+
+      switch method {
+      case "session-get":
+        if let err = snap.sessionError { throw err }
+        var sessionArgs: [String: Any] = [
+          "version": snap.version,
+          "rpc-version": 17,
+          "download-dir": "/downloads",
+        ]
+        if let dht = snap.dht { sessionArgs["dht-enabled"] = dht }
+        if let pex = snap.pex { sessionArgs["pex-enabled"] = pex }
+        if let lpd = snap.lpd { sessionArgs["lpd-enabled"] = lpd }
+        let payload = jsonData(["result": "success", "arguments": sessionArgs])
+        return (payload, httpResponse(url: url))
+
+      case "session-set":
+        let rawPayload = String(data: jsonData(args), encoding: .utf8)
+        state.recordMutation("session-set", payload: rawPayload)
+        state.applyEnforce(
+          dht: args["dht-enabled"] as? Bool,
+          pex: args["pex-enabled"] as? Bool,
+          lpd: args["lpd-enabled"] as? Bool
+        )
+        return (jsonData(["result": "success", "arguments": [:]]), httpResponse(url: url))
+
+      case "torrent-get":
+        let requestedFields = args["fields"] as? [String] ?? []
+        let wantsFiles = requestedFields.contains("files")
+        let requestedIDs = args["ids"] as? [String]
+        let filtered: [Torrent]
+        if let requestedIDs {
+          let idSet = Set(requestedIDs.map { $0.lowercased() })
+          filtered = snap.torrents.filter { idSet.contains($0.id.rawValue.lowercased()) }
+        } else {
+          filtered = snap.torrents
+        }
+        let rows: [[String: Any]] = filtered.enumerated().map { idx, t in
+          var dict: [String: Any] = [
+            "id": t.transmissionID ?? (idx + 1),
+            "hashString": t.id.rawValue,
+            "name": t.name,
+            "status": t.status.rawValue,
+            "percentDone": t.percentDone,
+            "totalSize": t.totalSize,
+            "sizeWhenDone": t.sizeWhenDone,
+            "leftUntilDone": t.leftUntilDone,
+            "rateDownload": t.rateDownload,
+            "rateUpload": t.rateUpload,
+            "uploadRatio": t.uploadRatio,
+            "uploadedEver": t.uploadedEver,
+            "downloadedEver": t.downloadedEver,
+            "secondsSeeding": t.secondsSeeding,
+            "downloadDir": t.downloadDir,
+            "isPrivate": t.isPrivate,
+            "addedDate": t.addedDate,
+            "error": t.error,
+            "errorString": t.errorString,
+            "trackerStats": t.trackerStats.map { stat in
+              [
+                "id": stat.id,
+                "announce": stat.announce,
+                "scrape": stat.scrape,
+                "host": stat.host,
+                "tier": stat.tier,
+                "lastAnnounceSucceeded": stat.lastAnnounceSucceeded,
+                "lastAnnounceResult": stat.lastAnnounceResult,
+                "lastAnnounceTime": stat.lastAnnounceTime,
+                "lastAnnouncePeerCount": stat.lastAnnouncePeerCount,
+              ] as [String: Any]
+            },
+          ]
+          if wantsFiles {
+            if snap.failFileLists {
+              return dict
+            }
+            let files = snap.fileLists[t.id] ?? t.files
+            dict["files"] = files.map { file in
+              [
+                "name": file.name,
+                "length": file.length,
+                "bytesCompleted": file.bytesCompleted,
+              ] as [String: Any]
+            }
+          }
+          return dict
+        }
+        if wantsFiles && snap.failFileLists {
+          return (
+            jsonData(["result": "file list failed"]),
+            httpResponse(url: url, status: 500)
+          )
+        }
+        return (
+          jsonData(["result": "success", "arguments": ["torrents": rows]]),
+          httpResponse(url: url)
+        )
+
+      case "torrent-stop":
+        state.recordMutation("torrent-stop")
+        return (jsonData(["result": "success", "arguments": [:]]), httpResponse(url: url))
+
+      case "torrent-start":
+        state.recordMutation("torrent-start")
+        return (jsonData(["result": "success", "arguments": [:]]), httpResponse(url: url))
+
+      case "torrent-remove":
+        let deleteData = args["delete-local-data"] as? Bool ?? false
+        state.recordMutation("torrent-remove:\(deleteData)")
+        return (jsonData(["result": "success", "arguments": [:]]), httpResponse(url: url))
+
+      default:
+        return (jsonData(["result": "success", "arguments": [:]]), httpResponse(url: url))
+      }
+    }
+
+    private func handleQBittorrent(request: URLRequest, url: URL) throws -> (Data, URLResponse) {
+      let path = url.path
+      let snap = state.snapshot()
+
+      if path.hasSuffix("/api/v2/auth/login") {
+        return (
+          Data("Ok.".utf8),
+          httpResponse(url: url, headers: ["Set-Cookie": "QBT_SID_8080=synthetic_sid_999; Path=/"])
+        )
+      }
+      if path.hasSuffix("/api/v2/app/version") {
+        return (Data("v4.6.5".utf8), httpResponse(url: url))
+      }
+      if path.hasSuffix("/api/v2/app/webapiVersion") {
+        return (Data("2.9.3".utf8), httpResponse(url: url))
+      }
+      if path.hasSuffix("/api/v2/transfer/speedLimitsMode") {
+        return (Data("0".utf8), httpResponse(url: url))
+      }
+      if path.hasSuffix("/api/v2/app/preferences") {
+        if let err = snap.sessionError { throw err }
+        var prefs: [String: Any] = ["save_path": "/downloads"]
+        if let dht = snap.dht { prefs["dht"] = dht }
+        if let pex = snap.pex { prefs["pex"] = pex }
+        if let lpd = snap.lpd { prefs["lsd"] = lpd }
+        return (jsonData(prefs), httpResponse(url: url))
+      }
+      if path.hasSuffix("/api/v2/app/setPreferences") {
+        let form = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
+        state.recordMutation("setPreferences", payload: form)
+        let components = URLComponents(string: "https://example.invalid/?\(form)")
+        let jsonText = components?.queryItems?.first(where: { $0.name == "json" })?.value ?? "{}"
+        let parsed =
+          (try? JSONSerialization.jsonObject(with: Data(jsonText.utf8)) as? [String: Any]) ?? [:]
+        state.applyEnforce(
+          dht: parsed["dht"] as? Bool,
+          pex: parsed["pex"] as? Bool,
+          lpd: parsed["lsd"] as? Bool
+        )
+        return (Data(), httpResponse(url: url))
+      }
+      if path.hasSuffix("/api/v2/torrents/info") {
+        let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let hashFilter = queryItems.first(where: { $0.name == "hashes" })?.value
+        let filtered: [Torrent]
+        if let hashFilter, !hashFilter.isEmpty {
+          let allowed = Set(hashFilter.split(separator: "|").map { $0.lowercased() })
+          filtered = snap.torrents.filter { allowed.contains($0.id.rawValue.lowercased()) }
+        } else {
+          filtered = snap.torrents
+        }
+        let rows: [[String: Any]] = filtered.map { t in
+          let qState: String
+          switch t.status {
+          case .stopped: qState = t.percentDone >= 1 ? "pausedUP" : "pausedDL"
+          case .download, .downloadWait: qState = "downloading"
+          case .seed, .seedWait: qState = "uploading"
+          case .check, .checkWait: qState = "checkingUP"
+          }
+          return [
+            "hash": t.id.rawValue,
+            "name": t.name,
+            "state": qState,
+            "progress": t.percentDone,
+            "total_size": t.totalSize,
+            "size": t.sizeWhenDone,
+            "amount_left": t.leftUntilDone,
+            "dlspeed": t.rateDownload,
+            "upspeed": t.rateUpload,
+            "ratio": t.uploadRatio,
+            "uploaded": t.uploadedEver,
+            "downloaded": t.downloadedEver,
+            "seeding_time": t.secondsSeeding,
+            "save_path": t.downloadDir,
+            "tracker": t.trackerStats.first?.announce ?? "",
+            "is_private": t.isPrivate,
+            "added_on": Int64(t.addedDate),
+          ]
+        }
+        return (jsonData(rows), httpResponse(url: url))
+      }
+      if path.hasSuffix("/api/v2/torrents/files") {
+        if snap.failFileLists {
+          return (Data("error".utf8), httpResponse(url: url, status: 500))
+        }
+        let hash =
+          URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+          .first(where: { $0.name == "hash" })?.value ?? ""
+        let id = TorrentID(hash)
+        let files = snap.fileLists[id] ?? snap.torrents.first(where: { $0.id == id })?.files ?? []
+        let rows: [[String: Any]] = files.enumerated().map { idx, file in
+          [
+            "index": idx,
+            "name": file.name,
+            "size": file.length,
+            "progress": file.length > 0 ? Double(file.bytesCompleted) / Double(file.length) : 1.0,
+            "priority": 1,
+          ]
+        }
+        return (jsonData(rows), httpResponse(url: url))
+      }
+      if path.hasSuffix("/api/v2/torrents/pause") {
+        state.recordMutation("torrents/pause")
+        return (Data(), httpResponse(url: url))
+      }
+      if path.hasSuffix("/api/v2/torrents/resume") {
+        state.recordMutation("torrents/resume")
+        return (Data(), httpResponse(url: url))
+      }
+      if path.hasSuffix("/api/v2/torrents/delete") {
+        let form = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
+        let deleteFiles = form.contains("deleteFiles=true")
+        state.recordMutation("torrents/delete:\(deleteFiles)")
+        return (Data(), httpResponse(url: url))
+      }
+      if path.hasSuffix("/api/v2/torrents/properties") {
+        return (jsonData(["save_path": "/downloads"]), httpResponse(url: url))
+      }
+      if path.hasSuffix("/api/v2/torrents/trackers") {
+        return (jsonData([]), httpResponse(url: url))
+      }
+      return (Data(), httpResponse(url: url))
+    }
+  }
+
+  private actor UnsupportedCapabilitiesBackend: TorrentBackend {
+    nonisolated let engineKind: EngineKind = .transmission
+    nonisolated let capabilities = BackendCapabilities(
+      supportsTorrentBandwidthPriority: false,
+      supportsHonorsSessionLimits: false,
+      supportedFilePriorities: [.normal],
+      supportsSeparateSeedQueueToggle: false,
+      supportsArbitraryTurtleScheduleDays: false,
+      supportsDHTControl: false,
+      supportsPEXControl: true,
+      supportsLPDControl: false
+    )
+    private(set) var currentProfile = ServerProfile(
+      name: "Limited Daemon", host: "limited.example.invalid", password: "pw")
+    private(set) var currentProfileEpoch: UInt64 = 1
+    private(set) var sessionSyncState = BackendSessionSyncState(sessionID: "s", rotationCount: 0)
+    func updateProfile(_ newProfile: ServerProfile) { currentProfile = newProfile }
+    func clearSession() {}
+    func getSession() async throws -> SessionConfig {
+      SessionConfig(dhtEnabled: false, pexEnabled: false, lpdEnabled: false)
+    }
+    func getSession(timeout: TimeInterval) async throws -> SessionConfig { try await getSession() }
+    func setSession(_ updates: SessionUpdate) async throws {}
+    func enforcePTSafeMode() async throws {}
+    func getSessionStats() async throws -> SessionStats { SessionStats() }
+    func getSessionStats(timeout: TimeInterval) async throws -> SessionStats { SessionStats() }
+    func getFleetTorrentSummaries(timeout: TimeInterval) async throws -> [FleetTorrentSummary] {
+      []
+    }
+    func portTest() async throws -> Bool { false }
+    func getFreeSpace(path: String) async throws -> FreeSpaceResult {
+      FreeSpaceResult(path: path, sizeBytes: 0)
+    }
+    func getTorrents(
+      ids: [TorrentID]?, includeFiles: Bool, includeFileStats: Bool?, includePeers: Bool,
+      includePieces: Bool
+    ) async throws -> [Torrent] { [] }
+    func getRecentlyActiveTorrents() async throws -> TorrentDeltaResponse {
+      TorrentDeltaResponse(torrents: [], removedIDs: [])
+    }
+    func getTorrentDelta(
+      target: TorrentQueryTarget, includeFiles: Bool, includeFileStats: Bool?, includePeers: Bool,
+      includePieces: Bool
+    ) async throws -> TorrentDeltaResponse { TorrentDeltaResponse(torrents: [], removedIDs: []) }
+    func getTorrentFileLists(ids: [TorrentID]) async throws -> [TorrentID: [TorrentFile]] { [:] }
+    func addTorrent(
+      metainfoBase64: String, downloadDir: String?, paused: Bool, labels: [String],
+      filesUnwanted: [Int], canSubmit: TorrentAddCheck?
+    ) async throws -> AddTorrentResult {
+      AddTorrentResult(
+        id: TorrentID("a"),
+        transmissionID: 1,
+        name: "a",
+        hashString: "a",
+        isDuplicate: false
+      )
+    }
+    func addTorrent(
+      filenameOrMagnet: String, downloadDir: String?, paused: Bool, labels: [String],
+      canSubmit: TorrentAddCheck?
+    ) async throws -> AddTorrentResult {
+      AddTorrentResult(
+        id: TorrentID("a"),
+        transmissionID: 1,
+        name: "a",
+        hashString: "a",
+        isDuplicate: false
+      )
+    }
+    func startTorrents(ids: [TorrentID]?) async throws {}
+    func stopTorrents(ids: [TorrentID]?) async throws {}
+    func verifyTorrents(ids: [TorrentID]) async throws {}
+    func reannounceTorrents(ids: [TorrentID]) async throws {}
+    func removeTorrents(ids: [TorrentID], deleteLocalData: Bool) async throws {}
+    func setFilesWanted(torrentID: TorrentID, fileIndices: [Int], wanted: Bool) async throws {}
+    func setFilesPriority(
+      torrentID: TorrentID, fileIndices: [Int], priority: TorrentFilePriority
+    ) async throws {}
+    func setTorrentSeedingLimits(ids: [TorrentID], update: TorrentSeedingLimitsUpdate) async throws
+    {}
+    func setTorrentLabels(ids: [TorrentID], labels: [String]) async throws {}
+    func setLocation(ids: [TorrentID], location: String, move: Bool) async throws {}
+    func setTorrentBandwidth(ids: [TorrentID], update: TorrentBandwidthUpdate) async throws {}
+    func moveTorrentQueue(ids: [TorrentID], action: TorrentQueueAction) async throws {}
+    func setTorrentTrackers(ids: [TorrentID], update: TorrentTrackerUpdate) async throws {}
+    func updateTorrentTrackers(
+      ids: [TorrentID], trackerList: String?, fallbackUpdate: TorrentTrackerUpdate,
+      preferTrackerList: Bool
+    ) async throws {}
+  }
+
+  private func makeBackend(engine: EngineKind, state: DualBackendMockState) -> (any TorrentBackend)
+  {
+    let profile = ServerProfile(
+      id: UUID(uuidString: "00000000-0000-0000-0000-000000000342") ?? UUID(),
+      name: "\(engine.displayName) Test",
+      host: "192.168.1.42",
+      port: engine.defaultPort,
+      rpcPath: engine.defaultRPCPath,
+      useHTTPS: false,
+      username: "admin",
+      password: "synth_password_342",
+      engine: engine
+    )
+    let transport = DualBackendTransport(engine: engine, state: state)
+    return TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+  }
+
+  private func makeTorrent(
+    hash: String,
+    name: String,
+    status: TorrentStatus = .seed,
+    percentDone: Double = 1.0,
+    ratio: Double = 0.25,
+    secondsSeeding: Int64 = 1_000,
+    downloadedEver: Int64 = 1_000_000,
+    downloadDir: String = "/downloads",
+    trackerURL: String = "https://tracker.example.org/announce?passkey=synth_passkey_abc123",
+    isPrivate: Bool = true,
+    isPrivateUnknown: Bool = false,
+    files: [TorrentFile] = [
+      TorrentFile(name: "movie.mkv", length: 1_000_000, bytesCompleted: 1_000_000)
+    ]
+  ) -> Torrent {
+    Torrent(
+      id: TorrentID(hash),
+      name: name,
+      status: status,
+      percentDone: percentDone,
+      totalSize: 1_000_000,
+      leftUntilDone: percentDone >= 1.0 ? 0 : Int64(Double(1_000_000) * (1.0 - percentDone)),
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: ratio,
+      uploadedEver: 0,
+      downloadedEver: downloadedEver,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: downloadDir,
+      addedDate: 1_735_000_000,
+      trackerStats: [
+        TrackerStat(
+          id: 0,
+          announce: trackerURL,
+          scrape: "",
+          host: TrackerHitAndRunOverride.normalizeHost(trackerURL),
+          tier: 0,
+          lastAnnounceSucceeded: true,
+          lastAnnounceResult: "Success",
+          lastAnnounceTime: 0,
+          lastAnnouncePeerCount: 5
+        )
+      ],
+      files: files,
+      isPrivate: isPrivate,
+      isPrivateUnknown: isPrivateUnknown,
+      sizeWhenDone: 1_000_000,
+      secondsSeeding: secondsSeeding
+    )
+  }
+
+  // MARK: - PT Safe Mode Tests (Both Backends)
+
+  @Test("PT Safe Mode verified, unsafe, enforced, and missing flags match across both backends")
+  func testPTSafeModeStatesAndEnforcementDualBackend() async {
+    for engine in EngineKind.allCases {
+      // 1. Verified
+      let verifiedState = DualBackendMockState()
+      verifiedState.dht = false
+      verifiedState.pex = false
+      verifiedState.lpd = false
+      let verifiedResult = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+        using: makeBackend(engine: engine, state: verifiedState),
+        policyEnabled: true,
+        enforceIfUnsafe: false
+      )
+      #expect(verifiedResult.assessment.state == .verified)
+      #expect(verifiedResult.assessment.isVerified)
+      #expect(!verifiedResult.didEnforce)
+      #expect(verifiedResult.assessment.diagnosticOption == .enabledSafe)
+
+      // 2. Unsafe -> enforced -> verified
+      let unsafeState = DualBackendMockState()
+      unsafeState.dht = true
+      unsafeState.pex = false
+      unsafeState.lpd = true
+      let checkOnly = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+        using: makeBackend(engine: engine, state: unsafeState),
+        policyEnabled: true,
+        enforceIfUnsafe: false
+      )
+      #expect(checkOnly.assessment.isUnsafe)
+      #expect(!checkOnly.assessment.isVerified)
+      #expect(checkOnly.assessment.canEnforce)
+      #expect(unsafeState.mutations().isEmpty)
+
+      let enforced = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+        using: makeBackend(engine: engine, state: unsafeState),
+        policyEnabled: true,
+        enforceIfUnsafe: true
+      )
+      #expect(enforced.didEnforce)
+      #expect(enforced.assessment.isVerified)
+      #expect(!unsafeState.mutations().isEmpty)
+      let payload = unsafeState.enforcePayload() ?? ""
+      if engine == .transmission {
+        #expect(payload.contains("dht-enabled"))
+        #expect(payload.contains("pex-enabled"))
+        #expect(payload.contains("lpd-enabled"))
+      } else {
+        #expect(payload.contains("dht"))
+        #expect(payload.contains("pex"))
+        #expect(payload.contains("lsd"))
+      }
+
+      // 3. Daemon refuses to disable -> stays unsafe
+      let stubbornState = DualBackendMockState()
+      stubbornState.dht = false
+      stubbornState.pex = true
+      stubbornState.lpd = false
+      stubbornState.enforceShouldSucceed = false
+      let stubbornResult = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+        using: makeBackend(engine: engine, state: stubbornState),
+        policyEnabled: true,
+        enforceIfUnsafe: true
+      )
+      #expect(stubbornResult.didEnforce)
+      #expect(stubbornResult.assessment.isUnsafe)
+      #expect(!stubbornResult.assessment.isVerified)
+
+      // 4. Missing discovery flag -> NEVER verified
+      let missingState = DualBackendMockState()
+      missingState.dht = false
+      missingState.pex = false
+      missingState.lpd = nil
+      let missingResult = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+        using: makeBackend(engine: engine, state: missingState),
+        policyEnabled: true,
+        enforceIfUnsafe: false
+      )
+      #expect(!missingResult.assessment.isVerified)
+      #expect(missingResult.assessment.isUnavailable)
+      if case .unavailable(.missingDaemonFlags(let flags)) = missingResult.assessment.state {
+        #expect(flags == [.lpd])
+      } else {
+        Issue.record("Expected missingDaemonFlags([.lpd]), got \(missingResult.assessment.state)")
+      }
+
+      // 5. Disconnected -> unavailable with passkey/password redacted
+      struct SecretTransportError: LocalizedError {
+        var errorDescription: String? {
+          "Failed https://tracker.example.org/announce?passkey=synth_leak_777 pw=synth_password_342"
+        }
+      }
+      let offlineState = DualBackendMockState()
+      offlineState.forcedSessionError = SecretTransportError()
+      let offlineResult = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+        using: makeBackend(engine: engine, state: offlineState),
+        policyEnabled: true,
+        enforceIfUnsafe: true
+      )
+      #expect(!offlineResult.assessment.isVerified)
+      #expect(offlineResult.assessment.isUnavailable)
+      #expect(!offlineResult.assessment.explanation.contains("synth_leak_777"))
+      #expect(!offlineResult.assessment.explanation.contains("synth_password_342"))
+    }
+  }
+
+  @Test("Unsupported backend capabilities report PT Safe Mode unavailable, never verified")
+  func testUnsupportedCapabilitiesAreNeverVerified() async {
+    let backend = UnsupportedCapabilitiesBackend()
+    let result = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+      using: backend,
+      policyEnabled: true,
+      enforceIfUnsafe: true
+    )
+    #expect(!result.assessment.isVerified)
+    #expect(result.assessment.isUnavailable)
+    #expect(!result.didEnforce)
+    #expect(!result.assessment.canEnforce)
+    if case .unavailable(.unsupportedCapabilities(let unsupported)) = result.assessment.state {
+      #expect(unsupported == [.dht, .lpd])
+    } else {
+      Issue.record("Expected unsupportedCapabilities, got \(result.assessment.state)")
+    }
+  }
+
+  // MARK: - H&R Boundaries & Per-Tracker Overrides
+
+  @Test("H&R timer, ratio, missing data, condition mode, and tracker override boundaries")
+  func testHitAndRunBoundariesAndOverrides() {
+    let policy = HitAndRunPolicy(
+      isEnabled: true,
+      defaultRule: HitAndRunRule(
+        isEnabled: true,
+        minimumSeedHours: 72,
+        targetRatio: 1.0,
+        conditionMode: .either
+      ),
+      privateTorrentsOnly: true,
+      confirmBeforePausingProtected: true,
+      trackerOverrides: [
+        TrackerHitAndRunOverride(
+          trackerHost: "https://tracker.vip.example.org:8443/123456abcdef/announce?passkey=secret",
+          rule: HitAndRunRule(
+            isEnabled: true,
+            minimumSeedHours: 10,
+            targetRatio: 1.5,
+            conditionMode: .both
+          )
+        )
+      ]
+    )
+
+    // Passkey stripped from override host
+    #expect(policy.trackerOverrides[0].trackerHost == "tracker.vip.example.org")
+
+    let requiredSeconds: Int64 = 72 * 3_600
+    let hash = String(repeating: "a", count: 40)
+
+    // Timer boundaries: -1, 0, +1
+    let justBefore = policy.evaluate(
+      for: makeTorrent(hash: hash, name: "T", ratio: 0.5, secondsSeeding: requiredSeconds - 1)
+    )
+    #expect(justBefore.status == .protected)
+    #expect(justBefore.remainingSeedSeconds == 1)
+
+    let exact = policy.evaluate(
+      for: makeTorrent(hash: hash, name: "T", ratio: 0.5, secondsSeeding: requiredSeconds)
+    )
+    #expect(exact.status == .satisfied)
+    #expect(exact.remainingSeedSeconds == 0)
+
+    let after = policy.evaluate(
+      for: makeTorrent(hash: hash, name: "T", ratio: 0.5, secondsSeeding: requiredSeconds + 1)
+    )
+    #expect(after.status == .satisfied)
+
+    // Infinite ratio clears .either, missing/NaN ratio does not
+    let infinite = policy.evaluate(
+      for: makeTorrent(hash: hash, name: "T", ratio: -2, secondsSeeding: 0)
+    )
+    #expect(infinite.status == .satisfied)
+
+    let nanRatio = policy.evaluate(
+      for: makeTorrent(hash: hash, name: "T", ratio: .nan, secondsSeeding: 0)
+    )
+    #expect(nanRatio.status == .protected)
+    #expect(!nanRatio.isRatioMet)
+
+    // Incomplete with downloaded bytes requires removal warning; zero downloaded does not
+    let incompleteDownloaded = policy.evaluate(
+      for: makeTorrent(
+        hash: hash,
+        name: "T",
+        status: .download,
+        percentDone: 0.5,
+        ratio: 0,
+        secondsSeeding: 0,
+        downloadedEver: 500_000
+      )
+    )
+    #expect(incompleteDownloaded.status == .pendingCompletion)
+    #expect(incompleteDownloaded.requiresRemovalWarning)
+
+    let incompleteZero = policy.evaluate(
+      for: makeTorrent(
+        hash: hash,
+        name: "T",
+        status: .download,
+        percentDone: 0,
+        ratio: 0,
+        secondsSeeding: 0,
+        downloadedEver: 0
+      )
+    )
+    #expect(!incompleteZero.requiresRemovalWarning)
+
+    // Unknown privacy fails closed under privateTorrentsOnly
+    let unknownPrivacy = policy.evaluate(
+      for: makeTorrent(
+        hash: hash,
+        name: "T",
+        ratio: 0.1,
+        secondsSeeding: 0,
+        isPrivate: false,
+        isPrivateUnknown: true
+      )
+    )
+    #expect(unknownPrivacy.status == .protected)
+
+    // Subdomain override requires BOTH 10h AND R 1.50
+    let subTracker = "https://ann.tracker.vip.example.org/announce?passkey=synth_sub"
+    let bothDurationOnly = policy.evaluate(
+      for: makeTorrent(
+        hash: hash,
+        name: "VIP",
+        ratio: 1.2,
+        secondsSeeding: 10 * 3_600,
+        trackerURL: subTracker
+      )
+    )
+    #expect(bothDurationOnly.matchedTrackerHost == "tracker.vip.example.org")
+    #expect(bothDurationOnly.status == .protected)
+    #expect(bothDurationOnly.isDurationMet)
+    #expect(!bothDurationOnly.isRatioMet)
+
+    let bothSatisfied = policy.evaluate(
+      for: makeTorrent(
+        hash: hash,
+        name: "VIP",
+        ratio: 1.5,
+        secondsSeeding: 10 * 3_600,
+        trackerURL: subTracker
+      )
+    )
+    #expect(bothSatisfied.status == .satisfied)
+  }
+
+  // MARK: - Mixed Selections, Re-Evaluation, Entry Points & Purchase-State Invariance
+
+  @Test("Mixed selections, re-evaluation, entry points, and tiers match across backends")
+  func testGuardAcrossBackendsEntryPointsAndPurchaseStates() async throws {
+    let eligibleID = TorrentID(String(repeating: "1", count: 40))
+    let protectedID = TorrentID(String(repeating: "2", count: 40))
+    let siblingID = TorrentID(String(repeating: "3", count: 40))
+
+    let eligibleTorrent = makeTorrent(
+      hash: eligibleID.rawValue,
+      name: "eligible.iso",
+      ratio: 2.0,
+      secondsSeeding: 100 * 3_600,
+      files: [TorrentFile(name: "eligible/a.bin", length: 100, bytesCompleted: 100)]
+    )
+    let protectedTorrent = makeTorrent(
+      hash: protectedID.rawValue,
+      name: "protected.iso",
+      ratio: 0.1,
+      secondsSeeding: 60,
+      files: [TorrentFile(name: "shared/payload.bin", length: 100, bytesCompleted: 100)]
+    )
+    let siblingTorrent = makeTorrent(
+      hash: siblingID.rawValue,
+      name: "sibling https://tracker.example.org/announce?passkey=synth_sibling_pw",
+      ratio: 2.0,
+      secondsSeeding: 100 * 3_600,
+      files: [TorrentFile(name: "shared/payload.bin", length: 100, bytesCompleted: 100)]
+    )
+
+    let policy = HitAndRunPolicy(
+      isEnabled: true,
+      defaultRule: .defaultPTRule,
+      privateTorrentsOnly: true,
+      confirmBeforePausingProtected: true
+    )
+
+    for engine in EngineKind.allCases {
+      let mockState = DualBackendMockState()
+      mockState.dht = false
+      mockState.pex = false
+      mockState.lpd = false
+      mockState.torrents = [eligibleTorrent, protectedTorrent, siblingTorrent]
+      mockState.fileLists = [
+        eligibleID: eligibleTorrent.files,
+        protectedID: protectedTorrent.files,
+        siblingID: siblingTorrent.files,
+      ]
+      let backend = makeBackend(engine: engine, state: mockState)
+
+      // Purchase-state invariance across Free, Pro, and revoked Pro
+      let fixedNow = Date(timeIntervalSince1970: 1_735_000_000)
+      var pauseReports: [TransferActionSafetyReport] = []
+      var removeReports: [TransferActionSafetyReport] = []
+      var importReports: [ImportSafetyReport] = []
+
+      let torrentMeta = TorrentFileMetadata(
+        sourceURL: nil,
+        name: "linux.iso",
+        totalSize: 1_000,
+        fileCount: 1,
+        files: [TorrentParsedFile(index: 0, pathComponents: ["linux.iso"], length: 1_000)],
+        announceURL: "https://tracker.example.org/announce?passkey=synth_meta_key",
+        trackerHost: "tracker.example.org",
+        isPrivate: true,
+        torrentFileBytes: 500,
+        metainfoBase64: "ZDQ6bmFtZTk6bGludXguaXNvZQ=="
+      )
+
+      for tier in MobilePurchaseState.allCases {
+        let guardObj = MobileSafetyGuard(
+          ptSafeModeEnabled: true,
+          hitAndRunPolicy: policy,
+          purchaseState: tier
+        )
+        pauseReports.append(
+          await guardObj.prepareTransferAction(
+            targetIDs: [eligibleID, protectedID],
+            action: .pause,
+            entryPoint: .batchAction,
+            using: backend,
+            now: fixedNow
+          )
+        )
+        removeReports.append(
+          await guardObj.prepareTransferAction(
+            targetIDs: [eligibleID, protectedID],
+            action: .remove(deleteLocalData: true),
+            entryPoint: .batchAction,
+            using: backend,
+            now: fixedNow
+          )
+        )
+        importReports.append(
+          await guardObj.prepareImport(
+            source: .torrentFile(torrentMeta),
+            entryPoint: .manualImport,
+            startPaused: false,
+            destinationDir: "/downloads",
+            using: backend,
+            now: fixedNow
+          )
+        )
+      }
+
+      #expect(pauseReports[0] == pauseReports[1])
+      #expect(pauseReports[1] == pauseReports[2])
+      #expect(removeReports[0] == removeReports[1])
+      #expect(removeReports[1] == removeReports[2])
+      #expect(importReports[0] == importReports[1])
+      #expect(importReports[1] == importReports[2])
+
+      // Verify mixed eligible/protected pause partition
+      let pauseReport = pauseReports[0]
+      #expect(pauseReport.eligibleIDs == [eligibleID])
+      #expect(pauseReport.restrictedIDs == [protectedID])
+
+      // Verify destructive remove detects collision and auto-disables deleteLocalData
+      let removeReport = removeReports[0]
+      #expect(removeReport.eligibleIDs == [eligibleID])
+      #expect(removeReport.restrictedIDs == [protectedID])
+      #expect(removeReport.requiresRemovalWarning)
+      #expect(removeReport.collisionReport.hasCollisions)
+      #expect(removeReport.shouldAutoDisableDeleteLocalData)
+
+      // Sibling name inside restriction is strictly redacted
+      let protectedItem = try #require(removeReport.items.first { $0.id == protectedID })
+      let collisionRestriction = protectedItem.restrictions.first { restriction in
+        if case .crossSeedCollision = restriction { return true }
+        return false
+      }
+      if case .crossSeedCollision(let names, let count)? = collisionRestriction {
+        #expect(count == 1)
+        #expect(!names.joined().contains("synth_sibling_pw"))
+      } else {
+        Issue.record("Expected crossSeedCollision restriction")
+      }
+
+      // Confirmation re-evaluation blocks dispatch when a task becomes protected after preview
+      let guardFree = MobileSafetyGuard(
+        ptSafeModeEnabled: true,
+        hitAndRunPolicy: policy,
+        purchaseState: .free
+      )
+      mockState.update { state in
+        state.torrents = [
+          makeTorrent(
+            hash: eligibleID.rawValue,
+            name: "eligible.iso",
+            ratio: 0.05,
+            secondsSeeding: 30,
+            files: eligibleTorrent.files
+          ),
+          protectedTorrent,
+          siblingTorrent,
+        ]
+      }
+      let outcome = try await guardFree.executeConfirmedTransferAction(
+        targetIDs: [eligibleID],
+        action: .remove(deleteLocalData: false),
+        entryPoint: .singleTaskAction,
+        using: backend,
+        confirmedRestrictions: [:]
+      )
+      if case .needsReconfirmation(let reevalReport) = outcome {
+        #expect(reevalReport.restrictedIDs == [eligibleID])
+      } else {
+        Issue.record("Expected needsReconfirmation, got \(outcome)")
+      }
+      #expect(mockState.mutations().isEmpty)
+
+      // Escalation from H&R warning to cross-seed collision requires reconfirmation
+      let hrOnlyFingerprint = try #require(
+        { () -> Set<TransferRestrictionKind>? in
+          if case .needsReconfirmation(let r) = outcome {
+            return r.confirmationFingerprints[eligibleID]
+          }
+          return nil
+        }()
+      )
+      mockState.update { state in
+        let sharedFile = [TorrentFile(name: "shared/payload.bin", length: 100, bytesCompleted: 100)]
+        state.torrents = [
+          makeTorrent(
+            hash: eligibleID.rawValue,
+            name: "eligible.iso",
+            ratio: 0.05,
+            secondsSeeding: 30,
+            files: sharedFile
+          ),
+          protectedTorrent,
+          siblingTorrent,
+        ]
+        state.fileLists[eligibleID] = sharedFile
+      }
+      let escalatedOutcome = try await guardFree.executeConfirmedTransferAction(
+        targetIDs: [eligibleID],
+        action: .remove(deleteLocalData: true),
+        entryPoint: .singleTaskAction,
+        using: backend,
+        confirmedRestrictions: [eligibleID: hrOnlyFingerprint]
+      )
+      if case .needsReconfirmation(let escalatedReport) = escalatedOutcome {
+        #expect(escalatedReport.collisionReport.hasCollisions)
+      } else {
+        Issue.record(
+          "Expected needsReconfirmation on collision escalation, got \(escalatedOutcome)")
+      }
+      #expect(mockState.mutations().isEmpty)
+
+      // collisionProbeDidFail blocks destructive delete even when prior restrictions were confirmed
+      mockState.update { state in
+        state.failFileLists = true
+        state.torrents = [
+          makeTorrent(
+            hash: eligibleID.rawValue,
+            name: "eligible.iso",
+            ratio: 0.05,
+            secondsSeeding: 30,
+            files: []
+          ),
+          protectedTorrent,
+          siblingTorrent,
+        ]
+      }
+      let probeFailOutcome = try await guardFree.executeConfirmedTransferAction(
+        targetIDs: [eligibleID],
+        action: .remove(deleteLocalData: true),
+        entryPoint: .singleTaskAction,
+        using: backend,
+        confirmedRestrictions: [eligibleID: hrOnlyFingerprint]
+      )
+      if case .blocked(let probeFailReport) = probeFailOutcome {
+        #expect(probeFailReport.collisionProbeDidFail)
+        #expect(
+          probeFailReport.isConfirmDisabled(deleteLocalData: true, isProbingSafety: false)
+        )
+      } else {
+        Issue.record("Expected blocked on collisionProbeDidFail, got \(probeFailOutcome)")
+      }
+      #expect(mockState.mutations().isEmpty)
+      mockState.update { state in
+        state.failFileLists = false
+      }
+
+      // Drift PT-unsafe before resume confirmation (stubborn daemon) -> blocks with zero RPCs
+      mockState.update { state in
+        state.dht = true
+        state.enforceShouldSucceed = false
+      }
+      let resumeOutcome = try await guardFree.executeConfirmedTransferAction(
+        targetIDs: [eligibleID],
+        action: .resume,
+        entryPoint: .singleTaskAction,
+        using: backend
+      )
+      if case .blocked(let blockedReport) = resumeOutcome {
+        #expect(blockedReport.blockedIDs == [eligibleID])
+        #expect(blockedReport.isConfirmDisabled(deleteLocalData: false, isProbingSafety: false))
+      } else {
+        Issue.record("Expected blocked on PT-unsafe resume, got \(resumeOutcome)")
+      }
+      // Only session-set / setPreferences enforcement was attempted; zero start RPCs!
+      #expect(!mockState.mutations().contains("torrent-start"))
+      #expect(!mockState.mutations().contains("torrents/resume"))
+
+      // Manual import and Share import produce identical safety decisions
+      let magnet =
+        "magnet:?xt=urn:btih:\(eligibleID.rawValue)&dn=Ubuntu"
+        + "&tr=https%3A%2F%2Ftracker.example.org%2Fannounce%3Fpasskey%3Dsynth_magnet_pw"
+      let manualMagnet = await guardFree.prepareImport(
+        source: .magnetURI(magnet),
+        entryPoint: .manualImport,
+        startPaused: false,
+        destinationDir: "/downloads",
+        using: backend
+      )
+      let shareMagnet = await guardFree.prepareImport(
+        source: .magnetURI(magnet),
+        entryPoint: .shareImport,
+        startPaused: false,
+        destinationDir: "/downloads",
+        using: backend
+      )
+      #expect(!manualMagnet.canProceed)
+      #expect(!shareMagnet.canProceed)
+      #expect(manualMagnet.ptSafeAssessment.isUnsafe)
+      #expect(shareMagnet.ptSafeAssessment.isUnsafe)
+      #expect(manualMagnet.preview.redactedSourceURI == shareMagnet.preview.redactedSourceURI)
+      #expect(!(manualMagnet.preview.redactedSourceURI ?? "").contains("synth_magnet_pw"))
+    }
+  }
+
+  @Test("Fail-closed collision probe disables local data deletion when file list request fails")
+  func testIncompleteCollisionProbeFailsClosed() async {
+    let targetID = TorrentID(String(repeating: "4", count: 40))
+    let state = DualBackendMockState()
+    state.dht = false
+    state.pex = false
+    state.lpd = false
+    state.failFileLists = true
+    state.torrents = [
+      makeTorrent(
+        hash: targetID.rawValue,
+        name: "target.iso",
+        ratio: 2.0,
+        secondsSeeding: 100 * 3_600,
+        files: []
+      )
+    ]
+
+    for engine in EngineKind.allCases {
+      let backend = makeBackend(engine: engine, state: state)
+      let guardObj = MobileSafetyGuard(ptSafeModeEnabled: true, hitAndRunPolicy: HitAndRunPolicy())
+      let report = await guardObj.prepareTransferAction(
+        targetIDs: [targetID],
+        action: .remove(deleteLocalData: true),
+        entryPoint: .singleTaskAction,
+        using: backend
+      )
+      #expect(report.collisionProbeDidFail)
+      #expect(report.shouldAutoDisableDeleteLocalData)
+      #expect(report.restrictedIDs == [targetID])
+    }
+  }
+
+  // MARK: - Redaction Across Logs, Diagnostics & Cross-Process JSON Payloads
+
+  @Test("Synthetic passkeys, passwords, Bearer tokens, and cookies never leak into outputs")
+  func testSyntheticSecretsRedactedAcrossAllSurfaces() throws {
+    let passkey = "synth_passkey_9f8e7d6c5b4a"
+    let password = "synth_password_supersecret"
+    let bearer = "synth_bearer_token_1234567890"
+    let sid = "synth_sid_cookie_abc"
+    let qbtSID = "synth_qbtsid_cookie_xyz"
+
+    let rawLog =
+      "Error on https://user:\(password)@tracker.example.org/announce?passkey=\(passkey) "
+      + "Authorization: Bearer \(bearer) Cookie: SID=\(sid); QBT_SID_8080=\(qbtSID)\nLine2"
+    let safeLog = SafetyRedactor.redactForLog(rawLog, secrets: [password])
+    for secret in [passkey, password, bearer, sid, qbtSID] {
+      #expect(!safeLog.contains(secret))
+    }
+    #expect(!safeLog.contains("\n"))
+
+    let profile = ServerProfile(
+      id: UUID(uuidString: "00000000-0000-0000-0000-000000000343") ?? UUID(),
+      name: "Box pw=\(password)",
+      host: "192.168.1.99",
+      port: 8080,
+      rpcPath: "/api/v2",
+      useHTTPS: true,
+      username: "alice",
+      password: password,
+      downloadDirPresets: ["/downloads?token=\(passkey)"],
+      engine: .qbittorrent
+    )
+    let assessment = PTSafeModeEvaluator.evaluate(
+      session: SessionConfig(
+        version: "4.6.5", dhtEnabled: false, pexEnabled: false, lpdEnabled: false),
+      capabilities: .qbittorrent,
+      engine: .qbittorrent
+    )
+
+    let encoder = JSONEncoder()
+
+    let serverSummary = RedactedCrossProcessServerSummary.from(
+      profile: profile,
+      ptSafeAssessment: assessment
+    )
+    let serverJSON = String(data: try encoder.encode(serverSummary), encoding: .utf8) ?? ""
+    for secret in [passkey, password, "alice"] {
+      #expect(!serverJSON.contains(secret))
+    }
+
+    let importPayload = RedactedSharedImportPayload.from(
+      source: .magnetURI(
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+          + "&dn=Demo%20https%3A%2F%2Ftracker.example.org%2Fannounce%3Fpasskey%3D\(passkey)"
+          + "&note=pw%3D\(password)"
+          + "&tr=https%3A%2F%2Ftracker.example.org%2F\(passkey)%2Fannounce"
+      ),
+      profile: profile,
+      destinationDir: "/downloads",
+      entryPoint: .shareImport,
+      ptSafeAssessment: assessment,
+      hitAndRunPolicy: HitAndRunPolicy()
+    )
+    let importJSON = String(data: try encoder.encode(importPayload), encoding: .utf8) ?? ""
+    for secret in [passkey, password, "alice"] {
+      #expect(!importJSON.contains(secret))
+    }
+
+    // Percent-encoded profile password inside magnet query parameter is also scrubbed
+    let encodedPassProfile = ServerProfile(
+      id: profile.id,
+      name: "EncBox",
+      host: "192.168.1.99",
+      port: 8080,
+      rpcPath: "/api/v2",
+      useHTTPS: true,
+      username: "alice",
+      password: "p@ss/word!42",
+      engine: .qbittorrent
+    )
+    let encodedPassMagnet =
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      + "&dn=Demo&custom=p%40ss%2Fword%2142"
+    let encodedPassPayload = RedactedSharedImportPayload.from(
+      source: .magnetURI(encodedPassMagnet),
+      profile: encodedPassProfile,
+      destinationDir: "/downloads",
+      entryPoint: .shareImport,
+      ptSafeAssessment: assessment,
+      hitAndRunPolicy: HitAndRunPolicy()
+    )
+    let encodedPassJSON =
+      String(data: try encoder.encode(encodedPassPayload), encoding: .utf8) ?? ""
+    #expect(!encodedPassJSON.contains("p@ss/word!42"))
+    #expect(!encodedPassJSON.localizedCaseInsensitiveContains("p%40ss%2Fword%2142"))
+
+    let leakyTorrent = makeTorrent(
+      hash: String(repeating: "f", count: 40),
+      name: "Release https://tracker.example.org/\(passkey)/announce",
+      ratio: 0.2,
+      secondsSeeding: 3600,
+      trackerURL: "https://tracker.example.org/announce?passkey=\(passkey)"
+    )
+    let transferPreview = RedactedTransferSafetyPreview.from(
+      torrent: leakyTorrent,
+      policy: HitAndRunPolicy()
+    )
+    let transferJSON = String(data: try encoder.encode(transferPreview), encoding: .utf8) ?? ""
+    #expect(!transferJSON.contains(passkey))
+    #expect(transferPreview.requiresRemovalWarning)
+
+    let diagnostics = DiagnosticsBuilder.build(
+      from: DiagnosticsInput(
+        appVersion: "1.0.0",
+        appBuildNumber: "1",
+        environment: DiagnosticsEnvironment(
+          macOSVersion: "18.0",
+          cpuArchitecture: "arm64",
+          language: "en",
+          osName: "iOS"
+        ),
+        profileKind: .remote,
+        engineKind: .qbittorrent,
+        connectionKind: .connected,
+        daemonVersion: "4.6.5 https://tracker.example.org/announce?passkey=\(passkey)",
+        rpcVersion: nil,
+        ptSafeModeEnabled: true,
+        isDaemonPTSafe: true,
+        appearanceLabel: "System",
+        viewModeLabel: "Mobile List",
+        lastErrorCategory: .networkError
+      )
+    )
+    #expect(!diagnostics.formattedSummary.contains(passkey))
+    #expect(!diagnostics.formattedSummary.contains(password))
+  }
+}

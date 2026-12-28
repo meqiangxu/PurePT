@@ -183,16 +183,23 @@ public struct SingleServerProfileController: Sendable {
       let session = try await backend.getSession(timeout: requestTimeout)
       _ = capturingTransport.consumeLastTransportError()
       let stats = try await backend.getSessionStats(timeout: requestTimeout)
-      let isPTSafe = !session.dhtEnabled && !session.pexEnabled && !session.lpdEnabled
+      let ptSafeAssessment = PTSafeModeEvaluator.evaluate(
+        session: session,
+        capabilities: backend.capabilities,
+        engine: profile.engine,
+        policyEnabled: store.isPTSafeModeEnabled(),
+        checkedAt: Date()
+      )
       let summary = ServerConnectionTestSummary(
         serverName: profile.name,
         engine: profile.engine,
         redactedEndpoint: redactedEndpoint,
         daemonVersion: session.version.isEmpty ? L10n.string("Unknown") : session.version,
-        isPTSafe: isPTSafe,
+        isPTSafe: ptSafeAssessment.isVerified,
         activeTorrentCount: stats.activeTorrentCount,
         totalTorrentCount: stats.torrentCount,
-        usedStubBackend: usedStubBackend
+        usedStubBackend: usedStubBackend,
+        ptSafeAssessment: ptSafeAssessment
       )
       return .success(summary)
     } catch {

@@ -855,7 +855,12 @@ struct QBittorrentPreferences: Decodable, Sendable {
       incompleteDir: tempPath ?? "",
       renamePartialFiles: incompleteFilesExt ?? false,
       cacheSizeMB: cacheSizeMB,
-      diskCacheAutomatic: diskCacheAutomatic
+      diskCacheAutomatic: diskCacheAutomatic,
+      discoveryFlagsAvailability: PeerDiscoveryFlagAvailability(
+        dhtReported: dht != nil,
+        pexReported: pex != nil,
+        lpdReported: lsd != nil
+      )
     )
   }
 
