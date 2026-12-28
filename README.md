@@ -26,9 +26,9 @@
 
 <br />
 
-<img src="Assets/readme/showcase-main.png" alt="PurePT Main Workspace" width="100%" />
+<img src="Assets/readme/showcase-demo.gif" alt="PurePT Interactive Walkthrough" width="100%" />
 
-<sub><b>Main Workspace</b> — Torrent cards, inline tracker error banner with 1-click Retry, H&amp;R guardrail badge, live throughput sparklines, piece map, and PT Safe + Port Open status bar.</sub>
+<sub><b>Interactive Walkthrough</b> — Live throughput sparklines, 1-click tracker error retry, <kbd>⌘</kbd> <kbd>K</kbd> Quick Switcher across Transmission &amp; qBittorrent, Compact Table View (<kbd>⌘</kbd> <kbd>2</kbd>), and multi-server Fleet Overview.</sub>
 
 </div>
 
