@@ -1,0 +1,1038 @@
+import Foundation
+import Observation
+
+/// Lightweight, preformatted display snapshot for a single transfer row.
+///
+/// Explicitly distinguishes unavailable/missing telemetry (`nil` formatted as `"—"`) from
+/// genuine zero values (`0.0%`, `0 B/s`, `0.00`, `Done`).
+public struct TransferRowPresentation: Equatable, Identifiable, Sendable {
+  /// Canonical torrent identifier.
+  public let id: TorrentID
+  /// Display name with a non-empty fallback when the daemon omits one.
+  public let name: String
+  /// Current torrent lifecycle status.
+  public let status: TorrentStatus
+  /// Localized status label.
+  public let stateLabel: String
+  /// SF Symbol name representing `status` or error state.
+  public let stateSymbolName: String
+  /// True when the torrent reports a local or tracker error.
+  public let hasError: Bool
+  /// Passkey-redacted error summary when `hasError` is true.
+  public let redactedErrorMessage: String?
+  /// Completion fraction in `0...1`, or `nil` when total size and metadata are not yet known.
+  public let progress: Double?
+  /// Formatted completion percentage (`"—"` when unavailable, `"0.0%"` when genuinely zero).
+  public let progressText: String
+  /// Current download speed in bytes/sec (`0` is a genuine zero rate).
+  public let rateDownload: Int64
+  /// Current upload speed in bytes/sec (`0` is a genuine zero rate).
+  public let rateUpload: Int64
+  /// Formatted compact download rate (e.g. `"0 B/s"`, `"12.4 MB/s"`).
+  public let downloadRateText: String
+  /// Formatted compact upload rate (e.g. `"0 B/s"`, `"512.0 KB/s"`).
+  public let uploadRateText: String
+  /// Share ratio (`nil` when unavailable, `.infinity` when infinite, `0.0` when genuinely zero).
+  public let ratio: Double?
+  /// Formatted share ratio (`"—"` when unavailable, `"∞"` when infinite, `"0.00"` when zero).
+  public let ratioText: String
+  /// Remaining ETA in seconds (`nil` when unavailable/unknown, `0` when done).
+  public let etaSeconds: Int64?
+  /// Formatted ETA (`"—"` when unavailable, `"Done"` when `0`, `"2h 15m"` when positive).
+  public let etaText: String
+  /// True when the torrent has a known positive effective size (or all files explicitly unwanted).
+  public let isSizeKnown: Bool
+  /// Formatted total selected size (`"—"` when metadata size is not yet known).
+  public let sizeText: String
+  /// Primary tracker host when available.
+  public let primaryTrackerHost: String?
+  /// Unix timestamp when the torrent was added (used for stable ordering).
+  public let addedDate: TimeInterval
+
+  /// Builds a row presentation from a `Torrent` model value.
+  public init(torrent: Torrent) {
+    let trimmedName = torrent.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    self.id = torrent.id
+    self.name = trimmedName.isEmpty ? L10n.string("Untitled Torrent") : trimmedName
+    self.status = torrent.status
+    self.hasError = torrent.hasError
+    self.redactedErrorMessage = torrent.displayErrorMessage
+    self.stateLabel = torrent.status.label
+    self.stateSymbolName =
+      torrent.hasError ? "exclamationmark.triangle.fill" : torrent.status.symbolName
+
+    let metadataSizeMissing =
+      torrent.totalSize == 0
+      && torrent.sizeWhenDone == 0
+      && !torrent.hasAllFilesUnwanted
+      && torrent.status != .check
+      && torrent.percentDone == 0
+
+    if metadataSizeMissing {
+      self.progress = nil
+      self.progressText = "—"
+      self.isSizeKnown = false
+      self.sizeText = "—"
+    } else {
+      let displayed = torrent.displayedProgress
+      self.progress = displayed
+      self.progressText = Formatters.percent(displayed)
+      self.isSizeKnown = true
+      self.sizeText = Formatters.compactBytes(torrent.effectiveTotalBytes)
+    }
+
+    self.rateDownload = torrent.rateDownload
+    self.rateUpload = torrent.rateUpload
+    self.downloadRateText = Formatters.compactSpeed(torrent.rateDownload)
+    self.uploadRateText = Formatters.compactSpeed(torrent.rateUpload)
+
+    if torrent.uploadRatio == -2 || torrent.uploadRatio == .infinity {
+      self.ratio = .infinity
+      self.ratioText = "∞"
+    } else if torrent.uploadRatio.isNaN || torrent.uploadRatio < 0 {
+      self.ratio = nil
+      self.ratioText = "—"
+    } else {
+      self.ratio = torrent.uploadRatio
+      self.ratioText = Formatters.ratio(torrent.uploadRatio)
+    }
+
+    if torrent.eta < 0 {
+      self.etaSeconds = nil
+      self.etaText = "—"
+    } else {
+      self.etaSeconds = torrent.eta
+      self.etaText = Formatters.eta(torrent.eta)
+    }
+
+    self.primaryTrackerHost = torrent.primaryTrackerHost
+    self.addedDate = torrent.addedDate
+  }
+}
+
+/// Foreground/background lifecycle phase for mobile transfer polling.
+public enum TransferSceneActivity: Equatable, Sendable {
+  /// App is active in the foreground and eligible for periodic polling.
+  case active
+  /// App is temporarily inactive (e.g. app switcher or system overlay); polling pauses.
+  case inactive
+  /// App is in the background; polling pauses.
+  case background
+}
+
+/// Reason why previously fetched transfer data is currently considered stale.
+public enum TransferStaleReason: Equatable, Sendable {
+  /// Most recent refresh failed; polling is backing off.
+  case refreshFailed(message: String, consecutiveFailures: Int, nextRetryDelay: TimeInterval?)
+  /// Foreground polling paused while inactive or backgrounded; awaiting fresh sync.
+  case pausedInBackground
+  /// Elapsed time since the last successful refresh exceeded the freshness threshold.
+  case agedOut
+}
+
+/// Freshness state indicating whether displayed transfer telemetry is current or stale.
+public enum TransferFreshnessState: Equatable, Sendable {
+  /// No successful sync has completed yet for the current server.
+  case initial
+  /// Latest sync succeeded at `lastUpdated` and is within freshness bounds.
+  case fresh(lastUpdated: Date)
+  /// Displayed data may be outdated because of a failure, pause, or elapsed age.
+  case stale(lastUpdated: Date?, reason: TransferStaleReason)
+
+  /// True when the state is `.stale`.
+  public var isStale: Bool {
+    if case .stale = self { return true }
+    return false
+  }
+
+  /// Most recent successful sync timestamp, if any.
+  public var lastUpdatedDate: Date? {
+    switch self {
+    case .initial:
+      return nil
+    case .fresh(let date):
+      return date
+    case .stale(let date, _):
+      return date
+    }
+  }
+}
+
+/// High-level content state for the transfer list UI.
+public enum TransferListViewState: Equatable, Sendable {
+  /// No server profile is configured.
+  case noServer
+  /// Saved server metadata or Keychain credentials require attention before polling.
+  case configurationUnavailable(message: String)
+  /// Initial sync is in progress with no cached transfers yet.
+  case loading
+  /// Initial sync succeeded and the remote server has zero transfers.
+  case empty
+  /// Remote server has transfers, but active filters or search match none.
+  case noResults(totalCount: Int)
+  /// One or more filtered transfers are available to display.
+  case populated
+  /// Initial sync failed with no cached transfers to fall back to.
+  case failed(message: String)
+}
+
+/// Incrementally maintained case-, diacritic-, and width-insensitive local search index.
+///
+/// Indexes only redacted display fields so passkeys never enter the search cache.
+public struct TransferSearchIndex: Sendable {
+  /// Pre-normalized and pre-tokenized query reused across every row in a search pass.
+  public struct PreparedQuery: Equatable, Sendable {
+    /// Normalized query string.
+    public let normalizedQuery: String
+    /// Whitespace-separated normalized query tokens (all tokens must match).
+    public let tokens: [String]
+    /// Locale used for folding.
+    public let locale: Locale
+
+    /// True when no searchable tokens exist.
+    public var isEmpty: Bool {
+      tokens.isEmpty
+    }
+
+    /// Empty query matching all transfers.
+    public static func empty(locale: Locale) -> PreparedQuery {
+      PreparedQuery(normalizedQuery: "", tokens: [], locale: locale)
+    }
+  }
+
+  private static let fieldSeparator = "\u{0000}"
+
+  private var entriesByID: [TorrentID: String] = [:]
+  private(set) var localeIdentifier: String
+  private(set) var isBuilt: Bool = false
+
+  /// Creates an empty search index configured for `localeIdentifier`.
+  public init(localeIdentifier: String = L10n.currentLocale) {
+    self.localeIdentifier = localeIdentifier
+  }
+
+  /// Normalizes `text` using case-, diacritic-, and width-insensitive folding.
+  public static func normalize(_ text: String, locale: Locale) -> String {
+    text.folding(
+      options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+      locale: locale
+    )
+  }
+
+  /// Prepares a raw user search string into normalized tokens.
+  public static func prepareQuery(_ rawQuery: String, locale: Locale) -> PreparedQuery {
+    let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      return .empty(locale: locale)
+    }
+    let normalized = normalize(trimmed, locale: locale)
+    guard !normalized.isEmpty else {
+      return .empty(locale: locale)
+    }
+    let tokens =
+      normalized
+      .components(separatedBy: .whitespacesAndNewlines)
+      .filter { !$0.isEmpty }
+    return PreparedQuery(normalizedQuery: normalized, tokens: tokens, locale: locale)
+  }
+
+  /// Builds the concatenated searchable text for `torrent` using only redacted display fields.
+  public static func makeIndexedText(for torrent: Torrent, locale: Locale) -> String {
+    var segments: [String] = []
+    segments.reserveCapacity(4 + torrent.allTrackerHosts.count + torrent.labels.count)
+
+    func appendNormalized(_ raw: String) {
+      let folded = normalize(raw, locale: locale)
+        .replacingOccurrences(of: fieldSeparator, with: "")
+      if !folded.isEmpty {
+        segments.append(folded)
+      }
+    }
+
+    appendNormalized(torrent.name)
+    appendNormalized(torrent.downloadDir)
+    if let displayError = torrent.displayErrorMessage {
+      appendNormalized(displayError)
+    }
+    for host in torrent.allTrackerHosts {
+      appendNormalized(host)
+    }
+    if let primaryHost = torrent.primaryTrackerHost,
+      !torrent.allTrackerHosts.contains(primaryHost)
+    {
+      appendNormalized(primaryHost)
+    }
+    for label in torrent.labels {
+      appendNormalized(label)
+    }
+
+    return segments.joined(separator: fieldSeparator)
+  }
+
+  /// Clears all cached search entries.
+  public mutating func invalidate() {
+    entriesByID.removeAll(keepingCapacity: false)
+    isBuilt = false
+  }
+
+  /// Rebuilds the entire index from `torrents`.
+  public mutating func rebuild(from torrents: [Torrent], localeIdentifier: String) {
+    let locale = Locale(identifier: localeIdentifier)
+    var next: [TorrentID: String] = [:]
+    next.reserveCapacity(torrents.count)
+    for torrent in torrents {
+      next[torrent.id] = Self.makeIndexedText(for: torrent, locale: locale)
+    }
+    entriesByID = next
+    self.localeIdentifier = localeIdentifier
+    isBuilt = true
+  }
+
+  /// Ensures the index is populated for `localeIdentifier`.
+  public mutating func ensureBuilt(torrents: [Torrent], localeIdentifier: String) {
+    guard !isBuilt || self.localeIdentifier != localeIdentifier else { return }
+    rebuild(from: torrents, localeIdentifier: localeIdentifier)
+  }
+
+  /// Incrementally updates cached search text for changed and removed torrents.
+  public mutating func applyDelta(
+    allTorrents: [Torrent],
+    updated: [Torrent],
+    removedIDs: [TorrentID],
+    localeIdentifier: String
+  ) {
+    guard isBuilt else { return }
+    if self.localeIdentifier != localeIdentifier {
+      rebuild(from: allTorrents, localeIdentifier: localeIdentifier)
+      return
+    }
+    for id in removedIDs {
+      entriesByID.removeValue(forKey: id)
+    }
+    let locale = Locale(identifier: localeIdentifier)
+    for torrent in updated {
+      entriesByID[torrent.id] = Self.makeIndexedText(for: torrent, locale: locale)
+    }
+  }
+
+  /// Returns true when every token in `preparedQuery` appears in the searchable text of `torrent`.
+  public func matches(torrent: Torrent, preparedQuery: PreparedQuery) -> Bool {
+    guard !preparedQuery.isEmpty else { return true }
+    let indexedText =
+      entriesByID[torrent.id] ?? Self.makeIndexedText(for: torrent, locale: preparedQuery.locale)
+    return preparedQuery.tokens.allSatisfy { indexedText.contains($0) }
+  }
+}
+
+/// Coordinates remote transfer browsing, local search/filtering, incremental delta sync,
+/// out-of-order response rejection, and lifecycle-aware polling with backoff.
+@MainActor
+@Observable
+public final class RemoteTransferBrowser {
+  /// Default elapsed duration (in seconds) after which an unrefreshed snapshot becomes stale.
+  public static let defaultStaleThreshold: TimeInterval = 30.0
+  /// Maximum bounded full-sync retries when a backend reports unresolved identity changes.
+  private static let maxUnresolvedIdentityRetries: Int = 2
+
+  /// Currently configured server profile, or `nil` when no server is connected.
+  public private(set) var serverProfile: ServerProfile?
+  /// All torrents currently known from the remote server.
+  public private(set) var torrents: [Torrent] = []
+  /// Filtered, sorted, preformatted rows ready for lazy list rendering.
+  public private(set) var visibleRows: [TransferRowPresentation] = []
+  /// Per-filter transfer counts computed over `torrents`.
+  public private(set) var filterCounts: [TorrentFilter: Int] = [:]
+  /// Active status filter (preserved across refreshes).
+  public private(set) var activeFilter: TorrentFilter = .all
+  /// Active local search query (preserved across refreshes).
+  public private(set) var searchQuery: String = ""
+  /// Currently selected transfer ID (preserved across refreshes unless removed from server).
+  public private(set) var selectedTorrentID: TorrentID?
+  /// High-level content state for the transfer browser view.
+  public private(set) var viewState: TransferListViewState = .noServer
+  /// Freshness state indicating whether displayed telemetry is current or stale.
+  public private(set) var freshnessState: TransferFreshnessState = .initial
+  /// True while at least one fetch is currently in flight.
+  public private(set) var isRefreshing: Bool = false
+  /// Aggregate download speed in bytes/sec across the server.
+  public private(set) var aggregateDownloadSpeed: Int64 = 0
+  /// Aggregate upload speed in bytes/sec across the server.
+  public private(set) var aggregateUploadSpeed: Int64 = 0
+  /// Current app scene activity controlling foreground polling.
+  public private(set) var sceneActivity: TransferSceneActivity = .active
+  /// Adaptive backoff policy tracking consecutive poll failures.
+  public private(set) var backoffPolicy = PollingBackoffPolicy()
+  /// Number of currently executing polling loops (invariant: always `0` or `1`).
+  public private(set) var activePollingLoopCount: Int = 0
+  /// Total number of polling loop cycles executed (for diagnostics and tests).
+  public private(set) var pollingCycleCount: Int = 0
+
+  private let backendFactory: @Sendable (ServerProfile) -> any TorrentBackend
+  private let basePollingInterval: TimeInterval
+  private let staleThreshold: TimeInterval
+  private let now: @Sendable () -> Date
+  private let sleepOperation: @Sendable (TimeInterval) async throws -> Void
+  private let hitAndRunPolicy = HitAndRunPolicy()
+
+  private var activeBackend: (any TorrentBackend)?
+  private var identityIndex: TorrentDeltaIdentityIndex?
+  private var presentationsByID: [TorrentID: TransferRowPresentation] = [:]
+  private var searchIndex = TransferSearchIndex()
+  private var hasCompletedInitialFullSync: Bool = false
+  private var needsFullSync: Bool = false
+  private var lastUpdated: Date?
+  private var lastInitialFailureMessage: String?
+
+  private var serverGeneration: UInt64 = 0
+  private var requestSequence: UInt64 = 0
+  private var lastAppliedSequence: UInt64 = 0
+  private var lastAppliedFullSyncSequence: UInt64 = 0
+  private var activeFetchCount: Int = 0
+  private var activeManualRefreshCount: Int = 0
+
+  private var pollingLoopTask: Task<Void, Never>?
+  private var pollingLoopToken: UInt64 = 0
+  private var activePollingLoopTokens: Set<UInt64> = []
+  private var inFlightPeriodicFetchTask: Task<Void, Never>?
+
+  /// Creates a `RemoteTransferBrowser`.
+  public init(
+    backendFactory: @escaping @Sendable (ServerProfile) -> any TorrentBackend = {
+      TorrentBackendFactory.makeBackend(profile: $0)
+    },
+    initialSceneActivity: TransferSceneActivity = .active,
+    basePollingInterval: TimeInterval = PollingBackoffPolicy.defaultPollingInterval,
+    staleThreshold: TimeInterval = RemoteTransferBrowser.defaultStaleThreshold,
+    now: @escaping @Sendable () -> Date = Date.init,
+    sleepOperation: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
+      try await Task.sleep(for: .seconds(seconds))
+    }
+  ) {
+    self.backendFactory = backendFactory
+    self.sceneActivity = initialSceneActivity
+    self.basePollingInterval = PollingBackoffPolicy.sanitizePollingInterval(basePollingInterval)
+    self.staleThreshold = staleThreshold.isFinite && staleThreshold > 0 ? staleThreshold : 30.0
+    self.now = now
+    self.sleepOperation = sleepOperation
+    self.filterCounts = Self.emptyFilterCounts()
+  }
+
+  /// Currently selected transfer presentation, if still present in `torrents`.
+  public var selectedPresentation: TransferRowPresentation? {
+    guard let selectedTorrentID else { return nil }
+    return presentationsByID[selectedTorrentID]
+  }
+
+  /// Configures the active server profile, resetting cached data when the server changes.
+  ///
+  /// Starts foreground polling automatically when `profile` is non-nil and `sceneActivity` is
+  /// `.active`.
+  public func configureServer(_ profile: ServerProfile?) {
+    if profile == serverProfile,
+      !(profile == nil && isConfigurationUnavailableState)
+    {
+      if profile != nil, sceneActivity == .active, pollingLoopTask == nil,
+        activeManualRefreshCount == 0
+      {
+        startPollingLoop(immediateRefresh: !hasCompletedInitialFullSync, forceFullSync: false)
+      }
+      return
+    }
+
+    resetServerState()
+    serverProfile = profile
+
+    guard let profile else {
+      activeBackend = nil
+      viewState = .noServer
+      return
+    }
+
+    activeBackend = backendFactory(profile)
+    viewState = .loading
+    if sceneActivity == .active {
+      startPollingLoop(immediateRefresh: true, forceFullSync: true)
+    }
+  }
+
+  /// Stops polling and surfaces a server configuration or Keychain error instead of `.noServer`.
+  public func configureUnavailable(message: String) {
+    let redacted = SensitiveTextRedactor.redactSensitiveText(message)
+    if serverProfile == nil, viewState == .configurationUnavailable(message: redacted) {
+      return
+    }
+    resetServerState()
+    serverProfile = nil
+    activeBackend = nil
+    viewState = .configurationUnavailable(message: redacted)
+  }
+
+  private var isConfigurationUnavailableState: Bool {
+    if case .configurationUnavailable = viewState { return true }
+    return false
+  }
+
+  private func resetServerState() {
+    cancelPollingLoop()
+    serverGeneration &+= 1
+    requestSequence &+= 1
+    lastAppliedSequence = requestSequence
+    lastAppliedFullSyncSequence = requestSequence
+    activeFetchCount = 0
+    activeManualRefreshCount = 0
+    isRefreshing = false
+
+    torrents = []
+    visibleRows = []
+    presentationsByID = [:]
+    identityIndex = nil
+    searchIndex.invalidate()
+    filterCounts = Self.emptyFilterCounts()
+    selectedTorrentID = nil
+    hasCompletedInitialFullSync = false
+    needsFullSync = false
+    lastUpdated = nil
+    lastInitialFailureMessage = nil
+    aggregateDownloadSpeed = 0
+    aggregateUploadSpeed = 0
+    backoffPolicy.reset()
+    freshnessState = .initial
+  }
+
+  /// Updates the app lifecycle state, pausing polling when inactive/backgrounded and refreshing
+  /// immediately on return to `.active`.
+  public func setSceneActivity(_ activity: TransferSceneActivity) {
+    let previous = sceneActivity
+    sceneActivity = activity
+
+    switch activity {
+    case .inactive, .background:
+      cancelPollingLoop()
+      if hasCompletedInitialFullSync, case .fresh(let updatedAt) = freshnessState {
+        freshnessState = .stale(lastUpdated: updatedAt, reason: .pausedInBackground)
+      }
+
+    case .active:
+      guard serverProfile != nil, activeBackend != nil else { return }
+      guard activeManualRefreshCount == 0 else { return }
+      if previous != .active {
+        // Returning from inactive/background: start a fresh full sync so stateful backends
+        // (such as qBittorrent `sync/maindata`) cannot trip on a cancelled prior chain.
+        startPollingLoop(immediateRefresh: true, forceFullSync: true)
+      } else if pollingLoopTask == nil {
+        startPollingLoop(immediateRefresh: !hasCompletedInitialFullSync, forceFullSync: false)
+      }
+    }
+  }
+
+  /// Stops any active polling loop cleanly (e.g. during teardown).
+  public func stopPolling() {
+    cancelPollingLoop()
+  }
+
+  /// Updates the active status filter while preserving selection and loaded transfers.
+  public func setFilter(_ filter: TorrentFilter) {
+    guard activeFilter != filter else { return }
+    activeFilter = filter
+    recomputeVisibleRows()
+  }
+
+  /// Updates the local search query while preserving filters and selection.
+  public func setSearchQuery(_ query: String) {
+    guard searchQuery != query else { return }
+    searchQuery = query
+    recomputeVisibleRows()
+  }
+
+  /// Resets both the active filter (to `.all`) and search query (to empty).
+  public func clearFiltersAndSearch() {
+    let changed = activeFilter != .all || !searchQuery.isEmpty
+    activeFilter = .all
+    searchQuery = ""
+    if changed {
+      recomputeVisibleRows()
+    }
+  }
+
+  /// Selects a transfer by canonical ID, or clears selection when `nil`.
+  public func selectTorrent(_ id: TorrentID?) {
+    if let id, presentationsByID[id] == nil {
+      selectedTorrentID = nil
+      return
+    }
+    selectedTorrentID = id
+  }
+
+  /// Evaluates whether the current `.fresh` snapshot has aged beyond `staleThreshold`.
+  @discardableResult
+  public func evaluateFreshness(referenceDate: Date? = nil) -> TransferFreshnessState {
+    let currentTime = referenceDate ?? now()
+    if case .fresh(let updatedAt) = freshnessState,
+      currentTime.timeIntervalSince(updatedAt) >= staleThreshold
+    {
+      freshnessState = .stale(lastUpdated: updatedAt, reason: .agedOut)
+    }
+    return freshnessState
+  }
+
+  /// Performs an immediate manual refresh (e.g. pull-to-refresh or retry button).
+  ///
+  /// Resets any pending failure sleep when foreground polling is active so recovery is immediate.
+  public func refreshNow(forceFullSync: Bool = false) async {
+    guard serverProfile != nil, activeBackend != nil else { return }
+    let expectedGeneration = serverGeneration
+    activeManualRefreshCount += 1
+    if sceneActivity == .active {
+      // Cancel any sleeping loop so we do not overlap or wait out an old backoff delay.
+      cancelPollingLoop()
+    }
+    defer {
+      if expectedGeneration == serverGeneration {
+        activeManualRefreshCount = max(0, activeManualRefreshCount - 1)
+      }
+    }
+    await performFetch(forceFullSync: forceFullSync)
+    if expectedGeneration == serverGeneration,
+      serverProfile != nil,
+      sceneActivity == .active,
+      pollingLoopTask == nil,
+      activeManualRefreshCount == 1
+    {
+      startPollingLoop(immediateRefresh: false, forceFullSync: false)
+    }
+  }
+
+  /// Retries after an initial failure or stale refresh failure.
+  public func retry() async {
+    await refreshNow(forceFullSync: !hasCompletedInitialFullSync || needsFullSync)
+  }
+
+  /// Executes a single fetch cycle directly (used by the polling loop and tests).
+  @discardableResult
+  public func performFetch(forceFullSync: Bool = false) async -> Bool {
+    guard let profile = serverProfile, let backend = activeBackend else {
+      return false
+    }
+
+    let expectedGeneration = serverGeneration
+    activeFetchCount += 1
+    isRefreshing = true
+    if !hasCompletedInitialFullSync {
+      viewState = .loading
+    }
+
+    defer {
+      if expectedGeneration == serverGeneration {
+        activeFetchCount = max(0, activeFetchCount - 1)
+        isRefreshing = activeFetchCount > 0
+      }
+    }
+
+    var shouldFullSync = forceFullSync || !hasCompletedInitialFullSync || needsFullSync
+    var remainingResyncRetries = Self.maxUnresolvedIdentityRetries
+
+    while true {
+      guard expectedGeneration == serverGeneration else {
+        return false
+      }
+      requestSequence &+= 1
+      let sequence = requestSequence
+
+      do {
+        let response = try await Self.fetchDelta(from: backend, shouldFullSync: shouldFullSync)
+
+        guard expectedGeneration == serverGeneration else {
+          return false
+        }
+        // Drop out-of-order responses that completed after a newer response was already applied.
+        guard sequence > lastAppliedSequence else {
+          // If an older delta arrived after a newer delta (not after a newer full sync), schedule
+          // a full resync so stateful delta backends (e.g. qBittorrent `rid`) cannot lose updates.
+          if sequence > lastAppliedFullSyncSequence {
+            needsFullSync = true
+          }
+          return false
+        }
+
+        // Never commit an unresolved or identity-mismatched response; perform a bounded full resync
+        // first so we do not wipe rows, drop selection, or mark stale data fresh prematurely.
+        if response.hasUnresolvedIdentityChanges {
+          needsFullSync = true
+          if remainingResyncRetries > 0 {
+            remainingResyncRetries -= 1
+            shouldFullSync = true
+            continue
+          }
+          recordFetchFailure(
+            rawMessage: L10n.string("Server session changed while syncing. Please retry."),
+            profile: profile
+          )
+          return false
+        }
+
+        if !shouldFullSync {
+          let preview = TorrentDeltaMerger.mergeWithDiff(
+            current: torrents,
+            updated: response.torrents,
+            removedIDs: response.removedIDs,
+            identityIndex: identityIndex
+          )
+          if preview.hasIdentityMismatch {
+            needsFullSync = true
+            if remainingResyncRetries > 0 {
+              remainingResyncRetries -= 1
+              shouldFullSync = true
+              continue
+            }
+            recordFetchFailure(
+              rawMessage: L10n.string("Server session changed while syncing. Please retry."),
+              profile: profile
+            )
+            return false
+          }
+          lastAppliedSequence = sequence
+          commitDeltaMerge(preview, sessionStats: response.sessionStats)
+          return true
+        }
+
+        lastAppliedSequence = sequence
+        lastAppliedFullSyncSequence = sequence
+        commitFullSync(response)
+        return true
+      } catch is CancellationError {
+        restoreInitialViewStateOnCancelIfNeeded(expectedGeneration: expectedGeneration)
+        return false
+      } catch let urlError as URLError where urlError.code == .cancelled {
+        restoreInitialViewStateOnCancelIfNeeded(expectedGeneration: expectedGeneration)
+        return false
+      } catch TransmissionRPCError.profileChanged {
+        guard expectedGeneration == serverGeneration else {
+          return false
+        }
+        // On qBittorrent, cancelling an in-flight `sync/maindata` chain can surface
+        // `profileChanged` even when the profile itself is unchanged. Recover with a resync.
+        let snapshot = await backend.profileSnapshot
+        if expectedGeneration == serverGeneration,
+          snapshot.profile.id == profile.id,
+          remainingResyncRetries > 0
+        {
+          needsFullSync = true
+          remainingResyncRetries -= 1
+          shouldFullSync = true
+          continue
+        }
+        guard sequence > lastAppliedSequence else {
+          return false
+        }
+        recordFetchFailure(
+          rawMessage: TransmissionRPCError.profileChanged.localizedDescription,
+          profile: profile
+        )
+        return false
+      } catch {
+        guard expectedGeneration == serverGeneration else {
+          return false
+        }
+        // Ignore stale failures from requests older than the latest applied state.
+        guard sequence > lastAppliedSequence else {
+          return false
+        }
+
+        let rawMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        recordFetchFailure(rawMessage: rawMessage, profile: profile)
+        return false
+      }
+    }
+  }
+
+  private func restoreInitialViewStateOnCancelIfNeeded(expectedGeneration: UInt64) {
+    guard expectedGeneration == serverGeneration,
+      !hasCompletedInitialFullSync,
+      activeFetchCount == 1,
+      let failureMessage = lastInitialFailureMessage
+    else {
+      return
+    }
+    viewState = .failed(message: failureMessage)
+  }
+
+  private func recordFetchFailure(rawMessage: String, profile: ServerProfile) {
+    let redacted = ServerConnectionErrorClassifier.redact(
+      rawMessage,
+      secrets: [profile.password]
+    )
+    backoffPolicy.recordFailure()
+    let nextDelay = backoffPolicy.nextDelay(baseInterval: basePollingInterval)
+    freshnessState = .stale(
+      lastUpdated: lastUpdated,
+      reason: .refreshFailed(
+        message: redacted,
+        consecutiveFailures: backoffPolicy.consecutiveFailures,
+        nextRetryDelay: nextDelay
+      )
+    )
+    if !hasCompletedInitialFullSync {
+      lastInitialFailureMessage = redacted
+      viewState = .failed(message: redacted)
+    }
+  }
+
+  private nonisolated static func fetchDelta(
+    from backend: any TorrentBackend,
+    shouldFullSync: Bool
+  ) async throws -> TorrentDeltaResponse {
+    let snapshot = await backend.profileSnapshot
+    let binding = BackendProfileBinding(
+      backendID: UInt(bitPattern: ObjectIdentifier(backend)),
+      expectedProfileID: snapshot.profile.id,
+      expectedEpoch: snapshot.epoch
+    )
+    return try await BackendProfileBinding.withBinding(binding) {
+      if shouldFullSync {
+        return try await backend.getTorrentDelta(
+          target: .all,
+          includeFiles: false,
+          includeFileStats: nil,
+          includePeers: false,
+          includePieces: false
+        )
+      }
+      return try await backend.getRecentlyActiveTorrents()
+    }
+  }
+
+  private func commitFullSync(_ response: TorrentDeltaResponse) {
+    torrents = response.torrents
+    identityIndex = TorrentDeltaIdentityIndex(torrents: torrents)
+    var nextPresentations: [TorrentID: TransferRowPresentation] = [:]
+    nextPresentations.reserveCapacity(torrents.count)
+    for torrent in torrents {
+      nextPresentations[torrent.id] = TransferRowPresentation(torrent: torrent)
+    }
+    presentationsByID = nextPresentations
+    if searchIndex.isBuilt {
+      searchIndex.rebuild(from: torrents, localeIdentifier: L10n.currentLocale)
+    }
+    hasCompletedInitialFullSync = true
+    needsFullSync = false
+    lastInitialFailureMessage = nil
+    finalizeCommittedSync(didDataChange: true, sessionStats: response.sessionStats)
+  }
+
+  private func commitDeltaMerge(
+    _ mergeResult: TorrentDeltaMergeResult,
+    sessionStats: SessionStats?
+  ) {
+    if mergeResult.didChange {
+      torrents = mergeResult.torrents
+      identityIndex =
+        mergeResult.reboundIdentityIndex ?? TorrentDeltaIdentityIndex(torrents: torrents)
+      for removedID in mergeResult.actuallyRemovedIDs {
+        presentationsByID.removeValue(forKey: removedID)
+      }
+      for updated in mergeResult.changedTorrents {
+        presentationsByID[updated.id] = TransferRowPresentation(torrent: updated)
+      }
+      if searchIndex.isBuilt {
+        searchIndex.applyDelta(
+          allTorrents: torrents,
+          updated: mergeResult.changedTorrents,
+          removedIDs: mergeResult.actuallyRemovedIDs,
+          localeIdentifier: L10n.currentLocale
+        )
+      }
+    }
+    finalizeCommittedSync(didDataChange: mergeResult.didChange, sessionStats: sessionStats)
+  }
+
+  private func finalizeCommittedSync(didDataChange: Bool, sessionStats: SessionStats?) {
+    if let selectedID = selectedTorrentID, presentationsByID[selectedID] == nil {
+      selectedTorrentID = nil
+    }
+
+    if let stats = sessionStats {
+      aggregateDownloadSpeed = stats.downloadSpeed
+      aggregateUploadSpeed = stats.uploadSpeed
+    } else if didDataChange {
+      var totalDown: Int64 = 0
+      var totalUp: Int64 = 0
+      for torrent in torrents {
+        totalDown &+= torrent.rateDownload
+        totalUp &+= torrent.rateUpload
+      }
+      aggregateDownloadSpeed = totalDown
+      aggregateUploadSpeed = totalUp
+    }
+
+    backoffPolicy.recordSuccess()
+    let updatedAt = now()
+    lastUpdated = updatedAt
+    freshnessState = .fresh(lastUpdated: updatedAt)
+
+    if didDataChange {
+      recomputeFilterCounts()
+      recomputeVisibleRows()
+    } else if viewState == .loading {
+      recomputeVisibleRows()
+    }
+  }
+
+  private func recomputeFilterCounts() {
+    var counts = Self.emptyFilterCounts()
+    counts[.all] = torrents.count
+    for torrent in torrents {
+      if torrent.isActive {
+        counts[.active, default: 0] += 1
+      }
+      if torrent.status.isDownloadingGroup {
+        counts[.downloading, default: 0] += 1
+      }
+      if torrent.status.isSeedingGroup {
+        counts[.seeding, default: 0] += 1
+      }
+      if torrent.status.isPaused {
+        counts[.paused, default: 0] += 1
+      }
+      if torrent.hasError {
+        counts[.errors, default: 0] += 1
+      }
+    }
+    filterCounts = counts
+  }
+
+  private func recomputeVisibleRows() {
+    guard serverProfile != nil else {
+      visibleRows = []
+      viewState = .noServer
+      return
+    }
+    guard hasCompletedInitialFullSync else {
+      return
+    }
+
+    let localeID = L10n.currentLocale
+    let locale = Locale(identifier: localeID)
+    let preparedQuery = TransferSearchIndex.prepareQuery(searchQuery, locale: locale)
+    if !preparedQuery.isEmpty {
+      searchIndex.ensureBuilt(torrents: torrents, localeIdentifier: localeID)
+    }
+
+    var matched: [TransferRowPresentation] = []
+    matched.reserveCapacity(torrents.count)
+    for torrent in torrents {
+      guard activeFilter.matches(torrent, policy: hitAndRunPolicy) else { continue }
+      if !preparedQuery.isEmpty,
+        !searchIndex.matches(torrent: torrent, preparedQuery: preparedQuery)
+      {
+        continue
+      }
+      let presentation = presentationsByID[torrent.id] ?? TransferRowPresentation(torrent: torrent)
+      matched.append(presentation)
+    }
+
+    matched.sort { lhs, rhs in
+      if lhs.addedDate != rhs.addedDate {
+        return lhs.addedDate > rhs.addedDate
+      }
+      let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+      if nameOrder != .orderedSame {
+        return nameOrder == .orderedAscending
+      }
+      return lhs.id.rawValue < rhs.id.rawValue
+    }
+
+    visibleRows = matched
+    if torrents.isEmpty {
+      viewState = .empty
+    } else if matched.isEmpty {
+      viewState = .noResults(totalCount: torrents.count)
+    } else {
+      viewState = .populated
+    }
+  }
+
+  private func startPollingLoop(immediateRefresh: Bool, forceFullSync: Bool) {
+    guard sceneActivity == .active, serverProfile != nil, activeBackend != nil else { return }
+
+    // Cancel any existing loop first so repeated lifecycle transitions never multiply polling.
+    cancelPollingLoop()
+
+    pollingLoopToken &+= 1
+    let token = pollingLoopToken
+    let expectedGeneration = serverGeneration
+    let sleep = sleepOperation
+    activePollingLoopTokens.insert(token)
+    activePollingLoopCount = activePollingLoopTokens.count
+
+    pollingLoopTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      defer {
+        self.activePollingLoopTokens.remove(token)
+        self.activePollingLoopCount = self.activePollingLoopTokens.count
+        if self.pollingLoopToken == token {
+          self.pollingLoopTask = nil
+        }
+      }
+
+      var shouldRunImmediate = immediateRefresh
+      var nextForceFullSync = forceFullSync
+
+      while !Task.isCancelled,
+        self.pollingLoopToken == token,
+        self.serverGeneration == expectedGeneration,
+        self.sceneActivity == .active,
+        self.serverProfile != nil
+      {
+        if shouldRunImmediate {
+          shouldRunImmediate = false
+        } else {
+          let delay = self.backoffPolicy.nextDelay(baseInterval: self.basePollingInterval)
+          do {
+            try await sleep(delay)
+          } catch {
+            break
+          }
+          guard !Task.isCancelled,
+            self.pollingLoopToken == token,
+            self.serverGeneration == expectedGeneration,
+            self.sceneActivity == .active
+          else {
+            break
+          }
+        }
+
+        self.pollingCycleCount += 1
+        let useFullSync = nextForceFullSync
+        nextForceFullSync = false
+
+        let fetchTask = Task { @MainActor [weak self] in
+          guard let self else { return }
+          _ = await self.performFetch(forceFullSync: useFullSync)
+        }
+        self.inFlightPeriodicFetchTask = fetchTask
+        await fetchTask.value
+        if self.pollingLoopToken == token {
+          self.inFlightPeriodicFetchTask = nil
+        }
+      }
+    }
+  }
+
+  private func cancelPollingLoop() {
+    pollingLoopToken &+= 1
+    activePollingLoopTokens.removeAll()
+    activePollingLoopCount = 0
+    pollingLoopTask?.cancel()
+    pollingLoopTask = nil
+    inFlightPeriodicFetchTask?.cancel()
+    inFlightPeriodicFetchTask = nil
+  }
+
+  private static func emptyFilterCounts() -> [TorrentFilter: Int] {
+    var counts: [TorrentFilter: Int] = [:]
+    for filter in TorrentFilter.mobileCases {
+      counts[filter] = 0
+    }
+    return counts
+  }
+}

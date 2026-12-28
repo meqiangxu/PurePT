@@ -30009,6 +30009,28 @@
         }
       }
     },
+    "Server session changed while syncing. Please retry." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server session changed while syncing. Please retry."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La sesión del servidor cambió durante la sincronización. Vuelve a intentarlo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同步期间服务器会话已变更，请重试。"
+          }
+        }
+      }
+    },
     "Servers" : {
       "localizations" : {
         "en" : {
@@ -34581,6 +34603,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "不支持的 URL 协议。"
+          }
+        }
+      }
+    },
+    "Untitled Torrent" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Untitled Torrent"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Torrent sin título"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未命名种子"
           }
         }
       }
