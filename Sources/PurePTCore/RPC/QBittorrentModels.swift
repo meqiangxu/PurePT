@@ -380,6 +380,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
   /// Converts this snapshot and optional inspector details into a PurePT `Torrent`.
   func toTorrent(
     cachedTrackers: [TrackerStat]? = nil,
+    preservePrimaryTracker: Bool = false,
     properties: QBittorrentTorrentProperties? = nil,
     inferredPrivate: Bool? = nil,
     files: [TorrentFile] = [],
@@ -406,7 +407,16 @@ struct QBittorrentTorrentSnapshot: Sendable {
 
     let trackerStats: [TrackerStat]
     if let cachedTrackers, !cachedTrackers.isEmpty {
-      trackerStats = cachedTrackers
+      // Partial tracker responses must not drop a known H&R rule from the overview.
+      if preservePrimaryTracker, !tracker.isEmpty,
+        !cachedTrackers.contains(where: { $0.announce == tracker }),
+        let primary = Self.syntheticPrimaryTracker(
+          from: tracker, numComplete: numComplete, numIncomplete: numIncomplete)
+      {
+        trackerStats = [primary] + cachedTrackers
+      } else {
+        trackerStats = cachedTrackers
+      }
     } else if let synthetic = Self.syntheticPrimaryTracker(
       from: tracker,
       numComplete: numComplete,
@@ -855,7 +865,12 @@ struct QBittorrentPreferences: Decodable, Sendable {
       incompleteDir: tempPath ?? "",
       renamePartialFiles: incompleteFilesExt ?? false,
       cacheSizeMB: cacheSizeMB,
-      diskCacheAutomatic: diskCacheAutomatic
+      diskCacheAutomatic: diskCacheAutomatic,
+      discoveryFlagsAvailability: PeerDiscoveryFlagAvailability(
+        dhtReported: dht != nil,
+        pexReported: pex != nil,
+        lpdReported: lsd != nil
+      )
     )
   }
 

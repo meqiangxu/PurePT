@@ -23,6 +23,7 @@ public enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendabl
     .active,
     .downloading,
     .seeding,
+    .hitAndRun,
     .paused,
     .errors,
   ]

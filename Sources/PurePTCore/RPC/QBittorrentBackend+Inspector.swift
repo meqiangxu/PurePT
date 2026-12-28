@@ -154,13 +154,16 @@ extension QBittorrentBackend {
     case profileChanged
   }
 
+  @discardableResult
   func probeTrackersForSnapshots(
     _ snapshots: [QBittorrentTorrentSnapshot],
     now: Date,
     expectedEpoch: UInt64,
-    expectedResetGen: UInt64
-  ) async {
+    expectedResetGen: UInt64,
+    resolveTrackers: Bool = false
+  ) async -> Set<String> {
     var candidates: [String] = []
+    var retries: [(hash: String, lastProbe: Date)] = []
     candidates.reserveCapacity(min(snapshots.count, Self.maxTrackerProbesPerSync))
     var seen = Set<String>()
 
@@ -173,24 +176,34 @@ extension QBittorrentBackend {
       else {
         break
       }
-      guard !snapshot.hash.isEmpty,
-        QBittorrentTorrentSnapshot.mapStatus(snapshot.state) != .stopped,
-        snapshot.tracker.isEmpty,
-        snapshot.trackersCount > 0,
+      let needsErrorProbe =
+        QBittorrentTorrentSnapshot.mapStatus(snapshot.state) != .stopped
+        && snapshot.tracker.isEmpty && snapshot.trackersCount > 0
+      let needsRuleProbe =
+        resolveTrackers && (snapshot.tracker.isEmpty || snapshot.trackersCount != 1)
+      guard !snapshot.hash.isEmpty, needsErrorProbe || needsRuleProbe,
         seen.insert(snapshot.hash).inserted
       else { continue }
 
-      if let entry = cache.trackersByHash[snapshot.hash],
+      if let entry = cache.trackersByHash[snapshot.hash], !entry.healthInvalidated,
         now.timeIntervalSince(entry.fetchedAt) < Self.trackerCacheTTL
       {
         continue
       }
-      if let lastProbe = cache.trackerErrorProbeLastAttempt[snapshot.hash],
-        now.timeIntervalSince(lastProbe) < Self.trackerErrorProbeCooldown
-      {
-        continue
+      if let lastProbe = cache.trackerErrorProbeLastAttempt[snapshot.hash] {
+        guard now.timeIntervalSince(lastProbe) >= Self.trackerErrorProbeCooldown else { continue }
+        if resolveTrackers {
+          retries.append((snapshot.hash, lastProbe))
+          continue
+        }
       }
       candidates.append(snapshot.hash)
+    }
+    // Give uninspected rows priority even when a large library takes longer than the TTL.
+    let available = Self.maxTrackerProbesPerSync - candidates.count
+    if available > 0 && !retries.isEmpty {
+      retries.sort { $0.lastProbe < $1.lastProbe }
+      candidates += retries.prefix(available).map(\.hash)
     }
 
     guard !candidates.isEmpty,
@@ -198,7 +211,7 @@ extension QBittorrentBackend {
       profileEpoch == expectedEpoch,
       cache.cacheResetGeneration == expectedResetGen
     else {
-      return
+      return []
     }
 
     let probeOperationID = UUID()
@@ -294,6 +307,7 @@ extension QBittorrentBackend {
         }
       }
     }
+    return Set(candidates)
   }
 
   private enum InspectorWorkItem: Sendable {
@@ -668,7 +682,7 @@ extension QBittorrentBackend {
   ) async throws -> (trackers: [TrackerStat], inferredPrivate: Bool?) {
     let now = Date()
     if !forceRefresh,
-      let cached = cache.trackersByHash[hash],
+      let cached = cache.trackersByHash[hash], !cached.healthInvalidated,
       now.timeIntervalSince(cached.fetchedAt) < Self.trackerCacheTTL
     {
       return (cached.trackers, cache.inferredPrivateByHash[hash])
