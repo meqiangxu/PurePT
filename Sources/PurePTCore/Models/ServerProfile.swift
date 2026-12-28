@@ -531,9 +531,7 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
 
   /// Default local Mac daemon profile.
   public static var defaultLocal: ServerProfile {
-    let downloadsPath =
-      FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first?.path
-      ?? "\(NSHomeDirectory())/Downloads"
+    let downloadDirPresets = CorePlatformAdapter.defaultLocalDownloadsPath.map { [$0] } ?? []
     return ServerProfile(
       id: UUID(uuidString: "00000000-0000-0000-0000-000000000001") ?? UUID(),
       name: "Local Mac",
@@ -543,7 +541,7 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
       useHTTPS: false,
       username: "",
       password: "",
-      downloadDirPresets: [downloadsPath]
+      downloadDirPresets: downloadDirPresets
     )
   }
 

@@ -1,0 +1,26 @@
+// Shared defaults for PurePT iOS and iPadOS builds.
+// To build on a physical device with a Personal Team, copy
+// Local.xcconfig.example to Local.xcconfig and set DEVELOPMENT_TEAM
+// and a unique PUREPT_IOS_BUNDLE_ID.
+
+PUREPT_IOS_BUNDLE_ID = com.purept.ios
+PRODUCT_NAME = PurePTMobile
+PRODUCT_MODULE_NAME = PurePTMobile
+MARKETING_VERSION = 1.0.0
+CURRENT_PROJECT_VERSION = 1
+
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+TARGETED_DEVICE_FAMILY = 1,2
+SWIFT_VERSION = 6.0
+SWIFT_STRICT_CONCURRENCY = complete
+ENABLE_USER_SCRIPT_SANDBOXING = YES
+
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
+ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor
+
+#include? "Local.xcconfig"
+
+PRODUCT_BUNDLE_IDENTIFIER = $(PUREPT_IOS_BUNDLE_ID)
