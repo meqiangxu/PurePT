@@ -67,7 +67,7 @@ public enum RestoreConflictChoice: String, CaseIterable, Equatable, Sendable {
 public struct RestoreDiffItem: Identifiable, Equatable, Sendable {
   /// Stable item identifier used to bind user conflict resolutions.
   public let id: String
-  /// Category label (`"serverProfile"`, `"rssFeed"`, `"policy"`, `"preferences"`, etc.).
+  /// Category of settings shown in the preview.
   public let category: String
   /// Human-readable item title.
   public let title: String
@@ -163,6 +163,19 @@ public struct SettingsRestorePreview: Equatable, Sendable {
   public let credentialsRequiringReentry: [CredentialReentryItem]
   /// Timestamp when the preview was generated.
   public let generatedAt: Date
+
+  /// Returns only warnings for settings the user has chosen to import.
+  public func applicableWarnings(for choices: [String: RestoreConflictChoice])
+    -> [SafetyWeakeningWarning]
+  {
+    safetyWeakenings.filter { warning in
+      let key =
+        warning.id.hasPrefix("weak:watch")
+        ? "watchFolder" : warning.id.replacingOccurrences(of: "weak:", with: "policy:")
+      let conflict = diffItems.contains { $0.id == key && $0.status == .conflicting }
+      return !conflict || choices[key] != .keepLocal
+    }
+  }
 
   /// Creates a restore preview.
   public init(
@@ -319,8 +332,29 @@ public enum SettingsBackupRestoreEngine: Sendable {
     if Set(feedIDs).count != feedIDs.count {
       throw SettingsBackupError.validationFailed("Duplicate RSS feed IDs in backup.")
     }
+    let channelIDs = payload.pushNotifications.channels.map(\.id)
+    guard Set(channelIDs).count == channelIDs.count,
+      Set(payload.pushNotifications.channelIDsRequiringSecrets).isSubset(of: channelIDs),
+      ["openAddSheet", "autoAdd"].contains(payload.watchFolder.importMode),
+      payload.rssFeeds.allSatisfy({ Set($0.rules.map(\.id)).count == $0.rules.count })
+    else { throw SettingsBackupError.validationFailed("Invalid channel, rule or watch settings.") }
+    for (id, destination) in payload.watchFolder.discoveredDestinations ?? [:] {
+      guard let server = payload.serverProfiles.first(where: { $0.id == id }),
+        server.engine == destination.engine, server.normalizedEndpointKey == destination.endpoint
+      else { throw SettingsBackupError.validationFailed("Invalid watch folder destination.") }
+    }
+    for item in payload.credentialsRequiringReentry {
+      let ids: [UUID]
+      switch item.kind {
+      case .serverPassword: ids = profileIDs
+      case .rssFeedURL: ids = feedIDs
+      case .pushChannelSecret: ids = channelIDs
+      }
+      guard ids.contains(item.targetID) else {
+        throw SettingsBackupError.validationFailed("Unknown credential reference.")
+      }
+    }
     if let selectedID = payload.selectedProfileID,
-      !payload.serverProfiles.isEmpty,
       !profileIDs.contains(selectedID)
     {
       throw SettingsBackupError.validationFailed("Selected profile ID does not exist in backup.")
@@ -358,6 +392,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
     }
     try validatePayload(payload)
 
+    _ = try runIsolatedRehearsal(payload: payload)
     let diffItems = buildDiffItems(payload: payload, liveSnapshot: liveSnapshot)
     let safetyWeakenings = detectSafetyWeakenings(payload: payload, liveSnapshot: liveSnapshot)
     let folderWarnings = detectFolderWarnings(
@@ -382,16 +417,21 @@ public enum SettingsBackupRestoreEngine: Sendable {
     preview: SettingsRestorePreview,
     conflictChoices: [String: RestoreConflictChoice],
     acknowledgedWeakeningIDs: Set<String>,
+    reservedProfileIDs: Set<UUID> = [],
+    reservedFeedIDs: Set<UUID> = [],
     now: Date = Date()
   ) throws -> SettingsRestorePlan {
     let unresolvedConflicts = preview.diffItems.filter {
-      $0.status == .conflicting && conflictChoices[$0.id] == nil
+      item in
+      guard item.status == .conflicting else { return false }
+      guard let choice = conflictChoices[item.id] else { return true }
+      return !item.availableChoices.contains(choice)
     }.map(\.id)
     guard unresolvedConflicts.isEmpty else {
       throw SettingsBackupError.unresolvedConflicts(unresolvedConflicts)
     }
 
-    let unacknowledged = preview.safetyWeakenings.filter {
+    let unacknowledged = preview.applicableWarnings(for: conflictChoices).filter {
       !acknowledgedWeakeningIDs.contains($0.id)
     }.map(\.id)
     guard unacknowledged.isEmpty else {
@@ -402,6 +442,8 @@ public enum SettingsBackupRestoreEngine: Sendable {
     let payload = preview.payload
 
     // 1. Resolve server profiles and build UUID remap map.
+    // A live row with its own incoming identity is not a prior remapped copy.
+    let incomingProfileIDs = Set(payload.serverProfiles.map(\.id))
     var finalProfiles = live.serverProfiles
     var profileIDRemap: [UUID: UUID] = [:]
     var heldProfileIDs = Set<UUID>()
@@ -416,7 +458,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
         } else {
           let choice = conflictChoices[diffID] ?? .keepLocal
           let isCollision =
-            localProfile.normalizedEndpointKey != backupProfile.normalizedEndpointKey
+            !backupProfile.matchesRestoreEndpoint(localProfile)
           if isCollision && choice == .useBackup {
             throw SettingsBackupError.validationFailed(
               "Cannot overwrite a colliding server profile endpoint in place."
@@ -440,6 +482,13 @@ public enum SettingsBackupRestoreEngine: Sendable {
               )
             }
           case .keepBothRemapped:
+            if let prior = live.serverProfiles.first(where: {
+              !incomingProfileIDs.contains($0.id) && !profileIDRemap.values.contains($0.id)
+                && profilesEffectivelyMatch(backupProfile, $0)
+            }) {
+              profileIDRemap[backupProfile.id] = prior.id
+              continue
+            }
             let remappedID = UUID()
             let added = backupProfile.toServerProfile(withID: remappedID)
             finalProfiles.append(added)
@@ -457,7 +506,17 @@ public enum SettingsBackupRestoreEngine: Sendable {
           }
         }
       } else {
-        let added = backupProfile.toServerProfile()
+        let reserved = reservedProfileIDs.contains(backupProfile.id)
+        if reserved,
+          let prior = live.serverProfiles.first(where: {
+            !incomingProfileIDs.contains($0.id) && !profileIDRemap.values.contains($0.id)
+              && profilesEffectivelyMatch(backupProfile, $0)
+          })
+        {
+          profileIDRemap[backupProfile.id] = prior.id
+          continue
+        }
+        let added = backupProfile.toServerProfile(withID: reserved ? UUID() : nil)
         finalProfiles.append(added)
         profileIDRemap[backupProfile.id] = added.id
         heldProfileIDs.insert(added.id)
@@ -494,8 +553,9 @@ public enum SettingsBackupRestoreEngine: Sendable {
     }
 
     // 2. Resolve RSS feeds (never duplicate identical feeds; always hold & reset baseline).
+    let incomingFeedIDs = Set(payload.rssFeeds.map(\.id))
     var finalRSSFeeds = live.rssFeeds
-    var rssFeedIDRemap: [UUID: UUID] = [:]
+    var rssFeedIDRemap = feedContentMatches(payload.rssFeeds, local: live.rssFeeds)
     var heldRSSFeedIDs = Set<UUID>()
 
     for backupFeed in payload.rssFeeds {
@@ -533,6 +593,13 @@ public enum SettingsBackupRestoreEngine: Sendable {
               )
             )
           case .keepBothRemapped:
+            if let prior = live.rssFeeds.first(where: {
+              !incomingFeedIDs.contains($0.id) && !rssFeedIDRemap.values.contains($0.id)
+                && rssFeedsEffectivelyMatch(backupFeed, $0)
+            }) {
+              rssFeedIDRemap[backupFeed.id] = prior.id
+              continue
+            }
             let remappedID = UUID()
             let added = backupFeed.toRSSFeed(withID: remappedID)
             finalRSSFeeds.append(added)
@@ -547,12 +614,9 @@ public enum SettingsBackupRestoreEngine: Sendable {
             )
           }
         }
-      } else if let matchedByContent = finalRSSFeeds.first(where: {
-        rssFeedsEffectivelyMatch(backupFeed, $0)
-      }) {
-        rssFeedIDRemap[backupFeed.id] = matchedByContent.id
-      } else {
-        let added = backupFeed.toRSSFeed()
+      } else if rssFeedIDRemap[backupFeed.id] == nil {
+        let added = backupFeed.toRSSFeed(
+          withID: reservedFeedIDs.contains(backupFeed.id) ? UUID() : nil)
         finalRSSFeeds.append(added)
         rssFeedIDRemap[backupFeed.id] = added.id
         heldRSSFeedIDs.insert(added.id)
@@ -604,7 +668,10 @@ public enum SettingsBackupRestoreEngine: Sendable {
       if let incomingDestinations = payload.watchFolder.discoveredDestinations {
         var mapped: [UUID: BackupDiscoveredDestination] = [:]
         for (oldID, dest) in incomingDestinations {
-          let newID = profileIDRemap[oldID] ?? oldID
+          guard let newID = profileIDRemap[oldID],
+            let target = finalProfiles.first(where: { $0.id == newID }),
+            target.engine == dest.engine, target.normalizedEndpointKey == dest.endpoint
+          else { continue }
           mapped[newID] = dest
         }
         remappedDestinations = mapped
@@ -703,7 +770,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
     }
 
     override func set(_ value: Any?, forKey defaultName: String) {
-      lock.withLock {
+      lock.withLock { () -> Void in
         if let value {
           storage[defaultName] = value
         } else {
@@ -722,18 +789,13 @@ public enum SettingsBackupRestoreEngine: Sendable {
   private static func runIsolatedRehearsal(payload: SettingsBackupPayload) throws -> Bool {
     let defaults = RehearsalUserDefaults()
 
-    let tempDir = FileManager.default.temporaryDirectory
-      .appendingPathComponent("purept-rehearsal-\(UUID().uuidString)", isDirectory: true)
-    defer { try? FileManager.default.removeItem(at: tempDir) }
-
     let credentialStore = InMemoryCredentialStore()
     let profileStore = PurePTStore(userDefaults: defaults, credentialStore: credentialStore)
-    let rssFileURL = tempDir.appendingPathComponent("rss-feeds-v1.json", isDirectory: false)
     let rssStore = RSSFeedStore(
       userDefaults: defaults,
       userDefaultsKey: "PurePT.rssFeeds",
       credentialStore: credentialStore,
-      fileURL: rssFileURL
+      fileURL: nil
     )
 
     let profiles = payload.serverProfiles.map { $0.toServerProfile() }
@@ -749,16 +811,15 @@ public enum SettingsBackupRestoreEngine: Sendable {
     try rssStore.flush()
 
     let reloadedProfiles = try profileStore.inspectPersistedProfilesReadOnly()
-    let loadedProfileCount: Int
+    let loadedProfiles: [ServerProfile]
     switch reloadedProfiles {
-    case .empty:
-      loadedProfileCount = 0
-    case .loaded(let list, _):
-      loadedProfileCount = list.count
+    case .empty: loadedProfiles = []
+    case .loaded(let list, _): loadedProfiles = list
     }
-    let reloadedFeeds = rssStore.loadFeeds()
-
-    guard loadedProfileCount == profiles.count && reloadedFeeds.count == feeds.count else {
+    guard loadedProfiles == profiles, rssStore.loadFeeds() == feeds,
+      profileStore.selectedProfileID() == payload.selectedProfileID,
+      try profileStore.inspectHitAndRunPolicyReadOnly() == payload.hitAndRunPolicy
+    else {
       throw SettingsBackupError.validationFailed("Rehearsal record count mismatch.")
     }
     return true
@@ -784,18 +845,11 @@ public enum SettingsBackupRestoreEngine: Sendable {
             )
           )
         } else {
-          let isCollision = local.normalizedEndpointKey != backupProfile.normalizedEndpointKey
-          let detail =
-            isCollision
-            ? L10n.format(
-              "ID collision: local %@ vs backup %@",
-              local.normalizedEndpointKey,
-              backupProfile.normalizedEndpointKey
-            )
-            : L10n.format(
-              "Settings differ for %@",
-              backupProfile.normalizedEndpointKey
-            )
+          let isCollision = !backupProfile.matchesRestoreEndpoint(local)
+          let safeLocal = BackupServerProfile(
+            from: local,
+            hadStoredCredential: liveSnapshot.profileIDsWithCredentials.contains(local.id))
+          let detail = fieldChanges(safeLocal, backupProfile)
           let choices: [RestoreConflictChoice] =
             isCollision
             ? [.keepBothRemapped, .keepLocal]
@@ -825,6 +879,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
       }
     }
 
+    let matchedFeeds = feedContentMatches(payload.rssFeeds, local: liveSnapshot.rssFeeds)
     for backupFeed in payload.rssFeeds {
       let id = "rss:\(backupFeed.id.uuidString)"
       if let local = liveSnapshot.rssFeeds.first(where: { $0.id == backupFeed.id }) {
@@ -851,14 +906,18 @@ public enum SettingsBackupRestoreEngine: Sendable {
               id: id,
               category: "rssFeed",
               title: backupFeed.name,
-              detail: backupFeed.redactedURLPreview,
+              detail: fieldChanges(
+                BackupRSSFeed(
+                  from: local,
+                  hadStoredFeedURL: liveSnapshot.rssFeedIDsWithURLs.contains(local.id)
+                ),
+                backupFeed),
               status: .conflicting,
               availableChoices: choices
             )
           )
         }
-      } else if liveSnapshot.rssFeeds.contains(where: { rssFeedsEffectivelyMatch(backupFeed, $0) })
-      {
+      } else if matchedFeeds[backupFeed.id] != nil {
         items.append(
           RestoreDiffItem(
             id: id,
@@ -886,7 +945,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
       id: "policy:ptSafeMode",
       category: "policy",
       title: L10n.string("PT Safe Mode"),
-      matches: payload.ptSafeModeEnabled == liveSnapshot.ptSafeModeEnabled,
+      local: liveSnapshot.ptSafeModeEnabled, incoming: payload.ptSafeModeEnabled,
       isClean: liveSnapshot.serverProfiles.isEmpty
     )
     appendScalarDiff(
@@ -894,7 +953,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
       id: "policy:confirmBeforeDelete",
       category: "policy",
       title: L10n.string("Confirm Before Delete"),
-      matches: payload.confirmBeforeDelete == liveSnapshot.confirmBeforeDelete,
+      local: liveSnapshot.confirmBeforeDelete, incoming: payload.confirmBeforeDelete,
       isClean: liveSnapshot.serverProfiles.isEmpty
     )
     appendScalarDiff(
@@ -902,7 +961,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
       id: "policy:hitAndRun",
       category: "policy",
       title: L10n.string("Hit & Run Policy"),
-      matches: payload.hitAndRunPolicy == liveSnapshot.hitAndRunPolicy,
+      local: liveSnapshot.hitAndRunPolicy, incoming: payload.hitAndRunPolicy,
       isClean: liveSnapshot.serverProfiles.isEmpty
     )
     appendScalarDiff(
@@ -910,7 +969,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
       id: "policy:trackerQuota",
       category: "policy",
       title: L10n.string("Tracker Quota Alerts"),
-      matches: payload.trackerQuotaAlertPolicy == liveSnapshot.trackerQuotaAlertPolicy,
+      local: liveSnapshot.trackerQuotaAlertPolicy, incoming: payload.trackerQuotaAlertPolicy,
       isClean: liveSnapshot.serverProfiles.isEmpty
     )
     appendScalarDiff(
@@ -918,7 +977,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
       id: "policy:reclaimCriteria",
       category: "policy",
       title: L10n.string("Disk Reclaimer Criteria"),
-      matches: payload.reclaimCriteria == liveSnapshot.reclaimCriteria,
+      local: liveSnapshot.reclaimCriteria, incoming: payload.reclaimCriteria,
       isClean: liveSnapshot.serverProfiles.isEmpty
     )
     appendScalarDiff(
@@ -926,7 +985,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
       id: "watchFolder",
       category: "automation",
       title: L10n.string("Watch Folder"),
-      matches: payload.watchFolder == liveSnapshot.watchFolder,
+      local: liveSnapshot.watchFolder, incoming: payload.watchFolder,
       isClean: liveSnapshot.serverProfiles.isEmpty
     )
     appendScalarDiff(
@@ -934,7 +993,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
       id: "notifications",
       category: "notifications",
       title: L10n.string("macOS Notifications"),
-      matches: payload.notifications == liveSnapshot.notifications,
+      local: liveSnapshot.notifications, incoming: payload.notifications,
       isClean: liveSnapshot.serverProfiles.isEmpty
     )
     appendScalarDiff(
@@ -942,8 +1001,8 @@ public enum SettingsBackupRestoreEngine: Sendable {
       id: "pushNotifications",
       category: "notifications",
       title: L10n.string("Push Notification Channels"),
-      matches: payload.pushNotifications.toPushNotificationSettings()
-        == liveSnapshot.pushNotifications,
+      local: liveSnapshot.pushNotifications,
+      incoming: payload.pushNotifications.toPushNotificationSettings(),
       isClean: liveSnapshot.serverProfiles.isEmpty
     )
     appendScalarDiff(
@@ -951,7 +1010,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
       id: "generalPreferences",
       category: "preferences",
       title: L10n.string("General Preferences"),
-      matches: payload.generalPreferences == liveSnapshot.generalPreferences,
+      local: liveSnapshot.generalPreferences, incoming: payload.generalPreferences,
       isClean: liveSnapshot.serverProfiles.isEmpty
     )
 
@@ -972,27 +1031,69 @@ public enum SettingsBackupRestoreEngine: Sendable {
     return items
   }
 
-  private static func appendScalarDiff(
+  // Compare only allowlisted metadata. Never render credentials or a raw defaults domain.
+  private static func fieldChanges<T: Encodable>(_ local: T, _ incoming: T) -> String {
+    func fields(_ value: T) -> [String: String] {
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+      guard let data = try? encoder.encode(value),
+        let json = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
+      else { return [:] }
+      var result: [String: String] = [:]
+      func visit(_ object: Any, path: String) {
+        if let dict = object as? [String: Any] {
+          for (key, child) in dict {
+            visit(child, path: path.isEmpty ? key : "\(path).\(key)")
+          }
+        } else if let array = object as? [Any] {
+          for (index, child) in array.enumerated() {
+            visit(child, path: "\(path)[\(index + 1)]")
+          }
+        } else if let number = object as? NSNumber,
+          CFGetTypeID(number) == CFBooleanGetTypeID()
+        {
+          result[path] = number.boolValue ? L10n.string("On") : L10n.string("Off")
+        } else {
+          var text = String(describing: object)
+          if path.hasSuffix(".endpoint") { text = String(text.prefix { $0 != "?" }) }
+          result[path] = SensitiveTextRedactor.redactSensitiveText(text)
+        }
+      }
+      visit(json, path: "")
+      return result
+    }
+    let before = fields(local)
+    let after = fields(incoming)
+    return Set(before.keys).union(after.keys).sorted().compactMap { key -> String? in
+      guard before[key] != after[key] else { return nil }
+      let change = "\(before[key] ?? "—") → \(after[key] ?? "—")"
+      return key.isEmpty ? change : "\(key)  \(change)"
+    }.joined(separator: "\n")
+  }
+
+  private static func appendScalarDiff<T: Encodable & Equatable>(
     items: inout [RestoreDiffItem],
     id: String,
     category: String,
     title: String,
-    matches: Bool,
+    local: T, incoming: T,
     isClean: Bool
   ) {
-    if matches {
+    if local == incoming {
       items.append(
         RestoreDiffItem(id: id, category: category, title: title, detail: "", status: .matched))
     } else if isClean {
       items.append(
-        RestoreDiffItem(id: id, category: category, title: title, detail: "", status: .new))
+        RestoreDiffItem(
+          id: id, category: category, title: title, detail: fieldChanges(local, incoming),
+          status: .new))
     } else {
       items.append(
         RestoreDiffItem(
           id: id,
           category: category,
           title: title,
-          detail: "",
+          detail: fieldChanges(local, incoming),
           status: .conflicting,
           availableChoices: [.keepLocal, .useBackup]
         )
@@ -1070,39 +1171,32 @@ public enum SettingsBackupRestoreEngine: Sendable {
     than current: HitAndRunPolicy
   ) -> Bool {
     if current.isEnabled && !incoming.isEnabled { return true }
-    if current.defaultRule.isEnabled && !incoming.defaultRule.isEnabled { return true }
-    if let curHours = current.defaultRule.minimumSeedHours {
-      let incHours = incoming.defaultRule.minimumSeedHours ?? 0
-      if incHours < curHours { return true }
-    }
-    if let curRatio = current.defaultRule.targetRatio {
-      let incRatio = incoming.defaultRule.targetRatio ?? 0
-      if incRatio < curRatio { return true }
-    }
-    if current.defaultRule.conditionMode == .both && incoming.defaultRule.conditionMode == .either {
+    if !current.privateTorrentsOnly && incoming.privateTorrentsOnly { return true }
+    if current.confirmBeforePausingProtected && !incoming.confirmBeforePausingProtected {
       return true
     }
-    for currentOverride in current.trackerOverrides {
-      guard
-        let matching = incoming.trackerOverrides.first(where: {
-          $0.trackerHost == currentOverride.trackerHost
-        })
-      else {
-        return true
-      }
-      if currentOverride.rule.isEnabled && !matching.rule.isEnabled { return true }
-      if let curHours = currentOverride.rule.minimumSeedHours,
-        (matching.rule.minimumSeedHours ?? 0) < curHours
-      {
-        return true
-      }
-      if let curRatio = currentOverride.rule.targetRatio,
-        (matching.rule.targetRatio ?? 0) < curRatio
-      {
-        return true
-      }
+    if !current.allowExternalPauseOfProtected && incoming.allowExternalPauseOfProtected {
+      return true
     }
-    return false
+    func weaker(_ next: HitAndRunRule, than old: HitAndRunRule) -> Bool {
+      guard old.hasActiveTargets else { return false }
+      return !next.hasActiveTargets
+        || (next.minimumSeedHours ?? 0) < (old.minimumSeedHours ?? 0)
+        || (next.targetRatio ?? 0) < (old.targetRatio ?? 0)
+        || (old.conditionMode == .both && next.conditionMode == .either)
+        || (next.conditionMode == .either && next.hasBothTargets && !old.hasBothTargets)
+    }
+    if weaker(incoming.defaultRule, than: current.defaultRule) { return true }
+    let hosts = Set((current.trackerOverrides + incoming.trackerOverrides).map(\.trackerHost))
+    return hosts.contains { host in
+      let old = current.matchedOverride(for: [host])?.rule
+      let next = incoming.matchedOverride(for: [host])?.rule
+      // Overrides also apply to public torrents that the default can exclude.
+      if incoming.privateTorrentsOnly, old?.hasActiveTargets == true, next == nil {
+        return true
+      }
+      return weaker(next ?? incoming.defaultRule, than: old ?? current.defaultRule)
+    }
   }
 
   private static func detectFolderWarnings(
@@ -1194,6 +1288,25 @@ public enum SettingsBackupRestoreEngine: Sendable {
     _ local: ServerProfile
   ) -> Bool {
     backup.toServerProfile(withID: local.id) == local.withoutPassword()
+  }
+
+  // Reserve one local subscription per incoming row before resolving any Keep Both choices.
+  // Both the preview and the commit must agree on which missing IDs are new.
+  private static func feedContentMatches(_ incoming: [BackupRSSFeed], local: [RSSFeed])
+    -> [UUID: UUID]
+  {
+    let existing = Set(local.map(\.id))
+    var reserved = Set(incoming.map(\.id))
+    var matches: [UUID: UUID] = [:]
+    for feed in incoming where !existing.contains(feed.id) {
+      if let prior = local.first(where: {
+        !reserved.contains($0.id) && rssFeedsEffectivelyMatch(feed, $0)
+      }) {
+        matches[feed.id] = prior.id
+        reserved.insert(prior.id)
+      }
+    }
+    return matches
   }
 
   private static func rssFeedsEffectivelyMatch(

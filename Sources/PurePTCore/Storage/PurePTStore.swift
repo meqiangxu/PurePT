@@ -183,7 +183,7 @@ public struct PurePTStore: Sendable {
   public static let infoPlistAppGroupKey = "PurePTAppGroupIdentifier"
 
   private static let logger = Logger(subsystem: "PurePT", category: "Store")
-  private static let persistenceLock = NSRecursiveLock()
+  static let persistenceLock = NSRecursiveLock()
 
   private let defaultsBox: UserDefaultsBox
   private let credentialStore: any CredentialStoring
@@ -1088,8 +1088,11 @@ public struct PurePTStore: Sendable {
   public func inspectPersistedProfilesReadOnly() throws -> PersistedProfilesInspection {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
-    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.profiles) else {
+    guard let raw = defaultsBox.defaults.object(forKey: AppPersistenceKeys.profiles) else {
       return .empty
+    }
+    guard let data = raw as? Data else {
+      throw PurePTStoreError.decodingFailed("Invalid profiles data.")
     }
     let decoded: [ServerProfile]
     do {
@@ -1114,8 +1117,11 @@ public struct PurePTStore: Sendable {
 
   /// Inspects persisted Hit & Run policy read-only, throwing on corrupt JSON.
   public func inspectHitAndRunPolicyReadOnly() throws -> HitAndRunPolicy? {
-    guard let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.hitAndRunPolicy) else {
+    guard let raw = defaultsBox.defaults.object(forKey: AppPersistenceKeys.hitAndRunPolicy) else {
       return nil
+    }
+    guard let data = raw as? Data else {
+      throw PurePTStoreError.decodingFailed("Invalid hitAndRunPolicy data.")
     }
     do {
       return try JSONDecoder().decode(HitAndRunPolicy.self, from: data)

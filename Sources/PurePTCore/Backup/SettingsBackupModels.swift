@@ -67,7 +67,7 @@ public struct BackupServerProfile: Codable, Identifiable, Equatable, Sendable {
     self.name = profile.name
     self.host = profile.host
     self.port = profile.port
-    self.rpcPath = profile.rpcPath
+    self.rpcPath = String(profile.rpcPath.prefix { $0 != "?" })
     self.rpcPathIsPercentEncoded = profile.rpcPathIsPercentEncoded
     self.useHTTPS = profile.useHTTPS
     self.username = profile.username
@@ -75,7 +75,7 @@ public struct BackupServerProfile: Codable, Identifiable, Equatable, Sendable {
     self.remotePathMappings = profile.remotePathMappings
     self.fleetMonitoringEnabled = profile.fleetMonitoringEnabled
     self.engine = profile.engine
-    self.hadStoredCredential = hadStoredCredential
+    self.hadStoredCredential = hadStoredCredential || profile.rpcPath.contains("?")
   }
 
   /// Converts this backup entry into a `ServerProfile` with an empty password.
@@ -96,6 +96,14 @@ public struct BackupServerProfile: Codable, Identifiable, Equatable, Sendable {
     )
     profile.rpcPathIsPercentEncoded = rpcPathIsPercentEncoded
     return profile
+  }
+
+  /// Compares the backend and effective request path before keeping local credentials.
+  func matchesRestoreEndpoint(_ local: ServerProfile) -> Bool {
+    let incoming = toServerProfile()
+    return incoming.matchesEndpoint(of: local)
+      && incoming.rpcPathIsPercentEncoded == local.rpcPathIsPercentEncoded
+      && incoming.username == local.username
   }
 
   /// Normalized endpoint key matching `ServerProfile.normalizedEndpointKey`.
@@ -196,7 +204,7 @@ public struct BackupWatchFolderSettings: Codable, Equatable, Sendable {
   public var isEnabled: Bool
   /// Local folder path watched for `.torrent` files.
   public var folderPath: String
-  /// Import mode raw string (`"openAddSheet"` or `"autoAdd"`).
+  /// Raw value of the watch folder import mode.
   public var importMode: String
   /// Shared auto-add download directory path.
   public var autoAddDownloadDir: String
@@ -627,6 +635,9 @@ public struct BackupMetadataRecord: Codable, Equatable, Sendable {
   /// Size of the encrypted archive file in bytes.
   public var byteSize: Int64
 
+  /// Digest of the ciphertext reopened during generation verification.
+  public var verifiedDigest: String?
+
   /// Creates a non-secret local backup metadata record.
   public init(
     activeFilename: String,
@@ -722,6 +733,19 @@ public struct RestoreSafetyHoldState: Codable, Equatable, Sendable {
       )
     }
     return decoded
+  }
+
+  /// Retains reviews still pending from earlier imports.
+  mutating func retainPendingReviews(from previous: Self) {
+    heldProfileIDs.formUnion(previous.heldProfileIDs)
+    heldRSSFeedIDs.formUnion(previous.heldRSSFeedIDs)
+    holdWatchFolder = holdWatchFolder || previous.holdWatchFolder
+    holdOutgoingNotifications = holdOutgoingNotifications || previous.holdOutgoingNotifications
+    holdAllAfterCorruptState = previous.holdAllAfterCorruptState || holdAllAfterCorruptState
+    let newIDs = Set(credentialsRequiringReentry.map(\.id))
+    credentialsRequiringReentry += previous.credentialsRequiringReentry.filter {
+      !newIDs.contains($0.id)
+    }
   }
 
   /// Persists or clears hold state in `UserDefaults`.

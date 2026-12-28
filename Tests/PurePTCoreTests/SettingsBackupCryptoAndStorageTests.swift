@@ -150,6 +150,20 @@ struct SettingsBackupCryptoAndStorageTests {
     )
   }
 
+  @Test("Reject broken archive references and unknown watch modes")
+  func validateReferences() throws {
+    var payload = makeSamplePayload()
+    payload.serverProfiles = []
+    #expect(throws: SettingsBackupError.self) {
+      try SettingsBackupRestoreEngine.validatePayload(payload)
+    }
+    payload = makeSamplePayload()
+    payload.watchFolder.importMode = "unsupported"
+    #expect(throws: SettingsBackupError.self) {
+      try SettingsBackupRestoreEngine.validatePayload(payload)
+    }
+  }
+
   @Test("Container seals, opens, and rejects wrong password, tampering, version, and type")
   func containerCryptoAndValidation() throws {
     let plaintext = Data("{\"hello\":\"world\"}".utf8)
@@ -301,6 +315,15 @@ struct SettingsBackupCryptoAndStorageTests {
     #expect(throws: SettingsBackupError.destinationAlreadyExists("copy.pureptbackup")) {
       _ = try storage.saveEncryptedCopy(to: copyURL, overwrite: false)
     }
+
+    let active = try #require(storage.activeArchiveURL())
+    var damaged = originalData
+    damaged[0] ^= 1
+    try damaged.write(to: active)
+    #expect(throws: SettingsBackupError.self) {
+      try storage.saveEncryptedCopy(to: copyURL, overwrite: true)
+    }
+    #expect(try Data(contentsOf: copyURL) == copiedData)
 
     // Unmounted /Volumes path fails closed.
     let unmountedURL = URL(

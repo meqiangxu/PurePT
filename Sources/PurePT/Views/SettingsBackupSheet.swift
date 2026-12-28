@@ -166,7 +166,7 @@ struct SettingsBackupSheet: View {
     panel.canCreateDirectories = true
     guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
 
-    switch appState.saveEncryptedBackupCopy(to: destinationURL, overwrite: true) {
+    switch appState.saveEncryptedBackupCopy(to: destinationURL, overwrite: false) {
     case .success(let result):
       copyWarnings = result.warnings
       copyStatusMessage = L10n.format(

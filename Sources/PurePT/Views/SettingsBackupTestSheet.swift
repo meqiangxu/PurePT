@@ -41,6 +41,7 @@ struct SettingsBackupTestSheet: View {
           chooseArchiveFile()
         }
         .controlSize(.small)
+        .disabled(isTesting)
       }
 
       SecureField("Backup password", text: $password)

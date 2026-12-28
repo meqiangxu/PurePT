@@ -13,33 +13,19 @@ extension AppState {
       return .failure(.emptyPassword)
     }
     await waitForInitialRSSLoad()
+    let payload: SettingsBackupPayload
     do {
-      try flushRSSFeeds()
+      payload = try captureCurrentSettings().payload
     } catch {
       let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       return .failure(.incompleteOrCorruptSource(detail))
     }
 
-    let profileStore = self.profileStore
-    let rssStore = self.rssFeedStore
-    let defaultsBox = profileStore.userDefaultsBox
-    let pushSecrets = self.pushSecretStore
-    let version = self.currentAppVersion
-    let capturedAt = self.nowProvider()
-    let storage = self.backupStorage
-
+    let storage = backupStorage
     let result: Result<BackupMetadataRecord, SettingsBackupError> = await Task.detached(
       priority: .userInitiated
     ) {
       do {
-        let (_, payload) = try SettingsBackupCaptureService.captureLiveSnapshot(
-          profileStore: profileStore,
-          rssFeedStore: rssStore,
-          userDefaults: defaultsBox.defaults,
-          pushSecretStore: pushSecrets,
-          appVersion: version,
-          capturedAt: capturedAt
-        )
         let record = try storage.writeAndVerifyGeneration(
           payload: payload,
           password: password,
@@ -115,14 +101,14 @@ extension AppState {
         if let activeURL,
           activeURL.standardizedFileURL == archiveURL.standardizedFileURL
         {
-          try? storage.recordVerificationResult(succeeded: true, at: now)
+          try? storage.recordVerificationResult(succeeded: true, archiveURL: archiveURL, at: now)
         }
         return .success(report)
       } catch let backupError as SettingsBackupError {
         if let activeURL,
           activeURL.standardizedFileURL == archiveURL.standardizedFileURL
         {
-          try? storage.recordVerificationResult(succeeded: false, at: now)
+          try? storage.recordVerificationResult(succeeded: false, archiveURL: archiveURL, at: now)
         }
         return .failure(backupError)
       } catch {
@@ -143,25 +129,16 @@ extension AppState {
     password: String
   ) async -> Result<SettingsRestorePreview, SettingsBackupError> {
     await waitForInitialRSSLoad()
-    try? flushRSSFeeds()
-
-    let profileStore = self.profileStore
-    let rssStore = self.rssFeedStore
-    let defaultsBox = profileStore.userDefaultsBox
-    let pushSecrets = self.pushSecretStore
-    let version = self.currentAppVersion
-    let now = self.nowProvider()
-
+    let liveSnapshot: LiveSettingsSnapshot
+    do {
+      liveSnapshot = try captureCurrentSettings().snapshot
+    } catch {
+      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      return .failure(.incompleteOrCorruptSource(detail))
+    }
+    let now = nowProvider()
     return await Task.detached(priority: .userInitiated) {
       do {
-        let (liveSnapshot, _) = try SettingsBackupCaptureService.captureLiveSnapshot(
-          profileStore: profileStore,
-          rssFeedStore: rssStore,
-          userDefaults: defaultsBox.defaults,
-          pushSecretStore: pushSecrets,
-          appVersion: version,
-          capturedAt: now
-        )
         let preview = try SettingsBackupRestoreEngine.buildRestorePreview(
           archiveURL: archiveURL,
           password: password,
@@ -179,6 +156,23 @@ extension AppState {
     }.value
   }
 
+  private func drainSettingsWrites() throws {
+    try flushRSSFeeds()
+    guard hasCompletedInitialRSSLoad, !hasPendingRSSSave, pendingRSSURLChanges.isEmpty else {
+      throw SettingsBackupError.incompleteOrCorruptSource("Pending RSS changes.")
+    }
+  }
+
+  // Capture one main-actor revision before detaching the archive work.
+  private func captureCurrentSettings() throws -> (
+    snapshot: LiveSettingsSnapshot, payload: SettingsBackupPayload
+  ) {
+    try drainSettingsWrites()
+    return try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: profileStore, rssFeedStore: rssFeedStore, userDefaults: userDefaults,
+      pushSecretStore: pushSecretStore, appVersion: currentAppVersion, capturedAt: nowProvider())
+  }
+
   func commitSettingsRestore(
     preview: SettingsRestorePreview,
     conflictChoices: [String: RestoreConflictChoice],
@@ -189,10 +183,23 @@ extension AppState {
     let now = self.nowProvider()
     let plan: SettingsRestorePlan
     do {
+      try drainSettingsWrites()
+      // A missing profile row does not prove its former Keychain item is gone.
+      let local = preview.liveSnapshot
+      let reservedProfiles = preview.payload.serverProfiles.filter { incoming in
+        !local.serverProfiles.contains { $0.id == incoming.id }
+          && ((try? profileStore.hasStoredCredential(for: incoming.id)) ?? true)
+      }
+      let reservedFeeds = preview.payload.rssFeeds.filter { incoming in
+        guard !local.rssFeeds.contains(where: { $0.id == incoming.id }) else { return false }
+        do { return try rssFeedStore.loadFeedURL(for: incoming.id) != nil } catch { return true }
+      }
       plan = try SettingsBackupRestoreEngine.resolveRestorePlan(
         preview: preview,
         conflictChoices: conflictChoices,
         acknowledgedWeakeningIDs: acknowledgedWeakeningIDs,
+        reservedProfileIDs: Set(reservedProfiles.map(\.id)),
+        reservedFeedIDs: Set(reservedFeeds.map(\.id)),
         now: now
       )
     } catch let backupError as SettingsBackupError {
@@ -225,13 +232,15 @@ extension AppState {
 
     // Apply safety hold first so property observers never trigger outbound actions.
     restoreSafetyHold = commitResult.safetyHoldState
-    stopWatchFolderMonitor()
-    pollingTask?.cancel()
-    pollingTask = nil
-    isPollingDesired = false
-    rssPollingTask?.cancel()
-    rssPollingTask = nil
-    cancelActivePushDispatchTasks()
+    isApplyingSettingsRestore = true
+    defer { isApplyingSettingsRestore = false }
+    let previousSelection = selectedProfileID
+    if restoreSafetyHold.holdWatchFolder { stopWatchFolderMonitor() }
+    if restoreSafetyHold.holdOutgoingNotifications { cancelActivePushDispatchTasks() }
+    for id in restoreSafetyHold.heldRSSFeedIDs {
+      rssFeedURLRevisions[id] = UUID()
+      rssPreviewItemsByFeedID[id] = nil
+    }
 
     if !plan.finalProfiles.isEmpty {
       let existingByID = Dictionary(
@@ -241,7 +250,8 @@ extension AppState {
       profiles = plan.finalProfiles.map { incoming in
         var resolved = incoming
         if let existing = existingByID[incoming.id],
-          existing.normalizedEndpointKey == incoming.normalizedEndpointKey,
+          existing.matchesEndpoint(of: incoming), existing.rpcURL == incoming.rpcURL,
+          existing.username == incoming.username,
           !existing.password.isEmpty
         {
           resolved.password = existing.password
@@ -254,6 +264,12 @@ extension AppState {
     {
       selectedProfileID = selectedID
     }
+    if selectedProfileID != previousSelection || restoreSafetyHold.isProfileHeld(selectedProfileID)
+    {
+      _ = resetActiveServerState(clearTorrentsAndUI: true)
+      isPollingDesired = false
+    }
+    reconcileFleetMonitor()
     ptSafeModeEnabled = plan.finalPTSafeModeEnabled
     confirmBeforeDelete = plan.finalConfirmBeforeDelete
     hitAndRunPolicy = plan.finalHitAndRunPolicy
@@ -292,10 +308,12 @@ extension AppState {
     if let badge = DockBadgeMode(rawValue: prefs.dockBadgeMode) {
       dockBadgeMode = badge
     }
-    autoCheckForUpdates = prefs.autoCheckForUpdates
+    updateDiagnostics.autoCheckForUpdates = prefs.autoCheckForUpdates
+    if !prefs.autoCheckForUpdates { stopBackgroundUpdateChecks() }
     if let freq = UpdateCheckFrequency(rawValue: prefs.updateCheckFrequency) {
-      updateCheckFrequency = freq
+      updateDiagnostics.updateCheckFrequency = freq
     }
+    syncInAppUpdaterPreferences()
 
     if restoreSafetyHold.isProfileHeld(selectedProfileID) {
       connectionState = .disconnected(
@@ -321,6 +339,10 @@ extension AppState {
   func releaseRestoredConnectionsHold() {
     guard !restoreSafetyHold.heldProfileIDs.isEmpty || restoreSafetyHold.holdAllAfterCorruptState
     else { return }
+    if restoreSafetyHold.holdAllAfterCorruptState {
+      guard hasCompletedInitialRSSLoad else { return }
+      restoreSafetyHold.heldRSSFeedIDs.formUnion(rssFeeds.map(\.id))
+    }
     restoreSafetyHold.heldProfileIDs.removeAll()
     restoreSafetyHold.holdAllAfterCorruptState = false
     restoreSafetyHold.save(to: userDefaults)

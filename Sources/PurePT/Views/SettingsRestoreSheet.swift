@@ -38,11 +38,11 @@ struct SettingsRestoreSheet: View {
       }
 
       if let commitResult {
-        committedSummaryView(commitResult)
+        ScrollView { committedSummaryView(commitResult) }.frame(maxHeight: 340)
       } else if let preview {
         previewContentView(preview)
       } else {
-        selectArchiveView
+        selectArchiveView.disabled(isLoadingPreview)
       }
 
       if let errorMessage {
@@ -113,12 +113,12 @@ struct SettingsRestoreSheet: View {
   private func previewContentView(_ preview: SettingsRestorePreview) -> some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 12) {
-        if !preview.safetyWeakenings.isEmpty {
+        if !preview.applicableWarnings(for: conflictChoices).isEmpty {
           VStack(alignment: .leading, spacing: 6) {
             Text("Safety Weakening Warnings")
               .font(.caption.weight(.semibold))
               .foregroundStyle(.orange)
-            ForEach(preview.safetyWeakenings) { warning in
+            ForEach(preview.applicableWarnings(for: conflictChoices)) { warning in
               Toggle(
                 isOn: Binding(
                   get: { acknowledgedWeakeningIDs.contains(warning.id) },
@@ -178,12 +178,13 @@ struct SettingsRestoreSheet: View {
                 Picker(
                   "",
                   selection: Binding(
-                    get: { conflictChoices[item.id] ?? item.availableChoices.first ?? .keepLocal },
+                    get: { conflictChoices[item.id] },
                     set: { conflictChoices[item.id] = $0 }
                   )
                 ) {
+                  Text(L10n.string("Choose...")).tag(Optional<RestoreConflictChoice>.none)
                   ForEach(item.availableChoices, id: \.self) { choice in
-                    Text(choiceLabel(choice)).tag(choice)
+                    Text(choiceLabel(choice)).tag(Optional(choice))
                   }
                 }
                 .labelsHidden()
@@ -194,19 +195,46 @@ struct SettingsRestoreSheet: View {
           }
         }
 
-        if !preview.credentialsRequiringReentry.isEmpty {
-          Text(
-            L10n.format(
-              "%lld credential(s) must be re-entered after restore.",
-              Int64(preview.credentialsRequiringReentry.count)
-            )
-          )
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-        }
+        credentialList(
+          preview.credentialsRequiringReentry.filter { item in
+            switch item.kind {
+            case .serverPassword:
+              return needsImport("profile:\(item.targetID.uuidString)", in: preview)
+            case .rssFeedURL:
+              return needsImport("rss:\(item.targetID.uuidString)", in: preview)
+            case .pushChannelSecret:
+              return needsImport("pushNotifications", in: preview)
+            }
+          })
       }
     }
     .frame(maxHeight: 340)
+  }
+
+  private func needsImport(_ id: String, in preview: SettingsRestorePreview) -> Bool {
+    guard let item = preview.diffItems.first(where: { $0.id == id }) else { return false }
+    return item.status == .new || (item.status == .conflicting && conflictChoices[id] != .keepLocal)
+  }
+
+  @ViewBuilder private func credentialList(_ items: [CredentialReentryItem]) -> some View {
+    if !items.isEmpty {
+      VStack(alignment: .leading) {
+        Text(
+          L10n.format("%lld credential(s) must be re-entered after restore.", Int64(items.count)))
+        ForEach(items) { item in
+          Text(verbatim: "\(credentialLabel(item.kind)) · \(item.displayName)")
+        }
+      }
+      .font(.caption)
+    }
+  }
+
+  private func credentialLabel(_ kind: CredentialReentryItem.Kind) -> String {
+    switch kind {
+    case .serverPassword: return L10n.string("Server credentials and RPC query")
+    case .rssFeedURL: return L10n.string("RSS Feed URL (stored in Keychain)")
+    case .pushChannelSecret: return L10n.string("Push & Webhooks")
+    }
   }
 
   private func committedSummaryView(_ result: RestoreCommitResult) -> some View {
@@ -224,6 +252,7 @@ struct SettingsRestoreSheet: View {
       )
       .font(.caption)
       .foregroundStyle(.secondary)
+      credentialList(result.safetyHoldState.credentialsRequiringReentry)
     }
     .padding(10)
     .background(Color.green.opacity(0.08))
@@ -235,7 +264,7 @@ struct SettingsRestoreSheet: View {
     let conflictsResolved = preview.diffItems.allSatisfy {
       $0.status != .conflicting || conflictChoices[$0.id] != nil
     }
-    let weakeningsAcked = preview.safetyWeakenings.allSatisfy {
+    let weakeningsAcked = preview.applicableWarnings(for: conflictChoices).allSatisfy {
       acknowledgedWeakeningIDs.contains($0.id)
     }
     return conflictsResolved && weakeningsAcked
@@ -296,13 +325,7 @@ struct SettingsRestoreSheet: View {
     switch await appState.previewSettingsRestore(at: url, password: password) {
     case .success(let loaded):
       preview = loaded
-      var defaults: [String: RestoreConflictChoice] = [:]
-      for item in loaded.diffItems where item.status == .conflicting {
-        if let first = item.availableChoices.first {
-          defaults[item.id] = first
-        }
-      }
-      conflictChoices = defaults
+      conflictChoices = [:]
       acknowledgedWeakeningIDs = []
       password = ""
     case .failure(let error):

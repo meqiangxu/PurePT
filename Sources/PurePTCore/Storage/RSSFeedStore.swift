@@ -472,13 +472,30 @@ public struct RSSFeedStore: @unchecked Sendable {
     }
 
     guard let data else {
+      if userDefaults.object(forKey: userDefaultsKey) != nil {
+        return .corrupt("Invalid RSS metadata.")
+      }
       return .empty
+    }
+    // Interactive loading can synthesize missing identifiers. A backup must never do so.
+    struct Identity: Decodable {
+      let id: UUID
+      let name: String
+    }
+    struct StoredFeed: Decodable {
+      let id: UUID
+      let name: String
+      let rules: [Identity]?
     }
     do {
       let decoded = try JSONDecoder().decode([LossyRSSFeed].self, from: data)
       let validFeeds = decoded.compactMap(\.feed)
       if validFeeds.count < decoded.count {
         return .partial(valid: validFeeds, failedCount: decoded.count - validFeeds.count)
+      }
+      let identities = try JSONDecoder().decode([StoredFeed].self, from: data)
+      guard Set(identities.map(\.id)).count == identities.count else {
+        return .corrupt("Duplicate RSS identifiers.")
       }
       return .loaded(validFeeds)
     } catch {

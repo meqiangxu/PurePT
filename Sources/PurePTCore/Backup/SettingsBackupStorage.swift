@@ -39,6 +39,8 @@ public struct BackupCopyResult: Equatable, Sendable {
 
 /// Manages private local backup storage, atomic generation promotion, and encrypted copy export.
 public struct SettingsBackupStorage: Sendable {
+  private static let indexLock = NSLock()
+
   /// Filename of the non-secret metadata index stored in the local backups folder.
   public static let indexFilename = "backup-index.json"
   /// File extension for encrypted PurePT settings backup archives.
@@ -159,6 +161,8 @@ public struct SettingsBackupStorage: Sendable {
       try beforePromoteHook()
     }
 
+    Self.indexLock.lock()
+    defer { Self.indexLock.unlock() }
     let previousFilename = loadMetadataIndex()?.activeFilename
     guard Darwin.rename(stagingURL.path, finalURL.path) == 0 else {
       let message = String(cString: strerror(errno))
@@ -166,7 +170,7 @@ public struct SettingsBackupStorage: Sendable {
     }
 
     let verifiedAt = Date()
-    let record = BackupMetadataRecord(
+    var record = BackupMetadataRecord(
       activeFilename: finalFilename,
       capturedAt: payload.capturedAt,
       lastVerifiedAt: verifiedAt,
@@ -176,6 +180,7 @@ public struct SettingsBackupStorage: Sendable {
       exclusions: payload.exclusions.excludedCategories,
       byteSize: Int64(ciphertext.count)
     )
+    record.verifiedDigest = Self.sha256Hex(ciphertext)
     do {
       try writeMetadataIndex(record, fileManager: fileManager)
     } catch {
@@ -197,10 +202,15 @@ public struct SettingsBackupStorage: Sendable {
   /// Updates the last verification timestamp and outcome in the local metadata index.
   public func recordVerificationResult(
     succeeded: Bool,
+    archiveURL: URL? = nil,
     at date: Date = Date(),
     fileManager: FileManager = .default
   ) throws {
-    guard var index = loadMetadataIndex() else { return }
+    Self.indexLock.lock()
+    defer { Self.indexLock.unlock() }
+    guard var index = loadMetadataIndex(),
+      archiveURL == nil || archiveURL?.lastPathComponent == index.activeFilename
+    else { return }
     index.lastVerifiedAt = date
     index.lastVerificationSucceeded = succeeded
     try writeMetadataIndex(index, fileManager: fileManager)
@@ -277,6 +287,13 @@ public struct SettingsBackupStorage: Sendable {
       throw SettingsBackupError.storageFailed(error.localizedDescription)
     }
     let sourceDigest = Self.sha256Hex(sourceData)
+    guard let metadata = loadMetadataIndex(),
+      metadata.activeFilename == sourceURL.lastPathComponent,
+      metadata.verifiedDigest == sourceDigest, metadata.byteSize == Int64(sourceData.count)
+    else {
+      throw SettingsBackupError.copyVerificationFailed(
+        L10n.string("The local backup has changed. Create a new backup before copying."))
+    }
 
     let tempURL = standardized.deletingLastPathComponent().appendingPathComponent(
       ".purept-copy-\(UUID().uuidString).tmp",
@@ -445,7 +462,9 @@ public struct SettingsBackupStorage: Sendable {
         remaining -= written
       }
     }
-    _ = Darwin.fsync(fd)
+    guard Darwin.fsync(fd) == 0 else {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
     _ = Darwin.chmod(url.path, 0o600)
   }
 

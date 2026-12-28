@@ -109,6 +109,9 @@ public enum SettingsBackupCaptureService: Sendable {
     appVersion: String,
     capturedAt: Date = Date()
   ) throws -> (snapshot: LiveSettingsSnapshot, payload: SettingsBackupPayload) {
+    PurePTStore.persistenceLock.lock()
+    defer { PurePTStore.persistenceLock.unlock() }
+    try rssFeedStore.flush()
     let profilesInspection = try profileStore.inspectPersistedProfilesReadOnly()
     let profiles: [ServerProfile]
     switch profilesInspection {
@@ -290,6 +293,30 @@ public enum SettingsBackupCaptureService: Sendable {
         hadStoredCredential: profileIDsWithCredentials.contains(profile.id)
       )
     }
+    var backupWatch = watchFolder
+    if let destinations = watchFolder.discoveredDestinations {
+      var portable: [UUID: BackupDiscoveredDestination] = [:]
+      for (id, destination) in destinations {
+        guard let original = profiles.first(where: { $0.id == id }),
+          original.engine == destination.engine,
+          original.normalizedEndpointKey == destination.endpoint,
+          let sanitized = backupProfiles.first(where: { $0.id == id })
+        else { continue }
+        portable[id] = BackupDiscoveredDestination(
+          engine: destination.engine, endpoint: sanitized.normalizedEndpointKey,
+          path: destination.path)
+      }
+      backupWatch.discoveredDestinations = portable
+    }
+    for profile in profiles where profile.rpcPath.contains("?") {
+      if !credentialReentryItems.contains(where: {
+        $0.kind == .serverPassword && $0.targetID == profile.id
+      }) {
+        credentialReentryItems.append(
+          CredentialReentryItem(
+            kind: .serverPassword, targetID: profile.id, displayName: profile.name))
+      }
+    }
     let backupFeeds = rssFeeds.map { feed in
       BackupRSSFeed(
         from: feed,
@@ -337,7 +364,7 @@ public enum SettingsBackupCaptureService: Sendable {
       reclaimCriteria: reclaimCriteria,
       confirmBeforeDelete: confirmBeforeDelete,
       rssFeeds: backupFeeds,
-      watchFolder: watchFolder,
+      watchFolder: backupWatch,
       notifications: notifications,
       pushNotifications: backupPush,
       generalPreferences: generalPreferences,
@@ -393,11 +420,14 @@ public enum SettingsBackupCaptureService: Sendable {
       let confirmBeforeDelete: Bool
       let rssFeeds: [RSSFeed]
       let watchFolder: BackupWatchFolderSettings
+      let destinations: [String: BackupDiscoveredDestination]?
       let notifications: NotificationSettings
       let pushNotifications: PushNotificationSettings
       let generalPreferences: BackupGeneralPreferences
       let siteDefaults: [BackupSiteDefaultEntry]?
     }
+    var canonicalWatch = watchFolder
+    canonicalWatch.discoveredDestinations = nil
     let body = FingerprintBody(
       serverProfiles: serverProfiles,
       selectedProfileID: selectedProfileID,
@@ -407,7 +437,10 @@ public enum SettingsBackupCaptureService: Sendable {
       reclaimCriteria: reclaimCriteria,
       confirmBeforeDelete: confirmBeforeDelete,
       rssFeeds: rssFeeds,
-      watchFolder: watchFolder,
+      watchFolder: canonicalWatch,
+      destinations: watchFolder.discoveredDestinations?.reduce(into: [:]) {
+        $0[$1.key.uuidString] = $1.value
+      },
       notifications: notifications,
       pushNotifications: pushNotifications,
       generalPreferences: generalPreferences,
@@ -425,8 +458,10 @@ public enum SettingsBackupCaptureService: Sendable {
     userDefaults: UserDefaults,
     label: String
   ) throws -> T? {
-    guard let data = userDefaults.data(forKey: key) else {
-      return nil
+    guard let raw = userDefaults.object(forKey: key) else { return nil }
+    guard let data = raw as? Data else {
+      throw SettingsBackupError.incompleteOrCorruptSource(
+        L10n.format("Could not read saved %@.", label))
     }
     do {
       return try JSONDecoder().decode(T.self, from: data)

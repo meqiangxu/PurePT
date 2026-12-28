@@ -129,7 +129,7 @@ public enum SettingsBackupError: LocalizedError, Equatable, Sendable {
 
 /// Key derivation parameters serialized in the authenticated archive header.
 public struct PBKDF2Params: Codable, Equatable, Sendable {
-  /// KDF algorithm identifier (`"pbkdf2-hmac-sha256"`).
+  /// Password derivation algorithm identifier.
   public let algorithm: String
   /// Number of PBKDF2 iterations.
   public let iterations: Int
@@ -148,11 +148,11 @@ public struct PBKDF2Params: Codable, Equatable, Sendable {
 public struct EncryptedArchiveHeader: Codable, Equatable, Sendable {
   /// Archive container framing version.
   public let formatVersion: Int
-  /// Archive content kind identifier (e.g. `"settings-backup"`).
+  /// Identifier for the type of archive contents.
   public let archiveType: String
   /// Key derivation parameters used to unlock the payload.
   public let kdf: PBKDF2Params
-  /// Cipher identifier (`"aes-256-gcm"`).
+  /// Authenticated encryption algorithm identifier.
   public let cipher: String
   /// Random 12-byte AES-GCM nonce.
   public let nonce: Data

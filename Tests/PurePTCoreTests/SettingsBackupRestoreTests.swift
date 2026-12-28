@@ -235,6 +235,13 @@ struct SettingsBackupRestoreTests {
       password: "RestorePass#99",
       liveSnapshot: live
     )
+    let changedPolicy = try #require(preview.diffItems.first { $0.id == "watchFolder" })
+    #expect(changedPolicy.detail.contains("folderPath"))
+    #expect(changedPolicy.detail.contains("/tmp/watch"))
+    #expect(throws: SettingsBackupError.self) {
+      try SettingsBackupRestoreEngine.resolveRestorePlan(
+        preview: preview, conflictChoices: [:], acknowledgedWeakeningIDs: [])
+    }
     let collisionItem = try #require(
       preview.diffItems.first { $0.id == "profile:\(sharedID.uuidString)" }
     )
@@ -262,8 +269,102 @@ struct SettingsBackupRestoreTests {
       acknowledgedWeakeningIDs: []
     )
     #expect(plan.finalProfiles.count == 2)
+    var replay = live
+    replay.serverProfiles = plan.finalProfiles
+    replay.selectedProfileID = plan.finalSelectedProfileID
+    replay.watchFolder = plan.finalWatchFolder
+    let second = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: archiveURL, password: "RestorePass#99", liveSnapshot: replay)
+    let repeated = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: second,
+      conflictChoices: [
+        "profile:\(sharedID.uuidString)": .keepBothRemapped, "watchFolder": .useBackup,
+      ],
+      acknowledgedWeakeningIDs: [])
+    #expect(repeated.finalProfiles == plan.finalProfiles)
+    #expect(repeated.profileIDRemap == plan.profileIDRemap)
+    #expect(repeated.finalWatchFolder == plan.finalWatchFolder)
     let remappedID = try #require(plan.profileIDRemap[sharedID])
     #expect(remappedID != sharedID)
+    // The prior copy is itself being changed by this archive. It cannot be reused for A.
+    var both = payload
+    var replacement = incomingProfile
+    replacement.id = remappedID
+    replacement.name = "Updated"
+    both.serverProfiles.append(replacement)
+    let combined = try writeBackupArchive(to: dir, payload: both)
+    let next = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: combined, password: "RestorePass#99", liveSnapshot: replay)
+    let distinct = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: next,
+      conflictChoices: [
+        "profile:\(sharedID.uuidString)": .keepBothRemapped,
+        "profile:\(remappedID.uuidString)": .useBackup, "watchFolder": .useBackup,
+      ], acknowledgedWeakeningIDs: [])
+    let firstFeed = BackupRSSFeed(
+      id: UUID(), name: "Old", redactedURLPreview: "https://example.org/news",
+      pollIntervalMinutes: 60, isEnabled: true, rules: [], hadStoredFeedURL: true)
+    var otherFeed = firstFeed
+    otherFeed.id = UUID()
+    var localFeed = firstFeed.toRSSFeed()
+    localFeed.name = "Local only"
+    replay.rssFeeds = [localFeed, otherFeed.toRSSFeed()]
+    otherFeed.name = "Changed"
+    both.rssFeeds = [firstFeed, otherFeed]
+    for _ in 0..<2 {
+      both.serverProfiles.reverse()
+      both.rssFeeds.reverse()
+      let source = try writeBackupArchive(to: dir, payload: both)
+      let choices: [String: RestoreConflictChoice] = [
+        "profile:\(sharedID.uuidString)": .keepBothRemapped,
+        "profile:\(remappedID.uuidString)": .useBackup, "watchFolder": .useBackup,
+        "rss:\(firstFeed.id.uuidString)": .keepBothRemapped,
+        "rss:\(otherFeed.id.uuidString)": .useBackup,
+      ]
+      func resolve(_ snapshot: LiveSettingsSnapshot) throws -> SettingsRestorePlan {
+        let preview = try SettingsBackupRestoreEngine.buildRestorePreview(
+          archiveURL: source, password: "RestorePass#99", liveSnapshot: snapshot)
+        return try SettingsBackupRestoreEngine.resolveRestorePlan(
+          preview: preview, conflictChoices: choices, acknowledgedWeakeningIDs: [])
+      }
+      let imported = try resolve(replay)
+      #expect(imported.finalRSSFeeds.count == 3)
+      #expect(imported.finalProfiles.count == 3)
+      #expect(Set(imported.rssFeedIDRemap.values).count == 2)
+      var again = replay
+      again.serverProfiles = imported.finalProfiles
+      again.rssFeeds = imported.finalRSSFeeds
+      again.selectedProfileID = imported.finalSelectedProfileID
+      again.watchFolder = imported.finalWatchFolder
+      let restored = try resolve(again)
+      #expect(restored.rssFeedIDRemap == imported.rssFeedIDRemap)
+      #expect(restored.profileIDRemap == imported.profileIDRemap)
+      #expect(restored.finalSelectedProfileID == imported.finalSelectedProfileID)
+      #expect(restored.finalWatchFolder == imported.finalWatchFolder)
+    }
+    // Only one of two incoming feeds can claim the same local subscription.
+    var twin = firstFeed
+    twin.id = UUID()
+    both.rssFeeds = [firstFeed, twin]
+    both.credentialsRequiringReentry = both.rssFeeds.map {
+      CredentialReentryItem(kind: .rssFeedURL, targetID: $0.id, displayName: $0.name)
+    }
+    replay.rssFeeds = [firstFeed.toRSSFeed(withID: UUID())]
+    let twinsURL = try writeBackupArchive(to: dir, payload: both)
+    let twins = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: twinsURL, password: "RestorePass#99", liveSnapshot: replay)
+    let additions = twins.diffItems.filter { $0.category == "rssFeed" && $0.status == .new }
+    #expect(additions.map(\.id) == ["rss:\(twin.id.uuidString)"])
+    let result = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: twins,
+      conflictChoices: [
+        "profile:\(sharedID.uuidString)": .keepBothRemapped,
+        "profile:\(remappedID.uuidString)": .useBackup, "watchFolder": .useBackup,
+      ], acknowledgedWeakeningIDs: [])
+    #expect(result.safetyHoldState.heldRSSFeedIDs == [twin.id])
+    #expect(result.finalRSSFeeds.count == 2)
+    #expect(distinct.finalProfiles.count == 3)
+    #expect(distinct.profileIDRemap[sharedID] != distinct.profileIDRemap[remappedID])
     #expect(plan.finalSelectedProfileID == remappedID)
     #expect(plan.finalWatchFolder.discoveredDestinations?[remappedID]?.path == "/remote/downloads")
   }
@@ -347,6 +448,42 @@ struct SettingsBackupRestoreTests {
         userDefaults: defaults,
         rollbackDirectoryURL: dir.appendingPathComponent(".rollback")
       )
+    }
+  }
+
+  @Test("External pauses and new tracker exemptions require explicit review")
+  func protectionChanges() throws {
+    let dir = try makeTempDir("policy")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (defaults, suite) = try makeIsolatedDefaults("policy")
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let creds = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    let feeds = RSSFeedStore(
+      userDefaults: defaults, userDefaultsKey: "feeds", credentialStore: creds)
+    let (live, original) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: store, rssFeedStore: feeds, userDefaults: defaults, pushSecretStore: nil,
+      appVersion: "test")
+    var withOverride = live
+    withOverride.hitAndRunPolicy.trackerOverrides = [
+      TrackerHitAndRunOverride(trackerHost: "public.example", rule: .defaultPTRule)
+    ]
+    let removal = try writeBackupArchive(to: dir, payload: original)
+    let removed = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: removal, password: "RestorePass#99", liveSnapshot: withOverride)
+    #expect(removed.safetyWeakenings.contains { $0.id == "weak:hitAndRun" })
+    for policy in [
+      HitAndRunPolicy(allowExternalPauseOfProtected: true),
+      HitAndRunPolicy(trackerOverrides: [
+        TrackerHitAndRunOverride(trackerHost: "example.org", rule: HitAndRunRule(isEnabled: false))
+      ]),
+    ] {
+      var payload = original
+      payload.hitAndRunPolicy = policy
+      let url = try writeBackupArchive(to: dir, payload: payload)
+      let preview = try SettingsBackupRestoreEngine.buildRestorePreview(
+        archiveURL: url, password: "RestorePass#99", liveSnapshot: live)
+      #expect(preview.safetyWeakenings.contains { $0.id == "weak:hitAndRun" })
     }
   }
 
@@ -540,6 +677,38 @@ struct SettingsBackupRestoreTests {
     } catch SettingsBackupError.incompleteOrCorruptSource {
       // Expected.
     }
+  }
+
+  @Test("Strict capture refuses missing identities and wrong preference types")
+  func damagedSources() throws {
+    let (defaults, suite) = try makeIsolatedDefaults("strict")
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let creds = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    let feeds = RSSFeedStore(
+      userDefaults: defaults, userDefaultsKey: "feeds", credentialStore: creds)
+    defaults.set(Data("[{}]".utf8), forKey: "feeds")
+    if case .loaded = feeds.inspectPersistedFeedsReadOnly() {
+      Issue.record("Incomplete RSS metadata treated as a valid subscription")
+    }
+    defaults.set("invalid", forKey: AppPersistenceKeys.profiles)
+    #expect(throws: PurePTStoreError.self) { try store.inspectPersistedProfilesReadOnly() }
+    defaults.removeObject(forKey: AppPersistenceKeys.profiles)
+    var profile = ServerProfile.defaultLocal
+    profile.rpcPath = "/rpc?token=SYNTHETIC_QUERY_TOKEN"
+    try store.saveProfiles([profile])
+    defaults.removeObject(forKey: "feeds")
+    let watch = BackupWatchFolderSettings(discoveredDestinations: [
+      profile.id: BackupDiscoveredDestination(
+        engine: profile.engine, endpoint: profile.normalizedEndpointKey, path: "/downloads")
+    ])
+    defaults.set(try JSONEncoder().encode(watch), forKey: AppPersistenceKeys.watchFolderSettings)
+    let (_, payload) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: store, rssFeedStore: feeds, userDefaults: defaults,
+      pushSecretStore: nil, appVersion: "test")
+    let encoded = try JSONEncoder().encode(payload)
+    #expect(!String(decoding: encoded, as: UTF8.self).contains("SYNTHETIC_QUERY_TOKEN"))
+    #expect(payload.serverProfiles.first?.rpcPath == "/rpc")
   }
 
   @Test("Corrupt RSS store fails closed during backup capture")

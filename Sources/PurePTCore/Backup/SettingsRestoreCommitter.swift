@@ -32,9 +32,9 @@ public struct RestoreCommitResult: Equatable, Sendable {
 
 /// Executes journaled, rollback-capable settings restore commits and crash recovery.
 public struct SettingsRestoreCommitter: Sendable {
-  /// Filename of the pending rollback snapshot inside `.rollback/`.
+  /// Filename of the pending rollback snapshot.
   public static let rollbackFilename = "rollback-pending.json"
-  /// Filename of the in-progress journal marker inside `.rollback/`.
+  /// Filename of the in-progress journal marker.
   public static let journalFilename = "journal-state.json"
 
   private struct DefaultsSnapshotEntry: Codable, Sendable {
@@ -151,6 +151,12 @@ public struct SettingsRestoreCommitter: Sendable {
     beforeUserDefaultsWriteHook: (@Sendable () throws -> Void)? = nil,
     fileManager: FileManager = .default
   ) throws -> RestoreCommitResult {
+    PurePTStore.persistenceLock.lock()
+    defer { PurePTStore.persistenceLock.unlock() }
+    let pending = rollbackDirectoryURL.appendingPathComponent(Self.journalFilename)
+    guard !fileManager.fileExists(atPath: pending.path) else {
+      throw SettingsBackupError.storageFailed("An interrupted restore still needs recovery.")
+    }
     // Refuse to overwrite profiles that still hold unmigrated legacy plaintext passwords.
     let profileInspection = try profileStore.inspectPersistedProfilesReadOnly()
     if case .loaded(_, let hasLegacyPasswords) = profileInspection, hasLegacyPasswords {
@@ -171,6 +177,8 @@ public struct SettingsRestoreCommitter: Sendable {
       throw SettingsBackupError.stalePreview
     }
 
+    var hold = plan.safetyHoldState
+    hold.retainPendingReviews(from: RestoreSafetyHoldState.load(from: userDefaults))
     try ensurePrivateDirectory(rollbackDirectoryURL, fileManager: fileManager)
     let rollbackURL = rollbackDirectoryURL.appendingPathComponent(
       Self.rollbackFilename,
@@ -263,16 +271,17 @@ public struct SettingsRestoreCommitter: Sendable {
       userDefaults.set(prefs.autoCheckForUpdates, forKey: AppPersistenceKeys.autoCheckForUpdates)
       userDefaults.set(prefs.updateCheckFrequency, forKey: AppPersistenceKeys.updateCheckFrequency)
 
-      plan.safetyHoldState.save(to: userDefaults)
-      userDefaults.synchronize()
-
-      try? fileManager.removeItem(at: journalURL)
+      hold.save(to: userDefaults)
+      guard userDefaults.synchronize() else {
+        throw SettingsBackupError.storageFailed("Could not save restored settings.")
+      }
+      try fileManager.removeItem(at: journalURL)
       try? fileManager.removeItem(at: rollbackURL)
 
       return RestoreCommitResult(
         profileCount: plan.finalProfiles.count,
         rssFeedCount: plan.finalRSSFeeds.count,
-        safetyHoldState: plan.safetyHoldState,
+        safetyHoldState: hold,
         profileIDRemap: plan.profileIDRemap,
         rssFeedIDRemap: plan.rssFeedIDRemap
       )
@@ -289,7 +298,7 @@ public struct SettingsRestoreCommitter: Sendable {
             + SensitiveTextRedactor.redactSensitiveText(rollbackError.localizedDescription)
         )
       }
-      try? fileManager.removeItem(at: journalURL)
+      try fileManager.removeItem(at: journalURL)
       try? fileManager.removeItem(at: rollbackURL)
       throw error
     }
@@ -327,7 +336,7 @@ public struct SettingsRestoreCommitter: Sendable {
     }
 
     try Self.applyRollback(snapshot, rssFeedStore: rssFeedStore, userDefaults: userDefaults)
-    try? fileManager.removeItem(at: journalURL)
+    try fileManager.removeItem(at: journalURL)
     try? fileManager.removeItem(at: rollbackURL)
     return true
   }
@@ -341,7 +350,9 @@ public struct SettingsRestoreCommitter: Sendable {
       entry.apply(to: userDefaults)
     }
     try rssFeedStore.restoreRawPersistedData(snapshot.rssRawData)
-    userDefaults.synchronize()
+    guard userDefaults.synchronize() else {
+      throw SettingsBackupError.storageFailed("Could not persist the rollback.")
+    }
   }
 
   private func ensurePrivateDirectory(_ url: URL, fileManager: FileManager) throws {
@@ -382,7 +393,9 @@ public struct SettingsRestoreCommitter: Sendable {
         remaining -= written
       }
     }
-    _ = Darwin.fsync(fd)
+    guard Darwin.fsync(fd) == 0 else {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
     guard Darwin.rename(tempURL.path, url.path) == 0 else {
       throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
     }

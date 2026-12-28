@@ -42043,6 +42043,94 @@
         }
       }
     },
+    "The local backup has changed. Create a new backup before copying." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The local backup has changed. Create a new backup before copying."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La copia local ha cambiado. Crea otra antes de copiarla."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地备份已改变。请先创建新备份再拷贝。"
+          }
+        }
+      }
+    },
+    "Review existing files" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Review existing files"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisar archivos existentes"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查现有文件"
+          }
+        }
+      }
+    },
+    "Existing files stay in place. Only new files will be processed." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Existing files stay in place. Only new files will be processed."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los archivos existentes se mantendrán donde están. Solo se procesarán los nuevos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "现有文件将保留在原处，只处理新增文件。"
+          }
+        }
+      }
+    },
+    "Server credentials and RPC query" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server credentials and RPC query"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credenciales del servidor y consulta RPC"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务器凭据和 RPC 查询参数"
+          }
+        }
+      }
+    },
     "Settings Backup & Restore" : {
       "localizations" : {
         "en" : {

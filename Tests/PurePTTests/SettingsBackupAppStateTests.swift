@@ -28,6 +28,19 @@ private actor CountingNotificationDeliverer: UserNotificationDelivering {
   func currentCount() -> Int { deliveredCount }
 }
 
+@MainActor
+private final class BackupTestUpdater: InAppUpdating {
+  let isActive = true
+  let canCheckForUpdates = true
+  var automaticallyChecksForUpdates = true
+  var updateCheckInterval: TimeInterval = 0
+  var lastUpdateCheckDate: Date?
+  var onStateChange: (@MainActor () -> Void)?
+  func startIfNeeded() -> Bool { true }
+  func checkForUpdates() { Issue.record("Unexpected update check") }
+  func checkForUpdatesInBackground() { Issue.record("Unexpected update check") }
+}
+
 @Suite("SettingsBackupAppStateTests")
 @MainActor
 struct SettingsBackupAppStateTests {
@@ -93,7 +106,7 @@ struct SettingsBackupAppStateTests {
       ),
       notifications: NotificationSettings(isEnabled: true),
       pushNotifications: BackupPushNotificationSettings(),
-      generalPreferences: BackupGeneralPreferences(),
+      generalPreferences: BackupGeneralPreferences(autoCheckForUpdates: false),
       credentialsRequiringReentry: []
     )
     _ = try backupStorage.writeAndVerifyGeneration(
@@ -115,6 +128,9 @@ struct SettingsBackupAppStateTests {
       backupStorage: backupStorage
     )
 
+    let updater = BackupTestUpdater()
+    appState.inAppUpdater = updater
+    appState.isUsingInAppUpdater = true
     let previewResult = await appState.previewSettingsRestore(
       at: archiveURL,
       password: "AppPassword#1"
@@ -145,6 +161,38 @@ struct SettingsBackupAppStateTests {
     #expect(appState.restoreSafetyHold.holdWatchFolder)
     #expect(appState.restoreSafetyHold.holdOutgoingNotifications)
     #expect(appState.hasCompletedOnboarding)
+    #expect(!updater.automaticallyChecksForUpdates)
+
+    let automation = PurePTAutomationService(
+      store: appState.profileStore,
+      backendFactory: { TorrentBackendFactory.makeBackend(profile: $0, transport: rpc) })
+    do {
+      _ = try await automation.getStatus()
+      Issue.record("Unexpected automation access")
+    } catch PurePTAutomationError.invalidArguments {
+      // A restore hold rejects the operation before creating a connection.
+    }
+    #expect(await rpc.currentCount() == 0)
+    let initialEpoch = appState.connectionEpoch
+    #expect(initialEpoch > 0)
+    let repeated = try await appState.previewSettingsRestore(
+      at: archiveURL, password: "AppPassword#1"
+    ).get()
+    appState.startRSSPollingScheduler()
+    defer { appState.stopPolling() }
+    _ = try await appState.commitSettingsRestore(
+      preview: repeated, conflictChoices: [:], acknowledgedWeakeningIDs: []
+    ).get()
+    #expect(appState.isRSSSchedulerRunning)
+    #expect(appState.restoreSafetyHold.isProfileHeld(profile.id))
+    #expect(appState.restoreSafetyHold.isRSSFeedHeld(feed.id))
+    #expect(appState.restoreSafetyHold.holdWatchFolder)
+    #expect(appState.restoreSafetyHold.holdOutgoingNotifications)
+
+    appState.hasPendingRSSSave = true
+    let unsaved = await appState.previewSettingsRestore(at: archiveURL, password: "AppPassword#1")
+    if case .success = unsaved { Issue.record("Preview ignored unsaved RSS changes") }
+    #expect(appState.hasPendingRSSSave)
 
     // Simulate relaunch on same isolated defaults.
     let relaunched = AppState(
@@ -250,6 +298,46 @@ struct SettingsBackupAppStateTests {
     #expect(try creds.loadPassword(for: existingProfile.id) == "EXISTING_KEYCHAIN_SECRET")
     let addedProfile = try #require(appState.profiles.first { $0.id == incomingProfile.id })
     #expect(addedProfile.password.isEmpty)
+  }
+
+  @Test("Reviewing a corrupt connection hold keeps RSS paused separately")
+  func recoverCorruptHold() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "review-corrupt")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    defaults.set(Data("bad".utf8), forKey: AppPersistenceKeys.restoreSafetyHold)
+    let state = AppState(userDefaults: defaults, autoStartPolling: false)
+    let feed = RSSFeed(name: "News", redactedURLPreview: "https://example.org/rss")
+    state.rssFeeds = [feed]
+    state.restoreSafetyHold = RestoreSafetyHoldState(heldProfileIDs: [state.selectedProfileID])
+    #expect(!state.canPollAllEnabledRSSFeeds)
+    #expect(!state.canPollRSSFeed(id: feed.id))
+    state.restoreSafetyHold = RestoreSafetyHoldState.load(from: defaults)
+    state.releaseRestoredConnectionsHold()
+    let hold = RestoreSafetyHoldState.load(from: defaults)
+    #expect(!hold.isProfileHeld(state.selectedProfileID))
+    #expect(hold.isRSSFeedHeld(feed.id))
+    state.releaseAllRestoredRSSFeedsHold()
+    #expect(!RestoreSafetyHoldState.load(from: defaults).isRSSFeedHeld(feed.id))
+  }
+
+  @Test("Failed journal recovery pauses all categories and preserves the pending journal")
+  func failedRecovery() async throws {
+    let dir = try makeTempDir("journal")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "failed-recovery")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let storage = SettingsBackupStorage(directoryURL: dir)
+    try FileManager.default.createDirectory(
+      at: storage.rollbackDirectoryURL, withIntermediateDirectories: true)
+    let journal = storage.rollbackDirectoryURL.appendingPathComponent(
+      SettingsRestoreCommitter.journalFilename)
+    try Data().write(to: journal)
+    let state = AppState(userDefaults: defaults, autoStartPolling: false, backupStorage: storage)
+    #expect(state.restoreSafetyHold.isProfileHeld(state.selectedProfileID))
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(UUID()))
+    #expect(state.restoreSafetyHold.holdWatchFolder)
+    #expect(state.restoreSafetyHold.holdOutgoingNotifications)
+    #expect(FileManager.default.fileExists(atPath: journal.path))
   }
 
   @Test("Backup localization keys resolve across en, es, and zh-Hans")

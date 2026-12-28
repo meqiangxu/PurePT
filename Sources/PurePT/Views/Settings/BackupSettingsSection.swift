@@ -9,6 +9,7 @@ struct BackupSettingsSection: View {
   @State private var isBackupSheetPresented = false
   @State private var isTestSheetPresented = false
   @State private var isRestoreSheetPresented = false
+  @State private var watchedFiles: [URL]?
   @State private var copyFeedbackMessage: String?
   @State private var copyWarnings: [BackupCopyDestinationWarning] = []
   @State private var copyErrorMessage: String?
@@ -157,10 +158,13 @@ struct BackupSettingsSection: View {
       .foregroundStyle(.secondary)
 
       HStack(spacing: 8) {
-        if !appState.restoreSafetyHold.heldProfileIDs.isEmpty {
+        if !appState.restoreSafetyHold.heldProfileIDs.isEmpty
+          || appState.restoreSafetyHold.holdAllAfterCorruptState
+        {
           Button("Reconnect servers") {
             appState.releaseRestoredConnectionsHold()
           }
+          .disabled(!appState.hasCompletedInitialRSSLoad)
           .buttonStyle(.bordered)
           .controlSize(.mini)
         }
@@ -172,11 +176,32 @@ struct BackupSettingsSection: View {
           .controlSize(.mini)
         }
         if appState.restoreSafetyHold.holdWatchFolder {
-          Button("Resume watch folder") {
-            appState.releaseRestoredWatchFolderHold()
+          Button("Review existing files") {
+            watchedFiles = appState.listExistingWatchedTorrentFiles()
           }
           .buttonStyle(.bordered)
           .controlSize(.mini)
+          .sheet(
+            isPresented: Binding(
+              get: { watchedFiles != nil }, set: { if !$0 { watchedFiles = nil } }
+            )
+          ) {
+            VStack(alignment: .leading) {
+              Text("Existing files stay in place. Only new files will be processed.")
+              List(watchedFiles ?? [], id: \.self) { file in
+                Text(verbatim: file.lastPathComponent)
+              }
+              HStack {
+                Button("Cancel") { watchedFiles = nil }
+                Button("Resume watch folder") {
+                  watchedFiles = nil
+                  appState.releaseRestoredWatchFolderHold()
+                }
+              }
+            }
+            .padding()
+            .frame(width: 460, height: 300)
+          }
         }
         if appState.restoreSafetyHold.holdOutgoingNotifications {
           Button("Enable notifications") {
@@ -207,7 +232,7 @@ struct BackupSettingsSection: View {
       return
     }
 
-    switch appState.saveEncryptedBackupCopy(to: destinationURL, overwrite: true) {
+    switch appState.saveEncryptedBackupCopy(to: destinationURL, overwrite: false) {
     case .success(let result):
       copyWarnings = result.warnings
       copyFeedbackMessage = L10n.format(

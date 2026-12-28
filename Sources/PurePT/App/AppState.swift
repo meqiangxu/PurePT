@@ -24,7 +24,7 @@ final class AppState {
 
   var profiles: [ServerProfile] {
     didSet {
-      persistProfiles()
+      if !isApplyingSettingsRestore { persistProfiles() }
       rebuildProfilesByID()
       discardInvalidWatchImports()
       syncFleetTelemetryCaches()
@@ -89,10 +89,12 @@ final class AppState {
     }
   }
 
+  @ObservationIgnored var isApplyingSettingsRestore = false
+
   var ptSafeModeEnabled: Bool {
     didSet {
       userDefaults.set(ptSafeModeEnabled, forKey: Keys.ptSafeModeEnabled)
-      guard connectionState.isConnected else { return }
+      guard !isApplyingSettingsRestore, connectionState.isConnected else { return }
       if ptSafeModeEnabled {
         Task {
           if await enforcePTSafeModeIfNeeded(announceIfChanged: true) {
@@ -154,7 +156,7 @@ final class AppState {
   var notificationSettings: NotificationSettings {
     didSet {
       persistNotificationSettings()
-      if notificationSettings.isEnabled && !oldValue.isEnabled {
+      if !isApplyingSettingsRestore && notificationSettings.isEnabled && !oldValue.isEnabled {
         Task { _ = await requestNotificationAuthorization() }
       }
     }
@@ -1307,15 +1309,16 @@ final class AppState {
           itemLabel: "PurePT RSS Feed URL"
         )
         : InMemoryCredentialStore())
+    let usesLiveStorage = autoStartPolling && userDefaults === UserDefaults.standard
     let resolvedRSSStore = RSSFeedStore(
       userDefaults: userDefaults,
       userDefaultsKey: Keys.rssFeeds,
       credentialStore: resolvedRSSCredentialStore,
-      fileURL: rssFileURL ?? (autoStartPolling ? RSSFeedStore.defaultFileURL() : nil)
+      fileURL: rssFileURL ?? (usesLiveStorage ? RSSFeedStore.defaultFileURL() : nil)
     )
     let resolvedBackupStorage =
       backupStorage
-      ?? (autoStartPolling
+      ?? (usesLiveStorage
         ? SettingsBackupStorage()
         : SettingsBackupStorage(
           directoryURL: FileManager.default.temporaryDirectory
@@ -1337,6 +1340,12 @@ final class AppState {
       )
     }
     self.lastBackupMetadata = resolvedBackupStorage.loadMetadataIndex()
+    if restoreRecoveryFailureDetail != nil {
+      RestoreSafetyHoldState(
+        holdWatchFolder: true, holdOutgoingNotifications: true,
+        holdAllAfterCorruptState: true
+      ).save(to: userDefaults)
+    }
     self.restoreSafetyHold = RestoreSafetyHoldState.load(from: userDefaults)
     let resolvedRSSWatcher = RSSWatcherCoordinator(
       rssFeedStore: resolvedRSSStore,
