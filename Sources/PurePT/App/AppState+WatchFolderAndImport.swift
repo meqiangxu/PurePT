@@ -447,7 +447,7 @@ extension AppState {
       case .httpError(let statusCode, _):
         return statusCode == 408 || statusCode == 409 || statusCode == 429 || statusCode >= 500
       case .invalidURL, .invalidArgument, .unauthorized, .forbidden, .rpcError, .encodingError,
-        .decodingError, .profileChanged:
+        .decodingError, .profileChanged, .addedTorrentFileSelectionFailed:
         return false
       }
     }

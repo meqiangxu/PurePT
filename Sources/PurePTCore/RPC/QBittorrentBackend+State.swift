@@ -298,6 +298,9 @@ extension QBittorrentBackend {
 
     var serverState = QBittorrentServerState()
     var hasServerState = false
+    var freeSpaceSavePath: String?
+    var savePathGeneration: UInt64 = 0
+    var freeSpaceRevision: UInt64 = 0
 
     var trackersByHash: [String: CachedTrackersEntry] = [:]
     var inferredPrivateByHash: [String: Bool] = [:]
@@ -384,6 +387,13 @@ extension QBittorrentBackend {
       }
     }
 
+    mutating func invalidateFreeSpaceCache() {
+      freeSpaceSavePath = nil
+      serverState.freeSpaceOnDisk = -1
+      savePathGeneration &+= 1
+      freeSpaceRevision &+= 1
+    }
+
     /// Clears all sync and inspector caches and advances sync and reset generations.
     mutating func reset() {
       lastRid = 0
@@ -397,6 +407,9 @@ extension QBittorrentBackend {
       hasReportedShareLimitAction = false
       serverState = QBittorrentServerState()
       hasServerState = false
+      freeSpaceSavePath = nil
+      savePathGeneration &+= 1
+      freeSpaceRevision &+= 1
       trackersByHash.removeAll()
       inferredPrivateByHash.removeAll()
       fileIndicesByHash.removeAll()

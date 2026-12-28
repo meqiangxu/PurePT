@@ -23,13 +23,37 @@ extension QBittorrentBackend {
     let normalizedUnwanted = try Self.validateNonNegativeFileIndices(filesUnwanted)
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
 
+    let needsFileSelection: Bool
+    if normalizedUnwanted.isEmpty {
+      needsFileSelection = false
+    } else if let metadata, !metadata.files.isEmpty {
+      let filesByIndex = Dictionary(
+        metadata.files.map { ($0.index, $0) },
+        uniquingKeysWith: { first, _ in first }
+      )
+      var hasUnwantedPayload = false
+      for index in normalizedUnwanted {
+        guard let file = filesByIndex[index] else {
+          throw TransmissionRPCError.invalidArgument(
+            L10n.format("File index %lld was not found in the torrent metadata.", index)
+          )
+        }
+        if !file.isPadding {
+          hasUnwantedPayload = true
+        }
+      }
+      needsFileSelection = hasUnwantedPayload
+    } else {
+      needsFileSelection = true
+    }
+
     try validateBoundProfile()
     let expectedEpoch = profileEpoch
     try await refreshVersionsIfNeeded(expectedEpoch: expectedEpoch)
     guard profileEpoch == expectedEpoch else {
       throw TransmissionRPCError.profileChanged
     }
-    let effectivePaused = !normalizedUnwanted.isEmpty ? true : paused
+    let effectivePaused = needsFileSelection ? true : paused
     var fields = pauseFieldsForAddTorrent(paused: effectivePaused)
     if let trimmedDir, !trimmedDir.isEmpty {
       fields.append(("savepath", trimmedDir))
@@ -62,13 +86,21 @@ extension QBittorrentBackend {
         transmissionID: QBittorrentTorrentSnapshot.nonTrappingFallbackID(for: metainfoBase64)
       )
 
+    let displayName = SensitiveTextRedactor.redactSensitiveText(metadata?.name ?? "Torrent")
     var effectiveTargetID = canonicalID
-    if !normalizedUnwanted.isEmpty, !hash.isEmpty {
-      effectiveTargetID = try await setFilesWantedForAddedTorrent(
+    if needsFileSelection {
+      guard let metadata, !hash.isEmpty else {
+        throw TransmissionRPCError.addedTorrentFileSelectionFailed(
+          name: displayName,
+          detail: L10n.string("Could not parse torrent metadata to map file selections.")
+        )
+      }
+      effectiveTargetID = try await applyUnwantedFilesForAddedTorrent(
         canonicalID: canonicalID,
         hash: hash,
-        fileIndices: normalizedUnwanted,
-        wanted: false,
+        displayName: displayName,
+        metadata: metadata,
+        unwantedIndices: normalizedUnwanted,
         expectedEpoch: expectedEpoch
       )
       guard profileEpoch == expectedEpoch else {
@@ -86,7 +118,7 @@ extension QBittorrentBackend {
     return AddTorrentResult(
       id: effectiveTargetID,
       transmissionID: 0,
-      name: SensitiveTextRedactor.redactSensitiveText(metadata?.name ?? "Torrent"),
+      name: displayName,
       hashString: effectiveTargetID.isFallbackTransmissionID ? hash : effectiveTargetID.rawValue,
       isDuplicate: false
     )
@@ -865,39 +897,119 @@ extension QBittorrentBackend {
     ]
   }
 
-  private func setFilesWantedForAddedTorrent(
+  private func applyUnwantedFilesForAddedTorrent(
     canonicalID: TorrentID,
     hash: String,
-    fileIndices: [Int],
-    wanted: Bool,
+    displayName: String,
+    metadata: TorrentFileMetadata,
+    unwantedIndices: [Int],
     expectedEpoch: UInt64
   ) async throws -> TorrentID {
     guard profileEpoch == expectedEpoch else {
       throw TransmissionRPCError.profileChanged
     }
     do {
-      try await setFilesWantedWithRetry(
-        torrentID: canonicalID,
-        fileIndices: fileIndices,
-        wanted: wanted,
-        expectedEpoch: expectedEpoch
+      do {
+        try await applyUnwantedFilesWithRetry(
+          torrentID: canonicalID,
+          metadata: metadata,
+          unwantedIndices: unwantedIndices,
+          expectedEpoch: expectedEpoch
+        )
+        return canonicalID
+      } catch TransmissionRPCError.httpError(statusCode: 404, message: _) where hash.count == 64 {
+        guard profileEpoch == expectedEpoch else {
+          throw TransmissionRPCError.profileChanged
+        }
+        let truncated = String(hash.prefix(40))
+        if let truncatedID = TorrentID(validating: truncated) {
+          try await applyUnwantedFilesWithRetry(
+            torrentID: truncatedID,
+            metadata: metadata,
+            unwantedIndices: unwantedIndices,
+            expectedEpoch: expectedEpoch
+          )
+          return truncatedID
+        }
+        throw TransmissionRPCError.httpError(statusCode: 404, message: nil)
+      }
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch TransmissionRPCError.profileChanged {
+      throw TransmissionRPCError.profileChanged
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      throw TransmissionRPCError.addedTorrentFileSelectionFailed(
+        name: displayName,
+        detail: rawDetail
       )
-      return canonicalID
-    } catch TransmissionRPCError.httpError(statusCode: 404, message: _) where hash.count == 64 {
+    }
+  }
+
+  private func applyUnwantedFilesWithRetry(
+    torrentID: TorrentID,
+    metadata: TorrentFileMetadata,
+    unwantedIndices: [Int],
+    expectedEpoch: UInt64
+  ) async throws {
+    var attempt = 0
+    while true {
       guard profileEpoch == expectedEpoch else {
         throw TransmissionRPCError.profileChanged
       }
-      let truncated = String(hash.prefix(40))
-      if let truncatedID = TorrentID(validating: truncated) {
-        try await setFilesWantedWithRetry(
-          torrentID: truncatedID,
-          fileIndices: fileIndices,
-          wanted: wanted,
-          expectedEpoch: expectedEpoch
+      do {
+        let hash = torrentID.rawValue
+        let expectedResetGen = cache.cacheResetGeneration
+        let filesData = try await requestData(
+          endpoint: "torrents/files",
+          method: "GET",
+          queryItems: [URLQueryItem(name: "hash", value: hash)],
+          expectedEpoch: expectedEpoch,
+          expectedCacheResetGeneration: expectedResetGen
         )
-        return truncatedID
+        try Task.checkCancellation()
+        guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen
+        else {
+          throw TransmissionRPCError.profileChanged
+        }
+        let dtos = try decodeJSON([QBittorrentFileDTO].self, from: filesData)
+        let mappedIDs = try Self.mapParsedUnwantedFileIDs(
+          metadata: metadata,
+          unwantedIndices: unwantedIndices,
+          daemonFiles: dtos
+        )
+        if !dtos.isEmpty {
+          let sortedDTOs = Self.sortFileDTOs(dtos)
+          cache.fileIndicesByHash[hash] = Self.extractFileIndices(from: sortedDTOs)
+        }
+        guard !mappedIDs.isEmpty else { return }
+        try Task.checkCancellation()
+        guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen
+        else {
+          throw TransmissionRPCError.profileChanged
+        }
+        let idList = mappedIDs.map(String.init).joined(separator: "|")
+        _ = try await postForm(
+          endpoint: "torrents/filePrio",
+          fields: [
+            ("hash", hash),
+            ("id", idList),
+            ("priority", "0"),
+          ],
+          expectedEpoch: expectedEpoch,
+          expectedCacheResetGeneration: expectedResetGen
+        )
+        return
+      } catch TransmissionRPCError.httpError(statusCode: 404, message: _) where attempt < 2 {
+        attempt += 1
+        guard profileEpoch == expectedEpoch else {
+          throw TransmissionRPCError.profileChanged
+        }
+        try await retrySleep(100_000_000)
+        guard profileEpoch == expectedEpoch else {
+          throw TransmissionRPCError.profileChanged
+        }
       }
-      throw TransmissionRPCError.httpError(statusCode: 404, message: nil)
     }
   }
 
@@ -948,38 +1060,6 @@ extension QBittorrentBackend {
         cachedWebAPIVersion = QBittorrentWebAPIVersion(major: 2, minor: 9, patch: 0)
       } else {
         cachedWebAPIVersion = QBittorrentWebAPIVersion(major: 2, minor: 11, patch: 0)
-      }
-    }
-  }
-
-  private func setFilesWantedWithRetry(
-    torrentID: TorrentID,
-    fileIndices: [Int],
-    wanted: Bool,
-    expectedEpoch: UInt64
-  ) async throws {
-    var attempt = 0
-    while true {
-      guard profileEpoch == expectedEpoch else {
-        throw TransmissionRPCError.profileChanged
-      }
-      do {
-        try await performSetFilesWanted(
-          torrentID: torrentID,
-          fileIndices: fileIndices,
-          wanted: wanted,
-          expectedEpoch: expectedEpoch
-        )
-        return
-      } catch TransmissionRPCError.httpError(statusCode: 404, message: _) where attempt < 2 {
-        attempt += 1
-        guard profileEpoch == expectedEpoch else {
-          throw TransmissionRPCError.profileChanged
-        }
-        try await retrySleep(100_000_000)
-        guard profileEpoch == expectedEpoch else {
-          throw TransmissionRPCError.profileChanged
-        }
       }
     }
   }

@@ -404,4 +404,165 @@ struct QBittorrentDaemonIntegrationTests {
       #expect((info2["share_limit_action"] as? String) == "Remove")
     }
   }
+
+  @Test("Padded torrent file selection maps B and C to actual qBittorrent files")
+  func paddedTorrentFileSelectionMapsActualFiles() async throws {
+    let harness = try await QBittorrentDaemonHarness.start()
+    defer { harness.stop() }
+
+    let backend = QBittorrentBackend(profile: harness.profile)
+
+    // Exclude B (metainfo index 2) while paused.
+    let fixtureB = TorrentFixtureBuilder.makePrivatePaddedMultiFileFixture(
+      name: "PurePT.Padded.SkipB",
+      passkey: "qbtpadb11111111111111"
+    )
+    let parsedB = try TorrentFileParser.parse(data: fixtureB.torrentData)
+    #expect(parsedB.files.map(\.isPadding) == [false, true, false, false])
+
+    let addedB = try await backend.addTorrent(
+      metainfoBase64: fixtureB.metainfoBase64,
+      downloadDir: harness.downloadDir.path,
+      paused: true,
+      labels: [],
+      filesUnwanted: [2]
+    )
+    let torrentsB = try await backend.getTorrents(
+      ids: [addedB.id],
+      includeFiles: true,
+      includeFileStats: true,
+      includePeers: false,
+      includePieces: false
+    )
+    let filesB = try #require(torrentsB.first?.files)
+    let statsB = try #require(torrentsB.first?.fileStats)
+    let byNameB = Dictionary(
+      uniqueKeysWithValues: zip(filesB, statsB).map { ($0.0.name, $0.1.wanted) }
+    )
+    #expect(byNameB["PurePT.Padded.SkipB/A.bin"] == true)
+    #expect(byNameB["PurePT.Padded.SkipB/B.bin"] == false)
+    #expect(byNameB["PurePT.Padded.SkipB/C.bin"] == true)
+
+    // Exclude C (metainfo index 3) while paused.
+    let fixtureC = TorrentFixtureBuilder.makePrivatePaddedMultiFileFixture(
+      name: "PurePT.Padded.SkipC",
+      passkey: "qbtpadc22222222222222"
+    )
+    let addedC = try await backend.addTorrent(
+      metainfoBase64: fixtureC.metainfoBase64,
+      downloadDir: harness.downloadDir.path,
+      paused: true,
+      labels: [],
+      filesUnwanted: [3]
+    )
+    let torrentsC = try await backend.getTorrents(
+      ids: [addedC.id],
+      includeFiles: true,
+      includeFileStats: true,
+      includePeers: false,
+      includePieces: false
+    )
+    let filesC = try #require(torrentsC.first?.files)
+    let statsC = try #require(torrentsC.first?.fileStats)
+    let byNameC = Dictionary(
+      uniqueKeysWithValues: zip(filesC, statsC).map { ($0.0.name, $0.1.wanted) }
+    )
+    #expect(byNameC["PurePT.Padded.SkipC/A.bin"] == true)
+    #expect(byNameC["PurePT.Padded.SkipC/B.bin"] == true)
+    #expect(byNameC["PurePT.Padded.SkipC/C.bin"] == false)
+  }
+
+  @Test("Unrelated settings save preserves disk_cache=-1 and bittorrent_protocol=2 on live daemon")
+  func unrelatedSettingsSavePreservesAutoCacheAndUTPOnly() async throws {
+    let harness = try await QBittorrentDaemonHarness.start()
+    defer { harness.stop() }
+
+    let backend = QBittorrentBackend(profile: harness.profile)
+    _ = try await backend.getSession()
+    let activeCookie = try #require(await backend.activeSessionCookie)
+    let origin = "http://127.0.0.1:\(harness.webUIPort)"
+    let rawSession = makeEphemeralSession()
+    defer { rawSession.invalidateAndCancel() }
+
+    func fetchRawPrefs() async throws -> [String: Any] {
+      let url = try #require(
+        URL(string: "http://127.0.0.1:\(harness.webUIPort)/api/v2/app/preferences")
+      )
+      var req = URLRequest(url: url)
+      req.httpShouldHandleCookies = false
+      req.setValue(origin, forHTTPHeaderField: "Origin")
+      req.setValue(origin, forHTTPHeaderField: "Referer")
+      req.setValue(activeCookie.headerValue, forHTTPHeaderField: "Cookie")
+      let (data, resp) = try await rawSession.data(for: req)
+      let http = try #require(resp as? HTTPURLResponse)
+      #expect((200...299).contains(http.statusCode))
+      return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    func setRawPrefs(_ dict: [String: Any]) async throws {
+      let url = try #require(
+        URL(string: "http://127.0.0.1:\(harness.webUIPort)/api/v2/app/setPreferences")
+      )
+      let jsonData = try JSONSerialization.data(withJSONObject: dict)
+      let jsonString = try #require(String(data: jsonData, encoding: .utf8))
+      var allowed = CharacterSet.alphanumerics
+      allowed.insert(charactersIn: "-._~")
+      let encoded = try #require(jsonString.addingPercentEncoding(withAllowedCharacters: allowed))
+      var req = URLRequest(url: url)
+      req.httpMethod = "POST"
+      req.httpShouldHandleCookies = false
+      req.setValue(origin, forHTTPHeaderField: "Origin")
+      req.setValue(origin, forHTTPHeaderField: "Referer")
+      req.setValue(activeCookie.headerValue, forHTTPHeaderField: "Cookie")
+      req.setValue(
+        "application/x-www-form-urlencoded; charset=utf-8",
+        forHTTPHeaderField: "Content-Type"
+      )
+      req.httpBody = Data("json=\(encoded)".utf8)
+      let (_, resp) = try await rawSession.data(for: req)
+      let http = try #require(resp as? HTTPURLResponse)
+      #expect((200...299).contains(http.statusCode))
+    }
+
+    // Seed automatic disk cache (-1), µTP-only (2), and incomplete_files_ext=false.
+    try await setRawPrefs([
+      "disk_cache": -1,
+      "bittorrent_protocol": 2,
+      "incomplete_files_ext": false,
+    ])
+
+    let fetched = try await backend.getSession()
+    #expect(fetched.diskCacheAutomatic == true)
+    #expect(fetched.cacheSizeMB == 0)
+    #expect(fetched.bittorrentProtocol == .utpOnly)
+    #expect(fetched.utpEnabled == true)
+    #expect(fetched.renamePartialFiles == false)
+
+    // Unrelated save flips incomplete_files_ext while leaving disk_cache and protocol untouched.
+    try await backend.setSession(SessionUpdate(renamePartialFiles: true))
+    let afterUnrelated = try await fetchRawPrefs()
+    #expect((afterUnrelated["incomplete_files_ext"] as? Bool) == true)
+    #expect((afterUnrelated["bittorrent_protocol"] as? Int) == 2)
+    #expect((afterUnrelated["disk_cache"] as? Int) == -1)
+
+    // Explicit protocol edits: 2 -> 1 -> 0 -> 2.
+    try await backend.setSession(SessionUpdate(bittorrentProtocol: .tcpOnly))
+    #expect((try await fetchRawPrefs()["bittorrent_protocol"] as? Int) == 1)
+
+    try await backend.setSession(SessionUpdate(bittorrentProtocol: .tcpAndUTP))
+    #expect((try await fetchRawPrefs()["bittorrent_protocol"] as? Int) == 0)
+
+    try await backend.setSession(SessionUpdate(bittorrentProtocol: .utpOnly))
+    #expect((try await fetchRawPrefs()["bittorrent_protocol"] as? Int) == 2)
+
+    // Explicit disk cache edits: -1 -> 0 -> 32 -> -1.
+    try await backend.setSession(SessionUpdate(cacheSizeMB: 0, diskCacheAutomatic: false))
+    #expect((try await fetchRawPrefs()["disk_cache"] as? Int) == 0)
+
+    try await backend.setSession(SessionUpdate(cacheSizeMB: 32, diskCacheAutomatic: false))
+    #expect((try await fetchRawPrefs()["disk_cache"] as? Int) == 32)
+
+    try await backend.setSession(SessionUpdate(diskCacheAutomatic: true))
+    #expect((try await fetchRawPrefs()["disk_cache"] as? Int) == -1)
+  }
 }

@@ -288,6 +288,7 @@ struct Issue268SeedingAnalyticsThrottleTests {
 
     await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: false)
     #expect(appState.seedingAnalyticsRecomputeCountForTesting == 1)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == 1)
 
     // Simulate 19 polls at 1.5 s cadence uploading 22.5 MiB per tick (15 MiB/s) up to 28.5 s.
     var uploaded: Int64 = 1_000_000_000
@@ -299,13 +300,16 @@ struct Issue268SeedingAnalyticsThrottleTests {
       await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
     }
     #expect(appState.seedingAnalyticsRecomputeCountForTesting == 1)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == 1)
 
-    // At 30 s elapsed with significant byte delta, analytics rebuilds exactly once.
+    // At 30 s elapsed with significant byte delta, analytics assembles a fresh snapshot once
+    // while reusing the cached tracker aggregation.
     clock.advance(by: 1.5)
     uploaded += bytesPerPoll
     transport.update(uploadedTotal: uploaded)
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
-    #expect(appState.seedingAnalyticsRecomputeCountForTesting == 2)
+    #expect(appState.seedingAnalyticsRecomputeCountForTesting == 1)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == 2)
     #expect(appState.transferHistory.hourlySnapshots.last?.uploadedBytes == uploaded)
 
     // The very next 1.5 s high-throughput poll is throttled again.
@@ -313,7 +317,8 @@ struct Issue268SeedingAnalyticsThrottleTests {
     uploaded += bytesPerPoll
     transport.update(uploadedTotal: uploaded)
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
-    #expect(appState.seedingAnalyticsRecomputeCountForTesting == 2)
+    #expect(appState.seedingAnalyticsRecomputeCountForTesting == 1)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == 2)
   }
 
   @Test("Enabled quota alerts throttle rebuilds and flush deferred alerts after cooldown")
@@ -357,10 +362,12 @@ struct Issue268SeedingAnalyticsThrottleTests {
 
     // Enabling policy triggers an immediate didSet recompute against current state.
     let baseline = appState.seedingAnalyticsRecomputeCountForTesting
+    let snapshotBaseline = appState.seedingAnalyticsSnapshotCountForTesting
 
     // Initial full sync computes once (ratio = 1.25 -> no alert).
     await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: false)
     #expect(appState.seedingAnalyticsRecomputeCountForTesting == baseline + 1)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == snapshotBaseline + 1)
     #expect(appState.activeQuotaAlerts.isEmpty)
     #expect(deliverer.delivered.isEmpty)
 
@@ -374,17 +381,20 @@ struct Issue268SeedingAnalyticsThrottleTests {
     )
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
     #expect(appState.seedingAnalyticsRecomputeCountForTesting == baseline + 1)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == snapshotBaseline + 1)
     #expect(appState.activeQuotaAlerts.isEmpty)
 
     // Subsequent ticks before 30 s remain throttled even if stats stop changing.
     clock.advance(by: 27)
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
     #expect(appState.seedingAnalyticsRecomputeCountForTesting == baseline + 1)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == snapshotBaseline + 1)
 
     // Once cooldown elapses, the deferred change is evaluated even on an otherwise idle tick.
     clock.advance(by: 1.5)
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
-    #expect(appState.seedingAnalyticsRecomputeCountForTesting == baseline + 2)
+    #expect(appState.seedingAnalyticsRecomputeCountForTesting == baseline + 1)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == snapshotBaseline + 2)
     #expect(appState.activeQuotaAlerts.count == 1)
     #expect(appState.activeQuotaAlerts.first?.id == "low-ratio:hd.example.org")
     #expect(deliverer.delivered.count == 1)
@@ -392,7 +402,8 @@ struct Issue268SeedingAnalyticsThrottleTests {
     // Next idle tick does not recompute again.
     clock.advance(by: 1.5)
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
-    #expect(appState.seedingAnalyticsRecomputeCountForTesting == baseline + 2)
+    #expect(appState.seedingAnalyticsRecomputeCountForTesting == baseline + 1)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == snapshotBaseline + 2)
   }
 
   @Test("Manual refresh bypasses quota cooldown and backward clock jump does not stall")
@@ -419,21 +430,25 @@ struct Issue268SeedingAnalyticsThrottleTests {
 
     // Enabling policy triggers an immediate didSet recompute against current state.
     let baseline = appState.seedingAnalyticsRecomputeCountForTesting
+    let snapshotBaseline = appState.seedingAnalyticsSnapshotCountForTesting
 
     await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: false)
     #expect(appState.seedingAnalyticsRecomputeCountForTesting == baseline + 1)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == snapshotBaseline + 1)
 
-    // Manual refresh 1.5 s later bypasses cooldown.
+    // Manual refresh 1.5 s later bypasses cooldown without rebuilding tracker aggregation.
     clock.advance(by: 1.5)
     transport.update(uploadedTotal: 2_000_000_000 + 1_000_000)
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: true)
-    #expect(appState.seedingAnalyticsRecomputeCountForTesting == baseline + 2)
+    #expect(appState.seedingAnalyticsRecomputeCountForTesting == baseline + 1)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == snapshotBaseline + 2)
 
-    // Backward clock jump >= cooldown interval still allows recomputation.
+    // Backward clock jump >= cooldown interval still allows snapshot recomputation.
     clock.advance(by: -(AppState.quotaAlertMinRecomputeInterval + 1))
     transport.update(uploadedTotal: 2_000_000_000 + 20 * 1_048_576)
     await appState.refresh(forceSessionFetch: false, forceFullSync: false, isManual: false)
-    #expect(appState.seedingAnalyticsRecomputeCountForTesting == baseline + 3)
+    #expect(appState.seedingAnalyticsRecomputeCountForTesting == baseline + 1)
+    #expect(appState.seedingAnalyticsSnapshotCountForTesting == snapshotBaseline + 3)
   }
 
   @Test("Toggling quota alerts off and on clears deferred cooldown state")
