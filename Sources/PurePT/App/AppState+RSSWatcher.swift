@@ -913,6 +913,8 @@ extension AppState {
 
     for feedID in targetFeedIDs {
       guard isCurrentRSSConnection(profile: initialProfile, epoch: initialEpoch) else { break }
+      // A preview can be denied while an earlier feed is awaiting its response.
+      if dueOnly, rssCredentialFailures[feedID] != nil { continue }
       _ = await pollRSSFeed(id: feedID, enabledOnly: true)
     }
   }

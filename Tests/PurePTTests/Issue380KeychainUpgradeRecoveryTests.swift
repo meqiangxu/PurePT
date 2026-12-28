@@ -31,12 +31,18 @@ private actor Issue380RecordingRPCTransport: RPCTransport {
 private final class Issue380CountingRSSTransport: RSSHTTPTransport, @unchecked Sendable {
   private let lock = NSLock()
   private var requestedURLs: [String] = []
+  private let gate: BoundedRequestGate?
+
+  init(gate: BoundedRequestGate? = nil) {
+    self.gate = gate
+  }
 
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
     let urlString = request.url?.absoluteString ?? ""
     lock.withLock {
       requestedURLs.append(urlString)
     }
+    try await gate?.enterAndWait()
 
     let xml = """
       <?xml version="1.0" encoding="UTF-8"?>
@@ -193,6 +199,84 @@ struct Issue380KeychainUpgradeRecoveryTests {
     #expect(merged.password == "new-secret-a")
     #expect(merged.name == edited.name)
     #expect(!state.hasKeychainRecoveryIssues)
+  }
+
+  @Test("Reverting an unreadable draft before external recovery preserves the password")
+  @MainActor
+  func revertedPasswordDraft() throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-reverted-draft")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let profile = makeProfile(name: "Original", host: "original.example")
+    let credentials = InMemoryCredentialStore(
+      initialPasswords: [profile.id: "original"],
+      forcedLoadErrorsByProfileID: [
+        profile.id: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+      ])
+    try PurePTStore(userDefaults: defaults, credentialStore: credentials).saveProfiles([profile])
+    let state = AppState(
+      transport: Issue380RecordingRPCTransport(), userDefaults: defaults,
+      autoStartPolling: false, credentialStore: credentials)
+    var draft = state.selectedProfile
+    let originalPassword = draft.password
+    #expect(originalPassword.isEmpty)
+    draft.password = "temporary"
+    let replacement = ServerProfileDraftPolicy.syncExternalPaths(
+      into: draft, from: state.selectedProfile, originalPassword: originalPassword)
+    #expect(replacement.password == "temporary")
+    draft.password = ""
+    credentials.setForcedLoadError(nil, for: profile.id)
+    #expect(state.retryServerCredentialAccess(for: profile.id))
+    draft.name = "Renamed"
+    let merged = ServerProfileDraftPolicy.syncExternalPaths(
+      into: draft, from: state.selectedProfile, originalPassword: originalPassword)
+    #expect(merged.password == "original")
+    let cleared = ServerProfileDraftPolicy.syncExternalPaths(
+      into: draft, from: state.selectedProfile, originalPassword: originalPassword,
+      clearRequested: true)
+    #expect(cleared.password.isEmpty)
+    #expect(state.updateProfile(merged) == .saved)
+    #expect(state.selectedProfile.name == "Renamed")
+    #expect(credentials.snapshot()[profile.id] == "original")
+  }
+
+  @Test("A scheduled batch skips a feed denied while an earlier request was running")
+  @MainActor
+  func deniedDuringScheduledBatch() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue380-rss-batch")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let first = RSSFeed(
+      name: "First", redactedURLPreview: "https://first.example/rss", isEnabled: true)
+    let next = RSSFeed(
+      name: "Next", redactedURLPreview: "https://next.example/rss", isEnabled: true)
+    let credentials = InMemoryCredentialStore(
+      initialPasswords: [first.id: first.redactedURLPreview, next.id: next.redactedURLPreview],
+      forcedLoadErrorsByProfileID: [
+        next.id: KeychainCredentialStoreError.unexpectedStatus(errSecUserCanceled)
+      ])
+    let gate = BoundedRequestGate(operation: "first scheduled feed")
+    let transport = Issue380CountingRSSTransport(gate: gate)
+    let state = AppState(
+      userDefaults: defaults, autoStartPolling: false, rssCredentialStore: credentials,
+      rssHTTPTransport: transport)
+    state.rssFeeds = [first, next]
+    let batch = Task { await state.pollAllEnabledRSSFeeds(dueOnly: true) }
+    do {
+      try await gate.waitUntilEntered()
+      await state.testFetchRSSFeed(id: next.id)
+      #expect(state.rssCredentialFailures[next.id]?.kind == .cancelled)
+      credentials.setForcedLoadError(nil, for: next.id)
+    } catch {
+      await gate.release()
+      await batch.value
+      throw error
+    }
+    await gate.release()
+    await batch.value
+    #expect(transport.urls() == [first.redactedURLPreview])
+    #expect(state.rssCredentialFailures[next.id]?.kind == .cancelled)
+    await state.pollRSSFeed(id: next.id)
+    #expect(transport.urls().count == 2)
+    #expect(state.rssCredentialFailures[next.id] == nil)
   }
 
   @Test("RSS credential failure suspends only affected scheduled feed and recovers")
@@ -368,7 +452,7 @@ struct Issue380KeychainUpgradeRecoveryTests {
     edited.password = "entered"
     edited.name = "Renamed"
     let prepared = ServerProfileDraftPolicy.syncExternalPaths(
-      into: edited, from: state.profiles.first, passwordEdited: true)
+      into: edited, from: state.profiles.first, originalPassword: profile.password)
     #expect(state.updateProfile(prepared, explicitlyReplacePassword: true) == .saved)
     #expect(state.profiles.first?.password == "entered")
     #expect(state.profiles.first?.name == "Renamed")

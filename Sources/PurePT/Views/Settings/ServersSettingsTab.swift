@@ -213,12 +213,15 @@ enum ServerProfileDraftPolicy {
   static func syncExternalPaths(
     into draft: ServerProfile,
     from saved: ServerProfile?,
-    passwordEdited: Bool = false
+    originalPassword: String = "",
+    clearRequested: Bool = false
   ) -> ServerProfile {
     guard let saved else { return draft }
     var merged = draft
     // Recovery in the main window can replace a blank Settings placeholder.
-    if !passwordEdited { merged.password = saved.password }
+    if !clearRequested && draft.password == originalPassword {
+      merged.password = saved.password
+    }
     merged.downloadDirPresets = saved.downloadDirPresets
     merged.remotePathMappings = saved.remotePathMappings
     return merged
@@ -290,7 +293,7 @@ struct ServersSettingsTab: View {
   @State private var editingProfileID: UUID?
   @State private var draftProfile: ServerProfile = .defaultLocal
   @State private var draftPortText: String = "9091"
-  @State private var passwordEditedInDraft: Bool = false
+  @State private var passwordAtDraftLoad = ""
   @State private var didRequestClearStoredPassword: Bool = false
   @State private var newPresetPath: String = ""
   @State private var newRemotePrefix: String = ""
@@ -300,6 +303,10 @@ struct ServersSettingsTab: View {
   @State private var testSucceeded: Bool?
   @State private var pendingSwitchAction: PendingServerSwitchAction?
   @State private var pendingCredentialConfirmation: PendingCredentialSaveConfirmation?
+
+  private var passwordEditedInDraft: Bool {
+    draftProfile.password != passwordAtDraftLoad
+  }
 
   private var savedProfile: ServerProfile? {
     appState.profiles.first(where: { $0.id == draftProfile.id })
@@ -474,11 +481,6 @@ struct ServersSettingsTab: View {
           Section("Authentication (Optional)") {
             TextField("Username", text: $draftProfile.username)
             SecureField("Password", text: $draftProfile.password)
-              .onChange(of: draftProfile.password) { _, newValue in
-                if newValue != (savedProfile?.password ?? "") {
-                  passwordEditedInDraft = true
-                }
-              }
             Label(
               "Password is stored securely in macOS Keychain, never in UserDefaults.",
               systemImage: "key.fill"
@@ -514,6 +516,7 @@ struct ServersSettingsTab: View {
                           $0.id == draftProfile.id
                         }) {
                           draftProfile.password = refreshed.password
+                          passwordAtDraftLoad = refreshed.password
                         }
                       }
                     }
@@ -897,9 +900,9 @@ struct ServersSettingsTab: View {
     if let parsedPort = ServerProfileDraftPolicy.parsePort(draftPortText) {
       prepared.port = parsedPort
     }
-    let passwordEdited = passwordEditedInDraft || didRequestClearStoredPassword
     prepared = ServerProfileDraftPolicy.syncExternalPaths(
-      into: prepared, from: savedProfile, passwordEdited: passwordEdited)
+      into: prepared, from: savedProfile, originalPassword: passwordAtDraftLoad,
+      clearRequested: didRequestClearStoredPassword)
 
     let didConsumePreset: Bool
     let didConsumeMapping: Bool
@@ -988,6 +991,7 @@ struct ServersSettingsTab: View {
         newLocalMountPrefix = ""
       }
       draftProfile = profile
+      passwordAtDraftLoad = profile.password
       draftPortText = "\(profile.port)"
     }
 
@@ -1001,7 +1005,6 @@ struct ServersSettingsTab: View {
       return false
     }
 
-    passwordEditedInDraft = false
     didRequestClearStoredPassword = false
     notifyDirtyState()
 
@@ -1076,7 +1079,7 @@ struct ServersSettingsTab: View {
     if let profile = appState.profiles.first(where: { $0.id == id }) {
       draftProfile = profile
       draftPortText = "\(profile.port)"
-      passwordEditedInDraft = false
+      passwordAtDraftLoad = profile.password
       didRequestClearStoredPassword = false
       pendingCredentialConfirmation = nil
       newPresetPath = ""
