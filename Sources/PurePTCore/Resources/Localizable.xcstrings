@@ -46464,6 +46464,72 @@
           }
         }
       }
+    },
+    "Hit & Run Policy and Tracker Profiles" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hit & Run Policy and Tracker Profiles"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Política de Hit & Run y perfiles de trackers"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H&R 策略与 Tracker 配置"
+          }
+        }
+      }
+    },
+    "Restoring tracker profiles may change which aliases are protected." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restoring tracker profiles may change which aliases are protected."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restaurar los perfiles de trackers puede cambiar qué alias están protegidos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复 Tracker 配置可能会改变受保护的别名。"
+          }
+        }
+      }
+    },
+    "Separate URLs with a newline or a comma followed by a space." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separate URLs with a newline or a comma followed by a space."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separa las URL con un salto de línea o una coma seguida de un espacio."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请用换行符或逗号加空格分隔网址。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

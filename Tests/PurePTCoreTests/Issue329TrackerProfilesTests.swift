@@ -172,6 +172,58 @@ struct Issue329TrackerProfilesTests {
     #expect(try preview("b.test") == nil)
   }
 
+  @Test("Suffix claims include secondary exemptions and respect the actual previous owner")
+  func suffixClaimWarnings() {
+    let strict = TrackerHitAndRunOverride(
+      trackerHost: "main.test", rule: HitAndRunRule(minimumSeedHours: 168, targetRatio: 2)
+    )
+    let direct = TrackerHitAndRunOverride(trackerHost: "cdn.site.test", rule: .defaultPTRule)
+    let exemption = TrackerHitAndRunOverride(
+      trackerHost: "alt.cdn.site.test", rule: HitAndRunRule(isEnabled: false))
+    var policy = HitAndRunPolicy(trackerOverrides: [strict, direct, exemption])
+    let broad = TrackerProfile(
+      displayName: "Broad",
+      hostRules: [TrackerHostRule(host: "site.test", matchKind: .domainSuffix)],
+      linkedHitAndRunOverrideID: strict.id)
+    var narrow = TrackerProfile(
+      displayName: "Narrow",
+      hostRules: [TrackerHostRule(host: "cdn.site.test", matchKind: .domainSuffix)])
+    let torrent = makeSampleTorrent(
+      trackers: ["https://other.test/announce", "https://alt.cdn.site.test/announce"],
+      isPrivate: false, secondsSeeding: 80 * 3600, uploadRatio: 0.2)
+    #expect(policy.evaluate(for: torrent, trackerProfiles: [broad]).isProtected)
+    #expect(!policy.evaluate(for: torrent, trackerProfiles: [broad, narrow]).isProtected)
+    #expect(
+      TrackerProfileValidator.displacedProtections(
+        by: narrow, existingProfiles: [broad], policy: policy) == ["*.cdn.site.test"])
+    policy.trackerOverrides = [strict, direct]
+    #expect(
+      TrackerProfileValidator.displacedProtections(
+        by: narrow, existingProfiles: [broad], policy: policy
+      ).isEmpty)
+    policy.trackerOverrides = [strict]
+    let saved = narrow
+    narrow.hostRules.append(TrackerHostRule(host: "alt.cdn.site.test"))
+    #expect(
+      TrackerProfileValidator.displacedProtections(
+        by: narrow, existingProfiles: [broad, saved], policy: policy
+      ).isEmpty)
+  }
+
+  @Test("Mixed preview lists retain host entries and reject invalid address literals")
+  func mixedPreviewHosts() {
+    for input in [
+      "https://a.test:443,b.test", "https://a.test/announce,b.test",
+      "a.test,https://b.test/announce", "https://user,pass@a.test/announce,b.test",
+    ] {
+      #expect(TrackerProfileResolver.normalizeInputHosts([input]) == ["a.test", "b.test"])
+    }
+    for raw in ["[2001:::1]", "999.999.999.999", "https://256.1.2.3/announce"] {
+      #expect(throws: TrackerHostRuleError.self) { try TrackerHostRule.parse(raw).get() }
+      #expect(!TrackerHostRule(host: raw).isValid)
+    }
+  }
+
   @Test("URL components cannot contribute extra hosts or appear in errors")
   func hostOnlyPreview() throws {
     let nested = "tracker.test/announce?next=https://*.hidden.test/path"
@@ -676,6 +728,23 @@ struct Issue329TrackerProfilesTests {
     )
     #expect(preserved.hitAndRunPolicy == collision.hitAndRunPolicy)
     #expect(preserved.profiles.map(\.linkedHitAndRunOverrideID) == [oldOverrideID, newOverrideID])
+
+    let externalID = UUID()
+    let mappedID = UUID()
+    collision.hitAndRunPolicy?.trackerOverrides.append(
+      TrackerHitAndRunOverride(id: mappedID, trackerHost: "third.test", rule: .defaultPTRule))
+    collision.trackerProfiles?.append(
+      TrackerProfile(
+        displayName: "Third", hostRules: [TrackerHostRule(host: "third.test")],
+        linkedHitAndRunOverrideID: externalID))
+    let mixed = TrackerProfileRestoreAdapter.prepareRestore(
+      archiveSection: collision, existingProfiles: [], existingHitAndRunPolicy: existingPolicy,
+      availableServers: [newServer],
+      hitAndRunOverrideIDMap: [oldOverrideID: newOverrideID, externalID: mappedID])
+    #expect(
+      mixed.profiles.map(\.linkedHitAndRunOverrideID) == [
+        oldOverrideID, newOverrideID, mappedID,
+      ])
 
     // Re-enabling unattended routing is blocked until holds/destination are cleared
     var attemptEnable = profile

@@ -177,6 +177,38 @@ struct Issue329TrackerSettingsTests {
     #expect(defaults.data(forKey: AppPersistenceKeys.trackerProfiles) == corrupt)
   }
 
+  @Test("The editor blocks invalid pastes and permits confirming a manual destination")
+  func manualDestinationAndRejectedPaste() {
+    let invalid = TrackerProfileEditorPolicy.hostInput("https://bad host/private")
+    #expect(invalid.text.isEmpty && invalid.rejected)
+    let valid = TrackerProfileEditorPolicy.hostInput("https://site.test/private")
+    #expect(valid.text == "site.test" && !valid.rejected)
+    #expect(!TrackerProfileEditorPolicy.hostInput("").rejected)
+    var profile = TrackerProfile(
+      displayName: "Manual", hostRules: [TrackerHostRule(host: "site.test")])
+    profile.routingHoldReasons = [.restoredPendingReview, .unresolvedDestination]
+    let manual = TrackerProfileResolver.resolveDestination(for: profile, servers: [])
+    #expect(TrackerProfileEditorPolicy.canConfirmDestination(manual))
+    #expect(!manual.canEnableUnattendedRouting)
+    profile.serverID = UUID()
+    let missing = TrackerProfileResolver.resolveDestination(for: profile, servers: [])
+    #expect(!TrackerProfileEditorPolicy.canConfirmDestination(missing))
+  }
+
+  @Test("Compact query URLs require explicit separators in the preview")
+  func ambiguousPreview() {
+    #expect(TrackerProfileEditorPolicy.hasAmbiguousURLList("https://a.test?x=1,b.test"))
+    #expect(
+      TrackerProfileEditorPolicy.hasAmbiguousURLList(
+        "https://a.test/announce?token=abc,https://b.test/announce"))
+    #expect(
+      !TrackerProfileEditorPolicy.hasAmbiguousURLList(
+        "https://a.test/announce?token=abc, https://b.test/announce"))
+    #expect(
+      !TrackerProfileEditorPolicy.hasAmbiguousURLList(
+        "https://a.test/announce,https://b.test/announce"))
+  }
+
   @Test("TrackerProfileEditorPolicy handles labels, dirty state, and host rule additions")
   func editorPolicyBehavior() throws {
     let labels = TrackerProfileEditorPolicy.parseLabelsText(" Movies, hd; movies\n4K ")

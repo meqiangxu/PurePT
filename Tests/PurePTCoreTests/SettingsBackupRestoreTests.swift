@@ -451,6 +451,81 @@ struct SettingsBackupRestoreTests {
     }
   }
 
+  @Test("Offline backup restores linked aliases on hold and preserves them for older archives")
+  func trackerProfileRoundTrip() throws {
+    let dir = try makeTempDir("tracker-backup")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (defaults, suite) = try makeIsolatedDefaults("tracker-backup")
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let creds = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    let feeds = RSSFeedStore(
+      userDefaults: defaults, userDefaultsKey: "feeds", credentialStore: creds)
+    func capture() throws -> (LiveSettingsSnapshot, SettingsBackupPayload) {
+      try SettingsBackupCaptureService.captureLiveSnapshot(
+        profileStore: store, rssFeedStore: feeds, userDefaults: defaults, pushSecretStore: nil,
+        appVersion: "test")
+    }
+    let (empty, legacy) = try capture()
+    let rule = TrackerHitAndRunOverride(trackerHost: "main.test", rule: .defaultPTRule)
+    let policy = HitAndRunPolicy(trackerOverrides: [rule])
+    let server = ServerProfile(name: "NAS", host: "nas.test", port: 9091)
+    let tracker = TrackerProfile(
+      displayName: "Site", hostRules: [TrackerHostRule(host: "https://alias.test/secret")],
+      serverID: server.id, labels: ["test"], pausedPreference: .addPaused,
+      linkedHitAndRunOverrideID: rule.id, unattendedRoutingEnabled: true)
+    try store.saveProfiles([server])
+    try store.saveHitAndRunPolicy(policy)
+    let before = try capture().0
+    try store.saveTrackerProfiles([tracker])
+    let (live, payload) = try capture()
+    #expect(live.stateFingerprint != before.stateFingerprint)
+    #expect(payload.siteDefaults?.count == 1)
+    let url = try writeBackupArchive(to: dir, payload: payload)
+    let preview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: url, password: "RestorePass#99", liveSnapshot: empty)
+    let plan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: preview, conflictChoices: [:], acknowledgedWeakeningIDs: [])
+    let current = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: url, password: "RestorePass#99", liveSnapshot: live)
+    #expect(current.diffItems.contains { $0.id == "policy:hitAndRun" && $0.status == .conflicting })
+    #expect(current.safetyWeakenings.isEmpty)
+    let remapped = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: preview, conflictChoices: [:], acknowledgedWeakeningIDs: [],
+      reservedProfileIDs: [server.id])
+    let moved = try #require(remapped.finalTrackerProfiles?.first)
+    #expect(moved.serverID != server.id)
+    #expect(moved.serverID == remapped.finalProfiles.first?.id)
+    #expect(moved.routingHoldReasons.contains(.remappedDestination))
+    #expect(!moved.unattendedRoutingEnabled)
+    var invalid = payload
+    invalid.siteDefaults = (payload.siteDefaults ?? []) + (payload.siteDefaults ?? [])
+    #expect(throws: SettingsBackupError.self) {
+      try SettingsBackupRestoreEngine.validatePayload(invalid)
+    }
+    try store.saveProfiles([])
+    try store.saveHitAndRunPolicy(HitAndRunPolicy())
+    defaults.removeObject(forKey: AppPersistenceKeys.trackerProfiles)
+    _ = try SettingsRestoreCommitter().commit(
+      plan: plan, profileStore: store, rssFeedStore: feeds, userDefaults: defaults,
+      rollbackDirectoryURL: dir.appendingPathComponent(".rollback"))
+    let restored = try #require(store.loadTrackerProfilesStrict()?.first)
+    #expect(restored.linkedHitAndRunOverrideID == rule.id)
+    #expect(restored.serverID == server.id)
+    #expect(restored.hostRules == tracker.hostRules)
+    #expect(restored.labels == tracker.labels)
+    #expect(restored.pausedPreference == tracker.pausedPreference)
+    #expect(restored.hasRoutingHold && !restored.unattendedRoutingEnabled)
+    #expect(store.loadHitAndRunPolicy() == policy)
+    let oldURL = try writeBackupArchive(to: dir, payload: legacy)
+    let oldPreview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: oldURL, password: "RestorePass#99", liveSnapshot: try capture().0)
+    let preserved = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: oldPreview, conflictChoices: [:], acknowledgedWeakeningIDs: [])
+    #expect(preserved.finalTrackerProfiles == nil)
+    #expect(preserved.finalHitAndRunPolicy == policy)
+  }
+
   @Test("External pauses and new tracker exemptions require explicit review")
   func protectionChanges() throws {
     let dir = try makeTempDir("policy")

@@ -272,6 +272,10 @@ extension AppState {
     reconcileFleetMonitor()
     ptSafeModeEnabled = plan.finalPTSafeModeEnabled
     confirmBeforeDelete = plan.finalConfirmBeforeDelete
+    if let trackers = plan.finalTrackerProfiles {
+      trackerProfiles = trackers
+      trackerProfilesUnreadable = false
+    }
     hitAndRunPolicy = plan.finalHitAndRunPolicy
     trackerQuotaAlertPolicy = plan.finalTrackerQuotaAlertPolicy
     reclaimCriteria = plan.finalReclaimCriteria

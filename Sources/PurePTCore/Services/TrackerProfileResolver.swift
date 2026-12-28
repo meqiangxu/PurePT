@@ -300,13 +300,18 @@ public enum TrackerProfileValidator: Sendable {
     let newLink = policy.trackerOverrides.first { $0.id == candidate.linkedHitAndRunOverrideID }
     return candidate.hostRules.compactMap { rule in
       guard saved?.hostRules.contains(rule) != true else { return nil }
-      // A narrower suffix claims all children, whereas an exact rule claims only its host.
-      // Exemptions on secondary trackers fall through to linked rules.
-      guard policy.matchedOverride(for: [rule.host])?.rule.hasActiveTargets != true else {
-        return nil
+      // The suffix apex is not one of its children. An active override there can
+      // be superseded by a more specific exemption, ignored on a secondary tracker.
+      if policy.matchedOverride(for: [rule.host])?.rule.hasActiveTargets == true {
+        guard rule.matchKind == .domainSuffix,
+          policy.trackerOverrides.contains(where: {
+            !$0.rule.hasActiveTargets && rule.matches(normalizedHost: $0.trackerHost)
+          })
+        else { return nil }
       }
-      let owners = existingProfiles.filter { $0.id != candidate.id }
-      let previous = owners.flatMap { profile in
+      // Include the saved profile when finding the current longest suffix. A new
+      // exact alias inside our own suffix does not displace a broader owner.
+      let previous = existingProfiles.flatMap { profile in
         profile.hostRules.compactMap { old -> (length: Int, profile: TrackerProfile)? in
           guard old.matchKind == .domainSuffix, old.matches(normalizedHost: rule.host) else {
             return nil
@@ -314,7 +319,8 @@ public enum TrackerProfileValidator: Sendable {
           return (old.host.count, profile)
         }
       }.max { $0.length < $1.length }
-      guard let id = previous?.profile.linkedHitAndRunOverrideID,
+      guard previous?.profile.id != candidate.id,
+        let id = previous?.profile.linkedHitAndRunOverrideID,
         let old = policy.trackerOverrides.first(where: { $0.id == id }),
         old.rule.hasActiveTargets
       else { return nil }
@@ -431,11 +437,7 @@ public enum TrackerProfileResolver: Sendable {
           return token.split(whereSeparator: { $0 == "," || $0 == ";" })
         }
         guard token.contains(",") else { return [token] }
-        let end = token.firstIndex { $0 == "?" || $0 == "#" } ?? token.endIndex
-        let prefix = token[..<end].replacingOccurrences(
-          of: #",(?=[a-zA-Z][a-zA-Z0-9+.-]*://)"#, with: "\n", options: .regularExpression
-        )
-        return (prefix + token[end...]).split(whereSeparator: \.isNewline)
+        return splitCompactList(token)
       }
       for part in parts {
         let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -448,6 +450,43 @@ public enum TrackerProfileResolver: Sendable {
       }
     }
     return result
+  }
+
+  // Never derive tracker hosts from query strings, fragments or user information.
+  // Compact bare-host entries are safe after an authority or a standard announce
+  // endpoint. Arbitrary path components can contain credentials, including commas.
+  private static func splitCompactList(_ token: Substring) -> [Substring] {
+    var parts: [Substring] = []
+    var start = token.startIndex
+    for index in token.indices {
+      let char = token[index]
+      if char == "?" || char == "#" { break }
+      guard char == "," else { continue }
+      let next = token.index(after: index)
+      let tail = token[next...]
+      let candidate = tail.prefix { $0 != "," }
+      let current = token[start..<index]
+      let hostPart = TrackerHitAndRunOverride.hostInputWithoutScheme(String(current))
+      let isURL = candidate.contains("://")
+      let isHost =
+        !candidate.contains(where: { "/?#@".contains($0) })
+        && (candidate.contains(".") || candidate.contains(":"))
+        && !TrackerHitAndRunOverride.normalizeHost(String(candidate)).isEmpty
+      guard isURL || (isHost && (!hostPart.contains("/") || hostPart.hasSuffix("/announce")))
+      else { continue }
+      // A comma in userinfo may be followed by a host-shaped password component.
+      if !isURL && !hostPart.contains("/")
+        && tail.prefix(while: {
+          !"/?#".contains($0)
+        }).contains("@")
+      {
+        continue
+      }
+      parts.append(current)
+      start = next
+    }
+    parts.append(token[start...])
+    return parts
   }
 
   /// Resolves one or more raw tracker URLs or hosts against configured profiles.

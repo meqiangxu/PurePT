@@ -261,6 +261,12 @@ struct MultiBackendAppStateTests {
     ]
     state.reclaimCriteria = ReclaimCriteria(minInactiveDays: 0, minSizeBytes: 0, minSeeders: 5)
     await state.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    // A previous empty-inventory scan is finishing while this report is requested.
+    let stale = Task { @MainActor in
+      state.removalReclaimer.trackerRefresh = nil
+      return false
+    }
+    state.removalReclaimer.trackerRefresh = (state.connectionEpoch, [], stale)
     let first = try #require(await state.loadReclaimReport())
     let target = try #require(first.candidates.first?.torrent)
     state.reclaimCriteria.minRatio = 0.5
@@ -281,7 +287,7 @@ struct MultiBackendAppStateTests {
         state.torrents = [target]
         return true
       }
-      state.removalReclaimer.trackerRefresh = (state.connectionEpoch, older)
+      state.removalReclaimer.trackerRefresh = (state.connectionEpoch, [target.id], older)
       await state.removeTorrents([target], deleteLocalData: false, verifiedKey: key)
       #expect(await older.value)
     } else {

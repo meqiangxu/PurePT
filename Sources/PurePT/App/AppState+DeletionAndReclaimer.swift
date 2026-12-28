@@ -89,11 +89,18 @@ extension AppState {
     }
     if let active = removalReclaimer.trackerRefresh, active.epoch == epoch {
       let success = await active.task.value
-      return success && connectionEpoch == epoch && !Task.isCancelled
+      guard connectionEpoch == epoch, !Task.isCancelled else { return false }
+      // A replacement report can join a scan started before a torrent was added.
+      // Only reuse the result if it covered the current inventory.
+      if active.ids != Set(torrentsByID.keys) {
+        return await refreshReclaimTrackers()
+      }
+      return success
     }
 
     // A view task can be cancelled on the next poll. Keep this shared request alive
     // independently, but cancel it when leaving the server.
+    let ids = Set(torrentsByID.keys)
     let task = Task { @MainActor [weak self] in
       guard let self else { return false }
       defer {
@@ -101,7 +108,6 @@ extension AppState {
           self.removalReclaimer.trackerRefresh = nil
         }
       }
-      let ids = Set(self.torrentsByID.keys)
       guard await self.verifiedTrackerTargets(self.torrents, epoch: epoch) != nil,
         self.connectionEpoch == epoch, ids == Set(self.torrentsByID.keys),
         !Task.isCancelled
@@ -113,7 +119,7 @@ extension AppState {
       )
       return true
     }
-    removalReclaimer.trackerRefresh = (epoch, task)
+    removalReclaimer.trackerRefresh = (epoch, ids, task)
     let success = await task.value
     return success && connectionEpoch == epoch && !Task.isCancelled
   }

@@ -20,7 +20,8 @@ final class RemovalReclaimerStore {
   @ObservationIgnored var cachedPayloadGroups: CachedPayloadGroups?
   @ObservationIgnored var cachedReclaimReport: CachedReclaimReport?
   @ObservationIgnored var activeReclaimBuild: ActiveReclaimReportBuild?
-  @ObservationIgnored var trackerRefresh: (epoch: Int, task: Task<Bool, Never>)?
+  @ObservationIgnored var trackerRefresh:
+    (epoch: Int, ids: Set<TorrentID>, task: Task<Bool, Never>)?
   @ObservationIgnored var trackerSnapshot:
     (epoch: Int, hosts: [TorrentID: [String]], expires: Date)?
   @ObservationIgnored var nextReclaimBuildToken: UInt64 = 0

@@ -4,6 +4,25 @@ import SwiftUI
 
 /// Pure editing helpers for `TrackersSettingsTab` to keep validation and parsing testable.
 enum TrackerProfileEditorPolicy: Sendable {
+  // A comma after a query or fragment may be part of a nested URL. Require an
+  // explicit separator instead of displaying its contents or a partial match.
+  static func hasAmbiguousURLList(_ value: String) -> Bool {
+    value.range(
+      of: #"[?#][^\s]*,(?=[a-zA-Z][a-zA-Z0-9+.-]*://|[^\s,]*[.:][^\s,]+)"#,
+      options: .regularExpression
+    ) != nil
+  }
+
+  static func hostInput(_ value: String) -> (text: String, rejected: Bool) {
+    guard value.contains(where: { "/?#@".contains($0) }) else { return (value, false) }
+    let host = TrackerHostRule.redactedDisplayInput(value)
+    return (host, host.isEmpty)
+  }
+
+  static func canConfirmDestination(_ destination: TrackerDestinationResolution) -> Bool {
+    !destination.serverStatus.isMissing && !destination.directoryStatus.isMissingPreset
+  }
+
   static func parseLabelsText(_ text: String) -> [String] {
     let rawParts = text.components(separatedBy: CharacterSet(charactersIn: ",;\n\r"))
     return TrackerProfile.normalizeLabels(rawParts)
@@ -86,6 +105,8 @@ struct TrackersSettingsTab: View {
   @State private var draft = TrackerProfile(displayName: "", hostRules: [])
   @State private var labelsText = ""
   @State private var pendingHostText = ""
+  @State private var rejectedHostPaste = false
+  @State private var ambiguousPreview = false
   @State private var pendingHostMatchKind: TrackerHostMatchKind = .exact
   @State private var validationErrorMessage: String?
   @State private var previewInput = ""
@@ -96,12 +117,13 @@ struct TrackersSettingsTab: View {
   }
 
   private var isDirty: Bool {
-    TrackerProfileEditorPolicy.hasUnsavedChanges(
-      draft: draft,
-      saved: savedProfile,
-      labelsText: labelsText,
-      pendingHostText: pendingHostText
-    )
+    rejectedHostPaste
+      || TrackerProfileEditorPolicy.hasUnsavedChanges(
+        draft: draft,
+        saved: savedProfile,
+        labelsText: labelsText,
+        pendingHostText: pendingHostText
+      )
   }
 
   private var selectedDraftServer: ServerProfile? {
@@ -142,14 +164,10 @@ struct TrackersSettingsTab: View {
     Binding(
       get: { pendingHostText },
       set: { value in
-        if value.contains(where: { "/?#@".contains($0) }) {
-          pendingHostText = TrackerHostRule.redactedDisplayInput(value)
-          if pendingHostText.isEmpty {
-            validationErrorMessage = TrackerHostRuleError.invalidHost("").errorDescription
-          }
-        } else {
-          pendingHostText = value
-        }
+        let input = TrackerProfileEditorPolicy.hostInput(value)
+        pendingHostText = input.text
+        rejectedHostPaste = input.rejected
+        validationErrorMessage = nil
       }
     )
   }
@@ -159,8 +177,12 @@ struct TrackersSettingsTab: View {
       get: { previewInput },
       set: { value in
         if value.contains(where: { "/?#@".contains($0) }) {
-          previewInput = TrackerProfileResolver.normalizeInputHosts([value]).joined(separator: ", ")
+          ambiguousPreview = TrackerProfileEditorPolicy.hasAmbiguousURLList(value)
+          previewInput =
+            ambiguousPreview
+            ? "" : TrackerProfileResolver.normalizeInputHosts([value]).joined(separator: ", ")
         } else {
+          ambiguousPreview = false
           previewInput = value
         }
       }
@@ -357,11 +379,10 @@ struct TrackersSettingsTab: View {
               .font(.caption)
               .foregroundStyle(.orange)
           }
-          if draftDestination.serverStatus.isResolved
-            && !draftDestination.directoryStatus.isMissingPreset
-          {
+          if TrackerProfileEditorPolicy.canConfirmDestination(draftDestination) {
             Button(L10n.string("Confirm Destination & Clear Hold")) {
               draft.routingHoldReasons = []
+              if draft.serverID == nil { draft.unattendedRoutingEnabled = false }
             }
             .controlSize(.small)
           }
@@ -375,7 +396,7 @@ struct TrackersSettingsTab: View {
           _ = commitSave()
         }
         .buttonStyle(.borderedProminent)
-        .disabled(!isDirty && savedProfile != nil)
+        .disabled(rejectedHostPaste || (!isDirty && savedProfile != nil))
 
         Button(L10n.string("Cancel")) {
           discardChanges()
@@ -416,6 +437,7 @@ struct TrackersSettingsTab: View {
           Menu(L10n.string("Pick Host")) {
             ForEach(appState.knownTrackerHosts, id: \.self) { host in
               Button(host) {
+                rejectedHostPaste = false
                 pendingHostText = host
               }
             }
@@ -426,6 +448,14 @@ struct TrackersSettingsTab: View {
           addPendingHostRule()
         }
         .disabled(pendingHostText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }
+
+      if rejectedHostPaste {
+        HStack {
+          Text(L10n.string("Invalid tracker URL format."))
+            .foregroundStyle(.red)
+          Button(L10n.string("Clear")) { rejectedHostPaste = false }
+        }
       }
 
       if !draft.hostRules.isEmpty {
@@ -571,75 +601,101 @@ struct TrackersSettingsTab: View {
       )
       .textFieldStyle(.roundedBorder)
 
-      switch previewResult {
-      case .unmatched(let hosts):
-        if hosts.isEmpty {
-          Text(L10n.string("Enter one or more tracker hosts or announce URLs to preview routing."))
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        } else {
-          Text(
-            L10n.format(
-              "No profile matched: %@. The active server applies.",
-              hosts.joined(separator: ", ")
-            )
-          )
+      if ambiguousPreview {
+        Label(
+          L10n.string("Separate URLs with a newline or a comma followed by a space."),
+          systemImage: "exclamationmark.triangle.fill"
+        )
+        .foregroundStyle(.orange)
+      } else {
+        previewDetails
+      }
+    }
+    .padding(12)
+    .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+  }
+
+  @ViewBuilder
+  private var previewDetails: some View {
+    switch previewResult {
+    case .unmatched(let hosts):
+      if hosts.isEmpty {
+        Text(L10n.string("Enter one or more tracker hosts or announce URLs to preview routing."))
           .font(.caption)
           .foregroundStyle(.secondary)
-        }
-
-      case .matched(let match):
-        VStack(alignment: .leading, spacing: 4) {
-          Label(
-            L10n.format("Matched Profile: %@", match.profile.displayName),
-            systemImage: "checkmark.circle.fill"
+      } else {
+        Text(
+          L10n.format(
+            "No profile matched: %@. The active server applies.",
+            hosts.joined(separator: ", ")
           )
-          .font(.subheadline.weight(.medium))
-          .foregroundStyle(.green)
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
 
+    case .matched(let match):
+      VStack(alignment: .leading, spacing: 4) {
+        Label(
+          L10n.format("Matched Profile: %@", match.profile.displayName),
+          systemImage: "checkmark.circle.fill"
+        )
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.green)
+
+        Text(
+          L10n.format(
+            "Host: %@ (rule: %@)",
+            match.matchedHost,
+            match.matchedRule.displayPattern
+          )
+        )
+        .font(.caption)
+
+        destinationPreview(match.destination)
+
+        Text(L10n.format("Effective H&R: %@", match.hitAndRun.summaryLabel))
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+
+    case .conflict(_, let matches):
+      VStack(alignment: .leading, spacing: 4) {
+        Label(
+          L10n.string("Multiple tracker profiles match. Review required:"),
+          systemImage: "exclamationmark.triangle.fill"
+        )
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.orange)
+
+        ForEach(matches, id: \.profile.id) { match in
           Text(
             L10n.format(
-              "Host: %@ (rule: %@)",
+              "• %@ via %@ (%@)",
+              match.profile.displayName,
               match.matchedHost,
               match.matchedRule.displayPattern
             )
           )
           .font(.caption)
-
-          Text(destinationSummary(match.destination))
-            .font(.caption)
-            .foregroundStyle(match.destination.isUnresolved ? .orange : .secondary)
-
-          Text(L10n.format("Effective H&R: %@", match.hitAndRun.summaryLabel))
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-
-      case .conflict(_, let matches):
-        VStack(alignment: .leading, spacing: 4) {
-          Label(
-            L10n.string("Multiple tracker profiles match. Review required:"),
-            systemImage: "exclamationmark.triangle.fill"
-          )
-          .font(.subheadline.weight(.medium))
-          .foregroundStyle(.orange)
-
-          ForEach(matches, id: \.profile.id) { match in
-            Text(
-              L10n.format(
-                "• %@ via %@ (%@)",
-                match.profile.displayName,
-                match.matchedHost,
-                match.matchedRule.displayPattern
-              )
-            )
-            .font(.caption)
-          }
+          destinationPreview(match.destination)
         }
       }
     }
-    .padding(12)
-    .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+  }
+
+  private func destinationPreview(_ destination: TrackerDestinationResolution) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(destinationSummary(destination))
+      if destination.isUnresolved {
+        Label(L10n.string("Unresolved"), systemImage: "exclamationmark.triangle.fill")
+        ForEach(destination.holdReasons, id: \.self) { reason in
+          Text(reason.localizedDescription)
+        }
+      }
+    }
+    .font(.caption)
+    .foregroundStyle(destination.isUnresolved ? .orange : .secondary)
   }
 
   private func destinationSummary(_ destination: TrackerDestinationResolution) -> String {
@@ -656,8 +712,8 @@ struct TrackersSettingsTab: View {
     switch destination.directoryStatus {
     case .unavailableNoServer:
       dirText = L10n.string("Default")
-    case .serverDefault:
-      dirText = L10n.string("Server Default")
+    case .serverDefault(let knownPath):
+      dirText = knownPath ?? L10n.string("Server Default")
     case .resolvedPreset(let path):
       dirText = path
     case .missingPreset(let path):
@@ -671,6 +727,7 @@ struct TrackersSettingsTab: View {
     draft = profile
     labelsText = TrackerProfileEditorPolicy.formatLabelsText(profile.labels)
     pendingHostText = ""
+    rejectedHostPaste = false
     pendingHostMatchKind = .exact
     validationErrorMessage = nil
     publishDirtyState()
@@ -681,6 +738,7 @@ struct TrackersSettingsTab: View {
     draft = TrackerProfile(displayName: "", hostRules: [])
     labelsText = ""
     pendingHostText = ""
+    rejectedHostPaste = false
     pendingHostMatchKind = .exact
     validationErrorMessage = nil
     publishDirtyState()
@@ -704,6 +762,7 @@ struct TrackersSettingsTab: View {
 
   @discardableResult
   private func commitSave() -> Bool {
+    guard !rejectedHostPaste else { return false }
     if !pendingHostText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       let result = TrackerProfileEditorPolicy.parseAndAppendHostRule(
         rawInput: pendingHostText,

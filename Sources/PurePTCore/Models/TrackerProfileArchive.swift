@@ -95,7 +95,12 @@ public enum TrackerProfileRestoreAdapter: Sendable {
         resolvedPolicy.trackerOverrides = mapped
       } else {
         // Keep the original policy and its links together if the map would merge rules.
-        overrideMap = [:]
+        // References absent from the original policy may already have been
+        // remapped by the importer. Keep those independent translations.
+        let known = Set(originalIDs)
+        overrideMap = hitAndRunOverrideIDMap.filter {
+          !known.contains($0.key) && known.contains($0.value)
+        }
       }
     }
 

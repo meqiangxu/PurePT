@@ -297,19 +297,12 @@ public struct TrackerHitAndRunOverride: Codable, Identifiable, Equatable, Hashab
   }
 
   private static func isValidIPv6Literal(_ text: String) -> Bool {
-    guard text.contains(":"), !text.isEmpty else { return false }
-    return text.unicodeScalars.allSatisfy { scalar in
-      switch scalar.value {
-      case 0x30...0x39, 0x61...0x66, 0x3A, 0x2E:  // 0-9, a-f, ':', '.'
-        return true
-      default:
-        return false
-      }
-    }
+    !text.utf8.contains(0) && TrackerURLValidator.isValidIPv6Address(text)
   }
 
   private static func isValidDNSOrIPv4Host(_ host: String) -> Bool {
     guard !host.isEmpty else { return false }
+    if isIPLiteral(host) { return TrackerURLValidator.isValidIPv4Address(host) }
     let labels = host.split(separator: ".", omittingEmptySubsequences: false)
     guard !labels.isEmpty else { return false }
     for label in labels {
