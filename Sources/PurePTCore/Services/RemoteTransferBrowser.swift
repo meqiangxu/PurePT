@@ -22,27 +22,27 @@ public struct TransferRowPresentation: Equatable, Identifiable, Sendable {
   public let redactedErrorMessage: String?
   /// Completion fraction in `0...1`, or `nil` when total size and metadata are not yet known.
   public let progress: Double?
-  /// Formatted completion percentage (`"—"` when unavailable, `"0.0%"` when genuinely zero).
+  /// Formatted completion percentage, or a dash when unavailable.
   public let progressText: String
   /// Current download speed in bytes/sec (`0` is a genuine zero rate).
   public let rateDownload: Int64
   /// Current upload speed in bytes/sec (`0` is a genuine zero rate).
   public let rateUpload: Int64
-  /// Formatted compact download rate (e.g. `"0 B/s"`, `"12.4 MB/s"`).
+  /// Formatted download rate, or a dash when unavailable.
   public let downloadRateText: String
-  /// Formatted compact upload rate (e.g. `"0 B/s"`, `"512.0 KB/s"`).
+  /// Formatted upload rate, or a dash when unavailable.
   public let uploadRateText: String
   /// Share ratio (`nil` when unavailable, `.infinity` when infinite, `0.0` when genuinely zero).
   public let ratio: Double?
-  /// Formatted share ratio (`"—"` when unavailable, `"∞"` when infinite, `"0.00"` when zero).
+  /// Formatted share ratio, or a dash when unavailable.
   public let ratioText: String
   /// Remaining ETA in seconds (`nil` when unavailable/unknown, `0` when done).
   public let etaSeconds: Int64?
-  /// Formatted ETA (`"—"` when unavailable, `"Done"` when `0`, `"2h 15m"` when positive).
+  /// Formatted remaining time, or a dash when unavailable.
   public let etaText: String
   /// True when the torrent has a known positive effective size (or all files explicitly unwanted).
   public let isSizeKnown: Bool
-  /// Formatted total selected size (`"—"` when metadata size is not yet known).
+  /// Formatted selected size, or a dash when metadata is unavailable.
   public let sizeText: String
   /// Primary tracker host when available.
   public let primaryTrackerHost: String?
@@ -68,28 +68,28 @@ public struct TransferRowPresentation: Equatable, Identifiable, Sendable {
       && torrent.status != .check
       && torrent.percentDone == 0
 
-    if metadataSizeMissing {
+    self.isSizeKnown = !metadataSizeMissing
+    self.sizeText = metadataSizeMissing ? "—" : Formatters.compactBytes(torrent.effectiveTotalBytes)
+    let metrics = torrent.telemetry
+    let hasProgress = torrent.status == .check ? metrics.recheck : metrics.progress
+    if metadataSizeMissing || !hasProgress {
       self.progress = nil
       self.progressText = "—"
-      self.isSizeKnown = false
-      self.sizeText = "—"
     } else {
       let displayed = torrent.displayedProgress
       self.progress = displayed
       self.progressText = Formatters.percent(displayed)
-      self.isSizeKnown = true
-      self.sizeText = Formatters.compactBytes(torrent.effectiveTotalBytes)
     }
 
     self.rateDownload = torrent.rateDownload
     self.rateUpload = torrent.rateUpload
-    self.downloadRateText = Formatters.compactSpeed(torrent.rateDownload)
-    self.uploadRateText = Formatters.compactSpeed(torrent.rateUpload)
+    self.downloadRateText = metrics.download ? Formatters.compactSpeed(torrent.rateDownload) : "—"
+    self.uploadRateText = metrics.upload ? Formatters.compactSpeed(torrent.rateUpload) : "—"
 
     if torrent.uploadRatio == -2 || torrent.uploadRatio == .infinity {
       self.ratio = .infinity
       self.ratioText = "∞"
-    } else if torrent.uploadRatio.isNaN || torrent.uploadRatio < 0 {
+    } else if !metrics.ratio || torrent.uploadRatio.isNaN || torrent.uploadRatio < 0 {
       self.ratio = nil
       self.ratioText = "—"
     } else {
@@ -380,6 +380,8 @@ public final class RemoteTransferBrowser {
   private var searchIndex = TransferSearchIndex()
   private var hasCompletedInitialFullSync: Bool = false
   private var needsFullSync: Bool = false
+  private var lastSyncedSession: BackendSessionSyncState?
+  private var deltasSinceFullSync = 0
   private var lastUpdated: Date?
   private var lastInitialFailureMessage: String?
 
@@ -472,7 +474,7 @@ public final class RemoteTransferBrowser {
     return false
   }
 
-  private func resetServerState() {
+  private func invalidateRequests() {
     cancelPollingLoop()
     serverGeneration &+= 1
     requestSequence &+= 1
@@ -481,7 +483,12 @@ public final class RemoteTransferBrowser {
     activeFetchCount = 0
     activeManualRefreshCount = 0
     isRefreshing = false
+  }
 
+  private func resetServerState() {
+    invalidateRequests()
+    lastSyncedSession = nil
+    deltasSinceFullSync = 0
     torrents = []
     visibleRows = []
     presentationsByID = [:]
@@ -507,7 +514,9 @@ public final class RemoteTransferBrowser {
 
     switch activity {
     case .inactive, .background:
-      cancelPollingLoop()
+      // Manual refreshes can outlive the scene, even when the polling task is cancelled.
+      invalidateRequests()
+      needsFullSync = true
       if hasCompletedInitialFullSync, case .fresh(let updatedAt) = freshnessState {
         freshnessState = .stale(lastUpdated: updatedAt, reason: .pausedInBackground)
       }
@@ -628,18 +637,26 @@ public final class RemoteTransferBrowser {
       }
     }
 
-    var shouldFullSync = forceFullSync || !hasCompletedInitialFullSync || needsFullSync
+    // Transmission only reports recent changes. Bound the gap and periodically reconcile
+    // against a complete list, as in desktop polling.
+    let age = lastUpdated.map { now().timeIntervalSince($0) } ?? 0
+    let reconcile =
+      profile.engine == .transmission
+      && (age > 45 || age < 0 || deltasSinceFullSync >= 20)
+    var shouldFullSync = forceFullSync || !hasCompletedInitialFullSync || needsFullSync || reconcile
+    requestSequence &+= 1
+    let sequence = requestSequence
     var remainingResyncRetries = Self.maxUnresolvedIdentityRetries
 
     while true {
       guard expectedGeneration == serverGeneration else {
         return false
       }
-      requestSequence &+= 1
-      let sequence = requestSequence
 
       do {
+        try Task.checkCancellation()
         let response = try await Self.fetchDelta(from: backend, shouldFullSync: shouldFullSync)
+        let session = await backend.sessionSyncState
 
         guard expectedGeneration == serverGeneration else {
           return false
@@ -654,9 +671,16 @@ public final class RemoteTransferBrowser {
           return false
         }
 
+        if Task.isCancelled {
+          // The backend may have advanced its sync cursor before cancellation reached us.
+          needsFullSync = true
+          throw CancellationError()
+        }
+
         // Never commit an unresolved or identity-mismatched response; perform a bounded full resync
         // first so we do not wipe rows, drop selection, or mark stale data fresh prematurely.
-        if response.hasUnresolvedIdentityChanges {
+        let rotated = !shouldFullSync && session != lastSyncedSession
+        if rotated || response.hasUnresolvedIdentityChanges {
           needsFullSync = true
           if remainingResyncRetries > 0 {
             remainingResyncRetries -= 1
@@ -664,6 +688,7 @@ public final class RemoteTransferBrowser {
             continue
           }
           recordFetchFailure(
+            sequence: sequence,
             rawMessage: L10n.string("Server session changed while syncing. Please retry."),
             profile: profile
           )
@@ -685,18 +710,22 @@ public final class RemoteTransferBrowser {
               continue
             }
             recordFetchFailure(
+              sequence: sequence,
               rawMessage: L10n.string("Server session changed while syncing. Please retry."),
               profile: profile
             )
             return false
           }
           lastAppliedSequence = sequence
+          deltasSinceFullSync += 1
           commitDeltaMerge(preview, sessionStats: response.sessionStats)
           return true
         }
 
         lastAppliedSequence = sequence
         lastAppliedFullSyncSequence = sequence
+        lastSyncedSession = session
+        deltasSinceFullSync = 0
         commitFullSync(response)
         return true
       } catch is CancellationError {
@@ -712,8 +741,10 @@ public final class RemoteTransferBrowser {
         // On qBittorrent, cancelling an in-flight `sync/maindata` chain can surface
         // `profileChanged` even when the profile itself is unchanged. Recover with a resync.
         let snapshot = await backend.profileSnapshot
-        if expectedGeneration == serverGeneration,
-          snapshot.profile.id == profile.id,
+        guard expectedGeneration == serverGeneration, sequence > lastAppliedSequence else {
+          return false
+        }
+        if snapshot.profile.id == profile.id,
           remainingResyncRetries > 0
         {
           needsFullSync = true
@@ -721,10 +752,8 @@ public final class RemoteTransferBrowser {
           shouldFullSync = true
           continue
         }
-        guard sequence > lastAppliedSequence else {
-          return false
-        }
         recordFetchFailure(
+          sequence: sequence,
           rawMessage: TransmissionRPCError.profileChanged.localizedDescription,
           profile: profile
         )
@@ -739,7 +768,7 @@ public final class RemoteTransferBrowser {
         }
 
         let rawMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        recordFetchFailure(rawMessage: rawMessage, profile: profile)
+        recordFetchFailure(sequence: sequence, rawMessage: rawMessage, profile: profile)
         return false
       }
     }
@@ -756,7 +785,11 @@ public final class RemoteTransferBrowser {
     viewState = .failed(message: failureMessage)
   }
 
-  private func recordFetchFailure(rawMessage: String, profile: ServerProfile) {
+  private func recordFetchFailure(
+    sequence: UInt64, rawMessage: String, profile: ServerProfile
+  ) {
+    lastAppliedSequence = sequence
+    needsFullSync = true
     let redacted = ServerConnectionErrorClassifier.redact(
       rawMessage,
       secrets: [profile.password]
@@ -901,12 +934,7 @@ public final class RemoteTransferBrowser {
   }
 
   private func recomputeVisibleRows() {
-    guard serverProfile != nil else {
-      visibleRows = []
-      viewState = .noServer
-      return
-    }
-    guard hasCompletedInitialFullSync else {
+    guard serverProfile != nil, hasCompletedInitialFullSync else {
       return
     }
 
@@ -1006,7 +1034,7 @@ public final class RemoteTransferBrowser {
         nextForceFullSync = false
 
         let fetchTask = Task { @MainActor [weak self] in
-          guard let self else { return }
+          guard let self, self.pollingLoopToken == token, !Task.isCancelled else { return }
           _ = await self.performFetch(forceFullSync: useFullSync)
         }
         self.inFlightPeriodicFetchTask = fetchTask

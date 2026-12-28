@@ -665,13 +665,9 @@ struct Issue336RemoteTransferBrowserTests {
                 "cccccccccccccccccccccccccccccccccccccccc": {
                   "name": "Broken Release",
                   "state": "error",
-                  "progress": 0.1,
                   "size": 300000,
                   "total_size": 300000,
                   "amount_left": 270000,
-                  "dlspeed": 0,
-                  "upspeed": 0,
-                  "ratio": 0.0,
                   "uploaded": 0,
                   "downloaded": 30000,
                   "eta": 8640000,
@@ -699,7 +695,8 @@ struct Issue336RemoteTransferBrowserTests {
                   "upspeed": 262144,
                   "ratio": 0.25,
                   "eta": 8640000
-                }
+                },
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": { "tags": "linux, iso" }
               },
               "torrents_removed": ["cccccccccccccccccccccccccccccccccccccccc"]
             }
@@ -736,6 +733,11 @@ struct Issue336RemoteTransferBrowserTests {
 
     // Select Broken Release, then verify removal clears selection.
     let brokenID = TorrentID("cccccccccccccccccccccccccccccccccccccccc")
+    let broken = try #require(browser.visibleRows.first { $0.id == brokenID })
+    #expect(broken.progressText == "—")
+    #expect(broken.downloadRateText == "—")
+    #expect(broken.uploadRateText == "—")
+    #expect(broken.ratioText == "—")
     browser.selectTorrent(brokenID)
     #expect(browser.selectedTorrentID == brokenID)
 
@@ -745,6 +747,11 @@ struct Issue336RemoteTransferBrowserTests {
     #expect(browser.selectedTorrentID == nil)
     #expect(browser.aggregateDownloadSpeed == 0)
     #expect(browser.aggregateUploadSpeed == 524_288)
+    let ubuntu = try #require(browser.visibleRows.first { $0.name.hasPrefix("Ubuntu") })
+    let alpine = try #require(browser.visibleRows.first { $0.id == alpineRow.id })
+    #expect(alpine.uploadRateText == alpineRow.uploadRateText)
+    #expect(alpine.ratio == 3.2)
+    #expect(ubuntu.downloadRateText == "0 B/s")
     #expect(browser.filterCounts[.seeding] == 2)
     #expect(browser.filterCounts[.errors] == 0)
   }
@@ -942,6 +949,9 @@ struct Issue336RemoteTransferBrowserTests {
       Issue.record("Expected .stale(.agedOut), got \(aged)")
       return
     }
+    clock.advance(by: 60)
+    #expect(await browser.performFetch())
+    #expect(await backend.deltaTargets.last == .all)
   }
 
   // MARK: - 6. Polling Lifecycle, Backoff & No Multiplication
@@ -1329,5 +1339,163 @@ struct Issue336RemoteTransferBrowserTests {
     #expect(!(await resyncRetryTask.value))
     #expect(browser.viewState == .failed(message: expectedMessage))
     #expect(!browser.isRefreshing)
+  }
+
+  @Test("Local search cannot dismiss a saved server warning")
+  @MainActor
+  func testSearchPreservesConfigurationError() {
+    let browser = RemoteTransferBrowser()
+    browser.configureUnavailable(message: "Keychain unavailable")
+    browser.setSearchQuery("linux")
+    browser.clearFiltersAndSearch()
+    #expect(browser.viewState == .configurationUnavailable(message: "Keychain unavailable"))
+  }
+
+  @Test("Wire telemetry stays unavailable until the daemon supplies values")
+  func testMissingWireTelemetry() throws {
+    let data = Data(#"{"id":1,"name":"Sample","totalSize":100,"rateUpload":null}"#.utf8)
+    let torrent = try JSONDecoder().decode(Torrent.self, from: data)
+    let roundTrip = try JSONDecoder().decode(Torrent.self, from: JSONEncoder().encode(torrent))
+    for sample in [torrent, roundTrip, torrent.withPeers([])] {
+      let row = TransferRowPresentation(torrent: sample)
+      #expect(row.isSizeKnown)
+      #expect(row.progressText == "—")
+      #expect(row.downloadRateText == "—")
+      #expect(row.uploadRateText == "—")
+      #expect(row.ratioText == "—")
+    }
+  }
+
+  @Test("Recovery reconciles removals after a failed full sync")
+  @MainActor
+  func testRecoveryReconcilesSnapshot() async {
+    let profile = Self.makeProfile()
+    let row = Self.makeTorrent(hash: String(repeating: "a", count: 40), name: "Old")
+    let backend = ProgrammableTransferBackend(profile: profile) { _, invocation in
+      if invocation == 2 { throw URLError(.timedOut) }
+      return TorrentDeltaResponse(torrents: invocation == 1 ? [row] : [], removedIDs: [])
+    }
+    let browser = RemoteTransferBrowser(
+      backendFactory: { _ in backend }, initialSceneActivity: .inactive)
+    browser.configureServer(profile)
+    #expect(await browser.performFetch())
+    browser.selectTorrent(row.id)
+    #expect(!(await browser.performFetch(forceFullSync: true)))
+    await browser.retry()
+    #expect(await backend.deltaTargets == [.all, .all, .all])
+    #expect(browser.selectedTorrentID == nil)
+    #expect(browser.viewState == .empty)
+  }
+
+  @Test("Session rotation invalidates a recently-active response")
+  @MainActor
+  func testSessionRotationReconcilesSnapshot() async throws {
+    let profile = Self.makeProfile()
+    let url = try #require(profile.rpcURL)
+    let transport = ScriptedRPCTransport { _, index in
+      if index == 1 || index == 3 {
+        let response = try Self.makeHTTPResponse(
+          url: url, statusCode: 409, headerFields: ["X-Transmission-Session-Id": "s\(index)"])
+        return (Data(), response)
+      }
+      let rows = index == 2 ? #"[{"id":1,"name":"Old"}]"# : "[]"
+      let json = #"{"result":"success","arguments":{"torrents":\#(rows)}}"#
+      return (Data(json.utf8), try Self.makeHTTPResponse(url: url, statusCode: 200))
+    }
+    let browser = RemoteTransferBrowser(
+      backendFactory: { TransmissionRPCClient(profile: $0, transport: transport) },
+      initialSceneActivity: .inactive
+    )
+    browser.configureServer(profile)
+    #expect(await browser.performFetch())
+    #expect(browser.viewState == .populated)
+    #expect(await browser.performFetch())
+    #expect(browser.viewState == .empty)
+  }
+
+  @Test("Newer failures supersede late successes and session retries")
+  @MainActor
+  func testNewerFailureSupersedesOldRequest() async {
+    let profile = Self.makeProfile()
+    for sessionError in [false, true] {
+      let gate = OutOfOrderGate()
+      let backend = ProgrammableTransferBackend(profile: profile) { _, invocation in
+        if invocation == 1 { return try await gate.suspend(id: invocation) }
+        if invocation == 2 { throw URLError(.timedOut) }
+        return TorrentDeltaResponse(torrents: [], removedIDs: [])
+      }
+      let browser = RemoteTransferBrowser(
+        backendFactory: { _ in backend }, initialSceneActivity: .inactive)
+      browser.configureServer(profile)
+      let older = Task { await browser.performFetch() }
+      await gate.waitForEntry(id: 1)
+      #expect(!(await browser.performFetch()))
+      if sessionError {
+        await gate.fail(id: 1, error: TransmissionRPCError.profileChanged)
+      } else {
+        await gate.resolve(id: 1, response: TorrentDeltaResponse(torrents: [], removedIDs: []))
+      }
+      #expect(!(await older.value))
+      #expect(browser.freshnessState.isStale)
+      #expect(browser.backoffPolicy.consecutiveFailures == 1)
+      #expect(await backend.callCount == 2)
+    }
+  }
+
+  @Test("Foreground sync supersedes manual requests from before suspension")
+  @MainActor
+  func testForegroundSupersedesManualRefresh() async {
+    let profile = Self.makeProfile()
+    let gate = OutOfOrderGate()
+    let sleeper = ControlledSleeper()
+    let row = Self.makeTorrent(hash: String(repeating: "b", count: 40), name: "Old")
+    let backend = ProgrammableTransferBackend(profile: profile) { _, invocation in
+      if invocation == 2 { return try await gate.suspend(id: invocation) }
+      return TorrentDeltaResponse(torrents: invocation == 1 ? [row] : [], removedIDs: [])
+    }
+    let browser = RemoteTransferBrowser(
+      backendFactory: { _ in backend }, initialSceneActivity: .inactive,
+      sleepOperation: { try await sleeper.sleep($0) }
+    )
+    defer { browser.stopPolling() }
+    browser.configureServer(profile)
+    browser.setSceneActivity(.active)
+    await sleeper.waitForSleepCount(1)
+    let manual = Task { await browser.refreshNow(forceFullSync: true) }
+    await gate.waitForEntry(id: 2)
+    browser.setSceneActivity(.background)
+    browser.setSceneActivity(.active)
+    #expect(browser.activePollingLoopCount == 1)
+    await gate.resolve(id: 2, response: TorrentDeltaResponse(torrents: [row], removedIDs: []))
+    await manual.value
+    await sleeper.waitForSleepCount(2)
+    #expect(await backend.deltaTargets == [.all, .all, .all])
+    #expect(browser.viewState == .empty)
+  }
+
+  @Test("Cancelling a consumed qBittorrent response reconciles the next snapshot")
+  @MainActor
+  func testCancelledResponseReconcilesRemoval() async {
+    let profile = Self.makeProfile(engine: .qbittorrent)
+    let row = Self.makeTorrent(hash: String(repeating: "c", count: 40), name: "Removed")
+    let gate = OutOfOrderGate()
+    let backend = ProgrammableTransferBackend(profile: profile) { _, invocation in
+      if invocation == 2 { return try await gate.suspend(id: invocation) }
+      return TorrentDeltaResponse(torrents: invocation == 1 ? [row] : [], removedIDs: [])
+    }
+    let browser = RemoteTransferBrowser(
+      backendFactory: { _ in backend }, initialSceneActivity: .inactive)
+    browser.configureServer(profile)
+    #expect(await browser.performFetch())
+    browser.selectTorrent(row.id)
+    let pending = Task { await browser.performFetch() }
+    await gate.waitForEntry(id: 2)
+    pending.cancel()
+    await gate.resolve(id: 2, response: TorrentDeltaResponse(torrents: [], removedIDs: [row.id]))
+    #expect(!(await pending.value))
+    #expect(await browser.performFetch())
+    #expect(await backend.deltaTargets == [.all, .recentlyActive, .all])
+    #expect(browser.viewState == .empty)
+    #expect(browser.selectedTorrentID == nil)
   }
 }

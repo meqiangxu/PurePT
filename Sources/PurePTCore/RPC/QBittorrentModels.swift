@@ -239,13 +239,13 @@ struct QBittorrentTorrentSnapshot: Sendable {
   var infohashV1: String?
   var name: String
   var state: String
-  var progress: Double
+  var progress: Double?
   var size: Int64?
   var totalSize: Int64
   var amountLeft: Int64
-  var dlspeed: Int64
-  var upspeed: Int64
-  var ratio: Double
+  var dlspeed: Int64?
+  var upspeed: Int64?
+  var ratio: Double?
   var uploaded: Int64
   var downloaded: Int64
   var eta: Int64
@@ -279,13 +279,13 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.infohashV1 = patch.infohashV1
     self.name = patch.name ?? "Untitled Torrent"
     self.state = patch.state ?? "stoppedDL"
-    self.progress = patch.progress ?? 0
+    self.progress = patch.progress
     self.size = patch.size
     self.totalSize = patch.totalSize ?? patch.size ?? 0
     self.amountLeft = patch.amountLeft ?? 0
-    self.dlspeed = patch.dlspeed ?? 0
-    self.upspeed = patch.upspeed ?? 0
-    self.ratio = patch.ratio ?? 0
+    self.dlspeed = patch.dlspeed
+    self.upspeed = patch.upspeed
+    self.ratio = patch.ratio
     self.uploaded = patch.uploaded ?? 0
     self.downloaded = patch.downloaded ?? 0
     self.eta = patch.eta ?? -1
@@ -460,23 +460,24 @@ struct QBittorrentTorrentSnapshot: Sendable {
     let resolvedPieceCount = max(0, properties?.piecesNum ?? 0)
     let resolvedPieceSize = max(0, properties?.pieceSize ?? 0)
     let resolvedDownloadDir = !savePath.isEmpty ? savePath : (properties?.savePath ?? "")
-    let resolvedRecheck: Double = mappedStatus == .check ? progress : 0
+    let resolvedRecheck: Double = mappedStatus == .check ? (progress ?? 0) : 0
 
     let downloadingSeconds = max(0, timeActive - seedingTime)
     let clampedDoneDate = completionOn > 0 ? completionOn : 0
     let clampedActivityDate = lastActivity > 0 ? lastActivity : 0
 
-    return Torrent(
+    let validRatio = ratio.flatMap { $0.isFinite ? $0 : nil }
+    var torrent = Torrent(
       id: id,
       transmissionID: nil,
       name: name,
       status: mappedStatus,
-      percentDone: progress,
+      percentDone: progress ?? 0,
       totalSize: clampedTotalSize,
       leftUntilDone: max(0, amountLeft),
-      rateDownload: max(0, dlspeed),
-      rateUpload: max(0, upspeed),
-      uploadRatio: ratio.isFinite ? ratio : 0,
+      rateDownload: max(0, dlspeed ?? 0),
+      rateUpload: max(0, upspeed ?? 0),
+      uploadRatio: validRatio ?? 0,
       uploadedEver: max(0, uploaded),
       downloadedEver: max(0, downloaded),
       eta: clampedEta,
@@ -516,6 +517,11 @@ struct QBittorrentTorrentSnapshot: Sendable {
       bandwidthPriority: .normal,
       queuePosition: max(0, priority)
     )
+    torrent.telemetry = .init(
+      progress: progress != nil, recheck: progress != nil, download: dlspeed != nil,
+      upload: upspeed != nil, ratio: validRatio != nil
+    )
+    return torrent
   }
 
   /// Returns `true` when `state` maps to `.stopped` (paused, stopped, error, or unknown).
