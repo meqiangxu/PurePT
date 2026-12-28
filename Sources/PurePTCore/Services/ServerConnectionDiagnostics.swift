@@ -392,7 +392,10 @@ public enum ServerConnectionErrorClassifier {
       case .unauthorized:
         return invalidCredentialsDiagnosis(engine: profile.engine, detail: redactedDetail)
       case .forbidden:
-        return accessForbiddenDiagnosis(engine: profile.engine, detail: redactedDetail)
+        // The shared error describes Transmission's rpc-whitelist even for qBittorrent.
+        return accessForbiddenDiagnosis(
+          engine: profile.engine, detail: profile.engine == .transmission ? redactedDetail : ""
+        )
       case .invalidURL:
         return invalidEndpointDiagnosis(
           engine: profile.engine,
