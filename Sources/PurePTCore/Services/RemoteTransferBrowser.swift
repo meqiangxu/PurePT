@@ -49,12 +49,19 @@ public struct TransferRowPresentation: Equatable, Identifiable, Sendable {
   /// Unix timestamp when the torrent was added (used for stable ordering).
   public let addedDate: TimeInterval
 
+  fileprivate static func displayName(for torrent: Torrent, locale: String) -> String {
+    let title = SensitiveTextRedactor.redactTorrentSourceName(torrent.name, isTransferTitle: true)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard torrent.telemetry.name, !title.isEmpty else {
+      return L10n.string("Untitled Torrent", locale: locale)
+    }
+    return title
+  }
+
   /// Builds a row presentation from a `Torrent` model value.
   public init(torrent: Torrent) {
-    let trimmedName = SensitiveTextRedactor.redactTorrentSourceName(torrent.name)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
     self.id = torrent.id
-    self.name = trimmedName.isEmpty ? L10n.string("Untitled Torrent") : trimmedName
+    self.name = Self.displayName(for: torrent, locale: L10n.currentLocale)
     self.status = torrent.status
     self.hasError = torrent.hasError
     self.redactedErrorMessage = torrent.displayErrorMessage
@@ -252,7 +259,7 @@ public struct TransferSearchIndex: Sendable {
       }
     }
 
-    appendNormalized(SensitiveTextRedactor.redactTorrentSourceName(torrent.name))
+    appendNormalized(TransferRowPresentation.displayName(for: torrent, locale: locale.identifier))
     appendNormalized(SensitiveTextRedactor.redactSensitiveText(torrent.downloadDir))
     if let displayError = torrent.displayErrorMessage {
       appendNormalized(displayError)
@@ -363,6 +370,8 @@ public final class RemoteTransferBrowser {
   public private(set) var aggregateUploadSpeed: Int64?
   /// Current app scene activity controlling foreground polling.
   public private(set) var sceneActivity: TransferSceneActivity = .active
+  /// Deadline of the active retry sleep, cleared when polling starts or is cancelled.
+  public private(set) var retryDeadline: Date?
   /// Adaptive backoff policy tracking consecutive poll failures.
   public private(set) var backoffPolicy = PollingBackoffPolicy()
   /// Number of currently executing polling loops (invariant: always `0` or `1`).
@@ -1002,6 +1011,21 @@ public final class RemoteTransferBrowser {
     }
   }
 
+  /// Whole seconds left while waiting for an automatic retry.
+  public func retrySecondsRemaining(at date: Date) -> Int? {
+    guard let retryDeadline, !isRefreshing, case .stale(_, .refreshFailed) = freshnessState
+    else { return nil }
+    let remaining = retryDeadline.timeIntervalSince(date)
+    guard remaining > 0 else { return nil }
+    return Int(exactly: remaining.rounded(.up))
+  }
+
+  private func scheduleNextPoll() -> TimeInterval {
+    let delay = backoffPolicy.nextDelay(baseInterval: basePollingInterval)
+    retryDeadline = backoffPolicy.consecutiveFailures > 0 ? now().addingTimeInterval(delay) : nil
+    return delay
+  }
+
   private func startPollingLoop(immediateRefresh: Bool, forceFullSync: Bool) {
     guard sceneActivity == .active, serverProfile != nil, activeBackend != nil else { return }
 
@@ -1015,12 +1039,13 @@ public final class RemoteTransferBrowser {
     activePollingLoopTokens.insert(token)
     activePollingLoopCount = activePollingLoopTokens.count
 
-    pollingLoopTask = Task { @MainActor [weak self, basePollingInterval] in
+    pollingLoopTask = Task { @MainActor [weak self] in
       defer {
         if let self {
           self.activePollingLoopTokens.remove(token)
           self.activePollingLoopCount = self.activePollingLoopTokens.count
           if self.pollingLoopToken == token {
+            self.retryDeadline = nil
             self.pollingLoopTask = nil
           }
         }
@@ -1034,8 +1059,7 @@ public final class RemoteTransferBrowser {
         if shouldRunImmediate {
           shouldRunImmediate = false
         } else {
-          guard let delay = self?.backoffPolicy.nextDelay(baseInterval: basePollingInterval)
-          else { break }
+          guard let delay = self?.scheduleNextPoll() else { break }
           do {
             try await sleep(delay)
           } catch {
@@ -1050,6 +1074,7 @@ public final class RemoteTransferBrowser {
           self.serverProfile != nil
         else { break }
 
+        self.retryDeadline = nil
         self.pollingCycleCount += 1
         let useFullSync = nextForceFullSync
         nextForceFullSync = false
@@ -1068,6 +1093,7 @@ public final class RemoteTransferBrowser {
   }
 
   private func cancelPollingLoop() {
+    retryDeadline = nil
     pollingLoopToken &+= 1
     activePollingLoopTokens.removeAll()
     activePollingLoopCount = 0

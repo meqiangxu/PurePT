@@ -962,6 +962,7 @@ struct Issue336RemoteTransferBrowserTests {
   @MainActor
   func testPollingBackoffLifecycleAndNoMultiplication() async {
     let profile = Self.makeProfile()
+    let start = Date(timeIntervalSince1970: 1_735_000_000)
     let sleeper = ControlledSleeper()
     let backend = ProgrammableTransferBackend(profile: profile) { _, _ in
       throw URLError(.networkConnectionLost)
@@ -970,6 +971,7 @@ struct Issue336RemoteTransferBrowserTests {
     let browser = RemoteTransferBrowser(
       backendFactory: { _ in backend },
       basePollingInterval: 1.5,
+      now: { start },
       sleepOperation: { try await sleeper.sleep($0) }
     )
     defer { browser.stopPolling() }
@@ -990,6 +992,22 @@ struct Issue336RemoteTransferBrowserTests {
     #expect(Array(delays.prefix(4)) == [1.5, 3.0, 6.0, 15.0])
     #expect(browser.activePollingLoopCount == 1)
 
+    #expect(browser.retrySecondsRemaining(at: start) == 15)
+    #expect(browser.retrySecondsRemaining(at: start.addingTimeInterval(10)) == 5)
+    #expect(browser.retrySecondsRemaining(at: start.addingTimeInterval(14.9)) == 1)
+    #expect(browser.retrySecondsRemaining(at: start.addingTimeInterval(15)) == nil)
+
+    // A retry in flight must not show the previous sleep's delay.
+    let gate = OutOfOrderGate()
+    await backend.setHandler { _, _ in try await gate.suspend(id: 5) }
+    await sleeper.advanceOneTick()
+    await gate.waitForEntry(id: 5)
+    #expect(browser.isRefreshing)
+    #expect(browser.retryDeadline == nil)
+    await gate.fail(id: 5, error: URLError(.timedOut))
+    await sleeper.waitForSleepCount(5)
+    #expect(browser.retrySecondsRemaining(at: start) == 15)
+
     // Recover backend and transition background -> active repeatedly.
     let torrent = Self.makeTorrent(
       hash: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
@@ -1002,6 +1020,7 @@ struct Issue336RemoteTransferBrowserTests {
 
     // Pause in background.
     browser.setSceneActivity(.background)
+    #expect(browser.retryDeadline == nil)
     await Task.yield()
     await Task.yield()
     #expect(browser.activePollingLoopCount == 0)
@@ -1020,6 +1039,7 @@ struct Issue336RemoteTransferBrowserTests {
     #expect(browser.activePollingLoopCount == 1)
     #expect(browser.viewState == .populated)
     #expect(!browser.freshnessState.isStale)
+    #expect(browser.retryDeadline == nil)
     #expect(browser.backoffPolicy.consecutiveFailures == 0)
 
     // Calling setSceneActivity(.active) again while already active does not spawn a second loop.
@@ -1499,6 +1519,62 @@ struct Issue336RemoteTransferBrowserTests {
     #expect(browser.selectedTorrentID == nil)
   }
 
+  @Test("Search uses the displayed title while credentials remain redacted")
+  func testTransferTitleSearch() {
+    let locale = Locale(identifier: "en")
+    let title = Self.makeTorrent(hash: String(repeating: "a", count: 40), name: "Basic Mathematics")
+    let row = TransferRowPresentation(torrent: title)
+    #expect(row.name == "Basic Mathematics")
+    let file = Self.makeTorrent(hash: String(repeating: "c", count: 40), name: "Basic Instinct.mkv")
+    #expect(TransferRowPresentation(torrent: file).name == file.name)
+    let query = TransferSearchIndex.prepareQuery("Mathematics", locale: locale)
+    var index = TransferSearchIndex(localeIdentifier: "en")
+    index.ensureBuilt(torrents: [title], localeIdentifier: "en")
+    #expect(index.matches(torrent: title, preparedQuery: query))
+
+    for name in [
+      "Authorization: Basic Mathematics", "Basic dXNlcjpwYXNz", "Bearer sampletoken",
+      "Basic Mathematics passkey=namesecret",
+    ] {
+      let torrent = Self.makeTorrent(hash: String(repeating: "b", count: 40), name: name)
+      let displayName = TransferRowPresentation(torrent: torrent).name
+      let indexed = TransferSearchIndex.makeIndexedText(for: torrent, locale: locale)
+      #expect(displayName.contains("REDACTED"))
+      for secret in ["dXNlcjpwYXNz", "sampletoken", "namesecret"] {
+        #expect(!displayName.contains(secret))
+        #expect(!indexed.contains(secret.lowercased()))
+      }
+      if name.hasPrefix("Authorization:") {
+        #expect(!indexed.contains("mathematics"))
+      } else if name.hasPrefix("Basic Mathematics") {
+        #expect(displayName.hasPrefix("Basic Mathematics"))
+      }
+    }
+    #expect(SensitiveTextRedactor.redactSensitiveText("Basic Mathematics") == "Basic REDACTED")
+  }
+
+  @Test("Localized fallback names are searchable for blank and omitted wire names")
+  func testFallbackNameSearch() throws {
+    let payload = #"[{"id":1,"name":"   "},{"id":2},{"id":3,"name":"Untitled Torrent"}]"#
+    let rows = try JSONDecoder().decode([Torrent].self, from: Data(payload.utf8))
+    let data = try JSONEncoder().encode(rows.map { $0.withPeers([]) })
+    let restored = try JSONDecoder().decode([Torrent].self, from: data)
+    for mode in [AppLanguageMode.english, .spanish, .simplifiedChinese] {
+      L10n.withLanguageMode(mode) {
+        let locale = Locale(identifier: L10n.currentLocale)
+        let fallback = L10n.string("Untitled Torrent")
+        let query = TransferSearchIndex.prepareQuery(fallback, locale: locale)
+        var index = TransferSearchIndex()
+        index.ensureBuilt(torrents: restored, localeIdentifier: L10n.currentLocale)
+        for torrent in restored.prefix(2) {
+          #expect(TransferRowPresentation(torrent: torrent).name == fallback)
+          #expect(index.matches(torrent: torrent, preparedQuery: query))
+        }
+        #expect(TransferRowPresentation(torrent: restored[2]).name == "Untitled Torrent")
+      }
+    }
+  }
+
   @Test("URL-valued names and search fields never expose passkeys")
   func testRedactedTransferFields() {
     let torrent = Self.makeTorrent(
@@ -1667,7 +1743,12 @@ struct Issue336RemoteTransferBrowserTests {
       initialSceneActivity: .inactive
     )
     browser.configureServer(profile)
-    #expect(await browser.performFetch())
+    await L10n.withLanguageMode(.spanish) {
+      #expect(await browser.performFetch())
+      browser.setSearchQuery("Torrent sin título")
+      #expect(browser.visibleRows.first?.name == "Torrent sin título")
+      browser.clearFiltersAndSearch()
+    }
     #expect(browser.aggregateDownloadSpeed == 42)
     #expect(browser.aggregateUploadSpeed == nil)
     #expect(browser.visibleRows.first?.stateLabel == "—")

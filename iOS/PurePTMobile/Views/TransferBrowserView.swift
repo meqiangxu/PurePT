@@ -6,7 +6,7 @@ private struct TransferFreshnessHeaderView: View {
   let browser: RemoteTransferBrowser
 
   var body: some View {
-    TimelineView(.periodic(from: .now, by: 5)) { context in
+    TimelineView(.periodic(from: .now, by: browser.retryDeadline == nil ? 5 : 1)) { context in
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 12) {
           Label(
@@ -78,6 +78,11 @@ private struct TransferFreshnessHeaderView: View {
           .foregroundStyle(.primary)
           .lineLimit(2)
 
+        if let seconds = browser.retrySecondsRemaining(at: now) {
+          Text(L10n.format("Retrying in %lld s", seconds))
+            .font(.caption2.monospacedDigit())
+        }
+
         if let lastUpdated {
           let relative = Formatters.compactRelativeDate(
             lastUpdated.timeIntervalSince1970,
@@ -106,10 +111,7 @@ private struct TransferFreshnessHeaderView: View {
 
   private func staleDescription(for reason: TransferStaleReason) -> String {
     switch reason {
-    case .refreshFailed(let message, _, let nextRetryDelay):
-      if let delay = nextRetryDelay {
-        return L10n.format("%@ (retrying in %llds)", message, Int(delay.rounded()))
-      }
+    case .refreshFailed(let message, _, _):
       return message
     case .pausedInBackground:
       return L10n.string("Updates paused while inactive. Refreshing...")

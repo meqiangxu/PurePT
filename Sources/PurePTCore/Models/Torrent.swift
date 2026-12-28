@@ -616,8 +616,9 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
   public let name: String
   /// Current lifecycle status.
   public let status: TorrentStatus
-  // Keep the numeric defaults used by existing clients while preserving wire availability.
+  // Keep the defaults used by existing clients while preserving wire availability.
   struct TelemetryAvailability: Hashable, Sendable {
+    var name = true
     var status = true
     var progress = true
     var recheck = true
@@ -873,7 +874,9 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
       )
     }
 
-    name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Untitled Torrent"
+    let wireName = try c.decodeIfPresent(String.self, forKey: .name)
+    telemetry.name = wireName != nil
+    name = wireName ?? "Untitled Torrent"
     let wireStatus = try c.decodeIfPresent(Int.self, forKey: .status).flatMap(
       TorrentStatus.init(rawValue:))
     telemetry.status = wireStatus != nil
@@ -950,7 +953,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     var c = encoder.container(keyedBy: CodingKeys.self)
     try c.encode(id, forKey: .id)
     try c.encodeIfPresent(transmissionID, forKey: .transmissionID)
-    try c.encode(name, forKey: .name)
+    if telemetry.name { try c.encode(name, forKey: .name) }
     if telemetry.status { try c.encode(status, forKey: .status) }
     if telemetry.progress { try c.encode(percentDone, forKey: .percentDone) }
     try c.encode(totalSize, forKey: .totalSize)

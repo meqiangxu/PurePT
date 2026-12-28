@@ -237,7 +237,7 @@ struct QBittorrentTorrentPatch: Decodable, Sendable {
 struct QBittorrentTorrentSnapshot: Sendable {
   var hash: String
   var infohashV1: String?
-  var name: String
+  var name: String?
   var state: String
   var progress: Double?
   var size: Int64?
@@ -277,7 +277,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     let normalizedHash = TorrentID.normalize(patch.hash ?? hash)
     self.hash = normalizedHash
     self.infohashV1 = patch.infohashV1
-    self.name = patch.name ?? "Untitled Torrent"
+    self.name = patch.name
     self.state = patch.state ?? ""
     self.progress = patch.progress
     self.size = patch.size
@@ -471,7 +471,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     var torrent = Torrent(
       id: id,
       transmissionID: nil,
-      name: name,
+      name: name ?? "Untitled Torrent",
       status: mappedStatus,
       percentDone: progress ?? 0,
       totalSize: clampedTotalSize,
@@ -519,7 +519,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
       queuePosition: max(0, priority)
     )
     torrent.telemetry = .init(
-      status: wireStatus != nil, progress: progress != nil, recheck: progress != nil,
+      name: name != nil, status: wireStatus != nil, progress: progress != nil,
+      recheck: progress != nil,
       download: dlspeed != nil,
       upload: upspeed != nil, ratio: validRatio != nil
     )
