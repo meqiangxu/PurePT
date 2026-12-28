@@ -24,6 +24,17 @@ PUREPT_SKIP_FULL_LINT_IN_PKG_TEST=1 ./Scripts/test_packaging.sh  # validates bun
 ./Scripts/smoke_test_app.sh --forbid-widget-extension PurePT.app  # add --require-appintents on Xcode/CI
 ```
 
+- `.github/workflows/ci.yml` skips draft PRs and runs a fail-closed `changes`
+  job (`docs_only`) that skips macOS/Raycast jobs for docs-only PRs
+  (`GEMINI.md` is in `docs_re`, whereas `.agents/` is not, so skill edits run
+  full CI).
+- `test_raycast_extension.sh --require-typecheck` enforces
+  `PUREPT_REQUIRE_TYPESCRIPT=1 node --test`, `tsc --noEmit` (including
+  `raycast-env.d.ts`), ESLint v9 flat config (`eslint.config.js`,
+  `--max-warnings 0`), and Prettier `--check`.
+- `Extensions/Browser/scripts/test_extension.sh` covers Node tests, Python
+  `unittest`, shell checks, `SafariWebExtensionHandler.swift`
+  compile/test/lint, and Chrome/Safari packaging checks.
 - `--require-appintents` is enforced on `macos-15` CI/Release runners with Xcode
   and optional on CommandLineTools-only local Macs.
 - For provisioned Developer ID releases embedding the widget extension, pass
@@ -46,6 +57,19 @@ PUREPT_SKIP_FULL_LINT_IN_PKG_TEST=1 ./Scripts/test_packaging.sh  # validates bun
   `PUREPT_TRANSMISSION_DAEMON`): `./Scripts/run_tests.sh --integration-only`
 - Static bundle check without GUI launch:
   `./Scripts/smoke_test_app.sh --skip-launch PurePT.app`
+
+### iOS / iPadOS Verification (`iOS/PurePTMobile.xcodeproj`)
+
+- Simulator build-for-testing (no signing required):
+  `xcodebuild -project iOS/PurePTMobile.xcodeproj -scheme PurePTMobile -destination 'generic/platform=iOS Simulator' build-for-testing`
+- Shared `PurePTCoreTests` on iOS Simulator:
+  `xcodebuild -scheme PurePTCoreTests -destination 'platform=iOS Simulator,name=iPhone 16' test`
+- Unsigned device compile gate:
+  `xcodebuild -project iOS/PurePTMobile.xcodeproj -scheme PurePTMobile -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`
+- Pass `--use-stub-backend` or set `PUREPT_MOBILE_STUB_BACKEND=1` for
+  credential-free verification against `StubTorrentBackend`.
+- Copy `iOS/Config/Local.xcconfig.example` to `iOS/Config/Local.xcconfig` for
+  Personal Team overrides; never commit `iOS/Config/Local.xcconfig`.
 
 ## 2. Writing Parallel-Safe Swift Tests
 
@@ -80,7 +104,8 @@ PUREPT_SKIP_FULL_LINT_IN_PKG_TEST=1 ./Scripts/test_packaging.sh  # validates bun
    `xcstringstool generate-symbols` on manual entries and fails on punctuation
    or case-colliding keys).
 2. Keep printf format specifiers identical across locales (validated by
-   `StringCatalog.formatSpecifiers(in:)` in unit tests).
+   `StringCatalog.formatSpecifiers(in:)` in unit tests), and preserve exact
+   `Localizable.xcstrings` JSON formatting when editing to avoid noisy diffs.
 3. Validate that `bundle_app.sh` generates and `plutil -lint`s
    `en.lproj/Localizable.strings`, `es.lproj/Localizable.strings`, and
    `zh-Hans.lproj/Localizable.strings`, and never leaves redundant
@@ -112,6 +137,16 @@ PUREPT_SKIP_FULL_LINT_IN_PKG_TEST=1 ./Scripts/test_packaging.sh  # validates bun
   Verify provisioned builds with `smoke_test_app.sh --require-widget-extension
   --require-widget-provisioning` and unprovisioned/ad-hoc builds with
   `--forbid-widget-extension`.
+- **Widget Core Cache Fingerprinting:** `bundle_app.sh` invalidates cached
+  app-extension `libPurePTCore.a` builds via `.purept-core.fingerprint`
+  (`compute_widget_core_fingerprint` hashing arch, compiler version, SDK path +
+  `SDKSettings.plist`, opt flag, and sorted `Sources/PurePTCore/*.swift`
+  digests).
+- **Sparkle `sign_update` & DMG Retry Hardening:** `generate_appcast.sh`
+  deterministically searches `*/bin/sign_update` excluding
+  `*/old_dsa_scripts/*`, and `package_release.sh` retries transient
+  `hdiutil create` `'Resource busy'` failures (configurable via
+  `PUREPT_HDIUTIL_RETRY_SLEEP_SECONDS`).
 - **Helper Version Alignment & Concurrent Build Isolation:**
   `bundle_app.sh --version <semver>` embeds `__TEXT,__info_plist` into
   `Contents/Helpers/purept` and `Contents/Helpers/purept-mcp` and isolates
