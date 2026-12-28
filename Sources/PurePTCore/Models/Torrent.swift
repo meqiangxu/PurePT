@@ -625,6 +625,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     var download = true
     var upload = true
     var ratio = true
+    var trackerStats = true
   }
 
   var telemetry = TelemetryAvailability()
@@ -905,7 +906,9 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? ""
     let rawAddedDate = try c.decodeIfPresent(TimeInterval.self, forKey: .addedDate) ?? 0
     addedDate = rawAddedDate.isFinite ? max(0, rawAddedDate) : 0
-    trackerStats = try c.decodeIfPresent([TrackerStat].self, forKey: .trackerStats) ?? []
+    let wireTrackers = try c.decodeIfPresent([TrackerStat].self, forKey: .trackerStats)
+    telemetry.trackerStats = wireTrackers != nil
+    trackerStats = wireTrackers ?? []
     files = try c.decodeIfPresent([TorrentFile].self, forKey: .files) ?? []
     fileStats = try c.decodeIfPresent([TorrentFileStat].self, forKey: .fileStats) ?? []
     let rawLabels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
@@ -970,7 +973,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     try c.encode(errorString, forKey: .errorString)
     try c.encode(downloadDir, forKey: .downloadDir)
     try c.encode(addedDate, forKey: .addedDate)
-    try c.encode(trackerStats, forKey: .trackerStats)
+    if telemetry.trackerStats { try c.encode(trackerStats, forKey: .trackerStats) }
     try c.encode(files, forKey: .files)
     try c.encode(fileStats, forKey: .fileStats)
     try c.encode(labels, forKey: .labels)

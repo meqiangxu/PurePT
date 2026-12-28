@@ -38,6 +38,8 @@ public enum TransferSafetyRestriction: Equatable, Hashable, Sendable {
   case hitAndRunProtected(HitAndRunEvaluation)
   /// Removing could incur an H&R penalty on a protected or downloaded incomplete transfer.
   case hitAndRunRemovalWarning(HitAndRunEvaluation)
+  /// A specific sibling would lose data it still needs to seed.
+  case siblingRemovalWarning(TorrentID, HitAndRunEvaluation)
   /// Deleting remote data overlaps with one or more sibling torrents.
   case crossSeedCollision(siblingNames: [String], collisionCount: Int)
   /// File-list collision verification could not finish completely (fail-closed).
@@ -68,6 +70,8 @@ public enum TransferRestrictionKind: Equatable, Hashable, Sendable {
   case hitAndRunProtected(matchedTrackerHost: String?, requiresRemovalWarning: Bool)
   /// H&R removal warning restriction.
   case hitAndRunRemovalWarning(matchedTrackerHost: String?, requiresRemovalWarning: Bool)
+  /// An affected sibling and its rule, independent of changing countdown values.
+  case siblingRemovalWarning(TorrentID, String?, HitAndRunRule?)
   /// Cross-seed payload collision with the specified sibling count.
   case crossSeedCollision(collisionCount: Int)
   /// Incomplete cross-seed collision verification (fail-closed).
@@ -94,6 +98,8 @@ extension TransferSafetyRestriction {
         matchedTrackerHost: eval.matchedTrackerHost,
         requiresRemovalWarning: eval.requiresRemovalWarning
       )
+    case .siblingRemovalWarning(let id, let evaluation):
+      return .siblingRemovalWarning(id, evaluation.matchedTrackerHost, evaluation.appliedRule)
     case .crossSeedCollision(_, let collisionCount):
       return .crossSeedCollision(collisionCount: collisionCount)
     case .incompleteCollisionCheck:
@@ -266,7 +272,7 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
     items.contains { item in
       item.restrictions.contains { restriction in
         switch restriction {
-        case .hitAndRunProtected, .hitAndRunRemovalWarning:
+        case .hitAndRunProtected, .hitAndRunRemovalWarning, .siblingRemovalWarning:
           return true
         case .crossSeedCollision, .incompleteCollisionCheck, .ptSafeModeNotVerified,
           .inventoryUnavailable, .taskMissing:
@@ -464,15 +470,19 @@ public struct MobileSafetyGuard: Sendable {
           ptSafeAssessment = verification.assessment
         }
 
+        let needsTrackerRules =
+          action != .resume && hitAndRunPolicy.isEnabled
+          && !hitAndRunPolicy.trackerOverrides.isEmpty
+        var qbInventory: QBittorrentBackend.SafetyInventory?
         let fetchedTorrents: [Torrent]
         let fetchErrorMessage: String?
         do {
           if orderedTargetIDs.isEmpty {
             fetchedTorrents = []
-          } else if let qb = backend as? QBittorrentBackend, action != .resume,
-            hitAndRunPolicy.isEnabled, !hitAndRunPolicy.trackerOverrides.isEmpty
-          {
-            fetchedTorrents = try await qb.safetyInventory(targetIDs: Set(orderedTargetIDs))
+          } else if let qb = backend as? QBittorrentBackend, needsTrackerRules {
+            let source = try await qb.safetyInventory()
+            qbInventory = source
+            fetchedTorrents = source.snapshots.map { $0.toTorrent() }
           } else {
             // Fetch live inventory with ids: nil so caching backends (e.g. qBittorrent) cannot
             // serve stale H&R timers, ratios, privacy flags, or removed tasks at confirmation time.
@@ -490,10 +500,11 @@ public struct MobileSafetyGuard: Sendable {
           fetchErrorMessage = SafetyRedactor.redactError(error, secrets: [profile.password])
         }
 
-        let torrentsByID = Dictionary(
-          fetchedTorrents.map { ($0.id, $0) },
-          uniquingKeysWith: { first, _ in first }
-        )
+        guard TorrentDeltaIdentityIndex(torrents: fetchedTorrents).isUnambiguous else {
+          throw TransmissionRPCError.decodingError(
+            L10n.string("The daemon returned duplicate task identifiers."))
+        }
+        var torrentsByID = Dictionary(uniqueKeysWithValues: fetchedTorrents.map { ($0.id, $0) })
         let presentTargets = orderedTargetIDs.compactMap { torrentsByID[$0] }
 
         var inspectedFiles: [TorrentID: [TorrentFile]] = [:]
@@ -521,6 +532,19 @@ public struct MobileSafetyGuard: Sendable {
             collisionReport = collisionResult.report
             collisionProbeDidFail = collisionResult.didFailClosed || hardlinks.truncated
             collisionErrorMessage = collisionResult.errorMessage
+          }
+        }
+
+        if needsTrackerRules {
+          let affectedIDs = Set(presentTargets.map(\.id) + collisionReport.collisions.map(\.id))
+          if let qb = backend as? QBittorrentBackend, let qbInventory {
+            let resolved = try await qb.safetyTorrents(in: qbInventory, affectedIDs: affectedIDs)
+            torrentsByID.merge(resolved) { _, fresh in fresh }
+            collisionReport = collisionReport.refreshingSiblings { id, _ in resolved[id] }
+          } else if affectedIDs.contains(where: { id in
+            torrentsByID[id]?.telemetry.trackerStats != true
+          }) {
+            throw TransmissionRPCError.decodingError(L10n.string("Tracker list is incomplete."))
           }
         }
 
@@ -953,6 +977,17 @@ public struct MobileSafetyGuard: Sendable {
                 targetCollisions.count
               )
             )
+            for (collision, name) in zip(targetCollisions, siblingNames) {
+              let sibling = hitAndRunPolicy.evaluate(for: collision.siblingTorrent)
+              guard sibling.requiresRemovalWarning else { continue }
+              restrictions.append(.siblingRemovalWarning(collision.id, sibling))
+              explanations.append(
+                L10n.string(
+                  "A cross-seeded sibling sharing this payload is H&R-protected. Deleting local "
+                    + "files would break it."
+                ) + " " + name + " · " + sibling.detailedRemainingDescription
+              )
+            }
           }
           if collisionProbeDidFail {
             disposition = .restricted

@@ -594,6 +594,11 @@ public enum SensitiveTextRedactor: Sendable {
       if isSensitiveParamName(decodedName) {
         return "\(name)=REDACTED"
       }
+      if decodedName.lowercased() == "xt" {
+        // Validate each topic separately. One valid hash does not validate other xt fields.
+        return MagnetLinkParser.parse("magnet:?xt=\(value)") == nil
+          ? "\(name)=REDACTED" : rawSegment
+      }
       let lowerName = name.lowercased()
       if isMagnetURLParamName(lowerName) {
         let decoded = value.removingPercentEncoding ?? value
@@ -626,21 +631,18 @@ public enum SensitiveTextRedactor: Sendable {
         }
         return "\(name)=\(redactedTarget)"
       }
-      if lowerName != "xt" {
-        let decoded = value.removingPercentEncoding ?? value
-        let redactedTarget = redactSensitiveText(decoded)
-        guard redactedTarget != decoded else { return rawSegment }
-        let wasPercentEncoded = value.contains("%") && decoded != value
-        if wasPercentEncoded,
-          let reencoded = redactedTarget.addingPercentEncoding(
-            withAllowedCharacters: magnetQueryValueAllowed
-          )
-        {
-          return "\(name)=\(reencoded)"
-        }
-        return "\(name)=\(redactedTarget)"
+      let decoded = value.removingPercentEncoding ?? value
+      let redactedTarget = redactSensitiveText(decoded)
+      guard redactedTarget != decoded else { return rawSegment }
+      let wasPercentEncoded = value.contains("%") && decoded != value
+      if wasPercentEncoded,
+        let reencoded = redactedTarget.addingPercentEncoding(
+          withAllowedCharacters: magnetQueryValueAllowed
+        )
+      {
+        return "\(name)=\(reencoded)"
       }
-      return rawSegment
+      return "\(name)=\(redactedTarget)"
     }
 
     var output = prefix + pairs.joined(separator: "&")

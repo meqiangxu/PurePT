@@ -441,20 +441,37 @@ extension QBittorrentBackend {
 
   // MARK: - Torrent Queries
 
-  /// Fetches fresh progress and all selected trackers, including stopped and secondary ones.
-  func safetyInventory(targetIDs: Set<TorrentID>) async throws -> [Torrent] {
+  /// Retains the original wire fields while file inspection identifies affected siblings.
+  struct SafetyInventory: Sendable {
+    let snapshots: [QBittorrentTorrentSnapshot]
+    let epoch: UInt64
+    let reset: UInt64
+  }
+
+  func safetyInventory() async throws -> SafetyInventory {
     let epoch = profileEpoch
     let reset = cache.cacheResetGeneration
     let data = try await requestData(endpoint: "torrents/info", method: "GET")
-    let patches = try decodeTorrentInfo(from: data)
-    var inventory: [Torrent] = []
-    for patch in patches {
+    let snapshots = try decodeTorrentInfo(from: data).map { patch in
       let hash = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? "")
-      let snapshot = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
-      guard let id = TorrentID(validating: hash), targetIDs.contains(id) else {
-        inventory.append(snapshot.toTorrent())
-        continue
-      }
+      return QBittorrentTorrentSnapshot(hash: hash, patch: patch)
+    }
+    guard profileEpoch == epoch && cache.cacheResetGeneration == reset else {
+      throw TransmissionRPCError.profileChanged
+    }
+    return SafetyInventory(snapshots: snapshots, epoch: epoch, reset: reset)
+  }
+
+  /// Resolve all trackers for the actual affected set, including stopped siblings.
+  func safetyTorrents(in source: SafetyInventory, affectedIDs: Set<TorrentID>) async throws
+    -> [TorrentID: Torrent]
+  {
+    let epoch = source.epoch
+    let reset = source.reset
+    var inventory: [TorrentID: Torrent] = [:]
+    for snapshot in source.snapshots {
+      let hash = snapshot.hash
+      guard let id = TorrentID(validating: hash), affectedIDs.contains(id) else { continue }
       let live = try await resolveTrackers(
         for: hash, forceRefresh: true, expectedEpoch: epoch, expectedResetGen: reset
       )
@@ -465,13 +482,15 @@ extension QBittorrentBackend {
       else {
         throw TransmissionRPCError.decodingError(L10n.string("Tracker list is incomplete."))
       }
-      inventory.append(
-        snapshot.toTorrent(cachedTrackers: live.trackers, inferredPrivate: live.inferredPrivate)
-      )
+      inventory[id] = snapshot.toTorrent(
+        cachedTrackers: live.trackers, inferredPrivate: live.inferredPrivate)
     }
     try Task.checkCancellation()
     guard profileEpoch == epoch && cache.cacheResetGeneration == reset else {
       throw TransmissionRPCError.profileChanged
+    }
+    guard inventory.count == affectedIDs.count else {
+      throw TransmissionRPCError.decodingError(L10n.string("Tracker list is incomplete."))
     }
     return inventory
   }

@@ -17,6 +17,7 @@ struct Issue342MobileSafetyTests {
     var torrents: [Torrent] = []
     var fileLists: [TorrentID: [TorrentFile]] = [:]
     var failFileLists = false
+    var omitTrackerStats = false
     var trackerResponse: [String]?
     var recordedMutations: [String] = []
     var lastEnforcePayload: String?
@@ -25,13 +26,13 @@ struct Issue342MobileSafetyTests {
     func snapshot() -> (
       dht: Bool?, pex: Bool?, lpd: Bool?, enforceOK: Bool, sessionError: Error?,
       torrents: [Torrent], fileLists: [TorrentID: [TorrentFile]], failFileLists: Bool,
-      version: String, trackerResponse: [String]?
+      version: String, trackerResponse: [String]?, omitTrackerStats: Bool
     ) {
       lock.lock()
       defer { lock.unlock() }
       return (
         dht, pex, lpd, enforceShouldSucceed, forcedSessionError, torrents, fileLists,
-        failFileLists, sessionVersion, trackerResponse
+        failFileLists, sessionVersion, trackerResponse, omitTrackerStats
       )
     }
 
@@ -181,6 +182,7 @@ struct Issue342MobileSafetyTests {
               ] as [String: Any]
             },
           ]
+          if snap.omitTrackerStats { dict.removeValue(forKey: "trackerStats") }
           if t.isPrivateUnknown { dict.removeValue(forKey: "isPrivate") }
           if wantsFiles {
             if snap.failFileLists {
@@ -477,6 +479,7 @@ struct Issue342MobileSafetyTests {
   private func makeTorrent(
     hash: String,
     name: String,
+    transmissionID: Int? = nil,
     status: TorrentStatus = .seed,
     percentDone: Double = 1.0,
     ratio: Double = 0.25,
@@ -493,6 +496,7 @@ struct Issue342MobileSafetyTests {
   ) -> Torrent {
     Torrent(
       id: TorrentID(hash),
+      transmissionID: transmissionID,
       name: name,
       status: status,
       percentDone: percentDone,
@@ -573,6 +577,110 @@ struct Issue342MobileSafetyTests {
       } else {
         Issue.record("Unchanged confirmed payload should be dispatched")
       }
+    }
+  }
+
+  @Test("Ambiguous identities and missing Transmission tracker metadata block dispatch")
+  func testUnreliableInventory() async throws {
+    let state = DualBackendMockState()
+    let backend = makeBackend(engine: .transmission, state: state)
+    let target = makeTorrent(
+      hash: String(repeating: "a", count: 40), name: "target", transmissionID: 7,
+      secondsSeeding: 130 * 3600)
+    let action = ProtectedTransferAction.remove(deleteLocalData: false)
+    let policy = HitAndRunPolicy(trackerOverrides: [
+      TrackerHitAndRunOverride(
+        trackerHost: "tracker.example.org",
+        rule: HitAndRunRule(
+          isEnabled: true, minimumSeedHours: 120, targetRatio: nil, conditionMode: .either))
+    ])
+    let guardObj = MobileSafetyGuard(hitAndRunPolicy: policy)
+    for other in [
+      makeTorrent(hash: target.id.rawValue, name: "duplicate hash", transmissionID: 9),
+      makeTorrent(hash: String(repeating: "b", count: 40), name: "duplicate ID", transmissionID: 7),
+      nil,
+    ] {
+      state.update {
+        if let other {
+          $0.torrents = [target, other]
+        } else {
+          $0.torrents = [
+            makeTorrent(hash: target.id.rawValue, name: "target", secondsSeeding: 80 * 3600)
+          ]
+        }
+        $0.omitTrackerStats = other == nil
+      }
+      let report = await guardObj.prepareTransferAction(
+        targetIDs: [target.id], action: action, entryPoint: .singleTaskAction, using: backend)
+      #expect(report.blockedIDs == [target.id])
+      #expect(report.items.first?.restrictions == [.inventoryUnavailable])
+      let result = try await guardObj.executeConfirmedTransferAction(
+        targetIDs: [target.id], action: action, entryPoint: .singleTaskAction, using: backend,
+        confirmedReport: report)
+      guard case .blocked = result else {
+        Issue.record("Ambiguous or incomplete inventory authorized a mutation")
+        continue
+      }
+    }
+    #expect(state.mutations().isEmpty)
+    state.update {
+      $0.omitTrackerStats = false
+      $0.torrents = [
+        makeTorrent(hash: target.id.rawValue, name: "target", secondsSeeding: 80 * 3600)
+      ]
+    }
+    let valid = await guardObj.prepareTransferAction(
+      targetIDs: [target.id], action: action, entryPoint: .singleTaskAction, using: backend)
+    #expect(valid.restrictedIDs == [target.id])
+  }
+
+  @Test("An unchanged collision needs renewed consent when a sibling gains a tracker rule")
+  func testSiblingRuleChange() async throws {
+    let policy = HitAndRunPolicy(trackerOverrides: [
+      TrackerHitAndRunOverride(
+        trackerHost: "strict.example",
+        rule: HitAndRunRule(
+          isEnabled: true, minimumSeedHours: 120, targetRatio: nil, conditionMode: .either))
+    ])
+    let guardObj = MobileSafetyGuard(hitAndRunPolicy: policy)
+    for engine in EngineKind.allCases {
+      let state = DualBackendMockState()
+      let backend = makeBackend(engine: engine, state: state)
+      let target = makeTorrent(
+        hash: String(repeating: "a", count: 40), name: "target", secondsSeeding: 80 * 3600)
+      let sibling = makeTorrent(
+        hash: String(repeating: "b", count: 40), name: "sibling", secondsSeeding: 80 * 3600)
+      let extra = makeTorrent(
+        hash: sibling.id.rawValue, name: sibling.name, trackerURL: "https://strict.example/announce"
+      )
+      state.update { $0.torrents = [target, sibling] }
+      let action = ProtectedTransferAction.remove(deleteLocalData: true)
+      let report = await guardObj.prepareTransferAction(
+        targetIDs: [target.id], action: action, entryPoint: .singleTaskAction, using: backend)
+      #expect(report.collisionReport.hasCollisions)
+      #expect(!report.requiresRemovalWarning)
+      let changed = makeTorrent(
+        hash: sibling.id.rawValue, name: sibling.name, secondsSeeding: 80 * 3600,
+        additionalTrackers: extra.trackerStats)
+      state.update { $0.torrents = [target, changed] }
+      let outcome = try await guardObj.executeConfirmedTransferAction(
+        targetIDs: [target.id], action: action, entryPoint: .singleTaskAction,
+        using: backend, confirmedReport: report)
+      #expect(state.mutations().isEmpty)
+      guard case .needsReconfirmation(let fresh) = outcome else {
+        Issue.record("Newly protected sibling must require confirmation")
+        continue
+      }
+      #expect(fresh.requiresRemovalWarning)
+      #expect(fresh.items.first?.explanation != report.items.first?.explanation)
+      let approved = try await guardObj.executeConfirmedTransferAction(
+        targetIDs: [target.id], action: action, entryPoint: .singleTaskAction,
+        using: backend, confirmedReport: fresh)
+      guard case .executed(let ids, _) = approved else {
+        Issue.record("Unchanged confirmed sibling warning should allow dispatch")
+        continue
+      }
+      #expect(ids == [target.id])
     }
   }
 
@@ -1431,7 +1539,7 @@ struct Issue342MobileSafetyTests {
       source: .magnetURI(
         "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
           + "&dn=Demo%20https%3A%2F%2Ftracker.example.org%2Fannounce%3Fpasskey%3D\(passkey)"
-          + "&%78t=passkey%3DencodedTopic342"
+          + "&xt=passkey%3DliteralTopic342&%78t=passkey%3DencodedTopic342"
           + "&%70asskey=encodedSecret342&note=pw%3D\(password)"
           + "&tr=https%3A%2F%2Ftracker.example.org%2F\(passkey)%2Fannounce"
       ),
@@ -1444,6 +1552,7 @@ struct Issue342MobileSafetyTests {
     let importJSON = String(data: try encoder.encode(importPayload), encoding: .utf8) ?? ""
     #expect(!importJSON.contains("encodedSecret342"))
     #expect(!importJSON.contains("encodedTopic342"))
+    #expect(!importJSON.contains("literalTopic342"))
     for secret in [passkey, password, "alice"] {
       #expect(!importJSON.contains(secret))
     }

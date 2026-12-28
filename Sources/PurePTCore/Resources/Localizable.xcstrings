@@ -43671,6 +43671,28 @@
         }
       }
     },
+    "The daemon returned duplicate task identifiers." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The daemon returned duplicate task identifiers."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El servidor devolvió identificadores de tareas duplicados."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务器返回了重复的任务标识。"
+          }
+        }
+      }
+    },
     "Tracker list is incomplete." : {
       "localizations" : {
         "en" : {
