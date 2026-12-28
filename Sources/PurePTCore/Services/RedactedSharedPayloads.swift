@@ -10,22 +10,23 @@ public enum SafetyRedactor: Sendable {
 
   /// Redacts explicit secrets, URLs, passkeys, cookies, and control chars for single-line logs.
   public static func redactForLog(_ text: String, secrets: [String] = []) -> String {
-    let secretScrubbed = scrubExplicitSecrets(text, secrets: secrets)
-    return DiagnosticsSanitizer.sanitizeSingleLine(
-      ServerConnectionErrorClassifier.redact(secretScrubbed)
-    )
+    DiagnosticsSanitizer.sanitizeSingleLine(redactText(text, secrets: secrets))
   }
 
   /// Redacts explicit secrets, userinfo, passkeys, and sensitive path segments from a tracker URL.
   public static func redactTrackerURL(_ rawURL: String, secrets: [String] = []) -> String {
-    let sanitized = scrubExplicitSecrets(rawURL, secrets: secrets)
-    return SensitiveTextRedactor.redactTrackerURL(sanitized)
+    scrubExplicitSecrets(SensitiveTextRedactor.redactTrackerURL(rawURL), secrets: secrets)
   }
 
   /// Extracts and redacts a user-visible description from any thrown error.
   public static func redactError(_ error: Error, secrets: [String] = []) -> String {
     let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-    return ServerConnectionErrorClassifier.redact(scrubExplicitSecrets(rawDetail, secrets: secrets))
+    return redactText(rawDetail, secrets: secrets)
+  }
+
+  // Parse URLs and field names before a password such as "pass" can rewrite "passkey".
+  static func redactText(_ text: String, secrets: [String]) -> String {
+    scrubExplicitSecrets(SensitiveTextRedactor.redactSensitiveText(text), secrets: secrets)
   }
 
   private static func scrubExplicitSecrets(_ text: String, secrets: [String]) -> String {
@@ -97,13 +98,13 @@ public struct RedactedCrossProcessServerSummary: Codable, Equatable, Hashable, S
     ptSafeAssessment: PTSafeModeAssessment
   ) -> RedactedCrossProcessServerSummary {
     let secrets = [profile.password]
-    let safeName = ServerConnectionErrorClassifier.redact(profile.name, secrets: secrets)
-    let safeEndpoint = ServerConnectionErrorClassifier.redact(
+    let safeName = SafetyRedactor.redactText(profile.name, secrets: secrets)
+    let safeEndpoint = SafetyRedactor.redactText(
       profile.redactedRPCEndpoint,
       secrets: secrets
     )
     let safePresets = profile.downloadDirPresets.map {
-      ServerConnectionErrorClassifier.redact($0, secrets: secrets)
+      SafetyRedactor.redactText($0, secrets: secrets)
     }
     return RedactedCrossProcessServerSummary(
       id: profile.id,
@@ -199,15 +200,15 @@ public struct RedactedSharedImportPayload: Codable, Equatable, Hashable, Sendabl
     hitAndRunPolicy: HitAndRunPolicy
   ) -> RedactedSharedImportPayload {
     let secrets = [profile.password]
-    let safeServerName = ServerConnectionErrorClassifier.redact(profile.name, secrets: secrets)
-    let safeEndpoint = ServerConnectionErrorClassifier.redact(
+    let safeServerName = SafetyRedactor.redactText(profile.name, secrets: secrets)
+    let safeEndpoint = SafetyRedactor.redactText(
       profile.redactedRPCEndpoint,
       secrets: secrets
     )
     let safeDestination = destinationDir.flatMap { raw -> String? in
       let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !trimmed.isEmpty else { return nil }
-      return ServerConnectionErrorClassifier.redact(trimmed, secrets: secrets)
+      return SafetyRedactor.redactText(trimmed, secrets: secrets)
     }
 
     let extracted = extractSourceDetails(source, secrets: secrets)
@@ -289,7 +290,7 @@ public struct RedactedSharedImportPayload: Codable, Equatable, Hashable, Sendabl
       let redactedAnnounces = rawAnnounces.map {
         SafetyRedactor.redactTrackerURL($0, secrets: secrets)
       }
-      let safeTitle = ServerConnectionErrorClassifier.redact(
+      let safeTitle = SafetyRedactor.redactText(
         SensitiveTextRedactor.redactTorrentSourceName(metadata.name, isTransferTitle: true),
         secrets: secrets
       )
@@ -311,7 +312,7 @@ public struct RedactedSharedImportPayload: Codable, Equatable, Hashable, Sendabl
         SafetyRedactor.redactTrackerURL($0, secrets: secrets)
       }
       let rawName = extractMagnetDisplayName(from: trimmed) ?? L10n.string("Magnet Transfer")
-      let safeTitle = ServerConnectionErrorClassifier.redact(
+      let safeTitle = SafetyRedactor.redactText(
         SensitiveTextRedactor.redactTorrentSourceName(
           rawName, matchesSource: trimmed, isTransferTitle: true
         ),

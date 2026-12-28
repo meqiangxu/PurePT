@@ -227,12 +227,12 @@ struct MobileShellView: View {
           LabeledContent("Version", value: summary.daemonVersion)
           LabeledContent("PT Safe") {
             Label(
-              summary.ptSafeAssessment.badgeTitle,
-              systemImage: summary.ptSafeAssessment.symbolName
+              model.ptSafeAssessment.badgeTitle,
+              systemImage: model.ptSafeAssessment.symbolName
             )
             .foregroundStyle(
-              summary.ptSafeAssessment.isVerified
-                ? .green : (summary.ptSafeAssessment.isUnsafe ? .orange : .secondary)
+              model.ptSafeAssessment.isVerified
+                ? .green : (model.ptSafeAssessment.isUnsafe ? .orange : .secondary)
             )
           }
           LabeledContent("Active Torrents", value: "\(summary.activeTorrentCount)")

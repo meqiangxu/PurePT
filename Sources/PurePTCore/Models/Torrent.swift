@@ -910,8 +910,10 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     fileStats = try c.decodeIfPresent([TorrentFileStat].self, forKey: .fileStats) ?? []
     let rawLabels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
     labels = TorrentLabelUtility.normalizeList(rawLabels)
-    isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
-    isPrivateUnknown = try c.decodeIfPresent(Bool.self, forKey: .isPrivateUnknown) ?? false
+    let privacy = try c.decodeIfPresent(Bool.self, forKey: .isPrivate)
+    isPrivate = privacy ?? false
+    isPrivateUnknown =
+      try c.decodeIfPresent(Bool.self, forKey: .isPrivateUnknown) ?? (privacy == nil)
     let decodedSizeWhenDone = try c.decodeIfPresent(Int64.self, forKey: .sizeWhenDone)
     sizeWhenDone = max(0, decodedSizeWhenDone ?? decodedTotalSize)
     let wireRecheckProgress = try c.decodeIfPresent(Double.self, forKey: .recheckProgress)

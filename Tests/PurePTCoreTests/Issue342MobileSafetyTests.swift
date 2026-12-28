@@ -17,6 +17,7 @@ struct Issue342MobileSafetyTests {
     var torrents: [Torrent] = []
     var fileLists: [TorrentID: [TorrentFile]] = [:]
     var failFileLists = false
+    var trackerResponse: [String]?
     var recordedMutations: [String] = []
     var lastEnforcePayload: String?
     var sessionVersion = "4.0.6"
@@ -24,13 +25,13 @@ struct Issue342MobileSafetyTests {
     func snapshot() -> (
       dht: Bool?, pex: Bool?, lpd: Bool?, enforceOK: Bool, sessionError: Error?,
       torrents: [Torrent], fileLists: [TorrentID: [TorrentFile]], failFileLists: Bool,
-      version: String
+      version: String, trackerResponse: [String]?
     ) {
       lock.lock()
       defer { lock.unlock() }
       return (
         dht, pex, lpd, enforceShouldSucceed, forcedSessionError, torrents, fileLists,
-        failFileLists, sessionVersion
+        failFileLists, sessionVersion, trackerResponse
       )
     }
 
@@ -180,6 +181,7 @@ struct Issue342MobileSafetyTests {
               ] as [String: Any]
             },
           ]
+          if t.isPrivateUnknown { dict.removeValue(forKey: "isPrivate") }
           if wantsFiles {
             if snap.failFileLists {
               return dict
@@ -298,7 +300,8 @@ struct Issue342MobileSafetyTests {
             "downloaded": t.downloadedEver,
             "seeding_time": t.secondsSeeding,
             "save_path": t.downloadDir,
-            "tracker": t.trackerStats.first?.announce ?? "",
+            "tracker": t.status == .stopped ? "" : t.trackerStats.first?.announce ?? "",
+            "trackers_count": t.trackerStats.count,
             "is_private": t.isPrivate,
             "added_on": Int64(t.addedDate),
           ]
@@ -343,7 +346,11 @@ struct Issue342MobileSafetyTests {
         return (jsonData(["save_path": "/downloads"]), httpResponse(url: url))
       }
       if path.hasSuffix("/api/v2/torrents/trackers") {
-        return (jsonData([]), httpResponse(url: url))
+        let hash = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+          .first(where: { $0.name == "hash" })?.value
+        let trackers = snap.torrents.first { $0.id.rawValue == hash }?.trackerStats ?? []
+        let urls = snap.trackerResponse ?? trackers.map(\.announce)
+        return (jsonData(urls.map { ["url": $0] }), httpResponse(url: url))
       }
       return (Data(), httpResponse(url: url))
     }
@@ -509,6 +516,172 @@ struct Issue342MobileSafetyTests {
       sizeWhenDone: 1_000_000,
       secondsSeeding: secondsSeeding
     )
+  }
+
+  @Test("Confirmation cannot authorize a replacement collision or another profile")
+  func testBoundConfirmation() async throws {
+    for engine in EngineKind.allCases {
+      let state = DualBackendMockState()
+      let backend = makeBackend(engine: engine, state: state)
+      let guardObj = MobileSafetyGuard()
+      let target = makeTorrent(hash: String(repeating: "a", count: 40), name: "target")
+      let sibling = makeTorrent(hash: String(repeating: "b", count: 40), name: "old")
+      let replacement = makeTorrent(hash: String(repeating: "c", count: 40), name: "new")
+      state.update { $0.torrents = [target, sibling] }
+      let action = ProtectedTransferAction.remove(deleteLocalData: true)
+      let preview = await guardObj.prepareTransferAction(
+        targetIDs: [target.id], action: action, entryPoint: .singleTaskAction, using: backend)
+      #expect(preview.collisionReport.affectedSiblingCount == 1)
+      state.update { $0.torrents = [target, replacement] }
+      let changed = try await guardObj.executeConfirmedTransferAction(
+        targetIDs: [target.id], action: action, entryPoint: .singleTaskAction,
+        using: backend, confirmedReport: preview)
+      if case .needsReconfirmation(let fresh) = changed {
+        #expect(fresh.collisionReport.collisions.first?.id == replacement.id)
+      } else {
+        Issue.record("A new sibling requires confirmation")
+      }
+      #expect(state.mutations().isEmpty)
+      state.update { $0.torrents = [target, sibling] }
+      var profile = await backend.currentProfile
+      profile.host = "192.168.1.43"
+      await backend.updateProfile(profile)
+      await #expect(throws: TransmissionRPCError.profileChanged) {
+        try await guardObj.executeConfirmedTransferAction(
+          targetIDs: [target.id], action: action, entryPoint: .singleTaskAction,
+          using: backend, confirmedReport: preview)
+      }
+      #expect(state.mutations().isEmpty)
+      let fresh = await guardObj.prepareTransferAction(
+        targetIDs: [target.id], action: action, entryPoint: .singleTaskAction, using: backend)
+      let confirmed = try await guardObj.executeConfirmedTransferAction(
+        targetIDs: [target.id], action: action, entryPoint: .singleTaskAction,
+        using: backend, confirmedReport: fresh)
+      if case .executed(let ids, _) = confirmed {
+        #expect(ids == [target.id])
+      } else {
+        Issue.record("Unchanged confirmed payload should be dispatched")
+      }
+    }
+  }
+
+  @Test("A lost external hardlink invalidates a previously eligible deletion")
+  func testHardlinkConfirmation() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let file = root.appendingPathComponent("movie.mkv")
+    let alias = root.appendingPathComponent("library.mkv")
+    try Data([1]).write(to: file)
+    try fm.linkItem(at: file, to: alias)
+    let state = DualBackendMockState()
+    let target = makeTorrent(
+      hash: String(repeating: "a", count: 40), name: "movie.mkv", ratio: 2,
+      downloadDir: root.path)
+    state.torrents = [target]
+    let backend = makeBackend(engine: .transmission, state: state)
+    var local = await backend.currentProfile
+    local.host = "127.0.0.1"
+    await backend.updateProfile(local)
+    let guardObj = MobileSafetyGuard()
+    let action = ProtectedTransferAction.remove(deleteLocalData: true)
+    let preview = await guardObj.prepareTransferAction(
+      targetIDs: [target.id], action: action, entryPoint: .singleTaskAction, using: backend)
+    try #require(preview.hardlinks.hasHardlinks)
+    #expect(preview.eligibleIDs == [target.id])
+    try fm.removeItem(at: alias)
+    let outcome = try await guardObj.executeConfirmedTransferAction(
+      targetIDs: [target.id], action: action, entryPoint: .singleTaskAction,
+      using: backend, confirmedReport: preview)
+    if case .needsReconfirmation(let fresh) = outcome {
+      #expect(!fresh.hardlinks.hasHardlinks)
+    } else {
+      Issue.record("The reviewed link no longer exists")
+    }
+    #expect(state.mutations().isEmpty)
+  }
+
+  @Test("Guard resolves stopped qBittorrent trackers and missing Transmission privacy")
+  func testGuardWireMetadata() async {
+    let state = DualBackendMockState()
+    let hash = String(repeating: "a", count: 40)
+    let target = makeTorrent(
+      hash: hash, name: "stopped", status: .stopped, secondsSeeding: 80 * 3600)
+    state.torrents = [target]
+    let policy = HitAndRunPolicy(trackerOverrides: [
+      TrackerHitAndRunOverride(
+        trackerHost: "tracker.example.org",
+        rule: HitAndRunRule(
+          isEnabled: true, minimumSeedHours: 120, targetRatio: nil, conditionMode: .either))
+    ])
+    let qb = makeBackend(engine: .qbittorrent, state: state)
+    let guarded = await MobileSafetyGuard(hitAndRunPolicy: policy).prepareTransferAction(
+      targetIDs: [target.id], action: .remove(deleteLocalData: false),
+      entryPoint: .singleTaskAction, using: qb)
+    #expect(guarded.restrictedIDs == [target.id])
+    state.update {
+      $0.torrents = [
+        makeTorrent(
+          hash: hash, name: "stopped", status: .stopped, secondsSeeding: 80 * 3600,
+          trackerURL: "https://another.example/announce")
+      ]
+    }
+    let refreshed = await MobileSafetyGuard(hitAndRunPolicy: policy).reEvaluateAtConfirmation(
+      targetIDs: [target.id], action: .remove(deleteLocalData: false),
+      entryPoint: .singleTaskAction, using: qb)
+    #expect(refreshed.eligibleIDs == [target.id])
+
+    // A nonempty result that omits the active tracker cannot clear its stricter rule.
+    state.update {
+      $0.torrents = [makeTorrent(hash: hash, name: "seed", secondsSeeding: 80 * 3600)]
+      $0.trackerResponse = ["https://another.example/announce"]
+    }
+    let inconsistent = await MobileSafetyGuard(hitAndRunPolicy: policy).prepareTransferAction(
+      targetIDs: [target.id], action: .remove(deleteLocalData: false),
+      entryPoint: .singleTaskAction, using: qb)
+    #expect(inconsistent.blockedIDs == [target.id])
+    #expect(inconsistent.items.first?.restrictions == [.inventoryUnavailable])
+    #expect(!inconsistent.summaryExplanation.isEmpty)
+    let tr = makeBackend(engine: .transmission, state: state)
+    for unknown in [true, false] {
+      state.update {
+        $0.torrents = [
+          makeTorrent(hash: hash, name: "seed", isPrivate: false, isPrivateUnknown: unknown)
+        ]
+      }
+      let report = await MobileSafetyGuard().prepareTransferAction(
+        targetIDs: [target.id], action: .remove(deleteLocalData: false),
+        entryPoint: .singleTaskAction, using: tr)
+      #expect(report.requiresRemovalWarning == unknown)
+    }
+  }
+
+  @Test("Interactive pause respects its toggle and missing tasks disable a batch")
+  func testInteractivePausePolicy() async {
+    let state = DualBackendMockState()
+    let target = makeTorrent(hash: String(repeating: "a", count: 40), name: "seed")
+    state.torrents = [target]
+    let backend = makeBackend(engine: .transmission, state: state)
+    let guardObj = MobileSafetyGuard()
+    let report = await guardObj.prepareTransferAction(
+      targetIDs: [target.id], action: .pause, entryPoint: .singleTaskAction, using: backend)
+    #expect(report.eligibleIDs == [target.id])
+    let mixed = await guardObj.prepareTransferAction(
+      targetIDs: [target.id, TorrentID(String(repeating: "b", count: 40))],
+      action: .remove(deleteLocalData: false), entryPoint: .batchAction, using: backend)
+    #expect(!mixed.eligibleItems.isEmpty || !mixed.restrictedItems.isEmpty)
+    #expect(mixed.isConfirmDisabled(deleteLocalData: false, isProbingSafety: false))
+  }
+
+  @Test("Explicit secrets cannot rewrite a sensitive query name before redaction")
+  func testOverlappingPassword() {
+    let url = "https://tracker.example/announce?passkey=synthetic342"
+    let secrets = ["pass"]
+    #expect(!SafetyRedactor.redactTrackerURL(url, secrets: secrets).contains("synthetic342"))
+    #expect(!SafetyRedactor.redactForLog(url, secrets: secrets).contains("synthetic342"))
+    let error = NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: url])
+    #expect(!SafetyRedactor.redactError(error, secrets: secrets).contains("synthetic342"))
   }
 
   // MARK: - PT Safe Mode Tests (Both Backends)
@@ -913,6 +1086,10 @@ struct Issue342MobileSafetyTests {
         hitAndRunPolicy: policy,
         purchaseState: .free
       )
+      let eligiblePreview = await guardFree.prepareTransferAction(
+        targetIDs: [eligibleID], action: .remove(deleteLocalData: false),
+        entryPoint: .singleTaskAction, using: backend)
+      #expect(eligiblePreview.eligibleIDs == [eligibleID])
       mockState.update { state in
         state.torrents = [
           makeTorrent(
@@ -931,7 +1108,7 @@ struct Issue342MobileSafetyTests {
         action: .remove(deleteLocalData: false),
         entryPoint: .singleTaskAction,
         using: backend,
-        confirmedRestrictions: [:]
+        confirmedReport: eligiblePreview
       )
       if case .needsReconfirmation(let reevalReport) = outcome {
         #expect(reevalReport.restrictedIDs == [eligibleID])
@@ -941,14 +1118,7 @@ struct Issue342MobileSafetyTests {
       #expect(mockState.mutations().isEmpty)
 
       // Escalation from H&R warning to cross-seed collision requires reconfirmation
-      let hrOnlyFingerprint = try #require(
-        { () -> Set<TransferRestrictionKind>? in
-          if case .needsReconfirmation(let r) = outcome {
-            return r.confirmationFingerprints[eligibleID]
-          }
-          return nil
-        }()
-      )
+      guard case .needsReconfirmation(let hrOnlyReport) = outcome else { return }
       mockState.update { state in
         let sharedFile = [TorrentFile(name: "shared/payload.bin", length: 100, bytesCompleted: 100)]
         state.torrents = [
@@ -969,7 +1139,7 @@ struct Issue342MobileSafetyTests {
         action: .remove(deleteLocalData: true),
         entryPoint: .singleTaskAction,
         using: backend,
-        confirmedRestrictions: [eligibleID: hrOnlyFingerprint]
+        confirmedReport: hrOnlyReport
       )
       if case .needsReconfirmation(let escalatedReport) = escalatedOutcome {
         #expect(escalatedReport.collisionReport.hasCollisions)
@@ -999,7 +1169,7 @@ struct Issue342MobileSafetyTests {
         action: .remove(deleteLocalData: true),
         entryPoint: .singleTaskAction,
         using: backend,
-        confirmedRestrictions: [eligibleID: hrOnlyFingerprint]
+        confirmedReport: hrOnlyReport
       )
       if case .blocked(let probeFailReport) = probeFailOutcome {
         #expect(probeFailReport.collisionProbeDidFail)

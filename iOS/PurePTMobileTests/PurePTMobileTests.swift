@@ -693,6 +693,14 @@ struct PurePTMobileTests {
     #expect(!diagnosticsText.contains(passkey))
     #expect(!diagnosticsText.contains("192.168.1.42"))
 
+    #expect(model.upsertHitAndRunOverride(trackerHost: "other.example", rule: .defaultPTRule))
+    let otherID = try #require(model.hitAndRunPolicy.trackerOverrides.last?.id)
+    #expect(
+      !model.upsertHitAndRunOverride(
+        trackerHost: "https://TRACKER.vip.example.org/announce", rule: .defaultPTRule,
+        existingID: otherID))
+    #expect(store.loadHitAndRunPolicy().trackerOverrides.last?.trackerHost == "other.example")
+
     // Free, Pro, and revokedPro guards match exactly
     let freeGuard = model.makeSafetyGuard(purchaseState: .free)
     let proGuard = model.makeSafetyGuard(purchaseState: .pro)
@@ -730,22 +738,28 @@ struct PurePTMobileTests {
   func testPTSafeGenerationSupersedingAndStaleTestRejection() async throws {
     actor Gate {
       private var waiters: [CheckedContinuation<Void, Never>] = []
-      private var entryWaiters: [CheckedContinuation<Void, Never>] = []
-      private var entered = false
+      private var entries = 0
+      private var released = false
 
       func enterAndWait() async {
-        entered = true
-        for w in entryWaiters { w.resume() }
-        entryWaiters.removeAll()
+        guard !released else { return }
+        entries += 1
         await withCheckedContinuation { waiters.append($0) }
       }
 
-      func waitForEntry() async {
-        if entered { return }
-        await withCheckedContinuation { entryWaiters.append($0) }
+      func waitForEntries(_ count: Int) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while entries < count {
+          guard ContinuousClock.now < deadline, !Task.isCancelled else {
+            releaseAll()
+            throw URLError(.timedOut)
+          }
+          await Task.yield()
+        }
       }
 
       func releaseAll() {
+        released = true
         for w in waiters { w.resume() }
         waiters.removeAll()
       }
@@ -754,6 +768,7 @@ struct PurePTMobileTests {
     actor GatedSessionBackend: TorrentBackend {
       nonisolated let engineKind: EngineKind = .transmission
       let gate: Gate
+      let statsGate = Gate()
       private(set) var currentProfile: ServerProfile
       private(set) var currentProfileEpoch: UInt64 = 1
       private(set) var sessionSyncState = BackendSessionSyncState(sessionID: "s", rotationCount: 0)
@@ -791,7 +806,10 @@ struct PurePTMobileTests {
         try await setSession(.ptSafeMode)
       }
       func getSessionStats() async throws -> SessionStats { SessionStats() }
-      func getSessionStats(timeout: TimeInterval) async throws -> SessionStats { SessionStats() }
+      func getSessionStats(timeout: TimeInterval) async throws -> SessionStats {
+        await statsGate.enterAndWait()
+        return SessionStats()
+      }
       func getFleetTorrentSummaries(timeout: TimeInterval) async throws -> [FleetTorrentSummary] {
         []
       }
@@ -873,11 +891,12 @@ struct PurePTMobileTests {
     defer { model.transferBrowser.stopPolling() }
 
     let refreshTask = Task { await model.refreshPTSafeMode(enforceIfPolicyEnabled: false) }
-    await gate.waitForEntry()
+    try await gate.waitForEntries(1)
     #expect(model.isCheckingPTSafeMode)
 
     // Superseding via enforce clears isCheckingPTSafeMode so neither spinner can stick true
     let enforceTask = Task { await model.enforcePTSafeModeNow() }
+    try await gate.waitForEntries(2)
     #expect(!model.isCheckingPTSafeMode)
     #expect(model.isEnforcingPTSafeMode)
 
@@ -887,6 +906,17 @@ struct PurePTMobileTests {
     #expect(!model.isCheckingPTSafeMode)
     #expect(!model.isEnforcingPTSafeMode)
     #expect(model.ptSafeAssessment.isVerified)
+
+    // The connection test has read safe flags, but its stats request is still outstanding.
+    let oldTest = Task { await model.testSavedServerConnection() }
+    try await backend.statsGate.waitForEntries(1)
+    await backend.setConfig(
+      SessionConfig(version: "4.0.6", rpcVersion: 17, dhtEnabled: true))
+    await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
+    #expect(model.ptSafeAssessment.isUnsafe)
+    await backend.statsGate.releaseAll()
+    await oldTest.value
+    #expect(model.ptSafeAssessment.isUnsafe)
   }
 
   @Test(

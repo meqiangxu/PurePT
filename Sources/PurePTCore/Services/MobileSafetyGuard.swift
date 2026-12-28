@@ -44,6 +44,8 @@ public enum TransferSafetyRestriction: Equatable, Hashable, Sendable {
   case incompleteCollisionCheck(message: String)
   /// PT Safe Mode is not verified disabled on the daemon for an active start/resume.
   case ptSafeModeNotVerified(PTSafeModeAssessment)
+  /// The server did not provide the inventory needed to evaluate this task.
+  case inventoryUnavailable
   /// Target task is no longer present on the remote server.
   case taskMissing
 }
@@ -72,6 +74,8 @@ public enum TransferRestrictionKind: Equatable, Hashable, Sendable {
   case incompleteCollisionCheck
   /// PT Safe Mode could not be verified disabled.
   case ptSafeModeNotVerified
+  /// Inventory could not be read.
+  case inventoryUnavailable
   /// Target task is missing from the server.
   case taskMissing
 }
@@ -96,6 +100,8 @@ extension TransferSafetyRestriction {
       return .incompleteCollisionCheck
     case .ptSafeModeNotVerified:
       return .ptSafeModeNotVerified
+    case .inventoryUnavailable:
+      return .inventoryUnavailable
     case .taskMissing:
       return .taskMissing
     }
@@ -144,6 +150,23 @@ public struct TransferSafetyItem: Identifiable, Equatable, Sendable {
   }
 }
 
+/// Structural information reviewed by the user, excluding live transfer counters.
+private struct ReviewedPayload: Equatable, Sendable {
+  let transmissionID: Int?
+  let addedDate: TimeInterval
+  let directory: String
+  let name: String
+  let paths: [String]
+
+  init(_ torrent: Torrent, files: [TorrentFile]?) {
+    transmissionID = torrent.transmissionID
+    addedDate = torrent.addedDate
+    directory = torrent.downloadDir
+    name = torrent.name
+    paths = (files ?? torrent.files).map(\.name)
+  }
+}
+
 /// Aggregate safety report covering a single-task or batch transfer action.
 public struct TransferActionSafetyReport: Equatable, Sendable {
   /// Entry point requesting this safety evaluation.
@@ -166,9 +189,16 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
   public let collisionProbeDidFail: Bool
   /// Timestamp when this evaluation was performed.
   public let evaluatedAt: Date
+  /// Local hardlink observations, including unavailability for unmapped remote paths.
+  public let hardlinks: BatchHardlinkInspectionSummary
+  fileprivate let binding: BackendProfileBinding
+  fileprivate let payloads: [TorrentID: ReviewedPayload]
 
   /// Creates a transfer action safety report.
-  public init(
+  fileprivate init(
+    binding: BackendProfileBinding,
+    payloads: [TorrentID: ReviewedPayload] = [:],
+    hardlinks: BatchHardlinkInspectionSummary = .empty,
     entryPoint: SafetyEntryPoint,
     action: ProtectedTransferAction,
     serverID: UUID,
@@ -190,6 +220,9 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
     self.collisionReport = collisionReport
     self.collisionProbeDidFail = collisionProbeDidFail
     self.evaluatedAt = evaluatedAt
+    self.binding = binding
+    self.payloads = payloads
+    self.hardlinks = hardlinks
   }
 
   /// Items eligible to proceed without restriction warnings.
@@ -235,7 +268,8 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
         switch restriction {
         case .hitAndRunProtected, .hitAndRunRemovalWarning:
           return true
-        case .crossSeedCollision, .incompleteCollisionCheck, .ptSafeModeNotVerified, .taskMissing:
+        case .crossSeedCollision, .incompleteCollisionCheck, .ptSafeModeNotVerified,
+          .inventoryUnavailable, .taskMissing:
           return false
         }
       }
@@ -263,11 +297,7 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
     if deleteLocalData && collisionProbeDidFail {
       return true
     }
-    if action == .resume, let ptSafeAssessment, !ptSafeAssessment.isVerified,
-      blockedItems.count == items.count
-    {
-      return true
-    }
+    if !blockedItems.isEmpty { return true }
     return eligibleItems.isEmpty && restrictedItems.isEmpty
   }
 
@@ -284,6 +314,11 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
       )
     }
     let missingCount = blockedItems.filter { $0.restrictions.contains(.taskMissing) }.count
+    if let unavailable = blockedItems.first(where: {
+      $0.restrictions.contains(.inventoryUnavailable)
+    }) {
+      parts.append(unavailable.explanation)
+    }
     if missingCount > 0 {
       parts.append(L10n.format("%lld task(s) are no longer on the server.", missingCount))
     }
@@ -402,14 +437,13 @@ public struct MobileSafetyGuard: Sendable {
     action: ProtectedTransferAction,
     entryPoint: SafetyEntryPoint,
     using backend: any TorrentBackend,
-    allowProtectedPauseOverride: Bool = false,
     timeout: TimeInterval = 10,
     now: Date = Date()
   ) async -> TransferActionSafetyReport {
     let snapshot = await backend.profileSnapshot
     let profile = snapshot.profile
     let engine = backend.engineKind
-    let safeServerName = ServerConnectionErrorClassifier.redact(
+    let safeServerName = SafetyRedactor.redactText(
       profile.name,
       secrets: [profile.password]
     )
@@ -433,7 +467,13 @@ public struct MobileSafetyGuard: Sendable {
         let fetchedTorrents: [Torrent]
         let fetchErrorMessage: String?
         do {
-          if !orderedTargetIDs.isEmpty {
+          if orderedTargetIDs.isEmpty {
+            fetchedTorrents = []
+          } else if let qb = backend as? QBittorrentBackend, action != .resume,
+            hitAndRunPolicy.isEnabled, !hitAndRunPolicy.trackerOverrides.isEmpty
+          {
+            fetchedTorrents = try await qb.safetyInventory(targetIDs: Set(orderedTargetIDs))
+          } else {
             // Fetch live inventory with ids: nil so caching backends (e.g. qBittorrent) cannot
             // serve stale H&R timers, ratios, privacy flags, or removed tasks at confirmation time.
             fetchedTorrents = try await backend.getTorrents(
@@ -443,8 +483,6 @@ public struct MobileSafetyGuard: Sendable {
               includePeers: false,
               includePieces: false
             )
-          } else {
-            fetchedTorrents = []
           }
           fetchErrorMessage = nil
         } catch {
@@ -458,6 +496,8 @@ public struct MobileSafetyGuard: Sendable {
         )
         let presentTargets = orderedTargetIDs.compactMap { torrentsByID[$0] }
 
+        var inspectedFiles: [TorrentID: [TorrentFile]] = [:]
+        var hardlinks = BatchHardlinkInspectionSummary.empty
         var collisionReport = CrossSeedCollisionReport.empty
         var collisionProbeDidFail = false
         var collisionErrorMessage: String?
@@ -472,6 +512,12 @@ public struct MobileSafetyGuard: Sendable {
               using: backend,
               secrets: [profile.password]
             )
+            inspectedFiles = collisionResult.files
+            if !collisionResult.didFailClosed {
+              hardlinks = await HardlinkDetector.inspectBatch(
+                torrents: presentTargets, filesByTorrentID: inspectedFiles, profile: profile
+              )
+            }
             collisionReport = collisionResult.report
             collisionProbeDidFail = collisionResult.didFailClosed
             collisionErrorMessage = collisionResult.errorMessage
@@ -486,11 +532,15 @@ public struct MobileSafetyGuard: Sendable {
           collisionReport: collisionReport,
           collisionProbeDidFail: collisionProbeDidFail,
           collisionErrorMessage: collisionErrorMessage,
-          fetchErrorMessage: fetchErrorMessage,
-          allowProtectedPauseOverride: allowProtectedPauseOverride
+          fetchErrorMessage: fetchErrorMessage
         )
 
+        var payloads: [TorrentID: ReviewedPayload] = [:]
+        for torrent in presentTargets + collisionReport.collisions.map(\.siblingTorrent) {
+          payloads[torrent.id] = ReviewedPayload(torrent, files: inspectedFiles[torrent.id])
+        }
         return TransferActionSafetyReport(
+          binding: binding, payloads: payloads, hardlinks: hardlinks,
           entryPoint: entryPoint,
           action: action,
           serverID: profile.id,
@@ -513,10 +563,10 @@ public struct MobileSafetyGuard: Sendable {
         collisionReport: .empty,
         collisionProbeDidFail: action == .remove(deleteLocalData: true),
         collisionErrorMessage: redacted,
-        fetchErrorMessage: redacted,
-        allowProtectedPauseOverride: allowProtectedPauseOverride
+        fetchErrorMessage: redacted
       )
       return TransferActionSafetyReport(
+        binding: binding,
         entryPoint: entryPoint,
         action: action,
         serverID: profile.id,
@@ -537,7 +587,6 @@ public struct MobileSafetyGuard: Sendable {
     action: ProtectedTransferAction,
     entryPoint: SafetyEntryPoint,
     using backend: any TorrentBackend,
-    allowProtectedPauseOverride: Bool = false,
     timeout: TimeInterval = 10,
     now: Date = Date()
   ) async -> TransferActionSafetyReport {
@@ -546,7 +595,6 @@ public struct MobileSafetyGuard: Sendable {
       action: action,
       entryPoint: entryPoint,
       using: backend,
-      allowProtectedPauseOverride: allowProtectedPauseOverride,
       timeout: timeout,
       now: now
     )
@@ -558,20 +606,21 @@ public struct MobileSafetyGuard: Sendable {
     action: ProtectedTransferAction,
     entryPoint: SafetyEntryPoint,
     using backend: any TorrentBackend,
-    confirmedRestrictions: [TorrentID: Set<TransferRestrictionKind>] = [:],
-    allowProtectedPauseOverride: Bool = false,
+    confirmedReport: TransferActionSafetyReport? = nil,
     timeout: TimeInterval = 10,
     now: Date = Date()
   ) async throws -> TransferActionExecutionOutcome {
     let snapshot = await backend.profileSnapshot
     let binding = Self.resolveBinding(for: backend, snapshot: snapshot)
+    if let confirmedReport, confirmedReport.binding != binding {
+      throw TransmissionRPCError.profileChanged
+    }
     return try await BackendProfileBinding.withBinding(binding) {
       let report = await reEvaluateAtConfirmation(
         targetIDs: targetIDs,
         action: action,
         entryPoint: entryPoint,
         using: backend,
-        allowProtectedPauseOverride: allowProtectedPauseOverride,
         timeout: timeout,
         now: now
       )
@@ -584,14 +633,24 @@ public struct MobileSafetyGuard: Sendable {
         return .blocked(report: report)
       }
 
-      let unconfirmedRestricted = report.restrictedItems.filter { item in
-        guard let confirmed = confirmedRestrictions[item.id] else {
-          return true
-        }
-        return !item.restrictionFingerprint.isSubset(of: confirmed)
-      }
-      if !unconfirmedRestricted.isEmpty {
+      guard let confirmedReport, confirmedReport.action == action,
+        confirmedReport.entryPoint == entryPoint,
+        Set(confirmedReport.items.map(\.id)) == Set(report.items.map(\.id)),
+        confirmedReport.blockedItems.isEmpty, !confirmedReport.collisionProbeDidFail,
+        confirmedReport.payloads == report.payloads, confirmedReport.hardlinks == report.hardlinks,
+        confirmedReport.collisionReport.collisions.map(\.id).sorted()
+          == report.collisionReport.collisions.map(\.id).sorted()
+      else {
         return .needsReconfirmation(report: report)
+      }
+      let previous = Dictionary(uniqueKeysWithValues: confirmedReport.items.map { ($0.id, $0) })
+      for item in report.restrictedItems {
+        guard let prior = previous[item.id],
+          item.restrictionFingerprint.isSubset(of: prior.restrictionFingerprint),
+          item.hitAndRunEvaluation?.appliedRule == prior.hitAndRunEvaluation?.appliedRule
+        else {
+          return .needsReconfirmation(report: report)
+        }
       }
 
       let dispatchIDs = report.items.compactMap { item -> TorrentID? in
@@ -607,6 +666,10 @@ public struct MobileSafetyGuard: Sendable {
         return .noOp(report: report)
       }
 
+      try Task.checkCancellation()
+      guard await backend.profileSnapshot == snapshot else {
+        throw TransmissionRPCError.profileChanged
+      }
       switch action {
       case .pause:
         try await backend.stopTorrents(ids: dispatchIDs)
@@ -632,7 +695,7 @@ public struct MobileSafetyGuard: Sendable {
   ) async -> ImportSafetyReport {
     let snapshot = await backend.profileSnapshot
     let profile = snapshot.profile
-    let safeServerName = ServerConnectionErrorClassifier.redact(
+    let safeServerName = SafetyRedactor.redactText(
       profile.name,
       secrets: [profile.password]
     )
@@ -720,6 +783,7 @@ public struct MobileSafetyGuard: Sendable {
 
   private struct CollisionInspectionResult {
     let report: CrossSeedCollisionReport
+    let files: [TorrentID: [TorrentFile]]
     let didFailClosed: Bool
     let errorMessage: String?
   }
@@ -787,6 +851,7 @@ public struct MobileSafetyGuard: Sendable {
     )
     return CollisionInspectionResult(
       report: report,
+      files: filesByID,
       didFailClosed: didFailClosed,
       errorMessage: errorMessage
     )
@@ -800,24 +865,8 @@ public struct MobileSafetyGuard: Sendable {
     collisionReport: CrossSeedCollisionReport,
     collisionProbeDidFail: Bool,
     collisionErrorMessage: String?,
-    fetchErrorMessage: String?,
-    allowProtectedPauseOverride: Bool
+    fetchErrorMessage: String?
   ) -> [TransferSafetyItem] {
-    let presentTorrents = orderedTargetIDs.compactMap { torrentsByID[$0] }
-    let pausePartition =
-      action == .pause
-      ? DaemonSafetyOperations.partitionForPause(
-        targets: presentTorrents,
-        policy: hitAndRunPolicy,
-        includeProtected: allowProtectedPauseOverride
-      )
-      : nil
-    let alreadyPausedIDs = Set(pausePartition?.alreadyPaused.map(\.id) ?? [])
-    let blockedPauseByID = Dictionary(
-      (pausePartition?.blockedProtected ?? []).map { ($0.torrent.id, $0.evaluation) },
-      uniquingKeysWith: { first, _ in first }
-    )
-
     var collisionsByTargetID: [TorrentID: [CrossSeedCollision]] = [:]
     for collision in collisionReport.collisions {
       for targetID in collision.affectedTargetIDs {
@@ -836,7 +885,7 @@ public struct MobileSafetyGuard: Sendable {
           primaryTrackerHost: nil,
           disposition: .blocked,
           hitAndRunEvaluation: nil,
-          restrictions: [.taskMissing],
+          restrictions: [fetchErrorMessage == nil ? .taskMissing : .inventoryUnavailable],
           explanation: missingMessage
         )
       }
@@ -852,13 +901,9 @@ public struct MobileSafetyGuard: Sendable {
 
       switch action {
       case .pause:
-        if alreadyPausedIDs.contains(id) {
+        if torrent.status.isPaused {
           disposition = .alreadySatisfied
           explanations.append(L10n.string("Already paused."))
-        } else if let protectedEval = blockedPauseByID[id] {
-          disposition = .restricted
-          restrictions.append(.hitAndRunProtected(protectedEval))
-          explanations.append(protectedEval.detailedRemainingDescription)
         } else if evaluation.isProtected && hitAndRunPolicy.confirmBeforePausingProtected {
           disposition = .restricted
           restrictions.append(.hitAndRunProtected(evaluation))

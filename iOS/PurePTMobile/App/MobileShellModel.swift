@@ -219,6 +219,14 @@ final class MobileShellModel {
     if let existingID,
       let index = next.trackerOverrides.firstIndex(where: { $0.id == existingID })
     {
+      guard
+        !next.trackerOverrides.contains(where: {
+          $0.id != existingID && $0.trackerHost == normalizedHost
+        })
+      else {
+        lastActionError = L10n.string("A rule for this tracker already exists.")
+        return false
+      }
       next.trackerOverrides[index] = TrackerHitAndRunOverride(
         id: existingID,
         trackerHost: normalizedHost,
@@ -408,6 +416,7 @@ final class MobileShellModel {
     guard let current = savedServer else { return }
     serverTestGeneration &+= 1
     let generation = serverTestGeneration
+    let safetyGeneration = advancePTSafeGeneration()
     let targetID = current.profile.id
     serverTestState = .testing
     let result = await serverController.testConnection(
@@ -419,15 +428,15 @@ final class MobileShellModel {
     }
     switch result {
     case .success(let summary):
-      _ = advancePTSafeGeneration()
-      lastSessionConfig = nil
       serverTestState = .succeeded(summary)
+      guard safetyGeneration == ptSafeGeneration else { return }
+      lastSessionConfig = nil
       ptSafeAssessment = summary.ptSafeAssessment
       lastErrorCategory = .none
     case .failure(let diagnosis):
-      _ = advancePTSafeGeneration()
-      lastSessionConfig = nil
       serverTestState = .failed(diagnosis)
+      guard safetyGeneration == ptSafeGeneration else { return }
+      lastSessionConfig = nil
       lastErrorCategory = DiagnosticErrorCategory.classify(errorMessage: diagnosis.detail)
       ptSafeAssessment = PTSafeModeEvaluator.evaluate(
         session: nil,

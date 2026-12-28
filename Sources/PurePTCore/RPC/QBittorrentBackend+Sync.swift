@@ -441,6 +441,41 @@ extension QBittorrentBackend {
 
   // MARK: - Torrent Queries
 
+  /// Fetches fresh progress and all selected trackers, including stopped and secondary ones.
+  func safetyInventory(targetIDs: Set<TorrentID>) async throws -> [Torrent] {
+    let epoch = profileEpoch
+    let reset = cache.cacheResetGeneration
+    let data = try await requestData(endpoint: "torrents/info", method: "GET")
+    let patches = try decodeTorrentInfo(from: data)
+    var inventory: [Torrent] = []
+    for patch in patches {
+      let hash = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? "")
+      let snapshot = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
+      guard let id = TorrentID(validating: hash), targetIDs.contains(id) else {
+        inventory.append(snapshot.toTorrent())
+        continue
+      }
+      let live = try await resolveTrackers(
+        for: hash, forceRefresh: true, expectedEpoch: epoch, expectedResetGen: reset
+      )
+      let announces = Set(live.trackers.map { TrackerURLValidator.identityBytes($0.announce) })
+      guard announces.count >= snapshot.trackersCount,
+        snapshot.tracker.isEmpty
+          || announces.contains(TrackerURLValidator.identityBytes(snapshot.tracker))
+      else {
+        throw TransmissionRPCError.decodingError(L10n.string("Tracker list is incomplete."))
+      }
+      inventory.append(
+        snapshot.toTorrent(cachedTrackers: live.trackers, inferredPrivate: live.inferredPrivate)
+      )
+    }
+    try Task.checkCancellation()
+    guard profileEpoch == epoch && cache.cacheResetGeneration == reset else {
+      throw TransmissionRPCError.profileChanged
+    }
+    return inventory
+  }
+
   /// Fetches all torrents or a specific subset identified by canonical `TorrentID` values.
   public func getTorrents(
     ids: [TorrentID]?,

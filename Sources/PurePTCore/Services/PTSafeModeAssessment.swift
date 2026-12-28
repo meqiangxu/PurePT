@@ -60,7 +60,7 @@ public enum PeerDiscoveryFlagState: String, Codable, Equatable, Hashable, Sendab
     case .disabled: return L10n.string("Disabled")
     case .enabled: return L10n.string("Enabled")
     case .unknown: return L10n.string("Unknown")
-    case .unsupported: return L10n.string("Unsupported")
+    case .unsupported: return L10n.string("Unsupported by daemon")
     }
   }
 
