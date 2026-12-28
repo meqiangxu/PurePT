@@ -1022,4 +1022,37 @@ struct PurePTMobileTests {
     #expect(zeroHours.rule == nil)
     #expect(zeroHours.errorMessage != nil)
   }
+
+  @Test("MobileShellModel wires RemoteTaskController for inspect, cancel removal, and reset")
+  @MainActor
+  func testShellModelWiresTaskController() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let profile = ServerProfile(name: "Stub NAS", host: "192.168.1.60", password: "secret")
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    try store.upsertProfile(profile, credentialUpdate: .set)
+    let stubBackend = StubTorrentBackend(profile: profile)
+    let env = MobileAppEnvironment.stub(
+      backend: stubBackend, store: store, localNetworkProber: OfflineProber())
+    let model = MobileShellModel(environment: env)
+    defer { model.transferBrowser.stopPolling() }
+
+    await model.transferBrowser.refreshNow(forceFullSync: true)
+    let firstID = try #require(model.transferBrowser.visibleRows.first?.id)
+
+    model.inspectTask(torrentID: firstID)
+    await model.taskController.refreshDetail()
+    #expect(model.taskController.detail?.id == firstID)
+
+    await model.taskController.prepareRemoval(
+      deleteLocalData: false,
+      expectedTorrentID: firstID,
+      expectedServerID: profile.id
+    )
+    #expect(model.taskController.removalConfirmation != nil)
+    model.taskController.cancelRemoval()
+    #expect(model.taskController.removalConfirmation == nil)
+
+    #expect(model.removeSavedServer(confirmedID: profile.id))
+    #expect(model.taskController.detail == nil)
+  }
 }

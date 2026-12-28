@@ -1,0 +1,821 @@
+import Foundation
+import Testing
+
+@testable import PurePTCore
+
+private actor TaskControllerTestBackend: TorrentBackend {
+  nonisolated let engineKind: EngineKind
+  nonisolated let capabilities: BackendCapabilities
+
+  var currentProfile: ServerProfile
+  var currentProfileEpoch: UInt64 = 1
+  var sessionSyncState = BackendSessionSyncState(sessionID: "sid-1", rotationCount: 0)
+
+  var session: SessionConfig
+  var torrents: [Torrent]
+  var fileListsByID: [TorrentID: [TorrentFile]] = [:]
+
+  var getTorrentsError: Error?
+  var getFileListsError: Error?
+  var startError: Error?
+  var stopError: Error?
+  var reannounceError: Error?
+  var removeError: Error?
+
+  var startCalls: [[TorrentID]] = []
+  var stopCalls: [[TorrentID]] = []
+  var reannounceCalls: [[TorrentID]] = []
+  var removeCalls: [(ids: [TorrentID], deleteLocalData: Bool)] = []
+
+  private var reannounceGateEntered: CheckedContinuation<Void, Never>?
+  private var reannounceGateRelease: CheckedContinuation<Void, Never>?
+  private var shouldHoldReannounce = false
+
+  init(
+    engine: EngineKind,
+    supportsReannounce: Bool = true,
+    torrents: [Torrent],
+    session: SessionConfig = SessionConfig(
+      version: "4.0.6",
+      rpcVersion: 17,
+      downloadDir: "/downloads",
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false,
+      peerPort: 51413,
+      encryption: .required
+    )
+  ) {
+    self.engineKind = engine
+    self.capabilities = BackendCapabilities(
+      supportsLocationChangeWithoutMove: engine == .transmission,
+      supportsTorrentBandwidthPriority: engine == .transmission,
+      supportsHonorsSessionLimits: engine == .transmission,
+      supportedFilePriorities: engine == .transmission
+        ? [.low, .normal, .high] : [.normal, .high],
+      supportsSeparateSeedQueueToggle: engine == .transmission,
+      supportsArbitraryTurtleScheduleDays: engine == .transmission,
+      supportsReannounce: supportsReannounce
+    )
+    self.currentProfile = ServerProfile(
+      id: UUID(uuidString: "11111111-1111-1111-1111-111111111111") ?? UUID(),
+      name: engine == .transmission ? "Home Transmission" : "Seedbox qBittorrent",
+      host: "10.0.0.10",
+      port: engine == .transmission ? 9091 : 8080,
+      username: "admin",
+      password: "super-secret-password-999",
+      engine: engine
+    )
+    self.session = session
+    self.torrents = torrents
+  }
+
+  func setTorrents(_ newTorrents: [Torrent]) {
+    self.torrents = newTorrents
+  }
+
+  func setSession(_ newSession: SessionConfig) {
+    self.session = newSession
+  }
+
+  func setGetTorrentsError(_ error: Error?) {
+    self.getTorrentsError = error
+  }
+
+  func setGetFileListsError(_ error: Error?) {
+    self.getFileListsError = error
+  }
+
+  func setReannounceError(_ error: Error?) {
+    self.reannounceError = error
+  }
+
+  func setRemoveError(_ error: Error?) {
+    self.removeError = error
+  }
+
+  func enableReannounceHold() {
+    shouldHoldReannounce = true
+  }
+
+  func waitForReannounceEntry() async {
+    if reannounceGateEntered == nil {
+      await withCheckedContinuation { continuation in
+        reannounceGateEntered = continuation
+      }
+    }
+  }
+
+  func releaseReannounceHold() {
+    shouldHoldReannounce = false
+    reannounceGateRelease?.resume()
+    reannounceGateRelease = nil
+  }
+
+  func updateProfile(_ newProfile: ServerProfile) {
+    currentProfile = newProfile
+    currentProfileEpoch &+= 1
+  }
+
+  func clearSession() {}
+
+  func getSession() async throws -> SessionConfig { session }
+  func getSession(timeout: TimeInterval) async throws -> SessionConfig { session }
+  func setSession(_ updates: SessionUpdate) async throws {}
+  func enforcePTSafeMode() async throws {
+    session = SessionConfig(
+      version: session.version,
+      rpcVersion: session.rpcVersion,
+      downloadDir: session.downloadDir,
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false,
+      peerPort: session.peerPort,
+      encryption: session.encryption
+    )
+  }
+
+  func getSessionStats() async throws -> SessionStats { SessionStats() }
+  func getSessionStats(timeout: TimeInterval) async throws -> SessionStats { SessionStats() }
+  func portTest() async throws -> Bool { true }
+  func getFreeSpace(path: String) async throws -> FreeSpaceResult {
+    FreeSpaceResult(path: path, sizeBytes: 1_000_000_000)
+  }
+
+  func getTorrents(
+    ids: [TorrentID]?,
+    includeFiles: Bool,
+    includeFileStats: Bool?,
+    includePeers: Bool,
+    includePieces: Bool
+  ) async throws -> [Torrent] {
+    if let getTorrentsError { throw getTorrentsError }
+    guard let ids else { return torrents }
+    let wanted = Set(ids)
+    return torrents.filter { wanted.contains($0.id) }
+  }
+
+  func getRecentlyActiveTorrents() async throws -> TorrentDeltaResponse {
+    TorrentDeltaResponse(torrents: torrents, removedIDs: [])
+  }
+
+  func getTorrentDelta(
+    target: TorrentQueryTarget,
+    includeFiles: Bool,
+    includeFileStats: Bool?,
+    includePeers: Bool,
+    includePieces: Bool
+  ) async throws -> TorrentDeltaResponse {
+    TorrentDeltaResponse(torrents: torrents, removedIDs: [])
+  }
+
+  func getTorrentFileLists(ids: [TorrentID]) async throws -> [TorrentID: [TorrentFile]] {
+    if let getFileListsError { throw getFileListsError }
+    var result: [TorrentID: [TorrentFile]] = [:]
+    for id in ids {
+      if let files = fileListsByID[id] {
+        result[id] = files
+      } else if let torrent = torrents.first(where: { $0.id == id }) {
+        result[id] = torrent.files
+      }
+    }
+    return result
+  }
+
+  func addTorrent(
+    metainfoBase64: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    filesUnwanted: [Int],
+    canSubmit: TorrentAddCheck?
+  ) async throws -> AddTorrentResult {
+    AddTorrentResult(
+      id: TorrentID("added"),
+      transmissionID: 1,
+      name: "added",
+      hashString: "added",
+      isDuplicate: false
+    )
+  }
+
+  func addTorrent(
+    filenameOrMagnet: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    canSubmit: TorrentAddCheck?
+  ) async throws -> AddTorrentResult {
+    AddTorrentResult(
+      id: TorrentID("added"),
+      transmissionID: 1,
+      name: "added",
+      hashString: "added",
+      isDuplicate: false
+    )
+  }
+
+  func startTorrents(ids: [TorrentID]?) async throws {
+    if let startError { throw startError }
+    startCalls.append(ids ?? [])
+  }
+
+  func stopTorrents(ids: [TorrentID]?) async throws {
+    if let stopError { throw stopError }
+    stopCalls.append(ids ?? [])
+  }
+
+  func verifyTorrents(ids: [TorrentID]) async throws {}
+
+  func reannounceTorrents(ids: [TorrentID]) async throws {
+    reannounceCalls.append(ids)
+    if shouldHoldReannounce {
+      reannounceGateEntered?.resume()
+      reannounceGateEntered = nil
+      await withCheckedContinuation { continuation in
+        reannounceGateRelease = continuation
+      }
+    }
+    if let reannounceError { throw reannounceError }
+  }
+
+  func removeTorrents(ids: [TorrentID], deleteLocalData: Bool) async throws {
+    if let removeError { throw removeError }
+    removeCalls.append((ids: ids, deleteLocalData: deleteLocalData))
+    let removed = Set(ids)
+    torrents.removeAll { removed.contains($0.id) }
+  }
+
+  func setFilesWanted(torrentID: TorrentID, fileIndices: [Int], wanted: Bool) async throws {}
+  func setFilesPriority(
+    torrentID: TorrentID,
+    fileIndices: [Int],
+    priority: TorrentFilePriority
+  ) async throws {}
+  func setTorrentSeedingLimits(ids: [TorrentID], update: TorrentSeedingLimitsUpdate) async throws {}
+  func setTorrentLabels(ids: [TorrentID], labels: [String]) async throws {}
+  func setLocation(ids: [TorrentID], location: String, move: Bool) async throws {}
+  func setTorrentBandwidth(ids: [TorrentID], update: TorrentBandwidthUpdate) async throws {}
+  func moveTorrentQueue(ids: [TorrentID], action: TorrentQueueAction) async throws {}
+  func setTorrentTrackers(ids: [TorrentID], update: TorrentTrackerUpdate) async throws {}
+  func updateTorrentTrackers(
+    ids: [TorrentID],
+    trackerList: String?,
+    fallbackUpdate: TorrentTrackerUpdate,
+    preferTrackerList: Bool
+  ) async throws {}
+}
+
+private func makeFixtureTorrent(
+  hash: String = "0123456789abcdef0123456789abcdef01234567",
+  name: String = "Ubuntu.24.04.ISO",
+  status: TorrentStatus = .seed,
+  percentDone: Double = 1.0,
+  uploadRatio: Double = 0.5,
+  secondsSeeding: Int64 = 3600,
+  isPrivate: Bool = true,
+  error: Int = 0,
+  errorString: String = "",
+  trackerResult: String = "Success",
+  trackerSucceeded: Bool = true,
+  announceURL: String = "https://tracker.example.org/announce?passkey=SECRETKEY1234567890",
+  files: [TorrentFile] = [
+    TorrentFile(
+      name: "Ubuntu.24.04/ubuntu.iso", length: 2_000_000_000, bytesCompleted: 2_000_000_000)
+  ]
+) -> Torrent {
+  Torrent(
+    id: TorrentID(hash),
+    transmissionID: 1,
+    name: name,
+    status: status,
+    percentDone: percentDone,
+    totalSize: files.reduce(0) { $0 + $1.length },
+    leftUntilDone: status == .seed ? 0 : 1_000_000,
+    rateDownload: status == .download ? 1_000_000 : 0,
+    rateUpload: status == .seed ? 250_000 : 0,
+    uploadRatio: uploadRatio,
+    uploadedEver: 1_000_000_000,
+    downloadedEver: 2_000_000_000,
+    eta: status == .seed ? 0 : 120,
+    error: error,
+    errorString: errorString,
+    downloadDir: "/downloads/movies",
+    addedDate: 1_700_000_000,
+    trackerStats: [
+      TrackerStat(
+        id: 0,
+        announce: announceURL,
+        host: "tracker.example.org",
+        tier: 0,
+        lastAnnounceSucceeded: trackerSucceeded,
+        lastAnnounceResult: trackerResult,
+        nextAnnounceTime: 1_700_003_600,
+        seederCount: 42,
+        leecherCount: 3,
+        downloadCount: 100,
+        hasAnnounced: true,
+        announceState: 1
+      )
+    ],
+    files: files,
+    fileStats: files.map {
+      TorrentFileStat(bytesCompleted: $0.bytesCompleted, wanted: true, priority: 0)
+    },
+    labels: ["linux"],
+    hashString: hash,
+    isPrivate: isPrivate,
+    sizeWhenDone: files.reduce(0) { $0 + $1.length },
+    peersConnected: 5,
+    secondsSeeding: secondsSeeding
+  )
+}
+
+private func makeTestDictionary() -> TrackerErrorDictionary {
+  TrackerErrorDictionary(
+    version: "1.0",
+    entries: [
+      TrackerErrorDictionaryEntry(
+        id: "unregistered-torrent",
+        category: "deleted",
+        architectures: ["nexusphp"],
+        patterns: ["torrent not registered", "unregistered"],
+        localizations: [
+          "en": .init(
+            title: "Torrent Unregistered",
+            explanation: "This torrent was removed or replaced on the tracker.",
+            action: "Check the tracker page before removing."
+          )
+        ]
+      )
+    ]
+  )
+}
+
+@Suite("Issue 341 RemoteTaskController")
+struct Issue341RemoteTaskControllerTests {
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func inspectShowsDetailsFilesTrackersRedactedErrorAndHR(engine: EngineKind) async {
+    let torrent = makeFixtureTorrent(
+      error: 2,
+      errorString: "Torrent not registered passkey=LEAKED_PASSKEY_ABC",
+      trackerResult: "Torrent not registered passkey=LEAKED_PASSKEY_ABC",
+      trackerSucceeded: false
+    )
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [torrent])
+    let profile = await backend.currentProfile
+    var hrPolicy = HitAndRunPolicy()
+    hrPolicy.isEnabled = true
+    hrPolicy.defaultRule = HitAndRunRule(
+      isEnabled: true,
+      minimumSeedHours: 72,
+      targetRatio: 1.0,
+      conditionMode: .both
+    )
+
+    let controller = RemoteTaskController(
+      errorDictionary: makeTestDictionary(),
+      safetyGuardProvider: {
+        MobileSafetyGuard(ptSafeModeEnabled: true, hitAndRunPolicy: hrPolicy)
+      }
+    )
+
+    controller.open(
+      torrentID: torrent.id,
+      initialTorrent: torrent,
+      server: profile,
+      backend: backend
+    )
+    await controller.refreshDetail()
+
+    let detail = controller.detail
+    #expect(detail != nil)
+    #expect(detail?.files.count == 1)
+    #expect(detail?.trackers.count == 1)
+    #expect(detail?.trackers.first?.redactedAnnounceURL.contains("SECRETKEY1234567890") == false)
+    #expect(detail?.errorDiagnosis?.matchedDictionaryEntry == true)
+    #expect(detail?.errorDiagnosis?.entryID == "unregistered-torrent")
+    #expect(
+      detail?.errorDiagnosis?.redactedSourceMessage.contains("LEAKED_PASSKEY_ABC") == false
+    )
+    #expect(detail?.hitAndRunEvaluation.isProtected == true)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func pauseResumeReannounceSuccessAndRefresh(engine: EngineKind) async {
+    let active = makeFixtureTorrent(status: .seed, uploadRatio: 2.0, secondsSeeding: 300_000)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [active])
+    let profile = await backend.currentProfile
+    var refreshCount = 0
+    let controller = RemoteTaskController(
+      safetyGuardProvider: { MobileSafetyGuard(ptSafeModeEnabled: true) }
+    )
+    controller.onAfterMutation = { refreshCount += 1 }
+    controller.open(
+      torrentID: active.id,
+      initialTorrent: active,
+      server: profile,
+      backend: backend
+    )
+    await controller.refreshDetail()
+
+    await controller.reannounce(expectedTorrentID: active.id, expectedServerID: profile.id)
+    #expect((await backend.reannounceCalls) == [[active.id]])
+    #expect(refreshCount == 1)
+
+    await controller.pause(expectedTorrentID: active.id, expectedServerID: profile.id)
+    #expect((await backend.stopCalls) == [[active.id]])
+    #expect(refreshCount == 2)
+
+    await controller.resume(expectedTorrentID: active.id, expectedServerID: profile.id)
+    #expect((await backend.startCalls) == [[active.id]])
+    #expect(refreshCount == 3)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func unsupportedReannounceDisabledAndSendsNoRPC(engine: EngineKind) async {
+    let active = makeFixtureTorrent(status: .seed)
+    let backend = TaskControllerTestBackend(
+      engine: engine,
+      supportsReannounce: false,
+      torrents: [active]
+    )
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(
+      torrentID: active.id,
+      initialTorrent: active,
+      server: profile,
+      backend: backend
+    )
+    await controller.refreshDetail()
+
+    #expect(controller.detail?.canReannounce == false)
+    #expect(controller.detail?.reannounceUnavailableReason != nil)
+
+    await controller.reannounce(expectedTorrentID: active.id, expectedServerID: profile.id)
+    #expect((await backend.reannounceCalls).isEmpty)
+    #expect(controller.feedback?.isError == true)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func duplicateReannounceIgnoredWhilePending(engine: EngineKind) async {
+    let active = makeFixtureTorrent(status: .seed)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [active])
+    let profile = await backend.currentProfile
+    await backend.enableReannounceHold()
+
+    let controller = RemoteTaskController()
+    controller.open(
+      torrentID: active.id,
+      initialTorrent: active,
+      server: profile,
+      backend: backend
+    )
+    await controller.refreshDetail()
+
+    let firstTask = Task { @MainActor in
+      await controller.reannounce(expectedTorrentID: active.id, expectedServerID: profile.id)
+    }
+    await backend.waitForReannounceEntry()
+    #expect(controller.isCommandPending == true)
+
+    await controller.reannounce(expectedTorrentID: active.id, expectedServerID: profile.id)
+    await backend.releaseReannounceHold()
+    await firstTask.value
+
+    #expect((await backend.reannounceCalls).count == 1)
+    #expect(controller.isCommandPending == false)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func cancelledRemovalAndBlockedSafetyCheckSendNoDestructiveRPC(engine: EngineKind) async {
+    let target = makeFixtureTorrent(status: .seed, uploadRatio: 0.2, secondsSeeding: 600)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    var hrPolicy = HitAndRunPolicy()
+    hrPolicy.isEnabled = true
+    hrPolicy.defaultRule = HitAndRunRule(
+      isEnabled: true,
+      minimumSeedHours: 72,
+      targetRatio: 1.0,
+      conditionMode: .both
+    )
+
+    let controller = RemoteTaskController(
+      safetyGuardProvider: { MobileSafetyGuard(hitAndRunPolicy: hrPolicy) }
+    )
+    controller.open(
+      torrentID: target.id,
+      initialTorrent: target,
+      server: profile,
+      backend: backend
+    )
+    await controller.refreshDetail()
+
+    // Requesting deleteLocalData: true on an H&R-protected task auto-disables deletion.
+    await controller.prepareRemoval(
+      deleteLocalData: true,
+      expectedTorrentID: target.id,
+      expectedServerID: profile.id
+    )
+    #expect(controller.removalConfirmation?.deleteLocalData == false)
+    #expect(controller.removalConfirmation?.serverName == profile.name)
+    #expect(controller.removalConfirmation?.redactedTaskName == target.name)
+
+    controller.cancelRemoval()
+    #expect(controller.removalConfirmation == nil)
+    #expect((await backend.removeCalls).isEmpty)
+
+    // Fail-closed incomplete collision check (summary torrent with missing file list) disables
+    // confirm and sends zero destructive RPC.
+    let summaryTarget = makeFixtureTorrent(
+      status: .seed,
+      uploadRatio: 0.2,
+      secondsSeeding: 600,
+      files: []
+    )
+    await backend.setTorrents([summaryTarget])
+    await backend.setGetFileListsError(URLError(.timedOut))
+    await controller.prepareRemoval(
+      deleteLocalData: false,
+      expectedTorrentID: summaryTarget.id,
+      expectedServerID: profile.id
+    )
+    await controller.updateRemovalDeleteLocalData(true)
+    #expect(controller.removalConfirmation?.isConfirmDisabled == true)
+    await controller.confirmRemoval()
+    #expect((await backend.removeCalls).isEmpty)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func timeoutAndDisappearingTaskAreHandledWithoutLeakingPasskeys(engine: EngineKind) async {
+    let target = makeFixtureTorrent(status: .seed)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(
+      torrentID: target.id,
+      initialTorrent: target,
+      server: profile,
+      backend: backend
+    )
+
+    await backend.setReannounceError(
+      TransmissionRPCError.networkError(
+        "Request timed out calling https://t.example/announce?passkey=SECRET_TIMEOUT_99"
+      )
+    )
+    await controller.reannounce(expectedTorrentID: target.id, expectedServerID: profile.id)
+    #expect(controller.feedback?.isError == true)
+    #expect(controller.feedback?.message.contains("SECRET_TIMEOUT_99") == false)
+
+    // Disappearing task clears detail and blocks removal with zero destructive RPC.
+    await backend.setTorrents([])
+    await controller.refreshDetail()
+    #expect(controller.detail == nil)
+    #expect(controller.detailError != nil)
+
+    await controller.prepareRemoval(
+      deleteLocalData: false,
+      expectedTorrentID: target.id,
+      expectedServerID: profile.id
+    )
+    await controller.confirmRemoval()
+    #expect((await backend.removeCalls).isEmpty)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func staleSelectionIsRejectedBeforeAnyRPC(engine: EngineKind) async {
+    let target = makeFixtureTorrent(status: .seed)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(
+      torrentID: target.id,
+      initialTorrent: target,
+      server: profile,
+      backend: backend
+    )
+    await controller.refreshDetail()
+
+    await controller.pause(
+      expectedTorrentID: TorrentID("other-task-id"),
+      expectedServerID: profile.id
+    )
+    await controller.reannounce(expectedTorrentID: target.id, expectedServerID: UUID())
+    await controller.prepareRemoval(
+      deleteLocalData: true,
+      expectedTorrentID: TorrentID("other-task-id"),
+      expectedServerID: profile.id
+    )
+
+    #expect((await backend.stopCalls).isEmpty)
+    #expect((await backend.reannounceCalls).isEmpty)
+    #expect((await backend.removeCalls).isEmpty)
+    #expect(controller.removalConfirmation == nil)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func protectedPauseRequiresConfirmationAndCapturedStateWorks(engine: EngineKind) async {
+    let target = makeFixtureTorrent(status: .seed, uploadRatio: 0.2, secondsSeeding: 600)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    var hrPolicy = HitAndRunPolicy()
+    hrPolicy.isEnabled = true
+    hrPolicy.confirmBeforePausingProtected = true
+    hrPolicy.defaultRule = HitAndRunRule(
+      isEnabled: true,
+      minimumSeedHours: 72,
+      targetRatio: 1.0,
+      conditionMode: .both
+    )
+
+    let controller = RemoteTaskController(
+      safetyGuardProvider: { MobileSafetyGuard(hitAndRunPolicy: hrPolicy) }
+    )
+    controller.open(
+      torrentID: target.id,
+      initialTorrent: target,
+      server: profile,
+      backend: backend
+    )
+    await controller.refreshDetail()
+
+    await controller.pause(expectedTorrentID: target.id, expectedServerID: profile.id)
+    guard let captured = controller.pauseConfirmation else {
+      Issue.record("Expected pauseConfirmation for H&R-protected task")
+      return
+    }
+    #expect((await backend.stopCalls).isEmpty)
+
+    // Cancelling before confirming (e.g. sheet dismissal) must not prevent confirmPause(captured)
+    // when invoked with the captured state.
+    controller.cancelPause()
+    #expect(controller.pauseConfirmation == nil)
+    await controller.confirmPause(captured)
+    #expect((await backend.stopCalls) == [[target.id]])
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func removalSuccessNoOpAndNeedsReconfirmation(engine: EngineKind) async {
+    let target = makeFixtureTorrent(status: .seed, uploadRatio: 2.0, secondsSeeding: 300_000)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    var hrPolicy = HitAndRunPolicy()
+    hrPolicy.isEnabled = true
+    hrPolicy.defaultRule = HitAndRunRule(
+      isEnabled: true,
+      minimumSeedHours: 72,
+      targetRatio: 1.0,
+      conditionMode: .both
+    )
+
+    let controller = RemoteTaskController(
+      safetyGuardProvider: { MobileSafetyGuard(hitAndRunPolicy: hrPolicy) }
+    )
+    controller.open(
+      torrentID: target.id,
+      initialTorrent: target,
+      server: profile,
+      backend: backend
+    )
+    await controller.refreshDetail()
+
+    // Prepare removal on healthy task, then simulate payload changing before confirm -> reconfirm.
+    await controller.prepareRemoval(
+      deleteLocalData: false,
+      expectedTorrentID: target.id,
+      expectedServerID: profile.id
+    )
+    let drifted = makeFixtureTorrent(
+      name: "Changed.Name.ISO",
+      status: .seed,
+      uploadRatio: 2.0,
+      secondsSeeding: 300_000
+    )
+    await backend.setTorrents([drifted])
+    await controller.confirmRemoval()
+    #expect((await backend.removeCalls).isEmpty)
+    #expect(controller.removalConfirmation?.requiresReconfirmation == true)
+
+    // Confirming again succeeds with deleteLocalData: false.
+    await controller.confirmRemoval()
+    #expect((await backend.removeCalls).count == 1)
+    #expect((await backend.removeCalls).first?.deleteLocalData == false)
+    #expect(controller.didRemoveInspectedTask == true)
+
+    // Deleting remote data succeeds when task is safe and files are present.
+    let second = makeFixtureTorrent(
+      hash: "fedcba9876543210fedcba9876543210fedcba98",
+      status: .seed,
+      uploadRatio: 2.0,
+      secondsSeeding: 300_000
+    )
+    await backend.setTorrents([second])
+    controller.open(
+      torrentID: second.id,
+      initialTorrent: second,
+      server: profile,
+      backend: backend
+    )
+    await controller.refreshDetail()
+    await controller.prepareRemoval(
+      deleteLocalData: true,
+      expectedTorrentID: second.id,
+      expectedServerID: profile.id
+    )
+    await controller.confirmRemoval()
+    #expect((await backend.removeCalls).count == 2)
+    #expect((await backend.removeCalls).last?.deleteLocalData == true)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func noOpRemovalClearsStaleDetail(engine: EngineKind) async {
+    let target = makeFixtureTorrent(status: .seed, uploadRatio: 2.0, secondsSeeding: 300_000)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(
+      torrentID: target.id,
+      initialTorrent: target,
+      server: profile,
+      backend: backend
+    )
+    await controller.refreshDetail()
+    #expect(controller.detail != nil)
+
+    // Prepare removal, then remove server-side so execute returns .blocked(.taskMissing)
+    await controller.prepareRemoval(
+      deleteLocalData: false,
+      expectedTorrentID: target.id,
+      expectedServerID: profile.id
+    )
+    await backend.setTorrents([])
+    await controller.confirmRemoval()
+    #expect((await backend.removeCalls).isEmpty)
+    #expect(controller.feedback?.isError == true)
+  }
+
+  @Test("rawErrorCandidate ignores unannounced tracker message when error code is zero")
+  func rawErrorCandidateIgnoresUnannouncedWhenErrorZero() {
+    let torrent = Torrent(
+      id: TorrentID("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+      name: "WaitingTracker.ISO",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 1_000,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 1.0,
+      uploadedEver: 1_000,
+      downloadedEver: 1_000,
+      eta: 0,
+      error: 0,
+      errorString: "",
+      downloadDir: "/downloads",
+      addedDate: 1_700_000_000,
+      trackerStats: [
+        TrackerStat(
+          id: 0,
+          announce: "https://announced.example.org/announce",
+          host: "announced.example.org",
+          tier: 0,
+          lastAnnounceSucceeded: false,
+          lastAnnounceResult: "",
+          hasAnnounced: true
+        ),
+        TrackerStat(
+          id: 1,
+          announce: "https://waiting.example.org/announce",
+          host: "waiting.example.org",
+          tier: 1,
+          lastAnnounceSucceeded: false,
+          lastAnnounceResult: "Not yet contacted message",
+          hasAnnounced: false
+        ),
+      ],
+      hashString: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      isPrivate: true,
+      sizeWhenDone: 1_000
+    )
+
+    let diagnosis = TaskErrorDiagnosisPresentation.make(
+      for: torrent,
+      errorDictionary: makeTestDictionary()
+    )
+    #expect(diagnosis != nil)
+    #expect(diagnosis?.redactedSourceMessage.contains("Not yet contacted message") == false)
+  }
+}

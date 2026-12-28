@@ -108,6 +108,8 @@ public struct BackendCapabilities: Equatable, Hashable, Sendable {
   public let supportsPEXControl: Bool
   /// Whether the daemon supports reading and disabling LPD/LSD.
   public let supportsLPDControl: Bool
+  /// Whether the daemon supports manual tracker reannounce requests.
+  public let supportsReannounce: Bool
 
   /// True when the backend supports full PT Safe Mode verification across DHT, PEX, and LPD/LSD.
   public var supportsFullPTSafeModeVerification: Bool {
@@ -130,7 +132,8 @@ public struct BackendCapabilities: Equatable, Hashable, Sendable {
     supportsArbitraryTurtleScheduleDays: Bool,
     supportsDHTControl: Bool = true,
     supportsPEXControl: Bool = true,
-    supportsLPDControl: Bool = true
+    supportsLPDControl: Bool = true,
+    supportsReannounce: Bool = true
   ) {
     self.supportsLocationChangeWithoutMove = supportsLocationChangeWithoutMove
     self.supportsTorrentBandwidthPriority = supportsTorrentBandwidthPriority
@@ -141,6 +144,7 @@ public struct BackendCapabilities: Equatable, Hashable, Sendable {
     self.supportsDHTControl = supportsDHTControl
     self.supportsPEXControl = supportsPEXControl
     self.supportsLPDControl = supportsLPDControl
+    self.supportsReannounce = supportsReannounce
   }
 
   /// Returns the capability descriptor for `engine`.
