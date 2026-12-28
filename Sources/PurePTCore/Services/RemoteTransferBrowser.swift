@@ -397,7 +397,7 @@ public final class RemoteTransferBrowser {
   private var activeFetchCount: Int = 0
   private var manualRefreshes: [UUID: Task<Void, Never>] = [:]
 
-  private var pollingLoopTask: Task<Void, Never>?
+  @ObservationIgnored private var pollingLoopTask: Task<Void, Never>?
   private var pollingLoopToken: UInt64 = 0
   private var activePollingLoopTokens: Set<UInt64> = []
   private var inFlightPeriodicFetchTask: Task<Void, Never>?
@@ -422,6 +422,10 @@ public final class RemoteTransferBrowser {
     self.now = now
     self.sleepOperation = sleepOperation
     self.filterCounts = Self.emptyFilterCounts()
+  }
+
+  deinit {
+    pollingLoopTask?.cancel()
   }
 
   /// Currently selected transfer presentation, if still present in `torrents`.
@@ -540,9 +544,10 @@ public final class RemoteTransferBrowser {
     }
   }
 
-  /// Stops any active polling loop cleanly (e.g. during teardown).
+  /// Stops polling and invalidates pending refreshes so teardown cannot restart the loop.
   public func stopPolling() {
-    cancelPollingLoop()
+    invalidateRequests()
+    needsFullSync = true
   }
 
   /// Updates the active status filter while preserving selection and loaded transfers.
@@ -1010,42 +1015,40 @@ public final class RemoteTransferBrowser {
     activePollingLoopTokens.insert(token)
     activePollingLoopCount = activePollingLoopTokens.count
 
-    pollingLoopTask = Task { @MainActor [weak self] in
-      guard let self else { return }
+    pollingLoopTask = Task { @MainActor [weak self, basePollingInterval] in
       defer {
-        self.activePollingLoopTokens.remove(token)
-        self.activePollingLoopCount = self.activePollingLoopTokens.count
-        if self.pollingLoopToken == token {
-          self.pollingLoopTask = nil
+        if let self {
+          self.activePollingLoopTokens.remove(token)
+          self.activePollingLoopCount = self.activePollingLoopTokens.count
+          if self.pollingLoopToken == token {
+            self.pollingLoopTask = nil
+          }
         }
       }
 
       var shouldRunImmediate = immediateRefresh
       var nextForceFullSync = forceFullSync
 
-      while !Task.isCancelled,
-        self.pollingLoopToken == token,
-        self.serverGeneration == expectedGeneration,
-        self.sceneActivity == .active,
-        self.serverProfile != nil
-      {
+      while !Task.isCancelled, self?.pollingLoopToken == token {
+        // Hold the browser only for a fetch, never across the next backoff sleep.
         if shouldRunImmediate {
           shouldRunImmediate = false
         } else {
-          let delay = self.backoffPolicy.nextDelay(baseInterval: self.basePollingInterval)
+          guard let delay = self?.backoffPolicy.nextDelay(baseInterval: basePollingInterval)
+          else { break }
           do {
             try await sleep(delay)
           } catch {
             break
           }
-          guard !Task.isCancelled,
-            self.pollingLoopToken == token,
-            self.serverGeneration == expectedGeneration,
-            self.sceneActivity == .active
-          else {
-            break
-          }
         }
+
+        guard let self, !Task.isCancelled,
+          self.pollingLoopToken == token,
+          self.serverGeneration == expectedGeneration,
+          self.sceneActivity == .active,
+          self.serverProfile != nil
+        else { break }
 
         self.pollingCycleCount += 1
         let useFullSync = nextForceFullSync

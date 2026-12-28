@@ -1683,4 +1683,46 @@ struct Issue336RemoteTransferBrowserTests {
     #expect(browser.aggregateUploadSpeed == nil)
     #expect(browser.filterCounts[.paused] == 0)
   }
+
+  @Test("A sleeping polling loop does not retain its browser")
+  @MainActor
+  func testPollingSleepDoesNotRetainBrowser() async {
+    let profile = Self.makeProfile()
+    let sleeper = ControlledSleeper()
+    let backend = ProgrammableTransferBackend(profile: profile) { _, _ in
+      TorrentDeltaResponse(torrents: [], removedIDs: [])
+    }
+    var browser: RemoteTransferBrowser? = RemoteTransferBrowser(
+      backendFactory: { _ in backend }, sleepOperation: { try await sleeper.sleep($0) })
+    weak var owner = browser
+    browser?.configureServer(profile)
+    await sleeper.waitForSleepCount(1)
+    browser = nil
+    #expect(owner == nil)
+    owner?.stopPolling()
+  }
+
+  @Test("Stopping during a manual refresh prevents its completion restarting polling")
+  @MainActor
+  func testStopWhileRefreshing() async {
+    let profile = Self.makeProfile()
+    let gate = OutOfOrderGate()
+    let sleeper = ControlledSleeper()
+    let backend = ProgrammableTransferBackend(profile: profile) { _, invocation in
+      if invocation == 2 { return try await gate.suspend(id: invocation) }
+      return TorrentDeltaResponse(torrents: [], removedIDs: [])
+    }
+    let browser = RemoteTransferBrowser(
+      backendFactory: { _ in backend }, sleepOperation: { try await sleeper.sleep($0) })
+    defer { browser.stopPolling() }
+    browser.configureServer(profile)
+    await sleeper.waitForSleepCount(1)
+    let manual = Task { await browser.refreshNow() }
+    await gate.waitForEntry(id: 2)
+    browser.stopPolling()
+    await gate.resolve(id: 2, response: TorrentDeltaResponse(torrents: [], removedIDs: []))
+    await manual.value
+    #expect(browser.activePollingLoopCount == 0)
+    #expect(!browser.isRefreshing)
+  }
 }
