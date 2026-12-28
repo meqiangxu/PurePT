@@ -289,6 +289,39 @@ struct Issue335MobileServerConfigurationTests {
     #expect(try proxy.buildProfile().rpcPath == "/seed/api/v2")
   }
 
+  @Test("Escaped proxy delimiters stay in the path for both RPC clients")
+  func testEscapedProxyPath() async throws {
+    let legacy = ServerProfile(name: "Legacy", host: "nas.example", rpcPath: "/literal%2F")
+    let editor = ServerEndpointDraft(editing: legacy, hasStoredPassword: false)
+    #expect(legacy.rpcURL?.absoluteString == "http://nas.example:9091/literal%252F")
+    #expect(try editor.buildProfile().rpcURL == legacy.rpcURL)
+    for engine in EngineKind.allCases {
+      let route = "/east%3Fwest/one%2Ftwo"
+      let prefix = "https://nas.example:8443"
+      let manual = ServerEndpointDraft(
+        engine: engine, host: "nas.example", portText: "8443", basePath: route, useHTTPS: true)
+      let pasted = ServerEndpointDraft(engine: engine, host: prefix + route)
+      let expected = prefix + route + (engine == .qbittorrent ? "/api/v2" : "")
+      for draft in [manual, pasted] {
+        let profile = try draft.buildProfile()
+        #expect(profile.rpcURL?.absoluteString == expected)
+        let data = try JSONEncoder().encode(profile)
+        let reloaded = try JSONDecoder().decode(ServerProfile.self, from: data)
+        #expect(reloaded.rpcURL?.absoluteString == expected)
+        let transport =
+          engine == .transmission
+          ? Self.makeTransmissionSuccessTransport() : Self.makeQBittorrentSuccessTransport()
+        let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue335-path")
+        defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+        let controller = SingleServerProfileController(
+          store: PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore()),
+          transportFactory: { _ in transport })
+        _ = try await controller.testConnection(profile: profile).get()
+        #expect(transport.requestURLs.allSatisfy { $0.absoluteString.hasPrefix(expected) })
+      }
+    }
+  }
+
   @Test("Transmission and qBittorrent save, separate Keychain secrets, and persist on relaunch")
   func testBothBackendsPersistAndRelaunch() async throws {
     for engine in EngineKind.allCases {
@@ -824,7 +857,10 @@ struct Issue335MobileServerConfigurationTests {
       let profile = try draft.buildProfile()
       let path = engine == .qbittorrent ? "/new/api/v2" : "/new"
       #expect(profile.rpcPath == path + "?route=east")
-      for route in ["/rpc?token=hidden", "/rpc?%70asskey=hidden", "/token/hidden/rpc"] {
+      for route in [
+        "/rpc?token=hidden", "/rpc?%70asskey=hidden", "/token/hidden/rpc",
+        "/rpc?signature=hidden", "/rpc?X-Amz-Signature=hidden",
+      ] {
         let manuallyEntered = ServerEndpointDraft(
           engine: engine, host: "nas.local", basePath: route)
         let pasted = ServerEndpointDraft(engine: engine, host: "https://nas.local" + route)
@@ -933,7 +969,7 @@ struct Issue335MobileServerConfigurationTests {
     return UUID(uuidString: raw)
   }
 
-  @Test("Relaunch at each Keychain boundary preserves exactly one usable server")
+  @Test("Relaunch restores consistent server and credential state at each Keychain boundary")
   func testInterruptedReplacement() async throws {
     final class RecordingCredentials: CredentialStoring, @unchecked Sendable {
       struct Snapshot {
@@ -972,6 +1008,43 @@ struct Issue335MobileServerConfigurationTests {
         try storage.deletePassword(for: profileID)
         capture()
       }
+    }
+
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue335-first-last")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let unavailable = InMemoryCredentialStore()
+    unavailable.setForcedSaveError(URLError(.cannotWriteToFile))
+    unavailable.setForcedDeleteError(URLError(.cannotWriteToFile))
+    let failedAdd = SingleServerProfileController(
+      store: PurePTStore(userDefaults: defaults, credentialStore: unavailable))
+    let failure = await failedAdd.saveServer(
+      draft: ServerEndpointDraft(host: "nas.local", password: "first"),
+      mode: .add, verifyConnection: false)
+    guard case .failure(.persistenceFailed) = failure else {
+      Issue.record("The unavailable Keychain must prevent saving")
+      return
+    }
+    #expect(failedAdd.loadSavedServer() == .empty)
+
+    let unrelated = ServerProfile(name: "Other", password: "unrelated")
+    let credentials = RecordingCredentials(defaults, original: unrelated)
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+    let controller = SingleServerProfileController(store: store)
+    let added = try await controller.saveServer(
+      draft: ServerEndpointDraft(host: "nas.local", password: "first"),
+      mode: .add, verifyConnection: false
+    ).get().state
+    let firstWrite = try #require(credentials.snapshots.last)
+    try controller.removeServer(id: added.profile.id)
+    let lastDelete = try #require(credentials.snapshots.last)
+    for snapshot in [firstWrite, lastDelete] {
+      defaults.setPersistentDomain(snapshot.metadata, forName: suiteName)
+      let keychain = InMemoryCredentialStore(initialPasswords: snapshot.passwords)
+      let restored = SingleServerProfileController(
+        store: PurePTStore(userDefaults: defaults, credentialStore: keychain))
+      #expect(restored.loadSavedServer() == .empty)
+      #expect(keychain.snapshot() == [unrelated.id: unrelated.password])
+      #expect(restored.loadSavedServer() == .empty)
     }
 
     for editing in [false, true] {

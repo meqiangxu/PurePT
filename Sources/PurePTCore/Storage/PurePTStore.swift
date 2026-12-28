@@ -544,6 +544,53 @@ public struct PurePTStore: Sendable {
     }
   }
 
+  private enum PendingMembershipChange: Codable {
+    case add(UUID)
+    case remove(UUID)
+  }
+
+  private static let membershipKey = "PurePT.pendingServerMembership"
+
+  /// Record only the affected ID before crossing the Keychain boundary.
+  private func beginMembershipChange(_ change: PendingMembershipChange) throws {
+    let defaults = defaultsBox.defaults
+    defaults.set(try JSONEncoder().encode(change), forKey: Self.membershipKey)
+    guard defaults.synchronize() else {
+      defaults.removeObject(forKey: Self.membershipKey)
+      throw Self.cleanupError
+    }
+  }
+
+  private func finishMembershipChange() {
+    let defaults = defaultsBox.defaults
+    if defaults.synchronize() {
+      defaults.removeObject(forKey: Self.membershipKey)
+      defaults.synchronize()
+    }
+  }
+
+  /// Recover adds by metadata presence and confirmed removals by credential absence.
+  func recoverMembershipChange() throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    let defaults = defaultsBox.defaults
+    guard let data = defaults.data(forKey: Self.membershipKey) else { return }
+    let profiles = try loadPersistedProfilesStrict()
+    switch try JSONDecoder().decode(PendingMembershipChange.self, from: data) {
+    case .add(let id):
+      if !profiles.contains(where: { $0.id == id }) {
+        try credentialStore.deletePassword(for: id)
+      }
+    case .remove(let id):
+      if profiles.count == 1, profiles.first?.id == id, try !hasStoredCredential(for: id) {
+        defaults.removeObject(forKey: AppPersistenceKeys.profiles)
+        defaults.removeObject(forKey: AppPersistenceKeys.selectedProfileID)
+      }
+    }
+    finishMembershipChange()
+    guard defaults.object(forKey: Self.membershipKey) == nil else { throw Self.cleanupError }
+  }
+
   private struct PendingEdit: Codable {
     // ServerProfile encoding omits the password. Only Keychain holds the comparison value.
     let profile: ServerProfile
@@ -643,6 +690,7 @@ public struct PurePTStore: Sendable {
   ) throws {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
+    try recoverMembershipChange()
     try recoverPendingEdit()
     let profiles = try loadPersistedProfilesStrict()
     let changed = SingleServerSaveError.persistenceFailed(
@@ -671,8 +719,17 @@ public struct PurePTStore: Sendable {
       try finishPendingReplacement()
       try replaceSingleServer(profiles[0], with: candidate)
     } else {
-      try upsertProfile(candidate, credentialUpdate: credentialUpdate)
+      if !candidate.password.isEmpty {
+        try beginMembershipChange(.add(candidate.id))
+      }
+      do {
+        try upsertProfile(candidate, credentialUpdate: credentialUpdate)
+      } catch let error as PurePTStoreError {
+        if case .credentialSaveFailed = error { finishMembershipChange() }
+        throw error
+      }
       setSelectedProfileID(candidate.id)
+      if !candidate.password.isEmpty { finishMembershipChange() }
     }
   }
 
@@ -736,6 +793,7 @@ public struct PurePTStore: Sendable {
   public func deleteProfileRemovingCredentialStrict(id: UUID) throws {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
+    try recoverMembershipChange()
     try recoverPendingEdit()
     var profiles = try loadPersistedProfilesStrict()
     guard let removeIndex = profiles.firstIndex(where: { $0.id == id }) else {
@@ -743,10 +801,12 @@ public struct PurePTStore: Sendable {
     }
     try finishPendingReplacement()
     let target = profiles[removeIndex]
+    if profiles.count == 1 { try beginMembershipChange(.remove(id)) }
 
     do {
       try credentialStore.deletePassword(for: id)
     } catch {
+      if profiles.count == 1 { finishMembershipChange() }
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       throw PurePTStoreError.credentialDeleteFailed(
         profileName: target.name,
@@ -758,6 +818,7 @@ public struct PurePTStore: Sendable {
     if profiles.isEmpty {
       defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.profiles)
       defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.selectedProfileID)
+      finishMembershipChange()
     } else {
       let pendingMigrationIDs = migrateOrPreserveLegacyPasswords(in: profiles, excluding: id)
       try saveProfiles(profiles, pendingMigrationIDs: pendingMigrationIDs)

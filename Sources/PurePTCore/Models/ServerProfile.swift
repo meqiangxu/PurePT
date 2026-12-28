@@ -231,6 +231,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
   public var port: Int
   /// HTTP path to the Transmission RPC endpoint.
   public var rpcPath: String
+  // Existing profiles store literal paths, including literal percent characters.
+  var rpcPathIsPercentEncoded = false
   /// Whether HTTPS is used for RPC requests.
   public var useHTTPS: Bool
   /// Optional HTTP Basic Auth username.
@@ -258,6 +260,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     case port
     /// RPC endpoint path key.
     case rpcPath
+    /// Set only for paths containing URL escapes in mobile endpoint drafts.
+    case rpcPathIsPercentEncoded
     /// HTTPS toggle key.
     case useHTTPS
     /// Basic Auth username key.
@@ -314,6 +318,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     host = try container.decode(String.self, forKey: .host)
     port = try container.decode(Int.self, forKey: .port)
     rpcPath = try container.decode(String.self, forKey: .rpcPath)
+    rpcPathIsPercentEncoded =
+      try container.decodeIfPresent(Bool.self, forKey: .rpcPathIsPercentEncoded) ?? false
     useHTTPS = try container.decode(Bool.self, forKey: .useHTTPS)
     username = try container.decode(String.self, forKey: .username)
     password = try legacyContainer.decodeIfPresent(String.self, forKey: .password) ?? ""
@@ -334,6 +340,9 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     try container.encode(host, forKey: .host)
     try container.encode(port, forKey: .port)
     try container.encode(rpcPath, forKey: .rpcPath)
+    if rpcPathIsPercentEncoded {
+      try container.encode(true, forKey: .rpcPathIsPercentEncoded)
+    }
     try container.encode(useHTTPS, forKey: .useHTTPS)
     try container.encode(username, forKey: .username)
     try container.encode(downloadDirPresets, forKey: .downloadDirPresets)
@@ -404,6 +413,13 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
 
     if rawPath.isEmpty {
       components.path = engine.defaultRPCPath
+    } else if rpcPathIsPercentEncoded {
+      // Validate before assigning percentEncodedPath, whose setter traps on invalid input.
+      guard rawPath.hasPrefix("/"),
+        let parsed = URLComponents(string: "https://example.invalid" + rawPath),
+        parsed.fragment == nil
+      else { return nil }
+      components.percentEncodedPath = parsed.percentEncodedPath
     } else if rawPath.hasPrefix("/") {
       components.path = rawPath
     } else {

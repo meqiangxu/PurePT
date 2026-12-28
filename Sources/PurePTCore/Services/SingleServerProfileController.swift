@@ -131,6 +131,7 @@ public struct SingleServerProfileController: Sendable {
     store.retryReplacementCleanup()
     let result: ProfileLoadResult
     do {
+      try store.recoverMembershipChange()
       try store.recoverPendingEdit(requireCleanup: false)
       result = try store.loadPersistedProfilesWithCredentials()
     } catch {

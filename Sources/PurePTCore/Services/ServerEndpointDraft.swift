@@ -253,7 +253,15 @@ public struct ServerEndpointDraft: Equatable, Sendable {
     self.engine = profile.engine
     self.host = profile.host
     self.portText = String(profile.port)
-    self.basePath = profile.rpcPath
+    if !profile.rpcPathIsPercentEncoded, profile.rpcPath.contains("%"),
+      let url = profile.rpcURL,
+      let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    {
+      let query = components.percentEncodedQuery.map { "?" + $0 } ?? ""
+      self.basePath = components.percentEncodedPath + query
+    } else {
+      self.basePath = profile.rpcPath
+    }
     self.useHTTPS = profile.useHTTPS
     self.username = profile.username
     self.password = ""
@@ -489,7 +497,7 @@ public struct ServerEndpointDraft: Equatable, Sendable {
       portText = useHTTPS ? "443" : "80"
     }
 
-    let urlPath = components.path
+    let urlPath = components.percentEncodedPath
     if !urlPath.isEmpty || components.query != nil {
       basePath = urlPath
       if let query = components.percentEncodedQuery, !query.isEmpty {
@@ -502,7 +510,7 @@ public struct ServerEndpointDraft: Equatable, Sendable {
   private func makeCandidateProfile(id: UUID, password: String) -> ServerProfile {
     let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
     let parsedPort = Int(portText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
-    return ServerProfile(
+    var profile = ServerProfile(
       id: id,
       name: trimmedName.isEmpty ? host : trimmedName,
       host: host,
@@ -513,6 +521,8 @@ public struct ServerEndpointDraft: Equatable, Sendable {
       password: password,
       engine: engine
     )
+    profile.rpcPathIsPercentEncoded = basePath.prefix { $0 != "?" }.contains("%")
+    return profile
   }
 
   private static func redactPreviewURL(_ rawURL: String) -> String {

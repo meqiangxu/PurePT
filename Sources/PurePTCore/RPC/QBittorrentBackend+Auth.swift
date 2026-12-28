@@ -44,12 +44,14 @@ extension QBittorrentBackend {
     guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
       throw TransmissionRPCError.invalidURL(baseURL.absoluteString)
     }
-    var basePath = components.path
+    var basePath = components.percentEncodedPath
     while basePath.hasSuffix("/") {
       basePath.removeLast()
     }
     let cleanEndpoint = endpoint.hasPrefix("/") ? String(endpoint.dropFirst()) : endpoint
-    components.path = "\(basePath)/\(cleanEndpoint)"
+    var suffix = URLComponents()
+    suffix.path = "/" + cleanEndpoint
+    components.percentEncodedPath = basePath + suffix.percentEncodedPath
     if !queryItems.isEmpty {
       var merged = components.queryItems ?? []
       merged.append(contentsOf: queryItems)

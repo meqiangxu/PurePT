@@ -30,6 +30,7 @@ public enum SensitiveTextRedactor: Sendable {
     "sid",
     "sig",
     "sign",
+    "signature",
     "pass",
   ]
 
