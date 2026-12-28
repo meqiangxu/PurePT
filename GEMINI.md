@@ -12,43 +12,74 @@
   - Place `let` inside enum case patterns (`case .foo(let x)`, never
     `case let .foo(x)` — enforced by `./Scripts/lint.sh`), document `public`
     APIs in `PurePTCore`, and avoid force unwraps even in tests.
+  - Keep `///` doc-comment summary paragraphs to a concise single sentence
+    ending with a single period (`BeginDocumentationCommentWithOneLineSummary`),
+    and avoid deeply nested ternaries or complex single-expression closures that
+    can hit Swift 6.1 type-checker timeouts.
+  - `./Scripts/lint.sh` also checks `iOS/` (`iOS/PurePTMobile` and
+    `iOS/PurePTMobileTests`, including zero test force unwraps).
 - **macOS bash 3.2 (`set -u`) Compatibility:** Always expand potentially empty
   arrays as `${arr[@]+"${arr[@]}"}` instead of `"${arr[@]}"`.
 
 ## Architecture, Multi-Backend & Fleet Invariants
 
-- **Strict `PurePTCore` Boundary:** `Sources/PurePTCore` is a cross-platform
-  library (`macOS 14+`, `iOS 17+`) and must contain **zero** `AppKit`,
-  `SwiftUI`, `Sparkle`, `ServiceManagement`, `UserNotifications`, or
-  `AppIntents` imports (enforced by `PurePTCoreBoundaryTests`). Shared models,
-  RPC backends, stores, services, `Localizable.xcstrings`, and
-  `TrackerErrorDictionary.json` live in `Sources/PurePTCore`.
-- **Hash-Based `TorrentID` & `TorrentBackend`:** Use canonical `TorrentID`
-  values across `PurePTCore` and `PurePT`, and route daemon operations through
-  the `TorrentBackend` actor protocol (`TransmissionRPCClient`,
-  `QBittorrentBackend`). `TransmissionRPCClient` maps wire IDs internally and
-  must only emit `.hash` for canonical infohashes.
-- **Profile & Generation Binding Across Async Boundaries:** Bind async
-  workflows spanning safety checks, metadata fetches, retries, or deferred
-  execution (`WatchFolderMonitor`, RSS auto-imports, headless
+- **Strict `PurePTCore` Boundary & iOS/iPadOS Shell:** `Sources/PurePTCore` is a
+  cross-platform library (`macOS 14+`, `iOS 17+`) backing both macOS
+  (`Sources/PurePT`) and iOS/iPadOS 17+ (`iOS/PurePTMobile.xcodeproj`). It must
+  contain **zero** `AppKit`, `SwiftUI`, `Sparkle`, `ServiceManagement`,
+  `UserNotifications`, or `AppIntents` imports (enforced by
+  `PurePTCoreBoundaryTests`). Shared models, RPC backends, stores, services,
+  `Localizable.xcstrings`, and `TrackerErrorDictionary.json` live in
+  `Sources/PurePTCore`. Isolate macOS-only APIs and defaults (`SecCodeCopySelf`,
+  Data Protection Keychain flag, default Downloads path, macOS Keychain ACL
+  error copy) behind `CorePlatformAdapter`
+  (`Sources/PurePTCore/Platform/CorePlatformAdapter.swift`).
+- **Hash-Based `TorrentID` & `TransmissionRPCClient`:** Use canonical
+  `TorrentID` values across `PurePTCore` and `PurePT`, and route daemon
+  operations through the `TorrentBackend` actor protocol
+  (`TransmissionRPCClient`, `QBittorrentBackend`). `TransmissionRPCClient` maps
+  wire IDs internally, must only emit `.hash` for canonical infohashes, guards
+  wire-ID maps against pre-rotation `200 OK` responses (`#250`), and applies a
+  post-add label fallback for Transmission RPC v16 (`#261`).
+- **Decomposed `AppState` & Profile-Bound Execution:** `AppState` is decomposed
+  (`#272`) into domain `AppState+*.swift` extensions and stores/coordinators
+  (`ProfileBoundRPCExecutor`, `FleetBridgeStore`, `NotificationPushStore`,
+  `RSSWatcherCoordinator`, `RemovalReclaimerStore`, `UpdateDiagnosticsStore`,
+  `WatchFolderCoordinator`). Bind async workflows spanning safety checks,
+  metadata fetches, retries, or deferred execution (RPC mutations,
+  `WatchFolderMonitor` / Watch Folder auto-imports, multi-feed RSS polls
+  canceling mid-poll on profile change, Inspector drafts via
+  `InspectorDraftOwnershipPolicy`, `CreateTorrentSheet` auto-seed, and headless
   `PurePTIntentService`) to the originating `ServerProfile` and monotonic
-  `profileEpoch` via `BackendProfileBinding.withBinding(...)`
-  (`BackendProfileSnapshot`). Revalidate eligibility (`TorrentAddCheck`)
-  immediately before each RPC mutation/retry so profile switches or credential
-  edits cannot redirect in-flight operations.
-- **qBittorrent WebUI API v2 Safety:** Keep `QBittorrentBackend` on an isolated
-  ephemeral `URLSession` with `httpShouldHandleCookies = false`, parse both
-  `SID` and port-qualified `QBT_SID_<port>` cookies
+  `profileEpoch` via `ProfileBoundRPCExecutor` /
+  `BackendProfileBinding.withBinding(...)` (`BackendProfileSnapshot`).
+  Revalidate eligibility (`TorrentAddCheck`) immediately before each RPC
+  mutation/retry so profile switches or credential edits cannot redirect
+  in-flight operations.
+- **qBittorrent WebUI API v2 Safety:** Keep modularized `QBittorrentBackend`
+  (`+Auth`, `+Sync`, `+State`, `+ChunkedQueries`, `+Inspector`, `+Mutations`) on
+  an isolated ephemeral `URLSession` with `httpShouldHandleCookies = false`,
+  parse both `SID` and port-qualified `QBT_SID_<port>` cookies
   (`QBittorrentBackend.SessionCookie`) via `HTTPCookie.cookies` while
   respecting reverse-proxy cookie paths, coalesce single-flight logins, guard
-  403 re-auth with `sentSID`, and filter pseudo-trackers
-  (`[DHT]`/`[PeX]`/`[LSD]`). Revalidate exact announce URLs before tracker
+  403 re-auth with `sentSID`, guard auth and profile-epoch races (`#251`), and
+  filter pseudo-trackers (`[DHT]`/`[PeX]`/`[LSD]`). Validate tags, chunk `GET`
+  hash queries (`torrentInfoHashChunkSize = 100`), serialize Turtle Mode writes
+  (`altSpeedUpdateInFlight`, `#257`), and parallelize tracker probes/inspector
+  fetches (`#271`). Revalidate exact announce URLs before tracker
   edits/removals, select `url` vs `origUrl` by WebAPI version
   (`editTrackerFields`), refresh per-torrent `share_limit_action` before
   updating share limits (aborting pending writes on concurrent observation
-  conflicts), and use `TorrentBackend.getTransferSpeeds(timeout:)` so
-  CLI/Raycast status reports perform only one `getTorrents()` listing. Compute
-  qBittorrent session counts incrementally on idle and sparse polls.
+  conflicts), preserve uncached inspector torrents across incremental sync
+  deltas (`MainDataCacheStore`) and handle all-files-unwanted size fallbacks
+  (`#256`, `#306`), preserve automatic disk cache (`-1`) and uTP-only mode
+  (`#310`), do not report default-volume free space for arbitrary destination
+  paths (`#312`), recognize confirmed duplicate adds (`#311`), map padded
+  torrent file selections (`TorrentParsedFile.isPadding`) to actual qBittorrent
+  file indices before starting (`#313`), and use
+  `TorrentBackend.getTransferSpeeds(timeout:)` so CLI/Raycast status reports
+  perform only one `getTorrents()` listing. Compute qBittorrent session counts
+  incrementally on idle and sparse polls.
 - **Safe Profile Persistence (`PurePTStore`):** Preserve existing Keychain
   secrets on metadata-only `upsertProfile` calls (`ProfileCredentialUpdate.keep`
   default) and use strict decoding (`loadPersistedProfilesStrict()`) before
@@ -57,9 +88,11 @@
   default `false`; `FleetMonitor` runs on an isolated `URLSession` with
   per-profile backoff and generation tracking. Reject stale Fleet polls that
   would overwrite a newer unsafe PT Safe Mode status, track pending PT Safe Mode
-  writes across paused polls/monitoring changes, and reject canceled enforcement
-  before superseding safety checks.
-- **v2.1 Automation, MCP, CLI & Ecosystem (`PurePTAutomationService`):**
+  writes across paused polls/monitoring changes, reject canceled enforcement
+  before superseding safety checks, recover from transient transport
+  cancellations (`#252`), and keep fleet search indexing off `@MainActor`
+  (`#269`).
+- **Automation, MCP, CLI, Widgets & Extensions (`PurePTAutomationService`):**
   - Keep `purept-mcp` (`Sources/PurePTMCP`), `purept-cli` (`Sources/PurePTCLI`),
     and `PurePTWidget` (`Sources/PurePTWidget`) strictly backed by `PurePTCore`,
     deriving active versions via `PurePTBuildInfo.resolveVersion(...)` from
@@ -82,6 +115,18 @@
     data strictly for previews, verify freshness (`WidgetStatusSnapshot.freshness`)
     against both telemetry and session checks (expiring unverified PT Safe
     badges), and preserve reloads across snapshot write failures.
+  - **Browser Extension & Native Host (`Extensions/Browser`):** Enforce live
+    site-permission revocation (`#262`), cap `.torrent` filenames for `NAME_MAX`
+    across JS/Python/Safari Swift handlers (`#263`), validate `purept:///` path
+    actions and fail closed when `PurePT.app` is missing (`#255`), keep
+    `redactor.js` aligned on passkey/cookie redaction (`#254`), and display
+    `Seeding` badges only for actively seeding torrents (`#317`).
+  - **Raycast Extension (`Extensions/Raycast`):** Pass `--` before user-supplied
+    CLI arguments so hyphen-prefixed inputs cannot be parsed as flags, escape
+    diagnosis Markdown (`#264`), use `@raycast/utils` (`usePromise`,
+    `showFailureToast`) with ESLint v9 flat config (`eslint.config.js`) and
+    `raycast-env.d.ts`, and surface actionable missing-CLI (`ENOENT`) setup
+    guidance.
 
 ## PT Compliance & Privacy Invariants
 
@@ -95,17 +140,22 @@
 - **Centralized Redaction:** Route all user-visible tracker/announce URLs,
   error messages, notifications, App Intents responses, Fleet snapshots, and
   diagnostics through `SensitiveTextRedactor` (`redactTrackerURL` /
-  `redactSensitiveText`). Never leak passkeys (including path passkeys in
-  CSV/JSON inventory exports), `SID=` / `QBT_SID_<port>=` cookies (including
-  inside quoted `Cookie`/`Set-Cookie` values), or reuse Basic Auth credentials
-  across server profiles on HTTP 409 retries.
+  `redactSensitiveText`). Avoid catastrophic backtracking / ReDoS in
+  `SensitiveTextRedactor` and `DiagnosticsSanitizer` (`#248`). Never leak
+  passkeys (including path passkeys in CSV/JSON inventory exports, qBittorrent
+  HTTP(S) torrent-add results, and `/<passkey>/tracker.php` URLs, `#253`),
+  `SID=` / `QBT_SID_<port>=` cookies (including inside quoted
+  `Cookie`/`Set-Cookie` values), or reuse Basic Auth credentials across server
+  profiles on HTTP 409 retries.
 - **Destructive Deletion & Cross-Seed Safety:** Before local data deletion
   (Disk Reclaimer and removal confirmation), require a fresh, complete
   collision/hardlink check (`RemovalSafetyProbe` + `PayloadSafetyAnalyzer`)
   against refreshed daemon inventory, fail closed on malformed file paths or
   unresolvable sibling directories, and cancel when batch targets disappear.
   Keep `PayloadSafetyAnalyzer` O(N) via indexed overlapping payload paths (no
-  quadratic scans) and compute cancellable collision reports off `@MainActor`.
+  quadratic scans), normalize Windows drive and UNC paths (`#249`), compute
+  cancellable collision reports off `@MainActor`, and track H&R-protected
+  verifying and incomplete cross-seed siblings in `SeedingReclaimer` (`#260`).
 
 ## App Lifecycle, SwiftUI Performance & Process Safety
 
@@ -120,14 +170,26 @@
   - Avoid `withAnimation` in `.onHover` on list/card rows, prefer lightweight
     `Canvas` sparklines over `Charts`, and keep search indexing lazy and
     debounced (`TorrentSearchIndex`, `SearchInputDebouncer`).
-  - Preserve filtered/sorted torrent order on speed-only deltas when sort and
-    filter keys (`TorrentSortComparator.sortKeyMatches`) are unchanged
-    (rebuilding the cache when Transmission entries share an ID).
+  - Use the sparse in-place delta fast path (`SparseTorrentDeltaPlan`) to avoid
+    full sorts and library copies on speed-only deltas when sort and filter keys
+    (`TorrentSortComparator.sortKeyMatches`) are unchanged, and guard
+    `computeFrozenFilteredTorrents` against duplicate Transmission `TorrentID`s
+    (`#245`, `#266`, `#315`).
+  - Keep search indexing single-pass (`TorrentSearchIndex`), throttle
+    `SeedingAnalytics` and tracker analytics rebuilds (`#268`, `#314`),
+    eliminate `O(L*N*K)` label scans and batch local label updates per bulk edit
+    (`#270`, `#316`), decouple removal/reclaim sheets from speed-tick
+    invalidations (`#267`), and flush trailing throttled/failed
+    `TransferHistoryStore` writes on unchanged polls (`#258`).
   - Keep disk I/O, transfer history persistence/export (retrying failed writes
     on the next flush), torrent piece hashing, RSS archive loading/encoding and
     rule evaluation, and removal reclaim estimates off `@MainActor`. Skip
     home-directory lookups in `LocalFilePathResolver` when normalizing daemon
     paths without tilde expansion.
+  - Refresh inspector file trees and search matches after daemon-side file
+    renames (`#318`), preserve unique RSS item identities for path-based IDs
+    (`#259`), and establish a fresh baseline when an RSS feed is replaced
+    (`#309`).
 - **Settings Tabs & Localization Reloads:** Use `SettingsView.settingsTabItem`
   rather than placing `.id(languageMode)` directly on raw `TabView` tabs
   (prevents duplicate macOS Settings tab labels/icons).
@@ -135,7 +197,9 @@
   write handle and drain `pipe.fileHandleForReading.readToEnd()` *before*
   calling `waitUntilExit()` (see `DaemonManager.runProcess`).
 - **Numeric & Parser Safety:** Bound recursion depth and integer arithmetic in
-  `TorrentFileParser`, and guard against non-finite/NaN/zero values in
+  `TorrentFileParser`, parse pure BitTorrent v2 `file tree` layouts and flag
+  padding files (`TorrentParsedFile.isPadding`) for add previews and disk-space
+  warnings (`#319`, `#313`), and guard against non-finite/NaN/zero values in
   `PieceMap`, formatters, and polling intervals.
 
 ## Test Isolation & Hygiene
@@ -176,3 +240,8 @@ Before committing or pushing, run:
    (matches Ubuntu CI; `npm --prefix Extensions/Raycast test` for unit-only
    checks; `Extensions/Browser/scripts/test_extension.sh` for Browser extension
    changes)
+6. When changing `iOS/` or `PurePTCore` platform adapters (with Xcode + iOS
+   SDK): verify simulator builds/tests
+   (`xcodebuild -project iOS/PurePTMobile.xcodeproj -scheme PurePTMobile -destination 'generic/platform=iOS Simulator' build-for-testing`),
+   iOS `PurePTCoreTests`, and unsigned device compilation
+   (`-destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`)
