@@ -142,6 +142,10 @@ struct PurePTIntentProfileStore: Sendable {
     store.activeProfileID(in: profiles)
   }
 
+  func isHeld(_ id: UUID) -> Bool {
+    RestoreSafetyHoldState.load(from: store.userDefaultsBox.defaults).isProfileHeld(id)
+  }
+
   func resolveActiveProfile() throws -> ServerProfile {
     do {
       return try store.resolveActiveProfile()
@@ -739,13 +743,19 @@ struct PurePTIntentService: Sendable {
   }
 
   private func resolveProfile(id: UUID? = nil) async throws -> ServerProfile {
+    let profile: ServerProfile
     if let liveProfile = await liveProfileProvider?(id) {
-      return liveProfile
+      profile = liveProfile
+    } else if let id {
+      profile = try profileStore.resolveProfile(id: id)
+    } else {
+      profile = try profileStore.resolveActiveProfile()
     }
-    if let id {
-      return try profileStore.resolveProfile(id: id)
+    guard !profileStore.isHeld(profile.id) else {
+      throw PurePTIntentError.persistenceFailed(
+        L10n.string("Paused after restore. Review connection settings before reconnecting."))
     }
-    return try profileStore.resolveActiveProfile()
+    return profile
   }
 
   private struct ResolvedBackend: Sendable {

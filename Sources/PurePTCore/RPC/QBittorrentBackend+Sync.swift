@@ -558,6 +558,7 @@ extension QBittorrentBackend {
   private struct PendingMainDataSync: Sendable {
     let snapshotsToEmit: [QBittorrentTorrentSnapshot]
     let sessionStats: SessionStats
+    let rateAvailability: TorrentDeltaResponse.RateAvailability
     let removedIDs: [TorrentID]
     let now: Date
   }
@@ -745,6 +746,8 @@ extension QBittorrentBackend {
 
     cache.syncChain = MainDataChain()
     cache.replaceTorrents(nextTorrents, pausedCount: nextPausedCount)
+    // Only incremental patches can inherit the previous snapshot's rates.
+    cache.serverState.rateAvailability = .init()
     if let serverStatePatch = response.serverState {
       cache.serverState.apply(serverStatePatch)
       cache.hasServerState = true
@@ -767,6 +770,7 @@ extension QBittorrentBackend {
     return PendingMainDataSync(
       snapshotsToEmit: allSnapshots,
       sessionStats: sessionStats,
+      rateAvailability: cache.serverState.rateAvailability,
       removedIDs: removedIDs,
       now: now
     )
@@ -841,6 +845,7 @@ extension QBittorrentBackend {
     return PendingMainDataSync(
       snapshotsToEmit: emittedSnapshots,
       sessionStats: sessionStats,
+      rateAvailability: cache.serverState.rateAvailability,
       removedIDs: removedIDs,
       now: now
     )
@@ -854,11 +859,13 @@ extension QBittorrentBackend {
         inferredPrivate: cache.inferredPrivateByHash[snapshot.hash]
       )
     }
-    return TorrentDeltaResponse(
+    var response = TorrentDeltaResponse(
       torrents: torrents,
       removedIDs: pending.removedIDs,
       hasUnresolvedIdentityChanges: false,
       sessionStats: pending.sessionStats
     )
+    response.rateAvailability = pending.rateAvailability
+    return response
   }
 }

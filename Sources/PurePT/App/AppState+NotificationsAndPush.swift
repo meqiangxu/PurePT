@@ -28,6 +28,7 @@ extension AppState {
   }
 
   func deliverNotifications(_ payloads: [AppNotificationPayload]) async {
+    guard !restoreSafetyHold.holdOutgoingNotifications else { return }
     for payload in payloads {
       do {
         try await notificationDeliverer.deliver(payload)
@@ -48,6 +49,7 @@ extension AppState {
   }
 
   func enqueuePushEvents(_ events: [PushNotificationEvent]) {
+    guard !restoreSafetyHold.holdOutgoingNotifications else { return }
     guard !events.isEmpty, pushNotificationSettings.hasActiveDeliveryTarget else { return }
     let settingsSnapshot = pushNotificationSettings
     let taskID = UUID()

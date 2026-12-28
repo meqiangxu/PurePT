@@ -117,6 +117,14 @@ public struct TorrentDeltaResponse: Equatable, Sendable {
   /// Optional bundled session stats when the backend returns stats alongside torrent deltas.
   public let sessionStats: SessionStats?
 
+  // Some backends synthesize numeric defaults for missing bundled stats.
+  struct RateAvailability: Equatable, Sendable {
+    var download = false
+    var upload = false
+  }
+
+  var rateAvailability = RateAvailability(download: true, upload: true)
+
   /// Creates a `TorrentDeltaResponse`.
   public init(
     torrents: [Torrent],

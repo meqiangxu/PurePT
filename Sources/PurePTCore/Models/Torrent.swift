@@ -616,6 +616,19 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
   public let name: String
   /// Current lifecycle status.
   public let status: TorrentStatus
+  // Keep the defaults used by existing clients while preserving wire availability.
+  struct TelemetryAvailability: Hashable, Sendable {
+    var name = true
+    var status = true
+    var progress = true
+    var recheck = true
+    var download = true
+    var upload = true
+    var ratio = true
+  }
+
+  var telemetry = TelemetryAvailability()
+
   /// Clamped completion fraction in `0...1`.
   public let percentDone: Double
   /// Total size of all files in bytes.
@@ -861,16 +874,29 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
       )
     }
 
-    name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Untitled Torrent"
-    status = try c.decodeIfPresent(TorrentStatus.self, forKey: .status) ?? .stopped
-    let rawPercentDone = try c.decodeIfPresent(Double.self, forKey: .percentDone) ?? 0
+    let wireName = try c.decodeIfPresent(String.self, forKey: .name)
+    telemetry.name = wireName != nil
+    name = wireName ?? "Untitled Torrent"
+    let wireStatus = try c.decodeIfPresent(Int.self, forKey: .status).flatMap(
+      TorrentStatus.init(rawValue:))
+    telemetry.status = wireStatus != nil
+    status = wireStatus ?? .stopped
+    let wirePercentDone = try c.decodeIfPresent(Double.self, forKey: .percentDone)
+    telemetry.progress = wirePercentDone != nil
+    let rawPercentDone = wirePercentDone ?? 0
     percentDone = rawPercentDone.isFinite ? min(max(rawPercentDone, 0), 1) : 0
     let decodedTotalSize = max(0, try c.decodeIfPresent(Int64.self, forKey: .totalSize) ?? 0)
     totalSize = decodedTotalSize
     leftUntilDone = max(0, try c.decodeIfPresent(Int64.self, forKey: .leftUntilDone) ?? 0)
-    rateDownload = max(0, try c.decodeIfPresent(Int64.self, forKey: .rateDownload) ?? 0)
-    rateUpload = max(0, try c.decodeIfPresent(Int64.self, forKey: .rateUpload) ?? 0)
-    uploadRatio = try c.decodeIfPresent(Double.self, forKey: .uploadRatio) ?? 0
+    let wireRateDownload = try c.decodeIfPresent(Int64.self, forKey: .rateDownload)
+    telemetry.download = wireRateDownload != nil
+    rateDownload = max(0, wireRateDownload ?? 0)
+    let wireRateUpload = try c.decodeIfPresent(Int64.self, forKey: .rateUpload)
+    telemetry.upload = wireRateUpload != nil
+    rateUpload = max(0, wireRateUpload ?? 0)
+    let wireUploadRatio = try c.decodeIfPresent(Double.self, forKey: .uploadRatio)
+    telemetry.ratio = wireUploadRatio != nil
+    uploadRatio = wireUploadRatio ?? 0
     uploadedEver = max(0, try c.decodeIfPresent(Int64.self, forKey: .uploadedEver) ?? 0)
     downloadedEver = max(0, try c.decodeIfPresent(Int64.self, forKey: .downloadedEver) ?? 0)
     eta = try c.decodeIfPresent(Int64.self, forKey: .eta) ?? -1
@@ -888,7 +914,9 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     isPrivateUnknown = try c.decodeIfPresent(Bool.self, forKey: .isPrivateUnknown) ?? false
     let decodedSizeWhenDone = try c.decodeIfPresent(Int64.self, forKey: .sizeWhenDone)
     sizeWhenDone = max(0, decodedSizeWhenDone ?? decodedTotalSize)
-    let rawRecheck = try c.decodeIfPresent(Double.self, forKey: .recheckProgress) ?? 0
+    let wireRecheckProgress = try c.decodeIfPresent(Double.self, forKey: .recheckProgress)
+    telemetry.recheck = wireRecheckProgress != nil
+    let rawRecheck = wireRecheckProgress ?? 0
     recheckProgress = rawRecheck.isFinite ? min(max(rawRecheck, 0), 1) : 0
     peersConnected = max(0, try c.decodeIfPresent(Int.self, forKey: .peersConnected) ?? 0)
     peersSendingToUs = max(0, try c.decodeIfPresent(Int.self, forKey: .peersSendingToUs) ?? 0)
@@ -925,14 +953,14 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     var c = encoder.container(keyedBy: CodingKeys.self)
     try c.encode(id, forKey: .id)
     try c.encodeIfPresent(transmissionID, forKey: .transmissionID)
-    try c.encode(name, forKey: .name)
-    try c.encode(status, forKey: .status)
-    try c.encode(percentDone, forKey: .percentDone)
+    if telemetry.name { try c.encode(name, forKey: .name) }
+    if telemetry.status { try c.encode(status, forKey: .status) }
+    if telemetry.progress { try c.encode(percentDone, forKey: .percentDone) }
     try c.encode(totalSize, forKey: .totalSize)
     try c.encode(leftUntilDone, forKey: .leftUntilDone)
-    try c.encode(rateDownload, forKey: .rateDownload)
-    try c.encode(rateUpload, forKey: .rateUpload)
-    try c.encode(uploadRatio, forKey: .uploadRatio)
+    if telemetry.download { try c.encode(rateDownload, forKey: .rateDownload) }
+    if telemetry.upload { try c.encode(rateUpload, forKey: .rateUpload) }
+    if telemetry.ratio { try c.encode(uploadRatio, forKey: .uploadRatio) }
     try c.encode(uploadedEver, forKey: .uploadedEver)
     try c.encode(downloadedEver, forKey: .downloadedEver)
     try c.encode(eta, forKey: .eta)
@@ -948,7 +976,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     try c.encode(isPrivate, forKey: .isPrivate)
     try c.encode(isPrivateUnknown, forKey: .isPrivateUnknown)
     try c.encode(sizeWhenDone, forKey: .sizeWhenDone)
-    try c.encode(recheckProgress, forKey: .recheckProgress)
+    if telemetry.recheck { try c.encode(recheckProgress, forKey: .recheckProgress) }
     try c.encode(peersConnected, forKey: .peersConnected)
     try c.encode(peersSendingToUs, forKey: .peersSendingToUs)
     try c.encode(peersGettingFromUs, forKey: .peersGettingFromUs)
@@ -1157,7 +1185,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     trackerStats newTrackerStats: [TrackerStat]? = nil,
     confirmedPrivacy: Bool? = nil
   ) -> Torrent {
-    Torrent(
+    var copy = Torrent(
       id: id,
       transmissionID: transmissionID,
       name: name,
@@ -1207,6 +1235,8 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
       bandwidthPriority: bandwidthPriority,
       queuePosition: queuePosition
     )
+    copy.telemetry = telemetry
+    return copy
   }
 
   /// Decoded piece map when `pieces` bitfield data is available.
@@ -1258,7 +1288,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     queuePosition: Int? = nil,
     labels: [String]? = nil
   ) -> Torrent {
-    Torrent(
+    var copy = Torrent(
       id: id,
       transmissionID: transmissionID,
       name: name,
@@ -1308,5 +1338,10 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
       bandwidthPriority: bandwidthPriority ?? self.bandwidthPriority,
       queuePosition: queuePosition ?? self.queuePosition
     )
+    copy.telemetry = telemetry
+    if status != nil { copy.telemetry.status = true }
+    if rateDownload != nil { copy.telemetry.download = true }
+    if rateUpload != nil { copy.telemetry.upload = true }
+    return copy
   }
 }

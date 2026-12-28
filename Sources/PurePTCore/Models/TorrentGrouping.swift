@@ -17,6 +17,16 @@ public enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendabl
   /// Show torrents reporting local or tracker errors.
   case errors = "Errors"
 
+  /// Core status filters surfaced on iPhone and iPad.
+  public static let mobileCases: [TorrentFilter] = [
+    .all,
+    .active,
+    .downloading,
+    .seeding,
+    .paused,
+    .errors,
+  ]
+
   /// Stable identifier matching the raw localization key.
   public var id: String { rawValue }
 
