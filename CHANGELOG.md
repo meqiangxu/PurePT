@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-27
+
+### Added
+- Built the iPhone and iPad SwiftUI app shell (`iOS/PurePTMobile.xcodeproj`) against shared `PurePTCore`, isolating macOS-only APIs behind `CorePlatformAdapter` (#334, #367).
+- Added mobile single-server configuration, connectivity testing, Keychain credential storage, escaped proxy-route preservation, stale-edit guards, and clarified qBittorrent 403 and Keychain guidance (#335, #372, #378).
+
+### Multi-Backend, BitTorrent v2 & Reliability (#308–#313, #317–#319)
+- Read pure BitTorrent v2 `file tree` layouts for add previews and disk-space warnings (#319, #359), and mapped padded torrent file selections (`TorrentParsedFile.isPadding`) to the actual qBittorrent file indices before starting (#313, #324).
+- Recognized confirmed qBittorrent duplicate adds (#311, #360), preserved qBittorrent automatic disk cache and uTP-only mode (#310, #323), and stopped reporting qBittorrent default-volume free space for arbitrary destinations (#312, #326).
+- Refreshed inspector file paths and search matches after daemon-side file renames (#318, #328), stopped multi-feed RSS polls when the active server changes (#308, #321), established a fresh baseline when an RSS feed is replaced (#309, #327), and showed `Seeding` in browser extension badges only for actively seeding torrents (#317, #320).
+
+### Performance (#314–#316)
+- Avoided full sorts and library copies for sparse speed deltas (#315, #368), avoided rebuilding tracker analytics on every statistics tick (#314, #322), and batched local label updates per bulk edit (#316, #325).
+
+### CI, Docs & Store Readiness (#369–#371, #373–#376, #403)
+- Skipped macOS and Raycast CI jobs on docs-only pull requests (#374).
+- Added `PRIVACY.md` for the Chrome Web Store listing (#376), README walkthrough GIF and Glama/TensorBlock MCP directory badges (#369–#371), Raycast Store metadata screenshots and CHANGELOG (#373, #375), and updated `GEMINI.md` and `purept-dev-workflow` skill (#403).
+
 ## [2.3.0] - 2026-12-27
 
 ### Security, Privacy & Safety (#246–#249, #253–#255, #260, #262–#264)
