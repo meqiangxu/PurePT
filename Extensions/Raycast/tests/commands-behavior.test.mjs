@@ -141,6 +141,7 @@ function createRaycastMock({ prefs = {}, onOpen, onToast, onHUD } = {}) {
       CheckCircle: "check-circle",
       Clock: "clock",
       ExclamationMark: "exclamation",
+      Gear: "gear",
       Plus: "plus",
       Tray: "tray",
       Warning: "warning",
@@ -149,6 +150,7 @@ function createRaycastMock({ prefs = {}, onOpen, onToast, onHUD } = {}) {
     Toast: { Style: { Animated: "animated", Failure: "failure" } },
     getPreferenceValues: () => prefs,
     open: async (url) => onOpen?.(url),
+    openExtensionPreferences: async () => onOpen?.("raycast://preferences"),
     showToast: async (toast) => onToast?.(toast),
     showHUD: async (msg) => onHUD?.(msg),
   };
@@ -175,6 +177,12 @@ function loadTSXCommand(relPath, { react, raycast, cliOverride = {} }) {
     }
     if (specifier === "@raycast/utils") {
       return {
+        showFailureToast: async (error, options = {}) =>
+          raycast.showToast({
+            style: raycast.Toast.Style.Failure,
+            title: options.title ?? "Error",
+            message: error instanceof Error ? error.message : String(error),
+          }),
         usePromise(fn, args = []) {
           const [data, setData] = react.useState(undefined);
           const [error, setError] = react.useState(undefined);
@@ -405,6 +413,14 @@ test(
     );
     assert.equal(emptyViews.length, 1);
     assert.ok(!emptyViews[0].props.description.includes("statusleak9"));
+    assert.ok(
+      findNodes(
+        errTree,
+        (n) =>
+          n.type === raycast.Action &&
+          n.props.title === "Open Extension Preferences",
+      ).length === 1,
+    );
   },
 );
 
@@ -492,6 +508,14 @@ test(
     assert.equal(errEmpty.length, 1);
     assert.equal(errEmpty[0].props.title, "Could Not Load Errors");
     assert.ok(!errEmpty[0].props.description.includes("errleak7"));
+    assert.ok(
+      findNodes(
+        errTree,
+        (n) =>
+          n.type === raycast.Action &&
+          n.props.title === "Open Extension Preferences",
+      ).length === 1,
+    );
   },
 );
 

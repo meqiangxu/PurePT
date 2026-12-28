@@ -210,6 +210,20 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
     'Release "passkey=REDACTED" 2026',
   );
 
+  // Missing CLI (ENOENT) surfaces actionable install / preference guidance
+  await assert.rejects(
+    runPurePTCLI("status", [], {
+      cliPath: "/missing/purept",
+      execFileImpl: (_bin, _argv, _opts, cb) => {
+        const err = Object.assign(new Error("spawn /missing/purept ENOENT"), {
+          code: "ENOENT",
+        });
+        cb(err, "", "");
+      },
+    }),
+    /PurePT CLI not found.*brew install --cask meqiangxu\/tap\/purept.*purept CLI Path/,
+  );
+
   await assert.rejects(
     () =>
       runPurePTCLI("status", [], {
