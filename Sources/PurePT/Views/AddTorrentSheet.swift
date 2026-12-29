@@ -346,19 +346,99 @@ enum AddTorrentSheetPolicy {
     selectedCategoryTarget = target
   }
 
-  /// Records an explicit per-import target server choice without switching global selection.
+  /// Identifies the source input that prompted an explicit per-import target server choice.
+  enum ExplicitTargetSource: Equatable, Sendable {
+    case magnetOrURL(String)
+    case torrentFile(parseGeneration: Int)
+  }
+
+  /// Binds an explicit per-import target server choice to the source that prompted it.
+  struct ExplicitTargetChoice: Equatable, Sendable {
+    let serverID: UUID
+    let source: ExplicitTargetSource
+  }
+
+  /// Normalizes the current import source for binding explicit target choices.
+  ///
+  /// Trims surrounding whitespace on magnet/URL inputs so incidental spacing or trailing newlines
+  /// do not discard an active choice, while any content replacement invalidates it.
+  static func explicitTargetSource(
+    mode: AddTorrentSheet.SourceMode,
+    magnetInput: String,
+    torrentParseGeneration: Int
+  ) -> ExplicitTargetSource {
+    switch mode {
+    case .magnetOrURL:
+      return .magnetOrURL(magnetInput.trimmingCharacters(in: .whitespacesAndNewlines))
+    case .torrentFile:
+      return .torrentFile(parseGeneration: torrentParseGeneration)
+    }
+  }
+
+  /// Returns the explicit target server ID only when its bound source matches `currentSource`.
+  static func effectiveExplicitTargetServerID(
+    _ choice: ExplicitTargetChoice?,
+    currentSource: ExplicitTargetSource
+  ) -> UUID? {
+    guard let choice, choice.source == currentSource else { return nil }
+    return choice.serverID
+  }
+
+  /// Returns `false` while a `.torrent` file is actively parsing so a user cannot bind an
+  /// explicit server choice to an incoming parse generation before its trackers are loaded.
+  static func canSelectExplicitTargetServer(
+    mode: AddTorrentSheet.SourceMode,
+    isParsingTorrentFile: Bool
+  ) -> Bool {
+    !(mode == .torrentFile && isParsingTorrentFile)
+  }
+
+  /// Records an explicit per-import target server choice bound to `source` without switching
+  /// global selection.
   ///
   /// Clears any prefilled server query override when selecting a concrete server ID so the
   /// user's explicit choice always takes precedence cleanly.
   static func applyExplicitTargetServerSelection(
     _ serverID: UUID?,
-    explicitTargetServerID: inout UUID?,
+    source: ExplicitTargetSource,
+    explicitTargetChoice: inout ExplicitTargetChoice?,
     explicitServerOverride: inout String?
   ) {
-    explicitTargetServerID = serverID
-    if serverID != nil {
+    if let serverID {
+      explicitTargetChoice = ExplicitTargetChoice(serverID: serverID, source: source)
       explicitServerOverride = nil
+    } else {
+      explicitTargetChoice = nil
     }
+  }
+
+  /// Updates `magnetInput` and clears `explicitTargetChoice` when its bound source changes.
+  ///
+  /// Also clears unconditionally when `forceClearTarget` is true (such as on a paste button click).
+  /// Returns `true` when an active explicit target choice was cleared and the caller must
+  /// recompute target-specific state.
+  @discardableResult
+  static func applyMagnetInputChange(
+    _ newValue: String,
+    forceClearTarget: Bool = false,
+    magnetInput: inout String,
+    explicitTargetChoice: inout ExplicitTargetChoice?
+  ) -> Bool {
+    magnetInput = newValue
+    guard let choice = explicitTargetChoice else { return false }
+    let nextSource = explicitTargetSource(
+      mode: .magnetOrURL,
+      magnetInput: newValue,
+      torrentParseGeneration: 0
+    )
+    guard
+      forceClearTarget
+        || effectiveExplicitTargetServerID(choice, currentSource: nextSource) == nil
+    else {
+      return false
+    }
+    explicitTargetChoice = nil
+    return true
   }
 
   /// Clears state derived from an explicit per-import target choice when resetting back to a
@@ -906,7 +986,7 @@ struct AddTorrentSheet: View {
   @State private var hasCompletedInitialSpaceProbe: Bool = false
   @State private var crossSeedCache = AddTorrentSheetPolicy.CrossSeedCandidatesCache()
   @State private var explicitServerOverride: String?
-  @State private var explicitTargetServerID: UUID?
+  @State private var explicitTargetChoice: AddTorrentSheetPolicy.ExplicitTargetChoice?
   @State private var explicitCategoryOverride: String?
   @State private var explicitPausedOverride: Bool?
 
@@ -928,6 +1008,21 @@ struct AddTorrentSheet: View {
     return downloadDirState.explicitInput
   }
 
+  private var currentExplicitTargetSource: AddTorrentSheetPolicy.ExplicitTargetSource {
+    AddTorrentSheetPolicy.explicitTargetSource(
+      mode: mode,
+      magnetInput: magnetInput,
+      torrentParseGeneration: torrentParseGeneration
+    )
+  }
+
+  private var effectiveExplicitTargetServerID: UUID? {
+    AddTorrentSheetPolicy.effectiveExplicitTargetServerID(
+      explicitTargetChoice,
+      currentSource: currentExplicitTargetSource
+    )
+  }
+
   private func routingDecision(
     entryPoint: ImportRoutingEntryPoint? = nil,
     explicitDownloadDir: String?,
@@ -945,7 +1040,7 @@ struct AddTorrentSheet: View {
       entryPoint: resolvedEntryPoint,
       trackerInputs: currentTrackerInputs,
       explicitServerQuery: explicitServerQuery ?? explicitServerOverride,
-      explicitServerID: explicitServerID ?? explicitTargetServerID,
+      explicitServerID: explicitServerID ?? effectiveExplicitTargetServerID,
       explicitDownloadDir: explicitDownloadDir,
       explicitCategory: explicitCategory ?? explicitCategoryOverride,
       explicitLabels: resolvedLabels,
@@ -1069,7 +1164,7 @@ struct AddTorrentSheet: View {
   }
 
   private func clearPrefillOverrides() {
-    let hadExplicitTarget = explicitTargetServerID != nil
+    let hadExplicitTarget = explicitTargetChoice != nil
     explicitServerOverride = nil
     explicitCategoryOverride = nil
     explicitPausedOverride = nil
@@ -1079,10 +1174,9 @@ struct AddTorrentSheet: View {
     downloadDirState.clearPrefillIfNeeded(fallbackAutoFillDir: initialAutoFillDownloadDir())
   }
 
-  private func clearExplicitTargetServer() {
-    guard explicitTargetServerID != nil else { return }
-    let previousTarget = directoryTarget
-    explicitTargetServerID = nil
+  private func resetTargetStateAfterClearingExplicitTarget(
+    previousTarget: AddTorrentSheetPolicy.DirectoryTarget?
+  ) {
     if routingTargetPlan != nil {
       applyCurrentRoutingTargetChange()
     } else {
@@ -1100,14 +1194,65 @@ struct AddTorrentSheet: View {
     }
   }
 
+  private func clearExplicitTargetServer() {
+    guard explicitTargetChoice != nil else { return }
+    let previousTarget = directoryTarget
+    explicitTargetChoice = nil
+    resetTargetStateAfterClearingExplicitTarget(previousTarget: previousTarget)
+  }
+
+  private func clearExplicitTargetServerIfSourceChanged() {
+    guard let choice = explicitTargetChoice,
+      AddTorrentSheetPolicy.effectiveExplicitTargetServerID(
+        choice,
+        currentSource: currentExplicitTargetSource
+      ) == nil
+    else {
+      return
+    }
+    clearExplicitTargetServer()
+  }
+
+  private func applyMagnetInputChange(_ newValue: String, forceClearTarget: Bool = false) {
+    let previousTarget = directoryTarget
+    let cleared = AddTorrentSheetPolicy.applyMagnetInputChange(
+      newValue,
+      forceClearTarget: forceClearTarget,
+      magnetInput: &magnetInput,
+      explicitTargetChoice: &explicitTargetChoice
+    )
+    if cleared {
+      resetTargetStateAfterClearingExplicitTarget(previousTarget: previousTarget)
+    }
+    if forceClearTarget {
+      errorMessage = nil
+    }
+  }
+
+  private var magnetInputBinding: Binding<String> {
+    Binding(
+      get: { magnetInput },
+      set: { applyMagnetInputChange($0, forceClearTarget: false) }
+    )
+  }
+
   private func selectExplicitTargetServer(_ serverID: UUID?) {
     guard let serverID else {
       clearExplicitTargetServer()
       return
     }
+    guard
+      AddTorrentSheetPolicy.canSelectExplicitTargetServer(
+        mode: mode,
+        isParsingTorrentFile: isParsingTorrentFile
+      )
+    else {
+      return
+    }
     AddTorrentSheetPolicy.applyExplicitTargetServerSelection(
       serverID,
-      explicitTargetServerID: &explicitTargetServerID,
+      source: currentExplicitTargetSource,
+      explicitTargetChoice: &explicitTargetChoice,
       explicitServerOverride: &explicitServerOverride
     )
     applyCurrentRoutingTargetChange()
@@ -1375,7 +1520,7 @@ struct AddTorrentSheet: View {
         isParsingTorrentFile = false
         sourceCameFromWatchFolder = false
         mode = .magnetOrURL
-        magnetInput = newMagnet
+        applyMagnetInputChange(newMagnet)
         errorMessage = nil
         rebuildCrossSeedCandidatesCache()
       }
@@ -1653,9 +1798,10 @@ struct AddTorrentSheet: View {
         Spacer()
         Button {
           if let pasted = NSPasteboard.general.string(forType: .string) {
-            magnetInput = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
-            clearExplicitTargetServer()
-            errorMessage = nil
+            applyMagnetInputChange(
+              pasted.trimmingCharacters(in: .whitespacesAndNewlines),
+              forceClearTarget: true
+            )
           }
         } label: {
           Label("Paste from Clipboard", systemImage: "doc.on.clipboard")
@@ -1665,7 +1811,7 @@ struct AddTorrentSheet: View {
         .controlSize(.small)
       }
 
-      TextEditor(text: $magnetInput)
+      TextEditor(text: magnetInputBinding)
         .font(.system(size: 12, design: .monospaced))
         .frame(height: 84)
         .padding(6)
@@ -1888,7 +2034,7 @@ struct AddTorrentSheet: View {
   @ViewBuilder
   private func targetServerPickerRow(isResolvingConflict: Bool) -> some View {
     let selectionBinding = Binding<UUID?>(
-      get: { explicitTargetServerID },
+      get: { effectiveExplicitTargetServerID },
       set: { selectExplicitTargetServer($0) }
     )
     HStack(spacing: 8) {
@@ -1896,7 +2042,7 @@ struct AddTorrentSheet: View {
         .font(.caption.weight(.medium))
         .foregroundStyle(isResolvingConflict ? .primary : .secondary)
       Picker("Target Server", selection: selectionBinding) {
-        if explicitTargetServerID == nil {
+        if effectiveExplicitTargetServerID == nil {
           Text(L10n.string("Choose a server…")).tag(Optional<UUID>.none)
         }
         ForEach(appState.profiles) { profile in
@@ -1912,6 +2058,12 @@ struct AddTorrentSheet: View {
       }
       .labelsHidden()
       .frame(maxWidth: .infinity, alignment: .leading)
+      .disabled(
+        !AddTorrentSheetPolicy.canSelectExplicitTargetServer(
+          mode: mode,
+          isParsingTorrentFile: isParsingTorrentFile
+        )
+      )
       if !isResolvingConflict {
         Button("Reset") {
           selectExplicitTargetServer(nil)
@@ -1943,7 +2095,7 @@ struct AddTorrentSheet: View {
         }
         if case .conflictingProfiles = hold.reason {
           targetServerPickerRow(isResolvingConflict: true)
-        } else if explicitTargetServerID != nil {
+        } else if effectiveExplicitTargetServerID != nil {
           HStack {
             Spacer()
             Button("Reset") {
@@ -1967,7 +2119,7 @@ struct AddTorrentSheet: View {
     case .ready(let plan):
       let showDetail =
         plan.matchedProfile != nil || plan.routesAwayFromFallbackServer || plan.category != nil
-        || explicitServerOverride != nil || explicitTargetServerID != nil
+        || explicitServerOverride != nil || effectiveExplicitTargetServerID != nil
       if showDetail {
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {
@@ -2027,7 +2179,7 @@ struct AddTorrentSheet: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
             .lineLimit(2)
-          if explicitTargetServerID != nil {
+          if effectiveExplicitTargetServerID != nil {
             Divider()
               .padding(.vertical, 2)
             targetServerPickerRow(isResolvingConflict: false)
@@ -2637,9 +2789,9 @@ struct AddTorrentSheet: View {
     labelsInput = nextLabels.joined(separator: ", ")
     let nextPaused = prefill.startPaused ?? false
     startPaused = nextPaused
-    let hadExplicitTarget = explicitTargetServerID != nil
+    let hadExplicitTarget = explicitTargetChoice != nil
     explicitServerOverride = prefill.server
-    explicitTargetServerID = nil
+    explicitTargetChoice = nil
     if hadExplicitTarget {
       directoryTarget = nil
     }
@@ -2708,6 +2860,7 @@ struct AddTorrentSheet: View {
     torrentParseGeneration += 1
     let generation = torrentParseGeneration
     isParsingTorrentFile = true
+    clearExplicitTargetServer()
 
     torrentParseTask = Task {
       do {
@@ -2723,6 +2876,7 @@ struct AddTorrentSheet: View {
         fileSearchQuery = ""
         isFileListExpanded = bundle.metadata.files.count > 1
         isParsingTorrentFile = false
+        clearExplicitTargetServerIfSourceChanged()
         rebuildTreeStructureCache()
         rebuildCrossSeedCandidatesCache()
       } catch {
@@ -2737,6 +2891,7 @@ struct AddTorrentSheet: View {
         fileSearchQuery = ""
         isFileListExpanded = false
         isParsingTorrentFile = false
+        clearExplicitTargetServerIfSourceChanged()
         rebuildTreeStructureCache()
         rebuildCrossSeedCandidatesCache()
         errorMessage = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)

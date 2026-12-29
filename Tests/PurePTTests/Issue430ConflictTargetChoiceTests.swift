@@ -161,14 +161,22 @@ struct Issue430ConflictTargetChoiceTests {
     // Initial state before parsing finishes auto-fills from Server A.
     var dirState = AddTorrentSheetPolicy.DownloadDirState()
     dirState.setAutoFilled("/downloads-a")
-    var explicitTargetID: UUID?
+    let torrentSource = AddTorrentSheetPolicy.explicitTargetSource(
+      mode: .torrentFile,
+      magnetInput: "",
+      torrentParseGeneration: 1
+    )
+    var explicitTargetChoice: AddTorrentSheetPolicy.ExplicitTargetChoice?
     var explicitServerOverride: String?
 
     // After parsing, conflict holds regardless of global selection.
     let initialDecision = state.resolveImportRouting(
       entryPoint: .interactiveSheet,
       trackerInputs: trackerInputs,
-      explicitServerID: explicitTargetID
+      explicitServerID: AddTorrentSheetPolicy.effectiveExplicitTargetServerID(
+        explicitTargetChoice,
+        currentSource: torrentSource
+      )
     )
     guard case .held(let initialHold) = initialDecision,
       case .conflictingProfiles = initialHold.reason
@@ -190,14 +198,18 @@ struct Issue430ConflictTargetChoiceTests {
     // User explicitly picks Server B for this import.
     AddTorrentSheetPolicy.applyExplicitTargetServerSelection(
       serverB.id,
-      explicitTargetServerID: &explicitTargetID,
+      source: torrentSource,
+      explicitTargetChoice: &explicitTargetChoice,
       explicitServerOverride: &explicitServerOverride
     )
     let decisionB = state.resolveImportRouting(
       entryPoint: .interactiveSheet,
       trackerInputs: trackerInputs,
       explicitServerQuery: explicitServerOverride,
-      explicitServerID: explicitTargetID
+      explicitServerID: AddTorrentSheetPolicy.effectiveExplicitTargetServerID(
+        explicitTargetChoice,
+        currentSource: torrentSource
+      )
     )
     let planB = try #require(decisionB.plan)
     #expect(planB.targetServer.id == serverB.id)
@@ -290,24 +302,33 @@ struct Issue430ConflictTargetChoiceTests {
 
     var dirState = AddTorrentSheetPolicy.DownloadDirState()
     dirState.setExplicit("/custom-a", target: AddTorrentSheetPolicy.DirectoryTarget(serverA))
-    var explicitTargetID: UUID?
+    let torrentSource = AddTorrentSheetPolicy.explicitTargetSource(
+      mode: .torrentFile,
+      magnetInput: "",
+      torrentParseGeneration: 1
+    )
+    var explicitTargetChoice: AddTorrentSheetPolicy.ExplicitTargetChoice?
     var explicitServerOverride: String? = "stale-prefill-server"
 
     // Selecting B clears any stale prefill server query and clears A's explicit dir.
     AddTorrentSheetPolicy.applyExplicitTargetServerSelection(
       serverB.id,
-      explicitTargetServerID: &explicitTargetID,
+      source: torrentSource,
+      explicitTargetChoice: &explicitTargetChoice,
       explicitServerOverride: &explicitServerOverride
     )
     #expect(explicitServerOverride == nil)
-    #expect(explicitTargetID == serverB.id)
+    #expect(explicitTargetChoice?.serverID == serverB.id)
 
     let planB = try #require(
       state.resolveImportRouting(
         entryPoint: .interactiveSheet,
         trackerInputs: trackerInputs,
         explicitServerQuery: explicitServerOverride,
-        explicitServerID: explicitTargetID
+        explicitServerID: AddTorrentSheetPolicy.effectiveExplicitTargetServerID(
+          explicitTargetChoice,
+          currentSource: torrentSource
+        )
       ).plan
     )
     AddTorrentSheetPolicy.applyRoutingTargetChange(
@@ -321,7 +342,8 @@ struct Issue430ConflictTargetChoiceTests {
     // Switching from B to A recomputes A's session default and restores A's cross-seed matches.
     AddTorrentSheetPolicy.applyExplicitTargetServerSelection(
       serverA.id,
-      explicitTargetServerID: &explicitTargetID,
+      source: torrentSource,
+      explicitTargetChoice: &explicitTargetChoice,
       explicitServerOverride: &explicitServerOverride
     )
     let planA = try #require(
@@ -329,7 +351,10 @@ struct Issue430ConflictTargetChoiceTests {
         entryPoint: .interactiveSheet,
         trackerInputs: trackerInputs,
         explicitServerQuery: explicitServerOverride,
-        explicitServerID: explicitTargetID
+        explicitServerID: AddTorrentSheetPolicy.effectiveExplicitTargetServerID(
+          explicitTargetChoice,
+          currentSource: torrentSource
+        )
       ).plan
     )
     #expect(planA.targetServer.id == serverA.id)
@@ -358,7 +383,8 @@ struct Issue430ConflictTargetChoiceTests {
     // and clears directoryTarget so the next resolved route (even back to B) runs a fresh update.
     AddTorrentSheetPolicy.applyExplicitTargetServerSelection(
       serverB.id,
-      explicitTargetServerID: &explicitTargetID,
+      source: torrentSource,
+      explicitTargetChoice: &explicitTargetChoice,
       explicitServerOverride: &explicitServerOverride
     )
     let targetB = AddTorrentSheetPolicy.DirectoryTarget(serverB)
@@ -368,13 +394,17 @@ struct Issue430ConflictTargetChoiceTests {
 
     AddTorrentSheetPolicy.applyExplicitTargetServerSelection(
       nil,
-      explicitTargetServerID: &explicitTargetID,
+      source: torrentSource,
+      explicitTargetChoice: &explicitTargetChoice,
       explicitServerOverride: &explicitServerOverride
     )
     let resetDecision = state.resolveImportRouting(
       entryPoint: .interactiveSheet,
       trackerInputs: trackerInputs,
-      explicitServerID: explicitTargetID
+      explicitServerID: AddTorrentSheetPolicy.effectiveExplicitTargetServerID(
+        explicitTargetChoice,
+        currentSource: torrentSource
+      )
     )
     guard case .held(let hold) = resetDecision,
       case .conflictingProfiles = hold.reason
@@ -479,6 +509,247 @@ struct Issue430ConflictTargetChoiceTests {
       Issue.record("Expected unavailableServer hold for held target, got \(heldDecision)")
       return
     }
+  }
+
+  @Test(
+    "Replacing a conflicting magnet via editor paste matches button paste and clears choice"
+  )
+  func replacingConflictingMagnetInEditorClearsChoiceAndMatchesButtonPaste() async throws {
+    let (serverA, serverB, trackerProfiles) = Self.makeProfiles(engineB: .transmission)
+    let conflictingMagnet =
+      "magnet:?xt=urn:btih:1111111111111111111111111111111111111111"
+      + "&tr=https://tracker-a.example.org/announce"
+      + "&tr=https://tracker-b.example.org/announce"
+    let siteAMagnet =
+      "magnet:?xt=urn:btih:2222222222222222222222222222222222222222"
+      + "&tr=https://tracker-a.example.org/announce"
+    let otherConflictingMagnet =
+      "magnet:?xt=urn:btih:3333333333333333333333333333333333333333"
+      + "&tr=https://tracker-a.example.org/announce"
+      + "&tr=https://tracker-b.example.org/announce"
+
+    let transport = Issue430MockTransport()
+    let (state, defaults, suiteName) = try Self.makeAppState(
+      scope: "replaceMagnetInEditor",
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      trackerProfiles: trackerProfiles,
+      transport: transport
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    func runScenario(
+      replacement: String,
+      forceClearTarget: Bool
+    ) -> (
+      decision: ImportRoutingDecision,
+      choice: AddTorrentSheetPolicy.ExplicitTargetChoice?,
+      dirState: AddTorrentSheetPolicy.DownloadDirState,
+      directoryTarget: AddTorrentSheetPolicy.DirectoryTarget?
+    ) {
+      var magnetInput = conflictingMagnet
+      var explicitTargetChoice: AddTorrentSheetPolicy.ExplicitTargetChoice?
+      var explicitServerOverride: String?
+      var dirState = AddTorrentSheetPolicy.DownloadDirState()
+      let targetB = AddTorrentSheetPolicy.DirectoryTarget(serverB)
+      var directoryTarget: AddTorrentSheetPolicy.DirectoryTarget? = targetB
+
+      let initialSource = AddTorrentSheetPolicy.explicitTargetSource(
+        mode: .magnetOrURL,
+        magnetInput: magnetInput,
+        torrentParseGeneration: 0
+      )
+      AddTorrentSheetPolicy.applyExplicitTargetServerSelection(
+        serverB.id,
+        source: initialSource,
+        explicitTargetChoice: &explicitTargetChoice,
+        explicitServerOverride: &explicitServerOverride
+      )
+      dirState.setUserSelection("/custom-b", target: targetB)
+
+      let cleared = AddTorrentSheetPolicy.applyMagnetInputChange(
+        replacement,
+        forceClearTarget: forceClearTarget,
+        magnetInput: &magnetInput,
+        explicitTargetChoice: &explicitTargetChoice
+      )
+      let currentSource = AddTorrentSheetPolicy.explicitTargetSource(
+        mode: .magnetOrURL,
+        magnetInput: magnetInput,
+        torrentParseGeneration: 0
+      )
+      let decision = state.resolveImportRouting(
+        entryPoint: .interactiveSheet,
+        trackerInputs: ImportRoutingResolver.extractTrackerHosts(fromSource: magnetInput),
+        explicitServerQuery: explicitServerOverride,
+        explicitServerID: AddTorrentSheetPolicy.effectiveExplicitTargetServerID(
+          explicitTargetChoice,
+          currentSource: currentSource
+        )
+      )
+      if cleared {
+        if let nextPlan = decision.plan {
+          let nextSessionDir =
+            nextPlan.routesAwayFromFallbackServer ? nil : state.sessionConfig?.downloadDir
+          directoryTarget = AddTorrentSheetPolicy.applyRoutingTargetChange(
+            targetPlan: nextPlan,
+            availableCategories: [],
+            sessionDownloadDir: nextSessionDir,
+            to: &dirState
+          )
+        } else {
+          AddTorrentSheetPolicy.resetAfterClearingExplicitTarget(
+            previousTarget: directoryTarget,
+            downloadDirState: &dirState,
+            directoryTarget: &directoryTarget
+          )
+        }
+      }
+      return (decision, explicitTargetChoice, dirState, directoryTarget)
+    }
+
+    // Keyboard paste (forceClearTarget: false) and Paste button (forceClearTarget: true)
+    // must both clear the stale B choice and resolve identically to Server A.
+    let editorResult = runScenario(replacement: siteAMagnet, forceClearTarget: false)
+    let buttonResult = runScenario(replacement: siteAMagnet, forceClearTarget: true)
+
+    let editorPlan = try #require(editorResult.decision.plan)
+    let buttonPlan = try #require(buttonResult.decision.plan)
+    #expect(editorResult.choice == nil)
+    #expect(buttonResult.choice == nil)
+    #expect(editorPlan.targetServer.id == serverA.id)
+    #expect(buttonPlan.targetServer.id == serverA.id)
+    #expect(editorPlan.reason == buttonPlan.reason)
+    #expect(editorPlan.downloadDir == "/data/a")
+    #expect(buttonPlan.downloadDir == "/data/a")
+    #expect(editorResult.dirState.text == "/data/a")
+    #expect(buttonResult.dirState.text == "/data/a")
+    #expect(editorResult.directoryTarget == AddTorrentSheetPolicy.DirectoryTarget(serverA))
+    #expect(buttonResult.directoryTarget == AddTorrentSheetPolicy.DirectoryTarget(serverA))
+
+    // Replacing with a different conflicting magnet clears the choice and holds again.
+    let newConflict = runScenario(replacement: otherConflictingMagnet, forceClearTarget: false)
+    #expect(newConflict.choice == nil)
+    guard case .held(let conflictHold) = newConflict.decision,
+      case .conflictingProfiles = conflictHold.reason
+    else {
+      Issue.record("Expected conflictingProfiles hold for new magnet, got \(newConflict.decision)")
+      return
+    }
+    #expect(newConflict.dirState.text.isEmpty)
+    #expect(newConflict.directoryTarget == nil)
+
+    // Surrounding whitespace edits keep the explicit choice active.
+    let whitespaceEdit = runScenario(
+      replacement: "  \(conflictingMagnet)\n",
+      forceClearTarget: false
+    )
+    #expect(whitespaceEdit.choice?.serverID == serverB.id)
+    #expect(whitespaceEdit.decision.plan?.targetServer.id == serverB.id)
+    #expect(whitespaceEdit.dirState.text == "/custom-b")
+
+    // Clearing the editor clears the explicit choice and returns to fallback Server A.
+    let clearedEditor = runScenario(replacement: "", forceClearTarget: false)
+    #expect(clearedEditor.choice == nil)
+    let fallbackPlan = try #require(clearedEditor.decision.plan)
+    #expect(fallbackPlan.targetServer.id == serverA.id)
+    #expect(fallbackPlan.reason == .selectedServerFallback)
+    #expect(clearedEditor.dirState.text == "/downloads-a")
+
+    // Submitting the resolved plan after editor paste sends torrent-add only to Server A.
+    _ = try await state.addTorrentRouted(
+      plan: editorPlan,
+      filenameOrMagnet: siteAMagnet,
+      refreshAfterAdd: false,
+      showSafetyWarning: false
+    )
+    let addHosts = await transport.recordedRequests().compactMap { request -> String? in
+      guard Self.transmissionMethod(from: request) == "torrent-add" else { return nil }
+      return request.url?.host
+    }
+    #expect(addHosts == ["server-a.example.org"])
+  }
+
+  @Test("Torrent parse generation, mode switches, and in-flight parses invalidate target choices")
+  func torrentGenerationAndCrossModeInvalidation() {
+    let (_, serverB, _) = Self.makeProfiles()
+    let gen1Source = AddTorrentSheetPolicy.explicitTargetSource(
+      mode: .torrentFile,
+      magnetInput: "",
+      torrentParseGeneration: 1
+    )
+    let gen2Source = AddTorrentSheetPolicy.explicitTargetSource(
+      mode: .torrentFile,
+      magnetInput: "",
+      torrentParseGeneration: 2
+    )
+    let magnetSource = AddTorrentSheetPolicy.explicitTargetSource(
+      mode: .magnetOrURL,
+      magnetInput: "",
+      torrentParseGeneration: 1
+    )
+
+    var explicitTargetChoice: AddTorrentSheetPolicy.ExplicitTargetChoice?
+    var explicitServerOverride: String?
+    AddTorrentSheetPolicy.applyExplicitTargetServerSelection(
+      serverB.id,
+      source: gen1Source,
+      explicitTargetChoice: &explicitTargetChoice,
+      explicitServerOverride: &explicitServerOverride
+    )
+
+    // Matching generation stays active.
+    #expect(
+      AddTorrentSheetPolicy.effectiveExplicitTargetServerID(
+        explicitTargetChoice,
+        currentSource: gen1Source
+      ) == serverB.id
+    )
+    // Advancing torrentParseGeneration invalidates the choice immediately.
+    #expect(
+      AddTorrentSheetPolicy.effectiveExplicitTargetServerID(
+        explicitTargetChoice,
+        currentSource: gen2Source
+      ) == nil
+    )
+    // Switching mode to magnetOrURL invalidates a torrentFile-bound choice.
+    #expect(
+      AddTorrentSheetPolicy.effectiveExplicitTargetServerID(
+        explicitTargetChoice,
+        currentSource: magnetSource
+      ) == nil
+    )
+
+    // Magnet editor updates clear a stale torrentFile-bound choice.
+    var magnetInput = ""
+    let cleared = AddTorrentSheetPolicy.applyMagnetInputChange(
+      "magnet:?xt=urn:btih:2222222222222222222222222222222222222222",
+      forceClearTarget: false,
+      magnetInput: &magnetInput,
+      explicitTargetChoice: &explicitTargetChoice
+    )
+    #expect(cleared)
+    #expect(explicitTargetChoice == nil)
+
+    // Binding is blocked only while a .torrent file parse is actively running.
+    #expect(
+      !AddTorrentSheetPolicy.canSelectExplicitTargetServer(
+        mode: .torrentFile,
+        isParsingTorrentFile: true
+      )
+    )
+    #expect(
+      AddTorrentSheetPolicy.canSelectExplicitTargetServer(
+        mode: .torrentFile,
+        isParsingTorrentFile: false
+      )
+    )
+    #expect(
+      AddTorrentSheetPolicy.canSelectExplicitTargetServer(
+        mode: .magnetOrURL,
+        isParsingTorrentFile: true
+      )
+    )
   }
 }
 
