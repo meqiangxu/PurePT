@@ -265,6 +265,12 @@ struct GeneralSettingsTab: View {
             "Move imported .torrent files to Trash",
             isOn: $state.watchFolderSettings.moveToTrashAfterImport
           )
+
+          if appState.watchFolderSettings.importMode == .autoAdd,
+            !appState.heldWatchImports.isEmpty
+          {
+            heldWatchImportsSection
+          }
         }
       }
 
@@ -484,6 +490,75 @@ struct GeneralSettingsTab: View {
     case .inactive:
       EmptyView()
     }
+  }
+
+  private var heldWatchImportsSection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Label(
+          L10n.format("Held watch folder imports (%lld)", appState.heldWatchImports.count),
+          systemImage: "exclamationmark.triangle.fill"
+        )
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.orange)
+        Spacer()
+        if appState.heldWatchImports.count > 1 {
+          Button("Retry All") {
+            Task { await appState.retryAllHeldWatchImports() }
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+          .disabled(
+            !appState.connectionState.isConnected
+              || !appState.heldWatchImports.contains { $0.matches(appState.selectedProfile) }
+          )
+        }
+      }
+
+      ForEach(appState.heldWatchImports) { entry in
+        let isRetrying = appState.activeHeldWatchImportIDs.contains(entry.id)
+        let matchesActiveServer = entry.matches(appState.selectedProfile)
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(entry.url.lastPathComponent)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+              Text(entry.displayReason)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+              if !matchesActiveServer {
+                Text(
+                  L10n.string(
+                    "Switch back to the originating server to retry this held watch folder import."
+                  )
+                )
+                .font(.caption2)
+                .foregroundStyle(.orange)
+              }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+              Button("Retry") {
+                Task { await appState.retryHeldWatchImport(id: entry.id) }
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.mini)
+              .disabled(isRetrying || !appState.connectionState.isConnected || !matchesActiveServer)
+
+              Button("Dismiss") {
+                appState.dismissHeldWatchImport(id: entry.id)
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.mini)
+            }
+          }
+        }
+        .padding(.vertical, 2)
+      }
+    }
+    .padding(.top, 4)
   }
 
   @ViewBuilder
