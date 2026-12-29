@@ -683,6 +683,14 @@ final class AppState {
     get { watchFolder.pendingWatchImports }
     set { watchFolder.pendingWatchImports = newValue }
   }
+  var heldWatchImports: [HeldWatchImport] {
+    get { watchFolder.heldWatchImports }
+    set { watchFolder.heldWatchImports = newValue }
+  }
+  var activeHeldWatchImportIDs: Set<UUID> {
+    get { watchFolder.activeHeldWatchImportIDs }
+    set { watchFolder.activeHeldWatchImportIDs = newValue }
+  }
   var isFlushingPendingAutoAdds: Bool {
     get { watchFolder.isFlushingPendingAutoAdds }
     set { watchFolder.isFlushingPendingAutoAdds = newValue }

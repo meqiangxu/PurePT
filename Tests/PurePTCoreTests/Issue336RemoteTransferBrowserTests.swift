@@ -1594,6 +1594,52 @@ struct Issue336RemoteTransferBrowserTests {
     #expect(indexed.contains("featured"))
   }
 
+  @Test("Language changes translate initial and stale 403 guidance without restarting retries")
+  @MainActor
+  func testForbiddenLanguageChange() async {
+    for engine in [EngineKind.qbittorrent, .transmission] {
+      let profile = Self.makeProfile(engine: engine)
+      let backend = ProgrammableTransferBackend(profile: profile) { _, invocation in
+        if invocation == 2 { return TorrentDeltaResponse(torrents: [], removedIDs: []) }
+        throw TransmissionRPCError.forbidden
+      }
+      let browser = RemoteTransferBrowser(
+        backendFactory: { _ in backend }, initialSceneActivity: .inactive)
+      browser.configureServer(profile)
+      let translated = L10n.withLanguageMode(.simplifiedChinese) {
+        let diagnosis = ServerConnectionErrorClassifier.classify(
+          error: TransmissionRPCError.forbidden, rawTransportError: nil, profile: profile)
+        return ([diagnosis.message] + diagnosis.recoverySteps.prefix(1)).joined(separator: " ")
+      }
+      for initial in [true, false] {
+        let success = await L10n.withLanguageMode(.english) { await browser.performFetch() }
+        #expect(!success)
+        guard
+          case .stale(let date, .refreshFailed(let message, let count, let delay)) =
+            browser.freshnessState
+        else {
+          Issue.record("Expected a failure")
+          return
+        }
+        #expect(message != translated)
+        L10n.withLanguageMode(.simplifiedChinese) { browser.refreshLocalization() }
+        #expect(
+          browser.freshnessState
+            == .stale(
+              lastUpdated: date,
+              reason: .refreshFailed(
+                message: translated, consecutiveFailures: count, nextRetryDelay: delay))
+        )
+        if initial {
+          #expect(browser.viewState == .failed(message: translated))
+          #expect(await browser.performFetch())
+        } else {
+          #expect(browser.viewState == .empty)
+        }
+      }
+    }
+  }
+
   @Test("Initial and stale HTTP 403 errors identify the correct daemon")
   @MainActor
   func testForbiddenDiagnosis() async {

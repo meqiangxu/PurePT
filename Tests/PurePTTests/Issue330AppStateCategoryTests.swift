@@ -249,6 +249,108 @@ struct Issue330AppStateCategoryTests {
     #expect(addBody.contains("autoTMM=true"))
     #expect(addBody.contains("tags=KeepTag"))
   }
+
+  @Test(
+    "Selected inspector merges and linked H&R tracker verification preserve category and autoTMM")
+  func inspectorAndTrackerVerificationPreserveCategoryState() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue421-preserve")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let hash = "0000000000000000000000000000000000000421"
+    let transport = AppStateCategoryMockTransport()
+    transport.torrentsInfoJSON = """
+      [{"hash":"\(hash)","name":"CatMovie","state":"uploading","progress":1.0,
+        "size":4096,"total_size":4096,"amount_left":0,"seeding_time":288000,
+        "ratio":1.0,"category":"Movies","auto_tmm":true,"tags":"KeepTag",
+        "tracker":"https://main.test/announce","trackers_count":2}]
+      """
+    transport.trackersJSON = """
+      [{"url":"https://main.test/announce","status":2,"tier":0},
+       {"url":"https://secondary.test/announce","status":2,"tier":1}]
+      """
+    let qbit = ServerProfile(name: "qBit", host: "127.0.0.1", port: 8080, engine: .qbittorrent)
+    let state = AppState(
+      profiles: [qbit],
+      selectedProfileID: qbit.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let link = TrackerHitAndRunOverride(trackerHost: "main.test", rule: .defaultPTRule)
+    state.hitAndRunPolicy = HitAndRunPolicy(isEnabled: true, trackerOverrides: [link])
+    state.trackerProfiles = [
+      TrackerProfile(
+        displayName: "Site",
+        hostRules: [TrackerHostRule(host: "secondary.test")],
+        linkedHitAndRunOverrideID: link.id
+      )
+    ]
+    state.serverCategories = [TorrentCategory(name: "Movies", savePath: "/movies")]
+
+    let base = try makeTorrent(
+      hash: hash,
+      name: "CatMovie",
+      labels: ["KeepTag"],
+      category: "Movies",
+      autoManaged: true
+    )
+    state.torrents = [base]
+    state.recomputeCategoryGroups()
+    state.selectSingleTorrent(base.id)
+
+    let cachedFile = TorrentFile(name: "cat.mkv", length: 100, bytesCompleted: 100)
+    let cachedFileStat = TorrentFileStat(bytesCompleted: 100, wanted: true, priority: 0)
+    let cachedPeer = TorrentPeer(
+      address: "198.51.100.42",
+      port: 51413,
+      clientName: "qBittorrent",
+      progress: 1.0,
+      rateToClient: 0,
+      rateToPeer: 0
+    )
+
+    // Files only
+    state.selectedTorrentFilesID = base.id
+    state.selectedTorrentFilesIdentityKey = base.stableIdentityKey
+    state.selectedTorrentFiles = [cachedFile]
+    state.selectedTorrentFileStats = [cachedFileStat]
+    #expect(state.selectedTorrent?.files == [cachedFile])
+    #expect(state.selectedTorrent?.category == "Movies")
+    #expect(state.selectedTorrent?.autoManaged == true)
+    #expect(state.selectedTorrent?.labels == ["KeepTag"])
+
+    // Peers only
+    state.selectedTorrentFiles = []
+    state.selectedTorrentFileStats = []
+    state.selectedTorrentPeersIdentityKey = base.stableIdentityKey
+    state.selectedTorrentPeers = [cachedPeer]
+    #expect(state.selectedTorrent?.peers == [cachedPeer])
+    #expect(state.selectedTorrent?.category == "Movies")
+    #expect(state.selectedTorrent?.autoManaged == true)
+
+    // Files + Peers
+    state.selectedTorrentFiles = [cachedFile]
+    state.selectedTorrentFileStats = [cachedFileStat]
+    #expect(state.selectedTorrent?.files == [cachedFile])
+    #expect(state.selectedTorrent?.peers == [cachedPeer])
+    #expect(state.selectedTorrent?.category == "Movies")
+    #expect(state.selectedTorrent?.autoManaged == true)
+
+    // Linked H&R tracker verification writes merged copy back into live torrents
+    let verified = try #require(
+      await state.verifiedTrackerTargets([base], epoch: state.connectionEpoch))
+    #expect(verified.first?.trackerStats.count == 2)
+    #expect(verified.first?.category == "Movies")
+    #expect(verified.first?.autoManaged == true)
+    #expect(state.torrents.first?.trackerStats.count == 2)
+    #expect(state.torrents.first?.category == "Movies")
+    #expect(state.torrents.first?.autoManaged == true)
+    #expect(state.selectedTorrent?.category == "Movies")
+    #expect(state.selectedTorrent?.autoManaged == true)
+    #expect(state.categoryGroups.first(where: { $0.name == "Movies" })?.torrentCount == 1)
+    #expect(state.categoryGroups.first(where: { $0.isUncategorized })?.torrentCount == 0)
+    #expect(state.autoManagedCount(forCategory: "Movies") == 1)
+  }
 }
 
 private final class AppStateCategoryMockTransport: RPCTransport, @unchecked Sendable {
@@ -257,9 +359,19 @@ private final class AppStateCategoryMockTransport: RPCTransport, @unchecked Send
   private var bodies: [(path: String, body: String)] = []
   var failSetAutoManagement = false
   private var storedCategoriesJSON = #"{"Movies":{"name":"Movies","savePath":"/movies"}}"#
+  private var storedTorrentsInfoJSON = "[]"
+  private var storedTrackersJSON = "[]"
   var categoriesJSON: String {
     get { lock.withLock { storedCategoriesJSON } }
     set { lock.withLock { storedCategoriesJSON = newValue } }
+  }
+  var torrentsInfoJSON: String {
+    get { lock.withLock { storedTorrentsInfoJSON } }
+    set { lock.withLock { storedTorrentsInfoJSON = newValue } }
+  }
+  var trackersJSON: String {
+    get { lock.withLock { storedTrackersJSON } }
+    set { lock.withLock { storedTrackersJSON = newValue } }
   }
 
   func requestCount(matching suffix: String) -> Int {
@@ -297,6 +409,17 @@ private final class AppStateCategoryMockTransport: RPCTransport, @unchecked Send
     if path.hasSuffix("/torrents/categories") {
       let json = lock.withLock { storedCategoriesJSON }
       return try ok(Data(json.utf8))
+    }
+    if path.hasSuffix("/torrents/info") {
+      let json = lock.withLock { storedTorrentsInfoJSON }
+      return try ok(Data(json.utf8))
+    }
+    if path.hasSuffix("/torrents/trackers") {
+      let json = lock.withLock { storedTrackersJSON }
+      return try ok(Data(json.utf8))
+    }
+    if path.hasSuffix("/torrents/properties") {
+      return try ok(Data(#"{"is_private":true}"#.utf8))
     }
     if path.hasSuffix("/torrents/setAutoManagement"), shouldFailAuto {
       let resp = try #require(

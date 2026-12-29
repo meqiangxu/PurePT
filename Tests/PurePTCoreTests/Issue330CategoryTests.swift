@@ -318,4 +318,159 @@ struct Issue330CategoryTests {
     #expect(metaReq?.bodyString.contains("name=\"autoTMM\"") == true)
     #expect(metaReq?.bodyString.contains("name=\"tags\"") == true)
   }
+
+  @Test(
+    "withInspectorDetails, withPeers, and loadTargetsWithTrackers preserve category and autoTMM")
+  func inspectorAndTrackerMergePreserveCategoryAndAutoManaged() async throws {
+    let id = try #require(TorrentID(validating: hashA))
+    let originalTracker = TrackerStat(
+      id: 0,
+      announce: "https://a.test/announce",
+      host: "a.test",
+      tier: 0
+    )
+    let refreshedTracker = TrackerStat(
+      id: 1,
+      announce: "https://b.test/announce",
+      host: "b.test",
+      tier: 1
+    )
+    let file = TorrentFile(name: "movie.mkv", length: 4096, bytesCompleted: 4096)
+    let fileStat = TorrentFileStat(bytesCompleted: 4096, wanted: true, priority: 0)
+    let peer = TorrentPeer(
+      address: "198.51.100.10",
+      port: 51413,
+      clientName: "qBittorrent",
+      progress: 1.0,
+      rateToClient: 0,
+      rateToPeer: 0
+    )
+
+    let categorized = Torrent(
+      id: id,
+      name: "Movie",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 4096,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 1.0,
+      uploadedEver: 4096,
+      downloadedEver: 4096,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/movies",
+      addedDate: 0,
+      trackerStats: [originalTracker],
+      labels: ["4K"],
+      category: "电影/HDR",
+      autoManaged: true,
+      isPrivate: false,
+      isPrivateUnknown: true
+    )
+
+    let withDetails = categorized.withInspectorDetails(
+      files: [file],
+      fileStats: [fileStat],
+      peers: [peer],
+      trackerStats: [originalTracker, refreshedTracker],
+      confirmedPrivacy: true
+    )
+    #expect(withDetails.category == "电影/HDR")
+    #expect(withDetails.autoManaged == true)
+    #expect(withDetails.labels == ["4K"])
+    #expect(withDetails.files == [file])
+    #expect(withDetails.fileStats == [fileStat])
+    #expect(withDetails.peers == [peer])
+    #expect(withDetails.trackerStats.count == 2)
+    #expect(withDetails.isPrivate == true)
+    #expect(withDetails.isPrivateUnknown == false)
+
+    let withPeersCopy = categorized.withPeers([peer])
+    #expect(withPeersCopy.category == "电影/HDR")
+    #expect(withPeersCopy.autoManaged == true)
+    #expect(withPeersCopy.labels == ["4K"])
+    #expect(withPeersCopy.peers == [peer])
+
+    let manualUncategorized = Torrent(
+      id: id,
+      name: "Manual",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 4096,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 1.0,
+      uploadedEver: 4096,
+      downloadedEver: 4096,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/downloads",
+      addedDate: 0,
+      category: nil,
+      autoManaged: false
+    )
+    let manualCopy = manualUncategorized.withInspectorDetails(
+      files: [file],
+      fileStats: [fileStat],
+      peers: []
+    )
+    #expect(manualCopy.category == nil)
+    #expect(manualCopy.autoManaged == false)
+
+    let transport = CategoryMockTransport { request in
+      let url = try #require(request.url)
+      let json: String
+      if url.path.hasSuffix("/auth/login") {
+        return (
+          Data("Ok.".utf8),
+          try mockHTTPResponse(url, headers: ["Set-Cookie": "SID=test; Path=/"])
+        )
+      } else if url.path.hasSuffix("/app/webapiVersion") {
+        return (Data("2.11.0".utf8), try mockHTTPResponse(url))
+      } else if url.path.hasSuffix("/app/version") {
+        return (Data("v5.0.3".utf8), try mockHTTPResponse(url))
+      } else if url.path.hasSuffix("/torrents/info") {
+        json = """
+          [{"hash":"\(hashA)","name":"Movie","state":"uploading","progress":1.0,
+            "size":4096,"total_size":4096,"amount_left":0,"seeding_time":288000,
+            "ratio":1.0,"category":"电影/HDR","auto_tmm":true,"tags":"4K",
+            "tracker":"https://a.test/announce","trackers_count":2}]
+          """
+      } else if url.path.hasSuffix("/torrents/trackers") {
+        json = """
+          [{"url":"https://a.test/announce","status":2,"tier":0},
+           {"url":"https://b.test/announce","status":2,"tier":1}]
+          """
+      } else if url.path.hasSuffix("/torrents/properties") {
+        json = #"{"is_private":true}"#
+      } else {
+        json = "{}"
+      }
+      return (Data(json.utf8), try mockHTTPResponse(url))
+    }
+    let profile = ServerProfile(
+      name: "qBit",
+      host: "127.0.0.1",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let backend = QBittorrentBackend(profile: profile, transport: transport)
+    let verified = try await DaemonSafetyOperations.loadTargetsWithTrackers(
+      [categorized],
+      using: backend,
+      includePaused: true
+    )
+    #expect(verified.count == 1)
+    #expect(verified[0].category == "电影/HDR")
+    #expect(verified[0].autoManaged == true)
+    #expect(verified[0].labels == ["4K"])
+    #expect(verified[0].trackerStats.count == 2)
+    #expect(verified[0].isPrivate == true)
+    #expect(verified[0].isPrivateUnknown == false)
+  }
 }

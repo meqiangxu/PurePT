@@ -5,6 +5,8 @@ import UIKit
 /// Actionable, redacted diagnosis card for connectivity test and save failures.
 struct ConnectionDiagnosisCard: View {
   @Environment(\.openURL) private var openURL
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   let diagnosis: ServerConnectionDiagnosis
   let onRetry: () -> Void
@@ -28,19 +30,23 @@ struct ConnectionDiagnosisCard: View {
       Label {
         Text(diagnosis.title)
           .font(.subheadline.weight(.semibold))
+          .fixedSize(horizontal: false, vertical: true)
       } icon: {
         Image(systemName: iconName)
           .foregroundStyle(iconColor)
+          .accessibilityHidden(true)
       }
 
       Text(diagnosis.message)
         .font(.footnote)
         .foregroundStyle(.primary)
+        .fixedSize(horizontal: false, vertical: true)
 
       if let note = diagnosis.certificateValidationNote {
         Label(note, systemImage: "lock.shield.fill")
           .font(.caption)
           .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
       }
 
       if !diagnosis.recoverySteps.isEmpty {
@@ -49,9 +55,11 @@ struct ConnectionDiagnosisCard: View {
             HStack(alignment: .top, spacing: 6) {
               Text("•")
                 .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
               Text(step)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
           }
         }
@@ -62,6 +70,7 @@ struct ConnectionDiagnosisCard: View {
           .font(.caption2.monospaced())
           .foregroundStyle(.secondary)
           .textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
       }
 
       ViewThatFits(in: .horizontal) {
@@ -79,9 +88,11 @@ struct ConnectionDiagnosisCard: View {
 
   @ViewBuilder
   private var recoveryButtons: some View {
+    let size: ControlSize = dynamicTypeSize.isAccessibilitySize ? .regular : .small
+
     Button(L10n.string("Retry Test"), action: onRetry)
-      .buttonStyle(.borderedProminent)
-      .controlSize(.small)
+      .mobilePrimaryProminentButton()
+      .controlSize(size)
 
     if diagnosis.actions.contains(.openSystemSettings),
       let settingsURL = URL(string: UIApplication.openSettingsURLString)
@@ -90,19 +101,19 @@ struct ConnectionDiagnosisCard: View {
         openURL(settingsURL)
       }
       .buttonStyle(.bordered)
-      .controlSize(.small)
+      .controlSize(size)
     }
 
     if diagnosis.actions.contains(.editCredentials), let onEditCredentials {
       Button(L10n.string("Edit Credentials"), action: onEditCredentials)
         .buttonStyle(.bordered)
-        .controlSize(.small)
+        .controlSize(size)
     }
 
     if diagnosis.actions.contains(.editServer), let onEditServer {
       Button(L10n.string("Edit Server"), action: onEditServer)
         .buttonStyle(.bordered)
-        .controlSize(.small)
+        .controlSize(size)
     }
   }
 
@@ -129,12 +140,10 @@ struct ConnectionDiagnosisCard: View {
 
   private var iconColor: Color {
     switch diagnosis.kind {
-    case .certificateFailure, .accessForbidden, .invalidCredentials:
-      return .red
+    case .certificateFailure, .accessForbidden, .invalidCredentials, .daemonError, .unknown:
+      return MobileTheme.dangerForeground.color(for: colorScheme)
     case .localNetworkPermissionDenied, .timeout, .unreachableHost, .invalidEndpoint:
-      return .orange
-    case .daemonError, .unknown:
-      return .red
+      return MobileTheme.warningForeground.color(for: colorScheme)
     }
   }
 }
