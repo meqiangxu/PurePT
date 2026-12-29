@@ -605,6 +605,35 @@ enum AddTorrentSheetPolicy {
     )
   }
 
+  /// Normalizes browser-prefilled labels without discarding them based on the selected server.
+  static func prefillLabels(from prefill: AddTorrentURLPrefill) -> [String] {
+    TorrentLabelUtility.normalizeList(prefill.labels)
+  }
+
+  /// Resolves whether label controls and submitted labels are enabled for `targetPlan`.
+  ///
+  /// Uses the selected session's capability when the route stays on the selected profile
+  /// (or is held without a target). Routed destinations and qBittorrent targets stay enabled
+  /// here; `AppState.addTorrentRouted` verifies non-selected Transmission RPC versions on submit.
+  static func targetSupportsLabels(
+    targetPlan: ImportRoutingPlan?,
+    selectedProfile: ServerProfile,
+    selectedSupportsLabels: Bool
+  ) -> Bool {
+    guard let targetPlan else {
+      return selectedSupportsLabels
+    }
+    if targetPlan.targetServer.engine == .qbittorrent {
+      return true
+    }
+    if !targetPlan.routesAwayFromFallbackServer
+      && targetPlan.targetServer.id == selectedProfile.id
+    {
+      return selectedSupportsLabels
+    }
+    return true
+  }
+
   static func makeSubmission(
     basePlan: ImportRoutingPlan,
     validatedExplicitDir: String?,
@@ -616,11 +645,13 @@ enum AddTorrentSheetPolicy {
     autoManagedOverride: Bool? = nil,
     availableCategories: [TorrentCategory] = [],
     sessionDownloadDir: String? = nil,
-    categoriesMatchTarget: Bool = false
+    categoriesMatchTarget: Bool = false,
+    targetSupportsLabels: Bool = true
   ) -> Submission {
     let effectivePaused = pausedOverride ?? explicitPausedOverride ?? basePlan.paused
     let parsedLabels = TorrentLabelUtility.parseInput(labelsInput)
-    let finalLabels = parsedLabels.isEmpty ? basePlan.labels : parsedLabels
+    let finalLabels =
+      targetSupportsLabels ? (parsedLabels.isEmpty ? basePlan.labels : parsedLabels) : []
     let destination = resolveDestination(
       plan: basePlan,
       validatedExplicitDir: validatedExplicitDir,
@@ -1106,6 +1137,18 @@ struct AddTorrentSheet: View {
     categoryControls(for: routingTargetPlan)
   }
 
+  private func targetSupportsLabels(for plan: ImportRoutingPlan?) -> Bool {
+    AddTorrentSheetPolicy.targetSupportsLabels(
+      targetPlan: plan,
+      selectedProfile: appState.selectedProfile,
+      selectedSupportsLabels: appState.supportsLabels
+    )
+  }
+
+  private var currentTargetSupportsLabels: Bool {
+    targetSupportsLabels(for: routingTargetPlan)
+  }
+
   private var targetCategoryTarget: ServerCategoryTarget? {
     routingTargetPlan.map { ServerCategoryTarget($0.targetServer) }
   }
@@ -1373,8 +1416,8 @@ struct AddTorrentSheet: View {
         categorySection
       }
 
-      // Optional labels (Transmission RPC v16+)
-      if appState.supportsLabels {
+      // Optional labels (enabled when resolved target supports labels/tags)
+      if currentTargetSupportsLabels {
         labelsSection
       }
 
@@ -2151,8 +2194,9 @@ struct AddTorrentSheet: View {
             } ?? L10n.string("Server default folder")
           let pausedText =
             plan.paused ? L10n.string("Paused") : L10n.string("Started")
+          let effectiveLabels = targetSupportsLabels(for: plan) ? plan.labels : []
           let labelsText =
-            plan.labels.isEmpty ? L10n.string("None") : plan.labels.joined(separator: ", ")
+            effectiveLabels.isEmpty ? L10n.string("None") : effectiveLabels.joined(separator: ", ")
           let effectiveCategory =
             resolvedCurrentDestination?.category
             ?? (plan.targetServer.capabilities.supportsCategories ? plan.category : nil)
@@ -2785,7 +2829,7 @@ struct AddTorrentSheet: View {
     sourceCameFromWatchFolder = false
     mode = .magnetOrURL
     magnetInput = prefill.sourceURL ?? ""
-    let nextLabels = (!prefill.labels.isEmpty && appState.supportsLabels) ? prefill.labels : []
+    let nextLabels = AddTorrentSheetPolicy.prefillLabels(from: prefill)
     labelsInput = nextLabels.joined(separator: ", ")
     let nextPaused = prefill.startPaused ?? false
     startPaused = nextPaused
@@ -2974,7 +3018,8 @@ struct AddTorrentSheet: View {
       autoManagedOverride: autoManagedOverride,
       availableCategories: controls.categories,
       sessionDownloadDir: targetSessionDir,
-      categoriesMatchTarget: controls.categoriesMatchTarget
+      categoriesMatchTarget: controls.categoriesMatchTarget,
+      targetSupportsLabels: targetSupportsLabels(for: basePlan)
     )
     let finalPlan = submission.plan
     let chosenAutoManaged = submission.autoManaged
