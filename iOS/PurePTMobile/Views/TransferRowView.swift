@@ -1,8 +1,12 @@
 import PurePTCore
 import SwiftUI
 
-/// Lightweight transfer row rendering preformatted `TransferRowPresentation` telemetry.
+/// Lightweight transfer row rendering preformatted `TransferRowPresentation` telemetry with
+/// non-color status indicators, Dynamic Type support, and localized VoiceOver summaries.
 struct TransferRowView: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
   let row: TransferRowPresentation
   let isSelected: Bool
 
@@ -15,19 +19,20 @@ struct TransferRowView: View {
 
         Text(row.name)
           .font(.subheadline.weight(.semibold))
-          .lineLimit(2)
+          .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 2)
           .multilineTextAlignment(.leading)
+          .foregroundStyle(.primary)
 
         Spacer(minLength: 4)
 
         if isSelected {
           Image(systemName: "checkmark.circle.fill")
-            .foregroundStyle(.tint)
-            .accessibilityLabel(L10n.string("Selected"))
+            .foregroundStyle(MobileTheme.infoForeground.color(for: colorScheme))
+            .accessibilityHidden(true)
         }
       }
 
-      HStack(spacing: 8) {
+      MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 8) {
         if let progress = row.progress {
           ProgressView(value: progress, total: 1.0)
             .tint(statusColor)
@@ -40,7 +45,7 @@ struct TransferRowView: View {
         Text(row.progressText)
           .font(.caption.monospacedDigit())
           .foregroundStyle(row.progress == nil ? .secondary : .primary)
-          .frame(minWidth: 44, alignment: .trailing)
+          .frame(minWidth: dynamicTypeSize.isAccessibilitySize ? nil : 44, alignment: .trailing)
       }
 
       ViewThatFits(in: .horizontal) {
@@ -65,23 +70,46 @@ struct TransferRowView: View {
           systemImage: "clock.badge.exclamationmark"
         )
         .font(.caption2.weight(.medium))
-        .foregroundStyle(.orange)
-        .lineLimit(1)
-        .accessibilityLabel(row.hitAndRunEvaluation.detailedRemainingDescription)
+        .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+        .fixedSize(horizontal: false, vertical: true)
       }
 
       if row.hasError, let errorMessage = row.redactedErrorMessage {
         Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
           .font(.caption)
-          .foregroundStyle(.red)
-          .lineLimit(2)
+          .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
+          .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
     .padding(.vertical, 4)
     .contentShape(Rectangle())
-    .listRowBackground(
-      isSelected ? Color.accentColor.opacity(0.12) : Color.clear
-    )
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(row.name)
+    .accessibilityValue(accessibilitySummary)
+    .accessibilityHint(L10n.string("Double tap to inspect details and controls."))
+    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+  }
+
+  private var accessibilitySummary: String {
+    var parts: [String] = [
+      row.stateLabel,
+      row.progressText,
+      L10n.format("Download speed %@", row.downloadRateText),
+      L10n.format("Upload speed %@", row.uploadRateText),
+      L10n.format("Ratio %@", row.ratioText),
+      L10n.format("ETA %@", row.etaText),
+    ]
+    if row.hitAndRunEvaluation.requiresRemovalWarning {
+      parts.append(row.hitAndRunEvaluation.detailedRemainingDescription)
+    }
+    if row.hasError, let errorMessage = row.redactedErrorMessage {
+      parts.append(errorMessage)
+    }
+    if isSelected {
+      parts.append(L10n.string("Selected"))
+    }
+    return parts.joined(separator: ", ")
   }
 
   private func adaptivePair<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -113,24 +141,24 @@ struct TransferRowView: View {
   private var ratioAndETA: some View {
     Text(L10n.format("R %@", row.ratioText))
       .font(.caption.monospacedDigit())
-      .foregroundStyle(row.ratio == nil ? .tertiary : .secondary)
+      .foregroundStyle(row.ratio == nil ? .secondary : .primary)
 
     Text(L10n.format("ETA %@", row.etaText))
       .font(.caption.monospacedDigit())
-      .foregroundStyle(row.etaSeconds == nil ? .tertiary : .secondary)
+      .foregroundStyle(row.etaSeconds == nil ? .secondary : .primary)
   }
 
   private var statusColor: Color {
     if row.hasError {
-      return .red
+      return MobileTheme.dangerForeground.color(for: colorScheme)
     }
     switch row.status {
     case .download, .downloadWait:
-      return .blue
+      return MobileTheme.infoForeground.color(for: colorScheme)
     case .seed, .seedWait:
-      return .green
+      return MobileTheme.successForeground.color(for: colorScheme)
     case .check, .checkWait:
-      return .orange
+      return MobileTheme.warningForeground.color(for: colorScheme)
     case .stopped:
       return .secondary
     }

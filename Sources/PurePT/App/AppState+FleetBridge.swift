@@ -339,7 +339,7 @@ extension AppState {
     await fleetControlTask?.value
     guard !Task.isCancelled else { return }
     let updated = await fleetMonitor.pollAllMonitoredUpdatesOnce(
-      profiles: profiles.filter { !restoreSafetyHold.isProfileHeld($0.id) },
+      profiles: eligibleFleetProfiles(),
       selectedProfileID: selectedProfileID,
       forceSessionFetch: true
     )
@@ -350,7 +350,7 @@ extension AppState {
   }
 
   func enforceFleetPTSafeMode(for profileID: UUID) async {
-    guard !restoreSafetyHold.isProfileHeld(profileID) else { return }
+    guard isFleetProfileEligible(profileID) else { return }
     if profileID == selectedProfileID {
       await enforcePTSafeModeNow()
       return
@@ -362,6 +362,7 @@ extension AppState {
       let updatedConfig = try await fleetMonitor.enforcePTSafeMode(for: profile)
       let cached = await fleetMonitor.cachedSnapshotUpdates()
       guard !Task.isCancelled,
+        isFleetProfileEligible(profileID),
         let currentProfile = profiles.first(where: { $0.id == profileID }),
         currentProfile.fleetConnectionToken == targetToken
       else {
@@ -428,6 +429,7 @@ extension AppState {
         return
       }
       guard !Task.isCancelled,
+        isFleetProfileEligible(profileID),
         let currentProfile = profiles.first(where: { $0.id == profileID }),
         currentProfile.fleetConnectionToken == targetToken
       else {
@@ -525,11 +527,17 @@ extension AppState {
     }
   }
 
+  private func isFleetProfileEligible(_ profileID: UUID) -> Bool {
+    serverCredentialFailures[profileID] == nil && !restoreSafetyHold.isProfileHeld(profileID)
+  }
+
+  private func eligibleFleetProfiles() -> [ServerProfile] {
+    profiles.filter { isFleetProfileEligible($0.id) }
+  }
+
   func reconcileFleetMonitor() {
     guard backgroundAutomationEnabled else { return }
-    let profilesSnapshot = profiles.filter {
-      serverCredentialFailures[$0.id] == nil && !restoreSafetyHold.isProfileHeld($0.id)
-    }
+    let profilesSnapshot = eligibleFleetProfiles()
     let activeID = selectedProfileID
     let shouldRun = isPollingDesired
     let interval = fleetPollingInterval
@@ -566,7 +574,7 @@ extension AppState {
 
   private func applyBackgroundFleetSnapshotUpdate(_ update: FleetSnapshotUpdate) {
     let profileID = update.snapshot.id
-    guard !restoreSafetyHold.isProfileHeld(profileID), profileID != selectedProfileID,
+    guard isFleetProfileEligible(profileID), profileID != selectedProfileID,
       let profile = profiles.first(where: { $0.id == profileID }),
       profile.fleetMonitoringEnabled
     else {

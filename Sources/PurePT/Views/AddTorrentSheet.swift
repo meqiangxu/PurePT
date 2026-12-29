@@ -151,6 +151,184 @@ enum AddTorrentSheetPolicy {
     }
   }
 
+  struct TargetCategoryCache: Equatable, Sendable {
+    private(set) var target: ServerCategoryTarget?
+    private(set) var categories: [TorrentCategory] = []
+    private(set) var isLoaded: Bool = false
+    private(set) var isLoading: Bool = false
+    private(set) var errorMessage: String?
+    private(set) var generation: UInt64 = 0
+
+    @discardableResult
+    mutating func beginLoad(for nextTarget: ServerCategoryTarget) -> UInt64 {
+      generation &+= 1
+      if target != nextTarget {
+        target = nextTarget
+        categories = []
+        isLoaded = false
+      }
+      isLoading = true
+      errorMessage = nil
+      return generation
+    }
+
+    @discardableResult
+    mutating func finishLoad(
+      for loadedTarget: ServerCategoryTarget,
+      categories nextCategories: [TorrentCategory],
+      generation expectedGeneration: UInt64? = nil
+    ) -> Bool {
+      if let expectedGeneration {
+        guard target == loadedTarget, generation == expectedGeneration else { return false }
+      } else {
+        guard target == loadedTarget else { return false }
+      }
+      generation &+= 1
+      categories = nextCategories
+      isLoaded = true
+      isLoading = false
+      errorMessage = nil
+      return true
+    }
+
+    @discardableResult
+    mutating func failLoad(
+      for failedTarget: ServerCategoryTarget,
+      message: String,
+      generation expectedGeneration: UInt64? = nil
+    ) -> Bool {
+      if let expectedGeneration {
+        guard target == failedTarget, generation == expectedGeneration else { return false }
+      } else {
+        guard target == failedTarget else { return false }
+      }
+      generation &+= 1
+      categories = []
+      isLoaded = false
+      isLoading = false
+      errorMessage = message
+      return true
+    }
+
+    mutating func reset(to nextTarget: ServerCategoryTarget? = nil) {
+      guard
+        target != nextTarget || !categories.isEmpty || isLoaded || isLoading || errorMessage != nil
+      else { return }
+      generation &+= 1
+      target = nextTarget
+      categories = []
+      isLoaded = false
+      isLoading = false
+      errorMessage = nil
+    }
+
+    func categories(for expectedTarget: ServerCategoryTarget) -> [TorrentCategory]? {
+      guard target == expectedTarget, isLoaded else { return nil }
+      return categories
+    }
+  }
+
+  struct CategoryControlsState: Equatable, Sendable {
+    let target: ServerCategoryTarget?
+    let isVisible: Bool
+    let isManagementEnabled: Bool
+    let categories: [TorrentCategory]
+    let categoriesMatchTarget: Bool
+    let selectedCategory: String
+    let autoManagedSelection: Int
+    let isLoading: Bool
+    let errorMessage: String?
+  }
+
+  /// Resolves category visibility, editability, list, and selection for `targetPlan`.
+  static func resolveCategoryControls(
+    targetPlan: ImportRoutingPlan?,
+    canAddressTarget: Bool,
+    selectedProfileID: UUID,
+    selectedProfileCategories: [TorrentCategory],
+    remoteCache: TargetCategoryCache,
+    selectedCategory: String,
+    selectedCategoryTarget: ServerCategoryTarget?,
+    autoManagedSelection: Int
+  ) -> CategoryControlsState {
+    guard let targetPlan else {
+      return CategoryControlsState(
+        target: nil,
+        isVisible: false,
+        isManagementEnabled: false,
+        categories: [],
+        categoriesMatchTarget: false,
+        selectedCategory: "",
+        autoManagedSelection: 0,
+        isLoading: false,
+        errorMessage: nil
+      )
+    }
+    let target = ServerCategoryTarget(targetPlan.targetServer)
+    guard target.supportsCategories else {
+      return CategoryControlsState(
+        target: target,
+        isVisible: false,
+        isManagementEnabled: false,
+        categories: [],
+        categoriesMatchTarget: false,
+        selectedCategory: "",
+        autoManagedSelection: 0,
+        isLoading: false,
+        errorMessage: nil
+      )
+    }
+    let isSelectedProfile = target.profileID == selectedProfileID
+    let resolvedCategories: [TorrentCategory]
+    let categoriesMatchTarget: Bool
+    let isLoading: Bool
+    let errorMessage: String?
+    if !canAddressTarget {
+      resolvedCategories = []
+      categoriesMatchTarget = false
+      isLoading = false
+      errorMessage = nil
+    } else if isSelectedProfile {
+      resolvedCategories = selectedProfileCategories
+      categoriesMatchTarget = true
+      isLoading = false
+      errorMessage = nil
+    } else if let cached = remoteCache.categories(for: target) {
+      resolvedCategories = cached
+      categoriesMatchTarget = true
+      isLoading = false
+      errorMessage = nil
+    } else {
+      resolvedCategories = []
+      categoriesMatchTarget = false
+      isLoading = remoteCache.target == target && remoteCache.isLoading
+      errorMessage = remoteCache.target == target ? remoteCache.errorMessage : nil
+    }
+
+    let boundToTarget = selectedCategoryTarget == target && canAddressTarget
+    let rawCategory = boundToTarget ? selectedCategory : ""
+    let effectiveCategory: String
+    if categoriesMatchTarget, !rawCategory.isEmpty,
+      !resolvedCategories.contains(where: { $0.name == rawCategory })
+    {
+      effectiveCategory = ""
+    } else {
+      effectiveCategory = rawCategory
+    }
+    let effectiveAutoManaged = boundToTarget ? autoManagedSelection : 0
+    return CategoryControlsState(
+      target: target,
+      isVisible: true,
+      isManagementEnabled: canAddressTarget,
+      categories: resolvedCategories,
+      categoriesMatchTarget: categoriesMatchTarget,
+      selectedCategory: effectiveCategory,
+      autoManagedSelection: effectiveAutoManaged,
+      isLoading: isLoading,
+      errorMessage: errorMessage
+    )
+  }
+
   /// Applies an incoming browser handoff download directory to `state`.
   ///
   /// Non-empty paths (even if unsafe) are recorded as explicit prefill values bound to
@@ -160,7 +338,8 @@ enum AddTorrentSheetPolicy {
     targetPlan: ImportRoutingPlan?,
     availableCategories: [TorrentCategory],
     sessionDownloadDir: String?,
-    to state: inout DownloadDirState
+    to state: inout DownloadDirState,
+    categoriesMatchTarget: Bool = false
   ) {
     let trimmedPrefillDir = rawDownloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
     if let dir = trimmedPrefillDir, !dir.isEmpty {
@@ -172,7 +351,8 @@ enum AddTorrentSheetPolicy {
           autoFillDownloadDir(
             plan: $0,
             availableCategories: availableCategories,
-            sessionDownloadDir: sessionDownloadDir
+            sessionDownloadDir: sessionDownloadDir,
+            categoriesMatchTarget: categoriesMatchTarget
           )
         } ?? (sessionDownloadDir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
       state.setAutoFilled(defaultDir)
@@ -188,14 +368,16 @@ enum AddTorrentSheetPolicy {
     targetPlan: ImportRoutingPlan?,
     availableCategories: [TorrentCategory],
     sessionDownloadDir: String?,
-    to state: inout DownloadDirState
+    to state: inout DownloadDirState,
+    categoriesMatchTarget: Bool = false
   ) -> DirectoryTarget? {
     guard let targetPlan else { return nil }
     let newTarget = DirectoryTarget(targetPlan.targetServer)
     let fallbackDir = autoFillDownloadDir(
       plan: targetPlan,
       availableCategories: availableCategories,
-      sessionDownloadDir: sessionDownloadDir
+      sessionDownloadDir: sessionDownloadDir,
+      categoriesMatchTarget: categoriesMatchTarget
     )
     state.applyTargetChange(to: newTarget, fallbackAutoFillDir: fallbackDir)
     return newTarget
@@ -221,7 +403,8 @@ enum AddTorrentSheetPolicy {
     autoManagedSelection: Int,
     autoManagedOverride: Bool? = nil,
     availableCategories: [TorrentCategory] = [],
-    sessionDownloadDir: String? = nil
+    sessionDownloadDir: String? = nil,
+    categoriesMatchTarget: Bool = false
   ) -> ResolvedDestination {
     let targetSupportsCategories = plan.targetServer.capabilities.supportsCategories
     let chosenCategory: String? =
@@ -262,20 +445,19 @@ enum AddTorrentSheetPolicy {
       !resolvedDir.isEmpty
     {
       previewDownloadDir = resolvedDir
-    } else if !plan.routesAwayFromFallbackServer {
-      if let chosenCategory {
-        if chosenAutoManaged == true,
-          let category = availableCategories.first(where: { $0.name == chosenCategory }),
-          let safeCategoryPath = ImportRoutingResolver.validatePathSafety(category.savePath)
-        {
-          previewDownloadDir = safeCategoryPath
-        } else {
-          previewDownloadDir = ""
-        }
+    } else if let chosenCategory {
+      if chosenAutoManaged == true,
+        !plan.routesAwayFromFallbackServer || categoriesMatchTarget,
+        let category = availableCategories.first(where: { $0.name == chosenCategory }),
+        let safeCategoryPath = ImportRoutingResolver.validatePathSafety(category.savePath)
+      {
+        previewDownloadDir = safeCategoryPath
       } else {
-        previewDownloadDir =
-          sessionDownloadDir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        previewDownloadDir = ""
       }
+    } else if !plan.routesAwayFromFallbackServer {
+      previewDownloadDir =
+        sessionDownloadDir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     } else {
       previewDownloadDir = ""
     }
@@ -299,7 +481,8 @@ enum AddTorrentSheetPolicy {
     explicitPausedOverride: Bool? = nil,
     autoManagedOverride: Bool? = nil,
     availableCategories: [TorrentCategory] = [],
-    sessionDownloadDir: String? = nil
+    sessionDownloadDir: String? = nil,
+    categoriesMatchTarget: Bool = false
   ) -> Submission {
     let effectivePaused = pausedOverride ?? explicitPausedOverride ?? basePlan.paused
     let parsedLabels = TorrentLabelUtility.parseInput(labelsInput)
@@ -311,7 +494,8 @@ enum AddTorrentSheetPolicy {
       autoManagedSelection: autoManagedSelection,
       autoManagedOverride: autoManagedOverride,
       availableCategories: availableCategories,
-      sessionDownloadDir: sessionDownloadDir
+      sessionDownloadDir: sessionDownloadDir,
+      categoriesMatchTarget: categoriesMatchTarget
     )
     let finalBinding = ImportTargetBinding(
       serverID: basePlan.binding.serverID,
@@ -343,7 +527,8 @@ enum AddTorrentSheetPolicy {
   static func autoFillDownloadDir(
     plan: ImportRoutingPlan?,
     availableCategories: [TorrentCategory] = [],
-    sessionDownloadDir: String? = nil
+    sessionDownloadDir: String? = nil,
+    categoriesMatchTarget: Bool = false
   ) -> String {
     guard let plan else { return "" }
     return resolveDestination(
@@ -352,7 +537,8 @@ enum AddTorrentSheetPolicy {
       selectedCategory: "",
       autoManagedSelection: 0,
       availableCategories: availableCategories,
-      sessionDownloadDir: sessionDownloadDir
+      sessionDownloadDir: sessionDownloadDir,
+      categoriesMatchTarget: categoriesMatchTarget
     ).previewDownloadDir
   }
 
@@ -444,6 +630,12 @@ struct AddTorrentSheet: View {
     let path: String
   }
 
+  private struct CategoryFetchKey: Equatable {
+    let target: ServerCategoryTarget?
+    let isSelectedProfile: Bool
+    let isAddressable: Bool
+  }
+
   @Environment(AppState.self) private var appState
   @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -470,8 +662,12 @@ struct AddTorrentSheet: View {
   @State private var directoryTarget: AddTorrentSheetPolicy.DirectoryTarget?
   @State private var labelsInput: String = ""
   @State private var selectedCategory: String = ""
+  @State private var selectedCategoryTarget: ServerCategoryTarget?
   @State private var autoManagedSelection: Int = 0  // 0: Preserve default, 1: On, 2: Off
-  @State private var isNestedCategoryManagerPresented: Bool = false
+  @State private var targetCategoriesState = AddTorrentSheetPolicy.TargetCategoryCache()
+  @State private var nestedCategoryManagerTarget: ServerCategoryTarget?
+  @State private var nestedCategoryManagerInitialName: String?
+  @State private var nestedCategoryManagerInitialCategories: [TorrentCategory] = []
   @State private var startPaused: Bool = false
   @State private var isSubmitting: Bool = false
   @State private var isParsingTorrentFile: Bool = false
@@ -547,10 +743,14 @@ struct AddTorrentSheet: View {
       defaultPaused: defaultPaused
     )
     if let plan = decision.plan {
+      let controls = categoryControls(for: plan)
+      let targetSessionDir =
+        plan.routesAwayFromFallbackServer ? nil : appState.sessionConfig?.downloadDir
       return AddTorrentSheetPolicy.autoFillDownloadDir(
         plan: plan,
-        availableCategories: appState.serverCategories,
-        sessionDownloadDir: appState.sessionConfig?.downloadDir
+        availableCategories: controls.categories,
+        sessionDownloadDir: targetSessionDir,
+        categoriesMatchTarget: controls.categoriesMatchTarget
       )
     }
     return appState.sessionConfig?.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -560,18 +760,57 @@ struct AddTorrentSheet: View {
     routingDecision(explicitDownloadDir: explicitInputDownloadDir())
   }
 
+  private func categoryControls(
+    for plan: ImportRoutingPlan?
+  ) -> AddTorrentSheetPolicy.CategoryControlsState {
+    let canAddress =
+      plan.map { appState.canAddressCategories(for: ServerCategoryTarget($0.targetServer)) }
+      ?? false
+    return AddTorrentSheetPolicy.resolveCategoryControls(
+      targetPlan: plan,
+      canAddressTarget: canAddress,
+      selectedProfileID: appState.selectedProfileID,
+      selectedProfileCategories: appState.serverCategories,
+      remoteCache: targetCategoriesState,
+      selectedCategory: selectedCategory,
+      selectedCategoryTarget: selectedCategoryTarget,
+      autoManagedSelection: autoManagedSelection
+    )
+  }
+
+  private var currentCategoryControls: AddTorrentSheetPolicy.CategoryControlsState {
+    categoryControls(for: routingTargetPlan)
+  }
+
+  private var targetCategoryTarget: ServerCategoryTarget? {
+    routingTargetPlan.map { ServerCategoryTarget($0.targetServer) }
+  }
+
+  private var targetCategoryFetchKey: CategoryFetchKey {
+    let target = targetCategoryTarget
+    return CategoryFetchKey(
+      target: target,
+      isSelectedProfile: target?.profileID == appState.selectedProfileID,
+      isAddressable: target.map { appState.canAddressCategories(for: $0) } ?? false
+    )
+  }
+
   private var resolvedCurrentDestination: AddTorrentSheetPolicy.ResolvedDestination? {
     guard let plan = currentRoutingDecision.plan else { return nil }
+    let controls = categoryControls(for: plan)
+    let targetSessionDir =
+      plan.routesAwayFromFallbackServer ? nil : appState.sessionConfig?.downloadDir
     let validatedExplicitDir = explicitInputDownloadDir().flatMap(
       ImportRoutingResolver.validatePathSafety
     )
     return AddTorrentSheetPolicy.resolveDestination(
       plan: plan,
       validatedExplicitDir: validatedExplicitDir,
-      selectedCategory: selectedCategory,
-      autoManagedSelection: autoManagedSelection,
-      availableCategories: appState.serverCategories,
-      sessionDownloadDir: appState.sessionConfig?.downloadDir
+      selectedCategory: controls.selectedCategory,
+      autoManagedSelection: controls.autoManagedSelection,
+      availableCategories: controls.categories,
+      sessionDownloadDir: targetSessionDir,
+      categoriesMatchTarget: controls.categoriesMatchTarget
     )
   }
 
@@ -668,8 +907,8 @@ struct AddTorrentSheet: View {
       // Download directory & presets
       downloadDirSection
 
-      // Optional category & auto-management (qBittorrent only)
-      if appState.supportsCategories {
+      // Optional category & auto-management (bound to resolved target)
+      if currentCategoryControls.isVisible {
         categorySection
       }
 
@@ -769,6 +1008,40 @@ struct AddTorrentSheet: View {
     .task(id: freeSpaceQueryKey) {
       await queryFreeSpace(for: freeSpaceQueryKey)
     }
+    .task(id: targetCategoryFetchKey) {
+      await fetchTargetCategories(for: targetCategoryFetchKey)
+    }
+    .sheet(
+      item: $nestedCategoryManagerTarget,
+      onDismiss: {
+        nestedCategoryManagerInitialName = nil
+        nestedCategoryManagerInitialCategories = []
+      }
+    ) { boundTarget in
+      CategoryManagerSheet(
+        boundTarget: boundTarget,
+        initialEditingName: nestedCategoryManagerInitialName,
+        initialCategories: nestedCategoryManagerInitialCategories,
+        onCategoriesUpdated: { updatedTarget, updatedCategories in
+          guard targetCategoryTarget == updatedTarget else { return }
+          if updatedTarget.profileID != appState.selectedProfileID {
+            targetCategoriesState.finishLoad(
+              for: updatedTarget,
+              categories: updatedCategories
+            )
+          }
+          if selectedCategoryTarget == updatedTarget,
+            !selectedCategory.isEmpty,
+            !updatedCategories.contains(where: { $0.name == selectedCategory })
+          {
+            selectedCategory = ""
+          }
+        }
+      )
+      .environment(appState)
+      .environment(\.locale, appState.languageMode.effectiveLocale)
+      .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
     .onChange(of: appState.pendingTorrentFileURL) { _, newURL in
       if let newURL {
         clearPrefillOverrides()
@@ -817,23 +1090,40 @@ struct AddTorrentSheet: View {
       rebuildSelectionSummaryCache()
     }
     .onChange(of: observedRoutingTarget) { _, _ in
+      let nextPlan = routingTargetPlan
+      let nextControls = categoryControls(for: nextPlan)
+      let nextSessionDir =
+        nextPlan?.routesAwayFromFallbackServer == false
+        ? appState.sessionConfig?.downloadDir : nil
       guard
         let newTarget = AddTorrentSheetPolicy.applyRoutingTargetChange(
-          targetPlan: routingTargetPlan,
-          availableCategories: appState.serverCategories,
-          sessionDownloadDir: appState.sessionConfig?.downloadDir,
-          to: &downloadDirState
+          targetPlan: nextPlan,
+          availableCategories: nextControls.categories,
+          sessionDownloadDir: nextSessionDir,
+          to: &downloadDirState,
+          categoriesMatchTarget: nextControls.categoriesMatchTarget
         )
       else {
         return
       }
       directoryTarget = newTarget
       selectedCategory = ""
+      selectedCategoryTarget = nil
       autoManagedSelection = 0
       selectedCrossSeedCandidateID = nil
       freeSpaceState = .idle
       hasCompletedInitialSpaceProbe = false
       errorMessage = nil
+    }
+    .onChange(of: targetCategoryTarget) { _, nextTarget in
+      if targetCategoriesState.target != nextTarget {
+        targetCategoriesState.reset(to: nil)
+      }
+      if selectedCategoryTarget != nextTarget {
+        selectedCategory = ""
+        selectedCategoryTarget = nil
+        autoManagedSelection = 0
+      }
     }
     .onChange(of: resolvedAutoFillTarget) { _, _ in
       syncAutoFilledDownloadDir()
@@ -1146,46 +1436,78 @@ struct AddTorrentSheet: View {
   }
 
   private var categorySection: some View {
-    VStack(alignment: .leading, spacing: 6) {
+    let controls = currentCategoryControls
+    let categoryBinding = Binding<String>(
+      get: { controls.selectedCategory },
+      set: { newValue in
+        guard let target = controls.target, controls.isManagementEnabled else { return }
+        selectedCategory = newValue
+        selectedCategoryTarget = target
+      }
+    )
+    let autoManagedBinding = Binding<Int>(
+      get: { controls.autoManagedSelection },
+      set: { newValue in
+        guard let target = controls.target, controls.isManagementEnabled else { return }
+        autoManagedSelection = newValue
+        selectedCategoryTarget = target
+      }
+    )
+
+    return VStack(alignment: .leading, spacing: 6) {
       HStack {
         Text("Category (optional)")
           .font(.caption.weight(.semibold))
           .foregroundStyle(.secondary)
+        if controls.isLoading {
+          ProgressView()
+            .controlSize(.mini)
+        }
         Spacer()
         Button("Manage…") {
-          appState.categoryErrorMessage = nil
-          appState.categoryManagerEditingName = TorrentCategoryUtility.normalizeName(
-            selectedCategory)
-          isNestedCategoryManagerPresented = true
-          Task { await appState.refreshCategories() }
+          guard let target = controls.target, controls.isManagementEnabled else { return }
+          nestedCategoryManagerInitialName = TorrentCategoryUtility.normalizeName(
+            controls.selectedCategory
+          )
+          nestedCategoryManagerInitialCategories = controls.categories
+          nestedCategoryManagerTarget = target
         }
         .buttonStyle(.link)
         .font(.caption2)
-        .sheet(isPresented: $isNestedCategoryManagerPresented) {
-          CategoryManagerSheet()
-            .environment(appState)
-            .environment(\.locale, appState.languageMode.effectiveLocale)
-            .preferredColorScheme(appState.appearanceMode.colorScheme)
-        }
+        .disabled(!controls.isManagementEnabled)
       }
 
       HStack(spacing: 10) {
-        Picker("Category", selection: $selectedCategory) {
+        Picker("Category", selection: categoryBinding) {
           Text("Uncategorized").tag("")
-          ForEach(appState.serverCategories) { category in
+          ForEach(controls.categories) { category in
             Text(category.name).tag(category.name)
           }
         }
         .labelsHidden()
         .frame(maxWidth: .infinity)
+        .disabled(!controls.isManagementEnabled)
 
-        Picker("Auto Management", selection: $autoManagedSelection) {
+        Picker("Auto Management", selection: autoManagedBinding) {
           Text("Default TMM").tag(0)
           Text("Auto TMM On").tag(1)
           Text("Auto TMM Off").tag(2)
         }
         .labelsHidden()
         .frame(width: 140)
+        .disabled(!controls.isManagementEnabled)
+      }
+
+      if let categoryError = controls.errorMessage {
+        Text(categoryError)
+          .font(.caption2)
+          .foregroundStyle(.red)
+          .fixedSize(horizontal: false, vertical: true)
+      } else if !controls.isManagementEnabled, controls.target != nil {
+        Text("The target server changed or is no longer available for category management.")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
   }
@@ -1783,6 +2105,58 @@ struct AddTorrentSheet: View {
     }
   }
 
+  private func fetchTargetCategories(for key: CategoryFetchKey) async {
+    guard !Task.isCancelled else { return }
+    guard let target = key.target,
+      target.supportsCategories,
+      key.isAddressable,
+      !key.isSelectedProfile
+    else {
+      targetCategoriesState.reset(to: nil)
+      return
+    }
+
+    let loadToken = targetCategoriesState.beginLoad(for: target)
+    do {
+      let fetched = try await appState.fetchCategories(for: target)
+      guard !Task.isCancelled,
+        targetCategoryTarget == target,
+        appState.canAddressCategories(for: target)
+      else {
+        return
+      }
+      guard
+        targetCategoriesState.finishLoad(
+          for: target,
+          categories: fetched,
+          generation: loadToken
+        )
+      else {
+        return
+      }
+      if selectedCategoryTarget == target,
+        !selectedCategory.isEmpty,
+        !fetched.contains(where: { $0.name == selectedCategory })
+      {
+        selectedCategory = ""
+      }
+    } catch {
+      guard !Task.isCancelled, targetCategoryTarget == target else { return }
+      if AppState.isCancellationOrProfileChange(error) {
+        if targetCategoriesState.generation == loadToken {
+          targetCategoriesState.reset(to: nil)
+        }
+        return
+      }
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      targetCategoriesState.failLoad(
+        for: target,
+        message: L10n.format("Could not load categories: %@", redacted),
+        generation: loadToken
+      )
+    }
+  }
+
   private func queryFreeSpace(for key: FreeSpaceQueryKey) async {
     guard !Task.isCancelled, key.target == activeDirectoryTarget else { return }
     guard key.isConnected, !key.path.isEmpty else {
@@ -1868,12 +2242,17 @@ struct AddTorrentSheet: View {
       explicitPaused: prefill.startPaused,
       defaultPaused: nextPaused
     ).plan
+    let prefillControls = categoryControls(for: prefillTargetPlan)
+    let prefillSessionDownloadDir =
+      (prefillTargetPlan?.routesAwayFromFallbackServer == false)
+      ? appState.sessionConfig?.downloadDir : nil
     AddTorrentSheetPolicy.applyPrefillDownloadDir(
       prefill.downloadDir,
       targetPlan: prefillTargetPlan,
-      availableCategories: appState.serverCategories,
-      sessionDownloadDir: appState.sessionConfig?.downloadDir,
-      to: &downloadDirState
+      availableCategories: prefillControls.categories,
+      sessionDownloadDir: prefillSessionDownloadDir,
+      to: &downloadDirState,
+      categoriesMatchTarget: prefillControls.categoriesMatchTarget
     )
     errorMessage = nil
     rebuildCrossSeedCandidatesCache()
@@ -1983,17 +2362,21 @@ struct AddTorrentSheet: View {
     } else {
       validatedExplicitDir = nil
     }
+    let controls = categoryControls(for: basePlan)
+    let targetSessionDir =
+      basePlan.routesAwayFromFallbackServer ? nil : appState.sessionConfig?.downloadDir
     let submission = AddTorrentSheetPolicy.makeSubmission(
       basePlan: basePlan,
       validatedExplicitDir: validatedExplicitDir,
       labelsInput: labelsInput,
-      selectedCategory: selectedCategory,
-      autoManagedSelection: autoManagedSelection,
+      selectedCategory: controls.selectedCategory,
+      autoManagedSelection: controls.autoManagedSelection,
       pausedOverride: pausedOverride,
       explicitPausedOverride: explicitPausedOverride,
       autoManagedOverride: autoManagedOverride,
-      availableCategories: appState.serverCategories,
-      sessionDownloadDir: appState.sessionConfig?.downloadDir
+      availableCategories: controls.categories,
+      sessionDownloadDir: targetSessionDir,
+      categoriesMatchTarget: controls.categoriesMatchTarget
     )
     let finalPlan = submission.plan
     let chosenAutoManaged = submission.autoManaged

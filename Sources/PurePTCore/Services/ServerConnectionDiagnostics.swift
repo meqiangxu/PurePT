@@ -228,6 +228,15 @@ public enum ServerConnectionRecoveryAction: String, Equatable, Hashable, Sendabl
 
 /// User-facing, strictly redacted connectivity failure diagnosis with recovery guidance.
 public struct ServerConnectionDiagnosis: LocalizedError, Equatable, Sendable {
+  // Preserve only the non-sensitive distinctions needed to translate a cached failure.
+  fileprivate enum EndpointFailure: Equatable, Sendable {
+    case invalidURL
+    case httpStatus(Int)
+    case decoding
+  }
+  fileprivate var endpointFailure: EndpointFailure?
+  fileprivate var profileChanged = false
+
   /// Canonical failure category.
   public let kind: ServerConnectionFailureKind
   /// Short localized title describing what failed.
@@ -425,7 +434,7 @@ public enum ServerConnectionErrorClassifier {
         return invalidEndpointDiagnosis(
           engine: profile.engine,
           detail: redactedDetail,
-          reason: L10n.string("The host, port, or base path does not form a valid URL.")
+          reason: .invalidURL
         )
       case .httpError(let statusCode, _):
         if statusCode == 401 {
@@ -438,10 +447,7 @@ public enum ServerConnectionErrorClassifier {
           return invalidEndpointDiagnosis(
             engine: profile.engine,
             detail: redactedDetail,
-            reason: L10n.format(
-              "The server responded with HTTP %lld. Check your reverse-proxy base path and port.",
-              statusCode
-            )
+            reason: .httpStatus(statusCode)
           )
         }
         return daemonErrorDiagnosis(detail: redactedDetail)
@@ -449,24 +455,13 @@ public enum ServerConnectionErrorClassifier {
         return invalidEndpointDiagnosis(
           engine: profile.engine,
           detail: redactedDetail,
-          reason: L10n.format(
-            "The server did not return a valid %@ API response. "
-              + "Check the engine type and base path.",
-            profile.engine.displayName
-          )
+          reason: .decoding
         )
       case .rpcError, .missingSessionID, .encodingError, .invalidArgument,
         .addedTorrentFileSelectionFailed:
         return daemonErrorDiagnosis(detail: redactedDetail)
       case .profileChanged:
-        return ServerConnectionDiagnosis(
-          kind: .unknown,
-          title: L10n.string("Server Changed"),
-          message: L10n.string("The server configuration changed while testing. Please try again."),
-          detail: redactedDetail,
-          recoverySteps: [L10n.string("Tap Retry Test to verify the current server settings.")],
-          actions: [.retry]
-        )
+        return profileChangedDiagnosis(detail: redactedDetail)
       case .networkError:
         break
       }
@@ -500,11 +495,58 @@ public enum ServerConnectionErrorClassifier {
       return unreachableDiagnosis(scope: scope, engine: profile.engine, detail: redactedDetail)
     }
 
+    return unknownDiagnosis(detail: redactedDetail)
+  }
+
+  /// Rebuilds the guidance for a classified error without retaining the error or retrying RPC.
+  public static func relocalized(
+    _ diagnosis: ServerConnectionDiagnosis, for profile: ServerProfile
+  ) -> ServerConnectionDiagnosis {
+    let detail = diagnosis.detail
+    let scope = ServerEndpointScope.classify(host: profile.host)
+    switch diagnosis.kind {
+    case .invalidCredentials:
+      return invalidCredentialsDiagnosis(engine: profile.engine, detail: detail)
+    case .accessForbidden:
+      return accessForbiddenDiagnosis(engine: profile.engine, detail: detail)
+    case .certificateFailure:
+      return certificateFailureDiagnosis(detail: detail)
+    case .localNetworkPermissionDenied:
+      return localNetworkDeniedDiagnosis(detail: detail)
+    case .timeout:
+      return timeoutDiagnosis(scope: scope, detail: detail)
+    case .unreachableHost:
+      return unreachableDiagnosis(scope: scope, engine: profile.engine, detail: detail)
+    case .invalidEndpoint:
+      guard let reason = diagnosis.endpointFailure else { return diagnosis }
+      return invalidEndpointDiagnosis(engine: profile.engine, detail: detail, reason: reason)
+    case .daemonError:
+      return daemonErrorDiagnosis(detail: detail)
+    case .unknown:
+      return diagnosis.profileChanged
+        ? profileChangedDiagnosis(detail: detail) : unknownDiagnosis(detail: detail)
+    }
+  }
+
+  private static func profileChangedDiagnosis(detail: String) -> ServerConnectionDiagnosis {
+    var diagnosis = ServerConnectionDiagnosis(
+      kind: .unknown,
+      title: L10n.string("Server Changed"),
+      message: L10n.string("The server configuration changed while testing. Please try again."),
+      detail: detail,
+      recoverySteps: [L10n.string("Tap Retry Test to verify the current server settings.")],
+      actions: [.retry]
+    )
+    diagnosis.profileChanged = true
+    return diagnosis
+  }
+
+  private static func unknownDiagnosis(detail: String) -> ServerConnectionDiagnosis {
     return ServerConnectionDiagnosis(
       kind: .unknown,
       title: L10n.string("Connection Failed"),
       message: L10n.string("PurePT could not complete the connection test."),
-      detail: redactedDetail,
+      detail: detail,
       recoverySteps: [
         L10n.string("Verify the host, port, base path, and HTTPS setting."),
         L10n.string("Tap Retry Test once the server is reachable."),
@@ -678,12 +720,28 @@ public enum ServerConnectionErrorClassifier {
   private static func invalidEndpointDiagnosis(
     engine: EngineKind,
     detail: String,
-    reason: String
+    reason: ServerConnectionDiagnosis.EndpointFailure
   ) -> ServerConnectionDiagnosis {
-    ServerConnectionDiagnosis(
+    let message: String
+    switch reason {
+    case .invalidURL:
+      message = L10n.string("The host, port, or base path does not form a valid URL.")
+    case .httpStatus(let statusCode):
+      message = L10n.format(
+        "The server responded with HTTP %lld. Check your reverse-proxy base path and port.",
+        statusCode
+      )
+    case .decoding:
+      message = L10n.format(
+        "The server did not return a valid %@ API response. "
+          + "Check the engine type and base path.",
+        engine.displayName
+      )
+    }
+    var diagnosis = ServerConnectionDiagnosis(
       kind: .invalidEndpoint,
       title: L10n.string("Endpoint Configuration Error"),
-      message: reason,
+      message: message,
       detail: detail,
       recoverySteps: [
         L10n.format("Verify the selected engine is %@.", engine.displayName),
@@ -694,6 +752,8 @@ public enum ServerConnectionErrorClassifier {
       ],
       actions: [.editServer, .retry]
     )
+    diagnosis.endpointFailure = reason
+    return diagnosis
   }
 
   private static func daemonErrorDiagnosis(detail: String) -> ServerConnectionDiagnosis {

@@ -43,6 +43,7 @@ private actor TaskControllerTestBackend: TorrentBackend {
   init(
     engine: EngineKind,
     supportsReannounce: Bool = true,
+    supportsDHTControl: Bool = true,
     torrents: [Torrent],
     session: SessionConfig = SessionConfig(
       version: "4.0.6",
@@ -64,6 +65,7 @@ private actor TaskControllerTestBackend: TorrentBackend {
         ? [.low, .normal, .high] : [.normal, .high],
       supportsSeparateSeedQueueToggle: engine == .transmission,
       supportsArbitraryTurtleScheduleDays: engine == .transmission,
+      supportsDHTControl: supportsDHTControl,
       supportsReannounce: supportsReannounce
     )
     self.currentProfile = ServerProfile(
@@ -432,6 +434,32 @@ struct Issue341RemoteTaskControllerTests {
 
   @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
   @MainActor
+  func detailAuthenticationErrorTracksLanguage(engine: EngineKind) async {
+    let target = makeFixtureTorrent()
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    await backend.setGetTorrentsError(TransmissionRPCError.unauthorized)
+    await L10n.withLanguageMode(.english) {
+      controller.open(
+        torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+      await controller.refreshDetail()
+    }
+    let original = controller.detailError
+    await backend.setGetTorrentsError(nil)
+    L10n.withLanguageMode(.simplifiedChinese) {
+      controller.refreshLocalization()
+      #expect(controller.detailError == TransmissionRPCError.unauthorized.errorDescription)
+      #expect(controller.detailError != original)
+      #expect(controller.detail?.id == target.id)
+    }
+    await controller.refreshDetail()
+    controller.refreshLocalization()
+    #expect(controller.detailError == nil)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
   func pauseResumeReannounceSuccessAndRefresh(engine: EngineKind) async {
     let active = makeFixtureTorrent(status: .seed, uploadRatio: 2.0, secondsSeeding: 300_000)
     let backend = TaskControllerTestBackend(engine: engine, torrents: [active])
@@ -453,7 +481,12 @@ struct Issue341RemoteTaskControllerTests {
     #expect((await backend.reannounceCalls) == [[active.id]])
     #expect(refreshCount == 1)
 
-    await controller.pause(expectedTorrentID: active.id, expectedServerID: profile.id)
+    await L10n.withLanguageMode(.english) {
+      await controller.pause(expectedTorrentID: active.id, expectedServerID: profile.id)
+    }
+    #expect(controller.feedback?.message == "Task paused.")
+    L10n.withLanguageMode(.simplifiedChinese) { controller.refreshLocalization() }
+    #expect(controller.feedback?.message == L10n.string("Task paused.", locale: "zh-Hans"))
     #expect((await backend.stopCalls) == [[active.id]])
     #expect(refreshCount == 2)
 
@@ -461,6 +494,34 @@ struct Issue341RemoteTaskControllerTests {
     await controller.resume(expectedTorrentID: active.id, expectedServerID: profile.id)
     #expect((await backend.startCalls) == [[active.id]])
     #expect(refreshCount == 3)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func blockedResumeChangesLanguageWithoutRetry(engine: EngineKind) async {
+    let target = makeFixtureTorrent(status: .stopped)
+    let backend = TaskControllerTestBackend(
+      engine: engine, supportsDHTControl: false, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+    await L10n.withLanguageMode(.english) { await controller.resume() }
+    let original = controller.feedback
+    #expect(original?.isError == true)
+    L10n.withLanguageMode(.simplifiedChinese) {
+      controller.refreshLocalization()
+      let expected = L10n.format(
+        "This backend does not support verifying %@. PT Safe Mode is unavailable.", "DHT")
+      #expect(expected != original?.message)
+      #expect(controller.feedback == .failed(message: expected))
+    }
+    L10n.withLanguageMode(.english) { controller.refreshLocalization() }
+    #expect(controller.feedback == original)
+    controller.clearFeedback()
+    controller.refreshLocalization()
+    #expect(controller.feedback == nil)
+    #expect((await backend.startCalls).isEmpty)
+    #expect(await backend.enforcementCount == 0)
   }
 
   @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
@@ -556,6 +617,20 @@ struct Issue341RemoteTaskControllerTests {
     #expect(controller.removalConfirmation?.deleteLocalData == false)
     #expect(controller.removalConfirmation?.serverName == profile.name)
     #expect(controller.removalConfirmation?.redactedTaskName == target.name)
+    let disabled = controller.removalConfirmation
+    let english = L10n.withLanguageMode(.english) { disabled?.feedbackMessage }
+    L10n.withLanguageMode(.simplifiedChinese) {
+      controller.refreshLocalization()
+      let warning = controller.removalConfirmation?.feedbackMessage
+      #expect(warning != english)
+      #expect(
+        warning
+          == L10n.string(
+            "Deleting remote data was turned off automatically because H&R or cross-seed safety "
+              + "risks were detected."
+          ))
+      #expect(controller.removalConfirmation == disabled)
+    }
 
     controller.cancelRemoval()
     #expect(controller.removalConfirmation == nil)
@@ -578,6 +653,19 @@ struct Issue341RemoteTaskControllerTests {
     )
     await controller.updateRemovalDeleteLocalData(true)
     #expect(controller.removalConfirmation?.isConfirmDisabled == true)
+    let blocked = controller.removalConfirmation
+    let originalWarning = L10n.withLanguageMode(.english) { blocked?.feedbackMessage }
+    L10n.withLanguageMode(.simplifiedChinese) {
+      controller.refreshLocalization()
+      let warning = controller.removalConfirmation?.feedbackMessage
+      #expect(warning != originalWarning)
+      #expect(
+        warning
+          == L10n.string(
+            "Cross-seed collision verification was incomplete. Deleting remote data is disabled."
+          ))
+      #expect(controller.removalConfirmation == blocked)
+    }
     await controller.confirmRemoval()
     #expect((await backend.removeCalls).isEmpty)
   }
@@ -685,6 +773,16 @@ struct Issue341RemoteTaskControllerTests {
       return
     }
     #expect((await backend.stopCalls).isEmpty)
+    let english = L10n.withLanguageMode(.english) {
+      captured.safetyReport.items.first?.explanation
+    }
+    L10n.withLanguageMode(.simplifiedChinese) {
+      controller.refreshLocalization()
+      let item = controller.pauseConfirmation?.safetyReport.items.first
+      #expect(item?.explanation != english)
+      #expect(item?.explanation == item?.hitAndRunEvaluation?.detailedRemainingDescription)
+      #expect(controller.pauseConfirmation == captured)
+    }
 
     // Cancelling before confirming (e.g. sheet dismissal) must not prevent confirmPause(captured)
     // when invoked with the captured state.
