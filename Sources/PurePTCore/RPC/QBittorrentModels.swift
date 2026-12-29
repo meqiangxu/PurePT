@@ -437,6 +437,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     let clampedEta: Int64 = (eta < 0 || eta >= 8_640_000) ? -1 : eta
 
     let trackerStats: [TrackerStat]
+    var hasCompleteTrackerStats = true
     if let cachedTrackers, !cachedTrackers.isEmpty {
       // Partial tracker responses must not drop a known H&R rule from the overview.
       if preservePrimaryTracker, !tracker.isEmpty,
@@ -456,6 +457,9 @@ struct QBittorrentTorrentSnapshot: Sendable {
       trackerStats = [synthetic]
     } else {
       trackerStats = []
+      if !hasTrackersCount || trackersCount != 0 {
+        hasCompleteTrackerStats = false
+      }
     }
 
     if resolvedError == 0,
@@ -565,7 +569,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
       name: name != nil, status: wireStatus != nil, progress: progress != nil,
       recheck: progress != nil,
       download: dlspeed != nil,
-      upload: upspeed != nil, ratio: validRatio != nil
+      upload: upspeed != nil, ratio: validRatio != nil,
+      trackerStats: hasCompleteTrackerStats
     )
     return torrent
   }

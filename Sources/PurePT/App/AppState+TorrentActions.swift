@@ -161,7 +161,8 @@ extension AppState {
 
   var needsLinkedTrackerDetails: Bool {
     selectedProfile.engine == .qbittorrent && hitAndRunPolicy.isEnabled
-      && trackerProfiles.contains { $0.linkedHitAndRunOverrideID != nil }
+      && (trackerProfiles.contains { $0.linkedHitAndRunOverrideID != nil }
+        || (trackerProfilesUnreadable && hasActiveTrackerOverrides))
   }
 
   /// Merge full qBittorrent tracker lists into live rows so confirmations and the
@@ -184,11 +185,10 @@ extension AppState {
           return nil
         }
         let confirmed = live.isPrivateUnknown && !detail.isPrivateUnknown
-        if live.trackerStats != detail.trackerStats || confirmed {
-          updates[detail.id] = live.withInspectorDetails(
-            files: live.files, fileStats: live.fileStats, peers: live.peers,
-            trackerStats: detail.trackerStats, confirmedPrivacy: confirmed ? detail.isPrivate : nil
-          )
+        let trackerTelemetryChanged =
+          !live.hasTrackerStatsTelemetry && detail.hasTrackerStatsTelemetry
+        if live.trackerStats != detail.trackerStats || confirmed || trackerTelemetryChanged {
+          updates[detail.id] = live.mergingVerifiedTrackerDetails(from: detail)
         }
       }
       if !updates.isEmpty {
@@ -210,7 +210,8 @@ extension AppState {
     let epoch = connectionEpoch
     let active = deduplicatedTorrents(targets).filter { !$0.status.isPaused }
     guard canVerifyTrackerProtection(for: active),
-      let verified = await verifiedTrackerTargets(active, epoch: epoch)
+      let verified = await verifiedTrackerTargets(active, epoch: epoch),
+      canVerifyTrackerProtection(for: verified)
     else { return }
     let runningTargets = verified.filter { !$0.status.isPaused }
     guard !runningTargets.isEmpty else { return }
@@ -304,6 +305,7 @@ extension AppState {
     guard canVerifyTrackerProtection(for: active) else { return }
     if needsLinkedTrackerDetails {
       guard let verified = await verifiedTrackerTargets(active, epoch: epoch),
+        canVerifyTrackerProtection(for: verified),
         Set(verified.map(\.id)) == Set(torrents.filter { !$0.status.isPaused }.map(\.id))
       else { return }
     }
@@ -365,7 +367,8 @@ extension AppState {
     }
     let active = pool.filter { !$0.status.isPaused }
     guard canVerifyTrackerProtection(for: active),
-      let verified = await verifiedTrackerTargets(active, epoch: epoch)
+      let verified = await verifiedTrackerTargets(active, epoch: epoch),
+      canVerifyTrackerProtection(for: verified)
     else { return }
     let nonProtectedTargets = verified.filter {
       !$0.status.isPaused && !hitAndRunEvaluation(for: $0).isProtected

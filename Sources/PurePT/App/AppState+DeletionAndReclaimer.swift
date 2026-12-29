@@ -406,6 +406,7 @@ extension AppState {
     else { return nil }
     let currentTargets = orderedIDs.compactMap { torrentsByID[$0] }
     guard currentTargets.count == orderedIDs.count else { return nil }
+    guard canVerifyTrackerProtection(for: currentTargets) else { return nil }
     let stillRequiresWarning = currentTargets.contains {
       hitAndRunEvaluation(for: $0).requiresRemovalWarning
     }
@@ -434,6 +435,7 @@ extension AppState {
       await loadReclaimReport() != nil,
       request.reclaimConnectionEpoch == connectionEpoch,
       hasAllRemovalTargets(for: request),
+      canVerifyTrackerProtection(for: liveTorrents(for: request)),
       let report = cachedReclaimReportIfFresh()
     else { return false }
     return Set(request.torrentIDs).isSubset(of: report.candidates.lazy.map(\.id))

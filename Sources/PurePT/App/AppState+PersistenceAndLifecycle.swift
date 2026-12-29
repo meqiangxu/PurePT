@@ -168,13 +168,17 @@ extension AppState {
     }
   }
 
-  /// An unreadable profile list can hide a linked rule even on a public torrent.
+  var hasActiveTrackerOverrides: Bool {
+    hitAndRunPolicy.trackerOverrides.contains { $0.rule.hasActiveTargets }
+  }
+
+  /// An unreadable profile list can hide a linked rule even on a public or unprobed torrent.
   func canVerifyTrackerProtection(for targets: @autoclosure () -> [Torrent]) -> Bool {
-    guard trackerProfilesUnreadable, hitAndRunPolicy.isEnabled,
-      hitAndRunPolicy.trackerOverrides.contains(where: { $0.rule.hasActiveTargets }),
+    guard trackerProfilesUnreadable, hitAndRunPolicy.isEnabled, hasActiveTrackerOverrides,
       targets().contains(where: {
-        !$0.allTrackerHosts.isEmpty
-          && hitAndRunPolicy.matchedOverride(for: $0.allTrackerHosts) == nil
+        $0.allTrackerHosts.isEmpty
+          || !$0.hasTrackerStatsTelemetry
+          || hitAndRunPolicy.matchedOverride(for: $0.allTrackerHosts) == nil
       })
     else { return true }
     showNotice(
