@@ -100,6 +100,14 @@ struct Issue343MobileTorrentImporterTests {
     var sessionSyncState = BackendSessionSyncState(sessionID: "sess-1", rotationCount: 0)
 
     var sessionConfig: SessionConfig
+    private var dispatchHook: (@Sendable () async -> Void)?
+    func setDispatchHook(_ hook: @escaping @Sendable () async -> Void) {
+      dispatchHook = hook
+    }
+    private var priorityHook: (@Sendable () async -> Void)?
+    func setPriorityHook(_ hook: @escaping @Sendable () async -> Void) {
+      priorityHook = hook
+    }
     private var inventoryHook: (@Sendable () async -> Void)?
     func setInventoryHook(_ hook: @escaping @Sendable () async -> Void) {
       inventoryHook = hook
@@ -228,6 +236,7 @@ struct Issue343MobileTorrentImporterTests {
       filesUnwanted: [Int],
       canSubmit: TorrentAddCheck?
     ) async throws -> AddTorrentResult {
+      await dispatchHook?()
       if let canSubmit, !(await canSubmit()) {
         throw CancellationError()
       }
@@ -295,6 +304,7 @@ struct Issue343MobileTorrentImporterTests {
       priority: TorrentFilePriority
     ) async throws {
       events.append("priority(\(priority.rawValue):\(fileIndices))")
+      await priorityHook?()
       if let setPriorityError { throw setPriorityError }
       appliedPriorities[priority] = fileIndices
     }
@@ -1155,7 +1165,9 @@ struct Issue343MobileTorrentImporterTests {
   @MainActor
   @Test("Cancelling during the last inventory read prevents add")
   func cancelBeforeDispatch() async throws {
-    let profile = Self.makeProfile()
+    var isolated = Self.makeProfile()
+    isolated.id = UUID()
+    let profile = isolated
     let backend = RecordingImportBackend(profile: profile)
     let coordinator = MobileTorrentImportCoordinator(
       backendFactory: { _ in backend }, safetyGuardProvider: { MobileSafetyGuard() })
@@ -1322,5 +1334,126 @@ struct Issue343MobileTorrentImporterTests {
       let expected = scenario == "rotatedAfterAdd" ? ["add"] : ["add", "filePrio", "start"]
       #expect(calls.snapshot() == expected)
     }
+  }
+
+  @Test("Import rejects missing payload declarations even with a piece length")
+  func missingPayload() {
+    let info = Self.bencodeDict([
+      ("meta version", Self.bencodeInt(2)), ("piece length", Self.bencodeInt(16384)),
+    ])
+    let v1 = Self.bencodeDict([
+      ("name", Self.bencodeString("MissingLayout")),
+      ("piece length", Self.bencodeInt(16384)),
+      ("pieces", Self.bencodeString(String(repeating: "a", count: 20))),
+    ])
+    for declaration in [info, v1] {
+      let data = Self.bencodeDict([("info", declaration)])
+      #expect(throws: MobileImportValidationError.self) {
+        try MobileTorrentImporter.parseInput(.torrentData(data, sourceName: "fixture.torrent"))
+      }
+    }
+  }
+
+  @MainActor
+  @Test("Two windows cannot add the same transfer while inventory is in flight")
+  func concurrentWindows() async throws {
+    let profile = Self.makeProfile(engine: .qbittorrent)
+    let first = RecordingImportBackend(profile: profile)
+    let second = RecordingImportBackend(profile: profile)
+    let a = MobileTorrentImportCoordinator(
+      backendFactory: { _ in first }, safetyGuardProvider: { MobileSafetyGuard() })
+    let b = MobileTorrentImportCoordinator(
+      backendFactory: { _ in second }, safetyGuardProvider: { MobileSafetyGuard() })
+    let data = Self.makeMultiFileTorrentData(name: "Concurrent")
+    await a.prepare(input: .torrentData(data), profile: profile, startImmediately: false)
+    await b.prepare(input: .torrentData(data), profile: profile)
+    await first.setInventoryHook { _ = await b.submit(profile: profile) }
+    let outcome = await a.submit(profile: profile)
+    #expect(outcome != nil)
+    #expect(await first.addCallCount == 1)
+    #expect(await second.addCallCount == 0)
+    #expect(b.lastError == .duplicateSubmissionInFlight)
+    await first.setInventoryHook {}
+    b.cancel()
+  }
+
+  @MainActor
+  private final class SafetyPreference {
+    var enabled = false
+    func enable() { enabled = true }
+  }
+
+  @MainActor
+  @Test(
+    "Enabling PT while importing blocks the pending active add or delayed start",
+    arguments: [false, true])
+  func enablePTDuringSubmission(delayedStart: Bool) async throws {
+    let profile = Self.makeProfile()
+    let backend = RecordingImportBackend(profile: profile, isPTSafe: false)
+    let policy = SafetyPreference()
+    let coordinator = MobileTorrentImportCoordinator(
+      backendFactory: { _ in backend },
+      safetyGuardProvider: { MobileSafetyGuard(ptSafeModeEnabled: policy.enabled) })
+    let data = Self.makeMultiFileTorrentData(name: delayedStart ? "Setup" : "Immediate")
+    await coordinator.prepare(input: .torrentData(data), profile: profile)
+    if delayedStart {
+      guard case .preview(let preview) = coordinator.state else {
+        Issue.record("Expected preview")
+        return
+      }
+      var selection = preview.fileSelection
+      selection.setPriority(.high, for: 0)
+      coordinator.updateFileSelection(selection)
+      await backend.setPriorityHook { await policy.enable() }
+    } else {
+      await backend.setInventoryHook { await policy.enable() }
+    }
+    let result = await coordinator.submit(profile: profile)
+    if delayedStart {
+      guard case .added(_, let warning) = result else {
+        Issue.record("Expected an acknowledged paused transfer")
+        return
+      }
+      #expect(warning != nil)
+      #expect(await backend.lastAddedPaused == true)
+      #expect(await backend.startedIDs.isEmpty)
+    } else {
+      #expect(await backend.addCallCount == 0)
+    }
+  }
+
+  @MainActor
+  @Test("PT denial at dispatch keeps file selection and allows a paused add")
+  func dispatchPolicyRecovery() async throws {
+    let profile = Self.makeProfile()
+    let backend = RecordingImportBackend(profile: profile, isPTSafe: false)
+    let policy = SafetyPreference()
+    let coordinator = MobileTorrentImportCoordinator(
+      backendFactory: { _ in backend },
+      safetyGuardProvider: { MobileSafetyGuard(ptSafeModeEnabled: policy.enabled) })
+    await coordinator.prepare(
+      input: .torrentData(Self.makeMultiFileTorrentData(name: "Recovery")),
+      profile: profile, destinationDir: "/chosen")
+    guard case .preview(let preview) = coordinator.state else {
+      Issue.record("Expected preview")
+      return
+    }
+    var selection = preview.fileSelection
+    selection.setWanted(false, for: 0)
+    coordinator.updateFileSelection(selection)
+    await backend.setDispatchHook { await policy.enable() }
+    _ = await coordinator.submit(profile: profile)
+    #expect(await backend.addCallCount == 0)
+    guard case .ptSafeModeBlocked = coordinator.lastError,
+      case .preview(let retained) = coordinator.state
+    else {
+      Issue.record("Expected recoverable PT denial")
+      return
+    }
+    #expect(retained.fileSelection == selection)
+    #expect(retained.destinationDir == "/chosen")
+    coordinator.updateStartImmediately(false)
+    _ = await coordinator.submit(profile: profile)
+    #expect(await backend.lastAddedPaused == true)
   }
 }

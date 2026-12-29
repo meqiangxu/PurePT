@@ -471,7 +471,7 @@ public enum MobileTorrentImporter: Sendable {
         )
       }
       do {
-        let metadata = try TorrentFileParser.parse(url: url)
+        let metadata = try TorrentFileParser.parse(url: url, requirePayload: true)
         return try makePreparedTorrent(
           metadata: metadata, temporaryFileURLs: tempURLs, secrets: secrets)
       } catch {
@@ -492,7 +492,8 @@ public enum MobileTorrentImporter: Sendable {
         return URL(fileURLWithPath: trimmed)
       }
       do {
-        let metadata = try TorrentFileParser.parse(data: data, sourceURL: fallbackURL)
+        let metadata = try TorrentFileParser.parse(
+          data: data, sourceURL: fallbackURL, requirePayload: true)
         return try makePreparedTorrent(
           metadata: metadata, temporaryFileURLs: tempURLs, secrets: secrets)
       } catch {
@@ -657,7 +658,8 @@ public enum MobileTorrentImporter: Sendable {
     using backend: any TorrentBackend,
     safetyGuard: MobileSafetyGuard,
     timeout: TimeInterval = 10,
-    now: Date = Date()
+    now: Date = Date(),
+    authorizeStart: @escaping TorrentAddCheck = { true }
   ) async throws(MobileImportValidationError) -> MobileImportSubmissionOutcome {
     if Task.isCancelled {
       return .cancelled
@@ -723,7 +725,9 @@ public enum MobileTorrentImporter: Sendable {
     let canSubmit: TorrentAddCheck = {
       if Task.isCancelled { return false }
       let current = await backend.profileSnapshot
-      return current == snapshot
+      guard current == snapshot else { return false }
+      if preview.startImmediately { return await authorizeStart() }
+      return true
     }
 
     let existing: Torrent?
@@ -766,6 +770,13 @@ public enum MobileTorrentImporter: Sendable {
       )
     }
 
+    let safetyMessage = L10n.string(
+      "PT Safe Mode could not be verified on the server. Start paused instead or "
+        + "enforce PT Safe Mode first."
+    )
+    if preview.startImmediately, !(await authorizeStart()) {
+      throw .ptSafeModeBlocked(safetyMessage)
+    }
     let observation = NetworkErrorObservation.Box()
     do {
       return try await NetworkErrorObservation.$current.withValue(observation) {
@@ -852,6 +863,9 @@ public enum MobileTorrentImporter: Sendable {
 
               if preview.startImmediately {
                 do {
+                  guard await authorizeStart() else {
+                    return .added(result: result, warningMessage: safetyMessage)
+                  }
                   try Task.checkCancellation()
                   try await backend.startTorrents(ids: [result.id])
                 } catch {
@@ -954,6 +968,10 @@ public enum MobileTorrentImporter: Sendable {
       }
       throw .submissionFailed(SafetyRedactor.redactError(rpcError, secrets: secrets))
     } catch is CancellationError {
+      // Both transports use CancellationError when the last pre-dispatch check vetoes an add.
+      if !Task.isCancelled, preview.startImmediately, !(await authorizeStart()) {
+        throw .ptSafeModeBlocked(safetyMessage)
+      }
       return .cancelled
     } catch let urlError as URLError {
       if urlError.code == .cancelled {
@@ -1158,7 +1176,8 @@ public final class MobileTorrentImportCoordinator {
   private let safetyGuardProvider: @MainActor () -> MobileSafetyGuard
   private let entryPoint: SafetyEntryPoint
   private var trackedTempFiles: [URL] = []
-  private var inFlightSubmissionKey: String?
+  // One main-actor reservation spans every window, including paused post-add setup.
+  private static var submissions: Set<String> = []
   private var previewBackend: (any TorrentBackend)?
   private var previewProfile: ServerProfile?
   private var cancelOperation: (() -> Void)?
@@ -1277,37 +1296,35 @@ public final class MobileTorrentImportCoordinator {
       }
       return nil
     }
-    let key = preview.prepared.submissionKey
-    guard inFlightSubmissionKey == nil else {
-      lastError = .duplicateSubmissionInFlight
-      return nil
-    }
-    inFlightSubmissionKey = key
-    generation &+= 1
-    let currentGen = generation
-    lastError = nil
-    state = .submitting(preview)
-    defer {
-      if generation == currentGen && inFlightSubmissionKey == key {
-        inFlightSubmissionKey = nil
-      }
-    }
-
     guard let backend = previewBackend, profile == previewProfile else {
       cleanupTrackedFiles()
       lastError = .serverChanged
       state = .failed(.serverChanged)
       return nil
     }
+    let key = "\(profile.id):\(preview.prepared.submissionKey)"
+    guard Self.submissions.insert(key).inserted else {
+      lastError = .duplicateSubmissionInFlight
+      return nil
+    }
+    defer { Self.submissions.remove(key) }
+    generation &+= 1
+    let currentGen = generation
+    lastError = nil
+    state = .submitting(preview)
     let safetyGuard = safetyGuardProvider()
 
     do {
-      let outcome = try await runOperation { [entryPoint] in
+      let outcome = try await runOperation { [self, entryPoint] in
         try await MobileTorrentImporter.submit(
           preview: preview,
           entryPoint: entryPoint,
           using: backend,
-          safetyGuard: safetyGuard
+          safetyGuard: safetyGuard,
+          authorizeStart: { [weak self] in
+            if safetyGuard.ptSafeModeEnabled { return true }
+            return await self?.safetyGuardProvider().ptSafeModeEnabled == false
+          }
         )
       }
       guard currentGen == generation else { return nil }
@@ -1361,7 +1378,6 @@ public final class MobileTorrentImportCoordinator {
     previewProfile = nil
     activeOperationTask?.cancel()
     activeOperationTask = nil
-    inFlightSubmissionKey = nil
     lastError = nil
     cleanupTrackedFiles()
     state = .idle

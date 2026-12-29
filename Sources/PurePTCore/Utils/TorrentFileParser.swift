@@ -158,7 +158,8 @@ public enum TorrentFileParser {
   /// Reads and parses a `.torrent` file at `url`, enforcing `maxBytes`.
   public static func parse(
     url: URL,
-    maxBytes: Int = maxTorrentFileBytes
+    maxBytes: Int = maxTorrentFileBytes,
+    requirePayload: Bool = false
   ) throws -> TorrentFileMetadata {
     let safeMaxBytes = max(0, maxBytes)
     let didAccess = url.startAccessingSecurityScopedResource()
@@ -188,7 +189,8 @@ public enum TorrentFileParser {
       throw ParseError.fileTooLarge(maxBytes: safeMaxBytes)
     }
 
-    return try parse(data: data, sourceURL: url, maxBytes: safeMaxBytes)
+    return try parse(
+      data: data, sourceURL: url, maxBytes: safeMaxBytes, requirePayload: requirePayload)
   }
 
   /// Parses raw `.torrent` bencode data while enforcing size and nesting limits.
@@ -196,7 +198,8 @@ public enum TorrentFileParser {
     data: Data,
     sourceURL: URL? = nil,
     maxBytes: Int = maxTorrentFileBytes,
-    maxDepth: Int = maxBencodeDepth
+    maxDepth: Int = maxBencodeDepth,
+    requirePayload: Bool = false
   ) throws -> TorrentFileMetadata {
     let safeMaxBytes = max(0, maxBytes)
     guard data.count <= safeMaxBytes else {
@@ -221,6 +224,27 @@ public enum TorrentFileParser {
 
     guard case .dictionary(let info) = root["info"] else {
       throw ParseError.invalidBencode
+    }
+
+    // Import requires a declared payload. Metadata inspection remains permissive,
+    // and a present but unsupported file tree can still produce a limited preview.
+    if requirePayload {
+      if info["meta version"]?.intValue == 2 && info["pieces"] == nil {
+        guard case .dictionary(let tree) = info["file tree"], !tree.isEmpty else {
+          throw ParseError.invalidBencode
+        }
+      } else {
+        guard case .bytes(let pieces) = info["pieces"], !pieces.isEmpty,
+          pieces.count.isMultiple(of: 20)
+        else { throw ParseError.invalidBencode }
+        if let length = info["length"]?.intValue {
+          guard length >= 0 else { throw ParseError.invalidBencode }
+        } else {
+          guard case .list(let files) = info["files"], !files.isEmpty else {
+            throw ParseError.invalidBencode
+          }
+        }
+      }
     }
 
     let name =
