@@ -71,6 +71,8 @@ public struct TorrentFileMetadata: Hashable, Sendable {
   /// Lowercase hexadecimal info-hash computed over raw `info` bencode bytes (40-char SHA-1 for
   /// v1/hybrid torrents, 64-char SHA-256 for pure BitTorrent v2 torrents).
   public let infoHash: String?
+  /// Alternate identity for hybrid torrents on daemons that prefer v2 wire IDs.
+  public let hybridInfoHashV2: String?
   /// Whether the parser decoded a complete, supported file layout (`length`, `files`, or
   /// BEP 52 `file tree`). `false` distinguishes unsupported or incomplete layouts from known
   /// zero-byte downloads.
@@ -97,6 +99,7 @@ public struct TorrentFileMetadata: Hashable, Sendable {
     comment: String? = nil,
     createdBy: String? = nil,
     infoHash: String? = nil,
+    hybridInfoHashV2: String? = nil,
     hasKnownFileLayout: Bool = true,
     filePathsIncludeRoot: Bool = false,
     trackerHosts: [String] = []
@@ -118,6 +121,7 @@ public struct TorrentFileMetadata: Hashable, Sendable {
     self.comment = comment
     self.createdBy = createdBy
     self.infoHash = infoHash
+    self.hybridInfoHashV2 = hybridInfoHashV2
     self.hasKnownFileLayout = hasKnownFileLayout
     self.filePathsIncludeRoot = filePathsIncludeRoot
   }
@@ -158,7 +162,8 @@ public enum TorrentFileParser {
   /// Reads and parses a `.torrent` file at `url`, enforcing `maxBytes`.
   public static func parse(
     url: URL,
-    maxBytes: Int = maxTorrentFileBytes
+    maxBytes: Int = maxTorrentFileBytes,
+    requirePayload: Bool = false
   ) throws -> TorrentFileMetadata {
     let safeMaxBytes = max(0, maxBytes)
     let didAccess = url.startAccessingSecurityScopedResource()
@@ -188,7 +193,8 @@ public enum TorrentFileParser {
       throw ParseError.fileTooLarge(maxBytes: safeMaxBytes)
     }
 
-    return try parse(data: data, sourceURL: url, maxBytes: safeMaxBytes)
+    return try parse(
+      data: data, sourceURL: url, maxBytes: safeMaxBytes, requirePayload: requirePayload)
   }
 
   /// Parses raw `.torrent` bencode data while enforcing size and nesting limits.
@@ -196,7 +202,8 @@ public enum TorrentFileParser {
     data: Data,
     sourceURL: URL? = nil,
     maxBytes: Int = maxTorrentFileBytes,
-    maxDepth: Int = maxBencodeDepth
+    maxDepth: Int = maxBencodeDepth,
+    requirePayload: Bool = false
   ) throws -> TorrentFileMetadata {
     let safeMaxBytes = max(0, maxBytes)
     guard data.count <= safeMaxBytes else {
@@ -223,6 +230,34 @@ public enum TorrentFileParser {
       throw ParseError.invalidBencode
     }
 
+    // Import requires a declared payload. Metadata inspection remains permissive,
+    // and a present but unsupported file tree can still produce a limited preview.
+    if requirePayload {
+      if info["meta version"]?.intValue == 2 {
+        guard let size = info["piece length"]?.intValue, size >= 16_384,
+          size.nonzeroBitCount == 1
+        else { throw ParseError.invalidBencode }
+      }
+      if info["meta version"]?.intValue == 2 && info["pieces"] == nil {
+        guard info["length"] == nil, info["files"] == nil,
+          case .dictionary(let tree) = info["file tree"], !tree.isEmpty
+        else {
+          throw ParseError.invalidBencode
+        }
+      } else {
+        guard case .bytes(let pieces) = info["pieces"], !pieces.isEmpty,
+          pieces.count.isMultiple(of: 20)
+        else { throw ParseError.invalidBencode }
+        if let length = info["length"]?.intValue {
+          guard length >= 0, info["files"] == nil else { throw ParseError.invalidBencode }
+        } else {
+          guard case .list(let files) = info["files"], !files.isEmpty else {
+            throw ParseError.invalidBencode
+          }
+        }
+      }
+    }
+
     let name =
       nonEmptyString(info["name.utf-8"]?.stringValue)
       ?? nonEmptyString(info["name"]?.stringValue)
@@ -240,12 +275,17 @@ public enum TorrentFileParser {
     let comment = nonEmptyString(root["comment"]?.stringValue)
     let createdBy = nonEmptyString(root["created by"]?.stringValue)
     let infoHash: String?
+    var hybridInfoHashV2: String?
     if let infoRange = parser.infoRawRange {
       let isPureV2 = (info["meta version"]?.intValue == 2) && (info["pieces"] == nil)
       if isPureV2 {
         let digest = SHA256.hash(data: data[infoRange])
         infoHash = digest.map { String(format: "%02x", $0) }.joined()
       } else {
+        if info["meta version"]?.intValue == 2 {
+          hybridInfoHashV2 = SHA256.hash(data: data[infoRange])
+            .map { String(format: "%02x", $0) }.joined()
+        }
         let digest = Insecure.SHA1.hash(data: data[infoRange])
         infoHash = digest.map { String(format: "%02x", $0) }.joined()
       }
@@ -273,6 +313,14 @@ public enum TorrentFileParser {
         guard case .dictionary(let fileDict) = item else {
           throw ParseError.invalidBencode
         }
+        if requirePayload {
+          guard let length = fileDict["length"]?.intValue, length >= 0,
+            length <= Int64.max - sum,
+            case .list(let path) = fileDict["path.utf-8"] ?? fileDict["path"],
+            !path.isEmpty,
+            path.allSatisfy({ nonEmptyString($0.stringValue).map(isValidPathComponent) == true })
+          else { throw ParseError.invalidBencode }
+        }
         let safeLength = max(0, fileDict["length"]?.intValue ?? 0)
         let attr = fileDict["attr"]?.stringValue ?? ""
         let isPadding = attr.contains("p")
@@ -292,7 +340,7 @@ public enum TorrentFileParser {
       hasKnownFileLayout = !extracted.isEmpty
       filePathsIncludeRoot = false
     } else if info["meta version"]?.intValue == 2, let fileTreeValue = info["file tree"] {
-      let v2Result = extractV2FileTree(from: fileTreeValue)
+      let v2Result = try extractV2FileTree(from: fileTreeValue, validating: requirePayload)
       totalSize = v2Result.totalSize
       parsedFiles = v2Result.files
       hasKnownFileLayout = v2Result.isComplete
@@ -302,6 +350,13 @@ public enum TorrentFileParser {
       parsedFiles = []
       hasKnownFileLayout = false
       filePathsIncludeRoot = false
+    }
+
+    if requirePayload, info["pieces"] != nil {
+      // Count padding in v1 and hybrid payloads. Avoid overflow for extreme file lengths.
+      guard let pieceLength, pieceLength > 0, totalSize > 0,
+        Int64(pieceCount) == 1 + (totalSize - 1) / pieceLength
+      else { throw ParseError.invalidBencode }
     }
 
     return TorrentFileMetadata(
@@ -321,6 +376,7 @@ public enum TorrentFileParser {
       comment: comment,
       createdBy: createdBy,
       infoHash: infoHash,
+      hybridInfoHashV2: hybridInfoHashV2,
       hasKnownFileLayout: hasKnownFileLayout,
       filePathsIncludeRoot: filePathsIncludeRoot,
       trackerHosts: announceCandidates.map(TrackerHitAndRunOverride.normalizeHost).filter {
@@ -385,7 +441,7 @@ public enum TorrentFileParser {
       .sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
   }
 
-  private static func isValidV2PathComponent(_ component: String) -> Bool {
+  private static func isValidPathComponent(_ component: String) -> Bool {
     guard !component.isEmpty,
       component != ".",
       component != "..",
@@ -398,8 +454,8 @@ public enum TorrentFileParser {
   }
 
   private static func extractV2FileTree(
-    from value: BencodeValue
-  ) -> (files: [TorrentParsedFile], totalSize: Int64, isComplete: Bool) {
+    from value: BencodeValue, validating: Bool
+  ) throws -> (files: [TorrentParsedFile], totalSize: Int64, isComplete: Bool) {
     guard case .dictionary(let rootTree) = value else {
       return ([], 0, false)
     }
@@ -422,19 +478,23 @@ public enum TorrentFileParser {
         stack.append(frame)
       }
 
-      guard isValidV2PathComponent(key) else {
+      guard isValidPathComponent(key) else {
+        if validating { throw ParseError.invalidBencode }
         return ([], 0, false)
       }
       guard case .dictionary(let childDict) = childValue else {
+        if validating { throw ParseError.invalidBencode }
         return ([], 0, false)
       }
 
       let pathComponents = frame.prefix + [key]
       if let fileMetaValue = childDict[""] {
         guard childDict.count == 1, case .dictionary(let fileMeta) = fileMetaValue else {
+          if validating { throw ParseError.invalidBencode }
           return ([], 0, false)
         }
         guard let rawLength = fileMeta["length"]?.intValue, rawLength >= 0 else {
+          if validating { throw ParseError.invalidBencode }
           return ([], 0, false)
         }
         let attr = fileMeta["attr"]?.stringValue ?? ""
@@ -443,6 +503,7 @@ public enum TorrentFileParser {
           guard case .bytes(let piecesRoot) = fileMeta["pieces root"],
             piecesRoot.count == 32
           else {
+            if validating { throw ParseError.invalidBencode }
             return ([], 0, false)
           }
         }
@@ -457,6 +518,7 @@ public enum TorrentFileParser {
         )
       } else {
         let childEntries = sortedEntries(in: childDict)
+        if validating && childEntries.isEmpty { throw ParseError.invalidBencode }
         if !childEntries.isEmpty {
           stack.append(
             V2TreeFrame(

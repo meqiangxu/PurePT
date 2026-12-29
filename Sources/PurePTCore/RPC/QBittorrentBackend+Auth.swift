@@ -460,6 +460,7 @@ extension QBittorrentBackend {
       if Task.isCancelled {
         throw CancellationError()
       }
+      NetworkErrorObservation.current?.record(urlErrorCode: error.code.rawValue)
       throw TransmissionRPCError.networkError(
         SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       )

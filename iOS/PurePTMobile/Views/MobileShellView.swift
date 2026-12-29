@@ -8,6 +8,7 @@ struct MobileShellView: View {
   @State private var selectedSection: ShellSection? = .transfers
   @State private var selectedTab: ShellSection = .transfers
   @State private var editorPresentation: ServerEditorPresentation?
+  @State private var isAddTorrentPresented = false
   @State private var removalTarget: UUID?
   @State private var inspectorOwner = MobileShellModel.InspectorOwner()
   @State private var isTaskDetailPresented: Bool = false
@@ -73,6 +74,25 @@ struct MobileShellView: View {
     .sheet(item: $editorPresentation) { presentation in
       ServerEditorSheet(presentation: presentation, model: model)
     }
+    .sheet(isPresented: $isAddTorrentPresented) {
+      if let saved = model.savedServer {
+        AddTorrentSheet(
+          profile: saved.profile,
+          redactedEndpoint: saved.redactedEndpoint,
+          coordinator: model.makeImportCoordinator(),
+          onCompleted: { outcome in
+            switch outcome {
+            case .added, .uncertainAfterConnectionLoss, .unconfirmedUpload:
+              Task {
+                await model.transferBrowser.refreshNow(forceFullSync: true)
+              }
+            case .duplicate, .cancelled:
+              break
+            }
+          }
+        )
+      }
+    }
     .sheet(
       isPresented: $isTaskDetailPresented,
       onDismiss: {
@@ -130,6 +150,9 @@ struct MobileShellView: View {
         ptSafeAssessment: model.ptSafeAssessment,
         onAddServer: {
           editorPresentation = .add
+        },
+        onAddTransfer: {
+          isAddTorrentPresented = true
         },
         onOpenServerSettings: {
           selectedSection = .server

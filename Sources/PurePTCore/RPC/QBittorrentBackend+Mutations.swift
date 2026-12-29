@@ -82,7 +82,7 @@ extension QBittorrentBackend {
     } catch let conflictError as TransmissionRPCError {
       if case .httpError(statusCode: 409, message: _) = conflictError,
         let duplicate = try await confirmDuplicateTorrentIfPresent(
-          expectedHash: hash,
+          expectedHash: hash, alternate: metadata?.hybridInfoHashV2,
           fallbackID: canonicalID,
           fallbackName: displayName,
           expectedEpoch: expectedEpoch
@@ -173,7 +173,7 @@ extension QBittorrentBackend {
     }
 
     let isSingleSource = !trimmed.contains(where: \.isNewline)
-    let parsedMagnet = isSingleSource ? MagnetLinkParser.parse(trimmed) : nil
+    let parsedMagnet = isSingleSource ? MagnetLinkParser.parseIdentities(trimmed) : nil
     let hash = parsedMagnet?.infoHash ?? ""
     let canonicalID =
       TorrentID(validating: hash)
@@ -196,7 +196,7 @@ extension QBittorrentBackend {
     } catch let conflictError as TransmissionRPCError {
       if case .httpError(statusCode: 409, message: _) = conflictError,
         let duplicate = try await confirmDuplicateTorrentIfPresent(
-          expectedHash: hash,
+          expectedHash: hash, alternate: parsedMagnet?.hybridInfoHashV2,
           fallbackID: canonicalID,
           fallbackName: displayName,
           expectedEpoch: expectedEpoch
@@ -346,6 +346,195 @@ extension QBittorrentBackend {
       expectedEpoch: targetEpoch,
       expectedCacheResetGeneration: expectedResetGen
     )
+  }
+
+  // Keep the v2 hash until after matching. The ordinary Torrent model only carries
+  // the daemon key, which can be truncated even when infohash_v2 is available.
+  func importInventory(
+    matching hash: String, alternate: String? = nil
+  ) async throws -> (torrents: [Torrent], match: Torrent?) {
+    try validateBoundProfile()
+    let epoch = profileEpoch
+    let data = try await requestData(endpoint: "torrents/info", method: "GET", expectedEpoch: epoch)
+    try Task.checkCancellation()
+    guard epoch == profileEpoch else { throw TransmissionRPCError.profileChanged }
+    let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: data)
+    let hashes = [hash, alternate].compactMap { $0 }
+    var match: Torrent?
+    var torrents: [Torrent] = []
+    for patch in patches {
+      let key = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? patch.infohashV2 ?? "")
+      let torrent = QBittorrentTorrentSnapshot(hash: key, patch: patch).toTorrent()
+      torrents.append(torrent)
+      if hashes.contains(where: { Self.torrentPatch(patch, matchesExpectedInfoHash: $0) }) {
+        match = torrent
+      } else if hashes.contains(where: {
+        key == $0 || ($0.count == 64 && key == String($0.prefix(40)))
+      }) {
+        // An ambiguous wire ID must never authorize edits to a different transfer.
+        throw TransmissionRPCError.invalidArgument(L10n.string("Import could not be submitted."))
+      }
+    }
+    return (torrents, match)
+  }
+
+  /// Verifies ownership before applying mobile file selection on qBittorrent 5.2 or later.
+  ///
+  /// The daemon can acknowledge two overlapping uploads of the same hash.
+  func addForMobileSetup(
+    metadata: TorrentFileMetadata, downloadDir: String?, unwanted: [Int],
+    canSubmit: @escaping TorrentAddCheck
+  ) async throws -> AddTorrentResult? {
+    let epoch = profileEpoch
+    try await refreshVersionsIfNeeded(expectedEpoch: epoch)
+    // Version discovery is best effort. Only known legacy servers can omit verification.
+    let legacy =
+      cachedAppVersion.flatMap(QBittorrentWebAPIVersion.init(parsing:))
+      .map { $0 < QBittorrentWebAPIVersion(major: 5, minor: 2, patch: 0) }
+      ?? (cachedWebAPIVersion.map { $0 < QBittorrentWebAPIVersion(major: 2, minor: 15, patch: 0) }
+        ?? false)
+    guard let hash = metadata.infoHash else { return nil }
+    if legacy && metadata.hybridInfoHashV2 == nil {
+      return try await addTorrent(
+        metainfoBase64: metadata.metainfoBase64, downloadDir: downloadDir, paused: true,
+        labels: [], filesUnwanted: unwanted, canSubmit: canSubmit)
+    }
+
+    let marker = legacy ? nil : "PurePT-" + UUID().uuidString
+    let result = try await addTorrent(
+      metainfoBase64: metadata.metainfoBase64, downloadDir: downloadDir, paused: true,
+      labels: marker.map { [$0] } ?? [], filesUnwanted: [], canSubmit: canSubmit)
+    guard !result.isDuplicate else { return result }
+
+    var hashes = hash.count == 64 ? [hash, String(hash.prefix(40))] : [hash]
+    if let v2 = metadata.hybridInfoHashV2 {
+      hashes.append(contentsOf: [v2, String(v2.prefix(40))])
+    }
+    var match: QBittorrentTorrentPatch?
+    do {
+      for attempt in 0..<6 {
+        if attempt > 0 { try await retrySleep(100_000_000) }
+        let patches = try await fetchTorrentInfoPatches(
+          hashes: hashes, expectedEpoch: epoch, observeShareLimits: false)
+        match = patches.first { patch in
+          Self.torrentPatch(patch, matchesExpectedInfoHash: hash)
+            || metadata.hybridInfoHashV2.map {
+              Self.torrentPatch(patch, matchesExpectedInfoHash: $0)
+            } == true
+        }
+        if match != nil { break }
+      }
+    } catch {
+      // The upload was acknowledged. Stop here if we cannot prove ownership.
+    }
+
+    // Remove only this upload's temporary tag. Never replace the server's other labels.
+    if let marker {
+      _ = try? await postForm(
+        endpoint: "torrents/deleteTags", fields: [("tags", marker)], expectedEpoch: epoch)
+    }
+    guard let match, let id = TorrentID(validating: match.hash ?? "") else { return nil }
+    if let marker {
+      guard let tags = match.tags else { return nil }
+      guard TorrentLabelUtility.parseInput(tags).contains(marker) else {
+        return AddTorrentResult(
+          id: id, transmissionID: 0, name: match.name ?? result.name,
+          hashString: id.rawValue, isDuplicate: true)
+      }
+    }
+    let ignored = Set(metadata.files.filter(\.isPadding).map(\.index))
+    let excluded = unwanted.filter { !ignored.contains($0) }
+    var target = id
+    if !excluded.isEmpty {
+      target = try await applyUnwantedFilesForAddedTorrent(
+        canonicalID: id, hash: id.rawValue, displayName: result.name, metadata: metadata,
+        unwantedIndices: excluded, expectedEpoch: epoch)
+    }
+    return AddTorrentResult(
+      id: target, transmissionID: 0, name: result.name, hashString: target.rawValue,
+      isDuplicate: false)
+  }
+
+  /// Applies download priorities for parsed metainfo file indices using path+size matching and
+  /// bounded HTTP 404 retry when qBittorrent has not yet indexed `torrents/files`.
+  func setParsedFilesPriority(
+    torrentID: TorrentID,
+    metadata: TorrentFileMetadata,
+    fileIndices: [Int],
+    priority: TorrentFilePriority
+  ) async throws -> TorrentID {
+    guard priority != .low else {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("qBittorrent does not support Low file priority.")
+      )
+    }
+    let normalized = try Self.validateNonNegativeFileIndices(fileIndices)
+    guard !normalized.isEmpty else { return torrentID }
+    try Task.checkCancellation()
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    let qbPriority = priority == .high ? "6" : "1"
+
+    var attempt = 0
+    while true {
+      guard profileEpoch == expectedEpoch, cache.cacheResetGeneration == expectedResetGen else {
+        throw TransmissionRPCError.profileChanged
+      }
+      do {
+        var target = torrentID
+        if torrentID.rawValue.count == 64,
+          let match = try await importInventory(matching: torrentID.rawValue).match
+        {
+          target = match.id
+        }
+        let hash = target.rawValue
+        let filesData = try await requestData(
+          endpoint: "torrents/files",
+          method: "GET",
+          queryItems: [URLQueryItem(name: "hash", value: hash)],
+          expectedEpoch: expectedEpoch,
+          expectedCacheResetGeneration: expectedResetGen
+        )
+        try Task.checkCancellation()
+        guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen
+        else {
+          throw TransmissionRPCError.profileChanged
+        }
+        let dtos = try decodeJSON([QBittorrentFileDTO].self, from: filesData)
+        let mappedIDs = try Self.mapParsedUnwantedFileIDs(
+          metadata: metadata,
+          unwantedIndices: normalized,
+          daemonFiles: dtos
+        )
+        guard !mappedIDs.isEmpty else {
+          throw TransmissionRPCError.invalidArgument(
+            L10n.string("No matching files found on qBittorrent for priority update.")
+          )
+        }
+        let idList = mappedIDs.map(String.init).joined(separator: "|")
+        _ = try await postForm(
+          endpoint: "torrents/filePrio",
+          fields: [
+            ("hash", hash),
+            ("id", idList),
+            ("priority", qbPriority),
+          ],
+          expectedEpoch: expectedEpoch,
+          expectedCacheResetGeneration: expectedResetGen
+        )
+        return target
+      } catch TransmissionRPCError.httpError(statusCode: 404, message: _) where attempt < 2 {
+        attempt += 1
+        guard profileEpoch == expectedEpoch else {
+          throw TransmissionRPCError.profileChanged
+        }
+        try await retrySleep(100_000_000)
+        guard profileEpoch == expectedEpoch else {
+          throw TransmissionRPCError.profileChanged
+        }
+      }
+    }
   }
 
   /// Updates download priority for file indices inside `torrentID`.
@@ -930,7 +1119,7 @@ extension QBittorrentBackend {
   }
 
   private func confirmDuplicateTorrentIfPresent(
-    expectedHash: String,
+    expectedHash: String, alternate: String?,
     fallbackID: TorrentID,
     fallbackName: String,
     expectedEpoch: UInt64
@@ -940,10 +1129,10 @@ extension QBittorrentBackend {
     guard profileEpoch == expectedEpoch else {
       throw TransmissionRPCError.profileChanged
     }
-    let queryHashes =
-      normalizedHash.count == 64
-      ? [normalizedHash, String(normalizedHash.prefix(40))]
-      : [normalizedHash]
+    let expected = [normalizedHash, alternate].compactMap { $0 }
+    let queryHashes = expected.flatMap {
+      $0.count == 64 ? [$0, String($0.prefix(40))] : [$0]
+    }
     let patches: [QBittorrentTorrentPatch]
     do {
       patches = try await fetchTorrentInfoPatches(
@@ -962,8 +1151,8 @@ extension QBittorrentBackend {
       throw TransmissionRPCError.profileChanged
     }
     guard
-      let match = patches.first(where: {
-        Self.torrentPatch($0, matchesExpectedInfoHash: normalizedHash)
+      let match = patches.first(where: { patch in
+        expected.contains { Self.torrentPatch(patch, matchesExpectedInfoHash: $0) }
       })
     else {
       return nil
@@ -1045,7 +1234,13 @@ extension QBittorrentBackend {
     } catch is CancellationError {
       throw CancellationError()
     } catch TransmissionRPCError.profileChanged {
-      throw TransmissionRPCError.profileChanged
+      // A confirmed add already succeeded paused. A refreshed session can block
+      // file setup without changing which profile acknowledged the upload.
+      guard profileEpoch == expectedEpoch,
+        let confirmed = BackendProfileBinding.confirmedSession, sessionSyncState != confirmed
+      else { throw TransmissionRPCError.profileChanged }
+      throw TransmissionRPCError.addedTorrentFileSelectionFailed(
+        name: displayName, detail: L10n.string("Server Changed"))
     } catch {
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       throw TransmissionRPCError.addedTorrentFileSelectionFailed(

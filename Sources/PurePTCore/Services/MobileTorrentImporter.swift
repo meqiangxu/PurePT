@@ -1,0 +1,1520 @@
+import Foundation
+import Observation
+
+/// Input source accepted by the reusable mobile import flow (manual sheet and Share Extension).
+public enum MobileImportInput: Equatable, Sendable {
+  /// Local `.torrent` file URL. Set `cleanupTemporaryFile` when stored in a temporary inbox.
+  case torrentFile(URL, cleanupTemporaryFile: Bool = false)
+  /// Raw `.torrent` file bytes with an optional display name and temporary file URL to delete.
+  case torrentData(Data, sourceName: String? = nil, temporaryFileURL: URL? = nil)
+  /// Pasted or shared `magnet:` URI string.
+  case magnetURI(String)
+}
+
+/// Safe cleanup utility scoped strictly to files inside the system temporary directory.
+public enum MobileImportTempFileCleaner: Sendable {
+  /// Copies a `.torrent` file (including security-scoped URLs) into a unique temporary file.
+  public static func copyToTemporaryFile(
+    from sourceURL: URL,
+    maxBytes: Int = TorrentFileParser.maxTorrentFileBytes
+  ) throws -> URL {
+    let safeMaxBytes = max(0, maxBytes)
+    let didAccess = sourceURL.startAccessingSecurityScopedResource()
+    defer {
+      if didAccess {
+        sourceURL.stopAccessingSecurityScopedResource()
+      }
+    }
+
+    if let fileSize = try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+      fileSize > safeMaxBytes
+    {
+      throw TorrentFileParser.ParseError.fileTooLarge(maxBytes: safeMaxBytes)
+    }
+
+    let data: Data
+    do {
+      let handle = try FileHandle(forReadingFrom: sourceURL)
+      defer { try? handle.close() }
+      let readLimit = safeMaxBytes < Int.max ? safeMaxBytes + 1 : Int.max
+      data = try handle.read(upToCount: readLimit) ?? Data()
+    } catch {
+      throw TorrentFileParser.ParseError.unreadableFile(error.localizedDescription)
+    }
+
+    guard data.count <= safeMaxBytes else {
+      throw TorrentFileParser.ParseError.fileTooLarge(maxBytes: safeMaxBytes)
+    }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("PurePTImports", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    let destURL = tempDir.appendingPathComponent("\(UUID().uuidString).torrent")
+    try data.write(to: destURL, options: .atomic)
+    return destURL
+  }
+
+  /// Returns `true` when `url` resolves strictly inside `FileManager.default.temporaryDirectory`.
+  public static func isTemporaryURL(_ url: URL) -> Bool {
+    guard url.isFileURL else { return false }
+    let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL
+      .resolvingSymlinksInPath()
+    let candidate = url.standardizedFileURL.resolvingSymlinksInPath()
+    let tempPrefix = tempRoot.path.hasSuffix("/") ? tempRoot.path : tempRoot.path + "/"
+    return candidate.path.hasPrefix(tempPrefix)
+  }
+
+  /// Idempotently removes any supplied URLs that reside inside the temporary directory.
+  @discardableResult
+  public static func removeTemporaryFiles(_ urls: [URL]) -> Int {
+    let fm = FileManager.default
+    var removedCount = 0
+    for url in Set(urls) where isTemporaryURL(url) {
+      if fm.fileExists(atPath: url.path) {
+        if (try? fm.removeItem(at: url)) != nil {
+          removedCount += 1
+        }
+      }
+    }
+    return removedCount
+  }
+}
+
+/// Per-file wanted state and download priority selection for a `.torrent` import.
+public struct MobileImportFileSelection: Equatable, Sendable {
+  /// Indices of files currently selected for download.
+  public private(set) var wantedIndices: Set<Int>
+  /// Explicit priorities assigned per file index (omitted entries default to `.normal`).
+  public private(set) var priorities: [Int: TorrentFilePriority]
+
+  /// Creates a selection with all non-padding files wanted at `.normal` priority.
+  public init(files: [TorrentParsedFile]) {
+    self.wantedIndices = Set(files.filter { !$0.isPadding }.map(\.index))
+    self.priorities = [:]
+  }
+
+  /// Creates an explicit selection state.
+  public init(wantedIndices: Set<Int>, priorities: [Int: TorrentFilePriority] = [:]) {
+    self.wantedIndices = wantedIndices
+    self.priorities = priorities
+  }
+
+  /// Empty selection state used when file metadata is unavailable (such as magnets).
+  public static let empty = MobileImportFileSelection(wantedIndices: [], priorities: [:])
+
+  /// Returns whether the file at `index` is selected for download.
+  public func isWanted(_ index: Int) -> Bool {
+    wantedIndices.contains(index)
+  }
+
+  /// Updates whether the file at `index` is wanted.
+  public mutating func setWanted(_ wanted: Bool, for index: Int) {
+    if wanted {
+      wantedIndices.insert(index)
+    } else {
+      wantedIndices.remove(index)
+    }
+  }
+
+  /// Updates whether all supplied file indices are wanted.
+  public mutating func setWanted(_ wanted: Bool, for indices: some Sequence<Int>) {
+    if wanted {
+      for index in indices { wantedIndices.insert(index) }
+    } else {
+      for index in indices { wantedIndices.remove(index) }
+    }
+  }
+
+  /// Selects all non-padding files in `files`.
+  public mutating func selectAll(files: [TorrentParsedFile]) {
+    wantedIndices = Set(files.filter { !$0.isPadding }.map(\.index))
+  }
+
+  /// Deselects every file.
+  public mutating func deselectAll() {
+    wantedIndices.removeAll()
+  }
+
+  /// Returns the priority for `index`, defaulting to `.normal`.
+  public func priority(for index: Int) -> TorrentFilePriority {
+    priorities[index] ?? .normal
+  }
+
+  /// Assigns `priority` to `index` (removing explicit storage for `.normal`).
+  public mutating func setPriority(_ priority: TorrentFilePriority, for index: Int) {
+    if priority == .normal {
+      priorities.removeValue(forKey: index)
+    } else {
+      priorities[index] = priority
+    }
+  }
+
+  /// Sorted file indices excluded from download across `allFiles`.
+  public func unwantedIndices(allFiles: [TorrentParsedFile]) -> [Int] {
+    allFiles.compactMap { file in
+      wantedIndices.contains(file.index) ? nil : file.index
+    }.sorted()
+  }
+
+  /// Wanted non-padding file indices grouped by non-default priority (`.high`, `.low`).
+  public func nonDefaultPriorities(allFiles: [TorrentParsedFile]) -> [TorrentFilePriority: [Int]] {
+    var grouped: [TorrentFilePriority: [Int]] = [:]
+    for file in allFiles where !file.isPadding && wantedIndices.contains(file.index) {
+      let level = priority(for: file.index)
+      if level != .normal {
+        grouped[level, default: []].append(file.index)
+      }
+    }
+    for (level, indices) in grouped {
+      grouped[level] = indices.sorted()
+    }
+    return grouped
+  }
+
+  /// True when at least one non-padding file is selected.
+  public func hasSelectedPayloadFile(allFiles: [TorrentParsedFile]) -> Bool {
+    allFiles.contains { !$0.isPadding && wantedIndices.contains($0.index) }
+  }
+
+  /// True when at least one non-padding file is deselected.
+  public func isPartialSelection(allFiles: [TorrentParsedFile]) -> Bool {
+    allFiles.contains { !$0.isPadding && !wantedIndices.contains($0.index) }
+  }
+
+  /// Number of selected non-padding files.
+  public func selectedFileCount(allFiles: [TorrentParsedFile]) -> Int {
+    allFiles.reduce(0) { count, file in
+      count + (!file.isPadding && wantedIndices.contains(file.index) ? 1 : 0)
+    }
+  }
+
+  /// Saturating sum of bytes for selected non-padding files.
+  public func selectedBytes(allFiles: [TorrentParsedFile]) -> Int64 {
+    allFiles.reduce(0) { total, file in
+      guard !file.isPadding && wantedIndices.contains(file.index) else { return total }
+      return total.saturatingAdding(max(0, file.length))
+    }
+  }
+}
+
+/// Summary of an existing remote transfer matching the imported infohash.
+public struct ExistingTorrentMatch: Equatable, Sendable {
+  /// Canonical identifier of the existing remote transfer.
+  public let id: TorrentID
+  /// Passkey-redacted display name of the existing transfer.
+  public let redactedName: String
+  /// Localized status label of the existing transfer.
+  public let statusLabel: String
+  /// Human-readable explanation of why submitting again would duplicate this transfer.
+  public let explanation: String
+
+  /// Creates an `ExistingTorrentMatch`.
+  public init(id: TorrentID, redactedName: String, statusLabel: String, explanation: String) {
+    self.id = id
+    self.redactedName = redactedName
+    self.statusLabel = statusLabel
+    self.explanation = explanation
+  }
+}
+
+/// Typed, redacted errors emitted during mobile import validation or submission.
+public enum MobileImportValidationError: LocalizedError, Equatable, Sendable {
+  /// No file or magnet link was supplied.
+  case emptyInput
+  /// Input is not a valid `.torrent` file or `magnet:` URI.
+  case unsupportedInput(String)
+  /// Magnet URI is malformed or missing a supported infohash.
+  case invalidMagnetURI(String)
+  /// `.torrent` file could not be read or failed bencode validation.
+  case invalidTorrentFile(String)
+  /// User deselected every payload file in a `.torrent` import.
+  case noFilesSelected
+  /// Manual destination directory contained invalid control characters.
+  case invalidDestinationDirectory
+  /// No active server profile is configured or credentials are unavailable.
+  case serverUnavailable(String)
+  /// PT Safe Mode blocked starting the transfer immediately on an unverified daemon.
+  case ptSafeModeBlocked(String)
+  /// Another submission for the same transfer is already in progress.
+  case duplicateSubmissionInFlight
+  /// Active server profile or epoch changed while preparing or submitting.
+  case serverChanged
+  /// Daemon rejected or failed to add the transfer.
+  case submissionFailed(String)
+  /// Torrent was added paused, but applying custom file priorities failed.
+  case partialPriorityFailure(name: String, detail: String)
+  /// Import was cancelled before RPC dispatch.
+  case cancelled
+
+  /// Localized, redacted description suitable for UI presentation.
+  public var errorDescription: String? {
+    switch self {
+    case .emptyInput:
+      return L10n.string("Select a .torrent file or paste a magnet: link to continue.")
+    case .unsupportedInput(let detail),
+      .invalidMagnetURI(let detail),
+      .invalidTorrentFile(let detail),
+      .serverUnavailable(let detail),
+      .ptSafeModeBlocked(let detail),
+      .submissionFailed(let detail):
+      return detail
+    case .noFilesSelected:
+      return L10n.string("Select at least one file before adding this torrent.")
+    case .invalidDestinationDirectory:
+      return L10n.string("The remote destination path contains invalid characters.")
+    case .duplicateSubmissionInFlight:
+      return L10n.string("This transfer is already being submitted. Please wait.")
+    case .serverChanged:
+      return L10n.string("The active server changed before the transfer was added. Try again.")
+    case .partialPriorityFailure(let name, let detail):
+      return L10n.format(
+        "%@ was added paused because file priorities could not be applied: %@",
+        name,
+        detail
+      )
+    case .cancelled:
+      return L10n.string("Import cancelled.")
+    }
+  }
+}
+
+/// Validated source metadata prepared for preview and submission.
+public struct MobileImportPreparedSource: Equatable, Sendable {
+  /// Safety-check source enum passed to `MobileSafetyGuard.prepareImport`.
+  public let source: SafetyImportSource
+  /// Parsed `.torrent` metadata when importing a `.torrent` file.
+  public let metadata: TorrentFileMetadata?
+  /// Normalized magnet URI when importing a `magnet:` link.
+  public let magnetURI: String?
+  /// Lowercase hexadecimal infohash when available.
+  public let infoHash: String?
+  /// Redacted display title safe for UI and cross-process surfaces.
+  public let displayName: String
+  /// Registered temporary file URLs to delete upon completion or cancellation.
+  public let temporaryFileURLs: [URL]
+  /// Whether individual file selection is available prior to submission.
+  public let supportsFileSelection: Bool
+  /// Whether individual file priorities can be applied prior to start.
+  public let supportsFilePriorities: Bool
+  /// Explanation shown when magnet metadata is unavailable before adding.
+  public let magnetPendingMetadataNotice: String?
+  /// Number of BEP 47 padding files excluded by default from selection.
+  public let paddingExcludedCount: Int
+
+  var hybridInfoHashV2: String? {
+    metadata?.hybridInfoHashV2
+      ?? magnetURI.flatMap {
+        MagnetLinkParser.parseIdentities($0)?.hybridInfoHashV2
+      }
+  }
+
+  /// Stable deduplication key for preventing concurrent duplicate submissions.
+  public var submissionKey: String {
+    if let infoHash, !infoHash.isEmpty {
+      return "hash:\(infoHash.lowercased())"
+    }
+    if let magnetURI {
+      return "magnet:\(magnetURI)"
+    }
+    return "title:\(displayName)"
+  }
+
+  /// Creates a `MobileImportPreparedSource`.
+  public init(
+    source: SafetyImportSource,
+    metadata: TorrentFileMetadata?,
+    magnetURI: String?,
+    infoHash: String?,
+    displayName: String,
+    temporaryFileURLs: [URL],
+    supportsFileSelection: Bool,
+    supportsFilePriorities: Bool,
+    magnetPendingMetadataNotice: String?,
+    paddingExcludedCount: Int
+  ) {
+    self.source = source
+    self.metadata = metadata
+    self.magnetURI = magnetURI
+    self.infoHash = infoHash
+    self.displayName = displayName
+    self.temporaryFileURLs = temporaryFileURLs
+    self.supportsFileSelection = supportsFileSelection
+    self.supportsFilePriorities = supportsFilePriorities
+    self.magnetPendingMetadataNotice = magnetPendingMetadataNotice
+    self.paddingExcludedCount = paddingExcludedCount
+  }
+}
+
+/// Complete, redacted preview snapshot reviewed before adding a remote transfer.
+public struct MobileImportPreview: Equatable, Sendable {
+  /// Validated `.torrent` or `magnet:` source details.
+  public let prepared: MobileImportPreparedSource
+  /// Fresh PT Safe Mode and H&R preflight report from `MobileSafetyGuard`.
+  public let safetyReport: ImportSafetyReport
+  /// Normalized remote destination directory, or `nil` to use the daemon default.
+  public let destinationDir: String?
+  /// Suggested remote directories merged from daemon default, presets, and active tasks.
+  public let directorySuggestions: [DownloadDirectorySuggestion]
+  /// Matching task already present on the server, if detected during preview.
+  public let existingTaskMatch: ExistingTorrentMatch?
+  /// Whether the user requested immediate start after adding.
+  public let startImmediately: Bool
+  /// Per-file wanted state and priority selection (for `.torrent` imports).
+  public let fileSelection: MobileImportFileSelection
+  /// File download priorities supported by the target backend engine.
+  public let supportedFilePriorities: [TorrentFilePriority]
+  /// Explanation of backend or source capability limitations, if any.
+  public let capabilitiesNotice: String?
+
+  fileprivate let binding: BackendProfileBinding
+
+  fileprivate init(
+    binding: BackendProfileBinding,
+    prepared: MobileImportPreparedSource,
+    safetyReport: ImportSafetyReport,
+    destinationDir: String?,
+    directorySuggestions: [DownloadDirectorySuggestion],
+    existingTaskMatch: ExistingTorrentMatch?,
+    startImmediately: Bool,
+    fileSelection: MobileImportFileSelection,
+    supportedFilePriorities: [TorrentFilePriority] = TorrentFilePriority.allCases,
+    capabilitiesNotice: String?
+  ) {
+    self.binding = binding
+    self.prepared = prepared
+    self.safetyReport = safetyReport
+    self.destinationDir = destinationDir
+    self.directorySuggestions = directorySuggestions
+    self.existingTaskMatch = existingTaskMatch
+    self.startImmediately = startImmediately
+    self.fileSelection = fileSelection
+    self.supportedFilePriorities = supportedFilePriorities
+    self.capabilitiesNotice = capabilitiesNotice
+  }
+
+  /// Returns a copy with an updated remote destination directory.
+  public func withDestinationDir(_ raw: String?) -> MobileImportPreview {
+    let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+    return MobileImportPreview(
+      binding: binding,
+      prepared: prepared,
+      safetyReport: safetyReport,
+      destinationDir: normalized,
+      directorySuggestions: directorySuggestions,
+      existingTaskMatch: existingTaskMatch,
+      startImmediately: startImmediately,
+      fileSelection: fileSelection,
+      supportedFilePriorities: supportedFilePriorities,
+      capabilitiesNotice: capabilitiesNotice
+    )
+  }
+
+  /// Returns a copy with an updated start state.
+  public func withStartImmediately(_ start: Bool) -> MobileImportPreview {
+    MobileImportPreview(
+      binding: binding,
+      prepared: prepared,
+      safetyReport: safetyReport,
+      destinationDir: destinationDir,
+      directorySuggestions: directorySuggestions,
+      existingTaskMatch: existingTaskMatch,
+      startImmediately: start,
+      fileSelection: fileSelection,
+      supportedFilePriorities: supportedFilePriorities,
+      capabilitiesNotice: capabilitiesNotice
+    )
+  }
+
+  /// Returns a copy with an updated file selection and priority map.
+  public func withFileSelection(_ selection: MobileImportFileSelection) -> MobileImportPreview {
+    MobileImportPreview(
+      binding: binding,
+      prepared: prepared,
+      safetyReport: safetyReport,
+      destinationDir: destinationDir,
+      directorySuggestions: directorySuggestions,
+      existingTaskMatch: existingTaskMatch,
+      startImmediately: startImmediately,
+      fileSelection: selection,
+      supportedFilePriorities: supportedFilePriorities,
+      capabilitiesNotice: capabilitiesNotice
+    )
+  }
+}
+
+/// Terminal outcome of submitting an import preview to a remote backend.
+public enum MobileImportSubmissionOutcome: Equatable, Sendable {
+  /// Transfer was added successfully (with an optional non-fatal warning).
+  case added(result: AddTorrentResult, warningMessage: String?)
+  /// Transfer already existed on the server; no duplicate was created and existing state kept.
+  case duplicate(existing: AddTorrentResult, explanation: String)
+  /// Connection was lost or timed out during submission; user should refresh before retrying.
+  case uncertainAfterConnectionLoss(infoHash: String?, explanation: String)
+  /// The daemon accepted the upload request but did not establish which transfer was created.
+  case unconfirmedUpload
+  /// Submission was cancelled before RPC dispatch.
+  case cancelled
+}
+
+/// Stateless, cross-platform validation and submission helpers for manual and Share imports.
+public enum MobileTorrentImporter: Sendable {
+  /// Redacts server-provided paths and names for presentation without changing RPC values.
+  public static func displayText(_ value: String, secrets: [String]) -> String {
+    let title = SafetyRedactor.sharedTitle(value, secrets: secrets)
+    return title.isEmpty && !value.isEmpty ? "REDACTED" : title
+  }
+
+  /// Parses and validates a raw `.torrent` file, data buffer, or `magnet:` URI.
+  public static func parseInput(
+    _ input: MobileImportInput,
+    secrets: [String] = []
+  ) throws(MobileImportValidationError) -> MobileImportPreparedSource {
+    switch input {
+    case .torrentFile(let url, let cleanupTemporaryFile):
+      let tempURLs = cleanupTemporaryFile ? [url] : []
+      guard url.isFileURL else {
+        MobileImportTempFileCleaner.removeTemporaryFiles(tempURLs)
+        throw .unsupportedInput(
+          L10n.string("Only local .torrent files and magnet: links are supported.")
+        )
+      }
+      do {
+        let metadata = try TorrentFileParser.parse(url: url, requirePayload: true)
+        return try makePreparedTorrent(
+          metadata: metadata, temporaryFileURLs: tempURLs, secrets: secrets)
+      } catch {
+        MobileImportTempFileCleaner.removeTemporaryFiles(tempURLs)
+        let message = SafetyRedactor.redactError(error, secrets: secrets)
+        throw .invalidTorrentFile(message)
+      }
+
+    case .torrentData(let data, let sourceName, let temporaryFileURL):
+      let tempURLs = temporaryFileURL.map { [$0] } ?? []
+      guard !data.isEmpty else {
+        MobileImportTempFileCleaner.removeTemporaryFiles(tempURLs)
+        throw .emptyInput
+      }
+      let fallbackURL = sourceName.flatMap { name -> URL? in
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return URL(fileURLWithPath: trimmed)
+      }
+      do {
+        let metadata = try TorrentFileParser.parse(
+          data: data, sourceURL: fallbackURL, requirePayload: true)
+        return try makePreparedTorrent(
+          metadata: metadata, temporaryFileURLs: tempURLs, secrets: secrets)
+      } catch {
+        MobileImportTempFileCleaner.removeTemporaryFiles(tempURLs)
+        let message = SafetyRedactor.redactError(error, secrets: secrets)
+        throw .invalidTorrentFile(message)
+      }
+
+    case .magnetURI(let rawURI):
+      let trimmed = rawURI.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else {
+        throw .emptyInput
+      }
+      guard !trimmed.unicodeScalars.contains(where: { $0 == "\0" || $0 == "\r" || $0 == "\n" })
+      else {
+        throw .invalidMagnetURI(
+          L10n.string("Magnet link contains invalid line breaks or control characters.")
+        )
+      }
+      guard trimmed.lowercased().hasPrefix("magnet:?") else {
+        throw .unsupportedInput(
+          L10n.string("Enter a valid magnet: link starting with magnet:? or pick a .torrent file.")
+        )
+      }
+      guard let parsed = MagnetLinkParser.parse(trimmed) else {
+        throw .invalidMagnetURI(
+          L10n.string("This magnet: link is missing a valid BitTorrent infohash (btih or btmh).")
+        )
+      }
+      let rawTitle = parsed.name.trimmingCharacters(in: .whitespacesAndNewlines)
+      let safeTitle = SafetyRedactor.sharedTitle(rawTitle, secrets: secrets)
+      let notice = L10n.string(
+        "Magnet metadata is unavailable until the server fetches it. "
+          + "File selection and priorities cannot be configured before adding."
+      )
+      return MobileImportPreparedSource(
+        source: .magnetURI(trimmed),
+        metadata: nil,
+        magnetURI: trimmed,
+        infoHash: parsed.infoHash.lowercased(),
+        displayName: safeTitle.isEmpty ? L10n.string("Magnet Transfer") : safeTitle,
+        temporaryFileURLs: [],
+        supportsFileSelection: false,
+        supportsFilePriorities: false,
+        magnetPendingMetadataNotice: notice,
+        paddingExcludedCount: 0
+      )
+    }
+  }
+
+  /// Validates and normalizes an optional manual destination directory path.
+  public static func validateDestinationDir(
+    _ raw: String?
+  ) throws(MobileImportValidationError) -> String? {
+    guard let raw else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    guard let normalized = DownloadDirectoryCatalog.normalizePath(trimmed) else {
+      throw .invalidDestinationDirectory
+    }
+    return normalized
+  }
+
+  /// Prepares a redacted preview with PT safety evaluation, directory suggestions, and duplicate
+  /// detection.
+  public static func preparePreview(
+    input: MobileImportInput,
+    destinationDir: String? = nil,
+    startImmediately: Bool = true,
+    entryPoint: SafetyEntryPoint = .manualImport,
+    using backend: any TorrentBackend,
+    safetyGuard: MobileSafetyGuard,
+    timeout: TimeInterval = 10,
+    now: Date = Date()
+  ) async throws -> MobileImportPreview {
+    let snapshot = await backend.profileSnapshot
+    let profile = snapshot.profile
+    let secrets = [profile.password]
+    let prepared = try parseInput(input, secrets: secrets)
+    let normalizedDir = try validateDestinationDir(destinationDir)
+    let binding = BackendProfileBinding(
+      backendID: UInt(bitPattern: ObjectIdentifier(backend)),
+      expectedProfileID: profile.id,
+      expectedEpoch: snapshot.epoch
+    )
+
+    let safetyReport = await BackendProfileBinding.$current.withValue(binding) {
+      await safetyGuard.prepareImport(
+        source: prepared.source,
+        entryPoint: entryPoint,
+        startPaused: !startImmediately,
+        destinationDir: normalizedDir,
+        using: backend,
+        timeout: timeout,
+        now: now
+      )
+
+    }
+    var sessionDownloadDir: String?
+    var matchedTorrent: Torrent?
+    var existingTorrents: [Torrent] = []
+    do {
+      try await BackendProfileBinding.withBinding(binding) {
+        if let session = try? await backend.getSession(timeout: timeout) {
+          sessionDownloadDir = session.downloadDir
+        }
+        (existingTorrents, matchedTorrent) = try await inventory(matching: prepared, using: backend)
+      }
+    } catch {
+      // Best-effort enrichment only; safety report already captures disconnected states.
+    }
+
+    try Task.checkCancellation()
+    guard await backend.profileSnapshot == snapshot else {
+      throw MobileImportValidationError.serverChanged
+    }
+    let suggestions = DownloadDirectoryCatalog.buildSuggestions(
+      sessionDownloadDir: sessionDownloadDir,
+      savedPresets: profile.downloadDirPresets,
+      torrents: existingTorrents
+    )
+    let existingMatch = matchedTorrent.map { existingMatchSummary($0, secrets: secrets) }
+    let fileSelection: MobileImportFileSelection
+    if let metadata = prepared.metadata, prepared.supportsFileSelection {
+      fileSelection = MobileImportFileSelection(files: metadata.files)
+    } else {
+      fileSelection = .empty
+    }
+
+    let effectiveDestination =
+      normalizedDir
+      ?? sessionDownloadDir.flatMap {
+        DownloadDirectoryCatalog.normalizePath($0)
+      }
+    let capabilitiesNotice = buildCapabilitiesNotice(
+      prepared: prepared,
+      engine: backend.engineKind,
+      capabilities: backend.capabilities
+    )
+
+    return MobileImportPreview(
+      binding: binding,
+      prepared: prepared,
+      safetyReport: safetyReport,
+      destinationDir: effectiveDestination,
+      directorySuggestions: suggestions,
+      existingTaskMatch: existingMatch,
+      startImmediately: startImmediately,
+      fileSelection: fileSelection,
+      supportedFilePriorities: backend.capabilities.supportedFilePriorities,
+      capabilitiesNotice: capabilitiesNotice
+    )
+  }
+
+  /// Executes a validated import while enforcing PT Safe Mode, file selection, priorities, and
+  /// start-state semantics without silently starting unselected files.
+  public static func submit(
+    preview: MobileImportPreview,
+    entryPoint: SafetyEntryPoint = .manualImport,
+    using backend: any TorrentBackend,
+    safetyGuard: MobileSafetyGuard,
+    timeout: TimeInterval = 10,
+    now: Date = Date(),
+    authorizeStart: @escaping TorrentAddCheck = { true }
+  ) async throws(MobileImportValidationError) -> MobileImportSubmissionOutcome {
+    if Task.isCancelled {
+      return .cancelled
+    }
+
+    let normalizedDir = try validateDestinationDir(preview.destinationDir)
+    if let metadata = preview.prepared.metadata, preview.prepared.supportsFileSelection {
+      guard preview.fileSelection.hasSelectedPayloadFile(allFiles: metadata.files) else {
+        throw .noFilesSelected
+      }
+      let supported = Set(backend.capabilities.supportedFilePriorities)
+      let requestedPriorities = preview.fileSelection.nonDefaultPriorities(allFiles: metadata.files)
+      for level in requestedPriorities.keys where !supported.contains(level) {
+        throw .submissionFailed(
+          L10n.format(
+            "%@ does not support %@ file priority.",
+            backend.engineKind.displayName,
+            level.label
+          )
+        )
+      }
+    }
+
+    let snapshot = await backend.profileSnapshot
+    let profile = snapshot.profile
+    let secrets = [profile.password]
+    let binding = BackendProfileBinding(
+      backendID: UInt(bitPattern: ObjectIdentifier(backend)),
+      expectedProfileID: profile.id,
+      expectedEpoch: snapshot.epoch
+    )
+
+    guard binding == preview.binding else { throw .serverChanged }
+    let confirmedSession = await backend.sessionSyncState
+    let canSubmit: TorrentAddCheck = {
+      if Task.isCancelled { return false }
+      let current = await backend.profileSnapshot
+      guard current == snapshot else { return false }
+      if preview.startImmediately { return await authorizeStart() }
+      return true
+    }
+
+    let existing: Torrent?
+    do {
+      existing = try await BackendProfileBinding.withBinding(binding) {
+        try await inventory(matching: preview.prepared, using: backend).match
+      }
+    } catch is CancellationError {
+      return .cancelled
+    } catch TransmissionRPCError.profileChanged {
+      throw .serverChanged
+    } catch {
+      // A failed inventory read is not evidence that an HTTP 200 add will create a new task.
+      throw .submissionFailed(SafetyRedactor.redactError(error, secrets: secrets))
+    }
+    if Task.isCancelled { return .cancelled }
+    guard await backend.profileSnapshot == snapshot,
+      await backend.sessionSyncState == confirmedSession
+    else { throw .serverChanged }
+    if let allowed = BackendProfileBinding.submissionAllowed, !(await allowed()) {
+      throw .serverChanged
+    }
+    if let existing {
+      let safeResult = sanitizedResult(
+        AddTorrentResult(
+          id: existing.id,
+          transmissionID: existing.transmissionID ?? 0,
+          name: existing.name,
+          hashString: existing.hashString,
+          isDuplicate: true
+        ),
+        fallbackTitle: preview.prepared.displayName,
+        secrets: secrets
+      )
+      return .duplicate(
+        existing: safeResult,
+        explanation: L10n.format(
+          "%@ is already on this server. No duplicate was added and existing settings were "
+            + "left unchanged.",
+          safeResult.name
+        )
+      )
+    }
+
+    // Check discovery flags after inventory, which can take long enough for another client
+    // to change them without rotating the session.
+    let freshSafety = await BackendProfileBinding.$current.withValue(binding) {
+      await safetyGuard.prepareImport(
+        source: preview.prepared.source,
+        entryPoint: entryPoint,
+        startPaused: !preview.startImmediately,
+        destinationDir: normalizedDir,
+        using: backend,
+        timeout: timeout,
+        now: now
+      )
+    }
+    guard await backend.profileSnapshot == snapshot,
+      await backend.sessionSyncState == confirmedSession
+    else { throw .serverChanged }
+    if safetyGuard.ptSafeModeEnabled && preview.startImmediately && !freshSafety.canProceed {
+      throw .ptSafeModeBlocked(
+        freshSafety.blockReason
+          ?? L10n.string(
+            "PT Safe Mode could not be verified on the server. Start paused instead or "
+              + "enforce PT Safe Mode first."
+          )
+      )
+    }
+
+    if Task.isCancelled {
+      return .cancelled
+    }
+
+    let safetyMessage = L10n.string(
+      "PT Safe Mode could not be verified on the server. Start paused instead or "
+        + "enforce PT Safe Mode first."
+    )
+    if preview.startImmediately, !(await authorizeStart()) {
+      throw .ptSafeModeBlocked(safetyMessage)
+    }
+    let observation = NetworkErrorObservation.Box()
+    do {
+      return try await NetworkErrorObservation.$current.withValue(observation) {
+        try await withConfirmedSession(confirmedSession, binding: binding) {
+          if let metadata = preview.prepared.metadata {
+            let unwanted =
+              preview.prepared.supportsFileSelection
+              ? preview.fileSelection.unwantedIndices(allFiles: metadata.files)
+              : []
+            var nonDefaultPriorities =
+              preview.prepared.supportsFilePriorities
+              ? preview.fileSelection.nonDefaultPriorities(allFiles: metadata.files)
+              : [:]
+            // Transmission versions differ on whether empty entries occupy file indices.
+            let mapAfterAdd =
+              backend.engineKind == .transmission && metadata.files.contains { $0.length == 0 }
+              && (!unwanted.isEmpty || !nonDefaultPriorities.isEmpty)
+            let needsSetup =
+              mapAfterAdd || !nonDefaultPriorities.isEmpty
+              || (backend.engineKind == .qbittorrent
+                && preview.fileSelection.isPartialSelection(allFiles: metadata.files))
+            let addPaused = needsSetup || !preview.startImmediately
+
+            let rawResult: AddTorrentResult
+            if needsSetup, let qb = backend as? QBittorrentBackend {
+              guard
+                let verified = try await qb.addForMobileSetup(
+                  metadata: metadata, downloadDir: normalizedDir, unwanted: unwanted,
+                  canSubmit: canSubmit)
+              else { return .unconfirmedUpload }
+              rawResult = verified
+            } else {
+              rawResult = try await backend.addTorrent(
+                metainfoBase64: metadata.metainfoBase64,
+                downloadDir: normalizedDir,
+                paused: addPaused,
+                labels: [],
+                filesUnwanted: mapAfterAdd ? [] : unwanted,
+                canSubmit: canSubmit
+              )
+            }
+            var result = sanitizedResult(
+              rawResult,
+              fallbackTitle: preview.prepared.displayName,
+              secrets: secrets
+            )
+
+            if result.isDuplicate {
+              return .duplicate(
+                existing: result,
+                explanation: L10n.format(
+                  "%@ is already on this server. No duplicate was added and existing settings were "
+                    + "left unchanged.",
+                  result.name
+                )
+              )
+            }
+
+            if mapAfterAdd {
+              do {
+                let mapping = try await transmissionFileIndices(
+                  metadata: metadata, id: result.id, backend: backend)
+                let excluded = unwanted.compactMap { mapping[$0] }
+                if !excluded.isEmpty {
+                  try await backend.setFilesWanted(
+                    torrentID: result.id, fileIndices: excluded, wanted: false)
+                }
+                nonDefaultPriorities = nonDefaultPriorities.mapValues { indices in
+                  indices.compactMap { mapping[$0] }
+                }
+              } catch {
+                return .added(
+                  result: result,
+                  warningMessage: L10n.format(
+                    "%@ was added paused because selective file setup failed: %@",
+                    result.name, SafetyRedactor.redactError(error, secrets: secrets)))
+              }
+            }
+            if needsSetup {
+              do {
+                for priority in [TorrentFilePriority.high, .low] {
+                  if let indices = nonDefaultPriorities[priority], !indices.isEmpty {
+                    if let qb = backend as? QBittorrentBackend {
+                      let target = try await qb.setParsedFilesPriority(
+                        torrentID: result.id,
+                        metadata: metadata,
+                        fileIndices: indices,
+                        priority: priority
+                      )
+                      if target != result.id {
+                        result = AddTorrentResult(
+                          id: target, transmissionID: result.transmissionID,
+                          name: result.name, hashString: target.rawValue, isDuplicate: false)
+                      }
+                    } else {
+                      try await backend.setFilesPriority(
+                        torrentID: result.id,
+                        fileIndices: indices,
+                        priority: priority
+                      )
+                    }
+                  }
+                }
+              } catch {
+                let detail = SafetyRedactor.redactError(error, secrets: secrets)
+                // Return .added (paused) with warning instead of throwing .failed so callers
+                // refresh Transfers and never invite the user to resubmit an already-added task.
+                return .added(
+                  result: result,
+                  warningMessage: L10n.format(
+                    "%@ was added paused because file priorities could not be applied: %@",
+                    result.name,
+                    detail
+                  )
+                )
+              }
+
+              if preview.startImmediately {
+                do {
+                  // Discovery flags can change without a session rotation during file setup.
+                  let pausedWarning = L10n.string(
+                    "Transfer added paused. Verify PT Safe Mode before starting it.")
+                  if safetyGuard.ptSafeModeEnabled {
+                    let verification = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+                      using: backend, enforceIfUnsafe: false, timeout: timeout)
+                    guard verification.assessment.isVerified else {
+                      return .added(result: result, warningMessage: pausedWarning)
+                    }
+                  }
+                  guard await authorizeStart() else {
+                    return .added(result: result, warningMessage: pausedWarning)
+                  }
+                  try Task.checkCancellation()
+                  // Both transports can suspend or retry after startTorrents is called.
+                  let parentCheck = BackendProfileBinding.submissionAllowed
+                  let check: TorrentAddCheck = {
+                    if let parentCheck, !(await parentCheck()) { return false }
+                    return await canSubmit()
+                  }
+                  do {
+                    try await BackendProfileBinding.$submissionAllowed.withValue(check) {
+                      try await backend.startTorrents(ids: [result.id])
+                    }
+                  } catch TransmissionRPCError.profileChanged {
+                    if !(await authorizeStart()) {
+                      return .added(result: result, warningMessage: pausedWarning)
+                    }
+                    throw TransmissionRPCError.profileChanged
+                  }
+                } catch is URLError, TransmissionRPCError.networkError, is CancellationError {
+                  return .added(
+                    result: result,
+                    warningMessage: L10n.string(
+                      "Transfer added. It may already be running. "
+                        + "Refresh Transfers to check its status."
+                    )
+                  )
+                } catch {
+                  let detail = SafetyRedactor.redactError(error, secrets: secrets)
+                  return .added(
+                    result: result,
+                    warningMessage: L10n.format(
+                      "Added paused with your selected files and priorities, "
+                        + "but starting failed: %@",
+                      detail
+                    )
+                  )
+                }
+              }
+            }
+
+            let warning: String? =
+              (preview.fileSelection.isPartialSelection(allFiles: metadata.files)
+                && !preview.startImmediately)
+              ? L10n.string("Added paused with your selected files and priorities.")
+              : nil
+            return .added(result: result, warningMessage: warning)
+          } else if let magnetURI = preview.prepared.magnetURI {
+            let rawResult = try await backend.addTorrent(
+              filenameOrMagnet: magnetURI,
+              downloadDir: normalizedDir,
+              paused: !preview.startImmediately,
+              labels: [],
+              canSubmit: canSubmit
+            )
+            let result = sanitizedResult(
+              rawResult,
+              fallbackTitle: preview.prepared.displayName,
+              secrets: secrets
+            )
+            if result.isDuplicate {
+              return .duplicate(
+                existing: result,
+                explanation: L10n.format(
+                  "%@ is already on this server. No duplicate was added and existing settings were "
+                    + "left unchanged.",
+                  result.name
+                )
+              )
+            }
+            let warning =
+              !preview.startImmediately
+              ? L10n.string(
+                "Magnet added paused. Metadata will download once you resume the transfer."
+              )
+              : L10n.string(
+                "Magnet added. File list will appear after the server fetches metadata."
+              )
+            return .added(result: result, warningMessage: warning)
+          } else {
+            throw MobileImportValidationError.emptyInput
+          }
+        }
+      }
+    } catch let validationError as MobileImportValidationError {
+      throw validationError
+    } catch let rpcError as TransmissionRPCError {
+      if case .profileChanged = rpcError {
+        throw .serverChanged
+      }
+      if case .addedTorrentFileSelectionFailed(let rawName, let detail) = rpcError {
+        let safeTitle = SafetyRedactor.sharedTitle(rawName, secrets: secrets)
+        let display = safeTitle.isEmpty ? preview.prepared.displayName : safeTitle
+        let safeDetail = SafetyRedactor.redactText(detail, secrets: secrets)
+        let fallbackID =
+          preview.prepared.infoHash.flatMap { TorrentID(validating: $0) }
+          ?? .fallback(transmissionID: 0)
+        // Torrent already exists paused on the server; report .added with warning so callers
+        // refresh Transfers and do not prompt "Try Again" for an already-created task.
+        return .added(
+          result: AddTorrentResult(
+            id: fallbackID,
+            transmissionID: 0,
+            name: display,
+            hashString: preview.prepared.infoHash ?? "",
+            isDuplicate: false
+          ),
+          warningMessage: L10n.format(
+            "%@ was added paused because selective file setup failed: %@",
+            display,
+            safeDetail
+          )
+        )
+      }
+      if isUncertainConnectionLoss(rpcError, recordedURLErrorCode: observation.lastURLErrorCode) {
+        let message = SafetyRedactor.redactError(rpcError, secrets: secrets)
+        return .uncertainAfterConnectionLoss(
+          infoHash: preview.prepared.infoHash,
+          explanation: L10n.format(
+            "Connection was lost during submission (%@). The server may have already added this "
+              + "transfer. Refresh Transfers before retrying to avoid duplicates.",
+            message
+          )
+        )
+      }
+      throw .submissionFailed(SafetyRedactor.redactError(rpcError, secrets: secrets))
+    } catch is CancellationError {
+      // Both transports use CancellationError when the last pre-dispatch check vetoes an add.
+      if !Task.isCancelled, preview.startImmediately, !(await authorizeStart()) {
+        throw .ptSafeModeBlocked(safetyMessage)
+      }
+      return .cancelled
+    } catch let urlError as URLError {
+      if urlError.code == .cancelled {
+        return .cancelled
+      }
+      if isUncertainURLError(urlError.code) {
+        let message = SafetyRedactor.redactError(urlError, secrets: secrets)
+        return .uncertainAfterConnectionLoss(
+          infoHash: preview.prepared.infoHash,
+          explanation: L10n.format(
+            "Connection was lost during submission (%@). The server may have already added this "
+              + "transfer. Refresh Transfers before retrying to avoid duplicates.",
+            message
+          )
+        )
+      }
+      throw .submissionFailed(SafetyRedactor.redactError(urlError, secrets: secrets))
+    } catch {
+      throw .submissionFailed(SafetyRedactor.redactError(error, secrets: secrets))
+    }
+  }
+
+  // MARK: - Private Helpers
+
+  private static func transmissionFileIndices(
+    metadata: TorrentFileMetadata, id: TorrentID, backend: any TorrentBackend
+  ) async throws -> [Int: Int] {
+    let files = try await backend.getTorrentFileLists(ids: [id])[id] ?? []
+    let parsed =
+      files.count == metadata.files.count
+      ? metadata.files : metadata.files.filter { $0.length > 0 }
+    guard !files.isEmpty, files.count == parsed.count,
+      zip(files, parsed).allSatisfy({ file, entry in
+        file.length == entry.length
+          && (file.name == entry.relativePath
+            || file.name == metadata.name + "/" + entry.relativePath)
+      })
+    else {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Could not parse torrent metadata to map file selections."))
+    }
+    return Dictionary(
+      uniqueKeysWithValues: parsed.enumerated().map { ($0.element.index, $0.offset) })
+  }
+
+  private static func withConfirmedSession<T: Sendable>(
+    _ session: BackendSessionSyncState, binding: BackendProfileBinding,
+    operation: () async throws -> T
+  ) async throws -> T {
+    try await BackendProfileBinding.withBinding(binding) {
+      try await BackendProfileBinding.$confirmedSession.withValue(session, operation: operation)
+    }
+  }
+
+  private static func makePreparedTorrent(
+    metadata: TorrentFileMetadata,
+    temporaryFileURLs: [URL],
+    secrets: [String]
+  ) throws -> MobileImportPreparedSource {
+    guard let pieceLength = metadata.pieceLength, pieceLength > 0,
+      let hash = metadata.infoHash, hash.count == 64 || metadata.pieceCount > 0
+    else { throw TorrentFileParser.ParseError.invalidBencode }
+    let safeTitle = SafetyRedactor.sharedTitle(metadata.name, secrets: secrets)
+    let hasFiles = metadata.hasKnownFileLayout && !metadata.files.isEmpty
+    let paddingCount = metadata.files.filter(\.isPadding).count
+    return MobileImportPreparedSource(
+      source: .torrentFile(metadata),
+      metadata: metadata,
+      magnetURI: nil,
+      infoHash: metadata.infoHash?.lowercased(),
+      displayName: safeTitle.isEmpty ? L10n.string("Untitled Torrent") : safeTitle,
+      temporaryFileURLs: temporaryFileURLs,
+      supportsFileSelection: hasFiles,
+      supportsFilePriorities: hasFiles,
+      magnetPendingMetadataNotice: nil,
+      paddingExcludedCount: paddingCount
+    )
+  }
+
+  private static func existingMatchSummary(_ match: Torrent, secrets: [String])
+    -> ExistingTorrentMatch
+  {
+    let safeName = SafetyRedactor.sharedTitle(match.name, secrets: secrets)
+    let display = safeName.isEmpty ? L10n.string("Untitled Torrent") : safeName
+    let statusLabel = match.telemetry.status ? match.status.label : L10n.string("Present")
+    let explanation = L10n.format(
+      "Already on this server (%@). Submitting again will not duplicate it or change its settings.",
+      statusLabel
+    )
+    return ExistingTorrentMatch(
+      id: match.id,
+      redactedName: display,
+      statusLabel: statusLabel,
+      explanation: explanation
+    )
+  }
+
+  private static func sanitizedResult(
+    _ result: AddTorrentResult,
+    fallbackTitle: String,
+    secrets: [String]
+  ) -> AddTorrentResult {
+    let safeName = SafetyRedactor.sharedTitle(result.name, secrets: secrets)
+    let display = safeName.isEmpty ? fallbackTitle : safeName
+    return AddTorrentResult(
+      id: result.id,
+      transmissionID: result.transmissionID,
+      name: display,
+      hashString: result.hashString,
+      isDuplicate: result.isDuplicate
+    )
+  }
+
+  private static func inventory(
+    matching source: MobileImportPreparedSource,
+    using backend: any TorrentBackend
+  ) async throws -> (torrents: [Torrent], match: Torrent?) {
+    guard let infoHash = source.infoHash else { return ([], nil) }
+    let alternate = source.hybridInfoHashV2
+    if let qb = backend as? QBittorrentBackend {
+      return try await qb.importInventory(matching: infoHash, alternate: alternate)
+    }
+    let torrents = try await backend.getTorrents(
+      ids: nil,
+      includeFiles: false,
+      includeFileStats: nil,
+      includePeers: false,
+      includePieces: false
+    )
+    let hashes = [infoHash, alternate].compactMap { $0 }
+    let match = torrents.first {
+      hashes.contains($0.id.rawValue.lowercased()) || hashes.contains($0.hashString.lowercased())
+    }
+    return (torrents, match)
+  }
+
+  private static func buildCapabilitiesNotice(
+    prepared: MobileImportPreparedSource,
+    engine: EngineKind,
+    capabilities: BackendCapabilities
+  ) -> String? {
+    if let magnetNotice = prepared.magnetPendingMetadataNotice {
+      return magnetNotice
+    }
+    if !prepared.supportsFileSelection {
+      return L10n.string(
+        "File layout metadata is incomplete. Selective download is unavailable for this file."
+      )
+    }
+    var notes: [String] = []
+    if engine == .qbittorrent {
+      notes.append(
+        L10n.string(
+          "qBittorrent applies file selection and priorities while paused before starting."
+        )
+      )
+    }
+    if !capabilities.supportedFilePriorities.contains(.low) {
+      notes.append(
+        L10n.string("Low file priority is not supported by this server.")
+      )
+    }
+    if !capabilities.supportsFullPTSafeModeVerification {
+      notes.append(
+        L10n.string("This server cannot enforce PT Safe Mode automatically.")
+      )
+    }
+    return notes.isEmpty ? nil : notes.joined(separator: " ")
+  }
+
+  private static func isUncertainConnectionLoss(
+    _ error: TransmissionRPCError,
+    recordedURLErrorCode: Int?
+  ) -> Bool {
+    guard case .networkError = error else { return false }
+    if let recordedURLErrorCode {
+      return isUncertainURLError(URLError.Code(rawValue: recordedURLErrorCode))
+    }
+    return false
+  }
+
+  private static func isUncertainURLError(_ code: URLError.Code) -> Bool {
+    switch code {
+    case .timedOut, .networkConnectionLost, .cannotLoadFromNetwork, .internationalRoamingOff,
+      .dataNotAllowed, .notConnectedToInternet:
+      return true
+    default:
+      return false
+    }
+  }
+}
+
+/// Observable coordinator managing a single manual or Share Extension import session.
+@MainActor
+@Observable
+public final class MobileTorrentImportCoordinator {
+  /// Lifecycle state of the import coordinator.
+  public enum State: Equatable, Sendable {
+    /// Waiting for user input (file picker or magnet link).
+    case idle
+    /// Parsing input and fetching preview / safety checks.
+    case preparing
+    /// Validated preview ready for editing destination, files, priorities, and start state.
+    case preview(MobileImportPreview)
+    /// Actively submitting the transfer to the remote server.
+    case submitting(MobileImportPreview)
+    /// Submission completed with an outcome (added, duplicate, uncertain, or cancelled).
+    case completed(MobileImportSubmissionOutcome)
+    /// Validation or submission failed with a redacted user-facing error.
+    case failed(MobileImportValidationError)
+  }
+
+  /// Current import state.
+  public private(set) var state: State = .idle
+  /// Most recent recoverable validation or duplicate-tap error while keeping the preview intact.
+  public private(set) var lastError: MobileImportValidationError?
+  /// True while a prepare or submit operation is actively running.
+  public var isBusy: Bool {
+    switch state {
+    case .preparing, .submitting: return true
+    case .idle, .preview, .completed, .failed: return false
+    }
+  }
+
+  private let backendFactory: @Sendable (ServerProfile) -> any TorrentBackend
+  private let safetyGuardProvider: @MainActor () -> MobileSafetyGuard
+  private let profileIsCurrent: @MainActor @Sendable (ServerProfile) -> Bool
+  private let entryPoint: SafetyEntryPoint
+  private var trackedTempFiles: [URL] = []
+  // One main-actor reservation spans every window, including paused post-add setup.
+  private static var submissions: Set<String> = []
+  private var previewBackend: (any TorrentBackend)?
+  private var previewProfile: ServerProfile?
+  private var cancelOperation: (() -> Void)?
+  private var activeOperationTask: Task<Void, Never>?
+  private var generation: UInt64 = 0
+
+  /// Creates a reusable import coordinator for manual or Share Extension flows.
+  public init(
+    backendFactory: @escaping @Sendable (ServerProfile) -> any TorrentBackend,
+    safetyGuardProvider: @escaping @MainActor () -> MobileSafetyGuard,
+    entryPoint: SafetyEntryPoint = .manualImport,
+    profileIsCurrent: @escaping @MainActor @Sendable (ServerProfile) -> Bool = { _ in true }
+  ) {
+    self.profileIsCurrent = profileIsCurrent
+    self.backendFactory = backendFactory
+    self.safetyGuardProvider = safetyGuardProvider
+    self.entryPoint = entryPoint
+  }
+
+  /// Validates input, checks PT Safe Mode, detects duplicates, and enters `.preview`.
+  public func prepare(
+    input: MobileImportInput,
+    profile: ServerProfile,
+    destinationDir: String? = nil,
+    startImmediately: Bool = true
+  ) async {
+    if case .submitting = state { return }
+    cancelOperation?()
+    previewBackend = nil
+    previewProfile = nil
+    let previousTempFiles = trackedTempFiles
+    generation &+= 1
+    let currentGen = generation
+    lastError = nil
+    state = .preparing
+
+    var newTempURLs: [URL] = []
+    switch input {
+    case .torrentFile(let url, let cleanup):
+      if cleanup { newTempURLs.append(url) }
+    case .torrentData(_, _, let tempURL):
+      if let tempURL { newTempURLs.append(tempURL) }
+    case .magnetURI:
+      break
+    }
+    trackedTempFiles = newTempURLs
+    MobileImportTempFileCleaner.removeTemporaryFiles(
+      previousTempFiles.filter { !newTempURLs.contains($0) }
+    )
+
+    let backend = backendFactory(profile)
+    let safetyGuard = safetyGuardProvider()
+
+    do {
+      let preview = try await runOperation(profile: profile) { [entryPoint] in
+        try await MobileTorrentImporter.preparePreview(
+          input: input,
+          destinationDir: destinationDir,
+          startImmediately: startImmediately,
+          entryPoint: entryPoint,
+          using: backend,
+          safetyGuard: safetyGuard
+        )
+      }
+      guard currentGen == generation else { return }
+      previewBackend = backend
+      previewProfile = profile
+      // Default to paused when PT Safe Mode cannot be verified and policy is enabled.
+      let adjustedPreview: MobileImportPreview
+      if safetyGuard.ptSafeModeEnabled && !preview.safetyReport.ptSafeAssessment.isVerified
+        && preview.startImmediately
+      {
+        adjustedPreview = preview.withStartImmediately(false)
+      } else {
+        adjustedPreview = preview
+      }
+      state = .preview(adjustedPreview)
+    } catch let error as MobileImportValidationError {
+      guard currentGen == generation else { return }
+      cleanupTrackedFiles()
+      state = .failed(error)
+    } catch {
+      guard currentGen == generation else { return }
+      cleanupTrackedFiles()
+      state = .failed(
+        .submissionFailed(SafetyRedactor.redactError(error, secrets: [profile.password]))
+      )
+    }
+  }
+
+  /// Updates the remote destination directory on the active preview.
+  public func updateDestinationDir(_ path: String?) {
+    guard case .preview(let preview) = state else { return }
+    lastError = nil
+    state = .preview(preview.withDestinationDir(path))
+  }
+
+  /// Updates whether the active preview should start immediately after adding.
+  public func updateStartImmediately(_ start: Bool) {
+    guard case .preview(let preview) = state else { return }
+    lastError = nil
+    state = .preview(preview.withStartImmediately(start))
+  }
+
+  /// Updates the file selection and priorities on the active preview.
+  public func updateFileSelection(_ selection: MobileImportFileSelection) {
+    guard case .preview(let preview) = state else { return }
+    lastError = nil
+    state = .preview(preview.withFileSelection(selection))
+  }
+
+  /// Submits the active preview while guarding against duplicate in-flight submissions.
+  @discardableResult
+  public func submit(profile: ServerProfile) async -> MobileImportSubmissionOutcome? {
+    guard case .preview(let preview) = state else {
+      if case .submitting = state {
+        lastError = .duplicateSubmissionInFlight
+      }
+      return nil
+    }
+    guard let backend = previewBackend, profile == previewProfile else {
+      cleanupTrackedFiles()
+      lastError = .serverChanged
+      state = .failed(.serverChanged)
+      return nil
+    }
+    var keys = ["\(profile.id):\(preview.prepared.submissionKey)"]
+    if let alternate = preview.prepared.hybridInfoHashV2 {
+      keys.append("\(profile.id):hash:\(alternate)")
+    }
+    guard Self.submissions.isDisjoint(with: keys) else {
+      lastError = .duplicateSubmissionInFlight
+      return nil
+    }
+    Self.submissions.formUnion(keys)
+    defer { Self.submissions.subtract(keys) }
+    generation &+= 1
+    let currentGen = generation
+    lastError = nil
+    state = .submitting(preview)
+    let safetyGuard = safetyGuardProvider()
+
+    do {
+      let outcome = try await runOperation(profile: profile) { [self, entryPoint] in
+        try await MobileTorrentImporter.submit(
+          preview: preview,
+          entryPoint: entryPoint,
+          using: backend,
+          safetyGuard: safetyGuard,
+          authorizeStart: { [weak self] in
+            if safetyGuard.ptSafeModeEnabled { return true }
+            return await self?.safetyGuardProvider().ptSafeModeEnabled == false
+          }
+        )
+      }
+      guard currentGen == generation else { return nil }
+      cleanupTrackedFiles()
+      lastError = nil
+      state = .completed(outcome)
+      return outcome
+    } catch {
+      guard currentGen == generation else { return nil }
+      let error = (error as? MobileImportValidationError) ?? .cancelled
+      // Keep the preview intact for recoverable validation errors such as empty file selection or
+      // PT Safe Mode block so the user can fix the selection or switch to Start Paused.
+      switch error {
+      case .noFilesSelected, .invalidDestinationDirectory, .ptSafeModeBlocked:
+        lastError = error
+        state = .preview(preview)
+      default:
+        cleanupTrackedFiles()
+        lastError = error
+        state = .failed(error)
+      }
+      return nil
+    }
+  }
+
+  private func runOperation<T: Sendable>(
+    profile: ServerProfile,
+    _ operation: @escaping @MainActor () async throws -> T
+  ) async throws -> T {
+    let token = generation
+    let parentCheck = BackendProfileBinding.submissionAllowed
+    let check: TorrentAddCheck = { [profileIsCurrent] in
+      if let parentCheck, !(await parentCheck()) { return false }
+      return await profileIsCurrent(profile)
+    }
+    let task = Task {
+      try Task.checkCancellation()
+      guard await check() else { throw MobileImportValidationError.serverChanged }
+      return try await BackendProfileBinding.$submissionAllowed.withValue(check) {
+        try await operation()
+      }
+    }
+    cancelOperation = { task.cancel() }
+    defer {
+      if generation == token { cancelOperation = nil }
+    }
+    return try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
+  /// Cancels the active import flow and deletes all tracked temporary import files.
+  public func cancel() {
+    generation &+= 1
+    cancelOperation?()
+    cancelOperation = nil
+    previewBackend = nil
+    previewProfile = nil
+    activeOperationTask?.cancel()
+    activeOperationTask = nil
+    lastError = nil
+    cleanupTrackedFiles()
+    state = .idle
+  }
+
+  /// Registers a UI-owned task so `cancel()` cancels it immediately.
+  public func trackTask(_ task: Task<Void, Never>?) {
+    activeOperationTask = task
+  }
+
+  /// Clears errors or completed state and cleans up any remaining temporary files.
+  public func reset() {
+    cancel()
+  }
+
+  /// Deletes all tracked temporary import files idempotently.
+  public func cleanupTrackedFiles() {
+    guard !trackedTempFiles.isEmpty else { return }
+    let urls = trackedTempFiles
+    trackedTempFiles = []
+    MobileImportTempFileCleaner.removeTemporaryFiles(urls)
+  }
+}

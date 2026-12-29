@@ -51,7 +51,12 @@ final class MobileShellModel {
   private(set) var resourceStatus: MobileCoreResourceStatus
   private(set) var probeState: BackendProbeState = .idle
 
-  private(set) var savedServer: SavedServerState?
+  private var importServerGeneration: UInt64 = 0
+  private(set) var savedServer: SavedServerState? {
+    didSet {
+      if oldValue != savedServer { importServerGeneration &+= 1 }
+    }
+  }
   private(set) var storeLoadError: String?
   private(set) var serverTestState: MobileServerTestState = .idle
   private(set) var lastActionError: String?
@@ -158,6 +163,26 @@ final class MobileShellModel {
       ptSafeModeEnabled: ptSafeModeEnabled,
       hitAndRunPolicy: hitAndRunPolicy,
       purchaseState: purchaseState
+    )
+  }
+
+  /// Builds a reusable import coordinator backed by the active environment and local policies.
+  func makeImportCoordinator(
+    entryPoint: SafetyEntryPoint = .manualImport
+  ) -> MobileTorrentImportCoordinator {
+    let generation = importServerGeneration
+    return MobileTorrentImportCoordinator(
+      backendFactory: environment.backendFactory,
+      safetyGuardProvider: { [weak self] in
+        self?.makeSafetyGuard() ?? MobileSafetyGuard()
+      },
+      entryPoint: entryPoint,
+      profileIsCurrent: { [weak self] profile in
+        guard let self, generation == self.importServerGeneration,
+          let saved = self.savedServer, saved.credentialLoadWarning == nil
+        else { return false }
+        return saved.profile == profile
+      }
     )
   }
 
