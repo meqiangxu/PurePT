@@ -2539,10 +2539,11 @@ struct SettingsBackupAppStateTests {
       id: UUID(), name: "Channel B", kind: .bark, isEnabled: true
     )
     let pushSecrets = InMemoryCredentialStore()
-    let secretJSONA = try #require(
-      String(
-        data: JSONEncoder().encode(PushChannelSecrets(barkDeviceKey: "key-a")), encoding: .utf8)
-    )
+    let expectedSecretsA = PushChannelSecrets(barkDeviceKey: "key-a")
+    func decodedSecrets(for id: UUID) throws -> PushChannelSecrets? {
+      guard let raw = pushSecrets.secretSnapshot()[id.uuidString] else { return nil }
+      return try JSONDecoder().decode(PushChannelSecrets.self, from: Data(raw.utf8))
+    }
     let state = AppState(
       transport: CountingRPCTransport(),
       userDefaults: defaults,
@@ -2559,7 +2560,7 @@ struct SettingsBackupAppStateTests {
     await state.waitForInitialRSSLoad()
 
     try state.savePushChannel(channelA, secrets: PushChannelSecrets(barkDeviceKey: "key-a"))
-    #expect(pushSecrets.secretSnapshot()[channelA.id.uuidString] == secretJSONA)
+    #expect(try decodedSecrets(for: channelA.id) == expectedSecretsA)
     let revisionA = UUID()
     state.notificationsPush.credentialRevisions[channelA.id] = revisionA
     state.pushTestingChannelIDs.insert(channelA.id)
@@ -2614,7 +2615,7 @@ struct SettingsBackupAppStateTests {
     #expect(state.pushTestResultsByChannelID[channelA.id] == nil)
     #expect(state.notificationsPush.credentialRevisions[channelA.id] == nil)
     #expect(!state.pushTestingChannelIDs.contains(channelA.id))
-    #expect(pushSecrets.secretSnapshot()[channelA.id.uuidString] == secretJSONA)
+    #expect(try decodedSecrets(for: channelA.id) == expectedSecretsA)
 
     state.retryAllKeychainCredentialAccess()
     #expect(state.pushCredentialFailures.isEmpty)
@@ -2638,14 +2639,12 @@ struct SettingsBackupAppStateTests {
       id: UUID(), name: "Channel C", kind: .bark, isEnabled: true
     )
     let pushSecrets = InMemoryCredentialStore()
-    let secretJSONA = try #require(
-      String(
-        data: JSONEncoder().encode(PushChannelSecrets(barkDeviceKey: "key-a")), encoding: .utf8)
-    )
-    let secretJSONC = try #require(
-      String(
-        data: JSONEncoder().encode(PushChannelSecrets(barkDeviceKey: "key-c")), encoding: .utf8)
-    )
+    let expectedSecretsA = PushChannelSecrets(barkDeviceKey: "key-a")
+    let expectedSecretsC = PushChannelSecrets(barkDeviceKey: "key-c")
+    func decodedSecrets(for id: UUID) throws -> PushChannelSecrets? {
+      guard let raw = pushSecrets.secretSnapshot()[id.uuidString] else { return nil }
+      return try JSONDecoder().decode(PushChannelSecrets.self, from: Data(raw.utf8))
+    }
     let state = AppState(
       transport: CountingRPCTransport(),
       userDefaults: defaults,
@@ -2698,7 +2697,7 @@ struct SettingsBackupAppStateTests {
     #expect(state.pushCredentialFailures[channelC.id] == nil)
     #expect(state.pushTestResultsByChannelID[channelC.id] == nil)
     #expect(state.notificationsPush.credentialRevisions[channelC.id] == nil)
-    #expect(pushSecrets.secretSnapshot()[channelA.id.uuidString] == secretJSONA)
-    #expect(pushSecrets.secretSnapshot()[channelC.id.uuidString] == secretJSONC)
+    #expect(try decodedSecrets(for: channelA.id) == expectedSecretsA)
+    #expect(try decodedSecrets(for: channelC.id) == expectedSecretsC)
   }
 }
