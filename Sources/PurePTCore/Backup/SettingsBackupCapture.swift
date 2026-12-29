@@ -224,27 +224,38 @@ public enum SettingsBackupCaptureService: Sendable {
     var hadDeniedKeychain = false
     var profileIDsWithCredentials = Set<UUID>()
     var credentialReentryItems: [CredentialReentryItem] = []
+    var seenCredentialIDs = Set<String>()
+    func appendCredentialReentry(
+      kind: CredentialReentryItem.Kind,
+      targetID: UUID,
+      displayName: String
+    ) {
+      let item = CredentialReentryItem(
+        kind: kind,
+        targetID: targetID,
+        displayName: displayName
+      )
+      if seenCredentialIDs.insert(item.id).inserted {
+        credentialReentryItems.append(item)
+      }
+    }
 
     for profile in profiles {
       do {
         if try profileStore.hasStoredCredential(for: profile.id) {
           profileIDsWithCredentials.insert(profile.id)
-          credentialReentryItems.append(
-            CredentialReentryItem(
-              kind: .serverPassword,
-              targetID: profile.id,
-              displayName: profile.name
-            )
-          )
-        }
-      } catch {
-        hadDeniedKeychain = true
-        credentialReentryItems.append(
-          CredentialReentryItem(
+          appendCredentialReentry(
             kind: .serverPassword,
             targetID: profile.id,
             displayName: profile.name
           )
+        }
+      } catch {
+        hadDeniedKeychain = true
+        appendCredentialReentry(
+          kind: .serverPassword,
+          targetID: profile.id,
+          displayName: profile.name
         )
       }
     }
@@ -258,12 +269,10 @@ public enum SettingsBackupCaptureService: Sendable {
       } catch {
         hadDeniedKeychain = true
       }
-      credentialReentryItems.append(
-        CredentialReentryItem(
-          kind: .rssFeedURL,
-          targetID: feed.id,
-          displayName: feed.name
-        )
+      appendCredentialReentry(
+        kind: .rssFeedURL,
+        targetID: feed.id,
+        displayName: feed.name
       )
     }
 
@@ -275,22 +284,18 @@ public enum SettingsBackupCaptureService: Sendable {
             !secret.isEmpty
           {
             pushChannelIDsWithSecrets.insert(channel.id)
-            credentialReentryItems.append(
-              CredentialReentryItem(
-                kind: .pushChannelSecret,
-                targetID: channel.id,
-                displayName: channel.name
-              )
-            )
-          }
-        } catch {
-          hadDeniedKeychain = true
-          credentialReentryItems.append(
-            CredentialReentryItem(
+            appendCredentialReentry(
               kind: .pushChannelSecret,
               targetID: channel.id,
               displayName: channel.name
             )
+          }
+        } catch {
+          hadDeniedKeychain = true
+          appendCredentialReentry(
+            kind: .pushChannelSecret,
+            targetID: channel.id,
+            displayName: channel.name
           )
         }
       }
@@ -318,13 +323,11 @@ public enum SettingsBackupCaptureService: Sendable {
       backupWatch.discoveredDestinations = portable
     }
     for profile in profiles where profile.rpcPath.contains("?") {
-      if !credentialReentryItems.contains(where: {
-        $0.kind == .serverPassword && $0.targetID == profile.id
-      }) {
-        credentialReentryItems.append(
-          CredentialReentryItem(
-            kind: .serverPassword, targetID: profile.id, displayName: profile.name))
-      }
+      appendCredentialReentry(
+        kind: .serverPassword,
+        targetID: profile.id,
+        displayName: profile.name
+      )
     }
     let backupFeeds = rssFeeds.map { feed in
       BackupRSSFeed(

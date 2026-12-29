@@ -238,8 +238,16 @@ struct SettingsRestoreSheet: View {
         uniquingKeysWith: { first, _ in first }
       )
       let secretChannelSet = Set(preview.payload.pushNotifications.channelIDsRequiringSecrets)
+      let reentryPushChannelIDs = Set(
+        preview.credentialsRequiringReentry
+          .filter { $0.kind == .pushChannelSecret }
+          .map(\.targetID)
+      )
       for channel in preview.payload.pushNotifications.channels
-      where liveChannelsByID[channel.id] != channel || secretChannelSet.contains(channel.id) {
+      where liveChannelsByID[channel.id] != channel
+        || secretChannelSet.contains(channel.id)
+        || reentryPushChannelIDs.contains(channel.id)
+      {
         let entry = CredentialReentryItem(
           kind: .pushChannelSecret,
           targetID: channel.id,

@@ -468,9 +468,16 @@ public enum SettingsBackupRestoreEngine: Sendable {
       diffItems: diffItems,
       safetyWeakenings: safetyWeakenings,
       folderWarnings: folderWarnings,
-      credentialsRequiringReentry: payload.credentialsRequiringReentry,
+      credentialsRequiringReentry: deduplicatedCredentialItems(payload.credentialsRequiringReentry),
       generatedAt: now
     )
+  }
+
+  private static func deduplicatedCredentialItems(
+    _ items: [CredentialReentryItem]
+  ) -> [CredentialReentryItem] {
+    var seenIDs = Set<String>()
+    return items.filter { seenIDs.insert($0.id).inserted }
   }
 
   /// Resolves user conflict choices and safety acknowledgements into a commit-ready plan.
@@ -507,8 +514,24 @@ public enum SettingsBackupRestoreEngine: Sendable {
     let incomingProfileIDs = Set(payload.serverProfiles.map(\.id))
     var finalProfiles = live.serverProfiles
     var profileIDRemap: [UUID: UUID] = [:]
+    let reentryServerIDs = Set(
+      payload.credentialsRequiringReentry
+        .filter { $0.kind == .serverPassword }
+        .map(\.targetID)
+    )
+    let reentryPushChannelIDs = Set(
+      payload.credentialsRequiringReentry
+        .filter { $0.kind == .pushChannelSecret }
+        .map(\.targetID)
+    )
     var heldProfileIDs = Set<UUID>()
     var credentialItems: [CredentialReentryItem] = []
+    var seenCredentialIDs = Set<String>()
+    func appendCredentialItem(_ item: CredentialReentryItem) {
+      if seenCredentialIDs.insert(item.id).inserted {
+        credentialItems.append(item)
+      }
+    }
 
     for backupProfile in payload.serverProfiles {
       let diffID = "profile:\(backupProfile.id.uuidString)"
@@ -533,8 +556,8 @@ public enum SettingsBackupRestoreEngine: Sendable {
             finalProfiles[localIndex] = updated
             profileIDRemap[backupProfile.id] = localProfile.id
             heldProfileIDs.insert(localProfile.id)
-            if backupProfile.hadStoredCredential {
-              credentialItems.append(
+            if backupProfile.hadStoredCredential || reentryServerIDs.contains(backupProfile.id) {
+              appendCredentialItem(
                 CredentialReentryItem(
                   kind: .serverPassword,
                   targetID: localProfile.id,
@@ -555,8 +578,8 @@ public enum SettingsBackupRestoreEngine: Sendable {
             finalProfiles.append(added)
             profileIDRemap[backupProfile.id] = remappedID
             heldProfileIDs.insert(remappedID)
-            if backupProfile.hadStoredCredential {
-              credentialItems.append(
+            if backupProfile.hadStoredCredential || reentryServerIDs.contains(backupProfile.id) {
+              appendCredentialItem(
                 CredentialReentryItem(
                   kind: .serverPassword,
                   targetID: remappedID,
@@ -581,8 +604,8 @@ public enum SettingsBackupRestoreEngine: Sendable {
         finalProfiles.append(added)
         profileIDRemap[backupProfile.id] = added.id
         heldProfileIDs.insert(added.id)
-        if backupProfile.hadStoredCredential {
-          credentialItems.append(
+        if backupProfile.hadStoredCredential || reentryServerIDs.contains(backupProfile.id) {
+          appendCredentialItem(
             CredentialReentryItem(
               kind: .serverPassword,
               targetID: added.id,
@@ -642,7 +665,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
       rssFeedIDRemap[backupFeed.id] = remappedID
       finalRestoredRSSFeedIDMap[backupFeed.id] = remappedID
       heldRSSFeedIDs.insert(remappedID)
-      credentialItems.append(
+      appendCredentialItem(
         CredentialReentryItem(
           kind: .rssFeedURL,
           targetID: remappedID,
@@ -678,7 +701,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
         finalRSSFeeds[localIndex] = updated
         rssFeedIDRemap[backupFeed.id] = localFeed.id
         heldRSSFeedIDs.insert(localFeed.id)
-        credentialItems.append(
+        appendCredentialItem(
           CredentialReentryItem(
             kind: .rssFeedURL,
             targetID: localFeed.id,
@@ -750,7 +773,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
           finalRestoredRSSFeedIDMap[backupFeed.id] = added.id
         }
         heldRSSFeedIDs.insert(added.id)
-        credentialItems.append(
+        appendCredentialItem(
           CredentialReentryItem(
             kind: .rssFeedURL,
             targetID: added.id,
@@ -843,12 +866,15 @@ public enum SettingsBackupRestoreEngine: Sendable {
       )
       let secretChannelSet = Set(payload.pushNotifications.channelIDsRequiringSecrets)
       for channel in payload.pushNotifications.channels
-      where liveChannelsByID[channel.id] != channel || secretChannelSet.contains(channel.id) {
+      where liveChannelsByID[channel.id] != channel
+        || secretChannelSet.contains(channel.id)
+        || reentryPushChannelIDs.contains(channel.id)
+      {
         // Hold every restored channel whose metadata changed, is absent locally,
-        // or had a secret at backup time so it cannot silently reuse an existing
-        // or orphaned Keychain item.
+        // had a secret at backup time, or failed secret inspection during capture
+        // so it cannot silently reuse an existing or orphaned Keychain item.
         heldPushChannelIDs.insert(channel.id)
-        credentialItems.append(
+        appendCredentialItem(
           CredentialReentryItem(
             kind: .pushChannelSecret,
             targetID: channel.id,
