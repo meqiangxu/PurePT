@@ -312,6 +312,18 @@ public struct ImportRoutingRequest: Sendable {
   }
 }
 
+/// Origin of `ImportRoutingPlan.downloadDir`.
+public enum ImportDownloadDirSource: String, Equatable, Sendable {
+  /// Explicitly supplied by the user, browser prefill, or RSS rule override.
+  case explicit
+  /// Resolved from a matched tracker profile's saved directory preset.
+  case matchedTrackerPreset
+  /// Resolved from the watch folder's configured default directory.
+  case watchFolderDefault
+  /// Incidental session default reported by the target server (or `nil` if unknown).
+  case sessionDefault
+}
+
 /// Resolved import routing plan ready for preview, preflight, and submission.
 public struct ImportRoutingPlan: Equatable, Sendable {
   /// Target server profile receiving the import.
@@ -324,6 +336,8 @@ public struct ImportRoutingPlan: Equatable, Sendable {
   public let matchedHost: String?
   /// Resolved download directory (`nil` uses the server's default download directory).
   public let downloadDir: String?
+  /// Origin of `downloadDir`, distinguishing matched tracker presets from session defaults.
+  public let downloadDirSource: ImportDownloadDirSource
   /// Resolved category, if requested and supported.
   public let category: String?
   /// Resolved normalized labels.
@@ -346,13 +360,15 @@ public struct ImportRoutingPlan: Equatable, Sendable {
     labels: [String],
     paused: Bool,
     reason: ImportRoutingReason,
-    binding: ImportTargetBinding
+    binding: ImportTargetBinding,
+    downloadDirSource: ImportDownloadDirSource = .sessionDefault
   ) {
     self.targetServer = targetServer
     self.routesAwayFromFallbackServer = routesAwayFromFallbackServer
     self.matchedProfile = matchedProfile
     self.matchedHost = matchedHost
     self.downloadDir = downloadDir
+    self.downloadDirSource = downloadDirSource
     self.category = category
     self.labels = labels
     self.paused = paused
@@ -751,8 +767,10 @@ public enum ImportRoutingResolver: Sendable {
 
     // 7. Resolve destination directory (explicit > profile preset > watch folder default > server).
     let finalDir: String?
+    let finalDirSource: ImportDownloadDirSource
     if let validatedExplicitDir {
       finalDir = validatedExplicitDir
+      finalDirSource = .explicit
     } else if let matched,
       case .resolvedPreset(let presetPath) = matched.destination.directoryStatus
     {
@@ -770,8 +788,10 @@ public enum ImportRoutingResolver: Sendable {
           )
         }
         finalDir = safe
+        finalDirSource = .matchedTrackerPreset
       } else {
         finalDir = request.sessionDownloadDirsByServerID[targetServer.id]
+        finalDirSource = .sessionDefault
       }
     } else if let rawWatchDir, targetServer.id == request.fallbackServer.id {
       guard let safe = validatePathSafety(rawWatchDir) else {
@@ -787,8 +807,10 @@ public enum ImportRoutingResolver: Sendable {
         )
       }
       finalDir = safe
+      finalDirSource = .watchFolderDefault
     } else {
       finalDir = request.sessionDownloadDirsByServerID[targetServer.id]
+      finalDirSource = .sessionDefault
     }
 
     let binding = ImportTargetBinding(
@@ -814,7 +836,8 @@ public enum ImportRoutingResolver: Sendable {
         labels: finalLabels,
         paused: finalPaused,
         reason: reason,
-        binding: binding
+        binding: binding,
+        downloadDirSource: finalDirSource
       )
     )
   }

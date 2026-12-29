@@ -612,6 +612,113 @@ struct ImportRoutingResolverTests {
     }
   }
 
+  @Test("downloadDirSource distinguishes matched presets from incidental defaults")
+  func downloadDirSourceClassification() {
+    let qbit = Self.makeServer(
+      name: "qBit",
+      engine: .qbittorrent,
+      port: 8080,
+      presets: ["/archive/site", "/downloads"]
+    )
+    let otherQbit = Self.makeServer(
+      name: "OtherQBit",
+      engine: .qbittorrent,
+      port: 8081,
+      presets: ["/other"]
+    )
+    let siteProfile = Self.makeTrackerProfile(
+      name: "SiteA",
+      hosts: ["tracker.site.example"],
+      serverID: qbit.id,
+      preset: "/archive/site"
+    )
+    let sameAsDefaultProfile = Self.makeTrackerProfile(
+      name: "SiteDefault",
+      hosts: ["tracker.same.example"],
+      serverID: qbit.id,
+      preset: "/downloads"
+    )
+    let sessionDirs = [
+      qbit.id: "/downloads",
+      otherQbit.id: "/other-default",
+    ]
+
+    // Matched preset different from daemon default
+    let matchedPlan = resolveDecision(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.site.example"],
+      fallback: qbit,
+      servers: [qbit, otherQbit],
+      trackerProfiles: [siteProfile, sameAsDefaultProfile],
+      sessionDirs: sessionDirs
+    ).plan
+    #expect(matchedPlan?.downloadDir == "/archive/site")
+    #expect(matchedPlan?.downloadDirSource == .matchedTrackerPreset)
+
+    // Matched preset whose path happens to equal the daemon default
+    let samePresetPlan = resolveDecision(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.same.example"],
+      fallback: qbit,
+      servers: [qbit, otherQbit],
+      trackerProfiles: [siteProfile, sameAsDefaultProfile],
+      sessionDirs: sessionDirs
+    ).plan
+    #expect(samePresetPlan?.downloadDir == "/downloads")
+    #expect(samePresetPlan?.downloadDirSource == .matchedTrackerPreset)
+
+    // Explicit server override to a different server falls back to that server's session default
+    let overriddenServerPlan = resolveDecision(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.site.example"],
+      explicitServerID: otherQbit.id,
+      fallback: qbit,
+      servers: [qbit, otherQbit],
+      trackerProfiles: [siteProfile, sameAsDefaultProfile],
+      sessionDirs: sessionDirs
+    ).plan
+    #expect(overriddenServerPlan?.downloadDir == "/other-default")
+    #expect(overriddenServerPlan?.downloadDirSource == .sessionDefault)
+
+    // Unmatched torrent uses incidental session default
+    let unmatchedPlan = resolveDecision(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.unknown.example"],
+      fallback: qbit,
+      servers: [qbit, otherQbit],
+      trackerProfiles: [siteProfile, sameAsDefaultProfile],
+      sessionDirs: sessionDirs
+    ).plan
+    #expect(unmatchedPlan?.downloadDir == "/downloads")
+    #expect(unmatchedPlan?.downloadDirSource == .sessionDefault)
+
+    // Explicit directory override
+    let explicitDirPlan = resolveDecision(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.site.example"],
+      explicitDownloadDir: "/custom/override",
+      fallback: qbit,
+      servers: [qbit, otherQbit],
+      trackerProfiles: [siteProfile, sameAsDefaultProfile],
+      sessionDirs: sessionDirs
+    ).plan
+    #expect(explicitDirPlan?.downloadDir == "/custom/override")
+    #expect(explicitDirPlan?.downloadDirSource == .explicit)
+
+    // Watch folder default directory
+    let watchPlan = resolveDecision(
+      entryPoint: .watchFolderAutoAdd,
+      trackerInputs: ["tracker.unknown.example"],
+      watchFolderDefaultDir: "/watch/default",
+      fallback: qbit,
+      servers: [qbit, otherQbit],
+      trackerProfiles: [siteProfile, sameAsDefaultProfile],
+      sessionDirs: sessionDirs
+    ).plan
+    #expect(watchPlan?.downloadDir == "/watch/default")
+    #expect(watchPlan?.downloadDirSource == .watchFolderDefault)
+  }
+
   @Test(
     "Unreadable tracker profiles hold unattended imports without falling back",
     arguments: [
