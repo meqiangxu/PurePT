@@ -497,7 +497,9 @@ extension AppState {
     if needsLinkedTrackerDetails {
       let epoch = connectionEpoch
       Task {
-        guard let verified = await verifiedTrackerTargets(uniqueTargets, epoch: epoch) else {
+        guard let verified = await verifiedTrackerTargets(uniqueTargets, epoch: epoch),
+          canVerifyTrackerProtection(for: verified)
+        else {
           return
         }
         requestVerifiedRemoval(verified)
@@ -563,6 +565,7 @@ extension AppState {
         )
         return
       }
+      guard canVerifyTrackerProtection(for: liveTorrents(for: verifiedKey.request)) else { return }
     }
     let uniqueTargets = deduplicatedTorrents(targets)
     guard !uniqueTargets.isEmpty else { return }
@@ -572,7 +575,9 @@ extension AppState {
         uniqueTargets.filter {
           hitAndRunPolicy.evaluate(for: $0, trackerProfiles: trackerProfiles).requiresRemovalWarning
         }.map(\.id))
-      guard let verified = await verifiedTrackerTargets(uniqueTargets, epoch: epoch) else { return }
+      guard let verified = await verifiedTrackerTargets(uniqueTargets, epoch: epoch),
+        canVerifyTrackerProtection(for: verified)
+      else { return }
       if verified.contains(where: {
         hitAndRunEvaluation(for: $0).requiresRemovalWarning
           && (verifiedKey == nil || !warned.contains($0.id))
@@ -587,8 +592,19 @@ extension AppState {
     // Revalidate after the daemon refresh and before sending either kind of removal.
     if let verifiedKey, let requestEpoch = verifiedKey.request.reclaimConnectionEpoch {
       guard requestEpoch == connectionEpoch,
-        targets.map(\.id) == verifiedKey.request.torrentIDs,
-        await canConfirmReclaimRemoval(verifiedKey.request),
+        targets.map(\.id) == verifiedKey.request.torrentIDs
+      else {
+        showNotice(L10n.string("Torrent is no longer available."), style: .warning)
+        return
+      }
+      guard canVerifyTrackerProtection(for: liveTorrents(for: verifiedKey.request)) else { return }
+      guard await canConfirmReclaimRemoval(verifiedKey.request) else {
+        if canVerifyTrackerProtection(for: liveTorrents(for: verifiedKey.request)) {
+          showNotice(L10n.string("Torrent is no longer available."), style: .warning)
+        }
+        return
+      }
+      guard
         // An older library scan can finish during revalidation. Never authorize removal
         // from a report that replaced the action's freshly fetched tracker information.
         checkedTargets.allSatisfy({ checked in

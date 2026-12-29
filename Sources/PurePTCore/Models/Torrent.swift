@@ -1191,9 +1191,28 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     }
   }
 
+  /// True when tracker membership was reported by the daemon rather than omitted or unprobed.
+  public var hasTrackerStatsTelemetry: Bool {
+    telemetry.trackerStats
+  }
+
   /// Returns a copy with updated peer telemetry.
   public func withPeers(_ newPeers: [TorrentPeer]) -> Torrent {
     withInspectorDetails(files: files, fileStats: fileStats, peers: newPeers)
+  }
+
+  /// Returns a copy merging verified tracker stats and optional confirmed privacy from `detail`.
+  public func mergingVerifiedTrackerDetails(from detail: Torrent) -> Torrent {
+    let confirmed = isPrivateUnknown && !detail.isPrivateUnknown
+    var copy = withInspectorDetails(
+      files: files,
+      fileStats: fileStats,
+      peers: peers,
+      trackerStats: detail.trackerStats,
+      confirmedPrivacy: confirmed ? detail.isPrivate : nil
+    )
+    copy.telemetry.trackerStats = copy.telemetry.trackerStats || detail.telemetry.trackerStats
+    return copy
   }
 
   /// Returns a copy with updated inspector fields and optional refreshed tracker stats.
