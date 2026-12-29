@@ -76,6 +76,7 @@ final class ProfileBoundRPCExecutor {
     client: any TorrentBackend,
     selectedProfileID: UUID,
     isCurrent: () -> Bool = { true },
+    canSubmit: (@Sendable () async -> Bool)? = nil,
     operation: @Sendable (any TorrentBackend) async throws -> T
   ) async throws -> T {
     guard !Task.isCancelled else { throw CancellationError() }
@@ -90,17 +91,28 @@ final class ProfileBoundRPCExecutor {
     else {
       throw TransmissionRPCError.profileChanged
     }
-    return try await Self.runBound(binding: binding, client: client, operation: operation)
+    return try await Self.runBound(
+      binding: binding,
+      client: client,
+      canSubmit: canSubmit,
+      operation: operation
+    )
   }
 
   /// Runs an async operation inside the given `BackendProfileBinding` task-local scope.
   nonisolated static func runBound<T: Sendable>(
     binding: BackendProfileBinding,
     client: any TorrentBackend,
+    canSubmit: (@Sendable () async -> Bool)? = nil,
     operation: @Sendable (any TorrentBackend) async throws -> T
   ) async throws -> T {
     try await BackendProfileBinding.withBinding(binding) {
-      try await operation(client)
+      if let canSubmit {
+        return try await BackendProfileBinding.withSubmissionCheck(canSubmit) {
+          try await operation(client)
+        }
+      }
+      return try await operation(client)
     }
   }
 }

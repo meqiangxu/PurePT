@@ -54,6 +54,7 @@ public actor QBittorrentBackend: TorrentBackend {
   let decoder: JSONDecoder
   let beforeRequestSnapshot: (@Sendable (String) async -> Void)?
   let onAltSpeedUpdateQueued: (@Sendable () -> Void)?
+  let onLoginWaiterQueued: (@Sendable () -> Void)?
   let retrySleep: @Sendable (UInt64) async throws -> Void
 
   static let trackerCacheTTL: TimeInterval = 60
@@ -71,6 +72,7 @@ public actor QBittorrentBackend: TorrentBackend {
     self.decoder = JSONDecoder()
     self.beforeRequestSnapshot = nil
     self.onAltSpeedUpdateQueued = nil
+    self.onLoginWaiterQueued = nil
     self.retrySleep = { try await Task.sleep(nanoseconds: $0) }
   }
 
@@ -80,6 +82,7 @@ public actor QBittorrentBackend: TorrentBackend {
     transport: any RPCTransport,
     beforeRequestSnapshot: (@Sendable (String) async -> Void)?,
     onAltSpeedUpdateQueued: (@Sendable () -> Void)? = nil,
+    onLoginWaiterQueued: (@Sendable () -> Void)? = nil,
     retrySleep: @escaping @Sendable (UInt64) async throws -> Void
   ) {
     self.profile = profile
@@ -87,6 +90,7 @@ public actor QBittorrentBackend: TorrentBackend {
     self.decoder = JSONDecoder()
     self.beforeRequestSnapshot = beforeRequestSnapshot
     self.onAltSpeedUpdateQueued = onAltSpeedUpdateQueued
+    self.onLoginWaiterQueued = onLoginWaiterQueued
     self.retrySleep = retrySleep
   }
 

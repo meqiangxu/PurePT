@@ -110,12 +110,16 @@ extension QBittorrentBackend {
         return
       }
       if let existing = auth.activeLoginHandshake, existing.epoch == snapshot.epoch {
+        onLoginWaiterQueued?()
         do {
           try await existing.wait()
-          continue
         } catch is CancellationError where !Task.isCancelled {
-          continue
         }
+        try await checkSubmissionAllowed(
+          snapshot: snapshot,
+          expectedCacheResetGeneration: expectedCacheResetGeneration
+        )
+        continue
       }
 
       let handshake = LoginHandshake(epoch: snapshot.epoch)
@@ -279,6 +283,10 @@ extension QBittorrentBackend {
     {
       throw TransmissionRPCError.profileChanged
     }
+    try await checkSubmissionAllowed(
+      snapshot: snapshot,
+      expectedCacheResetGeneration: expectedCacheResetGeneration
+    )
     try await ensureAuthenticated(
       for: snapshot,
       timeout: timeout,
@@ -318,6 +326,10 @@ extension QBittorrentBackend {
       guard hasCredentials(for: snapshot) else {
         throw TransmissionRPCError.forbidden
       }
+      try await checkSubmissionAllowed(
+        snapshot: snapshot,
+        expectedCacheResetGeneration: expectedCacheResetGeneration
+      )
 
       if let existing = auth.activeLoginHandshake, existing.epoch == snapshot.epoch {
         try await performSingleFlightLogin(
@@ -368,6 +380,25 @@ extension QBittorrentBackend {
     }
   }
 
+  private func checkSubmissionAllowed(
+    snapshot: ProfileSnapshot,
+    expectedCacheResetGeneration: UInt64?
+  ) async throws {
+    try Task.checkCancellation()
+    if let allowed = BackendProfileBinding.submissionAllowed, !(await allowed()) {
+      throw TransmissionRPCError.profileChanged
+    }
+    try Task.checkCancellation()
+    guard snapshot.epoch == profileEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    if let expectedCacheResetGeneration,
+      cache.cacheResetGeneration != expectedCacheResetGeneration
+    {
+      throw TransmissionRPCError.profileChanged
+    }
+  }
+
   private func sendOnce(
     snapshot: ProfileSnapshot,
     endpoint: String,
@@ -382,17 +413,11 @@ extension QBittorrentBackend {
     expectedCacheResetGeneration: UInt64? = nil
   ) async throws -> Data {
     if let canSubmit, !(try await canSubmit()) { throw CancellationError() }
-    if let allowed = BackendProfileBinding.submissionAllowed, !(await allowed()) {
-      throw TransmissionRPCError.profileChanged
-    }
+    try await checkSubmissionAllowed(
+      snapshot: snapshot,
+      expectedCacheResetGeneration: expectedCacheResetGeneration
+    )
     try BackendProfileBinding.validateConfirmedSession(for: self, state: sessionSyncState)
-    guard snapshot.epoch == profileEpoch else {
-      throw TransmissionRPCError.profileChanged
-    }
-    if let expectedCacheResetGeneration, cache.cacheResetGeneration != expectedCacheResetGeneration
-    {
-      throw TransmissionRPCError.profileChanged
-    }
     let url = try endpointURL(baseURL: snapshot.baseURL, endpoint: endpoint, queryItems: queryItems)
     var request = URLRequest(url: url)
     request.httpMethod = method
