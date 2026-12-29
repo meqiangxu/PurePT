@@ -211,6 +211,23 @@ final class AppState {
     get { notificationsPush.lastPushDeliveryError }
     set { notificationsPush.lastPushDeliveryError = newValue }
   }
+  var pushCredentialFailures: [UUID: KeychainAccessFailure] {
+    get { notificationsPush.pushCredentialFailures }
+    set { notificationsPush.pushCredentialFailures = newValue }
+  }
+  var rssCredentialFailures: [UUID: KeychainAccessFailure] {
+    get { rssWatcher.rssCredentialFailures }
+    set { rssWatcher.rssCredentialFailures = newValue }
+  }
+  var isKeychainRecoverySheetPresented: Bool = false
+  var hasKeychainRecoveryIssues: Bool {
+    !serverCredentialFailures.isEmpty
+      || !rssCredentialFailures.isEmpty
+      || !pushCredentialFailures.isEmpty
+  }
+  var keychainRecoveryIssueCount: Int {
+    serverCredentialFailures.count + rssCredentialFailures.count + pushCredentialFailures.count
+  }
 
   var trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy {
     didSet {
@@ -1137,7 +1154,10 @@ final class AppState {
   @ObservationIgnored var pollingBackoff = PollingBackoffPolicy()
   @ObservationIgnored var pendingCredentialMigrationIDs: Set<UUID> = []
   @ObservationIgnored var pendingCredentialSaveIDs: Set<UUID> = []
-  var failedCredentialLoadIDs: Set<UUID> = []
+  var serverCredentialFailures: [UUID: KeychainAccessFailure] = [:]
+  var failedCredentialLoadIDs: Set<UUID> {
+    Set(serverCredentialFailures.keys)
+  }
   @ObservationIgnored var suppressPendingCredentialRetryInPersist: Bool = false
   @ObservationIgnored var portTestGeneration: Int = 0
   @ObservationIgnored var lastTestedPeerPort: Int?
@@ -1468,11 +1488,11 @@ final class AppState {
 
     let loadedProfiles: [ServerProfile]
     let pendingMigrations: Set<UUID>
-    let failedLoads: Set<UUID>
+    let failedLoadsByID: [UUID: KeychainAccessFailure]
     if let profiles, !profiles.isEmpty {
       loadedProfiles = profiles
       pendingMigrations = []
-      failedLoads = []
+      failedLoadsByID = [:]
     } else {
       let result = Self.loadProfiles(
         from: userDefaults,
@@ -1480,10 +1500,20 @@ final class AppState {
       )
       loadedProfiles = result.profiles
       pendingMigrations = result.pendingMigrationIDs
-      failedLoads = result.failedLoadIDs
+      var classified = result.failedLoadsByID
+      for id in result.failedLoadIDs where classified[id] == nil {
+        classified[id] = KeychainAccessFailure(
+          kind: .other,
+          status: nil,
+          redactedMessage: L10n.string(
+            "Saved password could not be read from local Keychain. Retry access or replace it."
+          )
+        )
+      }
+      failedLoadsByID = classified
     }
     self.pendingCredentialMigrationIDs = pendingMigrations
-    self.failedCredentialLoadIDs = failedLoads
+    self.serverCredentialFailures = failedLoadsByID
     self.profiles = loadedProfiles
 
     let shouldPresentOnboarding = Self.shouldPresentOnboardingOnLaunch(userDefaults: userDefaults)
@@ -1637,7 +1667,10 @@ final class AppState {
         ),
         style: .error
       )
-    } else if !failedLoads.isEmpty {
+    } else if !failedLoadsByID.isEmpty {
+      if let failure = failedLoadsByID[resolvedProfileID] {
+        connectionState = .disconnected(failure.redactedMessage)
+      }
       showNotice(
         L10n.string(
           "Could not read RPC password from Keychain. Re-enter password or check Keychain access."

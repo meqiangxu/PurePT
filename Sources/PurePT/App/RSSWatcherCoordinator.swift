@@ -15,6 +15,7 @@ final class RSSWatcherCoordinator {
   var inFlightRSSFeedIDs: Set<UUID> = []
   var isPollingAllRSSFeeds: Bool = false
   var pendingRSSURLChanges: [UUID: RSSFeedStore.URLChange] = [:]
+  var rssCredentialFailures: [UUID: KeychainAccessFailure] = [:]
 
   @ObservationIgnored let rssFeedStore: RSSFeedStore
   @ObservationIgnored let rssFeedFetcher: RSSFeedFetcher

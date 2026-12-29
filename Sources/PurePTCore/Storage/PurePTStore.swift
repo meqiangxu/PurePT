@@ -158,16 +158,20 @@ public struct ProfileLoadResult: Equatable, Sendable {
   public let pendingMigrationIDs: Set<UUID>
   /// Profile IDs whose credential lookup failed during load.
   public let failedLoadIDs: Set<UUID>
+  /// Classified Keychain access failures keyed by profile ID.
+  public let failedLoadsByID: [UUID: KeychainAccessFailure]
 
   /// Creates a profile load summary.
   public init(
     profiles: [ServerProfile],
     pendingMigrationIDs: Set<UUID>,
-    failedLoadIDs: Set<UUID>
+    failedLoadIDs: Set<UUID>,
+    failedLoadsByID: [UUID: KeychainAccessFailure] = [:]
   ) {
     self.profiles = profiles
     self.pendingMigrationIDs = pendingMigrationIDs
     self.failedLoadIDs = failedLoadIDs
+    self.failedLoadsByID = failedLoadsByID
   }
 }
 
@@ -359,6 +363,7 @@ public struct PurePTStore: Sendable {
     let hadLegacyPasswordKey = Self.containsLegacyPasswordKey(in: data)
     var pendingMigrationIDs = Set<UUID>()
     var failedLoadIDs = Set<UUID>()
+    var failedLoadsByID: [UUID: KeychainAccessFailure] = [:]
 
     for index in decoded.indices {
       let profileID = decoded[index].id
@@ -380,6 +385,9 @@ public struct PurePTStore: Sendable {
           }
         } catch {
           failedLoadIDs.insert(profileID)
+          if let failure = KeychainAccessFailure.classify(error) {
+            failedLoadsByID[profileID] = failure
+          }
           let idString = profileID.uuidString
           let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
           Self.logger.error(
@@ -398,7 +406,8 @@ public struct PurePTStore: Sendable {
     return ProfileLoadResult(
       profiles: decoded,
       pendingMigrationIDs: pendingMigrationIDs,
-      failedLoadIDs: failedLoadIDs
+      failedLoadIDs: failedLoadIDs,
+      failedLoadsByID: failedLoadsByID
     )
   }
 
