@@ -26709,6 +26709,28 @@
         }
       }
     },
+    "Matches an existing subscription by redacted details only (different ID). Passkeys are hidden; choose Keep Local if it is the same account or Keep Both to add it.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Matches an existing subscription by redacted details only (different ID). Passkeys are hidden; choose Keep Local if it is the same account or Keep Both to add it."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coincide con una suscripción existente solo por datos ocultados (ID diferente). Las passkeys están ocultas; elige Conservar local si es la misma cuenta o Conservar ambos para añadirla."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在脱敏信息上与现有订阅匹配（ID 不同）。Passkey 已隐藏；若为同一账号请选择“保留本地”，若为不同账号请选择“保留两者”。"
+          }
+        }
+      }
+    },
     "Matches existing torrent (%@ · %@)": {
       "localizations": {
         "en": {

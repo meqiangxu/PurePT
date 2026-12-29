@@ -19,6 +19,8 @@ public struct LiveSettingsSnapshot: Equatable, Sendable {
   public var confirmBeforeDelete: Bool
   /// Persisted RSS feeds (includes `seenItemKeys` for preservation during restore).
   public var rssFeeds: [RSSFeed]
+  /// Previously recorded incoming-to-local RSS feed UUID mappings from prior restores.
+  public var restoredRSSFeedIDMap: [UUID: UUID]
   /// Persisted watch folder settings.
   public var watchFolder: BackupWatchFolderSettings
   /// Local macOS notification settings.
@@ -50,6 +52,7 @@ public struct LiveSettingsSnapshot: Equatable, Sendable {
     reclaimCriteria: ReclaimCriteria,
     confirmBeforeDelete: Bool,
     rssFeeds: [RSSFeed],
+    restoredRSSFeedIDMap: [UUID: UUID] = [:],
     watchFolder: BackupWatchFolderSettings,
     notifications: NotificationSettings,
     pushNotifications: PushNotificationSettings,
@@ -69,6 +72,7 @@ public struct LiveSettingsSnapshot: Equatable, Sendable {
     self.reclaimCriteria = reclaimCriteria
     self.confirmBeforeDelete = confirmBeforeDelete
     self.rssFeeds = rssFeeds
+    self.restoredRSSFeedIDMap = restoredRSSFeedIDMap
     self.watchFolder = watchFolder
     self.notifications = notifications
     self.pushNotifications = pushNotifications
@@ -89,6 +93,7 @@ public struct LiveSettingsSnapshot: Equatable, Sendable {
         reclaimCriteria: reclaimCriteria,
         confirmBeforeDelete: confirmBeforeDelete,
         rssFeeds: rssFeeds,
+        restoredRSSFeedIDMap: restoredRSSFeedIDMap,
         watchFolder: watchFolder,
         notifications: notifications,
         pushNotifications: pushNotifications,
@@ -160,6 +165,7 @@ public enum SettingsBackupCaptureService: Sendable {
         L10n.format("RSS feed store is unreadable: %@", detail)
       )
     }
+    let restoredRSSFeedIDMap = try decodeRestoredRSSFeedIDMap(userDefaults: userDefaults)
 
     let watchFolder =
       try decodeOptionalJSON(
@@ -345,6 +351,7 @@ public enum SettingsBackupCaptureService: Sendable {
       reclaimCriteria: reclaimCriteria,
       confirmBeforeDelete: confirmBeforeDelete,
       rssFeeds: rssFeeds,
+      restoredRSSFeedIDMap: restoredRSSFeedIDMap,
       watchFolder: watchFolder,
       notifications: notifications,
       pushNotifications: pushNotifications,
@@ -390,6 +397,7 @@ public enum SettingsBackupCaptureService: Sendable {
       reclaimCriteria: snapshot.reclaimCriteria,
       confirmBeforeDelete: snapshot.confirmBeforeDelete,
       rssFeeds: snapshot.rssFeeds,
+      restoredRSSFeedIDMap: snapshot.restoredRSSFeedIDMap,
       watchFolder: snapshot.watchFolder,
       notifications: snapshot.notifications,
       pushNotifications: snapshot.pushNotifications,
@@ -407,6 +415,7 @@ public enum SettingsBackupCaptureService: Sendable {
     reclaimCriteria: ReclaimCriteria,
     confirmBeforeDelete: Bool,
     rssFeeds: [RSSFeed],
+    restoredRSSFeedIDMap: [UUID: UUID] = [:],
     watchFolder: BackupWatchFolderSettings,
     notifications: NotificationSettings,
     pushNotifications: PushNotificationSettings,
@@ -422,6 +431,7 @@ public enum SettingsBackupCaptureService: Sendable {
       let reclaimCriteria: ReclaimCriteria
       let confirmBeforeDelete: Bool
       let rssFeeds: [RSSFeed]
+      let restoredRSSFeedIDMap: [String: String]
       let watchFolder: BackupWatchFolderSettings
       let destinations: [String: BackupDiscoveredDestination]?
       let notifications: NotificationSettings
@@ -431,6 +441,9 @@ public enum SettingsBackupCaptureService: Sendable {
     }
     var canonicalWatch = watchFolder
     canonicalWatch.discoveredDestinations = nil
+    let canonicalRSSRemap = restoredRSSFeedIDMap.reduce(into: [String: String]()) {
+      $0[$1.key.uuidString] = $1.value.uuidString
+    }
     let body = FingerprintBody(
       serverProfiles: serverProfiles,
       selectedProfileID: selectedProfileID,
@@ -440,6 +453,7 @@ public enum SettingsBackupCaptureService: Sendable {
       reclaimCriteria: reclaimCriteria,
       confirmBeforeDelete: confirmBeforeDelete,
       rssFeeds: rssFeeds,
+      restoredRSSFeedIDMap: canonicalRSSRemap,
       watchFolder: canonicalWatch,
       destinations: watchFolder.discoveredDestinations?.reduce(into: [:]) {
         $0[$1.key.uuidString] = $1.value
@@ -453,6 +467,34 @@ public enum SettingsBackupCaptureService: Sendable {
     encoder.outputFormatting = [.sortedKeys]
     let data = (try? encoder.encode(body)) ?? Data()
     return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  }
+
+  private static func decodeRestoredRSSFeedIDMap(
+    userDefaults: UserDefaults
+  ) throws -> [UUID: UUID] {
+    guard
+      let rawMap = try decodeOptionalJSON(
+        [String: String].self,
+        key: AppPersistenceKeys.restoredRSSFeedIDMap,
+        userDefaults: userDefaults,
+        label: "RSS restore mapping"
+      )
+    else {
+      return [:]
+    }
+    var decoded: [UUID: UUID] = [:]
+    for (sourceRaw, targetRaw) in rawMap {
+      guard let sourceID = UUID(uuidString: sourceRaw),
+        let targetID = UUID(uuidString: targetRaw),
+        decoded[sourceID] == nil
+      else {
+        throw SettingsBackupError.incompleteOrCorruptSource(
+          L10n.format("Could not read saved %@.", "RSS restore mapping")
+        )
+      }
+      decoded[sourceID] = targetID
+    }
+    return decoded
   }
 
   private static func decodeOptionalJSON<T: Decodable>(
