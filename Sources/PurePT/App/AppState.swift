@@ -1172,7 +1172,13 @@ final class AppState {
   var trackerGroups: [TrackerGroup] = []
   var labelGroups: [LabelGroup] = []
   var knownLabels: [String] = []
-  var serverCategories: [TorrentCategory] = []
+  var serverCategories: [TorrentCategory] = [] {
+    didSet {
+      if serverCategories != oldValue {
+        cachedCategoryGroupsState = nil
+      }
+    }
+  }
   var categoryGroups: [CategoryGroup] = []
   var isSidebarCategoriesExpanded: Bool = true
   var isCategoryManagerPresented: Bool = false
@@ -1186,6 +1192,7 @@ final class AppState {
   var hitAndRunWarningRevision: UInt64 = 0
   @ObservationIgnored var untrackedTorrents: [Torrent] = []
   @ObservationIgnored var cachedDerivedSummary: DerivedTorrentSummary?
+  @ObservationIgnored var cachedCategoryGroupsState: CategoryGroupsCacheState?
   @ObservationIgnored var cachedDirectorySuggestions:
     (inputs: DirectorySuggestionInputs, values: [DownloadDirectorySuggestion])?
   @ObservationIgnored var cachedSeedingAggregation: CachedSeedingAggregation?
@@ -1203,6 +1210,7 @@ final class AppState {
   @ObservationIgnored var activeOptimisticFileWanted: [TorrentID: [Int: Bool]] = [:]
   @ObservationIgnored var activeOptimisticFilePriority: [TorrentID: [Int: Int]] = [:]
   @ObservationIgnored internal var derivedSummaryRecomputeCountForTesting: Int = 0
+  @ObservationIgnored internal var categoryGroupsRecomputeCountForTesting: Int = 0
   @ObservationIgnored var directorySummaryRecomputeCountForTesting = 0
   @ObservationIgnored var directorySuggestionsRecomputeCountForTesting = 0
   @ObservationIgnored internal var filteredTorrentsRecomputeCountForTesting: Int = 0

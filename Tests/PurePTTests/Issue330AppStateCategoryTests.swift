@@ -168,6 +168,20 @@ struct Issue330AppStateCategoryTests {
     // (1) refreshCategories works without a prior syncClientProfileIfNeeded
     await state.refreshCategories()
     #expect(state.serverCategories == [TorrentCategory(name: "Movies", savePath: "/movies")])
+    let recomputesAfterFirstRefresh = state.categoryGroupsRecomputeCountForTesting
+    #expect(recomputesAfterFirstRefresh == 1)
+
+    // Unchanged refreshCategories skips redundant category group recompute
+    await state.refreshCategories()
+    #expect(state.categoryGroupsRecomputeCountForTesting == recomputesAfterFirstRefresh)
+
+    // Edited category savePath on server recomputes and updates group metadata
+    transport.categoriesJSON = #"{"Movies":{"name":"Movies","savePath":"/media/movies"}}"#
+    await state.refreshCategories()
+    #expect(state.categoryGroupsRecomputeCountForTesting == recomputesAfterFirstRefresh + 1)
+    #expect(state.categoryGroups.first(where: { $0.name == "Movies" })?.savePath == "/media/movies")
+    transport.categoriesJSON = #"{"Movies":{"name":"Movies","savePath":"/movies"}}"#
+    await state.refreshCategories()
 
     // Credential failure short-circuits refreshCategories
     let beforeFailCount = transport.requestCount(matching: "/torrents/categories")
@@ -199,10 +213,12 @@ struct Issue330AppStateCategoryTests {
       autoManaged: false
     )
     state.torrents = [t1]
+    let recomputesBeforeSetCategory = state.categoryGroupsRecomputeCountForTesting
     await state.setCategory("Movies", for: [t1], autoManaged: nil)
     #expect(state.torrents.first?.category == "Movies")
     #expect(state.torrents.first?.autoManaged == false)
     #expect(state.torrents.first?.labels == ["KeepTag"])
+    #expect(state.categoryGroupsRecomputeCountForTesting == recomputesBeforeSetCategory + 1)
     #expect(transport.requestCount(matching: "/torrents/setAutoManagement") == 0)
 
     transport.failSetAutoManagement = true
@@ -210,10 +226,12 @@ struct Issue330AppStateCategoryTests {
     #expect(state.actionNotice?.style == .error)
     #expect(state.actionNotice?.message.contains("automatic management") == true)
 
-    // (4) setAutoManagement succeeds once endpoint recovers
+    // (4) setAutoManagement succeeds once endpoint recovers without rebuilding categories
     transport.failSetAutoManagement = false
+    let recomputesBeforeAutoMgmt = state.categoryGroupsRecomputeCountForTesting
     await state.setAutoManagement(true, for: [t1])
     #expect(state.torrents.first?.autoManaged == true)
+    #expect(state.categoryGroupsRecomputeCountForTesting == recomputesBeforeAutoMgmt)
 
     // (5) addTorrent forwards category & autoManaged on qBittorrent
     _ = try await state.addTorrent(
@@ -238,6 +256,11 @@ private final class AppStateCategoryMockTransport: RPCTransport, @unchecked Send
   private var paths: [String] = []
   private var bodies: [(path: String, body: String)] = []
   var failSetAutoManagement = false
+  private var storedCategoriesJSON = #"{"Movies":{"name":"Movies","savePath":"/movies"}}"#
+  var categoriesJSON: String {
+    get { lock.withLock { storedCategoriesJSON } }
+    set { lock.withLock { storedCategoriesJSON = newValue } }
+  }
 
   func requestCount(matching suffix: String) -> Int {
     lock.withLock { paths.filter { $0.hasSuffix(suffix) }.count }
@@ -272,7 +295,8 @@ private final class AppStateCategoryMockTransport: RPCTransport, @unchecked Send
       return try ok(Data("v5.0.3".utf8))
     }
     if path.hasSuffix("/torrents/categories") {
-      return try ok(Data(#"{"Movies":{"name":"Movies","savePath":"/movies"}}"#.utf8))
+      let json = lock.withLock { storedCategoriesJSON }
+      return try ok(Data(json.utf8))
     }
     if path.hasSuffix("/torrents/setAutoManagement"), shouldFailAuto {
       let resp = try #require(

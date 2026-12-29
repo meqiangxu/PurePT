@@ -47,12 +47,32 @@ extension AppState {
     Task { await refreshCategories() }
   }
 
+  /// Updates `categoryGroups` only when category support, server metadata, membership, or a
+  /// torrent's assigned category may have changed.
+  func syncCategoryGroupsIfNeeded(reuseCategories: Bool) {
+    guard supportsCategories else {
+      if !categoryGroups.isEmpty { categoryGroups = [] }
+      cachedCategoryGroupsState = nil
+      return
+    }
+    let expectedState = CategoryGroupsCacheState(
+      supportsCategories: true,
+      serverCategories: serverCategories
+    )
+    if reuseCategories && cachedCategoryGroupsState == expectedState {
+      return
+    }
+    recomputeCategoryGroups()
+  }
+
   /// Recomputes `categoryGroups` from `serverCategories` and live torrent counts.
   func recomputeCategoryGroups() {
     guard supportsCategories else {
       if !categoryGroups.isEmpty { categoryGroups = [] }
+      cachedCategoryGroupsState = nil
       return
     }
+    categoryGroupsRecomputeCountForTesting += 1
     var countsByCategory: [String: Int] = [:]
     var uncategorizedCount = 0
     for torrent in torrents {
@@ -95,6 +115,10 @@ extension AppState {
     if next != categoryGroups {
       categoryGroups = next
     }
+    cachedCategoryGroupsState = CategoryGroupsCacheState(
+      supportsCategories: true,
+      serverCategories: serverCategories
+    )
   }
 
   /// Fetches categories from the active backend without falling back to another profile.
@@ -102,6 +126,7 @@ extension AppState {
     guard supportsCategories else {
       serverCategories = []
       categoryGroups = []
+      cachedCategoryGroupsState = nil
       return
     }
     guard serverCredentialFailures[selectedProfileID] == nil else { return }
@@ -114,7 +139,7 @@ extension AppState {
       }
       guard epoch == connectionEpoch else { return }
       serverCategories = fetched
-      recomputeCategoryGroups()
+      syncCategoryGroupsIfNeeded(reuseCategories: true)
     } catch {
       guard epoch == connectionEpoch else { return }
       if Self.isCancellationOrProfileChange(error) { return }
@@ -381,7 +406,6 @@ extension AppState {
     }
     if didChange {
       torrents = updated
-      recomputeCategoryGroups()
     }
   }
 }
