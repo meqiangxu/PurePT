@@ -27,6 +27,9 @@ private actor TaskControllerTestBackend: TorrentBackend {
   var stopError: Error?
   var reannounceError: Error?
   var removeError: Error?
+  private var loseRemovalReply = false
+
+  func dropRemovalReply() { loseRemovalReply = true }
 
   var startCalls: [[TorrentID]] = []
   var stopCalls: [[TorrentID]] = []
@@ -255,6 +258,7 @@ private actor TaskControllerTestBackend: TorrentBackend {
     removeCalls.append((ids: ids, deleteLocalData: deleteLocalData))
     let removed = Set(ids)
     torrents.removeAll { removed.contains($0.id) }
+    if loseRemovalReply { throw URLError(.timedOut) }
   }
 
   func setFilesWanted(torrentID: TorrentID, fileIndices: [Int], wanted: Bool) async throws {}
@@ -899,12 +903,41 @@ struct Issue341RemoteTaskControllerTests {
     #expect(controller.removalConfirmation == nil)
   }
 
-  @Test
-  func parenthesizedPasskeyIsHiddenInTrackerAndDiagnosis() {
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func missingBeforeProbeAndLostRemovalReply(engine: EngineKind) async {
+    let target = makeFixtureTorrent(isPrivate: false)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+    await controller.refreshDetail()
+    await backend.setTorrents([])
+    await controller.prepareRemoval()
+    #expect(controller.removalConfirmation == nil)
+    #expect(controller.detail == nil)
+    #expect((await backend.removeCalls).isEmpty)
+
+    await backend.setTorrents([target])
+    controller.open(torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+    await controller.refreshDetail()
+    await controller.prepareRemoval()
+    await backend.dropRemovalReply()
+    await controller.confirmRemoval()
+    #expect((await backend.removeCalls).count == 1)
+    #expect(controller.removalConfirmation == nil)
+    #expect(controller.detail == nil)
+    #expect(controller.detailError != nil)
+    #expect(controller.feedback?.isError == true)
+  }
+
+  @Test(arguments: [" (", "(", ": ( ", "=[", "{"])
+  func parenthesizedPasskeyIsHiddenInTrackerAndDiagnosis(separator: String) {
     let key = "0123456789abcdef0123456789abcdef"
     let nested = SensitiveTextRedactor.redactSensitiveText("Invalid passkey ( token \(key) )")
     #expect(!nested.contains(key))
-    let message = "Invalid passkey (\(key))"
+    let end = separator == "=[" ? "]" : (separator == "{" ? "}" : ")")
+    let message = "Invalid passkey\(separator)\(key)\(end)"
     let torrent = makeFixtureTorrent(
       error: 2, errorString: message, trackerResult: message, trackerSucceeded: false
     )

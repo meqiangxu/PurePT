@@ -1100,6 +1100,10 @@ public final class RemoteTaskController {
         }
       }
 
+      if self.clearMissingRemovalTarget(report) {
+        await self.onAfterMutation?()
+        return
+      }
       self.removalConfirmation = TaskRemovalConfirmationState(
         serverID: context.server.id,
         serverName: report.serverName,
@@ -1166,6 +1170,10 @@ public final class RemoteTaskController {
         updated.torrentID == context.torrentID,
         updated.deleteLocalData == enabled
       else {
+        return
+      }
+      if self.clearMissingRemovalTarget(freshReport) {
+        await self.onAfterMutation?()
         return
       }
       updated.safetyReport = freshReport
@@ -1259,15 +1267,7 @@ public final class RemoteTaskController {
         confirmation.isConfirming = false
         confirmation.safetyReport = freshReport
         confirmation.feedbackMessage = freshReport.summaryExplanation
-        if freshReport.blockedItems.contains(where: { $0.restrictions.contains(.taskMissing) }) {
-          detailLoadGeneration &+= 1
-          detailLoadTask?.cancel()
-          isLoadingDetail = false
-          latestTorrent = nil
-          detail = nil
-          detailError = L10n.string("This task is no longer available on the server.")
-          removalConfirmation = nil
-        } else {
+        if !clearMissingRemovalTarget(freshReport) {
           removalConfirmation = confirmation
         }
         feedback = .failed(message: freshReport.summaryExplanation)
@@ -1287,12 +1287,24 @@ public final class RemoteTaskController {
       guard expectedGen == sessionGeneration, confirmationGeneration == removalProbeGeneration
       else { return }
       let redacted = SafetyRedactor.redactError(error, secrets: [context.server.password])
-      confirmation.isConfirming = false
-      confirmation.feedbackMessage = redacted
-      removalConfirmation = confirmation
+      // A lost reply does not establish whether the daemon applied the removal.
+      removalConfirmation = nil
       feedback = .failed(message: redacted)
-      await onAfterMutation?()
+      await refreshAfterMutation(expectedGeneration: expectedGen)
     }
+  }
+
+  private func clearMissingRemovalTarget(_ report: TransferActionSafetyReport) -> Bool {
+    guard report.blockedItems.contains(where: { $0.restrictions.contains(.taskMissing) })
+    else { return false }
+    detailLoadGeneration &+= 1
+    detailLoadTask?.cancel()
+    isLoadingDetail = false
+    latestTorrent = nil
+    detail = nil
+    detailError = L10n.string("This task is no longer available on the server.")
+    removalConfirmation = nil
+    return true
   }
 
   // MARK: - Detail Loading
