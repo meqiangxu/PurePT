@@ -287,8 +287,8 @@ public struct ImportRoutingRequest: Sendable {
     hitAndRunPolicy: HitAndRunPolicy,
     sessionDownloadDirsByServerID: [UUID: String] = [:],
     heldServerIDs: Set<UUID> = [],
-    categoryCapability: @escaping @Sendable (ServerProfile) -> ImportCategoryCapability = { _ in
-      .unsupported
+    categoryCapability: @escaping @Sendable (ServerProfile) -> ImportCategoryCapability = {
+      $0.capabilities.supportsCategories ? .supported : .unsupported
     }
   ) {
     self.entryPoint = entryPoint

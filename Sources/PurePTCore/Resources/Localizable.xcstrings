@@ -41911,6 +41911,28 @@
         }
       }
     },
+    "Server: %@ · Folder: %@ · Category: %@ · Labels: %@ · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server: %@ · Folder: %@ · Category: %@ · Labels: %@ · %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Servidor: %@ · Carpeta: %@ · Categoría: %@ · Etiquetas: %@ · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器：%@ · 目录：%@ · 分类：%@ · 标签：%@ · %@"
+          }
+        }
+      }
+    },
     "Server: %@ · Folder: %@ · Labels: %@ · %@": {
       "localizations": {
         "en": {

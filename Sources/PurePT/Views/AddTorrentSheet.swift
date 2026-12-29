@@ -306,9 +306,13 @@ enum AddTorrentSheetPolicy {
     }
 
     let boundToTarget = selectedCategoryTarget == target && canAddressTarget
-    let rawCategory = boundToTarget ? selectedCategory : ""
+    let usingPlanFallback = !boundToTarget || selectedCategory.isEmpty
+    let rawCategory =
+      usingPlanFallback
+      ? (TorrentCategoryUtility.normalizeName(targetPlan.category) ?? "")
+      : selectedCategory
     let effectiveCategory: String
-    if categoriesMatchTarget, !rawCategory.isEmpty,
+    if !usingPlanFallback, categoriesMatchTarget, !rawCategory.isEmpty,
       !resolvedCategories.contains(where: { $0.name == rawCategory })
     {
       effectiveCategory = ""
@@ -327,6 +331,19 @@ enum AddTorrentSheetPolicy {
       isLoading: isLoading,
       errorMessage: errorMessage
     )
+  }
+
+  /// Clears any browser-prefilled category override and records an explicit user selection.
+  static func applyCategorySelection(
+    _ newValue: String,
+    target: ServerCategoryTarget,
+    explicitCategoryOverride: inout String?,
+    selectedCategory: inout String,
+    selectedCategoryTarget: inout ServerCategoryTarget?
+  ) {
+    explicitCategoryOverride = nil
+    selectedCategory = newValue
+    selectedCategoryTarget = target
   }
 
   /// Applies an incoming browser handoff download directory to `state`.
@@ -1629,12 +1646,21 @@ struct AddTorrentSheet: View {
 
   private var categorySection: some View {
     let controls = currentCategoryControls
+    let pickerCategory = controls.selectedCategory
+    let needsTemporaryCategoryOption =
+      !pickerCategory.isEmpty
+      && !controls.categories.contains(where: { $0.name == pickerCategory })
     let categoryBinding = Binding<String>(
-      get: { controls.selectedCategory },
+      get: { pickerCategory },
       set: { newValue in
         guard let target = controls.target, controls.isManagementEnabled else { return }
-        selectedCategory = newValue
-        selectedCategoryTarget = target
+        AddTorrentSheetPolicy.applyCategorySelection(
+          newValue,
+          target: target,
+          explicitCategoryOverride: &explicitCategoryOverride,
+          selectedCategory: &selectedCategory,
+          selectedCategoryTarget: &selectedCategoryTarget
+        )
       }
     )
     let autoManagedBinding = Binding<Int>(
@@ -1672,6 +1698,9 @@ struct AddTorrentSheet: View {
       HStack(spacing: 10) {
         Picker("Category", selection: categoryBinding) {
           Text("Uncategorized").tag("")
+          if needsTemporaryCategoryOption {
+            Text(pickerCategory).tag(pickerCategory)
+          }
           ForEach(controls.categories) { category in
             Text(category.name).tag(category.name)
           }
@@ -1825,18 +1854,32 @@ struct AddTorrentSheet: View {
             plan.paused ? L10n.string("Paused") : L10n.string("Started")
           let labelsText =
             plan.labels.isEmpty ? L10n.string("None") : plan.labels.joined(separator: ", ")
-          Text(
-            L10n.format(
-              "Server: %@ · Folder: %@ · Labels: %@ · %@",
-              SensitiveTextRedactor.redactSensitiveText(plan.targetServer.name),
-              SensitiveTextRedactor.redactSensitiveText(destinationText),
-              SensitiveTextRedactor.redactSensitiveText(labelsText),
-              pausedText
-            )
-          )
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-          .lineLimit(2)
+          let effectiveCategory =
+            resolvedCurrentDestination?.category
+            ?? (plan.targetServer.capabilities.supportsCategories ? plan.category : nil)
+          let summaryText: String =
+            if let effectiveCategory, !effectiveCategory.isEmpty {
+              L10n.format(
+                "Server: %@ · Folder: %@ · Category: %@ · Labels: %@ · %@",
+                SensitiveTextRedactor.redactSensitiveText(plan.targetServer.name),
+                SensitiveTextRedactor.redactSensitiveText(destinationText),
+                SensitiveTextRedactor.redactSensitiveText(effectiveCategory),
+                SensitiveTextRedactor.redactSensitiveText(labelsText),
+                pausedText
+              )
+            } else {
+              L10n.format(
+                "Server: %@ · Folder: %@ · Labels: %@ · %@",
+                SensitiveTextRedactor.redactSensitiveText(plan.targetServer.name),
+                SensitiveTextRedactor.redactSensitiveText(destinationText),
+                SensitiveTextRedactor.redactSensitiveText(labelsText),
+                pausedText
+              )
+            }
+          Text(summaryText)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
         }
         .padding(8)
         .background(
