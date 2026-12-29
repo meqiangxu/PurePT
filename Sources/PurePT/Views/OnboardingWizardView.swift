@@ -34,6 +34,18 @@ enum OnboardingWizardPolicy {
     }
     return isRemote ? "" : (localDefaultDir ?? "")
   }
+
+  static func shouldAutoProbeLocalDaemonOnAppear(
+    isLocalMode: Bool,
+    initialProfileID: UUID,
+    currentSelectedProfileID: UUID,
+    localDaemonStatus: DaemonManager.LocalDaemonStatus,
+    restoreSafetyHold: RestoreSafetyHoldState
+  ) -> Bool {
+    guard isLocalMode, initialProfileID == currentSelectedProfileID else { return false }
+    guard case .running = localDaemonStatus else { return false }
+    return !restoreSafetyHold.isProfileHeld(currentSelectedProfileID)
+  }
 }
 
 struct OnboardingWizardView: View {
@@ -970,11 +982,21 @@ struct OnboardingWizardView: View {
     }
 
     if setupMode == .local {
+      let initialProfileID = profile.id
       Task {
         await appState.checkLocalDaemonStatus()
-        if case .running = appState.localDaemonStatus {
-          await runConnectionTest()
+        guard
+          OnboardingWizardPolicy.shouldAutoProbeLocalDaemonOnAppear(
+            isLocalMode: setupMode == .local,
+            initialProfileID: initialProfileID,
+            currentSelectedProfileID: appState.selectedProfileID,
+            localDaemonStatus: appState.localDaemonStatus,
+            restoreSafetyHold: appState.restoreSafetyHold
+          )
+        else {
+          return
         }
+        await runConnectionTest()
       }
     }
   }

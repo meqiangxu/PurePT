@@ -1620,4 +1620,80 @@ struct SettingsBackupRestoreTests {
       }
     )
   }
+
+  @Test("Zero-profile restore holds synthetic fallback only when no saved server exists")
+  func zeroProfileRestoreFallbackHold() throws {
+    let dir = try makeTempDir("zero-profile-fallback-hold")
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let emptyPayload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.5.0",
+      serverProfiles: [],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: BackupPushNotificationSettings(),
+      generalPreferences: BackupGeneralPreferences(pollingInterval: 5),
+      credentialsRequiringReentry: []
+    )
+    let archiveURL = try writeBackupArchive(to: dir, payload: emptyPayload)
+
+    let emptyLive = LiveSettingsSnapshot(
+      serverProfiles: [],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: PushNotificationSettings(),
+      generalPreferences: BackupGeneralPreferences(pollingInterval: 2)
+    )
+    let cleanPreview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: archiveURL, password: "RestorePass#99", liveSnapshot: emptyLive
+    )
+    let cleanPlan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: cleanPreview,
+      conflictChoices: ["generalPreferences": .useBackup],
+      acknowledgedWeakeningIDs: []
+    )
+    #expect(cleanPlan.finalProfiles.isEmpty)
+    #expect(cleanPlan.safetyHoldState.isProfileHeld(ServerProfile.defaultLocal.id))
+
+    let reviewedLocal = ServerProfile.defaultLocal
+    let existingLive = LiveSettingsSnapshot(
+      serverProfiles: [reviewedLocal],
+      selectedProfileID: reviewedLocal.id,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: PushNotificationSettings(),
+      generalPreferences: BackupGeneralPreferences(pollingInterval: 2)
+    )
+    let existingPreview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: archiveURL, password: "RestorePass#99", liveSnapshot: existingLive
+    )
+    let existingPlan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: existingPreview,
+      conflictChoices: ["generalPreferences": .useBackup],
+      acknowledgedWeakeningIDs: []
+    )
+    #expect(existingPlan.finalProfiles == [reviewedLocal])
+    #expect(!existingPlan.safetyHoldState.isProfileHeld(reviewedLocal.id))
+  }
 }

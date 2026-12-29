@@ -324,7 +324,14 @@ extension AppState {
     syncInAppUpdaterPreferences()
 
     if fromOnboarding {
-      completeOnboardingAfterRestore()
+      if plan.finalProfiles.isEmpty {
+        // Keep setup pending so an empty archive cannot dismiss onboarding
+        // into the synthetic fallback Local Mac daemon.
+        hasCompletedOnboarding = false
+        userDefaults.set(false, forKey: Keys.hasCompletedOnboarding)
+      } else {
+        completeOnboardingAfterRestore()
+      }
     }
 
     if restoreSafetyHold.isProfileHeld(selectedProfileID) {

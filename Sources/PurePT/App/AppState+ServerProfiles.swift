@@ -556,6 +556,36 @@ extension AppState {
     launchAtLogin: Bool
   ) async -> Bool {
     let epoch = connectionEpoch
+    func hasPendingServerCredentialReentry(for profileID: UUID) -> Bool {
+      restoreSafetyHold.credentialsRequiringReentry.contains {
+        $0.kind == .serverPassword && $0.targetID == profileID
+      }
+    }
+
+    func showPausedAfterRestoreNotice() {
+      let message = L10n.string(
+        "Paused after restore. Review connection settings before reconnecting."
+      )
+      connectionState = .disconnected(message)
+      showNotice(message, style: .warning)
+    }
+
+    guard !restoreSafetyHold.holdAllAfterCorruptState else {
+      showNotice(
+        L10n.string(
+          "Post-restore safety hold data was unreadable; "
+            + "holding connections and automation until reviewed."
+        ),
+        style: .warning
+      )
+      return false
+    }
+    if restoreSafetyHold.heldProfileIDs.contains(selectedProfileID),
+      hasPendingServerCredentialReentry(for: selectedProfileID)
+    {
+      showPausedAfterRestoreNotice()
+      return false
+    }
     ptSafeModeEnabled = ptSafeMode
 
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -570,10 +600,39 @@ extension AppState {
     _ = await syncClientProfileIfNeeded(for: epoch)
     guard epoch == connectionEpoch else { return false }
 
+    func releaseHoldForApprovedOnboardingProfile() async -> Bool {
+      guard !restoreSafetyHold.holdAllAfterCorruptState else { return false }
+      let approvedID = selectedProfileID
+      guard restoreSafetyHold.heldProfileIDs.contains(approvedID) else { return true }
+      guard !hasPendingServerCredentialReentry(for: approvedID) else {
+        showPausedAfterRestoreNotice()
+        return false
+      }
+      // Lift in memory only so syncClientProfileIfNeeded can bind before persisting.
+      restoreSafetyHold.heldProfileIDs.remove(approvedID)
+      let synced = await syncClientProfileIfNeeded(for: epoch)
+      guard synced,
+        epoch == connectionEpoch,
+        selectedProfileID == approvedID,
+        !restoreSafetyHold.holdAllAfterCorruptState
+      else {
+        if epoch == connectionEpoch, selectedProfileID == approvedID {
+          restoreSafetyHold.heldProfileIDs.insert(approvedID)
+        }
+        return false
+      }
+      restoreSafetyHold.save(to: userDefaults)
+      reconcileFleetMonitor()
+      return true
+    }
+
     let testResult = await testConnection(for: selectedProfile)
     guard epoch == connectionEpoch else { return false }
     switch testResult {
     case .success(var currentConfig):
+      guard await releaseHoldForApprovedOnboardingProfile(), epoch == connectionEpoch else {
+        return false
+      }
       sessionConfigGeneration += 1
       let mutationGen = sessionConfigGeneration
       var ptSafeEnforcementFailed = false
@@ -644,6 +703,10 @@ extension AppState {
       }
     case .failure(let error):
       if Self.isCancellationOrProfileChange(error) {
+        return false
+      }
+      if restoreSafetyHold.isProfileHeld(selectedProfileID) {
+        showPausedAfterRestoreNotice()
         return false
       }
       recordRPCError(error)
