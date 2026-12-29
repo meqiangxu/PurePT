@@ -76,9 +76,42 @@ private actor HostRoutingRPCTransport: RPCTransport {
         ],
       ]
     default:
+      // Return one active torrent so AppState.isPollingIdle stays false even when parallel
+      // tests post app/window occlusion notifications on NotificationCenter.default.
+      let activeTorrent: [String: Any] = [
+        "id": 1,
+        "name": "Active.Release",
+        "status": 4,
+        "percentDone": 0.5,
+        "totalSize": 1000,
+        "leftUntilDone": 500,
+        "rateDownload": 1024,
+        "rateUpload": 2048,
+        "uploadRatio": 0.25,
+        "uploadedEver": 250,
+        "downloadedEver": 500,
+        "eta": 1,
+        "error": 0,
+        "errorString": "",
+        "downloadDir": "/downloads",
+        "addedDate": 1_700_000_000,
+        "trackerStats": [],
+        "labels": [],
+        "hashString": "0123456789abcdef0123456789abcdef01234567",
+        "isPrivate": true,
+        "sizeWhenDone": 1000,
+        "recheckProgress": 0,
+        "peersConnected": 1,
+        "peersSendingToUs": 1,
+        "peersGettingFromUs": 1,
+        "secondsSeeding": 0,
+        "secondsDownloading": 10,
+        "doneDate": 0,
+        "activityDate": 1_700_000_010,
+      ]
       payload = [
         "result": "success",
-        "arguments": ["torrents": [], "removed": []],
+        "arguments": ["torrents": [activeTorrent], "removed": []],
       ]
     }
     let data = try JSONSerialization.data(withJSONObject: payload)
