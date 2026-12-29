@@ -593,6 +593,12 @@ public enum SettingsBackupRestoreEngine: Sendable {
       }
     }
 
+    if finalProfiles.isEmpty {
+      // No saved server exists on either side; hold the synthetic fallback
+      // Local Mac profile until the user explicitly configures or approves it.
+      heldProfileIDs.insert(ServerProfile.defaultLocal.id)
+    }
+
     let finalSelectedProfileID: UUID?
     if let incomingSelected = payload.selectedProfileID,
       let mappedSelected = profileIDRemap[incomingSelected]

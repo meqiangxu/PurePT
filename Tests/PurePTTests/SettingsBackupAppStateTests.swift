@@ -1859,4 +1859,399 @@ struct SettingsBackupAppStateTests {
       }
     )
   }
+
+  @Test("Zero-profile onboarding restore stays offline through dismiss and relaunch")
+  func zeroProfileOnboardingRestoreStaysOffline() async throws {
+    let tempDir = try makeTempDir("zero-profile-onboarding")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    // Create a valid settings-only backup (no saved server profile, as after Skip Setup).
+    let (sourceDefaults, sourceSuite) = try TestUserDefaults.makeIsolated(
+      scope: "backup-zero-src"
+    )
+    defer { TestUserDefaults.cleanup(defaults: sourceDefaults, suiteName: sourceSuite) }
+    let sourceStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("src-backups", isDirectory: true)
+    )
+    let sourceState = AppState(
+      transport: CountingRPCTransport(),
+      userDefaults: sourceDefaults,
+      autoStartPolling: false,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      rssFileURL: tempDir.appendingPathComponent("src-rss.json"),
+      backupStorage: sourceStorage
+    )
+    sourceState.dismissOnboarding()
+    sourceState.pollingInterval = 5
+    _ = try await sourceState.createSettingsBackup(
+      password: "EmptyProfile#1",
+      iterations: Self.testIterations
+    ).get()
+    let archiveURL = try #require(sourceStorage.activeArchiveURL())
+
+    // Clean destination with no saved server profile.
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "backup-zero-dst")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let backupStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("dst-backups", isDirectory: true)
+    )
+    let rssFileURL = tempDir.appendingPathComponent("dst-rss.json")
+    let creds = InMemoryCredentialStore()
+    let rpc = HostRoutingRPCTransport()
+
+    func makeDestinationState(autoStartPolling: Bool) -> AppState {
+      AppState(
+        transport: rpc,
+        userDefaults: defaults,
+        autoStartPolling: autoStartPolling,
+        deferInteractiveStartup: true,
+        notificationDeliverer: CountingNotificationDeliverer(),
+        dockTileUpdater: NoopDockTileUpdater(),
+        credentialStore: creds,
+        rssFileURL: rssFileURL,
+        pushSecretStore: InMemoryCredentialStore(),
+        launchAtLoginService: NoopLaunchAtLoginService(),
+        appearanceApplier: NoopAppearanceApplier(),
+        languageApplier: NoopLanguageApplier(),
+        inAppUpdater: BackupTestUpdater(),
+        clipboardWriter: NoopClipboardWriter(),
+        externalURLOpener: NoopExternalURLOpener(),
+        transferHistoryStore: InMemoryTransferHistoryStore(),
+        widgetSnapshotStore: WidgetSnapshotStore(
+          fileURL: tempDir.appendingPathComponent("widget-snapshot.json")
+        ),
+        widgetCenterReloader: NoopWidgetCenterReloader(),
+        backupStorage: backupStorage
+      )
+    }
+
+    let appState = makeDestinationState(autoStartPolling: false)
+    appState.isOnboardingPresented = true
+    let preview = try await appState.previewSettingsRestore(
+      at: archiveURL, password: "EmptyProfile#1"
+    ).get()
+    var choices: [String: RestoreConflictChoice] = [:]
+    for item in preview.diffItems where item.status == .conflicting {
+      choices[item.id] = .useBackup
+    }
+    let commitResult = try await appState.commitSettingsRestore(
+      preview: preview,
+      conflictChoices: choices,
+      acknowledgedWeakeningIDs: [],
+      fromOnboarding: true
+    ).get()
+
+    #expect(commitResult.profileCount == 0)
+    #expect(!appState.hasCompletedOnboarding)
+    #expect(defaults.object(forKey: AppState.Keys.hasCompletedOnboarding) as? Bool == false)
+    #expect(appState.isOnboardingPresented)
+    #expect(AppState.shouldPresentOnboardingOnLaunch(userDefaults: defaults))
+    #expect(appState.restoreSafetyHold.isProfileHeld(ServerProfile.defaultLocal.id))
+    #expect(await rpc.totalRequests(for: "127.0.0.1") == 0)
+
+    // Relaunch before dismissing onboarding: setup stays pending and auto-probe is blocked.
+    let pendingRelaunch = makeDestinationState(autoStartPolling: true)
+    defer { pendingRelaunch.stopPolling() }
+    #expect(!pendingRelaunch.hasCompletedOnboarding)
+    #expect(AppState.shouldPresentOnboardingOnLaunch(userDefaults: defaults))
+    #expect(pendingRelaunch.restoreSafetyHold.isProfileHeld(ServerProfile.defaultLocal.id))
+    #expect(
+      !OnboardingWizardPolicy.shouldAutoProbeLocalDaemonOnAppear(
+        isLocalMode: true,
+        initialProfileID: ServerProfile.defaultLocal.id,
+        currentSelectedProfileID: pendingRelaunch.selectedProfileID,
+        localDaemonStatus: .running(binaryPath: "/usr/local/bin/transmission-daemon"),
+        restoreSafetyHold: pendingRelaunch.restoreSafetyHold
+      )
+    )
+    #expect(
+      OnboardingWizardPolicy.shouldAutoProbeLocalDaemonOnAppear(
+        isLocalMode: true,
+        initialProfileID: ServerProfile.defaultLocal.id,
+        currentSelectedProfileID: ServerProfile.defaultLocal.id,
+        localDaemonStatus: .running(binaryPath: "/usr/local/bin/transmission-daemon"),
+        restoreSafetyHold: .inactive
+      )
+    )
+    #expect(
+      !OnboardingWizardPolicy.shouldAutoProbeLocalDaemonOnAppear(
+        isLocalMode: false,
+        initialProfileID: ServerProfile.defaultLocal.id,
+        currentSelectedProfileID: ServerProfile.defaultLocal.id,
+        localDaemonStatus: .running(binaryPath: "/usr/local/bin/transmission-daemon"),
+        restoreSafetyHold: .inactive
+      )
+    )
+    #expect(
+      !OnboardingWizardPolicy.shouldAutoProbeLocalDaemonOnAppear(
+        isLocalMode: true,
+        initialProfileID: ServerProfile.defaultLocal.id,
+        currentSelectedProfileID: UUID(),
+        localDaemonStatus: .running(binaryPath: "/usr/local/bin/transmission-daemon"),
+        restoreSafetyHold: .inactive
+      )
+    )
+    pendingRelaunch.stopPolling()
+    #expect(await rpc.totalRequests(for: "127.0.0.1") == 0)
+
+    // Invoke the exact ContentView onboarding sheet onDismiss callback.
+    appState.dismissOnboarding()
+    appState.handleModalSheetDismissed()
+    await Task.yield()
+    if case .disconnected = appState.connectionState {
+      // Expected paused state.
+    } else {
+      Issue.record("Expected disconnected state after dismissing held onboarding")
+    }
+    #expect(appState.restoreSafetyHold.isProfileHeld(ServerProfile.defaultLocal.id))
+    #expect(await rpc.totalRequests(for: "127.0.0.1") == 0)
+
+    // Relaunch with the empty saved profile list; fallback must remain held.
+    let relaunched = makeDestinationState(autoStartPolling: true)
+    defer { relaunched.stopPolling() }
+    #expect(relaunched.restoreSafetyHold.isProfileHeld(ServerProfile.defaultLocal.id))
+    relaunched.startPolling(initialManualRefresh: true)
+    await Task.yield()
+    #expect(await rpc.totalRequests(for: "127.0.0.1") == 0)
+
+    // Explicit approval releases the hold and resumes polling.
+    relaunched.releaseRestoredConnectionsHold()
+    try await rpc.waitForTorrentGets(host: "127.0.0.1", atLeast: 2)
+    #expect(relaunched.connectionState.isConnected)
+    relaunched.stopPolling()
+
+    // Explicit onboarding configuration approves Local Mac, while corrupt hold fails closed.
+    let (configDefaults, configSuite) = try TestUserDefaults.makeIsolated(
+      scope: "backup-zero-config"
+    )
+    defer { TestUserDefaults.cleanup(defaults: configDefaults, suiteName: configSuite) }
+    let configRPC = HostRoutingRPCTransport()
+    let configState = AppState(
+      transport: configRPC,
+      userDefaults: configDefaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      dockTileUpdater: NoopDockTileUpdater(),
+      credentialStore: creds,
+      rssFileURL: tempDir.appendingPathComponent("cfg-rss.json"),
+      pushSecretStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier(),
+      inAppUpdater: BackupTestUpdater(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener(),
+      transferHistoryStore: InMemoryTransferHistoryStore(),
+      widgetSnapshotStore: WidgetSnapshotStore(
+        fileURL: tempDir.appendingPathComponent("cfg-widget.json")
+      ),
+      widgetCenterReloader: NoopWidgetCenterReloader(),
+      backupStorage: SettingsBackupStorage(
+        directoryURL: tempDir.appendingPathComponent("cfg-backups", isDirectory: true)
+      )
+    )
+    defer { configState.stopPolling() }
+    configState.isOnboardingPresented = true
+    let cfgPreview = try await configState.previewSettingsRestore(
+      at: archiveURL, password: "EmptyProfile#1"
+    ).get()
+    var cfgChoices: [String: RestoreConflictChoice] = [:]
+    for item in cfgPreview.diffItems where item.status == .conflicting {
+      cfgChoices[item.id] = .useBackup
+    }
+    _ = try await configState.commitSettingsRestore(
+      preview: cfgPreview,
+      conflictChoices: cfgChoices,
+      acknowledgedWeakeningIDs: [],
+      fromOnboarding: true
+    ).get()
+    #expect(configState.restoreSafetyHold.isProfileHeld(ServerProfile.defaultLocal.id))
+
+    // Corrupt safety hold must fail closed in applyOnboardingStep2 with zero RPCs.
+    let savedValidHold = configState.restoreSafetyHold
+    configState.restoreSafetyHold = RestoreSafetyHoldState(
+      holdWatchFolder: true,
+      holdOutgoingNotifications: true,
+      holdAllAfterCorruptState: true
+    )
+    let corruptCompleted = await configState.applyOnboardingStep2(
+      ptSafeMode: true, downloadDir: nil, launchAtLogin: false
+    )
+    #expect(!corruptCompleted)
+    #expect(await configRPC.totalRequests(for: "127.0.0.1") == 0)
+
+    configState.restoreSafetyHold = savedValidHold
+    configState.restoreSafetyHold.save(to: configDefaults)
+    configState.applyOnboardingServerProfile(ServerProfile.defaultLocal, isRemote: false)
+    let completed = await configState.applyOnboardingStep2(
+      ptSafeMode: true, downloadDir: "/downloads", launchAtLogin: false
+    )
+    #expect(completed)
+    #expect(!configState.restoreSafetyHold.isProfileHeld(ServerProfile.defaultLocal.id))
+    #expect(configState.hasCompletedOnboarding)
+    try await configRPC.waitForTorrentGets(host: "127.0.0.1", atLeast: 1)
+  }
+
+  @Test("Zero-profile restore preserves normal polling for existing reviewed local server")
+  func zeroProfileRestorePreservesExistingLocalServer() async throws {
+    let tempDir = try makeTempDir("zero-profile-existing-local")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let (sourceDefaults, sourceSuite) = try TestUserDefaults.makeIsolated(
+      scope: "backup-zero-existing-src"
+    )
+    defer { TestUserDefaults.cleanup(defaults: sourceDefaults, suiteName: sourceSuite) }
+    let sourceStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("src-backups", isDirectory: true)
+    )
+    let sourceState = AppState(
+      transport: CountingRPCTransport(),
+      userDefaults: sourceDefaults,
+      autoStartPolling: false,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      rssFileURL: tempDir.appendingPathComponent("src-rss.json"),
+      backupStorage: sourceStorage
+    )
+    sourceState.pollingInterval = 5
+    _ = try await sourceState.createSettingsBackup(
+      password: "EmptyProfile#2",
+      iterations: Self.testIterations
+    ).get()
+    let archiveURL = try #require(sourceStorage.activeArchiveURL())
+
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "backup-zero-existing-dst")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let creds = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    let reviewedLocal = ServerProfile.defaultLocal
+    try store.saveProfiles([reviewedLocal])
+    store.setSelectedProfileID(reviewedLocal.id)
+    defaults.set(true, forKey: AppState.Keys.hasCompletedOnboarding)
+
+    let rpc = HostRoutingRPCTransport()
+    let appState = AppState(
+      transport: rpc,
+      userDefaults: defaults,
+      autoStartPolling: true,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      dockTileUpdater: NoopDockTileUpdater(),
+      credentialStore: creds,
+      rssFileURL: tempDir.appendingPathComponent("dst-rss.json"),
+      pushSecretStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier(),
+      inAppUpdater: BackupTestUpdater(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener(),
+      transferHistoryStore: InMemoryTransferHistoryStore(),
+      widgetSnapshotStore: WidgetSnapshotStore(
+        fileURL: tempDir.appendingPathComponent("widget-snapshot.json")
+      ),
+      widgetCenterReloader: NoopWidgetCenterReloader(),
+      backupStorage: SettingsBackupStorage(
+        directoryURL: tempDir.appendingPathComponent("dst-backups", isDirectory: true)
+      )
+    )
+    defer { appState.stopPolling() }
+
+    let preview = try await appState.previewSettingsRestore(
+      at: archiveURL, password: "EmptyProfile#2"
+    ).get()
+    var choices: [String: RestoreConflictChoice] = [:]
+    for item in preview.diffItems where item.status == .conflicting {
+      choices[item.id] = .useBackup
+    }
+    _ = try await appState.commitSettingsRestore(
+      preview: preview,
+      conflictChoices: choices,
+      acknowledgedWeakeningIDs: []
+    ).get()
+
+    #expect(!appState.restoreSafetyHold.isProfileHeld(reviewedLocal.id))
+    appState.startPolling(initialManualRefresh: true)
+    try await rpc.waitForTorrentGets(host: "127.0.0.1", atLeast: 2)
+    #expect(appState.connectionState.isConnected)
+  }
+
+  private actor AlwaysFailingRPCTransport: RPCTransport {
+    private var requestCount = 0
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+      requestCount += 1
+      let url = request.url ?? URL(fileURLWithPath: "/")
+      let response =
+        HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: nil)
+        ?? URLResponse()
+      return (Data("Unauthorized".utf8), response)
+    }
+
+    func count() -> Int { requestCount }
+  }
+
+  @Test("applyOnboardingStep2 keeps hold for credential re-entry and failed connection checks")
+  func applyOnboardingStep2PreservesRestoreHoldOnReentryAndFailure() async throws {
+    let tempDir = try makeTempDir("onboarding-step2-hold")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "onboarding-step2-hold")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let restoredProfile = ServerProfile.defaultLocal
+    let creds = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    try store.saveProfiles([restoredProfile])
+    store.setSelectedProfileID(restoredProfile.id)
+    defaults.set(false, forKey: AppState.Keys.hasCompletedOnboarding)
+
+    let failingRPC = AlwaysFailingRPCTransport()
+    let state = AppState(
+      transport: failingRPC,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: creds,
+      rssFileURL: tempDir.appendingPathComponent("rss.json"),
+      pushSecretStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener()
+    )
+    defer { state.stopPolling() }
+
+    // Pending .serverPassword re-entry must block Step 2 with zero RPCs and preserve hold.
+    state.restoreSafetyHold = RestoreSafetyHoldState(
+      heldProfileIDs: [restoredProfile.id],
+      credentialsRequiringReentry: [
+        CredentialReentryItem(
+          kind: .serverPassword,
+          targetID: restoredProfile.id,
+          displayName: restoredProfile.name
+        )
+      ]
+    )
+    state.restoreSafetyHold.save(to: defaults)
+    let blockedReentry = await state.applyOnboardingStep2(
+      ptSafeMode: true, downloadDir: "/downloads", launchAtLogin: false
+    )
+    #expect(!blockedReentry)
+    #expect(await failingRPC.count() == 0)
+    #expect(state.restoreSafetyHold.isProfileHeld(restoredProfile.id))
+    #expect(RestoreSafetyHoldState.load(from: defaults).isProfileHeld(restoredProfile.id))
+
+    // Failed connection check without credential re-entry must also keep the hold persisted.
+    state.restoreSafetyHold = RestoreSafetyHoldState(heldProfileIDs: [restoredProfile.id])
+    state.restoreSafetyHold.save(to: defaults)
+    let failedResult = await state.applyOnboardingStep2(
+      ptSafeMode: true, downloadDir: "/downloads", launchAtLogin: false
+    )
+    #expect(!failedResult)
+    #expect(state.restoreSafetyHold.isProfileHeld(restoredProfile.id))
+    #expect(RestoreSafetyHoldState.load(from: defaults).isProfileHeld(restoredProfile.id))
+    #expect(!state.hasCompletedOnboarding)
+  }
 }
