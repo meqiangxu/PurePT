@@ -1572,4 +1572,265 @@ struct Issue423AutomaticImportSafetyTargetTests {
     #expect(wasBlocked)
     #expect(rpc.recordedCalls.isEmpty)
   }
+
+  @Test(
+    "RSS blocks unpaused B add when PT Safe Mode is enabled during label-capability session-get"
+  )
+  func rssBlocksUnsafeBWhenPTSafeModeEnabledDuringLabelSessionGet() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue457-rss-b-unsafe")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let (serverA, serverB) = Self.makeServers()
+    let link =
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      + "&tr=https%3A%2F%2Ftracker.siteb.example%2Fannounce"
+    let feedXML = Self.makeFeedXML(link: link)
+    let http = Issue423HTTPTransport { request in
+      let url = try #require(request.url)
+      return (feedXML, try Self.makeHTTPResponse(url: url))
+    }
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: false, serverB.host: false],
+      refuseEnforcementHosts: [serverA.host]
+    )
+    let gate = rpc.installGate(host: serverB.host, method: "session-get")
+
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc,
+      http: http
+    )
+    await state.waitForInitialRSSLoad()
+    state.ptSafeModeEnabled = false
+    state.connectionState = .connected
+    state.sessionConfig = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+
+    let siteB = Self.makeSiteBProfile(serverB: serverB, unattendedOptIn: true)
+    _ = try state.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: siteB, labelsText: "SiteB")
+    ).get()
+
+    let rule = RSSFilterRule(name: "All", includePattern: "SiteB", addPaused: false)
+    let feed = RSSFeed(
+      name: "Site B Feed",
+      redactedURLPreview: "https://example.org/feed",
+      isEnabled: true,
+      rules: [rule],
+      hasCompletedInitialBaseline: true
+    )
+    #expect(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
+
+    let pollTask = Task { await state.pollRSSFeed(id: feed.id) }
+    defer {
+      gate.release.finish()
+      pollTask.cancel()
+    }
+    let enteredTask = Task { () -> Bool in
+      var events = gate.entered.makeAsyncIterator()
+      return await events.next() != nil
+    }
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(5))
+      enteredTask.cancel()
+    }
+    let didEnter = await enteredTask.value
+    timeoutTask.cancel()
+    #expect(didEnter)
+
+    state.ptSafeModeEnabled = true
+    gate.release.finish()
+
+    let result = await pollTask.value
+    #expect(result?.addedCount == 0)
+    #expect(result?.blockedCount == 1)
+    #expect(result?.failedCount == 0)
+    #expect(rpc.calls(forHost: serverB.host).map(\.method) == ["session-get"])
+    #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
+  }
+
+  @Test(
+    "RSS allows unpaused B add when PT Safe Mode turns on and label session-get is already safe"
+  )
+  func rssAllowsSafeBWhenPTSafeModeEnabledDuringLabelSessionGet() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue457-rss-b-safe")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let (serverA, serverB) = Self.makeServers()
+    let link =
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      + "&tr=https%3A%2F%2Ftracker.siteb.example%2Fannounce"
+    let feedXML = Self.makeFeedXML(link: link)
+    let http = Issue423HTTPTransport { request in
+      let url = try #require(request.url)
+      return (feedXML, try Self.makeHTTPResponse(url: url))
+    }
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: false, serverB.host: true],
+      refuseEnforcementHosts: [serverA.host]
+    )
+    let gate = rpc.installGate(host: serverB.host, method: "session-get")
+
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc,
+      http: http
+    )
+    await state.waitForInitialRSSLoad()
+    state.ptSafeModeEnabled = false
+    state.connectionState = .connected
+    state.sessionConfig = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+
+    let siteB = Self.makeSiteBProfile(serverB: serverB, unattendedOptIn: true)
+    _ = try state.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: siteB, labelsText: "SiteB")
+    ).get()
+
+    let rule = RSSFilterRule(name: "All", includePattern: "SiteB", addPaused: false)
+    let feed = RSSFeed(
+      name: "Site B Feed",
+      redactedURLPreview: "https://example.org/feed",
+      isEnabled: true,
+      rules: [rule],
+      hasCompletedInitialBaseline: true
+    )
+    #expect(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
+
+    let pollTask = Task { await state.pollRSSFeed(id: feed.id) }
+    defer {
+      gate.release.finish()
+      pollTask.cancel()
+    }
+    let enteredTask = Task { () -> Bool in
+      var events = gate.entered.makeAsyncIterator()
+      return await events.next() != nil
+    }
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(5))
+      enteredTask.cancel()
+    }
+    let didEnter = await enteredTask.value
+    timeoutTask.cancel()
+    #expect(didEnter)
+
+    state.ptSafeModeEnabled = true
+    gate.release.finish()
+
+    let result = await pollTask.value
+    #expect(result?.addedCount == 1)
+    #expect(result?.blockedCount == 0)
+    #expect(result?.failedCount == 0)
+    #expect(rpc.calls(forHost: serverB.host).map(\.method) == ["session-get", "torrent-add"])
+  }
+
+  @Test(
+    "addTorrentRouted blocks unverified unlabeled B when PT Safe Mode turns on during canSubmit"
+  )
+  func addTorrentRoutedBlocksUnlabeledBWhenPTSafeModeEnabledDuringCanSubmit() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue457-routed-unlabeled-b")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let (serverA, serverB) = Self.makeServers()
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: false, serverB.host: false]
+    )
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc
+    )
+    state.ptSafeModeEnabled = false
+    state.connectionState = .disconnected("Offline")
+    let siteB = Self.makeSiteBProfile(serverB: serverB, unattendedOptIn: true)
+    _ = try state.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: siteB, labelsText: "")
+    ).get()
+    let decision = state.resolveImportRouting(
+      entryPoint: .rssAutoAdd,
+      trackerInputs: ["tracker.siteb.example"]
+    )
+    let plan = try #require(decision.plan)
+    #expect(plan.labels.isEmpty)
+
+    var blockedError: PTSafeModeGuardError?
+    do {
+      _ = try await state.addTorrentRouted(
+        plan: plan,
+        filenameOrMagnet:
+          "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+          + "&tr=https%3A%2F%2Ftracker.siteb.example%2Fannounce",
+        showSafetyWarning: true,
+        canSubmit: { @MainActor in
+          state.ptSafeModeEnabled = true
+          return true
+        }
+      )
+    } catch let error as PTSafeModeGuardError {
+      blockedError = error
+    }
+    #expect(blockedError == .blockedAdd(unsafeProtocols: []))
+    #expect(rpc.calls(forHost: serverB.host).isEmpty)
+  }
+
+  @Test(
+    "addTorrentRouted blocks unlabeled B when PT Safe Mode turns on inside addTorrent canSubmit"
+  )
+  func addTorrentRoutedBlocksUnlabeledBWhenPTSafeModeEnabledInsideAddTorrentCanSubmit() async throws
+  {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(
+      scope: "issue457-routed-dispatch-can-submit-b"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let (serverA, serverB) = Self.makeServers()
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: false, serverB.host: false]
+    )
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc
+    )
+    state.ptSafeModeEnabled = false
+    state.connectionState = .disconnected("Offline")
+    let siteB = Self.makeSiteBProfile(serverB: serverB, unattendedOptIn: true)
+    _ = try state.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: siteB, labelsText: "")
+    ).get()
+    let decision = state.resolveImportRouting(
+      entryPoint: .rssAutoAdd,
+      trackerInputs: ["tracker.siteb.example"]
+    )
+    let plan = try #require(decision.plan)
+    #expect(plan.labels.isEmpty)
+
+    var canSubmitCalls = 0
+    var blockedError: PTSafeModeGuardError?
+    do {
+      _ = try await state.addTorrentRouted(
+        plan: plan,
+        filenameOrMagnet:
+          "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+          + "&tr=https%3A%2F%2Ftracker.siteb.example%2Fannounce",
+        showSafetyWarning: true,
+        canSubmit: { @MainActor in
+          canSubmitCalls += 1
+          if canSubmitCalls == 2 {
+            state.ptSafeModeEnabled = true
+          }
+          return true
+        }
+      )
+    } catch let error as PTSafeModeGuardError {
+      blockedError = error
+    }
+    #expect(canSubmitCalls == 2)
+    #expect(blockedError == .blockedAdd(unsafeProtocols: []))
+    #expect(rpc.calls(forHost: serverB.host).isEmpty)
+  }
 }

@@ -284,6 +284,25 @@ extension AppState {
       expectedEpoch: snapshot.epoch
     )
 
+    func throwBlockedRoutedAdd(unsafeProtocols: [String]) throws -> Never {
+      let error = PTSafeModeGuardError.blockedAdd(unsafeProtocols: unsafeProtocols)
+      if showSafetyWarning {
+        if unsafeProtocols.isEmpty {
+          showNotice(error.errorDescription ?? error.localizedDescription, style: .error)
+        } else {
+          showNotice(
+            L10n.format(
+              "Blocked add on %@ because PT Safe Mode could not disable %@",
+              SensitiveTextRedactor.redactSensitiveText(liveProfile.name),
+              unsafeProtocols.joined(separator: ", ")
+            ),
+            style: .error
+          )
+        }
+      }
+      throw error
+    }
+
     let ptSafeRequired = !plan.paused && ptSafeModeEnabled
     let enforcementCheck = canEnforceSafety == nil ? boundCheck : boundSafetyCheck
     let targetSession: SessionConfig?
@@ -295,23 +314,15 @@ extension AppState {
         }
       }
       guard verified.isPTSafe else {
-        if showSafetyWarning {
-          showNotice(
-            L10n.format(
-              "Blocked add on %@ because PT Safe Mode could not disable %@",
-              SensitiveTextRedactor.redactSensitiveText(liveProfile.name),
-              verified.unsafeProtocols.joined(separator: ", ")
-            ),
-            style: .error
-          )
-        }
-        throw PTSafeModeGuardError.blockedAdd(unsafeProtocols: verified.unsafeProtocols)
+        try throwBlockedRoutedAdd(unsafeProtocols: verified.unsafeProtocols)
       }
       targetSession = verified
     } else if liveProfile.engine == .transmission && !plan.labels.isEmpty {
       targetSession = try await Self.runBound(binding: rpcBinding, client: isolatedClient) {
         backend in
-        try await backend.getSession()
+        try await BackendProfileBinding.withSubmissionCheck(boundCheck) {
+          try await backend.getSession()
+        }
       }
     } else {
       targetSession = nil
@@ -329,6 +340,22 @@ extension AppState {
       throw CancellationError()
     }
 
+    let verifiedPTSafe = targetSession?.isPTSafe == true
+    guard plan.paused || !ptSafeModeEnabled || verifiedPTSafe else {
+      try throwBlockedRoutedAdd(unsafeProtocols: targetSession?.unsafeProtocols ?? [])
+    }
+
+    let blockedByPTSafe = SafetyCheckLatch()
+    let submissionCheck: TorrentAddCheck = { @MainActor [weak self] in
+      guard await boundCheck() else { return false }
+      guard let self else { return false }
+      if !plan.paused, self.ptSafeModeEnabled, !verifiedPTSafe {
+        blockedByPTSafe.markRejected()
+        return false
+      }
+      return true
+    }
+
     let targetSupportsLabels = targetSession?.supportsLabels ?? true
     let targetSupportsLabelsOnAdd = targetSession?.supportsLabelsOnAdd ?? true
     let normalizedLabels =
@@ -340,31 +367,36 @@ extension AppState {
     let addCategory =
       targetSupportsCategories ? TorrentCategoryUtility.normalizeName(plan.category) : nil
     let addAutoManaged = targetSupportsCategories ? autoManaged : nil
-    let result = try await Self.runBound(binding: rpcBinding, client: isolatedClient) { backend in
-      if let metainfoBase64 {
+    let result: AddTorrentResult
+    do {
+      result = try await Self.runBound(binding: rpcBinding, client: isolatedClient) { backend in
+        if let metainfoBase64 {
+          return try await backend.addTorrent(
+            metainfoBase64: metainfoBase64,
+            downloadDir: plan.downloadDir,
+            paused: plan.paused,
+            labels: addLabels,
+            category: addCategory,
+            autoManaged: addAutoManaged,
+            filesUnwanted: filesUnwanted,
+            canSubmit: submissionCheck
+          )
+        }
+        guard let filenameOrMagnet else {
+          throw TransmissionRPCError.invalidArgument("Missing torrent source.")
+        }
         return try await backend.addTorrent(
-          metainfoBase64: metainfoBase64,
+          filenameOrMagnet: filenameOrMagnet,
           downloadDir: plan.downloadDir,
           paused: plan.paused,
           labels: addLabels,
           category: addCategory,
           autoManaged: addAutoManaged,
-          filesUnwanted: filesUnwanted,
-          canSubmit: boundCheck
+          canSubmit: submissionCheck
         )
       }
-      guard let filenameOrMagnet else {
-        throw TransmissionRPCError.invalidArgument("Missing torrent source.")
-      }
-      return try await backend.addTorrent(
-        filenameOrMagnet: filenameOrMagnet,
-        downloadDir: plan.downloadDir,
-        paused: plan.paused,
-        labels: addLabels,
-        category: addCategory,
-        autoManaged: addAutoManaged,
-        canSubmit: boundCheck
-      )
+    } catch is CancellationError where blockedByPTSafe.isRejected {
+      try throwBlockedRoutedAdd(unsafeProtocols: targetSession?.unsafeProtocols ?? [])
     }
 
     guard isCurrent() else { throw CancellationError() }
