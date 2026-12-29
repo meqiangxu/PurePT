@@ -814,4 +814,288 @@ struct ImportRoutingResolverTests {
       #expect(!text.isEmpty)
     }
   }
+
+  @Test(
+    "validatePathSafety accepts and normalizes absolute POSIX, Windows drive, and UNC paths"
+  )
+  func validatePathSafetyAcceptsValidRemotePaths() {
+    let cases: [(raw: String, expected: String)] = [
+      // POSIX
+      ("/volume1/PT/Movies", "/volume1/PT/Movies"),
+      ("  /volume1/PT/Movies/  ", "/volume1/PT/Movies"),
+      ("/", "/"),
+      ("///", "/"),
+      ("///data//movies/./sub/", "/data/movies/sub"),
+      ("///\u{0301}server/share", "/\u{0301}server/share"),
+      ("/data/2026:01/trailing.", "/data/2026:01/trailing."),
+      // Windows drive paths
+      ("D:\\PT\\Movies", "D:\\PT\\Movies"),
+      ("  D:\\PT\\Movies\\  ", "D:\\PT\\Movies"),
+      ("d:\\pt\\movies", "d:\\pt\\movies"),
+      ("D:\\PT\\\\.\\Movies\\", "D:\\PT\\Movies"),
+      ("D:\\PT\\Movies/Sub\\", "D:\\PT\\Movies\\Sub"),
+      ("D:\\PT\\Movie..2026", "D:\\PT\\Movie..2026"),
+      ("C:\\", "C:\\"),
+      ("C:\\\\", "C:\\"),
+      ("C:\\.", "C:\\"),
+      ("D:/", "D:/"),
+      ("D:///", "D:/"),
+      ("D:/PT/Movies/", "D:/PT/Movies"),
+      ("D:/PT\\Movies", "D:/PT/Movies"),
+      // Windows UNC paths
+      ("\\\\nas\\media", "\\\\nas\\media"),
+      ("\\\\NAS\\Media\\", "\\\\NAS\\Media"),
+      ("\\\\NAS\\Media\\Movies\\", "\\\\NAS\\Media\\Movies"),
+      ("\\\\nas\\media\\\\.\\Movies\\", "\\\\nas\\media\\Movies"),
+      ("\\\\nas/media/Movies\\", "\\\\nas\\media\\Movies"),
+      ("\\\\nas\\media\\.", "\\\\nas\\media"),
+      ("\\\\nas\\media\\Movie..2026", "\\\\nas\\media\\Movie..2026"),
+      ("//nas/media", "//nas/media"),
+      ("//NAS/Media/", "//NAS/Media"),
+      ("//nas/media/Movies/", "//nas/media/Movies"),
+    ]
+    for item in cases {
+      #expect(
+        ImportRoutingResolver.validatePathSafety(item.raw) == item.expected,
+        "Expected \(item.raw.debugDescription) -> \(item.expected.debugDescription)"
+      )
+    }
+  }
+
+  @Test(
+    "validatePathSafety rejects relative paths, traversal, malformed roots, and control chars",
+    arguments: [
+      "",
+      "   ",
+      "relative/path",
+      "./Movies",
+      "../Movies",
+      "~/Movies",
+      "/data/../secret",
+      "/data/..\\secret",
+      "/data/bad\npath",
+      "/data/bad\rpath",
+      "/data/bad\0path",
+      "\n/data/movies",
+      "/data/movies\r\n",
+      "\t/data/movies",
+      "D:\\PT\\Movies\u{0007}",
+      "D:\\PT\\\tMovies",
+      "D:\\PT\\Movies\u{007F}",
+      "D:\\PT\\Movies\n",
+      "D:",
+      "D:Torrents",
+      "D:Torrents\\Movies",
+      "D:\\Torrents\\..\\Other",
+      "D:\\Torrents\\.. \\Other",
+      "D:\\Torrents\\Movies.",
+      "D:\\Torrents \\Movies",
+      "D:\\Torrents\\ .\\Movies",
+      "D:\\Torrents\\ \\Movies",
+      "D:/Torrents/../Other",
+      "D:\\Torrents\\file:stream",
+      "1:\\PT\\Movies",
+      "\\Torrents\\Movies",
+      "\\/server/share",
+      "/\\server\\share",
+      "//\\server\\share",
+      "///\\server/share",
+      "\\\\",
+      "\\\\\\",
+      "\\\\\\server\\share\\dir",
+      "\\\\server",
+      "\\\\server\\",
+      "//server",
+      "//server/",
+      "\\\\server\\\\share",
+      "//server//share",
+      "\\\\server.\\share",
+      "\\\\server\\share.",
+      "\\\\server \\share",
+      "\\\\.\\C:\\Torrents",
+      "\\\\. \\C:\\Torrents",
+      "\\\\?\\C:\\Torrents",
+      "\\\\?\\UNC\\server\\share",
+      "//./C:/Torrents",
+      "//?/C:/Torrents",
+      "\\\\server\\.\\dir",
+      "\\\\..\\share\\dir",
+      "\\\\.. \\share\\dir",
+      "\\\\server\\share\\..\\other",
+      "\\\\server\\share\\.. \\other",
+      "\\\\server\\share\\file:stream",
+      "\\\\server\\share\\dir\0bad",
+      // Combining marks immediately after ASCII delimiters must not bypass scalar checks.
+      "D:\\PT\\..\\\u{0301}x",
+      "D:\\PT\\../\u{0301}x",
+      "\\\\server\\share\\..\\\u{0301}x",
+      "D:\\PT\\file:\u{0301}stream",
+      "D:\u{0301}\\PT\\Movies",
+      "\\\\\\\u{0301}server\\share",
+      "\\\\server\\\\\u{0301}share",
+      "/\\\u{0301}server\\share",
+    ]
+  )
+  func validatePathSafetyRejectsUnsafePaths(raw: String) {
+    #expect(ImportRoutingResolver.validatePathSafety(raw) == nil)
+  }
+
+  @Test(
+    "Ordinary fallback imports accept explicit Windows and POSIX paths without a matching tracker",
+    arguments: [
+      ("D:\\PT\\Movies", "D:\\PT\\Movies"),
+      ("D:\\PT\\Movies\\", "D:\\PT\\Movies"),
+      ("C:\\", "C:\\"),
+      ("D:/PT/Series/", "D:/PT/Series"),
+      ("\\\\nas\\media\\Movies\\", "\\\\nas\\media\\Movies"),
+      ("//nas/media/Movies/", "//nas/media/Movies"),
+      ("/volume1/PT/Movies/", "/volume1/PT/Movies"),
+    ]
+  )
+  func ordinaryImportsAcceptWindowsAndPOSIXPaths(rawPath: String, expectedPath: String) {
+    let remoteServer = Self.makeServer(
+      name: "Remote-Win",
+      engine: .qbittorrent,
+      port: 8080,
+      presets: ["D:\\PT\\Movies", "C:\\", "D:/PT/Series", "\\\\nas\\media\\Movies"]
+    )
+
+    let decision = resolveDecision(
+      entryPoint: .interactiveSheet,
+      explicitDownloadDir: rawPath,
+      fallback: remoteServer,
+      servers: [remoteServer],
+      trackerProfiles: []
+    )
+
+    guard case .ready(let plan) = decision else {
+      Issue.record("Expected ready plan for \(rawPath), got \(decision)")
+      return
+    }
+    #expect(plan.targetServer.id == remoteServer.id)
+    #expect(plan.downloadDir == expectedPath)
+    #expect(plan.downloadDirSource == .explicit)
+    #expect(plan.reason == .selectedServerFallback)
+  }
+
+  @Test(
+    "Routed presets, Watch Folder, and RSS overrides support Windows and POSIX destinations"
+  )
+  func routedPresetsWatchFolderAndRSSSupportWindowsAndPOSIX() {
+    let winServer = Self.makeServer(
+      name: "Win-QBT",
+      engine: .qbittorrent,
+      port: 8080,
+      presets: ["D:\\PT\\Movies", "C:\\", "\\\\nas\\media\\TV"]
+    )
+    let posixServer = Self.makeServer(
+      name: "Linux-TX",
+      engine: .transmission,
+      port: 9091,
+      presets: ["/data/movies"]
+    )
+
+    let destinations: [(name: String, host: String, server: ServerProfile, preset: String)] = [
+      ("WinMovies", "win.movies.example", winServer, "D:\\PT\\Movies"),
+      ("WinRoot", "win.root.example", winServer, "C:\\"),
+      ("WinUNC", "win.unc.example", winServer, "\\\\nas\\media\\TV"),
+      ("PosixMovies", "posix.movies.example", posixServer, "/data/movies"),
+    ]
+
+    let profiles = destinations.map { item in
+      Self.makeTrackerProfile(
+        name: item.name,
+        hosts: [item.host],
+        serverID: item.server.id,
+        preset: item.preset,
+        unattendedRoutingEnabled: true
+      )
+    }
+
+    for entryPoint in [
+      ImportRoutingEntryPoint.interactiveSheet,
+      .browserHandoff,
+      .watchFolderAutoAdd,
+      .rssAutoAdd,
+      .rssManualAdd,
+      .cli,
+    ] {
+      for item in destinations {
+        let decision = resolveDecision(
+          entryPoint: entryPoint,
+          trackerInputs: [item.host],
+          fallback: posixServer,
+          servers: [posixServer, winServer],
+          trackerProfiles: profiles
+        )
+        guard case .ready(let plan) = decision else {
+          Issue.record("Expected ready plan for \(item.name) on \(entryPoint), got \(decision)")
+          continue
+        }
+        #expect(plan.targetServer.id == item.server.id)
+        #expect(plan.downloadDir == item.preset)
+        #expect(plan.downloadDirSource == .matchedTrackerPreset)
+      }
+    }
+
+    let watchDecision = resolveDecision(
+      entryPoint: .watchFolderAutoAdd,
+      watchFolderDefaultDir: "D:\\PT\\Watch\\",
+      fallback: winServer,
+      servers: [winServer],
+      trackerProfiles: []
+    )
+    #expect(watchDecision.plan?.downloadDir == "D:\\PT\\Watch")
+    #expect(watchDecision.plan?.downloadDirSource == .watchFolderDefault)
+    #expect(watchDecision.plan?.reason == .watchFolderDefault)
+
+    let rssDecision = resolveDecision(
+      entryPoint: .rssAutoAdd,
+      explicitDownloadDir: "\\\\nas\\media\\RSS\\",
+      fallback: winServer,
+      servers: [winServer],
+      trackerProfiles: []
+    )
+    #expect(rssDecision.plan?.downloadDir == "\\\\nas\\media\\RSS")
+    #expect(rssDecision.plan?.downloadDirSource == .explicit)
+    #expect(rssDecision.plan?.reason == .rssRuleOverride)
+
+    let unsafeWatch = resolveDecision(
+      entryPoint: .watchFolderAutoAdd,
+      watchFolderDefaultDir: "D:\\PT\\..\\Escape",
+      fallback: winServer,
+      servers: [winServer],
+      trackerProfiles: []
+    )
+    #expect(unsafeWatch.hold?.reason == .unsafeDestination(path: "D:\\PT\\..\\Escape"))
+
+    for badDir in ["D:\\PT\\Movies\r\n", "\tD:\\PT\\Movies", "\n/data/movies"] {
+      let explicitHold = resolveDecision(
+        entryPoint: .interactiveSheet,
+        explicitDownloadDir: badDir,
+        fallback: winServer,
+        servers: [winServer],
+        trackerProfiles: []
+      )
+      #expect(explicitHold.hold?.reason == .unsafeDestination(path: badDir))
+
+      let watchHold = resolveDecision(
+        entryPoint: .watchFolderAutoAdd,
+        watchFolderDefaultDir: badDir,
+        fallback: winServer,
+        servers: [winServer],
+        trackerProfiles: []
+      )
+      #expect(watchHold.hold?.reason == .unsafeDestination(path: badDir))
+    }
+
+    let spacesOnly = resolveDecision(
+      entryPoint: .interactiveSheet,
+      explicitDownloadDir: "   ",
+      fallback: winServer,
+      servers: [winServer],
+      trackerProfiles: []
+    )
+    #expect(spacesOnly.plan?.downloadDir == nil)
+  }
 }

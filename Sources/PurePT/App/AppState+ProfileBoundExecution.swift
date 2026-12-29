@@ -146,7 +146,8 @@ extension AppState {
         trackerProfilesUnreadable: trackerProfilesUnreadable,
         hitAndRunPolicy: hitAndRunPolicy,
         sessionDownloadDirsByServerID: knownDirs,
-        heldServerIDs: heldIDs
+        heldServerIDs: heldIDs,
+        categoryCapability: { $0.capabilities.supportsCategories ? .supported : .unsupported }
       )
     )
   }
