@@ -495,7 +495,10 @@ public final class RemoteTaskController {
   /// True while loading full task details (files and trackers) from the backend.
   public private(set) var isLoadingDetail: Bool = false
   /// Redacted error message encountered while loading full task details.
-  public private(set) var detailError: String?
+  public private(set) var detailError: String? {
+    didSet { detailFailure = nil }
+  }
+  @ObservationIgnored private var detailFailure: TransmissionRPCError?
   /// Currently executing mutation action, used to prevent duplicate requests.
   public private(set) var pendingAction: TaskControlAction?
   /// Most recent redacted feedback banner for the inspected task.
@@ -647,6 +650,9 @@ public final class RemoteTaskController {
   /// Re-localizes the currently inspected task presentation for the active `L10n.currentLocale`.
   public func refreshLocalization() {
     refreshPolicyPresentation()
+    if let detailFailure, let server = activeServer {
+      setDetailError(detailFailure, server: server)
+    }
     switch feedbackSource {
     case .key(let key):
       setLocalizedFeedback(key, isError: feedback?.isError == true)
@@ -1433,10 +1439,22 @@ public final class RemoteTaskController {
       else {
         return false
       }
-      detailError = SensitiveTextRedactor.redactTrackerMessage(
-        SafetyRedactor.redactError(error, secrets: [server.password])
-      )
+      setDetailError(error, server: server)
       return false
+    }
+  }
+
+  private func setDetailError(_ error: Error, server: ServerProfile) {
+    detailError = SensitiveTextRedactor.redactTrackerMessage(
+      SafetyRedactor.redactError(error, secrets: [server.password])
+    )
+    // Only retain payload-free categories. Other errors may contain private response data.
+    guard let rpcError = error as? TransmissionRPCError else { return }
+    switch rpcError {
+    case .unauthorized, .forbidden, .missingSessionID, .profileChanged:
+      detailFailure = rpcError
+    default:
+      break
     }
   }
 

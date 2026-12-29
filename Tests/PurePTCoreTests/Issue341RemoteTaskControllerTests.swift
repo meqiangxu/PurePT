@@ -434,6 +434,32 @@ struct Issue341RemoteTaskControllerTests {
 
   @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
   @MainActor
+  func detailAuthenticationErrorTracksLanguage(engine: EngineKind) async {
+    let target = makeFixtureTorrent()
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    await backend.setGetTorrentsError(TransmissionRPCError.unauthorized)
+    await L10n.withLanguageMode(.english) {
+      controller.open(
+        torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+      await controller.refreshDetail()
+    }
+    let original = controller.detailError
+    await backend.setGetTorrentsError(nil)
+    L10n.withLanguageMode(.simplifiedChinese) {
+      controller.refreshLocalization()
+      #expect(controller.detailError == TransmissionRPCError.unauthorized.errorDescription)
+      #expect(controller.detailError != original)
+      #expect(controller.detail?.id == target.id)
+    }
+    await controller.refreshDetail()
+    controller.refreshLocalization()
+    #expect(controller.detailError == nil)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
   func pauseResumeReannounceSuccessAndRefresh(engine: EngineKind) async {
     let active = makeFixtureTorrent(status: .seed, uploadRatio: 2.0, secondsSeeding: 300_000)
     let backend = TaskControllerTestBackend(engine: engine, torrents: [active])
@@ -720,6 +746,16 @@ struct Issue341RemoteTaskControllerTests {
       return
     }
     #expect((await backend.stopCalls).isEmpty)
+    let english = L10n.withLanguageMode(.english) {
+      captured.safetyReport.items.first?.explanation
+    }
+    L10n.withLanguageMode(.simplifiedChinese) {
+      controller.refreshLocalization()
+      let item = controller.pauseConfirmation?.safetyReport.items.first
+      #expect(item?.explanation != english)
+      #expect(item?.explanation == item?.hitAndRunEvaluation?.detailedRemainingDescription)
+      #expect(controller.pauseConfirmation == captured)
+    }
 
     // Cancelling before confirming (e.g. sheet dismissal) must not prevent confirmPause(captured)
     // when invoked with the captured state.

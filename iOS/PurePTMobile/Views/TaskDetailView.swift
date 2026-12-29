@@ -11,6 +11,7 @@ struct TaskDetailView: View {
     case inline
   }
 
+  @Environment(\.locale) private var locale
   @Environment(\.dismiss) private var dismiss
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -126,6 +127,7 @@ struct TaskDetailView: View {
           confirmation: confirmation,
           controller: controller
         )
+        .id(locale.identifier)
         .interactiveDismissDisabled(confirmation.isConfirming)
       }
     }
@@ -144,6 +146,7 @@ struct TaskDetailView: View {
           confirmation: confirmation,
           controller: controller
         )
+        .id(locale.identifier)
         .interactiveDismissDisabled(confirmation.isConfirming)
       }
     }
