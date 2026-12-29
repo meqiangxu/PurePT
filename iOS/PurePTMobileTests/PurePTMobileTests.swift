@@ -1001,6 +1001,19 @@ struct PurePTMobileTests {
     #expect(parsedES.rule?.minimumSeedHours == 1.5)
     #expect(parsedES.rule?.targetRatio == 1.25)
 
+    // Changing the display language must not change the regional decimal keyboard.
+    L10n.withLanguageMode(.simplifiedChinese) {
+      let draft = TrackerOverrideInputParser.resolveRule(
+        isEnabled: true,
+        hoursText: TrackerOverrideInputParser.formatHours(2.5, locale: esLocale),
+        ratioText: TrackerOverrideInputParser.formatRatio(1.5, locale: esLocale),
+        conditionMode: .both,
+        locale: esLocale
+      )
+      #expect(draft.rule?.minimumSeedHours == 2.5)
+      #expect(draft.rule?.targetRatio == 1.5)
+    }
+
     // Invalid non-empty field must NOT be silently dropped when the other field is valid
     let invalidHours = TrackerOverrideInputParser.resolveRule(
       isEnabled: true,
@@ -1071,6 +1084,41 @@ struct PurePTMobileTests {
 
     #expect(model.removeSavedServer(confirmedID: profile.id))
     #expect(model.taskController.detail == nil)
+  }
+
+  @Test("Changing language refreshes connection guidance and preserves the failed safety check")
+  @MainActor
+  func testLocalizedConnectionFailure() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let profile = ServerProfile(name: "NAS", host: "192.168.1.25")
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    store.setLanguageMode(.english)
+    try store.upsertProfile(profile, credentialUpdate: .set)
+    let backend = StubTorrentBackend(profile: profile)
+    await backend.setForcedError(URLError(.timedOut))
+    let model = MobileShellModel(
+      environment: .stub(backend: backend, store: store, localNetworkProber: OfflineProber()))
+    defer { model.transferBrowser.stopPolling() }
+
+    await L10n.withLanguageMode(.english) {
+      await model.testSavedServerConnection()
+    }
+    guard case .failed(let original) = model.serverTestState else {
+      Issue.record("Expected a timeout")
+      return
+    }
+    #expect(original.kind == .timeout)
+    model.setLanguageMode(.simplifiedChinese)
+    guard case .failed(let localized) = model.serverTestState else {
+      Issue.record("Expected the diagnosis to remain available")
+      return
+    }
+    #expect(localized.title == L10n.string("Connection Timed Out", locale: "zh-Hans"))
+    #expect(localized.message != original.message)
+    #expect(localized.recoverySteps != original.recoverySteps)
+    #expect(localized.actions == original.actions)
+    #expect(localized.detail == original.detail)
+    #expect(model.ptSafeAssessment.state == .unavailable(.disconnected(message: localized.message)))
   }
 
   @Test("MobileShellLayoutMode adapts between TabView and NavigationSplitView")
@@ -1193,6 +1241,14 @@ struct PurePTMobileTests {
     #expect(!model.inspectTask(torrentID: id2, owner: other))
     #expect(model.inspectTask(torrentID: id2, owner: owner))
     #expect(model.inspectedTorrentID == id2)
+
+    model.dismissInspector(owner: owner)
+    #expect(model.transferBrowser.selectedTorrentID == nil)
+    #expect(model.inspectTask(torrentID: id1, owner: other))
+    model.reloadSavedServer()
+    #expect(model.inspectedTorrentID == nil)
+    #expect(model.transferBrowser.selectedTorrentID == nil)
+    #expect(model.canInspectTask(for: owner))
   }
 
   @Test("MobileTheme palette meets WCAG AA contrast across Light and Dark appearances")

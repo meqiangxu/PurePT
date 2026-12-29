@@ -176,9 +176,14 @@ final class MobileShellModel {
 
   func dismissInspector(owner: InspectorOwner) {
     guard inspectorOwner === owner else { return }
+    resetInspector()
+  }
+
+  private func resetInspector() {
     taskController.close()
     inspectorOwner = nil
     inspectedTorrentID = nil
+    transferBrowser.selectTorrent(nil)
   }
 
   /// Persists the preferred appearance mode for all scenes and sheets.
@@ -207,6 +212,20 @@ final class MobileShellModel {
     resourceStatus = environment.resourceChecker()
     transferBrowser.refreshLocalization()
     taskController.refreshLocalization()
+    if case .failed(let previous) = serverTestState, let profile = savedServer?.profile {
+      let localized = ServerConnectionErrorClassifier.relocalized(previous, for: profile)
+      serverTestState = .failed(localized)
+      // A newer safety check may already have superseded the failed connection test.
+      if ptSafeAssessment.state == .unavailable(.disconnected(message: previous.message)) {
+        ptSafeAssessment = PTSafeModeEvaluator.evaluate(
+          session: nil,
+          capabilities: profile.capabilities,
+          engine: profile.engine,
+          policyEnabled: ptSafeModeEnabled,
+          unavailableReason: .disconnected(message: localized.message)
+        )
+      }
+    }
   }
 
   /// Builds a purchase-state-independent `MobileSafetyGuard` from the current local policies.
@@ -502,9 +521,7 @@ final class MobileShellModel {
   }
 
   private func syncTransferBrowserServer(resetPTSafeToUnchecked: Bool = true) {
-    taskController.close()
-    inspectorOwner = nil
-    inspectedTorrentID = nil
+    resetInspector()
     if let storeLoadError {
       transferBrowser.configureUnavailable(message: storeLoadError)
     } else if let saved = savedServer {

@@ -179,18 +179,28 @@ struct TransferBrowserView: View {
   }
 
   var body: some View {
-    VStack(spacing: 0) {
+    Group {
       if browser.serverProfile != nil {
-        TransferFreshnessHeaderView(browser: browser)
-        if !ptSafeAssessment.isVerified {
-          ptSafeBanner
-        }
-        filterBar
-        Divider()
-      }
+        List {
+          VStack(spacing: 0) {
+            TransferFreshnessHeaderView(browser: browser)
+            if !ptSafeAssessment.isVerified {
+              ptSafeBanner
+            }
+            filterBar
+          }
+          .listRowInsets(EdgeInsets())
+          .buttonStyle(.borderless)
 
-      contentView
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+          contentView
+        }
+        .listStyle(.plain)
+        .refreshable {
+          await browser.refreshNow(forceFullSync: true)
+        }
+      } else {
+        contentView
+      }
     }
     .navigationTitle(L10n.string("Transfers"))
     .searchable(
@@ -361,6 +371,7 @@ struct TransferBrowserView: View {
           .font(.footnote)
           .foregroundStyle(.secondary)
       }
+      .frame(maxWidth: .infinity)
 
     case .empty:
       ContentUnavailableView {
@@ -409,7 +420,7 @@ struct TransferBrowserView: View {
       }
 
     case .populated:
-      List(browser.visibleRows) { row in
+      ForEach(browser.visibleRows) { row in
         let isSelected = browser.selectedTorrentID == row.id
         Button {
           guard canInspectTask else { return }
@@ -424,10 +435,6 @@ struct TransferBrowserView: View {
             ? MobileTheme.selectedRowSurface.color(for: colorScheme)
             : Color.clear
         )
-      }
-      .listStyle(.plain)
-      .refreshable {
-        await browser.refreshNow(forceFullSync: true)
       }
     }
   }

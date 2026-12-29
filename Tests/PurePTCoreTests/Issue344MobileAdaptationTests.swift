@@ -5,6 +5,33 @@ import Testing
 
 @Suite("Issue #344 Mobile Navigation, Formatting & Localization")
 struct Issue344MobileAdaptationTests {
+  @Test("Re-localizing classified failures preserves endpoint reasons and sanitized details")
+  func relocalizedConnectionFailures() {
+    let profile = ServerProfile(name: "NAS", host: "192.168.1.25", password: "private-password")
+    let failures: [TransmissionRPCError] = [
+      .invalidURL("invalid"), .httpError(statusCode: 503, message: profile.password),
+      .decodingError("unexpected response"), .profileChanged, .unauthorized, .forbidden,
+      .missingSessionID,
+    ]
+    for failure in failures {
+      let original = L10n.withLanguageMode(.english) {
+        ServerConnectionErrorClassifier.classify(
+          error: failure, rawTransportError: nil, profile: profile)
+      }
+      L10n.withLanguageMode(.simplifiedChinese) {
+        let localized = ServerConnectionErrorClassifier.relocalized(original, for: profile)
+        let expected = ServerConnectionErrorClassifier.classify(
+          error: failure, rawTransportError: nil, profile: profile)
+        #expect(localized.title == expected.title)
+        #expect(localized.message == expected.message)
+        #expect(localized.recoverySteps == expected.recoverySteps)
+        #expect(localized.actions == original.actions)
+        #expect(localized.detail == original.detail)
+        #expect(!localized.detail.contains(profile.password))
+      }
+    }
+  }
+
   @Test("L10n.plural selects singular and plural forms cleanly across en, es, and zh-Hans")
   func pluralSelectionAcrossLocales() {
     let singularTask = "%lld task requires H&R or collision review."

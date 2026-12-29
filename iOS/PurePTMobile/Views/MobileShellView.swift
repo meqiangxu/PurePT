@@ -36,9 +36,13 @@ struct MobileShellView: View {
     )
   }
 
+  private var ownedTaskID: TorrentID? {
+    model.inspectorOwner === inspectorOwner ? model.inspectedTorrentID : nil
+  }
+
   private var compactTaskBinding: Binding<TorrentID?> {
     Binding(
-      get: { layoutMode == .tabs ? navigation.inspectedTaskID : nil },
+      get: { layoutMode == .tabs ? ownedTaskID : nil },
       set: { newID in
         if let newID {
           openTask(newID)
@@ -120,8 +124,8 @@ struct MobileShellView: View {
     } message: {
       Text(model.lastActionError ?? "")
     }
-    .onChange(of: model.savedServer?.profile.id) { _, _ in
-      navigation.clearInspectedTask()
+    .onChange(of: ownedTaskID) { _, id in
+      navigation.selectTask(id)
     }
     .onChange(of: model.transferBrowser.selectedTorrentID) { _, selectedID in
       guard model.taskController.removalConfirmation == nil,
@@ -129,14 +133,6 @@ struct MobileShellView: View {
       else { return }
       if selectedID == nil && navigation.inspectedTaskID != nil {
         closeInspectedTask(in: layoutMode)
-      }
-    }
-    .onChange(of: layoutMode) { _, newMode in
-      // Re-attach the inspector ownership if we switched layout modes with a valid selection.
-      if newMode == .splitView, let taskID = navigation.inspectedTaskID,
-        model.inspectedTorrentID == nil
-      {
-        _ = model.inspectTask(torrentID: taskID, owner: inspectorOwner)
       }
     }
   }
@@ -181,14 +177,16 @@ struct MobileShellView: View {
         NavigationStack {
           if section == .transfers {
             transferBrowserContent
-              .navigationDestination(item: compactTaskBinding) { _ in
-                TaskDetailView(
-                  controller: model.taskController,
-                  presentationStyle: .pushed,
-                  onTaskRemoved: {
-                    closeInspectedTask(in: layoutMode)
-                  }
-                )
+              .navigationDestination(item: compactTaskBinding) { id in
+                if id == ownedTaskID {
+                  TaskDetailView(
+                    controller: model.taskController,
+                    presentationStyle: .pushed,
+                    onTaskRemoved: {
+                      closeInspectedTask(in: layoutMode)
+                    }
+                  )
+                }
               }
           } else {
             detailContent(for: section)
@@ -205,7 +203,7 @@ struct MobileShellView: View {
 
   @ViewBuilder
   private var splitTaskDetailColumn: some View {
-    if navigation.inspectedTaskID != nil, model.inspectedTorrentID != nil {
+    if let id = navigation.inspectedTaskID, id == ownedTaskID {
       TaskDetailView(
         controller: model.taskController,
         presentationStyle: .inline,
@@ -213,6 +211,14 @@ struct MobileShellView: View {
           closeInspectedTask(in: layoutMode)
         }
       )
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button(L10n.string("Done")) {
+            closeInspectedTask(in: layoutMode)
+          }
+          .disabled(model.taskController.isCommandPending)
+        }
+      }
     } else {
       ContentUnavailableView {
         Label(L10n.string("Select a Transfer"), systemImage: "arrow.up.arrow.down.circle")

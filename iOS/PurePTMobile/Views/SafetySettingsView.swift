@@ -187,7 +187,7 @@ struct SafetySettingsView: View {
               hostText: "",
               isEnabled: true,
               hoursText: "120",
-              ratioText: "1.00",
+              ratioText: TrackerOverrideInputParser.formatRatio(1),
               conditionMode: .either
             )
           } label: {
@@ -330,7 +330,6 @@ enum TrackerOverrideInputParser {
 
 private struct TrackerOverrideEditorSheet: View {
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.locale) private var locale
   @Environment(\.colorScheme) private var colorScheme
 
   @State private var hostText: String
@@ -364,8 +363,9 @@ private struct TrackerOverrideEditorSheet: View {
       isEnabled: isEnabled,
       hoursText: hoursText,
       ratioText: ratioText,
+      // Match the draft formatters and decimal keyboard even with an app language override.
       conditionMode: conditionMode,
-      locale: locale
+      locale: .current
     )
   }
 
