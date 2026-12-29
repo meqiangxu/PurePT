@@ -178,6 +178,30 @@ extension AppState {
     }
   }
 
+  /// Re-resolves `plan` against live tracker and server state, returning `nil` if still valid or
+  /// the fresh decision when tracker match, consent, or destination changed.
+  func invalidatedUnattendedRoutingDecision(
+    for plan: ImportRoutingPlan,
+    entryPoint: ImportRoutingEntryPoint,
+    trackerInputs: [String],
+    explicitDownloadDir: String? = nil,
+    explicitLabels: [String] = [],
+    explicitPaused: Bool? = nil,
+    defaultPaused: Bool = false,
+    watchFolderDefaultDir: String? = nil
+  ) -> ImportRoutingDecision? {
+    let freshDecision = resolveImportRouting(
+      entryPoint: entryPoint,
+      trackerInputs: trackerInputs,
+      explicitDownloadDir: explicitDownloadDir,
+      explicitLabels: explicitLabels,
+      explicitPaused: explicitPaused,
+      defaultPaused: defaultPaused,
+      watchFolderDefaultDir: watchFolderDefaultDir
+    )
+    return plan.matchesRevalidatedDecision(freshDecision) ? nil : freshDecision
+  }
+
   /// Submits a torrent to the server captured in `plan.binding` without changing global selection.
   func addTorrentRouted(
     plan: ImportRoutingPlan,
@@ -187,6 +211,7 @@ extension AppState {
     filesUnwanted: [Int] = [],
     refreshAfterAdd: Bool = true,
     showSafetyWarning: Bool = true,
+    canEnforceSafety: TorrentAddCheck? = nil,
     canSubmit: TorrentAddCheck? = nil,
     isCurrent: @escaping () -> Bool = { true }
   ) async throws -> AddTorrentResult {
@@ -199,16 +224,23 @@ extension AppState {
       throw TransmissionRPCError.profileChanged
     }
 
-    if liveProfile.id == selectedProfile.id {
-      let boundCheck: TorrentAddCheck = { @MainActor [weak self] in
-        guard let self, isCurrent() else { return false }
+    func makeBoundGuard(_ inner: TorrentAddCheck?) -> TorrentAddCheck {
+      { @MainActor [weak self] in
+        guard let self, !Task.isCancelled, isCurrent() else { return false }
         guard let currentLive = self.profilesByID[plan.binding.serverID],
           plan.binding.matches(liveProfile: currentLive),
           !self.restoreSafetyHold.isProfileHeld(currentLive.id),
           self.serverCredentialFailures[currentLive.id] == nil
         else { return false }
-        return await canSubmit?() ?? true
+        return await inner?() ?? true
       }
+    }
+    let boundSafetyCheck = makeBoundGuard(canEnforceSafety)
+    let boundCheck = makeBoundGuard(canSubmit)
+
+    if liveProfile.id == selectedProfile.id {
+      let forwardedSafetyCheck: TorrentAddCheck? =
+        canEnforceSafety == nil ? nil : boundSafetyCheck
       if let metainfoBase64 {
         return try await addTorrent(
           metainfoBase64: metainfoBase64,
@@ -220,6 +252,7 @@ extension AppState {
           filesUnwanted: filesUnwanted,
           refreshAfterAdd: refreshAfterAdd,
           showSafetyWarning: showSafetyWarning,
+          canEnforceSafety: forwardedSafetyCheck,
           canSubmit: boundCheck,
           isCurrent: isCurrent
         )
@@ -236,6 +269,7 @@ extension AppState {
         autoManaged: autoManaged,
         refreshAfterAdd: refreshAfterAdd,
         showSafetyWarning: showSafetyWarning,
+        canEnforceSafety: forwardedSafetyCheck,
         canSubmit: boundCheck,
         isCurrent: isCurrent
       )
@@ -250,22 +284,13 @@ extension AppState {
       expectedEpoch: snapshot.epoch
     )
 
-    let boundCheck: TorrentAddCheck = { @MainActor [weak self] in
-      guard let self, !Task.isCancelled, isCurrent() else { return false }
-      guard let currentLive = self.profilesByID[plan.binding.serverID],
-        plan.binding.matches(liveProfile: currentLive),
-        !self.restoreSafetyHold.isProfileHeld(currentLive.id),
-        self.serverCredentialFailures[currentLive.id] == nil
-      else { return false }
-      return await canSubmit?() ?? true
-    }
-
     let ptSafeRequired = !plan.paused && ptSafeModeEnabled
+    let enforcementCheck = canEnforceSafety == nil ? boundCheck : boundSafetyCheck
     let targetSession: SessionConfig?
     if ptSafeRequired {
       let verified = try await Self.runBound(binding: rpcBinding, client: isolatedClient) {
         backend in
-        try await BackendProfileBinding.withSubmissionCheck(boundCheck) {
+        try await BackendProfileBinding.withSubmissionCheck(enforcementCheck) {
           try await DaemonSafetyOperations.verifyOrEnforcePTSafeMode(using: backend)
         }
       }
@@ -299,6 +324,9 @@ extension AppState {
       serverCredentialFailures[latestLive.id] == nil
     else {
       throw TransmissionRPCError.profileChanged
+    }
+    guard await boundCheck() else {
+      throw CancellationError()
     }
 
     let targetSupportsLabels = targetSession?.supportsLabels ?? true

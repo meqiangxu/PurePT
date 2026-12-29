@@ -1180,4 +1180,220 @@ struct ImportRoutingResolverTests {
       }
     }
   }
+
+  @Test("matchesRevalidatedDecision catches consent, match, destination, and hold changes")
+  func matchesRevalidatedDecisionChecksAllInvariants() {
+    let serverA = Self.makeServer(name: "A", host: "a.example", presets: ["/a/movies"])
+    let serverB = Self.makeServer(name: "B", host: "b.example", presets: ["/b/movies", "/b/tv"])
+    let serverC = Self.makeServer(name: "C", host: "c.example", presets: ["/c/movies"])
+    let siteB = Self.makeTrackerProfile(
+      name: "Site B",
+      hosts: ["tracker.b.example"],
+      serverID: serverB.id,
+      preset: "/b/movies",
+      labels: ["SiteB"],
+      pausedPreference: .startImmediately,
+      unattendedRoutingEnabled: true
+    )
+
+    let initialDecision = resolveDecision(
+      entryPoint: .rssAutoAdd,
+      trackerInputs: ["tracker.b.example"],
+      fallback: serverA,
+      servers: [serverA, serverB, serverC],
+      trackerProfiles: [siteB]
+    )
+    guard case .ready(let plan) = initialDecision else {
+      Issue.record("Expected initial ready plan")
+      return
+    }
+    #expect(plan.matchesRevalidatedDecision(initialDecision))
+
+    // Opt-out turns fresh decision into hold.
+    var optedOut = siteB
+    optedOut.unattendedRoutingEnabled = false
+    #expect(
+      !plan.matchesRevalidatedDecision(
+        resolveDecision(
+          entryPoint: .rssAutoAdd,
+          trackerInputs: ["tracker.b.example"],
+          fallback: serverA,
+          servers: [serverA, serverB, serverC],
+          trackerProfiles: [optedOut]
+        )
+      )
+    )
+
+    // Removal falls back to server A.
+    #expect(
+      !plan.matchesRevalidatedDecision(
+        resolveDecision(
+          entryPoint: .rssAutoAdd,
+          trackerInputs: ["tracker.b.example"],
+          fallback: serverA,
+          servers: [serverA, serverB, serverC],
+          trackerProfiles: []
+        )
+      )
+    )
+
+    // Conflicting profile added matching a second tracker host on the same torrent.
+    let conflict = Self.makeTrackerProfile(
+      name: "Conflict",
+      hosts: ["tracker.c.example"],
+      serverID: serverC.id,
+      unattendedRoutingEnabled: true
+    )
+    let multiHostInitial = resolveDecision(
+      entryPoint: .rssAutoAdd,
+      trackerInputs: ["tracker.b.example", "tracker.c.example"],
+      fallback: serverA,
+      servers: [serverA, serverB, serverC],
+      trackerProfiles: [siteB]
+    )
+    guard case .ready(let multiHostPlan) = multiHostInitial else {
+      Issue.record("Expected ready multi-host plan")
+      return
+    }
+    #expect(
+      !multiHostPlan.matchesRevalidatedDecision(
+        resolveDecision(
+          entryPoint: .rssAutoAdd,
+          trackerInputs: ["tracker.b.example", "tracker.c.example"],
+          fallback: serverA,
+          servers: [serverA, serverB, serverC],
+          trackerProfiles: [siteB, conflict]
+        )
+      )
+    )
+
+    // Retargeted destination server.
+    var retargeted = siteB
+    retargeted.serverID = serverC.id
+    retargeted.downloadDirectoryPreset = "/c/movies"
+    #expect(
+      !plan.matchesRevalidatedDecision(
+        resolveDecision(
+          entryPoint: .rssAutoAdd,
+          trackerInputs: ["tracker.b.example"],
+          fallback: serverA,
+          servers: [serverA, serverB, serverC],
+          trackerProfiles: [retargeted]
+        )
+      )
+    )
+
+    // Changed directory preset.
+    var changedPreset = siteB
+    changedPreset.downloadDirectoryPreset = "/b/tv"
+    #expect(
+      !plan.matchesRevalidatedDecision(
+        resolveDecision(
+          entryPoint: .rssAutoAdd,
+          trackerInputs: ["tracker.b.example"],
+          fallback: serverA,
+          servers: [serverA, serverB, serverC],
+          trackerProfiles: [changedPreset]
+        )
+      )
+    )
+
+    // Changed labels or paused preference.
+    var changedLabels = siteB
+    changedLabels.labels = ["Other"]
+    #expect(
+      !plan.matchesRevalidatedDecision(
+        resolveDecision(
+          entryPoint: .rssAutoAdd,
+          trackerInputs: ["tracker.b.example"],
+          fallback: serverA,
+          servers: [serverA, serverB, serverC],
+          trackerProfiles: [changedLabels]
+        )
+      )
+    )
+    var changedPaused = siteB
+    changedPaused.pausedPreference = .addPaused
+    #expect(
+      !plan.matchesRevalidatedDecision(
+        resolveDecision(
+          entryPoint: .rssAutoAdd,
+          trackerInputs: ["tracker.b.example"],
+          fallback: serverA,
+          servers: [serverA, serverB, serverC],
+          trackerProfiles: [changedPaused]
+        )
+      )
+    )
+
+    // Unreadable tracker profiles.
+    #expect(
+      !plan.matchesRevalidatedDecision(
+        resolveDecision(
+          entryPoint: .rssAutoAdd,
+          trackerInputs: ["tracker.b.example"],
+          fallback: serverA,
+          servers: [serverA, serverB, serverC],
+          trackerProfiles: [siteB],
+          trackerProfilesUnreadable: true
+        )
+      )
+    )
+
+    // Benign sessionDefault population on fallback target remains valid.
+    let fallbackInitial = resolveDecision(
+      entryPoint: .watchFolderAutoAdd,
+      trackerInputs: ["tracker.unknown.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [siteB],
+      sessionDirs: [:]
+    )
+    guard case .ready(let fallbackPlan) = fallbackInitial else {
+      Issue.record("Expected fallback plan")
+      return
+    }
+    let fallbackAfterSessionFetch = resolveDecision(
+      entryPoint: .watchFolderAutoAdd,
+      trackerInputs: ["tracker.unknown.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [siteB],
+      sessionDirs: [serverA.id: "/data/default"]
+    )
+    #expect(fallbackPlan.matchesRevalidatedDecision(fallbackAfterSessionFetch))
+
+    // Opt-out on override-free profile still invalidates.
+    let bareProfile = Self.makeTrackerProfile(
+      name: "Bare",
+      hosts: ["tracker.bare.example"],
+      serverID: nil,
+      unattendedRoutingEnabled: true
+    )
+    guard
+      case .ready(let barePlan) = resolveDecision(
+        entryPoint: .rssAutoAdd,
+        trackerInputs: ["tracker.bare.example"],
+        fallback: serverA,
+        servers: [serverA],
+        trackerProfiles: [bareProfile]
+      )
+    else {
+      Issue.record("Expected bare profile plan")
+      return
+    }
+    var bareOptedOut = bareProfile
+    bareOptedOut.unattendedRoutingEnabled = false
+    #expect(
+      !barePlan.matchesRevalidatedDecision(
+        resolveDecision(
+          entryPoint: .rssAutoAdd,
+          trackerInputs: ["tracker.bare.example"],
+          fallback: serverA,
+          servers: [serverA],
+          trackerProfiles: [bareOptedOut]
+        )
+      )
+    )
+  }
 }
