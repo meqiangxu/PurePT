@@ -206,6 +206,34 @@ extension AppState {
     }
   }
 
+  /// Preserves unreadable tracker profile data and installs a validated replacement.
+  @discardableResult
+  func recoverUnreadableTrackerProfiles(
+    replacingWith replacement: [TrackerProfile] = []
+  ) -> TrackerProfileValidationError? {
+    do {
+      try profileStore.replaceUnreadableTrackerProfiles(with: replacement)
+      trackerProfilesUnreadable = false
+      trackerProfiles = replacement
+      showNotice(
+        L10n.string(
+          "Unreadable tracker profile data was preserved and replaced."
+        ),
+        style: .success
+      )
+      return nil
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let errorDesc = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      Self.logger.error(
+        "Failed to recover unreadable tracker profiles: \(errorDesc, privacy: .public)"
+      )
+      let failure = TrackerProfileValidationError.persistenceFailed(errorDesc)
+      showNotice(failure.localizedDescription, style: .error)
+      return failure
+    }
+  }
+
   static func loadReclaimCriteria(from userDefaults: UserDefaults) -> ReclaimCriteria {
     guard let data = userDefaults.data(forKey: Keys.reclaimCriteria),
       let decoded = try? JSONDecoder().decode(ReclaimCriteria.self, from: data)
