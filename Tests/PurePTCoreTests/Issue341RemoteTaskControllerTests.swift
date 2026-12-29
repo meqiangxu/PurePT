@@ -129,9 +129,22 @@ private actor TaskControllerTestBackend: TorrentBackend {
   func clearSession() {}
 
   func getSession() async throws -> SessionConfig { session }
-  func getSession(timeout: TimeInterval) async throws -> SessionConfig { session }
+  private var sessionHook: (@Sendable () async -> Void)?
+  private(set) var enforcementCount = 0
+
+  func onNextSession(_ hook: @escaping @Sendable () async -> Void) {
+    sessionHook = hook
+  }
+
+  func getSession(timeout: TimeInterval) async throws -> SessionConfig {
+    let hook = sessionHook
+    sessionHook = nil
+    await hook?()
+    return session
+  }
   func setSession(_ updates: SessionUpdate) async throws {}
   func enforcePTSafeMode() async throws {
+    enforcementCount += 1
     session = SessionConfig(
       version: session.version,
       rpcVersion: session.rpcVersion,
@@ -993,6 +1006,77 @@ struct Issue341RemoteTaskControllerTests {
       let diagnosis = TaskErrorDiagnosisPresentation.make(for: torrent)
       #expect(diagnosis?.redactedSourceMessage.contains(key) == false)
       #expect(diagnosis?.explanation.contains(key) == false)
+    }
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func closeDuringSessionReadPreventsEnforcement(engine: EngineKind) async {
+    let target = makeFixtureTorrent(status: .stopped)
+    let unsafe = SessionConfig(
+      version: "4.0.6", rpcVersion: 17, downloadDir: "/downloads",
+      dhtEnabled: true, pexEnabled: true, lpdEnabled: true,
+      peerPort: 51413, encryption: .required
+    )
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target], session: unsafe)
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+    await backend.onNextSession { await controller.close() }
+    await controller.resume()
+    #expect(await backend.enforcementCount == 0)
+    #expect((await backend.startCalls).isEmpty)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func sensitiveSafetyErrors(engine: EngineKind) async {
+    let key = "0123456789abcdef0123456789abcdef"
+    for separator in [" is ", "："] {
+      let message = "Invalid passkey. Your passkey\(separator)\(key)"
+      let torrent = makeFixtureTorrent(trackerResult: message, trackerSucceeded: false)
+      let row = TaskTrackerPresentation(stat: torrent.trackerStats[0])
+      #expect(!row.redactedLastAnnounceResult.contains(key))
+    }
+    let target = makeFixtureTorrent()
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+    let url = "https://tracker.example/download/\(key)/1.torrent"
+    await backend.setGetTorrentsError(TransmissionRPCError.networkError(url))
+    await controller.pause()
+    #expect(controller.feedback?.message.contains(key) == false)
+    await controller.prepareRemoval()
+    let report = controller.removalConfirmation?.safetyReport
+    #expect(report?.blockedItems.first?.explanation.contains(key) == false)
+  }
+
+  @Test
+  func transmissionRechecksProfileAfterSubmissionAuthorization() async {
+    struct UnexpectedTransport: RPCTransport {
+      func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        Issue.record("Submitted a request after the profile changed")
+        throw CancellationError()
+      }
+    }
+    let client = TransmissionRPCClient(
+      profile: ServerProfile(name: "First", host: "127.0.0.1"),
+      transport: UnexpectedTransport()
+    )
+    let check: @Sendable () async -> Bool = {
+      await client.updateProfile(ServerProfile(name: "Second", host: "127.0.0.2"))
+      return true
+    }
+    do {
+      try await BackendProfileBinding.$submissionAllowed.withValue(check) {
+        try await client.stopTorrents(ids: [TorrentID(String(repeating: "a", count: 40))])
+      }
+      Issue.record("Expected a profile change")
+    } catch TransmissionRPCError.profileChanged {
+      // The previous server never received the command.
+    } catch {
+      Issue.record("Unexpected error: \(error)")
     }
   }
 

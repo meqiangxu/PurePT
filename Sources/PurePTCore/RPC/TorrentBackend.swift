@@ -40,6 +40,9 @@ public struct BackendProfileBinding: Equatable, Sendable {
   /// Active task-local binding checked atomically inside backend actors before dispatching RPCs.
   @TaskLocal public static var current: BackendProfileBinding?
 
+  /// Recheck the inspector after any backend discovery or authentication awaits.
+  @TaskLocal static var submissionAllowed: (@Sendable () async -> Bool)?
+
   /// Restrict only the confirmed mutation and its retries to the evaluated daemon session.
   @TaskLocal static var confirmedSession: BackendSessionSyncState?
 

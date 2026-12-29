@@ -1135,12 +1135,17 @@ public enum SensitiveTextRedactor: Sendable {
     redactMatchedURLs(in: text, using: schemelessHostURLRegex)
   }
 
+  private static let trackerPasskeyRegex = try? NSRegularExpression(
+    pattern: #"(?i)(\bpass[_-]?key(?:\s+is\b)?[\s:：=]+)[a-z0-9_+/-]{12,}"#
+  )
+
   /// Tracker messages can embed download URLs whose path contains a private key.
   static func redactTrackerMessage(_ message: String) -> String {
     var result = message.trimmingCharacters(in: .whitespacesAndNewlines)
     for regex in [urlMatchRegex, schemelessUserinfoURLRegex, schemelessHostURLRegex] {
       result = redactMatchedURLs(in: result, using: regex, isKnownTrackerURL: true)
     }
+    result = replaceRegex(trackerPasskeyRegex, in: result, template: "$1REDACTED")
     return redactSensitiveText(redactSchemelessPaths(in: result, isKnownTrackerURL: true))
   }
 

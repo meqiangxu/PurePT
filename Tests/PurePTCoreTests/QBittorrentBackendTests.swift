@@ -17,10 +17,12 @@ private final class MockQBitTransport: RPCTransport, @unchecked Sendable {
 
   private let lock = NSLock()
   private var recorded: [RecordedRequest] = []
-  private var handler: @Sendable (URLRequest, [RecordedRequest]) throws -> (Data, HTTPURLResponse)
+  private var handler:
+    @Sendable (URLRequest, [RecordedRequest]) async throws -> (Data, HTTPURLResponse)
 
   init(
-    handler: @escaping @Sendable (URLRequest, [RecordedRequest]) throws -> (Data, HTTPURLResponse)
+    handler:
+      @escaping @Sendable (URLRequest, [RecordedRequest]) async throws -> (Data, HTTPURLResponse)
   ) {
     self.handler = handler
   }
@@ -42,7 +44,7 @@ private final class MockQBitTransport: RPCTransport, @unchecked Sendable {
       recorded.append(entry)
       return recorded
     }
-    return try handler(request, snapshot)
+    return try await handler(request, snapshot)
   }
 
   func requests() -> [RecordedRequest] {
@@ -481,6 +483,35 @@ struct QBittorrentBackendTests {
     try await backend.startTorrents(ids: [id])
     let resumeReq = transport.requests().last { $0.path.hasSuffix("/torrents/resume") }
     #expect(resumeReq != nil)
+  }
+
+  @Test
+  @MainActor
+  func closedInspectorStopsPauseAfterVersionLookup() async {
+    let hash = String(repeating: "e", count: 40)
+    let controller = RemoteTaskController()
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/info") {
+        let json = #"[{"hash":"\#(hash)","name":"Active","state":"downloading","progress":0.1}]"#
+        return makeQBitJSONResponse(url: url, json: json)
+      }
+      if url.path.hasSuffix("/app/webapiVersion") {
+        await controller.close()
+        return makeQBitJSONResponse(url: url, json: "2.11.0")
+      }
+      let list = url.path.hasSuffix("/trackers") || url.path.hasSuffix("/files")
+      return makeQBitJSONResponse(url: url, json: list ? "[]" : "{}")
+    }
+    let profile = makeQBitProfile(username: "", password: "")
+    let backend = QBittorrentBackend(profile: profile, transport: transport)
+    controller.open(
+      torrentID: TorrentID(hash), initialTorrent: nil, server: profile, backend: backend)
+    await controller.refreshDetail()
+    await controller.pause()
+    let requests = transport.requests()
+    #expect(requests.contains { $0.path.hasSuffix("/app/webapiVersion") })
+    #expect(!requests.contains { $0.method == "POST" })
   }
 
   @Test("Mobile inspector reloads the live state even with a warm qBittorrent cache")

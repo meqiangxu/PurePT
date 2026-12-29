@@ -1007,11 +1007,17 @@ public final class RemoteTaskController {
       else {
         return
       }
-      try await Self.reannounceBound(
-        backend: context.backend,
-        torrentID: context.torrentID,
-        binding: binding
-      )
+      let check: @Sendable () async -> Bool = { @MainActor [weak self] in
+        guard let self else { return false }
+        return self.sessionGeneration == expectedGen && self.detailLoadGeneration == preflight
+      }
+      try await BackendProfileBinding.$submissionAllowed.withValue(check) {
+        try await Self.reannounceBound(
+          backend: context.backend,
+          torrentID: context.torrentID,
+          binding: binding
+        )
+      }
       guard expectedGen == sessionGeneration else { return }
       dispatchedMutationCount += 1
       feedback = .succeeded(message: L10n.string("Reannounce requested."))

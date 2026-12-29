@@ -382,6 +382,9 @@ extension QBittorrentBackend {
     expectedCacheResetGeneration: UInt64? = nil
   ) async throws -> Data {
     if let canSubmit, !(try await canSubmit()) { throw CancellationError() }
+    if let allowed = BackendProfileBinding.submissionAllowed, !(await allowed()) {
+      throw TransmissionRPCError.profileChanged
+    }
     try BackendProfileBinding.validateConfirmedSession(for: self, state: sessionSyncState)
     guard snapshot.epoch == profileEpoch else {
       throw TransmissionRPCError.profileChanged
