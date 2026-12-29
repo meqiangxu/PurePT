@@ -287,9 +287,9 @@ struct Issue418RoutedCLITargetTests {
     )
     let serverB = Self.makeServer(
       name: "ServerB",
-      engine: .qbittorrent,
+      engine: .transmission,
       host: "127.0.0.2",
-      port: 8080,
+      port: 9092,
       password: "secret-b"
     )
     let spy = Issue418SpyCredentialStore(
@@ -308,7 +308,7 @@ struct Issue418RoutedCLITargetTests {
       store: store,
       backendFactory: { profile in
         recorder.record(profile)
-        return QBittorrentBackend(profile: profile, transport: transport)
+        return TransmissionRPCClient(profile: profile, transport: transport)
       }
     )
 

@@ -2219,8 +2219,13 @@ public struct PurePTAutomationService: Sendable {
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
     let explicitDir = (trimmedDir?.isEmpty == false) ? trimmedDir : nil
     let normalizedLabels = TorrentLabelUtility.normalizeList(labels)
-    let trimmedCategory = category?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let explicitCategory = (trimmedCategory?.isEmpty == false) ? trimmedCategory : nil
+    let explicitCategory = TorrentCategoryUtility.normalizeName(category)
+    if let trimmedCategory = category?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !trimmedCategory.isEmpty,
+      explicitCategory == nil
+    {
+      throw PurePTAutomationError.invalidArguments("Category name cannot contain newlines.")
+    }
 
     let isMagnetOrHTTP =
       trimmedSource.lowercased().hasPrefix("magnet:?")
@@ -2245,6 +2250,7 @@ public struct PurePTAutomationService: Sendable {
 
     let profile: ServerProfile
     let effectiveDir: String?
+    let effectiveCategory: String?
     let effectivePaused: Bool
     let effectiveLabelsInput: [String]
     let routingReasonCode: String?
@@ -2296,7 +2302,8 @@ public struct PurePTAutomationService: Sendable {
           servers: allServers,
           trackerProfiles: trackerProfiles,
           hitAndRunPolicy: store.loadHitAndRunPolicy(),
-          heldServerIDs: heldServerIDs
+          heldServerIDs: heldServerIDs,
+          categoryCapability: { $0.capabilities.supportsCategories ? .supported : .unsupported }
         )
       )
       switch decision {
@@ -2328,6 +2335,7 @@ public struct PurePTAutomationService: Sendable {
         }
         profile = hydrated
         effectiveDir = plan.downloadDir
+        effectiveCategory = plan.category
         effectivePaused = plan.paused
         effectiveLabelsInput = plan.labels
         routingReasonCode = plan.reason.diagnosticCode
@@ -2349,6 +2357,7 @@ public struct PurePTAutomationService: Sendable {
     } else {
       profile = try resolveProfile(matching: server)
       effectiveDir = explicitDir
+      effectiveCategory = nil
       effectivePaused = paused
       effectiveLabelsInput = normalizedLabels
       routingReasonCode = nil
@@ -2407,6 +2416,10 @@ public struct PurePTAutomationService: Sendable {
     let effectiveLabels = supportsLabels ? effectiveLabelsInput : []
     let addLabels = supportsLabelsOnAdd ? effectiveLabels : []
     let pendingLabels = supportsLabelsOnAdd ? [] : effectiveLabels
+    let addCategory =
+      profile.capabilities.supportsCategories
+      ? TorrentCategoryUtility.normalizeName(effectiveCategory)
+      : nil
 
     let addResult = try await performRPC(profile: profile) {
       if let parsedTorrent {
@@ -2415,14 +2428,20 @@ public struct PurePTAutomationService: Sendable {
           downloadDir: effectiveDir,
           paused: effectivePaused,
           labels: addLabels,
-          filesUnwanted: []
+          category: addCategory,
+          autoManaged: nil,
+          filesUnwanted: [],
+          canSubmit: nil
         )
       }
       return try await backend.addTorrent(
         filenameOrMagnet: trimmedSource,
         downloadDir: effectiveDir,
         paused: effectivePaused,
-        labels: addLabels
+        labels: addLabels,
+        category: addCategory,
+        autoManaged: nil,
+        canSubmit: nil
       )
     }
 
