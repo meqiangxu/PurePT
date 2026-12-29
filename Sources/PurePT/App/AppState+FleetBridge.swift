@@ -527,7 +527,9 @@ extension AppState {
 
   func reconcileFleetMonitor() {
     guard backgroundAutomationEnabled else { return }
-    let profilesSnapshot = profiles.filter { !restoreSafetyHold.isProfileHeld($0.id) }
+    let profilesSnapshot = profiles.filter {
+      serverCredentialFailures[$0.id] == nil && !restoreSafetyHold.isProfileHeld($0.id)
+    }
     let activeID = selectedProfileID
     let shouldRun = isPollingDesired
     let interval = fleetPollingInterval

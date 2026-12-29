@@ -965,11 +965,12 @@ public struct PushNotificationEventTracker: Equatable, Sendable {
   /// Recomputes cached Hit & Run statuses after policy edits without triggering spurious alerts.
   public mutating func rebaselineHitAndRunStatuses(
     _ torrents: [Torrent],
-    policy: HitAndRunPolicy
+    policy: HitAndRunPolicy,
+    trackerProfiles: [TrackerProfile] = []
   ) {
     for torrent in torrents {
       guard let existing = previousTorrentsByID[torrent.id] else { continue }
-      let updatedStatus = policy.evaluate(for: torrent).status
+      let updatedStatus = policy.evaluate(for: torrent, trackerProfiles: trackerProfiles).status
       previousTorrentsByID[torrent.id] = TrackedTorrentState(
         isCompleted: existing.isCompleted,
         wasVerifying: existing.wasVerifying,
@@ -1045,6 +1046,7 @@ public struct PushNotificationEventTracker: Equatable, Sendable {
     serverID: UUID,
     profileName: String,
     hitAndRunPolicy: HitAndRunPolicy,
+    trackerProfiles: [TrackerProfile] = [],
     settings: PushNotificationSettings,
     now: Date = Date()
   ) -> [PushNotificationEvent] {
@@ -1061,7 +1063,10 @@ public struct PushNotificationEventTracker: Equatable, Sendable {
         isCompleted: torrent.isCompleted,
         wasVerifying: torrent.status == .check || torrent.status == .checkWait,
         hasTrackerError: torrent.hasTrackerAnnounceError,
-        hitAndRunStatus: hitAndRunPolicy.evaluate(for: torrent).status
+        hitAndRunStatus: hitAndRunPolicy.evaluate(
+          for: torrent,
+          trackerProfiles: trackerProfiles
+        ).status
       )
       nextStates[torrent.id] = currentState
 
@@ -1111,6 +1116,7 @@ public struct PushNotificationEventTracker: Equatable, Sendable {
     serverID: UUID,
     profileName: String,
     hitAndRunPolicy: HitAndRunPolicy,
+    trackerProfiles: [TrackerProfile] = [],
     settings: PushNotificationSettings,
     now: Date = Date()
   ) -> [PushNotificationEvent] {
@@ -1126,7 +1132,10 @@ public struct PushNotificationEventTracker: Equatable, Sendable {
         isCompleted: torrent.isCompleted,
         wasVerifying: torrent.status == .check || torrent.status == .checkWait,
         hasTrackerError: torrent.hasTrackerAnnounceError,
-        hitAndRunStatus: hitAndRunPolicy.evaluate(for: torrent).status
+        hitAndRunStatus: hitAndRunPolicy.evaluate(
+          for: torrent,
+          trackerProfiles: trackerProfiles
+        ).status
       )
       let previous = previousTorrentsByID[torrent.id]
       previousTorrentsByID[torrent.id] = currentState

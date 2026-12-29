@@ -318,6 +318,13 @@ struct RSSManagerSheet: View {
               .font(.caption)
               .lineLimit(2)
             Spacer()
+            if appState.rssCredentialFailures[feed.id] != nil {
+              Button(L10n.string("Retry Access")) {
+                _ = appState.retryRSSFeedCredentialAccess(for: feed.id)
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+            }
           }
           .padding(.horizontal, 16)
           .padding(.vertical, 6)

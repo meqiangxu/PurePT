@@ -175,6 +175,7 @@ struct PTSafetySettingsTab: View {
   @State private var isUsingCustomRatio: Bool = false
 
   @State private var editingOverrideID: UUID?
+  @State private var overrideSaveError: String?
   @State private var overrideHostText: String = ""
   @State private var overrideEnabled: Bool = true
   @State private var overrideHoursChoice: Double = 120
@@ -410,6 +411,7 @@ struct PTSafetySettingsTab: View {
               TextField("tracker.example.com", text: $overrideHostText)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12, design: .monospaced))
+                .onChange(of: overrideHostText) { _, _ in overrideSaveError = nil }
 
               if !appState.knownTrackerHosts.isEmpty {
                 Menu("Pick Host") {
@@ -421,6 +423,10 @@ struct PTSafetySettingsTab: View {
                 }
                 .controlSize(.small)
               }
+            }
+
+            if let overrideSaveError {
+              Text(overrideSaveError).font(.caption).foregroundStyle(.red)
             }
 
             Toggle("Enforce H&R rule for this tracker (uncheck to exempt)", isOn: $overrideEnabled)
@@ -793,11 +799,15 @@ struct PTSafetySettingsTab: View {
       trackerHost: normalized,
       rule: rule
     )
-    appState.upsertTrackerOverride(override)
-    resetOverrideEditor()
+    if appState.upsertTrackerOverride(override) {
+      resetOverrideEditor()
+    } else {
+      overrideSaveError = L10n.string("This host has a linked H&R rule. Edit that rule directly.")
+    }
   }
 
   private func resetOverrideEditor() {
+    overrideSaveError = nil
     editingOverrideID = nil
     overrideHostText = ""
     overrideEnabled = true

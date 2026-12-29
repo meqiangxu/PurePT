@@ -339,7 +339,7 @@ public struct BackupGeneralPreferences: Codable, Equatable, Sendable {
   }
 }
 
-/// Forward-compatible optional site defaults entry slot (for future #329 support).
+/// Versioned site defaults stored in the encrypted settings payload.
 public struct BackupSiteDefaultEntry: Codable, Equatable, Sendable {
   /// Stable entry identifier.
   public var id: String
@@ -353,6 +353,33 @@ public struct BackupSiteDefaultEntry: Codable, Equatable, Sendable {
     self.id = id
     self.key = key
     self.value = value
+  }
+}
+
+extension BackupSiteDefaultEntry {
+  static let trackerKey = "trackerProfile.v1"
+
+  init(tracker: TrackerProfile) throws {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    let value = String(decoding: try encoder.encode(tracker), as: UTF8.self)
+    self.init(id: tracker.id.uuidString, key: Self.trackerKey, value: value)
+  }
+
+  static func trackers(in entries: [Self]?) throws -> [TrackerProfile]? {
+    guard let entries else { return nil }
+    let known = entries.filter { $0.key == trackerKey }
+    guard !known.isEmpty else { return nil }
+    return try known.map { entry in
+      guard
+        let tracker = try? JSONDecoder().decode(
+          TrackerProfile.self, from: Data(entry.value.utf8)
+        ), tracker.id == UUID(uuidString: entry.id)
+      else {
+        throw SettingsBackupError.validationFailed("Invalid tracker profile in backup.")
+      }
+      return tracker
+    }
   }
 }
 

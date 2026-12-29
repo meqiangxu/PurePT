@@ -190,6 +190,7 @@ enum ConnectionState: Equatable, Sendable {
 
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   case servers
+  case trackers
   case daemon
   case bandwidth
   case ptSafety
@@ -200,6 +201,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   var titleKey: String {
     switch self {
     case .servers: return "Servers"
+    case .trackers: return "Trackers"
     case .daemon: return "Daemon"
     case .bandwidth: return "Bandwidth"
     case .ptSafety: return "PT Safety"
@@ -210,6 +212,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   var symbolName: String {
     switch self {
     case .servers: return "server.rack"
+    case .trackers: return "globe"
     case .daemon: return "network"
     case .bandwidth: return "speedometer"
     case .ptSafety: return "checkmark.shield"
@@ -408,19 +411,16 @@ enum CredentialSaveStatus: Equatable, Sendable {
   case saved
   case skippedUnchangedDueToLoadFailure
   case failed(String)
+  /// The profile itself was not installed. Onboarding must stay on the server step.
+  case notApplied(String)
 
-  var isFailure: Bool {
-    if case .failed = self {
-      return true
-    }
-    return false
-  }
+  var isFailure: Bool { errorMessage != nil }
 
   var errorMessage: String? {
-    if case .failed(let message) = self {
-      return message
+    switch self {
+    case .failed(let message), .notApplied(let message): return message
+    case .saved, .skippedUnchangedDueToLoadFailure: return nil
     }
-    return nil
   }
 }
 

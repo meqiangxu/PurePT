@@ -214,10 +214,54 @@ public struct RSSFeedStore: @unchecked Sendable {
     private let lock = NSLock()
     private var replacement: String?
     private var committed = false
+    /// Whether this change is an explicit user-initiated replacement allowing ACL reset.
+    public let isExplicitReplacement: Bool
 
-    /// Creates a replacement for a validated URL, or a deletion when the URL is nil.
-    public init(replacement: String?) {
+    private let previousFeed: RSSFeed?
+    private var replacementResult: Result<Void, any Error>?
+
+    /// Creates a URL edit, retaining the previous source metadata for recovery on failure.
+    public init(
+      replacement: String?, isExplicitReplacement: Bool = false, previousFeed: RSSFeed? = nil
+    ) {
       self.replacement = replacement
+      self.isExplicitReplacement = isExplicitReplacement
+      self.previousFeed = previousFeed
+    }
+
+    /// Reports a failed replacement even before the main actor receives the write completion.
+    public var replacementError: (any Error)? {
+      lock.withLock {
+        if case .failure(let error) = replacementResult { return error }
+        return nil
+      }
+    }
+
+    // Snapshots share this edit until the user explicitly retries or changes the URL.
+    fileprivate func suspendIfAccessFailed(_ error: any Error) {
+      switch KeychainAccessFailure.classify(error)?.kind {
+      case .denied, .locked, .cancelled:
+        lock.withLock { replacementResult = .failure(error) }
+      default:
+        break
+      }
+    }
+
+    /// Restores the original source while preserving intervening edits to unrelated settings.
+    public func restoreSource(in feed: inout RSSFeed) {
+      guard let previousFeed else { return }
+      feed.redactedURLPreview = previousFeed.redactedURLPreview
+      feed.hasCompletedInitialBaseline = previousFeed.hasCompletedInitialBaseline
+      feed.seenItemKeys = previousFeed.seenItemKeys
+      feed.lastFetchedAt = previousFeed.lastFetchedAt
+      feed.lastErrorMessage = previousFeed.lastErrorMessage
+    }
+
+    // Only the serial file writer calls this. Overlapping snapshots share one attempt.
+    fileprivate func applyOnce(for id: UUID, in credentials: any CredentialStoring) {
+      guard lock.withLock({ replacementResult == nil }), let url = pendingURL else { return }
+      let result = Result { try credentials.replacePassword(url, for: id) }
+      lock.withLock { replacementResult = result }
     }
 
     /// The URL to use until the writer has published its matching metadata.
@@ -710,7 +754,7 @@ public struct RSSFeedStore: @unchecked Sendable {
         payload: .encodedData(data), urlChanges: urlChanges, fileURL: fileURL,
         completion: completion)
     } else {
-      try Self.commitURLs(urlChanges.compactMapValues(\.pendingURL), in: credentials) {
+      try Self.commitURLs(urlChanges, in: credentials) {
         userDefaults.set(data, forKey: userDefaultsKey)
       }
       let result = Result {
@@ -721,12 +765,102 @@ public struct RSSFeedStore: @unchecked Sendable {
     }
   }
 
-  private static func publish(
+  private func publish(
     _ data: Data, to fileURL: URL, urlChanges: [UUID: URLChange],
     in credentials: any CredentialStoring
   ) throws {
-    let urlWrites = urlChanges.compactMapValues(\.pendingURL)
-    if urlWrites.isEmpty {
+    // Do not replay a denied edit on later snapshots. When a denial first occurs
+    // during staging, the ordinary transaction rolls back before any replacement.
+    var remaining = urlChanges
+    var snapshot = data
+    var firstError: (any Error)?
+    while true {
+      let denied = remaining.filter {
+        !$0.value.isExplicitReplacement && $0.value.replacementError != nil
+      }
+      if let error = denied.values.first?.replacementError {
+        if firstError == nil { firstError = error }
+        // Every pass removes at least one failed edit. Retain its durable row,
+        // including the source baseline, or omit it if it has never been saved.
+        remaining = remaining.filter { denied[$0.key] == nil }
+        // Match startup precedence when migration from defaults could not write a file.
+        let archive: Data?
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+          archive = try Data(contentsOf: fileURL)
+        } else {
+          archive = userDefaults.data(forKey: userDefaultsKey)
+        }
+        let previous =
+          try archive.map {
+            try JSONDecoder().decode([LossyRSSFeed].self, from: $0).compactMap(\.feed)
+          } ?? []
+        // Rows may share a credential but have different rules and baselines.
+        var rows = Dictionary(grouping: previous.reversed(), by: \.id)
+        let feeds = try JSONDecoder().decode([RSSFeed].self, from: snapshot)
+        snapshot = try JSONEncoder().encode(
+          feeds.compactMap { feed -> RSSFeed? in
+            guard denied[feed.id] != nil else { return feed }
+            return rows[feed.id]?.popLast()
+          })
+      }
+      do {
+        try Self.publishSnapshot(snapshot, to: fileURL, urlChanges: remaining, in: credentials)
+        break
+      } catch {
+        guard
+          remaining.values.contains(where: {
+            !$0.isExplicitReplacement && $0.replacementError != nil
+          })
+        else { throw error }
+      }
+    }
+    if let firstError { throw firstError }
+  }
+
+  private static func publishSnapshot(
+    _ data: Data, to fileURL: URL, urlChanges: [UUID: URLChange],
+    in credentials: any CredentialStoring
+  ) throws {
+    let replacements = urlChanges.filter { $0.value.isExplicitReplacement && !$0.value.isCommitted }
+    if !replacements.isEmpty {
+      // An unreadable URL cannot be rolled back. Publish a neutral, unbaselined source
+      // before replacing it, so even an interrupted final rename cannot import a backlog.
+      var feeds = try JSONDecoder().decode([RSSFeed].self, from: data)
+      var staging = feeds
+      for index in staging.indices where replacements[staging[index].id] != nil {
+        staging[index].redactedURLPreview = ""
+        staging[index].hasCompletedInitialBaseline = false
+        staging[index].seenItemKeys = []
+      }
+      let ordinary = urlChanges.filter { !$0.value.isExplicitReplacement }
+      // A pending deletion is cleanup, not a prerequisite for publishing another feed.
+      try publishSnapshot(
+        JSONEncoder().encode(staging), to: fileURL,
+        urlChanges: ordinary.filter { $0.value.pendingURL != nil }, in: credentials)
+      var firstError: (any Error)?
+      for (id, change) in replacements {
+        change.applyOnce(for: id, in: credentials)
+        if let error = change.replacementError {
+          if firstError == nil { firstError = error }
+          for index in feeds.indices where feeds[index].id == id {
+            change.restoreSource(in: &feeds[index])
+          }
+        }
+      }
+      try writeDataAtomically(JSONEncoder().encode(feeds), to: fileURL)
+      for change in replacements.values where change.replacementError == nil {
+        change.acknowledge()
+      }
+      do {
+        try finishURLChanges(ordinary, in: credentials)
+      } catch {
+        if firstError == nil { firstError = error }
+      }
+      if let firstError { throw firstError }
+      return
+    }
+    let hasURLWrites = urlChanges.values.contains { $0.pendingURL != nil }
+    if !hasURLWrites {
       try Self.writeDataAtomically(data, to: fileURL)
     } else {
       // Stage the bytes first. A blocked directory must leave the Keychain untouched.
@@ -736,7 +870,7 @@ public struct RSSFeedStore: @unchecked Sendable {
       let staged = directory.appendingPathComponent(".rss-" + UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: staged) }
       try data.write(to: staged, options: .withoutOverwriting)
-      try Self.commitURLs(urlWrites, in: credentials) {
+      try Self.commitURLs(urlChanges, in: credentials) {
         guard Darwin.rename(staged.path, fileURL.path) == 0 else {
           throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
@@ -767,11 +901,21 @@ public struct RSSFeedStore: @unchecked Sendable {
   }
 
   private static func commitURLs(
-    _ urls: [UUID: String], in credentials: any CredentialStoring, publish: () throws -> Void
+    _ urlChanges: [UUID: URLChange], in credentials: any CredentialStoring,
+    publish: () throws -> Void
   ) throws {
     var originals: [(UUID, String?)] = []
+    var currentEdit: URLChange?
     do {
-      for (id, url) in urls {
+      for (id, change) in urlChanges {
+        guard let url = change.pendingURL else { continue }
+        if change.isExplicitReplacement {
+          currentEdit = nil
+          // Skip reading the already-unreadable item to avoid an extra ACL prompt.
+          try credentials.replacePassword(url, for: id)
+          continue
+        }
+        currentEdit = change
         let previous: String?
         do {
           previous = try credentials.loadPassword(for: id)
@@ -783,9 +927,10 @@ public struct RSSFeedStore: @unchecked Sendable {
           continue
         }
         if let previous, previous.utf8.elementsEqual(url.utf8) { continue }
-        originals.append((id, previous))
         try credentials.savePassword(url, for: id)
+        originals.append((id, previous))
       }
+      currentEdit = nil
       try publish()
     } catch {
       // A later credential or the atomic rename failed. Attempt every restoration even if
@@ -802,7 +947,9 @@ public struct RSSFeedStore: @unchecked Sendable {
           rollbackError = error
         }
       }
-      throw rollbackError ?? error
+      if let rollbackError { throw rollbackError }
+      currentEdit?.suspendIfAccessFailed(error)
+      throw error
     }
   }
 
@@ -830,7 +977,7 @@ public struct RSSFeedStore: @unchecked Sendable {
         if let beforeWrite = state.currentBeforeWriteHook() {
           beforeWrite()
         }
-        try Self.publish(data, to: fileURL, urlChanges: changes, in: credentials)
+        try self.publish(data, to: fileURL, urlChanges: changes, in: credentials)
         return .success(())
       } catch {
         return .failure(error)
@@ -865,6 +1012,18 @@ public struct RSSFeedStore: @unchecked Sendable {
     switch Self.validateFeedURL(trimmed) {
     case .success:
       try credentialStore.savePassword(trimmed, for: feedID)
+      return SensitiveTextRedactor.redactTrackerURL(trimmed)
+    case .failure(let error):
+      throw RSSFeedStoreError.invalidURL(error)
+    }
+  }
+
+  /// Explicitly replaces the raw feed URL in credential storage, allowing ACL reset on denial.
+  public func replaceFeedURL(_ rawURL: String, for feedID: UUID) throws -> String {
+    let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch Self.validateFeedURL(trimmed) {
+    case .success:
+      try credentialStore.replacePassword(trimmed, for: feedID)
       return SensitiveTextRedactor.redactTrackerURL(trimmed)
     case .failure(let error):
       throw RSSFeedStoreError.invalidURL(error)

@@ -45,6 +45,7 @@ extension AppState {
     let sessionConfig: SessionConfig?
     let torrents: [Torrent]
     let hitAndRunPolicy: HitAndRunPolicy
+    let trackerProfiles: [TrackerProfile]
     let precomputedHitAndRunEvaluations: [TorrentID: HitAndRunEvaluation]
     let isConnected: Bool
     let connectionError: String?
@@ -169,6 +170,7 @@ extension AppState {
       sessionConfig: sessionConfig,
       torrents: torrents,
       hitAndRunPolicy: hitAndRunPolicy,
+      trackerProfiles: trackerProfiles,
       precomputedHitAndRunEvaluations: hitAndRunEvaluationsByID,
       isConnected: connectionState.isConnected,
       connectionError: connectionError,
@@ -226,6 +228,7 @@ extension AppState {
               torrents: nextJob.torrents,
               hitAndRunPolicy: nextJob.hitAndRunPolicy,
               precomputedHitAndRunEvaluations: nextJob.precomputedHitAndRunEvaluations,
+              trackerProfiles: nextJob.trackerProfiles,
               isConnected: nextJob.isConnected,
               connectionError: nextJob.connectionError,
               now: nextJob.snapshotDate

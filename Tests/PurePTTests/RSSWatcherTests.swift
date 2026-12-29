@@ -1674,12 +1674,16 @@ struct RSSWatcherTests {
         userDefaults: defaults, autoStartPolling: false,
         rssCredentialStore: credentials, rssFileURL: file)
       await state.waitForInitialRSSLoad()
-      #expect(state.saveRSSFeed(feed, rawURL: url))
       if error == .invalidData {
+        #expect(state.saveRSSFeed(feed, rawURL: url))
         try state.flushRSSFeeds()
         #expect(credentials.snapshot()[feed.id] == url)
       } else {
-        #expect(throws: (any Error).self) { try state.flushRSSFeeds() }
+        // Surface the read failure immediately, before submitting any writer work.
+        #expect(!state.saveRSSFeed(feed, rawURL: url))
+        #expect(state.rssCredentialFailures[feed.id]?.kind == .locked)
+        #expect(!state.hasPendingRSSURLReplacement(for: feed.id))
+        try state.flushRSSFeeds()
         #expect(credentials.snapshot().isEmpty)
       }
       let saved = try JSONDecoder().decode([RSSFeed].self, from: Data(contentsOf: file))

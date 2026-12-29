@@ -542,6 +542,81 @@ struct QBittorrentBackendTests {
     #expect(controller.detail?.canResume == true)
   }
 
+  @Test(
+    "Guarded automation pause checks secondary linked trackers on a cold qBittorrent cache",
+    arguments: [true, false]
+  )
+  func guardedPauseChecksLinkedTrackers(isPrivate: Bool) async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "linked-qbit")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let profile = makeQBitProfile(username: "", password: "")
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    try store.saveProfiles([profile])
+    let strict = TrackerHitAndRunOverride(
+      trackerHost: "main.test",
+      rule: HitAndRunRule(minimumSeedHours: 168, targetRatio: isPrivate ? 2 : 0.5)
+    )
+    try store.saveHitAndRunPolicy(HitAndRunPolicy(trackerOverrides: [strict]))
+    try store.saveTrackerProfiles([
+      TrackerProfile(
+        displayName: "Site", hostRules: [TrackerHostRule(host: "b.test")],
+        linkedHitAndRunOverrideID: strict.id
+      )
+    ])
+    let hash = String(repeating: "d", count: 40)
+    let handler:
+      @Sendable (URLRequest, [MockQBitTransport.RecordedRequest]) throws ->
+        (Data, HTTPURLResponse) = { request, calls in
+          let url = try #require(request.url)
+          if url.path.hasSuffix("/torrents/info") {
+            let secondPause = calls.contains { $0.path.hasSuffix("/torrents/trackers") }
+            let seconds = secondPause ? 720000 : 288000
+            return makeQBitJSONResponse(
+              url: url,
+              json: """
+                [{"hash":"\(hash)","name":"Sample","state":"uploading","progress":1.0,
+                  "size":4096,"total_size":4096,"amount_left":0,"seeding_time":\(seconds),
+                  "ratio":0.2,"tracker":"https://a.test/announce","trackers_count":2}]
+                """
+            )
+          }
+          if url.path.hasSuffix("/torrents/trackers") {
+            return makeQBitJSONResponse(
+              url: url,
+              json: """
+                [{"url":"https://a.test/announce","status":2,"tier":0},
+                 {"url":"https://b.test/announce","status":2,"tier":1}]
+                """
+            )
+          }
+          return makeQBitJSONResponse(url: url, json: #"{"is_private":\#(isPrivate)}"#)
+        }
+    let coldTransport = MockQBitTransport(handler: handler)
+    let coldService = PurePTAutomationService(
+      store: store, backendFactory: { QBittorrentBackend(profile: $0, transport: coldTransport) }
+    )
+    let report = try await coldService.findReclaimableSeeds()
+    #expect(report.lockedHitAndRunCount == 1)
+
+    let transport = MockQBitTransport(handler: handler)
+    let service = PurePTAutomationService(
+      store: store, backendFactory: { QBittorrentBackend(profile: $0, transport: transport) }
+    )
+    let result = try await service.pauseTorrents(pauseAll: true)
+    #expect(result.pausedIDs.isEmpty)
+    #expect(result.blockedProtectedTorrents.map(\.torrentID) == [hash])
+    #expect(transport.requests().contains { $0.path.hasSuffix("/torrents/trackers") })
+    #expect(
+      !transport.requests().contains {
+        $0.path.hasSuffix("/torrents/stop") || $0.path.hasSuffix("/torrents/pause")
+      })
+
+    // Inspector metadata may be cached from the first request. Current progress wins.
+    let cleared = try await service.pauseTorrents(pauseAll: true)
+    #expect(cleared.pausedIDs == [hash])
+
+  }
+
   @Test("Inspector enrichment filters pseudo-trackers and builds TorrentPieceMap")
   func inspectorEnrichmentAndPseudoTrackers() async throws {
     let hash = String(repeating: "d", count: 40)

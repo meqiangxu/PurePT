@@ -371,6 +371,13 @@ open ./PurePT.app
   3. **图形界面备选方式：** 打开 **钥匙串访问 (Keychain Access)**，找到 **账户 (Account)** 等于目标服务器 UUID 的 **`PurePT Server RPC Password`** 条目，进入 **访问控制 (Access Control)**，分别添加 `/Applications/PurePT.app/Contents/Helpers/purept` 和/或 `/Applications/PurePT.app/Contents/Helpers/purept-mcp` 并保存。
   4. **升级或重编译后：** 每次升级或重新自编译 ad-hoc 版本（CDHash 会变化）后，需对**每个**用到钥匙串凭据的二进制分别重新授权。
 
+**首次升级至 Developer ID 签名版本（Ad-hoc → 签名版）：**
+- **直接升级并保留设置：** 通过 DMG、Homebrew 或 Sparkle 用首个 Developer ID 签名版替换 ad-hoc `PurePT.app` 时，Bundle ID（`com.purept.app`）、`UserDefaults` 域、传输历史与钥匙串服务/账户 UUID 均保持不变，无需迁移归档。
+- **不静默覆盖钥匙串、不弹窗死循环：** 若签名身份变化后 macOS 拒绝读取旧的登录钥匙串条目，PurePT 仅暂停受影响的服务器、RSS 订阅或推送通道，并显示 **钥匙串访问恢复** 横幅，提供单次 **重试访问** 与显式 **替换** 操作。健康的服务器、订阅和通道继续正常运行，修改无关元数据不会清空已保存的凭据。
+- **可选备份提示：** 导出的配置备份有意不包含钥匙串凭据；如需提前记录，请保存到密码管理器。
+- **手动回退：** 如原位升级遇到异常，可从 GitHub Releases 下载已签名的 DMG 覆盖 `/Applications/PurePT.app`，无需关闭 Gatekeeper 或删除 `~/Library/Preferences/com.purept.app.plist`。
+- **发布核查清单（维护者）：** 首个 Developer ID 版本发布前，需在隔离账户下实测 ad-hoc → Developer ID 升级（服务器密码、RSS 订阅 URL、推送密钥、`purept` 与 `purept-mcp`），并确认 Sparkle `SUPublicEDKey` 保持不变。
+
 </details>
 
 <details>

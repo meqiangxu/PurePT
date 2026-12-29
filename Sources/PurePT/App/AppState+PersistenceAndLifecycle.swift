@@ -43,23 +43,35 @@ extension AppState {
 
   func syncCredentialStore(
     for profile: ServerProfile,
-    clearStoredPasswordIfEmpty: Bool
+    clearStoredPasswordIfEmpty: Bool,
+    allowACLReset: Bool = false,
+    retryOnFailure: Bool = true
   ) -> CredentialSaveStatus {
     if profile.password.isEmpty
-      && failedCredentialLoadIDs.contains(profile.id)
+      && serverCredentialFailures[profile.id] != nil
       && !clearStoredPasswordIfEmpty
-      && !pendingCredentialSaveIDs.contains(profile.id)
+      && (!retryOnFailure || !pendingCredentialSaveIDs.contains(profile.id))
     {
+      // Keeping the password on a new endpoint supersedes a prior pending clear.
+      pendingCredentialSaveIDs.remove(profile.id)
       return .skippedUnchangedDueToLoadFailure
     }
     do {
-      try credentialStore.savePassword(profile.password, for: profile.id)
+      if allowACLReset && !profile.password.isEmpty {
+        try credentialStore.replacePassword(profile.password, for: profile.id)
+      } else {
+        try credentialStore.savePassword(profile.password, for: profile.id)
+      }
       pendingCredentialMigrationIDs.remove(profile.id)
       pendingCredentialSaveIDs.remove(profile.id)
-      failedCredentialLoadIDs.remove(profile.id)
+      serverCredentialFailures.removeValue(forKey: profile.id)
       return .saved
     } catch {
-      pendingCredentialSaveIDs.insert(profile.id)
+      // Retries read the installed profile. A discarded draft would retry its
+      // unreadable password placeholder instead, deleting the original item.
+      if retryOnFailure {
+        pendingCredentialSaveIDs.insert(profile.id)
+      }
       let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       Self.logger.error(
         "Failed to save RPC credential to Keychain: \(errorDesc, privacy: .public)"
@@ -75,7 +87,7 @@ extension AppState {
   func deleteCredentialFromStore(for profileID: UUID) {
     pendingCredentialMigrationIDs.remove(profileID)
     pendingCredentialSaveIDs.remove(profileID)
-    failedCredentialLoadIDs.remove(profileID)
+    serverCredentialFailures.removeValue(forKey: profileID)
     do {
       try credentialStore.deletePassword(for: profileID)
     } catch {
@@ -93,7 +105,7 @@ extension AppState {
         try credentialStore.savePassword(profile.password, for: profile.id)
         pendingCredentialSaveIDs.remove(profile.id)
         pendingCredentialMigrationIDs.remove(profile.id)
-        failedCredentialLoadIDs.remove(profile.id)
+        serverCredentialFailures.removeValue(forKey: profile.id)
       } catch {
         let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
         Self.logger.debug(
@@ -108,7 +120,7 @@ extension AppState {
       retryPendingCredentialSavesInternal()
     }
 
-    if !pendingCredentialMigrationIDs.isEmpty {
+    if !suppressPendingCredentialRetryInPersist && !pendingCredentialMigrationIDs.isEmpty {
       for profile in profiles where pendingCredentialMigrationIDs.contains(profile.id) {
         guard !profile.password.isEmpty else {
           pendingCredentialMigrationIDs.remove(profile.id)
@@ -153,6 +165,40 @@ extension AppState {
         L10n.format("Could not save Hit & Run policy: %@", errorDesc),
         style: .error
       )
+    }
+  }
+
+  /// An unreadable profile list can hide a linked rule even on a public torrent.
+  func canVerifyTrackerProtection(for targets: @autoclosure () -> [Torrent]) -> Bool {
+    guard trackerProfilesUnreadable, hitAndRunPolicy.isEnabled,
+      hitAndRunPolicy.trackerOverrides.contains(where: { $0.rule.hasActiveTargets }),
+      targets().contains(where: {
+        !$0.allTrackerHosts.isEmpty
+          && hitAndRunPolicy.matchedOverride(for: $0.allTrackerHosts) == nil
+      })
+    else { return true }
+    showNotice(
+      L10n.string(
+        "Cannot verify H&R protection. Restore tracker profiles before pausing or removing."
+      ), style: .error
+    )
+    return false
+  }
+
+  @discardableResult
+  func persistTrackerProfiles(_ updated: [TrackerProfile]) -> TrackerProfileValidationError? {
+    do {
+      try profileStore.saveTrackerProfiles(updated)
+      trackerProfilesUnreadable = false
+      trackerProfiles = updated
+      return nil
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let errorDesc = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      Self.logger.error("Failed to save tracker profiles: \(errorDesc, privacy: .public)")
+      let failure = TrackerProfileValidationError.persistenceFailed(errorDesc)
+      showNotice(failure.localizedDescription, style: .error)
+      return failure
     }
   }
 
@@ -500,8 +546,8 @@ extension AppState {
       // Checked via applyIncrementalHitAndRunUpdate to avoid duplicate policy evaluation.
       return true
     case .status(let filter):
-      return filter.matches(previous, policy: hitAndRunPolicy)
-        == filter.matches(next, policy: hitAndRunPolicy)
+      return filter.matches(previous, policy: hitAndRunPolicy, trackerProfiles: trackerProfiles)
+        == filter.matches(next, policy: hitAndRunPolicy, trackerProfiles: trackerProfiles)
     case .tracker(let host):
       let prevMatches = previous.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
       let nextMatches = next.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
@@ -1457,7 +1503,7 @@ extension AppState {
     var protectedCount = 0
     var warningChanged = torrents.count != hitAndRunEvaluationsByID.count
     for torrent in torrents {
-      let evaluation = hitAndRunPolicy.evaluate(for: torrent)
+      let evaluation = hitAndRunPolicy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
       if !warningChanged {
         let previous = hitAndRunEvaluationsByID[torrent.id]
         if previous == nil
@@ -1502,7 +1548,7 @@ extension AppState {
       let previousEval = hitAndRunEvaluationsByID[torrent.id]
       let oldWasProtected = previousEval?.isProtected ?? false
       let oldRequiredWarning = previousEval?.requiresRemovalWarning ?? false
-      let newEval = hitAndRunPolicy.evaluate(for: torrent)
+      let newEval = hitAndRunPolicy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
       hitAndRunEvaluationsByID[torrent.id] = newEval
       if previousEval == nil || oldWasProtected != newEval.isProtected {
         protectedStatusChanged = true
