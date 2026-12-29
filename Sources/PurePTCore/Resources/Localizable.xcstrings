@@ -7107,6 +7107,28 @@
         }
       }
     },
+    "Automatically managed torrents may move on disk if the save path changes.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically managed torrents may move on disk if the save path changes."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los torrents administrados automáticamente pueden moverse en el disco si cambia la ruta de guardado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果更改保存路径，自动管理的种子可能会在磁盘上移动数据。"
+          }
+        }
+      }
+    },
     "Automatically matches your macOS System Settings appearance.": {
       "localizations": {
         "en": {
@@ -8841,6 +8863,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "更改“%@”的保存路径会影响 %lld 个种子（其中 %lld 个为自动管理）。qBittorrent 可能会在磁盘上移动自动管理种子的数据。"
+          }
+        }
+      }
+    },
+    "Changing the save path for \"%@\" on %@ may affect assigned torrents. qBittorrent may move data on disk for automatically managed torrents.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changing the save path for \"%@\" on %@ may affect assigned torrents. qBittorrent may move data on disk for automatically managed torrents."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiar la ruta de guardado de \"%@\" en %@ puede afectar a los torrents asignados. qBittorrent puede mover los datos en el disco para los torrents administrados automáticamente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改 %2$@ 上“%1$@”的保存路径可能会影响已分配的种子。qBittorrent 可能会移动自动管理种子在磁盘上的数据。"
           }
         }
       }
@@ -37951,6 +37995,28 @@
         }
       }
     },
+    "Removing \"%@\" on %@ will leave any assigned torrents uncategorized. Tags are preserved.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing \"%@\" on %@ will leave any assigned torrents uncategorized. Tags are preserved."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar \"%@\" en %@ dejará sin categoría a los torrents asignados. Las etiquetas se conservan."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 %2$@ 上的“%1$@”会使所有已分配的种子变为未分类。标签会保留。"
+          }
+        }
+      }
+    },
     "Removing \"%@\" will leave %lld torrent(s) uncategorized. Tags are preserved.": {
       "localizations": {
         "en": {
@@ -45409,6 +45475,28 @@
         }
       }
     },
+    "The target server changed or is no longer available for category management.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The target server changed or is no longer available for category management."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El servidor de destino cambió o ya no está disponible para administrar categorías."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标服务器已更改或不再可用于管理分类。"
+          }
+        }
+      }
+    },
     "The transfer will be added paused so no announce occurs until you start it.": {
       "localizations": {
         "en": {
@@ -52401,6 +52489,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "入站监听端口"
+          }
+        }
+      }
+    },
+    "the target server": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "the target server"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "el servidor de destino"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标服务器"
           }
         }
       }
