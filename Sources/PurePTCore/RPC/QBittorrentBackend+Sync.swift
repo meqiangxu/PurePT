@@ -462,6 +462,20 @@ extension QBittorrentBackend {
     return SafetyInventory(snapshots: snapshots, epoch: epoch, reset: reset)
   }
 
+  static func isTrackerListComplete(
+    _ trackers: [TrackerStat], for snapshot: QBittorrentTorrentSnapshot
+  ) -> Bool {
+    guard snapshot.hasTrackersCount, snapshot.trackersCount >= 0 else { return false }
+    let announces = Set(trackers.map { TrackerURLValidator.identityBytes($0.announce) })
+    guard announces.count >= snapshot.trackersCount,
+      snapshot.tracker.isEmpty
+        || announces.contains(TrackerURLValidator.identityBytes(snapshot.tracker))
+    else {
+      return false
+    }
+    return trackers.allSatisfy(DaemonSafetyOperations.hasTrackerHost)
+  }
+
   /// Resolve all trackers for the actual affected set, including stopped siblings.
   func safetyTorrents(in source: SafetyInventory, affectedIDs: Set<TorrentID>) async throws
     -> [TorrentID: Torrent]
@@ -473,15 +487,12 @@ extension QBittorrentBackend {
       let hash = snapshot.hash
       guard let id = TorrentID(validating: hash), affectedIDs.contains(id) else { continue }
       let live = try await resolveTrackers(
-        for: hash, forceRefresh: true, expectedEpoch: epoch, expectedResetGen: reset
+        for: hash,
+        forceRefresh: true,
+        expectedEpoch: epoch,
+        expectedResetGen: reset,
+        validateAgainst: snapshot
       )
-      let announces = Set(live.trackers.map { TrackerURLValidator.identityBytes($0.announce) })
-      guard announces.count >= snapshot.trackersCount,
-        snapshot.tracker.isEmpty
-          || announces.contains(TrackerURLValidator.identityBytes(snapshot.tracker))
-      else {
-        throw TransmissionRPCError.decodingError(L10n.string("Tracker list is incomplete."))
-      }
       inventory[id] = snapshot.toTorrent(
         cachedTrackers: live.trackers, inferredPrivate: live.inferredPrivate)
     }

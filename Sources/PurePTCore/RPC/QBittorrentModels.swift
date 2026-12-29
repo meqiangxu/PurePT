@@ -290,6 +290,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
   var upLimit: Int64
   var priority: Int
   var trackersCount: Int
+  var hasTrackersCount: Bool
   var isPrivate: Bool?
 
   /// Creates a snapshot from a dictionary key hash and initial patch.
@@ -332,6 +333,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.upLimit = patch.upLimit ?? 0
     self.priority = patch.priority ?? 0
     self.trackersCount = patch.trackersCount ?? 0
+    self.hasTrackersCount = patch.trackersCount != nil
     self.isPrivate = patch.isPrivate
   }
 
@@ -380,7 +382,10 @@ struct QBittorrentTorrentSnapshot: Sendable {
     if let dlLimit = patch.dlLimit { self.dlLimit = dlLimit }
     if let upLimit = patch.upLimit { self.upLimit = upLimit }
     if let priority = patch.priority { self.priority = priority }
-    if let trackersCount = patch.trackersCount { self.trackersCount = trackersCount }
+    if let trackersCount = patch.trackersCount {
+      self.trackersCount = trackersCount
+      self.hasTrackersCount = true
+    }
     if let isPrivate = patch.isPrivate { self.isPrivate = isPrivate }
   }
 

@@ -345,6 +345,7 @@ extension QBittorrentBackend {
   private struct InspectorPartialResult: Sendable {
     let snapshot: QBittorrentTorrentSnapshot
     var trackers: [TrackerStat] = []
+    var didResolveTrackers = false
     var inferredPrivate: Bool?
     var properties: QBittorrentTorrentProperties?
     var files: [TorrentFile] = []
@@ -360,7 +361,8 @@ extension QBittorrentBackend {
     expectedEpoch: UInt64,
     expectedResetGen: UInt64,
     expectedSyncGen: UInt64,
-    operationID: UUID
+    operationID: UUID,
+    expectedTrackerSnapshot: QBittorrentTorrentSnapshot? = nil
   ) async throws -> InspectorWorkResult {
     func checkSession() throws {
       try Task.checkCancellation()
@@ -378,7 +380,8 @@ extension QBittorrentBackend {
         expectedEpoch: expectedEpoch,
         expectedResetGen: expectedResetGen,
         expectedSyncGen: expectedSyncGen,
-        operationID: operationID
+        operationID: operationID,
+        validateAgainst: expectedTrackerSnapshot
       )
       try checkSession()
       return .trackers(
@@ -466,11 +469,13 @@ extension QBittorrentBackend {
     includeFileStats: Bool,
     includePeers: Bool,
     includePieces: Bool,
-    forceRefresh: Bool = false
+    forceRefresh: Bool = false,
+    requireCompleteTrackers: Bool = false
   ) async throws -> TorrentDeltaResponse {
     guard !ids.isEmpty else {
       return TorrentDeltaResponse(torrents: [], removedIDs: [])
     }
+    let mustRefresh = forceRefresh || requireCompleteTrackers
 
     try Task.checkCancellation()
     try validateBoundProfile()
@@ -498,7 +503,7 @@ extension QBittorrentBackend {
 
     var localSnapshotsByHash: [String: QBittorrentTorrentSnapshot] = [:]
     let missingHashes = ids.map(\.rawValue).filter {
-      forceRefresh || cache.torrentsByHash[$0] == nil
+      mustRefresh || cache.torrentsByHash[$0] == nil
     }
     if !missingHashes.isEmpty {
       let patches = try await fetchTorrentInfoPatches(
@@ -509,13 +514,16 @@ extension QBittorrentBackend {
       try requireSameSession()
       for patch in patches {
         let hash = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? "")
-        if !hash.isEmpty {
-          let snapshot = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
-          localSnapshotsByHash[hash] = snapshot
-          if canWriteCache(for: hash) {
-            cache.upsertTorrent(snapshot)
-          }
+        guard !hash.isEmpty else { continue }
+        if requireCompleteTrackers, localSnapshotsByHash[hash] != nil {
+          throw TransmissionRPCError.decodingError(
+            L10n.string("The daemon returned duplicate task identifiers.")
+          )
         }
+        localSnapshotsByHash[hash] = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
+      }
+      for (hash, snapshot) in localSnapshotsByHash where canWriteCache(for: hash) {
+        cache.upsertTorrent(snapshot)
       }
     }
 
@@ -530,11 +538,11 @@ extension QBittorrentBackend {
       let hash = id.rawValue
       guard seenHashes.insert(hash).inserted,
         cache.pendingFileIndexScans[operationID]?.contains(hash) == true,
-        let snapshot = forceRefresh
+        let snapshot = mustRefresh
           ? localSnapshotsByHash[hash] : (cache.torrentsByHash[hash] ?? localSnapshotsByHash[hash])
       else { continue }
 
-      let cachedProperties = forceRefresh ? nil : cache.propertiesByHash[hash]
+      let cachedProperties = mustRefresh ? nil : cache.propertiesByHash[hash]
       partialResultsByHash[hash] = InspectorPartialResult(
         snapshot: snapshot,
         properties: cachedProperties
@@ -557,6 +565,8 @@ extension QBittorrentBackend {
     }
 
     if !workItems.isEmpty {
+      let trackerSnapshotsByHash =
+        requireCompleteTrackers ? partialResultsByHash.mapValues(\.snapshot) : [:]
       do {
         try await withThrowingTaskGroup(of: InspectorWorkResult.self) { group in
           var iterator = workItems.makeIterator()
@@ -567,6 +577,7 @@ extension QBittorrentBackend {
               guard cache.pendingFileIndexScans[operationID]?.contains(item.hash) == true else {
                 continue
               }
+              let expectedTrackerSnapshot = trackerSnapshotsByHash[item.hash]
               group.addTask {
                 try await self.executeInspectorWorkItem(
                   item,
@@ -575,7 +586,8 @@ extension QBittorrentBackend {
                   expectedEpoch: expectedEpoch,
                   expectedResetGen: expectedResetGen,
                   expectedSyncGen: expectedSyncGen,
-                  operationID: operationID
+                  operationID: operationID,
+                  expectedTrackerSnapshot: expectedTrackerSnapshot
                 )
               }
               return true
@@ -600,6 +612,7 @@ extension QBittorrentBackend {
             case .trackers(let hash, let trackers, let inferredPrivate):
               if cache.pendingFileIndexScans[operationID]?.contains(hash) == true {
                 partialResultsByHash[hash]?.trackers = trackers
+                partialResultsByHash[hash]?.didResolveTrackers = true
                 partialResultsByHash[hash]?.inferredPrivate = inferredPrivate
               }
             case .properties(let hash, let decoded):
@@ -660,7 +673,14 @@ extension QBittorrentBackend {
         let partial = partialResultsByHash[hash]
       else { continue }
       let latestSnapshot =
-        forceRefresh ? partial.snapshot : (cache.torrentsByHash[hash] ?? partial.snapshot)
+        mustRefresh ? partial.snapshot : (cache.torrentsByHash[hash] ?? partial.snapshot)
+      if requireCompleteTrackers {
+        guard partial.didResolveTrackers,
+          Self.isTrackerListComplete(partial.trackers, for: latestSnapshot)
+        else {
+          throw TransmissionRPCError.decodingError(L10n.string("Tracker list is incomplete."))
+        }
+      }
       torrents.append(
         latestSnapshot.toTorrent(
           cachedTrackers: partial.trackers,
@@ -683,7 +703,8 @@ extension QBittorrentBackend {
     expectedEpoch: UInt64? = nil,
     expectedResetGen: UInt64? = nil,
     expectedSyncGen: UInt64? = nil,
-    operationID: UUID? = nil
+    operationID: UUID? = nil,
+    validateAgainst: QBittorrentTorrentSnapshot? = nil
   ) async throws -> (trackers: [TrackerStat], inferredPrivate: Bool?) {
     let now = Date()
     if !forceRefresh,
@@ -725,6 +746,9 @@ extension QBittorrentBackend {
       .filter { !$0.isSyntheticPseudoTracker }
       .enumerated()
       .map { idx, dto in dto.toTrackerStat(index: idx) }
+    if let validateAgainst, !Self.isTrackerListComplete(realTrackers, for: validateAgainst) {
+      throw TransmissionRPCError.decodingError(L10n.string("Tracker list is incomplete."))
+    }
     let isOperationActive: Bool
     if let operationID {
       isOperationActive = cache.pendingFileIndexScans[operationID]?.contains(hash) == true
