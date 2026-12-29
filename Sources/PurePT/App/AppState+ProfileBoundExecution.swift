@@ -143,6 +143,7 @@ extension AppState {
         fallbackServer: selectedProfile,
         servers: profiles,
         trackerProfiles: trackerProfiles,
+        trackerProfilesUnreadable: trackerProfilesUnreadable,
         hitAndRunPolicy: hitAndRunPolicy,
         sessionDownloadDirsByServerID: knownDirs,
         heldServerIDs: heldIDs
