@@ -979,6 +979,23 @@ struct Issue341RemoteTaskControllerTests {
     #expect(controller.pendingAction == nil)
   }
 
+  @Test(arguments: ["https://tracker.example", "tracker.example"])
+  func trackerDownloadLinkIsRedactedInInspector(host: String) {
+    let key = "0123456789abcdef0123456789abcdef"
+    for reason in ["Invalid passkey", "Unrecognized daemon response"] {
+      let message = "\(reason). Re-download \(host)/download/\(key)/1.torrent"
+      let torrent = makeFixtureTorrent(
+        error: 2, errorString: message, trackerResult: message, trackerSucceeded: false
+      )
+      let row = TaskTrackerPresentation(stat: torrent.trackerStats[0])
+      #expect(!row.redactedLastAnnounceResult.contains(key))
+      #expect(row.errorDiagnosis?.redactedSourceMessage.contains(key) != true)
+      let diagnosis = TaskErrorDiagnosisPresentation.make(for: torrent)
+      #expect(diagnosis?.redactedSourceMessage.contains(key) == false)
+      #expect(diagnosis?.explanation.contains(key) == false)
+    }
+  }
+
   @Test("rawErrorCandidate ignores unannounced tracker message when error code is zero")
   func rawErrorCandidateIgnoresUnannouncedWhenErrorZero() {
     let torrent = Torrent(

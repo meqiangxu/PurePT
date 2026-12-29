@@ -95,14 +95,15 @@ public struct TaskTrackerPresentation: Identifiable, Equatable, Sendable {
     self.announceStateLabel = stat.announceStateLabel
     self.hasAnnounced = stat.hasAnnounced
     self.lastAnnounceSucceeded = stat.lastAnnounceSucceeded
-    self.redactedLastAnnounceResult = stat.redactedLastAnnounceResult
+    self.redactedLastAnnounceResult = SensitiveTextRedactor.redactTrackerMessage(
+      stat.lastAnnounceResult)
     self.nextAnnounceTime = stat.nextAnnounceTime
     self.seederCountText = stat.seederCount >= 0 ? "\(stat.seederCount)" : "—"
     self.leecherCountText = stat.leecherCount >= 0 ? "\(stat.leecherCount)" : "—"
     self.downloadCountText = stat.downloadCount >= 0 ? "\(stat.downloadCount)" : "—"
     if stat.hasAnnounced && !stat.lastAnnounceSucceeded && !stat.lastAnnounceResult.isEmpty {
       self.errorDiagnosis = errorDictionary.diagnose(
-        rawError: stat.lastAnnounceResult,
+        rawError: redactedLastAnnounceResult,
         locale: locale
       )
     } else {
@@ -136,8 +137,8 @@ public struct TaskErrorDiagnosisPresentation: Equatable, Sendable {
   ) -> TaskErrorDiagnosisPresentation? {
     guard torrent.hasError else { return nil }
     let rawCandidate = rawErrorCandidate(for: torrent)
-    let redacted = SensitiveTextRedactor.redactSensitiveText(rawCandidate)
-    if let match = errorDictionary.diagnose(rawError: rawCandidate, locale: locale) {
+    let redacted = SensitiveTextRedactor.redactTrackerMessage(rawCandidate)
+    if let match = errorDictionary.diagnose(rawError: redacted, locale: locale) {
       return TaskErrorDiagnosisPresentation(
         title: match.title,
         explanation: match.explanation,
@@ -150,7 +151,8 @@ public struct TaskErrorDiagnosisPresentation: Equatable, Sendable {
     }
     let fallbackMessage =
       redacted.isEmpty
-      ? (torrent.displayErrorMessage ?? L10n.string("Unknown tracker error", locale: locale))
+      ? SensitiveTextRedactor.redactTrackerMessage(
+        torrent.displayErrorMessage ?? L10n.string("Unknown tracker error", locale: locale))
       : redacted
     return TaskErrorDiagnosisPresentation(
       title: L10n.string("Transfer Error", locale: locale),
@@ -843,7 +845,9 @@ public final class RemoteTaskController {
       guard expectedGeneration == sessionGeneration else { return }
       pauseConfirmation = nil
       feedback = .failed(
-        message: SafetyRedactor.redactError(error, secrets: [context.server.password])
+        message: SensitiveTextRedactor.redactTrackerMessage(
+          SafetyRedactor.redactError(error, secrets: [context.server.password])
+        )
       )
       await refreshAfterMutation(expectedGeneration: expectedGeneration)
     }
@@ -916,7 +920,9 @@ public final class RemoteTaskController {
     } catch {
       guard expectedGen == sessionGeneration else { return }
       feedback = .failed(
-        message: SafetyRedactor.redactError(error, secrets: [context.server.password])
+        message: SensitiveTextRedactor.redactTrackerMessage(
+          SafetyRedactor.redactError(error, secrets: [context.server.password])
+        )
       )
       await refreshAfterMutation(expectedGeneration: expectedGen)
     }
@@ -1013,7 +1019,9 @@ public final class RemoteTaskController {
     } catch {
       guard expectedGen == sessionGeneration else { return }
       feedback = .failed(
-        message: SafetyRedactor.redactError(error, secrets: [context.server.password])
+        message: SensitiveTextRedactor.redactTrackerMessage(
+          SafetyRedactor.redactError(error, secrets: [context.server.password])
+        )
       )
       await refreshAfterMutation(expectedGeneration: expectedGen)
     }
@@ -1286,7 +1294,9 @@ public final class RemoteTaskController {
     } catch {
       guard expectedGen == sessionGeneration, confirmationGeneration == removalProbeGeneration
       else { return }
-      let redacted = SafetyRedactor.redactError(error, secrets: [context.server.password])
+      let redacted = SensitiveTextRedactor.redactTrackerMessage(
+        SafetyRedactor.redactError(error, secrets: [context.server.password])
+      )
       // A lost reply does not establish whether the daemon applied the removal.
       removalConfirmation = nil
       feedback = .failed(message: redacted)
@@ -1374,7 +1384,9 @@ public final class RemoteTaskController {
       else {
         return false
       }
-      detailError = SafetyRedactor.redactError(error, secrets: [server.password])
+      detailError = SensitiveTextRedactor.redactTrackerMessage(
+        SafetyRedactor.redactError(error, secrets: [server.password])
+      )
       return false
     }
   }

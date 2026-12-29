@@ -1135,9 +1135,19 @@ public enum SensitiveTextRedactor: Sendable {
     redactMatchedURLs(in: text, using: schemelessHostURLRegex)
   }
 
+  /// Tracker messages can embed download URLs whose path contains a private key.
+  static func redactTrackerMessage(_ message: String) -> String {
+    var result = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    for regex in [urlMatchRegex, schemelessUserinfoURLRegex, schemelessHostURLRegex] {
+      result = redactMatchedURLs(in: result, using: regex, isKnownTrackerURL: true)
+    }
+    return redactSensitiveText(redactSchemelessPaths(in: result, isKnownTrackerURL: true))
+  }
+
   private static func redactMatchedURLs(
     in text: String,
-    using regex: NSRegularExpression?
+    using regex: NSRegularExpression?,
+    isKnownTrackerURL: Bool = false
   ) -> String {
     guard let regex else { return text }
     let nsText = text as NSString
@@ -1149,7 +1159,7 @@ public enum SensitiveTextRedactor: Sendable {
       guard let range = Range(match.range, in: output) else { continue }
       let rawCandidate = String(output[range])
       let (urlPart, trailing) = splitTrailingPunctuation(rawCandidate)
-      let redacted = redactURL(urlPart, isKnownTrackerURL: false) + trailing
+      let redacted = redactURL(urlPart, isKnownTrackerURL: isKnownTrackerURL) + trailing
       if redacted != rawCandidate {
         output.replaceSubrange(range, with: redacted)
       }
@@ -1157,7 +1167,9 @@ public enum SensitiveTextRedactor: Sendable {
     return output
   }
 
-  private static func redactSchemelessPaths(in text: String) -> String {
+  private static func redactSchemelessPaths(in text: String, isKnownTrackerURL: Bool = false)
+    -> String
+  {
     guard let regex = schemelessPathRegex else { return text }
     let nsText = text as NSString
     let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
@@ -1168,7 +1180,7 @@ public enum SensitiveTextRedactor: Sendable {
       guard let range = Range(match.range, in: output) else { continue }
       let rawPath = String(output[range])
       let (pathPart, trailing) = splitTrailingPunctuation(rawPath)
-      let redacted = redactPath(pathPart, isKnownTrackerURL: false) + trailing
+      let redacted = redactPath(pathPart, isKnownTrackerURL: isKnownTrackerURL) + trailing
       if redacted != rawPath {
         output.replaceSubrange(range, with: redacted)
       }
