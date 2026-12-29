@@ -2264,7 +2264,8 @@ public struct PurePTAutomationService: Sendable {
       }
       let holdState = RestoreSafetyHoldState.load(from: store.userDefaultsBox.defaults)
       let heldServerIDs = Set(allServers.filter { holdState.isProfileHeld($0.id) }.map(\.id))
-      let fallback = try resolveProfile(matching: nil)
+      let fallbackID = store.activeProfileID(in: allServers)
+      let fallback = allServers.first(where: { $0.id == fallbackID }) ?? allServers[0]
       let trackerProfiles: [TrackerProfile]
       do {
         trackerProfiles = (try store.loadTrackerProfilesStrict()) ?? []
@@ -2302,18 +2303,19 @@ public struct PurePTAutomationService: Sendable {
       case .held(let hold):
         throw PurePTAutomationError.routingHeld(detail: hold.reason.localizedDescription)
       case .ready(let plan):
+        let currentHoldState = RestoreSafetyHoldState.load(from: store.userDefaultsBox.defaults)
+        guard !currentHoldState.isProfileHeld(plan.targetServer.id) else {
+          throw PurePTAutomationError.routingHeld(
+            detail: ImportRoutingHoldReason.unavailableServer(
+              description: L10n.format("%@ is held for restore review", plan.targetServer.name)
+            ).localizedDescription
+          )
+        }
         let hydrated: ServerProfile
         do {
           hydrated = try store.resolveProfile(id: plan.targetServer.id)
         } catch let error as PurePTStoreError {
           throw PurePTAutomationError.storeError(error)
-        }
-        guard !holdState.isProfileHeld(hydrated.id) else {
-          throw PurePTAutomationError.routingHeld(
-            detail: ImportRoutingHoldReason.unavailableServer(
-              description: L10n.format("%@ is held for restore review", hydrated.name)
-            ).localizedDescription
-          )
         }
         // Check that metadata/endpoint/presets didn't change between plan resolution and hydration.
         // Note: `plan.targetServer` was unhydrated (empty password), so compare with hydrated.
