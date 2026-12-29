@@ -82,7 +82,7 @@ extension QBittorrentBackend {
     } catch let conflictError as TransmissionRPCError {
       if case .httpError(statusCode: 409, message: _) = conflictError,
         let duplicate = try await confirmDuplicateTorrentIfPresent(
-          expectedHash: hash,
+          expectedHash: hash, alternate: metadata?.hybridInfoHashV2,
           fallbackID: canonicalID,
           fallbackName: displayName,
           expectedEpoch: expectedEpoch
@@ -173,7 +173,7 @@ extension QBittorrentBackend {
     }
 
     let isSingleSource = !trimmed.contains(where: \.isNewline)
-    let parsedMagnet = isSingleSource ? MagnetLinkParser.parse(trimmed) : nil
+    let parsedMagnet = isSingleSource ? MagnetLinkParser.parseIdentities(trimmed) : nil
     let hash = parsedMagnet?.infoHash ?? ""
     let canonicalID =
       TorrentID(validating: hash)
@@ -196,7 +196,7 @@ extension QBittorrentBackend {
     } catch let conflictError as TransmissionRPCError {
       if case .httpError(statusCode: 409, message: _) = conflictError,
         let duplicate = try await confirmDuplicateTorrentIfPresent(
-          expectedHash: hash,
+          expectedHash: hash, alternate: parsedMagnet?.hybridInfoHashV2,
           fallbackID: canonicalID,
           fallbackName: displayName,
           expectedEpoch: expectedEpoch
@@ -350,23 +350,27 @@ extension QBittorrentBackend {
 
   // Keep the v2 hash until after matching. The ordinary Torrent model only carries
   // the daemon key, which can be truncated even when infohash_v2 is available.
-  func importInventory(matching hash: String) async throws -> (torrents: [Torrent], match: Torrent?)
-  {
+  func importInventory(
+    matching hash: String, alternate: String? = nil
+  ) async throws -> (torrents: [Torrent], match: Torrent?) {
     try validateBoundProfile()
     let epoch = profileEpoch
     let data = try await requestData(endpoint: "torrents/info", method: "GET", expectedEpoch: epoch)
     try Task.checkCancellation()
     guard epoch == profileEpoch else { throw TransmissionRPCError.profileChanged }
     let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: data)
+    let hashes = [hash, alternate].compactMap { $0 }
     var match: Torrent?
     var torrents: [Torrent] = []
     for patch in patches {
       let key = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? patch.infohashV2 ?? "")
       let torrent = QBittorrentTorrentSnapshot(hash: key, patch: patch).toTorrent()
       torrents.append(torrent)
-      if Self.torrentPatch(patch, matchesExpectedInfoHash: hash) {
+      if hashes.contains(where: { Self.torrentPatch(patch, matchesExpectedInfoHash: $0) }) {
         match = torrent
-      } else if key == hash || (hash.count == 64 && key == String(hash.prefix(40))) {
+      } else if hashes.contains(where: {
+        key == $0 || ($0.count == 64 && key == String($0.prefix(40)))
+      }) {
         // An ambiguous wire ID must never authorize edits to a different transfer.
         throw TransmissionRPCError.invalidArgument(L10n.string("Import could not be submitted."))
       }
@@ -412,7 +416,12 @@ extension QBittorrentBackend {
         if attempt > 0 { try await retrySleep(100_000_000) }
         let patches = try await fetchTorrentInfoPatches(
           hashes: hashes, expectedEpoch: epoch, observeShareLimits: false)
-        match = patches.first { Self.torrentPatch($0, matchesExpectedInfoHash: hash) }
+        match = patches.first { patch in
+          Self.torrentPatch(patch, matchesExpectedInfoHash: hash)
+            || metadata.hybridInfoHashV2.map {
+              Self.torrentPatch(patch, matchesExpectedInfoHash: $0)
+            } == true
+        }
         if match != nil { break }
       }
     } catch {
@@ -1110,7 +1119,7 @@ extension QBittorrentBackend {
   }
 
   private func confirmDuplicateTorrentIfPresent(
-    expectedHash: String,
+    expectedHash: String, alternate: String?,
     fallbackID: TorrentID,
     fallbackName: String,
     expectedEpoch: UInt64
@@ -1120,10 +1129,10 @@ extension QBittorrentBackend {
     guard profileEpoch == expectedEpoch else {
       throw TransmissionRPCError.profileChanged
     }
-    let queryHashes =
-      normalizedHash.count == 64
-      ? [normalizedHash, String(normalizedHash.prefix(40))]
-      : [normalizedHash]
+    let expected = [normalizedHash, alternate].compactMap { $0 }
+    let queryHashes = expected.flatMap {
+      $0.count == 64 ? [$0, String($0.prefix(40))] : [$0]
+    }
     let patches: [QBittorrentTorrentPatch]
     do {
       patches = try await fetchTorrentInfoPatches(
@@ -1142,8 +1151,8 @@ extension QBittorrentBackend {
       throw TransmissionRPCError.profileChanged
     }
     guard
-      let match = patches.first(where: {
-        Self.torrentPatch($0, matchesExpectedInfoHash: normalizedHash)
+      let match = patches.first(where: { patch in
+        expected.contains { Self.torrentPatch(patch, matchesExpectedInfoHash: $0) }
       })
     else {
       return nil

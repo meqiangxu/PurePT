@@ -393,6 +393,60 @@ struct Issue343MobileTorrentImporterTests {
     }
   }
 
+  @Test("Import checks v2 piece geometry and always validates the file tree")
+  func v2PieceValidation() throws {
+    for (pieceLength, root, spuriousLength) in [
+      (1, 32, false), (24576, 32, false), (16384, 1, false), (16384, 1, true),
+    ] {
+      let file = Self.bencodeDict([
+        ("length", Self.bencodeInt(1)),
+        ("pieces root", Self.bencodeString(String(repeating: "a", count: root))),
+      ])
+      let tree = Self.bencodeDict([("x", Self.bencodeDict([("", file)]))])
+      let extra = spuriousLength ? [("length", Self.bencodeInt(1))] : []
+      let info = Self.bencodeDict(
+        extra + [
+          ("file tree", tree), ("meta version", Self.bencodeInt(2)),
+          ("name", Self.bencodeString("x")), ("piece length", Self.bencodeInt(Int64(pieceLength))),
+        ])
+      let data = Self.bencodeDict([("info", info)])
+      _ = try TorrentFileParser.parse(data: data)
+      #expect(throws: MobileImportValidationError.self) {
+        try MobileTorrentImporter.parseInput(.torrentData(data))
+      }
+    }
+  }
+
+  @Test("Pure v2 selection verifies the entire qBittorrent layout", arguments: [true, false])
+  func v2ContentFolder(overlap: Bool) throws {
+    let file = Self.bencodeDict([
+      ("length", Self.bencodeInt(16384)),
+      ("pieces root", Self.bencodeString(String(repeating: "a", count: 32))),
+    ])
+    let paths = ["A.bin", overlap ? "Bundle/A.bin" : "B.bin"]
+    let leaf = Self.bencodeDict([("", file)])
+    let second = overlap ? ("Bundle", Self.bencodeDict([("A.bin", leaf)])) : ("B.bin", leaf)
+    let tree = Self.bencodeDict([("A.bin", leaf), second])
+    let info = Self.bencodeDict([
+      ("file tree", tree), ("meta version", Self.bencodeInt(2)),
+      ("name", Self.bencodeString("Bundle")), ("piece length", Self.bencodeInt(16384)),
+    ])
+    let data = Self.bencodeDict([("info", info)])
+    let prepared = try MobileTorrentImporter.parseInput(.torrentData(data))
+    let metadata = try #require(prepared.metadata)
+    for prefix in ["", "Bundle/"] {
+      let daemon = paths.enumerated().map { index, path in
+        QBittorrentFileDTO(
+          index: index + 2, name: prefix + path, size: 16384, progress: 0, priority: 1)
+      }
+      for index in paths.indices.reversed() {
+        let ids = try QBittorrentBackend.mapParsedUnwantedFileIDs(
+          metadata: metadata, unwantedIndices: [index], daemonFiles: daemon)
+        #expect(ids == [index + 2])
+      }
+    }
+  }
+
   @Test("Selective download excludes unselected and BEP 47 padding files")
   func selectiveDownloadExcludesUnwantedAndPadding() async throws {
     let profile = Self.makeProfile(engine: .transmission)
@@ -1319,6 +1373,7 @@ struct Issue343MobileTorrentImporterTests {
     "qBittorrent uses exact v2 identity and keeps successful adds after start errors",
     arguments: [
       "duplicate", "inventoryFailure", "priority", "startFailure", "rotatedAfterAdd",
+      "pendingHybrid", "pendingMagnet",
       "hybrid", "policyOnRetry", "concurrentUpload", "unknownVersion", "failedVerification",
     ])
   func qBittorrentImportGuards(scenario: String) async throws {
@@ -1327,7 +1382,8 @@ struct Issue343MobileTorrentImporterTests {
       ("pieces root", Self.bencodeString(String(repeating: "a", count: 32))),
     ])
     let tree = Self.bencodeDict([("one.bin", Self.bencodeDict([("", file)]))])
-    let hybrid = scenario == "hybrid"
+    let pending = scenario == "pendingHybrid" || scenario == "pendingMagnet"
+    let hybrid = scenario == "hybrid" || pending
     let extra =
       hybrid
       ? [
@@ -1349,9 +1405,10 @@ struct Issue343MobileTorrentImporterTests {
       : Self.bencodeDict([("info", info)])
     let metadata = try TorrentFileParser.parse(data: data)
     let hash = try #require(metadata.infoHash)
+    let fullV2 = SHA256.hash(data: info).map { String(format: "%02x", $0) }.joined()
     let wire =
       hybrid
-      ? SHA256.hash(data: info).prefix(20).map { String(format: "%02x", $0) }.joined()
+      ? String(fullV2.prefix(40))
       : String(hash.prefix(40))
     let calls = CounterBox()
     let transport = StubRPCTransport { request in
@@ -1383,7 +1440,11 @@ struct Issue343MobileTorrentImporterTests {
           : #"{"dht":false,"pex":false,"lsd":false,"save_path":"/srv/qb"}"#
       case "speedLimitsMode": reply = "0"
       case "info":
-        if hybrid && calls.snapshot().contains("add") {
+        if pending {
+          reply = """
+            [{"hash":"\(wire)","infohash_v2":"\(fullV2)","name":"pending","state":"metaDL"}]
+            """
+        } else if hybrid && calls.snapshot().contains("add") {
           reply =
             url.query?.contains(wire) == true
             ? #"[{"hash":"\#(wire)","infohash_v1":"\#(hash)","name":"a","state":"stoppedDL"}]"#
@@ -1444,8 +1505,12 @@ struct Issue343MobileTorrentImporterTests {
       profile: Self.makeProfile(engine: .qbittorrent),
       transport: transport)
     let policy = MobileSafetyGuard(ptSafeModeEnabled: !policyOnRetry)
+    let input: MobileImportInput =
+      scenario == "pendingMagnet"
+      ? .magnetURI("magnet:?xt=urn:btih:\(hash)&xt=urn:btmh:1220\(fullV2)")
+      : .torrentData(data)
     let preview = try await MobileTorrentImporter.preparePreview(
-      input: .torrentData(data), using: backend, safetyGuard: policy)
+      input: input, using: backend, safetyGuard: policy)
     var selection = preview.fileSelection
     if selective {
       selection.setWanted(false, for: 1)
@@ -1472,7 +1537,7 @@ struct Issue343MobileTorrentImporterTests {
         return
       }
       #expect(calls.snapshot() == ["add"])
-    } else if scenario == "duplicate" {
+    } else if scenario == "duplicate" || pending {
       #expect(preview.existingTaskMatch?.id.rawValue == wire)
       guard case .duplicate = outcome else {
         Issue.record("Missed duplicate")
@@ -1570,8 +1635,8 @@ struct Issue343MobileTorrentImporterTests {
   }
 
   @MainActor
-  @Test("Two windows cannot add the same transfer while inventory is in flight")
-  func concurrentWindows() async throws {
+  @Test("Two windows reserve all supplied identities", arguments: [true, false])
+  func concurrentWindows(dualMagnet: Bool) async throws {
     let profile = Self.makeProfile(engine: .qbittorrent)
     let first = RecordingImportBackend(profile: profile)
     let second = RecordingImportBackend(profile: profile)
@@ -1580,8 +1645,12 @@ struct Issue343MobileTorrentImporterTests {
     let b = MobileTorrentImportCoordinator(
       backendFactory: { _ in second }, safetyGuardProvider: { MobileSafetyGuard() })
     let data = Self.makeMultiFileTorrentData(name: "Concurrent")
-    await a.prepare(input: .torrentData(data), profile: profile, startImmediately: false)
-    await b.prepare(input: .torrentData(data), profile: profile)
+    let v2 = "xt=urn:btmh:1220" + String(repeating: "c", count: 64)
+    let v1 = "xt=urn:btih:" + String(repeating: "d", count: 40)
+    let input: MobileImportInput =
+      dualMagnet ? .magnetURI("magnet:?\(v1)&\(v2)") : .torrentData(data)
+    await a.prepare(input: input, profile: profile, startImmediately: false)
+    await b.prepare(input: dualMagnet ? .magnetURI("magnet:?\(v2)") : input, profile: profile)
     await first.setInventoryHook { _ = await b.submit(profile: profile) }
     let outcome = await a.submit(profile: profile)
     #expect(outcome != nil)

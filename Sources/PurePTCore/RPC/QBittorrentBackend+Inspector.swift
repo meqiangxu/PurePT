@@ -861,9 +861,36 @@ extension QBittorrentBackend {
     let normalizedDaemonPaths = sortedDTOs.map { normalizeTorrentFilePath($0.name) }
     let rootPrefix = metadata.name.trimmingCharacters(in: .whitespacesAndNewlines)
     let normalizedRoot = normalizeTorrentFilePath(rootPrefix)
+    // A v2 file tree can be exposed verbatim or under the torrent name. Validate one
+    // layout for the entire list: a nested path can also name a different top-level file.
+    if metadata.filePathsIncludeRoot {
+      let payload = metadata.files.filter { !$0.isPadding }
+      let candidates = payload.count == sortedDTOs.count ? payload : metadata.files
+      if candidates.count == sortedDTOs.count,
+        Set(normalizedDaemonPaths).count == sortedDTOs.count
+      {
+        let offsets = Dictionary(
+          uniqueKeysWithValues: normalizedDaemonPaths.enumerated().map { ($0.element, $0.offset) })
+        for prefix in ["", normalizedRoot + "/"] {
+          var mapping: [Int: Int] = [:]
+          var claimed = Set<Int>()
+          for file in candidates {
+            let path = prefix + normalizeTorrentFilePath(file.relativePath)
+            guard let offset = offsets[path], sortedDTOs[offset].size == file.length,
+              claimed.insert(offset).inserted
+            else { break }
+            mapping[file.index] = wireIDs[offset]
+          }
+          if mapping.count == candidates.count {
+            return Array(Set(unwantedFiles.compactMap { mapping[$0.index] })).sorted()
+          }
+        }
+      }
+      throw FileMappingError.ambiguousFileMapping(unwantedFiles[0].relativePath)
+    }
+
     let includeRoot =
-      !metadata.filePathsIncludeRoot
-      && !normalizedRoot.isEmpty
+      !normalizedRoot.isEmpty
       && normalizedDaemonPaths.allSatisfy { $0.hasPrefix(normalizedRoot + "/") }
 
     func expectedPath(for file: TorrentParsedFile) -> String {

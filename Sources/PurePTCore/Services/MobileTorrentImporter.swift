@@ -301,6 +301,13 @@ public struct MobileImportPreparedSource: Equatable, Sendable {
   /// Number of BEP 47 padding files excluded by default from selection.
   public let paddingExcludedCount: Int
 
+  var hybridInfoHashV2: String? {
+    metadata?.hybridInfoHashV2
+      ?? magnetURI.flatMap {
+        MagnetLinkParser.parseIdentities($0)?.hybridInfoHashV2
+      }
+  }
+
   /// Stable deduplication key for preventing concurrent duplicate submissions.
   public var submissionKey: String {
     if let infoHash, !infoHash.isEmpty {
@@ -602,9 +609,7 @@ public enum MobileTorrentImporter: Sendable {
         if let session = try? await backend.getSession(timeout: timeout) {
           sessionDownloadDir = session.downloadDir
         }
-        if let hash = prepared.infoHash {
-          (existingTorrents, matchedTorrent) = try await inventory(matching: hash, using: backend)
-        }
+        (existingTorrents, matchedTorrent) = try await inventory(matching: prepared, using: backend)
       }
     } catch {
       // Best-effort enrichment only; safety report already captures disconnected states.
@@ -707,8 +712,7 @@ public enum MobileTorrentImporter: Sendable {
     let existing: Torrent?
     do {
       existing = try await BackendProfileBinding.withBinding(binding) {
-        guard let hash = preview.prepared.infoHash else { return nil }
-        return try await inventory(matching: hash, using: backend).match
+        try await inventory(matching: preview.prepared, using: backend).match
       }
     } catch is CancellationError {
       return .cancelled
@@ -1159,11 +1163,13 @@ public enum MobileTorrentImporter: Sendable {
   }
 
   private static func inventory(
-    matching infoHash: String,
+    matching source: MobileImportPreparedSource,
     using backend: any TorrentBackend
   ) async throws -> (torrents: [Torrent], match: Torrent?) {
+    guard let infoHash = source.infoHash else { return ([], nil) }
+    let alternate = source.hybridInfoHashV2
     if let qb = backend as? QBittorrentBackend {
-      return try await qb.importInventory(matching: infoHash)
+      return try await qb.importInventory(matching: infoHash, alternate: alternate)
     }
     let torrents = try await backend.getTorrents(
       ids: nil,
@@ -1172,9 +1178,10 @@ public enum MobileTorrentImporter: Sendable {
       includePeers: false,
       includePieces: false
     )
-    let match = torrents.first(where: {
-      $0.id.rawValue.lowercased() == infoHash || $0.hashString.lowercased() == infoHash
-    })
+    let hashes = [infoHash, alternate].compactMap { $0 }
+    let match = torrents.first {
+      hashes.contains($0.id.rawValue.lowercased()) || hashes.contains($0.hashString.lowercased())
+    }
     return (torrents, match)
   }
 
@@ -1399,12 +1406,16 @@ public final class MobileTorrentImportCoordinator {
       state = .failed(.serverChanged)
       return nil
     }
-    let key = "\(profile.id):\(preview.prepared.submissionKey)"
-    guard Self.submissions.insert(key).inserted else {
+    var keys = ["\(profile.id):\(preview.prepared.submissionKey)"]
+    if let alternate = preview.prepared.hybridInfoHashV2 {
+      keys.append("\(profile.id):hash:\(alternate)")
+    }
+    guard Self.submissions.isDisjoint(with: keys) else {
       lastError = .duplicateSubmissionInFlight
       return nil
     }
-    defer { Self.submissions.remove(key) }
+    Self.submissions.formUnion(keys)
+    defer { Self.submissions.subtract(keys) }
     generation &+= 1
     let currentGen = generation
     lastError = nil

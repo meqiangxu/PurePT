@@ -1140,6 +1140,12 @@ public enum QBittorrentPieceStatesEncoder {
 public enum MagnetLinkParser {
   /// Extracts `(infoHash, name)` from a magnet URI when `xt=urn:btih:...` is present.
   public static func parse(_ raw: String) -> (infoHash: String, name: String)? {
+    parseIdentities(raw).map { ($0.infoHash, $0.name) }
+  }
+
+  static func parseIdentities(
+    _ raw: String
+  ) -> (infoHash: String, name: String, hybridInfoHashV2: String?)? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard trimmed.lowercased().hasPrefix("magnet:?"),
       let components = URLComponents(string: trimmed),
@@ -1182,7 +1188,10 @@ public enum MagnetLinkParser {
     }
 
     guard let resolvedHash = infoHash ?? fallbackV2Hash else { return nil }
-    return (resolvedHash, displayName.isEmpty ? resolvedHash : displayName)
+    return (
+      resolvedHash, displayName.isEmpty ? resolvedHash : displayName,
+      infoHash == nil ? nil : fallbackV2Hash
+    )
   }
 
   private static func decodeBase32ToHex(_ base32: String) -> String? {

@@ -233,8 +233,15 @@ public enum TorrentFileParser {
     // Import requires a declared payload. Metadata inspection remains permissive,
     // and a present but unsupported file tree can still produce a limited preview.
     if requirePayload {
+      if info["meta version"]?.intValue == 2 {
+        guard let size = info["piece length"]?.intValue, size >= 16_384,
+          size.nonzeroBitCount == 1
+        else { throw ParseError.invalidBencode }
+      }
       if info["meta version"]?.intValue == 2 && info["pieces"] == nil {
-        guard case .dictionary(let tree) = info["file tree"], !tree.isEmpty else {
+        guard info["length"] == nil, info["files"] == nil,
+          case .dictionary(let tree) = info["file tree"], !tree.isEmpty
+        else {
           throw ParseError.invalidBencode
         }
       } else {
@@ -496,6 +503,7 @@ public enum TorrentFileParser {
           guard case .bytes(let piecesRoot) = fileMeta["pieces root"],
             piecesRoot.count == 32
           else {
+            if validating { throw ParseError.invalidBencode }
             return ([], 0, false)
           }
         }
