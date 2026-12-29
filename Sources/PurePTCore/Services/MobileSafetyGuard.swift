@@ -561,7 +561,7 @@ public struct MobileSafetyGuard: Sendable {
           }
           for id in affectedIDs {
             guard let row = torrentsByID[id], row.telemetry.trackerStats,
-              row.trackerStats.allSatisfy(Self.hasTrackerHost)
+              row.trackerStats.allSatisfy(DaemonSafetyOperations.hasTrackerHost)
             else {
               throw TransmissionRPCError.decodingError(L10n.string("Tracker list is incomplete."))
             }
@@ -817,16 +817,6 @@ public struct MobileSafetyGuard: Sendable {
   }
 
   // MARK: - Helpers
-
-  private static func hasTrackerHost(_ tracker: TrackerStat) -> Bool {
-    if tracker.announce.isEmpty {
-      return !TrackerHitAndRunOverride.normalizeHost(tracker.host).isEmpty
-    }
-    guard let url = URLComponents(string: tracker.announce), url.scheme != nil,
-      let host = url.host, !host.isEmpty
-    else { return false }
-    return !TrackerHitAndRunOverride.normalizeHost(tracker.announce).isEmpty
-  }
 
   private static func resolveBinding(
     for backend: any TorrentBackend,

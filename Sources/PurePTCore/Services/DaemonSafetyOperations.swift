@@ -292,6 +292,16 @@ public enum DaemonSafetyOperations: Sendable {
     }
   }
 
+  static func hasTrackerHost(_ tracker: TrackerStat) -> Bool {
+    if tracker.announce.isEmpty {
+      return !TrackerHitAndRunOverride.normalizeHost(tracker.host).isEmpty
+    }
+    guard let url = URLComponents(string: tracker.announce), url.scheme != nil,
+      let host = url.host, !host.isEmpty
+    else { return false }
+    return !TrackerHitAndRunOverride.normalizeHost(tracker.announce).isEmpty
+  }
+
   /// Loads full tracker lists for qBittorrent targets before checking linked protection.
   ///
   /// The summary can report only the working tracker. Preserve selection and order.
@@ -300,17 +310,33 @@ public enum DaemonSafetyOperations: Sendable {
   ) async throws -> [Torrent] {
     let ids = targets.filter { includePaused || !$0.status.isPaused }.map(\.id)
     guard !ids.isEmpty else { return targets }
-    let details = try await backend.getTorrents(ids: ids)
+    let details: [Torrent]
+    if let qb = backend as? QBittorrentBackend {
+      details = try await qb.fetchInspectorTorrents(
+        ids: ids,
+        includeFiles: false,
+        includeFileStats: false,
+        includePeers: false,
+        includePieces: false,
+        forceRefresh: true,
+        requireCompleteTrackers: true
+      ).torrents
+    } else {
+      details = try await backend.getTorrents(ids: ids)
+    }
     let byID = Dictionary(grouping: details, by: \.id)
     return try targets.map { target in
       if !includePaused && target.status.isPaused { return target }
-      guard let matches = byID[target.id], matches.count == 1, let torrent = matches.first else {
+      guard let matches = byID[target.id], matches.count == 1, let torrent = matches.first,
+        torrent.telemetry.trackerStats,
+        torrent.trackerStats.allSatisfy(hasTrackerHost)
+      else {
         throw TransmissionRPCError.decodingError(
           L10n.string("Could not verify all trackers.")
         )
       }
-      // The inspector may reuse a cached snapshot. Keep the fresh list's progress,
-      // ratio and status. Fill unknown privacy only when the inspector can confirm it.
+      // Keep the fresh list's progress, ratio and status. Fill unknown privacy
+      // only when the inspector can confirm it.
       return target.withInspectorDetails(
         files: target.files, fileStats: target.fileStats, peers: target.peers,
         trackerStats: torrent.trackerStats,

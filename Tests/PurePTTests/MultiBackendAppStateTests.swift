@@ -13,6 +13,21 @@ private final class MockMultiBackendTransport: RPCTransport, @unchecked Sendable
     get { lock.withLock { seeders } }
     set { lock.withLock { seeders = newValue } }
   }
+  private var includeSecondary = true
+  var includeSecondaryTracker: Bool {
+    get { lock.withLock { includeSecondary } }
+    set { lock.withLock { includeSecondary = newValue } }
+  }
+  private var seedingTimeSeconds = 0
+  var seedingTime: Int {
+    get { lock.withLock { seedingTimeSeconds } }
+    set { lock.withLock { seedingTimeSeconds = newValue } }
+  }
+  private var torrentRatioValue = 1.5
+  var torrentRatio: Double {
+    get { lock.withLock { torrentRatioValue } }
+    set { lock.withLock { torrentRatioValue = newValue } }
+  }
   private var mainDataHook: (@Sendable (Int) async -> Void)?
 
   var onMainData: (@Sendable (Int) async -> Void)? {
@@ -71,15 +86,44 @@ private final class MockMultiBackendTransport: RPCTransport, @unchecked Sendable
       return (Data(json.utf8), http(200))
     }
     if path.hasSuffix("/torrents/trackers") {
+      let secondary =
+        includeSecondaryTracker
+        ? """
+        ,{"url":"https://secondary.test/announce","status":2,"tier":1,
+         "num_seeds":\(trackerSeeders)}
+        """
+        : ""
       let json = """
-        [{"url":"https://pt.example.org/announce","status":2,"tier":0},
-         {"url":"https://secondary.test/announce","status":2,"tier":1,
-          "num_seeds":\(trackerSeeders)}]
+        [{"url":"https://pt.example.org/announce?passkey=secret","status":2,"tier":0}\(secondary)]
         """
       return (Data(json.utf8), http(200))
     }
     if path.hasSuffix("/torrents/info") {
-      return (Data("[]".utf8), http(200))
+      let hash = String(repeating: "e", count: 40)
+      let json = """
+        [{
+          "hash": "\(hash)",
+          "name": "Debian 12",
+          "state": "uploading",
+          "progress": 1.0,
+          "size": 4096,
+          "total_size": 4096,
+          "amount_left": 0,
+          "dlspeed": 0,
+          "upspeed": 1024,
+          "ratio": \(torrentRatio),
+          "seeding_time": \(seedingTime),
+          "uploaded": 6144,
+          "downloaded": 4096,
+          "eta": -1,
+          "save_path": "/downloads",
+          "added_on": 1700000000,
+          "tracker": "https://pt.example.org/announce?passkey=secret",
+          "trackers_count": 2,
+          "tags": "linux"
+        }]
+        """
+      return (Data(json.utf8), http(200))
     }
     if path.hasSuffix("/torrents/add") {
       return (Data("Ok.".utf8), http(200))
@@ -112,13 +156,15 @@ private final class MockMultiBackendTransport: RPCTransport, @unchecked Sendable
                 "amount_left": 0,
                 "dlspeed": 0,
                 "upspeed": 1024,
-                "ratio": 1.5,
+                "ratio": \(torrentRatio),
+                "seeding_time": \(seedingTime),
                 "uploaded": 6144,
                 "downloaded": 4096,
                 "eta": -1,
                 "save_path": "/downloads",
                 "added_on": 1700000000,
                 "tracker": "https://pt.example.org/announce?passkey=secret",
+                "trackers_count": 2,
                 "tags": "linux"
               }
             },
@@ -340,6 +386,69 @@ struct MultiBackendAppStateTests {
         $0.hasSuffix("/torrents/delete") || $0.hasSuffix("/torrents/pause")
           || $0.hasSuffix("/torrents/stop")
       })
+  }
+
+  @Test("Missing secondary qBittorrent tracker row blocks GUI pause and remove until resolved")
+  @MainActor
+  func missingSecondaryTrackerBlocksLinkedGUIActions() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "MissingSecondary")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let profile = ServerProfile(
+      name: "Remote qB", host: "192.168.1.99", port: 8080,
+      rpcPath: "/api/v2", engine: .qbittorrent
+    )
+    let transport = MockMultiBackendTransport()
+    transport.seedingTime = 80 * 3600
+    transport.torrentRatio = 0.2
+    transport.includeSecondaryTracker = false
+    let state = AppState(
+      profiles: [profile], selectedProfileID: profile.id, transport: transport,
+      userDefaults: defaults, autoStartPolling: false
+    )
+    let strict = TrackerHitAndRunOverride(
+      trackerHost: "main.test", rule: HitAndRunRule(minimumSeedHours: 168, targetRatio: 2)
+    )
+    state.hitAndRunPolicy = HitAndRunPolicy(
+      defaultRule: HitAndRunRule(minimumSeedHours: 72, targetRatio: 0.1),
+      confirmBeforePausingProtected: true,
+      trackerOverrides: [strict]
+    )
+    state.trackerProfiles = [
+      TrackerProfile(
+        displayName: "Site", hostRules: [TrackerHostRule(host: "secondary.test")],
+        linkedHitAndRunOverrideID: strict.id
+      )
+    ]
+    await state.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    let target = try #require(state.torrents.first)
+    state.confirmBeforeDelete = false
+
+    await state.pauseNonProtectedTorrents()
+    await state.pauseTorrents([target])
+    await state.pauseAllTorrents()
+    await state.removeTorrents([target], deleteLocalData: false)
+    #expect(state.pendingPauseConfirmation == nil)
+    #expect(state.pendingRemoval == nil)
+    #expect(
+      !transport.paths().contains {
+        $0.hasSuffix("/torrents/delete") || $0.hasSuffix("/torrents/pause")
+          || $0.hasSuffix("/torrents/stop")
+      }
+    )
+
+    // Once the secondary tracker row is returned, protection is enforced.
+    transport.includeSecondaryTracker = true
+    await state.removeTorrents([target], deleteLocalData: false)
+    #expect(state.pendingRemoval?.torrentIDs == [target.id])
+    state.pendingRemoval = nil
+    await state.pauseTorrents([target])
+    #expect(state.pendingPauseConfirmation == .single(torrentID: target.id))
+    #expect(
+      !transport.paths().contains {
+        $0.hasSuffix("/torrents/delete") || $0.hasSuffix("/torrents/pause")
+          || $0.hasSuffix("/torrents/stop")
+      }
+    )
   }
 
   @Test("AppState polls qBittorrent profile and switches engines cleanly")
