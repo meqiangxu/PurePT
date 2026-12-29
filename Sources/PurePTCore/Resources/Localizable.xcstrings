@@ -5479,6 +5479,28 @@
         }
       }
     },
+    "Allow RSS and Watch Folder auto-add to this destination": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow RSS and Watch Folder auto-add to this destination"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir la adición automática desde RSS y carpeta vigilada a este destino"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许 RSS 和监视文件夹自动添加到此目标位置"
+          }
+        }
+      }
+    },
     "Allow external automation to pause H&R-protected torrents": {
       "localizations": {
         "en": {
@@ -29917,6 +29939,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭"
+          }
+        }
+      }
+    },
+    "Off by default and cleared after restore, endpoint changes, or destination edits.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default and cleared after restore, endpoint changes, or destination edits."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desactivado por defecto y se restablece tras restaurar, cambiar el servidor o editar el destino."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认关闭，并在恢复设置、变更服务器端点或修改目标位置后自动重置。"
           }
         }
       }
