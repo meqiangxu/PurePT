@@ -901,7 +901,7 @@ extension AppState {
         enqueuePushEvents(pushEvents)
       }
       guard !Task.isCancelled, epoch == connectionEpoch else { return false }
-      await flushPendingAutoAddTorrentsIfNeeded()
+      await flushPendingAutoAddTorrentsIfNeeded(allowFallbackEnforcement: false)
       return !Task.isCancelled && epoch == connectionEpoch && refreshGen == refreshGeneration
     } catch {
       if Self.isCancellationError(error) {

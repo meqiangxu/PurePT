@@ -35,6 +35,7 @@ struct MobileAppEnvironment: Sendable {
   let localNetworkProber: any LocalNetworkPermissionProbing
   let resourceChecker: @Sendable () -> MobileCoreResourceStatus
   let usesStubBackendByDefault: Bool
+  let syncGlobalLanguageMode: Bool
 
   init(
     store: PurePTStore,
@@ -43,7 +44,8 @@ struct MobileAppEnvironment: Sendable {
       SingleServerProfileController.defaultTransport(for:),
     localNetworkProber: any LocalNetworkPermissionProbing = SystemLocalNetworkPermissionProber(),
     resourceChecker: @escaping @Sendable () -> MobileCoreResourceStatus,
-    usesStubBackendByDefault: Bool
+    usesStubBackendByDefault: Bool,
+    syncGlobalLanguageMode: Bool = false
   ) {
     self.store = store
     self.backendFactory = backendFactory
@@ -51,6 +53,7 @@ struct MobileAppEnvironment: Sendable {
     self.localNetworkProber = localNetworkProber
     self.resourceChecker = resourceChecker
     self.usesStubBackendByDefault = usesStubBackendByDefault
+    self.syncGlobalLanguageMode = syncGlobalLanguageMode
   }
 
   /// Builds a `SingleServerProfileController` wired to this environment's store and transports.
@@ -87,7 +90,8 @@ struct MobileAppEnvironment: Sendable {
       transportFactory: SingleServerProfileController.defaultTransport(for:),
       localNetworkProber: SystemLocalNetworkPermissionProber(),
       resourceChecker: MobileCoreResourceStatus.checkLive,
-      usesStubBackendByDefault: false
+      usesStubBackendByDefault: false,
+      syncGlobalLanguageMode: true
     )
   }
 
@@ -108,7 +112,8 @@ struct MobileAppEnvironment: Sendable {
       transportFactory: SingleServerProfileController.defaultTransport(for:),
       localNetworkProber: localNetworkProber,
       resourceChecker: resourceChecker,
-      usesStubBackendByDefault: true
+      usesStubBackendByDefault: true,
+      syncGlobalLanguageMode: false
     )
   }
 }

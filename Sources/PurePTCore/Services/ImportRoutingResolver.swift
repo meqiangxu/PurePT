@@ -105,7 +105,8 @@ public enum ImportRoutingHoldReason: Equatable, Hashable, Sendable {
   case unavailableServer(description: String)
   /// Configured target directory preset is missing from the target server.
   case unavailableDestination(path: String)
-  /// Destination path failed safety validation (control characters or invalid POSIX path).
+  /// Destination path failed safety validation (control characters, relative path, traversal, or
+  /// invalid POSIX/Windows/UNC path syntax).
   case unsafeDestination(path: String)
   /// Explicit category was requested on an engine without category support.
   case missingCategoryCapability(category: String)
@@ -495,22 +496,44 @@ public enum ImportRoutingResolver: Sendable {
   }
 
   /// Validates and normalizes an explicit or preset destination path, rejecting unsafe paths.
+  ///
+  /// Accepts absolute POSIX paths, Windows drive paths (e.g. `D:\PT\Movies`, `D:/PT/Movies`,
+  /// `C:\`), and UNC share paths (e.g. `\\server\share\Movies`, `//server/share/Movies`), while
+  /// preserving original casing and root separator syntax and rejecting relative paths, parent
+  /// traversal (`..`), malformed roots/components, and control characters.
   public static func validatePathSafety(_ raw: String) -> String? {
+    guard !containsControlCharacter(raw) else { return nil }
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-    let hasControlChar = trimmed.unicodeScalars.contains { scalar in
-      scalar.value == 0 || CharacterSet.controlCharacters.contains(scalar)
+    guard !trimmed.isEmpty,
+      !containsParentTraversal(trimmed)
+    else {
+      return nil
     }
-    guard !hasControlChar else { return nil }
-    return LocalFilePathResolver.normalizePOSIXPath(trimmed, expandTilde: false)
+
+    if hasLeadingMixedSlashPrefix(trimmed) {
+      return nil
+    }
+    if hasScalarPrefix(trimmed, "\\\\") {
+      return normalizeUNCPath(trimmed, separator: "\\")
+    }
+    if hasScalarPrefix(trimmed, "//"), !hasScalarPrefix(trimmed, "///") {
+      return normalizeUNCPath(trimmed, separator: "/")
+    }
+    if hasScalarPrefix(trimmed, "\\") {
+      return nil
+    }
+    if hasWindowsDrivePrefix(trimmed) {
+      return normalizeWindowsDrivePath(trimmed)
+    }
+    return normalizePOSIXPathScalars(trimmed)
   }
 
   /// Resolves the target server, destination folder, category, labels, paused state, and reason.
   public static func resolve(_ request: ImportRoutingRequest) -> ImportRoutingDecision {
     let explicitCategory = normalizedOptional(request.explicitCategory)
     let explicitLabels = TorrentLabelUtility.normalizeList(request.explicitLabels)
-    let rawExplicitDir = normalizedOptional(request.explicitDownloadDir)
-    let rawWatchDir = normalizedOptional(request.watchFolderDefaultDir)
+    let rawExplicitDir = rawNonBlankOptional(request.explicitDownloadDir)
+    let rawWatchDir = rawNonBlankOptional(request.watchFolderDefaultDir)
 
     // Validate explicit path early if supplied.
     let validatedExplicitDir: String?
@@ -840,6 +863,179 @@ public enum ImportRoutingResolver: Sendable {
         downloadDirSource: finalDirSource
       )
     )
+  }
+
+  private static func normalizePOSIXPathScalars(_ trimmed: String) -> String? {
+    guard hasScalarPrefix(trimmed, "/") else { return nil }
+    let components = trimmed.unicodeScalars
+      .split(omittingEmptySubsequences: true, whereSeparator: { $0 == "/" })
+      .map { String(String.UnicodeScalarView($0)) }
+      .filter { !$0.unicodeScalars.elementsEqual(".".unicodeScalars) }
+    return components.isEmpty ? "/" : "/\(components.joined(separator: "/"))"
+  }
+
+  private static func normalizeWindowsDrivePath(_ trimmed: String) -> String? {
+    guard hasWindowsDriveRootPrefix(trimmed),
+      !containsParentTraversal(trimmed)
+    else {
+      return nil
+    }
+    let scalars = trimmed.unicodeScalars
+    var iterator = scalars.makeIterator()
+    guard let driveScalar = iterator.next(),
+      iterator.next() != nil,
+      let sepScalar = iterator.next()
+    else {
+      return nil
+    }
+    let driveLetter = String(driveScalar)
+    let separator = String(sepScalar)
+    let driveRoot = "\(driveLetter):\(separator)"
+    let remainderStart = scalars.index(scalars.startIndex, offsetBy: 3)
+    let components = splitPathScalars(
+      scalars[remainderStart...], omittingEmptySubsequences: true
+    )
+    .filter { !$0.unicodeScalars.elementsEqual(".".unicodeScalars) }
+
+    guard !components.contains(where: { !isValidWindowsComponent($0) }) else {
+      return nil
+    }
+    guard !components.isEmpty else {
+      return driveRoot
+    }
+    return "\(driveRoot)\(components.joined(separator: separator))"
+  }
+
+  private static func normalizeUNCPath(_ trimmed: String, separator: String) -> String? {
+    guard !hasScalarPrefix(trimmed, "\\\\\\"),
+      !hasScalarPrefix(trimmed, "///"),
+      !containsParentTraversal(trimmed)
+    else {
+      return nil
+    }
+    let scalars = trimmed.unicodeScalars
+    let afterPrefix = scalars.index(scalars.startIndex, offsetBy: 2)
+    // Preserve empty segments for server/share validation so "\\server\\share" fails closed.
+    let rawSegments = splitPathScalars(
+      scalars[afterPrefix...], omittingEmptySubsequences: false
+    )
+    guard rawSegments.count >= 2 else { return nil }
+
+    let server = rawSegments[0]
+    let share = rawSegments[1]
+    guard isValidUNCServerComponent(server),
+      isValidWindowsComponent(share)
+    else {
+      return nil
+    }
+
+    let restComponents =
+      rawSegments
+      .dropFirst(2)
+      .filter { !$0.isEmpty && !$0.unicodeScalars.elementsEqual(".".unicodeScalars) }
+    guard !restComponents.contains(where: { !isValidWindowsComponent($0) }) else {
+      return nil
+    }
+
+    let prefix = separator + separator
+    let shareRoot = "\(prefix)\(server)\(separator)\(share)"
+    guard !restComponents.isEmpty else {
+      return shareRoot
+    }
+    return "\(shareRoot)\(separator)\(restComponents.joined(separator: separator))"
+  }
+
+  private static func containsControlCharacter(_ value: String) -> Bool {
+    value.unicodeScalars.contains { scalar in
+      scalar.value == 0 || CharacterSet.controlCharacters.contains(scalar)
+    }
+  }
+
+  private static func isPathSeparator(_ scalar: Unicode.Scalar) -> Bool {
+    scalar == "/" || scalar == "\\"
+  }
+
+  private static func isASCIILetter(_ scalar: Unicode.Scalar) -> Bool {
+    (scalar.value >= 0x41 && scalar.value <= 0x5A)
+      || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+  }
+
+  private static func hasScalarPrefix(_ value: String, _ prefix: String) -> Bool {
+    value.unicodeScalars.starts(with: prefix.unicodeScalars)
+  }
+
+  private static func splitPathScalars(
+    _ scalars: String.UnicodeScalarView.SubSequence,
+    omittingEmptySubsequences: Bool
+  ) -> [String] {
+    scalars.split(
+      omittingEmptySubsequences: omittingEmptySubsequences,
+      whereSeparator: isPathSeparator
+    ).map { String(String.UnicodeScalarView($0)) }
+  }
+
+  private static func hasLeadingMixedSlashPrefix(_ path: String) -> Bool {
+    let scalars = path.unicodeScalars
+    guard scalars.first == "/" else { return false }
+    guard let firstNonForwardSlash = scalars.firstIndex(where: { $0 != "/" }) else {
+      return false
+    }
+    return scalars[firstNonForwardSlash] == "\\"
+  }
+
+  private static func hasWindowsDrivePrefix(_ path: String) -> Bool {
+    var iterator = path.unicodeScalars.makeIterator()
+    guard let first = iterator.next(),
+      isASCIILetter(first),
+      iterator.next() == ":"
+    else {
+      return false
+    }
+    return true
+  }
+
+  private static func hasWindowsDriveRootPrefix(_ path: String) -> Bool {
+    var iterator = path.unicodeScalars.makeIterator()
+    guard let first = iterator.next(),
+      isASCIILetter(first),
+      iterator.next() == ":",
+      let third = iterator.next(),
+      isPathSeparator(third)
+    else {
+      return false
+    }
+    return true
+  }
+
+  private static func isValidWindowsComponent(_ component: String) -> Bool {
+    let scalars = component.unicodeScalars
+    guard let last = scalars.last else { return false }
+    return !scalars.contains(where: {
+      $0 == "\0" || $0 == "\r" || $0 == "\n" || $0 == ":"
+    })
+      && last != " "
+      && last != "."
+  }
+
+  private static func isValidUNCServerComponent(_ component: String) -> Bool {
+    isValidWindowsComponent(component)
+      && !component.unicodeScalars.elementsEqual(".".unicodeScalars)
+      && !component.unicodeScalars.elementsEqual("?".unicodeScalars)
+  }
+
+  private static func containsParentTraversal(_ path: String) -> Bool {
+    path.unicodeScalars
+      .split(omittingEmptySubsequences: true, whereSeparator: isPathSeparator)
+      .contains { $0.elementsEqual("..".unicodeScalars) }
+  }
+
+  private static func rawNonBlankOptional(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    if containsControlCharacter(raw) {
+      return raw
+    }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
   }
 
   private static func resolvePaused(

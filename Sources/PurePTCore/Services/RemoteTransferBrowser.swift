@@ -407,6 +407,29 @@ public final class RemoteTransferBrowser {
   private var deltasSinceFullSync = 0
   private var lastUpdated: Date?
   private var lastInitialFailureMessage: String?
+  private var localizedFailure: LocalizedFailure?
+
+  // Keep only app-authored failure categories. Never cache raw server errors or credentials.
+  private enum LocalizedFailure {
+    case sessionChanged, profileChanged, forbidden, unauthorized, missingSessionID
+
+    func message(for profile: ServerProfile) -> String {
+      switch self {
+      case .sessionChanged:
+        return L10n.string("Server session changed while syncing. Please retry.")
+      case .profileChanged:
+        return TransmissionRPCError.profileChanged.localizedDescription
+      case .forbidden:
+        let diagnosis = ServerConnectionErrorClassifier.classify(
+          error: TransmissionRPCError.forbidden, rawTransportError: nil, profile: profile)
+        return ([diagnosis.message] + diagnosis.recoverySteps.prefix(1)).joined(separator: " ")
+      case .unauthorized:
+        return TransmissionRPCError.unauthorized.localizedDescription
+      case .missingSessionID:
+        return TransmissionRPCError.missingSessionID.localizedDescription
+      }
+    }
+  }
 
   private var serverGeneration: UInt64 = 0
   private var requestSequence: UInt64 = 0
@@ -473,6 +496,40 @@ public final class RemoteTransferBrowser {
     }
     presentationsByID = nextPresentations
     recomputeFilterCountsAndRates()
+    recomputeVisibleRows()
+  }
+
+  /// Rebuilds cached row presentations and search text for the active `L10n.currentLocale` while
+  /// preserving the active filter, search query, and selected transfer.
+  public func refreshLocalization() {
+    if let localizedFailure, let profile = serverProfile,
+      case .stale(let date, .refreshFailed(_, let failures, let delay)) = freshnessState
+    {
+      let message = ServerConnectionErrorClassifier.redact(
+        localizedFailure.message(for: profile), secrets: [profile.password])
+      freshnessState = .stale(
+        lastUpdated: date,
+        reason: .refreshFailed(
+          message: message, consecutiveFailures: failures, nextRetryDelay: delay)
+      )
+      if !hasCompletedInitialFullSync {
+        lastInitialFailureMessage = message
+        if case .failed = viewState { viewState = .failed(message: message) }
+      }
+    }
+    let localeID = L10n.currentLocale
+    var nextPresentations: [TorrentID: TransferRowPresentation] = [:]
+    nextPresentations.reserveCapacity(torrents.count)
+    for torrent in torrents {
+      nextPresentations[torrent.id] = TransferRowPresentation(
+        torrent: torrent,
+        hitAndRunPolicy: hitAndRunPolicy
+      )
+    }
+    presentationsByID = nextPresentations
+    if searchIndex.isBuilt {
+      searchIndex.rebuild(from: torrents, localeIdentifier: localeID)
+    }
     recomputeVisibleRows()
   }
 
@@ -555,6 +612,7 @@ public final class RemoteTransferBrowser {
     aggregateDownloadSpeed = nil
     aggregateUploadSpeed = nil
     backoffPolicy.reset()
+    localizedFailure = nil
     freshnessState = .initial
   }
 
@@ -750,7 +808,7 @@ public final class RemoteTransferBrowser {
           }
           recordFetchFailure(
             sequence: sequence,
-            rawMessage: L10n.string("Server session changed while syncing. Please retry."),
+            localized: .sessionChanged,
             profile: profile
           )
           return false
@@ -772,7 +830,7 @@ public final class RemoteTransferBrowser {
             }
             recordFetchFailure(
               sequence: sequence,
-              rawMessage: L10n.string("Server session changed while syncing. Please retry."),
+              localized: .sessionChanged,
               profile: profile
             )
             return false
@@ -816,7 +874,7 @@ public final class RemoteTransferBrowser {
         }
         recordFetchFailure(
           sequence: sequence,
-          rawMessage: TransmissionRPCError.profileChanged.localizedDescription,
+          localized: .profileChanged,
           profile: profile
         )
         return false
@@ -829,16 +887,17 @@ public final class RemoteTransferBrowser {
           return false
         }
 
-        let rawMessage: String
-        if case TransmissionRPCError.forbidden = error {
-          let diagnosis = ServerConnectionErrorClassifier.classify(
-            error: error, rawTransportError: nil, profile: profile)
-          rawMessage = ([diagnosis.message] + diagnosis.recoverySteps.prefix(1))
-            .joined(separator: " ")
-        } else {
-          rawMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        switch error as? TransmissionRPCError {
+        case .forbidden:
+          recordFetchFailure(sequence: sequence, localized: .forbidden, profile: profile)
+        case .unauthorized:
+          recordFetchFailure(sequence: sequence, localized: .unauthorized, profile: profile)
+        case .missingSessionID:
+          recordFetchFailure(sequence: sequence, localized: .missingSessionID, profile: profile)
+        default:
+          let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+          recordFetchFailure(sequence: sequence, rawMessage: message, profile: profile)
         }
-        recordFetchFailure(sequence: sequence, rawMessage: rawMessage, profile: profile)
         return false
       }
     }
@@ -856,12 +915,14 @@ public final class RemoteTransferBrowser {
   }
 
   private func recordFetchFailure(
-    sequence: UInt64, rawMessage: String, profile: ServerProfile
+    sequence: UInt64, rawMessage: String = "", localized: LocalizedFailure? = nil,
+    profile: ServerProfile
   ) {
+    localizedFailure = localized
     lastAppliedSequence = sequence
     needsFullSync = true
     let redacted = ServerConnectionErrorClassifier.redact(
-      rawMessage,
+      localized?.message(for: profile) ?? rawMessage,
       secrets: [profile.password]
     )
     onRefreshFailure?()
@@ -975,6 +1036,7 @@ public final class RemoteTransferBrowser {
     backoffPolicy.recordSuccess()
     let updatedAt = now()
     lastUpdated = updatedAt
+    localizedFailure = nil
     freshnessState = .fresh(lastUpdated: updatedAt)
 
     if didDataChange || viewState == .loading {

@@ -239,6 +239,8 @@ public struct TaskDetailPresentation: Equatable, Identifiable, Sendable {
   public let downloadDir: String
   /// Unix timestamp when the torrent was added.
   public let addedDate: TimeInterval
+  /// The localized date the torrent was added, or an em dash if unavailable.
+  public let addedDateText: String
   /// Redacted labels associated with this task.
   public let labels: [String]
   /// Whether the torrent is private (`nil` if unknown).
@@ -329,9 +331,13 @@ public struct TaskDetailPresentation: Equatable, Identifiable, Sendable {
       self.ratioText = Formatters.ratio(torrent.uploadRatio)
     }
     self.etaText = torrent.eta < 0 ? "—" : Formatters.eta(torrent.eta)
-    self.peersText = "\(max(0, torrent.peersConnected))"
+    self.peersText = Formatters.count(max(0, torrent.peersConnected), locale: locale)
     self.downloadDir = SafetyRedactor.redactText(torrent.downloadDir, secrets: secrets)
     self.addedDate = torrent.addedDate
+    self.addedDateText =
+      torrent.addedDate.isFinite && torrent.addedDate > 0
+      ? Formatters.absoluteDate(torrent.addedDate, locale: locale)
+      : "—"
     self.labels = torrent.labels.map { SafetyRedactor.redactText($0, secrets: secrets) }
     self.isPrivate = torrent.isPrivateUnknown ? nil : torrent.isPrivate
     self.filesLoaded = filesLoaded || !torrent.files.isEmpty
@@ -434,8 +440,44 @@ public struct TaskRemovalConfirmationState: Equatable, Sendable {
   public var isConfirming: Bool
   /// True when live state changed before dispatch and requires renewed user confirmation.
   public var requiresReconfirmation: Bool
+
+  fileprivate enum Warning: Equatable, Sendable {
+    case deletionDisabled
+    case incompleteProbe
+    case safetySummary
+    case reconfirmation
+    case custom(String)
+  }
+
+  fileprivate var warning: Warning?
+
   /// Optional redacted status or warning message inside the confirmation sheet.
-  public var feedbackMessage: String?
+  public var feedbackMessage: String? {
+    get {
+      switch warning {
+      case .deletionDisabled:
+        return L10n.string(
+          "Deleting remote data was turned off automatically because H&R or cross-seed safety "
+            + "risks were detected."
+        )
+      case .incompleteProbe:
+        return L10n.string(
+          "Cross-seed collision verification was incomplete. Deleting remote data is disabled."
+        )
+      case .safetySummary:
+        return safetyReport.summaryExplanation
+      case .reconfirmation:
+        return L10n.string(
+          "Safety conditions changed before removal. Review the updated warning and confirm again."
+        )
+      case .custom(let message):
+        return message
+      case nil:
+        return nil
+      }
+    }
+    set { warning = newValue.map(Warning.custom) }
+  }
 
   /// True when the Confirm button must be disabled.
   public var isConfirmDisabled: Bool {
@@ -489,11 +531,21 @@ public final class RemoteTaskController {
   /// True while loading full task details (files and trackers) from the backend.
   public private(set) var isLoadingDetail: Bool = false
   /// Redacted error message encountered while loading full task details.
-  public private(set) var detailError: String?
+  public private(set) var detailError: String? {
+    didSet { detailFailure = nil }
+  }
+  @ObservationIgnored private var detailFailure: TransmissionRPCError?
   /// Currently executing mutation action, used to prevent duplicate requests.
   public private(set) var pendingAction: TaskControlAction?
   /// Most recent redacted feedback banner for the inspected task.
-  public private(set) var feedback: TaskControlFeedback?
+  public private(set) var feedback: TaskControlFeedback? {
+    didSet { feedbackSource = nil }
+  }
+  private enum FeedbackSource {
+    case key(String)
+    case ptSafe(PTSafeModeState)
+  }
+  @ObservationIgnored private var feedbackSource: FeedbackSource?
   /// Active removal confirmation state, when the user is reviewing a removal.
   public private(set) var removalConfirmation: TaskRemovalConfirmationState?
   /// Active pause confirmation state when pausing an H&R-protected task.
@@ -631,6 +683,43 @@ public final class RemoteTaskController {
     )
   }
 
+  /// Re-localizes the currently inspected task presentation for the active `L10n.currentLocale`.
+  public func refreshLocalization() {
+    refreshPolicyPresentation()
+    if let detailFailure, let server = activeServer {
+      setDetailError(detailFailure, server: server)
+    }
+    switch feedbackSource {
+    case .key(let key):
+      setLocalizedFeedback(key, isError: feedback?.isError == true)
+    case .ptSafe(let state):
+      setPTSafeFeedback(state)
+    case nil:
+      break
+    }
+  }
+
+  private func setLocalizedFeedback(_ key: String, isError: Bool = false) {
+    let message = L10n.string(key)
+    feedback = isError ? .failed(message: message) : .succeeded(message: message)
+    feedbackSource = .key(key)
+  }
+
+  private func setPTSafeFeedback(_ state: PTSafeModeState) {
+    let explanation = PTSafeModeAssessment.explanation(for: state)
+    feedback = .failed(message: SensitiveTextRedactor.redactTrackerMessage(explanation))
+    feedbackSource = .ptSafe(state)
+  }
+
+  /// Preserve the original safety decision without retaining the report or repeating the RPC.
+  private func setResumeFailure(_ report: TransferActionSafetyReport, fallback: String) {
+    if case .ptSafeModeNotVerified(let assessment) = report.blockedItems.first?.restrictions.first {
+      setPTSafeFeedback(assessment.state)
+    } else {
+      feedback = .failed(message: fallback)
+    }
+  }
+
   /// Clears the transient feedback banner.
   public func clearFeedback() {
     feedback = nil
@@ -650,21 +739,15 @@ public final class RemoteTaskController {
     }
     // Reject reusable numeric IDs and daemon selectors that could target several tasks.
     guard torrentID.isCanonicalInfoHash else {
-      feedback = .failed(
-        message: L10n.string("The selected task changed. Action was cancelled safely.")
-      )
+      setLocalizedFeedback("The selected task changed. Action was cancelled safely.", isError: true)
       return nil
     }
     if let expectedTorrentID, expectedTorrentID != torrentID {
-      feedback = .failed(
-        message: L10n.string("The selected task changed. Action was cancelled safely.")
-      )
+      setLocalizedFeedback("The selected task changed. Action was cancelled safely.", isError: true)
       return nil
     }
     if let expectedServerID, expectedServerID != server.id {
-      feedback = .failed(
-        message: L10n.string("The active server changed. Action was cancelled safely.")
-      )
+      setLocalizedFeedback("The active server changed. Action was cancelled safely.", isError: true)
       return nil
     }
     return (torrentID, server, backend)
@@ -736,7 +819,7 @@ public final class RemoteTaskController {
       return
     }
     if !report.alreadySatisfiedItems.isEmpty {
-      feedback = .succeeded(message: L10n.string("Task is already paused."))
+      setLocalizedFeedback("Task is already paused.")
       await refreshAfterMutation(expectedGeneration: expectedGen)
       return
     }
@@ -826,10 +909,10 @@ public final class RemoteTaskController {
       case .executed:
         dispatchedMutationCount += 1
         pauseConfirmation = nil
-        feedback = .succeeded(message: L10n.string("Task paused."))
+        setLocalizedFeedback("Task paused.")
       case .noOp:
         pauseConfirmation = nil
-        feedback = .succeeded(message: L10n.string("Task is already paused."))
+        setLocalizedFeedback("Task is already paused.")
       case .blocked(let freshReport):
         pauseConfirmation = nil
         feedback = .failed(message: freshReport.summaryExplanation)
@@ -894,7 +977,7 @@ public final class RemoteTaskController {
     guard expectedGen == sessionGeneration else { return }
 
     if let blocked = report.blockedItems.first {
-      feedback = .failed(message: blocked.explanation)
+      setResumeFailure(report, fallback: blocked.explanation)
       await refreshAfterMutation(expectedGeneration: expectedGen)
       return
     }
@@ -912,13 +995,11 @@ public final class RemoteTaskController {
       switch outcome {
       case .executed:
         dispatchedMutationCount += 1
-        feedback = .succeeded(message: L10n.string("Task resumed."))
+        setLocalizedFeedback("Task resumed.")
       case .noOp:
-        feedback = .succeeded(message: L10n.string("Task is already active."))
-      case .blocked(let freshReport):
-        feedback = .failed(message: freshReport.summaryExplanation)
-      case .needsReconfirmation(let freshReport):
-        feedback = .failed(message: freshReport.summaryExplanation)
+        setLocalizedFeedback("Task is already active.")
+      case .blocked(let freshReport), .needsReconfirmation(let freshReport):
+        setResumeFailure(freshReport, fallback: freshReport.summaryExplanation)
       }
       await refreshAfterMutation(expectedGeneration: expectedGen)
     } catch {
@@ -948,9 +1029,7 @@ public final class RemoteTaskController {
     }
 
     guard context.backend.capabilities.supportsReannounce else {
-      feedback = .failed(
-        message: L10n.string("This server does not support manual reannounce.")
-      )
+      setLocalizedFeedback("This server does not support manual reannounce.", isError: true)
       return
     }
 
@@ -993,8 +1072,8 @@ public final class RemoteTaskController {
     let snapshot = await context.backend.profileSnapshot
     guard matchesSelection(snapshot, generation: expectedGen) else {
       if expectedGen == sessionGeneration {
-        feedback = .failed(
-          message: L10n.string("The active server changed. Action was cancelled safely."))
+        setLocalizedFeedback(
+          "The active server changed. Action was cancelled safely.", isError: true)
       }
       return
     }
@@ -1025,7 +1104,7 @@ public final class RemoteTaskController {
       }
       guard expectedGen == sessionGeneration else { return }
       dispatchedMutationCount += 1
-      feedback = .succeeded(message: L10n.string("Reannounce requested."))
+      setLocalizedFeedback("Reannounce requested.")
       await refreshAfterMutation(expectedGeneration: expectedGen)
     } catch {
       guard expectedGen == sessionGeneration else { return }
@@ -1093,14 +1172,11 @@ public final class RemoteTaskController {
 
       var effectiveDeleteLocalData = deleteLocalData
       var report = initialReport
-      var message: String?
+      var warning: TaskRemovalConfirmationState.Warning?
 
       if deleteLocalData && initialReport.shouldAutoDisableDeleteLocalData {
         effectiveDeleteLocalData = false
-        message = L10n.string(
-          "Deleting remote data was turned off automatically because H&R or cross-seed safety "
-            + "risks were detected."
-        )
+        warning = .deletionDisabled
         report = await guardEngine.prepareTransferAction(
           targetIDs: [context.torrentID],
           action: .remove(deleteLocalData: false),
@@ -1133,7 +1209,7 @@ public final class RemoteTaskController {
         isProbingSafety: false,
         isConfirming: false,
         requiresReconfirmation: false,
-        feedbackMessage: message
+        warning: warning
       )
     }
     removalProbeTask = task
@@ -1198,9 +1274,7 @@ public final class RemoteTaskController {
       updated.safetyReport = freshReport
       updated.isProbingSafety = false
       if enabled && freshReport.collisionProbeDidFail {
-        updated.feedbackMessage = L10n.string(
-          "Cross-seed collision verification was incomplete. Deleting remote data is disabled."
-        )
+        updated.warning = .incompleteProbe
       }
       self.removalConfirmation = updated
     }
@@ -1266,10 +1340,8 @@ public final class RemoteTaskController {
         dispatchedMutationCount += 1
         removalConfirmation = nil
         didRemoveInspectedTask = true
-        feedback = .succeeded(
-          message: deleteLocalData
-            ? L10n.string("Task and remote data removed.")
-            : L10n.string("Task removed. Remote data was kept.")
+        setLocalizedFeedback(
+          deleteLocalData ? "Task and remote data removed." : "Task removed. Remote data was kept."
         )
         await onAfterMutation?()
 
@@ -1278,14 +1350,14 @@ public final class RemoteTaskController {
         latestTorrent = nil
         detail = nil
         detailError = L10n.string("This task is no longer available on the server.")
-        feedback = .succeeded(message: L10n.string("Task was already removed."))
+        setLocalizedFeedback("Task was already removed.")
         await onAfterMutation?()
 
       case .blocked(let freshReport):
         guard confirmationGeneration == removalProbeGeneration else { return }
         confirmation.isConfirming = false
         confirmation.safetyReport = freshReport
-        confirmation.feedbackMessage = freshReport.summaryExplanation
+        confirmation.warning = .safetySummary
         if !clearMissingRemovalTarget(freshReport) {
           removalConfirmation = confirmation
         }
@@ -1297,9 +1369,7 @@ public final class RemoteTaskController {
         confirmation.isConfirming = false
         confirmation.safetyReport = freshReport
         confirmation.requiresReconfirmation = true
-        confirmation.feedbackMessage = L10n.string(
-          "Safety conditions changed before removal. Review the updated warning and confirm again."
-        )
+        confirmation.warning = .reconfirmation
         removalConfirmation = confirmation
       }
     } catch {
@@ -1398,10 +1468,22 @@ public final class RemoteTaskController {
       else {
         return false
       }
-      detailError = SensitiveTextRedactor.redactTrackerMessage(
-        SafetyRedactor.redactError(error, secrets: [server.password])
-      )
+      setDetailError(error, server: server)
       return false
+    }
+  }
+
+  private func setDetailError(_ error: Error, server: ServerProfile) {
+    detailError = SensitiveTextRedactor.redactTrackerMessage(
+      SafetyRedactor.redactError(error, secrets: [server.password])
+    )
+    // Only retain payload-free categories. Other errors may contain private response data.
+    guard let rpcError = error as? TransmissionRPCError else { return }
+    switch rpcError {
+    case .unauthorized, .forbidden, .missingSessionID, .profileChanged:
+      detailFailure = rpcError
+    default:
+      break
     }
   }
 

@@ -10,6 +10,8 @@ import UniformTypeIdentifiers
 /// structured around `MobileTorrentImportCoordinator` for reuse in the Pro Share Extension.
 struct AddTorrentSheet: View {
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @State private var coordinator: MobileTorrentImportCoordinator
   @State private var sourceMode: SourceMode = .magnet
   @State private var magnetText: String = ""
@@ -186,7 +188,7 @@ struct AddTorrentSheet: View {
           .autocorrectionDisabled()
           .font(.callout.monospaced())
 
-          HStack {
+          MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center) {
             Button {
               if let pasted = UIPasteboard.general.string {
                 magnetText = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -196,14 +198,16 @@ struct AddTorrentSheet: View {
               Label(L10n.string("Paste"), systemImage: "doc.on.clipboard")
             }
 
-            Spacer()
+            if !dynamicTypeSize.isAccessibilitySize {
+              Spacer()
+            }
 
             Button(L10n.string("Preview Magnet")) {
               Task {
                 await prepareInput(.magnetURI(magnetText))
               }
             }
-            .buttonStyle(.borderedProminent)
+            .mobilePrimaryProminentButton()
             .disabled(magnetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           }
         }
@@ -215,7 +219,7 @@ struct AddTorrentSheet: View {
           } label: {
             Label(L10n.string("Choose .torrent File"), systemImage: "doc.badge.plus")
           }
-          .buttonStyle(.borderedProminent)
+          .mobilePrimaryProminentButton()
         }
       }
 
@@ -292,7 +296,7 @@ struct AddTorrentSheet: View {
         }
       }
       if let fileCount = preview.safetyReport.preview.fileCount {
-        LabeledContent(L10n.string("Files"), value: "\(fileCount)")
+        LabeledContent(L10n.string("Files"), value: Formatters.count(fileCount))
       }
       if let totalBytes = preview.safetyReport.preview.totalSizeBytes {
         LabeledContent(L10n.string("Size"), value: Formatters.compactBytes(totalBytes))
@@ -334,12 +338,20 @@ struct AddTorrentSheet: View {
           preview.safetyReport.ptSafeAssessment.badgeTitle,
           systemImage: preview.safetyReport.ptSafeAssessment.symbolName
         )
-        .foregroundStyle(verified ? .green : .orange)
+        .foregroundStyle(
+          verified
+            ? MobileTheme.successForeground.color(for: colorScheme)
+            : MobileTheme.warningForeground.color(for: colorScheme)
+        )
       }
       if !preview.safetyReport.ptSafeAssessment.isVerified {
-        Text(preview.safetyReport.ptSafeAssessment.explanation)
-          .font(.caption)
-          .foregroundStyle(.orange)
+        Label(
+          preview.safetyReport.ptSafeAssessment.explanation,
+          systemImage: "exclamationmark.triangle.fill"
+        )
+        .font(.caption)
+        .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+        .fixedSize(horizontal: false, vertical: true)
       }
     }
 
@@ -428,7 +440,7 @@ struct AddTorrentSheet: View {
     let selectedBytes = preview.fileSelection.selectedBytes(allFiles: metadata.files)
 
     return Section {
-      HStack {
+      MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 8) {
         Text(
           L10n.format(
             "%lld of %lld selected (%@)",
@@ -439,35 +451,42 @@ struct AddTorrentSheet: View {
         )
         .font(.caption.monospacedDigit())
         .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
 
-        Spacer()
-
-        Button(L10n.string("All")) {
-          var next = preview.fileSelection
-          next.selectAll(files: metadata.files)
-          coordinator.updateFileSelection(next)
+        if !dynamicTypeSize.isAccessibilitySize {
+          Spacer()
         }
-        .buttonStyle(.borderless)
-        .font(.caption)
 
-        Button(L10n.string("None")) {
-          var next = preview.fileSelection
-          next.deselectAll()
-          coordinator.updateFileSelection(next)
+        HStack(spacing: 12) {
+          Button(L10n.string("All")) {
+            var next = preview.fileSelection
+            next.selectAll(files: metadata.files)
+            coordinator.updateFileSelection(next)
+          }
+          .buttonStyle(.borderless)
+          .font(.caption)
+
+          Button(L10n.string("None")) {
+            var next = preview.fileSelection
+            next.deselectAll()
+            coordinator.updateFileSelection(next)
+          }
+          .buttonStyle(.borderless)
+          .font(.caption)
         }
-        .buttonStyle(.borderless)
-        .font(.caption)
       }
 
       if preview.prepared.paddingExcludedCount > 0 {
         Text(
-          L10n.format(
-            "%lld padding file(s) excluded automatically.",
-            preview.prepared.paddingExcludedCount
+          L10n.plural(
+            preview.prepared.paddingExcludedCount,
+            singular: "%lld padding file excluded automatically.",
+            plural: "%lld padding files excluded automatically."
           )
         )
         .font(.caption2)
         .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
       }
 
       ForEach(payloadFiles) { file in
@@ -482,33 +501,50 @@ struct AddTorrentSheet: View {
     let isWanted = preview.fileSelection.isWanted(file.index)
     let currentPriority = preview.fileSelection.priority(for: file.index)
 
-    return HStack(spacing: 10) {
-      Button {
-        var next = preview.fileSelection
-        next.setWanted(!isWanted, for: file.index)
-        coordinator.updateFileSelection(next)
-      } label: {
-        Image(systemName: isWanted ? "checkmark.circle.fill" : "circle")
-          .foregroundStyle(isWanted ? Color.accentColor : .secondary)
-          .font(.title3)
-      }
-      .buttonStyle(.plain)
+    let safePath = displayText(file.relativePath)
+    return MobileAdaptiveStack(
+      horizontalAlignment: .leading,
+      verticalAlignment: .center,
+      spacing: 10
+    ) {
+      HStack(spacing: 10) {
+        Button {
+          var next = preview.fileSelection
+          next.setWanted(!isWanted, for: file.index)
+          coordinator.updateFileSelection(next)
+        } label: {
+          Image(systemName: isWanted ? "checkmark.circle.fill" : "circle")
+            .foregroundStyle(isWanted ? Color.accentColor : .secondary)
+            .font(.title3)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(safePath)
+        .accessibilityValue(isWanted ? L10n.string("Selected") : L10n.string("Skipped"))
+        .accessibilityHint(
+          isWanted
+            ? L10n.string("Double tap to skip this file.")
+            : L10n.string("Double tap to include this file.")
+        )
 
-      VStack(alignment: .leading, spacing: 2) {
-        Text(displayText(file.relativePath))
-          .font(.caption)
-          .lineLimit(2)
-          .foregroundStyle(isWanted ? .primary : .secondary)
-        Text(Formatters.compactBytes(file.length))
-          .font(.caption2.monospacedDigit())
-          .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(safePath)
+            .font(.caption)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(isWanted ? .primary : .secondary)
+          Text(Formatters.compactBytes(file.length))
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
       }
 
-      Spacer(minLength: 4)
+      if !dynamicTypeSize.isAccessibilitySize {
+        Spacer(minLength: 4)
+      }
 
       if isWanted && preview.supportedFilePriorities.count > 1 {
         Picker(
-          L10n.string("Priority"),
+          L10n.format("Priority for %@", safePath),
           selection: Binding(
             get: { currentPriority },
             set: { newPriority in
@@ -524,6 +560,7 @@ struct AddTorrentSheet: View {
         }
         .labelsHidden()
         .pickerStyle(.menu)
+        .accessibilityLabel(L10n.format("Priority for %@", safePath))
       }
     }
   }

@@ -1244,6 +1244,21 @@ public struct PurePTStore: Sendable {
     AppLanguageMode.loadPersisted(from: defaultsBox.defaults)
   }
 
+  /// Persists the selected UI language mode.
+  public func setLanguageMode(_ mode: AppLanguageMode) {
+    defaultsBox.defaults.set(mode.rawValue, forKey: AppPersistenceKeys.languageMode)
+  }
+
+  /// Loads the persisted appearance mode raw value, if one has been saved.
+  public func loadAppearanceModeRawValue() -> String? {
+    defaultsBox.defaults.string(forKey: AppPersistenceKeys.appearanceMode)
+  }
+
+  /// Persists the selected appearance mode raw value.
+  public func setAppearanceModeRawValue(_ rawValue: String) {
+    defaultsBox.defaults.set(rawValue, forKey: AppPersistenceKeys.appearanceMode)
+  }
+
   /// Loads all persisted server profiles strictly, throwing if the stored JSON is corrupt.
   public func loadStoredProfilesStrict() throws -> [ServerProfile] {
     try loadPersistedProfilesStrict()
