@@ -136,7 +136,9 @@ struct MobileShellView: View {
       }
     }
     .onOpenURL { url in
-      if let targetSection = model.handleIncomingURL(url) {
+      if let targetSection = model.handleIncomingURL(
+        url, navigation: navigation, owner: inspectorOwner)
+      {
         navigation.selectSection(targetSection)
         if targetSection == .transfers && !model.taskController.isCommandPending
           && model.inspectedTorrentID == nil

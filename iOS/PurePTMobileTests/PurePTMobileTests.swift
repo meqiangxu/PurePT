@@ -1079,6 +1079,10 @@ struct PurePTMobileTests {
       expectedServerID: profile.id
     )
     #expect(model.taskController.removalConfirmation != nil)
+    let errorsURL = try #require(PurePTMobileDeepLink.errorsURL)
+    model.handleIncomingURL(errorsURL, navigation: MobileShellNavigationState(), owner: other)
+    #expect(model.inspectorOwner === owner)
+    #expect(model.taskController.removalConfirmation != nil)
     model.taskController.cancelRemoval()
     #expect(model.taskController.removalConfirmation == nil)
     #expect(!model.shouldCloseAfterRemovalSheet(for: owner, taskID: firstID))

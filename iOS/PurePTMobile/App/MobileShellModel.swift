@@ -738,14 +738,19 @@ final class MobileShellModel {
 
   /// Handles read-only links opened by the user from Shortcuts or Siri.
   @discardableResult
-  func handleIncomingURL(_ url: URL) -> MobileShellSection? {
+  func handleIncomingURL(
+    _ url: URL, navigation: MobileShellNavigationState, owner: InspectorOwner
+  ) -> MobileShellSection? {
     guard case .success(let action) = PurePTURLRouter.parse(url) else {
       return nil
     }
     switch action {
     case .openErrors:
       if !taskController.isCommandPending {
-        resetInspector()
+        dismissInspector(owner: owner)
+      }
+      if navigation.columnVisibility == .detailOnly {
+        navigation.columnVisibility = .all
       }
       transferBrowser.setSearchQuery("")
       transferBrowser.setFilter(.errors)

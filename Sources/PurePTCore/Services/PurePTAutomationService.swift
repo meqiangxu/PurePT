@@ -1715,7 +1715,7 @@ public struct PurePTAutomationService: Sendable {
     }
   }
 
-  // Keep tracker coverage and evaluation bound to the same rules in list and reclaim reports.
+  // Keep tracker coverage and evaluation bound to the same rules in automation reports.
   private func currentReport(
     using backend: any TorrentBackend
   ) async throws -> ([Torrent], HitAndRunPolicy, [TrackerProfile]) {
@@ -1859,21 +1859,11 @@ public struct PurePTAutomationService: Sendable {
   internal func getStatusSnapshot(
     for profile: ServerProfile,
     timeout: TimeInterval?,
-    policyOverride: HitAndRunPolicy? = nil,
-    trackerProfilesOverride: [TrackerProfile]? = nil
+    rules: (policy: HitAndRunPolicy, profiles: [TrackerProfile])? = nil
   ) async throws -> StatusSnapshotResult {
     let resolvedBackend = await backend(for: profile)
-    let policy = policyOverride ?? store.loadHitAndRunPolicy()
-    let trackerProfiles: [TrackerProfile]
-    if let trackerProfilesOverride {
-      trackerProfiles = trackerProfilesOverride
-    } else if profile.engine == .qbittorrent && policy.isEnabled {
-      trackerProfiles = try store.loadTrackerProfilesStrict() ?? []
-    } else {
-      trackerProfiles = store.loadTrackerProfiles()
-    }
     // Sequential RPC calls ensure HTTP 409 / SID session negotiation coalesces cleanly.
-    let (config, speeds, torrents) = try await Self.withOptionalTimeout(timeout) {
+    let (config, speeds, inventory) = try await Self.withOptionalTimeout(timeout) {
       let fetchedConfig: SessionConfig
       let fetchedSpeeds: SessionTransferSpeeds
       if let timeout, timeout.isFinite, timeout > 0 {
@@ -1884,13 +1874,15 @@ public struct PurePTAutomationService: Sendable {
         fetchedConfig = try await resolvedBackend.getSession()
         fetchedSpeeds = try await resolvedBackend.getTransferSpeeds()
       }
-      let fetchedTorrents = try await reportTorrents(
-        using: resolvedBackend,
-        policy: policy,
-        trackerProfiles: trackerProfiles
-      )
-      return (fetchedConfig, fetchedSpeeds, fetchedTorrents)
+      if let rules {
+        let torrents = try await reportTorrents(
+          using: resolvedBackend, policy: rules.policy, trackerProfiles: rules.profiles)
+        return (fetchedConfig, fetchedSpeeds, (torrents, rules.policy, rules.profiles))
+      }
+      let current = try await currentReport(using: resolvedBackend)
+      return (fetchedConfig, fetchedSpeeds, current)
     }
+    let (torrents, policy, trackerProfiles) = inventory
 
     let pausedCount = torrents.filter { $0.status.isPaused }.count
     let totalCount = torrents.count
@@ -2000,11 +1992,18 @@ public struct PurePTAutomationService: Sendable {
     let snapshot = try await getStatusSnapshot(
       for: profile,
       timeout: timeout,
-      policyOverride: policy,
-      trackerProfilesOverride: trackerProfiles
+      rules: (policy, trackerProfiles)
     )
     let evaluations = snapshot.torrents.map {
       (torrent: $0, evaluation: policy.evaluate(for: $0, trackerProfiles: trackerProfiles))
+    }
+    // Older qBittorrent inventories omit seeding time. A missing duration can
+    // change protection or the remaining obligation, even when the ratio is known.
+    if evaluations.contains(where: {
+      !$0.torrent.telemetry.seedingTime && $0.evaluation.isProtected
+        && $0.evaluation.requiredSeedSeconds != nil
+    }) {
+      throw TransmissionRPCError.decodingError("Missing seeding time")
     }
     let protectedEvaluations = evaluations.filter(\.evaluation.isProtected).map(\.evaluation)
     let protectedCount = protectedEvaluations.count

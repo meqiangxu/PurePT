@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import PurePTCore
@@ -151,13 +152,17 @@ struct MobileReadOnlyIntentsTests {
     model.transferBrowser.setSearchQuery("stale search")
 
     let errorsURL = try #require(PurePTMobileDeepLink.errorsURL)
-    let section = model.handleIncomingURL(errorsURL)
+    let navigation = MobileShellNavigationState()
+    navigation.columnVisibility = .detailOnly
+    let owner = MobileShellModel.InspectorOwner()
+    let section = model.handleIncomingURL(errorsURL, navigation: navigation, owner: owner)
+    #expect(navigation.columnVisibility != .detailOnly)
     #expect(section == .transfers)
     #expect(model.transferBrowser.activeFilter == .errors)
     #expect(model.transferBrowser.searchQuery.isEmpty)
 
     let addURL = try #require(URL(string: "purept://add?url=magnet:?xt=urn:btih:1234"))
-    #expect(model.handleIncomingURL(addURL) == nil)
+    #expect(model.handleIncomingURL(addURL, navigation: navigation, owner: owner) == nil)
   }
 
   @Test("AppShortcuts.xcstrings provides en, es, and zh-Hans phrases with applicationName")

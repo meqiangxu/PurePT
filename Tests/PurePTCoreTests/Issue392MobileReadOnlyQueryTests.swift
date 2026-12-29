@@ -20,6 +20,7 @@ private actor RecordingReadOnlyTorrentBackend: TorrentBackend {
   private var forcedError: Error?
   private var observedURLErrorCode: Int?
   private var delayNanoseconds: UInt64
+  private let onSession: (@Sendable () throws -> Void)?
 
   private var readCalls: [String] = []
   private var mutatingCalls: [String] = []
@@ -49,7 +50,8 @@ private actor RecordingReadOnlyTorrentBackend: TorrentBackend {
     detailedTorrents: [Torrent]? = nil,
     forcedError: Error? = nil,
     observedURLErrorCode: Int? = nil,
-    delayNanoseconds: UInt64 = 0
+    delayNanoseconds: UInt64 = 0,
+    onSession: (@Sendable () throws -> Void)? = nil
   ) {
     self.engineKind = profile.engine
     self.capabilities = capabilities ?? profile.engine.capabilities
@@ -67,6 +69,7 @@ private actor RecordingReadOnlyTorrentBackend: TorrentBackend {
     self.forcedError = forcedError
     self.observedURLErrorCode = observedURLErrorCode
     self.delayNanoseconds = delayNanoseconds
+    self.onSession = onSession
   }
 
   func recordedReadCalls() -> [String] { readCalls }
@@ -95,6 +98,7 @@ private actor RecordingReadOnlyTorrentBackend: TorrentBackend {
   }
 
   func getSession() async throws -> SessionConfig {
+    try onSession?()
     readCalls.append("getSession")
     try await maybeDelayAndThrow()
     return sessionConfig
@@ -617,6 +621,55 @@ struct Issue392MobileReadOnlyQueryTests {
     #expect(transport.calls.map(\.method) == ["session-get"])
     #expect(result.availability == .unconfigured)
     #expect(result.activeTaskCount == nil)
+  }
+
+  @Test("Status applies current H&R rules when the session read overlaps an edit")
+  func statusDuringRuleEdit() async throws {
+    let profile = ServerProfile(name: "Primary", host: "198.51.100.11")
+    let store = try makeStore(profiles: [profile])
+    try store.saveHitAndRunPolicy(
+      HitAndRunPolicy(defaultRule: HitAndRunRule(minimumSeedHours: 72, targetRatio: nil)))
+    let backend = RecordingReadOnlyTorrentBackend(
+      profile: profile, torrents: [makeTorrent(secondsSeeding: 80 * 3_600)],
+      onSession: {
+        try store.saveHitAndRunPolicy(
+          HitAndRunPolicy(defaultRule: HitAndRunRule(minimumSeedHours: 168, targetRatio: nil)))
+      })
+    let service = PurePTAutomationService(store: store, backendFactory: { _ in backend })
+    let report = try await service.getStatus()
+    #expect(report.protectedHitAndRunCount == 1)
+    #expect(report.topHitAndRunTimers.count == 1)
+  }
+
+  @Test("Older qB inventories can omit seeding time without implying zero seconds")
+  func missingSeedingTime() async throws {
+    let profile = ServerProfile(name: "QB", host: "198.51.100.20", engine: .qbittorrent)
+    let store = try makeStore(profiles: [profile])
+    for (duration, ratioOnly) in [("", false), (",\"seeding_time\":0", false), ("", true)] {
+      let json = """
+        {"state":"uploading","progress":1,"size":4096,"total_size":4096,
+         "amount_left":0,"ratio":0.2,"is_private":true\(duration)}
+        """
+      let patch = try JSONDecoder().decode(QBittorrentTorrentPatch.self, from: Data(json.utf8))
+      let row = QBittorrentTorrentSnapshot(
+        hash: String(repeating: "a", count: 40), patch: patch
+      ).toTorrent()
+      let rule = HitAndRunRule(
+        minimumSeedHours: ratioOnly ? nil : 72, targetRatio: ratioOnly ? 1.5 : nil)
+      try store.saveHitAndRunPolicy(HitAndRunPolicy(defaultRule: rule))
+      let backend = RecordingReadOnlyTorrentBackend(profile: profile, torrents: [row])
+      let result = await MobileReadOnlyQueryService(
+        store: store, backendFactory: { _ in backend }
+      ).checkHitAndRunProtection()
+      if duration.isEmpty && !ratioOnly {
+        #expect(result.availability == .unknown)
+        #expect(result.protectedTaskCount == nil)
+        #expect(result.nearestRemainingSeconds == nil)
+      } else {
+        #expect(result.availability == .live)
+        #expect(result.protectedTaskCount == 1)
+      }
+    }
   }
 
   @Test("A rule edited during a query cannot yield live H&R clearance")
