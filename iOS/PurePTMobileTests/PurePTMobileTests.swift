@@ -1081,6 +1081,17 @@ struct PurePTMobileTests {
     #expect(model.taskController.removalConfirmation != nil)
     model.taskController.cancelRemoval()
     #expect(model.taskController.removalConfirmation == nil)
+    #expect(!model.shouldCloseAfterRemovalSheet(for: owner, taskID: firstID))
+
+    await model.taskController.prepareRemoval(
+      deleteLocalData: false, expectedTorrentID: firstID, expectedServerID: profile.id)
+    // Simulate a poll losing the selected transfer while the sheet is still visible.
+    model.transferBrowser.selectTorrent(nil)
+    #expect(!model.shouldCloseAfterRemovalSheet(for: owner, taskID: firstID))
+    model.taskController.cancelRemoval()
+    #expect(model.shouldCloseAfterRemovalSheet(for: owner, taskID: firstID))
+    #expect(!model.shouldCloseAfterRemovalSheet(for: other, taskID: firstID))
+    #expect(model.taskController.dispatchedMutationCount == 0)
 
     #expect(model.removeSavedServer(confirmedID: profile.id))
     #expect(model.taskController.detail == nil)

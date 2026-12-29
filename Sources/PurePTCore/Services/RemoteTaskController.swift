@@ -499,7 +499,10 @@ public final class RemoteTaskController {
   /// Currently executing mutation action, used to prevent duplicate requests.
   public private(set) var pendingAction: TaskControlAction?
   /// Most recent redacted feedback banner for the inspected task.
-  public private(set) var feedback: TaskControlFeedback?
+  public private(set) var feedback: TaskControlFeedback? {
+    didSet { feedbackKey = nil }
+  }
+  @ObservationIgnored private var feedbackKey: String?
   /// Active removal confirmation state, when the user is reviewing a removal.
   public private(set) var removalConfirmation: TaskRemovalConfirmationState?
   /// Active pause confirmation state when pausing an H&R-protected task.
@@ -640,6 +643,15 @@ public final class RemoteTaskController {
   /// Re-localizes the currently inspected task presentation for the active `L10n.currentLocale`.
   public func refreshLocalization() {
     refreshPolicyPresentation()
+    if let feedbackKey, let feedback {
+      setLocalizedFeedback(feedbackKey, isError: feedback.isError)
+    }
+  }
+
+  private func setLocalizedFeedback(_ key: String, isError: Bool = false) {
+    let message = L10n.string(key)
+    feedback = isError ? .failed(message: message) : .succeeded(message: message)
+    feedbackKey = key
   }
 
   /// Clears the transient feedback banner.
@@ -661,21 +673,15 @@ public final class RemoteTaskController {
     }
     // Reject reusable numeric IDs and daemon selectors that could target several tasks.
     guard torrentID.isCanonicalInfoHash else {
-      feedback = .failed(
-        message: L10n.string("The selected task changed. Action was cancelled safely.")
-      )
+      setLocalizedFeedback("The selected task changed. Action was cancelled safely.", isError: true)
       return nil
     }
     if let expectedTorrentID, expectedTorrentID != torrentID {
-      feedback = .failed(
-        message: L10n.string("The selected task changed. Action was cancelled safely.")
-      )
+      setLocalizedFeedback("The selected task changed. Action was cancelled safely.", isError: true)
       return nil
     }
     if let expectedServerID, expectedServerID != server.id {
-      feedback = .failed(
-        message: L10n.string("The active server changed. Action was cancelled safely.")
-      )
+      setLocalizedFeedback("The active server changed. Action was cancelled safely.", isError: true)
       return nil
     }
     return (torrentID, server, backend)
@@ -747,7 +753,7 @@ public final class RemoteTaskController {
       return
     }
     if !report.alreadySatisfiedItems.isEmpty {
-      feedback = .succeeded(message: L10n.string("Task is already paused."))
+      setLocalizedFeedback("Task is already paused.")
       await refreshAfterMutation(expectedGeneration: expectedGen)
       return
     }
@@ -837,10 +843,10 @@ public final class RemoteTaskController {
       case .executed:
         dispatchedMutationCount += 1
         pauseConfirmation = nil
-        feedback = .succeeded(message: L10n.string("Task paused."))
+        setLocalizedFeedback("Task paused.")
       case .noOp:
         pauseConfirmation = nil
-        feedback = .succeeded(message: L10n.string("Task is already paused."))
+        setLocalizedFeedback("Task is already paused.")
       case .blocked(let freshReport):
         pauseConfirmation = nil
         feedback = .failed(message: freshReport.summaryExplanation)
@@ -923,9 +929,9 @@ public final class RemoteTaskController {
       switch outcome {
       case .executed:
         dispatchedMutationCount += 1
-        feedback = .succeeded(message: L10n.string("Task resumed."))
+        setLocalizedFeedback("Task resumed.")
       case .noOp:
-        feedback = .succeeded(message: L10n.string("Task is already active."))
+        setLocalizedFeedback("Task is already active.")
       case .blocked(let freshReport):
         feedback = .failed(message: freshReport.summaryExplanation)
       case .needsReconfirmation(let freshReport):
@@ -959,9 +965,7 @@ public final class RemoteTaskController {
     }
 
     guard context.backend.capabilities.supportsReannounce else {
-      feedback = .failed(
-        message: L10n.string("This server does not support manual reannounce.")
-      )
+      setLocalizedFeedback("This server does not support manual reannounce.", isError: true)
       return
     }
 
@@ -1004,8 +1008,8 @@ public final class RemoteTaskController {
     let snapshot = await context.backend.profileSnapshot
     guard matchesSelection(snapshot, generation: expectedGen) else {
       if expectedGen == sessionGeneration {
-        feedback = .failed(
-          message: L10n.string("The active server changed. Action was cancelled safely."))
+        setLocalizedFeedback(
+          "The active server changed. Action was cancelled safely.", isError: true)
       }
       return
     }
@@ -1036,7 +1040,7 @@ public final class RemoteTaskController {
       }
       guard expectedGen == sessionGeneration else { return }
       dispatchedMutationCount += 1
-      feedback = .succeeded(message: L10n.string("Reannounce requested."))
+      setLocalizedFeedback("Reannounce requested.")
       await refreshAfterMutation(expectedGeneration: expectedGen)
     } catch {
       guard expectedGen == sessionGeneration else { return }
@@ -1277,10 +1281,8 @@ public final class RemoteTaskController {
         dispatchedMutationCount += 1
         removalConfirmation = nil
         didRemoveInspectedTask = true
-        feedback = .succeeded(
-          message: deleteLocalData
-            ? L10n.string("Task and remote data removed.")
-            : L10n.string("Task removed. Remote data was kept.")
+        setLocalizedFeedback(
+          deleteLocalData ? "Task and remote data removed." : "Task removed. Remote data was kept."
         )
         await onAfterMutation?()
 
@@ -1289,7 +1291,7 @@ public final class RemoteTaskController {
         latestTorrent = nil
         detail = nil
         detailError = L10n.string("This task is no longer available on the server.")
-        feedback = .succeeded(message: L10n.string("Task was already removed."))
+        setLocalizedFeedback("Task was already removed.")
         await onAfterMutation?()
 
       case .blocked(let freshReport):

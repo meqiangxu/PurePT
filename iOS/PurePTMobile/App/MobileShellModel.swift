@@ -179,6 +179,14 @@ final class MobileShellModel {
     resetInspector()
   }
 
+  /// Polling can clear selection while the removal sheet owns the presentation.
+  func shouldCloseAfterRemovalSheet(for owner: InspectorOwner, taskID: TorrentID) -> Bool {
+    guard inspectorOwner === owner, inspectedTorrentID == taskID,
+      taskController.removalConfirmation == nil
+    else { return false }
+    return taskController.didRemoveInspectedTask || transferBrowser.selectedTorrentID == nil
+  }
+
   private func resetInspector() {
     taskController.close()
     inspectorOwner = nil

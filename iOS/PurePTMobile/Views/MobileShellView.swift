@@ -182,9 +182,7 @@ struct MobileShellView: View {
                   TaskDetailView(
                     controller: model.taskController,
                     presentationStyle: .pushed,
-                    onTaskRemoved: {
-                      closeInspectedTask(in: layoutMode)
-                    }
+                    onRemovalSheetDismissed: { reconcileRemoval(of: id) }
                   )
                 }
               }
@@ -207,9 +205,7 @@ struct MobileShellView: View {
       TaskDetailView(
         controller: model.taskController,
         presentationStyle: .inline,
-        onTaskRemoved: {
-          closeInspectedTask(in: layoutMode)
-        }
+        onRemovalSheetDismissed: { reconcileRemoval(of: id) }
       )
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -290,6 +286,12 @@ struct MobileShellView: View {
   private func openTask(_ torrentID: TorrentID) {
     guard model.inspectTask(torrentID: torrentID, owner: inspectorOwner) else { return }
     navigation.selectTask(torrentID)
+  }
+
+  private func reconcileRemoval(of id: TorrentID) {
+    if model.shouldCloseAfterRemovalSheet(for: inspectorOwner, taskID: id) {
+      closeInspectedTask(in: layoutMode)
+    }
   }
 
   private func closeInspectedTask(in mode: MobileShellLayoutMode) {

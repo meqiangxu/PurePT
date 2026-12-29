@@ -17,16 +17,16 @@ struct TaskDetailView: View {
 
   let controller: RemoteTaskController
   let presentationStyle: PresentationStyle
-  let onTaskRemoved: (() -> Void)?
+  let onRemovalSheetDismissed: (() -> Void)?
 
   init(
     controller: RemoteTaskController,
     presentationStyle: PresentationStyle = .modal,
-    onTaskRemoved: (() -> Void)? = nil
+    onRemovalSheetDismissed: (() -> Void)? = nil
   ) {
     self.controller = controller
     self.presentationStyle = presentationStyle
-    self.onTaskRemoved = onTaskRemoved
+    self.onRemovalSheetDismissed = onRemovalSheetDismissed
   }
 
   var body: some View {
@@ -114,12 +114,10 @@ struct TaskDetailView: View {
         }
       ),
       onDismiss: {
-        if controller.didRemoveInspectedTask {
-          if let onTaskRemoved {
-            onTaskRemoved()
-          } else {
-            dismiss()
-          }
+        if let onRemovalSheetDismissed {
+          onRemovalSheetDismissed()
+        } else if controller.didRemoveInspectedTask {
+          dismiss()
         }
       }
     ) {

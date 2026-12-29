@@ -453,7 +453,12 @@ struct Issue341RemoteTaskControllerTests {
     #expect((await backend.reannounceCalls) == [[active.id]])
     #expect(refreshCount == 1)
 
-    await controller.pause(expectedTorrentID: active.id, expectedServerID: profile.id)
+    await L10n.withLanguageMode(.english) {
+      await controller.pause(expectedTorrentID: active.id, expectedServerID: profile.id)
+    }
+    #expect(controller.feedback?.message == "Task paused.")
+    L10n.withLanguageMode(.simplifiedChinese) { controller.refreshLocalization() }
+    #expect(controller.feedback?.message == L10n.string("Task paused.", locale: "zh-Hans"))
     #expect((await backend.stopCalls) == [[active.id]])
     #expect(refreshCount == 2)
 
