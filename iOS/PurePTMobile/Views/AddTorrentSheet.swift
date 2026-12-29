@@ -14,6 +14,8 @@ struct AddTorrentSheet: View {
   @State private var sourceMode: SourceMode = .magnet
   @State private var magnetText: String = ""
   @State private var destinationText: String = ""
+  @State private var maskedDestination: String?
+  @State private var isCopyingFile = false
   @State private var isFileImporterPresented = false
   @State private var localValidationError: String?
   @State private var didCompleteAdd = false
@@ -67,7 +69,11 @@ struct AddTorrentSheet: View {
       Form {
         switch coordinator.state {
         case .idle:
-          sourceInputSection
+          if isCopyingFile {
+            preparingSection
+          } else {
+            sourceInputSection
+          }
         case .preparing:
           preparingSection
         case .preview(let preview):
@@ -116,6 +122,10 @@ struct AddTorrentSheet: View {
         }
       }
       .interactiveDismissDisabled(isSubmitting)
+      .onChange(of: profile) { _, _ in
+        coordinator.cancel()
+        dismiss()
+      }
       .onDisappear {
         isSheetVisible = false
         pendingImportTask?.cancel()
@@ -155,7 +165,7 @@ struct AddTorrentSheet: View {
       }
 
       Section(L10n.string("Target Server")) {
-        LabeledContent(L10n.string("Name"), value: profile.name)
+        LabeledContent(L10n.string("Name"), value: displayText(profile.name))
         LabeledContent(L10n.string("Engine"), value: profile.engine.displayName)
         LabeledContent(L10n.string("Endpoint")) {
           Text(redactedEndpoint)
@@ -335,10 +345,11 @@ struct AddTorrentSheet: View {
 
     Section(L10n.string("Remote Destination")) {
       TextField(
-        L10n.string("Server default directory"),
+        maskedDestination ?? L10n.string("Server default directory"),
         text: Binding(
           get: { destinationText },
           set: { newValue in
+            maskedDestination = nil
             destinationText = newValue
             coordinator.updateDestinationDir(newValue)
           }
@@ -348,12 +359,18 @@ struct AddTorrentSheet: View {
       .autocorrectionDisabled()
       .font(.callout.monospaced())
 
+      if maskedDestination != nil {
+        Button(L10n.string("Server default directory")) {
+          showDestination(nil)
+          coordinator.updateDestinationDir(nil)
+        }
+      }
       if !preview.directorySuggestions.isEmpty {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 8) {
             ForEach(preview.directorySuggestions.prefix(6)) { suggestion in
-              Button(suggestion.path) {
-                destinationText = suggestion.path
+              Button(displayText(suggestion.path)) {
+                showDestination(suggestion.path)
                 coordinator.updateDestinationDir(suggestion.path)
               }
               .buttonStyle(.bordered)
@@ -478,7 +495,7 @@ struct AddTorrentSheet: View {
       .buttonStyle(.plain)
 
       VStack(alignment: .leading, spacing: 2) {
-        Text(file.relativePath)
+        Text(displayText(file.relativePath))
           .font(.caption)
           .lineLimit(2)
           .foregroundStyle(isWanted ? .primary : .secondary)
@@ -592,11 +609,13 @@ struct AddTorrentSheet: View {
   private func handleFileImport(_ result: Result<[URL], Error>) {
     switch result {
     case .success(let urls):
-      guard let url = urls.first else { return }
+      guard let url = urls.first, isSheetVisible, case .idle = coordinator.state else { return }
+      isCopyingFile = true
       localValidationError = nil
       pendingImportTask?.cancel()
       let password = profile.password
       pendingImportTask = Task {
+        defer { isCopyingFile = false }
         let copyResult: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
           do {
             return .success(try MobileImportTempFileCleaner.copyToTemporaryFile(from: url))
@@ -622,10 +641,22 @@ struct AddTorrentSheet: View {
     }
   }
 
+  private func displayText(_ text: String) -> String {
+    MobileTorrentImporter.displayText(text, secrets: [profile.password])
+  }
+
+  // Never allow edits to a redaction placeholder to become a remote path.
+  private func showDestination(_ raw: String?) {
+    let path = raw ?? ""
+    let safe = displayText(path)
+    maskedDestination = safe == path ? nil : safe
+    destinationText = safe == path ? path : ""
+  }
+
   private func prepareInput(_ input: MobileImportInput) async {
     await coordinator.prepare(input: input, profile: profile)
     if case .preview(let preview) = coordinator.state {
-      destinationText = preview.destinationDir ?? ""
+      showDestination(preview.destinationDir)
     }
   }
 

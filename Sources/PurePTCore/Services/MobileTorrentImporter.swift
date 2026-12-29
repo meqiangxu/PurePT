@@ -49,9 +49,7 @@ public enum MobileImportTempFileCleaner: Sendable {
     let tempDir = FileManager.default.temporaryDirectory
       .appendingPathComponent("PurePTImports", isDirectory: true)
     try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-    let rawBase = sourceURL.deletingPathExtension().lastPathComponent
-    let safeBase = rawBase.isEmpty ? "import" : rawBase.replacingOccurrences(of: "/", with: "_")
-    let destURL = tempDir.appendingPathComponent("\(UUID().uuidString)-\(safeBase).torrent")
+    let destURL = tempDir.appendingPathComponent("\(UUID().uuidString).torrent")
     try data.write(to: destURL, options: .atomic)
     return destURL
   }
@@ -361,8 +359,10 @@ public struct MobileImportPreview: Equatable, Sendable {
   /// Explanation of backend or source capability limitations, if any.
   public let capabilitiesNotice: String?
 
-  /// Creates a `MobileImportPreview`.
-  public init(
+  fileprivate let binding: BackendProfileBinding
+
+  fileprivate init(
+    binding: BackendProfileBinding,
     prepared: MobileImportPreparedSource,
     safetyReport: ImportSafetyReport,
     destinationDir: String?,
@@ -373,6 +373,7 @@ public struct MobileImportPreview: Equatable, Sendable {
     supportedFilePriorities: [TorrentFilePriority] = TorrentFilePriority.allCases,
     capabilitiesNotice: String?
   ) {
+    self.binding = binding
     self.prepared = prepared
     self.safetyReport = safetyReport
     self.destinationDir = destinationDir
@@ -389,6 +390,7 @@ public struct MobileImportPreview: Equatable, Sendable {
     let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
     let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
     return MobileImportPreview(
+      binding: binding,
       prepared: prepared,
       safetyReport: safetyReport,
       destinationDir: normalized,
@@ -404,6 +406,7 @@ public struct MobileImportPreview: Equatable, Sendable {
   /// Returns a copy with an updated start state.
   public func withStartImmediately(_ start: Bool) -> MobileImportPreview {
     MobileImportPreview(
+      binding: binding,
       prepared: prepared,
       safetyReport: safetyReport,
       destinationDir: destinationDir,
@@ -419,6 +422,7 @@ public struct MobileImportPreview: Equatable, Sendable {
   /// Returns a copy with an updated file selection and priority map.
   public func withFileSelection(_ selection: MobileImportFileSelection) -> MobileImportPreview {
     MobileImportPreview(
+      binding: binding,
       prepared: prepared,
       safetyReport: safetyReport,
       destinationDir: destinationDir,
@@ -446,6 +450,12 @@ public enum MobileImportSubmissionOutcome: Equatable, Sendable {
 
 /// Stateless, cross-platform validation and submission helpers for manual and Share imports.
 public enum MobileTorrentImporter: Sendable {
+  /// Redacts server-provided paths and names for presentation without changing RPC values.
+  public static func displayText(_ value: String, secrets: [String]) -> String {
+    let title = SafetyRedactor.sharedTitle(value, secrets: secrets)
+    return title.isEmpty && !value.isEmpty ? "REDACTED" : title
+  }
+
   /// Parses and validates a raw `.torrent` file, data buffer, or `magnet:` URI.
   public static func parseInput(
     _ input: MobileImportInput,
@@ -462,7 +472,7 @@ public enum MobileTorrentImporter: Sendable {
       }
       do {
         let metadata = try TorrentFileParser.parse(url: url)
-        return makePreparedTorrent(
+        return try makePreparedTorrent(
           metadata: metadata, temporaryFileURLs: tempURLs, secrets: secrets)
       } catch {
         MobileImportTempFileCleaner.removeTemporaryFiles(tempURLs)
@@ -483,7 +493,7 @@ public enum MobileTorrentImporter: Sendable {
       }
       do {
         let metadata = try TorrentFileParser.parse(data: data, sourceURL: fallbackURL)
-        return makePreparedTorrent(
+        return try makePreparedTorrent(
           metadata: metadata, temporaryFileURLs: tempURLs, secrets: secrets)
       } catch {
         MobileImportTempFileCleaner.removeTemporaryFiles(tempURLs)
@@ -569,47 +579,44 @@ public enum MobileTorrentImporter: Sendable {
       expectedEpoch: snapshot.epoch
     )
 
-    let safetyReport = await safetyGuard.prepareImport(
-      source: prepared.source,
-      entryPoint: entryPoint,
-      startPaused: !startImmediately,
-      destinationDir: normalizedDir,
-      using: backend,
-      timeout: timeout,
-      now: now
-    )
+    let safetyReport = await BackendProfileBinding.$current.withValue(binding) {
+      await safetyGuard.prepareImport(
+        source: prepared.source,
+        entryPoint: entryPoint,
+        startPaused: !startImmediately,
+        destinationDir: normalizedDir,
+        using: backend,
+        timeout: timeout,
+        now: now
+      )
 
+    }
     var sessionDownloadDir: String?
+    var matchedTorrent: Torrent?
     var existingTorrents: [Torrent] = []
     do {
       try await BackendProfileBinding.withBinding(binding) {
         if let session = try? await backend.getSession(timeout: timeout) {
           sessionDownloadDir = session.downloadDir
         }
-        if let torrents = try? await backend.getTorrents(
-          ids: nil,
-          includeFiles: false,
-          includeFileStats: nil,
-          includePeers: false,
-          includePieces: false
-        ) {
-          existingTorrents = torrents
+        if let hash = prepared.infoHash {
+          (existingTorrents, matchedTorrent) = try await inventory(matching: hash, using: backend)
         }
       }
     } catch {
       // Best-effort enrichment only; safety report already captures disconnected states.
     }
 
+    try Task.checkCancellation()
+    guard await backend.profileSnapshot == snapshot else {
+      throw MobileImportValidationError.serverChanged
+    }
     let suggestions = DownloadDirectoryCatalog.buildSuggestions(
       sessionDownloadDir: sessionDownloadDir,
       savedPresets: profile.downloadDirPresets,
       torrents: existingTorrents
     )
-    let existingMatch = findExistingMatch(
-      infoHash: prepared.infoHash,
-      in: existingTorrents,
-      secrets: secrets
-    )
+    let existingMatch = matchedTorrent.map { existingMatchSummary($0, secrets: secrets) }
     let fileSelection: MobileImportFileSelection
     if let metadata = prepared.metadata, prepared.supportsFileSelection {
       fileSelection = MobileImportFileSelection(files: metadata.files)
@@ -629,6 +636,7 @@ public enum MobileTorrentImporter: Sendable {
     )
 
     return MobileImportPreview(
+      binding: binding,
       prepared: prepared,
       safetyReport: safetyReport,
       destinationDir: effectiveDestination,
@@ -682,16 +690,22 @@ public enum MobileTorrentImporter: Sendable {
       expectedEpoch: snapshot.epoch
     )
 
-    // Re-evaluate PT Safe Mode immediately before submitting.
-    let freshSafety = await safetyGuard.prepareImport(
-      source: preview.prepared.source,
-      entryPoint: entryPoint,
-      startPaused: !preview.startImmediately,
-      destinationDir: normalizedDir,
-      using: backend,
-      timeout: timeout,
-      now: now
-    )
+    guard binding == preview.binding else { throw .serverChanged }
+    let confirmedSession = await backend.sessionSyncState
+    let freshSafety = await BackendProfileBinding.$current.withValue(binding) {
+      await safetyGuard.prepareImport(
+        source: preview.prepared.source,
+        entryPoint: entryPoint,
+        startPaused: !preview.startImmediately,
+        destinationDir: normalizedDir,
+        using: backend,
+        timeout: timeout,
+        now: now
+      )
+    }
+    guard await backend.profileSnapshot == snapshot,
+      await backend.sessionSyncState == confirmedSession
+    else { throw .serverChanged }
     if safetyGuard.ptSafeModeEnabled && preview.startImmediately && !freshSafety.canProceed {
       throw .ptSafeModeBlocked(
         freshSafety.blockReason
@@ -712,40 +726,50 @@ public enum MobileTorrentImporter: Sendable {
       return current == snapshot
     }
 
+    let existing: Torrent?
+    do {
+      existing = try await BackendProfileBinding.withBinding(binding) {
+        guard let hash = preview.prepared.infoHash else { return nil }
+        return try await inventory(matching: hash, using: backend).match
+      }
+    } catch is CancellationError {
+      return .cancelled
+    } catch TransmissionRPCError.profileChanged {
+      throw .serverChanged
+    } catch {
+      // A failed inventory read is not evidence that an HTTP 200 add will create a new task.
+      throw .submissionFailed(SafetyRedactor.redactError(error, secrets: secrets))
+    }
+    if Task.isCancelled { return .cancelled }
+    guard await backend.profileSnapshot == snapshot,
+      await backend.sessionSyncState == confirmedSession
+    else { throw .serverChanged }
+    if let existing {
+      let safeResult = sanitizedResult(
+        AddTorrentResult(
+          id: existing.id,
+          transmissionID: existing.transmissionID ?? 0,
+          name: existing.name,
+          hashString: existing.hashString,
+          isDuplicate: true
+        ),
+        fallbackTitle: preview.prepared.displayName,
+        secrets: secrets
+      )
+      return .duplicate(
+        existing: safeResult,
+        explanation: L10n.format(
+          "%@ is already on this server. No duplicate was added and existing settings were "
+            + "left unchanged.",
+          safeResult.name
+        )
+      )
+    }
+
     let observation = NetworkErrorObservation.Box()
     do {
       return try await NetworkErrorObservation.$current.withValue(observation) {
-        try await BackendProfileBinding.withBinding(binding) {
-          // Live pre-add duplicate guard protects qBittorrent (which may return HTTP 200 Ok.
-          // instead of 409 for already-present torrents) from mutating existing tasks.
-          if let infoHash = preview.prepared.infoHash?.lowercased(), !infoHash.isEmpty,
-            let existing = try? await findExistingTorrent(
-              infoHash: infoHash,
-              using: backend,
-              secrets: secrets
-            )
-          {
-            let safeResult = sanitizedResult(
-              AddTorrentResult(
-                id: existing.id,
-                transmissionID: existing.transmissionID ?? 0,
-                name: existing.name,
-                hashString: existing.hashString,
-                isDuplicate: true
-              ),
-              fallbackTitle: preview.prepared.displayName,
-              secrets: secrets
-            )
-            return .duplicate(
-              existing: safeResult,
-              explanation: L10n.format(
-                "%@ is already on this server. No duplicate was added and existing settings were "
-                  + "left unchanged.",
-                safeResult.name
-              )
-            )
-          }
-
+        try await withConfirmedSession(confirmedSession, binding: binding) {
           if let metadata = preview.prepared.metadata {
             let unwanted =
               preview.prepared.supportsFileSelection
@@ -755,10 +779,12 @@ public enum MobileTorrentImporter: Sendable {
               preview.prepared.supportsFilePriorities
               ? preview.fileSelection.nonDefaultPriorities(allFiles: metadata.files)
               : [:]
-            let needsPostAddPriorities = !nonDefaultPriorities.isEmpty
-            // Always add paused when applying post-add priorities so unselected or low-priority
-            // files never start transferring before priorities take effect.
-            let addPaused = needsPostAddPriorities ? true : !preview.startImmediately
+            // Keep control of start errors after qBittorrent has created a selective transfer.
+            let needsSetup =
+              !nonDefaultPriorities.isEmpty
+              || (backend.engineKind == .qbittorrent
+                && preview.fileSelection.isPartialSelection(allFiles: metadata.files))
+            let addPaused = needsSetup || !preview.startImmediately
 
             let rawResult = try await backend.addTorrent(
               metainfoBase64: metadata.metainfoBase64,
@@ -768,7 +794,7 @@ public enum MobileTorrentImporter: Sendable {
               filesUnwanted: unwanted,
               canSubmit: canSubmit
             )
-            let result = sanitizedResult(
+            var result = sanitizedResult(
               rawResult,
               fallbackTitle: preview.prepared.displayName,
               secrets: secrets
@@ -785,17 +811,22 @@ public enum MobileTorrentImporter: Sendable {
               )
             }
 
-            if needsPostAddPriorities {
+            if needsSetup {
               do {
                 for priority in [TorrentFilePriority.high, .low] {
                   if let indices = nonDefaultPriorities[priority], !indices.isEmpty {
                     if let qb = backend as? QBittorrentBackend {
-                      try await qb.setParsedFilesPriority(
+                      let target = try await qb.setParsedFilesPriority(
                         torrentID: result.id,
                         metadata: metadata,
                         fileIndices: indices,
                         priority: priority
                       )
+                      if target != result.id {
+                        result = AddTorrentResult(
+                          id: target, transmissionID: result.transmissionID,
+                          name: result.name, hashString: target.rawValue, isDuplicate: false)
+                      }
                     } else {
                       try await backend.setFilesPriority(
                         torrentID: result.id,
@@ -821,6 +852,7 @@ public enum MobileTorrentImporter: Sendable {
 
               if preview.startImmediately {
                 do {
+                  try Task.checkCancellation()
                   try await backend.startTorrents(ids: [result.id])
                 } catch {
                   let detail = SafetyRedactor.redactError(error, secrets: secrets)
@@ -946,11 +978,23 @@ public enum MobileTorrentImporter: Sendable {
 
   // MARK: - Private Helpers
 
+  private static func withConfirmedSession<T: Sendable>(
+    _ session: BackendSessionSyncState, binding: BackendProfileBinding,
+    operation: () async throws -> T
+  ) async throws -> T {
+    try await BackendProfileBinding.withBinding(binding) {
+      try await BackendProfileBinding.$confirmedSession.withValue(session, operation: operation)
+    }
+  }
+
   private static func makePreparedTorrent(
     metadata: TorrentFileMetadata,
     temporaryFileURLs: [URL],
     secrets: [String]
-  ) -> MobileImportPreparedSource {
+  ) throws -> MobileImportPreparedSource {
+    guard let pieceLength = metadata.pieceLength, pieceLength > 0,
+      let hash = metadata.infoHash, hash.count == 64 || metadata.pieceCount > 0
+    else { throw TorrentFileParser.ParseError.invalidBencode }
     let safeTitle = SafetyRedactor.sharedTitle(metadata.name, secrets: secrets)
     let hasFiles = metadata.hasKnownFileLayout && !metadata.files.isEmpty
     let paddingCount = metadata.files.filter(\.isPadding).count
@@ -968,20 +1012,9 @@ public enum MobileTorrentImporter: Sendable {
     )
   }
 
-  private static func findExistingMatch(
-    infoHash: String?,
-    in torrents: [Torrent],
-    secrets: [String]
-  ) -> ExistingTorrentMatch? {
-    guard let normalizedHash = infoHash?.lowercased(), !normalizedHash.isEmpty else { return nil }
-    guard
-      let match = torrents.first(where: {
-        $0.id.rawValue.lowercased() == normalizedHash
-          || $0.hashString.lowercased() == normalizedHash
-      })
-    else {
-      return nil
-    }
+  private static func existingMatchSummary(_ match: Torrent, secrets: [String])
+    -> ExistingTorrentMatch
+  {
     let safeName = SafetyRedactor.sharedTitle(match.name, secrets: secrets)
     let display = safeName.isEmpty ? L10n.string("Untitled Torrent") : safeName
     let statusLabel = match.telemetry.status ? match.status.label : L10n.string("Present")
@@ -1013,11 +1046,13 @@ public enum MobileTorrentImporter: Sendable {
     )
   }
 
-  private static func findExistingTorrent(
-    infoHash: String,
-    using backend: any TorrentBackend,
-    secrets: [String]
-  ) async throws -> Torrent? {
+  private static func inventory(
+    matching infoHash: String,
+    using backend: any TorrentBackend
+  ) async throws -> (torrents: [Torrent], match: Torrent?) {
+    if let qb = backend as? QBittorrentBackend {
+      return try await qb.importInventory(matching: infoHash)
+    }
     let torrents = try await backend.getTorrents(
       ids: nil,
       includeFiles: false,
@@ -1025,9 +1060,10 @@ public enum MobileTorrentImporter: Sendable {
       includePeers: false,
       includePieces: false
     )
-    return torrents.first(where: {
+    let match = torrents.first(where: {
       $0.id.rawValue.lowercased() == infoHash || $0.hashString.lowercased() == infoHash
     })
+    return (torrents, match)
   }
 
   private static func buildCapabilitiesNotice(
@@ -1123,6 +1159,9 @@ public final class MobileTorrentImportCoordinator {
   private let entryPoint: SafetyEntryPoint
   private var trackedTempFiles: [URL] = []
   private var inFlightSubmissionKey: String?
+  private var previewBackend: (any TorrentBackend)?
+  private var previewProfile: ServerProfile?
+  private var cancelOperation: (() -> Void)?
   private var activeOperationTask: Task<Void, Never>?
   private var generation: UInt64 = 0
 
@@ -1144,6 +1183,10 @@ public final class MobileTorrentImportCoordinator {
     destinationDir: String? = nil,
     startImmediately: Bool = true
   ) async {
+    if case .submitting = state { return }
+    cancelOperation?()
+    previewBackend = nil
+    previewProfile = nil
     let previousTempFiles = trackedTempFiles
     generation &+= 1
     let currentGen = generation
@@ -1168,18 +1211,19 @@ public final class MobileTorrentImportCoordinator {
     let safetyGuard = safetyGuardProvider()
 
     do {
-      let preview = try await MobileTorrentImporter.preparePreview(
-        input: input,
-        destinationDir: destinationDir,
-        startImmediately: startImmediately,
-        entryPoint: entryPoint,
-        using: backend,
-        safetyGuard: safetyGuard
-      )
-      guard currentGen == generation else {
-        MobileImportTempFileCleaner.removeTemporaryFiles(newTempURLs)
-        return
+      let preview = try await runOperation { [entryPoint] in
+        try await MobileTorrentImporter.preparePreview(
+          input: input,
+          destinationDir: destinationDir,
+          startImmediately: startImmediately,
+          entryPoint: entryPoint,
+          using: backend,
+          safetyGuard: safetyGuard
+        )
       }
+      guard currentGen == generation else { return }
+      previewBackend = backend
+      previewProfile = profile
       // Default to paused when PT Safe Mode cannot be verified and policy is enabled.
       let adjustedPreview: MobileImportPreview
       if safetyGuard.ptSafeModeEnabled && !preview.safetyReport.ptSafeAssessment.isVerified
@@ -1244,21 +1288,28 @@ public final class MobileTorrentImportCoordinator {
     lastError = nil
     state = .submitting(preview)
     defer {
-      if inFlightSubmissionKey == key {
+      if generation == currentGen && inFlightSubmissionKey == key {
         inFlightSubmissionKey = nil
       }
     }
 
-    let backend = backendFactory(profile)
+    guard let backend = previewBackend, profile == previewProfile else {
+      cleanupTrackedFiles()
+      lastError = .serverChanged
+      state = .failed(.serverChanged)
+      return nil
+    }
     let safetyGuard = safetyGuardProvider()
 
     do {
-      let outcome = try await MobileTorrentImporter.submit(
-        preview: preview,
-        entryPoint: entryPoint,
-        using: backend,
-        safetyGuard: safetyGuard
-      )
+      let outcome = try await runOperation { [entryPoint] in
+        try await MobileTorrentImporter.submit(
+          preview: preview,
+          entryPoint: entryPoint,
+          using: backend,
+          safetyGuard: safetyGuard
+        )
+      }
       guard currentGen == generation else { return nil }
       cleanupTrackedFiles()
       lastError = nil
@@ -1266,6 +1317,7 @@ public final class MobileTorrentImportCoordinator {
       return outcome
     } catch {
       guard currentGen == generation else { return nil }
+      let error = (error as? MobileImportValidationError) ?? .cancelled
       // Keep the preview intact for recoverable validation errors such as empty file selection or
       // PT Safe Mode block so the user can fix the selection or switch to Start Paused.
       switch error {
@@ -1281,9 +1333,32 @@ public final class MobileTorrentImportCoordinator {
     }
   }
 
+  private func runOperation<T: Sendable>(
+    _ operation: @escaping @MainActor () async throws -> T
+  ) async throws -> T {
+    let token = generation
+    let task = Task {
+      try Task.checkCancellation()
+      return try await operation()
+    }
+    cancelOperation = { task.cancel() }
+    defer {
+      if generation == token { cancelOperation = nil }
+    }
+    return try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
   /// Cancels the active import flow and deletes all tracked temporary import files.
   public func cancel() {
     generation &+= 1
+    cancelOperation?()
+    cancelOperation = nil
+    previewBackend = nil
+    previewProfile = nil
     activeOperationTask?.cancel()
     activeOperationTask = nil
     inFlightSubmissionKey = nil
@@ -1299,13 +1374,7 @@ public final class MobileTorrentImportCoordinator {
 
   /// Clears errors or completed state and cleans up any remaining temporary files.
   public func reset() {
-    generation &+= 1
-    activeOperationTask?.cancel()
-    activeOperationTask = nil
-    inFlightSubmissionKey = nil
-    lastError = nil
-    cleanupTrackedFiles()
-    state = .idle
+    cancel()
   }
 
   /// Deletes all tracked temporary import files idempotently.

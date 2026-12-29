@@ -348,6 +348,32 @@ extension QBittorrentBackend {
     )
   }
 
+  // Keep the v2 hash until after matching. The ordinary Torrent model only carries
+  // the daemon key, which can be truncated even when infohash_v2 is available.
+  func importInventory(matching hash: String) async throws -> (torrents: [Torrent], match: Torrent?)
+  {
+    try validateBoundProfile()
+    let epoch = profileEpoch
+    let data = try await requestData(endpoint: "torrents/info", method: "GET", expectedEpoch: epoch)
+    try Task.checkCancellation()
+    guard epoch == profileEpoch else { throw TransmissionRPCError.profileChanged }
+    let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: data)
+    var match: Torrent?
+    var torrents: [Torrent] = []
+    for patch in patches {
+      let key = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? patch.infohashV2 ?? "")
+      let torrent = QBittorrentTorrentSnapshot(hash: key, patch: patch).toTorrent()
+      torrents.append(torrent)
+      if Self.torrentPatch(patch, matchesExpectedInfoHash: hash) {
+        match = torrent
+      } else if key == hash || (hash.count == 64 && key == String(hash.prefix(40))) {
+        // An ambiguous wire ID must never authorize edits to a different transfer.
+        throw TransmissionRPCError.invalidArgument(L10n.string("Import could not be submitted."))
+      }
+    }
+    return (torrents, match)
+  }
+
   /// Applies download priorities for parsed metainfo file indices using path+size matching and
   /// bounded HTTP 404 retry when qBittorrent has not yet indexed `torrents/files`.
   func setParsedFilesPriority(
@@ -355,14 +381,14 @@ extension QBittorrentBackend {
     metadata: TorrentFileMetadata,
     fileIndices: [Int],
     priority: TorrentFilePriority
-  ) async throws {
+  ) async throws -> TorrentID {
     guard priority != .low else {
       throw TransmissionRPCError.invalidArgument(
         L10n.string("qBittorrent does not support Low file priority.")
       )
     }
     let normalized = try Self.validateNonNegativeFileIndices(fileIndices)
-    guard !normalized.isEmpty else { return }
+    guard !normalized.isEmpty else { return torrentID }
     try Task.checkCancellation()
     try validateBoundProfile()
     let expectedEpoch = profileEpoch
@@ -375,7 +401,13 @@ extension QBittorrentBackend {
         throw TransmissionRPCError.profileChanged
       }
       do {
-        let hash = torrentID.rawValue
+        var target = torrentID
+        if torrentID.rawValue.count == 64,
+          let match = try await importInventory(matching: torrentID.rawValue).match
+        {
+          target = match.id
+        }
+        let hash = target.rawValue
         let filesData = try await requestData(
           endpoint: "torrents/files",
           method: "GET",
@@ -410,7 +442,7 @@ extension QBittorrentBackend {
           expectedEpoch: expectedEpoch,
           expectedCacheResetGeneration: expectedResetGen
         )
-        return
+        return target
       } catch TransmissionRPCError.httpError(statusCode: 404, message: _) where attempt < 2 {
         attempt += 1
         guard profileEpoch == expectedEpoch else {
@@ -1121,7 +1153,13 @@ extension QBittorrentBackend {
     } catch is CancellationError {
       throw CancellationError()
     } catch TransmissionRPCError.profileChanged {
-      throw TransmissionRPCError.profileChanged
+      // A confirmed add already succeeded paused. A refreshed session can block
+      // file setup without changing which profile acknowledged the upload.
+      guard profileEpoch == expectedEpoch,
+        let confirmed = BackendProfileBinding.confirmedSession, sessionSyncState != confirmed
+      else { throw TransmissionRPCError.profileChanged }
+      throw TransmissionRPCError.addedTorrentFileSelectionFailed(
+        name: displayName, detail: L10n.string("Server Changed"))
     } catch {
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       throw TransmissionRPCError.addedTorrentFileSelectionFailed(

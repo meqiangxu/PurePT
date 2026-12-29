@@ -100,6 +100,10 @@ struct Issue343MobileTorrentImporterTests {
     var sessionSyncState = BackendSessionSyncState(sessionID: "sess-1", rotationCount: 0)
 
     var sessionConfig: SessionConfig
+    private var inventoryHook: (@Sendable () async -> Void)?
+    func setInventoryHook(_ hook: @escaping @Sendable () async -> Void) {
+      inventoryHook = hook
+    }
     var existingTorrents: [Torrent] = []
     var addResultIsDuplicate = false
     var addError: Error?
@@ -199,7 +203,8 @@ struct Issue343MobileTorrentImporterTests {
       includePeers: Bool,
       includePieces: Bool
     ) async throws -> [Torrent] {
-      existingTorrents
+      await inventoryHook?()
+      return existingTorrents
     }
     func getRecentlyActiveTorrents() async throws -> TorrentDeltaResponse {
       TorrentDeltaResponse(torrents: existingTorrents, removedIDs: [])
@@ -1087,5 +1092,235 @@ struct Issue343MobileTorrentImporterTests {
         $0.contains("/torrents/filePrio") && $0.contains("id=12") && $0.contains("priority=6")
       })
     )
+  }
+
+  @Test("Preview labels scrub filenames, remote paths and profile passwords")
+  func safeLabels() {
+    for value in [
+      "https://tracker.example/announce?passkey=SECRET", "passkey=SECRET",
+      "/downloads?token=SECRET", "Box pw=PASSWORD",
+    ] {
+      let label = MobileTorrentImporter.displayText(value, secrets: ["PASSWORD"])
+      #expect(!label.contains("SECRET"))
+      #expect(!label.contains("PASSWORD"))
+    }
+    #expect(MobileTorrentImporter.displayText("/srv/linux", secrets: []) == "/srv/linux")
+  }
+
+  @Test("Reject empty metainfo and copy long file names without extending them")
+  func validatePickerInput() throws {
+    #expect(throws: MobileImportValidationError.self) {
+      try MobileTorrentImporter.parseInput(.torrentData(Data("d4:infodee".utf8)))
+    }
+    let source = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString + String(repeating: "x", count: 184) + ".torrent")
+    defer { try? FileManager.default.removeItem(at: source) }
+    let data = Self.makeMultiFileTorrentData()
+    try data.write(to: source)
+    let copy = try MobileImportTempFileCleaner.copyToTemporaryFile(from: source)
+    defer { MobileImportTempFileCleaner.removeTemporaryFiles([copy]) }
+    #expect(try Data(contentsOf: copy) == data)
+  }
+
+  @MainActor
+  @Test("Confirmation cannot change the server or reuse a stale profile generation")
+  func rejectChangedServer() async throws {
+    let profile = Self.makeProfile()
+    var edited = profile
+    edited.host = "other.example.org"
+    let first = RecordingImportBackend(profile: profile)
+    let second = RecordingImportBackend(profile: edited)
+    let coordinator = MobileTorrentImportCoordinator(
+      backendFactory: { $0 == profile ? first : second },
+      safetyGuardProvider: { MobileSafetyGuard() })
+    await coordinator.prepare(
+      input: .torrentData(Self.makeMultiFileTorrentData()), profile: profile)
+    let result = await coordinator.submit(profile: edited)
+    #expect(result == nil)
+    #expect(coordinator.lastError == .serverChanged)
+    #expect(await second.addCallCount == 0)
+
+    let preview = try await MobileTorrentImporter.preparePreview(
+      input: .torrentData(Self.makeMultiFileTorrentData()), using: first,
+      safetyGuard: MobileSafetyGuard())
+    await first.updateProfile(edited)
+    await first.updateProfile(profile)
+    await #expect(throws: MobileImportValidationError.serverChanged) {
+      try await MobileTorrentImporter.submit(
+        preview: preview, using: first, safetyGuard: MobileSafetyGuard())
+    }
+    #expect(await first.addCallCount == 0)
+  }
+
+  @MainActor
+  @Test("Cancelling during the last inventory read prevents add")
+  func cancelBeforeDispatch() async throws {
+    let profile = Self.makeProfile()
+    let backend = RecordingImportBackend(profile: profile)
+    let coordinator = MobileTorrentImportCoordinator(
+      backendFactory: { _ in backend }, safetyGuardProvider: { MobileSafetyGuard() })
+    await coordinator.prepare(
+      input: .torrentData(Self.makeMultiFileTorrentData()), profile: profile)
+    await backend.setInventoryHook { await coordinator.cancel() }
+    let result = await coordinator.submit(profile: profile)
+    #expect(result == nil)
+    #expect(coordinator.state == .idle)
+    #expect(await backend.addCallCount == 0)
+  }
+
+  @Test("Transmission must not retry an active add on a replacement session")
+  func rejectSessionRotation() async throws {
+    let requests = CounterBox()
+    let transport = StubRPCTransport { request in
+      let url = try #require(request.url)
+      let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+      var arguments = #"{"torrents":[]}"#
+      if body.contains("session-get") {
+        arguments =
+          #"{"version":"4.0.6","dht-enabled":false,"pex-enabled":false,"lpd-enabled":false}"#
+      } else if body.contains("torrent-add") {
+        requests.record("add")
+        return (
+          Data(),
+          Self.httpResponse(
+            url: url, statusCode: 409,
+            headers: ["X-Transmission-Session-Id": "new-session"])
+        )
+      }
+      return (
+        Data("{\"result\":\"success\",\"arguments\":\(arguments)}".utf8),
+        Self.httpResponse(url: url, statusCode: 200)
+      )
+    }
+    let backend = TransmissionRPCClient(profile: Self.makeProfile(), transport: transport)
+    let policy = MobileSafetyGuard(ptSafeModeEnabled: true)
+    let preview = try await MobileTorrentImporter.preparePreview(
+      input: .torrentData(Self.makeMultiFileTorrentData()), using: backend, safetyGuard: policy)
+    await #expect(throws: MobileImportValidationError.serverChanged) {
+      try await MobileTorrentImporter.submit(preview: preview, using: backend, safetyGuard: policy)
+    }
+    #expect(requests.snapshot() == ["add"])
+  }
+
+  @Test(
+    "qBittorrent uses exact v2 identity and keeps successful adds after start errors",
+    arguments: ["duplicate", "inventoryFailure", "priority", "startFailure", "rotatedAfterAdd"])
+  func qBittorrentImportGuards(scenario: String) async throws {
+    let file = Self.bencodeDict([
+      ("length", Self.bencodeInt(1024)),
+      ("pieces root", Self.bencodeString(String(repeating: "a", count: 32))),
+    ])
+    let tree = Self.bencodeDict([("one.bin", Self.bencodeDict([("", file)]))])
+    let info = Self.bencodeDict([
+      ("file tree", tree), ("meta version", Self.bencodeInt(2)),
+      ("name", Self.bencodeString("one.bin")), ("piece length", Self.bencodeInt(16384)),
+    ])
+    let selective = scenario == "startFailure" || scenario == "rotatedAfterAdd"
+    let data =
+      selective
+      ? Self.makeMultiFileTorrentData(includePadding: false)
+      : Self.bencodeDict([("info", info)])
+    let metadata = try TorrentFileParser.parse(data: data)
+    let hash = try #require(metadata.infoHash)
+    let wire = String(hash.prefix(40))
+    let calls = CounterBox()
+    let transport = StubRPCTransport { request in
+      let url = try #require(request.url)
+      let path = url.lastPathComponent
+      let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+      var reply = "Ok."
+      var status = 200
+      switch path {
+      case "login":
+        return (
+          Data(reply.utf8),
+          Self.httpResponse(
+            url: url, statusCode: 200,
+            headers: ["Set-Cookie": "SID=test; Path=/"])
+        )
+      case "version": reply = "v5.0.0"
+      case "webapiVersion": reply = "2.11.0"
+      case "preferences": reply = #"{"dht":false,"pex":false,"lsd":false,"save_path":"/srv/qb"}"#
+      case "speedLimitsMode": reply = "0"
+      case "info":
+        if scenario == "inventoryFailure" {
+          throw URLError(.timedOut)
+        } else if scenario == "duplicate" || calls.snapshot().contains("add") {
+          reply = """
+            [{"hash":"\(wire)","infohash_v2":"\(hash)","name":"one.bin","state":"stoppedDL"}]
+            """
+        } else {
+          reply = "[]"
+        }
+      case "add":
+        calls.record(path)
+        if scenario == "rotatedAfterAdd" {
+          return (
+            Data(reply.utf8),
+            Self.httpResponse(
+              url: url, statusCode: 200,
+              headers: ["Set-Cookie": "SID=refreshed; Path=/"])
+          )
+        }
+      case "files":
+        if !url.absoluteString.hasSuffix("hash=\(wire)") { status = 404 }
+        reply =
+          selective
+          ? """
+          [{"index":0,"name":"Linux-ISO-Bundle/docs/README.txt",
+            "progress":0,"priority":1,"size":1024},
+           {"index":1,"name":"Linux-ISO-Bundle/images/disk1.iso",
+            "progress":0,"priority":1,"size":4096},
+           {"index":2,"name":"Linux-ISO-Bundle/checksums.sha256",
+            "progress":0,"priority":1,"size":2048}]
+          """
+          : #"[{"index":0,"name":"one.bin","progress":0,"priority":1,"size":1024}]"#
+      case "filePrio": calls.record(path)
+      case "start", "resume":
+        calls.record(body == "hashes=\(wire)" ? "start" : "wrong ID")
+        if selective { status = 500 }
+      default: break
+      }
+      return (Data(reply.utf8), Self.httpResponse(url: url, statusCode: status))
+    }
+    let backend = QBittorrentBackend(
+      profile: Self.makeProfile(engine: .qbittorrent),
+      transport: transport)
+    let policy = MobileSafetyGuard()
+    let preview = try await MobileTorrentImporter.preparePreview(
+      input: .torrentData(data), using: backend, safetyGuard: policy)
+    var selection = preview.fileSelection
+    if selective {
+      selection.setWanted(false, for: 1)
+    } else {
+      selection.setPriority(.high, for: 0)
+    }
+    if scenario == "inventoryFailure" {
+      await #expect(throws: MobileImportValidationError.self) {
+        try await MobileTorrentImporter.submit(
+          preview: preview, using: backend, safetyGuard: policy)
+      }
+      #expect(calls.snapshot().isEmpty)
+      return
+    }
+    let outcome = try await MobileTorrentImporter.submit(
+      preview: preview.withFileSelection(selection), using: backend, safetyGuard: policy)
+    if scenario == "duplicate" {
+      #expect(preview.existingTaskMatch?.id.rawValue == wire)
+      guard case .duplicate = outcome else {
+        Issue.record("Missed duplicate")
+        return
+      }
+      #expect(calls.snapshot().isEmpty)
+    } else {
+      guard case .added(let result, let warning) = outcome else {
+        Issue.record("Expected a successful add")
+        return
+      }
+      #expect(result.id.rawValue == wire)
+      #expect((warning != nil) == selective)
+      let expected = scenario == "rotatedAfterAdd" ? ["add"] : ["add", "filePrio", "start"]
+      #expect(calls.snapshot() == expected)
+    }
   }
 }
