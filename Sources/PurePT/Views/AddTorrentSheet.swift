@@ -180,6 +180,62 @@ struct AddTorrentSheet: View {
   @State private var hasCompletedInitialSpaceProbe: Bool = false
   @State private var selectedCrossSeedCandidateID: TorrentID?
   @State private var cachedCrossSeedCandidates: [CrossSeedCandidate] = []
+  @State private var explicitServerOverride: String?
+  @State private var explicitCategoryOverride: String?
+  @State private var explicitPausedOverride: Bool?
+
+  private var currentTrackerInputs: [String] {
+    switch mode {
+    case .torrentFile:
+      guard let meta = parsedMetadata else { return [] }
+      return ImportRoutingResolver.extractTrackerHosts(from: meta)
+    case .magnetOrURL:
+      return ImportRoutingResolver.extractTrackerHosts(fromSource: magnetInput)
+    }
+  }
+
+  private var currentRoutingDecision: ImportRoutingDecision {
+    let trimmedDir = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    let explicitDir: String? =
+      (!trimmedDir.isEmpty && trimmedDir != lastAutoFilledDownloadDir) ? trimmedDir : nil
+    let parsedLabels = TorrentLabelUtility.parseInput(labelsInput)
+    let entryPoint: ImportRoutingEntryPoint =
+      appState.pendingAddTorrentPrefill != nil ? .browserHandoff : .interactiveSheet
+    return appState.resolveImportRouting(
+      entryPoint: entryPoint,
+      trackerInputs: currentTrackerInputs,
+      explicitServerQuery: explicitServerOverride,
+      explicitDownloadDir: explicitDir,
+      explicitCategory: explicitCategoryOverride,
+      explicitLabels: parsedLabels,
+      explicitPaused: explicitPausedOverride,
+      defaultPaused: startPaused
+    )
+  }
+
+  private var effectiveTargetServer: ServerProfile {
+    currentRoutingDecision.plan?.targetServer ?? appState.selectedProfile
+  }
+
+  private var isRoutedAwayFromSelectedServer: Bool {
+    currentRoutingDecision.plan?.routesAwayFromFallbackServer == true
+  }
+
+  private func clearPrefillOverrides() {
+    explicitServerOverride = nil
+    explicitCategoryOverride = nil
+    explicitPausedOverride = nil
+  }
+
+  private var startPausedBinding: Binding<Bool> {
+    Binding(
+      get: { explicitPausedOverride ?? currentRoutingDecision.plan?.paused ?? startPaused },
+      set: { newValue in
+        startPaused = newValue
+        explicitPausedOverride = newValue
+      }
+    )
+  }
 
   private func rebuildCrossSeedCandidatesCache() {
     guard mode == .torrentFile, let meta = parsedMetadata else {
@@ -196,7 +252,7 @@ struct AddTorrentSheet: View {
         VStack(alignment: .leading, spacing: 2) {
           Text("Add Torrent")
             .font(.title3.weight(.semibold))
-          let profile = appState.selectedProfile
+          let profile = effectiveTargetServer
           Text(L10n.format("Target server: %@ (%@)", profile.name, profile.displayAddress))
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -226,6 +282,9 @@ struct AddTorrentSheet: View {
 
       Divider()
 
+      // Routing preview / hold banner
+      routingSummaryBanner
+
       // Download directory & presets
       downloadDirSection
 
@@ -234,7 +293,7 @@ struct AddTorrentSheet: View {
         labelsSection
       }
 
-      Toggle("Add in paused state (verify settings before announcing)", isOn: $startPaused)
+      Toggle("Add in paused state (verify settings before announcing)", isOn: startPausedBinding)
         .font(.callout)
 
       if isBlockedByPTSafeMode {
@@ -327,12 +386,16 @@ struct AddTorrentSheet: View {
     }
     .onChange(of: appState.pendingTorrentFileURL) { _, newURL in
       if let newURL {
+        clearPrefillOverrides()
         mode = .torrentFile
         loadTorrentFile(url: newURL, fromWatchFolder: appState.pendingTorrentFromWatchFolder)
       }
     }
     .onChange(of: appState.pendingMagnetURL) { _, newMagnet in
       if let newMagnet, !newMagnet.isEmpty {
+        if appState.pendingAddTorrentPrefill == nil {
+          clearPrefillOverrides()
+        }
         torrentParseTask?.cancel()
         torrentParseTask = nil
         isParsingTorrentFile = false
@@ -346,6 +409,8 @@ struct AddTorrentSheet: View {
     .onChange(of: appState.pendingAddTorrentPrefill) { _, newPrefill in
       if let newPrefill {
         applyURLPrefill(newPrefill)
+      } else {
+        clearPrefillOverrides()
       }
     }
     .onChange(of: mode) { _, _ in
@@ -368,10 +433,19 @@ struct AddTorrentSheet: View {
     }
     .onChange(of: activeDirectoryTarget) { _, newTarget in
       directoryTarget = newTarget
-      let defaultDir = AddTorrentSheetPolicy.defaultDownloadDir(
-        sessionDownloadDir: appState.sessionConfig?.downloadDir,
-        profilePresets: appState.selectedProfile.downloadDirPresets
-      )
+      let targetProfile = effectiveTargetServer
+      let defaultDir: String
+      if targetProfile.id == appState.selectedProfile.id {
+        defaultDir = AddTorrentSheetPolicy.defaultDownloadDir(
+          sessionDownloadDir: appState.sessionConfig?.downloadDir,
+          profilePresets: targetProfile.downloadDirPresets
+        )
+      } else {
+        defaultDir = AddTorrentSheetPolicy.defaultDownloadDir(
+          sessionDownloadDir: currentRoutingDecision.plan?.downloadDir,
+          profilePresets: targetProfile.downloadDirPresets
+        )
+      }
       downloadDir = defaultDir
       lastAutoFilledDownloadDir = defaultDir
       selectedCrossSeedCandidateID = nil
@@ -380,6 +454,7 @@ struct AddTorrentSheet: View {
       errorMessage = nil
     }
     .onChange(of: appState.sessionConfig?.downloadDir) { _, newDir in
+      guard !isRoutedAwayFromSelectedServer else { return }
       let defaultDir = AddTorrentSheetPolicy.defaultDownloadDir(
         sessionDownloadDir: newDir,
         profilePresets: appState.selectedProfile.downloadDirPresets
@@ -395,9 +470,12 @@ struct AddTorrentSheet: View {
   }
 
   private var isBlockedByPTSafeMode: Bool {
-    AddTorrentPTSafePolicy.isUnpausedAddBlocked(
+    guard let plan = currentRoutingDecision.plan, !plan.routesAwayFromFallbackServer else {
+      return false
+    }
+    return AddTorrentPTSafePolicy.isUnpausedAddBlocked(
       ptSafeModeEnabled: appState.ptSafeModeEnabled,
-      startPaused: startPaused,
+      startPaused: plan.paused,
       isPTSafe: appState.isPTSafe
     )
   }
@@ -638,20 +716,35 @@ struct AddTorrentSheet: View {
   }
 
   private var downloadDirSection: some View {
-    let canSavePreset =
-      DownloadDirectoryCatalog.normalizePath(downloadDir) != nil
-      && !appState.isSavedDownloadDirPreset(downloadDir)
+    let targetProfile = effectiveTargetServer
+    let isSelectedTarget = targetProfile.id == appState.selectedProfile.id
+    let targetSuggestions: [DownloadDirectorySuggestion] =
+      isSelectedTarget
+      ? appState.downloadDirSuggestionsForActiveServer
+      : DownloadDirectoryCatalog.buildSuggestions(
+        sessionDownloadDir: nil,
+        savedPresets: targetProfile.downloadDirPresets,
+        discovered: []
+      )
+    let normalizedInput = DownloadDirectoryCatalog.normalizePath(downloadDir)
+    let isExistingPreset =
+      isSelectedTarget
+      ? appState.isSavedDownloadDirPreset(downloadDir)
+      : targetProfile.downloadDirPresets
+        .compactMap(DownloadDirectoryCatalog.normalizePath)
+        .contains(normalizedInput ?? "")
+    let canSavePreset = isSelectedTarget && normalizedInput != nil && !isExistingPreset
     return DownloadDirectoryPickerSection(
       titleKey: "Download Directory",
       placeholderKey: "Daemon default directory",
       path: $downloadDir,
-      suggestions: appState.downloadDirSuggestionsForActiveServer,
+      suggestions: targetSuggestions,
       canSavePreset: canSavePreset,
       onSavePreset: {
-        guard directoryTarget == activeDirectoryTarget else { return }
+        guard isSelectedTarget, directoryTarget == activeDirectoryTarget else { return }
         appState.addDownloadDirPreset(downloadDir)
       },
-      isLocalServer: appState.selectedProfile.isLocal,
+      isLocalServer: targetProfile.isLocal,
       onBrowse: {
         chooseDownloadDirectory()
       },
@@ -717,7 +810,97 @@ struct AddTorrentSheet: View {
     labelsInput = updated.joined(separator: ", ")
   }
 
+  @ViewBuilder
+  private var routingSummaryBanner: some View {
+    switch currentRoutingDecision {
+    case .held(let hold):
+      HStack(alignment: .top, spacing: 8) {
+        Image(systemName: "hand.raised.fill")
+          .foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Import Held for Review")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.orange)
+          Text(hold.reason.localizedDescription)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer()
+      }
+      .padding(10)
+      .background(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(Color.orange.opacity(0.11))
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .strokeBorder(Color.orange.opacity(0.3), lineWidth: 0.75)
+      )
+
+    case .ready(let plan):
+      let showDetail =
+        plan.matchedProfile != nil || plan.routesAwayFromFallbackServer || plan.category != nil
+        || explicitServerOverride != nil
+      if showDetail {
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 6) {
+            Image(
+              systemName: plan.routesAwayFromFallbackServer
+                ? "arrow.triangle.turn.up.right.circle.fill"
+                : "checkmark.shield"
+            )
+            .font(.system(size: 12))
+            .foregroundStyle(plan.routesAwayFromFallbackServer ? Color.accentColor : .secondary)
+            Text(plan.reason.localizedSummary)
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.primary)
+            Spacer()
+            if plan.routesAwayFromFallbackServer {
+              Text(L10n.string("Routed"))
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                  Capsule().fill(Color.accentColor.opacity(0.14))
+                )
+            }
+          }
+          let destinationText =
+            plan.downloadDir ?? L10n.string("Server default folder")
+          let pausedText =
+            plan.paused ? L10n.string("Paused") : L10n.string("Started")
+          let labelsText =
+            plan.labels.isEmpty ? L10n.string("None") : plan.labels.joined(separator: ", ")
+          Text(
+            L10n.format(
+              "Server: %@ · Folder: %@ · Labels: %@ · %@",
+              SensitiveTextRedactor.redactSensitiveText(plan.targetServer.name),
+              SensitiveTextRedactor.redactSensitiveText(destinationText),
+              SensitiveTextRedactor.redactSensitiveText(labelsText),
+              pausedText
+            )
+          )
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+          .lineLimit(2)
+        }
+        .padding(8)
+        .background(
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Color.accentColor.opacity(0.06))
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.75)
+        )
+      }
+    }
+  }
+
   private var canSubmit: Bool {
+    guard currentRoutingDecision.isReady else { return false }
     switch mode {
     case .torrentFile:
       guard let meta = parsedMetadata else { return false }
@@ -990,21 +1173,30 @@ struct AddTorrentSheet: View {
 
   private var effectiveDownloadDir: String {
     let trimmed = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !trimmed.isEmpty {
+    if !trimmed.isEmpty && trimmed != lastAutoFilledDownloadDir {
       return trimmed
     }
-    return appState.sessionConfig?.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
-      ?? ""
+    if let routedDir = currentRoutingDecision.plan?.downloadDir?.trimmingCharacters(
+      in: .whitespacesAndNewlines),
+      !routedDir.isEmpty
+    {
+      return routedDir
+    }
+    if !isRoutedAwayFromSelectedServer {
+      return appState.sessionConfig?.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        ?? ""
+    }
+    return ""
   }
 
   private var activeDirectoryTarget: AddTorrentSheetPolicy.DirectoryTarget {
-    AddTorrentSheetPolicy.DirectoryTarget(appState.selectedProfile)
+    AddTorrentSheetPolicy.DirectoryTarget(effectiveTargetServer)
   }
 
   private var freeSpaceQueryKey: FreeSpaceQueryKey {
     FreeSpaceQueryKey(
       target: directoryTarget,
-      isConnected: appState.connectionState.isConnected,
+      isConnected: isRoutedAwayFromSelectedServer ? true : appState.connectionState.isConnected,
       path: effectiveDownloadDir
     )
   }
@@ -1176,8 +1368,9 @@ struct AddTorrentSheet: View {
     guard key.target == activeDirectoryTarget, key == freeSpaceQueryKey else { return }
     freeSpaceState = .checking
 
+    let targetServer = effectiveTargetServer
     do {
-      let result = try await appState.getFreeSpace(path: key.path)
+      let result = try await appState.getFreeSpace(for: targetServer, path: key.path)
       guard !Task.isCancelled else { return }
       if result.hasKnownFreeSpace {
         freeSpaceState = .loaded(result)
@@ -1245,6 +1438,9 @@ struct AddTorrentSheet: View {
       labelsInput = ""
     }
     startPaused = prefill.startPaused ?? false
+    explicitServerOverride = prefill.server
+    explicitCategoryOverride = prefill.category
+    explicitPausedOverride = prefill.startPaused
     errorMessage = nil
     rebuildCrossSeedCandidatesCache()
   }
@@ -1260,6 +1456,7 @@ struct AddTorrentSheet: View {
     }
 
     if panel.runModal() == .OK, let url = panel.url {
+      clearPrefillOverrides()
       loadTorrentFile(url: url, fromWatchFolder: false)
     }
   }
@@ -1326,26 +1523,78 @@ struct AddTorrentSheet: View {
     downloadDirOverride: String? = nil,
     pausedOverride: Bool? = nil
   ) async {
-    guard !isSubmitting, directoryTarget == activeDirectoryTarget else { return }
+    guard !isSubmitting else { return }
     errorMessage = nil
+    let decision = currentRoutingDecision
+    let basePlan: ImportRoutingPlan
+    switch decision {
+    case .held(let hold):
+      errorMessage = hold.reason.localizedDescription
+      return
+    case .ready(let plan):
+      basePlan = plan
+    }
+
+    let trimmedOverrideDir = downloadDirOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedInputDir = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    let explicitInputDir: String?
+    if let trimmedOverrideDir, !trimmedOverrideDir.isEmpty {
+      explicitInputDir = trimmedOverrideDir
+    } else if !trimmedInputDir.isEmpty && trimmedInputDir != lastAutoFilledDownloadDir {
+      explicitInputDir = trimmedInputDir
+    } else {
+      explicitInputDir = nil
+    }
+    let dirArg: String?
+    if let explicitInputDir {
+      guard let safeDir = ImportRoutingResolver.validatePathSafety(explicitInputDir) else {
+        errorMessage =
+          ImportRoutingHoldReason.unsafeDestination(path: explicitInputDir)
+          .localizedDescription
+        return
+      }
+      dirArg = safeDir
+    } else {
+      dirArg = basePlan.downloadDir
+    }
+    let effectivePaused = pausedOverride ?? explicitPausedOverride ?? basePlan.paused
+    let parsedLabels = TorrentLabelUtility.parseInput(labelsInput)
+    let finalLabels = parsedLabels.isEmpty ? basePlan.labels : parsedLabels
+
+    let finalBinding = ImportTargetBinding(
+      serverID: basePlan.binding.serverID,
+      engine: basePlan.binding.engine,
+      endpointKey: basePlan.binding.endpointKey,
+      serverRevisionKey: basePlan.binding.serverRevisionKey,
+      downloadDir: dirArg,
+      category: basePlan.category,
+      labels: finalLabels,
+      paused: effectivePaused,
+      matchedProfileID: basePlan.binding.matchedProfileID
+    )
+    let finalPlan = ImportRoutingPlan(
+      targetServer: basePlan.targetServer,
+      routesAwayFromFallbackServer: basePlan.routesAwayFromFallbackServer,
+      matchedProfile: basePlan.matchedProfile,
+      matchedHost: basePlan.matchedHost,
+      downloadDir: dirArg,
+      category: basePlan.category,
+      labels: finalLabels,
+      paused: effectivePaused,
+      reason: basePlan.reason,
+      binding: finalBinding
+    )
+
     isSubmitting = true
     defer { isSubmitting = false }
-
-    let targetDir = (downloadDirOverride ?? downloadDir)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    let effectivePaused = pausedOverride ?? startPaused
-    let dirArg = targetDir.isEmpty ? nil : targetDir
-    let parsedLabels = appState.supportsLabels ? TorrentLabelUtility.parseInput(labelsInput) : []
 
     do {
       switch mode {
       case .torrentFile:
         guard let meta = parsedMetadata else { return }
-        _ = try await appState.addTorrent(
+        _ = try await appState.addTorrentRouted(
+          plan: finalPlan,
           metainfoBase64: meta.metainfoBase64,
-          downloadDir: dirArg,
-          paused: effectivePaused,
-          labels: parsedLabels,
           filesUnwanted: unwantedFileIndices
         )
         appState.finishWatchFolderSheetAdd(
@@ -1355,11 +1604,9 @@ struct AddTorrentSheet: View {
       case .magnetOrURL:
         let input = magnetInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
-        _ = try await appState.addTorrent(
-          filenameOrMagnet: input,
-          downloadDir: dirArg,
-          paused: effectivePaused,
-          labels: parsedLabels
+        _ = try await appState.addTorrentRouted(
+          plan: finalPlan,
+          filenameOrMagnet: input
         )
       }
       clearPendingAndDismiss()

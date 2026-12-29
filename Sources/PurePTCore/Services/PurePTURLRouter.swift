@@ -10,18 +10,26 @@ public struct AddTorrentURLPrefill: Equatable, Sendable {
   public let labels: [String]
   /// Optional initial paused state override.
   public let startPaused: Bool?
+  /// Optional explicit server profile name or UUID override.
+  public let server: String?
+  /// Optional explicit category requested by the handoff caller.
+  public let category: String?
 
   /// Creates an `AddTorrentURLPrefill`.
   public init(
     sourceURL: String?,
     downloadDir: String?,
     labels: [String],
-    startPaused: Bool?
+    startPaused: Bool?,
+    server: String? = nil,
+    category: String? = nil
   ) {
     self.sourceURL = sourceURL
     self.downloadDir = downloadDir
     self.labels = labels
     self.startPaused = startPaused
+    self.server = server
+    self.category = category
   }
 }
 
@@ -130,6 +138,8 @@ public enum PurePTURLRouter: Sendable {
     var rawDir: String?
     var rawLabelInputs: [String] = []
     var startPaused: Bool?
+    var rawServer: String?
+    var rawCategory: String?
 
     for item in queryItems {
       let name = item.name.lowercased()
@@ -155,6 +165,16 @@ public enum PurePTURLRouter: Sendable {
       case "paused":
         if let parsed = parseBool(trimmed) {
           startPaused = parsed
+        }
+
+      case "server":
+        if rawServer == nil, !trimmed.isEmpty, !containsControlCharacters(trimmed) {
+          rawServer = trimmed
+        }
+
+      case "category":
+        if rawCategory == nil, !trimmed.isEmpty, !containsControlCharacters(trimmed) {
+          rawCategory = trimmed
         }
 
       default:
@@ -195,7 +215,9 @@ public enum PurePTURLRouter: Sendable {
           sourceURL: validatedTarget,
           downloadDir: validatedDir,
           labels: parsedLabels,
-          startPaused: startPaused
+          startPaused: startPaused,
+          server: rawServer,
+          category: rawCategory
         )
       )
     )

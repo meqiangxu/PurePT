@@ -102,6 +102,255 @@ extension AppState {
     )
   }
 
+  /// Resolves an import routing decision using current app state without switching selection.
+  func resolveImportRouting(
+    entryPoint: ImportRoutingEntryPoint,
+    trackerInputs: [String] = [],
+    explicitServerQuery: String? = nil,
+    explicitServerID: UUID? = nil,
+    explicitDownloadDir: String? = nil,
+    explicitCategory: String? = nil,
+    explicitLabels: [String] = [],
+    explicitPaused: Bool? = nil,
+    defaultPaused: Bool = false,
+    enableTrackerProfileRouting: Bool = true,
+    watchFolderDefaultDir: String? = nil
+  ) -> ImportRoutingDecision {
+    var knownDirs: [UUID: String] = [:]
+    if let dir = sessionConfig?.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines),
+      !dir.isEmpty
+    {
+      knownDirs[selectedProfile.id] = dir
+    }
+    let heldIDs = Set(
+      profiles.filter {
+        restoreSafetyHold.isProfileHeld($0.id) || serverCredentialFailures[$0.id] != nil
+      }.map(\.id)
+    )
+    return ImportRoutingResolver.resolve(
+      ImportRoutingRequest(
+        entryPoint: entryPoint,
+        trackerInputs: trackerInputs,
+        explicitServerQuery: explicitServerQuery,
+        explicitServerID: explicitServerID,
+        explicitDownloadDir: explicitDownloadDir,
+        explicitCategory: explicitCategory,
+        explicitLabels: explicitLabels,
+        explicitPaused: explicitPaused,
+        defaultPaused: defaultPaused,
+        enableTrackerProfileRouting: enableTrackerProfileRouting,
+        watchFolderDefaultDir: watchFolderDefaultDir,
+        fallbackServer: selectedProfile,
+        servers: profiles,
+        trackerProfiles: trackerProfiles,
+        hitAndRunPolicy: hitAndRunPolicy,
+        sessionDownloadDirsByServerID: knownDirs,
+        heldServerIDs: heldIDs
+      )
+    )
+  }
+
+  /// Queries free disk space on `targetProfile` without switching the globally selected server.
+  func getFreeSpace(for targetProfile: ServerProfile, path: String) async throws -> FreeSpaceResult
+  {
+    if targetProfile.id == selectedProfile.id {
+      return try await getFreeSpace(path: path)
+    }
+    guard !restoreSafetyHold.isProfileHeld(targetProfile.id),
+      serverCredentialFailures[targetProfile.id] == nil
+    else {
+      throw CancellationError()
+    }
+    let isolatedClient = makeBackend(for: targetProfile)
+    let snapshot = await isolatedClient.profileSnapshot
+    let binding = BackendProfileBinding(
+      backendID: UInt(bitPattern: ObjectIdentifier(isolatedClient)),
+      expectedProfileID: snapshot.profile.id,
+      expectedEpoch: snapshot.epoch
+    )
+    return try await Self.runBound(binding: binding, client: isolatedClient) { backend in
+      try await backend.getFreeSpace(path: path)
+    }
+  }
+
+  /// Submits a torrent to the server captured in `plan.binding` without changing global selection.
+  func addTorrentRouted(
+    plan: ImportRoutingPlan,
+    metainfoBase64: String? = nil,
+    filenameOrMagnet: String? = nil,
+    filesUnwanted: [Int] = [],
+    refreshAfterAdd: Bool = true,
+    showSafetyWarning: Bool = true,
+    canSubmit: TorrentAddCheck? = nil,
+    isCurrent: @escaping () -> Bool = { true }
+  ) async throws -> AddTorrentResult {
+    guard isCurrent() else { throw CancellationError() }
+    guard let liveProfile = profilesByID[plan.binding.serverID],
+      plan.binding.matches(liveProfile: liveProfile),
+      !restoreSafetyHold.isProfileHeld(liveProfile.id),
+      serverCredentialFailures[liveProfile.id] == nil
+    else {
+      throw TransmissionRPCError.profileChanged
+    }
+
+    if liveProfile.id == selectedProfile.id {
+      let boundCheck: TorrentAddCheck = { @MainActor [weak self] in
+        guard let self, isCurrent() else { return false }
+        guard let currentLive = self.profilesByID[plan.binding.serverID],
+          plan.binding.matches(liveProfile: currentLive),
+          !self.restoreSafetyHold.isProfileHeld(currentLive.id),
+          self.serverCredentialFailures[currentLive.id] == nil
+        else { return false }
+        return await canSubmit?() ?? true
+      }
+      if let metainfoBase64 {
+        return try await addTorrent(
+          metainfoBase64: metainfoBase64,
+          downloadDir: plan.downloadDir,
+          paused: plan.paused,
+          labels: plan.labels,
+          filesUnwanted: filesUnwanted,
+          refreshAfterAdd: refreshAfterAdd,
+          showSafetyWarning: showSafetyWarning,
+          canSubmit: boundCheck,
+          isCurrent: isCurrent
+        )
+      }
+      guard let filenameOrMagnet else {
+        throw TransmissionRPCError.invalidArgument("Missing torrent source.")
+      }
+      return try await addTorrent(
+        filenameOrMagnet: filenameOrMagnet,
+        downloadDir: plan.downloadDir,
+        paused: plan.paused,
+        labels: plan.labels,
+        refreshAfterAdd: refreshAfterAdd,
+        showSafetyWarning: showSafetyWarning,
+        canSubmit: boundCheck,
+        isCurrent: isCurrent
+      )
+    }
+
+    // Routed to a non-selected server: use an isolated backend bound to that target revision.
+    let isolatedClient = makeBackend(for: liveProfile)
+    let snapshot = await isolatedClient.profileSnapshot
+    let rpcBinding = BackendProfileBinding(
+      backendID: UInt(bitPattern: ObjectIdentifier(isolatedClient)),
+      expectedProfileID: snapshot.profile.id,
+      expectedEpoch: snapshot.epoch
+    )
+
+    let ptSafeRequired = !plan.paused && ptSafeModeEnabled
+    let targetSession: SessionConfig?
+    if ptSafeRequired {
+      let verified = try await Self.runBound(binding: rpcBinding, client: isolatedClient) {
+        backend in
+        try await DaemonSafetyOperations.verifyOrEnforcePTSafeMode(using: backend)
+      }
+      guard verified.isPTSafe else {
+        if showSafetyWarning {
+          showNotice(
+            L10n.format(
+              "Blocked add on %@ because PT Safe Mode could not disable %@",
+              SensitiveTextRedactor.redactSensitiveText(liveProfile.name),
+              verified.unsafeProtocols.joined(separator: ", ")
+            ),
+            style: .error
+          )
+        }
+        throw PTSafeModeGuardError.blockedAdd(unsafeProtocols: verified.unsafeProtocols)
+      }
+      targetSession = verified
+    } else if liveProfile.engine == .transmission && !plan.labels.isEmpty {
+      targetSession = try await Self.runBound(binding: rpcBinding, client: isolatedClient) {
+        backend in
+        try await backend.getSession()
+      }
+    } else {
+      targetSession = nil
+    }
+
+    guard isCurrent(),
+      let latestLive = profilesByID[plan.binding.serverID],
+      plan.binding.matches(liveProfile: latestLive),
+      !restoreSafetyHold.isProfileHeld(latestLive.id),
+      serverCredentialFailures[latestLive.id] == nil
+    else {
+      throw TransmissionRPCError.profileChanged
+    }
+
+    let boundCheck: TorrentAddCheck = { @MainActor [weak self] in
+      guard let self, isCurrent() else { return false }
+      guard let currentLive = self.profilesByID[plan.binding.serverID],
+        plan.binding.matches(liveProfile: currentLive),
+        !self.restoreSafetyHold.isProfileHeld(currentLive.id),
+        self.serverCredentialFailures[currentLive.id] == nil
+      else { return false }
+      return await canSubmit?() ?? true
+    }
+
+    let targetSupportsLabels = targetSession?.supportsLabels ?? true
+    let targetSupportsLabelsOnAdd = targetSession?.supportsLabelsOnAdd ?? true
+    let normalizedLabels =
+      targetSupportsLabels ? TorrentLabelUtility.normalizeList(plan.labels) : []
+    let addLabels = targetSupportsLabelsOnAdd ? normalizedLabels : []
+    let pendingLabels = targetSupportsLabelsOnAdd ? [] : normalizedLabels
+
+    let result = try await Self.runBound(binding: rpcBinding, client: isolatedClient) { backend in
+      if let metainfoBase64 {
+        return try await backend.addTorrent(
+          metainfoBase64: metainfoBase64,
+          downloadDir: plan.downloadDir,
+          paused: plan.paused,
+          labels: addLabels,
+          filesUnwanted: filesUnwanted,
+          canSubmit: boundCheck
+        )
+      }
+      guard let filenameOrMagnet else {
+        throw TransmissionRPCError.invalidArgument("Missing torrent source.")
+      }
+      return try await backend.addTorrent(
+        filenameOrMagnet: filenameOrMagnet,
+        downloadDir: plan.downloadDir,
+        paused: plan.paused,
+        labels: addLabels,
+        canSubmit: boundCheck
+      )
+    }
+
+    guard isCurrent() else { throw CancellationError() }
+    let displayName = SensitiveTextRedactor.redactSensitiveText(result.name)
+    let serverName = SensitiveTextRedactor.redactSensitiveText(liveProfile.name)
+    if result.isDuplicate {
+      showNotice(
+        L10n.format("Already in %@: %@", serverName, displayName),
+        style: .warning
+      )
+    } else if !pendingLabels.isEmpty {
+      do {
+        try await Self.runBound(binding: rpcBinding, client: isolatedClient) { backend in
+          try await backend.setTorrentLabels(ids: [result.id], labels: pendingLabels)
+        }
+        showNotice(L10n.format("Added %@ to %@", displayName, serverName), style: .success)
+      } catch {
+        let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        showNotice(
+          L10n.format(
+            "Added %@ to %@, but failed to assign labels: %@",
+            displayName,
+            serverName,
+            SensitiveTextRedactor.redactSensitiveText(rawDetail)
+          ),
+          style: .warning
+        )
+      }
+    } else {
+      showNotice(L10n.format("Added %@ to %@", displayName, serverName), style: .success)
+    }
+    return result
+  }
+
   func isDeltaSyncAgeExceeded(at now: Date) -> Bool {
     guard let lastSuccessfulSyncAt else { return true }
     let elapsed = now.timeIntervalSince(lastSuccessfulSyncAt)
