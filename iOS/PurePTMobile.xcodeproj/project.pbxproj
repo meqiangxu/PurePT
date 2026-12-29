@@ -24,6 +24,8 @@
 		A10000040000000000000015 /* SafetySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000019 /* SafetySettingsView.swift */; };
 		A10000040000000000000016 /* TaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000020 /* TaskDetailView.swift */; };
 		A10000040000000000000017 /* AddTorrentSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000021 /* AddTorrentSheet.swift */; };
+		A10000040000000000000018 /* MobileShellNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000022 /* MobileShellNavigation.swift */; };
+		A10000040000000000000019 /* MobileTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000023 /* MobileTheme.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -58,6 +60,8 @@
 		A10000030000000000000019 /* SafetySettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafetySettingsView.swift; sourceTree = "<group>"; };
 		A10000030000000000000020 /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskDetailView.swift; sourceTree = "<group>"; };
 		A10000030000000000000021 /* AddTorrentSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddTorrentSheet.swift; sourceTree = "<group>"; };
+		A10000030000000000000022 /* MobileShellNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileShellNavigation.swift; sourceTree = "<group>"; };
+		A10000030000000000000023 /* MobileTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileTheme.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -118,6 +122,7 @@
 				A10000030000000000000006 /* StubTorrentBackend.swift */,
 				A10000030000000000000007 /* MobileAppEnvironment.swift */,
 				A10000030000000000000008 /* MobileShellModel.swift */,
+				A10000030000000000000022 /* MobileShellNavigation.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -128,6 +133,7 @@
 				A10000030000000000000021 /* AddTorrentSheet.swift */,
 				A10000030000000000000014 /* ConnectionDiagnosisCard.swift */,
 				A10000030000000000000009 /* MobileShellView.swift */,
+				A10000030000000000000023 /* MobileTheme.swift */,
 				A10000030000000000000018 /* PTSafeModeStatusCard.swift */,
 				A10000030000000000000019 /* SafetySettingsView.swift */,
 				A10000030000000000000015 /* ServerEditorSheet.swift */,
@@ -278,6 +284,8 @@
 				A10000040000000000000015 /* SafetySettingsView.swift in Sources */,
 				A10000040000000000000016 /* TaskDetailView.swift in Sources */,
 				A10000040000000000000017 /* AddTorrentSheet.swift in Sources */,
+				A10000040000000000000018 /* MobileShellNavigation.swift in Sources */,
+				A10000040000000000000019 /* MobileTheme.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

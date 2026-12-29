@@ -817,6 +817,13 @@ struct Issue342MobileSafetyTests {
       }
       #expect(fresh.requiresRemovalWarning)
       #expect(fresh.items.first?.explanation != report.items.first?.explanation)
+      let english = L10n.withLanguageMode(.english) { fresh.items.first?.explanation }
+      L10n.withLanguageMode(.simplifiedChinese) {
+        let text = fresh.items.first?.explanation
+        #expect(text != english)
+        #expect(text?.contains(L10n.format("Shares payload data with %lld other task.", 1)) == true)
+        #expect(text?.contains(sibling.name) == true)
+      }
       let approved = try await guardObj.executeConfirmedTransferAction(
         targetIDs: [target.id], action: action, entryPoint: .singleTaskAction,
         using: backend, confirmedReport: fresh)

@@ -209,6 +209,10 @@ public struct PTSafeModeAssessment: Equatable, Hashable, Sendable {
 
   /// Localized, redacted explanation of the current PT Safe Mode assessment.
   public var explanation: String {
+    Self.explanation(for: state)
+  }
+
+  static func explanation(for state: PTSafeModeState) -> String {
     switch state {
     case .verified:
       return L10n.string("DHT, PEX, and LPD are verified disabled on the daemon.")

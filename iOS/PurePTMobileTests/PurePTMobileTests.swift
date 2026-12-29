@@ -1001,6 +1001,19 @@ struct PurePTMobileTests {
     #expect(parsedES.rule?.minimumSeedHours == 1.5)
     #expect(parsedES.rule?.targetRatio == 1.25)
 
+    // Changing the display language must not change the regional decimal keyboard.
+    L10n.withLanguageMode(.simplifiedChinese) {
+      let draft = TrackerOverrideInputParser.resolveRule(
+        isEnabled: true,
+        hoursText: TrackerOverrideInputParser.formatHours(2.5, locale: esLocale),
+        ratioText: TrackerOverrideInputParser.formatRatio(1.5, locale: esLocale),
+        conditionMode: .both,
+        locale: esLocale
+      )
+      #expect(draft.rule?.minimumSeedHours == 2.5)
+      #expect(draft.rule?.targetRatio == 1.5)
+    }
+
     // Invalid non-empty field must NOT be silently dropped when the other field is valid
     let invalidHours = TrackerOverrideInputParser.resolveRule(
       isEnabled: true,
@@ -1068,8 +1081,238 @@ struct PurePTMobileTests {
     #expect(model.taskController.removalConfirmation != nil)
     model.taskController.cancelRemoval()
     #expect(model.taskController.removalConfirmation == nil)
+    #expect(!model.shouldCloseAfterRemovalSheet(for: owner, taskID: firstID))
+
+    await model.taskController.prepareRemoval(
+      deleteLocalData: false, expectedTorrentID: firstID, expectedServerID: profile.id)
+    // Simulate a poll losing the selected transfer while the sheet is still visible.
+    model.transferBrowser.selectTorrent(nil)
+    #expect(!model.shouldCloseAfterRemovalSheet(for: owner, taskID: firstID))
+    model.taskController.cancelRemoval()
+    #expect(model.shouldCloseAfterRemovalSheet(for: owner, taskID: firstID))
+    #expect(!model.shouldCloseAfterRemovalSheet(for: other, taskID: firstID))
+    #expect(model.taskController.dispatchedMutationCount == 0)
 
     #expect(model.removeSavedServer(confirmedID: profile.id))
     #expect(model.taskController.detail == nil)
+  }
+
+  @Test("Changing language refreshes connection guidance and preserves the failed safety check")
+  @MainActor
+  func testLocalizedConnectionFailure() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let profile = ServerProfile(name: "NAS", host: "192.168.1.25")
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    store.setLanguageMode(.english)
+    try store.upsertProfile(profile, credentialUpdate: .set)
+    let backend = StubTorrentBackend(profile: profile)
+    await backend.setForcedError(URLError(.timedOut))
+    let model = MobileShellModel(
+      environment: .stub(backend: backend, store: store, localNetworkProber: OfflineProber()))
+    defer { model.transferBrowser.stopPolling() }
+
+    await L10n.withLanguageMode(.english) {
+      await model.testSavedServerConnection()
+    }
+    guard case .failed(let original) = model.serverTestState else {
+      Issue.record("Expected a timeout")
+      return
+    }
+    #expect(original.kind == .timeout)
+    model.setLanguageMode(.simplifiedChinese)
+    guard case .failed(let localized) = model.serverTestState else {
+      Issue.record("Expected the diagnosis to remain available")
+      return
+    }
+    #expect(localized.title == L10n.string("Connection Timed Out", locale: "zh-Hans"))
+    #expect(localized.message != original.message)
+    #expect(localized.recoverySteps != original.recoverySteps)
+    #expect(localized.actions == original.actions)
+    #expect(localized.detail == original.detail)
+    #expect(model.ptSafeAssessment.state == .unavailable(.disconnected(message: localized.message)))
+  }
+
+  @Test("MobileShellLayoutMode adapts between TabView and NavigationSplitView")
+  func testLayoutModeResolution() {
+    #expect(MobileShellLayoutMode.resolve(isPad: false, horizontalSizeClass: .compact) == .tabs)
+    #expect(MobileShellLayoutMode.resolve(isPad: false, horizontalSizeClass: .regular) == .tabs)
+    #expect(MobileShellLayoutMode.resolve(isPad: true, horizontalSizeClass: .compact) == .tabs)
+    #expect(MobileShellLayoutMode.resolve(isPad: true, horizontalSizeClass: nil) == .tabs)
+    #expect(
+      MobileShellLayoutMode.resolve(isPad: true, horizontalSizeClass: .regular) == .splitView
+    )
+  }
+
+  @Test("MobileShellNavigationState preserves section and inspected task across layout transitions")
+  @MainActor
+  func testNavigationStatePreservation() {
+    let nav = MobileShellNavigationState()
+    let taskID = TorrentID("1111111111111111111111111111111111111111")
+
+    nav.selectSection(.transfers)
+    nav.selectTask(taskID)
+    #expect(nav.activeSection == .transfers)
+    #expect(nav.inspectedTaskID == taskID)
+
+    // Transitioning out of compact tabs into split view must NOT clear the inspected task.
+    nav.handleCompactDetailDismiss(in: .splitView)
+    #expect(nav.inspectedTaskID == taskID)
+
+    // Switching tabs keeps the task selection intact until explicitly dismissed or cleared.
+    nav.selectSection(.safety)
+    #expect(nav.activeSection == .safety)
+    #expect(nav.inspectedTaskID == taskID)
+
+    // Popping the detail view while genuinely in compact `.tabs` mode clears the selection.
+    nav.handleCompactDetailDismiss(in: .tabs)
+    #expect(nav.inspectedTaskID == nil)
+  }
+
+  @Test("MobileShellModel persists appearance/language and allows same owner to switch tasks")
+  @MainActor
+  func testAppearanceLanguageAndSameOwnerSwitch() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let profile = ServerProfile(name: "Adaptive NAS", host: "192.168.1.90")
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    try store.upsertProfile(profile, credentialUpdate: .set)
+    let id1 = TorrentID("1111111111111111111111111111111111111111")
+    let id2 = TorrentID("2222222222222222222222222222222222222222")
+    let torrents = [
+      Torrent(
+        id: id1,
+        name: "First Release",
+        status: .seed,
+        percentDone: 1.0,
+        totalSize: 1_000_000,
+        leftUntilDone: 0,
+        rateDownload: 0,
+        rateUpload: 100_000,
+        uploadRatio: 2.0,
+        uploadedEver: 2_000_000,
+        downloadedEver: 1_000_000,
+        eta: -1,
+        error: 0,
+        errorString: "",
+        downloadDir: "/downloads",
+        addedDate: 1_750_000_000,
+        trackerStats: [],
+        labels: [],
+        isPrivate: true,
+        secondsSeeding: 3600
+      ),
+      Torrent(
+        id: id2,
+        name: "Second Release",
+        status: .download,
+        percentDone: 0.5,
+        totalSize: 2_000_000,
+        leftUntilDone: 1_000_000,
+        rateDownload: 200_000,
+        rateUpload: 0,
+        uploadRatio: 0.0,
+        uploadedEver: 0,
+        downloadedEver: 1_000_000,
+        eta: 5,
+        error: 0,
+        errorString: "",
+        downloadDir: "/downloads",
+        addedDate: 1_750_000_100,
+        trackerStats: [],
+        labels: [],
+        isPrivate: true,
+        secondsSeeding: 0
+      ),
+    ]
+    let stubBackend = StubTorrentBackend(profile: profile, torrents: torrents)
+    let env = MobileAppEnvironment.stub(
+      backend: stubBackend, store: store, localNetworkProber: OfflineProber())
+    let model = MobileShellModel(environment: env)
+    defer { model.transferBrowser.stopPolling() }
+
+    let previousGlobalMode = L10n.languageMode
+    model.setAppearanceMode(.dark)
+    model.setLanguageMode(.simplifiedChinese)
+    #expect(store.loadAppearanceModeRawValue() == "dark")
+    #expect(store.loadLanguageMode() == .simplifiedChinese)
+    #expect(model.sanitizedDiagnostics.formattedSummary.contains("Dark"))
+    #expect(L10n.languageMode == previousGlobalMode)
+
+    let reloaded = MobileShellModel(environment: env)
+    defer { reloaded.transferBrowser.stopPolling() }
+    #expect(reloaded.appearanceMode == .dark)
+    #expect(reloaded.languageMode == .simplifiedChinese)
+
+    await model.transferBrowser.refreshNow(forceFullSync: true)
+    let owner = MobileShellModel.InspectorOwner()
+    let other = MobileShellModel.InspectorOwner()
+    #expect(model.inspectTask(torrentID: id1, owner: owner))
+    #expect(model.inspectedTorrentID == id1)
+    #expect(model.canInspectTask(for: owner))
+    #expect(!model.canInspectTask(for: other))
+    #expect(!model.inspectTask(torrentID: id2, owner: other))
+    #expect(model.inspectTask(torrentID: id2, owner: owner))
+    #expect(model.inspectedTorrentID == id2)
+
+    model.dismissInspector(owner: owner)
+    #expect(model.transferBrowser.selectedTorrentID == nil)
+    #expect(model.inspectTask(torrentID: id1, owner: other))
+    model.reloadSavedServer()
+    #expect(model.inspectedTorrentID == nil)
+    #expect(model.transferBrowser.selectedTorrentID == nil)
+    #expect(model.canInspectTask(for: owner))
+  }
+
+  @Test("MobileTheme palette meets WCAG AA contrast across Light and Dark appearances")
+  func testMobileThemeContrast() {
+    let semanticPairs: [(String, MobileAdaptiveColor, MobileAdaptiveColor)] = [
+      ("success", MobileTheme.successForeground, MobileTheme.successSurface),
+      ("warning", MobileTheme.warningForeground, MobileTheme.warningSurface),
+      ("danger", MobileTheme.dangerForeground, MobileTheme.dangerSurface),
+      ("info", MobileTheme.infoForeground, MobileTheme.infoSurface),
+      ("activeFilter", MobileTheme.activeFilterForeground, MobileTheme.activeFilterFill),
+      ("primaryAction", MobileTheme.primaryActionForeground, MobileTheme.primaryActionFill),
+      ("warningAction", MobileTheme.warningActionForeground, MobileTheme.warningActionFill),
+    ]
+
+    for (name, fg, bg) in semanticPairs {
+      let lightRatio = fg.light.contrastRatio(with: bg.light)
+      let darkRatio = fg.dark.contrastRatio(with: bg.dark)
+      #expect(lightRatio >= 4.5, "Light \(name) contrast \(lightRatio) < 4.5")
+      #expect(darkRatio >= 4.5, "Dark \(name) contrast \(darkRatio) < 4.5")
+    }
+
+    for (name, fg) in [
+      ("success", MobileTheme.successForeground),
+      ("warning", MobileTheme.warningForeground),
+      ("danger", MobileTheme.dangerForeground),
+      ("info", MobileTheme.infoForeground),
+    ] {
+      let lightBaseRatio = fg.light.contrastRatio(with: MobileTheme.lightBaseSurface)
+      let darkBaseRatio = fg.dark.contrastRatio(with: MobileTheme.darkBaseSurface)
+      #expect(lightBaseRatio >= 4.5, "Light base \(name) contrast \(lightBaseRatio) < 4.5")
+      #expect(darkBaseRatio >= 4.5, "Dark base \(name) contrast \(darkBaseRatio) < 4.5")
+    }
+  }
+
+  @Test("Mobile shell sections, appearance subtitles, and safety warnings localize cleanly")
+  func testMobileNavigationAndSafetyLocalization() {
+    L10n.withLanguageMode(.simplifiedChinese) {
+      #expect(MobileShellSection.transfers.title == "传输")
+      #expect(MobileShellSection.safety.title == "安全")
+      #expect(MobileShellSection.server.title == "服务器")
+      #expect(MobileShellSection.settings.title == "设置")
+      #expect(MobileAppearanceMode.system.label == "跟随系统")
+      #expect(MobileAppearanceMode.light.label == "浅色")
+      #expect(MobileAppearanceMode.dark.label == "深色")
+      #expect(!mobileLanguageSubtitle(for: .system).contains("macOS"))
+      #expect(L10n.string("Deletion Blocked") == "删除已阻止")
+      #expect(L10n.string("Safety Warning") == "安全警告")
+      #expect(L10n.string("Remove Task & Delete Remote Data") != "Remove Task & Delete Remote Data")
+    }
+
+    L10n.withLanguageMode(.english) {
+      #expect(MobileShellSection.settings.title == "Settings")
+      #expect(!mobileLanguageSubtitle(for: .system).contains("macOS"))
+    }
   }
 }
