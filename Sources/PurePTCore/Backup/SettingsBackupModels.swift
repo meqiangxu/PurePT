@@ -693,6 +693,8 @@ public struct RestoreSafetyHoldState: Codable, Equatable, Sendable {
   public var heldProfileIDs: Set<UUID>
   /// RSS feed UUIDs held from automatic polling until reviewed and re-baselined.
   public var heldRSSFeedIDs: Set<UUID>
+  /// Restored push channel UUIDs held until destination confirmation or fresh secrets.
+  public var heldPushChannelIDs: Set<UUID>
   /// Whether watch folder monitoring and auto-add/trash remain paused until reviewed.
   public var holdWatchFolder: Bool
   /// Whether local notifications and external push notifications remain suppressed.
@@ -711,6 +713,7 @@ public struct RestoreSafetyHoldState: Codable, Equatable, Sendable {
   public init(
     heldProfileIDs: Set<UUID> = [],
     heldRSSFeedIDs: Set<UUID> = [],
+    heldPushChannelIDs: Set<UUID> = [],
     holdWatchFolder: Bool = false,
     holdOutgoingNotifications: Bool = false,
     holdAllAfterCorruptState: Bool = false,
@@ -719,6 +722,7 @@ public struct RestoreSafetyHoldState: Codable, Equatable, Sendable {
   ) {
     self.heldProfileIDs = heldProfileIDs
     self.heldRSSFeedIDs = heldRSSFeedIDs
+    self.heldPushChannelIDs = heldPushChannelIDs
     self.holdWatchFolder = holdWatchFolder
     self.holdOutgoingNotifications = holdOutgoingNotifications
     self.holdAllAfterCorruptState = holdAllAfterCorruptState
@@ -726,11 +730,38 @@ public struct RestoreSafetyHoldState: Codable, Equatable, Sendable {
     self.credentialsRequiringReentry = credentialsRequiringReentry
   }
 
-  /// True when any connection, RSS feed, watch folder, or notification hold is active.
+  private enum CodingKeys: String, CodingKey {
+    case heldProfileIDs
+    case heldRSSFeedIDs
+    case heldPushChannelIDs
+    case holdWatchFolder
+    case holdOutgoingNotifications
+    case holdAllAfterCorruptState
+    case restoredAt
+    case credentialsRequiringReentry
+  }
+
+  /// Decodes persisted safety hold state while preserving backward compatibility for new fields.
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    heldProfileIDs = try container.decode(Set<UUID>.self, forKey: .heldProfileIDs)
+    heldRSSFeedIDs = try container.decode(Set<UUID>.self, forKey: .heldRSSFeedIDs)
+    heldPushChannelIDs =
+      try container.decodeIfPresent(Set<UUID>.self, forKey: .heldPushChannelIDs) ?? []
+    holdWatchFolder = try container.decode(Bool.self, forKey: .holdWatchFolder)
+    holdOutgoingNotifications = try container.decode(Bool.self, forKey: .holdOutgoingNotifications)
+    holdAllAfterCorruptState = try container.decode(Bool.self, forKey: .holdAllAfterCorruptState)
+    restoredAt = try container.decodeIfPresent(Date.self, forKey: .restoredAt)
+    credentialsRequiringReentry = try container.decode(
+      [CredentialReentryItem].self, forKey: .credentialsRequiringReentry)
+  }
+
+  /// True when any profile, RSS, push channel, watch folder, or notification hold is active.
   public var hasAnyActiveHold: Bool {
     holdAllAfterCorruptState
       || !heldProfileIDs.isEmpty
       || !heldRSSFeedIDs.isEmpty
+      || !heldPushChannelIDs.isEmpty
       || holdWatchFolder
       || holdOutgoingNotifications
   }
@@ -743,6 +774,11 @@ public struct RestoreSafetyHoldState: Codable, Equatable, Sendable {
   /// Returns whether the given RSS feed is currently held from polling.
   public func isRSSFeedHeld(_ feedID: UUID) -> Bool {
     holdAllAfterCorruptState || heldRSSFeedIDs.contains(feedID)
+  }
+
+  /// Returns whether the given push channel is held pending destination confirmation or secrets.
+  public func isPushChannelHeld(_ channelID: UUID) -> Bool {
+    holdAllAfterCorruptState || heldPushChannelIDs.contains(channelID)
   }
 
   /// Loads persisted hold state from `UserDefaults`, failing closed when data is corrupt.
@@ -766,6 +802,7 @@ public struct RestoreSafetyHoldState: Codable, Equatable, Sendable {
   mutating func retainPendingReviews(from previous: Self) {
     heldProfileIDs.formUnion(previous.heldProfileIDs)
     heldRSSFeedIDs.formUnion(previous.heldRSSFeedIDs)
+    heldPushChannelIDs.formUnion(previous.heldPushChannelIDs)
     holdWatchFolder = holdWatchFolder || previous.holdWatchFolder
     holdOutgoingNotifications = holdOutgoingNotifications || previous.holdOutgoingNotifications
     holdAllAfterCorruptState = previous.holdAllAfterCorruptState || holdAllAfterCorruptState

@@ -52,10 +52,8 @@ extension AppState {
     guard !restoreSafetyHold.holdOutgoingNotifications else { return }
     guard !events.isEmpty, pushNotificationSettings.hasActiveDeliveryTarget else { return }
     var settingsSnapshot = pushNotificationSettings
-    if !pushCredentialFailures.isEmpty {
-      settingsSnapshot.channels = settingsSnapshot.channels.filter {
-        pushCredentialFailures[$0.id] == nil
-      }
+    settingsSnapshot.channels = settingsSnapshot.channels.filter {
+      !restoreSafetyHold.isPushChannelHeld($0.id) && pushCredentialFailures[$0.id] == nil
     }
     guard settingsSnapshot.hasActiveDeliveryTarget else { return }
     for channel in settingsSnapshot.channels
@@ -116,6 +114,36 @@ extension AppState {
     }
   }
 
+  private func clearRestoredPushChannelHold(for id: UUID) {
+    let removedHold = restoreSafetyHold.heldPushChannelIDs.remove(id) != nil
+    let beforeCount = restoreSafetyHold.credentialsRequiringReentry.count
+    restoreSafetyHold.credentialsRequiringReentry.removeAll {
+      $0.kind == .pushChannelSecret && $0.targetID == id
+    }
+    if removedHold || restoreSafetyHold.credentialsRequiringReentry.count != beforeCount {
+      restoreSafetyHold.save(to: userDefaults)
+    }
+  }
+
+  /// Explicitly approves the existing local Keychain destination for a restored push channel.
+  func confirmRestoredPushChannelDestination(id: UUID) {
+    guard pushNotificationSettings.channels.contains(where: { $0.id == id }) else { return }
+    clearRestoredPushChannelHold(for: id)
+  }
+
+  /// Loads a redacted destination summary without prefilling secrets or altering failure state.
+  func loadPushChannelDestinationSummary(for channelID: UUID) throws -> String {
+    guard let config = pushNotificationSettings.channels.first(where: { $0.id == channelID })
+    else {
+      throw PushDeliveryError.missingSecrets
+    }
+    guard let rawJSON = try pushSecretStore.loadSecret(forKey: channelID.uuidString) else {
+      throw PushDeliveryError.missingSecrets
+    }
+    let secrets = try JSONDecoder().decode(PushChannelSecrets.self, from: Data(rawJSON.utf8))
+    return secrets.redactedDestinationSummary(for: config.kind)
+  }
+
   func loadPushChannelSecrets(for channelID: UUID) throws -> PushChannelSecrets {
     do {
       guard let rawJSON = try pushSecretStore.loadSecret(forKey: channelID.uuidString) else {
@@ -142,6 +170,7 @@ extension AppState {
     }
     try pushSecretStore.saveSecret(encodedString, forKey: config.id.uuidString)
     resetPushCredentialState(for: config.id)
+    clearRestoredPushChannelHold(for: config.id)
 
     var nextSettings = pushNotificationSettings
     if let existingIndex = nextSettings.channels.firstIndex(where: { $0.id == config.id }) {
@@ -171,6 +200,7 @@ extension AppState {
     }
     try pushSecretStore.replaceSecret(encodedString, forKey: config.id.uuidString)
     resetPushCredentialState(for: config.id)
+    clearRestoredPushChannelHold(for: config.id)
 
     var nextSettings = pushNotificationSettings
     if let existingIndex = nextSettings.channels.firstIndex(where: { $0.id == config.id }) {
@@ -215,6 +245,7 @@ extension AppState {
   func deletePushChannel(id: UUID) throws {
     try pushSecretStore.deleteSecret(forKey: id.uuidString)
     resetPushCredentialState(for: id)
+    clearRestoredPushChannelHold(for: id)
     var nextSettings = pushNotificationSettings
     nextSettings.channels.removeAll { $0.id == id }
     pushNotificationSettings = nextSettings
@@ -241,6 +272,20 @@ extension AppState {
         message: L10n.string("Push channel not found."),
         timestamp: nowProvider()
       )
+    }
+    if restoreSafetyHold.isPushChannelHeld(channelID) {
+      let result = PushDeliveryResult(
+        channelID: config.id,
+        channelName: config.name,
+        provider: config.kind,
+        succeeded: false,
+        message: L10n.string(
+          "Paused after restore. Enter fresh secrets or confirm its existing destination first."
+        ),
+        timestamp: nowProvider()
+      )
+      pushTestResultsByChannelID[config.id] = result
+      return result
     }
     do {
       let secrets = try loadPushChannelSecrets(for: channelID)

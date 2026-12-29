@@ -196,24 +196,62 @@ struct SettingsRestoreSheet: View {
         }
 
         credentialList(
-          preview.credentialsRequiringReentry.filter { item in
-            switch item.kind {
-            case .serverPassword:
-              return needsImport("profile:\(item.targetID.uuidString)", in: preview)
-            case .rssFeedURL:
-              return needsImport("rss:\(item.targetID.uuidString)", in: preview)
-            case .pushChannelSecret:
-              return needsImport("pushNotifications", in: preview)
-            }
-          })
+          Self.previewCredentialsRequiringReentry(
+            in: preview, conflictChoices: conflictChoices
+          )
+        )
       }
     }
     .frame(maxHeight: 340)
   }
 
-  private func needsImport(_ id: String, in preview: SettingsRestorePreview) -> Bool {
-    guard let item = preview.diffItems.first(where: { $0.id == id }) else { return false }
-    return item.status == .new || (item.status == .conflicting && conflictChoices[id] != .keepLocal)
+  static func previewCredentialsRequiringReentry(
+    in preview: SettingsRestorePreview,
+    conflictChoices: [String: RestoreConflictChoice]
+  ) -> [CredentialReentryItem] {
+    func needsImport(_ id: String) -> Bool {
+      guard let item = preview.diffItems.first(where: { $0.id == id }) else { return false }
+      return item.status == .new
+        || (item.status == .conflicting && conflictChoices[id] != .keepLocal)
+    }
+
+    var items: [CredentialReentryItem] = []
+    var seenIDs = Set<String>()
+    for item in preview.credentialsRequiringReentry {
+      switch item.kind {
+      case .serverPassword:
+        if needsImport("profile:\(item.targetID.uuidString)"), seenIDs.insert(item.id).inserted {
+          items.append(item)
+        }
+      case .rssFeedURL:
+        if needsImport("rss:\(item.targetID.uuidString)"), seenIDs.insert(item.id).inserted {
+          items.append(item)
+        }
+      case .pushChannelSecret:
+        continue
+      }
+    }
+
+    if needsImport("pushNotifications") {
+      let liveChannelsByID = Dictionary(
+        preview.liveSnapshot.pushNotifications.channels.map { ($0.id, $0) },
+        uniquingKeysWith: { first, _ in first }
+      )
+      let secretChannelSet = Set(preview.payload.pushNotifications.channelIDsRequiringSecrets)
+      for channel in preview.payload.pushNotifications.channels
+      where liveChannelsByID[channel.id] != channel || secretChannelSet.contains(channel.id) {
+        let entry = CredentialReentryItem(
+          kind: .pushChannelSecret,
+          targetID: channel.id,
+          displayName: channel.name
+        )
+        if seenIDs.insert(entry.id).inserted {
+          items.append(entry)
+        }
+      }
+    }
+
+    return items
   }
 
   @ViewBuilder private func credentialList(_ items: [CredentialReentryItem]) -> some View {

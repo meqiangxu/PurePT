@@ -236,7 +236,11 @@ extension AppState {
     defer { isApplyingSettingsRestore = false }
     let previousSelection = selectedProfileID
     if restoreSafetyHold.holdWatchFolder { stopWatchFolderMonitor() }
-    if restoreSafetyHold.holdOutgoingNotifications { cancelActivePushDispatchTasks() }
+    if restoreSafetyHold.holdOutgoingNotifications
+      || !restoreSafetyHold.heldPushChannelIDs.isEmpty
+    {
+      cancelActivePushDispatchTasks()
+    }
     for id in restoreSafetyHold.heldRSSFeedIDs {
       rssFeedURLRevisions[id] = UUID()
       rssPreviewItemsByFeedID[id] = nil
@@ -356,6 +360,7 @@ extension AppState {
     if restoreSafetyHold.holdAllAfterCorruptState {
       guard hasCompletedInitialRSSLoad else { return }
       restoreSafetyHold.heldRSSFeedIDs.formUnion(rssFeeds.map(\.id))
+      restoreSafetyHold.heldPushChannelIDs.formUnion(pushNotificationSettings.channels.map(\.id))
     }
     restoreSafetyHold.heldProfileIDs.removeAll()
     restoreSafetyHold.holdAllAfterCorruptState = false

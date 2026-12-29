@@ -136,9 +136,13 @@ struct PushNotificationSettingsSection: View {
           }
           .buttonStyle(.bordered)
           .controlSize(.small)
+          .disabled(appState.restoreSafetyHold.isPushChannelHeld(channel.id))
         }
 
-        Button("Edit") {
+        Button(
+          appState.restoreSafetyHold.isPushChannelHeld(channel.id)
+            ? L10n.string("Review…") : L10n.string("Edit")
+        ) {
           channelErrorMessage = nil
           editingChannel = channel
         }
@@ -157,6 +161,21 @@ struct PushNotificationSettingsSection: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
+      }
+
+      if appState.restoreSafetyHold.isPushChannelHeld(channel.id) {
+        HStack(spacing: 6) {
+          Image(systemName: "hand.raised.fill")
+            .foregroundStyle(.orange)
+          Text(
+            L10n.string(
+              "Paused after restore. Enter fresh secrets or confirm its existing destination first."
+            )
+          )
+          .font(.caption)
+          .foregroundStyle(.orange)
+        }
+        .padding(.leading, 24)
       }
 
       if let failure = appState.pushCredentialFailures[channel.id] {
@@ -300,8 +319,14 @@ struct PushChannelEditorSheet: View {
   @State private var validationMessage: String?
   @State private var saveErrorMessage: String?
   @State private var didFailLoadingSecrets: Bool = false
+  @State private var storedDestinationSummary: String?
+  @State private var destinationSummaryError: String?
   @State private var testResult: PushDeliveryResult?
   @State private var isTesting: Bool = false
+
+  private var isHeldAfterRestore: Bool {
+    existingChannel.map { appState.restoreSafetyHold.isPushChannelHeld($0.id) } ?? false
+  }
 
   init(existingChannel: PushChannelConfig?) {
     self.existingChannel = existingChannel
@@ -312,6 +337,47 @@ struct PushChannelEditorSheet: View {
   var body: some View {
     VStack(spacing: 0) {
       Form {
+        if isHeldAfterRestore {
+          Section(L10n.string("Post-restore destination review")) {
+            Text(
+              L10n.string(
+                "Paused after restore. Enter fresh secrets below and save, or inspect and "
+                  + "confirm the existing Keychain destination."
+              )
+            )
+            .font(.caption)
+            .foregroundStyle(.orange)
+            if let storedDestinationSummary {
+              Text(verbatim: storedDestinationSummary)
+                .font(.caption.monospaced())
+            }
+            if let destinationSummaryError {
+              Text(destinationSummaryError)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+              Button(L10n.string("Inspect Stored Destination")) {
+                inspectStoredDestination()
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+              if storedDestinationSummary != nil,
+                !appState.restoreSafetyHold.holdAllAfterCorruptState
+              {
+                Button(L10n.string("Confirm Stored Destination")) {
+                  if let existingChannel {
+                    appState.confirmRestoredPushChannelDestination(id: existingChannel.id)
+                    dismiss()
+                  }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+              }
+            }
+          }
+        }
+
         Section("Channel") {
           Picker("Provider", selection: $config.kind) {
             ForEach(PushProviderKind.allCases) { kind in
@@ -520,6 +586,8 @@ struct PushChannelEditorSheet: View {
 
   private func loadExistingSecretsIfNeeded() {
     guard let existingChannel else { return }
+    // Keep masked secret fields empty for restored channels until explicitly replaced or confirmed.
+    guard !isHeldAfterRestore else { return }
     do {
       secrets = try appState.loadPushChannelSecrets(for: existingChannel.id)
       didFailLoadingSecrets = false
@@ -527,6 +595,19 @@ struct PushChannelEditorSheet: View {
     } catch {
       didFailLoadingSecrets = true
       saveErrorMessage = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+    }
+  }
+
+  private func inspectStoredDestination() {
+    guard let existingChannel else { return }
+    storedDestinationSummary = nil
+    destinationSummaryError = nil
+    do {
+      storedDestinationSummary = try appState.loadPushChannelDestinationSummary(
+        for: existingChannel.id)
+    } catch {
+      destinationSummaryError = SensitiveTextRedactor.redactSensitiveText(
+        error.localizedDescription)
     }
   }
 
@@ -586,27 +667,39 @@ struct PushChannelEditorSheet: View {
     }
   }
 
+  static func shouldReplaceSecrets(
+    didFailLoadingSecrets: Bool,
+    isHeldAfterRestore: Bool,
+    hasCredentialFailure: Bool,
+    hasDestinationSummaryError: Bool
+  ) -> Bool {
+    didFailLoadingSecrets || isHeldAfterRestore || hasCredentialFailure
+      || hasDestinationSummaryError
+  }
+
   private func saveChannel() {
     saveErrorMessage = nil
-    if didFailLoadingSecrets {
-      if Self.canPreserveSecrets(existing: existingChannel, draft: config, secrets: secrets) {
-        guard validateDraft(preservingSecrets: true) else { return }
-        appState.savePushChannelMetadata(config)
-        dismiss()
-        return
-      }
-      guard validateDraft() else { return }
-      do {
-        try appState.replacePushChannel(config, secrets: secrets)
-        dismiss()
-      } catch {
-        saveErrorMessage = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
-      }
+    if didFailLoadingSecrets,
+      Self.canPreserveSecrets(existing: existingChannel, draft: config, secrets: secrets)
+    {
+      guard validateDraft(preservingSecrets: true) else { return }
+      appState.savePushChannelMetadata(config)
+      dismiss()
       return
     }
     guard validateDraft() else { return }
+    let shouldReplace = Self.shouldReplaceSecrets(
+      didFailLoadingSecrets: didFailLoadingSecrets,
+      isHeldAfterRestore: isHeldAfterRestore,
+      hasCredentialFailure: appState.pushCredentialFailures[config.id] != nil,
+      hasDestinationSummaryError: destinationSummaryError != nil
+    )
     do {
-      try appState.savePushChannel(config, secrets: secrets)
+      if shouldReplace {
+        try appState.replacePushChannel(config, secrets: secrets)
+      } else {
+        try appState.savePushChannel(config, secrets: secrets)
+      }
       dismiss()
     } catch {
       saveErrorMessage = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
