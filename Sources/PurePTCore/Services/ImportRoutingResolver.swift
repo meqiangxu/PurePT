@@ -376,6 +376,37 @@ public struct ImportRoutingPlan: Equatable, Sendable {
     self.reason = reason
     self.binding = binding
   }
+
+  /// Returns `true` when `freshDecision` still authorizes submitting this resolved plan without
+  /// changing its tracker match, consent state, target server, destination, or options.
+  public func matchesRevalidatedDecision(_ freshDecision: ImportRoutingDecision) -> Bool {
+    guard case .ready(let freshPlan) = freshDecision else { return false }
+    let destinationMatches: Bool
+    if downloadDirSource == .sessionDefault {
+      destinationMatches = freshPlan.downloadDirSource == .sessionDefault
+    } else {
+      destinationMatches =
+        freshPlan.downloadDirSource == downloadDirSource
+        && freshPlan.downloadDir == downloadDir
+    }
+    return freshPlan.binding.serverID == binding.serverID
+      && freshPlan.binding.engine == binding.engine
+      && freshPlan.binding.endpointKey == binding.endpointKey
+      && freshPlan.binding.serverRevisionKey == binding.serverRevisionKey
+      && freshPlan.routesAwayFromFallbackServer == routesAwayFromFallbackServer
+      && freshPlan.matchedProfile?.id == matchedProfile?.id
+      && freshPlan.matchedProfile?.unattendedRoutingEnabled
+        == matchedProfile?.unattendedRoutingEnabled
+      && freshPlan.matchedProfile?.serverID == matchedProfile?.serverID
+      && freshPlan.matchedProfile?.downloadDirectoryPreset
+        == matchedProfile?.downloadDirectoryPreset
+      && freshPlan.matchedHost == matchedHost
+      && freshPlan.reason.diagnosticCode == reason.diagnosticCode
+      && destinationMatches
+      && freshPlan.category == category
+      && freshPlan.labels == labels
+      && freshPlan.paused == paused
+  }
 }
 
 /// Held import routing decision requiring user review before submission.

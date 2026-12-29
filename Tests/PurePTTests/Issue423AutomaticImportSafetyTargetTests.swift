@@ -851,4 +851,725 @@ struct Issue423AutomaticImportSafetyTargetTests {
     #expect(trash.urls.isEmpty)
     #expect(FileManager.default.fileExists(atPath: fileB.path))
   }
+
+  enum TrackerRoutingInterruption: CaseIterable, Sendable {
+    case optOutTracker
+    case removeTracker
+    case changeTrackerPreset
+    case retargetTrackerToC
+  }
+
+  @Test(
+    "RSS aborts unsafe B enforcement and add when tracker routing changes during session-get",
+    arguments: TrackerRoutingInterruption.allCases
+  )
+  func rssAbortsUnsafeBWhenTrackerRoutingChanges(
+    interruption: TrackerRoutingInterruption
+  ) async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue453-rss-b-change")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    var (serverA, serverB) = Self.makeServers()
+    serverB.downloadDirPresets = ["/data/site-b", "/data/site-b-alt"]
+    let serverC = ServerProfile(
+      name: "Server C",
+      host: "c.example.org",
+      port: 9093,
+      downloadDirPresets: ["/data/site-c"],
+      engine: .transmission
+    )
+    let link =
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      + "&tr=https%3A%2F%2Ftracker.siteb.example%2Fannounce"
+    let feedXML = Self.makeFeedXML(link: link)
+    let http = Issue423HTTPTransport { request in
+      let url = try #require(request.url)
+      return (feedXML, try Self.makeHTTPResponse(url: url))
+    }
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: false, serverB.host: false, serverC.host: true],
+      refuseEnforcementHosts: [serverA.host]
+    )
+    let gate = rpc.installGate(host: serverB.host, method: "session-get")
+
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB, serverC],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc,
+      http: http
+    )
+    await state.waitForInitialRSSLoad()
+    state.ptSafeModeEnabled = true
+    state.connectionState = .connected
+    state.sessionConfig = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+
+    let siteB = Self.makeSiteBProfile(serverB: serverB, unattendedOptIn: true)
+    let savedSiteB = try state.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: siteB, labelsText: "SiteB")
+    ).get()
+    #expect(savedSiteB.unattendedRoutingEnabled)
+
+    let rule = RSSFilterRule(name: "All", includePattern: "SiteB", addPaused: false)
+    let feed = RSSFeed(
+      name: "Site B Feed",
+      redactedURLPreview: "https://example.org/feed",
+      isEnabled: true,
+      rules: [rule],
+      hasCompletedInitialBaseline: true
+    )
+    #expect(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
+
+    let pollTask = Task { await state.pollRSSFeed(id: feed.id) }
+    defer {
+      gate.release.finish()
+      pollTask.cancel()
+    }
+    let enteredTask = Task { () -> Bool in
+      var events = gate.entered.makeAsyncIterator()
+      return await events.next() != nil
+    }
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(5))
+      enteredTask.cancel()
+    }
+    let didEnter = await enteredTask.value
+    timeoutTask.cancel()
+    #expect(didEnter)
+
+    switch interruption {
+    case .optOutTracker:
+      var edited = savedSiteB
+      edited.unattendedRoutingEnabled = false
+      _ = try state.upsertTrackerProfile(edited).get()
+    case .removeTracker:
+      #expect(state.removeTrackerProfile(id: savedSiteB.id))
+    case .changeTrackerPreset:
+      var edited = savedSiteB
+      edited.downloadDirectoryPreset = "/data/site-b-alt"
+      _ = try state.upsertTrackerProfile(edited).get()
+    case .retargetTrackerToC:
+      var edited = TrackerProfileEditorPolicy.selectServer(serverC.id, in: savedSiteB)
+      edited = TrackerProfileEditorPolicy.selectDirectoryPreset("/data/site-c", in: edited)
+      let destC = TrackerProfileResolver.resolveDestination(for: edited, servers: [serverC])
+      edited = TrackerProfileEditorPolicy.setUnattendedRouting(
+        true, in: edited, destination: destC
+      )
+      _ = try state.upsertTrackerProfile(edited).get()
+    }
+    gate.release.finish()
+
+    let result = await pollTask.value
+    #expect(result?.addedCount == 0)
+    #expect(result?.blockedCount == 0)
+    if interruption == .optOutTracker {
+      #expect(result?.failedCount == 1)
+    } else {
+      #expect(result?.failedCount == 0)
+    }
+    #expect(rpc.calls(forHost: serverA.host).isEmpty)
+    #expect(rpc.calls(forHost: serverB.host).map(\.method) == ["session-get"])
+    #expect(rpc.calls(forHost: serverC.host).isEmpty)
+    #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
+  }
+
+  @Test("RSS aborts healthy B add when tracker opts out during B session-get")
+  func rssAbortsHealthyBAddWhenTrackerOptsOut() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue453-rss-healthy-b")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let (serverA, serverB) = Self.makeServers()
+    let link =
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      + "&tr=https%3A%2F%2Ftracker.siteb.example%2Fannounce"
+    let feedXML = Self.makeFeedXML(link: link)
+    let http = Issue423HTTPTransport { request in
+      let url = try #require(request.url)
+      return (feedXML, try Self.makeHTTPResponse(url: url))
+    }
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: false, serverB.host: true],
+      refuseEnforcementHosts: [serverA.host]
+    )
+    let gate = rpc.installGate(host: serverB.host, method: "session-get")
+
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc,
+      http: http
+    )
+    await state.waitForInitialRSSLoad()
+    state.ptSafeModeEnabled = true
+    state.connectionState = .connected
+    state.sessionConfig = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+
+    let siteB = Self.makeSiteBProfile(serverB: serverB, unattendedOptIn: true)
+    let savedSiteB = try state.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: siteB, labelsText: "SiteB")
+    ).get()
+
+    let rule = RSSFilterRule(name: "All", includePattern: "SiteB", addPaused: false)
+    let feed = RSSFeed(
+      name: "Site B Feed",
+      redactedURLPreview: "https://example.org/feed",
+      isEnabled: true,
+      rules: [rule],
+      hasCompletedInitialBaseline: true
+    )
+    #expect(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
+
+    let pollTask = Task { await state.pollRSSFeed(id: feed.id) }
+    defer {
+      gate.release.finish()
+      pollTask.cancel()
+    }
+    let enteredTask = Task { () -> Bool in
+      var events = gate.entered.makeAsyncIterator()
+      return await events.next() != nil
+    }
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(5))
+      enteredTask.cancel()
+    }
+    let didEnter = await enteredTask.value
+    timeoutTask.cancel()
+    #expect(didEnter)
+
+    var edited = savedSiteB
+    edited.unattendedRoutingEnabled = false
+    _ = try state.upsertTrackerProfile(edited).get()
+    gate.release.finish()
+
+    let result = await pollTask.value
+    #expect(result?.addedCount == 0)
+    #expect(result?.failedCount == 1)
+    #expect(rpc.calls(forHost: serverA.host).isEmpty)
+    #expect(rpc.calls(forHost: serverB.host).map(\.method) == ["session-get"])
+    #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
+  }
+
+  @Test(
+    "Watch Folder aborts unsafe B enforcement when tracker routing changes during session-get",
+    arguments: TrackerRoutingInterruption.allCases
+  )
+  func watchFolderAbortsUnsafeBWhenTrackerRoutingChanges(
+    interruption: TrackerRoutingInterruption
+  ) async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue453-wf-b-change")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "PurePT-Issue453-\(UUID().uuidString)", isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let fileB = try Self.makeTempTorrentFile(
+      in: dir, name: "SiteBRelease", announce: "https://tracker.siteb.example/announce"
+    )
+    var (serverA, serverB) = Self.makeServers()
+    serverB.downloadDirPresets = ["/data/site-b", "/data/site-b-alt"]
+    let serverC = ServerProfile(
+      name: "Server C",
+      host: "c.example.org",
+      port: 9093,
+      downloadDirPresets: ["/data/site-c"],
+      engine: .transmission
+    )
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: false, serverB.host: false, serverC.host: true],
+      refuseEnforcementHosts: [serverA.host]
+    )
+    let gate = rpc.installGate(host: serverB.host, method: "session-get")
+    let trash = Issue423TrashBox()
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB, serverC],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc,
+      trash: trash
+    )
+    state.ptSafeModeEnabled = true
+    state.connectionState = .connected
+    state.sessionConfig = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+
+    let siteB = Self.makeSiteBProfile(serverB: serverB, unattendedOptIn: true)
+    let savedSiteB = try state.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: siteB, labelsText: "SiteB")
+    ).get()
+
+    state.watchFolderSettings = WatchFolderSettings(
+      isEnabled: true,
+      folderPath: dir.path,
+      importMode: .autoAdd,
+      autoAddPaused: false,
+      moveToTrashAfterImport: true
+    )
+
+    let watchTask = Task { await state.handleWatchFolderDiscovered([fileB]) }
+    defer {
+      gate.release.finish()
+      watchTask.cancel()
+    }
+    let enteredTask = Task { () -> Bool in
+      var events = gate.entered.makeAsyncIterator()
+      return await events.next() != nil
+    }
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(5))
+      enteredTask.cancel()
+    }
+    let didEnter = await enteredTask.value
+    timeoutTask.cancel()
+    #expect(didEnter)
+
+    switch interruption {
+    case .optOutTracker:
+      var edited = savedSiteB
+      edited.unattendedRoutingEnabled = false
+      _ = try state.upsertTrackerProfile(edited).get()
+    case .removeTracker:
+      #expect(state.removeTrackerProfile(id: savedSiteB.id))
+    case .changeTrackerPreset:
+      var edited = savedSiteB
+      edited.downloadDirectoryPreset = "/data/site-b-alt"
+      _ = try state.upsertTrackerProfile(edited).get()
+    case .retargetTrackerToC:
+      var edited = TrackerProfileEditorPolicy.selectServer(serverC.id, in: savedSiteB)
+      edited = TrackerProfileEditorPolicy.selectDirectoryPreset("/data/site-c", in: edited)
+      let destC = TrackerProfileResolver.resolveDestination(for: edited, servers: [serverC])
+      edited = TrackerProfileEditorPolicy.setUnattendedRouting(
+        true, in: edited, destination: destC
+      )
+      _ = try state.upsertTrackerProfile(edited).get()
+    }
+    gate.release.finish()
+    await watchTask.value
+
+    #expect(rpc.calls(forHost: serverA.host).isEmpty)
+    #expect(rpc.calls(forHost: serverB.host).map(\.method) == ["session-get"])
+    #expect(rpc.calls(forHost: serverC.host).isEmpty)
+    #expect(trash.urls.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: fileB.path))
+    if interruption == .optOutTracker {
+      #expect(state.pendingWatchImports.isEmpty)
+      #expect(state.heldWatchImports.count == 1)
+      #expect(
+        state.heldWatchImports.first?.hold.reason
+          == .unattendedOptInRequired(profileName: savedSiteB.displayName)
+      )
+    }
+  }
+
+  @Test("RSS aborts unsafe A enforcement when matching tracker profile targeting B is added")
+  func rssAbortsUnsafeAWhenMatchingTrackerAdded() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue453-rss-a-added-b")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let (serverA, serverB) = Self.makeServers()
+    let link =
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      + "&tr=https%3A%2F%2Ftracker.siteb.example%2Fannounce"
+    let feedXML = Self.makeFeedXML(link: link)
+    let http = Issue423HTTPTransport { request in
+      let url = try #require(request.url)
+      return (feedXML, try Self.makeHTTPResponse(url: url))
+    }
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: false, serverB.host: false]
+    )
+    let gate = rpc.installGate(host: serverA.host, method: "session-get")
+
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc,
+      http: http
+    )
+    await state.waitForInitialRSSLoad()
+    state.ptSafeModeEnabled = true
+    state.connectionState = .connected
+    state.sessionConfig = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+
+    let rule = RSSFilterRule(name: "All", includePattern: "SiteB", addPaused: false)
+    let feed = RSSFeed(
+      name: "Site B Feed",
+      redactedURLPreview: "https://example.org/feed",
+      isEnabled: true,
+      rules: [rule],
+      hasCompletedInitialBaseline: true
+    )
+    #expect(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
+
+    let pollTask = Task { await state.pollRSSFeed(id: feed.id) }
+    defer {
+      gate.release.finish()
+      pollTask.cancel()
+    }
+    let enteredTask = Task { () -> Bool in
+      var events = gate.entered.makeAsyncIterator()
+      return await events.next() != nil
+    }
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(5))
+      enteredTask.cancel()
+    }
+    let didEnter = await enteredTask.value
+    timeoutTask.cancel()
+    #expect(didEnter)
+
+    let siteB = Self.makeSiteBProfile(serverB: serverB, unattendedOptIn: true)
+    _ = try state.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: siteB, labelsText: "SiteB")
+    ).get()
+    gate.release.finish()
+
+    let result = await pollTask.value
+    #expect(result?.addedCount == 0)
+    #expect(result?.blockedCount == 0)
+    #expect(rpc.calls(forHost: serverA.host).map(\.method) == ["session-get"])
+    #expect(rpc.calls(forHost: serverB.host).isEmpty)
+    #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
+  }
+
+  @Test(
+    "Watch Folder aborts unsafe A enforcement when matching tracker profile targeting B is added")
+  func watchFolderAbortsUnsafeAWhenMatchingTrackerAdded() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue453-wf-a-added-b")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "PurePT-Issue453-\(UUID().uuidString)", isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let fileB = try Self.makeTempTorrentFile(
+      in: dir, name: "SiteBRelease", announce: "https://tracker.siteb.example/announce"
+    )
+    let (serverA, serverB) = Self.makeServers()
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: false, serverB.host: false]
+    )
+    let gate = rpc.installGate(host: serverA.host, method: "session-get")
+    let trash = Issue423TrashBox()
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc,
+      trash: trash
+    )
+    state.ptSafeModeEnabled = true
+    state.connectionState = .connected
+    state.sessionConfig = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+    state.watchFolderSettings = WatchFolderSettings(
+      isEnabled: true,
+      folderPath: dir.path,
+      importMode: .autoAdd,
+      autoAddPaused: false,
+      moveToTrashAfterImport: true
+    )
+
+    let watchTask = Task { await state.handleWatchFolderDiscovered([fileB]) }
+    defer {
+      gate.release.finish()
+      watchTask.cancel()
+    }
+    let enteredTask = Task { () -> Bool in
+      var events = gate.entered.makeAsyncIterator()
+      return await events.next() != nil
+    }
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(5))
+      enteredTask.cancel()
+    }
+    let didEnter = await enteredTask.value
+    timeoutTask.cancel()
+    #expect(didEnter)
+
+    let siteB = Self.makeSiteBProfile(serverB: serverB, unattendedOptIn: true)
+    _ = try state.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: siteB, labelsText: "SiteB")
+    ).get()
+    gate.release.finish()
+    await watchTask.value
+
+    #expect(rpc.calls(forHost: serverA.host).map(\.method) == ["session-get"])
+    #expect(rpc.calls(forHost: serverB.host).isEmpty)
+    #expect(trash.urls.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: fileB.path))
+  }
+
+  @Test(
+    "RSS aborts prepareTorrentAdd enforcement on A when matching tracker added during session-get"
+  )
+  func rssAbortsPrepareTorrentAddOnAWhenMatchingTrackerAdded() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue453-rss-prep-a")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let (serverA, serverB) = Self.makeServers()
+    let link =
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      + "&tr=https%3A%2F%2Ftracker.siteb.example%2Fannounce"
+    let feedXML = Self.makeFeedXML(link: link)
+    let http = Issue423HTTPTransport { request in
+      let url = try #require(request.url)
+      return (feedXML, try Self.makeHTTPResponse(url: url))
+    }
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: false, serverB.host: false]
+    )
+    let gate = rpc.installGate(host: serverA.host, method: "session-get")
+
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc,
+      http: http
+    )
+    await state.waitForInitialRSSLoad()
+    state.ptSafeModeEnabled = true
+    state.connectionState = .connected
+    // Initially appears safe so verifyTargetSafetyIfNeeded delegates to prepareTorrentAdd.
+    state.sessionConfig = SessionConfig(dhtEnabled: false, pexEnabled: false, lpdEnabled: false)
+
+    let rule = RSSFilterRule(name: "All", includePattern: "SiteB", addPaused: false)
+    let feed = RSSFeed(
+      name: "Site B Feed",
+      redactedURLPreview: "https://example.org/feed",
+      isEnabled: true,
+      rules: [rule],
+      hasCompletedInitialBaseline: true
+    )
+    #expect(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
+
+    let pollTask = Task { await state.pollRSSFeed(id: feed.id) }
+    defer {
+      gate.release.finish()
+      pollTask.cancel()
+    }
+    let enteredTask = Task { () -> Bool in
+      var events = gate.entered.makeAsyncIterator()
+      return await events.next() != nil
+    }
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(5))
+      enteredTask.cancel()
+    }
+    let didEnter = await enteredTask.value
+    timeoutTask.cancel()
+    #expect(didEnter)
+
+    let siteB = Self.makeSiteBProfile(serverB: serverB, unattendedOptIn: true)
+    _ = try state.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: siteB, labelsText: "SiteB")
+    ).get()
+    gate.release.finish()
+
+    let result = await pollTask.value
+    #expect(result?.addedCount == 0)
+    #expect(result?.blockedCount == 0)
+    #expect(rpc.calls(forHost: serverA.host).map(\.method) == ["session-get"])
+    #expect(rpc.calls(forHost: serverB.host).isEmpty)
+    #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
+  }
+
+  @Test(
+    "Watch Folder aborts prepareTorrentAdd enforcement on A when matching tracker added"
+  )
+  func watchFolderAbortsPrepareTorrentAddOnAWhenMatchingTrackerAdded() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue453-wf-prep-a")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "PurePT-Issue453-\(UUID().uuidString)", isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let fileB = try Self.makeTempTorrentFile(
+      in: dir, name: "SiteBRelease", announce: "https://tracker.siteb.example/announce"
+    )
+    let (serverA, serverB) = Self.makeServers()
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: false, serverB.host: false]
+    )
+    let gate = rpc.installGate(host: serverA.host, method: "session-get")
+    let trash = Issue423TrashBox()
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc,
+      trash: trash
+    )
+    state.ptSafeModeEnabled = true
+    state.connectionState = .connected
+    // Initially appears safe so submitWatchedTorrent delegates to prepareTorrentAdd.
+    state.sessionConfig = SessionConfig(dhtEnabled: false, pexEnabled: false, lpdEnabled: false)
+    state.watchFolderSettings = WatchFolderSettings(
+      isEnabled: true,
+      folderPath: dir.path,
+      importMode: .autoAdd,
+      autoAddPaused: false,
+      moveToTrashAfterImport: true
+    )
+
+    let watchTask = Task { await state.handleWatchFolderDiscovered([fileB]) }
+    defer {
+      gate.release.finish()
+      watchTask.cancel()
+    }
+    let enteredTask = Task { () -> Bool in
+      var events = gate.entered.makeAsyncIterator()
+      return await events.next() != nil
+    }
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(5))
+      enteredTask.cancel()
+    }
+    let didEnter = await enteredTask.value
+    timeoutTask.cancel()
+    #expect(didEnter)
+
+    let siteB = Self.makeSiteBProfile(serverB: serverB, unattendedOptIn: true)
+    _ = try state.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: siteB, labelsText: "SiteB")
+    ).get()
+    gate.release.finish()
+    await watchTask.value
+
+    #expect(rpc.calls(forHost: serverA.host).map(\.method) == ["session-get"])
+    #expect(rpc.calls(forHost: serverB.host).isEmpty)
+    #expect(trash.urls.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: fileB.path))
+  }
+
+  @Test(
+    "Watch Folder aborts unsafe A enforcement when watchFolderSettings changes during session-get"
+  )
+  func watchFolderAbortsWhenWatchFolderSettingsChangeDuringSessionGet() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue453-wf-settings-change")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "PurePT-Issue453-\(UUID().uuidString)", isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let fileA = try Self.makeTempTorrentFile(
+      in: dir, name: "FallbackA", announce: "https://tracker.fallback.example/announce"
+    )
+    let (serverA, serverB) = Self.makeServers()
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: false, serverB.host: true]
+    )
+    let gate = rpc.installGate(host: serverA.host, method: "session-get")
+    let trash = Issue423TrashBox()
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc,
+      trash: trash
+    )
+    state.ptSafeModeEnabled = true
+    state.connectionState = .connected
+    state.sessionConfig = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+    state.watchFolderSettings = WatchFolderSettings(
+      isEnabled: true,
+      folderPath: dir.path,
+      importMode: .autoAdd,
+      autoAddDownloadDir: "/data/initial",
+      autoAddPaused: false,
+      moveToTrashAfterImport: true
+    )
+
+    let watchTask = Task { await state.handleWatchFolderDiscovered([fileA]) }
+    defer {
+      gate.release.finish()
+      watchTask.cancel()
+    }
+    let enteredTask = Task { () -> Bool in
+      var events = gate.entered.makeAsyncIterator()
+      return await events.next() != nil
+    }
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(5))
+      enteredTask.cancel()
+    }
+    let didEnter = await enteredTask.value
+    timeoutTask.cancel()
+    #expect(didEnter)
+
+    state.watchFolderSettings.autoAddDownloadDir = "/data/../unsafe"
+    gate.release.finish()
+    await watchTask.value
+
+    #expect(rpc.calls(forHost: serverA.host).map(\.method) == ["session-get"])
+    #expect(rpc.calls(forHost: serverB.host).isEmpty)
+    #expect(trash.urls.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: fileA.path))
+    #expect(state.heldWatchImports.count == 1)
+    if case .unsafeDestination = state.heldWatchImports.first?.hold.reason {
+      // expected
+    } else {
+      let reason = String(describing: state.heldWatchImports.first?.hold.reason)
+      Issue.record("Expected unsafeDestination hold, got \(reason)")
+    }
+  }
+
+  @Test(
+    "addTorrentRouted enforces canEnforceSafety on non-selected server B even without canSubmit")
+  func addTorrentRoutedEnforcesCanEnforceSafetyOnNonSelectedServer() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue453-routed-safety-b")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let (serverA, serverB) = Self.makeServers()
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: false, serverB.host: false]
+    )
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc
+    )
+    state.ptSafeModeEnabled = true
+    state.connectionState = .connected
+    let siteB = Self.makeSiteBProfile(serverB: serverB, unattendedOptIn: true)
+    _ = try state.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: siteB, labelsText: "SiteB")
+    ).get()
+    let decision = state.resolveImportRouting(
+      entryPoint: .rssAutoAdd,
+      trackerInputs: ["tracker.siteb.example"]
+    )
+    let plan = try #require(decision.plan)
+
+    var wasBlocked = false
+    do {
+      _ = try await state.addTorrentRouted(
+        plan: plan,
+        filenameOrMagnet:
+          "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+          + "&tr=https%3A%2F%2Ftracker.siteb.example%2Fannounce",
+        showSafetyWarning: false,
+        canEnforceSafety: { false },
+        canSubmit: nil
+      )
+    } catch is CancellationError {
+      wasBlocked = true
+    } catch TransmissionRPCError.profileChanged {
+      wasBlocked = true
+    }
+    #expect(wasBlocked)
+    #expect(rpc.recordedCalls.isEmpty)
+  }
 }

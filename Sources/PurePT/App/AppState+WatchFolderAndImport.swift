@@ -497,6 +497,25 @@ extension AppState {
         await moveWatchedTorrentToTrashOffMainActor(standardized, expected: held.signature)
       }
       return false
+    case .routingHeld(let hold):
+      guard isCurrent() else { return false }
+      let changed = updateHeldWatchImport(
+        id: held.id,
+        expectedSignature: held.signature,
+        hold: hold,
+        failureMessage: nil
+      )
+      if changed {
+        showNotice(
+          L10n.format(
+            "Watch folder held %@: %@",
+            standardized.lastPathComponent,
+            hold.reason.localizedDescription
+          ),
+          style: .warning
+        )
+      }
+      return false
     case .stale:
       return false
     case .blockedByPTSafeMode(let routesAwayFromFallback, let isConnected):
@@ -554,6 +573,7 @@ extension AppState {
 
   private enum WatchedTorrentSubmissionOutcome {
     case succeeded
+    case routingHeld(ImportRoutingHold)
     case stale
     case blockedByPTSafeMode(routesAwayFromFallback: Bool, isConnected: Bool)
     case failed(Error)
@@ -635,10 +655,64 @@ extension AppState {
     isCurrent: @escaping () -> Bool,
     allowFallbackEnforcement: Bool
   ) async -> WatchedTorrentSubmissionOutcome {
+    let trackerInputs = ImportRoutingResolver.extractTrackerHosts(from: metadata)
+    var blockedBySafeMode = false
+    var invalidatedRouting = false
+    var invalidatedHold: ImportRoutingHold?
+
+    @MainActor func checkRoutingPlan() -> Bool {
+      guard !invalidatedRouting else { return false }
+      guard
+        let changedDecision = invalidatedUnattendedRoutingDecision(
+          for: routingPlan,
+          entryPoint: .watchFolderAutoAdd,
+          trackerInputs: trackerInputs,
+          defaultPaused: watchFolderSettings.autoAddPaused,
+          watchFolderDefaultDir: watchFolderSettings.trimmedAutoAddDownloadDir(for: selectedProfile)
+        )
+      else {
+        return true
+      }
+      invalidatedRouting = true
+      invalidatedHold = changedDecision.hold
+      return false
+    }
+
+    let safetyCheck: TorrentAddCheck = { @MainActor in
+      blockedBySafeMode = false
+      guard isCurrent() else { return false }
+      return checkRoutingPlan()
+    }
+
+    let canSubmit: TorrentAddCheck = { @MainActor in
+      blockedBySafeMode = false
+      guard isCurrent() else { return false }
+      guard checkRoutingPlan() else { return false }
+      if !routingPlan.routesAwayFromFallbackServer {
+        guard self.connectionState.isConnected else { return false }
+        guard self.isDaemonVerifiedPTSafeForAutoAdd else {
+          blockedBySafeMode = true
+          return false
+        }
+      }
+      return true
+    }
+
     if !routingPlan.routesAwayFromFallbackServer && !isDaemonVerifiedPTSafeForAutoAdd {
+      guard checkRoutingPlan() else {
+        return invalidatedHold.map { .routingHeld($0) } ?? .stale
+      }
       if allowFallbackEnforcement {
-        await enforcePTSafeModeIfNeeded(announceIfChanged: true)
+        _ = await BackendProfileBinding.withSubmissionCheck(safetyCheck) {
+          await enforcePTSafeModeIfNeeded(announceIfChanged: true)
+        }
         guard !Task.isCancelled, isCurrent() else { return .stale }
+        if invalidatedRouting {
+          return invalidatedHold.map { .routingHeld($0) } ?? .stale
+        }
+        guard checkRoutingPlan() else {
+          return invalidatedHold.map { .routingHeld($0) } ?? .stale
+        }
       }
       guard connectionState.isConnected, isDaemonVerifiedPTSafeForAutoAdd else {
         return .blockedByPTSafeMode(
@@ -648,37 +722,21 @@ extension AppState {
       }
     }
 
-    var blockedBySafeMode = false
-    let canSubmit: TorrentAddCheck = { @MainActor in
-      guard isCurrent() else {
-        blockedBySafeMode = false
-        return false
-      }
-      if !routingPlan.routesAwayFromFallbackServer {
-        guard self.connectionState.isConnected else {
-          blockedBySafeMode = false
-          return false
-        }
-        guard self.isDaemonVerifiedPTSafeForAutoAdd else {
-          blockedBySafeMode = true
-          return false
-        }
-      }
-      blockedBySafeMode = false
-      return true
-    }
-
     do {
       _ = try await addTorrentRouted(
         plan: routingPlan,
         metainfoBase64: metadata.metainfoBase64,
         showSafetyWarning: false,
+        canEnforceSafety: safetyCheck,
         canSubmit: canSubmit,
         isCurrent: isCurrent
       )
       return .succeeded
     } catch {
       guard isCurrent() else { return .stale }
+      if invalidatedRouting {
+        return invalidatedHold.map { .routingHeld($0) } ?? .stale
+      }
       if error is PTSafeModeGuardError || (error is CancellationError && blockedBySafeMode) {
         return .blockedByPTSafeMode(
           routesAwayFromFallback: routingPlan.routesAwayFromFallbackServer,
@@ -800,6 +858,10 @@ extension AppState {
       if watchFolderSettings.moveToTrashAfterImport {
         await moveWatchedTorrentToTrashOffMainActor(standardized, expected: pending.signature)
       }
+      return false
+    case .routingHeld(let hold):
+      guard isCurrent() else { return false }
+      recordHeldWatchImport(for: pending, hold: hold)
       return false
     case .stale:
       return false

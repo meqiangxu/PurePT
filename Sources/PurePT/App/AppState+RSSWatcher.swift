@@ -1034,60 +1034,6 @@ extension AppState {
       )
     }
 
-    // Both backends throw CancellationError on a rejected attempt. Keep the reason from
-    // that attempt even if the connection changes again before the error reaches us.
-    var rejection: RSSAddItemOutcome?
-    func makeBoundCanSubmit(for plan: ImportRoutingPlan) -> TorrentAddCheck {
-      { @MainActor in
-        rejection = preparationFailure()
-        if rejection == nil, !plan.routesAwayFromFallbackServer, !plan.paused,
-          !self.isDaemonVerifiedPTSafeForAutoAdd
-        {
-          rejection = blockedBySafeMode()
-        }
-        return rejection == nil
-      }
-    }
-
-    func recheckRuleOffMainActor() async -> RSSAddItemOutcome? {
-      guard !source.isManual, let rule else { return nil }
-      switch await currentRuleOffMainActor(for: item, matching: rule, source: source) {
-      case .matched:
-        return nil
-      case .staleFeed, .revoked:
-        return .obsolete
-      }
-    }
-
-    func verifyTargetSafetyIfNeeded(for plan: ImportRoutingPlan) async -> RSSAddItemOutcome? {
-      guard !source.isManual, !plan.paused, ptSafeModeEnabled,
-        !plan.routesAwayFromFallbackServer
-      else { return nil }
-      if sessionConfig?.isPTSafe != true {
-        await enforcePTSafeModeIfNeeded(announceIfChanged: false)
-        if Task.isCancelled { return .obsolete }
-        if let obsolete = await recheckRuleOffMainActor() { return obsolete }
-        if let failure = preparationFailure() { return failure }
-      }
-      guard isDaemonVerifiedPTSafeForAutoAdd else { return blockedBySafeMode() }
-      return nil
-    }
-
-    if let failure = preparationFailure() { return failure }
-
-    guard let rawDownloadURL = item.downloadURL,
-      let downloadURL = URL(string: rawDownloadURL),
-      let scheme = downloadURL.scheme?.lowercased(),
-      scheme == "http" || scheme == "https" || scheme == "magnet"
-    else {
-      return .failed(
-        L10n.format(
-          "RSS item has no valid download URL: %@",
-          SensitiveTextRedactor.redactSensitiveText(item.title)
-        )
-      )
-    }
-
     let trimmedDir = rule?.downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
     let explicitRuleDir = (trimmedDir?.isEmpty == false) ? trimmedDir : nil
     let ruleLabels = rule?.labels ?? []
@@ -1110,6 +1056,122 @@ extension AppState {
       return .failed(message)
     }
 
+    @MainActor func routingInvalidationOutcome(
+      for plan: ImportRoutingPlan,
+      trackerInputs: [String]
+    ) -> RSSAddItemOutcome? {
+      guard !source.isManual else { return nil }
+      guard
+        let changedDecision = invalidatedUnattendedRoutingDecision(
+          for: plan,
+          entryPoint: routingEntryPoint,
+          trackerInputs: trackerInputs,
+          explicitDownloadDir: explicitRuleDir,
+          explicitLabels: ruleLabels,
+          explicitPaused: explicitRulePaused,
+          defaultPaused: paused
+        )
+      else {
+        return nil
+      }
+      if let hold = changedDecision.hold {
+        return heldOutcome(for: hold)
+      }
+      return .obsolete
+    }
+
+    // Both backends throw CancellationError/profileChanged on a rejected attempt. Keep the reason
+    // from that attempt even if the connection changes again before the error reaches us.
+    var rejection: RSSAddItemOutcome?
+    func makeBoundSafetyCheck(
+      for plan: ImportRoutingPlan,
+      trackerInputs: [String]
+    ) -> TorrentAddCheck {
+      { @MainActor in
+        guard rejection == nil else { return false }
+        rejection = preparationFailure()
+        if rejection == nil,
+          let invalid = routingInvalidationOutcome(for: plan, trackerInputs: trackerInputs)
+        {
+          rejection = invalid
+        }
+        return rejection == nil
+      }
+    }
+
+    func makeBoundCanSubmit(
+      for plan: ImportRoutingPlan,
+      trackerInputs: [String]
+    ) -> TorrentAddCheck {
+      { @MainActor in
+        guard rejection == nil else { return false }
+        rejection = preparationFailure()
+        if rejection == nil,
+          let invalid = routingInvalidationOutcome(for: plan, trackerInputs: trackerInputs)
+        {
+          rejection = invalid
+        }
+        if rejection == nil, !plan.routesAwayFromFallbackServer, !plan.paused,
+          !self.isDaemonVerifiedPTSafeForAutoAdd
+        {
+          rejection = blockedBySafeMode()
+        }
+        return rejection == nil
+      }
+    }
+
+    func recheckRuleOffMainActor() async -> RSSAddItemOutcome? {
+      guard !source.isManual, let rule else { return nil }
+      switch await currentRuleOffMainActor(for: item, matching: rule, source: source) {
+      case .matched:
+        return nil
+      case .staleFeed, .revoked:
+        return .obsolete
+      }
+    }
+
+    func verifyTargetSafetyIfNeeded(
+      for plan: ImportRoutingPlan,
+      trackerInputs: [String]
+    ) async -> RSSAddItemOutcome? {
+      guard !source.isManual, !plan.paused, ptSafeModeEnabled,
+        !plan.routesAwayFromFallbackServer
+      else { return nil }
+      if let invalid = routingInvalidationOutcome(for: plan, trackerInputs: trackerInputs) {
+        return invalid
+      }
+      if sessionConfig?.isPTSafe != true {
+        let safetyCheck = makeBoundSafetyCheck(for: plan, trackerInputs: trackerInputs)
+        _ = await BackendProfileBinding.withSubmissionCheck(safetyCheck) {
+          await enforcePTSafeModeIfNeeded(announceIfChanged: false)
+        }
+        if Task.isCancelled { return rejection ?? .obsolete }
+        if let rejection { return rejection }
+        if let obsolete = await recheckRuleOffMainActor() { return obsolete }
+        if let failure = preparationFailure() { return failure }
+        if let invalid = routingInvalidationOutcome(for: plan, trackerInputs: trackerInputs) {
+          return invalid
+        }
+      }
+      guard isDaemonVerifiedPTSafeForAutoAdd else { return blockedBySafeMode() }
+      return nil
+    }
+
+    if let failure = preparationFailure() { return failure }
+
+    guard let rawDownloadURL = item.downloadURL,
+      let downloadURL = URL(string: rawDownloadURL),
+      let scheme = downloadURL.scheme?.lowercased(),
+      scheme == "http" || scheme == "https" || scheme == "magnet"
+    else {
+      return .failed(
+        L10n.format(
+          "RSS item has no valid download URL: %@",
+          SensitiveTextRedactor.redactSensitiveText(item.title)
+        )
+      )
+    }
+
     if !source.isManual && trackerProfilesUnreadable {
       let routingDecision = resolveImportRouting(
         entryPoint: routingEntryPoint,
@@ -1127,9 +1189,10 @@ extension AppState {
       let result: AddTorrentResult
       let addedOnSelectedServer: Bool
       if scheme == "magnet" {
+        let trackerInputs = ImportRoutingResolver.extractTrackerHosts(fromSource: rawDownloadURL)
         let routingDecision = resolveImportRouting(
           entryPoint: routingEntryPoint,
-          trackerInputs: ImportRoutingResolver.extractTrackerHosts(fromSource: rawDownloadURL),
+          trackerInputs: trackerInputs,
           explicitDownloadDir: explicitRuleDir,
           explicitLabels: ruleLabels,
           explicitPaused: explicitRulePaused,
@@ -1138,7 +1201,7 @@ extension AppState {
         guard case .ready(let plan) = routingDecision else {
           return heldOutcome(for: routingDecision.hold)
         }
-        if let failure = await verifyTargetSafetyIfNeeded(for: plan) {
+        if let failure = await verifyTargetSafetyIfNeeded(for: plan, trackerInputs: trackerInputs) {
           return failure
         }
         addedOnSelectedServer = !plan.routesAwayFromFallbackServer
@@ -1147,16 +1210,18 @@ extension AppState {
           filenameOrMagnet: rawDownloadURL,
           refreshAfterAdd: source.isManual,
           showSafetyWarning: false,
-          canSubmit: makeBoundCanSubmit(for: plan),
+          canEnforceSafety: makeBoundSafetyCheck(for: plan, trackerInputs: trackerInputs),
+          canSubmit: makeBoundCanSubmit(for: plan, trackerInputs: trackerInputs),
           isCurrent: isCurrent
         )
       } else {
         let metadata = try await rssFeedFetcher.downloadTorrentMetadata(url: downloadURL)
         if let obsolete = await recheckRuleOffMainActor() { return obsolete }
         if let failure = preparationFailure() { return failure }
+        let trackerInputs = ImportRoutingResolver.extractTrackerHosts(from: metadata)
         let routingDecision = resolveImportRouting(
           entryPoint: routingEntryPoint,
-          trackerInputs: ImportRoutingResolver.extractTrackerHosts(from: metadata),
+          trackerInputs: trackerInputs,
           explicitDownloadDir: explicitRuleDir,
           explicitLabels: ruleLabels,
           explicitPaused: explicitRulePaused,
@@ -1165,7 +1230,7 @@ extension AppState {
         guard case .ready(let plan) = routingDecision else {
           return heldOutcome(for: routingDecision.hold)
         }
-        if let failure = await verifyTargetSafetyIfNeeded(for: plan) {
+        if let failure = await verifyTargetSafetyIfNeeded(for: plan, trackerInputs: trackerInputs) {
           return failure
         }
         addedOnSelectedServer = !plan.routesAwayFromFallbackServer
@@ -1174,7 +1239,8 @@ extension AppState {
           metainfoBase64: metadata.metainfoBase64,
           refreshAfterAdd: source.isManual,
           showSafetyWarning: false,
-          canSubmit: makeBoundCanSubmit(for: plan),
+          canEnforceSafety: makeBoundSafetyCheck(for: plan, trackerInputs: trackerInputs),
+          canSubmit: makeBoundCanSubmit(for: plan, trackerInputs: trackerInputs),
           isCurrent: isCurrent
         )
       }
@@ -1187,7 +1253,7 @@ extension AppState {
     } catch is CancellationError {
       return rejection ?? .obsolete
     } catch is PTSafeModeGuardError {
-      return preparationFailure() ?? blockedBySafeMode()
+      return rejection ?? preparationFailure() ?? blockedBySafeMode()
     } catch TransmissionRPCError.profileChanged {
       if let outcome = rejection ?? preparationFailure() {
         return outcome
