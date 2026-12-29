@@ -509,6 +509,47 @@ public struct PushChannelSecrets: Codable, Equatable, Sendable, CustomStringConv
   /// Redacted debug description preventing accidental secret logging.
   public var debugDescription: String { "[REDACTED]" }
 
+  /// Safe, non-secret summary of the stored destination (origin only; never paths/tokens/headers).
+  public func redactedDestinationSummary(for kind: PushProviderKind) -> String {
+    func originSummary(from rawURL: String, fallback: String) -> String {
+      let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty,
+        let components = URLComponents(string: trimmed),
+        let scheme = components.scheme?.lowercased(),
+        ["http", "https"].contains(scheme),
+        let host = components.host,
+        !host.isEmpty
+      else {
+        return fallback
+      }
+      var origin = "\(scheme)://\(host)"
+      if let port = components.port {
+        origin += ":\(port)"
+      }
+      return SensitiveTextRedactor.redactSensitiveText(origin)
+    }
+
+    switch kind {
+    case .genericWebhook:
+      let origin = originSummary(from: webhookURL, fallback: L10n.string("Webhook destination"))
+      let headerCount = webhookCustomHeaders.filter {
+        !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      }.count
+      if headerCount > 0 {
+        return L10n.format("%@ (%lld custom header(s))", origin, Int64(headerCount))
+      }
+      return origin
+    case .bark:
+      return originSummary(from: barkServerURL, fallback: L10n.string("Bark destination"))
+    case .ntfy:
+      return originSummary(from: ntfyServerURL, fallback: L10n.string("ntfy destination"))
+    case .telegram:
+      return L10n.string("Telegram bot destination stored in Keychain")
+    case .pushover:
+      return L10n.string("Pushover destination stored in Keychain")
+    }
+  }
+
   /// Trimmed non-empty secret values ordered longest-first for redaction scrubbing.
   public var nonEmptySecretValues: [String] {
     var values: [String] = [
