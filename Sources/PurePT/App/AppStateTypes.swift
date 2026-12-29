@@ -536,3 +536,39 @@ struct PendingWatchImport {
       && endpoint == profile.normalizedEndpointKey
   }
 }
+
+struct HeldWatchImport: Identifiable, Equatable, Sendable {
+  let id: UUID
+  let url: URL
+  let profileID: UUID
+  let engine: EngineKind
+  let endpoint: String
+  let signature: WatchFolderMonitor.FileSignature
+  var hold: ImportRoutingHold
+  var failureMessage: String?
+
+  init(
+    id: UUID? = nil,
+    pending: PendingWatchImport,
+    hold: ImportRoutingHold,
+    failureMessage: String? = nil
+  ) {
+    self.id = id ?? pending.id
+    self.url = pending.url
+    self.profileID = pending.profileID
+    self.engine = pending.engine
+    self.endpoint = pending.endpoint
+    self.signature = pending.signature
+    self.hold = hold
+    self.failureMessage = failureMessage
+  }
+
+  func matches(_ profile: ServerProfile) -> Bool {
+    profileID == profile.id && engine == profile.engine
+      && endpoint == profile.normalizedEndpointKey
+  }
+
+  var displayReason: String {
+    failureMessage ?? hold.reason.localizedDescription
+  }
+}

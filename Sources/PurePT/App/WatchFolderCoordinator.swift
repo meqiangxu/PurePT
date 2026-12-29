@@ -13,6 +13,8 @@ final class WatchFolderCoordinator {
   var pendingTorrentFromWatchFolder: Bool = false
   var pendingMagnetURL: String?
   var pendingAddTorrentPrefill: AddTorrentURLPrefill?
+  var heldWatchImports: [HeldWatchImport] = []
+  var activeHeldWatchImportIDs: Set<UUID> = []
 
   @ObservationIgnored let watchFolderMonitor: WatchFolderMonitor
   @ObservationIgnored var queuedAddTorrentRequests: [QueuedAddTorrentSource] = []
