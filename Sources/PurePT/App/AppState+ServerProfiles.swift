@@ -234,12 +234,19 @@ extension AppState {
     explicitlyReplacePassword: Bool = false
   ) -> CredentialSaveStatus {
     let previousProfile = profiles.first(where: { $0.id == updated.id })
+    let endpointOrAccountChanged = Self.endpointOrAccountChanged(
+      from: previousProfile,
+      to: updated
+    )
     let endpointOrCredentialsChanged = Self.connectionOrCredentialsChanged(
       from: previousProfile,
       to: updated
     )
+    // Never publish a changed endpoint or account before its credential update or clear succeeds,
+    // otherwise relaunch pairs the existing Keychain secret with the new server or user.
     let discardOnFailure =
       explicitlyReplacePassword
+      || endpointOrAccountChanged
       || (endpointOrCredentialsChanged && hasFailedCredentialLoad(for: updated.id))
     let status = syncCredentialStore(
       for: updated,

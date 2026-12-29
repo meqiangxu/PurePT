@@ -143,6 +143,7 @@ extension AppState {
         fallbackServer: selectedProfile,
         servers: profiles,
         trackerProfiles: trackerProfiles,
+        trackerProfilesUnreadable: trackerProfilesUnreadable,
         hitAndRunPolicy: hitAndRunPolicy,
         sessionDownloadDirsByServerID: knownDirs,
         heldServerIDs: heldIDs
@@ -391,16 +392,26 @@ extension AppState {
     return false
   }
 
-  static func connectionOrCredentialsChanged(
+  static func endpointOrAccountChanged(
     from previous: ServerProfile?,
     to updated: ServerProfile
   ) -> Bool {
-    guard let previous else { return true }
-    return !previous.matchesConnection(of: updated)
+    guard let previous else { return false }
+    return !previous.matchesEndpoint(of: updated)
+      || previous.username != updated.username
       || previous.rpcURL != updated.rpcURL
       || previous.host != updated.host
       || previous.port != updated.port
       || previous.rpcPath != updated.rpcPath
       || previous.useHTTPS != updated.useHTTPS
+  }
+
+  static func connectionOrCredentialsChanged(
+    from previous: ServerProfile?,
+    to updated: ServerProfile
+  ) -> Bool {
+    guard let previous else { return true }
+    return endpointOrAccountChanged(from: previous, to: updated)
+      || previous.password != updated.password
   }
 }

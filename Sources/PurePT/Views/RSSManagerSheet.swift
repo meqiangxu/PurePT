@@ -103,6 +103,21 @@ struct RSSManagerSheet: View {
         .padding(.vertical, 8)
         .background(.red.opacity(0.08))
       }
+      if appState.trackerProfilesUnreadable {
+        Divider()
+        HStack(spacing: 8) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.red)
+          Text(ImportRoutingHoldReason.unreadableTrackerProfiles.localizedDescription)
+            .font(.caption)
+            .foregroundStyle(.primary)
+            .lineLimit(2)
+          Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.red.opacity(0.08))
+      }
       Divider()
       HStack(spacing: 0) {
         feedSidebar

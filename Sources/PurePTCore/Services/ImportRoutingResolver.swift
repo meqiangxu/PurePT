@@ -111,6 +111,8 @@ public enum ImportRoutingHoldReason: Equatable, Hashable, Sendable {
   case missingCategoryCapability(category: String)
   /// Target server configuration or revision changed between preview/preflight and submission.
   case serverRevisionChanged
+  /// Saved tracker profiles could not be read, so unattended routing cannot be verified safely.
+  case unreadableTrackerProfiles
 
   /// Localized, redacted explanation for the hold.
   public var localizedDescription: String {
@@ -157,6 +159,11 @@ public enum ImportRoutingHoldReason: Equatable, Hashable, Sendable {
     case .serverRevisionChanged:
       return L10n.string(
         "Import held: target server configuration changed during preflight. Re-verify and retry."
+      )
+    case .unreadableTrackerProfiles:
+      return L10n.string(
+        "Import held: saved tracker profiles could not be read. Restore tracker profiles in "
+          + "Settings before unattended imports."
       )
     }
   }
@@ -248,6 +255,8 @@ public struct ImportRoutingRequest: Sendable {
   public let servers: [ServerProfile]
   /// All configured tracker profiles.
   public let trackerProfiles: [TrackerProfile]
+  /// Whether persisted tracker profiles failed to load cleanly.
+  public let trackerProfilesUnreadable: Bool
   /// Active Hit & Run policy used when resolving profile metadata.
   public let hitAndRunPolicy: HitAndRunPolicy
   /// Known default download directories keyed by server profile ID.
@@ -273,6 +282,7 @@ public struct ImportRoutingRequest: Sendable {
     fallbackServer: ServerProfile,
     servers: [ServerProfile],
     trackerProfiles: [TrackerProfile],
+    trackerProfilesUnreadable: Bool = false,
     hitAndRunPolicy: HitAndRunPolicy,
     sessionDownloadDirsByServerID: [UUID: String] = [:],
     heldServerIDs: Set<UUID> = [],
@@ -294,6 +304,7 @@ public struct ImportRoutingRequest: Sendable {
     self.fallbackServer = fallbackServer
     self.servers = servers
     self.trackerProfiles = trackerProfiles
+    self.trackerProfilesUnreadable = trackerProfilesUnreadable
     self.hitAndRunPolicy = hitAndRunPolicy
     self.sessionDownloadDirsByServerID = sessionDownloadDirsByServerID
     self.heldServerIDs = heldServerIDs
@@ -551,7 +562,22 @@ public enum ImportRoutingResolver: Sendable {
       explicitServer = nil
     }
 
-    // 2. Match tracker profiles when enabled and trusted tracker hosts are available.
+    // 2. Hold unattended routing when persisted tracker profiles could not be read.
+    if request.enableTrackerProfileRouting,
+      request.entryPoint.isUnattended,
+      request.trackerProfilesUnreadable
+    {
+      return .held(
+        ImportRoutingHold(
+          reason: .unreadableTrackerProfiles,
+          labels: explicitLabels,
+          category: explicitCategory,
+          paused: request.explicitPaused ?? request.defaultPaused
+        )
+      )
+    }
+
+    // 3. Match tracker profiles when enabled and trusted tracker hosts are available.
     let trackerResolution: TrackerResolutionResult
     if request.enableTrackerProfileRouting && !request.trackerInputs.isEmpty {
       trackerResolution = TrackerProfileResolver.resolve(
